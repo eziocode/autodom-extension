@@ -434,8 +434,26 @@
     return closed;
   }
 
+  // Session-end hooks. Everything that holds per-client state outside this
+  // module (step snapshots, ...) registers here, so one place sees every way a
+  // session ends: finish_session, CLIENT_GONE, the idle sweep, releaseAll.
+  const releaseHooks = new Set();
+  function onRelease(fn) {
+    if (typeof fn !== "function") return () => {};
+    releaseHooks.add(fn);
+    return () => releaseHooks.delete(fn);
+  }
+
   /** End a client's session: close owned tabs, restore adopted ones. */
   async function release(clientId, _reason) {
+    // Before the early return below: a client whose last tab was closed is no
+    // longer in `clients`, but it can still have state worth dropping.
+    for (const fn of releaseHooks) {
+      try {
+        const out = fn(clientId, _reason);
+        if (out && typeof out.catch === "function") out.catch(() => {});
+      } catch (_) {}
+    }
     await ready();
     const s = clients.get(clientId);
     if (!s) return { closed: [], restored: [] };
@@ -569,6 +587,7 @@
     endCall,
     touch,
     release,
+    onRelease,
     releaseAll,
     releaseAdopted,
     closeManagedTab,

@@ -132,3 +132,23 @@ test("works without chrome.storage (returns defaults)", async () => {
   vm.runInContext(src, ctx);
   assert.deepEqual(plain(await ctx.AutoDOMFeatures.get()), plain(ctx.AutoDOMFeatures.DEFAULTS));
 });
+
+test("step snapshot flags: on for AutoDOM's own tabs, small by default, always bounded", () => {
+  const { F } = load();
+  assert.equal(F.DEFAULTS.stepCapture, "owned");
+  assert.equal(F.DEFAULTS.stepCaptureWidth, 480);
+  assert.equal(F.DEFAULTS.stepCaptureQuality, 40);
+  assert.equal(F.DEFAULTS.stepCaptureMax, 200);
+  for (const mode of ["owned", "all", "off"]) assert.equal(F.normalize({ stepCapture: mode }).stepCapture, mode);
+  assert.equal(F.normalize({ stepCapture: "everything" }).stepCapture, "owned");
+  assert.equal(F.normalize({ stepCapture: true }).stepCapture, "owned");
+  // A caller (or a hand-edited storage value) cannot ask for huge frames or an unbounded trail.
+  assert.equal(F.normalize({ stepCaptureWidth: 10 }).stepCaptureWidth, 240);
+  assert.equal(F.normalize({ stepCaptureWidth: 99999 }).stepCaptureWidth, 960);
+  assert.equal(F.normalize({ stepCaptureWidth: "600" }).stepCaptureWidth, 600);
+  assert.equal(F.normalize({ stepCaptureQuality: 1 }).stepCaptureQuality, 20);
+  assert.equal(F.normalize({ stepCaptureQuality: 100 }).stepCaptureQuality, 80);
+  assert.equal(F.normalize({ stepCaptureMax: 0 }).stepCaptureMax, 10);
+  assert.equal(F.normalize({ stepCaptureMax: 1e9 }).stepCaptureMax, 500);
+  assert.equal(F.normalize({ stepCaptureMax: null }).stepCaptureMax, 200);
+});

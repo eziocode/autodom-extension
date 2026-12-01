@@ -75,10 +75,13 @@ export function loadSw(page = {}) {
   // Everything in the order it happened: css inserts/removals, CDP commands
   // and page functions, so a test can assert "X before Y".
   const order = [];
-  const area = () => ({
-    get: (_k, cb) => {
-      if (typeof cb === "function") setTimeout(() => cb({}), 0);
-      return Promise.resolve({});
+  // storage area; `seed` is what get() finds (keyed by storage key).
+  const area = (seed = {}) => ({
+    get: (k, cb) => {
+      const out = {};
+      for (const key of Array.isArray(k) ? k : [k]) if (seed[key] !== undefined) out[key] = structuredClone(seed[key]);
+      if (typeof cb === "function") setTimeout(() => cb(out), 0);
+      return Promise.resolve(out);
     },
     set: (_o, cb) => {
       if (typeof cb === "function") setTimeout(cb, 0);
@@ -87,13 +90,16 @@ export function loadSw(page = {}) {
     remove: () => Promise.resolve(),
   });
   const chrome = autoStub();
-  chrome.storage = { local: area(), session: area(), onChanged: event() };
+  chrome.storage = { local: area(page.local), session: area(page.session), onChanged: event() };
   chrome.runtime = autoStub();
   chrome.runtime.getManifest = () => ({ version: "8.0.1", manifest_version: 3 });
   chrome.runtime.getURL = (p) => `chrome-extension://test/${p}`;
   chrome.runtime.lastError = undefined;
   chrome.runtime.onMessage = event();
   chrome.webRequest = { onBeforeRequest: event(), onCompleted: event(), onErrorOccurred: event() };
+  // The auto-stubbed chrome has tabGroups; browsers without it (and Firefox)
+  // take different code paths, so tests can remove it.
+  if (page.noTabGroups) chrome.tabGroups = undefined;
   const cdp = [];
   const detached = [];
   chrome.debugger = {

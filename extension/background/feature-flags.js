@@ -40,6 +40,15 @@
     // which shows Chrome's "started debugging" bar: owned = only tabs
     // AutoDOM opened, always = every tab it acts on, off = never.
     dialogWatch: "owned",
+    // Step snapshots: a small screenshot after every action of an AI session,
+    // kept in the server's temp folder and deleted when the session ends.
+    // Capturing keeps the debugger attached on the tab (Chrome's "started
+    // debugging" bar): owned = only tabs AutoDOM opened, all = every tab it
+    // acts on, off = never.
+    stepCapture: "owned",
+    stepCaptureWidth: 480, // px, long edge of the frame
+    stepCaptureQuality: 40, // JPEG quality
+    stepCaptureMax: 200, // frames kept per session (oldest are dropped)
     // On-page overlays
     overlaySessionBorder: true,
     overlayTakeoverPill: true,
@@ -56,10 +65,14 @@
     defaultRunMode: ["heal", "strict"],
     perfMode: ["fast", "balanced"],
     dialogWatch: ["owned", "always", "off"],
+    stepCapture: ["owned", "all", "off"],
   };
   const RANGES = {
     parallelConcurrency: [1, 5],
     runHistoryLimit: [10, 200],
+    stepCaptureWidth: [240, 960],
+    stepCaptureQuality: [20, 80],
+    stepCaptureMax: [10, 500],
   };
 
   function normalize(obj) {

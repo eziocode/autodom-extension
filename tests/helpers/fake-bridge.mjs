@@ -92,6 +92,10 @@ export async function startBridge(onToolCall, extraEnv = {}) {
     await rm(home, { recursive: true, force: true });
   };
   const tools = async () => (await rpc("tools/list", {})).result.tools.map((t) => t.name);
-  return { call, frames, stop, tools, instructions: init.result?.instructions || "" };
+  // The raw MCP result (content blocks included), for tools that return images.
+  const callRaw = async (name, args) => (await rpc("tools/call", { name, arguments: args })).result;
+  // Frames the fake extension sends to the server (STEP_FRAME, STEPS_DROP, ...).
+  const send = (frame) => ws.send(JSON.stringify(frame));
+  return { call, callRaw, send, ws, home, port: PORT, frames, stop, tools, instructions: init.result?.instructions || "" };
 }
 

@@ -1,0 +1,326 @@
+// Step snapshots through the real service worker: one frame per action, what
+// it contains (and never contains), that capture can never change or delay an
+// action's result, and that every way a session ends drops its state.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { ready, plain } from "./helpers/sw-harness.mjs";
+
+const JPEG_B64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 0xff, 0xd9]).toString("base64");
+const VIEW = [1000, 700, 2, 0, 120]; // innerWidth, innerHeight, dpr, scrollX, scrollY
+
+function cdpPage(over = {}) {
+  return {
+    "Runtime.evaluate": () => ({ result: { value: VIEW } }),
+    "Page.captureScreenshot": () => ({ data: JPEG_B64 }),
+    ...over,
+  };
+}
+const frames = (sw) => sw.ws.sent.filter((m) => m.type === "STEP_FRAME");
+const drops = (sw) => sw.ws.sent.filter((m) => m.type === "STEPS_DROP");
+async function waitFor(fn, ms = 2000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const v = fn();
+    if (v) return v;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  return fn();
+}
+// Capture on every tab the call touches (the harness tab is adopted, not owned).
+async function on(sw, flags = {}) {
+  sw.run(`_applyFeatureFlags(${JSON.stringify({ stepCapture: "all", ...flags })})`);
+}
+const CLICK = { selector: "#save", observe: false };
+
+test("an action gets a step number, and a small frame reaches the server", async () => {
+  const sw = await ready({ cdp: cdpPage() });
+  await on(sw);
+  const { result } = await sw.tool("click", CLICK);
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.equal(result.step, 1);
+  const f = await waitFor(() => frames(sw)[0]);
+  assert.ok(f, "STEP_FRAME sent");
+  assert.equal(f.clientId, "codex");
+  assert.equal(f.n, 1);
+  assert.equal(f.tool, "click");
+  assert.equal(f.target, "#save");
+  assert.equal(f.ok, true);
+  assert.equal(f.mime, "image/jpeg");
+  assert.equal(f.data, JPEG_B64);
+  assert.equal(f.tabId, 1);
+  assert.equal(f.max, 200);
+  assert.equal(f.w, 480, "long edge is the configured width");
+  assert.equal(f.h, 336);
+});
+
+test("the frame is rendered small by CDP itself: a clip with a scale, jpeg, low quality", async () => {
+  const sw = await ready({ cdp: cdpPage() });
+  await on(sw);
+  await sw.tool("click", CLICK);
+  await waitFor(() => frames(sw)[0]);
+  const shot = sw.cdp.find((c) => c.method === "Page.captureScreenshot").params;
+  assert.equal(shot.format, "jpeg");
+  assert.equal(shot.quality, 40);
+  assert.equal(shot.fromSurface, true);
+  assert.equal(shot.captureBeyondViewport, false);
+  // 480px out of a 1000 CSS px wide viewport at dpr 2: 480 / (1000 * 2)
+  assert.deepEqual(plain(shot.clip), { x: 0, y: 120, width: 1000, height: 700, scale: 0.24 });
+});
+
+test("width and quality follow the settings", async () => {
+  const sw = await ready({ cdp: cdpPage() });
+  await on(sw, { stepCaptureWidth: 240, stepCaptureQuality: 25, stepCaptureMax: 50 });
+  await sw.tool("click", CLICK);
+  const f = await waitFor(() => frames(sw)[0]);
+  assert.equal(f.w, 240);
+  assert.equal(f.max, 50);
+  assert.equal(sw.cdp.find((c) => c.method === "Page.captureScreenshot").params.quality, 25);
+});
+
+test("a frame never carries what was typed, and urls lose their query", async () => {
+  const sw = await ready({ tab: { url: "https://crm.test/login?token=SECRET#frag" }, cdp: cdpPage() });
+  await on(sw);
+  await sw.tool("type_text", { selector: "input[name=pw]", text: "hunter2", observe: false });
+  const f = await waitFor(() => frames(sw)[0]);
+  assert.equal(f.tool, "type_text");
+  assert.equal(f.target, "input[name=pw]");
+  assert.equal(f.url, "https://crm.test/login");
+  const wire = JSON.stringify(sw.ws.sent.filter((m) => m.type === "STEP_FRAME"));
+  assert.equal(wire.includes("hunter2"), false);
+  assert.equal(wire.includes("SECRET"), false);
+});
+
+test("a failed action still gets a frame, marked not ok", async () => {
+  const sw = await ready({ cdp: cdpPage(), scripts: { _pageWfRunAction: () => ({ ok: false, miss: true }) } });
+  await on(sw);
+  const { result } = await sw.tool("click", CLICK);
+  assert.ok(result.error);
+  assert.equal(result.step, 1, "the page the failure left behind is worth seeing");
+  const f = await waitFor(() => frames(sw)[0]);
+  assert.equal(f.ok, false);
+});
+
+test("reads and screenshots do not get frames", async () => {
+  const sw = await ready({ cdp: cdpPage() });
+  await on(sw);
+  for (const [tool, params] of [["get_page_info", {}], ["take_snapshot", {}], ["take_screenshot", {}]]) {
+    const { result } = await sw.tool(tool, params);
+    assert.equal(result?.step, undefined, tool);
+  }
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(frames(sw).length, 0);
+  assert.equal(sw.cdp.some((c) => c.method === "Runtime.evaluate" && /innerWidth/.test(c.params.expression)), false);
+});
+
+test("stepCapture off means no step, no capture, no debugger", async () => {
+  const sw = await ready({ cdp: cdpPage() });
+  sw.run('_applyFeatureFlags({ stepCapture: "off" })');
+  const { result } = await sw.tool("click", CLICK);
+  assert.equal(result.success, true);
+  assert.equal(result.step, undefined);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(frames(sw).length, 0);
+  assert.equal(sw.cdp.length, 0);
+});
+
+test("owned mode (the default) leaves a tab AutoDOM does not own alone", async () => {
+  const sw = await ready({ cdp: cdpPage() });
+  // the harness tab is adopted from the user, not opened by AutoDOM, and the
+  // harness has no tab groups: nothing is "owned"
+  const { result } = await sw.tool("click", CLICK);
+  assert.equal(result.step, undefined);
+  assert.equal(frames(sw).length, 0);
+});
+
+test("steps are numbered per session, in order", async () => {
+  const sw = await ready({ cdp: cdpPage() });
+  await on(sw);
+  const a = await sw.tool("click", CLICK);
+  const b = await sw.tool("click", CLICK);
+  const c = await sw.tool("click", CLICK);
+  assert.deepEqual([a.result.step, b.result.step, c.result.step], [1, 2, 3]);
+  await waitFor(() => frames(sw).length === 3);
+  assert.deepEqual(frames(sw).map((f) => f.n), [1, 2, 3]);
+});
+
+test("capture failing or hanging never changes the action's result", async () => {
+  const sw = await ready({ cdp: cdpPage({ "Page.captureScreenshot": () => Promise.reject(new Error("Target closed")) }) });
+  await on(sw);
+  const { result } = await sw.tool("click", CLICK);
+  assert.equal(result.success, true);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(frames(sw).length, 0, "no frame, no crash");
+});
+
+test("a page that returns no viewport (restricted page) is skipped quietly", async () => {
+  const sw = await ready({ cdp: cdpPage({ "Runtime.evaluate": () => ({}) }) });
+  await on(sw);
+  const { result } = await sw.tool("click", CLICK);
+  assert.equal(result.success, true);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(frames(sw).length, 0);
+  assert.equal(sw.cdp.some((c) => c.method === "Page.captureScreenshot"), false);
+});
+
+test("the next action waits for the previous frame, so a frame shows its own action's result", async () => {
+  let sw;
+  sw = await ready({
+    cdp: cdpPage({
+      "Page.captureScreenshot": async () => {
+        await new Promise((r) => setTimeout(r, 150));
+        sw.order.push("capture-finished");
+        return { data: JPEG_B64 };
+      },
+    }),
+  });
+  await on(sw);
+  await sw.tool("click", CLICK);
+  sw.order.length = 0;
+  await sw.tool("click", CLICK);
+  const finished = sw.order.indexOf("capture-finished");
+  const secondAction = sw.order.indexOf("script:_pageWfRunAction");
+  assert.ok(finished >= 0 && secondAction >= 0, sw.order.join(","));
+  assert.ok(finished < secondAction, `the previous capture finished before the next action ran: ${sw.order.join(",")}`);
+});
+
+test("a capture that hangs delays the next action by the barrier at most", async () => {
+  const sw = await ready({ cdp: cdpPage({ "Page.captureScreenshot": () => new Promise(() => {}) }) });
+  await on(sw);
+  await sw.tool("click", CLICK);
+  const t0 = Date.now();
+  const { result } = await sw.tool("click", CLICK);
+  const waited = Date.now() - t0;
+  assert.equal(result.success, true);
+  assert.ok(waited >= 450, `waited for the barrier (${waited}ms)`);
+  assert.ok(waited < 1400, `but not for the whole CDP timeout (${waited}ms)`);
+});
+
+test("capture does not touch the screenshot geometry or the diff baseline take_screenshot owns", async () => {
+  const sw = await ready({ cdp: cdpPage() });
+  await on(sw);
+  sw.run("_lastShotGeometry.set(1, { originX: 7, originY: 8, scale: 0.5 })");
+  await sw.tool("click", CLICK);
+  await waitFor(() => frames(sw)[0]);
+  assert.deepEqual(plain(sw.run("_lastShotGeometry.get(1)")), { originX: 7, originY: 8, scale: 0.5 });
+  assert.equal(sw.calls.some((c) => c.name === "_pageWfClearMarks"), false);
+  assert.equal(sw.css.length, 0, "no cursor-hiding CSS, no injected style");
+});
+
+test("the debugger stays attached between frames, then goes with the session", async () => {
+  const sw = await ready({ cdp: cdpPage() });
+  await on(sw);
+  await sw.tool("click", CLICK);
+  await waitFor(() => frames(sw)[0]);
+  assert.equal(sw.run("_debuggerHolds.get(1)?.has('steps:codex') === true"), true, "held for the session");
+  const before = sw.detached.length;
+  await sw.tool("click", CLICK);
+  await waitFor(() => frames(sw).length === 2);
+  assert.equal(sw.detached.length, before, "not detached after each frame");
+  await sw.tool("finish_session", {});
+  assert.equal(sw.run("_debuggerHolds.get(1)?.has('steps:codex') === true"), false, "released with the session");
+  assert.ok(sw.detached.length > before, "and detached");
+});
+
+test("finish_session drops the session's frames", async () => {
+  const sw = await ready({ cdp: cdpPage() });
+  await on(sw);
+  await sw.tool("click", CLICK);
+  await waitFor(() => frames(sw)[0]);
+  const { result } = await sw.tool("finish_session", {});
+  assert.equal(result.finished, true);
+  assert.equal(result.isolated, true);
+  const mine = drops(sw).filter((d) => d.clientId === "codex");
+  assert.ok(mine.length >= 1, "STEPS_DROP sent");
+  assert.equal(mine[0].reason, "finish_session");
+});
+
+test("finish_session drops the frames even where tab groups are unsupported (the early-return path)", async () => {
+  const sw = await ready({ noTabGroups: true, cdp: cdpPage() });
+  await on(sw);
+  await sw.tool("click", CLICK);
+  await waitFor(() => frames(sw)[0]);
+  const { result } = await sw.tool("finish_session", {});
+  assert.equal(result.finished, true);
+  assert.equal(result.isolated, false, "no tab groups: finish_session returns before Tab.release");
+  assert.deepEqual(plain(drops(sw).map((d) => [d.clientId, d.reason])), [["codex", "finish_session"]]);
+});
+
+test("a new session after finish_session numbers from 1 again", async () => {
+  const sw = await ready({ cdp: cdpPage() });
+  await on(sw);
+  await sw.tool("click", CLICK);
+  await sw.tool("click", CLICK);
+  await sw.tool("finish_session", {});
+  await sw.tool("pin_tab", { tabId: 1 });
+  const { result } = await sw.tool("click", CLICK);
+  assert.equal(result.step, 1);
+});
+
+test("CLIENT_GONE drops the client's frames", async () => {
+  const sw = await ready({ cdp: cdpPage() });
+  await on(sw);
+  await sw.tool("click", CLICK);
+  await waitFor(() => frames(sw)[0]);
+  sw.run("_onWsConn_CLIENT_GONE({ type: 'CLIENT_GONE', clientId: 'codex' })");
+  await waitFor(() => drops(sw)[0]);
+  assert.equal(drops(sw)[0].clientId, "codex");
+  assert.equal(drops(sw)[0].reason, "client_gone");
+});
+
+test("the idle sweep and releaseAll reach the same hook", async () => {
+  const sw = await ready({ cdp: cdpPage() });
+  await on(sw);
+  await sw.tool("click", CLICK);
+  sw.run("globalThis.AutoDOMTabGroup.release('codex', 'idle')");
+  await waitFor(() => drops(sw)[0]);
+  assert.equal(drops(sw)[0].reason, "idle");
+});
+
+test("a step number survives a service-worker restart", async () => {
+  const sw = await ready({ cdp: cdpPage(), session: { "autodom.steps.seq": { codex: 41 } } });
+  await on(sw);
+  const { result } = await sw.tool("click", CLICK);
+  assert.equal(result.step, 42, "continues from what the previous worker handed out");
+});
+
+test("cancelling Chrome's debugging bar stops capture on that tab", async () => {
+  const sw = await ready({ cdp: cdpPage() });
+  await on(sw);
+  await sw.tool("click", CLICK);
+  sw.chrome.debugger.onDetach.fire({ tabId: 1 }, "canceled_by_user");
+  const { result } = await sw.tool("click", CLICK);
+  assert.equal(result.success, true);
+  assert.equal(result.step, undefined, "respects the user's choice instead of re-attaching");
+});
+
+test("an action that leaves a native dialog open is not photographed", async () => {
+  const sw = await ready({ cdp: cdpPage() });
+  await on(sw);
+  sw.run("_pendingDialogs.set(1, { type: 'alert', message: 'x' })");
+  const res = { success: true };
+  sw.run("globalThis.__r = { success: true }");
+  sw.run("_stepAfter('click', {}, { origin: 'bridge', clientId: 'codex', tabId: 1 }, globalThis.__r)");
+  assert.equal(sw.run("globalThis.__r.step"), undefined);
+  assert.equal(res.step, undefined);
+});
+
+test("a slow socket does not pile frames up; they go out when it drains", async () => {
+  const sw = await ready({ cdp: cdpPage() });
+  await on(sw);
+  sw.ws.bufferedAmount = 5 * 1024 * 1024;
+  await sw.tool("click", CLICK);
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(frames(sw).length, 0, "held back while the socket is backed up");
+  sw.ws.bufferedAmount = 0;
+  await waitFor(() => frames(sw).length === 1, 1500);
+  assert.equal(frames(sw).length, 1);
+});
+
+test("calls that are not from an MCP client are not captured", async () => {
+  const sw = await ready({ cdp: cdpPage() });
+  await on(sw);
+  sw.run("globalThis.__r = { success: true }");
+  assert.equal(sw.run("_stepWanted('click', { origin: 'panel', clientId: 'codex' })"), false);
+  assert.equal(sw.run("_stepWanted('click', { origin: 'bridge' })"), false);
+  assert.equal(sw.run("_stepWanted('click', { origin: 'bridge', clientId: 'codex' })"), true);
+});

@@ -439,3 +439,71 @@ test("adopted tab rejoins its original group when that group still exists", asyn
   assert.equal(tabs.get(2).groupId, 50);
   assert.equal(groups.size, 1, "no duplicate group created");
 });
+
+// ── onRelease: one place that sees every way a session ends ──────────────
+
+test("onRelease fires for release(), with the reason", async () => {
+  const { Tab } = load();
+  const seen = [];
+  Tab.onRelease((id, reason) => seen.push([id, reason]));
+  await Tab.createOwnedTab("c1", {});
+  await Tab.release("c1", "finish_session");
+  assert.deepEqual(plain(seen), [["c1", "finish_session"]]);
+});
+
+test("onRelease fires for a client the module no longer knows (its last tab was closed)", async () => {
+  const { Tab, tabs } = load();
+  const seen = [];
+  Tab.onRelease((id, reason) => seen.push([id, reason]));
+  const t = await Tab.createOwnedTab("c1", {});
+  tabs.delete(t.id);
+  // onTabRemoved forgets the client without a release; a later finish_session
+  // still has to reach the hook so that client's state is dropped.
+  Tab.onTabRemoved(t.id);
+  assert.equal(Tab.list("c1").owned.length, 0);
+  await Tab.release("c1", "CLIENT_GONE");
+  await Tab.release("never-seen", "CLIENT_GONE");
+  assert.deepEqual(plain(seen), [["c1", "CLIENT_GONE"], ["never-seen", "CLIENT_GONE"]]);
+});
+
+test("onRelease fires for releaseAll and for the idle sweep", async () => {
+  const { Tab } = load();
+  const seen = [];
+  Tab.onRelease((id, reason) => seen.push([id, reason]));
+  await Tab.createOwnedTab("c1", {});
+  await Tab.createOwnedTab("c2", {});
+  await Tab.releaseAll("bridge_disconnected");
+  assert.deepEqual(plain(seen.sort()), [["c1", "bridge_disconnected"], ["c2", "bridge_disconnected"]]);
+  seen.length = 0;
+  await Tab.createOwnedTab("c3", {});
+  const idleFor = Tab.DEFAULT_IDLE_MS + 1000;
+  const released = await Tab.sweepIdle(Date.now() + idleFor);
+  assert.deepEqual(plain(released), ["c3"]);
+  assert.deepEqual(plain(seen), [["c3", "idle"]]);
+});
+
+test("a throwing or rejecting onRelease hook never blocks the release", async () => {
+  const { Tab, tabs } = load();
+  const seen = [];
+  Tab.onRelease(() => {
+    throw new Error("boom");
+  });
+  Tab.onRelease(() => Promise.reject(new Error("async boom")));
+  Tab.onRelease((id) => seen.push(id));
+  const t = await Tab.createOwnedTab("c1", {});
+  const out = await Tab.release("c1", "x");
+  assert.deepEqual(plain(out.closed), [t.id]);
+  assert.deepEqual(plain(seen), ["c1"], "later hooks still run");
+  assert.equal(tabs.has(t.id), false, "tab closed anyway");
+});
+
+test("onRelease returns an unsubscribe, ignores non-functions", async () => {
+  const { Tab } = load();
+  const seen = [];
+  const off = Tab.onRelease((id) => seen.push(id));
+  assert.equal(typeof Tab.onRelease("nope"), "function");
+  await Tab.release("a", "x");
+  off();
+  await Tab.release("b", "x");
+  assert.deepEqual(plain(seen), ["a"]);
+});

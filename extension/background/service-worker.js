@@ -34,6 +34,10 @@ try {
   if (typeof importScripts === "function" && !globalThis.AutoDOMPointer) {
     importScripts("pointer-input.js");
   }
+  // Step snapshots: which calls are captured and what a frame may say (pure).
+  if (typeof importScripts === "function" && !globalThis.AutoDOMStepTrail) {
+    importScripts("step-trail.js");
+  }
   if (typeof importScripts === "function" && !globalThis.AutoDOMAgent) {
     importScripts("agent-tools.js");
   }
@@ -197,10 +201,12 @@ function _cancelIsolationDisconnectRelease() {
 
 function _scheduleIsolationDisconnectRelease() {
   _cancelIsolationDisconnectRelease();
-  if (!globalThis.AutoDOMTabGroup?.snapshot().length) return;
+  // Step snapshots are session state too: schedule even with no tab group.
+  if (!globalThis.AutoDOMTabGroup?.snapshot().length && !_stepHasState()) return;
   _isolationDisconnectTimer = setTimeout(() => {
     _isolationDisconnectTimer = null;
     if (isConnected) return;
+    _stepTrailDropAll("bridge_disconnected");
     globalThis.AutoDOMTabGroup?.releaseAll("bridge_disconnected").catch(() => {});
   }, ISOLATION_DISCONNECT_GRACE_MS);
 }
@@ -1859,6 +1865,8 @@ function _logPlaybackCleanupError(err) {
 // AutoDOM created, ungroups/restores tabs it adopted, drops the pin.
 async function _handleFinishSessionTool(clientId) {
   if (!clientId) return { error: "finish_session requires a clientId" };
+  // Before the tab-group early return below: step frames are not tab-group state.
+  _stepTrailRelease(clientId, "finish_session");
   await globalThis.AutoDOMPlayback?.clearSession({ clientId }).catch(_logPlaybackCleanupError);
   const pinnedTab = _clientPins.get(clientId)?.tabId;
   if (pinnedTab != null) await _clearNetworkRules(pinnedTab);
@@ -4108,6 +4116,7 @@ async function _onWsConn_CLIENT_GONE(message) {
     const clientId = message?.clientId;
     if (!clientId) return;
     _clientPins.delete(clientId);
+    _stepTrailRelease(clientId, "client_gone");
     await globalThis.AutoDOMTabGroup?.release(clientId, "client_gone");
 }
 
@@ -7496,10 +7505,249 @@ function _runToolHandler(tool, handler, params, ctx) {
   if (dialog && !_DIALOG_SAFE_TOOLS.has(tool) && !_LANE_FREE_TOOLS.has(tool)) {
     return { error: "DIALOG_OPEN", dialog, hint: _DIALOG_HINT };
   }
-  const run = () => handler(params || {}, ctx);
-  const res = _isObservedCall(tool, params) ? _observeAction(params, ctx, run) : run();
-  return _HAR_ACTION_TOOLS.has(tool) ? _withHarStep(tool, params, ctx, res) : res;
+  const exec = () => {
+    const run = () => handler(params || {}, ctx);
+    const res = _isObservedCall(tool, params) ? _observeAction(params, ctx, run) : run();
+    return _HAR_ACTION_TOOLS.has(tool) ? _withHarStep(tool, params, ctx, res) : res;
+  };
+  return _stepWanted(tool, ctx) ? _withStepCapture(tool, params, ctx, exec) : exec();
 }
+
+// ─── Step trail ──────────────────────────────────────────────
+// A small screenshot after every action of an AI session, sent to the server
+// (STEP_FRAME), which keeps it in a temp folder until the session ends. The
+// action's result carries only `step: n`; the agent pulls frames with the
+// step_trail tool. Capture never blocks or changes the action: the number is
+// assigned as the action returns and the frame is taken in the background.
+// The next action on the same tab waits for that frame (STEP_BARRIER_MS at
+// most) so a frame always shows the state right after its own action.
+//
+// Not reused from take_screenshot on purpose: that writes the screenshot
+// geometry click_at_coordinates {from:"screenshot"} depends on and the "last"
+// baseline diff:true compares against, and its fallback activates the tab.
+const STEP_BARRIER_MS = 500;
+const STEP_CDP_TIMEOUT_MS = 1500;
+const STEP_BUFFER_LIMIT = 2 * 1024 * 1024; // do not pile frames onto a slow socket
+const STEP_SEQ_KEY = "autodom.steps.seq";
+const _stepSeq = globalThis.AutoDOMStepTrail?.createSeq();
+const _stepQueue = globalThis.AutoDOMStepTrail?.createQueue(8);
+const _stepPending = new Map(); // tabId → Promise of the capture in flight
+const _stepDisabledTabs = new Set(); // tabs where the user cancelled Chrome's debugging bar
+const _stepTabs = new Map(); // clientId → Set<tabId> we hold a "steps" debugger hold on
+let _stepFlushTimer = null;
+let _stepSeqSaveTimer = null;
+
+// Step numbers a previous worker instance handed out, so a restarted worker
+// does not number from 1 again and overwrite frames.
+const _stepSeqReady = (async () => {
+  try {
+    const got = await chrome.storage.session.get(STEP_SEQ_KEY);
+    _stepSeq?.seed(got?.[STEP_SEQ_KEY]);
+  } catch (_) {}
+})();
+
+function _stepSaveSeq() {
+  if (_stepSeqSaveTimer || !_stepSeq) return;
+  _stepSeqSaveTimer = setTimeout(() => {
+    _stepSeqSaveTimer = null;
+    try {
+      chrome.storage.session.set({ [STEP_SEQ_KEY]: _stepSeq.snapshot() })?.catch?.(() => {});
+    } catch (_) {}
+  }, 300);
+}
+
+function _stepWanted(tool, ctx) {
+  const ST = globalThis.AutoDOMStepTrail;
+  if (!ST || IS_FIREFOX || !isConnected || !(ws && ws.readyState === WebSocket.OPEN)) return false;
+  return ST.shouldCapture(tool, ctx, _featureFlags, OBSERVED_TOOLS.has(tool));
+}
+
+async function _stepBarrier(tabId) {
+  const pending = tabId != null ? _stepPending.get(tabId) : null;
+  if (!pending) return;
+  let timer;
+  await Promise.race([pending, new Promise((resolve) => { timer = setTimeout(resolve, STEP_BARRIER_MS); })]);
+  clearTimeout(timer);
+}
+
+async function _withStepCapture(tool, params, ctx, exec) {
+  await _stepSeqReady;
+  await _stepBarrier(ctx.tabId);
+  const result = await exec();
+  try {
+    _stepAfter(tool, params, ctx, result);
+  } catch (_) {}
+  return result;
+}
+
+// Decide synchronously whether this action gets a frame, number it, and start
+// the capture. A step that is skipped gets no `step` key.
+function _stepAfter(tool, params, ctx, result) {
+  if (!result || typeof result !== "object" || Array.isArray(result)) return;
+  if (result.confirmRequired || result.cancelled || result.error === "DIALOG_OPEN" || result.interrupted === "dialog") return;
+  const tabId = tool === "open_new_tab" && Number.isInteger(result.tabId) ? result.tabId : ctx.tabId;
+  if (tabId == null || _pendingDialogs.has(tabId) || _stepDisabledTabs.has(tabId)) return;
+  if (_featureFlags.stepCapture === "owned" && !_AutoDOMTabGroup()?.isOwnedByAnyClient?.(tabId)) return;
+  const n = _stepSeq.next(ctx.clientId);
+  result.step = n;
+  _stepSaveSeq();
+  const p = _stepCapture(tabId, ctx.clientId, tool, params, result, n)
+    .catch(() => {})
+    .finally(() => {
+      if (_stepPending.get(tabId) === p) _stepPending.delete(tabId);
+    });
+  _stepPending.set(tabId, p);
+}
+
+async function _stepCapture(tabId, clientId, tool, params, result, n) {
+  const flags = _featureFlags;
+  let tab;
+  try {
+    tab = await chrome.tabs.get(tabId);
+  } catch (_) {
+    return; // the tab went away with the action (closed, or a popup that closed itself)
+  }
+  try {
+    await ensureDebugger(tab.id);
+  } catch (_) {
+    return; // DevTools open on the tab, or a page the debugger cannot attach to
+  }
+  // Keep the session between frames: attaching per frame is slow and flashes
+  // Chrome's debugging bar. Released with the session.
+  const owner = `steps:${clientId}`;
+  if (!_debuggerHolds.get(tab.id)?.has(owner)) {
+    _holdDebugger(tab.id, owner);
+    if (!_stepTabs.has(clientId)) _stepTabs.set(clientId, new Set());
+    _stepTabs.get(clientId).add(tab.id);
+  }
+  const snap = await _stepSnap(tab.id, { width: flags.stepCaptureWidth, quality: flags.stepCaptureQuality });
+  if (!snap) return;
+  _stepEnqueue(
+    globalThis.AutoDOMStepTrail.buildFrame({ clientId, n, tool, params, result, tab, snap, max: flags.stepCaptureMax }),
+  );
+}
+
+// The visible viewport as a small JPEG, rendered at the target size by CDP
+// (clip.scale), so no resize step and no OffscreenCanvas. CDP only: never the
+// captureVisibleTab fallback, which activates the tab and is rate limited.
+async function _stepSnap(tabId, { width, quality }) {
+  const send = (method, p) => {
+    let timer;
+    return Promise.race([
+      chrome.debugger.sendCommand({ tabId }, method, p),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${method} timed out`)), STEP_CDP_TIMEOUT_MS);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  };
+  try {
+    const probe = await send("Runtime.evaluate", {
+      expression: "[innerWidth, innerHeight, devicePixelRatio, scrollX, scrollY]",
+      returnByValue: true,
+    });
+    const v = probe?.result?.value;
+    if (!Array.isArray(v)) return null;
+    const [iw, ih, dpr, sx, sy] = v.map(Number);
+    if (!(iw > 0 && ih > 0 && dpr > 0)) return null;
+    const k = Math.min(1, width / Math.max(iw, ih));
+    const w = Math.max(1, Math.round(iw * k));
+    const h = Math.max(1, Math.round(ih * k));
+    const shot = await send("Page.captureScreenshot", {
+      format: "jpeg",
+      quality: Math.round(quality),
+      fromSurface: true,
+      captureBeyondViewport: false,
+      clip: { x: sx || 0, y: sy || 0, width: iw, height: ih, scale: w / (iw * dpr) },
+    });
+    return shot?.data ? { data: shot.data, w, h } : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function _stepEnqueue(frame) {
+  _stepQueue?.push(frame);
+  _stepFlush();
+}
+
+function _stepFlush() {
+  for (;;) {
+    if (!(ws && ws.readyState === WebSocket.OPEN)) return;
+    if ((ws.bufferedAmount || 0) > STEP_BUFFER_LIMIT) {
+      if (!_stepFlushTimer) {
+        _stepFlushTimer = setTimeout(() => {
+          _stepFlushTimer = null;
+          _stepFlush();
+        }, 250);
+      }
+      return;
+    }
+    const frame = _stepQueue?.shift();
+    if (!frame) return;
+    try {
+      ws.send(JSON.stringify(frame));
+    } catch (_) {}
+  }
+}
+
+// A session ended (finish_session, CLIENT_GONE, the idle sweep, the
+// disconnect grace): forget its step numbers and queued frames, let go of the
+// debugger holds, and tell the server to delete the frames. The server also
+// deletes on its own triggers; this is the prompt path.
+function _stepTrailRelease(clientId, reason) {
+  if (!clientId || !_stepSeq) return;
+  _stepSeq.drop(clientId);
+  _stepQueue.dropClient(clientId);
+  _stepSaveSeq();
+  const held = _stepTabs.get(clientId);
+  _stepTabs.delete(clientId);
+  for (const tabId of held || []) {
+    _releaseDebugger(tabId, `steps:${clientId}`);
+    detachDebuggerSafe(tabId).catch(() => {});
+  }
+  try {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "STEPS_DROP", clientId, reason: String(reason || "") }));
+    }
+  } catch (_) {}
+}
+
+function _stepHasState() {
+  return !!(_stepSeq?.clients().length || _stepTabs.size);
+}
+
+function _stepTrailDropAll(reason) {
+  for (const id of new Set([...(_stepSeq?.clients() || []), ..._stepTabs.keys()])) _stepTrailRelease(id, reason);
+}
+
+// "Clear temp": forget everything on this side. The server side is flushed by
+// the caller.
+function _stepTrailClearLocal() {
+  _stepSeq?.clear();
+  _stepQueue?.clear();
+  for (const [clientId, held] of _stepTabs) {
+    for (const tabId of held) {
+      _releaseDebugger(tabId, `steps:${clientId}`);
+      detachDebuggerSafe(tabId).catch(() => {});
+    }
+  }
+  _stepTabs.clear();
+  _stepSaveSeq();
+}
+
+try {
+  globalThis.AutoDOMTabGroup?.onRelease?.(_stepTrailRelease);
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    _stepPending.delete(tabId);
+    _stepDisabledTabs.delete(tabId);
+    for (const held of _stepTabs.values()) held.delete(tabId);
+  });
+  // The user cancelled Chrome's "started debugging" bar: respect it, stop
+  // capturing that tab rather than re-attaching on the next action.
+  chrome.debugger?.onDetach?.addListener((source, reason) => {
+    if (source?.tabId != null && reason === "canceled_by_user") _stepDisabledTabs.add(source.tabId);
+  });
+} catch (_) {}
 
 // Tools whose requests a HAR recording credits to them (entry._autodom.step).
 const _HAR_ACTION_TOOLS = new Set([

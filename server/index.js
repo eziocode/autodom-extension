@@ -97,6 +97,7 @@ import { checkScriptSyntax } from "./codemode/sandbox.js";
 import { createHmac, randomBytes, timingSafeEqual } from "crypto";
 import { writeArtifact, writeHarFiles } from "./har-export.js";
 import { buildTimingRecord, createTimingStats } from "./timing-stats.js";
+import { createStepTrail, STEP_LIMITS } from "./step-trail.js";
 import { buildChildEnv, resolveBinary, splitArgs } from "./cli-resolver.js";
 import {
   CLI_CATALOG,
@@ -602,6 +603,10 @@ const MY_CLIENT_ID = /^mcp_[a-f0-9]{16}$/.test(process.env.AUTODOM_CLIENT_ID || 
   ? process.env.AUTODOM_CLIENT_ID
   : "mcp_" + randomBytes(8).toString("hex");
 const WS_MAX_MESSAGE_BYTES = 32 * 1024 * 1024;
+// Step snapshots: a low-resolution screenshot per action, in a temp folder,
+// deleted when the session ends (finish_session, CLIENT_GONE, process exit,
+// idle TTL, "Clear temp"). See step-trail.js.
+const stepTrail = createStepTrail();
 const DEFAULT_CHROME_EXTENSION_ID = "kpjdffgogiajnkajnjneiboaincnaokf";
 
 function normalizeExtensionOrigin(originOrId) {
@@ -1067,6 +1072,7 @@ const TOOL_TIERS = new Map([
   ["schedule_list", "read"],
   ["webmcp_list_tools", "read"],
   ["audit_query", "read"],
+  ["step_trail", "read"],
   ["approval_rules", "read"],
 
   // Write tools — modify page state but are generally reversible
@@ -1229,6 +1235,10 @@ function sendToExtensionImmediate(messageObj) {
 // Best effort: if the extension is gone, its own disconnect grace and idle
 // sweep clean up.
 function notifyClientGone(clientId) {
+  // The session is over whether or not the extension is still listening.
+  try {
+    stepTrail.dropClient(clientId);
+  } catch (_) {}
   try {
     if (extensionSocket && extensionSocket.readyState === 1) {
       extensionSocket.send(JSON.stringify({ type: "CLIENT_GONE", clientId }));
@@ -4097,7 +4107,7 @@ function _handleClearToolLogs(socket) {
 // Flush never deletes saved workflow mirrors, never kills a process (pid
 // liveness is checked with signal 0) and never drops an in-flight chat
 // request.
-const SERVER_FLUSH_SCOPES = Object.freeze(["memory", "logs", "exports", "audit", "tmp"]);
+const SERVER_FLUSH_SCOPES = Object.freeze(["memory", "logs", "exports", "audit", "tmp", "steps"]);
 const AUDIT_KEEP_DAYS = 7;
 const PENDING_CHAT_TTL_MS = 120000; // matches the _routeViaIdeQueue expiry
 const _BRIDGE_LOCK_RE = /^autodom-bridge-(\d{2,5})\.json$/;
@@ -4191,6 +4201,7 @@ async function _collectServerUsage() {
     audit,
     logs: toolErrorLog + tmpLogs,
     locks,
+    steps: stepTrail.usage().bytes,
   };
   const bytes = Object.values(breakdown).reduce((a, b) => a + b, 0);
   return { bytes, breakdown, home };
@@ -4330,6 +4341,11 @@ async function _flushServerStorage(scopes, { now = Date.now() } = {}) {
       removed.push(l.file);
     }
     return { freedBytes: freed, files: removed.length, removed };
+  });
+
+  await run("steps", async () => {
+    const r = stepTrail.dropAll();
+    return { freedBytes: r.freedBytes, files: r.frames };
   });
 
   return { ok: Object.values(details).every((d) => d.ok), freedBytes, details };
@@ -4780,9 +4796,25 @@ async function _handleRunScript(socket, message) {
   } catch (_) {}
 }
 
+// A step snapshot from the extension (see step-trail.js for what is kept and
+// how). Only the extension socket may write; a bad frame is dropped, never fatal.
+function _handleStepFrame(socket, message) {
+  if (socket !== extensionSocket) return;
+  const r = stepTrail.write(message);
+  if (!r.ok) diagLog(`step frame rejected: ${r.error}`);
+}
+
+// The extension ended a session: delete its frames now.
+function _handleStepsDrop(socket, message) {
+  if (socket !== extensionSocket) return;
+  if (typeof message?.clientId === "string") stepTrail.dropClient(message.clientId);
+}
+
 const _WS_MESSAGE_HANDLERS = Object.freeze({
   RESTART_STALE: _handleRestartStale,
   WORKFLOW_MIRROR: _handleWorkflowMirror,
+  STEP_FRAME: _handleStepFrame,
+  STEPS_DROP: _handleStepsDrop,
   RUN_SCRIPT: _handleRunScript,
   PROXY_HELLO: _handleProxyHello,
   CLIENT_IDLE: _handleClientIdle,
@@ -4825,6 +4857,24 @@ function _processWsMessage(socket, message) {
 }
 
 process.on("exit", removeLockFileIfOwnedSync);
+
+// Step snapshots go when this process does: this client's own sessions only
+// (a proxy's frames are removed by its CLIENT_GONE or the idle TTL).
+process.on("exit", () => {
+  try {
+    stepTrail.dropWrittenSync((id) => id === MY_CLIENT_ID || id.startsWith(MY_CLIENT_ID + "_"));
+  } catch (_) {}
+});
+// A session that stopped without saying so (the IDE was killed, the extension
+// restarted) is removed once idle; leftovers of a crashed process go at start.
+try {
+  stepTrail.sweepIdle(STEP_LIMITS.staleStartupMs);
+} catch (_) {}
+setInterval(() => {
+  try {
+    stepTrail.sweepIdle();
+  } catch (_) {}
+}, 60_000).unref();
 
 // ─── Bridge: Send tool call to extension ─────────────────────
 
@@ -10669,8 +10719,16 @@ server.addTool({
     "Call when the task is done: closes tabs AutoDOM opened, removes the AutoDOM tab group, returns adopted user tabs to where they were, clears the pin. Idempotent. Also happens on IDE disconnect or inactivity.",
   parameters: z.object({}),
   execute: async () => {
-    const result = await callExtensionTool("__finish_session", {});
-    return stringifyToolResult(result);
+    try {
+      const result = await callExtensionTool("__finish_session", {});
+      return stringifyToolResult(result);
+    } finally {
+      // The session's step frames go with it, even if the extension did not answer.
+      try {
+        stepTrail.dropClient(MY_CLIENT_ID);
+        if (_chatClientUsed) stepTrail.dropClient(CHAT_CLIENT_ID);
+      } catch (_) {}
+    }
   },
 });
 
@@ -10696,6 +10754,7 @@ server.addTool({
       recentToolCalls: toolCallLog.slice(-10),
       timing: timingStats.summary({ top: 10, recent: 5 }),
       atk: { ...atkStats.summary({ top: 5 }), recall: recallStore.stats() },
+      stepTrail: { ...stepTrail.usage(), root: stepTrail.root },
       extension: null,
     };
     // Reach into the extension for its pin map + service-worker state.
@@ -10747,7 +10806,13 @@ server.addTool({
     reset: z.boolean().optional().describe("Clear the counters after reading"),
   }),
   execute: async ({ reset }) => {
-    const text = atkStats.format();
+    // Image tokens never pass through ATK, so say what the step trail holds.
+    const steps = stepTrail.list(MY_CLIENT_ID);
+    const stepLine = steps.length
+      ? `\nstep trail: ${steps.length} frame${steps.length === 1 ? "" : "s"}, ${_kb(steps.reduce((a, r) => a + (r.bytes || 0), 0))} on disk; ` +
+        "frames cost image tokens only when read with step_trail get (about width*height/750 each)."
+      : "";
+    const text = atkStats.format() + stepLine;
     if (reset) atkStats.reset();
     return text;
   },
@@ -11702,6 +11767,79 @@ server.addTool({
     limit: z.coerce.number().optional().default(50),
   }),
   execute: async (params) => stringifyToolResult(await queryAudit(params)),
+});
+
+// What an agent sees of its own session, a step at a time. Frames are small
+// (about 480px) and temporary; see step-trail.js.
+const _kb = (n) => `${Math.max(1, Math.round(n / 1024))} KB`;
+const _clock = (ts) => (Number.isFinite(ts) ? new Date(ts).toISOString().slice(11, 19) : "--:--:--");
+
+function stepTrailList(rows) {
+  if (!rows.length) {
+    return "No step frames for this session. Either no action has run yet, step snapshots are off (extension settings, Step snapshots), or the session's frames were already deleted.";
+  }
+  const lines = rows.map(
+    (r) =>
+      `#${r.n} ${_clock(r.ts)} ${r.tool}${r.target ? " " + r.target : ""} ${r.ok ? "ok" : "FAILED"} ${r.url || ""}` +
+      `${r.w ? ` (${r.w}x${r.h}, ${_kb(r.bytes)})` : ""}`,
+  );
+  return `${rows.length} step frame${rows.length === 1 ? "" : "s"} (#${rows[0].n}..#${rows.at(-1).n}). step_trail {action:"get", n} returns one as an image.\n${lines.join("\n")}`;
+}
+
+function stepTrailGet(params) {
+  const GET_MAX = 6;
+  let rows;
+  if (Number.isInteger(params.n)) {
+    rows = stepTrail.list(MY_CLIENT_ID, { from: params.n, to: params.n });
+  } else if (Number.isInteger(params.from) || Number.isInteger(params.to)) {
+    rows = stepTrail.list(MY_CLIENT_ID, { from: params.from, to: params.to });
+  } else {
+    rows = stepTrail.list(MY_CLIENT_ID, { last: Math.min(GET_MAX, params.last ?? 1) });
+  }
+  if (!rows.length) return Number.isInteger(params.n) ? `No frame for step #${params.n}. step_trail {action:"list"} shows what is kept.` : stepTrailList([]);
+  const trimmed = rows.length > GET_MAX;
+  if (trimmed) rows = rows.slice(-GET_MAX);
+  const content = [];
+  let tokens = 0;
+  for (const r of rows) {
+    const frame = stepTrail.read(MY_CLIENT_ID, r.n);
+    if (!frame) continue;
+    content.push({ type: "text", text: `#${r.n} ${_clock(r.ts)} ${r.tool}${r.target ? " " + r.target : ""} ${r.ok ? "ok" : "FAILED"} ${r.url || ""}` });
+    content.push({ type: "image", data: frame.data.toString("base64"), mimeType: frame.mime });
+    tokens += r.w && r.h ? Math.ceil((r.w * r.h) / 750) : 0;
+  }
+  if (!content.length) return stepTrailList([]);
+  content.push({
+    type: "text",
+    text: `${content.length / 2} frame${content.length === 2 ? "" : "s"}, about ${tokens} image tokens${trimmed ? `; showing the newest ${GET_MAX} of the range` : ""}.`,
+  });
+  return { content };
+}
+
+server.addTool({
+  name: "step_trail",
+  description:
+    "The small screenshot AutoDOM took after each action of this session (an action result's `step: n` says which). " +
+    "list = what ran, step by step (tool, target, ok, url); get = frames as low-res images (n, from..to, or last N up to 6, default the latest); " +
+    "clear = delete this session's frames. Use it to check what a click actually did, or to see where a flow went wrong. " +
+    "Frames are temporary: finish_session, the end of the session, and the extension's Clear temp delete them; turn capture off in the extension (Step snapshots).",
+  parameters: z.object({
+    action: z.enum(["list", "get", "clear"]).optional().describe("Default list"),
+    n: z.number().int().min(0).optional().describe("get: this step number"),
+    from: z.number().int().min(0).optional().describe("get/list: first step of a range"),
+    to: z.number().int().min(0).optional().describe("get/list: last step of a range"),
+    last: z.number().int().min(1).max(200).optional().describe("list: the newest N steps (default 30). get: the newest N frames (max 6, default 1)"),
+  }),
+  execute: async (params) => {
+    const action = params.action || "list";
+    if (action === "clear") {
+      const r = stepTrail.dropClient(MY_CLIENT_ID);
+      return `Deleted ${r.frames} step frame${r.frames === 1 ? "" : "s"} (${_kb(r.freedBytes)}).`;
+    }
+    if (action === "get") return stepTrailGet(params);
+    const hasRange = Number.isInteger(params.from) || Number.isInteger(params.to);
+    return stepTrailList(stepTrail.list(MY_CLIENT_ID, hasRange ? { from: params.from, to: params.to } : { last: params.last ?? 30 }));
+  },
 });
 
 server.addTool({

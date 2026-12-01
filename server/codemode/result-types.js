@@ -106,7 +106,8 @@ export const RESULT_TYPES = {
 // e2e test fails on any tool left in "other".
 export const AREAS = [
   ["observe", ["take_snapshot", "get_dom_state", "query_elements", "deep_query", "extract_text", "extract_data", "get_html",
-    "get_page_info", "take_screenshot", "get_bounding_box", "get_computed_style", "check_element_state", "verify_artifact_counts"]],
+    "get_page_info", "take_screenshot", "get_bounding_box", "get_computed_style", "check_element_state", "verify_artifact_counts",
+    "step_trail"]],
   ["act", ["click", "type_text", "fill_form", "select_option", "hover", "press_key", "scroll", "drag_and_drop", "double_click",
     "right_click", "middle_click", "force_click", "click_at_coordinates", "key_down", "key_up", "click_by_index",
     "type_by_index", "upload_file", "set_attribute"]],
