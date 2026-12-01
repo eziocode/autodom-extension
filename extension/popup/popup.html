@@ -935,6 +935,45 @@
                     </section>
                     <section class="panel">
                         <div class="panel-header">
+                            <span class="section-label">Step snapshots</span>
+                        </div>
+                        <div class="field-stack">
+                            <label class="chat-toggle-row" for="featStepCapture">
+                                <span class="chat-toggle-info">
+                                    <span class="chat-toggle-title">Screenshot after every action</span>
+                                    <span class="chat-toggle-desc">Keeps a small screenshot of each step an AI session takes, so the agent can check what an action did. Deleted when the session ends. Chrome shows its "started debugging" bar on captured tabs.</span>
+                                </span>
+                                <select id="featStepCapture" class="config-input feature-control">
+                                    <option value="owned">AutoDOM tabs</option>
+                                    <option value="all">All tabs</option>
+                                    <option value="off">Off</option>
+                                </select>
+                            </label>
+                            <label class="chat-toggle-row" for="featStepCaptureWidth">
+                                <span class="chat-toggle-info">
+                                    <span class="chat-toggle-title">Snapshot size</span>
+                                    <span class="chat-toggle-desc">Longest edge in pixels (240–960). Smaller frames cost the agent fewer image tokens.</span>
+                                </span>
+                                <input type="number" id="featStepCaptureWidth" class="config-input feature-control feature-number" min="240" max="960" step="40" inputmode="numeric" />
+                            </label>
+                            <label class="chat-toggle-row" for="featStepCaptureQuality">
+                                <span class="chat-toggle-info">
+                                    <span class="chat-toggle-title">Snapshot quality</span>
+                                    <span class="chat-toggle-desc">JPEG quality (20–80).</span>
+                                </span>
+                                <input type="number" id="featStepCaptureQuality" class="config-input feature-control feature-number" min="20" max="80" step="5" inputmode="numeric" />
+                            </label>
+                            <label class="chat-toggle-row" for="featStepCaptureMax">
+                                <span class="chat-toggle-info">
+                                    <span class="chat-toggle-title">Snapshots kept per session</span>
+                                    <span class="chat-toggle-desc">The oldest are dropped first (10–500).</span>
+                                </span>
+                                <input type="number" id="featStepCaptureMax" class="config-input feature-control feature-number" min="10" max="500" step="10" inputmode="numeric" />
+                            </label>
+                        </div>
+                    </section>
+                    <section class="panel">
+                        <div class="panel-header">
                             <span class="section-label">Storage &amp; cache</span>
                             <div class="log-toolbar">
                                 <button type="button" class="text-btn" id="storageRefreshBtn">Refresh</button>
@@ -990,6 +1029,13 @@
                                 </div>
                                 <div class="storage-action-row">
                                     <span class="storage-action-info">
+                                        <span class="chat-toggle-title">Step snapshots <span class="storage-usage-value" id="storageTempBytes"></span></span>
+                                        <span class="chat-toggle-desc">Temporary screenshots of AI sessions. Removed automatically when a session ends; this clears them now.</span>
+                                    </span>
+                                    <button type="button" class="text-btn storage-clear-btn" data-scopes="temp">Clear</button>
+                                </div>
+                                <div class="storage-action-row">
+                                    <span class="storage-action-info">
                                         <span class="chat-toggle-title">Flush server</span>
                                         <span class="chat-toggle-desc">Server tool-call log, error log, exports and old audit files.</span>
                                     </span>
@@ -1000,7 +1046,7 @@
                                         <span class="chat-toggle-title">Clear all caches</span>
                                         <span class="chat-toggle-desc">Keeps saved workflows, schedules, settings and API keys.</span>
                                     </span>
-                                    <button type="button" class="text-btn storage-clear-btn" data-scopes="runs,audit,logs,cache,drafts,server">Clear all</button>
+                                    <button type="button" class="text-btn storage-clear-btn" data-scopes="runs,audit,logs,cache,drafts,temp,server">Clear all</button>
                                 </div>
                             </div>
                             <p class="storage-result" id="storageResult" role="status" aria-live="polite"></p>

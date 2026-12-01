@@ -14616,8 +14616,12 @@ async function _runBridgeFix() {
 // AUTODOM_STORAGE_USAGE → { ok, local: { totalBytes, groups: { runs,
 //   workflows, audit, logs, chat, other }, areas: { local, session } },
 //   server: { ok, bytes, breakdown } | null }
-// AUTODOM_CLEAR_STORAGE { scopes: [runs|audit|logs|cache|drafts|server] }
+// AUTODOM_CLEAR_STORAGE { scopes: [runs|audit|logs|cache|drafts|temp|server] }
 //   → { ok, freedBytes, results: { [scope]: { ok, error? } } }
+// "temp" is the step snapshots (a small screenshot per action, see
+// _withStepCapture): this side's numbering and queue, plus the frames on the
+// server. "server" leaves them alone, so flushing logs never deletes the
+// frames of a session that is still running.
 // Saved workflows, schedules, shortcuts, settings, API keys, approval rules
 // and site permissions are never removed by any scope; the active workflow
 // recording (autodom.wf.recording) is left alone too.
@@ -14628,7 +14632,9 @@ const _STORAGE_GROUP_KEYS = Object.freeze({
   audit: ["autodomAuditLog"],
   logs: [ACTIVITY_LOG_KEY],
 });
-const STORAGE_CLEAR_SCOPES = ["runs", "audit", "logs", "cache", "drafts", "server"];
+const STORAGE_CLEAR_SCOPES = ["runs", "audit", "logs", "cache", "drafts", "temp", "server"];
+// What "Flush server" asks the server for: everything except step frames.
+const SERVER_FLUSH_STORAGE_SCOPES = Object.freeze(["memory", "logs", "exports", "audit", "tmp"]);
 const SERVER_USAGE_TIMEOUT_MS = 1500;
 const SERVER_FLUSH_TIMEOUT_MS = 8000;
 const _serverStorageWaiters = new Map(); // id → resolve
@@ -14857,13 +14863,30 @@ const _STORAGE_CLEAR_HANDLERS = Object.freeze({
   },
   async server() {
     if (!ws || ws.readyState !== WebSocket.OPEN) throw new Error("server not connected");
-    const msg = await _serverStorageRequest({ type: "SERVER_FLUSH" }, SERVER_FLUSH_TIMEOUT_MS);
+    const msg = await _serverStorageRequest(
+      { type: "SERVER_FLUSH", scopes: [...SERVER_FLUSH_STORAGE_SCOPES] },
+      SERVER_FLUSH_TIMEOUT_MS,
+    );
     if (!msg) throw new Error("no reply from server");
     return {
       ok: msg.ok !== false,
       freedBytes: Math.max(0, Number(msg.freedBytes) || 0),
       details: msg.details || {},
       ...(msg.ok === false ? { error: String(msg.error || "server flush failed") } : {}),
+    };
+  },
+  // Step snapshots: forget this side's numbering/queue and release the debugger
+  // holds, then have the server delete every session's frames.
+  async temp() {
+    _stepTrailClearLocal();
+    if (!ws || ws.readyState !== WebSocket.OPEN) throw new Error("server not connected");
+    const msg = await _serverStorageRequest({ type: "SERVER_FLUSH", scopes: ["steps"] }, SERVER_FLUSH_TIMEOUT_MS);
+    if (!msg) throw new Error("no reply from server");
+    return {
+      ok: msg.ok !== false,
+      freedBytes: Math.max(0, Number(msg.freedBytes) || 0),
+      details: msg.details || {},
+      ...(msg.ok === false ? { error: String(msg.error || "could not clear step snapshots") } : {}),
     };
   },
 });
@@ -14882,7 +14905,8 @@ async function _clearStorage(scopes) {
     try {
       const out = (await _STORAGE_CLEAR_HANDLERS[scope]()) || {};
       results[scope] = { ok: true, ...out };
-      if (scope === "server") serverFreed = out.freedBytes || 0;
+      // Both flush the server; their freed bytes add up.
+      if (scope === "server" || scope === "temp") serverFreed += out.freedBytes || 0;
     } catch (err) {
       results[scope] = { ok: false, error: err?.message || String(err) };
     }

@@ -312,6 +312,114 @@ test("server scope fails cleanly when no bridge is connected", async () => {
   assert.equal(res.results.cache.ok, true, "other scopes still run");
 });
 
+// ── Clear temp: step snapshots ─────────────────────────────
+
+const flushReply = (sw, freedBytes, extra = {}) => (msg) => {
+  if (msg.type === "SERVER_FLUSH") {
+    setTimeout(() => sw.run(`_onWsConn_SERVER_FLUSH_RESULT(${JSON.stringify({
+      type: "SERVER_FLUSH_RESULT", id: msg.id, ok: true, freedBytes, details: { steps: { ok: true, freedBytes, files: 3 } }, ...extra,
+    })})`), 5);
+  }
+};
+
+test("temp scope forgets this side's step state and asks the server to flush only the steps", async () => {
+  const sw = await loadSw();
+  sw.run("_stepSeq.next('c1'); _stepSeq.next('c1'); _stepQueue.push({ clientId: 'c1', n: 1 }); _stepTabs.set('c1', new Set([7]))");
+  assert.equal(sw.run("_stepSeq.peek('c1')"), 2);
+  const frames = [];
+  sw.ws.onSend = (msg) => {
+    if (msg.type === "SERVER_FLUSH") frames.push(msg);
+    flushReply(sw, 7000)(msg);
+  };
+  const res = await sw.send({ type: "AUTODOM_CLEAR_STORAGE", scopes: ["temp"] });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.results.temp.ok, true);
+  assert.equal(res.freedBytes, 7000, "reports what the server freed");
+  assert.deepEqual(JSON.parse(JSON.stringify(frames[0].scopes)), ["steps"], "nothing but step frames");
+  assert.equal(sw.run("_stepSeq.peek('c1')"), 0, "step numbers forgotten");
+  assert.equal(sw.run("_stepQueue.length"), 0, "unsent frames dropped");
+  assert.equal(sw.run("_stepTabs.size"), 0, "debugger holds released");
+});
+
+test("temp scope still clears this side when no bridge is connected, and says the server was not reached", async () => {
+  const sw = await loadSw({ connected: false });
+  sw.run("_stepSeq.next('c1'); _stepQueue.push({ clientId: 'c1', n: 1 })");
+  const res = await sw.send({ type: "AUTODOM_CLEAR_STORAGE", scopes: ["temp"] });
+  assert.equal(res.ok, false);
+  assert.match(res.results.temp.error, /not connected/);
+  assert.equal(sw.run("_stepSeq.peek('c1')"), 0);
+  assert.equal(sw.run("_stepQueue.length"), 0);
+});
+
+test("a server that does not answer is an error, not a hang", async () => {
+  const sw = await loadSw();
+  sw.ws.onSend = () => {};
+  const started = Date.now();
+  const res = await sw.send({ type: "AUTODOM_CLEAR_STORAGE", scopes: ["temp"] });
+  assert.equal(res.results.temp.ok, false);
+  assert.match(res.results.temp.error, /no reply/);
+  assert.ok(Date.now() - started < 12000);
+});
+
+test("server scope asks for explicit scopes, so flushing logs never deletes a live session's frames", async () => {
+  const sw = await loadSw();
+  const frames = [];
+  sw.ws.onSend = (msg) => {
+    if (msg.type === "SERVER_FLUSH") frames.push(msg);
+    flushReply(sw, 100)(msg);
+  };
+  await sw.send({ type: "AUTODOM_CLEAR_STORAGE", scopes: ["server"] });
+  const scopes = JSON.parse(JSON.stringify(frames[0].scopes));
+  assert.deepEqual(scopes, ["memory", "logs", "exports", "audit", "tmp"]);
+  assert.equal(scopes.includes("steps"), false);
+});
+
+test("server and temp together add up what each freed", async () => {
+  const sw = await loadSw();
+  sw.ws.onSend = (msg) => {
+    if (msg.type !== "SERVER_FLUSH") return;
+    flushReply(sw, msg.scopes.includes("steps") ? 3000 : 2000)(msg);
+  };
+  const res = await sw.send({ type: "AUTODOM_CLEAR_STORAGE", scopes: ["server", "temp"] });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.freedBytes, 5000, "the second scope must not overwrite the first");
+});
+
+test("the popup's Step snapshots controls match the flags, and Clear all includes temp", () => {
+  const html = readFileSync(resolve(here, "../extension/popup/popup.html"), "utf8");
+  const js = readFileSync(resolve(here, "../extension/popup/popup.js"), "utf8");
+  const flags = readFileSync(resolve(bgDir, "feature-flags.js"), "utf8");
+  // Each control is wired to its flag in FIELDS, and exists in the markup with the right type and range.
+  const wired = {
+    featStepCapture: ["stepCapture", "select"],
+    featStepCaptureWidth: ["stepCaptureWidth", "number"],
+    featStepCaptureQuality: ["stepCaptureQuality", "number"],
+    featStepCaptureMax: ["stepCaptureMax", "number"],
+  };
+  for (const [id, [flag, kind]] of Object.entries(wired)) {
+    assert.match(js, new RegExp(`${id}: \\["${flag}", "${kind}"\\]`), `${id} is wired to ${flag}`);
+    assert.match(html, new RegExp(`id="${id}"`), `${id} is in the markup`);
+    assert.match(flags, new RegExp(`\\b${flag}\\b`), `${flag} is a feature flag`);
+  }
+  for (const id of ["featStepCaptureWidth", "featStepCaptureQuality", "featStepCaptureMax"]) {
+    const input = new RegExp(`<input type="number" id="${id}"[^>]*min="(\\d+)" max="(\\d+)"`).exec(html);
+    assert.ok(input, `${id} has a range`);
+  }
+  const range = (id) => new RegExp(`id="${id}"[^>]*min="(\\d+)" max="(\\d+)"`).exec(html).slice(1).map(Number);
+  assert.deepEqual(range("featStepCaptureWidth"), [240, 960], "markup range matches RANGES");
+  assert.deepEqual(range("featStepCaptureQuality"), [20, 80]);
+  assert.deepEqual(range("featStepCaptureMax"), [10, 500]);
+  assert.match(html, /<option value="owned">[^<]*<\/option>\s*<option value="all">[^<]*<\/option>\s*<option value="off">/, "stepCapture options match ENUMS");
+  // The Clear temp row, its usage readout, and Clear all.
+  assert.match(html, /data-scopes="temp">Clear<\/button>/, "Step snapshots has a Clear button");
+  assert.match(html, /id="storageTempBytes"/);
+  const all = /data-scopes="([^"]+)">Clear all<\/button>/.exec(html);
+  assert.ok(all && all[1].split(",").includes("temp"), `Clear all includes temp: ${all && all[1]}`);
+  assert.ok(all[1].split(",").every((x) => /^(runs|audit|logs|cache|drafts|temp|server)$/.test(x)), "and only known scopes");
+  assert.match(js, /temp: "step snapshots"/, "the result message names it");
+  assert.match(js, /server\.breakdown\?\.steps/, "usage shows the step snapshot bytes");
+});
+
 test("no valid scopes is an error, nothing is touched", async () => {
   const sw = await loadSw();
   seed(sw);

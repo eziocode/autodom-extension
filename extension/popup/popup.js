@@ -2181,6 +2181,10 @@ function initFeaturesTab() {
     featPerfMode: ["perfMode", "select"],
     featToolLanes: ["toolLanes", "bool"],
     featDialogWatch: ["dialogWatch", "select"],
+    featStepCapture: ["stepCapture", "select"],
+    featStepCaptureWidth: ["stepCaptureWidth", "number"],
+    featStepCaptureQuality: ["stepCaptureQuality", "number"],
+    featStepCaptureMax: ["stepCaptureMax", "number"],
     featCompactSnapshotsDefault: ["compactSnapshotsDefault", "bool"],
     featWebmcp: ["webmcp", "bool"],
   };
@@ -2270,8 +2274,10 @@ function initStorageSection() {
     logs: "logs",
     cache: "cache",
     drafts: "drafts",
+    temp: "step snapshots",
     server: "server",
   };
+  const tempEl = document.getElementById("storageTempBytes");
 
   let usageSeq = 0;
   async function refreshUsage() {
@@ -2300,6 +2306,11 @@ function initStorageSection() {
       }
     }
     const server = res && res.ok !== false ? res.server : null;
+    // Step snapshots live in the server's temp folder, counted in its usage.
+    if (tempEl) {
+      const steps = server && server.ok ? Number(server.breakdown?.steps) : NaN;
+      tempEl.textContent = Number.isFinite(steps) ? `· ${formatStorageBytes(steps)}` : "";
+    }
     if (server && server.ok && Number.isFinite(Number(server.bytes))) {
       serverEl.textContent = formatStorageBytes(server.bytes);
     } else {
