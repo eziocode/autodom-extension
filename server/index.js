@@ -10303,17 +10303,27 @@ server.addTool({
 server.addTool({
   name: "hover",
   description:
-    "Hover over an element to trigger hover effects, tooltips, or dropdowns.",
+    "Hover to trigger hover effects, tooltips or dropdowns. By element (selector or @eN ref) or at x/y. " +
+    "Uses a real pointer over the DevTools protocol when the tab has a debugger session (real :hover, mouseenter/leave, " +
+    "hover-intent), resolving to the visible element on top; a covered target is an error. trusted:false forces synthetic events. " +
+    "Result says whether the target is now :hover.",
   parameters: z.object({
     ...CONTEXT_TARGET,
     observe: OBSERVE_PARAM,
+    snapshot: SNAPSHOT_AFTER_PARAM,
     ref: z.string().optional().describe('Snapshot ref, e.g. "@e12"'),
     selector: z.string().optional().describe("CSS selector of the element to hover"),
+    x: z.number().optional().describe('Hover at this x (viewport px, or screenshot px with from:"screenshot")'),
+    y: z.number().optional().describe("Hover at this y"),
+    from: z.enum(["viewport", "screenshot"]).optional().describe("What x/y refer to (default viewport)"),
+    trusted: z.boolean().optional().describe("true = real pointer (needs the debugger), false = synthetic events. Default: real when a debugger session is attached"),
+    holdMs: z.number().min(0).max(5000).optional().describe("Dwell on the target for hover-intent menus (default 50)"),
+    waitStable: z
+      .union([z.boolean(), z.number()])
+      .optional()
+      .describe("Wait for a sliding element to stop before hovering: false = skip, number = max ms (default 500)"),
   }),
-  execute: async (params) => {
-    const result = await callExtensionTool("hover", params);
-    return stringifyToolResult(result);
-  },
+  execute: async (params) => _actionWithSnapshot("hover", params),
 });
 
 // 9. Press key
@@ -12374,6 +12384,7 @@ server.addTool({
     "it is the default when the tab already has a debugger session.",
   parameters: z.object({
     observe: OBSERVE_PARAM,
+    snapshot: SNAPSHOT_AFTER_PARAM,
     x: z.number().describe("Viewport X coordinate (pixels from left)"),
     y: z.number().describe("Viewport Y coordinate (pixels from top)"),
     button: z
@@ -12389,10 +12400,7 @@ server.addTool({
     from: z.enum(["viewport", "screenshot"]).optional().describe("What x/y refer to (default viewport)"),
     trusted: z.boolean().optional().describe("Real input events over the DevTools protocol (shows Chrome's debugging bar)"),
   }),
-  execute: async (params) => {
-    const result = await callExtensionTool("click_at_coordinates", params);
-    return stringifyToolResult(result);
-  },
+  execute: async (params) => _actionWithSnapshot("click_at_coordinates", params),
 });
 
 server.addTool({
@@ -12436,10 +12444,20 @@ server.addTool({
 server.addTool({
   name: "get_bounding_box",
   description:
-    "Return the viewport position and size of an element: x, y, width, height, top, right, bottom, left. " +
-    "Use before click_at_coordinates to derive pixel targets, or for layout assertions.",
+    "Return the viewport position and size of an element: x, y, width, height, top, right, bottom, left, plus center, " +
+    "pageRect, scroll, dpr, visible, inViewport and hit (is something covering it). Takes a selector or @eN ref, frame and shadow scoped. " +
+    "An element still sliding in is re-measured until it settles. " +
+    "Use before click_at_coordinates / drag_and_drop to derive pixel targets, or for layout assertions.",
   parameters: z.object({
-    selector: z.string().describe("CSS selector"),
+    ...CONTEXT_TARGET,
+    selector: z.string().optional().describe('CSS selector, or "@e12" ref'),
+    ref: z.string().optional().describe('Snapshot ref, e.g. "@e12"'),
+    waitStable: z
+      .union([z.boolean(), z.number()])
+      .optional()
+      .describe("Wait for an animating element to stop: false = measure now, number = max ms (default 500)"),
+    hitTest: z.boolean().optional().describe("Report whether another element covers it (default true)"),
+    scrollIntoView: z.boolean().optional().describe("Scroll it into view first if it is offscreen (default false)"),
   }),
   execute: async (params) => {
     const result = await callExtensionTool("get_bounding_box", params);

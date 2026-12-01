@@ -366,3 +366,215 @@ test("quick mode no longer sends x/y to tools that only read selectors", () => {
   assert.match(swSrc, /executeAgentTool\("click_at_coordinates", \{ x: qcmd\.x, y: qcmd\.y \}/);
   assert.match(swSrc, /executeAgentTool\("drag_and_drop", \{ sourceX: qcmd\.x1/);
 });
+
+// ── hover ──────────────────────────────────────────────────────────────
+
+const hoverScripts = (over = {}) => ({
+  ...scripted(),
+  _pageHoverReport: ([s]) => ({ ok: true, hovered: true, ...(s?.pointer ? { _autodomPointer: s.pointer } : {}) }),
+  _pageWfRunAction: () => ({ ok: true, via: "document", tag: "BUTTON" }),
+  _pageDragResolve: () => resolved(400, 220, { id: "menu-btn", tag: "BUTTON" }),
+  ...over,
+});
+const HOVER = { observe: false, holdMs: 0 };
+
+test("hover: without a debugger session it stays synthetic (workflow lib)", async () => {
+  const sw = await ready({ scripts: hoverScripts() });
+  const { result } = await sw.tool("hover", { selector: "#menu-btn", ...HOVER });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.equal(result.trusted, undefined);
+  assert.equal(inputs(sw).length, 0);
+  assert.ok(sw.calls.some((c) => c.name === "_pageWfRunAction"));
+});
+
+test("hover: with a debugger session attached it moves a real pointer onto the element", async () => {
+  const sw = await ready({ scripts: hoverScripts() });
+  sw.run("_debuggerAttached.add(1)");
+  const { result } = await sw.tool("hover", { selector: "#menu-btn", ...HOVER });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.equal(result.path, "cdp-mouse");
+  assert.equal(result.trusted, true);
+  assert.equal(result.hovered, true, "reports whether the element is :hover now");
+  const m = mouse(sw);
+  assert.equal(m.length, 2);
+  for (const e of m) {
+    assert.equal(e.type, "mouseMoved");
+    assert.equal(e.buttons, 0, "a hover moves with no button down");
+  }
+  assert.deepEqual({ x: m[1].x, y: m[1].y }, { x: 400, y: 220 });
+  assert.equal(m[0].x, 392, "arrives from 8px away so the target sees mouseenter");
+  assert.equal(sw.calls.some((c) => c.name === "_pageWfRunAction"), false, "no synthetic events");
+});
+
+test("hover: trusted:true forces the real pointer, trusted:false forces synthetic", async () => {
+  const sw = await ready({ scripts: hoverScripts() });
+  let { result } = await sw.tool("hover", { selector: "#a", trusted: true, ...HOVER });
+  assert.equal(result.path, "cdp-mouse", JSON.stringify(result));
+  sw.run("_debuggerAttached.add(1)");
+  sw.cdp.length = 0;
+  ({ result } = await sw.tool("hover", { selector: "#a", trusted: false, ...HOVER }));
+  assert.equal(result.success, true);
+  assert.equal(inputs(sw).length, 0);
+});
+
+test("hover: a covered target is an error, never a hover on the overlay", async () => {
+  const sw = await ready({
+    scripts: hoverScripts({
+      _pageDragResolve: () => ({ ok: false, code: "OCCLUDED", error: "OCCLUDED: #btn is covered by DIV#backdrop, so a real pointer would hit that instead", occludedBy: { tag: "DIV", id: "backdrop" } }),
+    }),
+  });
+  const { result } = await sw.tool("hover", { selector: "#btn", trusted: true, ...HOVER });
+  assert.match(result.error, /^OCCLUDED: /);
+  assert.deepEqual(plain(result.occludedBy), { tag: "DIV", id: "backdrop" });
+  assert.equal(inputs(sw).length, 0);
+});
+
+test("hover: a target the top document does not have falls back to the context search (frames, shadow)", async () => {
+  const sw = await ready({
+    scripts: hoverScripts({ _pageDragResolve: () => ({ ok: false, code: "NOT_FOUND", error: "NOT_FOUND: no visible element for #in-frame" }) }),
+  });
+  sw.run("_debuggerAttached.add(1)");
+  const { result } = await sw.tool("hover", { selector: "#in-frame", ...HOVER });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.ok(sw.calls.some((c) => c.name === "_pageWfRunAction"), "synthetic path searched every context");
+  assert.equal(inputs(sw).length, 0);
+});
+
+test("hover: trusted:true with a missing target is an error, not a silent synthetic hover", async () => {
+  const sw = await ready({
+    scripts: hoverScripts({ _pageDragResolve: () => ({ ok: false, code: "NOT_FOUND", error: "NOT_FOUND: no visible element for #x" }) }),
+  });
+  const { result } = await sw.tool("hover", { selector: "#x", trusted: true, ...HOVER });
+  assert.match(result.error, /^NOT_FOUND: /);
+});
+
+test("hover: x/y needs a real pointer, and says so otherwise", async () => {
+  const sw = await ready({ scripts: hoverScripts({ _pageDragResolve: () => resolved(120, 60, { mode: "point", tag: "A" }) }) });
+  let { result } = await sw.tool("hover", { x: 120, y: 60, trusted: true, ...HOVER });
+  assert.equal(result.success, true, JSON.stringify(result));
+  const last = plain(mouse(sw).at(-1));
+  assert.deepEqual({ type: last.type, x: last.x, y: last.y, buttons: last.buttons }, { type: "mouseMoved", x: 120, y: 60, buttons: 0 });
+  ({ result } = await sw.tool("hover", { x: 120, y: 60, trusted: false, ...HOVER }));
+  assert.match(result.error, /needs a real pointer/);
+});
+
+test("hover: needs a target", async () => {
+  const sw = await ready({ scripts: hoverScripts() });
+  const { result } = await sw.tool("hover", { ...HOVER });
+  assert.match(result.error, /^NO_ENDPOINT: /);
+});
+
+test("hover: a >>> chain is a shadow-root path, and trusted debugger failure is explained", async () => {
+  const sw = await ready({ attachError: "Another debugger is already attached", scripts: hoverScripts() });
+  const { result } = await sw.tool("hover", { selector: "app-shell >>> menu-bar >>> button.save", trusted: true, ...HOVER });
+  assert.match(result.error, /Trusted hover unavailable/);
+  const spec = sw.calls.find((c) => c.name === "_pageDragResolve").args[0];
+  assert.equal(spec.selector, "button.save");
+  assert.deepEqual(plain(spec.hostPath), ["app-shell", "menu-bar"]);
+});
+
+test("hover: dwells holdMs on the target before reporting", async () => {
+  const sw = await ready({ scripts: hoverScripts() });
+  const t0 = Date.now();
+  await sw.tool("hover", { selector: "#a", trusted: true, observe: false, holdMs: 250 });
+  assert.ok(Date.now() - t0 >= 240, "waited for hover-intent");
+});
+
+// ── get_bounding_box ───────────────────────────────────────────────────
+
+const measuredEl = (extra = {}) => ({
+  ok: true,
+  mode: "element",
+  point: { x: 120, y: 85 },
+  rect: { x: 100, y: 80, width: 40, height: 10 },
+  tag: "DIV",
+  id: "t",
+  visible: true,
+  inViewport: true,
+  hit: { ok: true, tag: "DIV", id: "t" },
+  animating: false,
+  viewport: { w: 1000, h: 700, dpr: 2, scrollX: 5, scrollY: 300 },
+  frameOffset: { x: 0, y: 0 },
+  ...extra,
+});
+
+test("get_bounding_box: keeps the old keys and adds center, pageRect, scroll and hit", async () => {
+  const sw = await ready({ scripts: { _pageDragResolve: () => measuredEl() } });
+  const { result } = await sw.tool("get_bounding_box", { selector: "#t" });
+  for (const [k, v] of Object.entries({ x: 100, y: 80, width: 40, height: 10, top: 80, right: 140, bottom: 90, left: 100 })) assert.equal(result[k], v, k);
+  assert.deepEqual(plain(result.center), { x: 120, y: 85 });
+  assert.deepEqual(plain(result.pageRect), { x: 105, y: 380, width: 40, height: 10 });
+  assert.deepEqual(plain(result.scroll), { x: 5, y: 300 });
+  assert.equal(result.dpr, 2);
+  assert.deepEqual(plain(result.viewport), { w: 1000, h: 700 });
+  assert.equal(result.visible, true);
+  assert.equal(result.inViewport, true);
+  assert.deepEqual(plain(result.hit), { occluded: false, tag: "DIV", id: "t" });
+});
+
+test("get_bounding_box: measures, never refuses (measure + soft), and scrolls only on request", async () => {
+  const sw = await ready({ scripts: { _pageDragResolve: () => measuredEl() } });
+  await sw.tool("get_bounding_box", { selector: "#t" });
+  let spec = sw.calls.find((c) => c.name === "_pageDragResolve").args[0];
+  assert.equal(spec.measure, true);
+  assert.equal(spec.soft, true);
+  assert.equal(spec.allowScroll, false);
+  sw.calls.length = 0;
+  await sw.tool("get_bounding_box", { selector: "#t", scrollIntoView: true });
+  spec = sw.calls.find((c) => c.name === "_pageDragResolve").args[0];
+  assert.equal(spec.allowScroll, true);
+});
+
+test("get_bounding_box: says when something covers the element", async () => {
+  const sw = await ready({ scripts: { _pageDragResolve: () => measuredEl({ hit: { ok: false, occludedBy: { tag: "DIV", id: "backdrop" } } }) } });
+  const { result } = await sw.tool("get_bounding_box", { selector: "#t" });
+  assert.deepEqual(plain(result.hit), { occluded: true, occludedBy: { tag: "DIV", id: "backdrop" } });
+  const off = await sw.tool("get_bounding_box", { selector: "#t", hitTest: false });
+  assert.equal("hit" in off.result, false);
+});
+
+test("get_bounding_box: a hidden element still answers, flagged", async () => {
+  const sw = await ready({
+    scripts: { _pageDragResolve: () => measuredEl({ visible: false, inViewport: false, rect: { x: 0, y: 0, width: 0, height: 0 }, hit: { ok: false, hidden: true } }) },
+  });
+  const { result } = await sw.tool("get_bounding_box", { selector: "#ghost" });
+  assert.equal(result.visible, false);
+  assert.equal(result.inViewport, false);
+  assert.deepEqual(plain(result.hit), { occluded: null, reason: "hidden" });
+});
+
+test("get_bounding_box: re-measures an element that is still sliding in", async () => {
+  let reads = 0;
+  const sw = await ready({
+    scripts: {
+      _pageDragResolve: () => {
+        reads++;
+        return measuredEl({ rect: { x: 100, y: reads < 4 ? 200 - reads * 30 : 110, width: 40, height: 10 }, animating: reads < 5 });
+      },
+    },
+  });
+  const { result } = await sw.tool("get_bounding_box", { selector: "#dlg" });
+  assert.ok(reads >= 4, `re-measured (${reads})`);
+  assert.equal(result.y, 110);
+  reads = 0;
+  await sw.tool("get_bounding_box", { selector: "#dlg", waitStable: false });
+  assert.equal(reads, 1, "waitStable:false measures once");
+});
+
+test("get_bounding_box: refs, frames and a hint for cross-origin frames", async () => {
+  const sw = await ready({ scripts: { _pageDragResolve: () => measuredEl({ frameOffset: null }) } });
+  const { result } = await sw.tool("get_bounding_box", { ref: "@e5", frameId: 2 });
+  assert.equal(result.frameOffset, null);
+  assert.match(result.hint, /Cross-origin frame/);
+  const call = sw.calls.find((c) => c.name === "_pageDragResolve");
+  assert.equal(call.args[0].ref, "e5");
+  assert.deepEqual(plain(call.target), { tabId: 1, frameIds: [2] });
+});
+
+test("get_bounding_box: needs a selector or a ref, and reports a miss", async () => {
+  const sw = await ready({ scripts: { _pageDragResolve: () => ({ ok: false, code: "NOT_FOUND", error: "NOT_FOUND: no visible element for #nope" }) } });
+  let { result } = await sw.tool("get_bounding_box", {});
+  assert.match(result.error, /^NO_ENDPOINT: /);
+  ({ result } = await sw.tool("get_bounding_box", { selector: "#nope" }));
+  assert.match(result.error, /^NOT_FOUND: /);
+});

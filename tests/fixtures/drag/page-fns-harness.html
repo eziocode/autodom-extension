@@ -45,7 +45,7 @@
         }
         return swSrc.slice(start, i + 1);
       };
-      w.eval(["_pageDragResolve", "_pageDragArm", "_pageDragCollect", "_pageDragHtml5"].map(grab).join("\n"));
+      w.eval(["_pageDragResolve", "_pageDragArm", "_pageDragCollect", "_pageDragHtml5", "_pageHoverReport"].map(grab).join("\n"));
       const resolve = (spec) => w._pageDragResolve({ side: "source", ...spec });
       const state = () => w.__state();
 
@@ -75,6 +75,14 @@
       d.body.insertAdjacentHTML("beforeend", '<div id="ghost" style="display:none">x</div>');
       r = resolve({ selector: "#ghost" });
       check("a hidden element is not found", r.ok === false && r.code === "NOT_FOUND", r);
+      r = resolve({ selector: "#ghost", measure: true, side: "bbox" });
+      check("measure answers for a hidden element, flagged", r.ok && r.visible === false && r.inViewport === false && r.hit.hidden === true, r);
+      const fr = frame.getBoundingClientRect();
+      check(
+        "the frame offset is the iframe's position in the top page",
+        r.frameOffset && Math.abs(r.frameOffset.x - (fr.left + frame.clientLeft)) < 0.5 && Math.abs(r.frameOffset.y - (fr.top + frame.clientTop)) < 0.5,
+        { fo: r.frameOffset, left: fr.left, top: fr.top },
+      );
       r = resolve({ selector: "[" });
       check("a bad selector is an error, not a throw", r.ok === false && r.code === "BAD_SELECTOR", r);
 
@@ -138,12 +146,20 @@
       d.body.insertAdjacentHTML("beforeend", '<div id="far" style="position:absolute;left:20px;top:1500px;width:120px;height:30px;background:#fcc">far</div>');
       r = resolve({ selector: "#far" });
       check("an offscreen element is OFFSCREEN when scrolling is not allowed", r.ok === false && r.code === "OFFSCREEN", r);
+      r = resolve({ selector: "#far", measure: true, side: "bbox" });
+      check("measure answers for an offscreen element without scrolling", r.ok && r.visible === true && r.inViewport === false && r.rect.y > r.viewport.h && w.scrollY === 0, { r, y: w.scrollY });
       r = resolve({ selector: "#far", allowScroll: true });
       check("allowScroll brings it into view", r.ok && r.hit.ok && w.scrollY > 0, { r, y: w.scrollY });
       w.scrollTo(0, 0);
 
       r = resolve({ selector: "#bg-title" });
       check("with the popup closed the background handle resolves again", r.ok && r.id === "bg-title" && r.overlay === null, r);
+
+      // hover report: the element resolved as "hover" is not :hover (no real pointer here)
+      w._pageDragResolve({ side: "hover", selector: "#menu-btn" });
+      const hr = w._pageHoverReport({ pointer: { x: 1, y: 2, width: 0, height: 0 } });
+      check("the hover report says whether the element is :hover, and hands back the pointer", hr.ok && hr.hovered === false && hr._autodomPointer.x === 1, hr);
+      check("a report with nothing resolved is null, not a throw", w._pageHoverReport({}).hovered === null);
 
       w._pageDragResolve({ side: "source", selector: '#list li[data-k="A"]' });
       w._pageDragResolve({ side: "target", selector: '#list li[data-k="C"]' });

@@ -48,6 +48,11 @@ function loadGate() {
 test("classify maps known tools to the right tier", () => {
   const { Gate } = loadGate();
   assert.equal(Gate.classify("get_dom_state"), "safe-read");
+  // Pure measurements must not prompt the in-panel agent for approval.
+  assert.equal(Gate.classify("get_bounding_box"), "safe-read");
+  assert.equal(Gate.classify("get_computed_style"), "safe-read");
+  assert.notEqual(Gate.classify("drag_and_drop"), "safe-read");
+  assert.notEqual(Gate.classify("hover"), "safe-read");
   assert.equal(Gate.classify("extract_text"), "safe-read");
   assert.equal(Gate.classify("click"), "mutating");
   assert.equal(Gate.classify("type_text"), "mutating");

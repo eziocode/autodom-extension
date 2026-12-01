@@ -479,11 +479,19 @@
     },
     {
       name: "hover",
-      description: "Hover over an element by selector (triggers mouseenter).",
+      description:
+        "Hover over an element by selector or @eN ref, or at x/y. Uses a real pointer when a debugger session is attached " +
+        "(real :hover, mouseenter/leave, hover-intent); a covered target is an error. trusted:false forces synthetic events.",
       parameters: {
         type: "object",
-        properties: { ...contextTarget, selector: { type: "string" } },
-        required: ["selector"],
+        properties: {
+          ...contextTarget,
+          selector: { type: "string" },
+          x: { type: "number", description: "Viewport X, instead of a selector" },
+          y: { type: "number", description: "Viewport Y, instead of a selector" },
+          trusted: { type: "boolean", description: "true = real pointer, false = synthetic events" },
+          holdMs: { type: "number", description: "Dwell on the target (default 50)" },
+        },
       },
     },
     {
@@ -992,10 +1000,17 @@
     },
     {
       name: "get_bounding_box",
-      description: "Return the viewport position and size of an element: x, y, width, height, top, right, bottom, left. Use for coordinate-based interactions or layout assertions.",
+      description:
+        "Return the viewport position and size of an element: x, y, width, height, top, right, bottom, left, plus center, " +
+        "visible, inViewport and hit (is something covering it). Re-measures an element that is still sliding in. " +
+        "Use for coordinate-based interactions or layout assertions.",
       parameters: {
         type: "object",
-        properties: { selector: { type: "string" } },
+        properties: {
+          ...contextTarget,
+          selector: { type: "string", description: 'CSS selector or "@e12" ref' },
+          waitStable: { type: "boolean", description: "Wait for an animating element to settle (default true)" },
+        },
         required: ["selector"],
       },
     },

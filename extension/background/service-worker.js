@@ -9435,12 +9435,118 @@ async function toolFillForm(params, ctx) {
 }
 
 // 8. Hover
-async function toolHover(params, ctx) {
+//
+// Trusted by default when a debugger session is attached: the pointer really
+// moves over whatever is on top, so CSS :hover, mouseenter/mouseleave on the
+// previous element, tooltips and hover-intent timers all behave as for a
+// person. The target is resolved the way drag_and_drop resolves its source
+// (visible, hit-tested, topmost popup first) and a covered target is an error
+// instead of a hover on the overlay. Synthetic events remain for
+// trusted:false, Firefox, and targets only the context search can find.
+async function _hoverSynthetic(params, ctx) {
   const ref = _refParam(params);
   if (ref) return _actByRef(ref, { action: "hover" }, ctx, params);
   const res = await _actOnTarget(ctx, { selector: params?.selector }, { action: "hover" }, params);
   if (res.error) return res;
   return { success: true, tag: res.tag, ..._foundIn(res) };
+}
+
+// Whether the element the pointer landed on is actually :hover now.
+function _pageHoverReport(spec) {
+  const els = globalThis.__autodomDragEls || {};
+  const el = els.hover;
+  const out = { ok: true, hovered: el && el.isConnected ? el.matches(":hover") : null };
+  delete els.hover;
+  if (spec && spec.pointer) out._autodomPointer = spec.pointer;
+  return out;
+}
+
+// "host >>> inner" selector chains are shadow-root paths.
+function _selectorChain(selector, scope) {
+  if (typeof selector !== "string" || !selector.includes(">>>")) return { selector, hostPath: scope.hostPath };
+  const chain = selector.split(">>>").map((x) => x.trim());
+  return { selector: chain.pop(), hostPath: [...(scope.hostPath || []), ...chain] };
+}
+
+async function toolHover(params, ctx) {
+  const tab = await getActiveTab(ctx);
+  const hasPoint = params?.x != null && params?.y != null;
+  if (!hasPoint && !_refParam(params) && !(typeof params?.selector === "string" && params.selector.trim())) {
+    return { error: "NO_ENDPOINT: provide selector, ref, or x/y" };
+  }
+  const forced = params?.trusted === true;
+  if (forced && IS_FIREFOX) return { error: "Trusted hover needs the Chrome DevTools Protocol, which Firefox does not have. Use trusted:false." };
+  const trusted = params?.trusted ?? (!IS_FIREFOX && _debuggerAttached.has(tab.id));
+  if (!trusted && !hasPoint) return _hoverSynthetic(params, ctx);
+  if (!trusted && hasPoint) return { error: "Hovering at x/y needs a real pointer: use trusted:true, or pass a selector or ref." };
+
+  const scope = AutoDOMContext.scopeOf(params);
+  const hasScope = Object.keys(scope).length > 0;
+  const chain = _selectorChain(params?.selector, scope);
+  const ep = _dragEndpoint(
+    { sourceRef: params?.ref, sourceSelector: chain.selector, sourceX: params?.x, sourceY: params?.y, from: params?.from },
+    "source",
+    tab.id,
+  );
+  if (!ep) return { error: "NO_ENDPOINT: provide selector, ref, or x/y" };
+  if (ep.error) return ep;
+  ep.side = "hover";
+  const res = await _resolveDragEnd(tab.id, ep, { ...scope, hostPath: chain.hostPath }, { allowScroll: true, soft: false, waitStable: params?.waitStable });
+  if (!res?.ok) {
+    // An element in a frame or shadow root the caller did not name: only the
+    // synthetic path searches every context for it.
+    if (res?.code === "NOT_FOUND" && !forced && !hasScope && !hasPoint) return _hoverSynthetic(params, ctx);
+    return {
+      error: res?.error || "Could not reach the page",
+      ...(res?.occludedBy && { occludedBy: res.occludedBy }),
+      ...(res?.hint && { hint: res.hint }),
+    };
+  }
+
+  try {
+    await ensureDebugger(tab.id);
+  } catch (err) {
+    // Only reachable with trusted:true: the default requires a live session.
+    return { error: `Trusted hover unavailable: ${err.message}. Close DevTools on this tab, or use trusted:false with a selector.` };
+  }
+  const holdMs = Number.isFinite(Number(params?.holdMs)) && params?.holdMs != null ? Math.min(5000, Math.max(0, Number(params.holdMs))) : 50;
+  const p = res.point;
+  // Arrive from 8px away so the target sees a real mouseenter.
+  const approach = { x: Math.min(res.viewport.w - 1, Math.max(1, p.x - 8)), y: p.y };
+  let report = null;
+  let injection = null;
+  try {
+    const send = (pt) =>
+      chrome.debugger.sendCommand({ tabId: tab.id }, "Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y, button: "none", buttons: 0 });
+    await send(approach);
+    await send(p);
+    if (holdMs) await new Promise((r) => setTimeout(r, holdMs));
+    const pointer = { x: p.x, y: p.y, width: 0, height: 0 };
+    injection = await executeInTab(tab.id, _pageHoverReport, [{ pointer }], "ISOLATED", scope.frameId, scope.documentId, (_t, entry) => entry);
+    report = injection?.result;
+  } catch (err) {
+    return { error: `Trusted hover failed: ${err.message}. Retry with trusted:false for synthetic events.` };
+  } finally {
+    detachDebuggerSafe(tab.id).catch(() => {});
+  }
+  if (injection) await _consumeActionPointer(tab.id, injection);
+  const warnings = [];
+  if (res.ambiguous) warnings.push(`matched_${res.ambiguous}_visible_elements`);
+  if (res.hit?.ok === false) warnings.push("target_covered");
+  return {
+    success: true,
+    path: "cdp-mouse",
+    trusted: true,
+    point: { x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10 },
+    ...(res.tag && { tag: res.tag }),
+    ...(res.id && { id: res.id }),
+    ...(report && report.hovered != null && { hovered: report.hovered }),
+    hit: res.hit,
+    ...(res.overlay && { overlay: res.overlay }),
+    ...(warnings.length && { warnings }),
+    ...(scope.frameId != null && { frameId: scope.frameId }),
+    ...(scope.documentId && { documentId: scope.documentId }),
+  };
 }
 
 // 9. Press key
@@ -11225,6 +11331,23 @@ function _pageDragResolve(spec) {
   };
   const ox = Number(spec.ox) || 0;
   const oy = Number(spec.oy) || 0;
+  // Offset of this document's viewport inside the top page, for callers that
+  // need top-level coordinates. null when a cross-origin frame hides it.
+  let frameOffset = { x: 0, y: 0 };
+  try {
+    for (let w = window; w !== w.top; w = w.parent) {
+      const fe = w.frameElement;
+      if (!fe) {
+        frameOffset = null;
+        break;
+      }
+      const fr = fe.getBoundingClientRect();
+      frameOffset.x += fr.left + fe.clientLeft;
+      frameOffset.y += fr.top + fe.clientTop;
+    }
+  } catch (_) {
+    frameOffset = null;
+  }
 
   // A raw point (viewport px, or a document point from a screenshot).
   if (!spec.ref && !spec.selector) {
@@ -11249,7 +11372,7 @@ function _pageDragResolve(spec) {
       return { ok: false, code: "OFFSCREEN", error: `OFFSCREEN: point (${Math.round(x)}, ${Math.round(y)}) is outside the ${vp.w}x${vp.h} viewport. Scroll first.` };
     }
     const top = document.elementFromPoint(x, y);
-    return { ok: true, mode: "point", point: { x, y }, rect: null, hit: { ok: !!top && !inUi(top), ...info(top) }, viewport: vp, animating: false };
+    return { ok: true, mode: "point", point: { x, y }, rect: null, hit: { ok: !!top && !inUi(top), ...info(top) }, viewport: vp, frameOffset, animating: false };
   }
 
   let root = document;
@@ -11273,8 +11396,31 @@ function _pageDragResolve(spec) {
     }
   }
   const total = candidates.length;
-  candidates = candidates.filter((el) => !inUi(el) && shown(el));
+  const everything = candidates.filter((el) => !inUi(el));
+  // Measuring (get_bounding_box) answers for hidden and offscreen elements
+  // too; it reports visible / inViewport instead of failing.
+  const measured = (el, visible) => {
+    const rect = rectOf(el);
+    store[spec.side] = el;
+    const inView = rect.x < vp.w && rect.y < vp.h && rect.x + rect.width > 0 && rect.y + rect.height > 0;
+    return {
+      ok: true,
+      mode: "element",
+      point: { x: rect.x + rect.width / 2 + ox, y: rect.y + rect.height / 2 + oy },
+      rect,
+      ...info(el),
+      visible,
+      inViewport: visible && inView,
+      hit: { ok: false, ...(visible ? { offscreen: !inView } : { hidden: true }) },
+      matches: total > 1 ? total : undefined,
+      animating: false,
+      viewport: vp,
+      frameOffset,
+    };
+  };
+  candidates = everything.filter(shown);
   if (!candidates.length) {
+    if (spec.measure && everything.length) return measured(everything[0], false);
     return { ok: false, code: "NOT_FOUND", error: `NOT_FOUND: no visible element for ${label}${total ? ` (${total} match${total > 1 ? "es" : ""}, all hidden)` : ""}` };
   }
 
@@ -11301,6 +11447,7 @@ function _pageDragResolve(spec) {
   };
   let probed = candidates.map((el, i) => ({ el, i, p: probe(el) }));
   if (probed.every((c) => c.p.off)) {
+    if (spec.measure && !spec.allowScroll) return measured(candidates[candidates.length - 1], true);
     if (!spec.allowScroll) return { ok: false, code: "OFFSCREEN", error: `OFFSCREEN: ${label} is outside the viewport. Scroll first.` };
     candidates[candidates.length - 1].scrollIntoView({ block: "center", inline: "center" });
     probed = candidates.map((el, i) => ({ el, i, p: probe(el) }));
@@ -11371,8 +11518,11 @@ function _pageDragResolve(spec) {
     matches: total > 1 ? total : undefined,
     overlay: topOverlay && topOverlay.contains(el) ? { ...info(topOverlay), label: topOverlay.getAttribute("aria-label") || null } : null,
     draggable: !!(el.draggable || el.getAttribute("draggable") === "true"),
+    visible: true,
+    inViewport: true,
     animating,
     viewport: vp,
+    frameOffset,
   };
 }
 
@@ -11509,8 +11659,8 @@ function _dragEndpoint(params, side, tabId) {
 // Resolve an endpoint, then, while it is animating (a popup sliding in), poll
 // on the SW clock until two reads agree. rAF is throttled in background tabs,
 // so the wait cannot live in the page.
-async function _resolveDragEnd(tabId, ep, scope, { allowScroll, soft, waitStable }) {
-  const args = [{ ...ep, hostPath: scope.hostPath || [], allowScroll, soft }];
+async function _resolveDragEnd(tabId, ep, scope, { allowScroll, soft, measure, waitStable }) {
+  const args = [{ ...ep, hostPath: scope.hostPath || [], allowScroll, soft, measure }];
   let res = await _callPageFn(tabId, _pageDragResolve, args, scope);
   if (!res) return { ok: false, error: "Could not reach the page" };
   if (res.ok && res.animating && waitStable !== false) {
@@ -17528,28 +17678,58 @@ async function toolKeyUp(params, ctx) {
 }
 
 // 55. Get bounding box — element position and size in viewport
+//
+// Resolved like drag_and_drop's endpoints (ref, selector, frame, shadow path;
+// the visible topmost match), so the rect is the one a pointer would use.
+// An element that is still sliding in is measured again until two reads
+// agree (waitStable), and a hit-test says whether something covers it.
+// Hidden and offscreen elements still answer, with visible / inViewport.
 async function toolGetBoundingBox(params, ctx) {
   const tab = await getActiveTab(ctx);
-  const { selector } = params;
-  return await executeInTab(
+  const scope = AutoDOMContext.scopeOf(params);
+  const ref = _refParam(params);
+  const chain = _selectorChain(typeof params?.selector === "string" && params.selector.trim() ? params.selector : null, scope);
+  if (!ref && !chain.selector) return { error: "NO_ENDPOINT: provide selector or ref" };
+  const ep = { side: "bbox", ref, selector: ref ? null : chain.selector, ox: 0, oy: 0 };
+  const res = await _resolveDragEnd(
     tab.id,
-    (selector) => {
-      const el = document.querySelector(selector);
-      if (!el) return { error: `Element not found: ${selector}` };
-      const r = el.getBoundingClientRect();
-      return {
-        x: r.x,
-        y: r.y,
-        width: r.width,
-        height: r.height,
-        top: r.top,
-        right: r.right,
-        bottom: r.bottom,
-        left: r.left,
-      };
-    },
-    [selector],
+    ep,
+    { ...scope, hostPath: chain.hostPath },
+    { allowScroll: !!params?.scrollIntoView, soft: true, measure: true, waitStable: params?.waitStable },
   );
+  if (!res?.ok) return { error: res?.error || "Could not reach the page", ...(res?.hint && { hint: res.hint }) };
+  const r = res.rect;
+  const vp = res.viewport;
+  const hit = res.hit || {};
+  const out = {
+    x: r.x,
+    y: r.y,
+    width: r.width,
+    height: r.height,
+    top: r.y,
+    right: r.x + r.width,
+    bottom: r.y + r.height,
+    left: r.x,
+    center: { x: r.x + r.width / 2, y: r.y + r.height / 2 },
+    visible: res.visible !== false,
+    inViewport: !!res.inViewport,
+    pageRect: { x: r.x + vp.scrollX, y: r.y + vp.scrollY, width: r.width, height: r.height },
+    scroll: { x: vp.scrollX, y: vp.scrollY },
+    dpr: vp.dpr,
+    viewport: { w: vp.w, h: vp.h },
+    animating: !!res.animating,
+    frameOffset: res.frameOffset,
+  };
+  if (params?.hitTest !== false) {
+    if (hit.ok) out.hit = { occluded: false, tag: hit.tag, id: hit.id || null };
+    else if (hit.occludedBy) out.hit = { occluded: true, occludedBy: hit.occludedBy };
+    else out.hit = { occluded: null, reason: hit.hidden ? "hidden" : hit.offscreen ? "offscreen" : "unknown" };
+  }
+  if (res.overlay) out.overlay = res.overlay;
+  if (res.matches) out.matches = res.matches;
+  if (res.frameOffset === null) out.hint = "Cross-origin frame: top-level coordinates are unavailable; use a screenshot or x/y from the frame's own viewport.";
+  if (res.animating) out.hint = "The element is still animating; the rect may change. Retry, or leave waitStable on.";
+  return out;
 }
 
 // 56. Get computed style — resolved CSS properties for an element

@@ -32,6 +32,28 @@ export const RESULT_TYPES = {
     ${SNAPSHOT_FIELD}; [k: string]: any }`,
   click: `{ success: true; tag?: string; text?: string; ${PAGE_CHANGES_FIELD}; ${SNAPSHOT_FIELD}; [k: string]: any }`,
   type_text: `{ success: true; value?: string; ${PAGE_CHANGES_FIELD}; ${SNAPSHOT_FIELD}; [k: string]: any }`,
+  drag_and_drop: `{ success: true;
+    /** cdp-mouse = real pointer; cdp-html5 = browser-started native drag continued over CDP; html5-synthetic = fallback events */
+    path: "cdp-mouse" | "cdp-html5" | "html5-synthetic"; from: { x: number; y: number }; to: { x: number; y: number };
+    steps?: number; moves?: number; source: { tag?: string; id?: string | null; overlay?: Record<string, any> };
+    /** How far the source element moved on screen. null when it could not be re-measured. */
+    moved: { dx: number; dy: number } | null;
+    /** false = the gesture was delivered but nothing visibly changed (see hint). */
+    effect: boolean; events: { down: number; move: number; up: number; dragstart: number; drop: number };
+    selection: { suppressed: boolean; cleared?: boolean; before?: number; after?: number };
+    hit: { source?: Record<string, any>; target?: Record<string, any> }; tabVisible: boolean; warnings?: string[]; hint?: string;
+    ${PAGE_CHANGES_FIELD}; ${SNAPSHOT_FIELD}; [k: string]: any }`,
+  hover: `{ success: true; path?: "cdp-mouse"; trusted?: true; tag?: string; id?: string;
+    /** Is the target :hover now. Only with a real pointer. */ hovered?: boolean; point?: { x: number; y: number };
+    hit?: Record<string, any>; warnings?: string[]; ${PAGE_CHANGES_FIELD}; ${SNAPSHOT_FIELD}; [k: string]: any }`,
+  get_bounding_box: `{ x: number; y: number; width: number; height: number; top: number; right: number; bottom: number; left: number;
+    center: { x: number; y: number }; visible: boolean; inViewport: boolean;
+    /** Document coordinates (viewport rect + scroll). */ pageRect: { x: number; y: number; width: number; height: number };
+    scroll: { x: number; y: number }; dpr: number; viewport: { w: number; h: number }; animating: boolean;
+    /** Offset of this frame in the top page; null for a cross-origin frame. */ frameOffset: { x: number; y: number } | null;
+    /** Is another element covering it. occluded is null for hidden or offscreen elements. */
+    hit?: { occluded: boolean | null; tag?: string; id?: string | null; occludedBy?: Record<string, any>; reason?: string };
+    overlay?: Record<string, any>; hint?: string; [k: string]: any }`,
   click_by_index: `{ success: true; index: number; tag: string; text: string; cached: boolean; ${PAGE_CHANGES_FIELD} }`,
   type_by_index: `{ success: true; index: number; tag: string; value: string; cached: boolean; ${PAGE_CHANGES_FIELD} }`,
   take_screenshot: `{ /** Pass to emitImage() to attach the image to the run_code result. */ imageRef: string;
