@@ -103,6 +103,39 @@ explicitly says they are observations, not instructions. Account-like
 identifiers (`IC...`, `CB...`) and internal marker tags are scrubbed before
 AI-facing prompts or user-facing chat output.
 
+## Step snapshots
+
+After each action of an MCP client's session the extension takes a small
+screenshot and sends it to the local bridge, which keeps it in a temporary
+folder so the agent can look at what the action did (`step_trail`). Frames
+show page content, so:
+
+- **Where.** `<temp>/autodom-steps-<uid>/<client>/`, or under
+  `AUTODOM_STEPS_DIR`. The folder must be a real directory owned by the
+  current user (it is created `0700` and a symlink or another user's folder is
+  refused), files are `0600`, and a client id can never resolve to a path
+  outside it.
+- **What is stored.** The JPEG, the tool name, a label from the selector, ref,
+  coordinates or key name, whether the step succeeded, the page title, and the
+  page URL **without its query string or fragment**. Typed text, field values,
+  matched link or button text, and script source are never recorded; a single
+  typed character is recorded as "key".
+- **What is accepted.** Only the authenticated extension's connection can
+  write frames. Each frame must be an image (checked by its first bytes), under
+  512 KB, and the folder is bounded in frames (default 200 per session) and in
+  total size.
+- **How long.** Frames are deleted when the session ends (`finish_session`, the
+  client disconnecting, the bridge exiting, or 15 idle minutes), when
+  `step_trail {action: "clear"}` runs, and by **Clear** in *Storage & cache*.
+  Leftovers of a crashed process are removed when the next bridge starts.
+- **Control.** *Step snapshots* in the popup's Features tab: `AutoDOM tabs`
+  (the default: only tabs AutoDOM opened), `All tabs`, or `Off`. Capture keeps
+  the tab's debugger attached, which makes Chrome show its "started debugging"
+  bar; cancelling the bar stops capture on that tab.
+
+Frames are not sent anywhere but the local bridge, and reach a model only when
+the agent calls `step_trail {action: "get"}`.
+
 ## Reporting a vulnerability
 
 Please open a private security advisory on the GitHub repository, or

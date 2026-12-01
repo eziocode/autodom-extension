@@ -141,16 +141,16 @@ Optional transports, both off by default:
 
 ## Tools
 
-153 tools are registered. Clients see 134 by default. The 19
+154 tools are registered. Clients see 135 by default. The 19
 Playwright-compatible aliases (`browser_click`, `browser_snapshot`, ...) stay
 callable by name but are only listed with `AUTODOM_PLAYWRIGHT_COMPAT=1`. The
 six Code Mode tools (`run_code`, `code_api`, `script_*`, below) are listed by
-default; `AUTODOM_CODE_MODE=0` hides them (128 tools, they stay callable by
+default; `AUTODOM_CODE_MODE=0` hides them (129 tools, they stay callable by
 name) and `AUTODOM_CODE_MODE=only` lists just them.
 
 | Area | Tools |
 |---|---|
-| Observe | `take_snapshot`, `get_dom_state`, `query_elements`, `deep_query`, `extract_text`, `extract_data`, `get_html`, `get_page_info`, `take_screenshot`, `get_bounding_box`, `get_computed_style`, `check_element_state` |
+| Observe | `take_snapshot`, `get_dom_state`, `query_elements`, `deep_query`, `extract_text`, `extract_data`, `get_html`, `get_page_info`, `take_screenshot`, `get_bounding_box`, `get_computed_style`, `check_element_state`, `step_trail` |
 | Act | `click`, `type_text`, `fill_form`, `select_option`, `hover`, `press_key`, `scroll`, `drag_and_drop`, `double_click`, `right_click`, `middle_click`, `force_click`, `click_at_coordinates`, `key_down`, `key_up`, `click_by_index`, `type_by_index`, `upload_file` |
 | Video and images | `media_list`, `media_get_captions`, `media_sample_frames`, `media_capture_frame`, `media_verify_playback`, `media_read_chunk`, `media_control`, `image_list`, `image_get_data` |
 | Navigate and wait | `navigate`, `wait_for_text`, `wait_for_element`, `wait_for_navigation`, `wait_for_network_idle`, `handle_dialog` |
@@ -191,6 +191,69 @@ using the canvas fallback mark the alignment as approximate.
 When a target lives in an iframe or open shadow root, inspect
 `contextHighlights` and reuse the returned target fields in the next action.
 If several frames match, select the intended document before clicking.
+
+### Dragging and hovering
+
+`drag_and_drop` sends a real pointer over the DevTools protocol: it moves,
+presses, holds, moves in steps with the button down, and releases, the way a
+hand does. That is what popup title bars, sliders, resize handles and sortable
+lists listen for. Each end is a selector, an `@eN` ref or `x`/`y` (viewport
+pixels, or screenshot pixels with `from: "screenshot"`), or drag by an offset:
+
+```js
+drag_and_drop { sourceSelector: ".popup .title", deltaY: -80 }   // 80px up
+drag_and_drop { sourceRef: "@e12", targetRef: "@e40" }          // onto a target
+drag_and_drop { sourceX: 300, sourceY: 220, via: [{x: 500, y: 220}], targetX: 500, targetY: 400 }
+```
+
+- A selector resolves to the visible element that actually receives the
+  pointer, topmost popup first, so `.title` finds the open popup's title and
+  not the first match behind it. A source that another element covers fails
+  with `SOURCE_OCCLUDED` before any input is sent.
+- A popup that is still sliding in is measured again until it settles.
+- Text selection is blocked for the length of the drag, so a gesture that
+  misses cannot select the page behind it.
+- The result reports the `path` used, how far the source moved
+  (`moved: {dx, dy}`), the events the page saw, and `effect`. `effect: false`
+  means the gesture was delivered but nothing visibly changed; add
+  `requireEffect: true` to make that an error.
+- `mode: "html5"` sends the older synthetic drag events instead; `auto` (the
+  default) uses them when the debugger cannot attach (DevTools open on the
+  tab).
+- Tunables: `steps`, `holdMs`, `stepDelayMs`, `dropDelayMs`, `modifiers`,
+  `waitStable`.
+
+`hover` uses a real pointer too when the tab already has a debugger session
+(`trusted: true` forces it, `false` forces synthetic events): real `:hover`,
+`mouseenter`/`mouseleave`, hover-intent menus. A covered target is an error
+instead of a hover on the overlay, and the result says whether the element is
+now `:hover`. `get_bounding_box` takes a selector or `@eN` ref, waits for an
+animating element to settle, and reports `center`, `pageRect`, `visible`,
+`inViewport` and whether something covers it.
+
+### Step snapshots
+
+After every action of an MCP client's session AutoDOM keeps a small screenshot
+(480px, JPEG quality 40, roughly 12 to 25 KB) in a temporary folder, and the
+action's result carries `step: n`. Nothing is added to the result but that
+number, so the cost to the model is paid only when it looks:
+
+```js
+step_trail {}                           // list: tool, target, ok, url, per step
+step_trail { action: "get" }            // the latest frame, as an image
+step_trail { action: "get", n: 12 }     // one step
+step_trail { action: "get", last: 4 }   // the newest few (at most 6 per call)
+step_trail { action: "clear" }          // delete this session's frames
+```
+
+Frames are deleted when the session ends (`finish_session`, the client
+disconnecting, the server exiting, or an idle timeout), and any time with the
+**Clear** button of *Step snapshots* in the popup's Storage & cache. Set
+*Step snapshots* to Off in the popup's Features tab to turn capture off, or to
+All tabs to capture tabs AutoDOM did not open. Capture keeps the tab's
+debugger attached, so Chrome shows its "started debugging" bar there; cancel
+the bar and capture stops on that tab. See [SECURITY.md](SECURITY.md) for what
+is and is not recorded.
 
 Every tool has a safety tier, returned by `get_tool_tiers`:
 
@@ -390,6 +453,7 @@ Bridge and runtime:
 | `AUTODOM_ISOLATION` | `1` | `0`: disable tab-group isolation |
 | `AUTODOM_ISOLATION_IDLE_MS` | `300000` | Idle time before an unfinished session's tabs are closed; `0` disables |
 | `AUTODOM_HOME` | `~/.autodom` | Workflow mirrors, exports, audit log |
+| `AUTODOM_STEPS_DIR` | system temp folder | Parent of the step snapshots folder (`autodom-steps-<uid>/`); frames are deleted when a session ends |
 | `AUTODOM_AUDIT` | on | `0` disables the audit log; `all` also records read-only calls |
 | `AUTODOM_DEBUG` | `0` | `1`: verbose stderr logging |
 | `AUTODOM_WIRE_LOG` | `0` | `1`: log every wire frame |
@@ -465,7 +529,8 @@ More in [INSTALL.md](INSTALL.md#troubleshooting).
 ```
 extension/
   background/    service worker, tool handlers, workflow engine, action gate,
-                 tab isolation, tool lanes, debug capture, HAR recorder, scheduler
+                 tab isolation, tool lanes, debug capture, HAR recorder, scheduler,
+                 pointer gestures (pointer-input.js), step snapshots (step-trail.js)
   content/       chat panel, session border overlay
   popup/         connection and settings UI
   sidepanel/     side panel
@@ -476,7 +541,7 @@ server/
   index.js       MCP server, WebSocket bridge, tool registry
   atk/           output compaction, recall store, snapshot diff, stats, rules
   self-restart.js, update-utils.js, bridge-reaper.js, native-host.js
-  automation-store.js, har-export.js, viewer-app.js
+  automation-store.js, har-export.js, viewer-app.js, step-trail.js
   test/          bridge integration tests (reconnect, proxy, self-update, ...)
 enterprise/      managed-policy templates (macOS plist, Windows registry, Linux JSON)
 scripts/         build, pack, version bump, update manifests, mcp-selftest

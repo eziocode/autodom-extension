@@ -4,6 +4,80 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## 8.1.0
+
+### Added
+- **`drag_and_drop` now drags with a real pointer.** It could not move a popup:
+  it fired one burst of synthetic HTML5 drag events, which a title bar, a
+  slider or a resize handle never reacts to, and it still reported success.
+  It now presses, holds, moves in steps with the button down and releases over
+  the DevTools protocol, and continues a native HTML5 drag the browser starts.
+  - Each end can be a selector, an `@eN` ref or `x`/`y` (viewport or
+    screenshot pixels), or drag by `deltaX`/`deltaY`; `via` waypoints, `steps`,
+    `holdMs`, `stepDelayMs`, `dropDelayMs`, `modifiers`, `waitStable`,
+    `requireEffect` and `snapshot` are new.
+  - A selector resolves to the visible element that receives the pointer,
+    topmost popup first, instead of the first DOM match (usually something
+    behind the popup). A source that another element covers fails with
+    `SOURCE_OCCLUDED` before any input is sent.
+  - A popup still sliding in is measured again until it settles.
+  - Text selection is blocked for exactly the drag, so a gesture that misses
+    can no longer select the page behind it.
+  - The result reports the `path` used, `moved: {dx, dy}`, the events the page
+    saw and `effect`. No visible change is a success with a hint, or an error
+    with `requireEffect`.
+- **Step snapshots and the `step_trail` tool.** After every action of an MCP
+  client's session AutoDOM keeps a small screenshot (480px, JPEG 40) in a
+  temporary folder, and the action's result carries `step: n`. `step_trail`
+  lists the steps and returns frames as images on demand (one, a range, or the
+  newest few), so the model pays for a frame only when it looks.
+  - Deleted when the session ends (`finish_session`, the client disconnecting,
+    the server exiting, an idle timeout), at the next start if a process
+    crashed, and with `step_trail {action: "clear"}`.
+  - Frames never include typed text or values, and URLs lose their query and
+    fragment. The folder is `0700`, files `0600`; see SECURITY.md.
+  - Settings in the popup's Features tab: AutoDOM tabs (default), All tabs or
+    Off, size, quality and frames kept. `AUTODOM_STEPS_DIR` moves the folder.
+  - Capture keeps the tab's debugger attached, so Chrome shows its "started
+    debugging" bar there; cancelling the bar stops capture on that tab.
+- **Clear temp.** *Step snapshots* in the popup's Storage & cache deletes the
+  frames now; it is part of Clear all. "Flush server" leaves them alone, so it
+  cannot delete the frames of a session that is still running.
+- `hover` takes `x`/`y`, `trusted`, `holdMs`, `waitStable` and `snapshot`;
+  `click_at_coordinates` takes `snapshot`. `get_bounding_box` takes `ref`,
+  frame targets, `waitStable`, `hitTest` and `scrollIntoView`.
+- `get_bounding_box` also reports `center`, `pageRect`, `scroll`, `dpr`,
+  `visible`, `inViewport`, `frameOffset` and whether another element covers it.
+
+### Changed
+- `hover` moves a real pointer when the tab already has a debugger session
+  (real `:hover`, `mouseenter`/`mouseleave`, hover-intent menus), resolving to
+  the visible element on top; a covered target is an error instead of a hover
+  on the overlay, and the result says whether the element is now `:hover`.
+  `trusted: false` keeps the old synthetic events, and so does a target only
+  the frame/shadow-root search can find.
+- Synthetic hover events are now real-looking: `pointerType: "mouse"`, a
+  pointer id, correct `buttons`, and the previous element gets
+  `pointerout`/`mouseleave`. Actions only scroll when the element's centre is
+  outside the viewport, instead of on every call, which moved the page behind
+  a fixed popup.
+- `drag_and_drop` uses real input by default. `mode: "html5"` restores the old
+  synthetic events; `auto` falls back to them when the debugger cannot attach.
+- 154 tools are registered and 135 are listed by default (was 153 and 134):
+  `step_trail` is new. With `AUTODOM_CODE_MODE=0` the list is 129.
+- `get_bounding_box` and `get_computed_style` are read-only; the in-panel
+  agent no longer asks for approval to run them.
+
+### Fixed
+- Dragging inside a popup no longer drags the page behind it.
+- The chat panel's quick commands `C`, `RC`, `H` and `D` with coordinates sent
+  `x`/`y` to tools that only read selectors and always failed; they now click,
+  right-click, hover and drag at those coordinates.
+- `get_bounding_box` returned a stale rectangle for a popup that was still
+  animating in.
+
+---
+
 ## 8.0.1
 
 ### Fixed
