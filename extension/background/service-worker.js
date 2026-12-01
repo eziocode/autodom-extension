@@ -30,6 +30,10 @@ try {
   if (typeof importScripts === "function" && !globalThis.AutoDOMWorkflow) {
     importScripts("workflow-engine.js");
   }
+  // CDP gesture engine behind drag_and_drop (pure: no chrome.* of its own).
+  if (typeof importScripts === "function" && !globalThis.AutoDOMPointer) {
+    importScripts("pointer-input.js");
+  }
   if (typeof importScripts === "function" && !globalThis.AutoDOMAgent) {
     importScripts("agent-tools.js");
   }
@@ -2641,10 +2645,13 @@ async function runAgentLoop({
       // Execute a single parsed quick command and return the raw result.
       async function _execQuickCommand(qcmd) {
         switch (qcmd.cmd) {
+          // click / right_click take a selector or text, never x/y: quick-mode
+          // coordinates go to click_at_coordinates (trusted when a debugger
+          // session is attached, synthetic otherwise).
           case "click":
-            return executeAgentTool("click", { x: qcmd.x, y: qcmd.y }, agentCtx);
+            return executeAgentTool("click_at_coordinates", { x: qcmd.x, y: qcmd.y }, agentCtx);
           case "right_click":
-            return executeAgentTool("right_click", { x: qcmd.x, y: qcmd.y }, agentCtx);
+            return executeAgentTool("click_at_coordinates", { x: qcmd.x, y: qcmd.y, button: "right" }, agentCtx);
           case "dbl_click":
             // Double-click via evaluate_script as there's no native double_click tool
             return executeAgentTool("evaluate_script", { script: `(function(){const e=document.elementFromPoint(${qcmd.x},${qcmd.y});if(e){e.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,clientX:${qcmd.x},clientY:${qcmd.y}}));}})()` }, agentCtx);
@@ -7353,17 +7360,24 @@ const _DIALOG_SAFE_TOOLS = new Set([
   "har_status", "har_stop", "har_entries", "wait_for_request",
 ]);
 
+// Drag data the browser reported for a native HTML5 drag it started during a
+// trusted drag (Input.setInterceptDrags), per tab. Read by drag_and_drop.
+const _dragIntercepts = new Map();
+
 function _forgetDialogTab(tabId) {
   _pendingDialogs.delete(tabId);
   _dialogWatchTabs.delete(tabId);
   _dialogWaiters.delete(tabId);
+  _dragIntercepts.delete(tabId);
 }
 
 if (chrome.debugger?.onEvent) {
   chrome.debugger.onEvent.addListener((source, method, params) => {
     const tabId = source?.tabId;
     if (tabId == null) return;
-    if (method === "Page.javascriptDialogOpening") {
+    if (method === "Input.dragIntercepted") {
+      _dragIntercepts.set(tabId, params?.data || null);
+    } else if (method === "Page.javascriptDialogOpening") {
       _pendingDialogs.set(tabId, {
         type: params?.type || "alert",
         message: String(params?.message || "").slice(0, 500),
@@ -11163,70 +11177,523 @@ async function toolCheckElementState(params, ctx) {
 }
 
 // 32. Drag and drop
+//
+// Real input by default. A popup handle listens for mousedown, mousemove
+// with buttons=1 and mouseup, which a burst of synthetic HTML5 DragEvents
+// never produces, and a bare querySelector returns the first DOM match,
+// which is usually a background element (popups append last). So each
+// endpoint is resolved to the visible element that actually receives the
+// pointer (hit-tested, topmost overlay first), a source something else
+// covers is refused, and the gesture is sent over CDP as trusted input:
+// press, hold, interpolated moves with the button down, dwell, release.
+// Text selection is suppressed for the gesture so a miss can never select
+// the background page. The synthetic HTML5 path stays as mode:"html5" and
+// as the fallback when CDP is unavailable.
+const DRAG_STABLE_POLL_MS = 50;
+const DRAG_STABLE_CAP_MS = 500;
+
+// Page functions below are serialized one by one by chrome.scripting, so each
+// is self-contained and named (tests script the page by function name).
+
+// Resolve one drag endpoint to a point, in the ISOLATED world. Stashes the
+// element in globalThis.__autodomDragEls[side] for _pageDragArm / Html5.
+function _pageDragResolve(spec) {
+  const UI_SEL = '[id^="__autodom"],[id^="__bmcp"],[data-autodom-ui]';
+  const OVERLAY_SEL = '[role=dialog],[role=alertdialog],[aria-modal=true],dialog[open],.modal,.popup,.popover,.dialog,[data-popup],[data-modal]';
+  const vp = { w: innerWidth, h: innerHeight, dpr: devicePixelRatio || 1, scrollX: Math.round(scrollX), scrollY: Math.round(scrollY) };
+  const store = (globalThis.__autodomDragEls = globalThis.__autodomDragEls || {});
+  delete store[spec.side];
+  const info = (el) => {
+    if (!el) return {};
+    const c = el.className;
+    return { tag: el.tagName, id: el.id || null, cls: String(typeof c === "string" ? c : (c && c.baseVal) || "").slice(0, 80) };
+  };
+  const rectOf = (el) => {
+    const r = el.getBoundingClientRect();
+    return { x: r.x, y: r.y, width: r.width, height: r.height };
+  };
+  const inUi = (el) => !!(el && el.closest && el.closest(UI_SEL));
+  const shown = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const cs = getComputedStyle(el);
+    // opacity is not checked: a popup fading in starts at 0 and a real
+    // pointer still hits it. Something invisible that covers the target is
+    // caught by the hit-test below.
+    if (cs.display === "none" || cs.visibility === "hidden" || cs.pointerEvents === "none") return false;
+    return !(el.closest && el.closest("[inert]"));
+  };
+  const ox = Number(spec.ox) || 0;
+  const oy = Number(spec.oy) || 0;
+
+  // A raw point (viewport px, or a document point from a screenshot).
+  if (!spec.ref && !spec.selector) {
+    let x;
+    let y;
+    if (spec.doc) {
+      x = spec.doc.x - scrollX;
+      y = spec.doc.y - scrollY;
+      if ((x < 0 || y < 0 || x >= vp.w || y >= vp.h) && spec.allowScroll) {
+        scrollTo(Math.max(0, spec.doc.x - vp.w / 2), Math.max(0, spec.doc.y - vp.h / 2));
+        x = spec.doc.x - scrollX;
+        y = spec.doc.y - scrollY;
+      }
+    } else {
+      x = Number(spec.x);
+      y = Number(spec.y);
+    }
+    x += ox;
+    y += oy;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return { ok: false, code: "NO_ENDPOINT", error: "NO_ENDPOINT: need a selector, a ref or x/y" };
+    if (x < 0 || y < 0 || x >= vp.w || y >= vp.h) {
+      return { ok: false, code: "OFFSCREEN", error: `OFFSCREEN: point (${Math.round(x)}, ${Math.round(y)}) is outside the ${vp.w}x${vp.h} viewport. Scroll first.` };
+    }
+    const top = document.elementFromPoint(x, y);
+    return { ok: true, mode: "point", point: { x, y }, rect: null, hit: { ok: !!top && !inUi(top), ...info(top) }, viewport: vp, animating: false };
+  }
+
+  let root = document;
+  for (const sel of spec.hostPath || []) {
+    const host = root.querySelector(sel);
+    if (!host || !host.shadowRoot) return { ok: false, code: "NOT_FOUND", error: `NOT_FOUND: shadow host not found: ${sel}` };
+    root = host.shadowRoot;
+  }
+  const label = spec.ref ? "@" + spec.ref : spec.selector;
+  let candidates = [];
+  if (spec.ref) {
+    const L = globalThis.__autodomWfLib;
+    if (!L || typeof L.byRef !== "function") return { ok: false, needLib: true, error: "workflow lib not loaded" };
+    const el = L.byRef(spec.ref);
+    if (el) candidates = [el];
+  } else {
+    try {
+      candidates = [...root.querySelectorAll(spec.selector)];
+    } catch (err) {
+      return { ok: false, code: "BAD_SELECTOR", error: `BAD_SELECTOR: invalid selector ${spec.selector}: ${err.message}` };
+    }
+  }
+  const total = candidates.length;
+  candidates = candidates.filter((el) => !inUi(el) && shown(el));
+  if (!candidates.length) {
+    return { ok: false, code: "NOT_FOUND", error: `NOT_FOUND: no visible element for ${label}${total ? ` (${total} match${total > 1 ? "es" : ""}, all hidden)` : ""}` };
+  }
+
+  // Sample a few points inside the visible part of the element; the first one
+  // where the element (or a child) is what the pointer would hit wins. A wide
+  // header with a close button over its centre is still grabbable at 25%.
+  const fracs = [[0.5, 0.5], [0.25, 0.5], [0.75, 0.5], [0.5, 0.25], [0.5, 0.75], [0.1, 0.5], [0.9, 0.5]];
+  const probe = (el) => {
+    const r = el.getBoundingClientRect();
+    const x0 = Math.max(r.left, 0);
+    const x1 = Math.min(r.right, vp.w - 1);
+    const y0 = Math.max(r.top, 0);
+    const y1 = Math.min(r.bottom, vp.h - 1);
+    if (x1 - x0 < 1 || y1 - y0 < 1) return { ok: false, off: true };
+    let first = null;
+    for (const [fx, fy] of fracs) {
+      const x = x0 + (x1 - x0) * fx;
+      const y = y0 + (y1 - y0) * fy;
+      const top = (root.elementFromPoint ? root : document).elementFromPoint(x, y);
+      if (!first) first = { x, y, top };
+      if (top && (top === el || el.contains(top))) return { ok: true, x, y, top };
+    }
+    return { ok: false, x: first.x, y: first.y, top: first.top };
+  };
+  let probed = candidates.map((el, i) => ({ el, i, p: probe(el) }));
+  if (probed.every((c) => c.p.off)) {
+    if (!spec.allowScroll) return { ok: false, code: "OFFSCREEN", error: `OFFSCREEN: ${label} is outside the viewport. Scroll first.` };
+    candidates[candidates.length - 1].scrollIntoView({ block: "center", inline: "center" });
+    probed = candidates.map((el, i) => ({ el, i, p: probe(el) }));
+  }
+  let passing = probed.filter((c) => c.p.ok);
+  let occludedBy = null;
+  if (!passing.length) {
+    const seen = probed.filter((c) => !c.p.off).pop();
+    if (!seen) return { ok: false, code: "OFFSCREEN", error: `OFFSCREEN: ${label} is outside the viewport. Scroll first.` };
+    occludedBy = info(seen.p.top);
+    if (!spec.soft) {
+      const who = `${occludedBy.tag || "something"}${occludedBy.id ? "#" + occludedBy.id : ""}${occludedBy.cls ? "." + occludedBy.cls.split(/\s+/)[0] : ""}`;
+      return {
+        ok: false,
+        code: "OCCLUDED",
+        error: `OCCLUDED: ${label} is covered by ${who}, so a real pointer would hit that instead`,
+        occludedBy,
+        candidates: total,
+        hint: "Close the popup/overlay that covers it, or pass a selector that matches the element inside the open popup.",
+      };
+    }
+    passing = [seen];
+  }
+
+  // Prefer a match inside the topmost overlay, then the last in DOM order
+  // (later siblings paint on top).
+  let overlays = [...document.querySelectorAll(OVERLAY_SEL)];
+  try {
+    overlays = overlays.concat([...document.querySelectorAll(":modal")]);
+  } catch (_) {}
+  const zOf = (el) => {
+    let z = 0;
+    for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+      const v = parseInt(getComputedStyle(n).zIndex, 10);
+      if (Number.isFinite(v) && v > z) z = v;
+    }
+    return z;
+  };
+  let topOverlay = null;
+  let topZ = -1;
+  for (const o of new Set(overlays)) {
+    if (inUi(o) || !shown(o)) continue;
+    const z = zOf(o);
+    if (!topOverlay || z > topZ || (z === topZ && topOverlay.compareDocumentPosition(o) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+      topOverlay = o;
+      topZ = z;
+    }
+  }
+  const inOverlay = (c) => (topOverlay && topOverlay.contains(c.el) ? 1 : 0);
+  passing.sort((a, b) => inOverlay(b) - inOverlay(a) || b.i - a.i);
+  const pick = passing[0];
+  const el = pick.el;
+  store[spec.side] = el;
+  const rect = rectOf(el);
+  const animating = (document.getAnimations ? document.getAnimations() : []).some((a) => {
+    if (a.playState !== "running") return false;
+    const t = a.effect && a.effect.target;
+    return !!t && (t === el || t.contains(el));
+  });
+  return {
+    ok: true,
+    mode: "element",
+    point: { x: pick.p.x + ox, y: pick.p.y + oy },
+    rect,
+    ...info(el),
+    hit: occludedBy ? { ok: false, occludedBy } : { ok: true, ...info(pick.p.top) },
+    ambiguous: passing.length > 1 ? passing.length : undefined,
+    matches: total > 1 ? total : undefined,
+    overlay: topOverlay && topOverlay.contains(el) ? { ...info(topOverlay), label: topOverlay.getAttribute("aria-label") || null } : null,
+    draggable: !!(el.draggable || el.getAttribute("draggable") === "true"),
+    animating,
+    viewport: vp,
+  };
+}
+
+// Start recording the gesture: what the page saw, where the source was, what
+// the selection was. Selection is blocked for the gesture unless asked for.
+function _pageDragArm(spec) {
+  const old = globalThis.__autodomDrag;
+  if (old && old.stop) old.stop();
+  const els = globalThis.__autodomDragEls || {};
+  const selLen = () => String((getSelection && getSelection().toString()) || "").length;
+  const rect0 = els.source && els.source.isConnected ? els.source.getBoundingClientRect() : null;
+  const st = {
+    src: els.source || null,
+    rect0: rect0 ? { x: rect0.x, y: rect0.y } : null,
+    sx0: scrollX,
+    sy0: scrollY,
+    sel0: selLen(),
+    counts: { pointerdown: 0, mousedown: 0, mousemove: 0, mouseup: 0, dragstart: 0, drop: 0, selectstart: 0 },
+    grabbed: null,
+    block: !spec.selectText,
+  };
+  const types = ["pointerdown", "mousedown", "mousemove", "mouseup", "dragstart", "drop"];
+  const onEvent = (e) => {
+    st.counts[e.type]++;
+    if ((e.type === "mousedown" || e.type === "pointerdown") && !st.grabbed) {
+      const t = (e.composedPath && e.composedPath()[0]) || e.target;
+      if (t && t.tagName) {
+        const c = t.className;
+        st.grabbed = { tag: t.tagName, id: t.id || null, cls: String(typeof c === "string" ? c : (c && c.baseVal) || "").slice(0, 80), trusted: e.isTrusted };
+      }
+    }
+  };
+  const onSelect = (e) => {
+    st.counts.selectstart++;
+    if (st.block) e.preventDefault();
+  };
+  for (const t of types) window.addEventListener(t, onEvent, true);
+  window.addEventListener("selectstart", onSelect, true);
+  st.stop = () => {
+    for (const t of types) window.removeEventListener(t, onEvent, true);
+    window.removeEventListener("selectstart", onSelect, true);
+  };
+  globalThis.__autodomDrag = st;
+  return { ok: true };
+}
+
+// Stop recording and report what the gesture did.
+function _pageDragCollect(spec) {
+  const st = globalThis.__autodomDrag;
+  if (!st) return { ok: false, error: "gesture was not armed" };
+  st.stop();
+  delete globalThis.__autodomDrag;
+  const selLen = () => String((getSelection && getSelection().toString()) || "").length;
+  let moved = null;
+  const connected = !!(st.src && st.src.isConnected);
+  if (st.rect0 && connected) {
+    const r = st.src.getBoundingClientRect();
+    moved = { dx: Math.round((r.x - st.rect0.x) * 10) / 10, dy: Math.round((r.y - st.rect0.y) * 10) / 10 };
+  }
+  const after = selLen();
+  let cleared = false;
+  if (st.block && after > st.sel0) {
+    try {
+      getSelection().removeAllRanges();
+      cleared = true;
+    } catch (_) {}
+  }
+  delete globalThis.__autodomDragEls;
+  const out = {
+    ok: true,
+    moved,
+    scrolled: { dx: Math.round(scrollX - st.sx0), dy: Math.round(scrollY - st.sy0) },
+    events: st.counts,
+    grabbed: st.grabbed,
+    sourceConnected: st.src ? connected : null,
+    selection: { before: st.sel0, after: cleared ? 0 : after, cleared },
+  };
+  if (spec && spec.pointer) out._autodomPointer = spec.pointer;
+  return out;
+}
+
+// Synthetic HTML5 drag (the old behaviour), dispatched on the resolved
+// elements, or on whatever is at the points.
+function _pageDragHtml5(spec) {
+  const els = globalThis.__autodomDragEls || {};
+  const source = els.source || document.elementFromPoint(spec.from.x, spec.from.y);
+  const target = els.target || document.elementFromPoint(spec.to.x, spec.to.y);
+  if (!source) return { ok: false, error: "No element at the source point" };
+  if (!target) return { ok: false, error: "No element at the target point" };
+  const dataTransfer = new DataTransfer();
+  const fire = (el, type, p) =>
+    el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, composed: true, dataTransfer, clientX: p.x, clientY: p.y, view: window }));
+  fire(source, "dragstart", spec.from);
+  fire(target, "dragenter", spec.to);
+  fire(target, "dragover", spec.to);
+  fire(target, "drop", spec.to);
+  fire(source, "dragend", spec.to);
+  return { ok: true };
+}
+
+// Call a page function in the ISOLATED world of the scoped document. Same
+// needLib handshake as _callWfPage, for functions that read the workflow lib.
+async function _callPageFn(tabId, fn, args, scope = {}) {
+  const run = () => executeInTab(tabId, fn, args, "ISOLATED", scope.frameId, scope.documentId);
+  const first = await run();
+  if (!first?.needLib) return first;
+  await executeInTab(tabId, globalThis.AutoDOMWorkflow._page._pageWfLib, [], "ISOLATED", scope.frameId, scope.documentId);
+  return run();
+}
+
+// One endpoint of a drag from the tool params: a ref, a selector, or x/y
+// (viewport px, or screenshot px with from:"screenshot").
+function _dragEndpoint(params, side, tabId) {
+  const ref = _refParam({ ref: params[side + "Ref"], selector: params[side + "Selector"] });
+  const rawSel = params[side + "Selector"];
+  const selector = ref || typeof rawSel !== "string" || !rawSel.trim() ? null : rawSel;
+  const x = params[side + "X"];
+  const y = params[side + "Y"];
+  const ep = { side, ref, selector, ox: Number(params[side + "OffsetX"]) || 0, oy: Number(params[side + "OffsetY"]) || 0 };
+  if (!ref && !selector) {
+    if (x == null || y == null || !Number.isFinite(Number(x)) || !Number.isFinite(Number(y))) return null;
+    if (params?.from === "screenshot") {
+      const geo = _lastShotGeometry.get(tabId);
+      if (!geo) return { error: 'No screenshot of this tab to map from. Call take_screenshot first, or pass viewport x/y without from:"screenshot".' };
+      ep.doc = { x: geo.originX + Number(x) / geo.scale, y: geo.originY + Number(y) / geo.scale };
+    } else {
+      ep.x = Number(x);
+      ep.y = Number(y);
+    }
+  }
+  return ep;
+}
+
+// Resolve an endpoint, then, while it is animating (a popup sliding in), poll
+// on the SW clock until two reads agree. rAF is throttled in background tabs,
+// so the wait cannot live in the page.
+async function _resolveDragEnd(tabId, ep, scope, { allowScroll, soft, waitStable }) {
+  const args = [{ ...ep, hostPath: scope.hostPath || [], allowScroll, soft }];
+  let res = await _callPageFn(tabId, _pageDragResolve, args, scope);
+  if (!res) return { ok: false, error: "Could not reach the page" };
+  if (res.ok && res.animating && waitStable !== false) {
+    const cap = typeof waitStable === "number" ? Math.max(0, waitStable) : DRAG_STABLE_CAP_MS;
+    const t0 = _swNow();
+    while (res.ok && res.animating && _swNow() - t0 < cap) {
+      await new Promise((r) => setTimeout(r, DRAG_STABLE_POLL_MS));
+      const next = await _callPageFn(tabId, _pageDragResolve, args, scope);
+      if (!next) break;
+      const same = !!(next.ok && res.rect && next.rect && ["x", "y", "width", "height"].every((k) => Math.abs(next.rect[k] - res.rect[k]) < 0.5));
+      res = next;
+      if (same) break;
+    }
+  }
+  return res;
+}
+
+// Endpoint-specific codes (SOURCE_OCCLUDED, TARGET_OFFSCREEN, ...) let the
+// caller tell the source from the target without parsing prose.
+function _dragFail(res, which) {
+  if (!res?.error) return { error: `${which.toUpperCase()}_UNRESOLVED: could not resolve the ${which}` };
+  const code = ["OCCLUDED", "OFFSCREEN", "NOT_FOUND"].includes(res.code) ? `${which.toUpperCase()}_${res.code}` : res.code;
+  return {
+    error: code ? res.error.replace(/^[A-Z_]+: /, `${code}: `) : res.error,
+    ...(res.occludedBy && { occludedBy: res.occludedBy }),
+    ...(res.hint && { hint: res.hint }),
+    ...(res.candidates && { candidates: res.candidates }),
+  };
+}
+
+const _DRAG_USER_SELECT_CSS = "*,*::before,*::after{user-select:none!important;-webkit-user-select:none!important}";
+
 async function toolDragAndDrop(params, ctx) {
   const tab = await getActiveTab(ctx);
-  const { sourceSelector, targetSelector } = params;
-  return await executePointerInTab(
-    tab.id,
-    (sourceSelector, targetSelector) => {
-      const source = document.querySelector(sourceSelector);
-      const target = document.querySelector(targetSelector);
-      if (!source) return { error: `Source not found: ${sourceSelector}` };
-      if (!target) return { error: `Target not found: ${targetSelector}` };
+  const scope = AutoDOMContext.scopeOf(params);
+  const mode = ["auto", "mouse", "html5"].includes(params?.mode) ? params.mode : "auto";
+  const num = (v, lo, hi, dflt) => (Number.isFinite(Number(v)) && v != null ? Math.min(hi, Math.max(lo, Number(v))) : dflt);
 
-      const sourceRect = source.getBoundingClientRect();
-      const targetRect = target.getBoundingClientRect();
+  const src = _dragEndpoint(params, "source", tab.id);
+  if (!src) return { error: "NO_ENDPOINT: provide sourceSelector, sourceRef, or sourceX/sourceY" };
+  if (src.error) return src;
+  const delta = params?.deltaX != null || params?.deltaY != null ? { x: Number(params.deltaX) || 0, y: Number(params.deltaY) || 0 } : null;
+  const tgt = delta ? null : _dragEndpoint(params, "target", tab.id);
+  if (!delta && !tgt) return { error: "NO_ENDPOINT: provide targetSelector, targetRef, targetX/targetY, or deltaX/deltaY" };
+  if (tgt?.error) return tgt;
+  if (mode === "mouse" && IS_FIREFOX) return { error: 'Trusted drag needs the Chrome DevTools Protocol, which Firefox does not have. Use mode:"html5".' };
 
-      const dataTransfer = new DataTransfer();
+  const waitStable = params?.waitStable;
+  const a = await _resolveDragEnd(tab.id, src, scope, { allowScroll: true, soft: false, waitStable });
+  if (!a?.ok) return _dragFail(a, "source");
+  let b = null;
+  if (tgt) {
+    b = await _resolveDragEnd(tab.id, tgt, scope, { allowScroll: false, soft: true, waitStable });
+    if (!b?.ok) return _dragFail(b, "target");
+  }
+  const from = a.point;
+  const to = delta ? { x: from.x + delta.x, y: from.y + delta.y } : b.point;
+  const via = Array.isArray(params?.via)
+    ? params.via.filter((p) => Number.isFinite(Number(p?.x)) && Number.isFinite(Number(p?.y))).map((p) => ({ x: Number(p.x), y: Number(p.y) }))
+    : [];
+  const warnings = [];
+  if (b && b.hit && b.hit.ok === false) warnings.push("target_covered");
+  if (a.ambiguous) warnings.push(`source_matched_${a.ambiguous}_visible_elements`);
+  if (delta && (to.x < 0 || to.y < 0 || to.x >= a.viewport.w || to.y >= a.viewport.h)) warnings.push("target_outside_viewport");
 
-      source.dispatchEvent(
-        new DragEvent("dragstart", {
-          bubbles: true,
-          cancelable: true,
-          dataTransfer,
-          clientX: sourceRect.x + sourceRect.width / 2,
-          clientY: sourceRect.y + sourceRect.height / 2,
-        }),
-      );
-      target.dispatchEvent(
-        new DragEvent("dragenter", {
-          bubbles: true,
-          cancelable: true,
-          dataTransfer,
-          clientX: targetRect.x + targetRect.width / 2,
-          clientY: targetRect.y + targetRect.height / 2,
-        }),
-      );
-      target.dispatchEvent(
-        new DragEvent("dragover", {
-          bubbles: true,
-          cancelable: true,
-          dataTransfer,
-          clientX: targetRect.x + targetRect.width / 2,
-          clientY: targetRect.y + targetRect.height / 2,
-        }),
-      );
-      target.dispatchEvent(
-        new DragEvent("drop", {
-          bubbles: true,
-          cancelable: true,
-          dataTransfer,
-          clientX: targetRect.x + targetRect.width / 2,
-          clientY: targetRect.y + targetRect.height / 2,
-        }),
-      );
-      source.dispatchEvent(
-        new DragEvent("dragend", {
-          bubbles: true,
-          cancelable: true,
-          dataTransfer,
-        }),
-      );
+  let useCdp = mode !== "html5" && !IS_FIREFOX;
+  if (useCdp) {
+    try {
+      await ensureDebugger(tab.id);
+    } catch (err) {
+      if (mode === "mouse") return { error: `Trusted drag unavailable: ${err.message}. Close DevTools on this tab, or use mode:"html5".` };
+      useCdp = false;
+      warnings.push("cdp_unavailable");
+    }
+  }
 
-      return { success: true, _autodomPointer: { ...targetRect.toJSON(), from: sourceRect.toJSON() } };
-    },
-    [sourceSelector, targetSelector],
+  const pointer = { x: to.x, y: to.y, width: 0, height: 0, from: { x: from.x, y: from.y, width: 0, height: 0 } };
+  const spec = {
+    from, to, via,
+    steps: params?.steps != null ? Math.floor(num(params.steps, 1, 120, 8)) : undefined,
+    holdMs: num(params?.holdMs, 0, 2000, 80),
+    stepDelayMs: num(params?.stepDelayMs, 0, 200, 8),
+    dropDelayMs: num(params?.dropDelayMs, 0, 2000, 100),
+    modifiers: params?.modifiers,
+    emulateFocus: tab.active === false,
+  };
+
+  // Suppress text selection for the gesture: a miss must never select the
+  // background page. Removed in finally.
+  const cssTarget = scope.frameId !== undefined || scope.documentId !== undefined
+    ? await AutoDOMContext.injectionTarget(tab.id, scope) : { tabId: tab.id };
+  const css = { target: cssTarget, origin: "USER", css: _DRAG_USER_SELECT_CSS };
+  const blockSelection = !params?.selectText;
+  let cssOn = false;
+  if (blockSelection) {
+    try {
+      await chrome.scripting.insertCSS(css);
+      cssOn = true;
+    } catch (_) {}
+  }
+
+  let path = "html5-synthetic";
+  let gesture = null;
+  let gestureError = null;
+  let post = null;
+  let injection = null;
+  if (useCdp) _holdDebugger(tab.id, "drag");
+  try {
+    await executeInTab(tab.id, _pageDragArm, [{ selectText: !!params?.selectText }], "ISOLATED", scope.frameId, scope.documentId);
+    if (useCdp) {
+      _dragIntercepts.delete(tab.id);
+      path = "cdp-mouse";
+      try {
+        gesture = await AutoDOMPointer.runGesture(
+          {
+            send: (method, p) => chrome.debugger.sendCommand({ tabId: tab.id }, method, p),
+            sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+            getIntercepted: () => _dragIntercepts.get(tab.id) || null,
+          },
+          spec,
+        );
+        if (gesture.intercepted) path = "cdp-html5";
+      } catch (err) {
+        gestureError = err;
+      }
+    } else {
+      const r = await executeInTab(tab.id, _pageDragHtml5, [{ from, to }], "ISOLATED", scope.frameId, scope.documentId);
+      if (!r?.ok) gestureError = new Error(r?.error || "synthetic drag failed");
+    }
+  } finally {
+    try {
+      injection = await executeInTab(tab.id, _pageDragCollect, [{ pointer }], "ISOLATED", scope.frameId, scope.documentId, (_t, entry) => entry);
+      post = injection?.result;
+    } catch (_) {}
+    if (cssOn) await chrome.scripting.removeCSS(css).catch(() => {});
+    _dragIntercepts.delete(tab.id);
+    if (useCdp) {
+      _releaseDebugger(tab.id, "drag");
+      detachDebuggerSafe(tab.id).catch(() => {});
+    }
+  }
+  if (injection) await _consumeActionPointer(tab.id, injection);
+
+  if (gestureError) {
+    return {
+      error: `${gestureError.code || "DRAG_FAILED"}: ${gestureError.message}`,
+      path, from, to,
+      ...(post?.events && { events: post.events }),
+    };
+  }
+
+  const mv = post?.moved;
+  const events = post?.events || {};
+  const effect = !!(
+    (mv && (Math.abs(mv.dx) >= 1 || Math.abs(mv.dy) >= 1)) ||
+    events.dragstart || events.drop ||
+    (post?.scrolled && (post.scrolled.dx || post.scrolled.dy)) ||
+    post?.sourceConnected === false
   );
+  const out = {
+    success: true,
+    path,
+    from: { x: Math.round(from.x * 10) / 10, y: Math.round(from.y * 10) / 10 },
+    to: { x: Math.round(to.x * 10) / 10, y: Math.round(to.y * 10) / 10 },
+    ...(via.length && { via }),
+    ...(gesture && { steps: gesture.steps, moves: gesture.moves }),
+    source: { tag: a.tag, id: a.id, ...(a.overlay && { overlay: a.overlay }) },
+    ...(post?.grabbed && { grabbed: post.grabbed }),
+    hit: { source: a.hit, ...(b && { target: b.hit }) },
+    moved: mv,
+    events: { down: events.mousedown || 0, move: events.mousemove || 0, up: events.mouseup || 0, dragstart: events.dragstart || 0, drop: events.drop || 0 },
+    effect,
+    selection: { ...post?.selection, suppressed: blockSelection },
+    tabVisible: tab.active !== false,
+    ...(warnings.length && { warnings }),
+  };
+  if (!effect) {
+    out.hint = a.draggable && !events.dragstart && path !== "html5-synthetic"
+      ? 'The pointer gesture was delivered but nothing moved. The source is draggable="true"; retry with mode:"html5".'
+      : "The pointer gesture was delivered but nothing visibly changed. Check the target (take_snapshot), pass via waypoints, or move by deltaX/deltaY.";
+    if (params?.requireEffect) return { error: "NO_EFFECT: " + out.hint, ...out, success: false };
+  }
+  return out;
 }
 
 // 33. Right-click (context menu)

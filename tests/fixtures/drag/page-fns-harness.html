@@ -1,0 +1,164 @@
+<!doctype html>
+<!--
+  Real-DOM checks for the page functions behind drag_and_drop
+  (extension/background/service-worker.js: _pageDragResolve, _pageDragArm,
+  _pageDragCollect, _pageDragHtml5). The service-worker tests script these
+  functions; this page runs the real ones against popup-drag.html.
+
+  Serve the repo root and open this file (the pane's fixtures server does):
+    http://localhost:8765/tests/fixtures/drag/page-fns-harness.html
+  The result is in #result and window.__harness.
+-->
+<meta charset="utf-8" />
+<title>AutoDOM drag page-function harness</title>
+<style>
+  body { margin: 0; font: 12px monospace; }
+  iframe { width: 900px; height: 640px; border: 1px solid #888; display: block; }
+  pre { margin: 4px; white-space: pre-wrap; }
+</style>
+<pre id="result">running…</pre>
+<iframe id="f" src="popup-drag.html?open=1"></iframe>
+<script>
+  (async () => {
+    const out = [];
+    const check = (name, ok, detail) => out.push({ name, ok: !!ok, ...(ok ? {} : { detail }) });
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const frame = document.getElementById("f");
+    try {
+      // The iframe starts as a "complete" about:blank; wait for the real page.
+      if (!(frame.contentDocument.location.href.includes("popup-drag") && frame.contentDocument.readyState === "complete")) {
+        await new Promise((r) => frame.addEventListener("load", r, { once: true }));
+      }
+      const w = frame.contentWindow;
+      const d = w.document;
+
+      // Pull the four page functions out of the real service worker source.
+      const swSrc = await (await fetch("../../../extension/background/service-worker.js")).text();
+      const grab = (name) => {
+        const start = swSrc.indexOf(`function ${name}(`);
+        if (start < 0) throw new Error(`${name} not found in the service worker`);
+        let depth = 0;
+        let i = swSrc.indexOf("{", start);
+        for (; i < swSrc.length; i++) {
+          if (swSrc[i] === "{") depth++;
+          else if (swSrc[i] === "}" && --depth === 0) break;
+        }
+        return swSrc.slice(start, i + 1);
+      };
+      w.eval(["_pageDragResolve", "_pageDragArm", "_pageDragCollect", "_pageDragHtml5"].map(grab).join("\n"));
+      const resolve = (spec) => w._pageDragResolve({ side: "source", ...spec });
+      const state = () => w.__state();
+
+      // ── the popup slides in; resolve reports it so the SW can wait ──
+      let r = resolve({ selector: "#dlg-title" });
+      check("a sliding popup is reported as animating", r.ok && r.animating === true, r);
+      // Settle the slide-in without waiting on a clock: a hidden pane does not
+      // advance CSS transitions, which is exactly why the service worker polls.
+      d.getAnimations().forEach((a) => a.finish());
+      await sleep(30);
+      r = resolve({ selector: "#dlg-title" });
+      check("a settled popup is not animating", r.ok && r.animating === false, r);
+
+      // ── the bug: ".drag-handle" matches the background handle first ──
+      check("the page really has two matches, background first", d.querySelectorAll(".drag-handle")[0].id === "bg-title" && d.querySelectorAll(".drag-handle").length === 2);
+      r = resolve({ selector: ".drag-handle" });
+      check("an ambiguous selector resolves to the popup's handle, not the first DOM match", r.ok && r.id === "dlg-title" && r.matches === 2, r);
+      check("the resolved point is inside the popup", r.ok && r.point.x > 320 && r.point.x < 700 && r.point.y > 160 && r.point.y < 400, r);
+      check("the topmost overlay is reported", r.ok && r.overlay && r.overlay.tag === "DIV" && r.overlay.label === "Move me", r);
+      check("the viewport is reported", r.ok && r.viewport.w > 0 && r.viewport.h > 0, r);
+
+      r = resolve({ selector: "#bg-title" });
+      check("a background-only selector is refused as covered by the backdrop", r.ok === false && r.code === "OCCLUDED" && r.occludedBy.id === "backdrop", r);
+      r = resolve({ selector: "#bg-title", soft: true });
+      check("soft mode still returns a point and says it is covered", r.ok && r.hit.ok === false && r.hit.occludedBy.id === "backdrop", r);
+
+      d.body.insertAdjacentHTML("beforeend", '<div id="ghost" style="display:none">x</div>');
+      r = resolve({ selector: "#ghost" });
+      check("a hidden element is not found", r.ok === false && r.code === "NOT_FOUND", r);
+      r = resolve({ selector: "[" });
+      check("a bad selector is an error, not a throw", r.ok === false && r.code === "BAD_SELECTOR", r);
+
+      // A handle with another element (not a child) over its centre is still
+      // grabbable where it is uncovered.
+      d.body.insertAdjacentHTML("beforeend",
+        '<div id="wide" style="position:fixed;z-index:12;left:20px;top:420px;width:300px;height:30px;background:#cfc"></div>' +
+        '<button id="over" style="position:fixed;z-index:13;left:120px;top:420px;width:100px;height:30px">btn</button>');
+      r = resolve({ selector: "#wide" });
+      check("a handle covered at its centre is grabbed at another point", r.ok && r.id === "wide" && Math.abs(r.point.x - 170) > 5 && r.hit.ok && r.hit.id === "wide", r);
+      d.getElementById("over").style.cssText = "position:fixed;z-index:13;left:0;top:410px;width:400px;height:60px";
+      r = resolve({ selector: "#wide" });
+      check("a handle fully covered by another element is OCCLUDED", r.ok === false && r.code === "OCCLUDED" && r.occludedBy.id === "over", r);
+      d.getElementById("over").remove();
+      d.getElementById("wide").remove();
+
+      // ── raw points ──
+      r = resolve({ x: 400, y: 200 });
+      check("a raw point resolves to the element under it", r.ok && r.mode === "point" && r.hit.ok && r.hit.tag, r);
+      r = resolve({ x: 5000, y: 5 });
+      check("a point outside the viewport is OFFSCREEN", r.ok === false && r.code === "OFFSCREEN", r);
+      r = resolve({ x: 400, y: 200, ox: 10, oy: -5 });
+      check("offsets move the point", r.ok && r.point.x === 410 && r.point.y === 195, r);
+      r = resolve({ ref: "e1" });
+      check("a ref without the workflow lib asks for the lib", r.ok === false && r.needLib === true, r);
+
+      // ── arm / collect around a synthetic gesture ──
+      const title = d.getElementById("dlg-title");
+      resolve({ selector: "#dlg-title" });
+      check("arming works", w._pageDragArm({ selectText: false }).ok);
+      const before = state().dialog;
+      title.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientX: 400, clientY: 180, buttons: 1 }));
+      for (let i = 1; i <= 3; i++) d.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 400 - i * 20, clientY: 180 - i * 10, buttons: 1 }));
+      d.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      let c = w._pageDragCollect({ pointer: { x: 1, y: 2, width: 0, height: 0 } });
+      check("collect reports how far the source moved", c.ok && c.moved && c.moved.dx === state().dialog.left - before.left && c.moved.dx < 0 && c.moved.dy < 0, { c, before, now: state().dialog });
+      check("collect counts the events the page saw", c.events.mousedown === 1 && c.events.mousemove === 3 && c.events.mouseup === 1, c);
+      check("collect names what was grabbed, and whether it was trusted", c.grabbed && c.grabbed.id === "dlg-title" && c.grabbed.trusted === false, c);
+      check("collect hands the pointer back for the cursor overlay", c._autodomPointer && c._autodomPointer.x === 1, c);
+      check("collecting twice is an error, not stale data", w._pageDragCollect({}).ok === false);
+
+      // ── selection never leaks ──
+      const bg = d.getElementById("bg-text");
+      w._pageDragArm({ selectText: false });
+      w.getSelection().selectAllChildren(bg);
+      const ev = new w.Event("selectstart", { bubbles: true, cancelable: true });
+      bg.dispatchEvent(ev);
+      check("selectstart is cancelled during the gesture", ev.defaultPrevented === true);
+      c = w._pageDragCollect({});
+      check("text selected during the gesture is cleared", c.selection.cleared === true && c.selection.after === 0 && state().selection === 0, { c, st: state() });
+      w._pageDragArm({ selectText: true });
+      w.getSelection().selectAllChildren(bg);
+      const ev2 = new w.Event("selectstart", { bubbles: true, cancelable: true });
+      bg.dispatchEvent(ev2);
+      c = w._pageDragCollect({});
+      check("selectText:true allows selection", ev2.defaultPrevented === false && c.selection.cleared === false && state().selection > 0, { c, st: state() });
+      w.getSelection().removeAllRanges();
+
+      // ── close the popup, then offscreen + html5 ──
+      d.querySelector("#dlg .close").click();
+      d.body.insertAdjacentHTML("beforeend", '<div id="far" style="position:absolute;left:20px;top:1500px;width:120px;height:30px;background:#fcc">far</div>');
+      r = resolve({ selector: "#far" });
+      check("an offscreen element is OFFSCREEN when scrolling is not allowed", r.ok === false && r.code === "OFFSCREEN", r);
+      r = resolve({ selector: "#far", allowScroll: true });
+      check("allowScroll brings it into view", r.ok && r.hit.ok && w.scrollY > 0, { r, y: w.scrollY });
+      w.scrollTo(0, 0);
+
+      r = resolve({ selector: "#bg-title" });
+      check("with the popup closed the background handle resolves again", r.ok && r.id === "bg-title" && r.overlay === null, r);
+
+      w._pageDragResolve({ side: "source", selector: '#list li[data-k="A"]' });
+      w._pageDragResolve({ side: "target", selector: '#list li[data-k="C"]' });
+      const from = w._pageDragResolve({ side: "source", selector: '#list li[data-k="A"]' }).point;
+      const to = w._pageDragResolve({ side: "target", selector: '#list li[data-k="C"]' }).point;
+      w._pageDragArm({ selectText: false });
+      const h = w._pageDragHtml5({ from, to });
+      c = w._pageDragCollect({});
+      check("the synthetic HTML5 path reorders the sortable list", h.ok && state().order === "BACD", { h, st: state() });
+      check("and the page saw dragstart and drop", c.events.dragstart === 1 && c.events.drop === 1, c);
+    } catch (err) {
+      check("harness ran to the end", false, String(err && err.stack || err));
+    }
+    const failed = out.filter((o) => !o.ok);
+    window.__harness = { total: out.length, failed, all: out };
+    document.getElementById("result").textContent = `${failed.length ? "FAIL" : "PASS"} ${out.length - failed.length}/${out.length}\n` + JSON.stringify(failed, null, 2);
+  })();
+</script>

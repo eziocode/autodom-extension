@@ -1,0 +1,368 @@
+// drag_and_drop (and, below, hover / get_bounding_box) through the real
+// service worker with a scripted page: what reaches CDP, what is refused
+// before any input is sent, and what the result tells the caller.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, resolve } from "node:path";
+import { ready, plain } from "./helpers/sw-harness.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const swSrc = readFileSync(resolve(here, "../extension/background/service-worker.js"), "utf8");
+
+const VIEWPORT = { w: 1000, h: 700, dpr: 1, scrollX: 0, scrollY: 0 };
+const resolved = (x, y, extra = {}) => ({
+  ok: true,
+  mode: "element",
+  point: { x, y },
+  rect: { x: x - 40, y: y - 10, width: 80, height: 20 },
+  tag: "DIV",
+  id: "handle",
+  cls: "drag-handle",
+  hit: { ok: true, tag: "DIV" },
+  viewport: VIEWPORT,
+  animating: false,
+  ...extra,
+});
+const collected = (extra = {}) => ({
+  ok: true,
+  moved: { dx: 0, dy: -80 },
+  scrolled: { dx: 0, dy: 0 },
+  events: { pointerdown: 1, mousedown: 1, mousemove: 12, mouseup: 1, dragstart: 0, drop: 0, selectstart: 0 },
+  grabbed: { tag: "DIV", id: "handle", cls: "drag-handle", trusted: true },
+  sourceConnected: true,
+  selection: { before: 0, after: 0, cleared: false },
+  ...extra,
+});
+// No hold/step/dwell delays: the engine is covered by pointer-input.test.mjs.
+const FAST = { observe: false, holdMs: 0, stepDelayMs: 0, dropDelayMs: 0 };
+const inputs = (sw) => sw.cdp.filter((c) => c.method.startsWith("Input.dispatch"));
+const mouse = (sw) => sw.cdp.filter((c) => c.method === "Input.dispatchMouseEvent").map((c) => c.params);
+
+function scripted(over = {}) {
+  return {
+    _pageDragResolve: ([s]) => (s.side === "source" ? resolved(500, 300) : resolved(500, 100)),
+    _pageDragArm: () => ({ ok: true }),
+    _pageDragCollect: ([s]) => ({ ...collected(), ...(s?.pointer ? { _autodomPointer: s.pointer } : {}) }),
+    _pageDragHtml5: () => ({ ok: true }),
+    ...over,
+  };
+}
+
+test("drag: selectors become a real press, held moves and a release over CDP", async () => {
+  const sw = await ready({ scripts: scripted() });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".handle", targetSelector: ".drop", ...FAST });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.equal(result.path, "cdp-mouse");
+  const m = mouse(sw);
+  const press = m.find((e) => e.type === "mousePressed");
+  assert.deepEqual({ x: press.x, y: press.y, buttons: press.buttons }, { x: 500, y: 300, buttons: 1 });
+  const moves = m.filter((e) => e.type === "mouseMoved" && e.buttons === 1);
+  assert.ok(moves.length >= 8, "stepped moves with the button down");
+  assert.deepEqual({ x: moves.at(-1).x, y: moves.at(-1).y }, { x: 500, y: 100 }, "ends on the target");
+  assert.equal(m.at(-1).type, "mouseReleased");
+  assert.deepEqual(plain(result.from), { x: 500, y: 300 });
+  assert.deepEqual(plain(result.to), { x: 500, y: 100 });
+  assert.equal(result.effect, true);
+  assert.deepEqual(plain(result.moved), { dx: 0, dy: -80 });
+  assert.equal(result.selection.suppressed, true);
+});
+
+test("drag: deltaY drags by an offset and resolves only the source", async () => {
+  const sw = await ready({ scripts: scripted() });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".title", deltaY: -80, deltaX: 10, ...FAST });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.deepEqual(plain(result.to), { x: 510, y: 220 });
+  const sides = sw.calls.filter((c) => c.name === "_pageDragResolve").map((c) => c.args[0].side);
+  assert.ok(sides.every((s) => s === "source"), `only the source is resolved: ${sides}`);
+  assert.equal(mouse(sw).at(-1).y, 220);
+});
+
+test("drag: a source another element covers is refused before any input is sent", async () => {
+  const sw = await ready({
+    scripts: scripted({
+      _pageDragResolve: ([s]) =>
+        s.side === "source"
+          ? { ok: false, code: "OCCLUDED", error: "OCCLUDED: .header is covered by DIV#backdrop, so a real pointer would hit that instead", occludedBy: { tag: "DIV", id: "backdrop" }, hint: "Close the popup" }
+          : resolved(500, 100),
+    }),
+  });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".header", targetSelector: ".drop", ...FAST });
+  assert.match(result.error, /^SOURCE_OCCLUDED: /);
+  assert.deepEqual(plain(result.occludedBy), { tag: "DIV", id: "backdrop" });
+  assert.equal(inputs(sw).length, 0, "no Input.* command was sent");
+  assert.equal(sw.calls.some((c) => c.name === "_pageDragArm"), false, "page was never armed");
+  assert.equal(sw.css.length, 0, "nothing was injected");
+});
+
+test("drag: an offscreen target is an error, not a drag to nowhere", async () => {
+  const sw = await ready({
+    scripts: scripted({
+      _pageDragResolve: ([s]) => (s.side === "source" ? resolved(500, 300) : { ok: false, code: "OFFSCREEN", error: "OFFSCREEN: .drop is outside the viewport. Scroll first." }),
+    }),
+  });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".drop", ...FAST });
+  assert.match(result.error, /^TARGET_OFFSCREEN: /);
+  assert.equal(inputs(sw).length, 0);
+});
+
+test("drag: a missing source is SOURCE_NOT_FOUND, a missing endpoint is NO_ENDPOINT", async () => {
+  const sw = await ready({
+    scripts: scripted({ _pageDragResolve: () => ({ ok: false, code: "NOT_FOUND", error: "NOT_FOUND: no visible element for .nope" }) }),
+  });
+  let { result } = await sw.tool("drag_and_drop", { sourceSelector: ".nope", deltaY: 5, ...FAST });
+  assert.match(result.error, /^SOURCE_NOT_FOUND: /);
+  ({ result } = await sw.tool("drag_and_drop", { deltaY: 5, ...FAST }));
+  assert.match(result.error, /^NO_ENDPOINT: /);
+  ({ result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", ...FAST }));
+  assert.match(result.error, /^NO_ENDPOINT: /);
+});
+
+test("drag: a covered target warns but still drags (a drop zone can sit under the popup)", async () => {
+  const sw = await ready({
+    scripts: scripted({
+      _pageDragResolve: ([s]) => (s.side === "source" ? resolved(500, 300) : resolved(500, 100, { hit: { ok: false, occludedBy: { tag: "DIV" } } })),
+    }),
+  });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", ...FAST });
+  assert.equal(result.success, true);
+  assert.ok(result.warnings.includes("target_covered"));
+});
+
+test("drag: mode html5 sends no Input.* commands", async () => {
+  const sw = await ready({ scripts: scripted() });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", mode: "html5", ...FAST });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.equal(result.path, "html5-synthetic");
+  assert.equal(inputs(sw).length, 0);
+  const call = sw.calls.find((c) => c.name === "_pageDragHtml5");
+  assert.deepEqual(plain(call.args[0]), { from: { x: 500, y: 300 }, to: { x: 500, y: 100 } });
+});
+
+test("drag: auto falls back to synthetic events when the debugger cannot attach", async () => {
+  const sw = await ready({ attachError: "Another debugger is already attached (DevTools)", scripts: scripted() });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", ...FAST });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.equal(result.path, "html5-synthetic");
+  assert.ok(result.warnings.includes("cdp_unavailable"));
+  assert.equal(inputs(sw).length, 0);
+});
+
+test("drag: mode mouse does not fall back, it says why", async () => {
+  const sw = await ready({ attachError: "Another debugger is already attached (DevTools)", scripts: scripted() });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", mode: "mouse", ...FAST });
+  assert.match(result.error, /Trusted drag unavailable/);
+  assert.equal(sw.calls.some((c) => c.name === "_pageDragHtml5"), false);
+});
+
+test("drag: a native HTML5 drag the browser intercepts continues as drag events and drops", async () => {
+  const data = { items: [{ mimeType: "text/plain", data: "row-3" }], dragOperationsMask: 1 };
+  let held = 0;
+  const sw = await ready({
+    scripts: scripted({ _pageDragCollect: () => collected({ moved: null, events: { dragstart: 1, drop: 1, mousedown: 1 } }) }),
+    cdp: {
+      "Input.dispatchMouseEvent": (p, chrome) => {
+        if (p.type === "mouseMoved" && p.buttons === 1 && ++held === 2) chrome.debugger.onEvent.fire({ tabId: 1 }, "Input.dragIntercepted", { data });
+        return {};
+      },
+    },
+  });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".row", targetSelector: ".slot", ...FAST });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.equal(result.path, "cdp-html5");
+  const o = sw.order.filter((e) => /dragEnter|drop|mouseReleased/.test(e));
+  assert.deepEqual(o, ["cdp:Input.dispatchDragEvent:dragEnter", "cdp:Input.dispatchDragEvent:drop", "cdp:Input.dispatchMouseEvent:mouseReleased"]);
+  assert.equal(result.effect, true);
+});
+
+test("drag: no visible change is success with a hint, and requireEffect makes it an error", async () => {
+  const still = collected({ moved: { dx: 0, dy: 0 }, events: { mousedown: 1, mousemove: 12, mouseup: 1, dragstart: 0, drop: 0 } });
+  const sw = await ready({ scripts: scripted({ _pageDragCollect: () => still }) });
+  let { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", ...FAST });
+  assert.equal(result.success, true);
+  assert.equal(result.effect, false);
+  assert.match(result.hint, /nothing visibly changed/);
+  ({ result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", requireEffect: true, ...FAST }));
+  assert.match(result.error, /^NO_EFFECT: /);
+  assert.equal(result.success, false);
+});
+
+test("drag: a draggable source that saw no dragstart suggests mode html5", async () => {
+  const sw = await ready({
+    scripts: scripted({
+      _pageDragResolve: ([s]) => (s.side === "source" ? resolved(500, 300, { draggable: true }) : resolved(500, 100)),
+      _pageDragCollect: () => collected({ moved: { dx: 0, dy: 0 }, events: { mousedown: 1, mousemove: 3 } }),
+    }),
+  });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", ...FAST });
+  assert.equal(result.effect, false);
+  assert.match(result.hint, /mode:"html5"/);
+});
+
+test("drag: text selection is blocked for exactly the length of the gesture", async () => {
+  const sw = await ready({ scripts: scripted() });
+  await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", ...FAST });
+  const o = sw.order;
+  const insert = o.indexOf("css:insert");
+  const press = o.indexOf("cdp:Input.dispatchMouseEvent:mousePressed");
+  const release = o.indexOf("cdp:Input.dispatchMouseEvent:mouseReleased");
+  const remove = o.indexOf("css:remove");
+  assert.ok(insert >= 0 && insert < press, "CSS goes in before the press");
+  assert.ok(remove > release, "and comes out after the release");
+  assert.match(sw.css[0].css, /user-select:\s*none/);
+  assert.equal(sw.css[0].origin, "USER");
+  // The page is armed before the press and collected after the release.
+  assert.ok(o.indexOf("script:_pageDragArm") < press);
+  assert.ok(o.indexOf("script:_pageDragCollect") > release);
+});
+
+test("drag: selectText:true leaves selection alone", async () => {
+  const sw = await ready({ scripts: scripted() });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", selectText: true, ...FAST });
+  assert.equal(sw.css.length, 0);
+  assert.equal(result.selection.suppressed, false);
+  assert.deepEqual(plain(sw.calls.find((c) => c.name === "_pageDragArm").args[0]), { selectText: true });
+});
+
+test("drag: the gesture cleans up when CDP fails mid-way, and the error says what happened", async () => {
+  let n = 0;
+  const sw = await ready({
+    scripts: scripted(),
+    cdp: {
+      "Input.dispatchMouseEvent": (p) => {
+        if (p.type === "mouseMoved" && p.buttons === 1 && ++n === 3) throw new Error("Debugger is not attached to the tab");
+        return {};
+      },
+    },
+  });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", ...FAST });
+  assert.match(result.error, /Debugger is not attached/);
+  assert.equal(mouse(sw).at(-1).type, "mouseReleased", "button released");
+  assert.ok(sw.css.some((c) => c.op === "remove"), "selection CSS removed");
+  assert.ok(sw.calls.some((c) => c.name === "_pageDragCollect"), "page listeners removed");
+});
+
+test("drag: from screenshot maps through the last screenshot's geometry", async () => {
+  const sw = await ready({ scripts: scripted() });
+  let { result } = await sw.tool("drag_and_drop", { sourceX: 40, sourceY: 30, deltaY: -10, from: "screenshot", ...FAST });
+  assert.match(result.error, /No screenshot of this tab/);
+  sw.run("_lastShotGeometry.set(1, { originX: 100, originY: 50, scale: 0.5 })");
+  ({ result } = await sw.tool("drag_and_drop", { sourceX: 40, sourceY: 30, deltaY: -10, from: "screenshot", ...FAST }));
+  assert.equal(result.success, true, JSON.stringify(result));
+  const spec = sw.calls.find((c) => c.name === "_pageDragResolve").args[0];
+  assert.deepEqual(plain(spec.doc), { x: 180, y: 110 }, "document point = origin + px / scale");
+});
+
+test("drag: raw x/y endpoints and offsets are passed to the resolver", async () => {
+  const sw = await ready({ scripts: scripted() });
+  await sw.tool("drag_and_drop", { sourceX: 200, sourceY: 120, targetSelector: ".slot", targetOffsetY: 6, ...FAST });
+  const [src, tgt] = sw.calls.filter((c) => c.name === "_pageDragResolve").map((c) => c.args[0]);
+  assert.equal(src.x, 200);
+  assert.equal(src.y, 120);
+  assert.equal(src.selector, null);
+  assert.equal(tgt.selector, ".slot");
+  assert.equal(tgt.oy, 6);
+  assert.equal(tgt.soft, true, "a covered target only warns");
+  assert.equal(src.soft, false);
+});
+
+test("drag: @eN refs are sent as refs", async () => {
+  const sw = await ready({ scripts: scripted() });
+  await sw.tool("drag_and_drop", { sourceSelector: "@e12", targetRef: "@e40", ...FAST });
+  const [src, tgt] = sw.calls.filter((c) => c.name === "_pageDragResolve").map((c) => c.args[0]);
+  assert.equal(src.ref, "e12");
+  assert.equal(src.selector, null);
+  assert.equal(tgt.ref, "e40");
+});
+
+test("drag: a sliding popup is measured again until two reads agree", async () => {
+  let reads = 0;
+  const sw = await ready({
+    scripts: scripted({
+      _pageDragResolve: ([s]) => {
+        if (s.side !== "source") return resolved(500, 100);
+        reads++;
+        // Slides in for three reads, then holds still.
+        const y = reads <= 3 ? 400 - reads * 50 : 250;
+        return resolved(500, y, { animating: reads < 5 });
+      },
+    }),
+  });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".title", targetSelector: ".b", ...FAST });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.ok(reads >= 4, `re-measured while animating (${reads} reads)`);
+  assert.equal(result.from.y, 250, "uses the settled position");
+});
+
+test("drag: waitStable:false measures once", async () => {
+  let reads = 0;
+  const sw = await ready({
+    scripts: scripted({
+      _pageDragResolve: ([s]) => {
+        if (s.side === "source") reads++;
+        return resolved(500, s.side === "source" ? 300 : 100, { animating: true });
+      },
+    }),
+  });
+  await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", waitStable: false, ...FAST });
+  assert.equal(reads, 1);
+});
+
+test("drag: a hidden tab gets focus emulation for the gesture", async () => {
+  const sw = await ready({ tab: { active: false }, scripts: scripted() });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", ...FAST });
+  assert.equal(result.tabVisible, false);
+  const focus = sw.cdp.filter((c) => c.method === "Emulation.setFocusEmulationEnabled").map((c) => c.params.enabled);
+  assert.deepEqual(focus, [true, false]);
+});
+
+test("drag: frame targets are resolved, armed and collected in that frame", async () => {
+  const sw = await ready({ scripts: scripted() });
+  await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", frameId: 3, ...FAST });
+  for (const name of ["_pageDragResolve", "_pageDragArm", "_pageDragCollect"]) {
+    const call = sw.calls.find((c) => c.name === name);
+    assert.deepEqual(plain(call.target), { tabId: 1, frameIds: [3] }, name);
+  }
+  assert.deepEqual(plain(sw.css[0].target), { tabId: 1, frameIds: [3] }, "selection CSS goes into the same frame");
+});
+
+test("drag: the debugger session is released when nothing else holds it", async () => {
+  const sw = await ready({ scripts: scripted() });
+  await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", ...FAST });
+  assert.equal(sw.detached.length, 1);
+});
+
+test("drag: the library handshake (needLib) retries once after injecting the lib", async () => {
+  let first = true;
+  const sw = await ready({
+    scripts: scripted({
+      _pageDragResolve: ([s]) => {
+        if (s.ref && first) {
+          first = false;
+          return { ok: false, needLib: true };
+        }
+        return resolved(500, s.side === "source" ? 300 : 100);
+      },
+      _pageWfLib: () => ({ ok: true }),
+    }),
+  });
+  const { result } = await sw.tool("drag_and_drop", { sourceRef: "@e1", targetSelector: ".b", ...FAST });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.ok(sw.order.includes("script:_pageWfLib"));
+});
+
+test("drag: legacy two-selector calls and the browser_drag alias still work", async () => {
+  const sw = await ready({ scripts: scripted() });
+  let { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", ...FAST });
+  assert.equal(result.success, true);
+  ({ result } = await sw.tool("browser_drag", { startTarget: ".a", endTarget: ".b" }));
+  assert.equal(result.success, true, JSON.stringify(result));
+});
+
+test("quick mode no longer sends x/y to tools that only read selectors", () => {
+  assert.doesNotMatch(swSrc, /executeAgentTool\("click", \{ x:/);
+  assert.doesNotMatch(swSrc, /executeAgentTool\("right_click", \{ x:/);
+  assert.match(swSrc, /executeAgentTool\("click_at_coordinates", \{ x: qcmd\.x, y: qcmd\.y \}/);
+  assert.match(swSrc, /executeAgentTool\("drag_and_drop", \{ sourceX: qcmd\.x1/);
+});

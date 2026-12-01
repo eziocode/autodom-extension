@@ -499,15 +499,25 @@
     {
       name: "drag_and_drop",
       description:
-        "Drag a source element onto a target element using HTML5 drag events plus pointer events. " +
-        "Works for kanban boards, sliders, file reorder, etc.",
+        "Drag with a real pointer (trusted mouse input: press, hold, stepped moves, release). " +
+        "Works for popup title bars, sliders, resize handles, kanban boards and sortable lists. " +
+        "Each end is a selector, an @eN ref or x/y; or drag by an offset with deltaX/deltaY " +
+        "(deltaY:-80 moves a popup 80px up). A source that another element covers fails with SOURCE_OCCLUDED. " +
+        "The result reports moved:{dx,dy} and effect.",
       parameters: {
         type: "object",
         properties: {
-          sourceSelector: { type: "string" },
-          targetSelector: { type: "string" },
+          ...contextTarget,
+          sourceSelector: { type: "string", description: 'CSS selector or "@e12" ref of the element to drag' },
+          sourceX: { type: "number" },
+          sourceY: { type: "number" },
+          targetSelector: { type: "string", description: 'CSS selector or "@e12" ref of the drop target' },
+          targetX: { type: "number" },
+          targetY: { type: "number" },
+          deltaX: { type: "number", description: "Drag this many px right instead of to a target" },
+          deltaY: { type: "number", description: "Drag this many px down (negative = up) instead of to a target" },
+          mode: { type: "string", enum: ["auto", "mouse", "html5"], description: "auto (default) = real mouse, synthetic HTML5 fallback" },
         },
-        required: ["sourceSelector", "targetSelector"],
       },
       danger: "write",
     },

@@ -1,0 +1,216 @@
+// Loads the real service worker in a vm sandbox with a stub `chrome` and a
+// scripted page, so tool handlers can be driven end to end without a browser.
+//
+// The page is scripted by FUNCTION NAME: chrome.scripting.executeScript gets
+// the serialized page function, and `page.scripts[func.name]` answers for it.
+// That is why every page function in the service worker is a named top-level
+// function. Unscripted functions answer { ok: true }.
+//
+//   const sw = await ready({ scripts: { _pageDragResolve: (args) => ({...}) } });
+//   const { result } = await sw.tool("drag_and_drop", { ... });
+//   sw.cdp      -> every chrome.debugger.sendCommand
+//   sw.calls    -> every executeScript { name, args, target, world }
+//   sw.css      -> insertCSS / removeCSS calls
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, resolve } from "node:path";
+import vm from "node:vm";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const bgDir = resolve(here, "../../extension/background");
+const swSrc = readFileSync(resolve(bgDir, "service-worker.js"), "utf8");
+
+export function autoStub() {
+  const fn = function () {
+    const cb = arguments[arguments.length - 1];
+    if (typeof cb === "function") setTimeout(() => cb(undefined), 0);
+    return Promise.resolve(undefined);
+  };
+  return new Proxy(fn, {
+    get(target, prop) {
+      if (prop === "then") return undefined;
+      if (prop === "addListener" || prop === "removeListener") return () => {};
+      if (prop === "hasListener") return () => false;
+      if (!(prop in target)) target[prop] = autoStub();
+      return target[prop];
+    },
+  });
+}
+
+export function event() {
+  const listeners = [];
+  return {
+    listeners,
+    addListener: (fn) => listeners.push(fn),
+    removeListener: (fn) => {
+      const i = listeners.indexOf(fn);
+      if (i >= 0) listeners.splice(i, 1);
+    },
+    hasListener: (fn) => listeners.includes(fn),
+    fire: (...args) => listeners.slice().forEach((fn) => fn(...args)),
+  };
+}
+
+export class FakeWebSocket {
+  static OPEN = 1;
+  static CONNECTING = 0;
+  constructor() {
+    this.readyState = 1;
+    this.sent = [];
+    this.bufferedAmount = 0;
+  }
+  send(data) {
+    this.sent.push(JSON.parse(data));
+  }
+  close() {}
+}
+
+export function loadSw(page = {}) {
+  const tabs = new Map([
+    [1, { id: 1, windowId: 1, active: true, url: "https://crm.test/lead/7", title: "Lead", status: "complete", ...(page.tab || {}) }],
+  ]);
+  const calls = [];
+  const css = [];
+  // Everything in the order it happened: css inserts/removals, CDP commands
+  // and page functions, so a test can assert "X before Y".
+  const order = [];
+  const area = () => ({
+    get: (_k, cb) => {
+      if (typeof cb === "function") setTimeout(() => cb({}), 0);
+      return Promise.resolve({});
+    },
+    set: (_o, cb) => {
+      if (typeof cb === "function") setTimeout(cb, 0);
+      return Promise.resolve();
+    },
+    remove: () => Promise.resolve(),
+  });
+  const chrome = autoStub();
+  chrome.storage = { local: area(), session: area(), onChanged: event() };
+  chrome.runtime = autoStub();
+  chrome.runtime.getManifest = () => ({ version: "8.0.1", manifest_version: 3 });
+  chrome.runtime.getURL = (p) => `chrome-extension://test/${p}`;
+  chrome.runtime.lastError = undefined;
+  chrome.runtime.onMessage = event();
+  chrome.webRequest = { onBeforeRequest: event(), onCompleted: event(), onErrorOccurred: event() };
+  const cdp = [];
+  const detached = [];
+  chrome.debugger = {
+    onEvent: event(),
+    onDetach: event(),
+    attach: async () => {
+      if (page.attachError) throw new Error(page.attachError);
+    },
+    detach: async () => {
+      detached.push(Date.now());
+    },
+    sendCommand: async (_target, method, params) => {
+      cdp.push({ method, params });
+      order.push(`cdp:${method}${params?.type ? ":" + params.type : ""}`);
+      if (page.cdp?.[method]) return page.cdp[method](params, chrome, cdp);
+      return {};
+    },
+  };
+  chrome.tabs = autoStub();
+  Object.assign(chrome.tabs, {
+    onUpdated: event(),
+    onActivated: event(),
+    onCreated: event(),
+    onRemoved: event(),
+    async get(id) {
+      if (!tabs.has(id)) throw new Error(`No tab with id: ${id}`);
+      return { ...tabs.get(id) };
+    },
+    async query() {
+      return [...tabs.values()].map((t) => ({ ...t }));
+    },
+    sendMessage: () => Promise.resolve(),
+  });
+  chrome.scripting = {
+    async executeScript({ func, args, target, world }) {
+      calls.push({ name: func.name, args, target, world });
+      order.push(`script:${func.name}`);
+      const scripted = page.scripts?.[func.name];
+      if (scripted) return [{ result: await scripted(args, { target, world, calls }) }];
+      switch (func.name) {
+        case "_pageWfObserveArm":
+          return [{ result: { ok: true } }];
+        case "_pageWfObserveCollect":
+          return [{ result: args[0] ? { ok: true, idleMs: 1000, mutations: 0, changes: {} } : { ok: true, idleMs: 1000, mutations: 0 } }];
+        default:
+          return [{ result: { ok: true } }];
+      }
+    },
+    async insertCSS(arg) {
+      css.push({ op: "insert", ...arg });
+      order.push("css:insert");
+    },
+    async removeCSS(arg) {
+      css.push({ op: "remove", ...arg });
+      order.push("css:remove");
+    },
+  };
+  const ctx = {
+    chrome,
+    console: { log() {}, warn() {}, error() {}, info() {}, debug() {} },
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval() {},
+    queueMicrotask,
+    AbortController,
+    AbortSignal,
+    URL,
+    TextEncoder,
+    TextDecoder,
+    structuredClone,
+    crypto: globalThis.crypto,
+    fetch: () => Promise.reject(new Error("no network in tests")),
+    navigator: { userAgent: "node" },
+    WebSocket: FakeWebSocket,
+    Blob,
+    btoa,
+    atob,
+  };
+  ctx.globalThis = ctx;
+  ctx.self = ctx;
+  ctx.importScripts = (...files) => {
+    for (const f of files) vm.runInContext(readFileSync(resolve(bgDir, f), "utf8"), ctx, { filename: f });
+  };
+  vm.createContext(ctx);
+  vm.runInContext(swSrc, ctx, { filename: "service-worker.js" });
+  const ws = new FakeWebSocket();
+  vm.runInContext("ws = __ws; isConnected = true;", Object.assign(ctx, { __ws: ws }));
+  let seq = 0;
+  const tool = async (name, params, clientId = "codex") => {
+    const id = `c${++seq}`;
+    const t0 = Date.now();
+    vm.runInContext("_onWsConn_TOOL_CALL(__msg)", Object.assign(ctx, { __msg: { type: "TOOL_CALL", id, clientId, tool: name, params } }));
+    const end = Date.now() + 8000;
+    while (Date.now() < end) {
+      const r = ws.sent.find((m) => m.type === "TOOL_RESULT" && m.id === id);
+      if (r) return { result: r.result, ms: Date.now() - t0 };
+      await new Promise((r2) => setTimeout(r2, 5));
+    }
+    throw new Error(`no TOOL_RESULT for ${name}`);
+  };
+  const run = (code) => vm.runInContext(code, ctx);
+  return { chrome, tabs, calls, cdp, css, order, detached, ws, tool, run, ctx };
+}
+
+// Load, pin tab 1 to the client, and clear the call logs.
+export async function ready(page) {
+  const sw = loadSw(page);
+  await new Promise((r) => setTimeout(r, 20));
+  const pinned = await sw.tool("pin_tab", { tabId: 1 });
+  assert.equal(pinned.result.pinned, true, JSON.stringify(pinned.result));
+  sw.calls.length = 0;
+  sw.cdp.length = 0;
+  sw.css.length = 0;
+  sw.order.length = 0;
+  return sw;
+}
+
+// vm objects come from another realm; compare as plain JSON.
+export const plain = (v) => JSON.parse(JSON.stringify(v));

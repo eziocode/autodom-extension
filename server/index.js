@@ -11074,18 +11074,55 @@ server.addTool({
 });
 
 // 32. Drag and drop
+const _dragXY = (what) => z.number().optional().describe(what);
 server.addTool({
   name: "drag_and_drop",
-  description: "Drag an element and drop it onto another element.",
+  description:
+    "Drag with a real pointer (trusted CDP input: press, hold, stepped moves with the button down, release): " +
+    "popup/dialog title bars, sliders, resize handles, sortable lists. Each end is a selector, an @eN ref or x/y; " +
+    "or drag by an offset: sourceSelector + deltaY:-80 moves a popup 80px up. A selector resolves to the visible " +
+    "element that receives the pointer, topmost popup first; a source another element covers fails with " +
+    "SOURCE_OCCLUDED. Text selection is suppressed during the drag. Result: path used, moved:{dx,dy}, effect.",
   parameters: z.object({
+    ...CONTEXT_TARGET,
     observe: OBSERVE_PARAM,
-    sourceSelector: z.string().describe("CSS selector of the element to drag"),
-    targetSelector: z.string().describe("CSS selector of the drop target"),
+    snapshot: SNAPSHOT_AFTER_PARAM,
+    sourceSelector: z.string().optional().describe('CSS selector or "@e12" ref of the element to drag'),
+    sourceRef: z.string().optional().describe('Snapshot ref of the element to drag, e.g. "@e12"'),
+    sourceX: _dragXY("Source x (viewport px, or screenshot px with from:\"screenshot\")"),
+    sourceY: _dragXY("Source y"),
+    sourceOffsetX: _dragXY("Px right of the source element's grab point"),
+    sourceOffsetY: _dragXY("Px below the source element's grab point"),
+    targetSelector: z.string().optional().describe('CSS selector or "@e12" ref of the drop target'),
+    targetRef: z.string().optional().describe('Snapshot ref of the drop target'),
+    targetX: _dragXY("Target x (viewport px, or screenshot px with from:\"screenshot\")"),
+    targetY: _dragXY("Target y"),
+    targetOffsetX: _dragXY("Px right of the target element's centre"),
+    targetOffsetY: _dragXY("Px below the target element's centre"),
+    deltaX: _dragXY("Drag by this many px right (negative = left) instead of to a target"),
+    deltaY: _dragXY("Drag by this many px down (negative = up) instead of to a target"),
+    via: z
+      .array(z.object({ x: z.number(), y: z.number() }))
+      .optional()
+      .describe("Waypoints (viewport px) the pointer passes through, for curved or L-shaped paths"),
+    from: z.enum(["viewport", "screenshot"]).optional().describe('Coordinate space of x/y (default viewport)'),
+    mode: z
+      .enum(["auto", "mouse", "html5"])
+      .optional()
+      .describe("auto (default): real mouse, falling back to synthetic HTML5 events if CDP is unavailable. mouse: real mouse only. html5: synthetic dragstart/dragover/drop only"),
+    steps: z.number().int().min(1).max(120).optional().describe("Mouse moves along the path (default 1 per ~20px, 8 to 40)"),
+    holdMs: z.number().min(0).max(2000).optional().describe("Hold after pressing before moving (default 80)"),
+    stepDelayMs: z.number().min(0).max(200).optional().describe("Delay between moves (default 8)"),
+    dropDelayMs: z.number().min(0).max(2000).optional().describe("Dwell on the target before releasing (default 100)"),
+    modifiers: z.array(z.enum(["alt", "ctrl", "meta", "shift"])).optional().describe("Keys held during the drag"),
+    waitStable: z
+      .union([z.boolean(), z.number()])
+      .optional()
+      .describe("Wait for a sliding/animating element to stop before measuring: false = skip, number = max ms (default 500)"),
+    requireEffect: z.boolean().optional().describe("Fail with NO_EFFECT when nothing moved, dropped or changed"),
+    selectText: z.boolean().optional().describe("Allow text selection during the drag (default: blocked)"),
   }),
-  execute: async (params) => {
-    const result = await callExtensionTool("drag_and_drop", params);
-    return stringifyToolResult(result);
-  },
+  execute: async (params) => _actionWithSnapshot("drag_and_drop", params),
 });
 
 // 33. Right click
