@@ -75,6 +75,12 @@ All notable changes to AutoDOM are documented in this file.
   right-click, hover and drag at those coordinates.
 - `get_bounding_box` returned a stale rectangle for a popup that was still
   animating in.
+- Dependencies: `cross-spawn` 7.0.6 to 7.1.2 (a critical advisory, command
+  injection when spawning batch files on Windows) and `hono` 4.13.13 to
+  4.13.23 (five moderate advisories), lockfile only; no version range
+  changed. `npm audit --audit-level=high` is clean again, which the release
+  workflow requires. One moderate advisory remains, in `@hono/node-server`
+  (fixed only in its 2.x line, which the MCP SDK has to adopt).
 
 ---
 
