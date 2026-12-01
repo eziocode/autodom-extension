@@ -4,6 +4,18 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## Unreleased
+
+### Changed
+- The action cursor's `Hover` and `Drag` labels now name their target, like
+  the other actions did: `Hover · Hover for menu`, `Drag · Popup handle`, and
+  `Drag · Alpha → Charlie` when a drag lands on something named. A text field
+  or editable element is named by its label, placeholder or name attribute,
+  never by its value or content. The names are only drawn on the page; they
+  are not in any tool result.
+
+---
+
 ## 8.2.0
 
 ### Added

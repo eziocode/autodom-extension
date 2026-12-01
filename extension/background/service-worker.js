@@ -8201,7 +8201,7 @@ function _cursorInfo(pointer, flags = _featureFlags) {
   const action = String(pointer?.action || "click").toLowerCase();
   let verb = _CURSOR_VERBS[action] || action.charAt(0).toUpperCase() + action.slice(1);
   if (action === "press") verb = pointer?.key && pointer.key !== "key" ? `Press ${String(pointer.key).slice(0, 24)}` : "Press key";
-  const target = typeof pointer?.label === "string" ? pointer.label.replace(/\s+/g, " ").trim().slice(0, 40) : "";
+  const target = typeof pointer?.label === "string" ? pointer.label.replace(/\s+/g, " ").trim().slice(0, 60) : "";
   const kind = action === "hover" ? "hover" : action === "drag" ? "drag" : ["fill", "type", "press"].includes(action) ? "key" : "click";
   const ttl = Number(pointer?.ttl) > 0 ? Number(pointer.ttl) : kind === "drag" ? 1500 : 1200;
   return { labels: true, label: target ? `${verb} \u00b7 ${target}` : verb, kind, ttl };
@@ -9967,7 +9967,7 @@ async function toolHover(params, ctx) {
     await send(p);
     if (holdMs) await new Promise((r) => setTimeout(r, holdMs));
     // the cursor overlay lives in the frame; it stays up as long as the pointer rests
-    const pointer = { x: local.x, y: local.y, width: 0, height: 0, action: "hover", ttl: 1100 + holdMs };
+    const pointer = { x: local.x, y: local.y, width: 0, height: 0, action: "hover", ttl: 1100 + holdMs, ...(res.name && { label: res.name }) };
     injection = await executeInTab(tab.id, _pageHoverReport, [{ pointer }], "ISOLATED", scope.frameId, scope.documentId, (_t, entry) => entry);
     report = injection?.result;
   } catch (err) {
@@ -11767,6 +11767,32 @@ function _pageDragResolve(spec) {
     const r = el.getBoundingClientRect();
     return { x: r.x, y: r.y, width: r.width, height: r.height };
   };
+  // A short name for the on-page cursor's label. A field or editable element
+  // is named by its label, placeholder, title or name attribute, never by its
+  // value or content (that is what the user typed); a button input by its own
+  // value; anything else by its text. Same rule as the workflow lib's labels.
+  const nameOf = (el) => {
+    const norm = (v) => String(v == null ? "" : v).replace(/\s+/g, " ").trim();
+    let name = "";
+    try {
+      const tag = el.tagName.toLowerCase();
+      const type = String(el.type || "").toLowerCase();
+      const field = el.isContentEditable || tag === "input" || tag === "textarea" || tag === "select";
+      name = norm(el.getAttribute("aria-label"));
+      if (!name && tag === "input" && ["button", "submit", "reset"].includes(type)) name = norm(el.value);
+      if (!name && field) {
+        const lab = el.labels && el.labels[0] ? norm(el.labels[0].innerText || el.labels[0].textContent) : "";
+        name = lab || norm(el.placeholder) || norm(el.title) || norm(el.getAttribute("name"));
+      } else if (!name) {
+        name = norm(el.innerText || el.textContent) || norm(el.title);
+        if (!name && el.querySelector) {
+          const img = el.querySelector("img[alt]");
+          name = img ? norm(img.alt) : "";
+        }
+      }
+    } catch (_) {}
+    return name.length > 40 ? name.slice(0, 39) + "\u2026" : name;
+  };
   const inUi = (el) => !!(el && el.closest && el.closest(UI_SEL));
   // Does it take up space on the page? (get_bounding_box reports on these.)
   const renders = (el) => {
@@ -11860,6 +11886,7 @@ function _pageDragResolve(spec) {
       point: { x: rect.x + rect.width / 2 + ox, y: rect.y + rect.height / 2 + oy },
       rect,
       ...info(el),
+      name: nameOf(el),
       visible,
       inViewport: visible && inView,
       hit: { ok: false, ...(visible ? { offscreen: !inView } : { hidden: true }) },
@@ -11968,6 +11995,7 @@ function _pageDragResolve(spec) {
     point: { x: pick.p.x + ox, y: pick.p.y + oy },
     rect,
     ...info(el),
+    name: nameOf(el),
     hit: occludedBy ? { ok: false, occludedBy } : { ok: true, ...info(pick.p.top) },
     ambiguous: passing.length > 1 ? passing.length : undefined,
     matches: total > 1 ? total : undefined,
@@ -12217,7 +12245,10 @@ async function toolDragAndDrop(params, ctx) {
     }
   }
 
-  const pointer = { x: to.x, y: to.y, width: 0, height: 0, from: { x: from.x, y: from.y, width: 0, height: 0 }, action: "drag" };
+  // "Popup handle", or "Alpha → Charlie" when it is dropped onto something named.
+  const dragNames = [a.name, b && b.name].filter(Boolean);
+  const dragLabel = dragNames.length === 2 && dragNames[0] !== dragNames[1] ? `${dragNames[0]} \u2192 ${dragNames[1]}` : dragNames[0] || "";
+  const pointer = { x: to.x, y: to.y, width: 0, height: 0, from: { x: from.x, y: from.y, width: 0, height: 0 }, action: "drag", ...(dragLabel && { label: dragLabel }) };
   const shift = (p) => (off ? { x: p.x + off.x, y: p.y + off.y } : p);
   const spec = {
     // top-page coordinates for CDP; the cursor overlay and html5 events stay frame-local

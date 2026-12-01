@@ -249,9 +249,12 @@ target with a label saying what it is doing: `Click · Save`, `Double-click`,
 page (`Scroll`, `Navigate`, `Switch tab`, `Open tab`). A click leaves a ring,
 a hover a soft steady one, and a drag carries the arrow from source to target.
 
-The target name comes from the element's own label or text; a text field or
-editable element is named by its label, never by what was typed, and a single
-typed character in a key press is shown as `Press key`. The overlay ignores
+The target name comes from the element's own label or text, for every action:
+`Hover · Hover for menu`, `Drag · Popup handle`, and `Drag · Alpha → Charlie`
+when a drag lands on something named. A text field or editable element is
+named by its label, placeholder or name, never by what was typed in it, and a
+single typed character in a key press is shown as `Press key`. Names stay on
+the page: they are not part of any tool result. The overlay ignores
 pointer input, stays out of screenshots and snapshots, and is skipped on tabs
 the browser is hiding. Turn the labels off with *Action cursor labels* in the
 popup's Features tab to get the original small circle.

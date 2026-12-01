@@ -705,3 +705,49 @@ test("a trusted hover hands the cursor 'hover' and keeps it up for the dwell", a
   assert.equal(p.action, "hover");
   assert.equal(p.ttl, 1500, "1100 ms plus the 400 ms dwell");
 });
+
+// ── the cursor's label names what was dragged or hovered ────────────────
+
+test("a drag's label names the source and, when it lands on something named, the target", async () => {
+  const sw = await ready({
+    scripts: scripted({ _pageDragResolve: ([s]) => ({ ...resolved(500, s.side === "source" ? 300 : 100), name: s.side === "source" ? "Alpha" : "Charlie" }) }),
+  });
+  await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", ...FAST });
+  assert.equal(sw.calls.find((c) => c.name === "_pageDragCollect").args[0].pointer.label, "Alpha → Charlie");
+});
+
+test("a drag by offset, or onto the same name, is labelled with the source alone", async () => {
+  const sw = await ready({ scripts: scripted({ _pageDragResolve: () => ({ ...resolved(500, 300), name: "Popup handle" }) }) });
+  await sw.tool("drag_and_drop", { sourceSelector: ".a", deltaY: -40, ...FAST });
+  assert.equal(sw.calls.find((c) => c.name === "_pageDragCollect").args[0].pointer.label, "Popup handle");
+  sw.calls.length = 0;
+  await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", ...FAST });
+  assert.equal(sw.calls.find((c) => c.name === "_pageDragCollect").args[0].pointer.label, "Popup handle", "not 'Popup handle → Popup handle'");
+});
+
+test("an unnamed drag source adds no label, and a point has no name", async () => {
+  const sw = await ready({ scripts: scripted({ _pageDragResolve: () => ({ ...resolved(500, 300), name: "" }) }) });
+  await sw.tool("drag_and_drop", { sourceSelector: ".a", deltaY: -40, ...FAST });
+  assert.equal("label" in sw.calls.find((c) => c.name === "_pageDragCollect").args[0].pointer, false);
+  sw.calls.length = 0;
+  await sw.tool("drag_and_drop", { sourceX: 500, sourceY: 300, deltaY: -40, ...FAST });
+  assert.equal("label" in sw.calls.find((c) => c.name === "_pageDragCollect").args[0].pointer, false);
+});
+
+test("a trusted hover's label names the element", async () => {
+  const sw = await ready({ scripts: hoverScripts({ _pageDragResolve: () => ({ ...resolved(400, 220), name: "Hover for menu" }) }) });
+  await sw.tool("hover", { selector: "#a", trusted: true, ...HOVER });
+  assert.equal(sw.calls.find((c) => c.name === "_pageHoverReport").args[0].pointer.label, "Hover for menu");
+  const sw2 = await ready({ scripts: hoverScripts({ _pageDragResolve: () => ({ ...resolved(400, 220), name: "" }) }) });
+  await sw2.tool("hover", { selector: "#a", trusted: true, ...HOVER });
+  assert.equal("label" in sw2.calls.find((c) => c.name === "_pageHoverReport").args[0].pointer, false);
+});
+
+test("the names never reach the tool result (only the on-page label)", async () => {
+  const sw = await ready({ scripts: scripted({ _pageDragResolve: ([s]) => ({ ...resolved(500, s.side === "source" ? 300 : 100), name: "SENSITIVE NAME" }) }) });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", ...FAST });
+  assert.equal(JSON.stringify(result).includes("SENSITIVE NAME"), false);
+  const hv = await ready({ scripts: hoverScripts({ _pageDragResolve: () => ({ ...resolved(400, 220), name: "SENSITIVE NAME" }) }) });
+  const h = await hv.tool("hover", { selector: "#a", trusted: true, ...HOVER });
+  assert.equal(JSON.stringify(h.result).includes("SENSITIVE NAME"), false);
+});

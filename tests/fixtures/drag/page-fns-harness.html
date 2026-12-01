@@ -160,7 +160,38 @@
       check("and report how many matched", r.ok && r.id === "dup1" && r.matches === 2, r);
       d.getElementById("dup1").remove();
       d.getElementById("dup2").remove();
-      check("the element stash is weak, so a node that leaves the page is not pinned", w.__autodomDragEls && typeof w.__autodomDragEls.source.deref === "function", w.__autodomDragEls && typeof w.__autodomDragEls.source);
+
+      // ── names for the cursor's label: what a thing is called, never what was typed into it ──
+      d.body.insertAdjacentHTML("beforeend",
+        '<div id="nm" style="position:absolute;left:560px;top:20px;width:300px">' +
+        '<button id="n-btn" style="display:block">  Save \n   record </button>' +
+        '<input id="n-pw" placeholder="Password" value="TYPED-SECRET" style="display:block">' +
+        '<label for="n-em">Email address</label><input id="n-em" value="typed@secret.test" style="display:block">' +
+        '<div id="n-ce" contenteditable="true" style="display:block;min-height:16px">private note text</div>' +
+        '<div id="n-ce2" contenteditable="true" aria-label="Notes" style="display:block;min-height:16px">more private text</div>' +
+        '<input id="n-go" type="submit" value="Go now" style="display:block">' +
+        '<input id="n-nm" name="account_id" value="v-SECRET" style="display:block">' +
+        '<button id="n-long" style="display:block">' + "x".repeat(120) + '</button>' +
+        '<a id="n-img" href="#" style="display:block"><img alt="Company logo" width="20" height="20" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="></a>' +
+        '<select id="n-sel" aria-label="Country" style="display:block"><option>India</option></select>' +
+        '</div>');
+      const nameOf = (sel) => { const x = resolve({ selector: sel }); return x.ok ? x.name : "ERR:" + x.error; };
+      check("a button is named by its text, tidied", nameOf("#n-btn") === "Save record", nameOf("#n-btn"));
+      check("a field is named by its placeholder, never its value", nameOf("#n-pw") === "Password", nameOf("#n-pw"));
+      check("a field is named by its label", nameOf("#n-em") === "Email address", nameOf("#n-em"));
+      check("an editable element with no label has no name (its content is what was typed)", nameOf("#n-ce") === "", nameOf("#n-ce"));
+      check("an editable element with an aria-label uses it", nameOf("#n-ce2") === "Notes", nameOf("#n-ce2"));
+      check("a button input is named by its own value", nameOf("#n-go") === "Go now", nameOf("#n-go"));
+      check("a field with only a name attribute is named by it, not by its value", nameOf("#n-nm") === "account_id", nameOf("#n-nm"));
+      check("a long name is cut to 40", (() => { const n = nameOf("#n-long"); return n.length === 40 && n.endsWith("\u2026"); })(), nameOf("#n-long"));
+      check("a link around an image is named by the image's alt", nameOf("#n-img") === "Company logo", nameOf("#n-img"));
+      check("a select is named by its aria-label", nameOf("#n-sel") === "Country", nameOf("#n-sel"));
+      check("nothing typed or hidden in any field leaks into any name", ["#n-btn", "#n-pw", "#n-em", "#n-ce", "#n-ce2", "#n-go", "#n-nm", "#n-sel"].every((sel) => !/SECRET|typed@|private/.test(nameOf(sel))));
+      check("measuring names the element too", (() => { const x = resolve({ selector: "#n-btn", measure: true, side: "bbox" }); return x.ok && x.name === "Save record"; })());
+      check("a raw point has no name", (() => { const x = resolve({ x: 600, y: 30 }); return x.ok && x.name === undefined; })());
+      d.getElementById("nm").remove();
+      resolve({ selector: "#bg-title" }); // a raw-point resolve above clears the stash on purpose
+      check("the element stash is weak, so a node that leaves the page is not pinned", w.__autodomDragEls && w.__autodomDragEls.source && typeof w.__autodomDragEls.source.deref === "function", w.__autodomDragEls && typeof w.__autodomDragEls.source);
       d.body.insertAdjacentHTML("beforeend", '<div id="far" style="position:absolute;left:20px;top:1500px;width:120px;height:30px;background:#fcc">far</div>');
       r = resolve({ selector: "#far" });
       check("an offscreen element is OFFSCREEN when scrolling is not allowed", r.ok === false && r.code === "OFFSCREEN", r);

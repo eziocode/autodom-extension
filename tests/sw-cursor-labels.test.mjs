@@ -55,7 +55,13 @@ test("the target name follows the verb, tidied and cut", async () => {
   assert.equal(info(sw, { action: "fill", label: "  Email \n address  " }).label, "Type · Email address");
   assert.equal(info(sw, { action: "click", label: "" }).label, "Click");
   assert.equal(info(sw, { action: "click", label: 42 }).label, "Click", "only a string is a name");
-  assert.ok(info(sw, { action: "click", label: "x".repeat(300) }).label.length <= "Click · ".length + 40);
+  assert.ok(info(sw, { action: "click", label: "x".repeat(300) }).label.length <= "Click · ".length + 60);
+});
+
+test("a drag can name both ends", async () => {
+  const sw = await ready();
+  assert.equal(info(sw, { action: "drag", label: "Alpha → Charlie" }).label, "Drag · Alpha → Charlie");
+  assert.equal(info(sw, { action: "drag", label: "Popup handle" }).label, "Drag · Popup handle");
 });
 
 test("how long it stays: longer for a drag, whatever the producer asks for, a default otherwise", async () => {
