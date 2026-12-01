@@ -33,7 +33,7 @@
   // globalThis.__autodomWfLib once per document (idempotent).
   function _pageWfLib() {
     // Keep in sync with WF_LIB_VERSION checks in the entry points below.
-    const VERSION = 8;
+    const VERSION = 9;
     if (globalThis.__autodomWfLib && globalThis.__autodomWfLib.v === VERSION) {
       return { ok: true, cached: true };
     }
@@ -454,27 +454,45 @@
       return r.width > 0 && r.height > 0 && cx >= 0 && cy >= 0 && cx <= window.innerWidth && cy <= window.innerHeight;
     };
 
+    // What an action touched, for the on-page cursor's label. Never what was
+    // typed: an editable element (or any field) is named by its label, not its
+    // content, and a button by its text.
+    const cursorName = (el, action) => {
+      let name = "";
+      try {
+        if (action === "fill" || action === "press" || el.isContentEditable || isField(el)) {
+          name = norm(el.getAttribute("aria-label") || labelText(el) || el.placeholder || el.title || el.name || "");
+        } else {
+          name = accName(el);
+        }
+      } catch (_) {}
+      return name.length > 40 ? name.slice(0, 39) + "\u2026" : name;
+    };
+    // The point the on-page cursor lands on, and what it should say it is doing.
+    const ptr = (el, action, extra) => {
+      const r = el.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2, action, label: cursorName(el, action), ...(extra || {}) };
+    };
+
     const act = (el, step) => {
       try { if (!centreInView(el)) el.scrollIntoView({ block: "center", inline: "nearest" }); } catch (_) {}
       const action = step.action;
       if (action === "click" || action === "dblclick") {
-        const r = el.getBoundingClientRect();
         for (const t of ["pointerover", "mouseover", "pointerdown", "mousedown"]) mouse(el, t);
         try { el.focus({ preventScroll: true }); } catch (_) {}
         for (const t of ["pointerup", "mouseup"]) mouse(el, t);
         el.click();
         if (action === "dblclick") mouse(el, "dblclick");
-        return { ok: true, _autodomPointer: { x: r.x + r.width / 2, y: r.y + r.height / 2 } };
+        return { ok: true, _autodomPointer: ptr(el, action) };
       }
       if (action === "hover") {
-        const r = el.getBoundingClientRect();
         const prev = lastHover && lastHover !== el && lastHover.isConnected ? lastHover : null;
         if (prev) {
           for (const t of ["pointerout", "mouseout", "pointerleave", "mouseleave"]) mouse(prev, t, { relatedTarget: el });
         }
         for (const t of ["pointerover", "pointerenter", "mouseover", "mouseenter", "mousemove"]) mouse(el, t, { relatedTarget: prev });
         lastHover = el;
-        return { ok: true, _autodomPointer: { x: r.x + r.width / 2, y: r.y + r.height / 2 } };
+        return { ok: true, _autodomPointer: ptr(el, "hover") };
       }
       if (action === "fill") {
         const value = String(step.value == null ? "" : step.value);
@@ -482,18 +500,18 @@
         if (el.isContentEditable && !isField(el)) {
           el.textContent = step.append ? (el.textContent || "") + value : value;
           fire(el, "input");
-          return { ok: true };
+          return { ok: true, _autodomPointer: ptr(el, "fill") };
         }
         if (!("value" in el)) return { ok: false, error: "target is not fillable" };
         setNativeValue(el, step.append ? String(el.value || "") + value : value);
         fire(el, "input");
         fire(el, "change");
-        return { ok: true };
+        return { ok: true, _autodomPointer: ptr(el, "fill") };
       }
       if (action === "select") {
         if (el.tagName !== "SELECT") {
           el.click();
-          return { ok: true, note: "custom select clicked" };
+          return { ok: true, note: "custom select clicked", _autodomPointer: ptr(el, "select") };
         }
         const opts = Array.from(el.options);
         const want = step.value == null ? "" : String(step.value);
@@ -508,13 +526,13 @@
         setNativeValue(el, opt.value);
         fire(el, "input");
         fire(el, "change");
-        return { ok: true };
+        return { ok: true, _autodomPointer: ptr(el, "select") };
       }
       if (action === "check") {
         const want = step.value !== false && step.value !== "false";
         const cur = "checked" in el ? !!el.checked : el.getAttribute("aria-checked") === "true";
         if (cur !== want) el.click();
-        return { ok: true };
+        return { ok: true, _autodomPointer: ptr(el, "check") };
       }
       if (action === "press") {
         // "Control+Shift+A" style combinations; a lone "+" is the key itself.
@@ -542,7 +560,8 @@
         if (key === "Enter" && notCancelled && el.form && el.tagName === "INPUT") {
           try { el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit(); } catch (_) {}
         }
-        return { ok: true };
+        // Key names are fine to show; a lone character may be part of typed text.
+        return { ok: true, _autodomPointer: ptr(el, "press", { key: String(step.key || "Enter").length > 1 ? String(step.key || "Enter") : "key" }) };
       }
       return { ok: false, error: "unsupported action: " + action };
     };
@@ -1285,7 +1304,7 @@
   // VERSION in _pageWfLib (each function is serialized on its own).
   function _pageWfStartRecording(nonce, opts) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 8 ? L.startRecording(nonce, opts) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 9 ? L.startRecording(nonce, opts) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfStopRecording() {
     const L = globalThis.__autodomWfLib;
@@ -1293,49 +1312,49 @@
   }
   function _pageWfRunStep(step, timeoutMs) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 8 ? L.runStep(step, timeoutMs) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 9 ? L.runStep(step, timeoutMs) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfRestoreField(origin, locator, expectedHash, step) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 8 && L.restoreField
+    return L && L.v === 9 && L.restoreField
       ? L.restoreField(origin, locator, expectedHash, step)
       : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfActOnRef(ref, step) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 8 ? L.actOnRef(ref, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 9 ? L.actOnRef(ref, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfRunAction(target, step) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 8 ? L.runAction(target, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 9 ? L.runAction(target, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfRunActions(list) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 8 ? L.runActions(list) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 9 ? L.runActions(list) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfAdoptAx() {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 8 ? L.adoptAx() : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 9 ? L.adoptAx() : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfObserveArm() {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 8 ? L.observeArm() : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 9 ? L.observeArm() : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfObserveCollect(final) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 8 ? L.observeCollect(final) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 9 ? L.observeCollect(final) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfCandidates(limit) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 8 ? { ok: true, candidates: L.candidates(limit) } : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 9 ? { ok: true, candidates: L.candidates(limit) } : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfResolveOnly(step) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 8 ? L.resolveOnly(step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 9 ? L.resolveOnly(step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfMark(limit, nearBbox, opts) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 8 ? L.markCandidates(limit, nearBbox, opts) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 9 ? L.markCandidates(limit, nearBbox, opts) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfClearMarks() {
     const L = globalThis.__autodomWfLib;
@@ -1343,7 +1362,7 @@
   }
   function _pageWfRemoveStorage(origin, local, session) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 8 ? L.removeStorage(origin, local, session) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 9 ? L.removeStorage(origin, local, session) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   // Undo of a run_code set_storage call. Self-contained (no page library).
   function _pageWfRestoreStorageValue(origin, area, key, previous) {
@@ -1369,7 +1388,7 @@
   }
   function _pageWfDigest() {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 8 ? L.digest() : { needLib: true };
+    return L && L.v === 9 ? L.digest() : { needLib: true };
   }
   // Fast-mode settle: resolve once the DOM has been quiet for idleMs (no
   // mutations), or after capMs at the latest. Self-contained, no library.

@@ -240,6 +240,22 @@ animating element to settle, and reports `center`, `pageRect`, `visible`,
 when several elements match (an open popup's own match wins), and say how many
 matched.
 
+### Action cursor
+
+When AutoDOM acts on a tab you are looking at, an arrow cursor glides to the
+target with a label saying what it is doing: `Click · Save`, `Double-click`,
+`Right-click`, `Hover`, `Drag`, `Type · Email`, `Select`, `Check`,
+`Press Enter`, and for tools with nothing to point at a chip at the top of the
+page (`Scroll`, `Navigate`, `Switch tab`, `Open tab`). A click leaves a ring,
+a hover a soft steady one, and a drag carries the arrow from source to target.
+
+The target name comes from the element's own label or text; a text field or
+editable element is named by its label, never by what was typed, and a single
+typed character in a key press is shown as `Press key`. The overlay ignores
+pointer input, stays out of screenshots and snapshots, and is skipped on tabs
+the browser is hiding. Turn the labels off with *Action cursor labels* in the
+popup's Features tab to get the original small circle.
+
 ### Step snapshots
 
 After every action of an MCP client's session AutoDOM keeps a small screenshot

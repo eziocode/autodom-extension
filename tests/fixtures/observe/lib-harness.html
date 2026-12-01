@@ -64,6 +64,41 @@
       P._pageWfRunAction({ selector: "#btn" }, { action: "hover" });
       check("hover on a visible element does not scroll the page", window.scrollY === scrollBefore, { scrollBefore, now: window.scrollY });
 
+      // ── the on-page cursor is told what each action was, without leaking typed text ──
+      document.body.insertAdjacentHTML("beforeend",
+        '<input id="pw" name="pw" placeholder="Password" />' +
+        '<div id="ce" contenteditable="true" aria-label="Notes">old</div>' +
+        '<div id="ce2" contenteditable="true">private note text</div>' +
+        '<input type="checkbox" id="agree" aria-label="I agree" />');
+      const cur = (res) => res && res._autodomPointer;
+      r = P._pageWfRunAction({ selector: "#btn" }, { action: "click" });
+      check("click names the button by its own text", cur(r) && cur(r).action === "click" && cur(r).label === "Save record" && Number.isFinite(cur(r).x), r);
+      r = P._pageWfRunAction({ selector: "#btn" }, { action: "dblclick" });
+      check("double click says so", cur(r) && cur(r).action === "dblclick", r);
+      r = P._pageWfRunAction({ selector: "#btn" }, { action: "hover" });
+      check("hover says so", cur(r) && cur(r).action === "hover" && cur(r).label === "Save record", r);
+      r = P._pageWfRunAction({ selector: "#pw" }, { action: "fill", value: "hunter2-SECRET" });
+      check("fill names the field by its placeholder, never by what was typed", cur(r) && cur(r).action === "fill" && cur(r).label === "Password" && !JSON.stringify(cur(r)).includes("hunter2"), r);
+      r = P._pageWfRunAction({ selector: "#ce" }, { action: "fill", value: "top-SECRET-note" });
+      check("an editable element is named by its label, not its content", cur(r) && cur(r).label === "Notes" && !JSON.stringify(cur(r)).includes("SECRET"), r);
+      r = P._pageWfRunAction({ selector: "#ce2" }, { action: "fill", value: "more-SECRET" });
+      check("an unlabelled editable element gets no name at all, not its text", cur(r) && cur(r).label === "" && !JSON.stringify(cur(r)).includes("SECRET") && !JSON.stringify(cur(r)).includes("private"), r);
+      r = P._pageWfRunAction({ selector: "#stage" }, { action: "select", value: "", optionText: "Closed won" });
+      check("select says so", cur(r) && cur(r).action === "select", r);
+      r = P._pageWfRunAction({ selector: "#agree" }, { action: "check", value: true });
+      check("check says so and names the box", cur(r) && cur(r).action === "check" && cur(r).label === "I agree", r);
+      r = P._pageWfRunAction({ selector: "#name" }, { action: "press", key: "Enter" });
+      check("a named key is shown", cur(r) && cur(r).action === "press" && cur(r).key === "Enter", r);
+      r = P._pageWfRunAction({ selector: "#name" }, { action: "press", key: "Control+Shift+A" });
+      check("so is a combination", cur(r) && cur(r).key === "Control+Shift+A", r);
+      r = P._pageWfRunAction({ selector: "#name" }, { action: "press", key: "p" });
+      check("a single character is not (it may be part of a password)", cur(r) && cur(r).key === "key", r);
+      r = P._pageWfRunAction({ selector: "#btn" }, { action: "click" });
+      document.getElementById("btn").textContent = "x".repeat(120);
+      r = P._pageWfRunAction({ selector: "#btn" }, { action: "click" });
+      check("a long name is cut", cur(r) && cur(r).label.length <= 40 && cur(r).label.endsWith("\u2026"), r);
+      document.getElementById("btn").textContent = "Save record";
+
       // ── fill ──
       r = P._pageWfRunAction({ selector: "#name" }, { action: "fill", value: "new", append: false });
       check("fill replaces the value", r.ok && r.value === "new" && document.getElementById("name").value === "new", r);

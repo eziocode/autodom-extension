@@ -7515,7 +7515,22 @@ function _runToolHandler(tool, handler, params, ctx) {
     const res = _isObservedCall(tool, params) ? _observeAction(params, ctx, run) : run();
     return _HAR_ACTION_TOOLS.has(tool) ? _withHarStep(tool, params, ctx, res) : res;
   };
-  return _stepWanted(tool, ctx) ? _withStepCapture(tool, params, ctx, exec) : exec();
+  const done = _stepWanted(tool, ctx) ? _withStepCapture(tool, params, ctx, exec) : exec();
+  return _CHIP_TOOLS[tool] ? _withActionChip(tool, ctx, done) : done;
+}
+
+// Tools with no point to aim the cursor at still say what they are doing: a
+// label chip at the top of the page they acted on.
+const _CHIP_TOOLS = Object.freeze({ scroll: "scroll", navigate: "navigate", switch_tab: "tab", open_new_tab: "newtab" });
+async function _withActionChip(tool, ctx, pending) {
+  const result = await pending;
+  try {
+    if (result && typeof result === "object" && !result.error && !result.confirmRequired) {
+      const tabId = (tool === "switch_tab" || tool === "open_new_tab") && Number.isInteger(result.tabId) ? result.tabId : ctx?.tabId;
+      void _showActionChip(tabId, _CHIP_TOOLS[tool]);
+    }
+  } catch (_) {}
+  return result;
 }
 
 // ─── Step trail ──────────────────────────────────────────────
@@ -8010,25 +8025,114 @@ async function executeInFrames(tabId, func, args = [], frameIds = null, world = 
 const _cursorDocumentByTab = new Map();
 chrome.tabs.onRemoved.addListener((tabId) => _cursorDocumentByTab.delete(tabId));
 
-function _pageDrawActionCursor(point, from) {
+// The on-page cursor. `info` (from _cursorInfo) says what the action was:
+// { labels, label, kind, ttl }. With labels off this is the original small
+// translucent circle. With labels on it is an arrow that glides from where the
+// cursor last was, with a chip saying what it is doing ("Click · Save",
+// "Hover", "Drag", "Type", "Press Enter", "Scroll"). point === null draws the
+// chip alone, at the top centre (scroll, tab actions: no point to aim at).
+function _pageDrawActionCursor(point, from, info) {
   globalThis.__autodomClearActionCursor?.();
   const id = "__autodom_action_cursor";
   const old = document.getElementById(id);
   if (old) old.remove();
+  const labels = !!(info && info.labels);
+  // Nobody is looking at a tab the browser is hiding.
+  if (labels && document.visibilityState === "hidden") return;
+  const ttl = Math.max(500, Math.min(10000, Number(info && info.ttl) || (labels ? 1200 : 750)));
+  const motionAllowed = !matchMedia("(prefers-reduced-motion: reduce)").matches;
   const marker = document.createElement("div");
   marker.id = id;
   marker.setAttribute("data-autodom-ui", "");
   marker.setAttribute("aria-hidden", "true");
   marker.inert = true;
-  marker.style.cssText =
-    "all:initial;position:fixed!important;box-sizing:border-box!important;" +
-    "width:16px!important;height:16px!important;border-radius:100%!important;" +
-    "border:2px solid rgba(39,120,229,.85)!important;background:rgba(69,148,255,.22)!important;" +
-    "box-shadow:0 0 0 1px rgba(255,255,255,.8)!important;pointer-events:none!important;" +
-    "z-index:2147483647!important;";
-  marker.style.setProperty("left", point.x - 8 + "px", "important");
-  marker.style.setProperty("top", point.y - 8 + "px", "important");
-  document.documentElement.appendChild(marker);
+  const prev = globalThis.__autodomCursorPos;
+
+  if (!labels) {
+    marker.style.cssText =
+      "all:initial;position:fixed!important;box-sizing:border-box!important;" +
+      "width:16px!important;height:16px!important;border-radius:100%!important;" +
+      "border:2px solid rgba(39,120,229,.85)!important;background:rgba(69,148,255,.22)!important;" +
+      "box-shadow:0 0 0 1px rgba(255,255,255,.8)!important;pointer-events:none!important;" +
+      "z-index:2147483647!important;";
+    marker.style.setProperty("left", point.x - 8 + "px", "important");
+    marker.style.setProperty("top", point.y - 8 + "px", "important");
+  } else {
+    const UI = "font:600 12px/1.25 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif!important;";
+    marker.style.cssText =
+      "all:initial;position:fixed!important;left:0!important;top:0!important;width:0!important;height:0!important;" +
+      "margin:0!important;padding:0!important;border:0!important;background:none!important;overflow:visible!important;" +
+      "pointer-events:none!important;z-index:2147483647!important;";
+    // Everything that moves together: arrow, ring and chip.
+    const group = document.createElement("div");
+    group.style.cssText = "all:initial;position:absolute!important;left:0!important;top:0!important;pointer-events:none!important;";
+    const chip = document.createElement("div");
+    chip.textContent = String((info && info.label) || "");
+    chip.style.cssText =
+      "all:initial;position:absolute!important;left:0!important;top:0!important;box-sizing:border-box!important;" +
+      "max-width:260px!important;padding:4px 10px!important;border-radius:999px!important;" +
+      "background:rgba(22,27,38,.94)!important;color:#fff!important;white-space:nowrap!important;" +
+      "overflow:hidden!important;text-overflow:ellipsis!important;" +
+      "box-shadow:0 2px 8px rgba(0,0,0,.35),0 0 0 1px rgba(255,255,255,.14)!important;pointer-events:none!important;" + UI;
+    if (point) {
+      const ns = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(ns, "svg");
+      svg.setAttribute("width", "22");
+      svg.setAttribute("height", "26");
+      svg.setAttribute("viewBox", "0 0 22 26");
+      svg.style.cssText =
+        "all:initial;position:absolute!important;left:" + (point.x - 2) + "px!important;top:" + (point.y - 2) + "px!important;" +
+        "display:block!important;overflow:visible!important;pointer-events:none!important;" +
+        "filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))!important;";
+      const path = document.createElementNS(ns, "path");
+      path.setAttribute("d", "M2 2 L2 20 L7 15.5 L10.5 23.5 L14 22 L10.5 14.5 L17.5 14.5 Z");
+      path.setAttribute("fill", "#2778e5");
+      path.setAttribute("stroke", "#fff");
+      path.setAttribute("stroke-width", "1.6");
+      path.setAttribute("stroke-linejoin", "round");
+      svg.appendChild(path);
+      group.appendChild(svg);
+      // A ring where a click lands, a steady one where a hover rests.
+      const kind = (info && info.kind) || "click";
+      if (kind === "click" || kind === "hover" || kind === "drag") {
+        const ring = document.createElement("div");
+        ring.setAttribute("data-ring", "");
+        ring.style.cssText =
+          "all:initial;position:absolute!important;box-sizing:border-box!important;width:22px!important;height:22px!important;" +
+          "border-radius:100%!important;left:" + (point.x - 11) + "px!important;top:" + (point.y - 11) + "px!important;" +
+          "border:2px solid rgba(39,120,229," + (kind === "hover" ? ".55" : ".9") + ")!important;" +
+          "background:rgba(69,148,255," + (kind === "hover" ? ".10" : ".2") + ")!important;pointer-events:none!important;";
+        group.appendChild(ring);
+      }
+    }
+    group.appendChild(chip);
+    marker.appendChild(group);
+    // Measure the chip, then place it beside the arrow: below-right by default,
+    // flipped to the other side when it would leave the viewport.
+    marker.style.setProperty("visibility", "hidden", "important");
+    document.documentElement.appendChild(marker);
+    const w = chip.offsetWidth;
+    const h = chip.offsetHeight;
+    let cx;
+    let cy;
+    if (point) {
+      cx = point.x + 18;
+      cy = point.y + 20;
+      if (cx + w > innerWidth - 6) cx = point.x - 10 - w;
+      if (cy + h > innerHeight - 6) cy = point.y - 14 - h;
+    } else {
+      cx = (innerWidth - w) / 2;
+      cy = 18;
+    }
+    cx = Math.max(6, Math.min(cx, Math.max(6, innerWidth - w - 6)));
+    cy = Math.max(6, Math.min(cy, Math.max(6, innerHeight - h - 6)));
+    chip.style.setProperty("left", cx + "px", "important");
+    chip.style.setProperty("top", cy + "px", "important");
+    marker.style.removeProperty("visibility");
+    marker._group = group;
+  }
+
+  if (!marker.isConnected) document.documentElement.appendChild(marker);
   // A modal dialog, fullscreen element or transformed root can cover or
   // offset a fixed page element. A manual popover uses the viewport top
   // layer and leaves the page's open menus and keyboard focus alone.
@@ -8036,16 +8140,34 @@ function _pageDrawActionCursor(point, from) {
     marker.popover = "manual";
     try { marker.showPopover(); } catch (_) { marker.removeAttribute("popover"); }
   }
-  const motionAllowed = !matchMedia("(prefers-reduced-motion: reduce)").matches;
   if (motionAllowed) {
-    marker.animate([{ opacity: 1 }, { opacity: 0 }], { delay: 550, duration: 200, fill: "forwards" });
+    marker.animate([{ opacity: 1 }, { opacity: 0 }], { delay: ttl - 200, duration: 200, fill: "forwards" });
   }
-  if (from && motionAllowed) {
-    marker.animate([
-      { transform: `translate(${from.x - point.x}px,${from.y - point.y}px)` },
-      { transform: "translate(0,0)" },
-    ], { duration: 240, easing: "ease-out" });
+  if (!labels) {
+    if (from && motionAllowed) {
+      marker.animate([
+        { transform: `translate(${from.x - point.x}px,${from.y - point.y}px)` },
+        { transform: "translate(0,0)" },
+      ], { duration: 240, easing: "ease-out" });
+    }
+  } else if (marker._group && point) {
+    // Glide from where the cursor last was (or the drag's source) to here.
+    const origin = from || (prev && Date.now() - prev.t < 4000 ? prev : null);
+    if (origin && motionAllowed && (origin.x !== point.x || origin.y !== point.y)) {
+      marker._group.animate([
+        { transform: `translate(${origin.x - point.x}px,${origin.y - point.y}px)` },
+        { transform: "translate(0,0)" },
+      ], { duration: (info && info.kind) === "drag" ? 420 : 260, easing: "cubic-bezier(.22,.8,.3,1)" });
+    }
+    const ring = marker.querySelector("[data-ring]");
+    if (ring && motionAllowed && (info && info.kind) !== "hover") {
+      ring.animate([
+        { transform: "scale(.5)", opacity: 0.95 },
+        { transform: "scale(1.5)", opacity: 0 },
+      ], { delay: 220, duration: 420, easing: "ease-out", fill: "backwards" });
+    }
   }
+  if (point) globalThis.__autodomCursorPos = { x: point.x, y: point.y, t: Date.now() };
   const clear = () => {
     marker.remove();
     clearTimeout(timer);
@@ -8057,13 +8179,41 @@ function _pageDrawActionCursor(point, from) {
     if (msg.type === "HIDE_SESSION_BORDER" || msg.type === "AUTODOM_CLEAR_ACTION_CURSOR") clear();
   };
   globalThis.__autodomClearActionCursor = clear;
-  const timer = setTimeout(clear, 750);
+  const timer = setTimeout(clear, ttl);
   chrome.runtime.onMessage.addListener(onMessage);
   window.addEventListener("pagehide", clear, { once: true });
 }
 
 function _cursorCenter(rect) {
   return { x: rect.x + (rect.width || 0) / 2, y: rect.y + (rect.height || 0) / 2 };
+}
+
+// What the on-page cursor says. The verb comes from the action; the target is
+// a short name of the element (never typed text: producers name an editable
+// element by its label). Only shown when the overlayActionLabels setting is on.
+const _CURSOR_VERBS = Object.freeze({
+  click: "Click", dblclick: "Double-click", rightclick: "Right-click", middle: "Middle-click",
+  hover: "Hover", drag: "Drag", fill: "Type", type: "Type", select: "Select", check: "Check",
+  scroll: "Scroll", navigate: "Navigate", tab: "Switch tab", newtab: "Open tab",
+});
+function _cursorInfo(pointer, flags = _featureFlags) {
+  if (!flags?.overlayActionLabels) return { labels: false };
+  const action = String(pointer?.action || "click").toLowerCase();
+  let verb = _CURSOR_VERBS[action] || action.charAt(0).toUpperCase() + action.slice(1);
+  if (action === "press") verb = pointer?.key && pointer.key !== "key" ? `Press ${String(pointer.key).slice(0, 24)}` : "Press key";
+  const target = typeof pointer?.label === "string" ? pointer.label.replace(/\s+/g, " ").trim().slice(0, 40) : "";
+  const kind = action === "hover" ? "hover" : action === "drag" ? "drag" : ["fill", "type", "press"].includes(action) ? "key" : "click";
+  const ttl = Number(pointer?.ttl) > 0 ? Number(pointer.ttl) : kind === "drag" ? 1500 : 1200;
+  return { labels: true, label: target ? `${verb} \u00b7 ${target}` : verb, kind, ttl };
+}
+
+// A label with no point to aim at (scroll, tab actions): the chip alone.
+async function _showActionChip(tabId, action, ttl) {
+  if (!_featureFlags?.overlayActionLabels || !isConnected || tabId == null) return;
+  const info = _cursorInfo({ action, ttl }, _featureFlags);
+  await chrome.scripting
+    .executeScript({ target: { tabId }, world: "ISOLATED", func: _pageDrawActionCursor, args: [null, null, { ...info, kind: "chip" }] })
+    .catch(() => {});
 }
 
 async function _consumeActionPointer(tabId, injection) {
@@ -8076,6 +8226,7 @@ async function _consumeActionPointer(tabId, injection) {
   }
   if (pointer && isConnected) {
     const point = _cursorCenter(pointer);
+    const info = _cursorInfo(pointer);
     if (Number.isFinite(point.x) && Number.isFinite(point.y)) {
       const target = injection.documentId
         ? { tabId, documentIds: [injection.documentId] }
@@ -8087,11 +8238,11 @@ async function _consumeActionPointer(tabId, injection) {
         const { until, ...oldAddress } = previous;
         await chrome.tabs.sendMessage(tabId, { type: "AUTODOM_CLEAR_ACTION_CURSOR" }, oldAddress).catch(() => {});
       }
-      _cursorDocumentByTab.set(tabId, { ...address, until: Date.now() + 750 });
+      _cursorDocumentByTab.set(tabId, { ...address, until: Date.now() + (info.ttl || 750) });
       // Feedback is best-effort; a just-navigated document may be gone.
       await chrome.scripting.executeScript({
         target, world: "ISOLATED", func: _pageDrawActionCursor,
-        args: [point, pointer.from ? _cursorCenter(pointer.from) : null],
+        args: [point, pointer.from ? _cursorCenter(pointer.from) : null, info],
       }).catch(() => {});
     }
   }
@@ -9815,7 +9966,8 @@ async function toolHover(params, ctx) {
     await send(approach);
     await send(p);
     if (holdMs) await new Promise((r) => setTimeout(r, holdMs));
-    const pointer = { x: local.x, y: local.y, width: 0, height: 0 }; // the cursor overlay lives in the frame
+    // the cursor overlay lives in the frame; it stays up as long as the pointer rests
+    const pointer = { x: local.x, y: local.y, width: 0, height: 0, action: "hover", ttl: 1100 + holdMs };
     injection = await executeInTab(tab.id, _pageHoverReport, [{ pointer }], "ISOLATED", scope.frameId, scope.documentId, (_t, entry) => entry);
     report = injection?.result;
   } catch (err) {
@@ -12065,7 +12217,7 @@ async function toolDragAndDrop(params, ctx) {
     }
   }
 
-  const pointer = { x: to.x, y: to.y, width: 0, height: 0, from: { x: from.x, y: from.y, width: 0, height: 0 } };
+  const pointer = { x: to.x, y: to.y, width: 0, height: 0, from: { x: from.x, y: from.y, width: 0, height: 0 }, action: "drag" };
   const shift = (p) => (off ? { x: p.x + off.x, y: p.y + off.y } : p);
   const spec = {
     // top-page coordinates for CDP; the cursor overlay and html5 events stay frame-local
@@ -12196,7 +12348,7 @@ async function toolRightClick(params, ctx) {
           button: 2,
         }),
       );
-      return { success: true, tag: el.tagName, _autodomPointer: pointer };
+      return { success: true, tag: el.tagName, _autodomPointer: { ...pointer, action: "rightclick" } };
     },
     [selector],
   );
@@ -16533,7 +16685,7 @@ async function toolClickByIndex(params, ctx) {
           tag: el.tagName.toLowerCase(),
           text: (el.textContent || "").trim().substring(0, 80),
           cached: true,
-          _autodomPointer: pointer,
+          _autodomPointer: { ...pointer, action: "click" },
         };
       }
 
@@ -17142,7 +17294,7 @@ function _runIframeInteractInPage(action, selector, text, value, fields, clearFi
     el.click();
     return {
       success: true,
-      _autodomPointer: pointer,
+      _autodomPointer: { ...pointer, action: "click" },
       tag: el.tagName,
       text: el.textContent?.substring(0, 100),
     };
@@ -17317,7 +17469,7 @@ function _runIframeInteractInPage(action, selector, text, value, fields, clearFi
     const pointer = el.getBoundingClientRect().toJSON();
     el.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, cancelable: true, view: window }));
     el.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false, cancelable: false, view: window }));
-    return { success: true, tag: el.tagName.toLowerCase(), _autodomPointer: pointer };
+    return { success: true, tag: el.tagName.toLowerCase(), _autodomPointer: { ...pointer, action: "hover" } };
   }
 
   // check_element_state
@@ -17472,7 +17624,7 @@ async function toolShadowInteract(params, ctx) {
         const pointer = el.getBoundingClientRect().toJSON();
         el.click();
         return {
-          _autodomPointer: pointer,
+          _autodomPointer: { ...pointer, action: "click" },
           success: true,
           tag: el.tagName.toLowerCase(),
           text: (el.textContent || "").trim().substring(0, 100),
@@ -17619,7 +17771,7 @@ async function toolShadowInteract(params, ctx) {
         const pointer = el.getBoundingClientRect().toJSON();
         el.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, cancelable: true, composed: true, view: window }));
         el.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false, cancelable: false, composed: true, view: window }));
-        return { success: true, tag: el.tagName.toLowerCase(), _autodomPointer: pointer };
+        return { success: true, tag: el.tagName.toLowerCase(), _autodomPointer: { ...pointer, action: "hover" } };
       }
 
       return { error: `Unknown shadow action: ${action}` };
@@ -17690,7 +17842,7 @@ async function toolCanvasInteract(params, ctx) {
         canvas.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, clientX, clientY, view: window }));
         canvas.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, clientX, clientY, view: window }));
         canvas.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX, clientY, view: window }));
-        return { success: true, canvasX: x, canvasY: y, clientX, clientY, _autodomPointer: { x: clientX, y: clientY } };
+        return { success: true, canvasX: x, canvasY: y, clientX, clientY, _autodomPointer: { x: clientX, y: clientY, action: "click" } };
       }
 
       if (action === "draw_path") {
@@ -17886,7 +18038,7 @@ async function toolMiddleClick(params, ctx) {
           button: 1,
         }),
       );
-      return { success: true, tag: el.tagName, _autodomPointer: pointer };
+      return { success: true, tag: el.tagName, _autodomPointer: { ...pointer, action: "middle" } };
     },
     [selector],
   );
@@ -17905,7 +18057,7 @@ async function toolForceClick(params, ctx) {
       // SVG and other non-HTML elements have no click() method.
       if (typeof el.click === "function") el.click();
       else el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
-      return { success: true, tag: el.tagName, _autodomPointer: pointer };
+      return { success: true, tag: el.tagName, _autodomPointer: { ...pointer, action: "click" } };
     },
     [selector],
   );
@@ -17977,7 +18129,7 @@ async function toolClickAtCoordinates(params, ctx) {
       detachDebuggerSafe(tab.id).catch(() => {});
     }
   }
-  hit._autodomPointer = { x: hit.x, y: hit.y };
+  hit._autodomPointer = { x: hit.x, y: hit.y, action: double ? "dblclick" : button === "right" ? "rightclick" : button === "middle" ? "middle" : "click" };
   await _consumeActionPointer(tab.id, injection);
   return { success: true, ...hit, trusted: !!trusted };
 }

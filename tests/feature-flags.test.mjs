@@ -152,3 +152,12 @@ test("step snapshot flags: on for AutoDOM's own tabs, small by default, always b
   assert.equal(F.normalize({ stepCaptureMax: 1e9 }).stepCaptureMax, 500);
   assert.equal(F.normalize({ stepCaptureMax: null }).stepCaptureMax, 200);
 });
+
+test("overlayActionLabels: the labelled cursor is on by default and only a boolean turns it off", () => {
+  const { F } = load();
+  assert.equal(F.DEFAULTS.overlayActionLabels, true);
+  assert.equal(F.normalize({ overlayActionLabels: false }).overlayActionLabels, false);
+  assert.equal(F.normalize({ overlayActionLabels: "false" }).overlayActionLabels, true, "a string is not a boolean");
+  assert.equal(F.normalize({ overlayActionLabels: 0 }).overlayActionLabels, true);
+  assert.equal(F.normalize({}).overlayActionLabels, true);
+});

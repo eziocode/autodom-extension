@@ -509,8 +509,8 @@ test("click_at_coordinates maps screenshot pixels to the page and can send trust
   assert.equal(trusted.result.trusted, true, JSON.stringify(trusted.result));
   assert.equal(seen.at(-1)[5], false, "no synthetic events when CDP clicks");
   assert.deepEqual(JSON.parse(JSON.stringify(markers)), [
-    { args: [{ x: 50, y: 60 }, null], target: { tabId: 1, documentIds: ["doc-a"] } },
-    { args: [{ x: 50, y: 60 }, null], target: { tabId: 1, documentIds: ["doc-a"] } },
+    { args: [{ x: 50, y: 60 }, null, { labels: true, label: "Click", kind: "click", ttl: 1200 }], target: { tabId: 1, documentIds: ["doc-a"] } },
+    { args: [{ x: 50, y: 60 }, null, { labels: true, label: "Double-click", kind: "click", ttl: 1200 }], target: { tabId: 1, documentIds: ["doc-a"] } },
   ], "both synthetic and trusted feedback use the dispatched point and document");
   const mouse = sw.cdp.filter((c) => c.method === "Input.dispatchMouseEvent").map((c) => [c.params.type, c.params.x, c.params.y, c.params.clickCount ?? 0]);
   assert.deepEqual(JSON.parse(JSON.stringify(mouse)), [
@@ -796,7 +796,7 @@ test("cursor follows the dispatch document and stays off during disconnect", asy
   assert.deepEqual(JSON.parse(JSON.stringify(result)), { success: true });
   assert.deepEqual(draws, [{
     target: { tabId: 1, documentIds: ["frame-doc"] }, world: "ISOLATED",
-    args: [{ x: 20, y: 40 }, { x: 2, y: 4 }],
+    args: [{ x: 20, y: 40 }, { x: 2, y: 4 }, { labels: true, label: "Click", kind: "click", ttl: 1200 }],
   }]);
   await sw.run('isConnected = false; _consumeActionPointer(1, { result: { _autodomPointer: { x: 3, y: 5 } } })');
   assert.equal(draws.length, 1);

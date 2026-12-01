@@ -4,6 +4,28 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## 8.2.0
+
+### Added
+- **The on-page cursor says what it is doing.** The small circle that marked
+  an action is now an arrow that glides from where the cursor last was to the
+  target, with a label: `Click · Save`, `Double-click`, `Right-click`,
+  `Middle-click`, `Hover`, `Drag`, `Type · Email`, `Select`, `Check`,
+  `Press Enter`. A click leaves a ring, a hover a soft steady one, a drag
+  carries the arrow from its source.
+  - Fill, select, check and key presses now show a cursor too; they showed
+    none before. `scroll`, `navigate`, `switch_tab` and `open_new_tab` show a
+    label-only chip at the top of the page.
+  - Labels never carry typed text: a field or editable element is named by
+    its label, and a single typed character in a key press is shown as
+    `Press key`.
+  - Skipped on tabs the browser is hiding; ignores pointer input; stays out of
+    screenshots and snapshots. Respects reduced motion.
+  - **Action cursor labels** in the popup's Features tab turns it off, which
+    restores the original small circle.
+
+---
+
 ## 8.1.0
 
 ### Added

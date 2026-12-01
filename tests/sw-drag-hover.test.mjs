@@ -686,3 +686,22 @@ test("get_bounding_box says when several elements matched", async () => {
   assert.equal(result.matches, 12);
   assert.match(result.hint, /12 elements match.*first visible one/);
 });
+
+// ── the on-page cursor is told what a drag and a hover were ─────────────
+
+test("drag hands the cursor overlay its action, from the source to the target", async () => {
+  const sw = await ready({ scripts: scripted() });
+  await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", ...FAST });
+  const p = sw.calls.find((c) => c.name === "_pageDragCollect").args[0].pointer;
+  assert.equal(p.action, "drag");
+  assert.deepEqual({ x: p.x, y: p.y }, { x: 500, y: 100 });
+  assert.deepEqual({ x: p.from.x, y: p.from.y }, { x: 500, y: 300 });
+});
+
+test("a trusted hover hands the cursor 'hover' and keeps it up for the dwell", async () => {
+  const sw = await ready({ scripts: hoverScripts() });
+  await sw.tool("hover", { selector: "#a", trusted: true, observe: false, holdMs: 400 });
+  const p = sw.calls.find((c) => c.name === "_pageHoverReport").args[0].pointer;
+  assert.equal(p.action, "hover");
+  assert.equal(p.ttl, 1500, "1100 ms plus the 400 ms dwell");
+});

@@ -1,0 +1,163 @@
+<!doctype html>
+<!--
+  Real-DOM checks for the on-page action cursor (_pageDrawActionCursor in
+  extension/background/service-worker.js): the labelled arrow, its placement
+  and edge flipping, the chip-only form, safety of the label text, and the
+  original circle when labels are off. The function is taken from the real
+  service worker source and run here with a stub chrome.runtime.
+
+  Serve the repo root and open this file (the pane's fixtures server does):
+    http://localhost:8765/tests/fixtures/cursor/cursor-harness.html
+  Add ?demo to leave a few cursors on screen for a screenshot.
+  The result is in #result and window.__harness.
+-->
+<meta charset="utf-8" />
+<title>AutoDOM cursor harness</title>
+<style>
+  body { margin: 0; font: 14px system-ui; background: #f4f5f8; }
+  /* page CSS that could leak into the overlay if it were not isolated */
+  div { color: #c00; font-size: 38px; letter-spacing: 6px; }
+  #btn { position: absolute; left: 300px; top: 200px; padding: 8px 16px; font: 14px system-ui; letter-spacing: 0; }
+  pre { position: fixed; right: 8px; bottom: 8px; margin: 0; font: 11px monospace; max-width: 40vw; white-space: pre-wrap; }
+</style>
+<button id="btn">Save record</button>
+<pre id="result">running…</pre>
+<script>
+  window.chrome = { runtime: { onMessage: { addListener() {}, removeListener() {} } } };
+  (async () => {
+    const out = [];
+    const check = (name, ok, detail) => out.push({ name, ok: !!ok, ...(ok ? {} : { detail }) });
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    try {
+      const swSrc = await (await fetch("../../../extension/background/service-worker.js")).text();
+      const start = swSrc.indexOf("function _pageDrawActionCursor(");
+      let depth = 0;
+      let i = swSrc.indexOf("{", start);
+      for (; i < swSrc.length; i++) {
+        if (swSrc[i] === "{") depth++;
+        else if (swSrc[i] === "}" && --depth === 0) break;
+      }
+      (0, eval)(swSrc.slice(start, i + 1));
+      // Measurements are taken with the glide and ring animations finished (the
+      // arrow starts at the previous cursor position and travels to the point).
+      const draw = (point, from, info) => {
+        window._pageDrawActionCursor(point, from, info);
+        const el = document.getElementById("__autodom_action_cursor");
+        return el;
+      };
+      const settle = (el) => {
+        if (el && el._group) el._group.getAnimations({ subtree: true }).forEach((a) => a.finish());
+        return el;
+      };
+      const chipOf = (m) => [...m.querySelectorAll("div")].find((d) => d.textContent && !d.hasAttribute("data-ring") && d.children.length === 0);
+      const ON = (label, extra = {}) => ({ labels: true, label, kind: "click", ttl: 1200, ...extra });
+      const W = innerWidth;
+      const H = innerHeight;
+
+      // ── labels off: the original circle, nothing else ──
+      let m = draw({ x: 200, y: 150 }, null, { labels: false });
+      check("labels off draws the original 16px circle", m && m.children.length === 0 && m.style.width === "16px" && m.style.borderRadius === "100%", m && m.outerHTML.slice(0, 200));
+      check("and it is centred on the point", m && parseFloat(m.style.left) === 192 && parseFloat(m.style.top) === 142, m && m.style.cssText.slice(0, 160));
+      check("the overlay is invisible to the page's own tooling", m && m.hasAttribute("data-autodom-ui") && m.getAttribute("aria-hidden") === "true" && m.inert === true, m && m.outerHTML.slice(0, 160));
+      window.__autodomClearActionCursor();
+      check("clearing removes it", !document.getElementById("__autodom_action_cursor"));
+
+      // ── labels on: arrow + ring + chip ──
+      m = settle(draw({ x: 300, y: 220 }, null, ON("Click · Save record")));
+      const chip = chipOf(m);
+      check("the chip says what is happening", chip && chip.textContent === "Click · Save record", chip && chip.textContent);
+      check("there is an arrow", m.querySelector("svg path") && m.querySelector("svg").getAttribute("width") === "22");
+      check("a click leaves a ring", !!m.querySelector("[data-ring]"));
+      const cr = chip.getBoundingClientRect();
+      check("the chip sits below and to the right of the arrow tip", cr.left >= 300 + 12 && cr.top >= 220 + 12, JSON.stringify({ l: cr.left, t: cr.top }));
+      check("the chip is inside the viewport", cr.left >= 0 && cr.top >= 0 && cr.right <= W && cr.bottom <= H, JSON.stringify(cr));
+      check("one overlay element, all of it under one id (screenshots hide it by that id)", document.querySelectorAll("#__autodom_action_cursor").length === 1);
+      check("the arrow tip is exactly on the point", (() => { const r = m.querySelector("svg").getBoundingClientRect(); return Math.abs(r.left + 2 - 300) < 1.5 && Math.abs(r.top + 2 - 220) < 1.5; })(), JSON.stringify(m.querySelector("svg").getBoundingClientRect()));
+      check("page CSS (red 38px spaced text) does not leak into the chip", (() => { const cs = getComputedStyle(chip); return cs.fontSize === "12px" && cs.color === "rgb(255, 255, 255)" && cs.letterSpacing === "normal"; })(), (() => { const cs = getComputedStyle(chip); return cs.fontSize + " " + cs.color + " " + cs.letterSpacing; })());
+      check("nothing in it can take a click", [m, ...m.querySelectorAll("*")].every((e) => getComputedStyle(e).pointerEvents === "none"));
+      check("it is in the top layer (a modal dialog cannot cover it)", m.matches(":popover-open") || !("showPopover" in m), m.getAttribute("popover"));
+
+      // ── placement near the edges ──
+      m = settle(draw({ x: W - 10, y: 100 }, null, ON("Double-click · Archive this record")));
+      let r = chipOf(m).getBoundingClientRect();
+      check("near the right edge the chip flips to the left of the arrow", r.right <= W - 5 && r.right <= W - 10, JSON.stringify(r));
+      m = settle(draw({ x: 200, y: H - 8 }, null, ON("Hover")));
+      r = chipOf(m).getBoundingClientRect();
+      check("near the bottom edge the chip goes above the arrow", r.bottom <= H - 5 && r.bottom < H - 8, JSON.stringify({ r, H }));
+      m = settle(draw({ x: 2, y: 2 }, null, ON("Click")));
+      r = chipOf(m).getBoundingClientRect();
+      check("in a corner the chip is clamped on screen", r.left >= 5 && r.top >= 5, JSON.stringify(r));
+
+      // ── chip alone: scroll, tab actions ──
+      m = settle(draw(null, null, { labels: true, label: "Scroll", kind: "chip", ttl: 1200 }));
+      r = chipOf(m).getBoundingClientRect();
+      check("a chip with no point has no arrow or ring", !m.querySelector("svg") && !m.querySelector("[data-ring]"));
+      check("and sits at the top centre", Math.abs(r.left + r.width / 2 - W / 2) < 2 && r.top < 30, JSON.stringify(r));
+
+      // ── kinds ──
+      m = draw({ x: 400, y: 300 }, null, ON("Hover · Menu", { kind: "hover" }));
+      check("hover has a soft, steady ring", (() => { const ring = m.querySelector("[data-ring]"); return ring && ring.style.borderColor.includes(".55"); })());
+      m = draw({ x: 400, y: 300 }, null, ON("Type · Email", { kind: "key" }));
+      check("typing shows the arrow and the chip but no ring", m.querySelector("svg") && !m.querySelector("[data-ring]") && chipOf(m).textContent === "Type · Email");
+
+      // ── the label is text, never markup ──
+      m = draw({ x: 400, y: 300 }, null, ON('<img src=x onerror="window.__pwned=1"> Click'));
+      await sleep(50);
+      check("a hostile label stays text", !m.querySelector("img") && !window.__pwned && chipOf(m).textContent.startsWith("<img"), chipOf(m).textContent);
+      check("a very long label is cut with an ellipsis, not allowed to grow", (() => { m = settle(draw({ x: 100, y: 100 }, null, ON("x".repeat(400)))); return chipOf(m).getBoundingClientRect().width <= 262; })());
+
+      // ── gliding, replacing, lifetime ──
+      draw({ x: 100, y: 100 }, null, ON("Click"));
+      m = draw({ x: 500, y: 400 }, null, ON("Click"));
+      check("a new action replaces the old overlay (one at a time)", document.querySelectorAll("#__autodom_action_cursor").length === 1);
+      check("and the cursor glides from where it last was", m._group && m._group.getAnimations().length >= 1, m._group && m._group.getAnimations().length);
+      m = draw({ x: 500, y: 400 }, { x: 100, y: 100 }, ON("Drag", { kind: "drag", ttl: 1500 }));
+      check("a drag glides from its source", m._group.getAnimations().some((a) => a.effect.getTiming().duration === 420), JSON.stringify(m._group.getAnimations().map((a) => a.effect.getTiming().duration)));
+      window.__autodomClearActionCursor();
+      draw({ x: 100, y: 100 }, null, ON("Click", { ttl: 500 }));
+      await sleep(900);
+      check("it removes itself after its ttl", !document.getElementById("__autodom_action_cursor") && !window.__autodomClearActionCursor);
+      m = draw({ x: 100, y: 100 }, null, ON("Click", { ttl: 50 }));
+      check("a ttl below 500 ms is raised (a label must be readable)", (() => { const left = !!document.getElementById("__autodom_action_cursor"); window.__autodomClearActionCursor && window.__autodomClearActionCursor(); return left; })());
+      check("hidden-tab check does not break the legacy circle", (() => {
+        Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+        const legacy = draw({ x: 50, y: 50 }, null, { labels: false });
+        const labelled = draw({ x: 50, y: 50 }, null, ON("Click"));
+        delete document.visibilityState;
+        const ok = !!legacy && !labelled;
+        if (window.__autodomClearActionCursor) window.__autodomClearActionCursor();
+        return ok;
+      })());
+
+      if (location.search.includes("demo")) {
+        // One static specimen per kind, for a screenshot: each is drawn by the
+        // real function, settled, then copied into the normal layer.
+        const rows = [
+          ["Click · Save record", "click", 120, 60], ["Double-click · Row 4", "click", 120, 130], ["Right-click · Menu", "click", 120, 200],
+          ["Hover · Menu", "hover", 120, 270], ["Type · Email", "key", 120, 340], ["Press Enter", "key", 120, 410],
+          ["Select · Stage", "click", 120, 480], ["Drag", "drag", 520, 130],
+        ];
+        for (const [label, kind, x, y] of rows) {
+          const el = settle(draw({ x, y }, null, ON(label, { kind, ttl: 10000 })));
+          const copy = el.cloneNode(true);
+          copy.removeAttribute("id");
+          copy.removeAttribute("popover");
+          copy.style.opacity = "1";
+          document.body.appendChild(copy);
+          window.__autodomClearActionCursor && window.__autodomClearActionCursor();
+        }
+        const chipOnly = settle(draw(null, null, { labels: true, label: "Scroll", kind: "chip", ttl: 10000 }));
+        const c2 = chipOnly.cloneNode(true);
+        c2.removeAttribute("id");
+        c2.removeAttribute("popover");
+        document.body.appendChild(c2);
+        window.__autodomClearActionCursor && window.__autodomClearActionCursor();
+      }
+    } catch (err) {
+      check("harness ran to the end", false, String((err && err.stack) || err));
+    }
+    const failed = out.filter((o) => !o.ok);
+    window.__harness = { total: out.length, failed, all: out };
+    document.getElementById("result").textContent = `${failed.length ? "FAIL" : "PASS"} ${out.length - failed.length}/${out.length}\n` + JSON.stringify(failed, null, 2);
+  })();
+</script>

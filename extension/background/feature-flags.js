@@ -54,6 +54,9 @@
     overlayTakeoverPill: true,
     overlayVisionMarks: true,
     overlayAutomationRunning: true,
+    // The on-page cursor: an arrow with a label saying what the agent is doing
+    // ("Click · Save", "Hover", "Drag", "Type", "Scroll"). Off = the small circle.
+    overlayActionLabels: true,
     overlayRecordingIndicator: true,
     // Chat toolbar
     toolbarShowTabRecord: true,

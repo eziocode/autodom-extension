@@ -2175,6 +2175,7 @@ function initFeaturesTab() {
     featOverlayTakeoverPill: ["overlayTakeoverPill", "bool"],
     featOverlayVisionMarks: ["overlayVisionMarks", "bool"],
     featOverlayAutomationRunning: ["overlayAutomationRunning", "bool"],
+    featOverlayActionLabels: ["overlayActionLabels", "bool"],
     featOverlayRecordingIndicator: ["overlayRecordingIndicator", "bool"],
     featToolbarShowTabRecord: ["toolbarShowTabRecord", "bool"],
     featToolbarShowDescribeImages: ["toolbarShowDescribeImages", "bool"],
