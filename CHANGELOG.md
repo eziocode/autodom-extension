@@ -4,7 +4,7 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
-## Unreleased
+## 8.2.1
 
 ### Changed
 - The action cursor's `Hover` and `Drag` labels now name their target, like
