@@ -38,7 +38,8 @@ export const STEP_LIMITS = Object.freeze({
   maxFrames: 200,
   minFrames: 10,
   maxFramesCap: 500,
-  maxBytes: 24 * 1024 * 1024,
+  maxBytes: 24 * 1024 * 1024, // per client
+  maxTotalBytes: 96 * 1024 * 1024, // across every client
   maxFrameBytes: 512 * 1024,
   idleMs: 15 * 60 * 1000,
   staleStartupMs: 60 * 60 * 1000,
@@ -66,15 +67,24 @@ function magicMatches(mime, buf) {
   return false;
 }
 
-// Drop the query and fragment: they carry tokens, search terms, ids.
+// Drop the query and fragment: they carry tokens, search terms, ids. A URL that
+// is not an address (data:, javascript:, blob:, mailto:, ...) is all content, so
+// only its scheme is kept. Same rule as the extension, applied again here
+// because the server does not trust what it is sent.
+const MAX_URL = 300;
+const ADDRESS_SCHEMES = new Set(["http:", "https:", "ws:", "wss:", "ftp:", "file:", "chrome:", "chrome-extension:", "edge:", "about:"]);
 export function sanitizeUrl(raw) {
   const s = String(raw ?? "");
   try {
     const u = new URL(s);
-    if (u.protocol === "http:" || u.protocol === "https:" || u.protocol === "file:") return (u.origin === "null" ? "" : u.origin) + u.pathname;
-    return u.protocol + "//" + (u.host || "") + u.pathname;
+    if (!ADDRESS_SCHEMES.has(u.protocol)) return u.protocol + "…";
+    if (u.protocol === "about:") return "about:" + u.pathname.slice(0, 40);
+    const head = u.protocol === "file:" ? "file://" : u.origin !== "null" ? u.origin : u.protocol + "//" + u.host;
+    return (head + u.pathname).slice(0, MAX_URL);
   } catch (_) {
-    return s.split(/[?#]/)[0].slice(0, 300);
+    const scheme = /^([a-z][a-z0-9+.-]*:)/i.exec(s.trim());
+    if (scheme && !ADDRESS_SCHEMES.has(scheme[1].toLowerCase())) return scheme[1].toLowerCase() + "…";
+    return s.split(/[?#]/)[0].slice(0, MAX_URL);
   }
 }
 
@@ -91,6 +101,10 @@ export function createStepTrail({
   root = defaultStepsRoot(),
   maxFrames = STEP_LIMITS.maxFrames,
   maxBytes = STEP_LIMITS.maxBytes,
+  maxTotalBytes = STEP_LIMITS.maxTotalBytes,
+  // How many bytes of new frames between checks of the total (it reads every
+  // session's folder, so not on every write).
+  totalCheckEvery = 2 * 1024 * 1024,
   maxFrameBytes = STEP_LIMITS.maxFrameBytes,
   idleMs = STEP_LIMITS.idleMs,
   now = Date.now,
@@ -101,21 +115,32 @@ export function createStepTrail({
   // Last write per client: the idle TTL for a session that just stopped.
   const lastWrite = new Map();
   let rootChecked = false;
+  let bytesSinceTotalCheck = 0;
+
+  // The root must be a real directory owned by us: not a link, not another
+  // user's. Checked on every write, because in a shared temp folder the
+  // directory can be removed and recreated by someone else between writes.
+  function rootIsSafe(st) {
+    if (st.isSymbolicLink() || !st.isDirectory()) throw new Error("step trail root is not a plain directory");
+    if (uid != null && st.uid !== uid) throw new Error("step trail root is owned by another user");
+  }
 
   function ensureRoot() {
     if (rootChecked) {
-      // Re-verify cheaply: a tmp cleaner may have removed the directory, or
-      // something may have swapped it for a link. Either way, check again.
+      let st = null;
       try {
-        const st = lstatSync(root);
-        if (st.isDirectory() && !st.isSymbolicLink()) return;
-      } catch (_) {}
-      rootChecked = false;
+        st = lstatSync(root);
+      } catch (_) {
+        rootChecked = false; // removed underneath us: create it again below
+      }
+      if (st) {
+        rootIsSafe(st); // a swapped-in link or foreign directory is refused, not re-trusted
+        return;
+      }
     }
     mkdirSync(root, { recursive: true, mode: 0o700 });
     const st = lstatSync(root);
-    if (st.isSymbolicLink() || !st.isDirectory()) throw new Error("step trail root is not a plain directory");
-    if (uid != null && st.uid !== uid) throw new Error("step trail root is owned by another user");
+    rootIsSafe(st);
     // mkdir's mode is masked by umask and ignored for an existing directory.
     try {
       chmodSync(root, 0o700);
@@ -215,6 +240,11 @@ export function createStepTrail({
       lastWrite.set(safeClient(frame.clientId), now());
       const limit = Math.min(STEP_LIMITS.maxFramesCap, Math.max(STEP_LIMITS.minFrames, Number.isInteger(frame.max) ? frame.max : maxFrames));
       trim(dir, limit);
+      bytesSinceTotalCheck += buf.length;
+      if (bytesSinceTotalCheck >= totalCheckEvery) {
+        bytesSinceTotalCheck = 0;
+        enforceTotalCap(safeClient(frame.clientId));
+      }
       return { ok: true, n, bytes: buf.length };
     } catch (err) {
       return { ok: false, error: err?.message || String(err) };
@@ -366,6 +396,26 @@ export function createStepTrail({
       }
     }
     return removed;
+  }
+
+  // Over the total cap: remove whole sessions, least recently active first,
+  // never the one that just wrote. Many clients (every scheduled script run is
+  // its own) must not add up past the cap just because each is under its own.
+  function enforceTotalCap(keepId) {
+    const dirs = clientDirs().map((name) => {
+      const dir = join(root, name);
+      return { name, dir, bytes: dirStats(dir).bytes, seen: lastActivity(dir) };
+    });
+    let total = dirs.reduce((a, d) => a + d.bytes, 0);
+    for (const d of dirs.filter((x) => x.name !== keepId).sort((a, b) => a.seen - b.seen)) {
+      if (total <= maxTotalBytes) break;
+      try {
+        rmSync(d.dir, { recursive: true, force: true });
+        written.delete(d.name);
+        lastWrite.delete(d.name);
+        total -= d.bytes;
+      } catch (_) {}
+    }
   }
 
   /** What is on disk now: { bytes, frames, clients }. */

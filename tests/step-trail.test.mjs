@@ -357,3 +357,68 @@ test("a stray or partial file in a client dir does not break list/read", () => {
     f.cleanup();
   }
 });
+
+test("sanitizeUrl on the server keeps only the scheme of non-address URLs, and bounds length", () => {
+  assert.equal(sanitizeUrl("data:text/html,<input value=secret>?a=1#f"), "data:…");
+  assert.equal(sanitizeUrl("javascript:alert(document.cookie)"), "javascript:…");
+  assert.equal(sanitizeUrl("blob:https://crm.test/uuid"), "blob:…");
+  assert.equal(sanitizeUrl("mailto:jane@example.com?subject=salary"), "mailto:…");
+  assert.equal(sanitizeUrl("about:blank"), "about:blank");
+  assert.equal(sanitizeUrl("JAVASCRIPT:alert(1)"), "javascript:…");
+  assert.ok(sanitizeUrl("https://crm.test/" + "a".repeat(2000)).length <= 300);
+});
+
+test("a data: URL sent as a frame's url is stored as its scheme only (the server does not trust the extension)", () => {
+  const f = fixture();
+  try {
+    f.store.write(frame({ url: "data:text/html,<input value=hunter2>", target: "ok" }));
+    const [row] = f.store.list("mcp_0123456789abcdef");
+    assert.equal(row.url, "data:…");
+    assert.equal(JSON.stringify(row).includes("hunter2"), false);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("a root swapped for a link between writes is refused, not trusted again", { skip: process.platform === "win32" }, () => {
+  const f = fixture();
+  const elsewhere = join(f.base, "elsewhere");
+  try {
+    mkdirSync(elsewhere);
+    assert.equal(f.store.write(frame()).ok, true);
+    rmSync(f.root, { recursive: true, force: true });
+    symlinkSync(elsewhere, f.root);
+    const r = f.store.write(frame({ n: 2 }));
+    assert.equal(r.ok, false);
+    assert.match(r.error, /not a plain directory/);
+    assert.deepEqual(readdirSync(elsewhere), [], "nothing written through the link");
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("total cap: many sessions cannot add up past it; the oldest idle sessions go, the writer stays", () => {
+  const f = fixture({ maxTotalBytes: 1_000_000, maxFrameBytes: 600_000, maxBytes: 5_000_000, totalCheckEvery: 1 });
+  try {
+    const big = (pad) => jpeg(pad).toString("base64");
+    f.store.write(frame({ clientId: "mcp_aaaaaaaaaaaaaaaa", n: 1, data: big(400_000) }));
+    f.store.write(frame({ clientId: "mcp_bbbbbbbbbbbbbbbb", n: 1, data: big(400_000) }));
+    // age them so "least recently active" is unambiguous: a oldest, then b
+    for (const [id, hoursAgo] of [["mcp_aaaaaaaaaaaaaaaa", 3], ["mcp_bbbbbbbbbbbbbbbb", 2]]) {
+      const dir = f.store.clientDir(id);
+      const when = new Date(f.t0 - hoursAgo * 3600 * 1000);
+      for (const name of readdirSync(dir)) utimesSync(join(dir, name), when, when);
+      utimesSync(dir, when, when);
+    }
+    // each write now triggers the total check
+    f.store.write(frame({ clientId: "mcp_cccccccccccccccc", n: 1, data: big(400_000) }));
+    f.store.write(frame({ clientId: "mcp_cccccccccccccccc", n: 2, data: big(400_000) }));
+    f.store.write(frame({ clientId: "mcp_cccccccccccccccc", n: 3, data: big(400_000) }));
+    const clients = readdirSync(f.root).sort();
+    assert.ok(!clients.includes("mcp_aaaaaaaaaaaaaaaa"), `oldest session removed: ${clients}`);
+    assert.ok(clients.includes("mcp_cccccccccccccccc"), "the session that is writing is never the one removed");
+    assert.ok(f.store.usage().bytes <= 1_000_000 + 1_300_000, `bounded: ${f.store.usage().bytes}`);
+  } finally {
+    f.cleanup();
+  }
+});

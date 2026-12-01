@@ -297,11 +297,13 @@ test("an action that leaves a native dialog open is not photographed", async () 
   const sw = await ready({ cdp: cdpPage() });
   await on(sw);
   sw.run("_pendingDialogs.set(1, { type: 'alert', message: 'x' })");
-  const res = { success: true };
   sw.run("globalThis.__r = { success: true }");
   sw.run("_stepAfter('click', {}, { origin: 'bridge', clientId: 'codex', tabId: 1 }, globalThis.__r)");
-  assert.equal(sw.run("globalThis.__r.step"), undefined);
-  assert.equal(res.step, undefined);
+  assert.equal(sw.run("globalThis.__r.step"), undefined, "no number handed out while a dialog blocks the page");
+  assert.equal(sw.run("_stepSeq.peek('codex')"), 0, "and none consumed");
+  sw.run("_pendingDialogs.delete(1)");
+  sw.run("_stepAfter('click', {}, { origin: 'bridge', clientId: 'codex', tabId: 1 }, globalThis.__r)");
+  assert.equal(sw.run("globalThis.__r.step"), 1, "the same call is numbered once the dialog is gone");
 });
 
 test("a slow socket does not pile frames up; they go out when it drains", async () => {
@@ -323,4 +325,78 @@ test("calls that are not from an MCP client are not captured", async () => {
   assert.equal(sw.run("_stepWanted('click', { origin: 'panel', clientId: 'codex' })"), false);
   assert.equal(sw.run("_stepWanted('click', { origin: 'bridge' })"), false);
   assert.equal(sw.run("_stepWanted('click', { origin: 'bridge', clientId: 'codex' })"), true);
+});
+
+test("a tab where capture keeps failing is left alone for a while, then tried again", async () => {
+  let fail = true;
+  const sw = await ready({
+    cdp: cdpPage({ "Page.captureScreenshot": () => (fail ? Promise.reject(new Error("no surface for a hidden tab")) : { data: JPEG_B64 }) }),
+  });
+  await on(sw);
+  const a = await sw.tool("click", CLICK);
+  const b = await sw.tool("click", CLICK);
+  assert.deepEqual([a.result.step, b.result.step], [1, 2], "two attempts before giving up");
+  await new Promise((r) => setTimeout(r, 30));
+  const c = await sw.tool("click", CLICK);
+  assert.equal(c.result.success, true);
+  assert.equal(c.result.step, undefined, "backed off: no step promised for a frame that cannot be taken");
+  assert.ok(c.ms < 400, `and no barrier wait either (${c.ms}ms)`);
+  // after the back-off the tab is tried again
+  sw.run("_stepBad.get(1).until = 0");
+  fail = false;
+  const d = await sw.tool("click", CLICK);
+  assert.equal(d.result.step, 3);
+  await waitFor(() => frames(sw).length === 1);
+  assert.equal(sw.run("_stepBad.has(1)"), false, "a success clears the failure count");
+});
+
+test("one failure followed by a success does not trigger the back-off", async () => {
+  let n = 0;
+  const sw = await ready({ cdp: cdpPage({ "Page.captureScreenshot": () => (++n === 1 ? Promise.reject(new Error("blip")) : { data: JPEG_B64 }) }) });
+  await on(sw);
+  for (let i = 0; i < 4; i++) await sw.tool("click", CLICK);
+  const last = await sw.tool("click", CLICK);
+  assert.equal(last.result.step, 5, "every action kept its step");
+});
+
+test("a capture that finishes after the session ended sends nothing and leaves no debugger hold", async () => {
+  const sw = await ready({
+    cdp: cdpPage({
+      "Page.captureScreenshot": async () => {
+        await new Promise((r) => setTimeout(r, 200));
+        return { data: JPEG_B64 };
+      },
+    }),
+  });
+  await on(sw);
+  const { result } = await sw.tool("click", CLICK);
+  assert.equal(result.step, 1);
+  await sw.tool("finish_session", {}); // while the frame is still being rendered
+  await new Promise((r) => setTimeout(r, 450));
+  assert.equal(frames(sw).length, 0, "the server already dropped this session: no late frame");
+  assert.equal(sw.run("_debuggerHolds.get(1)?.has('steps:codex') === true"), false);
+  assert.equal(sw.run("_stepTabs.has('codex')"), false);
+  assert.ok(drops(sw).some((d) => d.clientId === "codex"));
+});
+
+test("the user's Disconnect drops step state and tells the server first", async () => {
+  const sw = await ready({ cdp: cdpPage() });
+  await on(sw);
+  await sw.tool("click", CLICK);
+  await waitFor(() => frames(sw)[0]);
+  sw.run("disconnectWebSocket()");
+  const mine = drops(sw).filter((d) => d.clientId === "codex");
+  assert.equal(mine.length, 1, "STEPS_DROP went out before the socket closed");
+  assert.equal(mine[0].reason, "disconnect");
+  assert.equal(sw.run("_stepSeq.peek('codex')"), 0);
+  assert.equal(sw.run("_stepTabs.size"), 0);
+  assert.equal(sw.run("_debuggerHolds.get(1)?.has('steps:codex') === true"), false);
+});
+
+test("the chat panel's and scheduled scripts' client ids are not captured", async () => {
+  const sw = await ready({ cdp: cdpPage() });
+  await on(sw);
+  assert.equal(sw.run("_stepWanted('click', { origin: 'bridge', clientId: 'mcp_0123456789abcdef:chat' })"), false);
+  assert.equal(sw.run("_stepWanted('click', { origin: 'bridge', clientId: 'mcp_0123456789abcdef:script:2' })"), false);
+  assert.equal(sw.run("_stepWanted('click', { origin: 'bridge', clientId: 'mcp_0123456789abcdef' })"), true);
 });

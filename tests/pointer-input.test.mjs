@@ -239,3 +239,42 @@ test("runGesture: interceptDrags:false never touches drag interception", async (
   await P.runGesture({ send, sleep: noSleep }, { from: { x: 0, y: 0 }, to: { x: 60, y: 0 }, steps: 3, interceptDrags: false });
   assert.equal(log.some((c) => c.method === "Input.setInterceptDrags"), false);
 });
+
+test("runGesture: a press that times out (e.g. held back by an alert()) is still released", async () => {
+  // The press never answers within the timeout but is applied later: the
+  // cleanup flag must be raised before the command, not after it returns.
+  const { log, send } = recorder((method, params) => {
+    if (method === "Input.dispatchMouseEvent" && params.type === "mousePressed") return new Promise(() => {});
+    return {};
+  });
+  await assert.rejects(
+    P.runGesture({ send, sleep: noSleep }, { from: { x: 0, y: 0 }, to: { x: 100, y: 0 }, steps: 4, commandTimeoutMs: 30 }),
+    (err) => err.code === "DRAG_STUCK",
+  );
+  assert.ok(mouseLog(log).some((m) => m.type === "mouseReleased"), "release attempted although the press never confirmed");
+});
+
+test("runGesture: drag interception and focus emulation that time out are still turned off", async () => {
+  for (const [method, off] of [
+    ["Input.setInterceptDrags", "Input.setInterceptDrags"],
+    ["Emulation.setFocusEmulationEnabled", "Emulation.setFocusEmulationEnabled"],
+  ]) {
+    const { log, send } = recorder((m, params) => (m === method && params.enabled === true ? new Promise(() => {}) : {}));
+    await assert.rejects(
+      P.runGesture({ send, sleep: noSleep }, { from: { x: 0, y: 0 }, to: { x: 50, y: 0 }, steps: 3, emulateFocus: true, commandTimeoutMs: 30 }),
+      (err) => err.code === "DRAG_STUCK",
+    );
+    const sent = log.filter((c) => c.method === off).map((c) => c.params.enabled);
+    assert.equal(sent.at(-1), false, `${method}: turned off in cleanup (${sent})`);
+  }
+});
+
+test("runGesture: a focus command that fails outright is reported, and nothing is left to undo", async () => {
+  const { log, send } = recorder((m) => {
+    if (m === "Emulation.setFocusEmulationEnabled") throw new Error("not allowed");
+    return {};
+  });
+  await assert.rejects(P.runGesture({ send, sleep: noSleep }, { from: { x: 0, y: 0 }, to: { x: 50, y: 0 }, steps: 3, emulateFocus: true }), /not allowed/);
+  assert.equal(log.filter((c) => c.method === "Emulation.setFocusEmulationEnabled").length, 1, "does not try to undo what never applied");
+  assert.equal(mouseLog(log).length, 0, "and never reached the mouse");
+});

@@ -30,18 +30,30 @@
     if (!flags || flags.stepCapture === "off" || !flags.stepCapture) return false;
     if (NEVER.has(tool)) return false;
     if (!ctx || ctx.origin !== "bridge" || !ctx.clientId) return false;
+    // "<client>:chat" is the chat panel acting on the user's own tab and
+    // "<client>:script:N" an unattended scheduled script. step_trail reads
+    // only the agent's own session, so nobody could read these frames.
+    if (String(ctx.clientId).includes(":")) return false;
     return !!observed || EXTRA_TOOLS.has(tool);
   }
 
-  // Query strings and fragments carry tokens, search terms and ids.
+  // Query strings and fragments carry tokens, search terms and ids. For a URL
+  // that is not an address (data:, javascript:, blob:, mailto:, ...) the whole
+  // body is content, so only the scheme is kept. Never longer than MAX_URL.
+  const MAX_URL = 300;
+  const ADDRESS_SCHEMES = new Set(["http:", "https:", "ws:", "wss:", "ftp:", "file:", "chrome:", "chrome-extension:", "edge:", "about:"]);
   function sanitizeUrl(raw) {
     const s = String(raw == null ? "" : raw);
     try {
       const u = new URL(s);
-      if (u.protocol === "http:" || u.protocol === "https:") return u.origin + u.pathname;
-      return u.protocol + "//" + (u.host || "") + u.pathname;
+      if (!ADDRESS_SCHEMES.has(u.protocol)) return u.protocol + "…";
+      if (u.protocol === "about:") return "about:" + u.pathname.slice(0, 40);
+      const head = u.protocol === "file:" ? "file://" : u.origin !== "null" ? u.origin : u.protocol + "//" + u.host;
+      return (head + u.pathname).slice(0, MAX_URL);
     } catch (_) {
-      return s.split(/[?#]/)[0].slice(0, 300);
+      const scheme = /^([a-z][a-z0-9+.-]*:)/i.exec(s.trim());
+      if (scheme && !ADDRESS_SCHEMES.has(scheme[1].toLowerCase())) return scheme[1].toLowerCase() + "…";
+      return s.split(/[?#]/)[0].slice(0, MAX_URL);
     }
   }
 

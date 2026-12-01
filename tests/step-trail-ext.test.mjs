@@ -179,3 +179,41 @@ test("seq: per client, survives a restart through snapshot/seed, never goes back
   b.clear();
   assert.deepEqual(plain(b.clients()), []);
 });
+
+test("sanitizeUrl keeps only the scheme of a URL that is not an address: its body is content", () => {
+  const u = ST.sanitizeUrl;
+  assert.equal(u("data:text/html,<input value=secret>?a=1#f"), "data:…");
+  assert.equal(u("javascript:alert(document.cookie)"), "javascript:…");
+  assert.equal(u("blob:https://crm.test/3f5d-uuid"), "blob:…");
+  assert.equal(u("mailto:jane@example.com?subject=salary"), "mailto:…");
+  assert.equal(u("tel:+15551234567"), "tel:…");
+  assert.equal(u("view-source:https://crm.test/a?t=1"), "view-source:…");
+  assert.equal(u("about:blank"), "about:blank");
+  assert.equal(u("file:///Users/jane/notes.txt?x=1"), "file:///Users/jane/notes.txt");
+  assert.equal(u("chrome-extension://abcdef/popup.html?x=1#y"), "chrome-extension://abcdef/popup.html");
+  assert.equal(u("ftp://files.test/a/b?token=1"), "ftp://files.test/a/b");
+  // unparseable but obviously a scheme
+  assert.equal(u("javascript:alert(1)//"), "javascript:…");
+  assert.equal(u("DATA:text/plain,hello"), "data:…");
+});
+
+test("sanitizeUrl is bounded", () => {
+  const long = "https://crm.test/" + "a".repeat(2000) + "?q=1";
+  assert.ok(ST.sanitizeUrl(long).length <= 300);
+  assert.ok(ST.sanitizeUrl("x".repeat(5000)).length <= 300);
+});
+
+test("a data: or javascript: page never reaches a frame, in the url or the target", () => {
+  const tab = { id: 1, url: "data:text/html,<input value=hunter2>", title: "t" };
+  const f = ST.buildFrame({ clientId: "c", n: 1, tool: "navigate", params: { url: "javascript:fetch('/x?token=SECRET')" }, result: {}, tab, snap: { data: "AA", w: 1, h: 1 }, max: 10 });
+  assert.equal(f.url, "data:…");
+  assert.equal(f.target, "javascript:…");
+  assert.equal(JSON.stringify(f).includes("hunter2"), false);
+  assert.equal(JSON.stringify(f).includes("SECRET"), false);
+});
+
+test("shouldCapture skips the chat panel's and scheduled scripts' client ids: nobody can read their frames", () => {
+  assert.equal(ST.shouldCapture("click", { origin: "bridge", clientId: "mcp_0123456789abcdef:chat" }, ON, true), false);
+  assert.equal(ST.shouldCapture("click", { origin: "bridge", clientId: "mcp_0123456789abcdef:script:4" }, ON, true), false);
+  assert.equal(ST.shouldCapture("click", { origin: "bridge", clientId: "mcp_0123456789abcdef" }, ON, true), true);
+});

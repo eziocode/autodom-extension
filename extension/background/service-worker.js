@@ -2666,7 +2666,8 @@ async function runAgentLoop({
           case "triple_click":
             return executeAgentTool("evaluate_script", { script: `(function(){const e=document.elementFromPoint(${qcmd.x},${qcmd.y});if(e){e.click();e.click();e.click();}})()` }, agentCtx);
           case "hover":
-            return executeAgentTool("hover", { x: qcmd.x, y: qcmd.y }, agentCtx);
+            // Coordinates have no element to dispatch synthetic events on: use a real pointer.
+            return executeAgentTool("hover", { x: qcmd.x, y: qcmd.y, trusted: true }, agentCtx);
           case "type":
             return executeAgentTool("type_text", { text: qcmd.text }, agentCtx);
           case "press_key":
@@ -5187,6 +5188,10 @@ function disconnectWebSocket() {
   stopKeepAlive();
   stopInactivityTimer();
   resolvePendingAiRequests("MCP stopped before the AI agent replied.");
+  // Step snapshots go first, while the socket is still open to tell the server.
+  // releaseAll below only reaches clients still in the tab-group map (not at
+  // all without isolation).
+  _stepTrailDropAll("disconnect");
   if (ws) {
     ws.onclose = null; // prevent duplicate stop handling
     ws.close();
@@ -7533,6 +7538,13 @@ const _stepSeq = globalThis.AutoDOMStepTrail?.createSeq();
 const _stepQueue = globalThis.AutoDOMStepTrail?.createQueue(8);
 const _stepPending = new Map(); // tabId → Promise of the capture in flight
 const _stepDisabledTabs = new Set(); // tabs where the user cancelled Chrome's debugging bar
+// Tabs where capture keeps failing: a tab Chrome is not painting can leave
+// Page.captureScreenshot pending, and a restricted page has no viewport to
+// read. After STEP_FAILS_BEFORE_BACKOFF failures in a row the tab is left alone
+// for STEP_BACKOFF_MS, so each action is not held up by a capture that cannot work.
+const _stepBad = new Map(); // tabId → { fails, until }
+const STEP_FAILS_BEFORE_BACKOFF = 2;
+const STEP_BACKOFF_MS = 60000;
 const _stepTabs = new Map(); // clientId → Set<tabId> we hold a "steps" debugger hold on
 let _stepFlushTimer = null;
 let _stepSeqSaveTimer = null;
@@ -7587,6 +7599,7 @@ function _stepAfter(tool, params, ctx, result) {
   if (result.confirmRequired || result.cancelled || result.error === "DIALOG_OPEN" || result.interrupted === "dialog") return;
   const tabId = tool === "open_new_tab" && Number.isInteger(result.tabId) ? result.tabId : ctx.tabId;
   if (tabId == null || _pendingDialogs.has(tabId) || _stepDisabledTabs.has(tabId)) return;
+  if ((_stepBad.get(tabId)?.until || 0) > Date.now()) return;
   if (_featureFlags.stepCapture === "owned" && !_AutoDOMTabGroup()?.isOwnedByAnyClient?.(tabId)) return;
   const n = _stepSeq.next(ctx.clientId);
   result.step = n;
@@ -7599,8 +7612,22 @@ function _stepAfter(tool, params, ctx, result) {
   _stepPending.set(tabId, p);
 }
 
+function _stepNoteFailure(tabId) {
+  const bad = _stepBad.get(tabId) || { fails: 0, until: 0 };
+  bad.fails += 1;
+  if (bad.fails >= STEP_FAILS_BEFORE_BACKOFF) {
+    bad.until = Date.now() + STEP_BACKOFF_MS;
+    bad.fails = 0;
+  }
+  _stepBad.set(tabId, bad);
+}
+
 async function _stepCapture(tabId, clientId, tool, params, result, n) {
   const flags = _featureFlags;
+  // A capture that finishes after its session ended (finish_session, the
+  // client going away) must not re-create state or send a frame the server
+  // already dropped: release resets the session's step counter below n.
+  const alive = () => _stepSeq.peek(clientId) >= n;
   let tab;
   try {
     tab = await chrome.tabs.get(tabId);
@@ -7612,6 +7639,7 @@ async function _stepCapture(tabId, clientId, tool, params, result, n) {
   } catch (_) {
     return; // DevTools open on the tab, or a page the debugger cannot attach to
   }
+  if (!alive()) return;
   // Keep the session between frames: attaching per frame is slow and flashes
   // Chrome's debugging bar. Released with the session.
   const owner = `steps:${clientId}`;
@@ -7621,7 +7649,12 @@ async function _stepCapture(tabId, clientId, tool, params, result, n) {
     _stepTabs.get(clientId).add(tab.id);
   }
   const snap = await _stepSnap(tab.id, { width: flags.stepCaptureWidth, quality: flags.stepCaptureQuality });
-  if (!snap) return;
+  if (!snap) {
+    _stepNoteFailure(tab.id);
+    return;
+  }
+  _stepBad.delete(tab.id);
+  if (!alive()) return;
   _stepEnqueue(
     globalThis.AutoDOMStepTrail.buildFrame({ clientId, n, tool, params, result, tab, snap, max: flags.stepCaptureMax }),
   );
@@ -7740,6 +7773,7 @@ try {
   chrome.tabs.onRemoved.addListener((tabId) => {
     _stepPending.delete(tabId);
     _stepDisabledTabs.delete(tabId);
+    _stepBad.delete(tabId);
     for (const held of _stepTabs.values()) held.delete(tabId);
   });
   // The user cancelled Chrome's "started debugging" bar: respect it, stop
@@ -9702,7 +9736,8 @@ async function _hoverSynthetic(params, ctx) {
 // Whether the element the pointer landed on is actually :hover now.
 function _pageHoverReport(spec) {
   const els = globalThis.__autodomDragEls || {};
-  const el = els.hover;
+  const ref = els.hover;
+  const el = (ref && typeof ref.deref === "function" ? ref.deref() : ref) || null;
   const out = { ok: true, hovered: el && el.isConnected ? el.matches(":hover") : null };
   delete els.hover;
   if (spec && spec.pointer) out._autodomPointer = spec.pointer;
@@ -9739,7 +9774,8 @@ async function toolHover(params, ctx) {
   if (!ep) return { error: "NO_ENDPOINT: provide selector, ref, or x/y" };
   if (ep.error) return ep;
   ep.side = "hover";
-  const res = await _resolveDragEnd(tab.id, ep, { ...scope, hostPath: chain.hostPath }, { allowScroll: true, soft: false, waitStable: params?.waitStable });
+  // The first visible match, as before (a popup's own match wins when one is open).
+  const res = await _resolveDragEnd(tab.id, ep, { ...scope, hostPath: chain.hostPath }, { allowScroll: true, soft: false, prefer: "first", waitStable: params?.waitStable });
   if (!res?.ok) {
     // An element in a frame or shadow root the caller did not name: only the
     // synthetic path searches every context for it.
@@ -9751,6 +9787,15 @@ async function toolHover(params, ctx) {
     };
   }
 
+  // The point is in the resolved document's viewport; CDP wants the top page's.
+  // null: a cross-origin frame hides where it sits, so a real pointer cannot be aimed into it.
+  const off = res.frameOffset === undefined ? { x: 0, y: 0 } : res.frameOffset;
+  if (off === null) {
+    if (forced || hasPoint) {
+      return { error: "FRAME_OFFSET_UNKNOWN: this frame is cross-origin, so its position in the page cannot be read and a real pointer cannot be aimed into it. Use trusted:false with a selector." };
+    }
+    return { ...(await _hoverSynthetic(params, ctx)), warnings: ["frame_offset_unknown"] };
+  }
   try {
     await ensureDebugger(tab.id);
   } catch (err) {
@@ -9758,9 +9803,10 @@ async function toolHover(params, ctx) {
     return { error: `Trusted hover unavailable: ${err.message}. Close DevTools on this tab, or use trusted:false with a selector.` };
   }
   const holdMs = Number.isFinite(Number(params?.holdMs)) && params?.holdMs != null ? Math.min(5000, Math.max(0, Number(params.holdMs))) : 50;
-  const p = res.point;
+  const local = res.point;
+  const p = { x: local.x + off.x, y: local.y + off.y };
   // Arrive from 8px away so the target sees a real mouseenter.
-  const approach = { x: Math.min(res.viewport.w - 1, Math.max(1, p.x - 8)), y: p.y };
+  const approach = { x: Math.min(res.viewport.w + off.x - 1, Math.max(1, p.x - 8)), y: p.y };
   let report = null;
   let injection = null;
   try {
@@ -9769,7 +9815,7 @@ async function toolHover(params, ctx) {
     await send(approach);
     await send(p);
     if (holdMs) await new Promise((r) => setTimeout(r, holdMs));
-    const pointer = { x: p.x, y: p.y, width: 0, height: 0 };
+    const pointer = { x: local.x, y: local.y, width: 0, height: 0 }; // the cursor overlay lives in the frame
     injection = await executeInTab(tab.id, _pageHoverReport, [{ pointer }], "ISOLATED", scope.frameId, scope.documentId, (_t, entry) => entry);
     report = injection?.result;
   } catch (err) {
@@ -9785,7 +9831,8 @@ async function toolHover(params, ctx) {
     success: true,
     path: "cdp-mouse",
     trusted: true,
-    point: { x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10 },
+    point: { x: Math.round(local.x * 10) / 10, y: Math.round(local.y * 10) / 10 },
+    ...(off.x || off.y ? { frameOffset: off } : {}),
     ...(res.tag && { tag: res.tag }),
     ...(res.id && { id: res.id }),
     ...(report && report.hovered != null && { hovered: report.hovered }),
@@ -11555,6 +11602,8 @@ function _pageDragResolve(spec) {
   const UI_SEL = '[id^="__autodom"],[id^="__bmcp"],[data-autodom-ui]';
   const OVERLAY_SEL = '[role=dialog],[role=alertdialog],[aria-modal=true],dialog[open],.modal,.popup,.popover,.dialog,[data-popup],[data-modal]';
   const vp = { w: innerWidth, h: innerHeight, dpr: devicePixelRatio || 1, scrollX: Math.round(scrollX), scrollY: Math.round(scrollY) };
+  // Weakly held: a node that leaves the page (or an early return that never
+  // reaches _pageDragCollect) must not be pinned by this stash.
   const store = (globalThis.__autodomDragEls = globalThis.__autodomDragEls || {});
   delete store[spec.side];
   const info = (el) => {
@@ -11567,16 +11616,18 @@ function _pageDragResolve(spec) {
     return { x: r.x, y: r.y, width: r.width, height: r.height };
   };
   const inUi = (el) => !!(el && el.closest && el.closest(UI_SEL));
-  const shown = (el) => {
+  // Does it take up space on the page? (get_bounding_box reports on these.)
+  const renders = (el) => {
     const r = el.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) return false;
     const cs = getComputedStyle(el);
     // opacity is not checked: a popup fading in starts at 0 and a real
     // pointer still hits it. Something invisible that covers the target is
     // caught by the hit-test below.
-    if (cs.display === "none" || cs.visibility === "hidden" || cs.pointerEvents === "none") return false;
-    return !(el.closest && el.closest("[inert]"));
+    return cs.display !== "none" && cs.visibility !== "hidden";
   };
+  // Could a pointer act on it? (drag and hover need this.)
+  const shown = (el) => renders(el) && getComputedStyle(el).pointerEvents !== "none" && !(el.closest && el.closest("[inert]"));
   const ox = Number(spec.ox) || 0;
   const oy = Number(spec.oy) || 0;
   // Offset of this document's viewport inside the top page, for callers that
@@ -11649,7 +11700,7 @@ function _pageDragResolve(spec) {
   // too; it reports visible / inViewport instead of failing.
   const measured = (el, visible) => {
     const rect = rectOf(el);
-    store[spec.side] = el;
+    store[spec.side] = new WeakRef(el);
     const inView = rect.x < vp.w && rect.y < vp.h && rect.x + rect.width > 0 && rect.y + rect.height > 0;
     return {
       ok: true,
@@ -11666,7 +11717,7 @@ function _pageDragResolve(spec) {
       frameOffset,
     };
   };
-  candidates = everything.filter(shown);
+  candidates = everything.filter(spec.measure ? renders : shown);
   if (!candidates.length) {
     if (spec.measure && everything.length) return measured(everything[0], false);
     return { ok: false, code: "NOT_FOUND", error: `NOT_FOUND: no visible element for ${label}${total ? ` (${total} match${total > 1 ? "es" : ""}, all hidden)` : ""}` };
@@ -11706,7 +11757,8 @@ function _pageDragResolve(spec) {
     const seen = probed.filter((c) => !c.p.off).pop();
     if (!seen) return { ok: false, code: "OFFSCREEN", error: `OFFSCREEN: ${label} is outside the viewport. Scroll first.` };
     occludedBy = info(seen.p.top);
-    if (!spec.soft) {
+    // measuring never refuses: a covered element still has a rect to report
+    if (!spec.soft && !spec.measure) {
       const who = `${occludedBy.tag || "something"}${occludedBy.id ? "#" + occludedBy.id : ""}${occludedBy.cls ? "." + occludedBy.cls.split(/\s+/)[0] : ""}`;
       return {
         ok: false,
@@ -11745,10 +11797,13 @@ function _pageDragResolve(spec) {
     }
   }
   const inOverlay = (c) => (topOverlay && topOverlay.contains(c.el) ? 1 : 0);
-  passing.sort((a, b) => inOverlay(b) - inOverlay(a) || b.i - a.i);
+  // Several equally good matches: later siblings paint on top (a popup is
+  // appended after the page behind it), so drag takes the last. Measuring and
+  // hovering keep the first, as querySelector always did, and report the count.
+  passing.sort((a, b) => inOverlay(b) - inOverlay(a) || (spec.prefer === "first" ? a.i - b.i : b.i - a.i));
   const pick = passing[0];
   const el = pick.el;
-  store[spec.side] = el;
+  store[spec.side] = new WeakRef(el);
   const rect = rectOf(el);
   const animating = (document.getAnimations ? document.getAnimations() : []).some((a) => {
     if (a.playState !== "running") return false;
@@ -11780,10 +11835,12 @@ function _pageDragArm(spec) {
   const old = globalThis.__autodomDrag;
   if (old && old.stop) old.stop();
   const els = globalThis.__autodomDragEls || {};
+  const deref = (r) => (r && typeof r.deref === "function" ? r.deref() : r) || null;
+  const source = deref(els.source);
   const selLen = () => String((getSelection && getSelection().toString()) || "").length;
-  const rect0 = els.source && els.source.isConnected ? els.source.getBoundingClientRect() : null;
+  const rect0 = source && source.isConnected ? source.getBoundingClientRect() : null;
   const st = {
-    src: els.source || null,
+    src: source,
     rect0: rect0 ? { x: rect0.x, y: rect0.y } : null,
     sx0: scrollX,
     sy0: scrollY,
@@ -11856,8 +11913,9 @@ function _pageDragCollect(spec) {
 // elements, or on whatever is at the points.
 function _pageDragHtml5(spec) {
   const els = globalThis.__autodomDragEls || {};
-  const source = els.source || document.elementFromPoint(spec.from.x, spec.from.y);
-  const target = els.target || document.elementFromPoint(spec.to.x, spec.to.y);
+  const deref = (r) => (r && typeof r.deref === "function" ? r.deref() : r) || null;
+  const source = deref(els.source) || document.elementFromPoint(spec.from.x, spec.from.y);
+  const target = deref(els.target) || document.elementFromPoint(spec.to.x, spec.to.y);
   if (!source) return { ok: false, error: "No element at the source point" };
   if (!target) return { ok: false, error: "No element at the target point" };
   const dataTransfer = new DataTransfer();
@@ -11907,8 +11965,8 @@ function _dragEndpoint(params, side, tabId) {
 // Resolve an endpoint, then, while it is animating (a popup sliding in), poll
 // on the SW clock until two reads agree. rAF is throttled in background tabs,
 // so the wait cannot live in the page.
-async function _resolveDragEnd(tabId, ep, scope, { allowScroll, soft, measure, waitStable }) {
-  const args = [{ ...ep, hostPath: scope.hostPath || [], allowScroll, soft, measure }];
+async function _resolveDragEnd(tabId, ep, scope, { allowScroll, soft, measure, prefer, waitStable }) {
+  const args = [{ ...ep, hostPath: scope.hostPath || [], allowScroll, soft, measure, prefer }];
   let res = await _callPageFn(tabId, _pageDragResolve, args, scope);
   if (!res) return { ok: false, error: "Could not reach the page" };
   if (res.ok && res.animating && waitStable !== false) {
@@ -11957,11 +12015,22 @@ async function toolDragAndDrop(params, ctx) {
   if (mode === "mouse" && IS_FIREFOX) return { error: 'Trusted drag needs the Chrome DevTools Protocol, which Firefox does not have. Use mode:"html5".' };
 
   const waitStable = params?.waitStable;
-  const a = await _resolveDragEnd(tab.id, src, scope, { allowScroll: true, soft: false, waitStable });
+  // mode:"html5" is the old behaviour: dispatch synthetic drag events on the
+  // elements wherever they are. The old code never required a target to be
+  // visible, on screen or uncovered (a card dragged to a column below the
+  // fold), so it must not start to; only a real pointer has those needs.
+  const lenient = mode === "html5";
+  const a = await _resolveDragEnd(
+    tab.id, src, scope,
+    lenient ? { allowScroll: false, soft: true, measure: true, waitStable: false } : { allowScroll: true, soft: false, waitStable },
+  );
   if (!a?.ok) return _dragFail(a, "source");
   let b = null;
   if (tgt) {
-    b = await _resolveDragEnd(tab.id, tgt, scope, { allowScroll: false, soft: true, waitStable });
+    b = await _resolveDragEnd(
+      tab.id, tgt, scope,
+      lenient ? { allowScroll: false, soft: true, measure: true, waitStable: false } : { allowScroll: false, soft: true, waitStable },
+    );
     if (!b?.ok) return _dragFail(b, "target");
   }
   const from = a.point;
@@ -11969,12 +12038,23 @@ async function toolDragAndDrop(params, ctx) {
   const via = Array.isArray(params?.via)
     ? params.via.filter((p) => Number.isFinite(Number(p?.x)) && Number.isFinite(Number(p?.y))).map((p) => ({ x: Number(p.x), y: Number(p.y) }))
     : [];
+  // Points above are in the resolved document's own viewport. CDP input takes
+  // the top page's viewport coordinates, so a frame adds its offset; null means
+  // a cross-origin frame hides it.
+  const off = a.frameOffset === undefined ? { x: 0, y: 0 } : a.frameOffset;
   const warnings = [];
   if (b && b.hit && b.hit.ok === false) warnings.push("target_covered");
   if (a.ambiguous) warnings.push(`source_matched_${a.ambiguous}_visible_elements`);
   if (delta && (to.x < 0 || to.y < 0 || to.x >= a.viewport.w || to.y >= a.viewport.h)) warnings.push("target_outside_viewport");
 
   let useCdp = mode !== "html5" && !IS_FIREFOX;
+  if (useCdp && off === null) {
+    if (mode === "mouse") {
+      return { error: 'FRAME_OFFSET_UNKNOWN: this frame is cross-origin, so its position in the page cannot be read and a real pointer cannot be aimed into it. Use mode:"html5" or drag in coordinates of the top page.' };
+    }
+    useCdp = false;
+    warnings.push("frame_offset_unknown");
+  }
   if (useCdp) {
     try {
       await ensureDebugger(tab.id);
@@ -11986,8 +12066,10 @@ async function toolDragAndDrop(params, ctx) {
   }
 
   const pointer = { x: to.x, y: to.y, width: 0, height: 0, from: { x: from.x, y: from.y, width: 0, height: 0 } };
+  const shift = (p) => (off ? { x: p.x + off.x, y: p.y + off.y } : p);
   const spec = {
-    from, to, via,
+    // top-page coordinates for CDP; the cursor overlay and html5 events stay frame-local
+    from: shift(from), to: shift(to), via: via.map(shift),
     steps: params?.steps != null ? Math.floor(num(params.steps, 1, 120, 8)) : undefined,
     holdMs: num(params?.holdMs, 0, 2000, 80),
     stepDelayMs: num(params?.stepDelayMs, 0, 200, 8),
@@ -12074,6 +12156,7 @@ async function toolDragAndDrop(params, ctx) {
     from: { x: Math.round(from.x * 10) / 10, y: Math.round(from.y * 10) / 10 },
     to: { x: Math.round(to.x * 10) / 10, y: Math.round(to.y * 10) / 10 },
     ...(via.length && { via }),
+    ...(off && (off.x || off.y) && { frameOffset: off }),
     ...(gesture && { steps: gesture.steps, moves: gesture.moves }),
     source: { tag: a.tag, id: a.id, ...(a.overlay && { overlay: a.overlay }) },
     ...(post?.grabbed && { grabbed: post.grabbed }),
@@ -17967,7 +18050,7 @@ async function toolGetBoundingBox(params, ctx) {
     tab.id,
     ep,
     { ...scope, hostPath: chain.hostPath },
-    { allowScroll: !!params?.scrollIntoView, soft: true, measure: true, waitStable: params?.waitStable },
+    { allowScroll: !!params?.scrollIntoView, soft: true, measure: true, prefer: "first", waitStable: params?.waitStable },
   );
   if (!res?.ok) return { error: res?.error || "Could not reach the page", ...(res?.hint && { hint: res.hint }) };
   const r = res.rect;
@@ -17998,7 +18081,10 @@ async function toolGetBoundingBox(params, ctx) {
     else out.hit = { occluded: null, reason: hit.hidden ? "hidden" : hit.offscreen ? "offscreen" : "unknown" };
   }
   if (res.overlay) out.overlay = res.overlay;
-  if (res.matches) out.matches = res.matches;
+  if (res.matches) {
+    out.matches = res.matches;
+    out.hint = `${res.matches} elements match this selector; this is the first visible one (the open popup's own match wins when there is one).`;
+  }
   if (res.frameOffset === null) out.hint = "Cross-origin frame: top-level coordinates are unavailable; use a screenshot or x/y from the frame's own viewport.";
   if (res.animating) out.hint = "The element is still animating; the rect may change. Retry, or leave waitStable on.";
   return out;

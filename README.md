@@ -208,8 +208,14 @@ drag_and_drop { sourceX: 300, sourceY: 220, via: [{x: 500, y: 220}], targetX: 50
 
 - A selector resolves to the visible element that actually receives the
   pointer, topmost popup first, so `.title` finds the open popup's title and
-  not the first match behind it. A source that another element covers fails
+  not the first match behind it. When several equally good elements match, the
+  last in the page wins (a popup is added after the page behind it) and the
+  result warns how many matched. A source that another element covers fails
   with `SOURCE_OCCLUDED` before any input is sent.
+- Inside an iframe, pass its `frameId`: the pointer is aimed using the frame's
+  position in the page. If that position cannot be read (a cross-origin
+  frame), `auto` falls back to in-frame events and `mode: "mouse"` fails with
+  `FRAME_OFFSET_UNKNOWN`.
 - A popup that is still sliding in is measured again until it settles.
 - Text selection is blocked for the length of the drag, so a gesture that
   misses cannot select the page behind it.
@@ -217,9 +223,10 @@ drag_and_drop { sourceX: 300, sourceY: 220, via: [{x: 500, y: 220}], targetX: 50
   (`moved: {dx, dy}`), the events the page saw, and `effect`. `effect: false`
   means the gesture was delivered but nothing visibly changed; add
   `requireEffect: true` to make that an error.
-- `mode: "html5"` sends the older synthetic drag events instead; `auto` (the
-  default) uses them when the debugger cannot attach (DevTools open on the
-  tab).
+- `mode: "html5"` sends the older synthetic drag events instead, on the
+  elements wherever they are (they need not be visible or on screen); `auto`
+  (the default) uses them when the debugger cannot attach (DevTools open on
+  the tab).
 - Tunables: `steps`, `holdMs`, `stepDelayMs`, `dropDelayMs`, `modifiers`,
   `waitStable`.
 
@@ -229,7 +236,9 @@ drag_and_drop { sourceX: 300, sourceY: 220, via: [{x: 500, y: 220}], targetX: 50
 instead of a hover on the overlay, and the result says whether the element is
 now `:hover`. `get_bounding_box` takes a selector or `@eN` ref, waits for an
 animating element to settle, and reports `center`, `pageRect`, `visible`,
-`inViewport` and whether something covers it.
+`inViewport` and whether something covers it. Both keep the first visible match
+when several elements match (an open popup's own match wins), and say how many
+matched.
 
 ### Step snapshots
 
@@ -252,7 +261,10 @@ disconnecting, the server exiting, or an idle timeout), and any time with the
 *Step snapshots* to Off in the popup's Features tab to turn capture off, or to
 All tabs to capture tabs AutoDOM did not open. Capture keeps the tab's
 debugger attached, so Chrome shows its "started debugging" bar there; cancel
-the bar and capture stops on that tab. See [SECURITY.md](SECURITY.md) for what
+the bar and capture stops on that tab. Chrome may not paint a tab it is
+hiding: if capture keeps failing on a tab it is skipped for a minute (those
+actions carry no `step`), so a slow capture can never hold actions up for
+long. The chat panel's own requests and scheduled scripts are not captured. See [SECURITY.md](SECURITY.md) for what
 is and is not recorded.
 
 Every tool has a safety tier, returned by `get_tool_tiers`:

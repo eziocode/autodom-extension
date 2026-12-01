@@ -117,13 +117,17 @@ show page content, so:
   outside it.
 - **What is stored.** The JPEG, the tool name, a label from the selector, ref,
   coordinates or key name, whether the step succeeded, the page title, and the
-  page URL **without its query string or fragment**. Typed text, field values,
-  matched link or button text, and script source are never recorded; a single
-  typed character is recorded as "key".
+  page URL **without its query string or fragment**. A URL that is not an
+  address (`data:`, `javascript:`, `blob:`, `mailto:`, ...) is reduced to its
+  scheme, because its body is content. Typed text, field values, matched link
+  or button text, and script source are never recorded; a single typed
+  character is recorded as "key". The page title is recorded as the tab shows
+  it, and the screenshot shows the page itself, so treat frames as sensitive as
+  the page.
 - **What is accepted.** Only the authenticated extension's connection can
   write frames. Each frame must be an image (checked by its first bytes), under
   512 KB, and the folder is bounded in frames (default 200 per session) and in
-  total size.
+  total size, per session and across all sessions.
 - **How long.** Frames are deleted when the session ends (`finish_session`, the
   client disconnecting, the bridge exiting, or 15 idle minutes), when
   `step_trail {action: "clear"}` runs, and by **Clear** in *Storage & cache*.

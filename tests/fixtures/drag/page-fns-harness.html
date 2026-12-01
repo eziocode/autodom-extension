@@ -83,6 +83,12 @@
         r.frameOffset && Math.abs(r.frameOffset.x - (fr.left + frame.clientLeft)) < 0.5 && Math.abs(r.frameOffset.y - (fr.top + frame.clientTop)) < 0.5,
         { fo: r.frameOffset, left: fr.left, top: fr.top },
       );
+      // pointer-events:none is not something a pointer can act on, but it still takes up space
+      d.body.insertAdjacentHTML("beforeend", '<div id="pe" style="pointer-events:none;position:absolute;left:5px;top:300px;width:50px;height:20px;background:#eee"></div>');
+      r = resolve({ selector: "#pe" });
+      check("a pointer-events:none element is not a drag or hover target", r.ok === false && r.code === "NOT_FOUND", r);
+      r = resolve({ selector: "#pe", measure: true, side: "bbox" });
+      check("but it is measured, and reported visible", r.ok && r.visible === true && r.rect.width === 50, r);
       r = resolve({ selector: "[" });
       check("a bad selector is an error, not a throw", r.ok === false && r.code === "BAD_SELECTOR", r);
 
@@ -143,6 +149,18 @@
 
       // ── close the popup, then offscreen + html5 ──
       d.querySelector("#dlg .close").click();
+      d.body.insertAdjacentHTML("beforeend",
+        '<p class="dup" id="dup1" style="margin:0;position:absolute;left:300px;top:470px;width:80px;height:20px;background:#cde"></p>' +
+        '<p class="dup" id="dup2" style="margin:0;position:absolute;left:300px;top:500px;width:80px;height:20px;background:#cde"></p>');
+      r = resolve({ selector: ".dup" });
+      check("several equally good matches: drag takes the last (a popup is appended after the page)", r.ok && r.id === "dup2" && r.ambiguous === 2, r);
+      r = resolve({ selector: ".dup", prefer: "first" });
+      check("hover and measuring keep the first, as querySelector always did", r.ok && r.id === "dup1", r);
+      r = resolve({ selector: ".dup", measure: true, prefer: "first", side: "bbox" });
+      check("and report how many matched", r.ok && r.id === "dup1" && r.matches === 2, r);
+      d.getElementById("dup1").remove();
+      d.getElementById("dup2").remove();
+      check("the element stash is weak, so a node that leaves the page is not pinned", w.__autodomDragEls && typeof w.__autodomDragEls.source.deref === "function", w.__autodomDragEls && typeof w.__autodomDragEls.source);
       d.body.insertAdjacentHTML("beforeend", '<div id="far" style="position:absolute;left:20px;top:1500px;width:120px;height:30px;background:#fcc">far</div>');
       r = resolve({ selector: "#far" });
       check("an offscreen element is OFFSCREEN when scrolling is not allowed", r.ok === false && r.code === "OFFSCREEN", r);

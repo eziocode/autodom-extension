@@ -22,6 +22,7 @@ const resolved = (x, y, extra = {}) => ({
   cls: "drag-handle",
   hit: { ok: true, tag: "DIV" },
   viewport: VIEWPORT,
+  frameOffset: { x: 0, y: 0 },
   animating: false,
   ...extra,
 });
@@ -365,6 +366,7 @@ test("quick mode no longer sends x/y to tools that only read selectors", () => {
   assert.doesNotMatch(swSrc, /executeAgentTool\("right_click", \{ x:/);
   assert.match(swSrc, /executeAgentTool\("click_at_coordinates", \{ x: qcmd\.x, y: qcmd\.y \}/);
   assert.match(swSrc, /executeAgentTool\("drag_and_drop", \{ sourceX: qcmd\.x1/);
+  assert.match(swSrc, /executeAgentTool\("hover", \{ x: qcmd\.x, y: qcmd\.y, trusted: true \}/, "typed coordinates have no element: real pointer");
 });
 
 // ── hover ──────────────────────────────────────────────────────────────
@@ -577,4 +579,110 @@ test("get_bounding_box: needs a selector or a ref, and reports a miss", async ()
   assert.match(result.error, /^NO_ENDPOINT: /);
   ({ result } = await sw.tool("get_bounding_box", { selector: "#nope" }));
   assert.match(result.error, /^NOT_FOUND: /);
+});
+
+// ── frames: CDP wants top-page coordinates ─────────────────────────────
+
+test("drag in a frame: CDP gets top-page coordinates, the cursor overlay and html5 events stay frame-local", async () => {
+  const sw = await ready({
+    scripts: scripted({
+      _pageDragResolve: ([s]) => (s.side === "source" ? resolved(500, 300, { frameOffset: { x: 100, y: 50 } }) : resolved(500, 100, { frameOffset: { x: 100, y: 50 } })),
+    }),
+  });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", frameId: 3, ...FAST });
+  assert.equal(result.success, true, JSON.stringify(result));
+  const m = mouse(sw);
+  const press = m.find((e) => e.type === "mousePressed");
+  assert.deepEqual({ x: press.x, y: press.y }, { x: 600, y: 350 }, "frame-local (500,300) + the frame's offset");
+  const up = m.at(-1);
+  assert.deepEqual({ x: up.x, y: up.y }, { x: 600, y: 150 });
+  assert.deepEqual(plain(result.from), { x: 500, y: 300 }, "reported in the frame's own coordinates");
+  assert.deepEqual(plain(result.frameOffset), { x: 100, y: 50 });
+  const collect = sw.calls.find((c) => c.name === "_pageDragCollect").args[0];
+  assert.deepEqual({ x: collect.pointer.x, y: collect.pointer.y }, { x: 500, y: 100 }, "cursor drawn inside the frame");
+});
+
+test("drag in a frame by delta and via: every point is shifted, not just the endpoints", async () => {
+  const sw = await ready({ scripts: scripted({ _pageDragResolve: () => resolved(500, 300, { frameOffset: { x: 10, y: 20 } }) }) });
+  await sw.tool("drag_and_drop", { sourceSelector: ".a", deltaY: -100, via: [{ x: 520, y: 250 }], frameId: 1, ...FAST });
+  const moves = mouse(sw).filter((e) => e.type === "mouseMoved" && e.buttons === 1);
+  assert.ok(moves.some((e) => e.x === 530 && e.y === 270), "waypoint (520,250) + (10,20)");
+  assert.deepEqual({ x: moves.at(-1).x, y: moves.at(-1).y }, { x: 510, y: 220 }, "(500, 200) + (10,20)");
+});
+
+test("drag in a cross-origin frame (offset unknown): auto falls back to in-frame events, mouse refuses", async () => {
+  const sw = await ready({ scripts: scripted({ _pageDragResolve: () => resolved(500, 300, { frameOffset: null }) }) });
+  let { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", frameId: 3, ...FAST });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.equal(result.path, "html5-synthetic");
+  assert.ok(result.warnings.includes("frame_offset_unknown"));
+  assert.equal(inputs(sw).length, 0, "no pointer aimed at a guess");
+  ({ result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", frameId: 3, mode: "mouse", ...FAST }));
+  assert.match(result.error, /^FRAME_OFFSET_UNKNOWN: /);
+});
+
+test("hover in a frame: the real pointer goes to top-page coordinates", async () => {
+  const sw = await ready({ scripts: hoverScripts({ _pageDragResolve: () => resolved(400, 220, { frameOffset: { x: 60, y: 30 } }) }) });
+  const { result } = await sw.tool("hover", { selector: "#in-frame", frameId: 2, trusted: true, ...HOVER });
+  assert.equal(result.success, true, JSON.stringify(result));
+  const m = mouse(sw);
+  assert.deepEqual({ x: m.at(-1).x, y: m.at(-1).y }, { x: 460, y: 250 });
+  assert.equal(m[0].x, 452, "approach is relative to the shifted point");
+  assert.deepEqual(plain(result.point), { x: 400, y: 220 }, "reported frame-local");
+  assert.deepEqual(plain(result.frameOffset), { x: 60, y: 30 });
+  const report = sw.calls.find((c) => c.name === "_pageHoverReport").args[0];
+  assert.deepEqual({ x: report.pointer.x, y: report.pointer.y }, { x: 400, y: 220 }, "cursor overlay stays in the frame");
+});
+
+test("hover in a cross-origin frame: default falls back to the frame-aware synthetic path, trusted:true says why not", async () => {
+  const sw = await ready({ scripts: hoverScripts({ _pageDragResolve: () => resolved(400, 220, { frameOffset: null }) }) });
+  sw.run("_debuggerAttached.add(1)");
+  let { result } = await sw.tool("hover", { selector: "#x", frameId: 2, ...HOVER });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.ok(result.warnings.includes("frame_offset_unknown"));
+  assert.equal(inputs(sw).length, 0);
+  ({ result } = await sw.tool("hover", { selector: "#x", frameId: 2, trusted: true, ...HOVER }));
+  assert.match(result.error, /^FRAME_OFFSET_UNKNOWN: /);
+});
+
+// ── html5 mode keeps the old, lenient meaning ───────────────────────────
+
+test("mode html5 does not require a visible, on-screen, uncovered target (a card dragged to a column below the fold)", async () => {
+  const strict = ([s]) =>
+    !s.measure && s.side === "target"
+      ? { ok: false, code: "OFFSCREEN", error: "OFFSCREEN: .col is outside the viewport. Scroll first." }
+      : resolved(500, s.side === "source" ? 300 : 1400, { visible: true, inViewport: s.side === "source" });
+  const sw = await ready({ scripts: scripted({ _pageDragResolve: strict }) });
+  let { result } = await sw.tool("drag_and_drop", { sourceSelector: ".card", targetSelector: ".col", mode: "html5", ...FAST });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.equal(result.path, "html5-synthetic");
+  const specs = sw.calls.filter((c) => c.name === "_pageDragResolve").map((c) => c.args[0]);
+  for (const sp of specs) {
+    assert.equal(sp.measure, true, "measured, not refused");
+    assert.equal(sp.allowScroll, false, "the old path never scrolled");
+  }
+  // a real pointer still needs the target on screen
+  ({ result } = await sw.tool("drag_and_drop", { sourceSelector: ".card", targetSelector: ".col", ...FAST }));
+  assert.match(result.error, /^TARGET_OFFSCREEN: /);
+});
+
+// ── several matches: drag takes the popup's (last), hover and bbox keep the first ──
+
+test("which of several matches: drag prefers the last in DOM order, hover and get_bounding_box the first", async () => {
+  const sw = await ready({ scripts: hoverScripts({ _pageDragResolve: () => resolved(400, 220) }) });
+  await sw.tool("drag_and_drop", { sourceSelector: ".row", deltaY: 5, ...FAST });
+  assert.equal(sw.calls.find((c) => c.name === "_pageDragResolve").args[0].prefer, undefined, "default: last (a popup is appended after the page)");
+  sw.calls.length = 0;
+  await sw.tool("hover", { selector: ".row", trusted: true, ...HOVER });
+  assert.equal(sw.calls.find((c) => c.name === "_pageDragResolve").args[0].prefer, "first");
+  sw.calls.length = 0;
+  await sw.tool("get_bounding_box", { selector: ".row" });
+  assert.equal(sw.calls.find((c) => c.name === "_pageDragResolve").args[0].prefer, "first");
+});
+
+test("get_bounding_box says when several elements matched", async () => {
+  const sw = await ready({ scripts: { _pageDragResolve: () => measuredEl({ matches: 12 }) } });
+  const { result } = await sw.tool("get_bounding_box", { selector: ".row" });
+  assert.equal(result.matches, 12);
+  assert.match(result.hint, /12 elements match.*first visible one/);
 });

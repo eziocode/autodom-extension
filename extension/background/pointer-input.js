@@ -152,25 +152,35 @@
     let dragOpen = false;
     let at = from;
     try {
+      // Each cleanup flag is raised BEFORE its command: a command that times
+      // out (DRAG_STUCK) may still be applied later, e.g. a press held back
+      // by an alert() that opens on mousedown, and must be undone anyway.
       if (spec.emulateFocus) {
         // A hidden tab throttles rAF and timers and may not deliver input as
         // focused; emulate focus for the length of the gesture.
-        await cmd("Emulation.setFocusEmulationEnabled", { enabled: true });
         focusOn = true;
+        try {
+          await cmd("Emulation.setFocusEmulationEnabled", { enabled: true });
+        } catch (err) {
+          if (err.code === "DRAG_STUCK") throw err;
+          focusOn = false; // it failed outright: nothing to undo
+          throw err;
+        }
       }
       if (spec.interceptDrags !== false) {
+        interceptOn = true;
         try {
           await cmd("Input.setInterceptDrags", { enabled: true });
-          interceptOn = true;
         } catch (err) {
           if (err.code === "DRAG_STUCK") throw err;
           // Chrome without drag interception: plain mouse drags still work.
+          interceptOn = false;
         }
       }
 
       await mouse("mouseMoved", from, { button: "none", buttons: 0 });
-      await mouse("mousePressed", from, { button: "left", buttons: 1, clickCount: 1 });
       down = true;
+      await mouse("mousePressed", from, { button: "left", buttons: 1, clickCount: 1 });
       await sleep(holdMs);
 
       for (const p of path) {

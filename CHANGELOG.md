@@ -21,6 +21,10 @@ All notable changes to AutoDOM are documented in this file.
     behind the popup). A source that another element covers fails with
     `SOURCE_OCCLUDED` before any input is sent.
   - A popup still sliding in is measured again until it settles.
+  - Works inside iframes (`frameId`): the pointer is aimed with the frame's
+    position in the page. A cross-origin frame, whose position cannot be read,
+    falls back to in-frame events (`auto`) or fails with
+    `FRAME_OFFSET_UNKNOWN` (`mode: "mouse"`).
   - Text selection is blocked for exactly the drag, so a gesture that misses
     can no longer select the page behind it.
   - The result reports the `path` used, `moved: {dx, dy}`, the events the page
@@ -40,6 +44,11 @@ All notable changes to AutoDOM are documented in this file.
     Off, size, quality and frames kept. `AUTODOM_STEPS_DIR` moves the folder.
   - Capture keeps the tab's debugger attached, so Chrome shows its "started
     debugging" bar there; cancelling the bar stops capture on that tab.
+  - Chrome may not paint a tab it is hiding. If capture keeps failing on a tab
+    it is skipped for a minute, so a slow capture cannot hold actions up. The
+    chat panel's own requests and scheduled scripts are not captured.
+  - A `data:` or `javascript:` URL is recorded as its scheme only; the
+    folder is also capped across all sessions, not just per session.
 - **Clear temp.** *Step snapshots* in the popup's Storage & cache deletes the
   frames now; it is part of Clear all. "Flush server" leaves them alone, so it
   cannot delete the frames of a session that is still running.
@@ -62,7 +71,12 @@ All notable changes to AutoDOM are documented in this file.
   outside the viewport, instead of on every call, which moved the page behind
   a fixed popup.
 - `drag_and_drop` uses real input by default. `mode: "html5"` restores the old
-  synthetic events; `auto` falls back to them when the debugger cannot attach.
+  synthetic events, with the old leniency (the elements need not be visible or
+  on screen); `auto` falls back to them when the debugger cannot attach.
+- When several elements match, `drag_and_drop` takes the last in the page (the
+  popup is added after the page behind it) and warns; `hover` and
+  `get_bounding_box` keep the first visible match, as before, and report how
+  many matched. An open popup's own match wins in all three.
 - 154 tools are registered and 135 are listed by default (was 153 and 134):
   `step_trail` is new. With `AUTODOM_CODE_MODE=0` the list is 129.
 - `get_bounding_box` and `get_computed_style` are read-only; the in-panel
