@@ -350,3 +350,27 @@ test("engine: exports in all formats", async () => {
   const bad = await engine.handlers.workflow_export({ id: saved.workflow.id, format: "xls" });
   assert.equal(bad.ok, false);
 });
+
+test("workflow lib: every entry-point version literal matches the lib VERSION", () => {
+  // Each _pageWf* entry point is serialized on its own into the page, so it
+  // cannot read VERSION from the lib closure. A drifted literal makes every
+  // call return needLib and re-inject the lib forever.
+  const m = src.match(/const VERSION = (\d+);/);
+  assert.ok(m, "lib VERSION declaration found");
+  const literals = [...src.matchAll(/L\.v === (\d+)/g)].map((x) => x[1]);
+  assert.ok(literals.length >= 10, `expected the entry points to check the lib version, saw ${literals.length}`);
+  assert.deepEqual([...new Set(literals)], [m[1]], "all entry-point literals equal the lib VERSION");
+});
+
+test("workflow lib: synthetic hover sends realistic pointer events and leaves the old target", () => {
+  const fn = src.slice(src.indexOf("const mouse = (el, type, extra)"), src.indexOf("const act = (el, step)"));
+  assert.match(fn, /pointerType = "mouse"/, "pointer events declare pointerType mouse");
+  assert.match(fn, /isPrimary = true/, "pointer events are primary");
+  assert.match(fn, /pointerId = 1/, "pointer events carry a pointerId");
+  assert.match(fn, /buttons: pressed \? 1 : 0/, "only down events report a pressed button");
+  const hover = src.slice(src.indexOf('if (action === "hover")'), src.indexOf('if (action === "fill")'));
+  for (const t of ["pointerout", "mouseout", "pointerleave", "mouseleave"]) {
+    assert.ok(hover.includes(`"${t}"`), `hover dispatches ${t} on the previous target`);
+  }
+  assert.match(src, /if \(!centreInView\(el\)\) el\.scrollIntoView/, "scrollIntoView is conditional");
+});

@@ -33,7 +33,7 @@
   // globalThis.__autodomWfLib once per document (idempotent).
   function _pageWfLib() {
     // Keep in sync with WF_LIB_VERSION checks in the entry points below.
-    const VERSION = 7;
+    const VERSION = 8;
     if (globalThis.__autodomWfLib && globalThis.__autodomWfLib.v === VERSION) {
       return { ok: true, cached: true };
     }
@@ -411,15 +411,51 @@
       else el.value = value;
     };
     const fire = (el, type, init) => el.dispatchEvent(new Event(type, { bubbles: true, composed: true, ...(init || {}) }));
-    const mouse = (el, type) => {
+    // Last element a synthetic hover landed on, so the next hover can send the
+    // matching pointerout/mouseleave to it (a real pointer leaves the old target).
+    let lastHover = null;
+    const mouse = (el, type, extra) => {
       const r = el.getBoundingClientRect();
-      const opts = { bubbles: true, cancelable: true, composed: true, view: window, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 };
-      const Ctor = type.startsWith("pointer") && globalThis.PointerEvent ? PointerEvent : MouseEvent;
+      const cx = r.x + r.width / 2;
+      const cy = r.y + r.height / 2;
+      const pressed = type === "pointerdown" || type === "mousedown";
+      const released = type === "pointerup" || type === "mouseup";
+      const isPointer = type.startsWith("pointer") && !!globalThis.PointerEvent;
+      const opts = {
+        bubbles: true, cancelable: true, composed: true, view: window,
+        clientX: cx, clientY: cy,
+        screenX: cx + (window.screenX || 0), screenY: cy + (window.screenY || 0),
+        // Pointer events report button -1 when no button changed (moves, hover);
+        // legacy mouse events always report 0.
+        button: isPointer && !pressed && !released && type !== "pointercancel" ? -1 : 0,
+        buttons: pressed ? 1 : 0,
+        relatedTarget: (extra && extra.relatedTarget) || null,
+      };
+      if (isPointer) {
+        // Libraries gate on pointerType === "mouse" and isPrimary; defaults are
+        // "" and false, which makes them ignore the event.
+        opts.pointerId = 1;
+        opts.pointerType = "mouse";
+        opts.isPrimary = true;
+        opts.width = 1;
+        opts.height = 1;
+        opts.pressure = pressed ? 0.5 : 0;
+      }
+      const Ctor = isPointer ? PointerEvent : MouseEvent;
       el.dispatchEvent(new Ctor(type, opts));
+    };
+    // Scroll only when the element's centre is outside the viewport. An
+    // unconditional scrollIntoView moves the background page behind a fixed
+    // popup and shifts layout the caller just measured.
+    const centreInView = (el) => {
+      const r = el.getBoundingClientRect();
+      const cx = r.x + r.width / 2;
+      const cy = r.y + r.height / 2;
+      return r.width > 0 && r.height > 0 && cx >= 0 && cy >= 0 && cx <= window.innerWidth && cy <= window.innerHeight;
     };
 
     const act = (el, step) => {
-      try { el.scrollIntoView({ block: "center", inline: "nearest" }); } catch (_) {}
+      try { if (!centreInView(el)) el.scrollIntoView({ block: "center", inline: "nearest" }); } catch (_) {}
       const action = step.action;
       if (action === "click" || action === "dblclick") {
         const r = el.getBoundingClientRect();
@@ -432,7 +468,12 @@
       }
       if (action === "hover") {
         const r = el.getBoundingClientRect();
-        for (const t of ["pointerover", "pointerenter", "mouseover", "mouseenter", "mousemove"]) mouse(el, t);
+        const prev = lastHover && lastHover !== el && lastHover.isConnected ? lastHover : null;
+        if (prev) {
+          for (const t of ["pointerout", "mouseout", "pointerleave", "mouseleave"]) mouse(prev, t, { relatedTarget: el });
+        }
+        for (const t of ["pointerover", "pointerenter", "mouseover", "mouseenter", "mousemove"]) mouse(el, t, { relatedTarget: prev });
+        lastHover = el;
         return { ok: true, _autodomPointer: { x: r.x + r.width / 2, y: r.y + r.height / 2 } };
       }
       if (action === "fill") {
@@ -1244,7 +1285,7 @@
   // VERSION in _pageWfLib (each function is serialized on its own).
   function _pageWfStartRecording(nonce, opts) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 7 ? L.startRecording(nonce, opts) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 8 ? L.startRecording(nonce, opts) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfStopRecording() {
     const L = globalThis.__autodomWfLib;
@@ -1252,49 +1293,49 @@
   }
   function _pageWfRunStep(step, timeoutMs) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 7 ? L.runStep(step, timeoutMs) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 8 ? L.runStep(step, timeoutMs) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfRestoreField(origin, locator, expectedHash, step) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 7 && L.restoreField
+    return L && L.v === 8 && L.restoreField
       ? L.restoreField(origin, locator, expectedHash, step)
       : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfActOnRef(ref, step) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 7 ? L.actOnRef(ref, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 8 ? L.actOnRef(ref, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfRunAction(target, step) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 7 ? L.runAction(target, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 8 ? L.runAction(target, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfRunActions(list) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 7 ? L.runActions(list) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 8 ? L.runActions(list) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfAdoptAx() {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 7 ? L.adoptAx() : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 8 ? L.adoptAx() : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfObserveArm() {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 7 ? L.observeArm() : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 8 ? L.observeArm() : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfObserveCollect(final) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 7 ? L.observeCollect(final) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 8 ? L.observeCollect(final) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfCandidates(limit) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 7 ? { ok: true, candidates: L.candidates(limit) } : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 8 ? { ok: true, candidates: L.candidates(limit) } : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfResolveOnly(step) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 7 ? L.resolveOnly(step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 8 ? L.resolveOnly(step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfMark(limit, nearBbox, opts) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 7 ? L.markCandidates(limit, nearBbox, opts) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 8 ? L.markCandidates(limit, nearBbox, opts) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfClearMarks() {
     const L = globalThis.__autodomWfLib;
@@ -1302,7 +1343,7 @@
   }
   function _pageWfRemoveStorage(origin, local, session) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 7 ? L.removeStorage(origin, local, session) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 8 ? L.removeStorage(origin, local, session) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   // Undo of a run_code set_storage call. Self-contained (no page library).
   function _pageWfRestoreStorageValue(origin, area, key, previous) {
@@ -1328,7 +1369,7 @@
   }
   function _pageWfDigest() {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 7 ? L.digest() : { needLib: true };
+    return L && L.v === 8 ? L.digest() : { needLib: true };
   }
   // Fast-mode settle: resolve once the DOM has been quiet for idleMs (no
   // mutations), or after capMs at the latest. Self-contained, no library.

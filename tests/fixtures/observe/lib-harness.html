@@ -44,6 +44,26 @@
       r = P._pageWfRunAction({ selector: "#btn" }, { action: "dblclick" });
       check("double click fires one dblclick", r.ok && counts.dblclick === 1, { r, counts });
 
+      // ── hover is a realistic pointer: typed events, and the old target is left ──
+      const seen = [];
+      const nameEl = document.getElementById("name");
+      for (const type of ["pointerover", "pointerenter", "pointerleave", "mouseleave", "mouseenter"]) {
+        btn.addEventListener(type, (e) => seen.push({ on: "btn", type, pointerType: e.pointerType, related: e.relatedTarget && e.relatedTarget.id }));
+        nameEl.addEventListener(type, (e) => seen.push({ on: "name", type, pointerType: e.pointerType, related: e.relatedTarget && e.relatedTarget.id }));
+      }
+      P._pageWfRunAction({ selector: "#btn" }, { action: "hover" });
+      P._pageWfRunAction({ selector: "#name" }, { action: "hover" });
+      const ptr = seen.find((e) => e.on === "btn" && e.type === "pointerover");
+      check("hover pointer events are typed as a mouse", ptr && ptr.pointerType === "mouse", seen);
+      check(
+        "hovering a second element leaves the first with relatedTarget",
+        seen.some((e) => e.on === "btn" && e.type === "mouseleave" && e.related === "name") && seen.some((e) => e.on === "name" && e.type === "mouseenter"),
+        seen,
+      );
+      const scrollBefore = window.scrollY;
+      P._pageWfRunAction({ selector: "#btn" }, { action: "hover" });
+      check("hover on a visible element does not scroll the page", window.scrollY === scrollBefore, { scrollBefore, now: window.scrollY });
+
       // ── fill ──
       r = P._pageWfRunAction({ selector: "#name" }, { action: "fill", value: "new", append: false });
       check("fill replaces the value", r.ok && r.value === "new" && document.getElementById("name").value === "new", r);
