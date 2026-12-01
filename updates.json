@@ -1,20 +1,20 @@
 {
   "schemaVersion": 1,
   "extensionId": "kpjdffgogiajnkajnjneiboaincnaokf",
-  "version": "8.2.0",
-  "publishedAt": "2026-12-01T15:32:45.881Z",
+  "version": "8.2.1",
+  "publishedAt": "2026-12-01T17:14:33.191Z",
   "artifacts": {
     "crx": {
-      "url": "https://github.com/eziocode/autodom-extension/releases/download/v8.2.0/autodom-8.2.0.crx",
-      "sha256": "4ee7b9a11bb8ed4c4af10fa08204b7e2880cc6fb71e7d9bd94a927ced29ce262"
+      "url": "https://github.com/eziocode/autodom-extension/releases/download/v8.2.1/autodom-8.2.1.crx",
+      "sha256": "37976ea201371009b4b5731618f85cbc74cdc77bfb75f58f248e5a3f39046034"
     },
     "zip": {
-      "url": "https://github.com/eziocode/autodom-extension/releases/download/v8.2.0/autodom-chrome-8.2.0.zip",
-      "sha256": "f3ac675a4ea42b84d2c5f05ff393d3825dfe5daa57d00d9461af1968458d4f89"
+      "url": "https://github.com/eziocode/autodom-extension/releases/download/v8.2.1/autodom-chrome-8.2.1.zip",
+      "sha256": "c6397d321f9f123ab92b031e11d68edf3fd2ca813c8b62f8f6e80c3d30dfd749"
     },
     "share": {
-      "url": "https://github.com/eziocode/autodom-extension/releases/download/v8.2.0/autodom-8.2.0-share.zip",
-      "sha256": "fc66c49d6c3e146202865bbcc34f0ed31d1289d87aab9254bfd06d27a0af96d5"
+      "url": "https://github.com/eziocode/autodom-extension/releases/download/v8.2.1/autodom-8.2.1-share.zip",
+      "sha256": "0efa57abca3cc0de7ae25922c4f4ea98d7100191684eb2dc2dffa62edf854e71"
     }
   }
 }
