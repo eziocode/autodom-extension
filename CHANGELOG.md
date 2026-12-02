@@ -4,6 +4,17 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## Unreleased
+
+### Changed
+- The `drag_and_drop` warning `window_hidden` (8.2.2, 8.2.3) is now
+  `page_hidden`. It is added whenever the page is hidden, which includes a
+  background tab in a visible window (the tabs AutoDOM opens), not only a
+  minimised or covered window. Anything that matched the old name needs the
+  new one.
+
+---
+
 ## 8.2.3
 
 ### Fixed
