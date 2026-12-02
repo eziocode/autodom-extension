@@ -4,6 +4,18 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## 8.3.3
+
+### Fixed
+- **A hover whose target is covered only once the pointer moves reports the
+  miss.** Its second aim refused a covered target, which made the page drop
+  the element it was checking, so the result claimed success with no
+  `hovered` and no hint. The second aim now keeps a covered target, and the
+  result says `hovered: false` with `coveredBy`, as 8.3.2 meant. A target
+  covered from the start is still an error.
+
+---
+
 ## 8.3.2
 
 ### Fixed
