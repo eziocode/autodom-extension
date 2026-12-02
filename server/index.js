@@ -11258,6 +11258,7 @@ server.addTool({
     waitStable: z.union([z.boolean(), z.number()]).optional().describe("Wait for a sliding element to stop: false = skip, number = max ms (default 500)"),
     requireEffect: z.boolean().optional().describe("Fail with NO_EFFECT when nothing changed"),
     selectText: z.boolean().optional().describe("Allow text selection (default: blocked)"),
+    interceptDrags: z.boolean().optional().describe("Force native-drag interception on or off (default: on for draggable items and their lists)"),
   }),
   execute: async (params) => _actionWithSnapshot("drag_and_drop", params),
 });

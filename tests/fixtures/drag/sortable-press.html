@@ -1,0 +1,44 @@
+<!doctype html>
+<!--
+  A list that behaves like SortableJS: an item is NOT draggable until it is
+  pressed (mousedown sets draggable), then the browser's native drag takes over.
+  Nothing on the item says "draggable" before the press, so drag_and_drop cannot
+  read it in advance; the container's class (sortable-list) is the only sign.
+    ?plain  uses a container without that class, for interceptDrags:true checks.
+  window.__state() reports the order.
+-->
+<meta charset="utf-8" />
+<title>AutoDOM sortable-on-press fixture</title>
+<style>
+  body { font: 14px system-ui; margin: 12px; }
+  ul { list-style: none; padding: 0; width: 220px; }
+  li { padding: 6px 10px; margin: 2px 0; background: #eef; border: 1px solid #aac; cursor: grab; }
+</style>
+<ul id="list"><li data-k="A">Alpha</li><li data-k="B">Bravo</li><li data-k="C">Charlie</li><li data-k="D">Delta</li></ul>
+<script>
+  const list = document.getElementById("list");
+  if (!location.search.includes("plain")) list.className = "sortable-list";
+  let dragging = null;
+  list.addEventListener("mousedown", (e) => {
+    const li = e.target.closest("li");
+    if (li) li.draggable = true; // only now
+  });
+  list.addEventListener("dragstart", (e) => {
+    dragging = e.target.closest("li");
+    e.dataTransfer.setData("text/plain", dragging.dataset.k);
+    e.dataTransfer.effectAllowed = "move";
+  });
+  list.addEventListener("dragover", (e) => e.preventDefault());
+  list.addEventListener("drop", (e) => {
+    e.preventDefault();
+    const over = e.target.closest("li");
+    if (dragging && over && over !== dragging) list.insertBefore(dragging, over);
+  });
+  const done = () => {
+    for (const li of list.children) li.draggable = false;
+    dragging = null;
+  };
+  list.addEventListener("dragend", done);
+  document.addEventListener("mouseup", done);
+  window.__state = () => ({ order: [...list.children].map((li) => li.dataset.k).join(""), draggableNow: [...list.children].filter((li) => li.draggable).length });
+</script>

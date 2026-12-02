@@ -9986,22 +9986,42 @@ async function toolHover(params, ctx) {
     return { error: `Trusted hover unavailable: ${err.message}. Close DevTools on this tab, or use trusted:false with a selector.` };
   }
   const holdMs = Number.isFinite(Number(params?.holdMs)) && params?.holdMs != null ? Math.min(5000, Math.max(0, Number(params.holdMs))) : 50;
-  const local = res.point;
-  const p = { x: local.x + off.x, y: local.y + off.y };
+  const toTop = (pt) => ({ x: pt.x + off.x, y: pt.y + off.y });
   // Arrive from 8px away so the target sees a real mouseenter.
-  const approach = { x: Math.min(res.viewport.w + off.x - 1, Math.max(1, p.x - 8)), y: p.y };
+  const approachOf = (pt) => ({ x: Math.min(res.viewport.w + off.x - 1, Math.max(1, pt.x - 8)), y: pt.y });
+  let local = res.point;
   let report = null;
   let injection = null;
+  let attempts = 0;
   try {
     const send = (pt) =>
       chrome.debugger.sendCommand({ tabId: tab.id }, "Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y, button: "none", buttons: 0 });
-    await send(approach);
-    await send(p);
-    if (holdMs) await new Promise((r) => setTimeout(r, holdMs));
-    // the cursor overlay lives in the frame; it stays up as long as the pointer rests
-    const pointer = { x: local.x, y: local.y, width: 0, height: 0, action: "hover", ttl: 1100 + holdMs, ...(res.name && { label: res.name }) };
-    injection = await executeInTab(tab.id, _pageHoverReport, [{ pointer }], "ISOLATED", scope.frameId, scope.documentId, (_t, entry) => entry);
-    report = injection?.result;
+    // A second try only when the page says the element is not hovered: on a
+    // visible window the user's own mouse can move the pointer away a moment
+    // after ours, and a real pointer move is idempotent.
+    for (let n = 1; n <= 2; n++) {
+      attempts = n;
+      let p = toTop(local);
+      await send(approachOf(p));
+      // Leaving what was hovered before can change the layout (a menu closes and
+      // what sat below it moves up): aim again at where the target is now.
+      if (!hasPoint) {
+        const again = await _resolveDragEnd(tab.id, ep, { ...scope, hostPath: chain.hostPath }, { allowScroll: false, soft: false, prefer: "first", waitStable: params?.waitStable });
+        // A target still sliding (it moves because the pointer just left something)
+        // is not a position to aim at: keep the settled one.
+        if (again?.ok && !again.animating && again.point && (Math.abs(again.point.x - local.x) > 1 || Math.abs(again.point.y - local.y) > 1)) {
+          local = again.point;
+          p = toTop(local);
+        }
+      }
+      await send(p);
+      if (holdMs) await new Promise((r) => setTimeout(r, holdMs));
+      // the cursor overlay lives in the frame; it stays up as long as the pointer rests
+      const pointer = { x: local.x, y: local.y, width: 0, height: 0, action: "hover", ttl: 1100 + holdMs, ...(res.name && { label: res.name }) };
+      injection = await executeInTab(tab.id, _pageHoverReport, [{ pointer }], "ISOLATED", scope.frameId, scope.documentId, (_t, entry) => entry);
+      report = injection?.result;
+      if (hasPoint || report?.hovered !== false) break;
+    }
   } catch (err) {
     return { error: `Trusted hover failed: ${err.message}. Retry with trusted:false for synthetic events.` };
   } finally {
@@ -10020,6 +10040,10 @@ async function toolHover(params, ctx) {
     ...(res.tag && { tag: res.tag }),
     ...(res.id && { id: res.id }),
     ...(report && report.hovered != null && { hovered: report.hovered }),
+    ...(attempts > 1 && { attempts }),
+    ...(report?.hovered === false && {
+      hint: "The page does not see the element as hovered. Something moved the pointer after this call (the real mouse over a visible window), or the page ignores pointer moves. Retry, or use trusted:false.",
+    }),
     hit: res.hit,
     ...(res.overlay && { overlay: res.overlay }),
     ...(warnings.length && { warnings }),
@@ -11795,6 +11819,28 @@ function _pageDragResolve(spec) {
     const c = el.className;
     return { tag: el.tagName, id: el.id || null, cls: String(typeof c === "string" ? c : (c && c.baseVal) || "").slice(0, 80) };
   };
+  // Could pressing here start a native HTML5 drag? True for a draggable element
+  // and for its lists: a sibling that is draggable, or a sortable-looking
+  // container. Libraries like SortableJS make an item draggable only when it is
+  // pressed, so its attribute cannot be read in advance; the container's class
+  // is the only sign.
+  const SORTABLE_CLASS = /sortable|draggable|dragula|\bdnd\b|dnd-|kanban/i;
+  const dragContextOf = (el) => {
+    if (!el || !el.closest) return false;
+    if (el.draggable || el.closest('[draggable="true"]')) return true;
+    try {
+      const own = el.parentElement;
+      if (own && own.querySelector(':scope > [draggable="true"]')) return true;
+      const item = el.closest("li,tr,[role=listitem],[role=option],[role=row]");
+      if (item && item.parentElement && item.parentElement.querySelector(':scope > [draggable="true"]')) return true;
+    } catch (_) {}
+    let n = el;
+    for (let i = 0; n && i < 5; i++, n = n.parentElement) {
+      const c = typeof n.className === "string" ? n.className : "";
+      if (c && SORTABLE_CLASS.test(c)) return true;
+    }
+    return false;
+  };
   const rectOf = (el) => {
     const r = el.getBoundingClientRect();
     return { x: r.x, y: r.y, width: r.width, height: r.height };
@@ -11884,6 +11930,7 @@ function _pageDragResolve(spec) {
     return {
       ok: true, mode: "point", point: { x, y }, rect: null, hit: { ok: !!top && !inUi(top), ...info(top) },
       draggable: !!(top && (top.draggable || (top.closest && top.closest('[draggable="true"]')))),
+      dragContext: dragContextOf(top),
       viewport: vp, pageVisible: document.visibilityState !== "hidden", pageFocused: document.hasFocus(), frameOffset, animating: false,
     };
   }
@@ -12037,6 +12084,7 @@ function _pageDragResolve(spec) {
     matches: total > 1 ? total : undefined,
     overlay: topOverlay && topOverlay.contains(el) ? { ...info(topOverlay), label: topOverlay.getAttribute("aria-label") || null } : null,
     draggable: !!(el.draggable || (el.closest && el.closest('[draggable="true"]'))),
+    dragContext: dragContextOf(el),
     visible: true,
     inViewport: true,
     animating,
@@ -12415,11 +12463,14 @@ async function toolDragAndDrop(params, ctx) {
     // A page that does not have focus (another app in front, a hidden window)
     // does not start a native drag, so it is told it is focused for the gesture.
     emulateFocus: tab.active === false || hidden || a.pageFocused === false,
-    // Only a source the browser can drag natively (draggable="true", links,
-    // images) needs its drag intercepted. For anything else interception only
-    // gets in the way: a hidden window holds the press back, and on a visible
-    // page a pointer-capture slider stops receiving moves after the first.
-    interceptDrags: !!a.draggable,
+    // A source the browser can drag natively (draggable="true", links, images),
+    // the lists around one and sortable-looking containers need their drag
+    // intercepted. For anything else interception only gets in the way: a
+    // hidden window holds the press back, and on a visible page a
+    // pointer-capture slider stops receiving moves after the first. Hidden, only
+    // the source itself counts (a list context is not worth a stalled press).
+    // interceptDrags in the call overrides all of this.
+    interceptDrags: typeof params?.interceptDrags === "boolean" ? params.interceptDrags : hidden ? !!a.draggable : !!(a.draggable || a.dragContext),
     ...(hidden && { commandTimeoutMs: 1500 }),
   };
 
@@ -12550,7 +12601,10 @@ async function toolDragAndDrop(params, ctx) {
       ? "The tab's window is hidden or covered, so the drag was done with synthetic mouse events and nothing visibly changed. A page that needs real input (pointer capture, isTrusted checks) needs its window visible."
       : a.draggable && !events.dragstart && path !== "html5-synthetic"
       ? 'The pointer gesture was delivered but nothing moved. The source is draggable="true"; retry with mode:"html5".'
-      : "The pointer gesture was delivered but nothing visibly changed. Check the target (take_snapshot), pass via waypoints, or move by deltaX/deltaY.";
+      : "The pointer gesture was delivered but nothing visibly changed. Check the target (take_snapshot), pass via waypoints, or move by deltaX/deltaY." +
+        (spec.interceptDrags === false && !events.dragstart && path === "cdp-mouse"
+          ? " Drag interception was off for this source; if the page makes items draggable only when pressed (SortableJS and similar), retry with interceptDrags:true."
+          : "");
     if (params?.requireEffect) return { error: "NO_EFFECT: " + out.hint, ...out, success: false };
   }
   return out;
@@ -18499,12 +18553,26 @@ function _pageDomDetails(spec) {
     return x.length > n ? x.slice(0, n - 1) + "…" : x;
   };
   const SECRET = /token|secret|passw|auth|session|sig(nature)?$|key|jwt|otp|credential|code|csrf|nonce/i;
+  // A token can sit in the query, in the fragment (an OAuth implicit-flow
+  // callback is #access_token=...) or as a path segment (/reset/<token>).
+  const OPAQUE = /^(?:eyJ[\w-]+\.[\w-]+\.[\w-]*|[A-Za-z0-9_-]{40,})$/;
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const redactParams = (sp) => {
+    for (const k of [...sp.keys()]) if (SECRET.test(k)) sp.set(k, "[redacted]");
+    return sp;
+  };
   const safeUrl = (raw) => {
     try {
       const u = new URL(raw, document.baseURI);
       if (u.protocol === "javascript:") return "javascript:";
-      for (const k of [...u.searchParams.keys()]) if (SECRET.test(k)) u.searchParams.set(k, "[redacted]");
-      if (u.hash.length > 40) u.hash = u.hash.slice(0, 40);
+      redactParams(u.searchParams);
+      const frag = u.hash.slice(1);
+      if (frag) {
+        if (frag.includes("=")) u.hash = redactParams(new URLSearchParams(frag)).toString();
+        else if (OPAQUE.test(frag)) u.hash = "[redacted]";
+        else if (frag.length > 40) u.hash = frag.slice(0, 40);
+      }
+      u.pathname = u.pathname.split("/").map((seg) => (OPAQUE.test(seg) && !UUID.test(seg) ? "[redacted]" : seg)).join("/");
       return u.href;
     } catch (_) {
       return cut(raw, 120);
@@ -18572,9 +18640,15 @@ function _pageDomDetails(spec) {
     return a;
   };
   const SEMANTIC = new Set(["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA", "OPTION", "LABEL", "FORM", "DIALOG", "DETAILS", "SUMMARY", "UL", "OL", "LI", "NAV", "MAIN", "HEADER", "FOOTER", "ASIDE", "SECTION", "ARTICLE", "H1", "H2", "H3", "H4", "H5", "H6", "TABLE", "TR", "TH", "IFRAME", "IMG", "MENU", "DATALIST", "FIELDSET", "LEGEND", "PROGRESS", "METER"]);
-  const notable = (el) =>
-    SEMANTIC.has(el.tagName) || el.id || el.hasAttribute("role") || el.hasAttribute("tabindex") || el.hasAttribute("popover") || el.hasAttribute("contenteditable") ||
-    [...el.attributes].some((at) => at.name.startsWith("aria-") || (at.name.startsWith("data-") && at.name !== "data-autodom-ui"));
+  const notable = (el) => {
+    if (SEMANTIC.has(el.tagName) || el.id) return true;
+    if (!el.hasAttributes()) return false;
+    for (const at of el.attributes) {
+      const n = at.name;
+      if (n === "role" || n === "tabindex" || n === "popover" || n === "contenteditable" || n.startsWith("aria-") || (n.startsWith("data-") && n !== "data-autodom-ui")) return true;
+    }
+    return false;
+  };
   const LEAFY = new Set(["A", "BUTTON", "OPTION", "LI", "LABEL", "SUMMARY", "LEGEND", "TH", "H1", "H2", "H3", "H4", "H5", "H6"]);
   const optionsOf = (sel) => {
     const out = [];
@@ -18610,36 +18684,50 @@ function _pageDomDetails(spec) {
 
   // ── the tree of notable elements ──
   const nodes = [];
-  let omittedNodes = 0;
+  let capped = false; // stopped at maxNodes: the rest of the page is not walked
   let hidden = 0;
+  // Only notable elements pay for a layout and style check; a plain wrapper is
+  // passed through with a cheap look at its own attributes, so a page of 40,000
+  // anonymous divs costs a pass over them, not 40,000 style computations.
+  const ownUi = (el) => el.hasAttribute("data-autodom-ui");
   const walk = (el, d, rawDepth) => {
-    if (rawDepth > 60) return;
+    if (rawDepth > 60 || capped) return;
     for (const child of el.children) {
-      if (inUi(child)) continue;
+      if (capped) return;
+      if (ownUi(child)) continue;
+      if (!notable(child)) {
+        if (!includeHidden && (child.hidden || child.style.display === "none")) {
+          hidden++;
+          continue;
+        }
+        walk(child, d, rawDepth + 1);
+        continue;
+      }
       const shown = rendered(child);
       if (!shown && !includeHidden) {
         // a closed menu or dialog is evidence too: its existence, not its insides
-        if (d <= maxDepth && notable(child) && (child.id || child.hasAttribute("role") || child.hasAttribute("popover")) && nodes.length < maxNodes) {
+        if (d <= maxDepth && (child.id || child.hasAttribute("role") || child.hasAttribute("popover")) && nodes.length < maxNodes) {
           nodes.push({ d, tag: child.tagName.toLowerCase(), ...(child.id && { id: cut(child.id, 60) }), ...(child.getAttribute("role") && { role: cut(child.getAttribute("role"), 30) }), hidden: true, ...(Object.keys(stateOf(child)).length && { state: stateOf(child) }) });
         } else hidden++;
         continue;
       }
-      const take = notable(child);
-      let next = d;
-      if (take) {
-        if (nodes.length >= maxNodes) {
-          omittedNodes++;
-        } else if (d <= maxDepth) {
-          const node = describe(child, d);
-          if (!shown) node.hidden = true;
-          nodes.push(node);
-        }
-        next = d + 1;
+      if (nodes.length >= maxNodes) {
+        // Past the cap nothing more is read: a big page must not cost more
+        // than the answer is worth.
+        capped = true;
+        return;
       }
+      if (d <= maxDepth) {
+        const node = describe(child, d);
+        if (!shown) node.hidden = true;
+        nodes.push(node);
+      }
+      if (d + 1 > maxDepth) continue; // deeper than asked: not walked
       if (child.tagName === "SELECT") continue; // its options are already listed
-      walk(child, next, rawDepth + 1);
+      walk(child, d + 1, rawDepth + 1);
     }
   };
+  const allElements = root.querySelectorAll("*");
   const rootNode = describe(root, 0);
   delete rootNode.d;
   walk(root, 0, 0);
@@ -18660,7 +18748,13 @@ function _pageDomDetails(spec) {
   const seenLinks = new Set();
   let omittedLinks = 0;
   let hiddenLinks = 0;
-  for (const a of linkEls) {
+  for (let li = 0; li < linkEls.length; li++) {
+    const a = linkEls[li];
+    if (links.length >= maxLinks) {
+      // at the cap: count what is left without measuring each one
+      omittedLinks += linkEls.length - li;
+      break;
+    }
     const vis = rendered(a);
     if (!vis && !includeHidden) {
       hiddenLinks++;
@@ -18671,10 +18765,6 @@ function _pageDomDetails(spec) {
     const key = href + "\u0000" + text;
     if (seenLinks.has(key)) continue;
     seenLinks.add(key);
-    if (links.length >= maxLinks) {
-      omittedLinks++;
-      continue;
-    }
     let same = false;
     try {
       same = new URL(a.getAttribute("href"), document.baseURI).origin === location.origin;
@@ -18753,7 +18843,7 @@ function _pageDomDetails(spec) {
   }
   const shadowHosts = [];
   let scanned = 0;
-  for (const e of root.querySelectorAll("*")) {
+  for (const e of allElements) {
     if (++scanned > 4000) break;
     if (e.shadowRoot && shadowHosts.length < 5) shadowHosts.push(e.tagName.toLowerCase() + (e.id ? "#" + cut(e.id, 40) : ""));
   }
@@ -18771,14 +18861,14 @@ function _pageDomDetails(spec) {
     url: safeUrl(location.href),
     title: cut(document.title, 100),
     root: { ...rootNode, visible: rendered(root), rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } },
-    counts: { elements: root.querySelectorAll("*").length, nodes: nodes.length, links: links.length + omittedLinks, hiddenElements: hidden, hiddenLinks },
+    counts: { elements: allElements.length, nodes: nodes.length, links: links.length + omittedLinks, hiddenElements: hidden, hiddenLinks },
     nodes,
     links,
     related,
     ...(frames.length && { frames }),
     ...(shadowHosts.length && { shadowHosts }),
     ...(pageLinks.length && { pageLinks }),
-    ...((omittedNodes || omittedLinks) && { truncated: { ...(omittedNodes && { nodes: omittedNodes }), ...(omittedLinks && { links: omittedLinks }) } }),
+    ...((capped || omittedLinks) && { truncated: { ...(capped && { nodes: true }), ...(omittedLinks && { links: omittedLinks }) } }),
   };
 }
 

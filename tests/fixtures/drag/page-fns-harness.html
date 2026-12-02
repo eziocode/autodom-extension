@@ -222,6 +222,23 @@
       check("and the page saw dragstart and drop", c.events.dragstart === 1 && c.events.drop === 1, c);
       r = w._pageDragResolve({ side: "source", x: from.x, y: from.y });
       check("a raw point on a draggable element says so, so its native drag is intercepted", r.ok && r.mode === "point" && r.draggable === true, r);
+      // a list where only some items are draggable, a container that looks sortable, a plain slider
+      d.body.insertAdjacentHTML("beforeend",
+        '<div id="row" style="position:absolute;left:560px;top:300px"><div id="rd" draggable="true">drag</div><div id="rb">plain sibling</div></div>' +
+        '<div class="sortable-list" id="sl" style="position:absolute;left:560px;top:350px"><div id="sli">item</div></div>' +
+        '<ul id="ul2" style="position:absolute;left:560px;top:390px;margin:0"><li id="u1" draggable="true">a<span id="uh">grip</span></li><li id="u2">b</li></ul>' +
+        '<div id="track2" style="position:absolute;left:560px;top:470px;width:120px;height:20px;background:#ddd"><div id="thumb2" style="width:20px;height:20px;background:#468"></div></div>');
+      // the way the tool resolves a source: visible, scrolled to if need be (not the measuring path)
+      const ctx = (sel) => w._pageDragResolve({ side: "source", selector: sel, allowScroll: true, soft: false, prefer: "last" });
+      check("a plain sibling of a draggable element is in a drag context, though not draggable itself", (() => { const x = ctx("#rb"); return x.ok && x.draggable === false && x.dragContext === true; })(), ctx("#rb"));
+      check("an element inside a sortable-looking container is in a drag context", ctx("#sli").dragContext === true, ctx("#sli"));
+      check("a handle inside a draggable item is in a drag context", ctx("#uh").dragContext === true && ctx("#uh").draggable === true, ctx("#uh"));
+      check("a list item whose siblings are draggable is in a drag context", ctx("#u2").dragContext === true, ctx("#u2"));
+      check("a slider thumb is not: interception would stop its pointer moves", (() => { const x = ctx("#thumb2"); return x.ok && x.draggable === false && x.dragContext === false; })(), ctx("#thumb2"));
+      check("a popup's drag handle (class drag-handle) is not a sortable container", (() => { const x = ctx("#bg-title"); return x.ok && x.dragContext === false; })(), ctx("#bg-title"));
+      d.getElementById("track2").remove();
+      for (const id of ["row", "sl", "ul2"]) d.getElementById(id).remove();
+      resolve({ selector: "#bg-title" });
       r = w._pageDragResolve({ side: "source", x: 5, y: 600 });
       check("and a raw point on anything else says it is not", r.ok && r.draggable === false, r);
       check("resolve reports whether the page has focus, for drags that need it", typeof r.pageFocused === "boolean" && r.pageFocused === w.document.hasFocus(), r);

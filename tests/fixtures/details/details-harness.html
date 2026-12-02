@@ -45,6 +45,12 @@
     <div id="closed-menu" role="menu" style="display:none"><a href="/hidden-link">Hidden link</a></div>
     <div id="widget" data-api-key="K-SECRET-1" data-view="grid">Widget</div>
   </form>
+  <div id="oauth">
+    <a href="/cb#access_token=eyJhbGciOiJIUzI1NiJ9.payload.sig&amp;state=xyz">OAuth</a>
+    <a href="/reset/AbCdEf0123456789AbCdEf0123456789AbCdEf0123">Reset</a>
+    <a href="/records/3f2b8c1e-5a4d-4e3b-9c1a-2b7d6e8f9a0b">Record</a>
+    <a href="/cb#CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC12">Bare</a>
+  </div>
   <ul id="list"><li>One</li><li>Two</li><li>Three</li><li>Four</li><li>Five</li><li>Six</li></ul>
 </main>
 <div id="portal">
@@ -64,6 +70,7 @@
     const out = [];
     const check = (name, ok, detail) => out.push({ name, ok: !!ok, ...(ok ? {} : { detail }) });
     try {
+      history.replaceState(null, "", location.pathname + "#access_token=PAGEHASH12345&x=1");
       document.getElementById("sh-host").attachShadow({ mode: "open" }).innerHTML = "<button>inside</button>";
       const swSrc = await (await fetch("../../../extension/background/service-worker.js")).text();
       const start = swSrc.indexOf("function _pageDomDetails(");
@@ -142,7 +149,7 @@
 
       // ── limits ──
       r = dom({ maxNodes: 5 });
-      check("maxNodes bounds the tree and says how many were left out", r.nodes.length === 5 && r.truncated && r.truncated.nodes > 0, { n: r.nodes.length, t: r.truncated });
+      check("maxNodes bounds the tree and says it stopped", r.nodes.length === 5 && r.truncated && r.truncated.nodes === true, { n: r.nodes.length, t: r.truncated });
       r = dom({ maxLinks: 1 });
       check("maxLinks bounds the links and says how many were left out", r.links.length === 1 && r.truncated && r.truncated.links > 0, { l: r.links.length, t: r.truncated });
       check("links:false lists none", dom({ links: false }).links.length === 0);
@@ -154,6 +161,36 @@
       check("a closed menu appears as a hidden node, not its insides", (() => { const m = find(r, (n) => n.id === "closed-menu"); return m && m.hidden === true && !r.nodes.some((n) => n.tag === "a" && n.attrs && /hidden-link/.test(n.attrs.href || "")); })(), find(r, (n) => n.id === "closed-menu"));
       check("frames are listed with whether they can be read", r.frames && r.frames[0].name === "inner" && r.frames[0].sameOrigin === true, r.frames);
       check("open shadow roots are reported by host", r.shadowHosts && r.shadowHosts.includes("div#sh-host"), r.shadowHosts);
+
+      // ── tokens in a fragment or a path are redacted too ──
+      r = dom({ maxNodes: 200, maxLinks: 100 });
+      const href = (t) => (r.links.find((l) => l.text === t) || {}).href || "";
+      check("an OAuth callback fragment is redacted, the rest kept", /access_token=%5Bredacted%5D|access_token=\[redacted\]/.test(href("OAuth")) && /state=xyz/.test(href("OAuth")), href("OAuth"));
+      check("a bare opaque fragment is redacted", /#\[redacted\]$|#%5Bredacted%5D$/.test(href("Bare")), href("Bare"));
+      check("an opaque path segment (a reset token) is redacted", /\/reset\/(\[redacted\]|%5Bredacted%5D)$/.test(href("Reset")), href("Reset"));
+      check("a UUID in a path is an id, not a secret: kept", /\/records\/3f2b8c1e-5a4d-4e3b-9c1a-2b7d6e8f9a0b$/.test(href("Record")), href("Record"));
+      check("the page's own url loses its fragment token too", !/PAGEHASH12345/.test(r.url) && /x=1/.test(r.url), r.url);
+      check("no token fragment survives anywhere in the result", !/eyJhbGciOiJIUzI1NiJ9|PAGEHASH12345|AbCdEf0123456789|CCCCCCCCCCCC/.test(text(r)), text(r).match(/eyJhbGciOiJIUzI1NiJ9|PAGEHASH12345|AbCdEf0123456789|CCCCCCCCCCCC/));
+
+      // ── a big page costs no more than the answer ──
+      const big = document.createElement("div");
+      big.id = "big";
+      big.innerHTML = "<div><span>x</span></div>".repeat(20000); // 40,000 anonymous elements
+      document.body.appendChild(big);
+      let t0 = performance.now();
+      r = dom({ maxNodes: 60 });
+      const plainMs = performance.now() - t0;
+      check("40,000 anonymous elements are passed through cheaply", plainMs < 600 && r.ok, Math.round(plainMs) + " ms");
+      big.innerHTML = "<button>b</button>".repeat(20000);
+      t0 = performance.now();
+      r = dom({ maxNodes: 60 });
+      const capMs = performance.now() - t0;
+      check("20,000 buttons stop at maxNodes and say so", r.nodes.length === 60 && r.truncated && r.truncated.nodes === true, { n: r.nodes.length, t: r.truncated });
+      check("and the walk stops there, not after every element", capMs < 600, Math.round(capMs) + " ms");
+      big.innerHTML = '<div style="display:none">' + "<button>h</button>".repeat(5000) + "</div>";
+      r = dom({ maxNodes: 200 });
+      check("a hidden wrapper is skipped whole, by its own style, without reading its insides", !r.nodes.some((n) => n.tag === "button" && n.name === "h") && r.counts.hiddenElements >= 1, r.counts);
+      big.remove();
 
       // ── errors ──
       const detached = document.createElement("div");

@@ -58,7 +58,7 @@ export const RESULT_TYPES = {
     related: { via: string; from: string; tag: string; id: string; visible: boolean; role?: string; name?: string; state?: Record<string, any>;
       itemCount: number; items: { tag: string; role?: string; name: string; state?: Record<string, any>; href?: string }[] }[];
     frames?: { src?: string; name?: string; visible: boolean; sameOrigin: boolean }[]; shadowHosts?: string[];
-    pageLinks?: { rel: string; href: string; hreflang?: string; type?: string }[]; truncated?: { nodes?: number; links?: number }; hint?: string }`,
+    pageLinks?: { rel: string; href: string; hreflang?: string; type?: string }[]; /** nodes: true when the tree stopped at maxNodes; links: how many more there were. */ truncated?: { nodes?: boolean; links?: number }; hint?: string }`,
   get_bounding_box: `{ x: number; y: number; width: number; height: number; top: number; right: number; bottom: number; left: number;
     center: { x: number; y: number }; visible: boolean; inViewport: boolean;
     /** Document coordinates (viewport rect + scroll). */ pageRect: { x: number; y: number; width: number; height: number };

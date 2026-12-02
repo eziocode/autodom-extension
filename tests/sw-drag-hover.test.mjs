@@ -943,3 +943,133 @@ test("drag: the synthetic HTML5 path does not wait (no real input to protect)", 
   await sw.tool("drag_and_drop", { sourceSelector: "li", targetSelector: ".slot", mode: "html5", ...FAST });
   assert.ok(at.fired - at.armed < 100, `${at.fired - at.armed}ms`);
 });
+
+// ── hover when the pointer is knocked away, or the layout moves ────────
+// Seen live on a visible window: the user's own mouse sends a real move a few
+// ms after ours and :hover is gone; and a target below a menu moves up when the
+// pointer leaves the menu, so the point aimed at before the move is empty.
+
+test("hover: aims again after the approach move, since leaving the last element can move the target", async () => {
+  let reads = 0;
+  const sw = await ready({ scripts: hoverScripts({ _pageDragResolve: () => resolved(400, ++reads === 1 ? 220 : 190, { id: "tip", tag: "SPAN" }) }) });
+  sw.run("_debuggerAttached.add(1)");
+  const { result } = await sw.tool("hover", { selector: "#tip", ...HOVER });
+  assert.equal(result.success, true, JSON.stringify(result));
+  const m = mouse(sw);
+  assert.equal(m.length, 2);
+  assert.deepEqual({ x: m[0].x, y: m[0].y }, { x: 392, y: 220 }, "approaches the first position");
+  assert.deepEqual({ x: m[1].x, y: m[1].y }, { x: 400, y: 190 }, "then lands where the target is now");
+  assert.equal(result.point.y, 190, "and reports that point");
+});
+
+test("hover: a target that has not moved is not aimed at twice", async () => {
+  const sw = await ready({ scripts: hoverScripts() });
+  sw.run("_debuggerAttached.add(1)");
+  await sw.tool("hover", { selector: "#menu-btn", ...HOVER });
+  assert.equal(mouse(sw).length, 2);
+});
+
+test("hover: when the page says it is not hovered, it moves the pointer once more and reports the second try", async () => {
+  let reports = 0;
+  const sw = await ready({ scripts: hoverScripts({ _pageHoverReport: ([s]) => ({ ok: true, hovered: ++reports > 1, ...(s?.pointer ? { _autodomPointer: s.pointer } : {}) }) }) });
+  sw.run("_debuggerAttached.add(1)");
+  const { result } = await sw.tool("hover", { selector: "#menu-btn", ...HOVER });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.equal(result.hovered, true);
+  assert.equal(result.attempts, 2);
+  assert.equal(result.hint, undefined);
+  assert.equal(mouse(sw).length, 4, "approach and move, twice");
+  assert.equal(sw.calls.filter((c) => c.name === "_pageDrawActionCursor").length, 1, "the cursor is drawn once, for the last try");
+});
+
+test("hover: still not hovered after the second try is said plainly, not hidden", async () => {
+  const sw = await ready({ scripts: hoverScripts({ _pageHoverReport: ([s]) => ({ ok: true, hovered: false, ...(s?.pointer ? { _autodomPointer: s.pointer } : {}) }) }) });
+  sw.run("_debuggerAttached.add(1)");
+  const { result } = await sw.tool("hover", { selector: "#menu-btn", ...HOVER });
+  assert.equal(result.success, true, "the pointer was moved");
+  assert.equal(result.hovered, false);
+  assert.equal(result.attempts, 2);
+  assert.match(result.hint, /does not see the element as hovered/);
+  assert.equal(mouse(sw).length, 4, "no third try");
+});
+
+test("hover: x/y has no element to check, so it never retries", async () => {
+  const sw = await ready({ scripts: hoverScripts({ _pageHoverReport: ([s]) => ({ ok: true, hovered: false, ...(s?.pointer ? { _autodomPointer: s.pointer } : {}) }) }) });
+  const { result } = await sw.tool("hover", { x: 400, y: 220, trusted: true, ...HOVER });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.equal(mouse(sw).length, 2);
+  assert.equal(result.attempts, undefined);
+});
+
+// ── when drag interception is on ───────────────────────────────────────
+// Libraries like SortableJS make an item draggable only when it is pressed, so
+// the attribute cannot be read before the press. The list around a draggable
+// item, or a sortable-looking container, counts; the slider thumb does not.
+
+test("drag: an item in a drag context is intercepted although it is not draggable yet", async () => {
+  const sw = await ready({ scripts: withSource({ draggable: false, dragContext: true }) });
+  await sw.tool("drag_and_drop", { sourceSelector: ".item", targetSelector: ".slot", ...FAST });
+  assert.deepEqual(interceptions(sw), [true, false]);
+});
+
+test("drag: no draggable item and no sortable context means no interception", async () => {
+  const sw = await ready({ scripts: withSource({ draggable: false, dragContext: false }) });
+  await sw.tool("drag_and_drop", { sourceSelector: ".thumb", deltaX: 100, ...FAST });
+  assert.deepEqual(interceptions(sw), []);
+});
+
+test("drag: interceptDrags in the call overrides the guess, either way", async () => {
+  let sw = await ready({ scripts: withSource({ draggable: false, dragContext: false }) });
+  await sw.tool("drag_and_drop", { sourceSelector: ".item", targetSelector: ".slot", interceptDrags: true, ...FAST });
+  assert.deepEqual(interceptions(sw), [true, false], "forced on for a page that makes items draggable on press");
+  sw = await ready({ scripts: withSource({ draggable: true, dragContext: true }) });
+  await sw.tool("drag_and_drop", { sourceSelector: "li", targetSelector: ".slot", interceptDrags: false, ...FAST });
+  assert.deepEqual(interceptions(sw), [], "forced off for a draggable item that misbehaves");
+});
+
+test("drag: a hidden page counts only the source itself, never its list", async () => {
+  const sw = await ready({ scripts: hiddenScripts({ scripts: { _pageDragResolve: ([s]) => (s.side === "source" ? resolved(500, 300, { pageVisible: false, draggable: false, dragContext: true }) : resolved(500, 100, { pageVisible: false })) } }) });
+  await sw.tool("drag_and_drop", { sourceSelector: ".item", deltaY: -40, ...FAST });
+  assert.deepEqual(interceptions(sw), [], "a hidden window holds an intercepted press back");
+});
+
+test("drag: when nothing changed with interception off, the hint names interceptDrags", async () => {
+  const still = collected({ moved: { dx: 0, dy: 0 }, events: { mousedown: 1, mousemove: 10, mouseup: 1, dragstart: 0, drop: 0 } });
+  const sw = await ready({ scripts: { ...withSource({ draggable: false, dragContext: false }), _pageDragCollect: () => still } });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".thumb", deltaX: 100, ...FAST });
+  assert.equal(result.effect, false);
+  assert.match(result.hint, /interceptDrags:true/);
+  assert.match(result.hint, /SortableJS/);
+});
+
+test("drag: with interception on, that hint is not added", async () => {
+  const still = collected({ moved: { dx: 0, dy: 0 }, events: { mousedown: 1, mousemove: 10, mouseup: 1, dragstart: 0, drop: 0 } });
+  const sw = await ready({ scripts: { ...withSource({ draggable: false, dragContext: true }), _pageDragCollect: () => still } });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".item", deltaY: -40, ...FAST });
+  assert.doesNotMatch(result.hint || "", /interceptDrags/);
+});
+
+// ── hover: only aim again at a target that has settled ─────────────────
+
+test("hover: a target still sliding after the approach move is not chased", async () => {
+  let reads = 0;
+  const sw = await ready({
+    scripts: hoverScripts({ _pageDragResolve: () => (++reads === 1 ? resolved(400, 220, { id: "tip", tag: "SPAN" }) : resolved(400, 190, { id: "tip", tag: "SPAN", animating: true })) }),
+  });
+  sw.run("_debuggerAttached.add(1)");
+  const { result } = await sw.tool("hover", { selector: "#tip", waitStable: false, ...HOVER });
+  assert.equal(result.success, true, JSON.stringify(result));
+  const m = mouse(sw);
+  assert.deepEqual({ x: m[1].x, y: m[1].y }, { x: 400, y: 220 }, "stays on the settled position");
+  assert.equal(result.point.y, 220);
+});
+
+test("hover: a target that moved and has settled is aimed at, as before", async () => {
+  let reads = 0;
+  const sw = await ready({
+    scripts: hoverScripts({ _pageDragResolve: () => resolved(400, ++reads === 1 ? 220 : 190, { id: "tip", tag: "SPAN", animating: false }) }),
+  });
+  sw.run("_debuggerAttached.add(1)");
+  await sw.tool("hover", { selector: "#tip", ...HOVER });
+  assert.equal(mouse(sw)[1].y, 190);
+});
