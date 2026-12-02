@@ -4,6 +4,66 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## Unreleased
+
+### Added
+- **Calls are accepted the way different agents make them.** Before a call is
+  validated, `null` or `""` for a left-out parameter, `"80"` or `"80px"` for a
+  number, `"true"` for a flag, a list as JSON text or as one item, `"Down"` for
+  `"down"`, near-miss names (`source_selector`) and the names other tools use
+  (`from`/`to`, `source`/`target`, `startX`/`endY`, `dx`/`dy`, a direction and
+  a distance for a drag, `element` for `selector`) are turned into what the
+  schema documents. A parameter nothing recognises is dropped as before, but
+  the result now ends with a line that says so, with a "did you mean". The
+  schemas in `tools/list` are unchanged. (`server/tool-args.js`)
+- **Clients with a tool limit are shown a list that fits.** AutoDOM reads the
+  client's name from the handshake: Cursor (40 tools across all servers) is
+  shown 30, VS Code's GitHub Copilot (128 per request) 80, Windsurf (100) 60,
+  with `run_code` and `code_api` in the cut, which reach the rest. Everyone
+  else, including clients that do not identify themselves, still gets all 135.
+  `AUTODOM_LISTING_BUDGET` (a number, or `full`), `AUTODOM_CLIENT_PROFILE=off`
+  and `AUTODOM_CLIENT` change this; a small model can ask for a short list the
+  same way. `autodom_diagnostics` shows `mcpClient`: which client it took yours
+  for, what it was shown, and warnings. (`server/client-profile.js`)
+
+### Changed
+- `tools/list` is ordered with the tools an agent needs first (`navigate`,
+  `take_snapshot`, `click`, `type_text`, `hover`, `drag_and_drop`, ...) for
+  every client. It used to be registration order, which put `drag_and_drop`
+  72nd, `scroll` 60th and `finish_session` 53rd, behind `browser_fetch_raw` and
+  `list_downloads`, so a client that keeps only the first part of a list never
+  offered them.
+- The `propertyNames: {type: "string"}` zod writes for the keys of an object
+  is no longer sent: JSON keys are always strings, and some clients reject the
+  keyword. The `drag_and_drop` description and schema are 17% shorter.
+
+### Fixed
+- **`drag_and_drop` works while the browser window is hidden or covered.**
+  Chrome holds drag interception back until the page is visible again, so a
+  real drag in a minimised window or one behind other windows stalled with
+  `DRAG_STUCK` after two seconds, the usual state for an agent working while
+  you do something else. `auto` now reads the page's real visibility (the
+  resolver reports `pageVisible`; `tabVisible` was only whether the tab was
+  active in its window) and drags a draggable source with synthetic HTML5
+  events, which work hidden, and any other source (popup handles, sliders) with
+  the real pointer without interception, which also works hidden (checked live:
+  about 0.3 s a drag). If a real press still stalls it redoes the drag with
+  synthetic pointer and mouse events (`path: "synthetic-mouse"`) and remembers
+  the tab so the next drag there skips the wait. A press that did get through
+  is never followed by a second. `mode: "mouse"` still fails, now with a hint.
+  A source inside a draggable element now counts as draggable too.
+- `autodom_diagnostics` names the client from the handshake, not only once it
+  has listed tools.
+- Step snapshots no longer catch the action cursor partway along its glide.
+  The arrow takes up to 0.4 s to reach its target (a drag, or any action after
+  the cursor last moved), and the frame was taken right after the action, so
+  the arrow sat somewhere between the two. The frame now waits for it to land.
+  The action's own result is not delayed, only the background frame; the next
+  action on the same tab waits for that frame as before, so a scripted burst
+  of moving actions runs up to about 0.4 s per action slower with snapshots on.
+
+---
+
 ## 8.2.1
 
 ### Changed

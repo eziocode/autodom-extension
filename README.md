@@ -139,6 +139,48 @@ Optional transports, both off by default:
   `POST /tools/<name>` with a JSON body. Set `AUTODOM_HTTP_TOKEN` to require a
   bearer token. Useful for scripts and CI without an MCP client.
 
+### Clients and models
+
+AutoDOM sees which client is asking (`clientInfo.name` in the MCP handshake),
+not which model is behind it, so there are two kinds of adaptation.
+
+**What is listed.** The tools are listed in the same order for every client,
+the ones an agent needs most first (`navigate`, `take_snapshot`, `click`,
+`type_text`, `hover`, `drag_and_drop`, ...). Three clients can only take part of
+the list, so they are shown a cut of it with the two Code Mode tools in it,
+which reach the rest (`code_api` lists every tool, `run_code` calls any of them):
+
+| Client | Limit | Shown |
+|---|---|---|
+| Cursor | 40 tools across all servers (reported by users; not in its docs) | 30 |
+| VS Code, GitHub Copilot | 128 tools per request (documented) | 80 |
+| Windsurf | 100 tools across servers | 60 |
+| Everything else | none known | all 135 |
+
+A small or local model has the same problem from the other side: the full list
+is about 27k tokens. `AUTODOM_LISTING_BUDGET=30` (or `AUTODOM_CODE_MODE=only`)
+shows it a short one. A client that does not identify itself is shown
+everything; `AUTODOM_CLIENT=cursor` tells AutoDOM which it is, and
+`AUTODOM_CLIENT_PROFILE=off` turns the automatic cut off.
+
+**How a call may be made.** Models fill arguments in different ways, and a
+rejected call costs the agent a turn. Before a call is validated, AutoDOM
+accepts what the schema makes unambiguous: `null` or `""` for a parameter that
+is left out, `"80"` or `"80px"` for 80, `"true"` for true, a list as JSON text or
+as one item, `"Down"` for `"down"`, `source_selector` for `sourceSelector`, and
+the names other tools use (`from`/`to`, `source`/`target`, `startX`/`endY`,
+`dx`/`dy`, `{direction: "up", distance: 80}` for a drag, `element` for `selector`).
+A parameter nothing recognises is dropped, as before, but the result now ends
+with a line saying so, with a "did you mean". A call that is missing something
+required still fails, and says what.
+
+`autodom_diagnostics` shows `mcpClient`: which client it took yours for, how
+many tools it was shown, and warnings (a list past the client's limit, a list
+too large for a small model). The same is written to the server log the first
+time a client lists tools. The schemas themselves are checked in CI against what
+a narrow function-calling schema rejects (no `$ref`, `propertyNames`,
+`exclusiveMinimum`, untyped properties, ...).
+
 ## Tools
 
 154 tools are registered. Clients see 135 by default. The 19
@@ -227,6 +269,22 @@ drag_and_drop { sourceX: 300, sourceY: 220, via: [{x: 500, y: 220}], targetX: 50
   elements wherever they are (they need not be visible or on screen); `auto`
   (the default) uses them when the debugger cannot attach (DevTools open on
   the tab).
+- **A hidden or covered window.** Chrome holds drag interception back until
+  the page is visible again, which stalls a real drag in a window that is
+  minimised or behind other windows, the usual state for an agent working while
+  you do something else. `auto` reads the page's real visibility
+  (`warnings: ["window_hidden"]`, `tabVisible: false`) and adapts: a source the
+  page makes draggable gets synthetic HTML5 events, which work hidden; any
+  other source (popup handles, sliders, resize handles) still gets the real,
+  trusted pointer, just without interception. Checked live in a hidden window:
+  both worked, the handle drags in about 0.3 s. If even that stalls, the drag is
+  redone with synthetic mouse events (`path: "synthetic-mouse"`,
+  `warnings: ["real_input_stalled"]`) and the tab is remembered so only the
+  first drag there waits. A page that checks `isTrusted` on a draggable source,
+  or that moves things from `requestAnimationFrame` (which does not run while
+  hidden), needs the window visible; the result's hint says so when nothing
+  changed. `mode: "mouse"` never falls back and fails with `DRAG_STUCK` and the
+  same hint.
 - Tunables: `steps`, `holdMs`, `stepDelayMs`, `dropDelayMs`, `modifiers`,
   `waitStable`.
 
@@ -485,6 +543,9 @@ Bridge and runtime:
 | `AUTODOM_ISOLATION_IDLE_MS` | `300000` | Idle time before an unfinished session's tabs are closed; `0` disables |
 | `AUTODOM_HOME` | `~/.autodom` | Workflow mirrors, exports, audit log |
 | `AUTODOM_STEPS_DIR` | system temp folder | Parent of the step snapshots folder (`autodom-steps-<uid>/`); frames are deleted when a session ends |
+| `AUTODOM_LISTING_BUDGET` | by client | How many tools `tools/list` shows: a number (24 or more) or `full`. Cursor, VS Code Copilot and Windsurf are cut by default; use `full` to list everything for them, or a number to shorten the list for a small model. |
+| `AUTODOM_CLIENT_PROFILE` | on | `off`: do not cut the list for clients with a tool limit (the order stays). |
+| `AUTODOM_CLIENT` | from the handshake | Treat the client as `cursor`, `copilot`, `windsurf`, `codex`, `gemini`, ... when it does not identify itself. |
 | `AUTODOM_AUDIT` | on | `0` disables the audit log; `all` also records read-only calls |
 | `AUTODOM_DEBUG` | `0` | `1`: verbose stderr logging |
 | `AUTODOM_WIRE_LOG` | `0` | `1`: log every wire frame |
