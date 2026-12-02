@@ -27,7 +27,7 @@ for (const f of [
   "har-export.js",
   "viewer-app.js",
   "timing-stats.js",
-  "step-trail.js",
+  "step-trail.js", "tool-args.js", "client-profile.js",
   "cli-resolver.js",
   "cli-detector.js",
   "package.json",

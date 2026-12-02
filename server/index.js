@@ -98,6 +98,8 @@ import { createHmac, randomBytes, timingSafeEqual } from "crypto";
 import { writeArtifact, writeHarFiles } from "./har-export.js";
 import { buildTimingRecord, createTimingStats } from "./timing-stats.js";
 import { createStepTrail, STEP_LIMITS } from "./step-trail.js";
+import { argNotesText, buildArgSpec, normalizeToolArgs } from "./tool-args.js";
+import { checkListing, describeListing, detectClient, omittedNote, planListing } from "./client-profile.js";
 import { buildChildEnv, resolveBinary, splitArgs } from "./cli-resolver.js";
 import {
   CLI_CATALOG,
@@ -8361,14 +8363,15 @@ function normalizeMcpToolResult(value) {
 // `fromJsonSchema()` with pre-stripped JSON Schema. That is the supported
 // route, but it swaps zod validation for the SDK's generic JSON Schema
 // validator on all 131 tools, losing zod defaults/coercion/transform.
-let _toolListPayload = null;
-
 function _stripSchemaKeyword(node) {
   if (Array.isArray(node)) return node.map(_stripSchemaKeyword);
   if (!node || typeof node !== "object") return node;
   const out = {};
   for (const [key, value] of Object.entries(node)) {
     if (key === "$schema") continue;
+    // zod writes {type:"string"} for the keys of a record, which JSON object
+    // keys always are. Some clients reject the keyword; none lose anything.
+    if (key === "propertyNames" && value && typeof value === "object" && Object.keys(value).length === 1 && value.type === "string") continue;
     out[key] = _stripSchemaKeyword(value);
   }
   return out;
@@ -8431,17 +8434,76 @@ function _serverInstructions(env = process.env) {
   );
 }
 
-function toolListPayload() {
-  if (!_toolListPayload) {
-    _toolListPayload = _listedToolDefinitions().map(({ name, description, parameters, _meta }) => ({
+// What tools/list shows depends on the client (see client-profile.js): the
+// order always, a cut only for a client with a hard limit. Built once per
+// client, since a server serves one client at a time but tests and the HTTP
+// transport serve several.
+const _listingCache = new Map();
+let _lastListing = null;
+let _lastClientInfo;
+
+function listingFor(client, env = process.env) {
+  const key = `${client.id}|${env.AUTODOM_LISTING_BUDGET || ""}|${env.AUTODOM_CLIENT_PROFILE || ""}|${env.AUTODOM_CODE_MODE || ""}`;
+  let entry = _listingCache.get(key);
+  if (!entry) {
+    const plan = planListing(client, _listedToolDefinitions(env), env);
+    const note = omittedNote(plan);
+    const tools = plan.tools.map(({ name, description, parameters, _meta }) => ({
       name,
-      description,
+      description: note && (name === "run_code" || name === "code_api") ? description + note : description,
       inputSchema: _jsonSchemaForTool(parameters),
       // Only the MCP App viewer tools carry _meta (ui.resourceUri).
       ...(_meta ? { _meta } : {}),
     }));
+    const warnings = checkListing(client, plan, tools);
+    entry = { client, plan, tools, warnings };
+    _listingCache.set(key, entry);
   }
-  return _toolListPayload;
+  return entry;
+}
+
+// The tools/list reply for whoever asked, and a note of who that was for
+// autodom_diagnostics.
+function toolListFor(clientInfo) {
+  const client = detectClient(clientInfo);
+  const first = !_listingCache.has(`${client.id}|${process.env.AUTODOM_LISTING_BUDGET || ""}|${process.env.AUTODOM_CLIENT_PROFILE || ""}|${process.env.AUTODOM_CODE_MODE || ""}`);
+  const entry = listingFor(client);
+  _lastListing = entry;
+  if (first) {
+    diagLog(
+      `tools/list for ${client.label}${client.name ? ` (clientInfo ${client.name}${client.version ? " " + client.version : ""})` : ""}: ` +
+        `${entry.tools.length}/${entry.plan.total} tools${entry.plan.budget ? `, cut to ${entry.plan.budget} (${entry.plan.reason})` : ""}` +
+        entry.warnings.map((w) => `; WARNING ${w}`).join(""),
+    );
+  }
+  return entry.tools;
+}
+
+function toolListPayload() {
+  return listingFor(detectClient(undefined)).tools;
+}
+
+// Arguments are made lenient before they are validated (see tool-args.js):
+// the schema tools/list shows is unchanged, and so is what a tool receives.
+// A tool whose schema cannot be extended keeps plain validation.
+function _lenientInputSchema(name, parameters) {
+  if (!parameters || typeof parameters.extend !== "function") return parameters;
+  try {
+    const spec = buildArgSpec(_jsonSchemaForTool(parameters));
+    return z.preprocess((raw) => {
+      const { args, notes } = normalizeToolArgs(name, raw, spec);
+      return notes.length && args && typeof args === "object" && !Array.isArray(args) ? { ...args, _argNotes: notes } : args;
+    }, parameters.extend({ _argNotes: z.array(z.string()).optional() }));
+  } catch (err) {
+    diagLog(`lenient arguments off for ${name}: ${err?.message || err}`);
+    return parameters;
+  }
+}
+
+function _withArgNotes(result, notes) {
+  const line = argNotesText(notes);
+  if (!line || !result || !Array.isArray(result.content)) return result;
+  return { ...result, content: [...result.content, { type: "text", text: line }] };
 }
 
 function createAutoDomMcpServer() {
@@ -8476,17 +8538,21 @@ function createAutoDomMcpServer() {
     const { name, parameters, execute, ...config } = definition;
     mcpServer.registerTool(
       name,
-      { ...config, inputSchema: parameters },
-      async (params, context) =>
-        mcpRequestContext.run({ signal: context?.mcpReq?.signal || null, tool: name, params, execute }, async () => {
+      { ...config, inputSchema: _lenientInputSchema(name, parameters) },
+      async (args, context) => {
+        // What the normalizer renamed or dropped rides along as `_argNotes`.
+        const { _argNotes: argNotes, ...params } = args || {};
+        const say = (result) => _withArgNotes(result, argNotes);
+        return mcpRequestContext.run({ signal: context?.mcpReq?.signal || null, tool: name, params, execute }, async () => {
           const resumed = await _resumeApprovedTool(name, params, context, execute);
           // A resumed run_code script can pause at its next held call.
           if (resumed !== undefined) {
-            return _askForApproval(name, resumed, context) || normalizeMcpToolResult(finalizeResult(name, resumed, params));
+            return _askForApproval(name, resumed, context) || say(normalizeMcpToolResult(finalizeResult(name, resumed, params)));
           }
           const value = await execute(params, context);
-          return _askForApproval(name, value, context) || normalizeMcpToolResult(finalizeResult(name, value, params));
-        }),
+          return _askForApproval(name, value, context) || say(normalizeMcpToolResult(finalizeResult(name, value, params)));
+        });
+      },
     );
   }
 
@@ -8516,8 +8582,12 @@ function createAutoDomMcpServer() {
   // overwrites freely, and the SDK's installer is idempotent, so nothing
   // clobbers this afterwards. tools/call still validates through zod.
   mcpServer.server.setRequestHandler("tools/list", () => ({
-    tools: toolListPayload(),
+    tools: toolListFor(mcpServer.server.getClientVersion?.()),
   }));
+  // autodom_diagnostics should name the client even before it lists tools.
+  mcpServer.server.oninitialized = () => {
+    _lastClientInfo = mcpServer.server.getClientVersion?.();
+  };
 
   return mcpServer;
 }
@@ -10353,25 +10423,21 @@ server.addTool({
 server.addTool({
   name: "hover",
   description:
-    "Hover to trigger hover effects, tooltips or dropdowns. By element (selector or @eN ref) or at x/y. " +
-    "Uses a real pointer over the DevTools protocol when the tab has a debugger session (real :hover, mouseenter/leave, " +
-    "hover-intent), resolving to the visible element on top; a covered target is an error. trusted:false forces synthetic events. " +
-    "Result says whether the target is now :hover.",
+    "Hover to trigger hover effects, tooltips or menus. By selector, @eN ref or x/y. " +
+    "Uses a real pointer when the tab has a debugger session (real :hover, hover-intent) and hovers the visible element on top; " +
+    "a covered target is an error. trusted:false forces synthetic events. Result says whether the target is now :hover.",
   parameters: z.object({
     ...CONTEXT_TARGET,
     observe: OBSERVE_PARAM,
     snapshot: SNAPSHOT_AFTER_PARAM,
     ref: z.string().optional().describe('Snapshot ref, e.g. "@e12"'),
     selector: z.string().optional().describe("CSS selector of the element to hover"),
-    x: z.number().optional().describe('Hover at this x (viewport px, or screenshot px with from:"screenshot")'),
-    y: z.number().optional().describe("Hover at this y"),
-    from: z.enum(["viewport", "screenshot"]).optional().describe("What x/y refer to (default viewport)"),
-    trusted: z.boolean().optional().describe("true = real pointer (needs the debugger), false = synthetic events. Default: real when a debugger session is attached"),
-    holdMs: z.number().min(0).max(5000).optional().describe("Dwell on the target for hover-intent menus (default 50)"),
-    waitStable: z
-      .union([z.boolean(), z.number()])
-      .optional()
-      .describe("Wait for a sliding element to stop before hovering: false = skip, number = max ms (default 500)"),
+    x: z.number().optional().describe('Hover at this x (viewport px; screenshot px with from:"screenshot")'),
+    y: z.number().optional(),
+    from: z.enum(["viewport", "screenshot"]).optional().describe("What x/y are (default viewport)"),
+    trusted: z.boolean().optional().describe("true = real pointer, false = synthetic events (default: real when a debugger session is attached)"),
+    holdMs: z.number().min(0).max(5000).optional().describe("Dwell for hover-intent menus (default 50)"),
+    waitStable: z.union([z.boolean(), z.number()]).optional().describe("Wait for a sliding element to stop: false = skip, number = max ms (default 500)"),
   }),
   execute: async (params) => _actionWithSnapshot("hover", params),
 });
@@ -10755,6 +10821,11 @@ server.addTool({
       timing: timingStats.summary({ top: 10, recent: 5 }),
       atk: { ...atkStats.summary({ top: 5 }), recall: recallStore.stats() },
       stepTrail: { ...stepTrail.usage(), root: stepTrail.root },
+      // Which client asked for tools, and what it was shown (client-profile.js).
+      mcpClient: (() => {
+        const entry = _lastListing || listingFor(detectClient(_lastClientInfo));
+        return describeListing(entry.client, entry.plan, entry.tools, entry.warnings);
+      })(),
       extension: null,
     };
     // Reach into the extension for its pin map + service-worker state.
@@ -11149,53 +11220,43 @@ server.addTool({
 });
 
 // 32. Drag and drop
-const _dragXY = (what) => z.number().optional().describe(what);
+const _dragXY = (what) => (what ? z.number().optional().describe(what) : z.number().optional());
 server.addTool({
   name: "drag_and_drop",
   description:
-    "Drag with a real pointer (trusted CDP input: press, hold, stepped moves with the button down, release): " +
-    "popup/dialog title bars, sliders, resize handles, sortable lists. Each end is a selector, an @eN ref or x/y; " +
-    "or drag by an offset: sourceSelector + deltaY:-80 moves a popup 80px up. A selector resolves to the visible " +
-    "element that receives the pointer, topmost popup first; a source another element covers fails with " +
-    "SOURCE_OCCLUDED. Text selection is suppressed during the drag. Result: path used, moved:{dx,dy}, effect.",
+    "Drag with a real pointer: popup and dialog title bars, sliders, resize handles, sortable lists. " +
+    "Each end is a selector, an @eN ref or x/y; or drag by an offset: sourceSelector + deltaY:-80 moves a popup 80px up. " +
+    "The topmost visible match is grabbed; a covered source fails with SOURCE_OCCLUDED. Text selection is suppressed. " +
+    "In a hidden window it falls back to synthetic events. Result: path, moved:{dx,dy}, effect.",
   parameters: z.object({
     ...CONTEXT_TARGET,
     observe: OBSERVE_PARAM,
     snapshot: SNAPSHOT_AFTER_PARAM,
-    sourceSelector: z.string().optional().describe('CSS selector or "@e12" ref of the element to drag'),
-    sourceRef: z.string().optional().describe('Snapshot ref of the element to drag, e.g. "@e12"'),
-    sourceX: _dragXY("Source x (viewport px, or screenshot px with from:\"screenshot\")"),
-    sourceY: _dragXY("Source y"),
-    sourceOffsetX: _dragXY("Px right of the source element's grab point"),
-    sourceOffsetY: _dragXY("Px below the source element's grab point"),
-    targetSelector: z.string().optional().describe('CSS selector or "@e12" ref of the drop target'),
-    targetRef: z.string().optional().describe('Snapshot ref of the drop target'),
-    targetX: _dragXY("Target x (viewport px, or screenshot px with from:\"screenshot\")"),
-    targetY: _dragXY("Target y"),
-    targetOffsetX: _dragXY("Px right of the target element's centre"),
-    targetOffsetY: _dragXY("Px below the target element's centre"),
+    sourceSelector: z.string().optional().describe('CSS selector or @eN ref of what to drag'),
+    sourceRef: z.string().optional().describe("Snapshot ref of what to drag"),
+    sourceX: _dragXY('Start x (viewport px; screenshot px with from:"screenshot")'),
+    sourceY: _dragXY(),
+    sourceOffsetX: _dragXY("Grab this many px right of the source's grab point"),
+    sourceOffsetY: _dragXY(),
+    targetSelector: z.string().optional().describe("CSS selector or @eN ref of the drop target"),
+    targetRef: z.string().optional().describe("Snapshot ref of the drop target"),
+    targetX: _dragXY("Drop x"),
+    targetY: _dragXY(),
+    targetOffsetX: _dragXY("Drop this many px right of the target's centre"),
+    targetOffsetY: _dragXY(),
     deltaX: _dragXY("Drag by this many px right (negative = left) instead of to a target"),
-    deltaY: _dragXY("Drag by this many px down (negative = up) instead of to a target"),
-    via: z
-      .array(z.object({ x: z.number(), y: z.number() }))
-      .optional()
-      .describe("Waypoints (viewport px) the pointer passes through, for curved or L-shaped paths"),
-    from: z.enum(["viewport", "screenshot"]).optional().describe('Coordinate space of x/y (default viewport)'),
-    mode: z
-      .enum(["auto", "mouse", "html5"])
-      .optional()
-      .describe("auto (default): real mouse, falling back to synthetic HTML5 events if CDP is unavailable. mouse: real mouse only. html5: synthetic dragstart/dragover/drop only"),
-    steps: z.number().int().min(1).max(120).optional().describe("Mouse moves along the path (default 1 per ~20px, 8 to 40)"),
-    holdMs: z.number().min(0).max(2000).optional().describe("Hold after pressing before moving (default 80)"),
+    deltaY: _dragXY("Drag by this many px down (negative = up)"),
+    via: z.array(z.object({ x: z.number(), y: z.number() })).optional().describe("Waypoints (viewport px) to pass through"),
+    from: z.enum(["viewport", "screenshot"]).optional().describe("What x/y are (default viewport)"),
+    mode: z.enum(["auto", "mouse", "html5"]).optional().describe("auto: real mouse, else synthetic HTML5 events. mouse: real only. html5: synthetic only"),
+    steps: z.number().int().min(1).max(120).optional().describe("Mouse moves (default 1 per ~20px)"),
+    holdMs: z.number().min(0).max(2000).optional().describe("Hold after pressing (default 80)"),
     stepDelayMs: z.number().min(0).max(200).optional().describe("Delay between moves (default 8)"),
-    dropDelayMs: z.number().min(0).max(2000).optional().describe("Dwell on the target before releasing (default 100)"),
-    modifiers: z.array(z.enum(["alt", "ctrl", "meta", "shift"])).optional().describe("Keys held during the drag"),
-    waitStable: z
-      .union([z.boolean(), z.number()])
-      .optional()
-      .describe("Wait for a sliding/animating element to stop before measuring: false = skip, number = max ms (default 500)"),
-    requireEffect: z.boolean().optional().describe("Fail with NO_EFFECT when nothing moved, dropped or changed"),
-    selectText: z.boolean().optional().describe("Allow text selection during the drag (default: blocked)"),
+    dropDelayMs: z.number().min(0).max(2000).optional().describe("Dwell before releasing (default 100)"),
+    modifiers: z.array(z.enum(["alt", "ctrl", "meta", "shift"])).optional().describe("Keys held"),
+    waitStable: z.union([z.boolean(), z.number()]).optional().describe("Wait for a sliding element to stop: false = skip, number = max ms (default 500)"),
+    requireEffect: z.boolean().optional().describe("Fail with NO_EFFECT when nothing changed"),
+    selectText: z.boolean().optional().describe("Allow text selection (default: blocked)"),
   }),
   execute: async (params) => _actionWithSnapshot("drag_and_drop", params),
 });
