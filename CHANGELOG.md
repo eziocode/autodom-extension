@@ -4,7 +4,7 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
-## Unreleased
+## 8.2.4
 
 ### Changed
 - The `drag_and_drop` warning `window_hidden` (8.2.2, 8.2.3) is now
