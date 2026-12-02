@@ -112,6 +112,19 @@
 
       // ── redaction ──
       check("a secret-looking data attribute is redacted, an ordinary one is not", (() => { const w = find(r, (n) => n.id === "widget"); return w && w.attrs["data-api-key"] === "[redacted]" && w.attrs["data-view"] === "grid"; })(), find(r, (n) => n.id === "widget"));
+      // AutoDOM's own markers (take_snapshot sets data-autodom-ref) are not the page's attributes
+      {
+        const host = document.createElement("div");
+        host.innerHTML = '<div id="marked" data-autodom-ref="e5" data-autodom-ax="3" data-a="1" data-b="2" data-c="3" data-d="4" data-e="5">Marked</div><div data-autodom-ref="e6"><span>inside</span></div>';
+        document.body.appendChild(host);
+        const rm = rooted(host, { maxNodes: 50 });
+        const marked = find(rm, (n) => n.id === "marked");
+        check("AutoDOM's own data-autodom-* markers are not listed, so the page's five data attributes all fit",
+          marked && !Object.keys(marked.attrs || {}).some((k) => k.startsWith("data-autodom-")) && ["data-a", "data-b", "data-c", "data-d", "data-e"].every((k) => marked.attrs[k]), marked);
+        check("a plain wrapper that only carries AutoDOM's marker is not a notable node",
+          rm.nodes.length === 1 && rm.nodes[0].id === "marked" && !text(rm).includes("data-autodom-ref"), rm.nodes);
+        host.remove();
+      }
       check("no secret survives anywhere: URL token, data key, javascript: body", !/SECRETTOKEN|ABC123|K-SECRET-1|SECRETCODE/.test(text(r)), text(r).match(/SECRETTOKEN|ABC123|K-SECRET-1|SECRETCODE/));
 
       // ── links ──

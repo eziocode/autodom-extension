@@ -18683,6 +18683,10 @@ function _pageDomDetails(spec) {
     }
     return st;
   };
+  // AutoDOM's own markers (data-autodom-ref from take_snapshot, -ax, -ui, ...)
+  // are not the page's: they would take a slot of the five data attributes
+  // kept, and make a plain wrapper look notable.
+  const ownMarker = (name) => name.startsWith("data-autodom-");
   const attrsOf = (el) => {
     const a = {};
     for (const k of ["type", "name", "target", "rel", "for"]) {
@@ -18693,7 +18697,7 @@ function _pageDomDetails(spec) {
     if (el.tagName === "IFRAME" && el.getAttribute("src")) a.src = safeUrl(el.getAttribute("src"));
     let n = 0;
     for (const at of el.attributes) {
-      if (!at.name.startsWith("data-") || at.name === "data-autodom-ui" || n >= 5) continue;
+      if (!at.name.startsWith("data-") || ownMarker(at.name) || n >= 5) continue;
       a[at.name] = SECRET.test(at.name) ? "[redacted]" : cut(at.value, 50);
       n++;
     }
@@ -18705,7 +18709,7 @@ function _pageDomDetails(spec) {
     if (!el.hasAttributes()) return false;
     for (const at of el.attributes) {
       const n = at.name;
-      if (n === "role" || n === "tabindex" || n === "popover" || n === "contenteditable" || n.startsWith("aria-") || (n.startsWith("data-") && n !== "data-autodom-ui")) return true;
+      if (n === "role" || n === "tabindex" || n === "popover" || n === "contenteditable" || n.startsWith("aria-") || (n.startsWith("data-") && !ownMarker(n))) return true;
     }
     return false;
   };
