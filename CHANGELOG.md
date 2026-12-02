@@ -4,6 +4,17 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## 8.3.4
+
+### Fixed
+- **`get_dom_details` no longer reports AutoDOM's own `data-autodom-*`
+  markers.** After a `take_snapshot`, elements carry `data-autodom-ref`, which
+  showed up in `attrs`, used one of the five `data-*` attributes kept (so a
+  real `data-testid` could be pushed out of an element with many), and made a
+  plain wrapper look notable. Every `data-autodom-*` attribute is now skipped.
+
+---
+
 ## 8.3.3
 
 ### Fixed
