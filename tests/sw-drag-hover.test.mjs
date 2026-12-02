@@ -987,6 +987,18 @@ test("hover: aims again after the approach move, since leaving the last element 
   assert.equal(result.point.y, 190, "and reports that point");
 });
 
+test("hover: the re-aim keeps a target that became covered, so the report can say what covers it", async () => {
+  // Seen live: a veil the approach move opened made a strict re-aim fail, the
+  // page dropped the element, and the result claimed success with no hovered.
+  const sw = await ready({ scripts: hoverScripts() });
+  sw.run("_debuggerAttached.add(1)");
+  await sw.tool("hover", { selector: "#menu-btn", ...HOVER });
+  const resolves = sw.calls.filter((c) => c.name === "_pageDragResolve");
+  assert.equal(resolves.length, 2);
+  assert.equal(resolves[0].args[0].soft, false, "the first resolve still refuses a covered target");
+  assert.equal(resolves[1].args[0].soft, true, "the re-aim does not");
+});
+
 test("hover: a target that has not moved is not aimed at twice", async () => {
   const sw = await ready({ scripts: hoverScripts() });
   sw.run("_debuggerAttached.add(1)");

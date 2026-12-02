@@ -222,6 +222,10 @@
       d.body.appendChild(veil);
       why = w._pageHoverReport({ point: hp });
       check("a covered element says what covers it", why.hovered === false && why.covered === true && why.coveredBy && why.coveredBy.id === "veil", why);
+      // hover's re-aim is soft: a target covered only now is kept for the report
+      r = w._pageDragResolve({ side: "hover", selector: "#menu-btn", soft: true });
+      why = w._pageHoverReport({ point: hp });
+      check("a soft resolve keeps a covered target, so the report can name the cover", r.ok && r.hit.ok === false && why.covered === true && why.coveredBy.id === "veil", { r, why });
       veil.remove();
       w._pageDragResolve({ side: "hover", selector: "#menu-btn" });
       const cursorDiv = d.createElement("div");

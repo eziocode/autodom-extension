@@ -10059,7 +10059,10 @@ async function toolHover(params, ctx) {
       // Leaving what was hovered before can change the layout (a menu closes and
       // what sat below it moves up): aim again at where the target is now.
       if (!hasPoint) {
-        const again = await _resolveDragEnd(tab.id, ep, { ...scope, hostPath: chain.hostPath }, { allowScroll: false, soft: false, prefer: "first", waitStable: params?.waitStable });
+        // soft: something that covers the target only now (a tooltip, a veil the
+        // approach move opened) must not lose the element, or the report below
+        // cannot say the hover missed, nor what covers it.
+        const again = await _resolveDragEnd(tab.id, ep, { ...scope, hostPath: chain.hostPath }, { allowScroll: false, soft: true, prefer: "first", waitStable: params?.waitStable });
         // A target still sliding (it moves because the pointer just left something)
         // is not a position to aim at: keep the settled one.
         if (again?.ok && !again.animating && again.point && (Math.abs(again.point.x - local.x) > 1 || Math.abs(again.point.y - local.y) > 1)) {
