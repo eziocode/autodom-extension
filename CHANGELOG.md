@@ -4,6 +4,23 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## Unreleased
+
+### Added
+- **`get_dom_details`**: structured evidence about a page region in one
+  read-only call, for when a screenshot or snapshot cannot say what a page did
+  (a dropdown that did not refresh after a permission change, for example).
+  It returns a pruned tree of the notable elements with accessible name and
+  ARIA state (and a select's options), the links in the region resolved to
+  absolute hrefs with `rel`, `target`, `sameOrigin` and the menu holding each,
+  and the popup the region controls through `aria-controls`, `aria-owns`,
+  `popovertarget` or `list`, with its items. A whole-page call also lists the
+  canonical, alternate and help links. It never returns what was typed, redacts
+  secret-looking URL parameters and `data-*` attributes, and leaves out
+  AutoDOM's own overlay. 155 tools are registered, 136 listed by default.
+
+---
+
 ## 8.2.4
 
 ### Changed

@@ -155,7 +155,7 @@ which reach the rest (`code_api` lists every tool, `run_code` calls any of them)
 | Cursor | 40 tools across all servers (reported by users; not in its docs) | 30 |
 | VS Code, GitHub Copilot | 128 tools per request (documented) | 80 |
 | Windsurf | 100 tools across servers | 60 |
-| Everything else | none known | all 135 |
+| Everything else | none known | all 136 |
 
 A small or local model has the same problem from the other side: the full list
 is about 27k tokens. `AUTODOM_LISTING_BUDGET=30` (or `AUTODOM_CODE_MODE=only`)
@@ -183,16 +183,16 @@ a narrow function-calling schema rejects (no `$ref`, `propertyNames`,
 
 ## Tools
 
-154 tools are registered. Clients see 135 by default. The 19
+155 tools are registered. Clients see 136 by default. The 19
 Playwright-compatible aliases (`browser_click`, `browser_snapshot`, ...) stay
 callable by name but are only listed with `AUTODOM_PLAYWRIGHT_COMPAT=1`. The
 six Code Mode tools (`run_code`, `code_api`, `script_*`, below) are listed by
-default; `AUTODOM_CODE_MODE=0` hides them (129 tools, they stay callable by
+default; `AUTODOM_CODE_MODE=0` hides them (130 tools, they stay callable by
 name) and `AUTODOM_CODE_MODE=only` lists just them.
 
 | Area | Tools |
 |---|---|
-| Observe | `take_snapshot`, `get_dom_state`, `query_elements`, `deep_query`, `extract_text`, `extract_data`, `get_html`, `get_page_info`, `take_screenshot`, `get_bounding_box`, `get_computed_style`, `check_element_state`, `step_trail` |
+| Observe | `take_snapshot`, `get_dom_state`, `query_elements`, `deep_query`, `extract_text`, `extract_data`, `get_html`, `get_page_info`, `take_screenshot`, `get_bounding_box`, `get_dom_details`, `get_computed_style`, `check_element_state`, `step_trail` |
 | Act | `click`, `type_text`, `fill_form`, `select_option`, `hover`, `press_key`, `scroll`, `drag_and_drop`, `double_click`, `right_click`, `middle_click`, `force_click`, `click_at_coordinates`, `key_down`, `key_up`, `click_by_index`, `type_by_index`, `upload_file` |
 | Video and images | `media_list`, `media_get_captions`, `media_sample_frames`, `media_capture_frame`, `media_verify_playback`, `media_read_chunk`, `media_control`, `image_list`, `image_get_data` |
 | Navigate and wait | `navigate`, `wait_for_text`, `wait_for_element`, `wait_for_navigation`, `wait_for_network_idle`, `handle_dialog` |
@@ -306,6 +306,32 @@ animating element to settle, and reports `center`, `pageRect`, `visible`,
 `inViewport` and whether something covers it. Both keep the first visible match
 when several elements match (an open popup's own match wins), and say how many
 matched.
+
+### DOM details and links
+
+`get_dom_details` is for when a screenshot or snapshot cannot say what a page
+did, for example whether a dropdown refreshed after a permission change. It
+returns structured evidence about a region (a selector or `@eN` ref; the whole
+page if omitted) in one read-only call:
+
+- `nodes`: a pruned tree of its notable elements (interactive ones, landmarks,
+  anything with a role, `aria-*`, `data-*` or an id) with accessible name, state
+  (`expanded`, `selected`, `disabled`, `checked`, ...) and the options of a
+  select. A closed menu shows as a hidden node, not its insides.
+- `links`: every link in the region, resolved to an absolute `href`, with `rel`,
+  `target`, `sameOrigin`, and the menu or landmark it sits in. A whole-page call
+  also lists the page's `canonical`, `alternate` and `help` links.
+- `related`: the popup the region controls through `aria-controls`,
+  `aria-owns`, `popovertarget` or `list`, with its items and their state. A
+  dropdown's options often render elsewhere in the page, so this is where to
+  compare them before and after a change.
+
+It never returns what was typed: a field reports only that it holds a value, an
+editable element reports no content. Secret-looking URL parameters (`token`,
+`session`, `key`, ...) and `data-*` attributes are redacted, `javascript:` links
+report no code, and AutoDOM's own overlay is left out. `depth`, `maxNodes`,
+`maxLinks`, `links`, `related` and `includeHidden` bound and shape the answer;
+what was left out is counted under `truncated`.
 
 ### Action cursor
 
