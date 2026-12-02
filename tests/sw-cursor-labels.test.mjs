@@ -114,6 +114,35 @@ test("a drag's cursor travels from the source: the source point is passed as `fr
   assert.equal(seen[0][2].ttl, 1500);
 });
 
+// ── the glide, as step snapshots see it ─────────────────────────────────
+
+test("the page says how long the cursor glides, and the worker remembers when it lands", async () => {
+  const sw = await ready();
+  const glides = [300, 0, undefined];
+  sw.chrome.scripting.executeScript = async () => [{ result: glides.shift() }];
+  const draw = () => sw.run(`_consumeActionPointer(1, { frameId: 0, result: { _autodomPointer: { x: 5, y: 6, action: "click" } } })`);
+  const before = Date.now();
+  await draw();
+  const lands = sw.run("_cursorSettleAt.get(1)");
+  assert.ok(lands >= before + 300 && lands <= Date.now() + 300 + 100, `lands about a glide from now (${lands - before}ms)`);
+  assert.ok(sw.run("_cursorGlideLeft(1)") > 200, "time left to wait for");
+  await draw();
+  assert.equal(sw.run("_cursorSettleAt.has(1)"), false, "a cursor that did not move leaves nothing to wait for");
+  assert.equal(sw.run("_cursorGlideLeft(1)"), 0);
+  sw.run("_cursorSettleAt.set(1, Date.now() + 250)");
+  await draw(); // the page returned nothing (old page, hidden tab)
+  assert.equal(sw.run("_cursorSettleAt.has(1)"), false);
+});
+
+test("a wait is bounded, and a closed tab is forgotten", async () => {
+  const sw = await ready();
+  sw.run("_cursorSettleAt.set(1, Date.now() + 60000)");
+  const left = sw.run("_cursorGlideLeft(1)");
+  assert.ok(left > 0 && left <= 500, `capped (${left}ms)`);
+  sw.chrome.tabs.onRemoved.fire(1);
+  assert.equal(sw.run("_cursorSettleAt.has(1)"), false);
+});
+
 // ── tools with no point to aim at ──────────────────────────────────────
 
 test("scroll and tab actions show a label-only chip on the page they acted on", async () => {

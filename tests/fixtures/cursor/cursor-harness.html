@@ -113,6 +113,20 @@
       check("and the cursor glides from where it last was", m._group && m._group.getAnimations().length >= 1, m._group && m._group.getAnimations().length);
       m = draw({ x: 500, y: 400 }, { x: 100, y: 100 }, ON("Drag", { kind: "drag", ttl: 1500 }));
       check("a drag glides from its source", m._group.getAnimations().some((a) => a.effect.getTiming().duration === 420), JSON.stringify(m._group.getAnimations().map((a) => a.effect.getTiming().duration)));
+      // The function says how long the glide takes, so a screenshot can wait for it.
+      window.__autodomClearActionCursor();
+      delete globalThis.__autodomCursorPos;
+      const glides = {
+        first: window._pageDrawActionCursor({ x: 100, y: 100 }, null, ON("Click")),
+        moved: window._pageDrawActionCursor({ x: 300, y: 200 }, null, ON("Click")),
+        stayed: window._pageDrawActionCursor({ x: 300, y: 200 }, null, ON("Click")),
+        drag: window._pageDrawActionCursor({ x: 500, y: 400 }, { x: 100, y: 100 }, ON("Drag", { kind: "drag", ttl: 1500 })),
+        circle: window._pageDrawActionCursor({ x: 50, y: 50 }, { x: 10, y: 10 }, { labels: false }),
+        chip: window._pageDrawActionCursor(null, null, { labels: true, label: "Scroll", kind: "chip", ttl: 1200 }),
+      };
+      check("it returns the glide time: none for a first or unmoved cursor, 260 ms moving, 420 ms for a drag, 240 ms for the circle",
+        glides.first === 0 && glides.moved === 260 && glides.stayed === 0 && glides.drag === 420 && glides.circle === 240 && glides.chip === 0,
+        JSON.stringify(glides));
       window.__autodomClearActionCursor();
       draw({ x: 100, y: 100 }, null, ON("Click", { ttl: 500 }));
       await sleep(900);

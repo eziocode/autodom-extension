@@ -751,3 +751,129 @@ test("the names never reach the tool result (only the on-page label)", async () 
   const h = await hv.tool("hover", { selector: "#a", trusted: true, ...HOVER });
   assert.equal(JSON.stringify(h.result).includes("SENSITIVE NAME"), false);
 });
+
+// ── a hidden or covered window ──────────────────────────────────────────
+// Chrome holds a real press back until the page is visible again, so a real
+// drag stalls. Probed live: trusted click, trusted hover and synthetic HTML5
+// events all work in a hidden window; the real press with drag interception on
+// does not.
+
+const hiddenScripts = (over = {}) =>
+  scripted({
+    _pageDragResolve: ([s]) =>
+      s.side === "source" ? resolved(500, 300, { pageVisible: false, ...(over.draggable && { draggable: true }) }) : resolved(500, 100, { pageVisible: false }),
+    ...(over.scripts || {}),
+  });
+const stallsOnPress = () => ({
+  "Input.dispatchMouseEvent": (p) => (p.type === "mousePressed" ? new Promise(() => {}) : {}),
+});
+
+test("hidden: a draggable source is dragged with synthetic HTML5 events, with no real input at all", async () => {
+  const sw = await ready({ scripts: hiddenScripts({ draggable: true }) });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: "li", targetSelector: "ul", ...FAST });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.equal(result.path, "html5-synthetic");
+  assert.ok(result.warnings.includes("window_hidden"));
+  assert.equal(result.tabVisible, false);
+  assert.equal(inputs(sw).length, 0, "nothing sent that a hidden window would hold back");
+  assert.ok(sw.calls.some((c) => c.name === "_pageDragHtml5"));
+});
+
+test("hidden: any other source gets a real pointer without drag interception, with focus emulated", async () => {
+  const sw = await ready({ scripts: hiddenScripts() });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".handle", deltaY: -80, ...FAST });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.equal(result.path, "cdp-mouse");
+  assert.ok(result.warnings.includes("window_hidden"));
+  assert.equal(sw.cdp.some((c) => c.method === "Input.setInterceptDrags"), false, "interception stays off: it is what a hidden window holds back");
+  const focus = sw.cdp.filter((c) => c.method === "Emulation.setFocusEmulationEnabled").map((c) => c.params.enabled);
+  assert.deepEqual(focus, [true, false], "focus emulated for the gesture only");
+});
+
+test("hidden: a real press that stalls is redone with synthetic mouse events, and the button is released", async () => {
+  const sw = await ready({ scripts: hiddenScripts({ scripts: { _pageDragSynth: () => ({ ok: true, moves: 8 }) } }), cdp: stallsOnPress() });
+  const t0 = Date.now();
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".handle", deltaY: -80, ...FAST });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.equal(result.path, "synthetic-mouse");
+  assert.ok(result.warnings.includes("real_input_stalled"));
+  const synth = sw.calls.find((c) => c.name === "_pageDragSynth");
+  assert.ok(synth, "synthetic events were used");
+  assert.deepEqual(plain(synth.args[0]).from, { x: 500, y: 300 });
+  assert.deepEqual(plain(synth.args[0]).to, { x: 500, y: 220 });
+  assert.equal(synth.args[0].onlyIfUntouched, true, "never a second press after one that got through");
+  assert.equal(mouse(sw).at(-1).type, "mouseReleased", "the stalled press is undone");
+  assert.ok(Date.now() - t0 < 12000);
+});
+
+test("hidden: the next drag in that tab goes straight to synthetic events, not through another stall", async () => {
+  const sw = await ready({ scripts: hiddenScripts({ scripts: { _pageDragSynth: () => ({ ok: true, moves: 8 }) } }), cdp: stallsOnPress() });
+  await sw.tool("drag_and_drop", { sourceSelector: ".handle", deltaY: -80, ...FAST });
+  sw.cdp.length = 0;
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".handle", deltaY: -40, ...FAST });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.equal(result.path, "synthetic-mouse");
+  assert.equal(inputs(sw).length, 0, "no real input tried");
+});
+
+test("hidden: once the same tab is visible again the real pointer is back, interception included", async () => {
+  let hidden = true;
+  const sw = await ready({
+    scripts: hiddenScripts({
+      scripts: {
+        _pageDragSynth: () => ({ ok: true, moves: 8 }),
+        _pageDragResolve: ([s]) => (s.side === "source" ? resolved(500, 300, { pageVisible: !hidden }) : resolved(500, 100)),
+      },
+    }),
+    cdp: { "Input.dispatchMouseEvent": (p) => (hidden && p.type === "mousePressed" ? new Promise(() => {}) : {}) },
+  });
+  const first = (await sw.tool("drag_and_drop", { sourceSelector: ".handle", deltaY: -80, ...FAST })).result;
+  assert.equal(first.path, "synthetic-mouse");
+  assert.equal(sw.run("_hiddenInputStall.has(1)"), true, "remembered while hidden");
+  hidden = false;
+  sw.cdp.length = 0;
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".handle", deltaY: -80, ...FAST });
+  assert.equal(result.path, "cdp-mouse", "a visible page is never sent down the hidden path");
+  assert.equal(result.warnings, undefined);
+  assert.ok(sw.cdp.some((c) => c.method === "Input.setInterceptDrags"), "interception is back on");
+  assert.equal(sw.run("_hiddenInputStall.has(1)"), false, "forgotten once seen visible");
+});
+
+test("hidden: mode mouse does not fall back to synthetic events, and says what to do", async () => {
+  const sw = await ready({ scripts: hiddenScripts(), cdp: stallsOnPress() });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".handle", deltaY: -80, mode: "mouse", ...FAST });
+  assert.match(result.error, /^DRAG_STUCK/);
+  assert.match(result.hint, /hidden or covered/);
+  assert.equal(result.tabVisible, false);
+  assert.equal(sw.calls.some((c) => c.name === "_pageDragSynth"), false);
+});
+
+test("hidden: a page that already saw a real press is not given a second one", async () => {
+  const sw = await ready({
+    scripts: hiddenScripts({ scripts: { _pageDragSynth: () => ({ ok: false, skipped: true, error: "the page already saw a real press" }) } }),
+    cdp: stallsOnPress(),
+  });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".handle", deltaY: -80, ...FAST });
+  assert.match(result.error, /^DRAG_STUCK/, "the original error stands");
+});
+
+test("a stall on a visible page is not hidden: no synthetic fallback, the error stands", async () => {
+  const sw = await ready({ scripts: scripted({ _pageDragSynth: () => ({ ok: true }) }), cdp: stallsOnPress() });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".handle", deltaY: -80, ...FAST });
+  assert.match(result.error, /^DRAG_STUCK/);
+  assert.equal(sw.calls.some((c) => c.name === "_pageDragSynth"), false, "an alert() or a native drag is not a hidden window");
+});
+
+test("hidden: when the synthetic drag changed nothing, it says why instead of guessing", async () => {
+  const sw = await ready({
+    scripts: hiddenScripts({
+      scripts: { _pageDragSynth: () => ({ ok: true, moves: 8 }), _pageDragCollect: () => collected({ moved: { dx: 0, dy: 0 }, events: { pointerdown: 1, mousedown: 1, mousemove: 8, mouseup: 1, dragstart: 0, drop: 0, selectstart: 0 } }) },
+    }),
+    cdp: stallsOnPress(),
+  });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".handle", deltaY: -80, ...FAST });
+  assert.equal(result.success, true);
+  assert.equal(result.effect, false);
+  assert.match(result.hint, /hidden or covered/);
+  assert.match(result.hint, /pointer capture/);
+});

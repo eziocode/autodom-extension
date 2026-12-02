@@ -2,7 +2,7 @@
 <!--
   Real-DOM checks for the page functions behind drag_and_drop
   (extension/background/service-worker.js: _pageDragResolve, _pageDragArm,
-  _pageDragCollect, _pageDragHtml5). The service-worker tests script these
+  _pageDragCollect, _pageDragHtml5, _pageDragSynth). The service-worker tests script these
   functions; this page runs the real ones against popup-drag.html.
 
   Serve the repo root and open this file (the pane's fixtures server does):
@@ -45,7 +45,7 @@
         }
         return swSrc.slice(start, i + 1);
       };
-      w.eval(["_pageDragResolve", "_pageDragArm", "_pageDragCollect", "_pageDragHtml5", "_pageHoverReport"].map(grab).join("\n"));
+      w.eval(["_pageDragResolve", "_pageDragArm", "_pageDragCollect", "_pageDragHtml5", "_pageDragSynth", "_pageHoverReport"].map(grab).join("\n"));
       const resolve = (spec) => w._pageDragResolve({ side: "source", ...spec });
       const state = () => w.__state();
 
@@ -219,6 +219,67 @@
       c = w._pageDragCollect({});
       check("the synthetic HTML5 path reorders the sortable list", h.ok && state().order === "BACD", { h, st: state() });
       check("and the page saw dragstart and drop", c.events.dragstart === 1 && c.events.drop === 1, c);
+
+      // ── a hidden window: the page says so, and a drag is synthetic mouse events ──
+      d.body.insertAdjacentHTML("beforeend", '<ul id="dz"><li draggable="true"><b id="inb">inner</b></li></ul>');
+      r = resolve({ selector: "#inb" });
+      check("an element inside a draggable one counts as draggable", r.ok && r.draggable === true, r);
+      d.getElementById("dz").remove();
+      d.getElementById("open").click();
+      d.getAnimations().forEach((a) => a.finish());
+      await sleep(30);
+      r = resolve({ selector: "#dlg-title" });
+      check("resolve says whether the page is visible", r.ok && typeof r.pageVisible === "boolean" && r.pageVisible === (d.visibilityState !== "hidden"), r);
+      const p0 = r.point;
+      const dlg0 = state().dialog;
+      w._pageDragArm({ selectText: false });
+      const t0 = performance.now();
+      const sr = w._pageDragSynth({ from: p0, to: { x: p0.x + 40, y: p0.y - 60 }, onlyIfUntouched: true });
+      const dt = performance.now() - t0;
+      c = w._pageDragCollect({});
+      const dlg1 = state().dialog;
+      check("synthetic mouse moves a popup by the offset", sr.ok && Math.abs(dlg1.left - dlg0.left - 40) <= 1 && Math.abs(dlg1.top - dlg0.top + 60) <= 1, { sr, dlg0, dlg1 });
+      check("the page saw one press, many moves and one release, none of it trusted", c.events.pointerdown === 1 && c.events.mousedown === 1 && c.events.mousemove >= 8 && c.events.mouseup === 1 && c.grabbed.trusted === false, c);
+      check("it is dispatched in one go, with no timers (a hidden page's timers wait a second apiece)", dt < 150, dt);
+      check("it reports how far the source moved", c.moved && Math.abs(c.moved.dx - 40) <= 1 && Math.abs(c.moved.dy + 60) <= 1, c);
+      check("text selection stays blocked during it", c.selection.after === 0 && state().selection === 0, c);
+
+      // waypoints, and modifiers on every event
+      const seen = [];
+      const watch = (e) => seen.push({ x: e.clientX, y: e.clientY, shift: e.shiftKey, buttons: e.buttons, type: e.type });
+      d.addEventListener("mousemove", watch, true);
+      d.addEventListener("mouseup", watch, true);
+      const q0 = resolve({ selector: "#dlg-title" }).point;
+      w._pageDragArm({ selectText: false });
+      w._pageDragSynth({ from: q0, to: { x: q0.x, y: q0.y + 10 }, via: [{ x: q0.x + 120, y: q0.y }], modifiers: ["shift"] });
+      w._pageDragCollect({});
+      d.removeEventListener("mousemove", watch, true);
+      d.removeEventListener("mouseup", watch, true);
+      const moves = seen.filter((e) => e.type === "mousemove" && e.buttons === 1);
+      check("the path goes through the waypoint", moves.some((e) => Math.abs(e.x - (q0.x + 120)) < 4), moves.map((e) => Math.round(e.x)));
+      check("and ends where it was told to", (() => { const last = moves[moves.length - 1]; return Math.abs(last.x - q0.x) < 1 && Math.abs(last.y - (q0.y + 10)) < 1; })(), moves[moves.length - 1]);
+      check("shift is held on every event", moves.length > 0 && moves.every((e) => e.shift === true), moves[0]);
+      check("the button is down for every move and up for the release", moves.every((e) => e.buttons === 1) && seen.filter((e) => e.type === "mouseup").every((e) => e.buttons === 0));
+
+      // a real press that did get through is never followed by a second
+      // (this press comes before the gesture is armed, so it is not counted)
+      d.getElementById("dlg-title").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientX: 1, clientY: 1, buttons: 1 }));
+      w._pageDragArm({});
+      const fresh = w._pageDragSynth({ from: q0, to: q0, onlyIfUntouched: true });
+      check("a fresh gesture goes ahead", fresh.ok === true, fresh);
+      d.getElementById("dlg-title").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientX: 1, clientY: 1, buttons: 1 }));
+      const refused = w._pageDragSynth({ from: q0, to: q0, onlyIfUntouched: true });
+      check("a page that already saw a real press is not given a second one", refused.ok === false && refused.skipped === true, refused);
+      d.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      w._pageDragCollect({});
+
+      // an HTML5 source is a different path; a pointer-capture slider is the known limit of this one
+      const tq = d.getElementById("thumb").getBoundingClientRect();
+      w._pageDragArm({});
+      w._pageDragSynth({ from: { x: tq.x + tq.width / 2, y: tq.y + tq.height / 2 }, to: { x: tq.x + 80, y: tq.y + tq.height / 2 } });
+      w._pageDragCollect({});
+      check("known limit: a slider that needs real pointer capture does not follow synthetic events", state().slider === 0, state());
+      check("no source: a clear error, not a throw", (() => { const x = w._pageDragSynth({ from: { x: -50, y: -50 }, to: { x: 1, y: 1 } }); return x.ok === false && /No element/.test(x.error); })());
     } catch (err) {
       check("harness ran to the end", false, String(err && err.stack || err));
     }

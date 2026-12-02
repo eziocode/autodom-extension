@@ -7546,6 +7546,7 @@ async function _withActionChip(tool, ctx, pending) {
 // geometry click_at_coordinates {from:"screenshot"} depends on and the "last"
 // baseline diff:true compares against, and its fallback activates the tab.
 const STEP_BARRIER_MS = 500;
+const STEP_GLIDE_MAX_MS = 500; // the longest glide a frame waits for (the cursor's is 420 ms)
 const STEP_CDP_TIMEOUT_MS = 1500;
 const STEP_BUFFER_LIMIT = 2 * 1024 * 1024; // do not pile frames onto a slow socket
 const STEP_SEQ_KEY = "autodom.steps.seq";
@@ -7589,11 +7590,19 @@ function _stepWanted(tool, ctx) {
   return ST.shouldCapture(tool, ctx, _featureFlags, OBSERVED_TOOLS.has(tool));
 }
 
+// How much of the action cursor's glide is left on a tab (0 when it has landed).
+function _cursorGlideLeft(tabId) {
+  const left = (_cursorSettleAt.get(tabId) || 0) - Date.now();
+  return left > 0 ? Math.min(left, STEP_GLIDE_MAX_MS) : 0;
+}
+
 async function _stepBarrier(tabId) {
   const pending = tabId != null ? _stepPending.get(tabId) : null;
   if (!pending) return;
   let timer;
-  await Promise.race([pending, new Promise((resolve) => { timer = setTimeout(resolve, STEP_BARRIER_MS); })]);
+  // A frame held back for the cursor's glide is still on time: allow for it.
+  const cap = STEP_BARRIER_MS + _cursorGlideLeft(tabId);
+  await Promise.race([pending, new Promise((resolve) => { timer = setTimeout(resolve, cap); })]);
   clearTimeout(timer);
 }
 
@@ -7662,6 +7671,13 @@ async function _stepCapture(tabId, clientId, tool, params, result, n) {
     _holdDebugger(tab.id, owner);
     if (!_stepTabs.has(clientId)) _stepTabs.set(clientId, new Set());
     _stepTabs.get(clientId).add(tab.id);
+  }
+  // The cursor glides to its target for a few hundred ms after the action;
+  // a frame taken now would show the arrow somewhere along the way.
+  const glide = _cursorGlideLeft(tab.id);
+  if (glide > 0) {
+    await new Promise((resolve) => setTimeout(resolve, glide));
+    if (!alive()) return;
   }
   const snap = await _stepSnap(tab.id, { width: flags.stepCaptureWidth, quality: flags.stepCaptureQuality });
   if (!snap) {
@@ -8023,7 +8039,15 @@ async function executeInFrames(tabId, func, args = [], frameIds = null, world = 
 // Action results carry a viewport point or DOMRect measured in the document
 // that dispatched the input. Address that same document even after a navigation.
 const _cursorDocumentByTab = new Map();
-chrome.tabs.onRemoved.addListener((tabId) => _cursorDocumentByTab.delete(tabId));
+// tabId → when the action cursor there lands on its target (ms since epoch).
+// Step snapshots wait for it so the arrow is in the frame where the action
+// happened, not somewhere along its glide.
+const _cursorSettleAt = new Map();
+const CURSOR_SETTLE_PAD_MS = 40; // a paint after the animation ends
+chrome.tabs.onRemoved.addListener((tabId) => {
+  _cursorDocumentByTab.delete(tabId);
+  _cursorSettleAt.delete(tabId);
+});
 
 // The on-page cursor. `info` (from _cursorInfo) says what the action was:
 // { labels, label, kind, ttl }. With labels off this is the original small
@@ -8038,7 +8062,8 @@ function _pageDrawActionCursor(point, from, info) {
   if (old) old.remove();
   const labels = !!(info && info.labels);
   // Nobody is looking at a tab the browser is hiding.
-  if (labels && document.visibilityState === "hidden") return;
+  if (labels && document.visibilityState === "hidden") return 0;
+  let glide = 0; // how long the cursor takes to reach the point; the caller waits that long before a frame
   const ttl = Math.max(500, Math.min(10000, Number(info && info.ttl) || (labels ? 1200 : 750)));
   const motionAllowed = !matchMedia("(prefers-reduced-motion: reduce)").matches;
   const marker = document.createElement("div");
@@ -8149,15 +8174,17 @@ function _pageDrawActionCursor(point, from, info) {
         { transform: `translate(${from.x - point.x}px,${from.y - point.y}px)` },
         { transform: "translate(0,0)" },
       ], { duration: 240, easing: "ease-out" });
+      glide = 240;
     }
   } else if (marker._group && point) {
     // Glide from where the cursor last was (or the drag's source) to here.
     const origin = from || (prev && Date.now() - prev.t < 4000 ? prev : null);
     if (origin && motionAllowed && (origin.x !== point.x || origin.y !== point.y)) {
+      glide = (info && info.kind) === "drag" ? 420 : 260;
       marker._group.animate([
         { transform: `translate(${origin.x - point.x}px,${origin.y - point.y}px)` },
         { transform: "translate(0,0)" },
-      ], { duration: (info && info.kind) === "drag" ? 420 : 260, easing: "cubic-bezier(.22,.8,.3,1)" });
+      ], { duration: glide, easing: "cubic-bezier(.22,.8,.3,1)" });
     }
     const ring = marker.querySelector("[data-ring]");
     if (ring && motionAllowed && (info && info.kind) !== "hover") {
@@ -8182,6 +8209,7 @@ function _pageDrawActionCursor(point, from, info) {
   const timer = setTimeout(clear, ttl);
   chrome.runtime.onMessage.addListener(onMessage);
   window.addEventListener("pagehide", clear, { once: true });
+  return glide;
 }
 
 function _cursorCenter(rect) {
@@ -8240,10 +8268,13 @@ async function _consumeActionPointer(tabId, injection) {
       }
       _cursorDocumentByTab.set(tabId, { ...address, until: Date.now() + (info.ttl || 750) });
       // Feedback is best-effort; a just-navigated document may be gone.
-      await chrome.scripting.executeScript({
+      const drawn = await chrome.scripting.executeScript({
         target, world: "ISOLATED", func: _pageDrawActionCursor,
         args: [point, pointer.from ? _cursorCenter(pointer.from) : null, info],
-      }).catch(() => {});
+      }).catch(() => null);
+      const glide = Number(drawn?.[0]?.result);
+      if (glide > 0) _cursorSettleAt.set(tabId, Date.now() + glide + CURSOR_SETTLE_PAD_MS);
+      else _cursorSettleAt.delete(tabId);
     }
   }
   return result;
@@ -11849,7 +11880,7 @@ function _pageDragResolve(spec) {
       return { ok: false, code: "OFFSCREEN", error: `OFFSCREEN: point (${Math.round(x)}, ${Math.round(y)}) is outside the ${vp.w}x${vp.h} viewport. Scroll first.` };
     }
     const top = document.elementFromPoint(x, y);
-    return { ok: true, mode: "point", point: { x, y }, rect: null, hit: { ok: !!top && !inUi(top), ...info(top) }, viewport: vp, frameOffset, animating: false };
+    return { ok: true, mode: "point", point: { x, y }, rect: null, hit: { ok: !!top && !inUi(top), ...info(top) }, viewport: vp, pageVisible: document.visibilityState !== "hidden", frameOffset, animating: false };
   }
 
   let root = document;
@@ -11892,7 +11923,7 @@ function _pageDragResolve(spec) {
       hit: { ok: false, ...(visible ? { offscreen: !inView } : { hidden: true }) },
       matches: total > 1 ? total : undefined,
       animating: false,
-      viewport: vp,
+      viewport: vp, pageVisible: document.visibilityState !== "hidden",
       frameOffset,
     };
   };
@@ -12000,11 +12031,11 @@ function _pageDragResolve(spec) {
     ambiguous: passing.length > 1 ? passing.length : undefined,
     matches: total > 1 ? total : undefined,
     overlay: topOverlay && topOverlay.contains(el) ? { ...info(topOverlay), label: topOverlay.getAttribute("aria-label") || null } : null,
-    draggable: !!(el.draggable || el.getAttribute("draggable") === "true"),
+    draggable: !!(el.draggable || (el.closest && el.closest('[draggable="true"]'))),
     visible: true,
     inViewport: true,
     animating,
-    viewport: vp,
+    viewport: vp, pageVisible: document.visibilityState !== "hidden",
     frameOffset,
   };
 }
@@ -12109,6 +12140,89 @@ function _pageDragHtml5(spec) {
   return { ok: true };
 }
 
+// A drag as synthetic pointer and mouse events, for a page that cannot take
+// real input: while its window is hidden or covered the browser holds a real
+// press back until the page is visible again. Everything is dispatched in one
+// go with no timers (a hidden page's timers wait a second apiece): move onto
+// the source, press, a move per step with the button held, release over the
+// end. A page that checks isTrusted, or runs its drag from requestAnimationFrame
+// (it does not run while hidden), will not respond.
+function _pageDragSynth(spec) {
+  const st = globalThis.__autodomDrag;
+  // A real press that did get through must not be followed by a second one.
+  if (spec.onlyIfUntouched && st && (st.counts.mousedown || st.counts.pointerdown)) {
+    return { ok: false, skipped: true, error: "the page already saw a real press" };
+  }
+  const els = globalThis.__autodomDragEls || {};
+  const deref = (r) => (r && typeof r.deref === "function" ? r.deref() : r) || null;
+  const at = (p) => {
+    let el = document.elementFromPoint(p.x, p.y);
+    while (el && el.shadowRoot) {
+      const inner = el.shadowRoot.elementFromPoint(p.x, p.y);
+      if (!inner || inner === el) break;
+      el = inner;
+    }
+    return el;
+  };
+  const corners = [spec.from, ...(Array.isArray(spec.via) ? spec.via : []), spec.to];
+  let total = 0;
+  for (let i = 1; i < corners.length; i++) total += Math.hypot(corners[i].x - corners[i - 1].x, corners[i].y - corners[i - 1].y);
+  const n = Math.max(1, Math.floor(spec.steps || Math.min(40, Math.max(8, Math.round(total / 20)))));
+  const path = [];
+  for (let k = 1; k <= n; k++) {
+    let at_ = (total * k) / n;
+    let seg = 1;
+    for (; seg < corners.length - 1; seg++) {
+      const len = Math.hypot(corners[seg].x - corners[seg - 1].x, corners[seg].y - corners[seg - 1].y);
+      if (at_ <= len) break;
+      at_ -= len;
+    }
+    const a0 = corners[seg - 1];
+    const b0 = corners[seg];
+    const len = Math.hypot(b0.x - a0.x, b0.y - a0.y) || 1;
+    const f = Math.min(1, at_ / len);
+    path.push({ x: a0.x + (b0.x - a0.x) * f, y: a0.y + (b0.y - a0.y) * f });
+  }
+  const mods = Array.isArray(spec.modifiers) ? spec.modifiers : [];
+  const keys = { altKey: mods.includes("alt"), ctrlKey: mods.includes("ctrl"), metaKey: mods.includes("meta"), shiftKey: mods.includes("shift") };
+  const init = (p, buttons, button) => ({
+    bubbles: true, cancelable: true, composed: true, view: window,
+    clientX: p.x, clientY: p.y, screenX: p.x, screenY: p.y, button, buttons, ...keys,
+  });
+  const pointer = (type, el, p, buttons, button) => {
+    try {
+      el.dispatchEvent(new PointerEvent(type, { ...init(p, buttons, button), pointerId: 1, pointerType: "mouse", isPrimary: true, width: 1, height: 1, pressure: buttons ? 0.5 : 0 }));
+    } catch (_) {}
+  };
+  const mouse = (type, el, p, buttons, button) => {
+    try {
+      el.dispatchEvent(new MouseEvent(type, init(p, buttons, button)));
+    } catch (_) {}
+  };
+
+  const down = at(spec.from) || deref(els.source);
+  if (!down) return { ok: false, error: "No element at the source point" };
+  pointer("pointermove", down, spec.from, 0, -1);
+  mouse("mousemove", down, spec.from, 0, 0);
+  pointer("pointerdown", down, spec.from, 1, 0);
+  mouse("mousedown", down, spec.from, 1, 0);
+  // A handle that captured the pointer keeps getting the moves, as a real one would.
+  let captured = null;
+  try {
+    if (down.hasPointerCapture && down.hasPointerCapture(1)) captured = down;
+  } catch (_) {}
+  for (const p of path) {
+    const t = captured || at(p) || down;
+    pointer("pointermove", t, p, 1, -1);
+    mouse("mousemove", t, p, 1, 0);
+  }
+  const end = captured || at(spec.to) || down;
+  pointer("pointerup", end, spec.to, 0, 0);
+  mouse("mouseup", end, spec.to, 0, 0);
+  if (end === down) mouse("click", end, spec.to, 0, 0);
+  return { ok: true, moves: path.length, captured: !!captured };
+}
+
 // Call a page function in the ISOLATED world of the scoped document. Same
 // needLib handshake as _callWfPage, for functions that read the workflow lib.
 async function _callPageFn(tabId, fn, args, scope = {}) {
@@ -12177,6 +12291,11 @@ function _dragFail(res, which) {
   };
 }
 
+// Tabs whose hidden window held a real press back. Forgotten when the tab is
+// seen visible again or closed.
+const _hiddenInputStall = new Set();
+chrome.tabs.onRemoved.addListener((tabId) => _hiddenInputStall.delete(tabId));
+
 const _DRAG_USER_SELECT_CSS = "*,*::before,*::after{user-select:none!important;-webkit-user-select:none!important}";
 
 async function toolDragAndDrop(params, ctx) {
@@ -12228,6 +12347,18 @@ async function toolDragAndDrop(params, ctx) {
   if (delta && (to.x < 0 || to.y < 0 || to.x >= a.viewport.w || to.y >= a.viewport.h)) warnings.push("target_outside_viewport");
 
   let useCdp = mode !== "html5" && !IS_FIREFOX;
+  // While the tab's window is hidden or covered, Chrome holds a real press back
+  // until the page is visible again and the gesture stalls. A source the page
+  // makes draggable is dragged with synthetic HTML5 events, which work hidden;
+  // any other gets a real pointer first and, if that stalls, synthetic mouse
+  // events. The tab is remembered, so only the first drag there waits.
+  const hidden = a.pageVisible === false;
+  if (!hidden) _hiddenInputStall.delete(tab.id);
+  if (hidden && mode === "auto") {
+    warnings.push("window_hidden");
+    if (a.draggable || _hiddenInputStall.has(tab.id)) useCdp = false;
+  }
+  const synthWhenHidden = hidden && mode === "auto" && !a.draggable && _hiddenInputStall.has(tab.id);
   if (useCdp && off === null) {
     if (mode === "mouse") {
       return { error: 'FRAME_OFFSET_UNKNOWN: this frame is cross-origin, so its position in the page cannot be read and a real pointer cannot be aimed into it. Use mode:"html5" or drag in coordinates of the top page.' };
@@ -12258,7 +12389,10 @@ async function toolDragAndDrop(params, ctx) {
     stepDelayMs: num(params?.stepDelayMs, 0, 200, 8),
     dropDelayMs: num(params?.dropDelayMs, 0, 2000, 100),
     modifiers: params?.modifiers,
-    emulateFocus: tab.active === false,
+    emulateFocus: tab.active === false || hidden,
+    // A source nothing can natively drag starts no browser drag, so nothing needs
+    // intercepting; with interception on, a hidden window holds the press back.
+    ...(hidden && { interceptDrags: !!a.draggable, commandTimeoutMs: 1500 }),
   };
 
   // Suppress text selection for the gesture: a miss must never select the
@@ -12298,7 +12432,34 @@ async function toolDragAndDrop(params, ctx) {
         if (gesture.intercepted) path = "cdp-html5";
       } catch (err) {
         gestureError = err;
+        if (err.code === "DRAG_STUCK" && hidden) {
+          _hiddenInputStall.add(tab.id);
+          if (mode === "auto") {
+            // Nothing real reached the page (the press was held back): do the same
+            // drag with synthetic events instead. onlyIfUntouched refuses if it did.
+            const r = await executeInTab(
+              tab.id, _pageDragSynth,
+              [{ from, to, via, steps: spec.steps, modifiers: spec.modifiers, onlyIfUntouched: true }],
+              "ISOLATED", scope.frameId, scope.documentId,
+            );
+            if (r?.ok) {
+              gestureError = null;
+              path = "synthetic-mouse";
+              warnings.push("real_input_stalled");
+            }
+          } else {
+            err.hint = 'The tab\'s window is hidden or covered, so Chrome holds real input back. Use mode:"auto" (synthetic events), or bring the window forward.';
+          }
+        }
       }
+    } else if (synthWhenHidden) {
+      const r = await executeInTab(
+        tab.id, _pageDragSynth,
+        [{ from, to, via, steps: spec.steps, modifiers: spec.modifiers }],
+        "ISOLATED", scope.frameId, scope.documentId,
+      );
+      path = "synthetic-mouse";
+      if (!r?.ok) gestureError = new Error(r?.error || "synthetic drag failed");
     } else {
       const r = await executeInTab(tab.id, _pageDragHtml5, [{ from, to }], "ISOLATED", scope.frameId, scope.documentId);
       if (!r?.ok) gestureError = new Error(r?.error || "synthetic drag failed");
@@ -12321,6 +12482,8 @@ async function toolDragAndDrop(params, ctx) {
     return {
       error: `${gestureError.code || "DRAG_FAILED"}: ${gestureError.message}`,
       path, from, to,
+      ...(gestureError.hint && { hint: gestureError.hint }),
+      ...(hidden && { tabVisible: false }),
       ...(post?.events && { events: post.events }),
     };
   }
@@ -12348,11 +12511,13 @@ async function toolDragAndDrop(params, ctx) {
     events: { down: events.mousedown || 0, move: events.mousemove || 0, up: events.mouseup || 0, dragstart: events.dragstart || 0, drop: events.drop || 0 },
     effect,
     selection: { ...post?.selection, suppressed: blockSelection },
-    tabVisible: tab.active !== false,
+    tabVisible: !hidden && tab.active !== false,
     ...(warnings.length && { warnings }),
   };
   if (!effect) {
-    out.hint = a.draggable && !events.dragstart && path !== "html5-synthetic"
+    out.hint = path === "synthetic-mouse"
+      ? "The tab's window is hidden or covered, so the drag was done with synthetic mouse events and nothing visibly changed. A page that needs real input (pointer capture, isTrusted checks) needs its window visible."
+      : a.draggable && !events.dragstart && path !== "html5-synthetic"
       ? 'The pointer gesture was delivered but nothing moved. The source is draggable="true"; retry with mode:"html5".'
       : "The pointer gesture was delivered but nothing visibly changed. Check the target (take_snapshot), pass via waypoints, or move by deltaX/deltaY.";
     if (params?.requireEffect) return { error: "NO_EFFECT: " + out.hint, ...out, success: false };

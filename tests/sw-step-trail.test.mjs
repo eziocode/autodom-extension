@@ -195,6 +195,75 @@ test("a capture that hangs delays the next action by the barrier at most", async
   assert.ok(waited < 1400, `but not for the whole CDP timeout (${waited}ms)`);
 });
 
+// ── the action cursor's glide ───────────────────────────────────────────
+// The arrow glides to its target for a few hundred ms after an action. A frame
+// taken at once shows it partway along, so the capture waits for it to land.
+
+// A fresh object each time: the cursor code takes `_autodomPointer` off the result it draws from.
+const pointer = () => ({ ok: true, _autodomPointer: { x: 10, y: 20, width: 0, height: 0, action: "click" } });
+
+test("the frame waits for the cursor to land, so the arrow is on the target in it", async () => {
+  const at = {};
+  const sw = await ready({
+    cdp: cdpPage({ "Page.captureScreenshot": () => ((at.shot = Date.now()), { data: JPEG_B64 }) }),
+    scripts: { _pageWfRunAction: pointer, _pageDrawActionCursor: () => ((at.drawn = Date.now()), 300) },
+  });
+  await on(sw);
+  const { result } = await sw.tool("click", CLICK);
+  assert.equal(result.step, 1);
+  assert.ok(await waitFor(() => frames(sw)[0]), "the frame still arrives");
+  assert.ok(at.drawn, "the cursor was drawn");
+  assert.ok(at.shot - at.drawn >= 280, `the shot came after the glide (${at.shot - at.drawn}ms after the draw)`);
+  assert.ok(at.shot - at.drawn < 900, `and not much later (${at.shot - at.drawn}ms)`);
+});
+
+test("no glide, no wait: a cursor that did not move leaves the frame as quick as before", async () => {
+  const at = {};
+  const sw = await ready({
+    cdp: cdpPage({ "Page.captureScreenshot": () => ((at.shot = Date.now()), { data: JPEG_B64 }) }),
+    scripts: { _pageWfRunAction: pointer, _pageDrawActionCursor: () => ((at.drawn = Date.now()), 0) },
+  });
+  await on(sw);
+  await sw.tool("click", CLICK);
+  assert.ok(await waitFor(() => frames(sw)[0]));
+  assert.ok(at.shot - at.drawn < 200, `${at.shot - at.drawn}ms`);
+});
+
+test("a hidden tab or an old page that returns nothing from the draw does not delay the frame", async () => {
+  const at = {};
+  const sw = await ready({
+    cdp: cdpPage({ "Page.captureScreenshot": () => ((at.shot = Date.now()), { data: JPEG_B64 }) }),
+    scripts: { _pageWfRunAction: pointer, _pageDrawActionCursor: () => ((at.drawn = Date.now()), undefined) },
+  });
+  await on(sw);
+  await sw.tool("click", CLICK);
+  assert.ok(await waitFor(() => frames(sw)[0]));
+  assert.ok(at.shot - at.drawn < 200, `${at.shot - at.drawn}ms`);
+});
+
+test("the next action still waits for a frame that was held back for the glide", async () => {
+  let sw;
+  sw = await ready({
+    cdp: cdpPage({
+      "Page.captureScreenshot": async () => {
+        await new Promise((r) => setTimeout(r, 150));
+        sw.order.push("capture-finished");
+        return { data: JPEG_B64 };
+      },
+    }),
+    // glide 420 ms + capture 150 ms is longer than the 500 ms barrier on its own
+    scripts: { _pageWfRunAction: pointer, _pageDrawActionCursor: () => 420 },
+  });
+  await on(sw);
+  await sw.tool("click", CLICK);
+  sw.order.length = 0;
+  await sw.tool("click", CLICK);
+  const finished = sw.order.indexOf("capture-finished");
+  const secondAction = sw.order.indexOf("script:_pageWfRunAction");
+  assert.ok(finished >= 0 && secondAction >= 0, sw.order.join(","));
+  assert.ok(finished < secondAction, `the frame was taken before the next action ran: ${sw.order.join(",")}`);
+});
+
 test("capture does not touch the screenshot geometry or the diff baseline take_screenshot owns", async () => {
   const sw = await ready({ cdp: cdpPage() });
   await on(sw);
