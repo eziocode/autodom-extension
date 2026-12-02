@@ -4,6 +4,31 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## Unreleased
+
+### Fixed
+- **`drag_and_drop` no longer fails on a visible tab whose page is not
+  focused, and moves pointer-capture sliders.** Found by testing 8.2.2 on a
+  visible Ulaa window with another app in front: every sortable-list drag
+  delivered its press and moves but the browser never started the drag
+  (`dragstart: 0`), because a page without focus does not start a native drag,
+  and the slider thumb got one `pointermove` and then nothing, because drag
+  interception was on for a source that cannot be dragged natively. The page
+  is now told it has focus for the length of the gesture when it does not
+  (the resolver reports `pageFocused`), and drag interception is on only for a
+  source the browser can drag natively (`draggable="true"`, links, images,
+  and anything inside them), also for a raw x/y.
+- **A drag no longer fails about half the time when it starts a second or so
+  after the previous action.** The action cursor from that action is removed by
+  a timer; removed in the middle of a drag, the browser sends a hover move with
+  no button down, which dropped a slider thumb's pointer capture (`pointerdown`,
+  a capture that never took, moves going to the track). Arming a drag now takes
+  down any cursor overlay still up and gives the browser 150 ms to settle before
+  the press. Seen as 5 of 8 slider drags failing a second after a click, and 0
+  of 6 failing when left alone.
+
+---
+
 ## 8.2.2
 
 ### Added
