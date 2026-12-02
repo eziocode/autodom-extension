@@ -4,7 +4,7 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
-## Unreleased
+## 8.3.0
 
 ### Added
 - **`get_dom_details`**: structured evidence about a page region in one
