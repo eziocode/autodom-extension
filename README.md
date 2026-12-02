@@ -269,10 +269,15 @@ drag_and_drop { sourceX: 300, sourceY: 220, via: [{x: 500, y: 220}], targetX: 50
   elements wherever they are (they need not be visible or on screen); `auto`
   (the default) uses them when the debugger cannot attach (DevTools open on
   the tab).
-- Only a source the browser can drag natively (`draggable="true"`, links,
-  images) has its native drag intercepted. For anything else interception only
-  gets in the way, so it stays off: a pointer-capture slider receives every
-  move, and a hidden window does not hold the press back. A page that does not
+- A source the browser can drag natively (`draggable="true"`, links, images),
+  the list around one, and a container whose class says it is sortable
+  (`sortable`, `draggable`, `dnd`, `kanban`, ...) have their native drag
+  intercepted. For anything else interception only gets in the way, so it stays
+  off: a pointer-capture slider receives every move, and a hidden window does
+  not hold the press back (hidden, only the source itself counts). A page that
+  makes items draggable only when they are pressed (SortableJS) shows no sign
+  before the press; if such a drag changes nothing the hint says to retry with
+  `interceptDrags: true`, and `interceptDrags: false` forces it off. A page that does not
   have focus (another app in front, even with the window visible) is told it
   does for the length of the gesture, because a native drag does not start
   without it. Any action cursor still up from the previous action is taken
@@ -301,7 +306,13 @@ drag_and_drop { sourceX: 300, sourceY: 220, via: [{x: 500, y: 220}], targetX: 50
 (`trusted: true` forces it, `false` forces synthetic events): real `:hover`,
 `mouseenter`/`mouseleave`, hover-intent menus. A covered target is an error
 instead of a hover on the overlay, and the result says whether the element is
-now `:hover`. `get_bounding_box` takes a selector or `@eN` ref, waits for an
+now `:hover`. A hover aims again after its approach move, because leaving the
+element hovered before can move the target (a menu closes and what sat below it
+moves up), and if the page says the element is still not `:hover` it moves the
+pointer once more (`attempts: 2`). On a visible window the user's own mouse can
+send a real move a few milliseconds after ours; if that wins both tries the
+result says `hovered: false` with a hint rather than claiming success.
+`get_bounding_box` takes a selector or `@eN` ref, waits for an
 animating element to settle, and reports `center`, `pageRect`, `visible`,
 `inViewport` and whether something covers it. Both keep the first visible match
 when several elements match (an open popup's own match wins), and say how many
@@ -330,8 +341,11 @@ It never returns what was typed: a field reports only that it holds a value, an
 editable element reports no content. Secret-looking URL parameters (`token`,
 `session`, `key`, ...) and `data-*` attributes are redacted, `javascript:` links
 report no code, and AutoDOM's own overlay is left out. `depth`, `maxNodes`,
-`maxLinks`, `links`, `related` and `includeHidden` bound and shape the answer;
-what was left out is counted under `truncated`.
+`maxLinks`, `links`, `related` and `includeHidden` bound and shape the answer.
+The walk stops at `maxNodes` (`truncated.nodes: true`) and counts the links left
+out (`truncated.links`). Redaction covers query parameters, URL fragments (an
+OAuth `#access_token=...` callback) and opaque path segments (a `/reset/<token>`
+link); UUIDs in a path are kept, as ids.
 
 ### Action cursor
 

@@ -4,6 +4,48 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## Unreleased
+
+### Fixed
+- **Drag interception is back on for items in a draggable list or a
+  sortable-looking container, and `interceptDrags` overrides it.** 8.2.3 turned
+  interception on only for a source that is `draggable` when the call resolves
+  it, which would have broken libraries such as SortableJS that set `draggable`
+  only on mousedown. A draggable item's siblings, a handle inside an item, and
+  a container whose class says `sortable`, `draggable`, `dnd` or `kanban` now
+  count; a slider thumb and a plain drag handle still do not. A drag that
+  changes nothing with interception off now says to retry with
+  `interceptDrags: true`.
+- **`get_dom_details` redacts tokens in a URL fragment and in a path.** Only
+  query parameters were redacted, and a fragment was cut to 40 characters, so
+  an OAuth `#access_token=...` callback leaked its first part into `url` and
+  link hrefs. Fragment parameters are redacted like query parameters, an
+  opaque fragment or path segment (a JWT, a 40+ character token) becomes
+  `[redacted]`, and UUIDs in a path are kept as ids.
+- **`get_dom_details` stops at its caps.** It kept walking the whole page after
+  `maxNodes` or `depth`, and style-checked every plain wrapper. It now stops at
+  `maxNodes` (`truncated.nodes` is `true` instead of a count), does not descend
+  past `depth`, and looks at a plain wrapper only for its own `hidden` or
+  `display:none`. About 100 ms for 40,000 plain elements, about 50 ms to stop
+  at 60 of 20,000 buttons.
+- **A hover no longer chases a target that is still sliding.** The re-aim after
+  the approach move waits for it to settle the way the first resolve does, and
+  keeps the settled position if it is still moving.
+- **A trusted `hover` aims again after its approach move, and tries once more
+  when the page says the element is not hovered.** Found by repeating hovers on
+  a visible tab with every mouse event the page received logged. Two causes:
+  (1) leaving the element hovered before can move the target (a menu closes and
+  what sat below it moves up), so the point resolved before the move was empty
+  space; the target is now re-resolved after the approach move. (2) About one
+  hover in eight on a visible window lost `:hover` because the user's own mouse
+  sent a real move a few milliseconds after ours (a steady stream of trusted
+  moves near the user's pointer showed in the page's log). Hover now checks
+  `:hover` and, if it is false, moves the pointer once more (`attempts: 2`);
+  if that also fails the result says `hovered: false` with a hint instead of
+  looking like success.
+
+---
+
 ## 8.3.0
 
 ### Added
