@@ -153,9 +153,15 @@ which reach the rest (`code_api` lists every tool, `run_code` calls any of them)
 | Client | Limit | Shown |
 |---|---|---|
 | Cursor | 40 tools across all servers (reported by users; not in its docs) | 30 |
-| VS Code, GitHub Copilot | 128 tools per request (documented) | 80 |
+| GitHub Copilot in VS Code | 128 tools per request (documented) | 80 |
 | Windsurf | 100 tools across servers | 60 |
 | Everything else | none known | all 136 |
+
+VS Code is recognised by the name it sends (`Visual Studio Code`); Copilot in
+JetBrains, Visual Studio or the CLI is not cut by VS Code's limit. The client is
+read from each request, so on the 2026-07-28 protocol, where every request names
+its client, two clients sharing one server each get their own list, and
+`autodom_diagnostics` reports the client that calls it.
 
 A small or local model has the same problem from the other side: the full list
 is about 27k tokens. `AUTODOM_LISTING_BUDGET=30` (or `AUTODOM_CODE_MODE=only`)
@@ -311,7 +317,10 @@ element hovered before can move the target (a menu closes and what sat below it
 moves up), and if the page says the element is still not `:hover` it moves the
 pointer once more (`attempts: 2`). On a visible window the user's own mouse can
 send a real move a few milliseconds after ours; if that wins both tries the
-result says `hovered: false` with a hint rather than claiming success.
+result says `hovered: false` and `pointerOn` (where the page's pointer is)
+rather than claiming success, so keep the mouse off the page. An element
+covered at the point is not tried twice: the result names what covers it
+(`coveredBy`).
 `get_bounding_box` takes a selector or `@eN` ref, waits for an
 animating element to settle, and reports `center`, `pageRect`, `visible`,
 `inViewport` and whether something covers it. Both keep the first visible match

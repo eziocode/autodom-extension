@@ -4,6 +4,33 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## Unreleased
+
+### Fixed
+- **A hover that misses says why, and a covered target is not tried twice.**
+  When the page did not see the element as `:hover`, `hover` always moved the
+  pointer again and blamed the user's mouse. It now checks what is at the
+  point: something covering the element ends the call with `coveredBy` and a
+  hint to clear it; a pointer the page sees elsewhere (usually the real mouse
+  over a visible window) is retried and named in `pointerOn`.
+- **A drag in an iframe takes down the cursor left in the page.** The previous
+  action's cursor was cleared before a drag only in the drag's own frame, so a
+  click in the page followed by a drag in an iframe left the page's cursor to
+  be removed by its timer mid-gesture. It is now cleared in whatever frame it
+  is in, and the press waits for the browser to settle as before.
+- **`autodom_diagnostics` reports the client that calls it.** It showed
+  whichever client last listed tools in the process, so with two clients on
+  one server (the chat endpoint, the HTTP transport, or the 2026-07-28 protocol
+  on stdio) one saw the other's name and list. The client is now read from each
+  request. On the 2026-07-28 protocol over stdio this also gives Cursor, VS
+  Code and Windsurf their cut list, which they did not get before.
+- **Only VS Code is cut to VS Code's 128-tool limit.** Any client with
+  "copilot" in its name got the 80-tool list, including Copilot in JetBrains,
+  Visual Studio and the CLI. A name that also says JetBrains or IntelliJ now
+  gets the JetBrains profile, and other Copilot hosts the full list.
+
+---
+
 ## 8.3.1
 
 ### Fixed
