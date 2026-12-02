@@ -28,6 +28,12 @@ test("clients are recognised by what they call themselves, in any case", () => {
   assert.equal(id("Cursor"), "cursor");
   assert.equal(id("Visual Studio Code"), "copilot");
   assert.equal(id("vscode"), "copilot");
+  assert.equal(id("Visual Studio Code - Insiders"), "copilot");
+  // The 128-tool cut is VS Code's: Copilot hosted anywhere else is not cut by it.
+  assert.equal(id("GitHub Copilot"), "unknown");
+  assert.equal(id("github-copilot-cli"), "unknown");
+  assert.equal(id("Visual Studio"), "unknown");
+  assert.equal(id("copilot-intellij"), "jetbrains");
   assert.equal(id("windsurf-client"), "windsurf");
   assert.equal(id("claude-code"), "claude-code");
   assert.equal(id("Claude Code"), "claude-code");

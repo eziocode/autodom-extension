@@ -49,8 +49,13 @@ export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
       waiting.set(id, (m) => (clearTimeout(t), res(m)));
       child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
     });
-  const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: opts.clientInfo === undefined ? { name: "undo-e2e", version: "1" } : opts.clientInfo });
-  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+  // initialize:false skips the handshake, for 2026-07-28 requests that carry
+  // their own client identity in _meta (send those with `rpc`).
+  let init = { result: {} };
+  if (opts.initialize !== false) {
+    init = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: opts.clientInfo === undefined ? { name: "undo-e2e", version: "1" } : opts.clientInfo });
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+  }
 
   // The fake extension.
   const frames = [];
@@ -98,6 +103,6 @@ export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
   const callRaw = async (name, args) => (await rpc("tools/call", { name, arguments: args })).result;
   // Frames the fake extension sends to the server (STEP_FRAME, STEPS_DROP, ...).
   const send = (frame) => ws.send(JSON.stringify(frame));
-  return { call, callRaw, send, ws, home, port: PORT, frames, stop, tools, listTools, instructions: init.result?.instructions || "" };
+  return { call, callRaw, rpc, send, ws, home, port: PORT, frames, stop, tools, listTools, instructions: init.result?.instructions || "" };
 }
 

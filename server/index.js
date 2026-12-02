@@ -8437,11 +8437,22 @@ function _serverInstructions(env = process.env) {
 
 // What tools/list shows depends on the client (see client-profile.js): the
 // order always, a cut only for a client with a hard limit. Built once per
-// client, since a server serves one client at a time but tests and the HTTP
-// transport serve several.
+// client kind and shared: stdio serves one client, but the stateless HTTP
+// transport and the chat endpoint build a server per request for any number
+// of clients. Who is asking is never kept process-wide; it comes from the
+// server instance answering the request (see the clientInfo in the request
+// context below).
 const _listingCache = new Map();
-let _lastListing = null;
-let _lastClientInfo;
+
+// Who sent a request. On the 2026-07-28 protocol every request names its
+// client in the envelope (stdio does not copy it onto the server; HTTP does);
+// on the 2025 protocol the handshake names it once per connection.
+const CLIENT_INFO_META_KEY = "io.modelcontextprotocol/clientInfo";
+function _requestClientInfo(mcpServer, ctx, request) {
+  const named = ctx?.mcpReq?.envelope?.[CLIENT_INFO_META_KEY] ?? request?.params?._meta?.[CLIENT_INFO_META_KEY];
+  if (named && typeof named === "object") return named;
+  return mcpServer.server.getClientVersion?.();
+}
 
 function listingFor(client, env = process.env) {
   const key = `${client.id}|${env.AUTODOM_LISTING_BUDGET || ""}|${env.AUTODOM_CLIENT_PROFILE || ""}|${env.AUTODOM_CODE_MODE || ""}`;
@@ -8469,7 +8480,6 @@ function toolListFor(clientInfo) {
   const client = detectClient(clientInfo);
   const first = !_listingCache.has(`${client.id}|${process.env.AUTODOM_LISTING_BUDGET || ""}|${process.env.AUTODOM_CLIENT_PROFILE || ""}|${process.env.AUTODOM_CODE_MODE || ""}`);
   const entry = listingFor(client);
-  _lastListing = entry;
   if (first) {
     diagLog(
       `tools/list for ${client.label}${client.name ? ` (clientInfo ${client.name}${client.version ? " " + client.version : ""})` : ""}: ` +
@@ -8544,7 +8554,10 @@ function createAutoDomMcpServer() {
         // What the normalizer renamed or dropped rides along as `_argNotes`.
         const { _argNotes: argNotes, ...params } = args || {};
         const say = (result) => _withArgNotes(result, argNotes);
-        return mcpRequestContext.run({ signal: context?.mcpReq?.signal || null, tool: name, params, execute }, async () => {
+        // Read now, before any await, so a concurrent request from another
+        // client cannot change what this one reports.
+        const clientInfo = _requestClientInfo(mcpServer, context);
+        return mcpRequestContext.run({ signal: context?.mcpReq?.signal || null, tool: name, params, execute, clientInfo }, async () => {
           const resumed = await _resumeApprovedTool(name, params, context, execute);
           // A resumed run_code script can pause at its next held call.
           if (resumed !== undefined) {
@@ -8582,13 +8595,9 @@ function createAutoDomMcpServer() {
   // SDK's own tools/list handler on first call. setRequestHandler
   // overwrites freely, and the SDK's installer is idempotent, so nothing
   // clobbers this afterwards. tools/call still validates through zod.
-  mcpServer.server.setRequestHandler("tools/list", () => ({
-    tools: toolListFor(mcpServer.server.getClientVersion?.()),
+  mcpServer.server.setRequestHandler("tools/list", (request, ctx) => ({
+    tools: toolListFor(_requestClientInfo(mcpServer, ctx, request)),
   }));
-  // autodom_diagnostics should name the client even before it lists tools.
-  mcpServer.server.oninitialized = () => {
-    _lastClientInfo = mcpServer.server.getClientVersion?.();
-  };
 
   return mcpServer;
 }
@@ -10822,9 +10831,10 @@ server.addTool({
       timing: timingStats.summary({ top: 10, recent: 5 }),
       atk: { ...atkStats.summary({ top: 5 }), recall: recallStore.stats() },
       stepTrail: { ...stepTrail.usage(), root: stepTrail.root },
-      // Which client asked for tools, and what it was shown (client-profile.js).
+      // The client making this call and the list it is shown (client-profile.js):
+      // the caller's own, not whichever client last listed tools in this process.
       mcpClient: (() => {
-        const entry = _lastListing || listingFor(detectClient(_lastClientInfo));
+        const entry = listingFor(detectClient(mcpRequestContext.getStore()?.clientInfo));
         return describeListing(entry.client, entry.plan, entry.tools, entry.warnings);
       })(),
       extension: null,

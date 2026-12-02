@@ -261,6 +261,28 @@ test("autodom_diagnostics knows the client from the handshake, before it lists a
   }
 });
 
+test("autodom_diagnostics reports the client that calls it, not the last one to list tools", async () => {
+  // On the 2026-07-28 protocol every request names its client, so two clients
+  // can share one server. Diagnostics used to show whichever listed tools last.
+  const bridge = await startBridge(ok, {}, { initialize: false });
+  const meta = (name) => ({
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    "io.modelcontextprotocol/clientInfo": { name, version: "1" },
+    "io.modelcontextprotocol/clientCapabilities": {},
+  });
+  try {
+    const listed = await bridge.rpc("tools/list", { _meta: meta("cursor-vscode") });
+    assert.equal(listed.result?.tools?.length, 30, JSON.stringify(listed.error || "").slice(0, 300));
+    const r = await bridge.rpc("tools/call", { name: "autodom_diagnostics", arguments: {}, _meta: meta("Visual Studio Code") });
+    const report = JSON.parse(r.result.content.find((c) => c.type === "text").text);
+    assert.equal(report.mcpClient.client.id, "copilot");
+    assert.equal(report.mcpClient.client.name, "Visual Studio Code");
+    assert.equal(report.mcpClient.listing.listed, 80);
+  } finally {
+    await bridge.stop();
+  }
+});
+
 test("a limit the client has and the list does not respect is a warning, not silence", async () => {
   const bridge = await startBridge(ok, { AUTODOM_LISTING_BUDGET: "full" }, { clientInfo: { name: "Visual Studio Code", version: "1" } });
   try {

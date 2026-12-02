@@ -102,7 +102,10 @@ export const MIN_BUDGET = 24;
 export const CLIENT_PROFILES = [
   { id: "cursor", label: "Cursor", match: /cursor/i, toolCap: 40, budget: 30 },
   { id: "windsurf", label: "Windsurf", match: /windsurf|codeium/i, toolCap: 100, budget: 60 },
-  { id: "copilot", label: "GitHub Copilot (VS Code)", match: /visual studio code|vs ?code|copilot/i, toolCap: 128, budget: 80 },
+  // The 128-tool limit is VS Code's, so only VS Code is matched (it sends
+  // "Visual Studio Code"): Copilot in JetBrains, Visual Studio, Xcode or the
+  // CLI has other limits, and a bare "copilot" says nothing about the host.
+  { id: "copilot", label: "GitHub Copilot (VS Code)", match: /visual studio code|\bvs ?code\b/i, toolCap: 128, budget: 80 },
   { id: "claude-code", label: "Claude Code", match: /claude[-_ ]?code/i },
   { id: "claude", label: "Claude", match: /claude/i },
   { id: "codex", label: "Codex", match: /codex/i },

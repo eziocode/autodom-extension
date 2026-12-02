@@ -45,7 +45,9 @@ export const RESULT_TYPES = {
     ${PAGE_CHANGES_FIELD}; ${SNAPSHOT_FIELD}; [k: string]: any }`,
   hover: `{ success: true; path?: "cdp-mouse"; trusted?: true; tag?: string; id?: string;
     /** Is the target :hover now. Only with a real pointer. */ hovered?: boolean; point?: { x: number; y: number };
-    hit?: Record<string, any>; warnings?: string[]; ${PAGE_CHANGES_FIELD}; ${SNAPSHOT_FIELD}; [k: string]: any }`,
+    /** When not hovered: what covers the target at the point (no retry was made). */ coveredBy?: { tag: string; id?: string };
+    /** When not hovered: where the page's pointer is instead (usually the real mouse). */ pointerOn?: { tag: string; id?: string };
+    attempts?: number; hint?: string; hit?: Record<string, any>; warnings?: string[]; ${PAGE_CHANGES_FIELD}; ${SNAPSHOT_FIELD}; [k: string]: any }`,
   get_dom_details: `{ success: true; url: string; title: string;
     root: { tag: string; id?: string; cls?: string; role?: string; name?: string; text?: string; state?: Record<string, any>; attrs?: Record<string, string>;
       visible: boolean; rect: { x: number; y: number; width: number; height: number } };

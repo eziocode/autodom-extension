@@ -210,6 +210,27 @@
       const hr = w._pageHoverReport({ pointer: { x: 1, y: 2, width: 0, height: 0 } });
       check("the hover report says whether the element is :hover, and hands back the pointer", hr.ok && hr.hovered === false && hr._autodomPointer.x === 1, hr);
       check("a report with nothing resolved is null, not a throw", w._pageHoverReport({}).hovered === null);
+      // why a hover missed: free at its point (a retry may help), or covered (it would miss again)
+      let hp = w._pageDragResolve({ side: "hover", selector: "#menu-btn" }).point;
+      let why = w._pageHoverReport({ point: hp });
+      check("an uncovered element that is not :hover is not called covered", why.hovered === false && !why.covered, why);
+      w._pageDragResolve({ side: "hover", selector: "#menu-btn" });
+      const veil = d.createElement("div");
+      veil.id = "veil";
+      const mr = d.querySelector("#menu-btn").getBoundingClientRect();
+      veil.style.cssText = `position:fixed;left:${mr.left - 4}px;top:${mr.top - 4}px;width:${mr.width + 8}px;height:${mr.height + 8}px;z-index:99999;background:rgba(0,0,0,.1)`;
+      d.body.appendChild(veil);
+      why = w._pageHoverReport({ point: hp });
+      check("a covered element says what covers it", why.hovered === false && why.covered === true && why.coveredBy && why.coveredBy.id === "veil", why);
+      veil.remove();
+      w._pageDragResolve({ side: "hover", selector: "#menu-btn" });
+      const cursorDiv = d.createElement("div");
+      cursorDiv.setAttribute("data-autodom-ui", "");
+      cursorDiv.style.cssText = veil.style.cssText;
+      d.body.appendChild(cursorDiv);
+      why = w._pageHoverReport({ point: hp });
+      check("AutoDOM's own overlay is not a cover", why.hovered === false && !why.covered, why);
+      cursorDiv.remove();
 
       w._pageDragResolve({ side: "source", selector: '#list li[data-k="A"]' });
       w._pageDragResolve({ side: "target", selector: '#list li[data-k="C"]' });

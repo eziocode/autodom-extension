@@ -8245,6 +8245,19 @@ async function _showActionChip(tabId, action, ttl) {
     .catch(() => {});
 }
 
+// Take down a cursor still showing in another document or frame of the tab
+// than `address` ({ documentId } or { frameId }). Returns whether one was up.
+async function _clearActionCursorElsewhere(tabId, address) {
+  const previous = _cursorDocumentByTab.get(tabId);
+  if (!previous || previous.until <= Date.now()) return false;
+  const { until, ...oldAddress } = previous;
+  if (address.documentId ? oldAddress.documentId === address.documentId
+      : oldAddress.documentId === undefined && (oldAddress.frameId ?? 0) === (address.frameId ?? 0)) return false;
+  _cursorDocumentByTab.delete(tabId);
+  await chrome.tabs.sendMessage(tabId, { type: "AUTODOM_CLEAR_ACTION_CURSOR" }, oldAddress).catch(() => {});
+  return true;
+}
+
 async function _consumeActionPointer(tabId, injection) {
   const result = injection.result;
   let pointer = null;
@@ -8261,12 +8274,7 @@ async function _consumeActionPointer(tabId, injection) {
         ? { tabId, documentIds: [injection.documentId] }
         : { tabId, frameIds: [injection.frameId ?? 0] };
       const address = injection.documentId ? { documentId: injection.documentId } : { frameId: injection.frameId ?? 0 };
-      const previous = _cursorDocumentByTab.get(tabId);
-      if (previous && previous.until > Date.now() &&
-          (previous.documentId !== address.documentId || previous.frameId !== address.frameId)) {
-        const { until, ...oldAddress } = previous;
-        await chrome.tabs.sendMessage(tabId, { type: "AUTODOM_CLEAR_ACTION_CURSOR" }, oldAddress).catch(() => {});
-      }
+      await _clearActionCursorElsewhere(tabId, address);
       _cursorDocumentByTab.set(tabId, { ...address, until: Date.now() + (info.ttl || 750) });
       // Feedback is best-effort; a just-navigated document may be gone.
       const drawn = await chrome.scripting.executeScript({
@@ -9916,15 +9924,59 @@ async function _hoverSynthetic(params, ctx) {
   return { success: true, tag: res.tag, ..._foundIn(res) };
 }
 
-// Whether the element the pointer landed on is actually :hover now.
+// Whether the element the pointer landed on is actually :hover now, and when
+// it is not, why: something covers it at the point (a retry lands there again),
+// or the page's pointer is somewhere else (moved after ours; a retry can help).
 function _pageHoverReport(spec) {
   const els = globalThis.__autodomDragEls || {};
   const ref = els.hover;
   const el = (ref && typeof ref.deref === "function" ? ref.deref() : ref) || null;
   const out = { ok: true, hovered: el && el.isConnected ? el.matches(":hover") : null };
   delete els.hover;
+  if (out.hovered === false) {
+    const describe = (n) => ({ tag: n.tagName, ...(n.id && { id: n.id }) });
+    const pt = spec && spec.point;
+    let at = pt && Number.isFinite(pt.x) && Number.isFinite(pt.y) ? document.elementFromPoint(pt.x, pt.y) : null;
+    for (let i = 0; at && at.shadowRoot && i < 20; i++) {
+      const inner = at.shadowRoot.elementFromPoint(pt.x, pt.y);
+      if (!inner || inner === at) break;
+      at = inner;
+    }
+    const within = (n) => {
+      for (let x = n; x; x = x.parentNode || x.host) if (x === el) return true;
+      return false;
+    };
+    if (at && !within(at) && !(at.closest && at.closest("[data-autodom-ui]"))) {
+      out.covered = true;
+      out.coveredBy = describe(at);
+    }
+    // The deepest element the page holds as hovered: where its pointer really is.
+    const hovered = document.querySelectorAll(":hover");
+    const last = hovered.length ? hovered[hovered.length - 1] : null;
+    out.pointerOn = last ? describe(last) : null;
+  }
   if (spec && spec.pointer) out._autodomPointer = spec.pointer;
   return out;
+}
+
+// Why a trusted hover did not leave the element hovered, for the result.
+function _hoverMissed(report) {
+  const name = (d) => (d ? `${String(d.tag || "").toLowerCase()}${d.id ? `#${d.id}` : ""}` : "");
+  if (report.covered) {
+    return {
+      coveredBy: report.coveredBy,
+      hint: `The element is covered where the pointer rests (by ${name(report.coveredBy)}), so the page hovers that instead. Close or scroll away what covers it, hover a visible part with x/y, or use trusted:false.`,
+    };
+  }
+  if (report.pointerOn) {
+    return {
+      pointerOn: report.pointerOn,
+      hint: `The page's pointer is over ${name(report.pointerOn)}, not the element: something moved it after this call, usually the real mouse over a visible window. Keep the mouse off the page and retry, or use trusted:false.`,
+    };
+  }
+  return {
+    hint: "Nothing on the page is hovered after the move: the pointer left the window, or the page ignores pointer moves. Retry, or use trusted:false.",
+  };
 }
 
 // "host >>> inner" selector chains are shadow-root paths.
@@ -9996,9 +10048,10 @@ async function toolHover(params, ctx) {
   try {
     const send = (pt) =>
       chrome.debugger.sendCommand({ tabId: tab.id }, "Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y, button: "none", buttons: 0 });
-    // A second try only when the page says the element is not hovered: on a
-    // visible window the user's own mouse can move the pointer away a moment
-    // after ours, and a real pointer move is idempotent.
+    // A second try only when the page says the element is not hovered and
+    // nothing covers it: on a visible window the user's own mouse can move the
+    // pointer away a moment after ours, and a real pointer move is idempotent.
+    // A covered target would be missed the same way again.
     for (let n = 1; n <= 2; n++) {
       attempts = n;
       let p = toTop(local);
@@ -10018,9 +10071,9 @@ async function toolHover(params, ctx) {
       if (holdMs) await new Promise((r) => setTimeout(r, holdMs));
       // the cursor overlay lives in the frame; it stays up as long as the pointer rests
       const pointer = { x: local.x, y: local.y, width: 0, height: 0, action: "hover", ttl: 1100 + holdMs, ...(res.name && { label: res.name }) };
-      injection = await executeInTab(tab.id, _pageHoverReport, [{ pointer }], "ISOLATED", scope.frameId, scope.documentId, (_t, entry) => entry);
+      injection = await executeInTab(tab.id, _pageHoverReport, [{ pointer, point: { x: local.x, y: local.y } }], "ISOLATED", scope.frameId, scope.documentId, (_t, entry) => entry);
       report = injection?.result;
-      if (hasPoint || report?.hovered !== false) break;
+      if (hasPoint || report?.hovered !== false || report.covered) break;
     }
   } catch (err) {
     return { error: `Trusted hover failed: ${err.message}. Retry with trusted:false for synthetic events.` };
@@ -10041,9 +10094,7 @@ async function toolHover(params, ctx) {
     ...(res.id && { id: res.id }),
     ...(report && report.hovered != null && { hovered: report.hovered }),
     ...(attempts > 1 && { attempts }),
-    ...(report?.hovered === false && {
-      hint: "The page does not see the element as hovered. Something moved the pointer after this call (the real mouse over a visible window), or the page ignores pointer moves. Retry, or use trusted:false.",
-    }),
+    ...(report?.hovered === false && _hoverMissed(report)),
     hit: res.hit,
     ...(res.overlay && { overlay: res.overlay }),
     ...(warnings.length && { warnings }),
@@ -12495,10 +12546,16 @@ async function toolDragAndDrop(params, ctx) {
   let injection = null;
   if (useCdp) _holdDebugger(tab.id, "drag");
   try {
+    // The last action's cursor may be up in another frame (a click in the page,
+    // then a drag in an iframe): _pageDragArm only reaches its own.
+    const clearedElsewhere = await _clearActionCursorElsewhere(
+      tab.id,
+      scope.documentId ? { documentId: scope.documentId } : { frameId: scope.frameId ?? 0 },
+    );
     const armed = await executeInTab(tab.id, _pageDragArm, [{ selectText: !!params?.selectText }], "ISOLATED", scope.frameId, scope.documentId);
     // Removing the cursor overlay makes the browser re-check what is under the
     // pointer; let that move happen before the press, not during the drag.
-    if (armed?.clearedCursor && useCdp) await new Promise((r) => setTimeout(r, DRAG_CURSOR_SETTLE_MS));
+    if ((armed?.clearedCursor || clearedElsewhere) && useCdp) await new Promise((r) => setTimeout(r, DRAG_CURSOR_SETTLE_MS));
     if (useCdp) {
       _dragIntercepts.delete(tab.id);
       path = "cdp-mouse";

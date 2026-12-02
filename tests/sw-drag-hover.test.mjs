@@ -937,6 +937,31 @@ test("drag: with no overlay up there is nothing to wait for", async () => {
   assert.ok(at.first - at.armed < 100, `${at.first - at.armed}ms`);
 });
 
+test("drag: a cursor still up in another frame is taken down too, and the press waits for it", async () => {
+  // Click in the page, then drag in an iframe: _pageDragArm runs in the iframe
+  // and cannot reach the page's overlay, which its timer would remove mid-drag.
+  const at = {};
+  const sw = await ready({
+    scripts: scripted({ _pageDragArm: () => ((at.armed = Date.now()), { ok: true, clearedCursor: false }) }),
+    cdp: { "Input.dispatchMouseEvent": () => ((at.first ??= Date.now()), {}) },
+  });
+  sw.run("globalThis.__sent = []; chrome.tabs.sendMessage = async (tabId, msg, opts) => { __sent.push({ tabId, type: msg.type, opts }); }");
+  sw.run("_cursorDocumentByTab.set(1, { frameId: 3, until: Date.now() + 5000 })");
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".thumb", deltaX: 100, ...FAST });
+  assert.equal(result.success, true, JSON.stringify(result));
+  const sent = JSON.parse(JSON.stringify(sw.run("__sent")));
+  assert.deepEqual(sent.filter((m) => m.type === "AUTODOM_CLEAR_ACTION_CURSOR"), [{ tabId: 1, type: "AUTODOM_CLEAR_ACTION_CURSOR", opts: { frameId: 3 } }]);
+  assert.ok(at.first - at.armed >= 140, `the first input came ${at.first - at.armed}ms after the arm`);
+});
+
+test("drag: a cursor up in the drag's own frame is left to _pageDragArm, with no message", async () => {
+  const sw = await ready({ scripts: scripted({ _pageDragArm: () => ({ ok: true, clearedCursor: true }) }) });
+  sw.run("globalThis.__sent = []; chrome.tabs.sendMessage = async (tabId, msg, opts) => { __sent.push({ tabId, type: msg.type, opts }); }");
+  sw.run("_cursorDocumentByTab.set(1, { frameId: 0, until: Date.now() + 5000 })");
+  await sw.tool("drag_and_drop", { sourceSelector: ".thumb", deltaX: 100, ...FAST });
+  assert.equal(JSON.parse(JSON.stringify(sw.run("__sent"))).filter((m) => m.type === "AUTODOM_CLEAR_ACTION_CURSOR").length, 0);
+});
+
 test("drag: the synthetic HTML5 path does not wait (no real input to protect)", async () => {
   const at = {};
   const sw = await ready({ scripts: scripted({ _pageDragArm: () => ((at.armed = Date.now()), { ok: true, clearedCursor: true }), _pageDragHtml5: () => ((at.fired = Date.now()), { ok: true }) }) });
@@ -989,8 +1014,37 @@ test("hover: still not hovered after the second try is said plainly, not hidden"
   assert.equal(result.success, true, "the pointer was moved");
   assert.equal(result.hovered, false);
   assert.equal(result.attempts, 2);
-  assert.match(result.hint, /does not see the element as hovered/);
+  assert.match(result.hint, /Nothing on the page is hovered/);
   assert.equal(mouse(sw).length, 4, "no third try");
+});
+
+test("hover: the page is told where the pointer went, to check what is there", async () => {
+  const sw = await ready({ scripts: hoverScripts() });
+  sw.run("_debuggerAttached.add(1)");
+  const { result } = await sw.tool("hover", { selector: "#menu-btn", ...HOVER });
+  const spec = sw.calls.find((c) => c.name === "_pageHoverReport").args[0];
+  assert.ok(Math.abs(spec.point.x - result.point.x) < 0.1 && Math.abs(spec.point.y - result.point.y) < 0.1, JSON.stringify({ spec: spec.point, result: result.point }));
+});
+
+test("hover: a covered target is not tried twice, and the result names what covers it", async () => {
+  const sw = await ready({ scripts: hoverScripts({ _pageHoverReport: ([s]) => ({ ok: true, hovered: false, covered: true, coveredBy: { tag: "DIV", id: "veil" }, ...(s?.pointer ? { _autodomPointer: s.pointer } : {}) }) }) });
+  sw.run("_debuggerAttached.add(1)");
+  const { result } = await sw.tool("hover", { selector: "#menu-btn", ...HOVER });
+  assert.equal(result.hovered, false);
+  assert.equal(result.attempts, undefined);
+  assert.equal(mouse(sw).length, 2, "one approach and one move: a retry would land on the cover again");
+  assert.deepEqual(result.coveredBy, { tag: "DIV", id: "veil" });
+  assert.match(result.hint, /covered .*div#veil/);
+  assert.doesNotMatch(result.hint, /real mouse/, "the user's mouse is not blamed for a cover");
+});
+
+test("hover: a pointer the page sees elsewhere is retried and named", async () => {
+  const sw = await ready({ scripts: hoverScripts({ _pageHoverReport: ([s]) => ({ ok: true, hovered: false, pointerOn: { tag: "NAV", id: "top" }, ...(s?.pointer ? { _autodomPointer: s.pointer } : {}) }) }) });
+  sw.run("_debuggerAttached.add(1)");
+  const { result } = await sw.tool("hover", { selector: "#menu-btn", ...HOVER });
+  assert.equal(result.attempts, 2);
+  assert.deepEqual(result.pointerOn, { tag: "NAV", id: "top" });
+  assert.match(result.hint, /pointer is over nav#top.*real mouse/);
 });
 
 test("hover: x/y has no element to check, so it never retries", async () => {
