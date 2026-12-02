@@ -12368,15 +12368,16 @@ async function toolDragAndDrop(params, ctx) {
   if (delta && (to.x < 0 || to.y < 0 || to.x >= a.viewport.w || to.y >= a.viewport.h)) warnings.push("target_outside_viewport");
 
   let useCdp = mode !== "html5" && !IS_FIREFOX;
-  // While the tab's window is hidden or covered, Chrome holds a real press back
-  // until the page is visible again and the gesture stalls. A source the page
+  // While the page is hidden (its window minimised or covered, or the tab in the
+  // background), Chrome holds a real press back until the page is visible again
+  // and the gesture stalls. A source the page
   // makes draggable is dragged with synthetic HTML5 events, which work hidden;
   // any other gets a real pointer first and, if that stalls, synthetic mouse
   // events. The tab is remembered, so only the first drag there waits.
   const hidden = a.pageVisible === false;
   if (!hidden) _hiddenInputStall.delete(tab.id);
   if (hidden && mode === "auto") {
-    warnings.push("window_hidden");
+    warnings.push("page_hidden");
     if (a.draggable || _hiddenInputStall.has(tab.id)) useCdp = false;
   }
   const synthWhenHidden = hidden && mode === "auto" && !a.draggable && _hiddenInputStall.has(tab.id);

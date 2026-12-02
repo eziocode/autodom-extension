@@ -277,11 +277,12 @@ drag_and_drop { sourceX: 300, sourceY: 220, via: [{x: 500, y: 220}], targetX: 50
   does for the length of the gesture, because a native drag does not start
   without it. Any action cursor still up from the previous action is taken
   down first, so its removal cannot interrupt the drag.
-- **A hidden or covered window.** Chrome holds drag interception back until
-  the page is visible again, which stalls a real drag in a window that is
-  minimised or behind other windows, the usual state for an agent working while
-  you do something else. `auto` reads the page's real visibility
-  (`warnings: ["window_hidden"]`, `tabVisible: false`) and adapts: a source the
+- **A hidden page.** Chrome holds drag interception back until the page is
+  visible again, which stalls a real drag in a window that is minimised or
+  behind other windows, or in a background tab (the tabs AutoDOM opens are
+  background tabs), the usual state for an agent working while you do something
+  else. `auto` reads the page's real visibility
+  (`warnings: ["page_hidden"]`, `tabVisible: false`) and adapts: a source the
   page makes draggable gets synthetic HTML5 events, which work hidden; any
   other source (popup handles, sliders, resize handles) still gets the real,
   trusted pointer, just without interception. Checked live in a hidden window:

@@ -773,7 +773,7 @@ test("hidden: a draggable source is dragged with synthetic HTML5 events, with no
   const { result } = await sw.tool("drag_and_drop", { sourceSelector: "li", targetSelector: "ul", ...FAST });
   assert.equal(result.success, true, JSON.stringify(result));
   assert.equal(result.path, "html5-synthetic");
-  assert.ok(result.warnings.includes("window_hidden"));
+  assert.ok(result.warnings.includes("page_hidden"));
   assert.equal(result.tabVisible, false);
   assert.equal(inputs(sw).length, 0, "nothing sent that a hidden window would hold back");
   assert.ok(sw.calls.some((c) => c.name === "_pageDragHtml5"));
@@ -784,7 +784,7 @@ test("hidden: any other source gets a real pointer without drag interception, wi
   const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".handle", deltaY: -80, ...FAST });
   assert.equal(result.success, true, JSON.stringify(result));
   assert.equal(result.path, "cdp-mouse");
-  assert.ok(result.warnings.includes("window_hidden"));
+  assert.ok(result.warnings.includes("page_hidden"));
   assert.equal(sw.cdp.some((c) => c.method === "Input.setInterceptDrags"), false, "interception stays off: it is what a hidden window holds back");
   const focus = sw.cdp.filter((c) => c.method === "Emulation.setFocusEmulationEnabled").map((c) => c.params.enabled);
   assert.deepEqual(focus, [true, false], "focus emulated for the gesture only");
