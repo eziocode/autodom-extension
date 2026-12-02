@@ -28,9 +28,15 @@ test("script_save: deny refuses, saves nothing and is audited as blocked", async
   assert.equal(r.blocked, true, JSON.stringify(r));
   assert.match(r.error, /AUTODOM_SCRIPT_SAVE=deny/);
   assert.equal((await bridge.call("script_list", {})).count, 0);
-  const audit = await bridge.call("audit_query", { tool: "script_save" });
-  const entries = audit.entries || audit;
-  assert.equal(entries.at(-1).decision, "blocked", JSON.stringify(entries));
+  // The audit record is written after the call returns: wait for it rather than
+  // reading once (under load the first read came back empty).
+  let entries = [];
+  for (let i = 0; i < 60 && !entries.length; i++) {
+    const audit = await bridge.call("audit_query", { tool: "script_save" });
+    entries = audit.entries || (Array.isArray(audit) ? audit : []);
+    if (!entries.length) await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.equal(entries.at(-1)?.decision, "blocked", JSON.stringify(entries));
 });
 
 test("script_save: an unknown value denies", async (t) => {
