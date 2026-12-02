@@ -1061,6 +1061,7 @@ const TOOL_TIERS = new Map([
   ["browser_take_screenshot", "read"],
   ["browser_wait_for", "read"],
   ["get_bounding_box", "read"],
+  ["get_dom_details", "read"],
   ["get_computed_style", "read"],
   ["workflow_list", "read"],
   ["workflow_get", "read"],
@@ -12660,6 +12661,30 @@ server.addTool({
   }),
   execute: async (params) => {
     const result = await callExtensionTool("get_bounding_box", params);
+    return stringifyToolResult(result);
+  },
+});
+
+server.addTool({
+  name: "get_dom_details",
+  description:
+    "Structured evidence about a page region, for when a screenshot or snapshot cannot say what happened: a pruned tree of its notable elements " +
+    "(role, accessible name, ARIA state such as expanded/selected/disabled, ids, data-attributes), the links in it (resolved href, rel, target, same-origin, " +
+    "which menu or landmark holds each), and the popup it controls through aria-controls/aria-owns (a dropdown's options and links, though the page renders it elsewhere). " +
+    "Omit selector for the whole page. Never returns what was typed; secret-looking URL parameters and data-attributes are redacted. Read-only.",
+  parameters: z.object({
+    ...CONTEXT_TARGET,
+    selector: z.string().optional().describe('CSS selector, or "@e12" ref (default: the whole page)'),
+    ref: z.string().optional().describe('Snapshot ref, e.g. "@e12"'),
+    depth: z.number().int().min(0).max(10).optional().describe("How deep the tree goes (default 4)"),
+    maxNodes: z.number().int().min(5).max(400).optional().describe("Most elements listed (default 60)"),
+    maxLinks: z.number().int().min(0).max(300).optional().describe("Most links listed (default 40)"),
+    links: z.boolean().optional().describe("List the links (default true)"),
+    related: z.boolean().optional().describe("Include the popup it controls (default true)"),
+    includeHidden: z.boolean().optional().describe("Also list hidden elements and links (default: a count)"),
+  }),
+  execute: async (params) => {
+    const result = await callExtensionTool("get_dom_details", params);
     return stringifyToolResult(result);
   },
 });

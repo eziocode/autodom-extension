@@ -70,6 +70,7 @@ export const CORE_ORDER = [
   "right_click",
   "click_at_coordinates",
   "get_bounding_box",
+  "get_dom_details",
   "wait_for_navigation",
   "wait_for_network_idle",
   "check_element_state",

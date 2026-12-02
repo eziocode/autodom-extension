@@ -1,0 +1,172 @@
+<!doctype html>
+<!--
+  Real-DOM checks for get_dom_details' page function (_pageDomDetails in
+  extension/background/service-worker.js): the pruned tree, the links, the
+  popup a trigger controls, and what it must never return (typed values,
+  secret-looking URL parameters and data-attributes). The function is taken
+  from the real service worker source.
+
+  Serve the repo root and open this file (the pane's fixtures server does):
+    http://localhost:8765/tests/fixtures/details/details-harness.html
+  The result is in #result and window.__harness.
+-->
+<meta charset="utf-8" />
+<title>AutoDOM dom-details harness</title>
+<link rel="canonical" href="https://crm.test/settings?token=ABC123&amp;lang=en" />
+<link rel="alternate" hreflang="fr" href="https://crm.test/fr/settings" />
+<style>
+  body { font: 13px system-ui; margin: 8px; }
+  pre#result { position: fixed; right: 8px; bottom: 8px; max-width: 44vw; font: 11px monospace; white-space: pre-wrap; background: #fff; border: 1px solid #ccc; margin: 0; padding: 4px; }
+  [hidden] { display: none; }
+</style>
+<header>
+  <nav aria-label="Main menu">
+    <a href="/crm/home">Home</a>
+    <a href="https://other.example/docs?token=SECRETTOKEN&page=2" rel="noopener" target="_blank">Docs</a>
+    <a href="/crm/home">Home</a>
+    <a href="javascript:alert('SECRETCODE')">Run</a>
+    <a href="/crm/gone" style="display:none">Gone link</a>
+  </nav>
+</header>
+<main id="main">
+  <h1>Settings</h1>
+  <form id="f">
+    <label for="em">Email</label>
+    <input id="em" value="typed@secret.test" />
+    <input id="pw" type="password" placeholder="Password" value="HUNTER2" />
+    <div id="note" contenteditable="true">private note text</div>
+    <select id="sel" aria-label="Role">
+      <option value="a">Admin</option>
+      <option value="b" selected>Agent</option>
+      <option value="c" disabled>Guest</option>
+    </select>
+    <button type="button" id="menu-btn" aria-haspopup="listbox" aria-expanded="true" aria-controls="roles-pop" data-testid="menu">Roles</button>
+    <button type="button" id="closed-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="closed-menu">Closed</button>
+    <div id="closed-menu" role="menu" style="display:none"><a href="/hidden-link">Hidden link</a></div>
+    <div id="widget" data-api-key="K-SECRET-1" data-view="grid">Widget</div>
+  </form>
+  <ul id="list"><li>One</li><li>Two</li><li>Three</li><li>Four</li><li>Five</li><li>Six</li></ul>
+</main>
+<div id="portal">
+  <ul id="roles-pop" role="listbox" aria-label="Roles">
+    <li role="option" aria-selected="true">Admin <a href="/roles/admin">Open</a></li>
+    <li role="option" aria-selected="false">Agent</li>
+    <li role="option" aria-disabled="true">Guest</li>
+  </ul>
+</div>
+<iframe name="inner" src="about:blank" style="width:60px;height:30px"></iframe>
+<div id="sh-host"></div>
+<div data-autodom-ui id="ui">AutoDOM overlay <a href="/ui-link">ui link</a></div>
+<pre id="result">running…</pre>
+<script>
+  window.chrome = { runtime: { onMessage: { addListener() {}, removeListener() {} } } };
+  (async () => {
+    const out = [];
+    const check = (name, ok, detail) => out.push({ name, ok: !!ok, ...(ok ? {} : { detail }) });
+    try {
+      document.getElementById("sh-host").attachShadow({ mode: "open" }).innerHTML = "<button>inside</button>";
+      const swSrc = await (await fetch("../../../extension/background/service-worker.js")).text();
+      const start = swSrc.indexOf("function _pageDomDetails(");
+      let depth = 0;
+      let i = swSrc.indexOf("{", start);
+      for (; i < swSrc.length; i++) {
+        if (swSrc[i] === "{") depth++;
+        else if (swSrc[i] === "}" && --depth === 0) break;
+      }
+      (0, eval)(swSrc.slice(start, i + 1));
+      const dom = (spec = {}) => window._pageDomDetails({ rooted: false, ...spec });
+      const rooted = (el, spec = {}) => {
+        globalThis.__autodomDragEls = { details: new WeakRef(el) };
+        return dom({ rooted: true, ...spec });
+      };
+      const text = (o) => JSON.stringify(o);
+      const find = (r, pred) => r.nodes.find(pred);
+
+      // ── the whole page ──
+      let r = dom({ maxNodes: 200 });
+      check("the whole page answers, with its url and title", r.ok && r.url.startsWith("http") && r.title === "AutoDOM dom-details harness", r);
+      check("the tree has the notable elements: nav, heading, form, button, select", ["nav", "h1", "form", "button", "select"].every((t) => r.nodes.some((n) => n.tag === t)), r.nodes.map((n) => n.tag));
+      check("a landmark carries its accessible name", find(r, (n) => n.tag === "nav")?.name === "Main menu", find(r, (n) => n.tag === "nav"));
+      check("a trigger carries its ARIA state", (() => { const b = find(r, (n) => n.id === "menu-btn"); return b && b.state.expanded === true && b.state.hasPopup === "listbox" && b.state.controls === "roles-pop"; })(), find(r, (n) => n.id === "menu-btn"));
+      check("a closed trigger says expanded:false", find(r, (n) => n.id === "closed-btn")?.state.expanded === false);
+      check("depth counts only the notable ancestors (the form is inside main)", (() => { const m = find(r, (n) => n.tag === "main"); const f = find(r, (n) => n.tag === "form"); return m && f && f.d === m.d + 1; })(), r.nodes.slice(0, 6).map((n) => n.tag + n.d));
+
+      // ── a select lists its options and the choice, not a value ──
+      const sel = find(r, (n) => n.tag === "select");
+      check("a select lists its options with the chosen one flagged", sel && sel.options.length === 3 && sel.options[1].selected === true && sel.options[2].disabled === true && sel.selectedIndex === 1, sel);
+      check("and its options are not repeated as nodes", !r.nodes.some((n) => n.tag === "option"));
+
+      // ── never what was typed ──
+      check("typed text in fields never appears anywhere in the result", !/typed@secret|HUNTER2|private note text/.test(text(r)), text(r).match(/typed@secret|HUNTER2|private note text/));
+      const em = find(r, (n) => n.id === "em");
+      check("a field says only that it holds a value", em && em.state.hasValue === true && em.name === "Email" && em.state.editable === true, em);
+      check("an editable element reports no content", find(r, (n) => n.id === "note")?.text === undefined);
+      check("a password field is named by its placeholder", find(r, (n) => n.id === "pw")?.name === "Password");
+
+      // ── redaction ──
+      check("a secret-looking data attribute is redacted, an ordinary one is not", (() => { const w = find(r, (n) => n.id === "widget"); return w && w.attrs["data-api-key"] === "[redacted]" && w.attrs["data-view"] === "grid"; })(), find(r, (n) => n.id === "widget"));
+      check("no secret survives anywhere: URL token, data key, javascript: body", !/SECRETTOKEN|ABC123|K-SECRET-1|SECRETCODE/.test(text(r)), text(r).match(/SECRETTOKEN|ABC123|K-SECRET-1|SECRETCODE/));
+
+      // ── links ──
+      const home = r.links.filter((l) => l.text === "Home");
+      check("links are resolved to absolute hrefs", home.length === 1 && home[0].href === location.origin + "/crm/home", r.links);
+      check("an identical link is listed once", home.length === 1);
+      const docs = r.links.find((l) => l.text === "Docs");
+      check("an external link says so, with rel and target, and its token redacted", docs && docs.sameOrigin === false && docs.rel === "noopener" && docs.target === "_blank" && /token=%5Bredacted%5D|token=\[redacted\]/.test(docs.href) && /page=2/.test(docs.href), docs);
+      check("a link says which menu holds it", home[0].in === "Main menu", home[0]);
+      check("a javascript: link reports no code", r.links.find((l) => l.text === "Run")?.href === "javascript:");
+      check("a hidden link is counted, not listed", !r.links.some((l) => l.text === "Gone link") && r.counts.hiddenLinks >= 1, r.counts);
+      check("AutoDOM's own overlay is never reported", !/ui link|AutoDOM overlay|ui-link/.test(text(r)));
+      r = dom({ includeHidden: true, maxNodes: 200 });
+      check("includeHidden lists the hidden link, flagged", r.links.find((l) => l.text === "Gone link")?.hidden === true, r.links);
+
+      // ── what the trigger controls, though the page renders it elsewhere ──
+      r = rooted(document.getElementById("menu-btn"));
+      const pop = r.related[0];
+      check("a trigger's popup is found through aria-controls, outside the trigger", pop && pop.via === "aria-controls" && pop.id === "roles-pop" && pop.from === "button#menu-btn" && pop.visible === true && pop.role === "listbox", r.related);
+      check("the popup's items come with their state and the link in them", pop && pop.itemCount === 4 && pop.items.some((it) => it.role === "option" && it.state.selected === true) && pop.items.some((it) => it.state && it.state.disabled === true) && pop.items.some((it) => it.href && /\/roles\/admin$/.test(it.href)), pop);
+      r = rooted(document.getElementById("closed-btn"));
+      check("a closed popup is reported as not visible", r.related[0] && r.related[0].id === "closed-menu" && r.related[0].visible === false, r.related);
+      check("related:false leaves it out", rooted(document.getElementById("menu-btn"), { related: false }).related.length === 0);
+      check("a popup inside the region is not repeated under related", (() => { const x = rooted(document.getElementById("portal")); return x.related.length === 0 && x.nodes.some((n) => n.id === "roles-pop"); })());
+
+      // ── a region ──
+      r = rooted(document.getElementById("main"), { maxNodes: 200 });
+      check("a region reports itself as the root, with its rect", r.root.tag === "main" && r.root.visible === true && r.root.rect.width > 0, r.root);
+      check("a region leaves out the page around it (the nav links)", !r.links.some((l) => l.text === "Docs"), r.links);
+      check("and has no page-level links", r.pageLinks === undefined);
+
+      // ── the page's own related links ──
+      r = dom();
+      check("a whole page lists its canonical and alternate links, query redacted", r.pageLinks && r.pageLinks.some((l) => l.rel === "canonical" && !/ABC123/.test(l.href) && /lang=en/.test(l.href)) && r.pageLinks.some((l) => l.rel === "alternate" && l.hreflang === "fr"), r.pageLinks);
+
+      // ── limits ──
+      r = dom({ maxNodes: 5 });
+      check("maxNodes bounds the tree and says how many were left out", r.nodes.length === 5 && r.truncated && r.truncated.nodes > 0, { n: r.nodes.length, t: r.truncated });
+      r = dom({ maxLinks: 1 });
+      check("maxLinks bounds the links and says how many were left out", r.links.length === 1 && r.truncated && r.truncated.links > 0, { l: r.links.length, t: r.truncated });
+      check("links:false lists none", dom({ links: false }).links.length === 0);
+      r = dom({ depth: 0, maxNodes: 200 });
+      check("depth:0 keeps only the top level", r.nodes.every((n) => n.d === 0), r.nodes.map((n) => n.d));
+
+      // ── closed things, frames, shadow roots ──
+      r = dom({ maxNodes: 200 });
+      check("a closed menu appears as a hidden node, not its insides", (() => { const m = find(r, (n) => n.id === "closed-menu"); return m && m.hidden === true && !r.nodes.some((n) => n.tag === "a" && n.attrs && /hidden-link/.test(n.attrs.href || "")); })(), find(r, (n) => n.id === "closed-menu"));
+      check("frames are listed with whether they can be read", r.frames && r.frames[0].name === "inner" && r.frames[0].sameOrigin === true, r.frames);
+      check("open shadow roots are reported by host", r.shadowHosts && r.shadowHosts.includes("div#sh-host"), r.shadowHosts);
+
+      // ── errors ──
+      const detached = document.createElement("div");
+      globalThis.__autodomDragEls = { details: new WeakRef(detached) };
+      const gone = dom({ rooted: true });
+      check("a root that left the page is an error, not a throw", gone.ok === false && /no longer on the page/.test(gone.error), gone);
+      check("so is a root that was never resolved", (() => { globalThis.__autodomDragEls = {}; const x = dom({ rooted: true }); return x.ok === false; })());
+      check("the result is plain data", (() => { try { return JSON.stringify(dom()).length > 100; } catch (_) { return false; } })());
+    } catch (err) {
+      check("harness ran to the end", false, String((err && err.stack) || err));
+    }
+    const failed = out.filter((o) => !o.ok);
+    window.__harness = { total: out.length, failed, all: out };
+    document.getElementById("result").textContent = `${failed.length ? "FAIL" : "PASS"} ${out.length - failed.length}/${out.length}\n` + JSON.stringify(failed, null, 2).slice(0, 1800);
+  })();
+</script>

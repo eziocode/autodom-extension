@@ -58,6 +58,7 @@
     "list_popups",
     "check_element_state",
     "get_bounding_box",
+    "get_dom_details",
     "get_computed_style",
     "take_screenshot",
     "take_snapshot",

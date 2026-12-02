@@ -51,6 +51,8 @@ test("classify maps known tools to the right tier", () => {
   // Pure measurements must not prompt the in-panel agent for approval.
   assert.equal(Gate.classify("get_bounding_box"), "safe-read");
   assert.equal(Gate.classify("get_computed_style"), "safe-read");
+  // Reading a region's DOM details and links never prompts either.
+  assert.equal(Gate.classify("get_dom_details"), "safe-read");
   assert.notEqual(Gate.classify("drag_and_drop"), "safe-read");
   assert.notEqual(Gate.classify("hover"), "safe-read");
   assert.equal(Gate.classify("extract_text"), "safe-read");

@@ -408,6 +408,7 @@ const TOOL_HOOKS = {
   drag_and_drop: dragHook,
   hover: elementHook,
   get_bounding_box: elementHook,
+  get_dom_details: elementHook,
   click_at_coordinates: clickAtHook,
   step_trail: stepTrailHook,
 };

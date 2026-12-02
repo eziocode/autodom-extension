@@ -32,7 +32,7 @@ const text = (r) => r?.content?.find((c) => c.type === "text")?.text ?? "";
 test("a client with no known limit gets every tool, the useful ones first", async () => {
   for (const name of ["claude-code", "codex-mcp-client", "my-custom-agent"]) {
     const { tools } = await ask({ name, version: "1" });
-    assert.equal(tools.length, 135, name);
+    assert.equal(tools.length, 136, name);
     assert.deepEqual(tools.slice(0, MIN_BUDGET).map((t) => t.name), CORE_ORDER.slice(0, MIN_BUDGET), name);
     assert.ok(tools.findIndex((t) => t.name === "drag_and_drop") < 12, `${name}: drag_and_drop is near the top`);
   }
@@ -46,7 +46,7 @@ test("Cursor gets a list that fits its limit, with what reaches the rest in it",
     assert.ok(names.includes(need), need);
   }
   const run = tools.find((t) => t.name === "run_code");
-  assert.match(run.description, /105 more tools are not listed/);
+  assert.match(run.description, /106 more tools are not listed/);
   assert.match(tools.find((t) => t.name === "code_api").description, /code_api returns every tool/);
   assert.doesNotMatch(tools.find((t) => t.name === "click").description, /not listed/, "only the two tools that reach the rest say so");
 });
@@ -58,8 +58,8 @@ test("VS Code's Copilot gets a list under its 128-tool limit", async () => {
 });
 
 test("the cut can be lifted, moved, or turned off by hand", async () => {
-  assert.equal((await ask({ name: "cursor-vscode" }, { AUTODOM_LISTING_BUDGET: "full" })).tools.length, 135);
-  assert.equal((await ask({ name: "cursor-vscode" }, { AUTODOM_CLIENT_PROFILE: "off" })).tools.length, 135);
+  assert.equal((await ask({ name: "cursor-vscode" }, { AUTODOM_LISTING_BUDGET: "full" })).tools.length, 136);
+  assert.equal((await ask({ name: "cursor-vscode" }, { AUTODOM_CLIENT_PROFILE: "off" })).tools.length, 136);
   assert.equal((await ask({ name: "my-local-model-chat" }, { AUTODOM_LISTING_BUDGET: "40" })).tools.length, 40, "a small model asks for a short list");
   assert.equal((await ask({ name: "something-else" }, { AUTODOM_CLIENT: "cursor" })).tools.length, 30, "a client that does not say who it is can be told");
 });
@@ -187,6 +187,22 @@ test("hover and click_at_coordinates take the usual other words", async () => {
   }
 });
 
+test("get_dom_details is listed, takes the usual other words for its parameters, and reaches the extension as documented", async () => {
+  const calls = [];
+  const bridge = await startBridge((msg) => (calls.push(msg), { success: true, links: [], nodes: [] }), {}, { clientInfo: { name: "codex-mcp-client", version: "1" } });
+  try {
+    const listed = await bridge.listTools();
+    const tool = listed.find((t) => t.name === "get_dom_details");
+    assert.ok(tool, "listed");
+    assert.ok(["selector", "depth", "maxNodes", "maxLinks", "links", "related", "includeHidden"].every((k) => k in tool.inputSchema.properties));
+    await bridge.callRaw("get_dom_details", { element: "#menu-btn", depth: "2", maxLinks: "10", includeHidden: "true", related: null });
+    const frame = calls.find((c) => c.tool === "get_dom_details");
+    assert.deepEqual(frame.params, { selector: "#menu-btn", depth: 2, maxLinks: 10, includeHidden: true });
+  } finally {
+    await bridge.stop();
+  }
+});
+
 test("null where a value is allowed is passed on, and where it is not it is left out", async () => {
   const calls = [];
   const bridge = await startBridge((msg) => (calls.push(msg), ok(msg)), {}, { clientInfo: { name: "x", version: "1" } });
@@ -226,7 +242,7 @@ test("autodom_diagnostics names the client and what it was shown", async () => {
     assert.equal(report.mcpClient.client.name, "cursor-vscode");
     assert.equal(report.mcpClient.client.version, "0.9");
     assert.equal(report.mcpClient.listing.listed, 30);
-    assert.equal(report.mcpClient.listing.total, 135);
+    assert.equal(report.mcpClient.listing.total, 136);
     assert.match(report.mcpClient.listing.reason, /Cursor/);
     assert.ok(report.mcpClient.listing.approxTokens < 12000);
   } finally {
@@ -250,7 +266,7 @@ test("a limit the client has and the list does not respect is a warning, not sil
   try {
     await bridge.listTools();
     const report = await bridge.call("autodom_diagnostics", {});
-    assert.equal(report.mcpClient.listing.listed, 135);
+    assert.equal(report.mcpClient.listing.listed, 136);
     assert.ok(report.mcpClient.warnings.some((w) => /128/.test(w)), report.mcpClient.warnings.join("|"));
   } finally {
     await bridge.stop();

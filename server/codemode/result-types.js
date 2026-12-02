@@ -46,6 +46,19 @@ export const RESULT_TYPES = {
   hover: `{ success: true; path?: "cdp-mouse"; trusted?: true; tag?: string; id?: string;
     /** Is the target :hover now. Only with a real pointer. */ hovered?: boolean; point?: { x: number; y: number };
     hit?: Record<string, any>; warnings?: string[]; ${PAGE_CHANGES_FIELD}; ${SNAPSHOT_FIELD}; [k: string]: any }`,
+  get_dom_details: `{ success: true; url: string; title: string;
+    root: { tag: string; id?: string; cls?: string; role?: string; name?: string; text?: string; state?: Record<string, any>; attrs?: Record<string, string>;
+      visible: boolean; rect: { x: number; y: number; width: number; height: number } };
+    counts: { elements: number; nodes: number; links: number; hiddenElements: number; hiddenLinks: number };
+    /** The notable elements in document order; d is the depth among them. */
+    nodes: { d: number; tag: string; id?: string; role?: string; name?: string; text?: string; state?: Record<string, any>; attrs?: Record<string, string>;
+      options?: { text: string; value?: string; selected?: boolean; disabled?: boolean }[]; hidden?: boolean }[];
+    links: { text: string; href: string; sameOrigin: boolean; rel?: string; target?: string; hidden?: boolean; in?: string }[];
+    /** What the region controls (aria-controls, aria-owns, popovertarget, list): a dropdown's options and links. */
+    related: { via: string; from: string; tag: string; id: string; visible: boolean; role?: string; name?: string; state?: Record<string, any>;
+      itemCount: number; items: { tag: string; role?: string; name: string; state?: Record<string, any>; href?: string }[] }[];
+    frames?: { src?: string; name?: string; visible: boolean; sameOrigin: boolean }[]; shadowHosts?: string[];
+    pageLinks?: { rel: string; href: string; hreflang?: string; type?: string }[]; truncated?: { nodes?: number; links?: number }; hint?: string }`,
   get_bounding_box: `{ x: number; y: number; width: number; height: number; top: number; right: number; bottom: number; left: number;
     center: { x: number; y: number }; visible: boolean; inViewport: boolean;
     /** Document coordinates (viewport rect + scroll). */ pageRect: { x: number; y: number; width: number; height: number };
@@ -106,7 +119,7 @@ export const RESULT_TYPES = {
 // e2e test fails on any tool left in "other".
 export const AREAS = [
   ["observe", ["take_snapshot", "get_dom_state", "query_elements", "deep_query", "extract_text", "extract_data", "get_html",
-    "get_page_info", "take_screenshot", "get_bounding_box", "get_computed_style", "check_element_state", "verify_artifact_counts",
+    "get_page_info", "take_screenshot", "get_bounding_box", "get_dom_details", "get_computed_style", "check_element_state", "verify_artifact_counts",
     "step_trail"]],
   ["act", ["click", "type_text", "fill_form", "select_option", "hover", "press_key", "scroll", "drag_and_drop", "double_click",
     "right_click", "middle_click", "force_click", "click_at_coordinates", "key_down", "key_up", "click_by_index",

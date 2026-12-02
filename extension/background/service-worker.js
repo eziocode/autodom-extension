@@ -6834,6 +6834,7 @@ const TOOL_HANDLERS = new Map([
   ["key_down", toolKeyDown],
   ["key_up", toolKeyUp],
   ["get_bounding_box", toolGetBoundingBox],
+  ["get_dom_details", toolGetDomDetails],
   ["get_computed_style", toolGetComputedStyle],
   ["set_geolocation", toolSetGeolocation],
   ["delete_cookie", toolDeleteCookie],
@@ -18466,6 +18467,359 @@ async function toolGetBoundingBox(params, ctx) {
   if (res.frameOffset === null) out.hint = "Cross-origin frame: top-level coordinates are unavailable; use a screenshot or x/y from the frame's own viewport.";
   if (res.animating) out.hint = "The element is still animating; the rect may change. Retry, or leave waitStable on.";
   return out;
+}
+
+// 55b. Get DOM details — structured evidence about a region of the page
+//
+// For when a screenshot or snapshot is not enough to say what a page did:
+//   - nodes: a pruned tree of the notable elements (interactive, landmarks,
+//     anything with a role, aria-*, data-* or an id) with accessible name and
+//     state (expanded, selected, disabled, ...), so a dropdown that did not
+//     refresh shows as the same options before and after
+//   - links: every link in the region, resolved, with where it sits
+//   - related: the popup the region controls (aria-controls / aria-owns /
+//     popovertarget / list), which pages often render elsewhere in the DOM
+// Never what was typed: fields report only that they hold a value, and
+// editable elements report no content. Secret-looking query parameters in a
+// URL and data-* attributes are redacted.
+function _pageDomDetails(spec) {
+  const store = globalThis.__autodomDragEls || {};
+  const deref = (r) => (r && typeof r.deref === "function" ? r.deref() : r) || null;
+  const clamp = (v, lo, hi, d) => (v != null && Number.isFinite(Number(v)) ? Math.min(hi, Math.max(lo, Math.floor(Number(v)))) : d);
+  const maxNodes = clamp(spec.maxNodes, 5, 400, 60);
+  const maxDepth = clamp(spec.depth, 0, 10, 4);
+  const maxLinks = clamp(spec.maxLinks, 0, 300, 40);
+  const includeHidden = !!spec.includeHidden;
+  const root = spec.rooted ? deref(store.details) : document.body || document.documentElement;
+  if (!root || !root.isConnected) return { ok: false, error: "The element is no longer on the page" };
+
+  const inUi = (el) => !!(el.closest && el.closest("[data-autodom-ui]"));
+  const cut = (t, n) => {
+    const x = String(t == null ? "" : t).replace(/\s+/g, " ").trim();
+    return x.length > n ? x.slice(0, n - 1) + "…" : x;
+  };
+  const SECRET = /token|secret|passw|auth|session|sig(nature)?$|key|jwt|otp|credential|code|csrf|nonce/i;
+  const safeUrl = (raw) => {
+    try {
+      const u = new URL(raw, document.baseURI);
+      if (u.protocol === "javascript:") return "javascript:";
+      for (const k of [...u.searchParams.keys()]) if (SECRET.test(k)) u.searchParams.set(k, "[redacted]");
+      if (u.hash.length > 40) u.hash = u.hash.slice(0, 40);
+      return u.href;
+    } catch (_) {
+      return cut(raw, 120);
+    }
+  };
+  const rendered = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const cs = getComputedStyle(el);
+    return cs.display !== "none" && cs.visibility !== "hidden";
+  };
+  const isEditable = (el) => !!el.isContentEditable || el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !/^(button|submit|reset|checkbox|radio|image|color|range|file)$/i.test(el.type));
+  const nameOf = (el) => {
+    const aria = el.getAttribute("aria-label");
+    if (aria && aria.trim()) return cut(aria, 60);
+    const by = el.getAttribute("aria-labelledby");
+    if (by) {
+      const t = by.split(/\s+/).map((id) => document.getElementById(id)).filter(Boolean).map((n) => n.textContent).join(" ");
+      if (t.trim()) return cut(t, 60);
+    }
+    if (el.tagName === "IMG" || el.tagName === "AREA") return cut(el.getAttribute("alt"), 60);
+    if (el.tagName === "INPUT" && /^(button|submit|reset)$/i.test(el.type)) return cut(el.value, 60);
+    if (el.labels && el.labels.length) return cut(el.labels[0].textContent, 60);
+    if (isEditable(el) || el.tagName === "SELECT") return cut(el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("name") || "", 60);
+    const t = cut(el.getAttribute("title") || "", 60);
+    return t;
+  };
+  const textOf = (el) => (isEditable(el) || el.tagName === "SELECT" ? "" : cut(el.textContent, 80));
+  const stateOf = (el) => {
+    const st = {};
+    for (const [attr, key] of [["aria-expanded", "expanded"], ["aria-selected", "selected"], ["aria-checked", "checked"], ["aria-pressed", "pressed"], ["aria-disabled", "disabled"], ["aria-current", "current"], ["aria-haspopup", "hasPopup"], ["aria-busy", "busy"], ["aria-invalid", "invalid"], ["aria-hidden", "ariaHidden"], ["aria-controls", "controls"], ["aria-owns", "owns"]]) {
+      const v = el.getAttribute(attr);
+      if (v != null && v !== "") st[key] = v === "true" ? true : v === "false" ? false : cut(v, 60);
+    }
+    if (el.disabled === true) st.disabled = true;
+    if ((el.tagName === "INPUT" && /^(checkbox|radio)$/i.test(el.type)) && typeof el.checked === "boolean") st.checked = el.checked;
+    if (el.required === true) st.required = true;
+    if (el.readOnly === true) st.readOnly = true;
+    if (el.open === true) st.open = true;
+    if (el.hasAttribute("popover")) {
+      try {
+        st.popoverOpen = el.matches(":popover-open");
+      } catch (_) {}
+    }
+    if (isEditable(el)) {
+      st.editable = true;
+      if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") st.hasValue = String(el.value || "").length > 0;
+    }
+    return st;
+  };
+  const attrsOf = (el) => {
+    const a = {};
+    for (const k of ["type", "name", "target", "rel", "for"]) {
+      const v = el.getAttribute(k);
+      if (v) a[k] = cut(v, 60);
+    }
+    if (el.getAttribute("href")) a.href = safeUrl(el.getAttribute("href"));
+    if (el.tagName === "IFRAME" && el.getAttribute("src")) a.src = safeUrl(el.getAttribute("src"));
+    let n = 0;
+    for (const at of el.attributes) {
+      if (!at.name.startsWith("data-") || at.name === "data-autodom-ui" || n >= 5) continue;
+      a[at.name] = SECRET.test(at.name) ? "[redacted]" : cut(at.value, 50);
+      n++;
+    }
+    return a;
+  };
+  const SEMANTIC = new Set(["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA", "OPTION", "LABEL", "FORM", "DIALOG", "DETAILS", "SUMMARY", "UL", "OL", "LI", "NAV", "MAIN", "HEADER", "FOOTER", "ASIDE", "SECTION", "ARTICLE", "H1", "H2", "H3", "H4", "H5", "H6", "TABLE", "TR", "TH", "IFRAME", "IMG", "MENU", "DATALIST", "FIELDSET", "LEGEND", "PROGRESS", "METER"]);
+  const notable = (el) =>
+    SEMANTIC.has(el.tagName) || el.id || el.hasAttribute("role") || el.hasAttribute("tabindex") || el.hasAttribute("popover") || el.hasAttribute("contenteditable") ||
+    [...el.attributes].some((at) => at.name.startsWith("aria-") || (at.name.startsWith("data-") && at.name !== "data-autodom-ui"));
+  const LEAFY = new Set(["A", "BUTTON", "OPTION", "LI", "LABEL", "SUMMARY", "LEGEND", "TH", "H1", "H2", "H3", "H4", "H5", "H6"]);
+  const optionsOf = (sel) => {
+    const out = [];
+    for (const o of sel.options || []) {
+      if (out.length >= 25) break;
+      out.push({ text: cut(o.textContent, 50), ...(o.value && { value: cut(o.value, 40) }), ...(o.selected && { selected: true }), ...(o.disabled && { disabled: true }) });
+    }
+    return out;
+  };
+  const describe = (el, d) => {
+    const node = { d, tag: el.tagName.toLowerCase() };
+    if (el.id) node.id = cut(el.id, 60);
+    const cls = typeof el.className === "string" ? cut(el.className, 60) : "";
+    if (cls) node.cls = cls;
+    const role = el.getAttribute("role");
+    if (role) node.role = cut(role, 30);
+    const name = nameOf(el);
+    if (name) node.name = name;
+    if (LEAFY.has(el.tagName) || !el.firstElementChild) {
+      const t = textOf(el);
+      if (t && t !== name) node.text = t;
+    }
+    const st = stateOf(el);
+    if (Object.keys(st).length) node.state = st;
+    const at = attrsOf(el);
+    if (Object.keys(at).length) node.attrs = at;
+    if (el.tagName === "SELECT") {
+      node.options = optionsOf(el);
+      node.selectedIndex = el.selectedIndex;
+    }
+    return node;
+  };
+
+  // ── the tree of notable elements ──
+  const nodes = [];
+  let omittedNodes = 0;
+  let hidden = 0;
+  const walk = (el, d, rawDepth) => {
+    if (rawDepth > 60) return;
+    for (const child of el.children) {
+      if (inUi(child)) continue;
+      const shown = rendered(child);
+      if (!shown && !includeHidden) {
+        // a closed menu or dialog is evidence too: its existence, not its insides
+        if (d <= maxDepth && notable(child) && (child.id || child.hasAttribute("role") || child.hasAttribute("popover")) && nodes.length < maxNodes) {
+          nodes.push({ d, tag: child.tagName.toLowerCase(), ...(child.id && { id: cut(child.id, 60) }), ...(child.getAttribute("role") && { role: cut(child.getAttribute("role"), 30) }), hidden: true, ...(Object.keys(stateOf(child)).length && { state: stateOf(child) }) });
+        } else hidden++;
+        continue;
+      }
+      const take = notable(child);
+      let next = d;
+      if (take) {
+        if (nodes.length >= maxNodes) {
+          omittedNodes++;
+        } else if (d <= maxDepth) {
+          const node = describe(child, d);
+          if (!shown) node.hidden = true;
+          nodes.push(node);
+        }
+        next = d + 1;
+      }
+      if (child.tagName === "SELECT") continue; // its options are already listed
+      walk(child, next, rawDepth + 1);
+    }
+  };
+  const rootNode = describe(root, 0);
+  delete rootNode.d;
+  walk(root, 0, 0);
+
+  // ── links ──
+  const linkEls = spec.links === false ? [] : [...root.querySelectorAll("a[href], area[href]")].filter((a) => !inUi(a));
+  const regionOf = (el) => {
+    for (let n = el.parentElement; n && n !== root.parentElement; n = n.parentElement) {
+      const label = n.getAttribute("aria-label") || (n.getAttribute("aria-labelledby") ? nameOf(n) : "");
+      if (label) return cut(label, 40);
+      const role = n.getAttribute("role");
+      if (role && /^(menu|listbox|navigation|dialog|tablist|toolbar|banner|contentinfo|complementary|search)$/.test(role)) return role;
+      if (/^(NAV|HEADER|FOOTER|ASIDE|DIALOG)$/.test(n.tagName)) return n.tagName.toLowerCase();
+    }
+    return "";
+  };
+  const links = [];
+  const seenLinks = new Set();
+  let omittedLinks = 0;
+  let hiddenLinks = 0;
+  for (const a of linkEls) {
+    const vis = rendered(a);
+    if (!vis && !includeHidden) {
+      hiddenLinks++;
+      continue;
+    }
+    const href = safeUrl(a.getAttribute("href"));
+    const text = nameOf(a) || textOf(a);
+    const key = href + "\u0000" + text;
+    if (seenLinks.has(key)) continue;
+    seenLinks.add(key);
+    if (links.length >= maxLinks) {
+      omittedLinks++;
+      continue;
+    }
+    let same = false;
+    try {
+      same = new URL(a.getAttribute("href"), document.baseURI).origin === location.origin;
+    } catch (_) {}
+    const region = regionOf(a);
+    links.push({
+      text,
+      href,
+      sameOrigin: same,
+      ...(a.getAttribute("rel") && { rel: cut(a.getAttribute("rel"), 40) }),
+      ...(a.getAttribute("target") && { target: a.getAttribute("target") }),
+      ...(a.hasAttribute("download") && { download: true }),
+      ...(a.getAttribute("aria-disabled") === "true" && { disabled: true }),
+      ...(!vis && { hidden: true }),
+      ...(region && { in: region }),
+    });
+  }
+
+  // ── what the region controls ──
+  const related = [];
+  if (spec.related !== false) {
+    const carriers = [root, ...root.querySelectorAll("[aria-controls],[aria-owns],[popovertarget],[list]")].filter((e) => !inUi(e)).slice(0, 40);
+    const seenTargets = new Set();
+    for (const carrier of carriers) {
+      for (const [attr, via] of [["aria-controls", "aria-controls"], ["aria-owns", "aria-owns"], ["popovertarget", "popovertarget"], ["list", "list"]]) {
+        const v = carrier.getAttribute(attr);
+        if (!v) continue;
+        for (const id of v.split(/\s+/).filter(Boolean)) {
+          const target = carrier.getRootNode().getElementById ? carrier.getRootNode().getElementById(id) : document.getElementById(id);
+          if (!target || root.contains(target) || seenTargets.has(target) || related.length >= 6) continue;
+          seenTargets.add(target);
+          const vis = rendered(target);
+          const entry = { via, from: carrier.tagName.toLowerCase() + (carrier.id ? "#" + cut(carrier.id, 40) : ""), tag: target.tagName.toLowerCase(), id: cut(target.id, 60), visible: vis };
+          const role = target.getAttribute("role");
+          if (role) entry.role = cut(role, 30);
+          const nm = nameOf(target);
+          if (nm) entry.name = nm;
+          const st = stateOf(target);
+          if (Object.keys(st).length) entry.state = st;
+          const items = [];
+          let itemCount = 0;
+          for (const it of target.querySelectorAll('option,[role="option"],[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="treeitem"],li,a[href]')) {
+            if (inUi(it)) continue;
+            itemCount++;
+            if (items.length >= 20) continue;
+            const itSt = stateOf(it);
+            if (it.tagName === "OPTION") {
+              if (it.selected) itSt.selected = true;
+              if (it.disabled) itSt.disabled = true;
+            }
+            items.push({
+              tag: it.tagName.toLowerCase(),
+              ...(it.getAttribute("role") && { role: cut(it.getAttribute("role"), 30) }),
+              name: nameOf(it) || textOf(it),
+              ...(Object.keys(itSt).length && { state: itSt }),
+              ...(it.getAttribute("href") && { href: safeUrl(it.getAttribute("href")) }),
+            });
+          }
+          entry.itemCount = itemCount;
+          entry.items = items;
+          related.push(entry);
+        }
+      }
+    }
+  }
+
+  // ── frames, shadow roots, page-level links ──
+  const frames = [];
+  for (const f of root.querySelectorAll("iframe,frame")) {
+    if (inUi(f) || frames.length >= 8) continue;
+    let sameOrigin = false;
+    try {
+      sameOrigin = !!f.contentDocument;
+    } catch (_) {}
+    frames.push({ ...(f.getAttribute("src") && { src: safeUrl(f.getAttribute("src")) }), ...(f.name && { name: cut(f.name, 40) }), visible: rendered(f), sameOrigin });
+  }
+  const shadowHosts = [];
+  let scanned = 0;
+  for (const e of root.querySelectorAll("*")) {
+    if (++scanned > 4000) break;
+    if (e.shadowRoot && shadowHosts.length < 5) shadowHosts.push(e.tagName.toLowerCase() + (e.id ? "#" + cut(e.id, 40) : ""));
+  }
+  const pageLinks = [];
+  if (!spec.rooted) {
+    for (const l of document.querySelectorAll('link[rel~="canonical"],link[rel~="alternate"],link[rel~="help"],link[rel~="next"],link[rel~="prev"],link[rel~="manifest"]')) {
+      if (pageLinks.length >= 8) break;
+      pageLinks.push({ rel: cut(l.getAttribute("rel"), 30), href: safeUrl(l.getAttribute("href") || ""), ...(l.getAttribute("hreflang") && { hreflang: l.getAttribute("hreflang") }), ...(l.getAttribute("type") && { type: cut(l.getAttribute("type"), 40) }) });
+    }
+  }
+
+  const rect = root.getBoundingClientRect();
+  return {
+    ok: true,
+    url: safeUrl(location.href),
+    title: cut(document.title, 100),
+    root: { ...rootNode, visible: rendered(root), rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } },
+    counts: { elements: root.querySelectorAll("*").length, nodes: nodes.length, links: links.length + omittedLinks, hiddenElements: hidden, hiddenLinks },
+    nodes,
+    links,
+    related,
+    ...(frames.length && { frames }),
+    ...(shadowHosts.length && { shadowHosts }),
+    ...(pageLinks.length && { pageLinks }),
+    ...((omittedNodes || omittedLinks) && { truncated: { ...(omittedNodes && { nodes: omittedNodes }), ...(omittedLinks && { links: omittedLinks }) } }),
+  };
+}
+
+async function toolGetDomDetails(params, ctx) {
+  const tab = await getActiveTab(ctx);
+  const scope = AutoDOMContext.scopeOf(params);
+  const ref = _refParam(params);
+  const chain = _selectorChain(typeof params?.selector === "string" && params.selector.trim() ? params.selector : null, scope);
+  const hostScope = { ...scope, hostPath: chain.hostPath };
+  let rooted = false;
+  if (ref || chain.selector) {
+    // Same resolution as get_bounding_box: ref, selector, frame and shadow path;
+    // a hidden element still answers, flagged.
+    const res = await _resolveDragEnd(
+      tab.id,
+      { side: "details", ref, selector: ref ? null : chain.selector, ox: 0, oy: 0 },
+      hostScope,
+      { allowScroll: false, soft: true, measure: true, prefer: "first", waitStable: false },
+    );
+    if (!res?.ok) return { error: res?.error || "Could not reach the page", ...(res?.hint && { hint: res.hint }) };
+    rooted = true;
+  }
+  const out = await _callPageFn(
+    tab.id,
+    _pageDomDetails,
+    [{
+      rooted,
+      depth: params?.depth,
+      maxNodes: params?.maxNodes,
+      maxLinks: params?.maxLinks,
+      links: params?.links,
+      related: params?.related,
+      includeHidden: params?.includeHidden,
+    }],
+    hostScope,
+  );
+  if (!out) return { error: "Could not reach the page" };
+  if (!out.ok) return { error: out.error };
+  const { ok, ...rest } = out;
+  if (rooted && rest.root && rest.root.visible === false) rest.hint = "The element is hidden (display:none, zero size or visibility:hidden); its insides are listed only with includeHidden:true.";
+  return { success: true, ...rest };
 }
 
 // 56. Get computed style — resolved CSS properties for an element

@@ -418,6 +418,7 @@
                     "key_down",
                     "key_up",
                     "get_bounding_box",
+                    "get_dom_details",
                     "get_computed_style",
                   ],
                 },
@@ -1012,6 +1013,24 @@
           waitStable: { type: "boolean", description: "Wait for an animating element to settle (default true)" },
         },
         required: ["selector"],
+      },
+    },
+    {
+      name: "get_dom_details",
+      description:
+        "Structured evidence about a page region: a pruned tree of its notable elements (role, accessible name, ARIA state, ids, data-attributes), " +
+        "the links in it (resolved href, rel, target, which menu holds each) and the popup it controls through aria-controls/aria-owns " +
+        "(a dropdown's options and links). Omit the selector for the whole page. Never returns what was typed.",
+      parameters: {
+        type: "object",
+        properties: {
+          ...contextTarget,
+          selector: { type: "string", description: 'CSS selector or "@e12" ref (default: whole page)' },
+          depth: { type: "number", description: "Tree depth (default 4)" },
+          maxNodes: { type: "number", description: "Most elements listed (default 60)" },
+          maxLinks: { type: "number", description: "Most links listed (default 40)" },
+          includeHidden: { type: "boolean", description: "Also list hidden elements and links" },
+        },
       },
     },
     {
