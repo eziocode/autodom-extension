@@ -4,7 +4,7 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
-## Unreleased
+## 8.3.2
 
 ### Fixed
 - **A hover that misses says why, and a covered target is not tried twice.**
