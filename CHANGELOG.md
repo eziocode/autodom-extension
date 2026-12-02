@@ -4,7 +4,7 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
-## Unreleased
+## 8.2.2
 
 ### Added
 - **Calls are accepted the way different agents make them.** Before a call is
