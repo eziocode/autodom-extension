@@ -11880,7 +11880,11 @@ function _pageDragResolve(spec) {
       return { ok: false, code: "OFFSCREEN", error: `OFFSCREEN: point (${Math.round(x)}, ${Math.round(y)}) is outside the ${vp.w}x${vp.h} viewport. Scroll first.` };
     }
     const top = document.elementFromPoint(x, y);
-    return { ok: true, mode: "point", point: { x, y }, rect: null, hit: { ok: !!top && !inUi(top), ...info(top) }, viewport: vp, pageVisible: document.visibilityState !== "hidden", frameOffset, animating: false };
+    return {
+      ok: true, mode: "point", point: { x, y }, rect: null, hit: { ok: !!top && !inUi(top), ...info(top) },
+      draggable: !!(top && (top.draggable || (top.closest && top.closest('[draggable="true"]')))),
+      viewport: vp, pageVisible: document.visibilityState !== "hidden", pageFocused: document.hasFocus(), frameOffset, animating: false,
+    };
   }
 
   let root = document;
@@ -11923,7 +11927,7 @@ function _pageDragResolve(spec) {
       hit: { ok: false, ...(visible ? { offscreen: !inView } : { hidden: true }) },
       matches: total > 1 ? total : undefined,
       animating: false,
-      viewport: vp, pageVisible: document.visibilityState !== "hidden",
+      viewport: vp, pageVisible: document.visibilityState !== "hidden", pageFocused: document.hasFocus(),
       frameOffset,
     };
   };
@@ -12035,7 +12039,7 @@ function _pageDragResolve(spec) {
     visible: true,
     inViewport: true,
     animating,
-    viewport: vp, pageVisible: document.visibilityState !== "hidden",
+    viewport: vp, pageVisible: document.visibilityState !== "hidden", pageFocused: document.hasFocus(),
     frameOffset,
   };
 }
@@ -12043,6 +12047,21 @@ function _pageDragResolve(spec) {
 // Start recording the gesture: what the page saw, where the source was, what
 // the selection was. Selection is blocked for the gesture unless asked for.
 function _pageDragArm(spec) {
+  // The previous action's cursor overlay is still up for a second or so and is
+  // removed by a timer. Removing it mid-gesture makes the browser send a hover
+  // move with no button down, which drops a pointer capture (a slider thumb
+  // stops following) or lands on the wrong element. Take it down now, before
+  // the press, and say so: the caller then gives the browser a moment to settle.
+  let clearedCursor = false;
+  if (typeof globalThis.__autodomClearActionCursor === "function") {
+    globalThis.__autodomClearActionCursor();
+    clearedCursor = true;
+  }
+  const lingering = document.getElementById("__autodom_action_cursor");
+  if (lingering) {
+    lingering.remove();
+    clearedCursor = true;
+  }
   const old = globalThis.__autodomDrag;
   if (old && old.stop) old.stop();
   const els = globalThis.__autodomDragEls || {};
@@ -12082,7 +12101,7 @@ function _pageDragArm(spec) {
     window.removeEventListener("selectstart", onSelect, true);
   };
   globalThis.__autodomDrag = st;
-  return { ok: true };
+  return { ok: true, clearedCursor };
 }
 
 // Stop recording and report what the gesture did.
@@ -12291,6 +12310,8 @@ function _dragFail(res, which) {
   };
 }
 
+const DRAG_CURSOR_SETTLE_MS = 150;
+
 // Tabs whose hidden window held a real press back. Forgotten when the tab is
 // seen visible again or closed.
 const _hiddenInputStall = new Set();
@@ -12389,10 +12410,15 @@ async function toolDragAndDrop(params, ctx) {
     stepDelayMs: num(params?.stepDelayMs, 0, 200, 8),
     dropDelayMs: num(params?.dropDelayMs, 0, 2000, 100),
     modifiers: params?.modifiers,
-    emulateFocus: tab.active === false || hidden,
-    // A source nothing can natively drag starts no browser drag, so nothing needs
-    // intercepting; with interception on, a hidden window holds the press back.
-    ...(hidden && { interceptDrags: !!a.draggable, commandTimeoutMs: 1500 }),
+    // A page that does not have focus (another app in front, a hidden window)
+    // does not start a native drag, so it is told it is focused for the gesture.
+    emulateFocus: tab.active === false || hidden || a.pageFocused === false,
+    // Only a source the browser can drag natively (draggable="true", links,
+    // images) needs its drag intercepted. For anything else interception only
+    // gets in the way: a hidden window holds the press back, and on a visible
+    // page a pointer-capture slider stops receiving moves after the first.
+    interceptDrags: !!a.draggable,
+    ...(hidden && { commandTimeoutMs: 1500 }),
   };
 
   // Suppress text selection for the gesture: a miss must never select the
@@ -12416,7 +12442,10 @@ async function toolDragAndDrop(params, ctx) {
   let injection = null;
   if (useCdp) _holdDebugger(tab.id, "drag");
   try {
-    await executeInTab(tab.id, _pageDragArm, [{ selectText: !!params?.selectText }], "ISOLATED", scope.frameId, scope.documentId);
+    const armed = await executeInTab(tab.id, _pageDragArm, [{ selectText: !!params?.selectText }], "ISOLATED", scope.frameId, scope.documentId);
+    // Removing the cursor overlay makes the browser re-check what is under the
+    // pointer; let that move happen before the press, not during the drag.
+    if (armed?.clearedCursor && useCdp) await new Promise((r) => setTimeout(r, DRAG_CURSOR_SETTLE_MS));
     if (useCdp) {
       _dragIntercepts.delete(tab.id);
       path = "cdp-mouse";

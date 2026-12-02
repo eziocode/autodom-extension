@@ -45,7 +45,8 @@
         }
         return swSrc.slice(start, i + 1);
       };
-      w.eval(["_pageDragResolve", "_pageDragArm", "_pageDragCollect", "_pageDragHtml5", "_pageDragSynth", "_pageHoverReport"].map(grab).join("\n"));
+      w.chrome = { runtime: { onMessage: { addListener() {}, removeListener() {} } } }; // what the cursor overlay's page function expects
+      w.eval(["_pageDragResolve", "_pageDragArm", "_pageDragCollect", "_pageDragHtml5", "_pageDragSynth", "_pageHoverReport", "_pageDrawActionCursor"].map(grab).join("\n"));
       const resolve = (spec) => w._pageDragResolve({ side: "source", ...spec });
       const state = () => w.__state();
 
@@ -219,6 +220,24 @@
       c = w._pageDragCollect({});
       check("the synthetic HTML5 path reorders the sortable list", h.ok && state().order === "BACD", { h, st: state() });
       check("and the page saw dragstart and drop", c.events.dragstart === 1 && c.events.drop === 1, c);
+      r = w._pageDragResolve({ side: "source", x: from.x, y: from.y });
+      check("a raw point on a draggable element says so, so its native drag is intercepted", r.ok && r.mode === "point" && r.draggable === true, r);
+      r = w._pageDragResolve({ side: "source", x: 5, y: 600 });
+      check("and a raw point on anything else says it is not", r.ok && r.draggable === false, r);
+      check("resolve reports whether the page has focus, for drags that need it", typeof r.pageFocused === "boolean" && r.pageFocused === w.document.hasFocus(), r);
+
+      // ── the previous action's cursor overlay is taken down when a drag is armed ──
+      w._pageDrawActionCursor({ x: 40, y: 40 }, null, { labels: true, label: "Click", kind: "click", ttl: 5000 });
+      check("an action cursor is up", !!d.getElementById("__autodom_action_cursor"));
+      const armed = w._pageDragArm({ selectText: false });
+      check("arming takes it down, before any press, and says so", armed.ok && armed.clearedCursor === true && !d.getElementById("__autodom_action_cursor") && !w.__autodomClearActionCursor, armed);
+      w._pageDragCollect({});
+      const armed2 = w._pageDragArm({ selectText: false });
+      check("with no overlay up there is nothing to report", armed2.ok && armed2.clearedCursor === false, armed2);
+      w._pageDragCollect({});
+      w._pageDrawActionCursor({ x: 40, y: 40 }, null, { labels: false });
+      check("the plain circle goes too", w._pageDragArm({}).clearedCursor === true && !d.getElementById("__autodom_action_cursor"));
+      w._pageDragCollect({});
 
       // ── a hidden window: the page says so, and a drag is synthetic mouse events ──
       d.body.insertAdjacentHTML("beforeend", '<ul id="dz"><li draggable="true"><b id="inb">inner</b></li></ul>');

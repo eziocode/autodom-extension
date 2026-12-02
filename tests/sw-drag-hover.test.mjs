@@ -816,7 +816,7 @@ test("hidden: the next drag in that tab goes straight to synthetic events, not t
   assert.equal(inputs(sw).length, 0, "no real input tried");
 });
 
-test("hidden: once the same tab is visible again the real pointer is back, interception included", async () => {
+test("hidden: once the same tab is visible again the real pointer is back", async () => {
   let hidden = true;
   const sw = await ready({
     scripts: hiddenScripts({
@@ -835,7 +835,6 @@ test("hidden: once the same tab is visible again the real pointer is back, inter
   const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".handle", deltaY: -80, ...FAST });
   assert.equal(result.path, "cdp-mouse", "a visible page is never sent down the hidden path");
   assert.equal(result.warnings, undefined);
-  assert.ok(sw.cdp.some((c) => c.method === "Input.setInterceptDrags"), "interception is back on");
   assert.equal(sw.run("_hiddenInputStall.has(1)"), false, "forgotten once seen visible");
 });
 
@@ -876,4 +875,71 @@ test("hidden: when the synthetic drag changed nothing, it says why instead of gu
   assert.equal(result.effect, false);
   assert.match(result.hint, /hidden or covered/);
   assert.match(result.hint, /pointer capture/);
+});
+
+// ── what a drag needs from the page: interception and focus ────────────
+
+const interceptions = (sw) => sw.cdp.filter((c) => c.method === "Input.setInterceptDrags").map((c) => c.params.enabled);
+const focusEmulation = (sw) => sw.cdp.filter((c) => c.method === "Emulation.setFocusEmulationEnabled").map((c) => c.params.enabled);
+const withSource = (extra) =>
+  scripted({ _pageDragResolve: ([s]) => (s.side === "source" ? resolved(500, 300, { pageVisible: true, pageFocused: true, ...extra }) : resolved(500, 100)) });
+
+test("drag: a draggable source has its native drag intercepted, for the gesture only", async () => {
+  const sw = await ready({ scripts: withSource({ draggable: true }) });
+  await sw.tool("drag_and_drop", { sourceSelector: "li", targetSelector: ".slot", ...FAST });
+  assert.deepEqual(interceptions(sw), [true, false]);
+});
+
+test("drag: any other source is not intercepted, which breaks pointer-capture sliders and stalls a hidden window", async () => {
+  const sw = await ready({ scripts: withSource({ draggable: false }) });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".thumb", deltaX: 100, ...FAST });
+  assert.equal(result.path, "cdp-mouse");
+  assert.deepEqual(interceptions(sw), [], "no Input.setInterceptDrags at all");
+});
+
+test("drag: a visible page that does not have focus is told it does, for the gesture only", async () => {
+  // Another app in front: the window is visible but a native drag does not start without focus
+  const sw = await ready({ scripts: withSource({ pageFocused: false, draggable: true }) });
+  await sw.tool("drag_and_drop", { sourceSelector: "li", targetSelector: ".slot", ...FAST });
+  assert.deepEqual(focusEmulation(sw), [true, false]);
+});
+
+test("drag: a focused page is left alone", async () => {
+  const sw = await ready({ scripts: withSource({ pageFocused: true, draggable: true }) });
+  await sw.tool("drag_and_drop", { sourceSelector: "li", targetSelector: ".slot", ...FAST });
+  assert.deepEqual(focusEmulation(sw), []);
+});
+
+// ── the previous action's cursor overlay ───────────────────────────────
+// It is removed by a timer a second or so after the action. Removed mid-gesture
+// it makes the browser send a hover move with no button down, which drops a
+// pointer capture: a slider thumb stopped following the pointer about half the
+// time when a drag started about a second after the previous action.
+
+test("drag: a cursor overlay left up by the previous action is taken down first, and the press waits for the browser to settle", async () => {
+  const at = {};
+  const sw = await ready({
+    scripts: scripted({ _pageDragArm: () => ((at.armed = Date.now()), { ok: true, clearedCursor: true }) }),
+    cdp: { "Input.dispatchMouseEvent": () => ((at.first ??= Date.now()), {}) },
+  });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".thumb", deltaX: 100, ...FAST });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.ok(at.first - at.armed >= 140, `the first input came ${at.first - at.armed}ms after the overlay was cleared`);
+});
+
+test("drag: with no overlay up there is nothing to wait for", async () => {
+  const at = {};
+  const sw = await ready({
+    scripts: scripted({ _pageDragArm: () => ((at.armed = Date.now()), { ok: true, clearedCursor: false }) }),
+    cdp: { "Input.dispatchMouseEvent": () => ((at.first ??= Date.now()), {}) },
+  });
+  await sw.tool("drag_and_drop", { sourceSelector: ".thumb", deltaX: 100, ...FAST });
+  assert.ok(at.first - at.armed < 100, `${at.first - at.armed}ms`);
+});
+
+test("drag: the synthetic HTML5 path does not wait (no real input to protect)", async () => {
+  const at = {};
+  const sw = await ready({ scripts: scripted({ _pageDragArm: () => ((at.armed = Date.now()), { ok: true, clearedCursor: true }), _pageDragHtml5: () => ((at.fired = Date.now()), { ok: true }) }) });
+  await sw.tool("drag_and_drop", { sourceSelector: "li", targetSelector: ".slot", mode: "html5", ...FAST });
+  assert.ok(at.fired - at.armed < 100, `${at.fired - at.armed}ms`);
 });
