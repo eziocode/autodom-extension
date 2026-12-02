@@ -4,7 +4,7 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
-## Unreleased
+## 8.3.1
 
 ### Fixed
 - **Drag interception is back on for items in a draggable list or a
