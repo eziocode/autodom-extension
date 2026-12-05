@@ -1,0 +1,75 @@
+---
+type: object
+cluster: permissions
+universe: live
+status: verified
+verified: 2026-12-05 @ cc7daaf
+title: "ActionGate (Ask before act)"
+description: "Extension-side risk classes, per-site permissions, approval rules and in-page prompts"
+entity: ../../../extension/background/action-gate.js
+---
+
+# ActionGate (Ask before act)
+
+"Ask before act" in the UI is `globalThis.AutoDOMActionGate`, loaded into the service worker by
+`importScripts`. MCP tool `approval_rules` and chat `/rules` edit its bridge rules.
+
+## Why this shape
+
+Two different actors need two different gates. The in-extension chat agent can prompt the user
+in the page, so it gets a per-origin decision with a chat-panel prompt. The IDE agent arrives over
+the bridge with no page UI, so it gets declarative first-match rules whose "ask" is handed back to
+the server to hold. All state is local `chrome.storage`; there is no server enforcement
+(`extension/background/action-gate.js:7`).
+
+## Shape
+
+- Risk classes: `classify(tool, params)` → `safe-read` | `debug-read` | `mutating` |
+  `destructive`; unknown tools → `mutating`: `extension/background/action-gate.js:164-183`.
+- `tierOf` maps those onto server words `read` / `write` / `destructive`: `:699-703`.
+- Storage keys `autodomSitePermissions`, `autodomDomainTransitions`, `autodomAuditLog`
+  (capped 500), `autodomActionGateSettings`: `:27-42`; rules key `autodom.approvalRules`: `:314`.
+  Cached in memory, dropped on `storage.onChanged`: `:311-340`.
+- **Chat-agent path** `requestDecision`: admin policy → gate off → cross-host transition grant →
+  approved-batch origin → per-origin category policy (`resolveDecision`, destructive always asks)
+  → prompt in chat panel: `:522-598`, `:293-307`. Called from `executeAgentTool`,
+  `extension/background/service-worker.js:1472`.
+- **Bridge path** approval rules `{match, tier, policy, tools?}`, first match wins:
+  `normalizeRules` / `matchApprovalRule`: `:705-751`. Applied by `_bridgePolicyCheck`,
+  `extension/background/service-worker.js:13172-13213`: admin policy → user takeover →
+  rule (`deny` → blocked, `ask` → `approvalRequired`).
+- Bridge agents cannot change rules: `approval_rules_set` / `takeover_set` are refused at
+  `extension/background/service-worker.js:13174-13176`.
+
+## Connected to
+
+- **owns:** per-site permissions, domain-transition grants, approval rules, extension audit log.
+- **owned-by:** service worker ([sw-tool-handlers](../browser-runtime/sw-tool-handlers.md)).
+- **joins:** [enterprise-policy](enterprise-policy.md) (checked first on both paths);
+  [confirmation-hold](confirmation-hold.md) (turns `approvalRequired` into a held call);
+  [chat-panel](../browser-runtime/chat-panel.md) (shows the prompt).
+- **looks-like-but-is-not:** [server-tiers](server-tiers.md) (operator-side, separate table);
+  [audit-log](../storage/audit-log.md) (server JSONL; this file keeps its own capped log in
+  `chrome.storage`).
+
+## If you change this
+
+- **Hits:** new tool → add to `SAFE_READ` / `DEBUG_READ` / `DESTRUCTIVE` sets and to server
+  `TOOL_TIERS`. Rule schema → `approval_rules` MCP tool, chat `/rules`, popup.
+  `approvalRequired` result shape → `server/index.js:4967-4977`. Batch handling →
+  `_batchStepPolicyCheck`, `extension/background/service-worker.js:13248`.
+  Tests: `tests/action-gate.test.mjs`, `tests/approvals-audit.test.mjs`,
+  `tests/sw-permission-gating.test.mjs`.
+- **Does not hit:** server domain lists or confirm mode; WebSocket auth.
+
+## Surfaces
+
+| Surface | Role |
+|---|---|
+| chat panel (side panel / inline) | shows prompts, writes decisions |
+| popup "Ask before act" | writes settings and permissions |
+| IDE agent | reads rules via `approval_rules`; cannot write them |
+
+## See
+
+- Source: `extension/background/action-gate.js`

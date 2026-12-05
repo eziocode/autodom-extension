@@ -1,0 +1,43 @@
+# AutoDOM map - where to look before you change AutoDOM
+
+AutoDOM is a Chromium MV3 extension (`extension/`) plus a Node MCP bridge (`server/`) that lets
+AI agents drive the browser. This map names the nouns and what moves when you touch one.
+It cites source; source wins when they disagree.
+
+## Where things live
+
+| Folder | What it holds |
+|---|---|
+| [objects/](objects/CONTEXT.md) | one card per noun, in 5 clusters |
+| [processes/](processes/CONTEXT.md) | one card per movement (tool call, approval, update, release…) |
+| [effects/](effects/CONTEXT.md) | change-impact index, incl. consumers outside the repo |
+| [_meta/schema.md](_meta/schema.md) | card types and frontmatter fields |
+| `_templates/` | blank cards: a new card is a copy |
+| `_tools/` | `index.py` rebuilds `_index.md`; `links.py` checks every link |
+| [CONTEXT.md](CONTEXT.md) | how to walk, universes, name collisions, leftovers |
+
+## Route by question
+
+| If you ask | Open | Then stop at |
+|---|---|---|
+| what can an agent call? | [objects/tools](objects/tools/_index.md) | the card |
+| what runs inside the browser? | [objects/browser-runtime](objects/browser-runtime/_index.md) | the card |
+| where is X stored? | [objects/storage](objects/storage/_index.md) | the card |
+| who may do what / approvals? | [objects/permissions](objects/permissions/_index.md) | the card |
+| how does the bridge stay up / update? | [objects/bridge](objects/bridge/_index.md) | the card |
+| how does X move end to end? | [processes](processes/_index.md) | the card's Steps |
+| I am about to change X | [effects/CONTEXT.md](effects/CONTEXT.md) | the cards it names |
+| a UI word doesn't match the code | [CONTEXT.md](CONTEXT.md), Name collisions | the table |
+
+## Outside the map
+
+| Need | Go to |
+|---|---|
+| tests | `tests/*.test.mjs` (`node --test tests/*.test.mjs`), process tests in `server/test/` (list in `.github/workflows/build.yml`) |
+| build / release | `scripts/build-chrome.sh`, `scripts/bump-version.sh`, `.github/workflows/release.yml` |
+| user docs | `README.md`, `INSTALL.md`, `UPDATES.md`, `SECURITY.md`, `docs/WORKFLOWS.md` |
+
+## The one rule
+
+Changing code a card cites? Update the card in the same change, then run
+`python3 -I map/_tools/index.py objects/<cluster>` and `python3 -I map/_tools/links.py map`.

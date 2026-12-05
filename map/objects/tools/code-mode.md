@@ -1,0 +1,66 @@
+---
+type: object
+cluster: tools
+universe: live
+status: verified
+verified: 2026-12-05 @ cc7daaf
+title: "Code Mode (run_code)"
+description: "Model-written JS runs in a QuickJS sandbox calling autodom.<tool>; holds pause the script"
+entity: ../../../server/codemode/index.js
+---
+
+# Code Mode (run_code)
+
+"Code Mode" = MCP tools `run_code`, `code_api` and `script_*`, implemented in `server/codemode/`.
+A script calls `autodom.<tool>(params)` and `page.eval(fn)`; only its return value and console
+output go back to the model.
+
+## Why this shape
+
+One tool call per browser step burns turns and context. A script chains steps and keeps
+intermediate results in the sandbox. Each `autodom.<tool>` runs the same `execute` as MCP, so
+guardrails, confirm mode, approval rules and audit apply per call. QuickJS, not `node:vm`,
+because vm is not a security boundary (`server/codemode/sandbox.js:10-13`).
+
+## Shape
+
+- Engine: `createCodeMode`, `server/codemode/index.js:203`; behaviour (holds pause the script,
+  run records, replay of paused runs) in header `:1-32`.
+- Not callable from scripts: `CODE_MODE_EXCLUDED` (`:43-61`), incl. `confirm_action`,
+  `batch_actions`, `evaluate_script`, `recall`, `script_*`.
+- Sandbox: `runInSandbox`, `server/codemode/sandbox.js:94`; limits `SANDBOX_DEFAULTS` 60 s,
+  32 MB heap, 200 host calls, 4 MB result (`:18-26`); guest has no fetch/require/timers/fs.
+- API generation: `buildApi` (`server/codemode/api-gen.js:116`), `schemaToTs` (`:31`),
+  tier ceiling `tierAllows` (`:9`) for `run_code {allow}`.
+- Listing: `codeModeListing` hybrid / only / off from `AUTODOM_CODE_MODE`,
+  `server/codemode/listing.js`.
+- Tools: `run_code` (`server/index.js:9680`), `script_save` (`:9846`), `code_api` (`:9948`),
+  `run_list` / `run_get` / `run_undo` (`:11658`, `:11691`, `:11576`); instance `codeMode` (`:9534`).
+
+## Connected to
+
+- **owns:** run records, suspended runs.
+- **owned-by:** the bridge process.
+- **joins:** [tool-registry](tool-registry.md) (the API); [confirmation-hold](../permissions/confirmation-hold.md)
+  (pause/resume); [scripts-coderuns](../storage/scripts-coderuns.md) (saved scripts, run history);
+  [schedules](../storage/schedules.md) (scheduled script runs).
+- **looks-like-but-is-not:** `evaluate_script` / `execute_async_script` (raw page JS, no
+  `autodom.*`); removed popup "Scripts tab" (`AUTOMATION.md`, leftover).
+
+## If you change this
+
+- **Hits:** any tool schema change alters generated API types; `CODE_MODE_EXCLUDED` when adding a
+  meta tool; sandbox limits; tests `tests/codemode.test.mjs`, `tests/code-mode-listing.test.mjs`,
+  `server/test/test-codemode-e2e.cjs`, benchmark `scripts/codemode-bench/bench.mjs --check` (CI).
+- **Does not hit:** extension handlers (scripts reach them only through tools).
+
+## Surfaces
+
+| Surface | Role |
+|---|---|
+| MCP clients | `run_code`, `code_api` |
+| scheduler | runs saved scripts unattended |
+
+## See
+
+- Source: `server/codemode/index.js`; docs `docs/CODE_MODE.md`
