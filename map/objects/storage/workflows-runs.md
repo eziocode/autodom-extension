@@ -1,0 +1,72 @@
+---
+type: object
+cluster: storage
+universe: live
+status: verified
+verified: 2026-12-05 @ cc7daaf
+title: "Workflows and runs"
+description: "Taught tasks in chrome.storage (source of truth), one-way mirror to ~/.autodom/workflows"
+entity: ../../../extension/background/workflow-engine.js
+---
+
+# Workflows and runs
+
+"Teach a task" / "Routine" in the UI = a workflow in `AutoDOMWorkflow`
+(`extension/background/workflow-engine.js`): ordered steps whose targets are locator bundles,
+replayed without an LLM and self-healed when the page changes.
+
+## Why this shape
+
+Record once, replay deterministically. Each target stores many locator strategies (testid, id,
+role+name, label, text, css, xpath, bbox, shadow path) tried most- to least-stable; a heal writes
+the winning locator back so the next run is deterministic again
+(`extension/background/workflow-engine.js:1-12`). The extension owns the data so workflows run
+with no bridge; the disk mirror exists so routines can be reviewed and checked into git.
+
+## Shape
+
+- Keys in `chrome.storage.local`: `autodom.workflows`, `autodom.workflowRuns` (cap from flag
+  `runHistoryLimit`, hard max 200), `autodom.wf.recording`, `autodom.wf.lastDraft`,
+  `autodom.runUndo` (20 runs), `autodom.codeRunUndo`: `extension/background/workflow-engine.js:1939-1946`.
+- Secrets: typed passwords become `secret` variables with empty defaults
+  (`:42`, `:1431-1477`); exports print `<secret>` / env var names.
+- Engine: `recordStart` (`:2234`), `recordStop` (`:2282`), `healStep` (`:2535`),
+  `runWorkflow` (`:2804`), `wfSave` (`:2995`), `hydrate` (`:2186`).
+- Disk mirror (one-way, extension → server): SW sends `WORKFLOW_MIRROR`
+  (`extension/background/service-worker.js:6982`) → `_handleWorkflowMirror`
+  (`server/index.js:4774`, extension socket only) → `saveWorkflowFile` writes
+  `~/.autodom/workflows/<id>.json` without `lastRun` (`server/automation-store.js:29-39`).
+  MCP saves mirror via `_mirrorWorkflow` (`server/index.js:11428`).
+- Back from disk only on explicit import: `workflow_save {path}` → `readRoutineFile`
+  (`server/index.js:11481`, `server/automation-store.js:226`).
+
+## Connected to
+
+- **owns:** workflow definitions, run history, undo data.
+- **owned-by:** service worker.
+- **joins:** [schedules](schedules.md) (scheduled runs); [tab-isolation](tab-isolation.md)
+  (runs open background tabs); [feature-flags](feature-flags.md) (`visionHeal`,
+  `defaultRunMode`, `runHistoryLimit`, `parallelConcurrency`).
+- **looks-like-but-is-not:** session recording (`start_recording`), HAR, saved Code Mode
+  scripts ([scripts-coderuns](scripts-coderuns.md)).
+
+## If you change this
+
+- **Hits:** workflow JSON shape → disk mirror, exports (`toPlaywright`, `toMarkdown`),
+  `parseRoutine`, saved workflows of every user (no migration layer seen); page library
+  `VERSION` (`:36`) when page-side code changes; tests `tests/workflow-*.test.mjs`,
+  `tests/playback.test.mjs`, `server/test/test-automation-e2e.cjs`; docs `docs/WORKFLOWS.md`.
+- **Does not hit:** Code Mode scripts; server tiers (workflow tools are tiered there separately).
+- **Outside the tree:** `~/.autodom/workflows/*.json` copies users review or check into git. See [effects](../../effects/CONTEXT.md).
+
+## Surfaces
+
+| Surface | Role |
+|---|---|
+| chat panel `/teach`, popup | record, run |
+| MCP `workflow_*` tools | record, save, run, export |
+| `~/.autodom/workflows/` | read-only copy |
+
+## See
+
+- Source: `extension/background/workflow-engine.js`

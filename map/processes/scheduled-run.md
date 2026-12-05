@@ -1,0 +1,51 @@
+---
+type: process
+status: verified
+verified: 2026-12-05 @ cc7daaf
+description: "chrome.alarms fires → workflow, prompt shortcut, or saved script (via bridge) runs in a background tab"
+consumes: [../objects/storage/schedules.md, ../objects/storage/workflows-runs.md, ../objects/storage/scripts-coderuns.md]
+produces: [../objects/storage/workflows-runs.md, ../objects/storage/scripts-coderuns.md]
+---
+
+# scheduled-run
+
+How a schedule fires and what it runs.
+
+## Input → Movement → Output
+
+An alarm `autodom.sched.<id>` fires in the service worker. The scheduler looks up the schedule
+and runs its target: a workflow (in the extension), a prompt shortcut (direct AI provider), or a
+saved Code Mode script (sent to the bridge as `RUN_SCRIPT`). The outcome becomes the schedule's
+last status.
+
+## Why this shape
+
+MV3 workers sleep; alarms wake them. Scripts run only where Code Mode lives, the bridge, so a
+scheduled script needs an IDE-started bridge and is skipped otherwise.
+
+## Steps
+
+1. `onAlarm` → `fire(id, "schedule")` (`extension/background/scheduler.js:290-295`); start-up
+   `reconcile` re-arms and fires missed runs once (`:297`).
+2. Wiring `makeScheduler({...runWorkflow: _scheduledWorkflowRun...})`
+   (`extension/background/service-worker.js:7140-7146`).
+3. Workflow: `_scheduledWorkflowRun` (`:7045`) → `runWorkflow`; tab closed after unless `keepTab`.
+4. Script: `_scheduledScriptRun` (`:7092`) → `RUN_SCRIPT` → `_handleRunScript`
+   (`server/index.js:4784`) → `_runSavedScriptUnattended` → `RUN_SCRIPT_RESULT`.
+
+## If you change this
+
+- **Hits:** alarm names; runner client id / tab isolation; `tests/scheduler.test.mjs`.
+- **Does not hit:** MCP clients (no client is in the loop).
+
+## Surfaces
+
+| Surface | Role |
+|---|---|
+| user | creates schedules |
+| browser | must be open |
+
+## See
+
+- Objects: [schedules](../objects/storage/schedules.md)
+- Source: `extension/background/scheduler.js:290`

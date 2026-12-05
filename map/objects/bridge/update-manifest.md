@@ -1,0 +1,66 @@
+---
+type: object
+cluster: bridge
+universe: live
+status: verified
+verified: 2026-12-05 @ cc7daaf
+title: "Update manifest"
+description: "gh-pages updates.xml (Chrome) + updates.json (checksummed, for unpacked/server self-update)"
+entity: ../../../scripts/build-update-manifests.mjs
+---
+
+# Update manifest
+
+The auto-update channel on gh-pages: `updates.xml` (Chromium Omaha format) and `updates.json`
+(checksummed metadata), plus the verify-and-replace helpers in `server/update-utils.js`.
+
+## Why this shape
+
+Packed installs update through Chrome's own `update_url`. Unpacked installs and the server cannot,
+so they read `updates.json`, accept only artifacts at the canonical GitHub release URL with a
+matching sha256, and swap directories atomically. The channel always names only the newest
+version.
+
+## Shape
+
+- Generator: `scripts/build-update-manifests.mjs:1-25` (writes `dist/update-manifests`;
+  replaces `updates.xml` with a single version).
+- Extension `update_url`: `extension/manifest.json:7`; SW polls it
+  (`extension/background/service-worker.js:226`, reads at `:14129`).
+- Server helpers: `compareExtensionVersions` (`server/update-utils.js:9`),
+  `validateUpdateMetadata` (canonical URL pinned, `:20-43`), `downloadVerifiedArchive` (`:233`),
+  `atomicReplaceDirectories` (`:177`), `gitUpdateToTag` for git checkouts (`:384`),
+  `MAX_UPDATE_BYTES` 50 MB (`:7`).
+- Server self-update entry: `_runSelfUpdateInBackground`, `server/index.js:4416`.
+- Enterprise force-install points at the same `updates.xml`
+  (`enterprise/common/extension-settings.json`).
+
+## Connected to
+
+- **owns:** the published channel format.
+- **owned-by:** release workflow (`.github/workflows/release.yml`).
+- **joins:** [version](version.md); [self-restart](self-restart.md) (after server files change);
+  [enterprise-policy](../permissions/enterprise-policy.md).
+- **looks-like-but-is-not:** `update.sh` / `scripts/update-unpacked.mjs` (a consumer, not the
+  channel).
+
+## If you change this
+
+- **Hits:** every installed client's update path (outside the repo: gh-pages); canonical URL
+  pattern in `validateUpdateMetadata`; `scripts/verify-update-channel.mjs`; tests
+  `tests/update-manifest.test.mjs`, `tests/update-flow.test.mjs`,
+  `tests/update-unpacked-bundle.test.mjs`, `server/test/test-update-utils.mjs`.
+- **Does not hit:** bridge election or tool calls.
+- **Outside the tree:** gh-pages `updates.xml` / `updates.json` are read by every installed copy and by enterprise force-install. See [effects](../../effects/CONTEXT.md).
+
+## Surfaces
+
+| Surface | Role |
+|---|---|
+| Chrome (packed install) | reads `updates.xml` |
+| unpacked updater, server self-update | read `updates.json` |
+| release CI | writes |
+
+## See
+
+- Source: `scripts/build-update-manifests.mjs`, `server/update-utils.js`

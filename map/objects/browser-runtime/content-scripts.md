@@ -1,0 +1,56 @@
+---
+type: object
+cluster: browser-runtime
+universe: live
+status: verified
+verified: 2026-12-05 @ cc7daaf
+title: "Content scripts"
+description: "Only session-border.js is declared (all URLs); chat-panel.js is injected on demand"
+entity: ../../../extension/content/session-border.js
+---
+
+# Content scripts
+
+Code that lives in web pages. Declared in the manifest: `common/webext-api.js` +
+`content/session-border.js` on `<all_urls>` at `document_idle`. Everything else is injected when
+needed.
+
+## Why this shape
+
+A script on every page costs every page. So only the tiny session border (blue frame +
+"take over" pill on tabs in an AutoDOM session) is declared; the 9k-line chat panel is
+lazy-injected, and tool code runs through `chrome.scripting.executeScript` per call.
+
+## Shape
+
+- Manifest block: `extension/manifest.json:70-81`.
+- `session-border.js`: overlay id `__bmcp_session_border`, reads `autodom.features`
+  (`overlaySessionBorder`, `overlayTakeoverPill`) directly: `extension/content/session-border.js:1-25`.
+- On-demand chat panel: `ensureChatPanelInjected(tabId)`,
+  `extension/background/service-worker.js:13347`.
+- Tool page functions: `executeInTab(..., world = "MAIN")` (`:8297`); workflow recorder runs in
+  the ISOLATED world (`extension/background/workflow-engine.js:23-28`).
+
+## Connected to
+
+- **joins:** [chat-panel](chat-panel.md); [feature-flags](../storage/feature-flags.md) (copies
+  defaults); [sw-tool-handlers](sw-tool-handlers.md).
+- **looks-like-but-is-not:** tool page functions (injected per call, not content scripts).
+
+## If you change this
+
+- **Hits:** adding a declared script runs it on every page; overlay flag names must match
+  `feature-flags.js`.
+- **Does not hit:** tool behaviour.
+- **Outside the tree:** unpacked installs pick up manifest changes only after a manual reload. See [effects](../../effects/CONTEXT.md).
+
+## Surfaces
+
+| Surface | Role |
+|---|---|
+| every web page | hosts border |
+| user | sees border, clicks take over |
+
+## See
+
+- Source: `extension/content/session-border.js`
