@@ -53,11 +53,13 @@ jobs:
         run: |
           node test/test-reconnect.cjs
           node test/test-proxy-reconnect.cjs
+          node test/test-broker-lifecycle.cjs
           node test/test-concurrency.cjs
           node test/e2e.cjs
           node test/test-isolation-lifecycle.cjs
           node test/test-self-restart.cjs
           node test/test-self-restart-fleet.cjs
+          node test/test-self-restart-silent.cjs
           node test/test-server-self-update.cjs
           node test/test-legacy-upgrade.cjs
           node test/test-automation-e2e.cjs

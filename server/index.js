@@ -65,6 +65,7 @@ import {
   writeExport,
   appendAudit,
   queryAudit,
+  pruneAudit,
   autodomHome,
   saveScriptFile,
   readScriptFile,
@@ -820,7 +821,16 @@ function _holdForConfirmation({ tool, params, domain, tier, rule, reason, mcpCal
 
 // ─── Audit log (~/.autodom/audit/YYYY-MM-DD.jsonl) ───────────
 // AUTODOM_AUDIT=0 turns it off; =all also records read-only tools.
+// Daily files older than AUTODOM_AUDIT_RETENTION_DAYS (default 90, 0 = keep
+// forever) are deleted at start-up and once a day after.
 const AUDIT_MODE = String(process.env.AUTODOM_AUDIT || "on").toLowerCase();
+const _pruneAuditQuietly = () =>
+  pruneAudit().then(
+    (removed) => removed.length && diagLog(`audit: pruned ${removed.length} old file(s)`),
+    (err) => diagLog(`audit prune failed: ${err?.message || err}`),
+  );
+void _pruneAuditQuietly();
+setInterval(_pruneAuditQuietly, 24 * 60 * 60 * 1000).unref();
 function _auditToolCall({ tool, params, tier, result, confirmed }) {
   if (/^(0|off|false|no)$/.test(AUDIT_MODE)) return;
   if (tier === "read" && AUDIT_MODE !== "all") return;

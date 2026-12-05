@@ -176,6 +176,9 @@ schedule_create { "workflowId": "Health check", "every": 30, "notifyOn": "failur
 **What a schedule can run:**
 
 - A **workflow**, which needs no LLM.
+- A **saved Code Mode script** (`scriptId`), which needs no LLM but runs in
+  the bridge, so an MCP client must have one running; otherwise the run is
+  skipped.
 - A **prompt**, which needs a direct OpenAI, Anthropic or Ollama provider in
   the popup.
 
@@ -286,11 +289,13 @@ Every write or destructive tool call is appended to
 - who made the call: the agent, or the user from the chat panel
 - the parameters, with secrets redacted
 
-Query it with `audit_query { decision: "blocked" }`. Two environment
+Query it with `audit_query { decision: "blocked" }`. Three environment
 variables control it:
 
 - `AUTODOM_AUDIT=0` turns the log off.
 - `AUTODOM_AUDIT=all` also records read-only calls.
+- `AUTODOM_AUDIT_RETENTION_DAYS` (default `90`) deletes daily files older
+  than that many days; `0` keeps them forever.
 
 ## 8. Interactive reports (MCP Apps)
 
@@ -310,3 +315,4 @@ with no network access, and only talks to AutoDOM through the host.
 | --- | --- | --- |
 | `AUTODOM_HOME` | `~/.autodom` | Where workflow mirrors, exports and the audit log live |
 | `AUTODOM_AUDIT` | `on` | `0` disables the audit log; `all` also records read-only calls |
+| `AUTODOM_AUDIT_RETENTION_DAYS` | `90` | daily audit files older than this are deleted; `0` keeps them forever |

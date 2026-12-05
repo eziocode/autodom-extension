@@ -281,6 +281,44 @@ export async function appendAudit(entry, home = autodomHome()) {
   await fs.appendFile(file, line + "\n", "utf8");
 }
 
+// Daily audit files older than the retention window are deleted.
+// AUTODOM_AUDIT_RETENTION_DAYS=<n> sets the window; 0 keeps them forever;
+// anything that is not a whole number >= 0 falls back to the default.
+export const AUDIT_RETENTION_DAYS_DEFAULT = 90;
+const AUDIT_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
+
+export function auditRetentionDays(env = process.env) {
+  const raw = String(env.AUTODOM_AUDIT_RETENTION_DAYS ?? "").trim();
+  return /^\d+$/.test(raw) ? Number(raw) : AUDIT_RETENTION_DAYS_DEFAULT;
+}
+
+/** Delete YYYY-MM-DD.jsonl files dated more than `days` days before `now`
+ *  (UTC, like auditFileFor). Returns the names it removed. */
+export async function pruneAudit({ days = auditRetentionDays(), now = Date.now() } = {}, home = autodomHome()) {
+  if (!(days > 0)) return [];
+  const dir = join(home, "audit");
+  let names;
+  try {
+    names = await fs.readdir(dir);
+  } catch (err) {
+    if (err?.code === "ENOENT") return [];
+    throw err;
+  }
+  const cutoff = new Date(now - days * 86_400_000).toISOString().slice(0, 10);
+  const removed = [];
+  for (const name of names.sort()) {
+    const m = AUDIT_FILE.exec(name);
+    if (!m || m[1] >= cutoff) continue;
+    try {
+      await fs.unlink(join(dir, name));
+      removed.push(name);
+    } catch (err) {
+      if (err?.code !== "ENOENT") throw err; // another bridge got there first
+    }
+  }
+  return removed;
+}
+
 export async function queryAudit({ date, tool, decision, domain, limit = 100 } = {}, home = autodomHome()) {
   const file = auditFileFor(date || Date.now(), home);
   const max = Math.max(1, Math.min(1000, Math.trunc(Number(limit) || 100)));
