@@ -1,7 +1,7 @@
 ---
 type: process
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 description: "chrome.alarms fires → workflow, prompt shortcut, or saved script (via bridge) runs in a background tab"
 consumes: [../objects/storage/schedules.md, ../objects/storage/workflows-runs.md, ../objects/storage/scripts-coderuns.md]
 produces: [../objects/storage/workflows-runs.md, ../objects/storage/scripts-coderuns.md]
@@ -31,7 +31,7 @@ scheduled script needs an IDE-started bridge and is skipped otherwise.
    (`extension/background/service-worker.js:7140-7146`).
 3. Workflow: `_scheduledWorkflowRun` (`:7045`) → `runWorkflow`; tab closed after unless `keepTab`.
 4. Script: `_scheduledScriptRun` (`:7092`) → `RUN_SCRIPT` → `_handleRunScript`
-   (`server/index.js:4784`) → `_runSavedScriptUnattended` → `RUN_SCRIPT_RESULT`.
+   (`server/index.js:4794`) → `_runSavedScriptUnattended` → `RUN_SCRIPT_RESULT`.
 
 ## If you change this
 

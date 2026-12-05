@@ -3,7 +3,7 @@ type: object
 cluster: storage
 universe: live
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 title: "Step trail"
 description: "Low-res JPEG after each AI action, kept in a 0700 temp dir until the session ends"
 entity: ../../../server/step-trail.js
@@ -30,7 +30,7 @@ validated client ids, image magic check, size cap, ring of frames, deleted when 
 - Deleted on `finish_session`, client gone, process exit, idle TTL, "Clear temp" (`:12-13`).
 - Extension: `shouldCapture` and label rules in `extension/background/step-trail.js`; capture in
   `_withStepCapture` (`extension/background/service-worker.js:7610`), applied at `:7519`.
-- Server: `STEP_FRAME` handler (`server/index.js:4819`); tool `step_trail` (`:11893`).
+- Server: `STEP_FRAME` handler (`server/index.js:4829`); tool `step_trail` (`:11903`).
 - Flags `stepCapture` owned / all / off, width 480, quality 40, max 200
   (`extension/background/feature-flags.js:48-51`).
 

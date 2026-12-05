@@ -3,7 +3,7 @@ type: object
 cluster: browser-runtime
 universe: live
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 title: "Content scripts"
 description: "Only session-border.js is declared (all URLs); chat-panel.js is injected on demand"
 entity: ../../../extension/content/session-border.js

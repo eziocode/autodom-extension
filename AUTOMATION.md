@@ -1,54 +1,38 @@
-# Manual Automation Scripts
+# Running automation without an AI model
 
-AutoDOM runs user scripts **manually**, in the active browser tab, via the
-extension popup. There is no server-side script runner, no Playwright or Node
-child-process backend, and no MCP tool that triggers script execution. This
-keeps script runs deterministic, isolated to a tab the user can see, and
-prevents background script execution from interfering with regular MCP tool
-calls.
+Three ways to run browser automation that need no model at run time. Each
+still goes through AutoDOM's safety checks (Ask before act, approval rules,
+administrator policy) and is recorded in the audit log.
 
-## Backend
+| Way | Runs where | Needs | Details |
+|---|---|---|---|
+| **Workflow** (teach once, replay) | the extension | the browser open | [docs/WORKFLOWS.md](docs/WORKFLOWS.md#1-teach-a-task) |
+| **Saved Code Mode script** | the bridge (QuickJS sandbox) | a running bridge, i.e. an MCP client | [README: Code Mode](README.md#code-mode-experimental) |
+| **Schedule** of either one | the extension's scheduler | the browser open; a bridge for scripts | [docs/WORKFLOWS.md](docs/WORKFLOWS.md#4-schedules-and-shortcuts) |
 
-- `browser-extension` — the only backend. Scripts execute in the active tab's
-  page context through the extension. Run them from the popup Scripts tab by
-  clicking **Run**.
+## Workflows
 
-## Running A Script
+Record a task once (chat panel `/teach`, or `workflow_record_start` /
+`workflow_record_stop`), save it, and replay it with `workflow_run`. Replay is
+deterministic: each step keeps several ways to find its element and repairs a
+step whose element moved. Typed values become `{{variables}}`; passwords
+become secrets and are never stored.
 
-1. Open the AutoDOM popup and switch to the **Scripts** tab.
-2. Paste source into the editor or upload a `.js` / `.mjs` / `.cjs` file.
-3. Optionally adjust the timeout (default 15000 ms).
-4. Click **Validate** to check the source is non-empty, then **Run** to execute
-   it against the current tab.
+## Saved scripts
 
-Example:
+A script that worked in `run_code` can be kept with `script_save {name, code}`
+(stored in `~/.autodom/scripts/`) and rerun with `run_code {script: id, input}`.
+`AUTODOM_SCRIPT_SAVE=ask|deny` controls whether a model may save scripts.
 
-```js
-log("Running in the active tab:", location.href);
+## Schedules
 
-return {
-  title: document.title,
-  url: location.href,
-  links: document.links.length,
-};
-```
+`schedule_create` runs a workflow (`workflowId`) or a saved script
+(`scriptId`) every N minutes, daily or weekly. A prompt shortcut can be
+scheduled too, but that one does use an AI provider.
 
-The script runs in the page's main world and can use:
+## What was removed
 
-- `document`, `window`, `location`
-- `params`: JSON parameters provided by the popup form
-- `log(...)`: appends to the execution log shown in the popup
-
-## What Was Removed
-
-Earlier builds shipped server-spawned `playwright` and `node` script backends
-and an MCP-facing `run_automation_script` surface. These were removed to keep
-AutoDOM single-purpose:
-
-- AutoDOM is a Playwright alternative; it no longer depends on Playwright.
-- IDE-driven MCP traffic cannot trigger script execution in the background.
-- Script runs always require a deliberate click in the popup, gated to the
-  popup origin in the service worker.
-
-If a stale client still sends `RUN_AUTOMATION_SCRIPT` over the bridge, the
-server replies with a clear `unsupported` error instead of spawning a process.
+Older builds had a popup **Scripts** tab that ran pasted JavaScript in the
+active tab, and server-spawned Playwright/Node script runners
+(`RUN_AUTOMATION_SCRIPT`). Both are gone; workflows and saved Code Mode
+scripts replace them.

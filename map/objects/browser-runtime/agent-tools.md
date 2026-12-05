@@ -3,7 +3,7 @@ type: object
 cluster: browser-runtime
 universe: live
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 title: "Agent tool catalog"
 description: "Curated subset of TOOL_HANDLERS offered to the in-extension chat AI, formatted per provider"
 entity: ../../../extension/background/agent-tools.js
@@ -28,8 +28,8 @@ function-calling API (`extension/background/agent-tools.js:1-23`).
   `globalThis.AutoDOMAgent`, `:1265`.
 - Execution: `executeAgentTool`, `extension/background/service-worker.js:1430` — rate limit,
   takeover check, ActionGate `requestDecision` (`:1472`), then the `TOOL_HANDLERS` entry.
-- **Stale comment:** header `:15-17` says execution "bypasses the sensitive-action confirmation
-  gate". Code at cc7daaf runs ActionGate on every call; code wins.
+- The chat agent is gated like any caller: Ask before act runs on every call (header
+  `extension/background/agent-tools.js:15-17`).
 
 ## Connected to
 

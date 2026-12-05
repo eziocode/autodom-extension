@@ -3,7 +3,7 @@ type: object
 cluster: tools
 universe: live
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 title: "Code Mode (run_code)"
 description: "Model-written JS runs in a QuickJS sandbox calling autodom.<tool>; holds pause the script"
 entity: ../../../server/codemode/index.js
@@ -34,8 +34,8 @@ because vm is not a security boundary (`server/codemode/sandbox.js:10-13`).
   tier ceiling `tierAllows` (`:9`) for `run_code {allow}`.
 - Listing: `codeModeListing` hybrid / only / off from `AUTODOM_CODE_MODE`,
   `server/codemode/listing.js`.
-- Tools: `run_code` (`server/index.js:9680`), `script_save` (`:9846`), `code_api` (`:9948`),
-  `run_list` / `run_get` / `run_undo` (`:11658`, `:11691`, `:11576`); instance `codeMode` (`:9534`).
+- Tools: `run_code` (`server/index.js:9690`), `script_save` (`:9856`), `code_api` (`:9958`),
+  `run_list` / `run_get` / `run_undo` (`:11668`, `:11701`, `:11586`); instance `codeMode` (`:9544`).
 
 ## Connected to
 
@@ -45,7 +45,7 @@ because vm is not a security boundary (`server/codemode/sandbox.js:10-13`).
   (pause/resume); [scripts-coderuns](../storage/scripts-coderuns.md) (saved scripts, run history);
   [schedules](../storage/schedules.md) (scheduled script runs).
 - **looks-like-but-is-not:** `evaluate_script` / `execute_async_script` (raw page JS, no
-  `autodom.*`); removed popup "Scripts tab" (`AUTOMATION.md`, leftover).
+  `autodom.*`); the removed popup Scripts tab (`AUTOMATION.md` lists what replaced it).
 
 ## If you change this
 

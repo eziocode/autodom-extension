@@ -3,7 +3,7 @@ type: object
 cluster: browser-runtime
 universe: live
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 title: "Offscreen document"
 description: "Keepalive heartbeat for the SW and host for the tab video recorder (MediaRecorder)"
 entity: ../../../extension/offscreen.js

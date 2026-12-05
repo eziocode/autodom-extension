@@ -3,7 +3,7 @@ type: object
 cluster: permissions
 universe: live
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 title: "Enterprise policy"
 description: "Managed blockedUrlPatterns (beats every user setting) plus force-install templates"
 entity: ../../../extension/managed_schema.json

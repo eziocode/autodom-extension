@@ -1,7 +1,8 @@
 /**
  * AutoDOM — Popup Controller
- * Manages the popup UI — Status tab + Config tab.
- * Lets the user connect to the MCP server and opt into auto-connect.
+ * Manages the popup UI: Status, Security, Config, Chat, Features and Logs tabs.
+ * Lets the user connect to the MCP server, configure Ask Before Act, the AI
+ * provider and feature flags, and read the extension log.
  */
 
 const $ = (sel) => document.querySelector(sel);

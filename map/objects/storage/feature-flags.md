@@ -3,7 +3,7 @@ type: object
 cluster: storage
 universe: live
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 title: "Feature flags"
 description: "One chrome.storage.local key autodom.features: normalized user switches with frozen defaults"
 entity: ../../../extension/background/feature-flags.js

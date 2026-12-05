@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 title: "Update manifest"
 description: "gh-pages updates.xml (Chrome) + updates.json (checksummed, for unpacked/server self-update)"
 entity: ../../../scripts/build-update-manifests.mjs
@@ -31,7 +31,7 @@ version.
   `validateUpdateMetadata` (canonical URL pinned, `:20-43`), `downloadVerifiedArchive` (`:233`),
   `atomicReplaceDirectories` (`:177`), `gitUpdateToTag` for git checkouts (`:384`),
   `MAX_UPDATE_BYTES` 50 MB (`:7`).
-- Server self-update entry: `_runSelfUpdateInBackground`, `server/index.js:4416`.
+- Server self-update entry: `_runSelfUpdateInBackground`, `server/index.js:4426`.
 - Enterprise force-install points at the same `updates.xml`
   (`enterprise/common/extension-settings.json`).
 

@@ -3,7 +3,7 @@ type: object
 cluster: tools
 universe: live
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 title: "Tool argument normalizer"
 description: "Rewrites near-miss arguments (types, case, aliases) before zod validates; notes what it dropped"
 entity: ../../../server/tool-args.js
@@ -27,8 +27,8 @@ unchanged (`server/tool-args.js:1-21`).
 - `buildArgSpec(jsonSchema)` (`server/tool-args.js:89`), `normalizeToolArgs(tool, args, spec)`
   (`:425`), `suggestParam` (`:220`), `argNotesText` (`:488`).
 - Wiring: `_lenientInputSchema` wraps each schema in `z.preprocess` and carries `_argNotes`;
-  falls back to plain validation if the schema cannot be extended: `server/index.js:8497-8512`.
-- Notes appended to the result as one text line: `_withArgNotes`, `:8514-8518`.
+  falls back to plain validation if the schema cannot be extended: `server/index.js:8507-8522`.
+- Notes appended to the result as one text line: `_withArgNotes`, `:8524-8528`.
 
 ## Connected to
 

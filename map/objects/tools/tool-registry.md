@@ -3,7 +3,7 @@ type: object
 cluster: tools
 universe: live
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 title: "Tool registry"
 description: "toolDefinitions (server.addTool) registered on the MCP SDK; tools/list cut per client"
 entity: ../../../server/index.js
@@ -25,18 +25,18 @@ most-used tools first.
 
 ## Shape
 
-- `toolDefinitions` + shim `server.addTool`: `server/index.js:8265-8276`; 133 `server.addTool(`
-  sites at cc7daaf.
+- `toolDefinitions` + shim `server.addTool`: `server/index.js:8275-8286`; 133 `server.addTool(`
+  sites at 97d8275.
 - `createAutoDomMcpServer`: per tool `registerTool` with lenient input schema; handler runs in
   `mcpRequestContext`, resumes approvals, calls `execute`, then `finalizeResult` (ATK) and
-  `normalizeMcpToolResult`: `server/index.js:8520-8571`.
-- `tools/list` overridden to `toolListFor(clientInfo)` after registration: `:8598-8600`.
-- Listing: `listingFor` / `toolListFor` (`:8457-8491`); `_listedToolDefinitions` hides Playwright
-  aliases unless `AUTODOM_PLAYWRIGHT_COMPAT=1` and applies `AUTODOM_CODE_MODE` (`:8413-8421`).
+  `normalizeMcpToolResult`: `server/index.js:8530-8581`.
+- `tools/list` overridden to `toolListFor(clientInfo)` after registration: `:8608-8610`.
+- Listing: `listingFor` / `toolListFor` (`:8467-8501`); `_listedToolDefinitions` hides Playwright
+  aliases unless `AUTODOM_PLAYWRIGHT_COMPAT=1` and applies `AUTODOM_CODE_MODE` (`:8423-8431`).
 - Per-client plan: `server/client-profile.js` — `CORE_ORDER` (`:32`), `CLIENT_PROFILES` (`:102`),
   `detectClient` (`:127`), `planListing` (`:161`); env `AUTODOM_LISTING_BUDGET`,
   `AUTODOM_CLIENT_PROFILE=off`, `AUTODOM_CLIENT`.
-- Server instructions text sent at `initialize`: `_serverInstructions`, `server/index.js:8423`.
+- Server instructions text sent at `initialize`: `_serverInstructions`, `server/index.js:8433`.
 
 ## Connected to
 
@@ -53,7 +53,7 @@ most-used tools first.
 
 - **Hits — adding a tool, the checklist (forget one → what happens):**
   1. `server.addTool({...})` in `server/index.js` → not offered at all.
-  2. `TOOL_TIERS` entry (`server/index.js:999`) → defaults to `write`; CI test "every registered
+  2. `TOOL_TIERS` entry (`server/index.js:1009`) → defaults to `write`; CI test "every registered
      tool has an explicit safety tier" fails (`tests/tool-contract.test.mjs:56`).
   3. ActionGate set `SAFE_READ` / `DEBUG_READ` / `DESTRUCTIVE`
      (`extension/background/action-gate.js:46` onward) → defaults to `mutating`, so users get
@@ -80,4 +80,4 @@ most-used tools first.
 
 ## See
 
-- Source: `server/index.js:8520`
+- Source: `server/index.js:8530`

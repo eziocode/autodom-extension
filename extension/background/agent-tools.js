@@ -12,9 +12,9 @@
  *   - formatToolsForOllama(catalog)
  *   - truncateToolResult(toolName, result) — caps oversized tool output
  *
- * NOTE: tool execution happens through the SW's `executeAgentTool()` which
- * keeps rate limiting + per-tab pinning but bypasses the
- * sensitive-action confirmation gate (per user request: "auto-run all").
+ * NOTE: tool execution happens through the SW's `executeAgentTool()`, which
+ * applies rate limiting, the user-takeover check and Ask Before Act
+ * (AutoDOMActionGate.requestDecision) to every call before the handler runs.
  */
 (function () {
   // ─── Catalog ─────────────────────────────────────────────

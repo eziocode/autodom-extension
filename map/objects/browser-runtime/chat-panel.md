@@ -3,7 +3,7 @@ type: object
 cluster: browser-runtime
 universe: live
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 title: "Chat panel"
 description: "One chat-panel.js in two hosts: Chrome side panel and in-page overlay (Ctrl/Cmd+Shift+K)"
 entity: ../../../extension/content/chat-panel.js
@@ -33,7 +33,7 @@ agents cannot.
 - Talks to SW; SW routes to the chat agent ([agent-tools](agent-tools.md)) or to the IDE agent
   over the bridge (`get_pending_chat_requests` / `respond_to_chat`).
 - Chat-panel requests act on the user's tab (bypass isolation) under client id
-  `<MY_CLIENT_ID>:chat`: `server/index.js:714-721`.
+  `<MY_CLIENT_ID>:chat`: `server/index.js:715-722`.
 
 ## Connected to
 

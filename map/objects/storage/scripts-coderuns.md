@@ -3,7 +3,7 @@ type: object
 cluster: storage
 universe: live
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 title: "Saved scripts and code runs"
 description: "~/.autodom/scripts (only copy) and runs/ (newest 50 run records, replay files while paused)"
 entity: ../../../server/automation-store.js
@@ -29,7 +29,7 @@ bridge restarts. Writes are temp-then-rename, mode 0600.
 - Runs: `CODE_RUNS_KEEP = 50` (`:116`), `saveCodeRun` (`:126`), replay files
   `saveCodeRunReplay` / `readCodeRunReplay` / `deleteCodeRunReplay` (`:141-160`),
   `listCodeRuns` (`:194`), `pruneCodeRuns` (`:210`).
-- Tools: `script_save` (`server/index.js:9846`), `script_list` (`:9920`), `run_list` (`:11658`).
+- Tools: `script_save` (`server/index.js:9856`), `script_list` (`:9930`), `run_list` (`:11668`).
 
 ## Connected to
 
@@ -38,7 +38,7 @@ bridge restarts. Writes are temp-then-rename, mode 0600.
 - **joins:** [code-mode](../tools/code-mode.md); [schedules](schedules.md) (scheduled
   scripts run via `RUN_SCRIPT`).
 - **looks-like-but-is-not:** [workflows-runs](workflows-runs.md) (extension-owned, step
-  replay, no LLM); removed popup Scripts tab (`AUTOMATION.md`).
+  replay, no LLM); the removed popup Scripts tab (see `AUTOMATION.md`).
 
 ## If you change this
 

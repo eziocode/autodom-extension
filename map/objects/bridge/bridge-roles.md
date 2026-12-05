@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 title: "Bridge roles"
 description: "One server/index.js binary; per process a role: broker (owns port), worker/proxy, legacy primary, degraded"
 entity: ../../../server/index.js
@@ -26,35 +26,35 @@ never delays MCP `initialize`.
 ## Shape
 
 - `BRIDGE_ROLE` + `setBridgeRole`; `isPrimaryServer` is a derived mirror, never assigned
-  directly: `server/index.js:2009-2030`.
-- `BRIDGE_ONLY` = `--bridge-only` (`:337`); `BROKER_MODE` = not bridge-only and
-  `AUTODOM_BROKER !== "0"` (`:2515`). `AUTODOM_BROKER=0` = legacy "first stdio is primary".
-- Election: `establishBridgeRole`, up to `MAX_ELECTION_ROUNDS = 3` (`:2401`): `tryAcquireBridge`
+  directly: `server/index.js:2019-2040`.
+- `BRIDGE_ONLY` = `--bridge-only` (`:338`); `BROKER_MODE` = not bridge-only and
+  `AUTODOM_BROKER !== "0"` (`:2525`). `AUTODOM_BROKER=0` = legacy "first stdio is primary".
+- Election: `establishBridgeRole`, up to `MAX_ELECTION_ROUNDS = 3` (`:2411`): `tryAcquireBridge`
   (`ensureBroker`, else in-process primary) → proxy connect → else `degraded`:
-  `server/index.js:2547-2596`. Entry `bootstrapBridge` (`:2675`).
+  `server/index.js:2557-2606`. Entry `bootstrapBridge` (`:2685`).
 - Spawning the broker once under races: `ensureBroker` with an exclusive `.spawn` lock in tmpdir,
   `server/broker-spawn.js:92`, `:26`.
 - Worker dormancy: idle `AUTODOM_WORKER_IDLE_MS` (5 min) → `CLIENT_IDLE`, close link; next call
-  reattaches: `server/index.js:2517-2545`.
+  reattaches: `server/index.js:2527-2555`.
 - Broker exit: no workers and no extension for 2 min, or no workers for 10 min:
-  `server/index.js:1266-1300`.
-- `SIGUSR2` re-runs the election (sent by the native host): `server/index.js:404-415`.
+  `server/index.js:1276-1310`.
+- `SIGUSR2` re-runs the election (sent by the native host): `server/index.js:405-416`.
 
 ## Connected to
 
-- **owns:** the WebSocket listener (primary/broker only), `proxyPeers` (`:1264`).
+- **owns:** the WebSocket listener (primary/broker only), `proxyPeers` (`:1274`).
 - **owned-by:** whichever MCP client or native host started the process.
 - **joins:** [lockfile](lockfile.md) (how workers find the broker and its token);
   [ws-auth](../permissions/ws-auth.md); [tool-lanes](tool-lanes.md) (broker schedules workers
   fairly); [self-restart](self-restart.md); [reaper](reaper.md).
-- **looks-like-but-is-not:** `README.md:53` "Later instances start in proxy mode" describes
-  legacy mode, not the broker default.
+- **looks-like-but-is-not:** legacy proxy mode (`AUTODOM_BROKER=0`), where the first stdio
+  process owns the port; broker mode is the default (`README.md:51-56`).
 
 ## If you change this
 
 - **Hits:** proxy protocol frames (`PROXY_HELLO`, `INTERNAL_PROXY_CALL`, `CLIENT_IDLE`);
   native-host `scan` / reaper policy (it reads roles and lock owners); `BRIDGE_STATUS`
-  (`collectBridgeStatus`, `:1324`); tests `server/test/test-proxy-reconnect.cjs`,
+  (`collectBridgeStatus`, `:1327`); tests `server/test/test-proxy-reconnect.cjs`, `test-broker-lifecycle.cjs`,
   `test-reconnect.cjs`, `test-concurrency.cjs`, `tests/bridge-check.test.mjs`.
 - **Does not hit:** extension-side tab lanes or isolation; tool tiers and approvals.
 - **Outside the tree:** IDE MCP configs start `server/index.js` from a checkout by absolute path; moving or renaming it breaks every configured client. See [effects](../../effects/CONTEXT.md).
@@ -69,4 +69,4 @@ never delays MCP `initialize`.
 
 ## See
 
-- Source: `server/index.js:2562`
+- Source: `server/index.js:2572`

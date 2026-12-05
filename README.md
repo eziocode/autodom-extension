@@ -48,10 +48,13 @@ Everything stays on loopback. The client never talks to the browser directly;
 the server validates each frame, authenticates the extension, applies the
 safety tier of the tool, and compacts the result before returning it.
 
-Several clients can run at once. The first server instance owns the port and
-writes a lock file (PID, port, token; mode `0600`) in the OS temp directory.
-Later instances start in proxy mode and relay through the primary instead of
-competing for the port. A bridge that finds a newer `server/` on disk restarts
+Several clients can run at once. By default the port is owned by a detached
+broker process (`index.js --bridge-only`) that no client owns; every client's
+server process attaches to it as a worker, so one client quitting never takes
+the others' tools down. The owner writes a lock file (PID, port, token; mode
+`0600`) in the OS temp directory. `AUTODOM_BROKER=0` restores the legacy mode,
+where the first instance owns the port and later ones proxy through it. A
+bridge that finds a newer `server/` on disk restarts
 itself in place (`AUTODOM_AUTO_RESTART=0` disables this).
 
 ## Requirements
@@ -605,6 +608,7 @@ Bridge and runtime:
 | `AUTODOM_CLIENT_PROFILE` | on | `off`: do not cut the list for clients with a tool limit (the order stays). |
 | `AUTODOM_CLIENT` | from the handshake | Treat the client as `cursor`, `copilot`, `windsurf`, `codex`, `gemini`, ... when it does not identify itself. |
 | `AUTODOM_AUDIT` | on | `0` disables the audit log; `all` also records read-only calls |
+| `AUTODOM_AUDIT_RETENTION_DAYS` | `90` | daily audit files older than this are deleted; `0` keeps them forever |
 | `AUTODOM_DEBUG` | `0` | `1`: verbose stderr logging |
 | `AUTODOM_WIRE_LOG` | `0` | `1`: log every wire frame |
 
@@ -696,8 +700,8 @@ server/
 enterprise/      managed-policy templates (macOS plist, Windows registry, Linux JSON)
 scripts/         build, pack, version bump, update manifests, mcp-selftest
 tests/           unit tests (node:test)
-docs/            workflow guide, release notes; also the update channel site
-examples/        usage examples
+docs/            workflow guide, Code Mode benchmark, release signing runbook
+map/             map of the code for agents and editors (start at map/AGENTS.md)
 setup.sh, setup.ps1, update.sh
 ```
 

@@ -15,7 +15,7 @@
  *   makeEngine(ctx)  → { handlers, onRuntimeMessage, onNavigationCommitted,
  *                        onNavigationCompleted, noteAgentTool, hydrate,
  *                        runWorkflow, listWorkflows, ... }
- *   catalog, tiers   agent-surface catalog + action-gate tiers
+ *   catalog          agent-surface catalog (risk tiers live in action-gate.js)
  *   pure helpers     extractVariables, substitute, toPlaywright, toMarkdown,
  *                    parseRoutine, validateWorkflow, scoreCandidate, ...
  *   _page            page-side functions (exported for unit tests)
@@ -3420,7 +3420,7 @@
     };
   }
 
-  // ─── Agent catalog + tiers ───────────────────────────────────────────
+  // ─── Agent catalog ───────────────────────────────────────────────────
   const CATALOG = [
     {
       name: "workflow_record_start",
@@ -3451,15 +3451,10 @@
       },
     },
   ];
-  const TIERS = {
-    safeRead: new Set(["workflow_list", "workflow_record_stop"]),
-    destructive: new Set(["workflow_run", "workflow_record_start"]),
-  };
 
   globalThis.AutoDOMWorkflow = {
     makeEngine,
     catalog: CATALOG,
-    tiers: TIERS,
     extractVariables,
     referencedVariables,
     resolveVariables,

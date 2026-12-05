@@ -3,7 +3,7 @@ type: object
 cluster: browser-runtime
 universe: live
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 title: "Popup"
 description: "Settings UI: Status, Security, Config, Chat, Features, Logs tabs"
 entity: ../../../extension/popup/popup.js
@@ -22,9 +22,9 @@ so it writes the same normalized key the SW reads (`extension/popup/popup.html:1
 ## Shape
 
 - Tabs `status`, `security`, `config`, `chat`, `features`, `logs`:
-  `extension/popup/popup.html:39-44`. No Scripts tab (see `AUTOMATION.md`, leftover).
-- Controller `extension/popup/popup.js` (~4k lines); header still says "Status tab + Config tab"
-  only (`:1-5`, stale).
+  `extension/popup/popup.html:39-44`. The old Scripts tab is gone (`AUTOMATION.md` lists what
+  replaced it).
+- Controller `extension/popup/popup.js` (~4k lines); header names the six tabs (`:1-6`).
 - Toolbar icon opens the side panel, not the popup (`default_title` "open chat side panel" in
   manifest `action`; `setPanelBehavior`).
 
