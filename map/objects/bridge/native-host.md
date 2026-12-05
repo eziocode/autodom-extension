@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 title: "Native messaging host"
 description: "com.autodom.bridge helper: lets the extension inspect, reap and (re)start the local bridge without a terminal"
 entity: ../../../server/native-host.js

@@ -1,7 +1,7 @@
 ---
 type: process
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 description: "MCP client → worker → broker → extension SW → handler → page, and back"
 consumes: [../objects/tools/tool-registry.md, ../objects/tools/tool-args.md, ../objects/permissions/server-tiers.md, ../objects/permissions/action-gate.md, ../objects/bridge/tool-lanes.md, ../objects/browser-runtime/sw-tool-handlers.md]
 produces: [../objects/storage/audit-log.md, ../objects/storage/step-trail.md, ../objects/tools/atk-recall.md]
@@ -27,22 +27,22 @@ adds one relay hop so no client owns the port.
 ## Steps
 
 1. SDK handler: preprocess args, resume approvals, call `execute`
-   (`server/index.js:8550-8566`).
-2. `execute` → `callExtensionTool(tool, params)` (`server/index.js:4920`); tier, domain guard,
-   confirm mode (`:5205-5262`).
-3. Worker (proxy role): sends `INTERNAL_PROXY_CALL` to the broker (`server/index.js:5140`).
-   Owner of the port sends `TOOL_CALL` directly (`:5295`).
-4. Broker: `_handleInternalProxyCall` (`:3829`) → per-client lane `_scheduleOnLane` (`:3830`) →
-   same tier/domain checks (`:3863-3892`) → `TOOL_CALL` to the extension with a fresh id (`:3940`).
+   (`server/index.js:8560-8576`).
+2. `execute` → `callExtensionTool(tool, params)` (`server/index.js:4930`); tier, domain guard,
+   confirm mode (`:5215-5272`).
+3. Worker (proxy role): sends `INTERNAL_PROXY_CALL` to the broker (`server/index.js:5150`).
+   Owner of the port sends `TOOL_CALL` directly (`:5305`).
+4. Broker: `_handleInternalProxyCall` (`:3839`) → per-client lane `_scheduleOnLane` (`:3840`) →
+   same tier/domain checks (`:3873-3902`) → `TOOL_CALL` to the extension with a fresh id (`:3950`).
 5. Extension: `_onWsConn_TOOL_CALL` (`extension/background/service-worker.js:4438`) →
    `_runBridgeToolCall` (`:4478`, per-tab lanes) → `_runBridgeTool` (`:4572`) →
    `handleToolCallWithRecording` (`:13270`, `_bridgePolicyCheck`) → `handleToolCall` (`:7270`,
    rate limit) → `TOOL_HANDLERS.get(tool)` (`:7341`) → `executeInTab` (`:8297`).
 6. Extension replies `TOOL_RESULT` (`extension/background/service-worker.js:4543`).
-7. Broker: `_handleToolResult` (`server/index.js:4007`) resolves the pending call; for a proxied
-   call `sendResult` forwards `TOOL_RESULT` to the worker (`:3844`).
+7. Broker: `_handleToolResult` (`server/index.js:4017`) resolves the pending call; for a proxied
+   call `sendResult` forwards `TOOL_RESULT` to the worker (`:3854`).
 8. Worker: `wrappedResolve` turns `approvalRequired` into a hold and audits
-   (`server/index.js:4967-4978`); SDK wrapper applies `finalizeResult` (ATK) (`:8567`).
+   (`server/index.js:4977-4988`); SDK wrapper applies `finalizeResult` (ATK) (`:8577`).
 
 ## If you change this
 
@@ -61,4 +61,4 @@ adds one relay hop so no client owns the port.
 ## See
 
 - Objects: [tool-registry](../objects/tools/tool-registry.md), [sw-tool-handlers](../objects/browser-runtime/sw-tool-handlers.md)
-- Source: `server/index.js:4920`
+- Source: `server/index.js:4930`

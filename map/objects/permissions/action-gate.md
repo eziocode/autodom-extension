@@ -3,7 +3,7 @@ type: object
 cluster: permissions
 universe: live
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 title: "ActionGate (Ask before act)"
 description: "Extension-side risk classes, per-site permissions, approval rules and in-page prompts"
 entity: ../../../extension/background/action-gate.js
@@ -56,7 +56,7 @@ the server to hold. All state is local `chrome.storage`; there is no server enfo
 
 - **Hits:** new tool → add to `SAFE_READ` / `DEBUG_READ` / `DESTRUCTIVE` sets and to server
   `TOOL_TIERS`. Rule schema → `approval_rules` MCP tool, chat `/rules`, popup.
-  `approvalRequired` result shape → `server/index.js:4967-4977`. Batch handling →
+  `approvalRequired` result shape → `server/index.js:4977-4987`. Batch handling →
   `_batchStepPolicyCheck`, `extension/background/service-worker.js:13248`.
   Tests: `tests/action-gate.test.mjs`, `tests/approvals-audit.test.mjs`,
   `tests/sw-permission-gating.test.mjs`.

@@ -3,7 +3,7 @@ type: object
 cluster: storage
 universe: live
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 title: "Audit log"
 description: "Two logs: server ~/.autodom/audit/YYYY-MM-DD.jsonl (redacted) and extension autodomAuditLog (last 500)"
 entity: ../../../server/automation-store.js
@@ -23,11 +23,14 @@ prompts and site decisions the server never sees. Params are redacted by key nam
 
 - Server writer `_auditToolCall`: decision `executed` / `blocked` / `held_for_confirmation` /
   `deferred_user_takeover` / `error`, actor `agent` or `chat-user`; read-tier calls skipped unless
-  `AUTODOM_AUDIT=all`; `AUTODOM_AUDIT=0` off: `server/index.js:821-848`.
+  `AUTODOM_AUDIT=all`; `AUTODOM_AUDIT=0` off: `server/index.js:822-858`.
 - File + redaction: `auditFileFor` (`server/automation-store.js:256`), `redactParams` (key regex
   incl. pass/token/cookie/authorization/apikey, strings cut at 300, `:261-274`), `appendAudit`
-  (`:276`), `queryAudit` (`:284`, max 1000). No pruning of old daily files found at cc7daaf.
-- Tool `audit_query`: `server/index.js:11830`.
+  (`:276`), `queryAudit` (`:322`, max 1000).
+- Retention: `pruneAudit` deletes daily files older than `AUTODOM_AUDIT_RETENTION_DAYS`
+  (default 90, `0` keeps forever) (`server/automation-store.js:284-320`); run at bridge
+  start-up and daily (`server/index.js:824-833`). Test `tests/audit-retention.test.mjs`.
+- Tool `audit_query`: `server/index.js:11840`.
 - Extension log: `appendAudit` / `getAuditLog`, cap `AUDIT_LIMIT = 500`,
   `extension/background/action-gate.js:42`, `:480-487`.
 

@@ -31,6 +31,5 @@ Do NOT load: other clusters' cards, whole source files when a cited line range a
 cited lines and confirms they say what the card says. Code wins over a comment or a card.
 
 Note: one fact, two live homes. Tool risk tiers are defined in `server/index.js` (`TOOL_TIERS`)
-and `extension/background/action-gate.js` (`classify` / `tierOf`); a new tool goes in both. A
-third copy, `TIERS` in `extension/background/workflow-engine.js`, has no reader (ghost). See
+and `extension/background/action-gate.js` (`classify` / `tierOf`); a new tool goes in both. See
 [server-tiers](permissions/server-tiers.md).

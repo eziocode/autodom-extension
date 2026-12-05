@@ -3,7 +3,7 @@ type: object
 cluster: storage
 universe: live
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 title: "Workflows and runs"
 description: "Taught tasks in chrome.storage (source of truth), one-way mirror to ~/.autodom/workflows"
 entity: ../../../extension/background/workflow-engine.js
@@ -34,11 +34,11 @@ with no bridge; the disk mirror exists so routines can be reviewed and checked i
   `runWorkflow` (`:2804`), `wfSave` (`:2995`), `hydrate` (`:2186`).
 - Disk mirror (one-way, extension → server): SW sends `WORKFLOW_MIRROR`
   (`extension/background/service-worker.js:6982`) → `_handleWorkflowMirror`
-  (`server/index.js:4774`, extension socket only) → `saveWorkflowFile` writes
+  (`server/index.js:4784`, extension socket only) → `saveWorkflowFile` writes
   `~/.autodom/workflows/<id>.json` without `lastRun` (`server/automation-store.js:29-39`).
-  MCP saves mirror via `_mirrorWorkflow` (`server/index.js:11428`).
+  MCP saves mirror via `_mirrorWorkflow` (`server/index.js:11438`).
 - Back from disk only on explicit import: `workflow_save {path}` → `readRoutineFile`
-  (`server/index.js:11481`, `server/automation-store.js:226`).
+  (`server/index.js:11491`, `server/automation-store.js:226`).
 
 ## Connected to
 

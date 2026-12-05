@@ -3,7 +3,7 @@ type: object
 cluster: tools
 universe: live
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 title: "WebMCP passthrough"
 description: "Lists and calls tools a page registered via document.modelContext"
 entity: ../../../server/index.js
@@ -22,14 +22,14 @@ as destructive and goes through the normal gates. Listing has a timeout so a pag
 
 ## Shape
 
-- Server tools: `server/index.js:11927`, `:11934`; both forward via `callExtensionTool`.
+- Server tools: `server/index.js:11937`, `:11944`; both forward via `callExtensionTool`.
 - SW handlers: `toolWebMcpListTools` (5 s timeout, `extension/background/service-worker.js:9052`),
   `toolWebMcpCallTool` (`:9070`); page functions `_pageWebMcpList` (`:8996`),
   `_pageWebMcpCall` (`:9020`); registered at `:6856`.
 - Off when feature flag `webmcp === false` (`WEBMCP_DISABLED_RESULT`, `:9049`).
-- Tiers: `webmcp_call_tool` destructive on server (`server/index.js:1168`) and in ActionGate
+- Tiers: `webmcp_call_tool` destructive on server (`server/index.js:1178`) and in ActionGate
   (`extension/background/action-gate.js:161`); `webmcp_list_tools` read on server
-  (`server/index.js:1076`) and `SAFE_READ` in ActionGate (`extension/background/action-gate.js:96`).
+  (`server/index.js:1086`) and `SAFE_READ` in ActionGate (`extension/background/action-gate.js:96`).
 
 ## Connected to
 

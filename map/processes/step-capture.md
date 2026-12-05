@@ -1,7 +1,7 @@
 ---
 type: process
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 description: "After each AI action the SW screenshots the tab and ships a STEP_FRAME to the server's temp store"
 consumes: [../objects/storage/feature-flags.md, ../objects/browser-runtime/sw-tool-handlers.md]
 produces: [../objects/storage/step-trail.md]
@@ -28,9 +28,9 @@ failed calls so numbering matches what really happened.
    (`extension/background/service-worker.js:7519`, `:7610`).
 2. `_stepAfter` skips `confirmRequired`, cancelled, dialog-open results (`:7622-7624`), numbers
    the step, starts capture; rules in `extension/background/step-trail.js`.
-3. `STEP_FRAME` → `_handleStepFrame` (`server/index.js:4804`) → `createStepTrail` store
+3. `STEP_FRAME` → `_handleStepFrame` (`server/index.js:4814`) → `createStepTrail` store
    (`server/step-trail.js:100`).
-4. Read via `step_trail` (`server/index.js:11893`); removed on `finish_session` / client gone /
+4. Read via `step_trail` (`server/index.js:11903`); removed on `finish_session` / client gone /
    exit / idle TTL.
 
 ## If you change this

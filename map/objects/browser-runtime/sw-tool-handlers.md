@@ -3,7 +3,7 @@ type: object
 cluster: browser-runtime
 universe: live
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 title: "Service worker TOOL_HANDLERS"
 description: "Map of tool name → handler in the 19k-line service worker; extended by media, workflow and scheduler modules"
 entity: ../../../extension/background/service-worker.js

@@ -42,17 +42,13 @@ recorder (`workflow_record_*`), the offscreen video recorder, and HAR capture. S
 
 | Path | Universe | Why |
 |---|---|---|
-| `AUTOMATION.md` | leftover | describes a removed popup Scripts tab; still linked from `README.md:752` |
-| `examples/browser-extension-script.js` | leftover | served that removed tab; nothing references it |
-| `docs/RELEASE-READINESS-4.3.0.md` | leftover | one-off 4.3.0 snapshot; nothing references it |
-| `dist/` | leftover | gitignored build output; currently stale (8.3.1 vs 8.3.4) |
-| `server/test/test-broker-lifecycle.cjs`, `server/test/test-self-restart-silent.cjs` | leftover | not run by CI (`.github/workflows/build.yml`) |
-| `README.md:53` "Later instances start in proxy mode" | leftover | broker mode is now the default |
-| `TIERS` in `extension/background/workflow-engine.js:3454` | ghost | exported as `AutoDOMWorkflow.tiers`; nothing reads it |
-| comment `extension/background/agent-tools.js:15-17` | leftover | says chat agent bypasses the confirmation gate; code runs ActionGate |
-| comment `extension/popup/popup.js:1-5` | leftover | says "Status tab + Config tab"; popup has six tabs |
+| `dist/` | leftover | gitignored local build output; can lag the source version |
+| legacy proxy mode (`AUTODOM_BROKER=0`) | leftover | the first instance owns the port; broker mode is the default |
 
-The map never moves these; cleanup is separate work.
+The map never moves these; cleanup is separate work. Earlier findings (stale `AUTOMATION.md`,
+dead example script, 4.3.0 snapshot, two tests CI skipped, README proxy-mode text, unused
+workflow `TIERS`, two misleading header comments, unpruned audit files) were fixed in the
+follow-up to the map's first version.
 
 ## Broken invariants (on purpose)
 

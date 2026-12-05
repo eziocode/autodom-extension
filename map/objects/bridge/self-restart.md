@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-05 @ cc7daaf
+verified: 2026-12-05 @ 97d8275
 title: "Self-restart"
 description: "A stale bridge hands its work to a fresh process and stays as a relay, keeping the IDE's PID and pipes"
 entity: ../../../server/self-restart.js
@@ -27,12 +27,12 @@ client's MCP `initialize` is replayed so the stateful session survives
 - Pure helpers: `readDiskVersion` (`server/self-restart.js:37`), `isNewerVersion` (`:49`),
   `preflightServer` (`:63`), `createHandshakeTap` (`:89`), `startRelay` (`:163`).
 - Switch: `SELF_RESTART_ENABLED` unless `--no-auto-restart` / `AUTODOM_AUTO_RESTART=0`
-  (`server/index.js:1816`); settle delay `AUTODOM_RESTART_SETTLE_MS` 10 s (`:1826`).
+  (`server/index.js:1826`); settle delay `AUTODOM_RESTART_SETTLE_MS` 10 s (`:1836`).
 - Gate: `maybeRestartForUpdate` waits for stale code to settle and the bridge to be idle, retries
-  forced requests: `server/index.js:1957-1981`. `restartInPlace` preflights the new code first
-  and stays on the old version if it is not ready: `:1873-1885`.
+  forced requests: `server/index.js:1967-1991`. `restartInPlace` preflights the new code first
+  and stays on the old version if it is not ready: `:1883-1895`.
 - Fleet: primary sends `BRIDGE_CHECK_STALE` to every proxy, then restarts itself:
-  `requestFleetRestartCheck`, `:1982-1992`.
+  `requestFleetRestartCheck`, `:1992-2002`.
 - Bridges older than `SELF_RESTART_MIN_VERSION` 5.4.0 cannot do this; the native host restarts
   them (`server/bridge-reaper.js:164`, `decideLegacyRestart` `:186`).
 
@@ -48,7 +48,7 @@ client's MCP `initialize` is replayed so the stateful session survives
 
 - **Hits:** MCP handshake replay (SDK protocol changes); reaper "relay" keep rule; tests
   `tests/self-restart.test.mjs`, `server/test/test-self-restart.cjs`,
-  `test-self-restart-fleet.cjs`, `test-server-self-update.cjs`, `test-legacy-upgrade.cjs`.
+  `test-self-restart-fleet.cjs`, `test-self-restart-silent.cjs`, `test-server-self-update.cjs`, `test-legacy-upgrade.cjs`.
 - **Does not hit:** the extension's own update (Chrome reloads the extension separately).
 
 ## Surfaces
