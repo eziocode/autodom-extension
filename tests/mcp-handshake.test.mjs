@@ -110,7 +110,7 @@ test("tools/list is client-safe: no $schema, object roots, no -32601 probes", as
   for (const name of ["run_code", "code_api", "script_save", "script_list", "script_get", "script_delete"]) {
     assert.ok(report.toolNames.includes(name), `${name} should be listed by default`);
   }
-  assert.equal(report.toolCount, 137, "156 registered minus the 19 hidden Playwright aliases");
+  assert.equal(report.toolCount, 138, "157 registered minus the 19 hidden Playwright aliases");
   // listChanged is advertised false because nothing ever emits the
   // corresponding notification.
   assert.equal(report.capabilities.tools.listChanged, false);

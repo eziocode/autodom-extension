@@ -169,7 +169,7 @@ the whole list, three clients can only take part of it and are shown a cut:
 | Cursor | 40 tools across all servers (reported by users; not in its docs) | 30 |
 | GitHub Copilot in VS Code | 128 tools per request (documented) | 80 |
 | Windsurf | 100 tools across servers | 60 |
-| Everything else | none known | all 137 |
+| Everything else | none known | all 138 |
 
 VS Code is recognised by the name it sends (`Visual Studio Code`); Copilot in
 JetBrains, Visual Studio or the CLI is not cut by VS Code's limit. The client is
@@ -184,6 +184,14 @@ not say, and `AUTODOM_CLIENT_PROFILE=off` turns every automatic cut off.
 
 A failed call is marked `isError` in the MCP result as well as carrying
 `{"error": ...}` in its text, usually with a `hint` saying what to call next.
+
+**What it remembers about a site.** When a call fails on a site and the next
+attempt works, AutoDOM keeps the pair ("selector `#buy` was not found, text
+`Buy now` worked"). The next time that call fails there, the result carries it
+as one `site_notes` line. An agent can also write a lesson down
+(`site_notes {action:"write", text}`, reached through `use_tool`); it comes back
+on the first `navigate` to that site in a later session. Local files only, no
+typed text or page content, off with `AUTODOM_SITE_MEMORY=off` (SECURITY.md).
 
 **A guide for the model.** `code_api {guide:"start"}` (also `targeting`,
 `waits`, `errors`, `tools`, `code-mode`) returns a short how-to, each topic
@@ -212,12 +220,12 @@ a narrow function-calling schema rejects (no `$ref`, `propertyNames`,
 
 ## Tools
 
-156 tools are registered. Clients see 22 by default and 137 with
+157 tools are registered. Clients see 22 by default and 138 with
 `AUTODOM_TOOLS=full`. The 19
 Playwright-compatible aliases (`browser_click`, `browser_snapshot`, ...) stay
 callable by name but are only listed with `AUTODOM_PLAYWRIGHT_COMPAT=1`. The
 six Code Mode tools (`run_code`, `code_api`, `script_*`, below) are listed by
-default; `AUTODOM_CODE_MODE=0` hides them (131 tools in the full list, they stay callable by
+default; `AUTODOM_CODE_MODE=0` hides them (132 tools in the full list, they stay callable by
 name) and `AUTODOM_CODE_MODE=only` lists just them.
 
 | Area | Tools |
@@ -624,6 +632,7 @@ Bridge and runtime:
 | `AUTODOM_ISOLATION` | `1` | `0`: disable tab-group isolation |
 | `AUTODOM_ISOLATION_IDLE_MS` | `300000` | Idle time before an unfinished session's tabs are closed; `0` disables |
 | `AUTODOM_HOME` | `~/.autodom` | Workflow mirrors, exports, audit log |
+| `AUTODOM_SITE_MEMORY` | on | `off`: keep nothing about sites and add no `site_notes` hints. Files live in `<AUTODOM_HOME>/sites/`; see SECURITY.md. |
 | `AUTODOM_STEPS_DIR` | system temp folder | Parent of the step snapshots folder (`autodom-steps-<uid>/`); frames are deleted when a session ends |
 | `AUTODOM_TOOLS` | `lean` | `full`: list every tool instead of the 22-tool lean list (`use_tool`, `code_api` and `run_code` reach the rest either way). |
 | `AUTODOM_LISTING_BUDGET` | unset | How many tools `tools/list` shows: a number (22 or more) or `full`. Wins over `AUTODOM_TOOLS` and the per-client cut. |

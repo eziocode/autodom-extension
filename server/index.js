@@ -102,6 +102,7 @@ import { createStepTrail, STEP_LIMITS } from "./step-trail.js";
 import { argNotesText, buildArgSpec, normalizeToolArgs } from "./tool-args.js";
 import { checkListing, describeListing, detectClient, omittedNote, planListing, toolsMode } from "./client-profile.js";
 import { GUIDE_TOPICS, GUIDE_TOPIC_NAMES, GUIDE_URI, guideIndex, guideTopic, taskPrompt } from "./guide.js";
+import { createSiteMemory, originOf } from "./site-memory.js";
 import { buildChildEnv, resolveBinary, splitArgs } from "./cli-resolver.js";
 import {
   CLI_CATALOG,
@@ -832,6 +833,52 @@ const _pruneAuditQuietly = () =>
   );
 void _pruneAuditQuietly();
 setInterval(_pruneAuditQuietly, 24 * 60 * 60 * 1000).unref();
+// ─── Site memory (site-memory.js) ────────────────────────────
+// Which site each client is on is taken from the results that say so; a call
+// is learned from, and hinted for, against that site.
+const siteMemory = createSiteMemory();
+const _SITE_URL_TOOLS = new Set(["navigate", "take_snapshot", "get_page_info", "get_dom_state", "open_new_tab", "switch_tab"]);
+const _siteOrigins = new Map(); // client → origin its calls run on
+const _siteHinted = new Set(); // client|origin already greeted on navigate
+const _siteClientKey = (mcpCall) => mcpCall?.clientInfo?.name || "-";
+
+async function _siteAfter(tool, params, result, mcpCall) {
+  if (!result || typeof result !== "object" || Array.isArray(result)) return result;
+  let isPrivate = false;
+  if ("__private" in result) {
+    isPrivate = !!result.__private;
+    const { __private, ...rest } = result;
+    result = rest;
+  }
+  if (!siteMemory.enabled) return result;
+  const key = _siteClientKey(mcpCall);
+  if (isPrivate) {
+    _siteOrigins.delete(key);
+    return result;
+  }
+  try {
+    const failed = typeof result.error === "string" && !result.confirmRequired && !result.blocked;
+    const landed = _SITE_URL_TOOLS.has(tool) && !result.error ? originOf(result.url) : null;
+    if (landed) _siteOrigins.set(key, landed);
+    const origin = landed || _siteOrigins.get(key) || null;
+    if (origin) {
+      await siteMemory.observe({ origin, tool, params, result });
+      let line = null;
+      if (failed) {
+        line = await siteMemory.hintFor({ origin, tool, params, failed: true });
+      } else if (tool === "navigate" && landed && !_siteHinted.has(`${key}|${origin}`)) {
+        _siteHinted.add(`${key}|${origin}`);
+        line = await siteMemory.hintFor({ origin, tool, params, failed: false });
+      }
+      if (line) result = { ...result, site_notes: line };
+    }
+    // The page moved on: the next call runs on the new site.
+    const moved = originOf(result.page_changes?.navigation?.to);
+    if (moved) _siteOrigins.set(key, moved);
+  } catch (_) {}
+  return result;
+}
+
 function _auditToolCall({ tool, params, tier, result, confirmed }) {
   if (/^(0|off|false|no)$/.test(AUDIT_MODE)) return;
   if (tier === "read" && AUDIT_MODE !== "all") return;
@@ -1153,6 +1200,8 @@ const TOOL_TIERS = new Map([
   ["run_code", "destructive"],
   // Calls one tool by name; that tool is tiered on its own.
   ["use_tool", "destructive"],
+  // Local notes about a site, on this machine only.
+  ["site_notes", "write"],
   // A saved script can later run unattended from a schedule.
   ["script_save", "destructive"],
   ["script_delete", "write"],
@@ -1783,6 +1832,8 @@ async function closeBridgeResources({ closeStdio }) {
 }
 
 async function shutdown(code = 0) {
+  // Anything learned about a site in the last moment is written before exit.
+  try { await siteMemory.flush(); } catch (_) {}
   // After an in-place restart this process is only a relay; shutting down
   // means stopping the process that does the real work.
   if (supervisedChild) {
@@ -5013,7 +5064,8 @@ function callExtensionTool(tool, params, options = {}) {
         toolCallLog[_toolLogIndex] = logEntry;
         _toolLogIndex = (_toolLogIndex + 1) % _TOOL_LOG_MAX;
       }
-      resolve(result);
+      // Learn from the call and add what is known about the site (one line).
+      _siteAfter(tool, params, result, mcpCall).then(resolve, () => resolve(result));
     };
 
     // The election runs in the background so it can never delay the MCP
@@ -10094,6 +10146,33 @@ server.addTool({
       const shaped = normalizeMcpToolResult(finalizeResult(name, value, params));
       return _withArgNotes(shaped, argNotes);
     });
+  },
+});
+
+server.addTool({
+  name: "site_notes",
+  description:
+    "What AutoDOM remembers about a site on this machine: notes written by an agent, targets that failed and what worked instead, how long pages take to settle. " +
+    "read (default): everything for the site you are on. write {text}: keep one short lesson for next time (a quirk, the selector that works, the order of steps). forget: delete everything kept for the site. " +
+    "Never write passwords, personal data or page content.",
+  parameters: z.object({
+    action: z.enum(["read", "write", "forget"]).optional().describe("read (default) | write | forget"),
+    text: z.string().optional().describe("write: the note, at most 200 characters"),
+    origin: z.string().optional().describe("Site, e.g. https://example.com (default: the site of your last navigate or snapshot)"),
+  }),
+  execute: async ({ action = "read", text, origin }) => {
+    if (!siteMemory.enabled) return { error: "Site memory is off (AUTODOM_SITE_MEMORY=off)." };
+    const where = origin ? originOf(origin) : _siteOrigins.get(_siteClientKey(mcpRequestContext.getStore()));
+    if (!where) {
+      return { error: origin ? `Not a site: ${origin}` : "No site yet.", hint: 'navigate or take_snapshot first, or pass origin:"https://host".' };
+    }
+    if (action === "write") {
+      if (typeof text !== "string" || !text.trim()) return { error: "write needs text." };
+      const count = await siteMemory.addNote(where, text);
+      return { ok: true, origin: where, notes: count };
+    }
+    if (action === "forget") return { ok: true, origin: where, forgotten: await siteMemory.forget(where) };
+    return siteMemory.read(where);
   },
 });
 

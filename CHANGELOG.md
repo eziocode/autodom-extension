@@ -43,6 +43,15 @@ All notable changes to AutoDOM are documented in this file.
   `HOVER_STUCK` error that says why.
 
 ### Added
+- **Site memory.** AutoDOM learns from its own calls, per site and on this
+  machine only: a target that was not found and the one that worked right
+  after become a fix, and the next failure of that call on that site carries
+  it as one `site_notes` line (at most 200 characters). The new `site_notes`
+  tool reads what is kept, writes a note for next time (shown on the first
+  `navigate` to the site in a later session) or forgets the site. Kept under
+  `~/.autodom/sites/`: origin, selectors and labels; never typed text, values,
+  page content or anything from a private window. No model is called.
+  `AUTODOM_SITE_MEMORY=off` turns it off. See SECURITY.md.
 - **A guide for the calling agent**, short and read on demand: the working
   loop, choosing elements, waiting, what to do when a call fails, the tools
   beyond the lean list, and scripts. Served as MCP resources

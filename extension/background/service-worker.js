@@ -13326,6 +13326,8 @@ async function _bridgePolicyCheck(tool, params, ctx) {
   // The rate limit that follows reads the same tab: hand it over rather than
   // ask Chrome again (see handleToolCall). Short-lived on purpose.
   if (ctx && tab) ctx._preTab = { tab, at: Date.now() };
+  // The server keeps nothing about a site visited in a private window.
+  if (ctx && tab?.incognito) ctx._private = true;
   const policyBlock = await _adminPolicyBlock(tool, params, tab);
   if (policyBlock) return policyBlock;
   if (tab && _takeoverTabs.has(tab.id) && tier !== "read") {
@@ -13446,7 +13448,9 @@ async function handleToolCallWithRecording(tool, params, id, meta = {}, ctx) {
     );
   }
   try { workflowEngine?.noteAgentTool(tool, params); } catch (_) {}
-  return handleToolCall(tool, params, id, ctx);
+  const result = await handleToolCall(tool, params, id, ctx);
+  if (ctx?._private && result && typeof result === "object" && !Array.isArray(result)) result.__private = true;
+  return result;
 }
 
 // ─── Session Border Helpers ──────────────────────────────────
