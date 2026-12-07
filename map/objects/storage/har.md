@@ -28,7 +28,7 @@ unless `includeSensitive: true` (`extension/background/har-recorder.js:1-22`).
 - Lives in SW memory until stopped; exported as `globalThis.AutoDOMHar` at `:1069`.
 - Disk: `writeHarFiles` (one file or one per segment, optional curl script,
   `server/har-export.js:109`), `toCurl` (`:56`), `writeArtifact` (`:91`, also perf traces).
-- Tools `har_start`, `har_status`, `har_entries`, `har_stop`: `server/index.js:10732-10812`.
+- Tools `har_start`, `har_status`, `har_entries`, `har_stop`: `server/index.js:10808-10888`.
 
 ## Connected to
 

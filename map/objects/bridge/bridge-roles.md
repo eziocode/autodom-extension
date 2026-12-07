@@ -26,23 +26,23 @@ never delays MCP `initialize`.
 ## Shape
 
 - `BRIDGE_ROLE` + `setBridgeRole`; `isPrimaryServer` is a derived mirror, never assigned
-  directly: `server/index.js:2022-2043`.
-- `BRIDGE_ONLY` = `--bridge-only` (`:339`); `BROKER_MODE` = not bridge-only and
-  `AUTODOM_BROKER !== "0"` (`:2528`). `AUTODOM_BROKER=0` = legacy "first stdio is primary".
-- Election: `establishBridgeRole`, up to `MAX_ELECTION_ROUNDS = 3` (`:2414`): `tryAcquireBridge`
+  directly: `server/index.js:2074-2095`.
+- `BRIDGE_ONLY` = `--bridge-only` (`:341`); `BROKER_MODE` = not bridge-only and
+  `AUTODOM_BROKER !== "0"` (`:2580`). `AUTODOM_BROKER=0` = legacy "first stdio is primary".
+- Election: `establishBridgeRole`, up to `MAX_ELECTION_ROUNDS = 3` (`:2466`): `tryAcquireBridge`
   (`ensureBroker`, else in-process primary) → proxy connect → else `degraded`:
-  `server/index.js:2560-2609`. Entry `bootstrapBridge` (`:2688`).
+  `server/index.js:2612-2661`. Entry `bootstrapBridge` (`:2740`).
 - Spawning the broker once under races: `ensureBroker` with an exclusive `.spawn` lock in tmpdir,
   `server/broker-spawn.js:92`, `:26`.
 - Worker dormancy: idle `AUTODOM_WORKER_IDLE_MS` (5 min) → `CLIENT_IDLE`, close link; next call
-  reattaches: `server/index.js:2530-2558`.
+  reattaches: `server/index.js:2582-2610`.
 - Broker exit: no workers and no extension for 2 min, or no workers for 10 min:
-  `server/index.js:1279-1313`.
-- `SIGUSR2` re-runs the election (sent by the native host): `server/index.js:406-417`.
+  `server/index.js:1329-1363`.
+- `SIGUSR2` re-runs the election (sent by the native host): `server/index.js:408-419`.
 
 ## Connected to
 
-- **owns:** the WebSocket listener (primary/broker only), `proxyPeers` (`:1277`).
+- **owns:** the WebSocket listener (primary/broker only), `proxyPeers` (`:1327`).
 - **owned-by:** whichever MCP client or native host started the process.
 - **joins:** [lockfile](lockfile.md) (how workers find the broker and its token);
   [ws-auth](../permissions/ws-auth.md); [tool-lanes](tool-lanes.md) (broker schedules workers
@@ -69,4 +69,4 @@ never delays MCP `initialize`.
 
 ## See
 
-- Source: `server/index.js:2575`
+- Source: `server/index.js:2627`

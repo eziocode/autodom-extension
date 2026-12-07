@@ -30,8 +30,8 @@ for every caller, even with "Ask before act" switched off.
   `extension/background/action-gate.js:231-261`.
 - Read and cached: `getPolicyBlocklist`, `:265-278`; cache cleared on `storage.onChanged`.
 - Enforced: chat-agent path step 1 (`:536-544`); bridge path via `_adminPolicyBlock`,
-  `extension/background/service-worker.js:13381-13392`, which checks the page URL and a
-  navigation target; panel batch steps get only this check (`:13398`).
+  `extension/background/service-worker.js:13396-13407`, which checks the page URL and a
+  navigation target; panel batch steps get only this check (`:13413`).
 - Force-install: `enterprise/common/extension-settings.json` (`force_installed`,
   `update_url` = gh-pages `updates.xml`), per-OS templates in `enterprise/{macos,windows,linux}`,
   installers `enterprise/install.sh` / `install.ps1`. Docs: `enterprise/README.md`, `UPDATES.md`.

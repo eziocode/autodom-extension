@@ -43,6 +43,20 @@ All notable changes to AutoDOM are documented in this file.
   `HOVER_STUCK` error that says why.
 
 ### Added
+- **Effort and sampling controls for the built-in chat model.** The popup's
+  provider settings gain Effort (Default / Low / High) and, under Advanced,
+  temperature, max reply tokens and the Ollama context window. Low is a preset
+  for small or local models: temperature 0.2, 2,048 reply tokens, a 4,096-token
+  Ollama context and half the chat history. Default sends exactly what was
+  sent before. Per provider: OpenAI-compatible models get `temperature`;
+  OpenAI reasoning models (o-series, gpt-5) get `reasoning_effort` and
+  `max_completion_tokens` instead, which also fixes them rejecting
+  `max_tokens`; Claude models get `output_config.effort` and are never sent a
+  temperature (current ones reject it); Ollama gets `options.temperature`,
+  `num_ctx` and `num_predict`. A model that rejects one of these by name is
+  retried once without it. For providers the bridge calls itself:
+  `AUTODOM_PROVIDER_EFFORT`, `AUTODOM_PROVIDER_TEMPERATURE`,
+  `AUTODOM_PROVIDER_MAX_TOKENS`, `AUTODOM_OLLAMA_NUM_CTX`.
 - **Site memory.** AutoDOM learns from its own calls, per site and on this
   machine only: a target that was not found and the one that worked right
   after become a fix, and the next failure of that call on that site carries

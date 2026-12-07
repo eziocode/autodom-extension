@@ -24,19 +24,19 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
 
 ## Steps
 
-1. `bootstrapBridge` (`server/index.js:2688`) → `establishBridgeRole` (`:2575`):
+1. `bootstrapBridge` (`server/index.js:2740`) → `establishBridgeRole` (`:2627`):
    `tryAcquireBridge` → `ensureBroker` (`server/broker-spawn.js:92`) → worker connects with
-   `ensureProxyClientConnected` (`server/index.js:2741`) using the lockfile token.
+   `ensureProxyClientConnected` (`server/index.js:2793`) using the lockfile token.
 2. Port owner listens: `bindWebSocketServer` with `verifyClient` origin-or-token
-   (`server/index.js:2420-2435`); `wss.on("connection")` (`:2917`).
-3. Extension: `connectWebSocket(port)` (`extension/background/service-worker.js:4966`); keepalive
-   every 20 s, 10 s pong timeout (`:5235-5237`), message `KEEPALIVE` with a per-profile
-   `instanceId` (`:5257`).
+   (`server/index.js:2472-2487`); `wss.on("connection")` (`:2969`).
+3. Extension: `connectWebSocket(port)` (`extension/background/service-worker.js:4979`); keepalive
+   every 20 s, 10 s pong timeout (`:5248-5250`), message `KEEPALIVE` with a per-profile
+   `instanceId` (`:5270`).
 4. Broker: `_handleKeepaliveOrPong` — refuses a different browser profile on a busy port
-   (`PORT_BUSY_OTHER_BROWSER`, `server/index.js:4053`), marks `extensionSocket`, sends
-   `SERVER_INFO` {serverPath, port, version} (`:4054-4072`), answers `PONG` (`:4074`).
-5. Extension handles `SERVER_INFO` (`extension/background/service-worker.js:4850`). Ports
-   9876–9880 are probed only for diagnostics (`PORT_PROBE_RANGE`, `:3794`).
+   (`PORT_BUSY_OTHER_BROWSER`, `server/index.js:4105`), marks `extensionSocket`, sends
+   `SERVER_INFO` {serverPath, port, version} (`:4106-4124`), answers `PONG` (`:4126`).
+5. Extension handles `SERVER_INFO` (`extension/background/service-worker.js:4863`). Ports
+   9876–9880 are probed only for diagnostics (`PORT_PROBE_RANGE`, `:3807`).
 
 ## If you change this
 
@@ -55,4 +55,4 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
 ## See
 
 - Objects: [bridge-roles](../objects/bridge/bridge-roles.md), [ws-auth](../objects/permissions/ws-auth.md)
-- Source: `server/index.js:2688`
+- Source: `server/index.js:2740`

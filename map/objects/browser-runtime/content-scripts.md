@@ -27,8 +27,8 @@ lazy-injected, and tool code runs through `chrome.scripting.executeScript` per c
 - `session-border.js`: overlay id `__bmcp_session_border`, reads `autodom.features`
   (`overlaySessionBorder`, `overlayTakeoverPill`) directly: `extension/content/session-border.js:1-25`.
 - On-demand chat panel: `ensureChatPanelInjected(tabId)`,
-  `extension/background/service-worker.js:13496`.
-- Tool page functions: `executeInTab(..., world = "MAIN")` (`:8369`); workflow recorder runs in
+  `extension/background/service-worker.js:13513`.
+- Tool page functions: `executeInTab(..., world = "MAIN")` (`:8382`); workflow recorder runs in
   the ISOLATED world (`extension/background/workflow-engine.js:23-28`).
 
 ## Connected to

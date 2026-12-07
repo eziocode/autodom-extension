@@ -22,14 +22,14 @@ as destructive and goes through the normal gates. Listing has a timeout so a pag
 
 ## Shape
 
-- Server tools: `server/index.js:12065`, `:12072`; both forward via `callExtensionTool`.
-- SW handlers: `toolWebMcpListTools` (5 s timeout, `extension/background/service-worker.js:9170`),
-  `toolWebMcpCallTool` (`:9188`); page functions `_pageWebMcpList` (`:9114`),
-  `_pageWebMcpCall` (`:9138`); registered at `:6858`.
-- Off when feature flag `webmcp === false` (`WEBMCP_DISABLED_RESULT`, `:9167`).
-- Tiers: `webmcp_call_tool` destructive on server (`server/index.js:1181`) and in ActionGate
+- Server tools: `server/index.js:12141`, `:12148`; both forward via `callExtensionTool`.
+- SW handlers: `toolWebMcpListTools` (5 s timeout, `extension/background/service-worker.js:9183`),
+  `toolWebMcpCallTool` (`:9201`); page functions `_pageWebMcpList` (`:9127`),
+  `_pageWebMcpCall` (`:9151`); registered at `:6871`.
+- Off when feature flag `webmcp === false` (`WEBMCP_DISABLED_RESULT`, `:9180`).
+- Tiers: `webmcp_call_tool` destructive on server (`server/index.js:1231`) and in ActionGate
   (`extension/background/action-gate.js:161`); `webmcp_list_tools` read on server
-  (`server/index.js:1087`) and `SAFE_READ` in ActionGate (`extension/background/action-gate.js:96`).
+  (`server/index.js:1135`) and `SAFE_READ` in ActionGate (`extension/background/action-gate.js:96`).
 
 ## Connected to
 
@@ -51,4 +51,4 @@ as destructive and goes through the normal gates. Listing has a timeout so a pag
 
 ## See
 
-- Source: `extension/background/service-worker.js:9188`
+- Source: `extension/background/service-worker.js:9201`

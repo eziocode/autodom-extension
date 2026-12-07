@@ -30,7 +30,7 @@ can be unit-tested; the native host gathers the snapshot and applies it.
   `parseEtime` (`:35`).
 - Legacy (pre-5.4.0) restart decision: `decideLegacyRestart`, `:186`.
 - Applied by native host `flush`: `server/native-host.js:381-426` (nudge, re-decide, kill).
-- Also used in the server for stale-lock cleanup only: `server/index.js:4339`.
+- Also used in the server for stale-lock cleanup only: `server/index.js:4391`.
 
 ## Connected to
 
@@ -38,7 +38,7 @@ can be unit-tested; the native host gathers the snapshot and applies it.
 - **owned-by:** nobody at runtime (library).
 - **joins:** [native-host](native-host.md) (caller); [bridge-roles](bridge-roles.md) (what
   "primary" and "proxy" mean); [lockfile](lockfile.md).
-- **looks-like-but-is-not:** broker idle exit (a broker quitting itself, `server/index.js:1279`).
+- **looks-like-but-is-not:** broker idle exit (a broker quitting itself, `server/index.js:1329`).
 
 ## If you change this
 

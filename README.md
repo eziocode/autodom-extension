@@ -633,6 +633,10 @@ Bridge and runtime:
 | `AUTODOM_ISOLATION_IDLE_MS` | `300000` | Idle time before an unfinished session's tabs are closed; `0` disables |
 | `AUTODOM_HOME` | `~/.autodom` | Workflow mirrors, exports, audit log |
 | `AUTODOM_SITE_MEMORY` | on | `off`: keep nothing about sites and add no `site_notes` hints. Files live in `<AUTODOM_HOME>/sites/`; see SECURITY.md. |
+| `AUTODOM_PROVIDER_EFFORT` | default | Chat providers the bridge calls itself: `low` (temperature 0.2, 2,048 reply tokens, Ollama context 4,096) or `high`. Claude models get `output_config.effort` and never a temperature; OpenAI reasoning models get `reasoning_effort`. |
+| `AUTODOM_PROVIDER_TEMPERATURE` | model default | 0-2, for OpenAI-compatible and Ollama models. |
+| `AUTODOM_PROVIDER_MAX_TOKENS` | 4096 / 2048 | Max reply tokens (OpenAI-compatible / Anthropic defaults shown). |
+| `AUTODOM_OLLAMA_NUM_CTX` | Ollama's own | Ollama context window. |
 | `AUTODOM_STEPS_DIR` | system temp folder | Parent of the step snapshots folder (`autodom-steps-<uid>/`); frames are deleted when a session ends |
 | `AUTODOM_TOOLS` | `lean` | `full`: list every tool instead of the 22-tool lean list (`use_tool`, `code_api` and `run_code` reach the rest either way). |
 | `AUTODOM_LISTING_BUDGET` | unset | How many tools `tools/list` shows: a number (22 or more) or `full`. Wins over `AUTODOM_TOOLS` and the per-client cut. |

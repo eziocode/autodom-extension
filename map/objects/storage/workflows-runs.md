@@ -33,12 +33,12 @@ with no bridge; the disk mirror exists so routines can be reviewed and checked i
 - Engine: `recordStart` (`:2261`), `recordStop` (`:2309`), `healStep` (`:2562`),
   `runWorkflow` (`:2831`), `wfSave` (`:3022`), `hydrate` (`:2213`).
 - Disk mirror (one-way, extension → server): SW sends `WORKFLOW_MIRROR`
-  (`extension/background/service-worker.js:6984`) → `_handleWorkflowMirror`
-  (`server/index.js:4787`, extension socket only) → `saveWorkflowFile` writes
+  (`extension/background/service-worker.js:6997`) → `_handleWorkflowMirror`
+  (`server/index.js:4839`, extension socket only) → `saveWorkflowFile` writes
   `~/.autodom/workflows/<id>.json` without `lastRun` (`server/automation-store.js:29-39`).
-  MCP saves mirror via `_mirrorWorkflow` (`server/index.js:11566`).
+  MCP saves mirror via `_mirrorWorkflow` (`server/index.js:11642`).
 - Back from disk only on explicit import: `workflow_save {path}` → `readRoutineFile`
-  (`server/index.js:11619`, `server/automation-store.js:226`).
+  (`server/index.js:11695`, `server/automation-store.js:226`).
 
 ## Connected to
 

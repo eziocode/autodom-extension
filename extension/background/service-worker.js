@@ -849,6 +849,19 @@ let aiProviderSettings = {
   preset: "custom",
 };
 
+// How hard the chat model works (effort, temperature, tokens): one storage
+// key, written by the popup and read by providers.js for every request.
+let _aiProviderTuning = null;
+try {
+  chrome.storage.local.get(["aiProviderTuning"], (stored) => {
+    _aiProviderTuning = stored?.aiProviderTuning || null;
+  });
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.aiProviderTuning) _aiProviderTuning = changes.aiProviderTuning.newValue || null;
+  });
+} catch (_) {}
+globalThis.AutoDOMProviders?.setTuningSource?.(() => _aiProviderTuning);
+
 function _normalizedProviderBaseUrl(url) {
   return String(url || "")
     .trim()

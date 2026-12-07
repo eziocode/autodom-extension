@@ -103,6 +103,7 @@ import { argNotesText, buildArgSpec, normalizeToolArgs } from "./tool-args.js";
 import { checkListing, describeListing, detectClient, omittedNote, planListing, toolsMode } from "./client-profile.js";
 import { GUIDE_TOPICS, GUIDE_TOPIC_NAMES, GUIDE_URI, guideIndex, guideTopic, taskPrompt } from "./guide.js";
 import { createSiteMemory, originOf } from "./site-memory.js";
+import { applyAnthropicTuning, applyOllamaTuning, applyOpenAiTuning, tuningFromEnv } from "./provider-tuning.js";
 import { buildChildEnv, resolveBinary, splitArgs } from "./cli-resolver.js";
 import {
   CLI_CATALOG,
@@ -6241,7 +6242,7 @@ async function callOpenAIProvider({
     "Content-Type": "application/json",
     Authorization: `Bearer ${providerConfig.openaiApiKey}`,
   };
-  const body = { model, messages, max_tokens: 4096 };
+  const body = applyOpenAiTuning({ model, messages, max_tokens: 4096 }, tuningFromEnv(), model);
   const done = (outputText) => ({
     response:
       outputText ||
@@ -6343,12 +6344,12 @@ async function callAnthropicProvider({
     "x-api-key": providerConfig.anthropicApiKey,
     "anthropic-version": "2023-06-01",
   };
-  const body = {
+  const body = applyAnthropicTuning({
     model: anthropicModel,
     max_tokens: 2048,
     system: buildProviderSystemPrompt(context, { responseStyle: providerConfig?.responseStyle }),
     messages,
-  };
+  }, tuningFromEnv());
   const done = (outputText) => ({
     response:
       outputText ||
@@ -6477,11 +6478,7 @@ async function callOllamaProvider({
     const response = await fetchWithTimeout(url, {
       method: "POST",
       headers,
-      body: JSON.stringify({
-        model,
-        messages,
-        stream: false,
-      }),
+      body: JSON.stringify(applyOllamaTuning({ model, messages, stream: false }, tuningFromEnv())),
     });
 
     if (!response.ok) {
@@ -6500,7 +6497,7 @@ async function callOllamaProvider({
     let finished = false;
     await _streamProviderLines(
       url,
-      { headers, body: { model, messages, stream: true } },
+      { headers, body: applyOllamaTuning({ model, messages, stream: true }, tuningFromEnv()) },
       (line) => {
         if (!line.trim()) return;
         let data;
