@@ -8323,7 +8323,8 @@ function snapshotWithHighlights(snap, text = snap.snapshot) {
 }
 
 function _snapshotView(snap, mode) {
-  const entry = { url: snap.url, snapshot: snap.snapshot };
+  // Per tab: two tabs on the same URL do not share a baseline.
+  const entry = { tabId: snap.tabId, url: snap.url, snapshot: snap.snapshot };
   const text = mode === "diff" ? snapshotBaselines.update(entry).text : snap.snapshot;
   if (mode !== "diff" && mode !== "ax") snapshotBaselines.remember(entry);
   return snapshotWithHighlights(snap, text);
@@ -8333,10 +8334,17 @@ function _snapshotView(snap, mode) {
 // snapshot so the agent needs no separate take_snapshot round trip.
 async function _actionWithSnapshot(tool, params) {
   const mode = params?.snapshot;
-  const result = await callExtensionTool(tool, _withoutAtkParams(params));
+  const result = await callExtensionTool(tool, { ..._withoutAtkParams(params), ...(mode ? { snapshotAfter: true } : {}) });
+  // A current extension takes the snapshot inside the same call; an older one
+  // ignores snapshotAfter and is asked for it separately.
+  let fused = null;
+  if (result && typeof result === "object" && result.__snapshot) {
+    fused = result.__snapshot;
+    delete result.__snapshot;
+  }
   const text = stringifyToolResult(result);
   if (!mode || (result && typeof result === "object" && result.error)) return text;
-  const snap = await callExtensionTool("take_snapshot", { mode: "interactive" });
+  const snap = fused || (await callExtensionTool("take_snapshot", { mode: "interactive" }));
   if (typeof snap?.snapshot !== "string") return text;
   return `${text}\n--- snapshot ---\n${_snapshotView(snap, mode)}`;
 }

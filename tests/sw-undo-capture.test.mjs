@@ -118,9 +118,12 @@ function loadSw() {
         case "_pageWfDigest":
           digests++;
           return [{ result: { url: "https://crm.test/lead/7", title: "Lead", textHash: digests, elementCount: 3, storageKeys: [], sessionKeys: [], cookieNames: [...pageCookies] } }];
-        case "_pageWfRunAction": {
-          const step = args[1] || {};
-          return [{ result: { ok: true, via: "document", tag: "INPUT", text: "", ...(step.undo ? { prev: { kind: "value", value: "Ann" }, after: { tag: "input", id: "name" } } : {}) } }];
+        case "_pageWfRunAction":
+        case "_pageWfObserveAct": {
+          // The fused entry is (kind, target, step): arm + act in one call.
+          const fused = func.name === "_pageWfObserveAct";
+          const step = args[fused ? 2 : 1] || {};
+          return [{ result: { ok: true, via: "document", tag: "INPUT", text: "", ...(fused ? { armed: true } : {}), ...(step.undo ? { prev: { kind: "value", value: "Ann" }, after: { tag: "input", id: "name" } } : {}) } }];
         }
         case "_pageWfObserveArm":
           return [{ result: { ok: true } }];
@@ -182,8 +185,8 @@ test("captureUndo: type_text records the field's previous value", async () => {
   assert.equal(res.success, true, JSON.stringify(res));
   assert.deepEqual(res.__undo, { undoable: ["field"] });
   assert.equal(res.prev, undefined, "the previous value never reaches the tool result");
-  const action = sw.calls.find(([n]) => n === "_pageWfRunAction");
-  assert.equal(action[1][1].undo, true, "the page library was asked for prev/after");
+  const action = sw.calls.find(([n]) => n === "_pageWfObserveAct");
+  assert.equal(action[1][2].undo, true, "the page library was asked for prev/after");
   const info = sw.store.session["autodom.codeRunUndo"][RUN];
   assert.deepEqual(info.steps.map((s) => [s.index, s.tabId, s.ops.map((o) => o.type)]), [[4, 1, ["field"]]]);
   assert.deepEqual(info.steps[0].ops[0].step, { action: "fill", locator: { tag: "input", id: "name" }, value: "Ann" });

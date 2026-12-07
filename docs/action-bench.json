@@ -1,0 +1,128 @@
+{
+  "main@5f818ad": {
+    "browser": "158.0.8127.107",
+    "runs": 30,
+    "scenarios": {
+      "click, quiet page (selector)": {
+        "p50": 56,
+        "p95": 235,
+        "min": 53,
+        "runs": 30,
+        "failed": 0,
+        "toolCalls": 1
+      },
+      "type_text, quiet page": {
+        "p50": 56,
+        "p95": 60,
+        "min": 53,
+        "runs": 30,
+        "failed": 0,
+        "toolCalls": 1
+      },
+      "click → request → dialog": {
+        "p50": 98,
+        "p95": 103,
+        "min": 96,
+        "runs": 30,
+        "failed": 0,
+        "toolCalls": 1
+      },
+      "click, first action after load": {
+        "p50": 59,
+        "p95": 66,
+        "min": 55,
+        "runs": 30,
+        "failed": 0,
+        "toolCalls": 1
+      },
+      "click an element that renders 300 ms later": {
+        "p50": 358,
+        "p95": 364,
+        "min": 351,
+        "runs": 30,
+        "failed": 0,
+        "toolCalls": 3
+      }
+    },
+    "costs": {
+      "inject": {
+        "count": 924,
+        "avgMs": 11.4,
+        "maxMs": 299.8
+      },
+      "debuggerAttach": {
+        "count": 0,
+        "avgMs": 0,
+        "maxMs": 0
+      }
+    }
+  },
+  "perf/action-path": {
+    "browser": "158.0.8127.107",
+    "runs": 30,
+    "scenarios": {
+      "click, quiet page (selector)": {
+        "p50": 57,
+        "p95": 63,
+        "min": 53,
+        "runs": 30,
+        "failed": 0,
+        "toolCalls": 1
+      },
+      "type_text, quiet page": {
+        "p50": 56,
+        "p95": 78,
+        "min": 52,
+        "runs": 30,
+        "failed": 0,
+        "toolCalls": 1
+      },
+      "click → request → dialog": {
+        "p50": 99,
+        "p95": 430,
+        "min": 95,
+        "runs": 30,
+        "failed": 0,
+        "toolCalls": 1
+      },
+      "click, first action after load": {
+        "p50": 59,
+        "p95": 61,
+        "min": 54,
+        "runs": 30,
+        "failed": 0,
+        "toolCalls": 1
+      },
+      "click an element that renders 300 ms later": {
+        "p50": 366,
+        "p95": 371,
+        "min": 359,
+        "runs": 30,
+        "failed": 0,
+        "toolCalls": 1
+      }
+    },
+    "costs": {
+      "inject": {
+        "count": 526,
+        "avgMs": 0.7,
+        "maxMs": 14.2
+      },
+      "debuggerAttach": {
+        "count": 0,
+        "avgMs": 0,
+        "maxMs": 0
+      },
+      "settle": {
+        "count": 165,
+        "avgMs": 71,
+        "maxMs": 598.7
+      },
+      "stepBarrier": {
+        "count": 0,
+        "avgMs": 0,
+        "maxMs": 0
+      }
+    }
+  }
+}

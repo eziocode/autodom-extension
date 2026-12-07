@@ -123,11 +123,16 @@ function loadSw(page = {}) {
           armedAt.t = Date.now();
           return [{ result: { ok: true } }];
         case "_pageWfRunAction":
+        case "_pageWfObserveAct": {
+          const fused = func.name === "_pageWfObserveAct";
+          if (fused) armedAt.t = Date.now();
           if (page.duringAction) await page.duringAction({ chrome, tabs });
-          return [{ result: page.action || { ok: true, via: "document", tag: "BUTTON", text: "Save" } }];
+          const res = page.action || { ok: true, via: "document", tag: "BUTTON", text: "Save" };
+          return [{ result: fused ? { ...res, armed: !!(res.ok || res.needsContext) } : res }];
+        }
         case "_pageWfObserveCollect": {
-          if (!args[0]) {
-            const idleMs = page.idleMs ? page.idleMs(Date.now() - armedAt.t) : 1000;
+          const idleMs = page.idleMs ? page.idleMs(Date.now() - armedAt.t) : 1000;
+          if (!args[0] || (args[0] === "ifQuiet" && idleMs < args[1])) {
             return [{ result: { ok: true, idleMs, mutations: 0 } }];
           }
           return [{ result: { ok: true, idleMs: 1000, mutations: 0, changes: structuredClone(page.changes || {}) } }];
@@ -214,17 +219,86 @@ test("an action that changes nothing has no page_changes and settles fast", asyn
   assert.equal(result.success, true, JSON.stringify(result));
   assert.equal("page_changes" in result, false);
   assert.ok(ms < 300, `settled quickly (${ms}ms)`);
-  assert.deepEqual(sw.calls.filter((n) => n.startsWith("_pageWfObserve")), [
-    "_pageWfObserveArm",
-    "_pageWfObserveCollect",
+  // Two injections in all: arm + act in one, probe + collect in one.
+  assert.deepEqual(sw.calls.filter((n) => n.startsWith("_pageWf")), [
+    "_pageWfObserveAct",
     "_pageWfObserveCollect",
   ]);
 });
 
-test("the observer is armed before the action runs", async () => {
+test("a ref click is two injections too", async () => {
+  const sw = await ready({ action: { ok: true, via: "document", tag: "BUTTON" } });
+  const { result } = await sw.tool("click", { ref: "@e3" });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.deepEqual(sw.calls.filter((n) => n.startsWith("_pageWf")), ["_pageWfObserveAct", "_pageWfObserveCollect"]);
+});
+
+test("snapshotAfter: the snapshot rides back on the action's result, after it settled", async () => {
+  const sw = await ready({ changes: MODAL });
+  const { result } = await sw.tool("click", { selector: "#save", snapshotAfter: true });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.match(result.__snapshot.snapshot, /^Page: Lead/);
+  assert.equal(result.__snapshot.url, "https://crm.test/lead/7");
+  assert.ok(sw.calls.indexOf("_pageWfCandidates") > sw.calls.lastIndexOf("_pageWfObserveCollect"), "taken after the page settled");
+  const failed = await ready({ action: { ok: false, error: "Invalid selector: !!" } });
+  const miss = await failed.tool("click", { selector: "!!", snapshotAfter: true });
+  assert.equal("__snapshot" in miss.result, false, "a failed action has no snapshot");
+});
+
+test("settle time is counted for diagnostics, and the policy check's tab read is reused", async () => {
   const sw = await ready();
+  let gets = 0;
+  const get = sw.chrome.tabs.get;
+  sw.chrome.tabs.get = async (id) => (gets++, get(id));
+  await sw.tool("get_page_info", {});
+  const plain = gets;
+  assert.ok(plain >= 1);
+  const before = sw.run("_swCostSnapshot().settle.count");
   await sw.tool("click", { selector: "#save" });
-  assert.ok(sw.calls.indexOf("_pageWfObserveArm") < sw.calls.indexOf("_pageWfRunAction"));
+  assert.equal(sw.run("_swCostSnapshot().settle.count"), before + 1);
+  // A held call's tab is read again, not taken from a stale hand-over.
+  sw.run("globalThis.__ctx = { tabId: 1, _preTab: { tab: { id: 1, url: 'https://old.test/' }, at: Date.now() - 5000 } }");
+  gets = 0;
+  await sw.run("handleToolCall('get_page_info', {}, 'x', globalThis.__ctx)");
+  assert.ok(gets >= 1, "stale hand-over ignored");
+  assert.equal(sw.run("'_preTab' in globalThis.__ctx"), false);
+});
+
+test("a loaded page in AutoDOM's own group gets the page library early; a user's page does not", async () => {
+  const sw = await ready();
+  sw.run("globalThis.__owned = false; globalThis.AutoDOMTabGroup.isOwnedByAnyClient = () => globalThis.__owned");
+  sw.chrome.tabs.onUpdated.fire(1, { status: "complete" }, {});
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(sw.calls.includes("_pageWfLib"), false, "not a tab AutoDOM opened");
+  sw.run("globalThis.__owned = true");
+  sw.chrome.tabs.onUpdated.fire(1, { status: "loading" }, {});
+  sw.chrome.tabs.onUpdated.fire(1, { status: "complete" }, {});
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(sw.calls.filter((n) => n === "_pageWfLib"), ["_pageWfLib"]);
+});
+
+test("an action in a frame arms the top document before it runs", async () => {
+  const sw = await ready();
+  await sw.tool("click", { selector: "#save", frameId: 4 });
+  const wf = sw.calls.filter((n) => n.startsWith("_pageWf"));
+  assert.ok(wf.indexOf("_pageWfObserveArm") >= 0 && wf.indexOf("_pageWfObserveArm") < wf.indexOf("_pageWfRunAction"), wf.join());
+});
+
+test("a tool that does not act through the page library is armed first", async () => {
+  const sw = await ready();
+  await sw.tool("click_by_index", { index: 1 });
+  assert.equal(sw.calls[0], "_pageWfObserveArm", sw.calls.join());
+});
+
+test("fill_form arms once, with its first field", async () => {
+  const sw = await ready();
+  const { result } = await sw.tool("fill_form", { fields: [{ selector: "#a", value: "1" }, { selector: "#b", value: "2" }] });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.deepEqual(sw.calls.filter((n) => n.startsWith("_pageWf")), [
+    "_pageWfObserveAct",
+    "_pageWfRunAction",
+    "_pageWfObserveCollect",
+  ]);
 });
 
 test("a dialog opened by the action is reported with its buttons", async () => {

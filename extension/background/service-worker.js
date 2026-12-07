@@ -4151,6 +4151,8 @@ let _bridgeCallsSinceBoot = 0;
 const _swCostTotals = {
   inject: { count: 0, totalMs: 0, maxMs: 0 },
   debuggerAttach: { count: 0, totalMs: 0, maxMs: 0 },
+  settle: { count: 0, totalMs: 0, maxMs: 0 }, // waiting for the page after an observed action
+  stepBarrier: { count: 0, totalMs: 0, maxMs: 0 }, // waiting for the previous action's step frame
 };
 function _noteSwCost(kind, ms) {
   const t = _swCostTotals[kind];
@@ -7274,10 +7276,15 @@ async function handleToolCall(tool, params, id, ctx) {
   // ─── Per-Domain Rate Limiting ────────────────────────────
   try {
     let tab;
+    const pre = ctx?._preTab;
+    if (ctx) delete ctx._preTab;
     if (ctx?.tabId != null) {
       // Rate-limit the tab the call is actually driving, not the one
-      // the user happens to be looking at.
-      tab = await chrome.tabs.get(ctx.tabId).catch(() => null);
+      // the user happens to be looking at. The policy check a moment ago
+      // read this tab already; anything older (a held call) is read again.
+      tab = pre && pre.tab.id === ctx.tabId && Date.now() - pre.at < 250
+        ? pre.tab
+        : await chrome.tabs.get(ctx.tabId).catch(() => null);
     } else if (ctx?.isolated) {
       tab = null;
     } else {
@@ -7332,7 +7339,7 @@ async function handleToolCall(tool, params, id, ctx) {
       confirmId,
       tool,
       reason: sensitiveCheck.reason,
-      message: `⚠️ Sensitive action detected: ${sensitiveCheck.reason}. This action requires confirmation. Call with confirmId=${confirmId} to proceed.`,
+      message: `⚠️ Sensitive action detected: ${sensitiveCheck.reason}. This action requires confirmation. Call confirm_action with confirmId=${confirmId} to proceed, or cancel_action to drop it.`,
       params,
     };
   }
@@ -7513,11 +7520,28 @@ function _runToolHandler(tool, handler, params, ctx) {
   }
   const exec = () => {
     const run = () => handler(params || {}, ctx);
-    const res = _isObservedCall(tool, params) ? _observeAction(params, ctx, run) : run();
+    const res = _isObservedCall(tool, params) ? _observeAction(params, ctx, run, tool) : run();
     return _HAR_ACTION_TOOLS.has(tool) ? _withHarStep(tool, params, ctx, res) : res;
   };
-  const done = _stepWanted(tool, ctx) ? _withStepCapture(tool, params, ctx, exec) : exec();
+  const stepped = _stepWanted(tool, ctx) ? _withStepCapture(tool, params, ctx, exec) : exec();
+  const done = params?.snapshotAfter === true ? _withSnapshotAfter(stepped, ctx) : stepped;
   return _CHIP_TOOLS[tool] ? _withActionChip(tool, ctx, done) : done;
+}
+
+// snapshotAfter: the server wants the interactive snapshot that follows an
+// action (its `snapshot` parameter). Taken here, once the action has settled,
+// it rides back on the same result instead of costing a second tool call.
+async function _withSnapshotAfter(pending, ctx) {
+  const result = await pending;
+  if (!result || typeof result !== "object" || Array.isArray(result)) return result;
+  if (result.error || result.confirmRequired || result.cancelled || result.interrupted) return result;
+  try {
+    const snap = await TOOL_HANDLERS.get("take_snapshot")({ mode: "interactive" }, ctx);
+    if (typeof snap?.snapshot === "string") {
+      result.__snapshot = { tabId: snap.tabId, url: snap.url, snapshot: snap.snapshot, ...(snap.contextHighlights?.length && { contextHighlights: snap.contextHighlights }) };
+    }
+  } catch (_) {}
+  return result;
 }
 
 // Tools with no point to aim the cursor at still say what they are doing: a
@@ -7603,8 +7627,10 @@ async function _stepBarrier(tabId) {
   let timer;
   // A frame held back for the cursor's glide is still on time: allow for it.
   const cap = STEP_BARRIER_MS + _cursorGlideLeft(tabId);
+  const t0 = _swNow();
   await Promise.race([pending, new Promise((resolve) => { timer = setTimeout(resolve, cap); })]);
   clearTimeout(timer);
+  _noteSwCost("stepBarrier", _swNow() - t0);
 }
 
 async function _withStepCapture(tool, params, ctx, exec) {
@@ -7871,7 +7897,11 @@ function _watchTabRequests(tabId) {
 // attach what changed as result.page_changes. The key is left out when
 // nothing changed. The clock runs here, not in the page: background tabs
 // throttle page timers.
-async function _observeAction(params, ctx, run) {
+// Tools whose handler reaches the page through _wfAct first: their observer
+// is armed inside the action's own injection instead of one before it.
+const _FUSED_OBSERVE_TOOLS = new Set(["click", "type_text", "press_key", "select_option", "fill_form"]);
+
+async function _observeAction(params, ctx, run, tool) {
   const P = globalThis.AutoDOMWorkflow?._page;
   let tab = null;
   try {
@@ -7886,9 +7916,10 @@ async function _observeAction(params, ctx, run) {
   const created = [];
   const onCreated = (t) => created.push(t.id);
   chrome.tabs.onCreated.addListener(onCreated);
+  const fused = ctx && _FUSED_OBSERVE_TOOLS.has(tool) ? (ctx._observe = { tabId: tab.id, armed: false, ok: false }) : null;
   try {
     const [armed] = await Promise.all([
-      _callWfPage(tab.id, P._pageWfObserveArm, []).catch(() => null),
+      fused ? null : _callWfPage(tab.id, P._pageWfObserveArm, []).catch(() => null),
       _armDialogWatch(tab.id),
     ]);
     // The action and the settle wait both inject scripts, which a native
@@ -7905,19 +7936,46 @@ async function _observeAction(params, ctx, run) {
         hint: "The page stopped responding during the action. A native alert/confirm dialog or a long-running script is blocking it; try handle_dialog, or ask the user to dismiss the dialog.",
       };
     }
-    if (!armed?.ok) return result;
+    if (!(fused ? fused.ok : armed?.ok)) return result;
     if (!result || result.error || result.confirmRequired) {
       _callWfPage(tab.id, P._pageWfObserveCollect, [true]).catch(() => {});
       return result;
     }
+    const settleStart = _swNow();
     const changes = await guard(_settleAndCollect(tab, cap, watch, created));
+    _noteSwCost("settle", _swNow() - settleStart);
     if (changes === _DIALOG) return { ...result, hint: _DIALOG_HINT, page_changes: { dialog: _pendingDialogs.get(tab.id) } };
     if (changes === _BLOCKED) return { ...result, page_changes: { blocked: true, settled: false } };
     return changes ? { ...result, page_changes: changes } : result;
   } finally {
+    if (fused) delete ctx._observe;
     watch.stop();
     chrome.tabs.onCreated.removeListener(onCreated);
   }
+}
+
+// Run a page action. The first one of an observed call (ctx._observe) also
+// arms the page observer: in the same injection when the action runs in the
+// top document, otherwise with one arm call before it.
+async function _wfAct(ctx, tabId, kind, args, frameId, documentId) {
+  const P = globalThis.AutoDOMWorkflow._page;
+  const plain = kind === "ref" ? P._pageWfActOnRef : P._pageWfRunAction;
+  const o = ctx?._observe;
+  if (!o || o.armed || o.tabId !== tabId) return _callWfPage(tabId, plain, args, frameId, documentId);
+  o.armed = true;
+  if (frameId != null || documentId != null) {
+    const armed = await _callWfPage(tabId, P._pageWfObserveArm, []).catch(() => null);
+    o.ok = !!armed?.ok;
+    return _callWfPage(tabId, plain, args, frameId, documentId);
+  }
+  const res = await _callWfPage(tabId, P._pageWfObserveAct, [kind, ...args]);
+  if (!res || typeof res !== "object") return res;
+  const { armed, ...rest } = res;
+  o.ok = !!armed;
+  // Nothing happened and the page dropped the observer: let a later step of
+  // the same call (fill_form) arm again.
+  if (!armed) o.armed = false;
+  return rest;
 }
 
 async function _settleAndCollect(tab, cap, watch, created) {
@@ -7926,6 +7984,7 @@ async function _settleAndCollect(tab, cap, watch, created) {
   const elapsed = () => Date.now() - started;
   let settled = true;
   let sawRequest = false;
+  let quiet = null;
   await _sleep(OBSERVE_QUIET_MS);
   for (;;) {
     const cur = await chrome.tabs.get(tab.id).catch(() => null);
@@ -7945,8 +8004,10 @@ async function _settleAndCollect(tab, cap, watch, created) {
       await _sleep(OBSERVE_QUIET_MS);
       continue;
     }
-    const probe = await _callWfPage(tab.id, P._pageWfObserveCollect, [false]).catch(() => null);
-    if (!probe?.ok || probe.idleMs >= OBSERVE_QUIET_MS) break;
+    // One injection probes and, when the DOM is already quiet, collects.
+    const probe = await _callWfPage(tab.id, P._pageWfObserveCollect, ["ifQuiet", OBSERVE_QUIET_MS]).catch(() => null);
+    if (probe?.changes) quiet = probe;
+    if (!probe?.ok || probe.changes || probe.idleMs >= OBSERVE_QUIET_MS) break;
     if (elapsed() >= (sawRequest ? cap : Math.min(cap, OBSERVE_BUSY_MS))) {
       settled = false;
       break;
@@ -7954,7 +8015,7 @@ async function _settleAndCollect(tab, cap, watch, created) {
     await _sleep(OBSERVE_QUIET_MS - probe.idleMs);
   }
 
-  const final = await _callWfPage(tab.id, P._pageWfObserveCollect, [true]).catch(() => null);
+  const final = quiet || await _callWfPage(tab.id, P._pageWfObserveCollect, [true]).catch(() => null);
   const changes = final?.ok ? final.changes : {};
   const after = await chrome.tabs.get(tab.id).catch(() => null);
   if (after && after.url !== tab.url && !changes.navigation) {
@@ -8258,6 +8319,7 @@ async function _clearActionCursorElsewhere(tabId, address) {
   return true;
 }
 
+const _cursorDrawToken = new Map(); // tabId → token of the newest draw in flight
 async function _consumeActionPointer(tabId, injection) {
   const result = injection.result;
   let pointer = null;
@@ -8274,16 +8336,26 @@ async function _consumeActionPointer(tabId, injection) {
         ? { tabId, documentIds: [injection.documentId] }
         : { tabId, frameIds: [injection.frameId ?? 0] };
       const address = injection.documentId ? { documentId: injection.documentId } : { frameId: injection.frameId ?? 0 };
-      await _clearActionCursorElsewhere(tabId, address);
-      _cursorDocumentByTab.set(tabId, { ...address, until: Date.now() + (info.ttl || 750) });
-      // Feedback is best-effort; a just-navigated document may be gone.
-      const drawn = await chrome.scripting.executeScript({
-        target, world: "ISOLATED", func: _pageDrawActionCursor,
-        args: [point, pointer.from ? _cursorCenter(pointer.from) : null, info],
-      }).catch(() => null);
-      const glide = Number(drawn?.[0]?.result);
-      if (glide > 0) _cursorSettleAt.set(tabId, Date.now() + glide + CURSOR_SETTLE_PAD_MS);
-      else _cursorSettleAt.delete(tabId);
+      // Feedback is best-effort and never holds the action up: it is drawn
+      // in the background. Until the draw reports its real glide, a step
+      // frame assumes the longest one.
+      const token = {};
+      _cursorDrawToken.set(tabId, token);
+      _cursorSettleAt.set(tabId, Date.now() + STEP_GLIDE_MAX_MS + CURSOR_SETTLE_PAD_MS);
+      void (async () => {
+        await _clearActionCursorElsewhere(tabId, address).catch(() => {});
+        _cursorDocumentByTab.set(tabId, { ...address, until: Date.now() + (info.ttl || 750) });
+        // A just-navigated document may be gone.
+        const drawn = await chrome.scripting.executeScript({
+          target, world: "ISOLATED", func: _pageDrawActionCursor,
+          args: [point, pointer.from ? _cursorCenter(pointer.from) : null, info],
+        }).catch(() => null);
+        if (_cursorDrawToken.get(tabId) !== token) return; // a later action drew since
+        _cursorDrawToken.delete(tabId);
+        const glide = Number(drawn?.[0]?.result);
+        if (glide > 0) _cursorSettleAt.set(tabId, Date.now() + glide + CURSOR_SETTLE_PAD_MS);
+        else _cursorSettleAt.delete(tabId);
+      })();
     }
   }
   return result;
@@ -8591,6 +8663,21 @@ async function _callWfPage(tabId, fn, args, frameId, documentId) {
   return executePointerInTab(tabId, fn, args, "ISOLATED", frameId, documentId);
 }
 
+// A page AutoDOM opened gets the library as soon as it has loaded, so the
+// first action on it does not pay for probe + inject + retry. Only tabs in
+// AutoDOM's own group: nothing is added to a page the user is browsing.
+try {
+  chrome.tabs.onUpdated.addListener((tabId, info) => {
+    if (info?.status !== "complete" || !isConnected) return;
+    if (!_AutoDOMTabGroup()?.isOwnedByAnyClient?.(tabId)) return;
+    const lib = globalThis.AutoDOMWorkflow?._page?._pageWfLib;
+    if (!lib) return;
+    try {
+      Promise.resolve(chrome.scripting.executeScript({ target: { tabId }, world: "ISOLATED", func: lib })).catch(() => {});
+    } catch (_) {}
+  });
+} catch (_) {}
+
 // Parallel inspections of the same tab share only the in-flight read. A
 // subsequent snapshot must reflect new frames and component re-renders.
 const _pendingContextHighlights = new Map();
@@ -8612,17 +8699,26 @@ function _actionContext(target) {
 
 // Qualified targets execute in exactly one root. An unqualified target on a
 // page with frames/shadow roots is resolved read-only before any mutation.
+// A target that is not there yet is retried for a short while (params.timeout
+// ms, ACT_AUTOWAIT_MS by default, 0 to fail at once): content that renders a
+// moment after the previous action no longer needs a wait_for_element call.
+const ACT_AUTOWAIT_MS = 1000;
+const ACT_AUTOWAIT_POLL_MS = 150; // on the worker's clock: hidden tabs throttle page timers
 async function _actOnTarget(ctx, target, step, params = {}) {
   const P = globalThis.AutoDOMWorkflow?._page;
   if (!P) return { error: "workflow engine not loaded" };
   const tab = await getActiveTab(ctx);
   const undo = ctx?.undo && _UNDO_FIELD_ACTIONS.has(step?.action) ? ctx.undo : null;
   if (undo) step = { ...step, undo: true };
+  const name = target.selector || target.text;
+  const wait = Number.isFinite(Number(params?.timeout)) ? Math.max(0, Math.min(10000, Number(params.timeout))) : ACT_AUTOWAIT_MS;
+  const started = Date.now();
   let scope = AutoDOMContext.scopeOf(params);
-  try {
-    const qualified = Object.keys(scope).length > 0;
+  const qualified = Object.keys(scope).length > 0;
+  // One attempt: { res } when the page answered, { out } for a final error.
+  const attempt = async () => {
     const local = { ...target, ...scope, ...(qualified ? { hostPath: scope.hostPath ?? [] } : { checkContexts: true }) };
-    let res = await _callWfPage(tab.id, P._pageWfRunAction, [local, step], scope.frameId, scope.documentId);
+    let res = await _wfAct(ctx, tab.id, "target", [local, step], scope.frameId, scope.documentId);
     if (res?.needsContext) {
       const query = { mode: "query", action: step.action, selector: target.selector, text: target.selector ? "" : target.text, limit: 6 };
       if (target.selector?.includes(">>>")) {
@@ -8633,12 +8729,25 @@ async function _actOnTarget(ctx, target, step, params = {}) {
       const { results, contextHighlights, searchComplete } = await AutoDOMContext.collect(tab.id, query);
       const candidates = (results || []).map(row => row.target).filter(Boolean);
       if (candidates.length !== 1 || !searchComplete) {
-        const reason = candidates.length > 1 ? "Ambiguous target" : !searchComplete ? "Target search incomplete" : "Element not found";
-        return { error: reason + ": " + (target.selector || target.text), candidates, contextHighlights };
+        if (!candidates.length && searchComplete) return { res: { miss: true }, contextHighlights };
+        const reason = candidates.length > 1 ? "Ambiguous target" : "Target search incomplete";
+        return { out: { error: reason + ": " + name, candidates, contextHighlights,
+          ...(candidates.length > 1 && { hint: "Several elements match. Pass one of `candidates` back as the target, or use a ref from take_snapshot." }) } };
       }
       scope = candidates[0];
-      res = await _callWfPage(tab.id, P._pageWfRunAction, [{ ...scope, actionableOnly: true }, step], scope.frameId, scope.documentId);
+      res = await _wfAct(ctx, tab.id, "target", [{ ...scope, actionableOnly: true }, step], scope.frameId, scope.documentId);
     }
+    return { res };
+  };
+  try {
+    let got = await attempt();
+    while (got.res?.miss && Date.now() - started < wait && !ctx?.signal?.aborted) {
+      await _sleep(Math.min(ACT_AUTOWAIT_POLL_MS, Math.max(0, wait - (Date.now() - started))));
+      if (!qualified) scope = {};
+      got = await attempt();
+    }
+    if (got.out) return got.out;
+    const res = got.res;
     if (res?.ok) {
       if (undo) {
         undo.fields.push({ action: step.action, prev: res.prev, after: res.after, origin: res.origin, afterHash: res.afterHash, frameId: scope.frameId ?? null });
@@ -8646,7 +8755,15 @@ async function _actOnTarget(ctx, target, step, params = {}) {
       }
       return { ...res, ..._actionContext({ ...target, ...scope }) };
     }
-    return { error: res?.miss ? "Element not found: " + (target.selector || target.text) : res?.error || "Action failed" };
+    if (res?.miss) {
+      return {
+        error: "Element not found: " + name,
+        ...(got.contextHighlights && { candidates: [], contextHighlights: got.contextHighlights }),
+        ...(wait > 0 && { waited_ms: Date.now() - started }),
+        hint: "Nothing matches on the page now. Call take_snapshot for the current elements and use a ref from it; if the element appears later, call wait_for_element first.",
+      };
+    }
+    return { error: res?.error || "Action failed" };
   } catch (err) {
     return { error: err.message, ...(Object.keys(scope).length && { contextHighlights: [{ kind: "inaccessible", ...scope }] }) };
   }
@@ -8783,7 +8900,7 @@ async function _actByRef(ref, step, ctx, params) {
   if (ctx?.undo && _UNDO_FIELD_ACTIONS.has(step?.action) && !Object.keys(scope).length) step = { ...step, undo: true };
   const res = Object.keys(scope).length
     ? await _actOnTarget(ctx, { ref }, step, params)
-    : await _callWfPage(tab.id, P._pageWfActOnRef, [ref, step]);
+    : await _wfAct(ctx, tab.id, "ref", [ref, step]);
   if (res?.ok && !Object.keys(scope).length && ctx?.undo && _UNDO_FIELD_ACTIONS.has(step?.action)) {
     ctx.undo.fields.push({ action: step.action, prev: res.prev, after: res.after, origin: res.origin, afterHash: res.afterHash, frameId: null });
   }
@@ -8830,6 +8947,7 @@ async function _interactiveSnapshot(params, ctx) {
   const footer = `(${shown.length} interactive elements${all.length >= limit ? `, capped at ${limit}` : ""}. Pass ref:"@eN" to click, type_text, hover or select_option.)`;
   return {
     mode: "interactive",
+    tabId: tab.id,
     url: tab.url,
     title: tab.title,
     count: shown.length,
@@ -9986,6 +10104,7 @@ function _selectorChain(selector, scope) {
   return { selector: chain.pop(), hostPath: [...(scope.hostPath || []), ...chain] };
 }
 
+const HOVER_CMD_TIMEOUT_MS = 2000;
 async function toolHover(params, ctx) {
   const tab = await getActiveTab(ctx);
   const hasPoint = params?.x != null && params?.y != null;
@@ -9994,7 +10113,12 @@ async function toolHover(params, ctx) {
   }
   const forced = params?.trusted === true;
   if (forced && IS_FIREFOX) return { error: "Trusted hover needs the Chrome DevTools Protocol, which Firefox does not have. Use trusted:false." };
-  const trusted = params?.trusted ?? (!IS_FIREFOX && _debuggerAttached.has(tab.id));
+  // A tab Chrome is not showing can hold real input back until it is shown
+  // again. Once a hover has stalled there, synthetic events are the default
+  // for that tab while it stays hidden (as drag_and_drop does).
+  const hiddenTab = tab.active === false;
+  if (!hiddenTab) _hiddenInputStall.delete(tab.id);
+  const trusted = params?.trusted ?? (!IS_FIREFOX && _debuggerAttached.has(tab.id) && !_hiddenInputStall.has(tab.id));
   if (!trusted && !hasPoint) return _hoverSynthetic(params, ctx);
   if (!trusted && hasPoint) return { error: "Hovering at x/y needs a real pointer: use trusted:true, or pass a selector or ref." };
 
@@ -10045,9 +10169,25 @@ async function toolHover(params, ctx) {
   let report = null;
   let injection = null;
   let attempts = 0;
+  let focusOn = false;
+  // Every command is bounded: a stalled move must not hold the call until
+  // the bridge deadline.
+  const cmd = (method, p) => {
+    let timer;
+    return Promise.race([
+      chrome.debugger.sendCommand({ tabId: tab.id }, method, p).finally(() => clearTimeout(timer)),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Object.assign(new Error(`${method} did not return within ${HOVER_CMD_TIMEOUT_MS}ms`), { code: "HOVER_STUCK" })), HOVER_CMD_TIMEOUT_MS);
+      }),
+    ]);
+  };
   try {
+    // A hidden page does not see itself as focused and may drop pointer input.
+    if (hiddenTab) {
+      focusOn = await cmd("Emulation.setFocusEmulationEnabled", { enabled: true }).then(() => true, () => false);
+    }
     const send = (pt) =>
-      chrome.debugger.sendCommand({ tabId: tab.id }, "Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y, button: "none", buttons: 0 });
+      cmd("Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y, button: "none", buttons: 0 });
     // A second try only when the page says the element is not hovered and
     // nothing covers it: on a visible window the user's own mouse can move the
     // pointer away a moment after ours, and a real pointer move is idempotent.
@@ -10079,8 +10219,14 @@ async function toolHover(params, ctx) {
       if (hasPoint || report?.hovered !== false || report.covered) break;
     }
   } catch (err) {
+    if (err?.code === "HOVER_STUCK") {
+      _hiddenInputStall.add(tab.id);
+      if (!forced && !hasPoint) return { ...(await _hoverSynthetic(params, ctx)), warnings: ["trusted_input_stalled"] };
+      return { error: `HOVER_STUCK: ${err.message}. Chrome is holding real input back on this tab (it is not the visible one). Show the tab with switch_tab {focus:true}, or use trusted:false with a selector.` };
+    }
     return { error: `Trusted hover failed: ${err.message}. Retry with trusted:false for synthetic events.` };
   } finally {
+    if (focusOn) chrome.debugger.sendCommand({ tabId: tab.id }, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => {});
     detachDebuggerSafe(tab.id).catch(() => {});
   }
   if (injection) await _consumeActionPointer(tab.id, injection);
@@ -13177,6 +13323,9 @@ async function _bridgePolicyCheck(tool, params, ctx) {
   const tier = Gate?.tierOf ? Gate.tierOf(tool, params) : "write";
   let tab = null;
   try { tab = await getActiveTab(ctx); } catch (_) {}
+  // The rate limit that follows reads the same tab: hand it over rather than
+  // ask Chrome again (see handleToolCall). Short-lived on purpose.
+  if (ctx && tab) ctx._preTab = { tab, at: Date.now() };
   const policyBlock = await _adminPolicyBlock(tool, params, tab);
   if (policyBlock) return policyBlock;
   if (tab && _takeoverTabs.has(tab.id) && tier !== "read") {
