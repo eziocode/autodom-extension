@@ -24,17 +24,17 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
 
 ## Steps
 
-1. `bootstrapBridge` (`server/index.js:2687`) → `establishBridgeRole` (`:2574`):
+1. `bootstrapBridge` (`server/index.js:2688`) → `establishBridgeRole` (`:2575`):
    `tryAcquireBridge` → `ensureBroker` (`server/broker-spawn.js:92`) → worker connects with
-   `ensureProxyClientConnected` (`server/index.js:2740`) using the lockfile token.
+   `ensureProxyClientConnected` (`server/index.js:2741`) using the lockfile token.
 2. Port owner listens: `bindWebSocketServer` with `verifyClient` origin-or-token
-   (`server/index.js:2419-2434`); `wss.on("connection")` (`:2916`).
+   (`server/index.js:2420-2435`); `wss.on("connection")` (`:2917`).
 3. Extension: `connectWebSocket(port)` (`extension/background/service-worker.js:4966`); keepalive
    every 20 s, 10 s pong timeout (`:5235-5237`), message `KEEPALIVE` with a per-profile
    `instanceId` (`:5257`).
 4. Broker: `_handleKeepaliveOrPong` — refuses a different browser profile on a busy port
-   (`PORT_BUSY_OTHER_BROWSER`, `server/index.js:4052`), marks `extensionSocket`, sends
-   `SERVER_INFO` {serverPath, port, version} (`:4053-4071`), answers `PONG` (`:4073`).
+   (`PORT_BUSY_OTHER_BROWSER`, `server/index.js:4053`), marks `extensionSocket`, sends
+   `SERVER_INFO` {serverPath, port, version} (`:4054-4072`), answers `PONG` (`:4074`).
 5. Extension handles `SERVER_INFO` (`extension/background/service-worker.js:4850`). Ports
    9876–9880 are probed only for diagnostics (`PORT_PROBE_RANGE`, `:3794`).
 
@@ -55,4 +55,4 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
 ## See
 
 - Objects: [bridge-roles](../objects/bridge/bridge-roles.md), [ws-auth](../objects/permissions/ws-auth.md)
-- Source: `server/index.js:2687`
+- Source: `server/index.js:2688`

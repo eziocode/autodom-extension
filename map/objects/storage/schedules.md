@@ -30,7 +30,7 @@ fire time. Alarms fire only while the browser is open; a missed run fires once a
 - Runners: workflow `_scheduledWorkflowRun` (`:7047`, background tab, closed unless `keepTab`);
   prompt shortcut (needs a direct AI provider); saved script `_scheduledScriptRun` (`:7094`)
   sends `RUN_SCRIPT` to the bridge and is skipped if no bridge is connected, waits up to 330 s.
-- Server side: `_handleRunScript` (`server/index.js:4796`, extension socket only).
+- Server side: `_handleRunScript` (`server/index.js:4797`, extension socket only).
 
 ## Connected to
 

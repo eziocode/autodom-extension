@@ -22,19 +22,19 @@ tools default to `write`, so a new tool is never silently treated as read-only.
 
 ## Shape
 
-- `TOOL_TIERS` Map, ~165 entries (82 read, 56 write, 27 destructive): `server/index.js:1009`.
+- `TOOL_TIERS` Map, ~165 entries (82 read, 56 write, 27 destructive): `server/index.js:1010`.
 - `getToolTier(tool, params)`: parameter-aware for `fetch_page_source` / `browser_fetch_raw`
   (GET/HEAD = read), `network_rules`, `iframe_interact` / `shadow_interact`, `browser_tabs`;
-  else `TOOL_TIERS.get(tool) || "write"`: `server/index.js:1185-1203`.
+  else `TOOL_TIERS.get(tool) || "write"`: `server/index.js:1186-1204`.
 - `ALLOWED_DOMAINS` / `BLOCKED_DOMAINS` from `AUTODOM_ALLOWED_DOMAINS` / `--allowed-domains`
-  and `AUTODOM_BLOCKED_DOMAINS` / `--blocked-domains`: `server/index.js:577-592`.
+  and `AUTODOM_BLOCKED_DOMAINS` / `--blocked-domains`: `server/index.js:578-593`.
 - `isDomainAllowed(domain, tier)`: read always passes, no domain passes, blocklist before
-  allowlist, subdomains match: `server/index.js:861-894`.
-- Applied in `callExtensionTool` for non-read tiers: `server/index.js:5217-5263`. Only
+  allowlist, subdomains match: `server/index.js:862-895`.
+- Applied in `callExtensionTool` for non-read tiers: `server/index.js:5218-5264`. Only
   `navigate` and the raw-fetch tools supply a domain; for every other tool `checkDomain` is null,
-  so the lists do not apply to them (comment at `:5247-5248`).
-- Same checks on the primary for proxied calls: `server/index.js:3875-3904`.
-- `get_tool_tiers` MCP tool exposes the map (tier `read`, `server/index.js:1013`).
+  so the lists do not apply to them (comment at `:5248-5249`).
+- Same checks on the primary for proxied calls: `server/index.js:3876-3905`.
+- `get_tool_tiers` MCP tool exposes the map (tier `read`, `server/index.js:1014`).
 
 ## Connected to
 
@@ -51,7 +51,7 @@ tools default to `write`, so a new tool is never silently treated as read-only.
 - **Hits:** adding a tool: add it here AND to `ActionGate` sets
   (`extension/background/action-gate.js:46` onward), or each side falls back to its own default
   (`write` / `mutating`). Confirm-mode behaviour for any tool moved to or from `destructive`.
-  Audit entries (read tools are skipped unless `AUTODOM_AUDIT=all`, `server/index.js:836`).
+  Audit entries (read tools are skipped unless `AUTODOM_AUDIT=all`, `server/index.js:837`).
   Tests: `tests/tool-contract.test.mjs`, `tests/permission-gating.test.mjs`.
 - **Does not hit:** user approval rules (`approval_rules`) — those use `ActionGate.tierOf`, not
   this map. Enterprise `blockedUrlPatterns` — enforced in the extension only.
@@ -66,4 +66,4 @@ tools default to `write`, so a new tool is never silently treated as read-only.
 
 ## See
 
-- Source: `server/index.js:1009`
+- Source: `server/index.js:1010`

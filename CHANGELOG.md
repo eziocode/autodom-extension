@@ -22,7 +22,7 @@ All notable changes to AutoDOM are documented in this file.
   integers.
 - **Actions wait briefly for their target.** `click`, `type_text`, `press_key`,
   `select_option`, `fill_form` and synthetic `hover` retry a selector or text target that
-  is not on the page yet for up to 1 s (`timeout` in ms; `0` fails at once), so
+  is not on the page yet for about 1 s, so
   content that renders a moment after the previous action no longer needs a
   `wait_for_element` call first. A miss now carries a `hint` and `waited_ms`.
 - **`snapshot` on an action is one extension round trip.** The interactive
@@ -43,6 +43,15 @@ All notable changes to AutoDOM are documented in this file.
   `HOVER_STUCK` error that says why.
 
 ### Added
+- **A guide for the calling agent**, short and read on demand: the working
+  loop, choosing elements, waiting, what to do when a call fails, the tools
+  beyond the lean list, and scripts. Served as MCP resources
+  (`autodom://guide`, `autodom://guide/<topic>`), as the `autodom_task` prompt,
+  and through `code_api {guide:"<topic>"}` for clients that read neither. The
+  server instructions point at it. `skills/autodom/SKILL.md` ships the same
+  text as a skill, generated from `server/guide.js`
+  (`node scripts/build-skill.mjs`). INSTALL.md gains Codex CLI and Claude Code
+  setup.
 - `scripts/action-bench.mjs`: wall-clock cost of action tools in a real
   browser. `autodom_diagnostics` now counts time spent settling and waiting on
   the step barrier.

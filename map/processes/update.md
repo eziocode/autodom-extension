@@ -30,10 +30,10 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
    `update_url` (`:14276-14278`).
 3. Newer → `requestUpdateCheck` (`:14006-14016`) / `onUpdateAvailable` sets pending (`:14843`);
    unpacked → `_maybeAutoSelfUpdateViaBridge` (`:14397`, deferred while an agent run is active).
-4. Server: `SELF_UPDATE` → `_handleSelfUpdate` (`server/index.js:4404`) →
-   `_runSelfUpdateInBackground` (`:4428`) using `server/update-utils.js`
+4. Server: `SELF_UPDATE` → `_handleSelfUpdate` (`server/index.js:4405`) →
+   `_runSelfUpdateInBackground` (`:4429`) using `server/update-utils.js`
    (`validateUpdateMetadata`, `downloadVerifiedArchive`, `atomicReplaceDirectories`).
-5. New server code on disk → `maybeRestartForUpdate` (`server/index.js:1969`) → relay restart.
+5. New server code on disk → `maybeRestartForUpdate` (`server/index.js:1970`) → relay restart.
 6. Manual unpacked path: `update.sh` → `scripts/update-unpacked.mjs`.
 
 ## If you change this

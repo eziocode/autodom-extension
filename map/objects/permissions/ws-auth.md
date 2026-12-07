@@ -23,18 +23,18 @@ same-user access with a random token that only the mode-0600 lockfile exposes.
 
 ## Shape
 
-- `AUTH_TOKEN` = `AUTODOM_TOKEN` or 32 random bytes per process: `server/index.js:601-602`.
+- `AUTH_TOKEN` = `AUTODOM_TOKEN` or 32 random bytes per process: `server/index.js:602-603`.
 - Default origin `chrome-extension://kpjdffgogiajnkajnjneiboaincnaokf`
-  (`DEFAULT_CHROME_EXTENSION_ID`, `:613`); extra IDs/origins (incl. Firefox UUIDs) via
-  `AUTODOM_ALLOWED_EXTENSION_ORIGINS` / `..._IDS` / `--allowed-extension-origins`: `:636-648`.
-- Token from `?token=` or `Authorization: Bearer`: `tokenFromRequest`, `:677-687`;
-  constant-time compare `safeTokenEqual`, `:689-695`.
+  (`DEFAULT_CHROME_EXTENSION_ID`, `:614`); extra IDs/origins (incl. Firefox UUIDs) via
+  `AUTODOM_ALLOWED_EXTENSION_ORIGINS` / `..._IDS` / `--allowed-extension-origins`: `:637-649`.
+- Token from `?token=` or `Authorization: Bearer`: `tokenFromRequest`, `:678-688`;
+  constant-time compare `safeTokenEqual`, `:690-696`.
 - Enforced in `verifyClient` of `bindWebSocketServer`: origin OR token, else 401:
-  `server/index.js:2425-2434`. Max frame 32 MB (`:608`).
-- Token is written into the lockfile for peers: `server/index.js:1504`
+  `server/index.js:2426-2435`. Max frame 32 MB (`:609`).
+- Token is written into the lockfile for peers: `server/index.js:1505`
   (see [lockfile](../bridge/lockfile.md)).
-- Related but separate: opt-in REST API checks `AUTODOM_HTTP_TOKEN` (`:13021-13029`); opt-in
-  MCP-over-HTTP allows extension or localhost origins (`:13210-13218`).
+- Related but separate: opt-in REST API checks `AUTODOM_HTTP_TOKEN` (`:13045-13053`); opt-in
+  MCP-over-HTTP allows extension or localhost origins (`:13234-13242`).
 
 ## Connected to
 
@@ -43,7 +43,7 @@ same-user access with a random token that only the mode-0600 lockfile exposes.
 - **joins:** [lockfile](../bridge/lockfile.md) (token distribution);
   [bridge-roles](../bridge/bridge-roles.md) (proxies connect with the token).
 - **looks-like-but-is-not:** the approval-state HMAC for inline approvals
-  (`safeTokenEqual(mac, ...)`, `server/index.js:8665`), which signs a confirmId, not a client.
+  (`safeTokenEqual(mac, ...)`, `server/index.js:8687`), which signs a confirmId, not a client.
 
 ## If you change this
 
@@ -63,4 +63,4 @@ same-user access with a random token that only the mode-0600 lockfile exposes.
 
 ## See
 
-- Source: `server/index.js:2419`
+- Source: `server/index.js:2420`

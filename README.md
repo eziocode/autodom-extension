@@ -185,6 +185,13 @@ not say, and `AUTODOM_CLIENT_PROFILE=off` turns every automatic cut off.
 A failed call is marked `isError` in the MCP result as well as carrying
 `{"error": ...}` in its text, usually with a `hint` saying what to call next.
 
+**A guide for the model.** `code_api {guide:"start"}` (also `targeting`,
+`waits`, `errors`, `tools`, `code-mode`) returns a short how-to, each topic
+under 1,500 characters. The same text is exposed as MCP resources
+(`autodom://guide/<topic>`), as the `autodom_task` prompt, and as a skill file
+(`skills/autodom/SKILL.md`, see INSTALL.md). It is generated from
+`server/guide.js`; change it there and run `node scripts/build-skill.mjs`.
+
 **How a call may be made.** Models fill arguments in different ways, and a
 rejected call costs the agent a turn. Before a call is validated, AutoDOM
 accepts what the schema makes unambiguous: `null` or `""` for a parameter that

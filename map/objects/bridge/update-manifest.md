@@ -31,7 +31,7 @@ version.
   `validateUpdateMetadata` (canonical URL pinned, `:20-43`), `downloadVerifiedArchive` (`:233`),
   `atomicReplaceDirectories` (`:177`), `gitUpdateToTag` for git checkouts (`:384`),
   `MAX_UPDATE_BYTES` 50 MB (`:7`).
-- Server self-update entry: `_runSelfUpdateInBackground`, `server/index.js:4428`.
+- Server self-update entry: `_runSelfUpdateInBackground`, `server/index.js:4429`.
 - Enterprise force-install points at the same `updates.xml`
   (`enterprise/common/extension-settings.json`).
 

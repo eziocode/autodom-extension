@@ -31,8 +31,8 @@ holder so one hung handler cannot block a tab forever.
   `extension/background/service-worker.js:4249-4252`; kill switch
   `chrome.storage.local["autodom.features"].toolLanes === false` (`:4246-4247`).
 - Server: `_lanes` per `clientId`, global in-flight cap `max(2, min(8, cpus))`, halved under
-  load, override `AUTODOM_MAX_INFLIGHT`: `server/index.js:3781-3812`; used for proxied calls at
-  `:3842`.
+  load, override `AUTODOM_MAX_INFLIGHT`: `server/index.js:3782-3813`; used for proxied calls at
+  `:3843`.
 
 ## Connected to
 

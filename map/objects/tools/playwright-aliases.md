@@ -18,15 +18,15 @@ entity: ../../../server/index.js
 
 Agents trained on Playwright MCP call `browser_*` names. Keeping them callable avoids failed
 turns; hiding them from `tools/list` saves ~6 KB of schema per session
-(`server/index.js:8434-8436`).
+(`server/index.js:8435-8437`).
 
 ## Shape
 
-- Catalog: `PLAYWRIGHT_COMPAT_TOOLS`, 20 entries, `server/index.js:8902-9226`; registered by
-  `_registerPlaywrightCompatTool` (`:8871`), loop at `:9228`.
+- Catalog: `PLAYWRIGHT_COMPAT_TOOLS`, 20 entries, `server/index.js:8924-9248`; registered by
+  `_registerPlaywrightCompatTool` (`:8893`), loop at `:9250`.
 - Alias test: any `browser_*` except `browser_fetch_raw`, plus `fetch_page_source`
-  (`_isPlaywrightAlias`, `:8867-8869`). `browser_fetch_raw` is a real tool, always listed.
-- Dispatch: `_callPlaywrightCompatTool`, `:8765`; snapshot, screenshot, console, network and
+  (`_isPlaywrightAlias`, `:8889-8891`). `browser_fetch_raw` is a real tool, always listed.
+- Dispatch: `_callPlaywrightCompatTool`, `:8787`; snapshot, screenshot, console, network and
   evaluate results go through ATK `compactResult`.
 
 ## Connected to
@@ -50,4 +50,4 @@ turns; hiding them from `tools/list` saves ~6 KB of schema per session
 
 ## See
 
-- Source: `server/index.js:8902`
+- Source: `server/index.js:8924`

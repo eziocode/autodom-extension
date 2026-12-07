@@ -33,7 +33,7 @@ agents cannot.
 - Talks to SW; SW routes to the chat agent ([agent-tools](agent-tools.md)) or to the IDE agent
   over the bridge (`get_pending_chat_requests` / `respond_to_chat`).
 - Chat-panel requests act on the user's tab (bypass isolation) under client id
-  `<MY_CLIENT_ID>:chat`: `server/index.js:715-722`.
+  `<MY_CLIENT_ID>:chat`: `server/index.js:716-723`.
 
 ## Connected to
 

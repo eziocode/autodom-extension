@@ -101,6 +101,7 @@ import { buildTimingRecord, createTimingStats } from "./timing-stats.js";
 import { createStepTrail, STEP_LIMITS } from "./step-trail.js";
 import { argNotesText, buildArgSpec, normalizeToolArgs } from "./tool-args.js";
 import { checkListing, describeListing, detectClient, omittedNote, planListing, toolsMode } from "./client-profile.js";
+import { GUIDE_TOPICS, GUIDE_TOPIC_NAMES, GUIDE_URI, guideIndex, guideTopic, taskPrompt } from "./guide.js";
 import { buildChildEnv, resolveBinary, splitArgs } from "./cli-resolver.js";
 import {
   CLI_CATALOG,
@@ -8452,10 +8453,12 @@ function _listedToolDefinitions(env = process.env) {
 }
 
 function _serverInstructions(env = process.env) {
-  const base =
+  let base =
     "Inspect page state before UI actions. Use explicit identifiers returned by tools across calls; MCP transport sessions are not application state. " +
     "Results of click, type and other action tools carry page_changes when the page reacted: a dialog or toast that opened (with @eN refs for its buttons), a navigation, a new tab, a native dialog, validation errors. Read it and deal with it before the next action. " +
     "AutoDOM works in its own background tab group and never takes over the tab the user is using: navigate/open_new_tab open tabs in that group, and a user's tab is only touched when you adopt it explicitly with pin_tab {tabId}. Call finish_session when the task is done to close the tabs AutoDOM opened and put any adopted tab back.";
+  // Depth lives in the guide, read on demand; this stays short.
+  base += ' A short guide is one call away: code_api {guide:"start"} (also errors, targeting, waits, tools, code-mode), or the autodom://guide resources.';
   const codeMode = _codeModeListing(env);
   // Said only when a list is actually cut short by default.
   const more = toolsMode(env) === "lean" && codeMode !== "only" && !env.AUTODOM_LISTING_BUDGET
@@ -8570,8 +8573,8 @@ function createAutoDomMcpServer() {
       // listChanged: false is simply honest — nothing here ever emits
       // notifications/tools/list_changed, and the SDK defaults it to true.
       //
-      // resources and prompts are declared *empty* so the SDK installs its
-      // list handlers, which then return empty arrays. Without the
+      // resources and prompts are declared so the SDK installs its list
+      // handlers (the guide and the viewer are registered below). Without the
       // declaration those methods answer -32601, and while that is
       // spec-legal for an unadvertised capability, some JetBrains AI
       // Assistant builds treat a -32601 on a startup probe as a fatal
@@ -8608,6 +8611,25 @@ function createAutoDomMcpServer() {
       },
     );
   }
+
+  // The agent guide (guide.js): an index, and one resource per topic.
+  const guideResource = (name, uri, title, description, text) =>
+    mcpServer.registerResource(name, uri, { title, description, mimeType: "text/markdown" }, async (u) => ({
+      contents: [{ uri: u.href, mimeType: "text/markdown", text: text() }],
+    }));
+  guideResource("autodom-guide", GUIDE_URI, "AutoDOM guide", "How to drive AutoDOM: the topics, one line each.", guideIndex);
+  for (const topic of GUIDE_TOPIC_NAMES) {
+    guideResource(`autodom-guide-${topic}`, `${GUIDE_URI}/${topic}`, `AutoDOM guide: ${GUIDE_TOPICS[topic].title}`, GUIDE_TOPICS[topic].title, () => guideTopic(topic));
+  }
+  mcpServer.registerPrompt(
+    "autodom_task",
+    {
+      title: "Browser task with AutoDOM",
+      description: "Start a browser task with the working loop and the failure playbook in front of the model.",
+      argsSchema: z.object({ task: z.string().optional().describe("What to do in the browser") }),
+    },
+    ({ task } = {}) => ({ messages: [{ role: "user", content: { type: "text", text: taskPrompt(task) } }] }),
+  );
 
   // The MCP App view that run_report_view / workflow_view point at.
   mcpServer.registerResource(
@@ -9986,8 +10008,9 @@ server.addTool({
 server.addTool({
   name: "code_api",
   description:
-    "TypeScript API for run_code. No args: globals plus one line per tool, grouped by area. {tools:[names]}, {area} or {query}: exact declarations with param and result types. Inside a script the same lookups are codemode.index / describe / search.",
+    "TypeScript API for run_code. No args: globals plus one line per tool, grouped by area. {tools:[names]}, {area} or {query}: exact declarations with param and result types. Inside a script the same lookups are codemode.index / describe / search. {guide:topic}: how to use AutoDOM.",
   parameters: z.object({
+    guide: z.string().optional().describe("Guide topic: start, targeting, waits, errors, tools, code-mode (anything else: the list)"),
     tools: z.array(z.string()).optional().describe("Tool names to declare in full"),
     area: z
       .enum(["observe", "act", "navigate", "tabs", "script", "debug", "storage", "workflow", "audit"])
@@ -9995,7 +10018,8 @@ server.addTool({
       .describe("Declare every tool in one area"),
     query: z.string().optional().describe("Free-text search over tool names and descriptions"),
   }),
-  execute: async ({ tools, query, area }) => codeMode.describe({ tools, query, area }),
+  execute: async ({ tools, query, area, guide }) =>
+    guide !== undefined ? guideTopic(guide) || guideIndex() : codeMode.describe({ tools, query, area }),
 });
 
 // Every tool that the lean list leaves out, for a model that calls tools one
