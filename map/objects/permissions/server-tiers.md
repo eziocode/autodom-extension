@@ -25,15 +25,15 @@ tools default to `write`, so a new tool is never silently treated as read-only.
 - `TOOL_TIERS` Map, ~165 entries (82 read, 56 write, 27 destructive): `server/index.js:1009`.
 - `getToolTier(tool, params)`: parameter-aware for `fetch_page_source` / `browser_fetch_raw`
   (GET/HEAD = read), `network_rules`, `iframe_interact` / `shadow_interact`, `browser_tabs`;
-  else `TOOL_TIERS.get(tool) || "write"`: `server/index.js:1183-1201`.
+  else `TOOL_TIERS.get(tool) || "write"`: `server/index.js:1185-1203`.
 - `ALLOWED_DOMAINS` / `BLOCKED_DOMAINS` from `AUTODOM_ALLOWED_DOMAINS` / `--allowed-domains`
   and `AUTODOM_BLOCKED_DOMAINS` / `--blocked-domains`: `server/index.js:577-592`.
 - `isDomainAllowed(domain, tier)`: read always passes, no domain passes, blocklist before
   allowlist, subdomains match: `server/index.js:861-894`.
-- Applied in `callExtensionTool` for non-read tiers: `server/index.js:5215-5261`. Only
+- Applied in `callExtensionTool` for non-read tiers: `server/index.js:5217-5263`. Only
   `navigate` and the raw-fetch tools supply a domain; for every other tool `checkDomain` is null,
-  so the lists do not apply to them (comment at `:5245-5246`).
-- Same checks on the primary for proxied calls: `server/index.js:3873-3902`.
+  so the lists do not apply to them (comment at `:5247-5248`).
+- Same checks on the primary for proxied calls: `server/index.js:3875-3904`.
 - `get_tool_tiers` MCP tool exposes the map (tier `read`, `server/index.js:1013`).
 
 ## Connected to

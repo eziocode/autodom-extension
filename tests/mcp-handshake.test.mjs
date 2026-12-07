@@ -19,12 +19,12 @@ const FREE_PORT = 9931;
 const SQUATTED_PORT = 9932;
 const OTHER_PORT = 9933;
 
-async function selftest(args) {
+async function selftest(args, env = {}) {
   try {
     const { stdout } = await execFileAsync(
       process.execPath,
       [SELFTEST, SERVER, "--json", ...args],
-      { cwd: root, timeout: 60000 },
+      { cwd: root, timeout: 60000, env: { ...process.env, ...env } },
     );
     return JSON.parse(stdout);
   } catch (err) {
@@ -85,7 +85,9 @@ test("initialize stays fast while the port is held by a foreign process", async 
 });
 
 test("tools/list is client-safe: no $schema, object roots, no -32601 probes", async () => {
-  const report = await selftest(["--port", String(OTHER_PORT), "--timeout", "20000"]);
+  // The whole list (AUTODOM_TOOLS=full): every schema is checked, not only
+  // the lean default's.
+  const report = await selftest(["--port", String(OTHER_PORT), "--timeout", "20000"], { AUTODOM_TOOLS: "full" });
   const byName = new Map(report.checks.map((c) => [c.name, c]));
   for (const name of [
     "tool schemas carry no $schema key",
@@ -108,7 +110,7 @@ test("tools/list is client-safe: no $schema, object roots, no -32601 probes", as
   for (const name of ["run_code", "code_api", "script_save", "script_list", "script_get", "script_delete"]) {
     assert.ok(report.toolNames.includes(name), `${name} should be listed by default`);
   }
-  assert.equal(report.toolCount, 136, "155 registered minus the 19 hidden Playwright aliases");
+  assert.equal(report.toolCount, 137, "156 registered minus the 19 hidden Playwright aliases");
   // listChanged is advertised false because nothing ever emits the
   // corresponding notification.
   assert.equal(report.capabilities.tools.listChanged, false);

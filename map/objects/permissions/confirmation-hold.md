@@ -28,12 +28,12 @@ included) with exactly the params the user saw, never the retried request's.
   itself after 300 000 ms; returns `{confirmRequired, confirmId, message}`:
   `server/index.js:789-822`.
 - Made by: confirm mode (`AUTODOM_CONFIRM_MODE=true` / `--confirm-mode`, destructive only,
-  `server/index.js:700`, `:5264`, proxied `:5065`) and by an extension `approvalRequired`
-  result (`server/index.js:4977-4987`); also Code Mode page-eval and saved-script paths
-  (`:9547`, `:9898`).
-- Released by `confirm_action` (`server/index.js:9973`), `cancel_action` (`:10023`), or
-  inline elicitation: `_askForApproval` (`:8656`) → `_resumeApprovedTool` (`:8679`) →
-  `_runApprovedCall` under `confirmedToolContext` (`:8712-8718`).
+  `server/index.js:700`, `:5266`, proxied `:5067`) and by an extension `approvalRequired`
+  result (`server/index.js:4979-4989`); also Code Mode page-eval and saved-script paths
+  (`:9576`, `:9927`).
+- Released by `confirm_action` (`server/index.js:10077`), `cancel_action` (`:10127`), or
+  inline elicitation: `_askForApproval` (`:8685`) → `_resumeApprovedTool` (`:8708`) →
+  `_runApprovedCall` under `confirmedToolContext` (`:8741-8747`).
 - A paused `run_code` script resumes or gets `ApprovalDenied` instead (`codeMode.isSuspended`).
 
 ## Connected to

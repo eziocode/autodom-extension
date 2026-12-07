@@ -24,13 +24,13 @@ because it holds page content (`server/atk/recall-store.js:1-5`).
 
 - `compactResult(tool, raw, params)` for heavy tools (`server/atk/index.js:91`);
   `finalizeResult` generic cap + stats for every tool (`:108`), applied in the registration
-  wrapper (`server/index.js:8577`).
+  wrapper (`server/index.js:8606`).
 - Off per call `verbose: true`, globally `AUTODOM_OUTPUT=full` (`server/atk/index.js:39-41`).
 - Filters and budgets: `server/atk/filters.js` (`BUDGETS` `:11`).
 - Recall store: 64 entries, 32 MB, 30 min TTL (`server/atk/recall-store.js:8-12`).
 - User rules: `~/.autodom/filters.json`; project `.autodom/filters.json` only with
   `AUTODOM_TRUST_PROJECT_FILTERS=1` (`server/atk/rules.js:1-15`).
-- Tools `recall` (`server/index.js:10882`), `token_stats` (`:10895`).
+- Tools `recall` (`server/index.js:10986`), `token_stats` (`:10999`).
 
 ## Connected to
 

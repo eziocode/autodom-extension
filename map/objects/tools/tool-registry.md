@@ -20,23 +20,29 @@ parameters, execute})` in `server/index.js`, then registered on the SDK `McpServ
 Tools are declared once as plain objects (zod `parameters` + `execute`) so the same list feeds
 the MCP server, Code Mode's `autodom.*` API and per-client listing. `server` is a tiny shim, not
 the SDK, so building an SDK server per HTTP request stays side-effect-free. Clients cap tool
-lists (Cursor ~40, Copilot 128, Windsurf 100), so `tools/list` is planned per client with the
-most-used tools first.
+lists (Cursor ~40, Copilot 128, Windsurf 100), and every model pays for the list in tokens, so `tools/list` is
+lean by default and planned per client when the whole list is asked for.
 
 ## Shape
 
-- `toolDefinitions` + shim `server.addTool`: `server/index.js:8275-8286`; 133 `server.addTool(`
-  sites at 97d8275.
+- `toolDefinitions` + shim `server.addTool`: `server/index.js:8280-8291`; 134 `server.addTool(`
+  sites.
 - `createAutoDomMcpServer`: per tool `registerTool` with lenient input schema; handler runs in
   `mcpRequestContext`, resumes approvals, calls `execute`, then `finalizeResult` (ATK) and
-  `normalizeMcpToolResult`: `server/index.js:8530-8581`.
-- `tools/list` overridden to `toolListFor(clientInfo)` after registration: `:8608-8610`.
-- Listing: `listingFor` / `toolListFor` (`:8467-8501`); `_listedToolDefinitions` hides Playwright
-  aliases unless `AUTODOM_PLAYWRIGHT_COMPAT=1` and applies `AUTODOM_CODE_MODE` (`:8423-8431`).
-- Per-client plan: `server/client-profile.js` — `CORE_ORDER` (`:32`), `CLIENT_PROFILES` (`:102`),
-  `detectClient` (`:127`), `planListing` (`:161`); env `AUTODOM_LISTING_BUDGET`,
-  `AUTODOM_CLIENT_PROFILE=off`, `AUTODOM_CLIENT`.
-- Server instructions text sent at `initialize`: `_serverInstructions`, `server/index.js:8433`.
+  `normalizeMcpToolResult`: `server/index.js:8559-8610`.
+- `tools/list` overridden to `toolListFor(clientInfo)` after registration: `:8637-8639`.
+- Listing: `listingFor` / `toolListFor` (`:8496-8530`); `_listedToolDefinitions` hides Playwright
+  aliases unless `AUTODOM_PLAYWRIGHT_COMPAT=1` and applies `AUTODOM_CODE_MODE` (`:8444-8452`).
+- Listing plan: `server/client-profile.js` — `CORE_ORDER` (`:37`), `LEAN_BUDGET` (`:101`),
+  `resolveBudget` (`:159`), `CLIENT_PROFILES` (`:120`), `detectClient` (`:145`), `planListing`
+  (`:182`). Default is the lean list: the first `LEAN_BUDGET` (22) names of `CORE_ORDER`, for
+  every client. `AUTODOM_TOOLS=full` lists everything, cut per client as before. Env, in order of
+  precedence: `AUTODOM_LISTING_BUDGET`, `AUTODOM_CLIENT_PROFILE=off`, `AUTODOM_TOOLS`,
+  the client's own budget; `AUTODOM_CLIENT` names the client.
+- `use_tool` (`server/index.js:10031`): lists, describes and calls any tool the list leaves out,
+  through that tool's own `execute` in the same request context, so holds and audit name the
+  inner tool. `normalizeMcpToolResult` sets `isError` on a failed result.
+- Server instructions text sent at `initialize`: `_serverInstructions`, `server/index.js:8454`.
 
 ## Connected to
 
@@ -58,10 +64,12 @@ most-used tools first.
   3. ActionGate set `SAFE_READ` / `DEBUG_READ` / `DESTRUCTIVE`
      (`extension/background/action-gate.js:46` onward) → defaults to `mutating`, so users get
      asked before a read.
-  4. `TOOL_HANDLERS` entry if it calls the extension (`extension/background/service-worker.js:6750`)
-     → every call returns `Unknown tool: <name>` (`extension/background/service-worker.js:7342`).
-  5. `CORE_ORDER` (`server/client-profile.js:32`), optional → cut from capped clients' lists
-     (Cursor ~40); a name there that is not a real tool fails `tests/client-compat.test.mjs`.
+  4. `TOOL_HANDLERS` entry if it calls the extension (`extension/background/service-worker.js:6752`)
+     → every call returns `Unknown tool: <name>` (`extension/background/service-worker.js:7349`).
+  5. `CORE_ORDER` (`server/client-profile.js:37`), optional → listed last under
+     `AUTODOM_TOOLS=full` and cut from capped clients' lists (Cursor ~40). A tool is in the
+     default (lean) list only if it sits in the first `LEAN_BUDGET` names; everything else is
+     reached through `use_tool`, which needs no registration. a name there that is not a real tool fails `tests/client-compat.test.mjs`.
   6. `CODE_MODE_EXCLUDED` (`server/codemode/index.js:43`) if it is a meta tool → callable from
      `run_code` scripts.
   7. Agent catalog (`extension/background/agent-tools.js:29`), optional → chat AI cannot use it.
@@ -80,4 +88,4 @@ most-used tools first.
 
 ## See
 
-- Source: `server/index.js:8530`
+- Source: `server/index.js:8559`

@@ -26,23 +26,23 @@ never delays MCP `initialize`.
 ## Shape
 
 - `BRIDGE_ROLE` + `setBridgeRole`; `isPrimaryServer` is a derived mirror, never assigned
-  directly: `server/index.js:2019-2040`.
+  directly: `server/index.js:2021-2042`.
 - `BRIDGE_ONLY` = `--bridge-only` (`:338`); `BROKER_MODE` = not bridge-only and
-  `AUTODOM_BROKER !== "0"` (`:2525`). `AUTODOM_BROKER=0` = legacy "first stdio is primary".
-- Election: `establishBridgeRole`, up to `MAX_ELECTION_ROUNDS = 3` (`:2411`): `tryAcquireBridge`
+  `AUTODOM_BROKER !== "0"` (`:2527`). `AUTODOM_BROKER=0` = legacy "first stdio is primary".
+- Election: `establishBridgeRole`, up to `MAX_ELECTION_ROUNDS = 3` (`:2413`): `tryAcquireBridge`
   (`ensureBroker`, else in-process primary) → proxy connect → else `degraded`:
-  `server/index.js:2557-2606`. Entry `bootstrapBridge` (`:2685`).
+  `server/index.js:2559-2608`. Entry `bootstrapBridge` (`:2687`).
 - Spawning the broker once under races: `ensureBroker` with an exclusive `.spawn` lock in tmpdir,
   `server/broker-spawn.js:92`, `:26`.
 - Worker dormancy: idle `AUTODOM_WORKER_IDLE_MS` (5 min) → `CLIENT_IDLE`, close link; next call
-  reattaches: `server/index.js:2527-2555`.
+  reattaches: `server/index.js:2529-2557`.
 - Broker exit: no workers and no extension for 2 min, or no workers for 10 min:
-  `server/index.js:1276-1310`.
+  `server/index.js:1278-1312`.
 - `SIGUSR2` re-runs the election (sent by the native host): `server/index.js:405-416`.
 
 ## Connected to
 
-- **owns:** the WebSocket listener (primary/broker only), `proxyPeers` (`:1274`).
+- **owns:** the WebSocket listener (primary/broker only), `proxyPeers` (`:1276`).
 - **owned-by:** whichever MCP client or native host started the process.
 - **joins:** [lockfile](lockfile.md) (how workers find the broker and its token);
   [ws-auth](../permissions/ws-auth.md); [tool-lanes](tool-lanes.md) (broker schedules workers
@@ -69,4 +69,4 @@ never delays MCP `initialize`.
 
 ## See
 
-- Source: `server/index.js:2572`
+- Source: `server/index.js:2574`

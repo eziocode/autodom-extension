@@ -27,7 +27,7 @@ disagree.
   `:118-135`.
 - Bump: `scripts/bump-version.sh <X.Y.Z | patch | minor | major> [--commit] [--tag]`; commits
   "chore: bump version to X".
-- Runtime: `SERVER_VERSION` from `server/package.json`, `server/index.js:1265`.
+- Runtime: `SERVER_VERSION` from `server/package.json`, `server/index.js:1267`.
 - Release gate: `.github/workflows/release.yml` compares committed files to the tag (`:90`).
 
 ## Connected to

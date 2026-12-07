@@ -100,7 +100,7 @@ import { writeArtifact, writeHarFiles } from "./har-export.js";
 import { buildTimingRecord, createTimingStats } from "./timing-stats.js";
 import { createStepTrail, STEP_LIMITS } from "./step-trail.js";
 import { argNotesText, buildArgSpec, normalizeToolArgs } from "./tool-args.js";
-import { checkListing, describeListing, detectClient, omittedNote, planListing } from "./client-profile.js";
+import { checkListing, describeListing, detectClient, omittedNote, planListing, toolsMode } from "./client-profile.js";
 import { buildChildEnv, resolveBinary, splitArgs } from "./cli-resolver.js";
 import {
   CLI_CATALOG,
@@ -1150,6 +1150,8 @@ const TOOL_TIERS = new Map([
   ["batch_actions", "destructive"],
   // A script can reach any bound tool; each inner call is tiered on its own.
   ["run_code", "destructive"],
+  // Calls one tool by name; that tool is tiered on its own.
+  ["use_tool", "destructive"],
   // A saved script can later run unattended from a schedule.
   ["script_save", "destructive"],
   ["script_delete", "write"],
@@ -5280,7 +5282,10 @@ function callExtensionTool(tool, params, options = {}) {
       detachAbort();
       // Stop the extension from finishing a call nobody is waiting for.
       sendToolCancel(id, "timeout");
-      wrappedResolve({ error: `Tool "${tool}" timed out after ${timeoutMs}ms` });
+      wrappedResolve({
+        error: `Tool "${tool}" timed out after ${timeoutMs}ms`,
+        hint: "The page or the browser did not answer in time. The action may or may not have happened: call take_snapshot to see the page as it is now before retrying. If nothing answers, call autodom_diagnostics.",
+      });
     }, timeoutMs);
     const detachAbort = _onClientAbort(clientSignal, () => {
       if (!pendingCalls.has(id)) return;
@@ -8353,12 +8358,17 @@ function normalizeMcpToolResult(value) {
   if (value && typeof value === "object" && Array.isArray(value.content)) {
     return value;
   }
+  // A failed call says so in the protocol too (isError), so a client or a
+  // model that only looks at the flag does not take it for a result. A call
+  // held for confirmation is not a failure.
   if (typeof value === "string") {
-    return { content: [{ type: "text", text: value }] };
+    const failed = value.startsWith('{"error":');
+    return { content: [{ type: "text", text: value }], ...(failed ? { isError: true } : {}) };
   }
+  const failed = !!(value && typeof value === "object" && !Array.isArray(value) && value.error && !value.confirmRequired);
   // Text only: no tool declares an outputSchema, so structuredContent would
   // just send the same payload a second time.
-  return { content: [{ type: "text", text: stringifyToolResult(value) }] };
+  return { content: [{ type: "text", text: stringifyToolResult(value) }], ...(failed ? { isError: true } : {}) };
 }
 
 // ─── tools/list payload ──────────────────────────────────────
@@ -8391,6 +8401,9 @@ function _stripSchemaKeyword(node) {
     // zod writes {type:"string"} for the keys of a record, which JSON object
     // keys always are. Some clients reject the keyword; none lose anything.
     if (key === "propertyNames" && value && typeof value === "object" && Object.keys(value).length === 1 && value.type === "string") continue;
+    // zod's int() adds the safe-integer range. It tells a model nothing and
+    // the tool validates it anyway.
+    if ((key === "maximum" && value === Number.MAX_SAFE_INTEGER) || (key === "minimum" && value === Number.MIN_SAFE_INTEGER)) continue;
     out[key] = _stripSchemaKeyword(value);
   }
   return out;
@@ -8444,9 +8457,13 @@ function _serverInstructions(env = process.env) {
     "Results of click, type and other action tools carry page_changes when the page reacted: a dialog or toast that opened (with @eN refs for its buttons), a navigation, a new tab, a native dialog, validation errors. Read it and deal with it before the next action. " +
     "AutoDOM works in its own background tab group and never takes over the tab the user is using: navigate/open_new_tab open tabs in that group, and a user's tab is only touched when you adopt it explicitly with pin_tab {tabId}. Call finish_session when the task is done to close the tabs AutoDOM opened and put any adopted tab back.";
   const codeMode = _codeModeListing(env);
-  if (codeMode === "off") return base;
+  // Said only when a list is actually cut short by default.
+  const more = toolsMode(env) === "lean" && codeMode !== "only" && !env.AUTODOM_LISTING_BUDGET
+    ? " Your tool list is the short one: use_tool lists and calls every other AutoDOM tool."
+    : "";
+  if (codeMode === "off") return base + more;
   return (
-    base +
+    base + more +
     (codeMode === "only"
       ? " Drive the browser with run_code scripts: call code_api first for the autodom.* API (a script can also look tools up itself with codemode.search / codemode.describe), then do the whole task in as few run_code calls as you can."
       : " For multi-step browser work prefer one run_code script over many tool calls; code_api returns its autodom.* API.")
@@ -8472,15 +8489,19 @@ function _requestClientInfo(mcpServer, ctx, request) {
   return mcpServer.server.getClientVersion?.();
 }
 
+function _listingKey(client, env = process.env) {
+  return `${client.id}|${env.AUTODOM_LISTING_BUDGET || ""}|${env.AUTODOM_CLIENT_PROFILE || ""}|${env.AUTODOM_CODE_MODE || ""}|${env.AUTODOM_TOOLS || ""}|${env.AUTODOM_PLAYWRIGHT_COMPAT || ""}`;
+}
+
 function listingFor(client, env = process.env) {
-  const key = `${client.id}|${env.AUTODOM_LISTING_BUDGET || ""}|${env.AUTODOM_CLIENT_PROFILE || ""}|${env.AUTODOM_CODE_MODE || ""}`;
+  const key = _listingKey(client, env);
   let entry = _listingCache.get(key);
   if (!entry) {
     const plan = planListing(client, _listedToolDefinitions(env), env);
     const note = omittedNote(plan);
     const tools = plan.tools.map(({ name, description, parameters, _meta }) => ({
       name,
-      description: note && (name === "run_code" || name === "code_api") ? description + note : description,
+      description: note && (name === "run_code" || name === "code_api" || name === "use_tool") ? description + note : description,
       inputSchema: _jsonSchemaForTool(parameters),
       // Only the MCP App viewer tools carry _meta (ui.resourceUri).
       ...(_meta ? { _meta } : {}),
@@ -8496,7 +8517,7 @@ function listingFor(client, env = process.env) {
 // autodom_diagnostics.
 function toolListFor(clientInfo) {
   const client = detectClient(clientInfo);
-  const first = !_listingCache.has(`${client.id}|${process.env.AUTODOM_LISTING_BUDGET || ""}|${process.env.AUTODOM_CLIENT_PROFILE || ""}|${process.env.AUTODOM_CODE_MODE || ""}`);
+  const first = !_listingCache.has(_listingKey(client));
   const entry = listingFor(client);
   if (first) {
     diagLog(
@@ -9975,6 +9996,81 @@ server.addTool({
     query: z.string().optional().describe("Free-text search over tool names and descriptions"),
   }),
   execute: async ({ tools, query, area }) => codeMode.describe({ tools, query, area }),
+});
+
+// Every tool that the lean list leaves out, for a model that calls tools one
+// at a time instead of writing a run_code script. The inner tool runs exactly
+// as if it had been called by name: same lenient arguments, same tiers,
+// holds and audit (the hold records the inner tool, so confirm_action and an
+// inline approval re-run it), same output shaping.
+const _USE_TOOL_EXCLUDED = new Set(["use_tool"]);
+const _useToolSchemas = new Map();
+function _useToolSchema(def) {
+  if (!_useToolSchemas.has(def.name)) _useToolSchemas.set(def.name, _lenientInputSchema(def.name, def.parameters));
+  return _useToolSchemas.get(def.name);
+}
+function _useToolLine(def) {
+  const first = String(def.description || "").split(/(?<=[.:])\s/)[0].replace(/\s+/g, " ").trim();
+  return `${def.name}: ${first.length > 110 ? first.slice(0, 107) + "..." : first}`;
+}
+function _useToolIndex(query) {
+  const listed = new Set(listingFor(detectClient(mcpRequestContext.getStore()?.clientInfo)).tools.map((t) => t.name));
+  const words = String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
+  const rows = toolDefinitions
+    .filter((d) => !_USE_TOOL_EXCLUDED.has(d.name) && !listed.has(d.name) && !PLAYWRIGHT_COMPAT_NAMES.has(d.name))
+    .filter((d) => !words.length || words.some((w) => d.name.includes(w) || String(d.description || "").toLowerCase().includes(w)))
+    .map(_useToolLine);
+  return (
+    `${rows.length} tool${rows.length === 1 ? "" : "s"}${words.length ? ` matching "${query}"` : " not in your list"}. ` +
+    'Call one with use_tool {name, args}; use_tool {name} alone returns its parameters.\n' +
+    rows.join("\n")
+  );
+}
+
+server.addTool({
+  name: "use_tool",
+  description:
+    "Call any AutoDOM tool that is not in your tool list (tabs, cookies, storage, network, downloads, iframes, shadow DOM, drag and drop, emulation, recordings, workflows...). No arguments: one line per extra tool. {query}: only matching tools. {name}: that tool's parameters. {name, args}: call it.",
+  parameters: z.object({
+    name: z.string().optional().describe("Tool to call or describe"),
+    args: z.record(z.string(), z.any()).optional().describe("Arguments for that tool"),
+    query: z.string().optional().describe("Words to search tool names and descriptions for"),
+  }),
+  execute: async ({ name, args, query }, context) => {
+    if (!name) return _useToolIndex(query);
+    const def = _USE_TOOL_EXCLUDED.has(name) ? null : toolDefinitions.find((d) => d.name === name);
+    if (!def) {
+      const near = _useToolIndex(name.replace(/[_-]+/g, " "));
+      return { error: `Unknown tool: ${name}`, hint: "Pick a name from this list.", tools: near };
+    }
+    const schema = _jsonSchemaForTool(def.parameters);
+    if (args === undefined) {
+      const required = schema.required || [];
+      // A tool that needs nothing is simply called.
+      if (required.length || Object.keys(schema.properties || {}).length) {
+        return { tool: name, description: def.description, parameters: schema, hint: `Call use_tool {name:"${name}", args:{...}}.` };
+      }
+    }
+    const lenient = _useToolSchema(def);
+    let params = args ?? {};
+    let argNotes = [];
+    if (lenient && typeof lenient.safeParseAsync === "function") {
+      const parsed = await lenient.safeParseAsync(params);
+      if (!parsed.success) {
+        const issues = parsed.error.issues.slice(0, 6).map((i) => `${i.path.join(".") || "(args)"}: ${i.message}`);
+        return { error: `Invalid arguments for ${name}: ${issues.join("; ")}`, parameters: schema };
+      }
+      ({ _argNotes: argNotes = [], ...params } = parsed.data || {});
+    }
+    const outer = mcpRequestContext.getStore() || {};
+    return mcpRequestContext.run({ ...outer, tool: name, params, execute: def.execute }, async () => {
+      const value = await def.execute(params, context);
+      // Held: hand the hold back untouched so the caller can approve it.
+      if (_parseHeld(value)) return value;
+      const shaped = normalizeMcpToolResult(finalizeResult(name, value, params));
+      return _withArgNotes(shaped, argNotes);
+    });
+  },
 });
 
 // Confirm a destructive action that was held for confirmation

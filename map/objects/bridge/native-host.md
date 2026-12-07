@@ -30,7 +30,7 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 - Installed per Chromium browser by `scripts/native-host-install.mjs` (host name `:34`), run from
   `setup.sh` / `setup.ps1`; wrapper `native-host.sh` / `.bat` bakes in the node path.
 - Extension side: `NATIVE_HOST_NAME`, `sendNativeMessage`:
-  `extension/background/service-worker.js:14750-14770`; optional permission `nativeMessaging`
+  `extension/background/service-worker.js:14899-14919`; optional permission `nativeMessaging`
   (`extension/manifest.json:27`).
 
 ## Connected to

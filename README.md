@@ -147,18 +147,29 @@ Optional transports, both off by default:
 AutoDOM sees which client is asking (`clientInfo.name` in the MCP handshake),
 not which model is behind it, so there are two kinds of adaptation.
 
-**What is listed.** The tools are listed in the same order for every client,
-the ones an agent needs most first (`navigate`, `take_snapshot`, `click`,
-`type_text`, `hover`, `drag_and_drop`, ...). Three clients can only take part of
-the list, so they are shown a cut of it with the two Code Mode tools in it,
-which reach the rest (`code_api` lists every tool, `run_code` calls any of them):
+**What is listed.** By default every client is shown the lean list: 22 tools,
+about 20 KB (5.7k tokens) instead of about 100 KB (27k). It is enough to drive a
+page (`navigate`, `take_snapshot`, `click`, `type_text`, `fill_form`,
+`press_key`, `scroll`, `hover`, `select_option`, the two waits, `take_screenshot`,
+`extract_text`, tabs, `handle_dialog`, `confirm_action`, `cancel_action`,
+`finish_session`), and three tools in it reach everything else:
+
+- `use_tool` lists the other tools one line each (`{query}` narrows it),
+  returns one tool's parameters (`{name}`) and calls it (`{name, args}`). The
+  tool runs exactly as if called by name: same lenient arguments, approvals,
+  audit and output shaping. For a model that calls tools one at a time.
+- `code_api` and `run_code` do the same from a script.
+
+Nothing is removed: every tool stays callable by name. `AUTODOM_TOOLS=full`
+lists them all, in the same order (the ones an agent needs most first). With
+the whole list, three clients can only take part of it and are shown a cut:
 
 | Client | Limit | Shown |
 |---|---|---|
 | Cursor | 40 tools across all servers (reported by users; not in its docs) | 30 |
 | GitHub Copilot in VS Code | 128 tools per request (documented) | 80 |
 | Windsurf | 100 tools across servers | 60 |
-| Everything else | none known | all 136 |
+| Everything else | none known | all 137 |
 
 VS Code is recognised by the name it sends (`Visual Studio Code`); Copilot in
 JetBrains, Visual Studio or the CLI is not cut by VS Code's limit. The client is
@@ -166,11 +177,13 @@ read from each request, so on the 2026-07-28 protocol, where every request names
 its client, two clients sharing one server each get their own list, and
 `autodom_diagnostics` reports the client that calls it.
 
-A small or local model has the same problem from the other side: the full list
-is about 27k tokens. `AUTODOM_LISTING_BUDGET=30` (or `AUTODOM_CODE_MODE=only`)
-shows it a short one. A client that does not identify itself is shown
-everything; `AUTODOM_CLIENT=cursor` tells AutoDOM which it is, and
-`AUTODOM_CLIENT_PROFILE=off` turns the automatic cut off.
+`AUTODOM_LISTING_BUDGET=<n>` sets the length by hand (22 or more, or `full`) and
+wins over everything; `AUTODOM_CODE_MODE=only` lists just the Code Mode tools.
+`AUTODOM_CLIENT=cursor` tells AutoDOM which client it is when the client does
+not say, and `AUTODOM_CLIENT_PROFILE=off` turns every automatic cut off.
+
+A failed call is marked `isError` in the MCP result as well as carrying
+`{"error": ...}` in its text, usually with a `hint` saying what to call next.
 
 **How a call may be made.** Models fill arguments in different ways, and a
 rejected call costs the agent a turn. Before a call is validated, AutoDOM
@@ -192,11 +205,12 @@ a narrow function-calling schema rejects (no `$ref`, `propertyNames`,
 
 ## Tools
 
-155 tools are registered. Clients see 136 by default. The 19
+156 tools are registered. Clients see 22 by default and 137 with
+`AUTODOM_TOOLS=full`. The 19
 Playwright-compatible aliases (`browser_click`, `browser_snapshot`, ...) stay
 callable by name but are only listed with `AUTODOM_PLAYWRIGHT_COMPAT=1`. The
 six Code Mode tools (`run_code`, `code_api`, `script_*`, below) are listed by
-default; `AUTODOM_CODE_MODE=0` hides them (130 tools, they stay callable by
+default; `AUTODOM_CODE_MODE=0` hides them (131 tools in the full list, they stay callable by
 name) and `AUTODOM_CODE_MODE=only` lists just them.
 
 | Area | Tools |
@@ -604,7 +618,8 @@ Bridge and runtime:
 | `AUTODOM_ISOLATION_IDLE_MS` | `300000` | Idle time before an unfinished session's tabs are closed; `0` disables |
 | `AUTODOM_HOME` | `~/.autodom` | Workflow mirrors, exports, audit log |
 | `AUTODOM_STEPS_DIR` | system temp folder | Parent of the step snapshots folder (`autodom-steps-<uid>/`); frames are deleted when a session ends |
-| `AUTODOM_LISTING_BUDGET` | by client | How many tools `tools/list` shows: a number (24 or more) or `full`. Cursor, VS Code Copilot and Windsurf are cut by default; use `full` to list everything for them, or a number to shorten the list for a small model. |
+| `AUTODOM_TOOLS` | `lean` | `full`: list every tool instead of the 22-tool lean list (`use_tool`, `code_api` and `run_code` reach the rest either way). |
+| `AUTODOM_LISTING_BUDGET` | unset | How many tools `tools/list` shows: a number (22 or more) or `full`. Wins over `AUTODOM_TOOLS` and the per-client cut. |
 | `AUTODOM_CLIENT_PROFILE` | on | `off`: do not cut the list for clients with a tool limit (the order stays). |
 | `AUTODOM_CLIENT` | from the handshake | Treat the client as `cursor`, `copilot`, `windsurf`, `codex`, `gemini`, ... when it does not identify itself. |
 | `AUTODOM_AUDIT` | on | `0` disables the audit log; `all` also records read-only calls |
@@ -735,6 +750,11 @@ uses a temporary profile and checks a one-frame marker in 30 and 60 fps clips.
 After each timed observation it reads every chunk, checks the fixture’s full
 timestamp sequence against pixel signatures, and checks every detailed
 thumbnail is present. It reports playback pace, decoder drops and probe cost.
+
+`node scripts/action-bench.mjs` times action tools (click, type, a click that
+opens a dialog, a late-rendering target) against a local page with the same
+`CHROME_BIN` / `PLAYWRIGHT_PATH` setup. Pass `--extension <dir>` to measure
+another build and `--write` to record the run in `docs/action-bench.json`.
 
 Adding a tool: define it in `server/index.js`, add its tier to `TOOL_TIERS`,
 add the extension handler, and update the inventory count in

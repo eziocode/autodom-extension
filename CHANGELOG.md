@@ -4,6 +4,51 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## Unreleased
+
+### Changed
+- **The default tool list is lean: 22 tools, about 20 KB instead of about
+  100 KB (roughly 5.7k tokens instead of 27k).** Every client now starts with
+  the tools that drive a page plus three that reach the rest: the new
+  `use_tool` (lists the other tools, returns one tool's parameters, calls it
+  with the same arguments, approvals and output shaping as a direct call),
+  `code_api` and `run_code`. Every tool is still callable by name.
+  **To get the previous list back set `AUTODOM_TOOLS=full`.**
+  `AUTODOM_LISTING_BUDGET` still sets a length by hand (minimum now 22).
+- **A failed tool call sets `isError`** in the MCP result, as well as
+  `{"error": ...}` in its text. A call held for confirmation is not an error.
+  Timeouts carry a `hint`; a sensitive-action hold names `confirm_action`.
+- Listed schemas no longer carry the safe-integer `maximum` zod adds to
+  integers.
+- **Actions wait briefly for their target.** `click`, `type_text`, `press_key`,
+  `select_option`, `fill_form` and synthetic `hover` retry a selector or text target that
+  is not on the page yet for up to 1 s (`timeout` in ms; `0` fails at once), so
+  content that renders a moment after the previous action no longer needs a
+  `wait_for_element` call first. A miss now carries a `hint` and `waited_ms`.
+- **`snapshot` on an action is one extension round trip.** The interactive
+  snapshot is taken inside the action's own call. Diff baselines are kept per
+  tab, so two tabs on the same URL no longer diff against each other.
+- **Fewer page injections per action.** The `page_changes` observer is armed in
+  the action's own injection and the settle probe collects in the same call
+  (a quiet click: two injections, was five). The action cursor is drawn in the
+  background. Measured wall-clock time is unchanged: the 50 ms quiet window is
+  the floor (`docs/action-bench.json`).
+- A page loaded in AutoDOM's own tab group gets the page library straight away.
+
+### Fixed
+- **`hover` on a tab that is not the visible one no longer stalls until the
+  30 s deadline.** Each pointer command is bounded at 2 s, the page is told it
+  has focus for the move, and a move Chrome holds back falls back to synthetic
+  events (`warnings: ["trusted_input_stalled"]`); `trusted:true` gets a
+  `HOVER_STUCK` error that says why.
+
+### Added
+- `scripts/action-bench.mjs`: wall-clock cost of action tools in a real
+  browser. `autodom_diagnostics` now counts time spent settling and waiting on
+  the step barrier.
+
+---
+
 ## 8.3.4
 
 ### Fixed

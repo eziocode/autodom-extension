@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import {
   CLIENT_PROFILES,
   CORE_ORDER,
+  LEAN_BUDGET,
   MIN_BUDGET,
   checkListing,
   describeListing,
@@ -21,6 +22,9 @@ const tool = (name) => ({ name, description: `${name} tool`, parameters: null })
 // stand-in tools: filler registered before the real names, and more after them
 const ALL = [...Array.from({ length: 100 }, (_, i) => tool(`zz_filler_${i}`)), ...CORE_ORDER.map(tool), ...Array.from({ length: 30 }, (_, i) => tool(`zz_tail_${i}`))];
 const names = (plan) => plan.tools.map((t) => t.name);
+// Most of this file is about the whole list and the per-client cut, which is
+// what AUTODOM_TOOLS=full gives; the lean default has its own tests at the end.
+const FULL = { AUTODOM_TOOLS: "full" };
 
 test("clients are recognised by what they call themselves, in any case", () => {
   const id = (name, env = {}) => detectClient({ name, version: "1.2.3" }, env).id;
@@ -53,13 +57,14 @@ test("a name that contains another's is matched to the more specific client", ()
   assert.equal(detectClient({ name: "claude-code" }, {}).id, "claude-code");
 });
 
-test("an unknown or missing name is unknown, and is never cut", () => {
+test("an unknown or missing name is unknown, and has no cut of its own", () => {
   for (const info of [undefined, null, {}, { name: "" }, { name: "my-custom-agent" }, { name: 42 }]) {
     const c = detectClient(info, {});
     assert.equal(c.id, "unknown", JSON.stringify(info));
     assert.equal(c.known, false);
     assert.equal(c.budget, undefined);
-    assert.equal(resolveBudget(c, 135, {}).budget, null);
+    assert.equal(resolveBudget(c, 135, FULL).budget, null);
+    assert.equal(resolveBudget(c, 135, {}).budget, LEAN_BUDGET, "only the lean default applies");
   }
   assert.equal(detectClient({ name: "x".repeat(500) }, {}).name.length, 80, "bounded");
 });
@@ -87,7 +92,7 @@ test("every profile has an id and a label, and only clients with a hard limit ha
 });
 
 test("the list is ordered with the tools an agent needs first, whatever the client", () => {
-  const plan = planListing(detectClient({ name: "claude-code" }, {}), ALL, {});
+  const plan = planListing(detectClient({ name: "claude-code" }, {}), ALL, FULL);
   assert.equal(plan.tools.length, ALL.length, "nothing is cut for a client with no limit");
   assert.deepEqual(names(plan).slice(0, CORE_ORDER.length), CORE_ORDER);
   assert.equal(plan.budget, null);
@@ -95,7 +100,7 @@ test("the list is ordered with the tools an agent needs first, whatever the clie
 });
 
 test("the rest keep the order they were registered in", () => {
-  const plan = planListing(detectClient({}, {}), ALL, {});
+  const plan = planListing(detectClient({}, {}), ALL, FULL);
   const rest = names(plan).slice(CORE_ORDER.length);
   assert.deepEqual(rest, ALL.map((t) => t.name).filter((n) => !CORE_ORDER.includes(n)));
 });
@@ -108,7 +113,7 @@ test("a tool that is not listed in CORE_ORDER is still listed", () => {
 test("Cursor, Windsurf and VS Code Copilot get a list that fits what they take", () => {
   for (const [name, budget] of [["cursor-vscode", 30], ["windsurf", 60], ["Visual Studio Code", 80]]) {
     const client = detectClient({ name }, {});
-    const plan = planListing(client, ALL, {});
+    const plan = planListing(client, ALL, FULL);
     assert.equal(plan.tools.length, budget, name);
     assert.equal(plan.total, ALL.length);
     assert.equal(plan.omitted.length, ALL.length - budget);
@@ -119,7 +124,7 @@ test("Cursor, Windsurf and VS Code Copilot get a list that fits what they take",
 });
 
 test("a cut keeps what no script can stand in for, and the two tools that reach the rest", () => {
-  const plan = planListing(detectClient({ name: "cursor" }, {}), ALL, {});
+  const plan = planListing(detectClient({ name: "cursor" }, {}), ALL, FULL);
   const kept = new Set(names(plan));
   for (const must of ["navigate", "take_snapshot", "click", "type_text", "hover", "drag_and_drop", "press_key", "scroll", "finish_session", "confirm_action", "cancel_action", "run_code", "code_api"]) {
     assert.ok(kept.has(must), `${must} survives the smallest cut`);
@@ -129,7 +134,7 @@ test("a cut keeps what no script can stand in for, and the two tools that reach 
 });
 
 test("a short list is not cut", () => {
-  const plan = planListing(detectClient({ name: "cursor" }, {}), ALL.slice(0, 20), {});
+  const plan = planListing(detectClient({ name: "cursor" }, {}), ALL.slice(0, 20), FULL);
   assert.equal(plan.tools.length, 20);
   assert.equal(plan.budget, null);
 });
@@ -148,10 +153,10 @@ test("AUTODOM_LISTING_BUDGET sets the cut by hand, for any client", () => {
 test("a budget too small to hold the essentials, or not a number, is a typo and is ignored", () => {
   const unknown = detectClient({}, {});
   for (const bad of ["3", "-1", "lots", "12.5x"]) {
-    assert.equal(planListing(unknown, ALL, { AUTODOM_LISTING_BUDGET: bad }).tools.length, ALL.length, bad);
+    assert.equal(planListing(unknown, ALL, { ...FULL, AUTODOM_LISTING_BUDGET: bad }).tools.length, ALL.length, bad);
   }
   // …and a typo does not lift the cut a client already has
-  assert.equal(planListing(detectClient({ name: "cursor" }, {}), ALL, { AUTODOM_LISTING_BUDGET: "lots" }).tools.length, 30);
+  assert.equal(planListing(detectClient({ name: "cursor" }, {}), ALL, { ...FULL, AUTODOM_LISTING_BUDGET: "lots" }).tools.length, 30);
 });
 
 test("AUTODOM_CLIENT_PROFILE=off turns the automatic cut off and keeps the order", () => {
@@ -161,17 +166,17 @@ test("AUTODOM_CLIENT_PROFILE=off turns the automatic cut off and keeps the order
 });
 
 test("what is not listed is told on run_code and code_api, which reach it", () => {
-  const plan = planListing(detectClient({ name: "cursor" }, {}), ALL, {});
+  const plan = planListing(detectClient({ name: "cursor" }, {}), ALL, FULL);
   const note = omittedNote(plan);
   assert.ok(note.includes(` ${ALL.length - 30} more tools are not listed`), note);
   assert.match(note, /code_api/);
   assert.match(note, /run_code/);
-  assert.equal(omittedNote(planListing(detectClient({}, {}), ALL, {})), "");
+  assert.equal(omittedNote(planListing(detectClient({}, {}), ALL, FULL)), "");
 });
 
 test("cutting never changes what can be called, only the front of the list", () => {
   const before = ALL.map((t) => t.name).sort();
-  planListing(detectClient({ name: "cursor" }, {}), ALL, {});
+  planListing(detectClient({ name: "cursor" }, {}), ALL, FULL);
   assert.deepEqual(ALL.map((t) => t.name).sort(), before, "the registered tools are not touched");
 });
 
@@ -201,7 +206,7 @@ test("schemaIssues finds the keywords, not a property that happens to be called 
 
 test("describeListing is what autodom_diagnostics shows", () => {
   const client = detectClient({ name: "cursor-vscode", version: "1.0" }, {});
-  const plan = planListing(client, ALL, {});
+  const plan = planListing(client, ALL, FULL);
   const d = describeListing(client, plan, plan.tools.map((t) => ({ name: t.name, description: "x", inputSchema: {} })), ["w"]);
   assert.equal(d.client.id, "cursor");
   assert.equal(d.client.name, "cursor-vscode");
@@ -216,4 +221,32 @@ test("describeListing is what autodom_diagnostics shows", () => {
 test("CORE_ORDER has no duplicates and no blanks", () => {
   assert.equal(new Set(CORE_ORDER).size, CORE_ORDER.length);
   assert.ok(CORE_ORDER.every((n) => /^[a-z][a-z0-9_]*$/.test(n)));
+});
+
+// ── the lean default ────────────────────────────────────────────────────
+
+test("by default every client is shown the lean list, and told what reaches the rest", () => {
+  for (const name of ["claude-code", "codex-mcp-client", "cursor", "Visual Studio Code", "my-local-model", ""]) {
+    const plan = planListing(detectClient({ name }, {}), ALL, {});
+    assert.deepEqual(names(plan), CORE_ORDER.slice(0, LEAN_BUDGET), name);
+    assert.equal(plan.omitted.length, ALL.length - LEAN_BUDGET);
+    assert.match(plan.reason, /AUTODOM_TOOLS=full/);
+    assert.match(omittedNote(plan), /use_tool lists and calls them/);
+  }
+  assert.equal(CORE_ORDER[LEAN_BUDGET - 1], "use_tool", "the lean list ends with the tool that reaches the others");
+  for (const must of ["navigate", "take_snapshot", "click", "type_text", "confirm_action", "cancel_action", "handle_dialog", "finish_session", "run_code", "code_api"]) {
+    assert.ok(CORE_ORDER.indexOf(must) < LEAN_BUDGET, must);
+  }
+});
+
+test("AUTODOM_TOOLS=full, a hand-set budget and AUTODOM_CLIENT_PROFILE=off each lift the lean cut", () => {
+  const c = detectClient({ name: "codex-mcp-client" }, {});
+  assert.equal(planListing(c, ALL, { AUTODOM_TOOLS: "full" }).tools.length, ALL.length);
+  assert.equal(planListing(c, ALL, { AUTODOM_TOOLS: "ALL" }).tools.length, ALL.length);
+  assert.equal(planListing(c, ALL, { AUTODOM_TOOLS: "lean" }).tools.length, LEAN_BUDGET);
+  assert.equal(planListing(c, ALL, { AUTODOM_TOOLS: "typo" }).tools.length, LEAN_BUDGET, "anything else is lean");
+  assert.equal(planListing(c, ALL, { AUTODOM_LISTING_BUDGET: "40" }).tools.length, 40);
+  assert.equal(planListing(c, ALL, { AUTODOM_LISTING_BUDGET: "full" }).tools.length, ALL.length);
+  assert.equal(planListing(c, ALL, { AUTODOM_CLIENT_PROFILE: "off" }).tools.length, ALL.length);
+  assert.equal(planListing(c, ALL.slice(0, 10), {}).budget, null, "a list already shorter than lean is not cut");
 });

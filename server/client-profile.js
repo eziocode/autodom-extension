@@ -15,13 +15,18 @@
 //              tools enabled (documented), and AutoDOM alone lists 135.
 //   Windsurf   caps tools at 100 across servers.
 //
-// For those, the list is cut to a budget with the tools an agent needs most
-// first, so what survives is the useful part, and the two Code Mode tools in
-// it reach every other tool. Everything else gets the whole list in the same
-// order. Names that no client sends reliably ("unknown") change nothing.
+// And every model pays for the list in tokens before it does anything: the
+// whole list is about 27k tokens, which a small local model cannot spare and a
+// large one should not have to.
 //
-// AUTODOM_LISTING_BUDGET=<n>|full sets the cut by hand and wins over the
-// client; AUTODOM_CLIENT_PROFILE=off turns the automatic cut off;
+// So by default every client gets the lean list: the first LEAN_BUDGET tools
+// of CORE_ORDER, enough to drive a page. Nothing is taken away: use_tool
+// lists and calls every other tool, and run_code / code_api reach them from a
+// script. AUTODOM_TOOLS=full lists everything again; a client with a hard
+// limit is then cut to its own budget, as before.
+//
+// AUTODOM_LISTING_BUDGET=<n>|full sets the cut by hand and wins over
+// everything; AUTODOM_CLIENT_PROFILE=off turns every automatic cut off;
 // AUTODOM_CLIENT=<id> says which client this is when it does not say so itself.
 
 /**
@@ -38,24 +43,28 @@ export const CORE_ORDER = [
   "press_key",
   "scroll",
   "hover",
-  "drag_and_drop",
   "select_option",
   "wait_for_element",
   "wait_for_text",
   "take_screenshot",
-  "get_page_info",
   "extract_text",
   "list_tabs",
   "switch_tab",
-  "open_new_tab",
-  "close_tab",
   "finish_session",
   // A held action cannot be answered without these, and no script can.
   "confirm_action",
   "cancel_action",
+  // A native dialog blocks every other tool until it is answered.
+  "handle_dialog",
   "run_code",
   "code_api",
-  "handle_dialog",
+  // Reaches every tool that is not listed, for a model that does not write scripts.
+  "use_tool",
+  // ── the lean list ends here (LEAN_BUDGET) ──
+  "drag_and_drop",
+  "get_page_info",
+  "open_new_tab",
+  "close_tab",
   "upload_file",
   "get_console_logs",
   "get_network_requests",
@@ -88,8 +97,17 @@ export const CORE_ORDER = [
   "script_delete",
 ];
 
+/** The default list: the front of CORE_ORDER up to and including use_tool. */
+export const LEAN_BUDGET = 22;
+
 /** A cut never goes below this: the tools above it that nothing else can stand in for. */
-export const MIN_BUDGET = 24;
+export const MIN_BUDGET = LEAN_BUDGET;
+
+/** "lean" (default) or "full": AUTODOM_TOOLS. */
+export function toolsMode(env = process.env) {
+  const raw = String(env.AUTODOM_TOOLS ?? "").trim().toLowerCase();
+  return ["full", "all"].includes(raw) ? "full" : "lean";
+}
 
 /**
  * Known clients, matched against clientInfo.name case-insensitively. First
@@ -147,6 +165,9 @@ export function resolveBudget(client, total, env = process.env) {
     if (Number.isInteger(n) && n >= MIN_BUDGET) return total > n ? { budget: n, reason: "AUTODOM_LISTING_BUDGET" } : { budget: null, reason: "AUTODOM_LISTING_BUDGET" };
   }
   if (String(env.AUTODOM_CLIENT_PROFILE ?? "").trim().toLowerCase() === "off") return { budget: null, reason: "AUTODOM_CLIENT_PROFILE=off" };
+  if (toolsMode(env) === "lean") {
+    return total > LEAN_BUDGET ? { budget: LEAN_BUDGET, reason: "lean list (AUTODOM_TOOLS=full lists every tool)" } : { budget: null, reason: null };
+  }
   if (client?.budget && total > client.budget) return { budget: client.budget, reason: `${client.label} takes at most ${client.toolCap} tools` };
   return { budget: null, reason: null };
 }
@@ -181,7 +202,7 @@ export function planListing(client, tools, env = process.env) {
 /** What the model is told on the two tools that reach what was not listed. */
 export function omittedNote(plan) {
   if (!plan?.omitted?.length) return "";
-  return ` ${plan.omitted.length} more tools are not listed for this client: code_api returns every tool, and run_code calls any of them as autodom.<tool>(...).`;
+  return ` ${plan.omitted.length} more tools are not listed: use_tool lists and calls them, code_api returns every tool, run_code calls any as autodom.<tool>(...).`;
 }
 
 // ── checks ──────────────────────────────────────────────────────────────
@@ -222,7 +243,7 @@ export function checkListing(client, plan, payload) {
   }
   const tokens = estimateTokens(JSON.stringify(payload).length);
   if (tokens > 20000) {
-    warnings.push(`the tool list is about ${tokens} tokens; a model with a small context needs AUTODOM_LISTING_BUDGET=30 or AUTODOM_CODE_MODE=only.`);
+    warnings.push(`the tool list is about ${tokens} tokens; a model with a small context needs the default lean list (unset AUTODOM_TOOLS) or AUTODOM_CODE_MODE=only.`);
   }
   const longest = payload.reduce((m, t) => Math.max(m, t.name.length), 0);
   if (longest > 48) warnings.push(`a tool name is ${longest} characters; clients that prefix server names reject names over 64.`);

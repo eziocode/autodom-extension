@@ -27,18 +27,18 @@ with no bridge; the disk mirror exists so routines can be reviewed and checked i
 
 - Keys in `chrome.storage.local`: `autodom.workflows`, `autodom.workflowRuns` (cap from flag
   `runHistoryLimit`, hard max 200), `autodom.wf.recording`, `autodom.wf.lastDraft`,
-  `autodom.runUndo` (20 runs), `autodom.codeRunUndo`: `extension/background/workflow-engine.js:1939-1946`.
+  `autodom.runUndo` (20 runs), `autodom.codeRunUndo`: `extension/background/workflow-engine.js:1966-1973`.
 - Secrets: typed passwords become `secret` variables with empty defaults
-  (`:42`, `:1431-1477`); exports print `<secret>` / env var names.
-- Engine: `recordStart` (`:2234`), `recordStop` (`:2282`), `healStep` (`:2535`),
-  `runWorkflow` (`:2804`), `wfSave` (`:2995`), `hydrate` (`:2186`).
+  (`:42`, `:1458-1504`); exports print `<secret>` / env var names.
+- Engine: `recordStart` (`:2261`), `recordStop` (`:2309`), `healStep` (`:2562`),
+  `runWorkflow` (`:2831`), `wfSave` (`:3022`), `hydrate` (`:2213`).
 - Disk mirror (one-way, extension → server): SW sends `WORKFLOW_MIRROR`
-  (`extension/background/service-worker.js:6982`) → `_handleWorkflowMirror`
-  (`server/index.js:4784`, extension socket only) → `saveWorkflowFile` writes
+  (`extension/background/service-worker.js:6984`) → `_handleWorkflowMirror`
+  (`server/index.js:4786`, extension socket only) → `saveWorkflowFile` writes
   `~/.autodom/workflows/<id>.json` without `lastRun` (`server/automation-store.js:29-39`).
-  MCP saves mirror via `_mirrorWorkflow` (`server/index.js:11438`).
+  MCP saves mirror via `_mirrorWorkflow` (`server/index.js:11542`).
 - Back from disk only on explicit import: `workflow_save {path}` → `readRoutineFile`
-  (`server/index.js:11491`, `server/automation-store.js:226`).
+  (`server/index.js:11595`, `server/automation-store.js:226`).
 
 ## Connected to
 
