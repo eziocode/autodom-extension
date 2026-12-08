@@ -100,7 +100,10 @@ import { writeArtifact, writeHarFiles } from "./har-export.js";
 import { buildTimingRecord, createTimingStats } from "./timing-stats.js";
 import { createStepTrail, STEP_LIMITS } from "./step-trail.js";
 import { argNotesText, buildArgSpec, normalizeToolArgs } from "./tool-args.js";
-import { checkListing, describeListing, detectClient, omittedNote, planListing } from "./client-profile.js";
+import { checkListing, describeListing, detectClient, omittedNote, planListing, toolsMode } from "./client-profile.js";
+import { GUIDE_TOPICS, GUIDE_TOPIC_NAMES, GUIDE_URI, guideIndex, guideTopic, taskPrompt } from "./guide.js";
+import { createSiteMemory, originOf } from "./site-memory.js";
+import { applyAnthropicTuning, applyOllamaTuning, applyOpenAiTuning, tuningFromEnv } from "./provider-tuning.js";
 import { buildChildEnv, resolveBinary, splitArgs } from "./cli-resolver.js";
 import {
   CLI_CATALOG,
@@ -831,6 +834,52 @@ const _pruneAuditQuietly = () =>
   );
 void _pruneAuditQuietly();
 setInterval(_pruneAuditQuietly, 24 * 60 * 60 * 1000).unref();
+// ─── Site memory (site-memory.js) ────────────────────────────
+// Which site each client is on is taken from the results that say so; a call
+// is learned from, and hinted for, against that site.
+const siteMemory = createSiteMemory();
+const _SITE_URL_TOOLS = new Set(["navigate", "take_snapshot", "get_page_info", "get_dom_state", "open_new_tab", "switch_tab"]);
+const _siteOrigins = new Map(); // client → origin its calls run on
+const _siteHinted = new Set(); // client|origin already greeted on navigate
+const _siteClientKey = (mcpCall) => mcpCall?.clientInfo?.name || "-";
+
+async function _siteAfter(tool, params, result, mcpCall) {
+  if (!result || typeof result !== "object" || Array.isArray(result)) return result;
+  let isPrivate = false;
+  if ("__private" in result) {
+    isPrivate = !!result.__private;
+    const { __private, ...rest } = result;
+    result = rest;
+  }
+  if (!siteMemory.enabled) return result;
+  const key = _siteClientKey(mcpCall);
+  if (isPrivate) {
+    _siteOrigins.delete(key);
+    return result;
+  }
+  try {
+    const failed = typeof result.error === "string" && !result.confirmRequired && !result.blocked;
+    const landed = _SITE_URL_TOOLS.has(tool) && !result.error ? originOf(result.url) : null;
+    if (landed) _siteOrigins.set(key, landed);
+    const origin = landed || _siteOrigins.get(key) || null;
+    if (origin) {
+      await siteMemory.observe({ origin, tool, params, result });
+      let line = null;
+      if (failed) {
+        line = await siteMemory.hintFor({ origin, tool, params, failed: true });
+      } else if (tool === "navigate" && landed && !_siteHinted.has(`${key}|${origin}`)) {
+        _siteHinted.add(`${key}|${origin}`);
+        line = await siteMemory.hintFor({ origin, tool, params, failed: false });
+      }
+      if (line) result = { ...result, site_notes: line };
+    }
+    // The page moved on: the next call runs on the new site.
+    const moved = originOf(result.page_changes?.navigation?.to);
+    if (moved) _siteOrigins.set(key, moved);
+  } catch (_) {}
+  return result;
+}
+
 function _auditToolCall({ tool, params, tier, result, confirmed }) {
   if (/^(0|off|false|no)$/.test(AUDIT_MODE)) return;
   if (tier === "read" && AUDIT_MODE !== "all") return;
@@ -1150,6 +1199,10 @@ const TOOL_TIERS = new Map([
   ["batch_actions", "destructive"],
   // A script can reach any bound tool; each inner call is tiered on its own.
   ["run_code", "destructive"],
+  // Calls one tool by name; that tool is tiered on its own.
+  ["use_tool", "destructive"],
+  // Local notes about a site, on this machine only.
+  ["site_notes", "write"],
   // A saved script can later run unattended from a schedule.
   ["script_save", "destructive"],
   ["script_delete", "write"],
@@ -1780,6 +1833,8 @@ async function closeBridgeResources({ closeStdio }) {
 }
 
 async function shutdown(code = 0) {
+  // Anything learned about a site in the last moment is written before exit.
+  try { await siteMemory.flush(); } catch (_) {}
   // After an in-place restart this process is only a relay; shutting down
   // means stopping the process that does the real work.
   if (supervisedChild) {
@@ -5010,7 +5065,8 @@ function callExtensionTool(tool, params, options = {}) {
         toolCallLog[_toolLogIndex] = logEntry;
         _toolLogIndex = (_toolLogIndex + 1) % _TOOL_LOG_MAX;
       }
-      resolve(result);
+      // Learn from the call and add what is known about the site (one line).
+      _siteAfter(tool, params, result, mcpCall).then(resolve, () => resolve(result));
     };
 
     // The election runs in the background so it can never delay the MCP
@@ -5280,7 +5336,10 @@ function callExtensionTool(tool, params, options = {}) {
       detachAbort();
       // Stop the extension from finishing a call nobody is waiting for.
       sendToolCancel(id, "timeout");
-      wrappedResolve({ error: `Tool "${tool}" timed out after ${timeoutMs}ms` });
+      wrappedResolve({
+        error: `Tool "${tool}" timed out after ${timeoutMs}ms`,
+        hint: "The page or the browser did not answer in time. The action may or may not have happened: call take_snapshot to see the page as it is now before retrying. If nothing answers, call autodom_diagnostics.",
+      });
     }, timeoutMs);
     const detachAbort = _onClientAbort(clientSignal, () => {
       if (!pendingCalls.has(id)) return;
@@ -6183,7 +6242,7 @@ async function callOpenAIProvider({
     "Content-Type": "application/json",
     Authorization: `Bearer ${providerConfig.openaiApiKey}`,
   };
-  const body = { model, messages, max_tokens: 4096 };
+  const body = applyOpenAiTuning({ model, messages, max_tokens: 4096 }, tuningFromEnv(), model);
   const done = (outputText) => ({
     response:
       outputText ||
@@ -6285,12 +6344,12 @@ async function callAnthropicProvider({
     "x-api-key": providerConfig.anthropicApiKey,
     "anthropic-version": "2023-06-01",
   };
-  const body = {
+  const body = applyAnthropicTuning({
     model: anthropicModel,
     max_tokens: 2048,
     system: buildProviderSystemPrompt(context, { responseStyle: providerConfig?.responseStyle }),
     messages,
-  };
+  }, tuningFromEnv());
   const done = (outputText) => ({
     response:
       outputText ||
@@ -6419,11 +6478,7 @@ async function callOllamaProvider({
     const response = await fetchWithTimeout(url, {
       method: "POST",
       headers,
-      body: JSON.stringify({
-        model,
-        messages,
-        stream: false,
-      }),
+      body: JSON.stringify(applyOllamaTuning({ model, messages, stream: false }, tuningFromEnv())),
     });
 
     if (!response.ok) {
@@ -6442,7 +6497,7 @@ async function callOllamaProvider({
     let finished = false;
     await _streamProviderLines(
       url,
-      { headers, body: { model, messages, stream: true } },
+      { headers, body: applyOllamaTuning({ model, messages, stream: true }, tuningFromEnv()) },
       (line) => {
         if (!line.trim()) return;
         let data;
@@ -8323,7 +8378,8 @@ function snapshotWithHighlights(snap, text = snap.snapshot) {
 }
 
 function _snapshotView(snap, mode) {
-  const entry = { url: snap.url, snapshot: snap.snapshot };
+  // Per tab: two tabs on the same URL do not share a baseline.
+  const entry = { tabId: snap.tabId, url: snap.url, snapshot: snap.snapshot };
   const text = mode === "diff" ? snapshotBaselines.update(entry).text : snap.snapshot;
   if (mode !== "diff" && mode !== "ax") snapshotBaselines.remember(entry);
   return snapshotWithHighlights(snap, text);
@@ -8333,10 +8389,17 @@ function _snapshotView(snap, mode) {
 // snapshot so the agent needs no separate take_snapshot round trip.
 async function _actionWithSnapshot(tool, params) {
   const mode = params?.snapshot;
-  const result = await callExtensionTool(tool, _withoutAtkParams(params));
+  const result = await callExtensionTool(tool, { ..._withoutAtkParams(params), ...(mode ? { snapshotAfter: true } : {}) });
+  // A current extension takes the snapshot inside the same call; an older one
+  // ignores snapshotAfter and is asked for it separately.
+  let fused = null;
+  if (result && typeof result === "object" && result.__snapshot) {
+    fused = result.__snapshot;
+    delete result.__snapshot;
+  }
   const text = stringifyToolResult(result);
   if (!mode || (result && typeof result === "object" && result.error)) return text;
-  const snap = await callExtensionTool("take_snapshot", { mode: "interactive" });
+  const snap = fused || (await callExtensionTool("take_snapshot", { mode: "interactive" }));
   if (typeof snap?.snapshot !== "string") return text;
   return `${text}\n--- snapshot ---\n${_snapshotView(snap, mode)}`;
 }
@@ -8345,12 +8408,17 @@ function normalizeMcpToolResult(value) {
   if (value && typeof value === "object" && Array.isArray(value.content)) {
     return value;
   }
+  // A failed call says so in the protocol too (isError), so a client or a
+  // model that only looks at the flag does not take it for a result. A call
+  // held for confirmation is not a failure.
   if (typeof value === "string") {
-    return { content: [{ type: "text", text: value }] };
+    const failed = value.startsWith('{"error":');
+    return { content: [{ type: "text", text: value }], ...(failed ? { isError: true } : {}) };
   }
+  const failed = !!(value && typeof value === "object" && !Array.isArray(value) && value.error && !value.confirmRequired);
   // Text only: no tool declares an outputSchema, so structuredContent would
   // just send the same payload a second time.
-  return { content: [{ type: "text", text: stringifyToolResult(value) }] };
+  return { content: [{ type: "text", text: stringifyToolResult(value) }], ...(failed ? { isError: true } : {}) };
 }
 
 // ─── tools/list payload ──────────────────────────────────────
@@ -8383,6 +8451,9 @@ function _stripSchemaKeyword(node) {
     // zod writes {type:"string"} for the keys of a record, which JSON object
     // keys always are. Some clients reject the keyword; none lose anything.
     if (key === "propertyNames" && value && typeof value === "object" && Object.keys(value).length === 1 && value.type === "string") continue;
+    // zod's int() adds the safe-integer range. It tells a model nothing and
+    // the tool validates it anyway.
+    if ((key === "maximum" && value === Number.MAX_SAFE_INTEGER) || (key === "minimum" && value === Number.MIN_SAFE_INTEGER)) continue;
     out[key] = _stripSchemaKeyword(value);
   }
   return out;
@@ -8431,14 +8502,20 @@ function _listedToolDefinitions(env = process.env) {
 }
 
 function _serverInstructions(env = process.env) {
-  const base =
+  let base =
     "Inspect page state before UI actions. Use explicit identifiers returned by tools across calls; MCP transport sessions are not application state. " +
     "Results of click, type and other action tools carry page_changes when the page reacted: a dialog or toast that opened (with @eN refs for its buttons), a navigation, a new tab, a native dialog, validation errors. Read it and deal with it before the next action. " +
     "AutoDOM works in its own background tab group and never takes over the tab the user is using: navigate/open_new_tab open tabs in that group, and a user's tab is only touched when you adopt it explicitly with pin_tab {tabId}. Call finish_session when the task is done to close the tabs AutoDOM opened and put any adopted tab back.";
+  // Depth lives in the guide, read on demand; this stays short.
+  base += ' A short guide is one call away: code_api {guide:"start"} (also errors, targeting, waits, tools, code-mode), or the autodom://guide resources.';
   const codeMode = _codeModeListing(env);
-  if (codeMode === "off") return base;
+  // Said only when a list is actually cut short by default.
+  const more = toolsMode(env) === "lean" && codeMode !== "only" && !env.AUTODOM_LISTING_BUDGET
+    ? " Your tool list is the short one: use_tool lists and calls every other AutoDOM tool."
+    : "";
+  if (codeMode === "off") return base + more;
   return (
-    base +
+    base + more +
     (codeMode === "only"
       ? " Drive the browser with run_code scripts: call code_api first for the autodom.* API (a script can also look tools up itself with codemode.search / codemode.describe), then do the whole task in as few run_code calls as you can."
       : " For multi-step browser work prefer one run_code script over many tool calls; code_api returns its autodom.* API.")
@@ -8464,15 +8541,19 @@ function _requestClientInfo(mcpServer, ctx, request) {
   return mcpServer.server.getClientVersion?.();
 }
 
+function _listingKey(client, env = process.env) {
+  return `${client.id}|${env.AUTODOM_LISTING_BUDGET || ""}|${env.AUTODOM_CLIENT_PROFILE || ""}|${env.AUTODOM_CODE_MODE || ""}|${env.AUTODOM_TOOLS || ""}|${env.AUTODOM_PLAYWRIGHT_COMPAT || ""}`;
+}
+
 function listingFor(client, env = process.env) {
-  const key = `${client.id}|${env.AUTODOM_LISTING_BUDGET || ""}|${env.AUTODOM_CLIENT_PROFILE || ""}|${env.AUTODOM_CODE_MODE || ""}`;
+  const key = _listingKey(client, env);
   let entry = _listingCache.get(key);
   if (!entry) {
     const plan = planListing(client, _listedToolDefinitions(env), env);
     const note = omittedNote(plan);
     const tools = plan.tools.map(({ name, description, parameters, _meta }) => ({
       name,
-      description: note && (name === "run_code" || name === "code_api") ? description + note : description,
+      description: note && (name === "run_code" || name === "code_api" || name === "use_tool") ? description + note : description,
       inputSchema: _jsonSchemaForTool(parameters),
       // Only the MCP App viewer tools carry _meta (ui.resourceUri).
       ...(_meta ? { _meta } : {}),
@@ -8488,7 +8569,7 @@ function listingFor(client, env = process.env) {
 // autodom_diagnostics.
 function toolListFor(clientInfo) {
   const client = detectClient(clientInfo);
-  const first = !_listingCache.has(`${client.id}|${process.env.AUTODOM_LISTING_BUDGET || ""}|${process.env.AUTODOM_CLIENT_PROFILE || ""}|${process.env.AUTODOM_CODE_MODE || ""}`);
+  const first = !_listingCache.has(_listingKey(client));
   const entry = listingFor(client);
   if (first) {
     diagLog(
@@ -8541,8 +8622,8 @@ function createAutoDomMcpServer() {
       // listChanged: false is simply honest — nothing here ever emits
       // notifications/tools/list_changed, and the SDK defaults it to true.
       //
-      // resources and prompts are declared *empty* so the SDK installs its
-      // list handlers, which then return empty arrays. Without the
+      // resources and prompts are declared so the SDK installs its list
+      // handlers (the guide and the viewer are registered below). Without the
       // declaration those methods answer -32601, and while that is
       // spec-legal for an unadvertised capability, some JetBrains AI
       // Assistant builds treat a -32601 on a startup probe as a fatal
@@ -8579,6 +8660,25 @@ function createAutoDomMcpServer() {
       },
     );
   }
+
+  // The agent guide (guide.js): an index, and one resource per topic.
+  const guideResource = (name, uri, title, description, text) =>
+    mcpServer.registerResource(name, uri, { title, description, mimeType: "text/markdown" }, async (u) => ({
+      contents: [{ uri: u.href, mimeType: "text/markdown", text: text() }],
+    }));
+  guideResource("autodom-guide", GUIDE_URI, "AutoDOM guide", "How to drive AutoDOM: the topics, one line each.", guideIndex);
+  for (const topic of GUIDE_TOPIC_NAMES) {
+    guideResource(`autodom-guide-${topic}`, `${GUIDE_URI}/${topic}`, `AutoDOM guide: ${GUIDE_TOPICS[topic].title}`, GUIDE_TOPICS[topic].title, () => guideTopic(topic));
+  }
+  mcpServer.registerPrompt(
+    "autodom_task",
+    {
+      title: "Browser task with AutoDOM",
+      description: "Start a browser task with the working loop and the failure playbook in front of the model.",
+      argsSchema: z.object({ task: z.string().optional().describe("What to do in the browser") }),
+    },
+    ({ task } = {}) => ({ messages: [{ role: "user", content: { type: "text", text: taskPrompt(task) } }] }),
+  );
 
   // The MCP App view that run_report_view / workflow_view point at.
   mcpServer.registerResource(
@@ -9957,8 +10057,9 @@ server.addTool({
 server.addTool({
   name: "code_api",
   description:
-    "TypeScript API for run_code. No args: globals plus one line per tool, grouped by area. {tools:[names]}, {area} or {query}: exact declarations with param and result types. Inside a script the same lookups are codemode.index / describe / search.",
+    "TypeScript API for run_code. No args: globals plus one line per tool, grouped by area. {tools:[names]}, {area} or {query}: exact declarations with param and result types. Inside a script the same lookups are codemode.index / describe / search. {guide:topic}: how to use AutoDOM.",
   parameters: z.object({
+    guide: z.string().optional().describe("Guide topic: start, targeting, waits, errors, tools, code-mode (anything else: the list)"),
     tools: z.array(z.string()).optional().describe("Tool names to declare in full"),
     area: z
       .enum(["observe", "act", "navigate", "tabs", "script", "debug", "storage", "workflow", "audit"])
@@ -9966,7 +10067,110 @@ server.addTool({
       .describe("Declare every tool in one area"),
     query: z.string().optional().describe("Free-text search over tool names and descriptions"),
   }),
-  execute: async ({ tools, query, area }) => codeMode.describe({ tools, query, area }),
+  execute: async ({ tools, query, area, guide }) =>
+    guide !== undefined ? guideTopic(guide) || guideIndex() : codeMode.describe({ tools, query, area }),
+});
+
+// Every tool that the lean list leaves out, for a model that calls tools one
+// at a time instead of writing a run_code script. The inner tool runs exactly
+// as if it had been called by name: same lenient arguments, same tiers,
+// holds and audit (the hold records the inner tool, so confirm_action and an
+// inline approval re-run it), same output shaping.
+const _USE_TOOL_EXCLUDED = new Set(["use_tool"]);
+const _useToolSchemas = new Map();
+function _useToolSchema(def) {
+  if (!_useToolSchemas.has(def.name)) _useToolSchemas.set(def.name, _lenientInputSchema(def.name, def.parameters));
+  return _useToolSchemas.get(def.name);
+}
+function _useToolLine(def) {
+  const first = String(def.description || "").split(/(?<=[.:])\s/)[0].replace(/\s+/g, " ").trim();
+  return `${def.name}: ${first.length > 110 ? first.slice(0, 107) + "..." : first}`;
+}
+function _useToolIndex(query) {
+  const listed = new Set(listingFor(detectClient(mcpRequestContext.getStore()?.clientInfo)).tools.map((t) => t.name));
+  const words = String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
+  const rows = toolDefinitions
+    .filter((d) => !_USE_TOOL_EXCLUDED.has(d.name) && !listed.has(d.name) && !PLAYWRIGHT_COMPAT_NAMES.has(d.name))
+    .filter((d) => !words.length || words.some((w) => d.name.includes(w) || String(d.description || "").toLowerCase().includes(w)))
+    .map(_useToolLine);
+  return (
+    `${rows.length} tool${rows.length === 1 ? "" : "s"}${words.length ? ` matching "${query}"` : " not in your list"}. ` +
+    'Call one with use_tool {name, args}; use_tool {name} alone returns its parameters.\n' +
+    rows.join("\n")
+  );
+}
+
+server.addTool({
+  name: "use_tool",
+  description:
+    "Call any AutoDOM tool that is not in your tool list (tabs, cookies, storage, network, downloads, iframes, shadow DOM, drag and drop, emulation, recordings, workflows...). No arguments: one line per extra tool. {query}: only matching tools. {name}: that tool's parameters. {name, args}: call it.",
+  parameters: z.object({
+    name: z.string().optional().describe("Tool to call or describe"),
+    args: z.record(z.string(), z.any()).optional().describe("Arguments for that tool"),
+    query: z.string().optional().describe("Words to search tool names and descriptions for"),
+  }),
+  execute: async ({ name, args, query }, context) => {
+    if (!name) return _useToolIndex(query);
+    const def = _USE_TOOL_EXCLUDED.has(name) ? null : toolDefinitions.find((d) => d.name === name);
+    if (!def) {
+      const near = _useToolIndex(name.replace(/[_-]+/g, " "));
+      return { error: `Unknown tool: ${name}`, hint: "Pick a name from this list.", tools: near };
+    }
+    const schema = _jsonSchemaForTool(def.parameters);
+    if (args === undefined) {
+      const required = schema.required || [];
+      // A tool that needs nothing is simply called.
+      if (required.length || Object.keys(schema.properties || {}).length) {
+        return { tool: name, description: def.description, parameters: schema, hint: `Call use_tool {name:"${name}", args:{...}}.` };
+      }
+    }
+    const lenient = _useToolSchema(def);
+    let params = args ?? {};
+    let argNotes = [];
+    if (lenient && typeof lenient.safeParseAsync === "function") {
+      const parsed = await lenient.safeParseAsync(params);
+      if (!parsed.success) {
+        const issues = parsed.error.issues.slice(0, 6).map((i) => `${i.path.join(".") || "(args)"}: ${i.message}`);
+        return { error: `Invalid arguments for ${name}: ${issues.join("; ")}`, parameters: schema };
+      }
+      ({ _argNotes: argNotes = [], ...params } = parsed.data || {});
+    }
+    const outer = mcpRequestContext.getStore() || {};
+    return mcpRequestContext.run({ ...outer, tool: name, params, execute: def.execute }, async () => {
+      const value = await def.execute(params, context);
+      // Held: hand the hold back untouched so the caller can approve it.
+      if (_parseHeld(value)) return value;
+      const shaped = normalizeMcpToolResult(finalizeResult(name, value, params));
+      return _withArgNotes(shaped, argNotes);
+    });
+  },
+});
+
+server.addTool({
+  name: "site_notes",
+  description:
+    "What AutoDOM remembers about a site on this machine: notes written by an agent, targets that failed and what worked instead, how long pages take to settle. " +
+    "read (default): everything for the site you are on. write {text}: keep one short lesson for next time (a quirk, the selector that works, the order of steps). forget: delete everything kept for the site. " +
+    "Never write passwords, personal data or page content.",
+  parameters: z.object({
+    action: z.enum(["read", "write", "forget"]).optional().describe("read (default) | write | forget"),
+    text: z.string().optional().describe("write: the note, at most 200 characters"),
+    origin: z.string().optional().describe("Site, e.g. https://example.com (default: the site of your last navigate or snapshot)"),
+  }),
+  execute: async ({ action = "read", text, origin }) => {
+    if (!siteMemory.enabled) return { error: "Site memory is off (AUTODOM_SITE_MEMORY=off)." };
+    const where = origin ? originOf(origin) : _siteOrigins.get(_siteClientKey(mcpRequestContext.getStore()));
+    if (!where) {
+      return { error: origin ? `Not a site: ${origin}` : "No site yet.", hint: 'navigate or take_snapshot first, or pass origin:"https://host".' };
+    }
+    if (action === "write") {
+      if (typeof text !== "string" || !text.trim()) return { error: "write needs text." };
+      const count = await siteMemory.addNote(where, text);
+      return { ok: true, origin: where, notes: count };
+    }
+    if (action === "forget") return { ok: true, origin: where, forgotten: await siteMemory.forget(where) };
+    return siteMemory.read(where);
+  },
 });
 
 // Confirm a destructive action that was held for confirmation

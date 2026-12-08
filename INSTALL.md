@@ -207,6 +207,33 @@ Edit `~/.gemini/settings.json` (Windows: `%USERPROFILE%\.gemini\settings.json`):
 }
 ```
 
+#### Codex CLI
+
+Add the server to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.autodom]
+command = "node"
+args = ["/absolute/path/to/autodom-extension/server/index.js"]
+```
+
+#### Claude Code
+
+```bash
+claude mcp add autodom -- node /absolute/path/to/autodom-extension/server/index.js
+```
+
+#### Optional: the agent guide as a skill
+
+AutoDOM serves a short guide for the model itself (the working loop, choosing
+elements, waiting, what to do when a call fails): MCP resources
+`autodom://guide/<topic>`, the `autodom_task` prompt, and `code_api {guide:"start"}`
+for clients that read neither. Nothing needs installing for that.
+
+Agents that load skills from disk can also be given the same text as a skill:
+copy `skills/autodom/` into the agent's skills folder (Claude Code:
+`~/.claude/skills/autodom/`). The file is generated from `server/guide.js`.
+
 > **Windows path note:** Use forward slashes or escaped backslashes inside JSON, e.g. `"C:/dev/autodom-extension/server/index.js"` or `"C:\\dev\\autodom-extension\\server\\index.js"`.
 
 ### Step 4 — Connect

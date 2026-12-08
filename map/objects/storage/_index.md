@@ -6,6 +6,7 @@
 - [HAR capture](har.md) - Per-tab HAR 1.2 from CDP events, segmented per test case, secrets redacted; written to disk on har_stop (verified)
 - [Schedules and shortcuts](schedules.md) - chrome.alarms per schedule running a workflow, a prompt shortcut or a saved script (verified)
 - [Saved scripts and code runs](scripts-coderuns.md) - ~/.autodom/scripts (only copy) and runs/ (newest 50 run records, replay files while paused) (verified)
+- [Site memory](site-memory.md) - Per-origin notes, fixes and misses under ~/.autodom/sites, handed back as one site_notes line (verified)
 - [Step trail](step-trail.md) - Low-res JPEG after each AI action, kept in a 0700 temp dir until the session ends (verified)
 - [Tab group isolation](tab-isolation.md) - Per-client 'AutoDOM' tab group: owned tabs closed, adopted tabs restored; state in chrome.storage.session (verified)
 - [Workflows and runs](workflows-runs.md) - Taught tasks in chrome.storage (source of truth), one-way mirror to ~/.autodom/workflows (verified)

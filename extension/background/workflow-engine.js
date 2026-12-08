@@ -33,7 +33,7 @@
   // globalThis.__autodomWfLib once per document (idempotent).
   function _pageWfLib() {
     // Keep in sync with WF_LIB_VERSION checks in the entry points below.
-    const VERSION = 9;
+    const VERSION = 10;
     if (globalThis.__autodomWfLib && globalThis.__autodomWfLib.v === VERSION) {
       return { ok: true, cached: true };
     }
@@ -1220,11 +1220,13 @@
       obs = state;
       return { ok: true };
     };
-    const observeCollect = (final) => {
+    // final: false probes, true collects, "ifQuiet" collects only when the DOM
+    // has been quiet for quietMs (probe and collect in one injection).
+    const observeCollect = (final, quietMs) => {
       const s = obs;
       if (!s) return { ok: false, notArmed: true };
       const idleMs = Math.round(performance.now() - s.last);
-      if (!final) return { ok: true, idleMs, mutations: s.mutations };
+      if (!final || (final === "ifQuiet" && idleMs < (quietMs || 0))) return { ok: true, idleMs, mutations: s.mutations };
       s.mo.disconnect();
       obs = null;
       const changes = {};
@@ -1267,8 +1269,29 @@
       return { ok: true, idleMs, mutations: s.mutations, changes };
     };
 
+    // Arm the observer and run the action in one injection. The observer is
+    // dropped again when the action did not happen, so nothing is left armed.
+    const observeAct = async (kind, a, step) => {
+      observeArm();
+      const drop = () => {
+        if (obs) obs.mo.disconnect();
+        obs = null;
+      };
+      let res;
+      try {
+        res = await (kind === "ref" ? actOnRef(a, step) : runAction(a, step));
+      } catch (err) {
+        drop();
+        throw err;
+      }
+      const keep = !!(res && (res.ok || res.needsContext));
+      if (!keep) drop();
+      return { ...res, armed: keep };
+    };
+
     globalThis.__autodomWfLib = {
       v: VERSION,
+      observeAct,
       norm,
       describe,
       resolve,
@@ -1304,7 +1327,7 @@
   // VERSION in _pageWfLib (each function is serialized on its own).
   function _pageWfStartRecording(nonce, opts) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 9 ? L.startRecording(nonce, opts) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 10 ? L.startRecording(nonce, opts) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfStopRecording() {
     const L = globalThis.__autodomWfLib;
@@ -1312,49 +1335,53 @@
   }
   function _pageWfRunStep(step, timeoutMs) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 9 ? L.runStep(step, timeoutMs) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 10 ? L.runStep(step, timeoutMs) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfRestoreField(origin, locator, expectedHash, step) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 9 && L.restoreField
+    return L && L.v === 10 && L.restoreField
       ? L.restoreField(origin, locator, expectedHash, step)
       : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfActOnRef(ref, step) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 9 ? L.actOnRef(ref, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 10 ? L.actOnRef(ref, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfRunAction(target, step) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 9 ? L.runAction(target, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 10 ? L.runAction(target, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfRunActions(list) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 9 ? L.runActions(list) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 10 ? L.runActions(list) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfAdoptAx() {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 9 ? L.adoptAx() : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 10 ? L.adoptAx() : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfObserveArm() {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 9 ? L.observeArm() : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 10 ? L.observeArm() : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
-  function _pageWfObserveCollect(final) {
+  function _pageWfObserveCollect(final, quietMs) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 9 ? L.observeCollect(final) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 10 ? L.observeCollect(final, quietMs) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+  }
+  function _pageWfObserveAct(kind, a, step) {
+    const L = globalThis.__autodomWfLib;
+    return L && L.v === 10 ? L.observeAct(kind, a, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfCandidates(limit) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 9 ? { ok: true, candidates: L.candidates(limit) } : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 10 ? { ok: true, candidates: L.candidates(limit) } : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfResolveOnly(step) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 9 ? L.resolveOnly(step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 10 ? L.resolveOnly(step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfMark(limit, nearBbox, opts) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 9 ? L.markCandidates(limit, nearBbox, opts) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 10 ? L.markCandidates(limit, nearBbox, opts) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfClearMarks() {
     const L = globalThis.__autodomWfLib;
@@ -1362,7 +1389,7 @@
   }
   function _pageWfRemoveStorage(origin, local, session) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 9 ? L.removeStorage(origin, local, session) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 10 ? L.removeStorage(origin, local, session) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   // Undo of a run_code set_storage call. Self-contained (no page library).
   function _pageWfRestoreStorageValue(origin, area, key, previous) {
@@ -1388,7 +1415,7 @@
   }
   function _pageWfDigest() {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 9 ? L.digest() : { needLib: true };
+    return L && L.v === 10 ? L.digest() : { needLib: true };
   }
   // Fast-mode settle: resolve once the DOM has been quiet for idleMs (no
   // mutations), or after capMs at the latest. Self-contained, no library.
@@ -3487,6 +3514,7 @@
       _pageWfAdoptAx,
       _pageWfObserveArm,
       _pageWfObserveCollect,
+      _pageWfObserveAct,
       _pageWfCandidates,
       _pageWfDigest,
       _pageWfResolveOnly,

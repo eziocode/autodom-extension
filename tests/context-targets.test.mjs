@@ -35,6 +35,8 @@ function browser() {
   const context = vm.createContext({
     chrome, URL, getActiveTab: async () => ({ id: 22 }),
     AutoDOMWorkflow: { _page: { _pageWfRunAction() {} } },
+    _sleep: ms => new Promise(r => setTimeout(r, ms)),
+    _wfAct: (_ctx, tabId, _kind, args, frameId, documentId) => context._callWfPage(tabId, null, args, frameId, documentId),
     _callWfPage: async (tabId, _fn, [target], frameId, documentId) => {
       if (target.checkContexts) return { needsContext: true };
       const injection = await context.AutoDOMContext.injectionTarget(tabId, { frameId, documentId });

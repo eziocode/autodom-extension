@@ -223,10 +223,139 @@
     return p;
   }
 
+  // >>> provider-tuning (kept identical in extension/background/providers.js and
+  // server/provider-tuning.js; tests/provider-tuning.test.mjs compares them)
+  //
+  // How hard the chat model works: effort (low | default | high), temperature,
+  // max output tokens and, for Ollama, the context window. "default" sends
+  // nothing new, so a request is byte-for-byte what it was before.
+  //
+  // Per provider:
+  //   OpenAI-compatible  temperature; for reasoning models (o1/o3/o4/gpt-5...)
+  //                      reasoning_effort and max_completion_tokens instead,
+  //                      since those reject temperature and max_tokens
+  //   Anthropic          output_config.effort only. Current Claude models
+  //                      reject temperature/top_p/top_k, so none is ever sent
+  //   Ollama             options.temperature, num_ctx, num_predict
+  const TUNING_LOW = Object.freeze({ temperature: 0.2, maxTokens: 2048, numCtx: 4096, history: 6 });
+  const TUNING_HISTORY = 12;
+
+  function _tuningNumber(value, min, max) {
+    if (value === null || value === undefined || value === "") return null;
+    const n = Number(value);
+    return Number.isFinite(n) && n >= min && n <= max ? n : null;
+  }
+
+  // settings: { effort, temperature, maxTokens, numCtx } as stored or from env.
+  function resolveTuning(settings) {
+    const s = settings && typeof settings === "object" ? settings : {};
+    const raw = String(s.effort == null ? "" : s.effort).trim().toLowerCase();
+    const effort = raw === "low" || raw === "high" ? raw : "default";
+    const preset = effort === "low" ? TUNING_LOW : {};
+    const pick = (own, fromPreset) => (own !== null ? own : fromPreset === undefined ? null : fromPreset);
+    const maxTokens = _tuningNumber(s.maxTokens, 16, 200000);
+    const numCtx = _tuningNumber(s.numCtx, 512, 2000000);
+    return {
+      effort,
+      temperature: pick(_tuningNumber(s.temperature, 0, 2), preset.temperature),
+      maxTokens: pick(maxTokens === null ? null : Math.round(maxTokens), preset.maxTokens),
+      numCtx: pick(numCtx === null ? null : Math.round(numCtx), preset.numCtx),
+      history: preset.history || TUNING_HISTORY,
+    };
+  }
+
+  function isOpenAiReasoningModel(model) {
+    return /^(o\d|gpt-5)/i.test(String(model || "").trim());
+  }
+
+  function applyOpenAiTuning(body, tuning, model) {
+    const t = tuning || resolveTuning(null);
+    if (isOpenAiReasoningModel(model)) {
+      const cap = t.maxTokens !== null ? t.maxTokens : body.max_tokens;
+      delete body.max_tokens;
+      if (cap != null) body.max_completion_tokens = cap;
+      if (t.effort !== "default") body.reasoning_effort = t.effort;
+      return body;
+    }
+    if (t.maxTokens !== null) body.max_tokens = t.maxTokens;
+    if (t.temperature !== null) body.temperature = t.temperature;
+    return body;
+  }
+
+  function applyAnthropicTuning(body, tuning) {
+    const t = tuning || resolveTuning(null);
+    if (t.maxTokens !== null) body.max_tokens = t.maxTokens;
+    if (t.effort !== "default") body.output_config = { ...(body.output_config || {}), effort: t.effort };
+    return body;
+  }
+
+  function applyOllamaTuning(body, tuning) {
+    const t = tuning || resolveTuning(null);
+    const options = { ...(body.options || {}) };
+    if (t.numCtx !== null) options.num_ctx = t.numCtx;
+    if (t.temperature !== null) options.temperature = t.temperature;
+    if (t.maxTokens !== null) options.num_predict = t.maxTokens;
+    if (Object.keys(options).length) body.options = options;
+    return body;
+  }
+
+  // A model that does not take one of the knobs answers 400 and names it. The
+  // request is then worth one more try without that knob: returns the body to
+  // retry with, or null when the error is about something else.
+  function retryWithoutRejectedTuning(errorText, body) {
+    const text = String(errorText || "");
+    const next = { ...body };
+    let changed = false;
+    if (/temperature/i.test(text) && "temperature" in next) {
+      delete next.temperature;
+      changed = true;
+    }
+    if (/reasoning_effort/i.test(text) && "reasoning_effort" in next) {
+      delete next.reasoning_effort;
+      changed = true;
+    }
+    if (/output_config|effort/i.test(text) && next.output_config && "effort" in next.output_config) {
+      const { effort, ...rest } = next.output_config;
+      if (Object.keys(rest).length) next.output_config = rest;
+      else delete next.output_config;
+      changed = true;
+    }
+    if (/max_completion_tokens/i.test(text) && "max_completion_tokens" in next) {
+      next.max_tokens = next.max_completion_tokens;
+      delete next.max_completion_tokens;
+      changed = true;
+    }
+    return changed ? next : null;
+  }
+  // <<< provider-tuning
+
+  // Where the current settings come from (set by the service worker). A call
+  // may also pass opts.tuning itself.
+  let _tuningSource = null;
+  function setTuningSource(fn) {
+    _tuningSource = typeof fn === "function" ? fn : null;
+  }
+  function currentTuning(given) {
+    if (given) return given;
+    try {
+      return resolveTuning(_tuningSource ? _tuningSource() : null);
+    } catch (_) {
+      return resolveTuning(null);
+    }
+  }
+  // POST once; when the model rejects a tuning knob by name, once more without it.
+  async function _postTuned(url, headers, body, signal) {
+    const post = (b) => fetch(url, { method: "POST", headers, body: JSON.stringify(b), signal });
+    const resp = await post(body);
+    if (resp.status !== 400) return resp;
+    const again = retryWithoutRejectedTuning(await resp.clone().text().catch(() => ""), body);
+    return again ? post(again) : resp;
+  }
+
   function buildMessages(text, context, conversationHistory, providerInfo, opts) {
     const msgs = [{ role: "system", content: buildSystemPrompt(context, providerInfo, opts) }];
     if (Array.isArray(conversationHistory) && conversationHistory.length > 0) {
-      conversationHistory.slice(-12).forEach((m) => {
+      conversationHistory.slice(-currentTuning(opts && opts.tuning).history).forEach((m) => {
         if (m && m.role && m.content) {
           msgs.push({
             role:
@@ -395,8 +524,10 @@
     providerInfo, // { model, provider } — used by buildSystemPrompt for identity
     responseStyle, // "concise" | "jetbrains" | "chatbar" — drives reply formatting
     onDelta, // (chunk) => void — when present, request streams and emits text deltas
+    tuning, // resolveTuning() result; defaults to the user's settings
   }) {
     if (!apiKey) throw new Error("No OpenAI API key configured");
+    const tune = currentTuning(tuning);
     const cleanBase = (baseUrl || "https://api.openai.com/v1").replace(
       /\/+$/,
       "",
@@ -404,7 +535,7 @@
     const m = model || "gpt-4.1-mini";
     const messages =
       messagesOverride ||
-      buildMessages(text, context, conversationHistory, providerInfo || { model: m, provider: "openai" }, { responseStyle });
+      buildMessages(text, context, conversationHistory, providerInfo || { model: m, provider: "openai" }, { responseStyle, tuning: tune });
     const wantStream = typeof onDelta === "function";
     debug && debug("[AutoDOM SW] Calling OpenAI:", cleanBase + "/chat/completions", "model:", m, "tools:", tools ? tools.length : 0, "stream:", wantStream);
     const body = { model: m, messages, max_tokens: 10000 };
@@ -414,15 +545,11 @@
       body.parallel_tool_calls = false;
     }
     if (wantStream) body.stream = true;
-    const resp = await fetch(`${cleanBase}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify(body),
-      signal,
-    });
+    applyOpenAiTuning(body, tune, m);
+    const resp = await _postTuned(`${cleanBase}/chat/completions`, {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    }, body, signal);
     if (!resp.ok) {
       const errText = await resp.text().catch(() => "");
       throw new Error(`OpenAI ${resp.status}: ${errText.substring(0, 300)}`);
@@ -480,8 +607,10 @@
     systemPromptOverride, // when provided, used verbatim instead of buildSystemPrompt
     responseStyle, // "concise" | "jetbrains" | "chatbar"
     onDelta, // (chunk) => void — when present, request streams via SSE
+    tuning, // resolveTuning() result; defaults to the user's settings
   }) {
     if (!apiKey) throw new Error("No Anthropic API key configured");
+    const tune = currentTuning(tuning);
     const m = model || "claude-3-5-sonnet-latest";
     const cleanBase = (baseUrl || "https://api.anthropic.com").replace(
       /\/+$/,
@@ -496,7 +625,7 @@
     } else {
       msgs = [];
       if (Array.isArray(conversationHistory) && conversationHistory.length > 0) {
-        conversationHistory.slice(-12).forEach((mm) => {
+        conversationHistory.slice(-tune.history).forEach((mm) => {
           if (mm && mm.role && mm.content) {
             msgs.push({
               role: mm.role === "assistant" ? "assistant" : "user",
@@ -519,16 +648,12 @@
       body.tools = tools;
     }
     if (wantStream) body.stream = true;
-    const resp = await fetch(`${cleanBase}/v1/messages`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-api-key": apiKey,
-        "anthropic-version": "2023-06-01",
-      },
-      body: JSON.stringify(body),
-      signal,
-    });
+    applyAnthropicTuning(body, tune);
+    const resp = await _postTuned(`${cleanBase}/v1/messages`, {
+      "Content-Type": "application/json",
+      "x-api-key": apiKey,
+      "anthropic-version": "2023-06-01",
+    }, body, signal);
     if (!resp.ok) {
       const errText = await resp.text().catch(() => "");
       throw new Error(`Anthropic ${resp.status}: ${errText.substring(0, 300)}`);
@@ -591,12 +716,14 @@
     providerInfo, // { model, provider } — used by buildSystemPrompt for identity
     responseStyle, // "concise" | "jetbrains" | "chatbar"
     onDelta, // (chunk) => void — when present, request streams via NDJSON
+    tuning, // resolveTuning() result; defaults to the user's settings
   }) {
+    const tune = currentTuning(tuning);
     const cleanBase = normalizeOllamaBaseUrl(baseUrl || "http://localhost:11434");
     const m = model || "llama3.2";
     const messages =
       messagesOverride ||
-      buildMessages(text, context, conversationHistory, providerInfo || { model: m, provider: "ollama" }, { responseStyle });
+      buildMessages(text, context, conversationHistory, providerInfo || { model: m, provider: "ollama" }, { responseStyle, tuning: tune });
     const wantStream = typeof onDelta === "function";
     debug && debug("[AutoDOM SW] Calling Ollama:", cleanBase + "/api/chat", "model:", m, "tools:", tools ? tools.length : 0, "stream:", wantStream);
     const body = { model: m, messages, stream: !!wantStream };
@@ -608,12 +735,8 @@
     if (Array.isArray(tools) && tools.length > 0) {
       body.tools = tools;
     }
-    const resp = await fetch(`${cleanBase}/api/chat`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      signal,
-    });
+    applyOllamaTuning(body, tune);
+    const resp = await _postTuned(`${cleanBase}/api/chat`, { "Content-Type": "application/json" }, body, signal);
     if (!resp.ok) {
       const errText = await resp.text().catch(() => "");
       let reqPreview = "";
@@ -713,5 +836,11 @@
     buildSystemPrompt,
     buildMessages,
     wrapUntrustedPageData,
+    resolveTuning,
+    setTuningSource,
+    applyOpenAiTuning,
+    applyAnthropicTuning,
+    applyOllamaTuning,
+    retryWithoutRejectedTuning,
   };
 })();

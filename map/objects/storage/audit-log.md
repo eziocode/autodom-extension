@@ -23,14 +23,14 @@ prompts and site decisions the server never sees. Params are redacted by key nam
 
 - Server writer `_auditToolCall`: decision `executed` / `blocked` / `held_for_confirmation` /
   `deferred_user_takeover` / `error`, actor `agent` or `chat-user`; read-tier calls skipped unless
-  `AUTODOM_AUDIT=all`; `AUTODOM_AUDIT=0` off: `server/index.js:822-858`.
+  `AUTODOM_AUDIT=all`; `AUTODOM_AUDIT=0` off: `server/index.js:825-907`.
 - File + redaction: `auditFileFor` (`server/automation-store.js:256`), `redactParams` (key regex
   incl. pass/token/cookie/authorization/apikey, strings cut at 300, `:261-274`), `appendAudit`
   (`:276`), `queryAudit` (`:322`, max 1000).
 - Retention: `pruneAudit` deletes daily files older than `AUTODOM_AUDIT_RETENTION_DAYS`
   (default 90, `0` keeps forever) (`server/automation-store.js:284-320`); run at bridge
-  start-up and daily (`server/index.js:824-833`). Test `tests/audit-retention.test.mjs`.
-- Tool `audit_query`: `server/index.js:11840`.
+  start-up and daily (`server/index.js:827-836`). Test `tests/audit-retention.test.mjs`.
+- Tool `audit_query`: `server/index.js:12044`.
 - Extension log: `appendAudit` / `getAuditLog`, cap `AUDIT_LIMIT = 500`,
   `extension/background/action-gate.js:42`, `:480-487`.
 

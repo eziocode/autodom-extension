@@ -373,6 +373,25 @@
                                 />
                             </div>
 
+                            <div class="field-group" id="providerTuningGroup">
+                                <label class="field-label" for="providerEffort">Effort</label>
+                                <select id="providerEffort" class="config-input">
+                                    <option value="default">Default</option>
+                                    <option value="low">Low: shorter, faster, cheaper</option>
+                                    <option value="high">High: more reasoning (models that support it)</option>
+                                </select>
+                                <p class="field-hint">Applies to API and Ollama models. Low also shortens replies and the history sent.</p>
+                                <details id="providerTuningAdvanced">
+                                    <summary class="field-label">Advanced</summary>
+                                    <label class="field-label" for="providerTemperature">Temperature <span class="field-label-hint">(0-2; not sent to Claude models)</span></label>
+                                    <input type="number" id="providerTemperature" class="config-input" min="0" max="2" step="0.1" placeholder="model default" />
+                                    <label class="field-label" for="providerMaxTokens">Max reply tokens</label>
+                                    <input type="number" id="providerMaxTokens" class="config-input" min="16" step="1" placeholder="default" />
+                                    <label class="field-label" for="providerNumCtx">Context window <span class="field-label-hint">(Ollama)</span></label>
+                                    <input type="number" id="providerNumCtx" class="config-input" min="512" step="512" placeholder="8192" />
+                                </details>
+                            </div>
+
                             <div class="field-group" id="providerApiKeyGroup">
                                 <label class="field-label" for="providerApiKey">API key</label>
                                 <input

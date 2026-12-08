@@ -17,7 +17,7 @@ entity: ../../../extension/popup/popup.js
 
 The side panel is for working; the popup is for configuring: connection port, security (Ask
 before act), AI provider, feature flags, logs, update check. It loads `feature-flags.js` directly
-so it writes the same normalized key the SW reads (`extension/popup/popup.html:1102-1103`).
+so it writes the same normalized key the SW reads (`extension/popup/popup.html:1121-1122`).
 
 ## Shape
 
@@ -25,6 +25,9 @@ so it writes the same normalized key the SW reads (`extension/popup/popup.html:1
   `extension/popup/popup.html:39-44`. The old Scripts tab is gone (`AUTOMATION.md` lists what
   replaced it).
 - Controller `extension/popup/popup.js` (~4k lines); header names the six tabs (`:1-6`).
+- Config tab, provider section: Effort select and Advanced (temperature, max reply tokens,
+  Ollama context window) write storage key `aiProviderTuning` on change, apart from the
+  provider's save and connection test (`initProviderTuning`, end of `extension/popup/popup.js`).
 - Toolbar icon opens the side panel, not the popup (`default_title` "open chat side panel" in
   manifest `action`; `setPanelBehavior`).
 

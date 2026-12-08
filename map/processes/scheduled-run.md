@@ -28,10 +28,10 @@ scheduled script needs an IDE-started bridge and is skipped otherwise.
 1. `onAlarm` → `fire(id, "schedule")` (`extension/background/scheduler.js:290-295`); start-up
    `reconcile` re-arms and fires missed runs once (`:297`).
 2. Wiring `makeScheduler({...runWorkflow: _scheduledWorkflowRun...})`
-   (`extension/background/service-worker.js:7140-7146`).
-3. Workflow: `_scheduledWorkflowRun` (`:7045`) → `runWorkflow`; tab closed after unless `keepTab`.
-4. Script: `_scheduledScriptRun` (`:7092`) → `RUN_SCRIPT` → `_handleRunScript`
-   (`server/index.js:4794`) → `_runSavedScriptUnattended` → `RUN_SCRIPT_RESULT`.
+   (`extension/background/service-worker.js:7155-7161`).
+3. Workflow: `_scheduledWorkflowRun` (`:7060`) → `runWorkflow`; tab closed after unless `keepTab`.
+4. Script: `_scheduledScriptRun` (`:7107`) → `RUN_SCRIPT` → `_handleRunScript`
+   (`server/index.js:4849`) → `_runSavedScriptUnattended` → `RUN_SCRIPT_RESULT`.
 
 ## If you change this
 

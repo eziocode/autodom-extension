@@ -141,7 +141,7 @@ export const AREAS = [
     "workflow_run_many", "workflow_export", "workflow_delete", "workflow_from_recording", "run_list", "run_get", "run_cancel",
     "run_undo", "schedule_create", "schedule_list", "schedule_update", "schedule_delete", "start_recording", "stop_recording",
     "get_recording"]],
-  ["audit", ["audit_query", "autodom_diagnostics", "get_session_summary"]],
+  ["audit", ["audit_query", "autodom_diagnostics", "get_session_summary", "site_notes"]],
 ];
 
 const AREA_OF = new Map(AREAS.flatMap(([area, names]) => names.map((n) => [n, area])));

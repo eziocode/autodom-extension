@@ -21,12 +21,25 @@ test("listing rule: unset, 1, true and hybrid list; 0/off hide; only is only; ty
 });
 
 test("tools/list: Code Mode is listed by default, with the instructions that point at it", async (t) => {
-  const bridge = await startBridge(noExtension);
+  const bridge = await startBridge(noExtension, { AUTODOM_TOOLS: "full" });
   t.after(() => bridge.stop());
   const names = await bridge.tools();
   for (const n of CODE_MODE_TOOLS) assert.ok(names.includes(n), `${n} is listed`);
   assert.ok(names.includes("click") && names.includes("navigate"), "the other tools are still listed");
   assert.match(bridge.instructions, /run_code/);
+});
+
+test("tools/list: the lean default keeps run_code and code_api, which reach the script_* tools", async (t) => {
+  const bridge = await startBridge(noExtension);
+  t.after(() => bridge.stop());
+  const names = await bridge.tools();
+  assert.ok(names.includes("run_code") && names.includes("code_api") && names.includes("click"));
+  assert.ok(!names.includes("script_save"), "saved-script tools are reached through use_tool or a script");
+  assert.match(bridge.instructions, /run_code/);
+  const off = await startBridge(noExtension, { AUTODOM_CODE_MODE: "0" });
+  t.after(() => off.stop());
+  const offNames = await off.tools();
+  assert.ok(!offNames.includes("run_code") && offNames.includes("use_tool"), "without Code Mode use_tool still reaches the rest");
 });
 
 test("tools/list: AUTODOM_CODE_MODE=0 hides Code Mode but it stays callable", async (t) => {

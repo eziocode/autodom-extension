@@ -4,6 +4,83 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## 8.4.0
+
+### Changed
+- **The default tool list is lean: 22 tools, about 20 KB instead of about
+  100 KB (roughly 5.7k tokens instead of 27k).** Every client now starts with
+  the tools that drive a page plus three that reach the rest: the new
+  `use_tool` (lists the other tools, returns one tool's parameters, calls it
+  with the same arguments, approvals and output shaping as a direct call),
+  `code_api` and `run_code`. Every tool is still callable by name.
+  **To get the previous list back set `AUTODOM_TOOLS=full`.**
+  `AUTODOM_LISTING_BUDGET` still sets a length by hand (minimum now 22).
+- **A failed tool call sets `isError`** in the MCP result, as well as
+  `{"error": ...}` in its text. A call held for confirmation is not an error.
+  Timeouts carry a `hint`; a sensitive-action hold names `confirm_action`.
+- Listed schemas no longer carry the safe-integer `maximum` zod adds to
+  integers.
+- **Actions wait briefly for their target.** `click`, `type_text`, `press_key`,
+  `select_option`, `fill_form` and synthetic `hover` retry a selector or text target that
+  is not on the page yet for about 1 s, so
+  content that renders a moment after the previous action no longer needs a
+  `wait_for_element` call first. A miss now carries a `hint` and `waited_ms`.
+- **`snapshot` on an action is one extension round trip.** The interactive
+  snapshot is taken inside the action's own call. Diff baselines are kept per
+  tab, so two tabs on the same URL no longer diff against each other.
+- **Fewer page injections per action.** The `page_changes` observer is armed in
+  the action's own injection and the settle probe collects in the same call
+  (a quiet click: two injections, was five). The action cursor is drawn in the
+  background. Measured wall-clock time is unchanged: the 50 ms quiet window is
+  the floor (`docs/action-bench.json`).
+- A page loaded in AutoDOM's own tab group gets the page library straight away.
+
+### Fixed
+- **`hover` on a tab that is not the visible one no longer stalls until the
+  30 s deadline.** Each pointer command is bounded at 2 s, the page is told it
+  has focus for the move, and a move Chrome holds back falls back to synthetic
+  events (`warnings: ["trusted_input_stalled"]`); `trusted:true` gets a
+  `HOVER_STUCK` error that says why.
+
+### Added
+- **Effort and sampling controls for the built-in chat model.** The popup's
+  provider settings gain Effort (Default / Low / High) and, under Advanced,
+  temperature, max reply tokens and the Ollama context window. Low is a preset
+  for small or local models: temperature 0.2, 2,048 reply tokens, a 4,096-token
+  Ollama context and half the chat history. Default sends exactly what was
+  sent before. Per provider: OpenAI-compatible models get `temperature`;
+  OpenAI reasoning models (o-series, gpt-5) get `reasoning_effort` and
+  `max_completion_tokens` instead, which also fixes them rejecting
+  `max_tokens`; Claude models get `output_config.effort` and are never sent a
+  temperature (current ones reject it); Ollama gets `options.temperature`,
+  `num_ctx` and `num_predict`. A model that rejects one of these by name is
+  retried once without it. For providers the bridge calls itself:
+  `AUTODOM_PROVIDER_EFFORT`, `AUTODOM_PROVIDER_TEMPERATURE`,
+  `AUTODOM_PROVIDER_MAX_TOKENS`, `AUTODOM_OLLAMA_NUM_CTX`.
+- **Site memory.** AutoDOM learns from its own calls, per site and on this
+  machine only: a target that was not found and the one that worked right
+  after become a fix, and the next failure of that call on that site carries
+  it as one `site_notes` line (at most 200 characters). The new `site_notes`
+  tool reads what is kept, writes a note for next time (shown on the first
+  `navigate` to the site in a later session) or forgets the site. Kept under
+  `~/.autodom/sites/`: origin, selectors and labels; never typed text, values,
+  page content or anything from a private window. No model is called.
+  `AUTODOM_SITE_MEMORY=off` turns it off. See SECURITY.md.
+- **A guide for the calling agent**, short and read on demand: the working
+  loop, choosing elements, waiting, what to do when a call fails, the tools
+  beyond the lean list, and scripts. Served as MCP resources
+  (`autodom://guide`, `autodom://guide/<topic>`), as the `autodom_task` prompt,
+  and through `code_api {guide:"<topic>"}` for clients that read neither. The
+  server instructions point at it. `skills/autodom/SKILL.md` ships the same
+  text as a skill, generated from `server/guide.js`
+  (`node scripts/build-skill.mjs`). INSTALL.md gains Codex CLI and Claude Code
+  setup.
+- `scripts/action-bench.mjs`: wall-clock cost of action tools in a real
+  browser. `autodom_diagnostics` now counts time spent settling and waiting on
+  the step barrier.
+
+---
+
 ## 8.3.4
 
 ### Fixed

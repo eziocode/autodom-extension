@@ -120,7 +120,11 @@ test("the page says how long the cursor glides, and the worker remembers when it
   const sw = await ready();
   const glides = [300, 0, undefined];
   sw.chrome.scripting.executeScript = async () => [{ result: glides.shift() }];
-  const draw = () => sw.run(`_consumeActionPointer(1, { frameId: 0, result: { _autodomPointer: { x: 5, y: 6, action: "click" } } })`);
+  // The cursor is drawn in the background; give the draw a moment to report.
+  const draw = async () => {
+    await sw.run(`_consumeActionPointer(1, { frameId: 0, result: { _autodomPointer: { x: 5, y: 6, action: "click" } } })`);
+    await new Promise((r) => setTimeout(r, 10));
+  };
   const before = Date.now();
   await draw();
   const lands = sw.run("_cursorSettleAt.get(1)");

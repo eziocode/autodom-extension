@@ -43,6 +43,7 @@ import { runInSandbox, StopRun } from "./sandbox.js";
 export const CODE_MODE_EXCLUDED = new Set([
   "run_code",
   "code_api",
+  "use_tool",
   "batch_actions",
   "confirm_action",
   "cancel_action",

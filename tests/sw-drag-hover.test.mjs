@@ -408,6 +408,38 @@ test("hover: with a debugger session attached it moves a real pointer onto the e
   assert.equal(sw.calls.some((c) => c.name === "_pageWfRunAction"), false, "no synthetic events");
 });
 
+test("hover: on a hidden tab the page is told it has focus, and the emulation is switched off after", async () => {
+  const sw = await ready({ scripts: hoverScripts(), tab: { active: false } });
+  sw.run("_debuggerAttached.add(1)");
+  const { result } = await sw.tool("hover", { selector: "#menu-btn", ...HOVER });
+  assert.equal(result.trusted, true, JSON.stringify(result));
+  const focus = sw.cdp.filter((c) => c.method === "Emulation.setFocusEmulationEnabled").map((c) => c.params.enabled);
+  assert.deepEqual(focus, [true, false]);
+});
+
+test("hover: a move Chrome holds back on a hidden tab falls back to synthetic events, and stays synthetic", async () => {
+  const sw = await ready({
+    scripts: hoverScripts(),
+    tab: { active: false },
+    cdp: { "Input.dispatchMouseEvent": () => new Promise(() => {}) },
+  });
+  sw.run("_debuggerAttached.add(1)");
+  const t0 = Date.now();
+  let { result } = await sw.tool("hover", { selector: "#menu-btn", ...HOVER });
+  assert.ok(Date.now() - t0 < 3000, `bounded (${Date.now() - t0}ms), not the 30 s bridge deadline`);
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.deepEqual(result.warnings, ["trusted_input_stalled"]);
+  assert.ok(sw.calls.some((c) => c.name === "_pageWfRunAction" || c.name === "_pageWfObserveAct"), "synthetic events sent");
+  // The next hover on the same hidden tab does not try the real pointer again.
+  sw.cdp.length = 0;
+  ({ result } = await sw.tool("hover", { selector: "#menu-btn", ...HOVER }));
+  assert.equal(result.success, true);
+  assert.equal(mouse(sw).length, 0);
+  // Asked for a real pointer, it says why it cannot have one.
+  ({ result } = await sw.tool("hover", { selector: "#menu-btn", trusted: true, ...HOVER }));
+  assert.match(result.error, /^HOVER_STUCK/);
+});
+
 test("hover: trusted:true forces the real pointer, trusted:false forces synthetic", async () => {
   const sw = await ready({ scripts: hoverScripts() });
   let { result } = await sw.tool("hover", { selector: "#a", trusted: true, ...HOVER });

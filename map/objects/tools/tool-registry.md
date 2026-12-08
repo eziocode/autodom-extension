@@ -20,23 +20,33 @@ parameters, execute})` in `server/index.js`, then registered on the SDK `McpServ
 Tools are declared once as plain objects (zod `parameters` + `execute`) so the same list feeds
 the MCP server, Code Mode's `autodom.*` API and per-client listing. `server` is a tiny shim, not
 the SDK, so building an SDK server per HTTP request stays side-effect-free. Clients cap tool
-lists (Cursor ~40, Copilot 128, Windsurf 100), so `tools/list` is planned per client with the
-most-used tools first.
+lists (Cursor ~40, Copilot 128, Windsurf 100), and every model pays for the list in tokens, so `tools/list` is
+lean by default and planned per client when the whole list is asked for.
 
 ## Shape
 
-- `toolDefinitions` + shim `server.addTool`: `server/index.js:8275-8286`; 133 `server.addTool(`
-  sites at 97d8275.
+- `toolDefinitions` + shim `server.addTool`: `server/index.js:8330-8341`; 135 `server.addTool(`
+  sites.
 - `createAutoDomMcpServer`: per tool `registerTool` with lenient input schema; handler runs in
   `mcpRequestContext`, resumes approvals, calls `execute`, then `finalizeResult` (ATK) and
-  `normalizeMcpToolResult`: `server/index.js:8530-8581`.
-- `tools/list` overridden to `toolListFor(clientInfo)` after registration: `:8608-8610`.
-- Listing: `listingFor` / `toolListFor` (`:8467-8501`); `_listedToolDefinitions` hides Playwright
-  aliases unless `AUTODOM_PLAYWRIGHT_COMPAT=1` and applies `AUTODOM_CODE_MODE` (`:8423-8431`).
-- Per-client plan: `server/client-profile.js` — `CORE_ORDER` (`:32`), `CLIENT_PROFILES` (`:102`),
-  `detectClient` (`:127`), `planListing` (`:161`); env `AUTODOM_LISTING_BUDGET`,
-  `AUTODOM_CLIENT_PROFILE=off`, `AUTODOM_CLIENT`.
-- Server instructions text sent at `initialize`: `_serverInstructions`, `server/index.js:8433`.
+  `normalizeMcpToolResult`: `server/index.js:8611-8662`.
+- `tools/list` overridden to `toolListFor(clientInfo)` after registration: `:8708-8710`.
+- Listing: `listingFor` / `toolListFor` (`:8548-8582`); `_listedToolDefinitions` hides Playwright
+  aliases unless `AUTODOM_PLAYWRIGHT_COMPAT=1` and applies `AUTODOM_CODE_MODE` (`:8494-8502`).
+- Listing plan: `server/client-profile.js` — `CORE_ORDER` (`:37`), `LEAN_BUDGET` (`:101`),
+  `resolveBudget` (`:159`), `CLIENT_PROFILES` (`:120`), `detectClient` (`:145`), `planListing`
+  (`:182`). Default is the lean list: the first `LEAN_BUDGET` (22) names of `CORE_ORDER`, for
+  every client. `AUTODOM_TOOLS=full` lists everything, cut per client as before. Env, in order of
+  precedence: `AUTODOM_LISTING_BUDGET`, `AUTODOM_CLIENT_PROFILE=off`, `AUTODOM_TOOLS`,
+  the client's own budget; `AUTODOM_CLIENT` names the client.
+- `use_tool` (`server/index.js:10104`): lists, describes and calls any tool the list leaves out,
+  through that tool's own `execute` in the same request context, so holds and audit name the
+  inner tool. `normalizeMcpToolResult` sets `isError` on a failed result.
+- Server instructions text sent at `initialize`: `_serverInstructions`, `server/index.js:8504`.
+- Agent guide: topics in `server/guide.js`, served as resources `autodom://guide[/<topic>]`
+  (`server/index.js:8665`), the `autodom_task` prompt (`:8673`) and `code_api {guide}` (`:10058`).
+  `skills/autodom/SKILL.md` is generated from it by `scripts/build-skill.mjs`;
+  `tests/guide.test.mjs` fails when the file is stale or a topic names a tool that does not exist.
 
 ## Connected to
 
@@ -53,18 +63,23 @@ most-used tools first.
 
 - **Hits — adding a tool, the checklist (forget one → what happens):**
   1. `server.addTool({...})` in `server/index.js` → not offered at all.
-  2. `TOOL_TIERS` entry (`server/index.js:1009`) → defaults to `write`; CI test "every registered
+  2. `TOOL_TIERS` entry (`server/index.js:1058`) → defaults to `write`; CI test "every registered
      tool has an explicit safety tier" fails (`tests/tool-contract.test.mjs:56`).
   3. ActionGate set `SAFE_READ` / `DEBUG_READ` / `DESTRUCTIVE`
      (`extension/background/action-gate.js:46` onward) → defaults to `mutating`, so users get
      asked before a read.
-  4. `TOOL_HANDLERS` entry if it calls the extension (`extension/background/service-worker.js:6750`)
-     → every call returns `Unknown tool: <name>` (`extension/background/service-worker.js:7342`).
-  5. `CORE_ORDER` (`server/client-profile.js:32`), optional → cut from capped clients' lists
-     (Cursor ~40); a name there that is not a real tool fails `tests/client-compat.test.mjs`.
+  4. `TOOL_HANDLERS` entry if it calls the extension (`extension/background/service-worker.js:6765`)
+     → every call returns `Unknown tool: <name>` (`extension/background/service-worker.js:7362`).
+  5. `CORE_ORDER` (`server/client-profile.js:37`), optional → listed last under
+     `AUTODOM_TOOLS=full` and cut from capped clients' lists (Cursor ~40). A tool is in the
+     default (lean) list only if it sits in the first `LEAN_BUDGET` names; everything else is
+     reached through `use_tool`, which needs no registration. a name there that is not a real tool fails `tests/client-compat.test.mjs`.
   6. `CODE_MODE_EXCLUDED` (`server/codemode/index.js:43`) if it is a meta tool → callable from
      `run_code` scripts.
   7. Agent catalog (`extension/background/agent-tools.js:29`), optional → chat AI cannot use it.
+  8. `AREAS` (`server/codemode/result-types.js:122`) unless the tool is in `CODE_MODE_EXCLUDED` →
+     it lands in "other" and `server/test/test-codemode-e2e.cjs` fails (not part of
+     `node --test tests/*.test.mjs`).
 - **Hits — renaming a tool:** saved Code Mode scripts (`autodom.<tool>`) and `CORE_ORDER`;
   workflows store their own step actions, not tool names (no `step.tool` in `workflow-engine.js`).
 - **Does not hit:** extension storage; bridge election.
@@ -80,4 +95,4 @@ most-used tools first.
 
 ## See
 
-- Source: `server/index.js:8530`
+- Source: `server/index.js:8611`

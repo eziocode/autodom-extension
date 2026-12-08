@@ -4072,3 +4072,36 @@ function initSecurityTab() {
 
   loadState();
 }
+
+// ─── Provider tuning (effort, temperature, tokens) ───────────
+// Kept under one storage key the service worker watches (aiProviderTuning),
+// apart from the provider's credentials and its connection test: changing how
+// hard the model works needs no re-activation.
+(function initProviderTuning() {
+  const el = (id) => document.getElementById(id);
+  const fields = { effort: el("providerEffort"), temperature: el("providerTemperature"), maxTokens: el("providerMaxTokens"), numCtx: el("providerNumCtx") };
+  if (!fields.effort) return;
+  const num = (input) => {
+    const raw = input && input.value !== "" ? Number(input.value) : null;
+    return raw !== null && Number.isFinite(raw) ? raw : null;
+  };
+  const save = () => {
+    const tuning = { effort: fields.effort.value || "default", temperature: num(fields.temperature), maxTokens: num(fields.maxTokens), numCtx: num(fields.numCtx) };
+    try {
+      chrome.storage.local.set({ aiProviderTuning: tuning });
+    } catch (_) {}
+  };
+  try {
+    chrome.storage.local.get(["aiProviderTuning"], (stored) => {
+      const t = (stored && stored.aiProviderTuning) || {};
+      fields.effort.value = t.effort === "low" || t.effort === "high" ? t.effort : "default";
+      for (const key of ["temperature", "maxTokens", "numCtx"]) {
+        if (fields[key] && t[key] !== null && t[key] !== undefined) fields[key].value = String(t[key]);
+      }
+      if (el("providerTuningAdvanced") && ["temperature", "maxTokens", "numCtx"].some((k) => t[k] !== null && t[k] !== undefined)) {
+        el("providerTuningAdvanced").open = true;
+      }
+    });
+  } catch (_) {}
+  for (const input of Object.values(fields)) if (input) input.addEventListener("change", save);
+})();

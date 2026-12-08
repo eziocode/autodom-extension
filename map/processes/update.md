@@ -25,15 +25,15 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
 ## Steps
 
 1. Alarm `autodom-periodic-update-check` every 30 min
-   (`extension/background/service-worker.js:225-228`, created `:14658`).
-2. `_runExtensionUpdateCheckNow` (`:14473`) → `_requestPublishedUpdateManifest` fetches
-   `update_url` (`:14127-14129`).
-3. Newer → `requestUpdateCheck` (`:13857-13867`) / `onUpdateAvailable` sets pending (`:14694`);
-   unpacked → `_maybeAutoSelfUpdateViaBridge` (`:14248`, deferred while an agent run is active).
-4. Server: `SELF_UPDATE` → `_handleSelfUpdate` (`server/index.js:4402`) →
-   `_runSelfUpdateInBackground` (`:4426`) using `server/update-utils.js`
+   (`extension/background/service-worker.js:225-228`, created `:14824`).
+2. `_runExtensionUpdateCheckNow` (`:14639`) → `_requestPublishedUpdateManifest` fetches
+   `update_url` (`:14293-14295`).
+3. Newer → `requestUpdateCheck` (`:14023-14033`) / `onUpdateAvailable` sets pending (`:14860`);
+   unpacked → `_maybeAutoSelfUpdateViaBridge` (`:14414`, deferred while an agent run is active).
+4. Server: `SELF_UPDATE` → `_handleSelfUpdate` (`server/index.js:4457`) →
+   `_runSelfUpdateInBackground` (`:4481`) using `server/update-utils.js`
    (`validateUpdateMetadata`, `downloadVerifiedArchive`, `atomicReplaceDirectories`).
-5. New server code on disk → `maybeRestartForUpdate` (`server/index.js:1967`) → relay restart.
+5. New server code on disk → `maybeRestartForUpdate` (`server/index.js:2022`) → relay restart.
 6. Manual unpacked path: `update.sh` → `scripts/update-unpacked.mjs`.
 
 ## If you change this
@@ -52,4 +52,4 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
 ## See
 
 - Objects: [update-manifest](../objects/bridge/update-manifest.md), [self-restart](../objects/bridge/self-restart.md)
-- Source: `extension/background/service-worker.js:14473`
+- Source: `extension/background/service-worker.js:14639`

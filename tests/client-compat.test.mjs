@@ -12,8 +12,13 @@
 // The pieces are unit tested in tool-args.test.mjs and client-profile.test.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { startBridge } from "./helpers/fake-bridge.mjs";
-import { CORE_ORDER, MIN_BUDGET } from "../server/client-profile.js";
+import { startBridge as startLeanBridge } from "./helpers/fake-bridge.mjs";
+import { CORE_ORDER, LEAN_BUDGET, MIN_BUDGET } from "../server/client-profile.js";
+
+// Most of this file is about the whole list and how it is cut per client,
+// which is what AUTODOM_TOOLS=full gives. The default (lean) list has its own
+// section at the end and uses startLeanBridge.
+const startBridge = (onToolCall, env = {}, opts) => startLeanBridge(onToolCall, { AUTODOM_TOOLS: "full", ...env }, opts);
 
 const ok = (msg) => ({ success: true, tool: msg.tool, echoed: msg.params });
 // Real clients send a name and a version (the protocol requires both).
@@ -32,9 +37,9 @@ const text = (r) => r?.content?.find((c) => c.type === "text")?.text ?? "";
 test("a client with no known limit gets every tool, the useful ones first", async () => {
   for (const name of ["claude-code", "codex-mcp-client", "my-custom-agent"]) {
     const { tools } = await ask({ name, version: "1" });
-    assert.equal(tools.length, 136, name);
+    assert.equal(tools.length, 138, name);
     assert.deepEqual(tools.slice(0, MIN_BUDGET).map((t) => t.name), CORE_ORDER.slice(0, MIN_BUDGET), name);
-    assert.ok(tools.findIndex((t) => t.name === "drag_and_drop") < 12, `${name}: drag_and_drop is near the top`);
+    assert.ok(tools.findIndex((t) => t.name === "drag_and_drop") < 24, `${name}: drag_and_drop is near the top`);
   }
 });
 
@@ -46,7 +51,7 @@ test("Cursor gets a list that fits its limit, with what reaches the rest in it",
     assert.ok(names.includes(need), need);
   }
   const run = tools.find((t) => t.name === "run_code");
-  assert.match(run.description, /106 more tools are not listed/);
+  assert.match(run.description, /108 more tools are not listed/);
   assert.match(tools.find((t) => t.name === "code_api").description, /code_api returns every tool/);
   assert.doesNotMatch(tools.find((t) => t.name === "click").description, /not listed/, "only the two tools that reach the rest say so");
 });
@@ -58,8 +63,8 @@ test("VS Code's Copilot gets a list under its 128-tool limit", async () => {
 });
 
 test("the cut can be lifted, moved, or turned off by hand", async () => {
-  assert.equal((await ask({ name: "cursor-vscode" }, { AUTODOM_LISTING_BUDGET: "full" })).tools.length, 136);
-  assert.equal((await ask({ name: "cursor-vscode" }, { AUTODOM_CLIENT_PROFILE: "off" })).tools.length, 136);
+  assert.equal((await ask({ name: "cursor-vscode" }, { AUTODOM_LISTING_BUDGET: "full" })).tools.length, 138);
+  assert.equal((await ask({ name: "cursor-vscode" }, { AUTODOM_CLIENT_PROFILE: "off" })).tools.length, 138);
   assert.equal((await ask({ name: "my-local-model-chat" }, { AUTODOM_LISTING_BUDGET: "40" })).tools.length, 40, "a small model asks for a short list");
   assert.equal((await ask({ name: "something-else" }, { AUTODOM_CLIENT: "cursor" })).tools.length, 30, "a client that does not say who it is can be told");
 });
@@ -242,7 +247,7 @@ test("autodom_diagnostics names the client and what it was shown", async () => {
     assert.equal(report.mcpClient.client.name, "cursor-vscode");
     assert.equal(report.mcpClient.client.version, "0.9");
     assert.equal(report.mcpClient.listing.listed, 30);
-    assert.equal(report.mcpClient.listing.total, 136);
+    assert.equal(report.mcpClient.listing.total, 138);
     assert.match(report.mcpClient.listing.reason, /Cursor/);
     assert.ok(report.mcpClient.listing.approxTokens < 12000);
   } finally {
@@ -288,9 +293,39 @@ test("a limit the client has and the list does not respect is a warning, not sil
   try {
     await bridge.listTools();
     const report = await bridge.call("autodom_diagnostics", {});
-    assert.equal(report.mcpClient.listing.listed, 136);
+    assert.equal(report.mcpClient.listing.listed, 138);
     assert.ok(report.mcpClient.warnings.some((w) => /128/.test(w)), report.mcpClient.warnings.join("|"));
   } finally {
     await bridge.stop();
   }
+});
+
+// ── the default: the lean list ──────────────────────────────────────────
+
+const askLean = async (clientInfo, env = {}) => {
+  const bridge = await startLeanBridge(ok, env, { clientInfo: { version: "1", ...clientInfo } });
+  try {
+    return { tools: await bridge.listTools() };
+  } finally {
+    await bridge.stop();
+  }
+};
+
+test("by default every client gets the lean list: enough to drive a page, and what reaches the rest", async () => {
+  for (const name of ["claude-code", "codex-mcp-client", "my-local-model", "cursor-vscode", "Visual Studio Code"]) {
+    const { tools } = await askLean({ name });
+    assert.deepEqual(tools.map((t) => t.name), CORE_ORDER.slice(0, LEAN_BUDGET), name);
+  }
+  const { tools } = await askLean({ name: "my-local-model" });
+  const chars = JSON.stringify(tools).length;
+  assert.ok(chars < 21000, `the lean list is ${chars} characters (the whole list is about 100k)`);
+  for (const reach of ["use_tool", "run_code", "code_api"]) {
+    assert.match(tools.find((t) => t.name === reach).description, /116 more tools are not listed: use_tool lists and calls them/, reach);
+  }
+});
+
+test("AUTODOM_TOOLS=full lists everything; a number still sets the cut by hand", async () => {
+  assert.equal((await askLean({ name: "codex-mcp-client" }, { AUTODOM_TOOLS: "full" })).tools.length, 138);
+  assert.equal((await askLean({ name: "codex-mcp-client" }, { AUTODOM_LISTING_BUDGET: "40" })).tools.length, 40);
+  assert.equal((await askLean({ name: "codex-mcp-client" }, { AUTODOM_LISTING_BUDGET: "full" })).tools.length, 138);
 });

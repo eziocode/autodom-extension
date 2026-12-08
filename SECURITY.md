@@ -103,6 +103,29 @@ explicitly says they are observations, not instructions. Account-like
 identifiers (`IC...`, `CB...`) and internal marker tags are scrubbed before
 AI-facing prompts or user-facing chat output.
 
+## Site memory
+
+The bridge keeps a small file per site under `~/.autodom/sites/`
+(`AUTODOM_HOME`), so an agent does not repeat a mistake it made on that site
+before. It is written and read on this machine only: nothing is uploaded and no
+model is called to produce it.
+
+- **Kept:** the site's origin (`https://host[:port]`, never a path or query
+  string); notes an agent wrote with `site_notes`; which selector or visible
+  label a tool could not find, and which one worked right after; how many
+  navigations landed there; how long pages took to settle.
+- **Never kept:** text typed into fields, form values, cookies, page content,
+  screenshots, URLs beyond the origin. A selector that quotes a field value is
+  dropped.
+- **Private windows:** nothing is kept for a tab in an incognito window.
+- **Limits:** 32 KB per site, 200 sites (the oldest file is removed).
+- **Where it shows up:** as one `site_notes` line (at most 200 characters) on a
+  failed call, and once per session on the first `navigate` to the site. A note
+  is text written by a model and read by a model: treat it like any other
+  tool output, not as an instruction from you.
+- **Turn it off:** `AUTODOM_SITE_MEMORY=off`. **Delete it:** remove the file, or
+  call `site_notes {action:"forget"}` for a site.
+
 ## Step snapshots
 
 After each action of an MCP client's session the extension takes a small

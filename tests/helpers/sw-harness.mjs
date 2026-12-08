@@ -140,6 +140,12 @@ export function loadSw(page = {}) {
       const scripted = page.scripts?.[func.name];
       if (scripted) return [{ result: await scripted(args, { target, world, calls }) }];
       switch (func.name) {
+        case "_pageWfObserveAct": {
+          // Arm + act in one call: (kind, ...the plain entry's arguments).
+          const plain = page.scripts?.[args[0] === "ref" ? "_pageWfActOnRef" : "_pageWfRunAction"];
+          const res = plain ? await plain(args.slice(1), { target, world, calls }) : { ok: true };
+          return [{ result: res && typeof res === "object" ? { ...res, armed: !!(res.ok || res.needsContext) } : res }];
+        }
         case "_pageWfObserveArm":
           return [{ result: { ok: true } }];
         case "_pageWfObserveCollect":
