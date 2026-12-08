@@ -4,7 +4,7 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
-## Unreleased
+## 8.4.0
 
 ### Changed
 - **The default tool list is lean: 22 tools, about 20 KB instead of about
