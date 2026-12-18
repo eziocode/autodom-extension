@@ -3201,15 +3201,34 @@ const DOT_CARD_CLASS = {
   red: "error",
 };
 
+// A failed GET_STATUS (the worker waking up, a busy moment) keeps the last
+// good status on screen; only this many failures in a row show the failure.
+const STATUS_FAILS_BEFORE_SHOWN = 3;
+let _statusFailures = 0;
+let _statusInFlight = null;
+
 // Asks the service worker for the current status and re-renders. Used for
-// the first paint, after a switch, and by the 2 s poll.
-async function refreshStatus() {
+// the first paint, after a switch, and by the 2 s poll. A request already in
+// flight is shared instead of starting another.
+function refreshStatus() {
+  if (!_statusInFlight) {
+    _statusInFlight = _fetchStatus().finally(() => {
+      _statusInFlight = null;
+    });
+  }
+  return _statusInFlight;
+}
+
+async function _fetchStatus() {
   const response = await sendRuntimeMessage({ type: "GET_STATUS" });
   const wasConnected = isConnected;
   if (response && !response.error) {
+    _statusFailures = 0;
     isConnected = !!response.connected;
     linkStatus = { link: response.link, browsers: response.browsers };
   } else {
+    _statusFailures += 1;
+    if (_statusFailures < STATUS_FAILS_BEFORE_SHOWN) return response;
     isConnected = false;
     linkStatus = {};
   }

@@ -227,16 +227,23 @@ function _browserName() {
 }
 
 let _hasNormalWindow = false;
+let _hasWindowSeq = 0;
+// Re-reads whether a normal window exists; true when it changed. A lookup
+// that fails assumes a window (never report "closed" on an error), and a
+// refresh that a newer one overtook changes nothing.
 async function _refreshHasWindow() {
+  const mine = ++_hasWindowSeq;
+  let next;
   try {
     const wins = await chrome.windows.getAll({ windowTypes: ["normal"] });
-    const next = Array.isArray(wins) && wins.length > 0;
-    const changed = next !== _hasNormalWindow;
-    _hasNormalWindow = next;
-    return changed;
+    next = Array.isArray(wins) && wins.length > 0;
   } catch (_) {
-    return false;
+    next = true;
   }
+  if (mine !== _hasWindowSeq) return false;
+  const changed = next !== _hasNormalWindow;
+  _hasNormalWindow = next;
+  return changed;
 }
 // The first KEEPALIVE waits for this so it carries the real window state.
 const _windowStateKnown = _refreshHasWindow();
@@ -5005,9 +5012,11 @@ async function _onWsConn_BROWSER_STATE(message) {
   _linkBrowsers = browsers;
   _linkInUse = clients > 0;
   try {
-    chrome.storage.session?.set({
-      browserState: { you: message.you ?? null, state, activeLabel, browsers, clients },
-    });
+    chrome.storage.session
+      ?.set({
+        browserState: { you: message.you ?? null, state, activeLabel, browsers, clients },
+      })
+      ?.catch?.(() => {});
   } catch (_) {}
   broadcastStatus(isConnected);
 }
@@ -5101,6 +5110,10 @@ function connectWebSocket(port) {
     // bridge restart/blip on a port that works, not a bad port choice.
     let socketOpened = false;
     ws.onopen = () => {
+      // A relink after a drop shorter than the blip grace is not news: the
+      // popup never showed the drop, so it gets no "Connected" line either.
+      const blipRelink =
+        _everLinked && !_linkLostNoticeShown && Date.now() - _linkLostAt < LINK_BLIP_GRACE_MS;
       isConnected = true;
       _connectFailureStreak = 0;
       socketOpened = true;
@@ -5123,11 +5136,12 @@ function connectWebSocket(port) {
       bridgeInfo = null;
       // Send KEEPALIVE as soon as the browser id is known so the bridge
       // recognises us right away, instead of waiting 20 s for the first
-      // setInterval tick. Never before: a KEEPALIVE without an id links as
-      // "legacy", and two "legacy" browsers knock each other off.
+      // setInterval tick. It waits up to 2 s for the id: a KEEPALIVE without
+      // one links as "legacy" until a later KEEPALIVE carries the id.
       _sendFirstKeepalive(socket);
       stopInactivityTimer();
-      broadcastStatus(true, "Connected to MCP bridge server", "success");
+      if (blipRelink) broadcastStatus(true);
+      else broadcastStatus(true, "Connected to MCP bridge server", "success");
       _debugLog("[AutoDOM] WebSocket connected");
       // If a self-update was in progress when the bridge disconnected, the
       // result can never arrive on the old socket. Clear a stale downloading
@@ -5328,9 +5342,19 @@ function _keepaliveMsg() {
 }
 
 // First frames on a newly opened socket: KEEPALIVE (once the browser id and
-// window state are known), then BRIDGE_STATUS, then the keepalive timer.
+// window state are known), then BRIDGE_STATUS, then the keepalive timer. The
+// id gets at most FIRST_KEEPALIVE_ID_WAIT_MS; without it the bridge links us
+// as "legacy" and moves us to the real id on a later KEEPALIVE.
+const FIRST_KEEPALIVE_ID_WAIT_MS = 2000;
 function _sendFirstKeepalive(socket) {
-  void Promise.all([_autodomInstanceIdLoaded, _windowStateKnown]).then(() => {
+  let idTimer = null;
+  const idOrTimeout = Promise.race([
+    _autodomInstanceIdLoaded,
+    new Promise((resolve) => {
+      idTimer = setTimeout(resolve, FIRST_KEEPALIVE_ID_WAIT_MS);
+    }),
+  ]).finally(() => clearTimeout(idTimer));
+  void Promise.all([idOrTimeout, _windowStateKnown]).then(() => {
     if (ws !== socket || socket.readyState !== WebSocket.OPEN) return;
     try {
       socket.send(_keepaliveMsg());

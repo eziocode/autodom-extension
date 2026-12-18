@@ -64,7 +64,7 @@ function fakeClock() {
   return { globals, advance };
 }
 
-function linkEnv({ local = { autodomInstanceId: "inst-stored" }, holdInstanceId = false } = {}) {
+function linkEnv({ local = { autodomInstanceId: "inst-stored" }, holdInstanceId = false, windowsFail = false } = {}) {
   const clock = fakeClock();
   const sockets = [];
   class TestSocket {
@@ -103,7 +103,7 @@ function linkEnv({ local = { autodomInstanceId: "inst-stored" }, holdInstanceId 
   const runtimeMsgs = [];
   const tabMsgs = [];
   const native = [];
-  const win = { list: [{ id: 1, type: "normal" }] };
+  const win = { list: [{ id: 1, type: "normal" }], fail: windowsFail };
   let heldInstanceRead = null;
   const sw = loadSw({
     noSocket: true,
@@ -128,7 +128,10 @@ function linkEnv({ local = { autodomInstanceId: "inst-stored" }, holdInstanceId 
       Object.assign(chrome.windows, {
         onCreated: event(),
         onRemoved: event(),
-        getAll: async () => win.list.map((w) => ({ ...w })),
+        getAll: async () => {
+          if (win.fail) throw new Error("windows unavailable");
+          return win.list.map((w) => ({ ...w }));
+        },
       });
       chrome.alarms = autoStub();
       Object.assign(chrome.alarms, { onAlarm: event(), get: (_n, cb) => cb?.(undefined) });
@@ -249,6 +252,24 @@ test("the first keepalive waits for the browser id", async () => {
   assert.equal(s.sent[0].instanceId, "inst-stored");
 });
 
+test("the first keepalive goes without the id after 2 s", async () => {
+  const env = linkEnv({ holdInstanceId: true });
+  const s = await env.firstSocket();
+  s.open();
+  await env.clock.advance(1999);
+  assert.equal(s.sent.length, 0);
+  await env.clock.advance(1);
+  await until(() => s.sent.length, "a frame after 2 s");
+  assert.equal(s.sent[0].type, "KEEPALIVE");
+  assert.equal(s.sent[0].instanceId, undefined);
+});
+
+test("a window lookup that fails counts as a window", async () => {
+  const env = linkEnv({ windowsFail: true });
+  const s = await env.link();
+  assert.equal(s.sent[0].browser.hasWindow, true);
+});
+
 test("reports the last window closing", async () => {
   const env = linkEnv();
   const s = await env.link();
@@ -314,6 +335,21 @@ test("a short drop is silent", async () => {
   // A drop that outlasts the grace is shown.
   await env.clock.advance(5000);
   assert.ok(env.runtimeMsgs.some(disconnected));
+  await until(() => env.tabMsgs.some((m) => m.type === "HIDE_SESSION_BORDER"), "a HIDE_SESSION_BORDER tab message");
+});
+
+test("a relink after a short drop is not logged", async () => {
+  const env = linkEnv();
+  const s = await env.link();
+  env.runtimeMsgs.length = 0;
+  s.close(1006, "blip");
+  await env.clock.advance(2000);
+  const again = await until(() => env.sockets.slice(1).find((r) => r.readyState === 0), "a reconnect socket");
+  again.open();
+  await tick(10);
+  const logged = env.runtimeMsgs.filter((m) => m.type === "STATUS_UPDATE" && m.log === "Connected to MCP bridge server");
+  assert.equal(logged.length, 0, JSON.stringify(env.runtimeMsgs));
+  assert.equal((await env.message({ type: "GET_STATUS" })).connected, true);
 });
 
 test("stop and auto-connect switches do nothing", async () => {
