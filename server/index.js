@@ -1428,7 +1428,8 @@ const proxyPeers = new Map();
 //   - no workers AND no extension (browser closed/offline) for
 //     BROKER_ORPHAN_EXIT_MS (2 min)              → exit
 //   - no workers (every MCP client quit or went dormant) for
-//     INACTIVITY_TIMEOUT_MS (10 min) even with the extension connected → exit
+//     INACTIVITY_TIMEOUT_MS (10 min) and no browser linked → exit
+//     (a linked browser keeps the broker up; there is no idle timer here)
 // A worker's next tool call, or the extension's `ensure` request, starts a
 // fresh broker on demand, so exiting here only ever saves resources.
 const BROKER_ORPHAN_EXIT_MS =
@@ -1440,7 +1441,11 @@ if (BRIDGE_ONLY) {
   let _nothingSince = Date.now();
   const _brokerIdleCheck = () => {
     const now = Date.now();
+    // A linked browser counts like an attached worker: while one is linked the
+    // 10-minute no-workers rule never starts, so the extension never sees the
+    // bridge vanish under it. Only the orphan rule below ends the broker.
     if (proxyPeers.size > 0) _noWorkersSince = now;
+    if (extensionSockets.size > 0) _noWorkersSince = now;
     if (proxyPeers.size > 0 || extensionSockets.size > 0) _nothingSince = now;
     let why = null;
     if (now - _nothingSince >= BROKER_ORPHAN_EXIT_MS) {
@@ -4213,8 +4218,10 @@ function _linkExtensionSocket(socket, message) {
     } catch (_) {}
   }
   process.stderr.write(`[AutoDOM] Chrome extension connected (${instanceId})\n`);
-  // Start inactivity timer when the first browser links
-  if (firstBrowser) startInactivityTimer();
+  // Start inactivity timer when the first browser links. A broker never runs
+  // it: its lifetime is _brokerIdleCheck alone, so it sends no SESSION_TIMEOUT
+  // or INACTIVITY_WARNING and never shuts down for idleness while linked.
+  if (firstBrowser && !BRIDGE_ONLY) startInactivityTimer();
 
   const pushesBefore = _browserStatePushes;
   browsers.link(instanceId, { label, hasWindow });

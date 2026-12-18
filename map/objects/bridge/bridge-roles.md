@@ -36,14 +36,18 @@ never delays MCP `initialize`.
   `server/broker-spawn.js:92`, `:26`.
 - Worker dormancy: idle `AUTODOM_WORKER_IDLE_MS` (5 min) → `CLIENT_IDLE`, close link; next call
   reattaches: `server/index.js:2655-2683`.
-- Broker exit: no workers and no browser linked (`extensionSockets.size === 0`) for 2 min, or no
-  workers for 10 min: `_brokerIdleCheck`, `server/index.js:1432`.
+- Broker exit: only when no worker is attached and no browser is linked
+  (`extensionSockets.size === 0`) for `BROKER_ORPHAN_EXIT_MS` (2 min): `_brokerIdleCheck`,
+  `server/index.js:1442`. A linked browser counts like an attached worker, so the 10-minute
+  no-workers rule never fires while one is linked, and a broker never starts the inactivity timer
+  (no `SESSION_TIMEOUT` / `INACTIVITY_WARNING` from it). Legacy mode (`AUTODOM_BROKER=0`) keeps
+  that timer.
 - Linked browsers: `extensionSockets` (instanceId → socket, `server/index.js:954`) plus one
   `browsers` registry deciding the active one; a 1 s `browsers.tick()` interval; the chosen browser
   is remembered in `<AUTODOM_HOME>/active-browser.json`. `TOOL_CALL` and `TOOL_CANCEL` go to the
   browser the client is bound to (`sendToExtension`, see [tool-call](../../processes/tool-call.md));
   `CLIENT_GONE` goes to the client's bound browser only, then releases it (`notifyClientGone`,
-  `:1398`); `SESSION_TIMEOUT` and `INACTIVITY_WARNING` go to every linked browser
+  `:1398`); `SESSION_TIMEOUT` and `INACTIVITY_WARNING` (legacy mode only) go to every linked browser
   (`broadcastToExtensions`).
 - `SIGUSR2` re-runs the election (sent by the native host): `server/index.js:409-420`.
 
