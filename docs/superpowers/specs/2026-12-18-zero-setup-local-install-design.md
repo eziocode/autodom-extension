@@ -199,6 +199,8 @@ Each browser profile is one "browser" (the existing per-profile `instanceId`).
   - Every linked browser is told at once when the active one changes, so open popups update.
   - Requests that start inside an extension (chat panel, scheduled runs) are answered to that
     same extension, whichever is active.
+    Known limit: a chat request handed to the IDE's own agent acts in the browser that IDE
+    session is using, not necessarily the browser where the chat was typed.
 
 ### 7. Config page
 

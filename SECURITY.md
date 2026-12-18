@@ -72,6 +72,7 @@ with the feature that needs it.
 | `sidePanel`       | Opens the bundled side-panel UI. |
 | `downloads`       | Saves user-requested artifacts such as generated exports. |
 | `offscreen`       | Keeps MV3 service-worker state alive during active sessions. |
+| `nativeMessaging` | Required. Starts and repairs the local bridge through the `com.autodom.bridge` helper. |
 | `host_permissions: ["<all_urls>"]` | Tools must operate on any page the user opens. |
 
 ## Tools that execute arbitrary JavaScript

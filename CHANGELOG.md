@@ -16,6 +16,22 @@ All notable changes to AutoDOM are documented in this file.
   browser that tool calls go to; the other browser's popup follows by itself.
   The port field moved to **Advanced** at the bottom of the Config tab;
   changing it stores the port and reconnects.
+- **Several browsers share one bridge port, with one active.** A second
+  browser links on standby instead of being refused; the bridge no longer
+  sends `PORT_BUSY_OTHER_BROWSER`. Each agent client stays on the browser it
+  started in until its session is released or idle for 5 minutes
+  (`AUTODOM_BINDING_IDLE_MS`). When that browser closes, the client's next
+  call returns a `browser_closed` result once, then moves to the active
+  browser. After a bridge restart the remembered browser is waited for
+  briefly before another one becomes active.
+- **The bridge stays up while a browser is linked.** A broker with no agent
+  clients no longer times out while a browser holds a link to it.
+
+### Known limits
+- A chat request handed to the IDE's own agent acts in the browser that IDE
+  session is using, not necessarily the browser where the chat was typed.
+- An older extension linked as a second browser shows "Connected" while on
+  standby.
 
 ---
 

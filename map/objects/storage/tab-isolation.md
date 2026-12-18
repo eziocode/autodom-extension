@@ -36,12 +36,16 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
 
 - **owns:** the AutoDOM tab group, owned/adopted tab sets per client.
 - **joins:** [tool-lanes](../bridge/tool-lanes.md) (exclusive gate only without isolation);
-  [schedules](schedules.md) (runner tabs); [step-trail](step-trail.md) (`owned` capture).
+  [schedules](schedules.md) (runner tabs); [step-trail](step-trail.md) (`owned` capture);
+  [active-browser](../bridge/active-browser.md): `onRelease(clientId, reason)` now drives the
+  service worker's `SESSION_RELEASED` frame, which releases that client's binding in the bridge's
+  browser registry.
 - **looks-like-but-is-not:** user "takeover" (`_takeoverTabs`, user pauses the agent on a tab).
 
 ## If you change this
 
-- **Hits:** every tool's choice of target tab; `finish_session` cleanup; tests
+- **Hits:** every tool's choice of target tab; `finish_session` cleanup; when a client's session
+  ends, the bridge's binding of that client (through `onRelease` → `SESSION_RELEASED`); tests
   `tests/tab-isolation.test.mjs`, `server/test/test-isolation-lifecycle.cjs`.
 - **Does not hit:** permissions or tiers.
 
