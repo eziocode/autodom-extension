@@ -115,3 +115,12 @@ test("loadChosen and saveChosenTo", () => {
   writeFileSync(f, "{not json"); assert.equal(loadChosen(f), null);
   saveChosenTo(join(dir, "missing-dir", "x.json"), "B"); // must not throw
 });
+test("onChange fires when the active browser or the list changes", () => {
+  const { r, advance, changes } = make();
+  r.link("A", {}); assert.equal(changes(), 1);
+  r.link("B", {}); assert.equal(changes(), 2);
+  r.choose("B"); assert.equal(changes(), 3);
+  r.unlink("B"); assert.equal(changes(), 3);   // an unlinked browser stays listed, unchanged
+  advance(TAKEOVER_GRACE_MS); assert.equal(r.active(), "A");
+  assert.equal(changes(), 4);                  // takeover to A, B leaves the list
+});
