@@ -5110,12 +5110,12 @@ function connectWebSocket(port) {
     // bridge restart/blip on a port that works, not a bad port choice.
     let socketOpened = false;
     ws.onopen = () => {
+      isConnected = true;
+      _connectFailureStreak = 0;
       // A relink after a drop shorter than the blip grace is not news: the
       // popup never showed the drop, so it gets no "Connected" line either.
       const blipRelink =
         _everLinked && !_linkLostNoticeShown && Date.now() - _linkLostAt < LINK_BLIP_GRACE_MS;
-      isConnected = true;
-      _connectFailureStreak = 0;
       socketOpened = true;
       _noteLinkUp();
       _noteBridgeActivity();
