@@ -50,6 +50,10 @@ try {
   if (typeof importScripts === "function" && !globalThis.AutoDOMToolLanes) {
     importScripts("tool-lanes.js");
   }
+  // Picks the popup's status word from the link facts (pure).
+  if (typeof importScripts === "function" && !globalThis.AutoDOMLinkStatus) {
+    importScripts("link-status.js");
+  }
   if (typeof importScripts === "function" && !globalThis.AutoDOMScheduler) {
     importScripts("scheduler.js");
   }
@@ -68,8 +72,11 @@ let wsPort = 9876;
 let _requestedPort = 9876; // Port the user/startup explicitly asked for — never mutated by fallback logic
 let isConnected = false;
 let keepAliveInterval = null;
-let shouldRunMcp = false;
-let autoConnectEnabled = false;
+// The extension always links to the bridge by itself: there is no Connect
+// button and no auto-connect switch any more (SET_AUTO_CONNECT / STOP_MCP
+// answer but change nothing).
+let shouldRunMcp = true;
+let autoConnectEnabled = true;
 let lastConnectedPort = 9876;
 let autoConnectFallbackTried = false;
 let _sessionTimedOut = false; // Set when server or extension inactivity timeout fires
@@ -141,14 +148,127 @@ function _bridgeWatchdogTick() {
   _syncBridgeWatchdog();
   if (!shouldRunMcp || isConnected || _sessionTimedOut) return;
   if (ws && ws.readyState === WebSocket.CONNECTING) return;
+  const port = _requestedPort || getCurrentPort();
+  // An older bridge on this port refused us (PORT_BUSY_OTHER_BROWSER): honour
+  // the same back-off as startAutoConnect instead of re-knocking every tick.
+  if (_portBusyUntil.get(port) > Date.now()) return;
   _debugLog("[AutoDOM] Bridge watchdog: not connected — reconnecting");
-  connectWebSocket(_requestedPort || getCurrentPort());
+  connectWebSocket(port);
   void _syncOffscreenKeepalive("bridge_watchdog");
 }
 
 try {
   chrome.alarms?.onAlarm?.addListener((alarm) => {
     if (alarm && alarm.name === BRIDGE_WATCHDOG_ALARM) _bridgeWatchdogTick();
+  });
+} catch (_) {}
+
+// ─── Link status ─────────────────────────────────────────────
+// The facts behind the popup's one status word (AutoDOMLinkStatus.linkStatus
+// in link-status.js), plus what this browser tells the bridge about itself:
+// its name and whether it has a window (KEEPALIVE.browser, BROWSER_WINDOWS)
+// and the agent sessions it released (SESSION_RELEASED).
+const LINK_BLIP_GRACE_MS = globalThis.AutoDOMLinkStatus?.LINK_BLIP_GRACE_MS ?? 10000;
+let _everLinked = false; // linked at least once since the worker started
+let _linkLostAt = Date.now(); // worker start until the first link
+let _helperState = "unknown"; // native helper: "ok" | "missing" | "unknown"
+let _browserState = null; // { state, activeLabel } from the bridge's BROWSER_STATE
+let _linkBrowsers = []; // [{ label, state }] from BROWSER_STATE
+let _linkInUse = false; // BROWSER_STATE.clients > 0
+let _linkProblem = null; // explicit problem text (an older bridge refused us)
+let _linkLostNoticeTimer = null;
+let _linkLostNoticeText = null;
+let _linkLostNoticeShown = false;
+
+function _linkStatusNow() {
+  const L = globalThis.AutoDOMLinkStatus;
+  if (!L) return null;
+  return L.linkStatus({
+    linked: isConnected,
+    unlinkedForMs: isConnected ? 0 : Math.max(0, Date.now() - _linkLostAt),
+    everLinked: _everLinked,
+    helper: _helperState,
+    browserState: _browserState,
+    inUse: _linkInUse,
+    problem: _linkProblem,
+  });
+}
+
+function _noteLinkUp() {
+  _everLinked = true;
+  _linkProblem = null; // a new link clears an old bridge's refusal
+  if (_linkLostNoticeTimer) {
+    clearTimeout(_linkLostNoticeTimer);
+    _linkLostNoticeTimer = null;
+  }
+  _linkLostNoticeText = null;
+  _linkLostNoticeShown = false;
+}
+
+// A socket closed while not linked. Nothing the user can see changes until
+// the link has been down for LINK_BLIP_GRACE_MS; then `text` is shown once
+// and the session border and chat panel come down. Reconnects go on as usual.
+function _deferLinkLostNotice(text) {
+  _linkLostNoticeText = text;
+  if (_linkLostNoticeTimer || _linkLostNoticeShown) return;
+  const wait = Math.max(0, LINK_BLIP_GRACE_MS - (Date.now() - _linkLostAt));
+  _linkLostNoticeTimer = setTimeout(() => {
+    _linkLostNoticeTimer = null;
+    if (isConnected) return;
+    _linkLostNoticeShown = true;
+    _browserState = null;
+    _linkBrowsers = [];
+    _linkInUse = false;
+    broadcastStatus(false, _linkLostNoticeText, "warn");
+    broadcastMcpStopToAllTabs(); // hides the session border and chat panel
+  }, wait);
+}
+
+// Shown to the bridge as this browser's label: the first brand that is not
+// Chromium itself or a "Not A Brand" filler.
+function _browserName() {
+  try {
+    const brands = globalThis.navigator?.userAgentData?.brands || [];
+    for (const b of brands) {
+      const name = String(b?.brand || "").trim();
+      if (name && name !== "Chromium" && !name.startsWith("Not")) return name;
+    }
+  } catch (_) {}
+  return "Chromium";
+}
+
+let _hasNormalWindow = false;
+async function _refreshHasWindow() {
+  try {
+    const wins = await chrome.windows.getAll({ windowTypes: ["normal"] });
+    const next = Array.isArray(wins) && wins.length > 0;
+    const changed = next !== _hasNormalWindow;
+    _hasNormalWindow = next;
+    return changed;
+  } catch (_) {
+    return false;
+  }
+}
+// The first KEEPALIVE waits for this so it carries the real window state.
+const _windowStateKnown = _refreshHasWindow();
+
+try {
+  const onWindowsChanged = () => {
+    void _refreshHasWindow().then((changed) => {
+      if (!changed || !isConnected || !ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({ type: "BROWSER_WINDOWS", hasWindow: _hasNormalWindow }));
+    });
+  };
+  chrome.windows?.onCreated?.addListener(onWindowsChanged);
+  chrome.windows?.onRemoved?.addListener(onWindowsChanged);
+} catch (_) {}
+
+// Tell the bridge when an agent client's session ends here, so it drops the
+// client's binding to this browser.
+try {
+  globalThis.AutoDOMTabGroup?.onRelease?.((clientId, reason) => {
+    if (!clientId || !isConnected || !ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ type: "SESSION_RELEASED", clientId, reason: reason || "released" }));
   });
 } catch (_) {}
 
@@ -4067,60 +4187,28 @@ async function _onWsConn_INACTIVITY_WARNING(message) {
     return;
 }
 
-// Another browser already owns this port's bridge. Stop retrying it and
-// point the user at a free port, so each browser gets its own broker.
+// An older bridge that serves one browser only is already used by another
+// browser. Back off this port for a while (it may free up later) and show a
+// problem; a new link clears it. Current bridges accept every browser.
 const _portBusyUntil = new Map(); // port -> epoch ms
+const OLD_BRIDGE_PROBLEM =
+  "This AutoDOM bridge is older and serves one browser only. Update AutoDOM, then reopen this popup.";
 async function _onWsConn_PORT_BUSY_OTHER_BROWSER(message) {
   const port = Number(message.port) || getCurrentPort();
   _portBusyUntil.set(port, Date.now() + 5 * 60 * 1000);
-  let suggested = null;
-  for (const p of PORT_PROBE_RANGE) {
-    if (p === port) continue;
-    if (!(await _probeWsPort(p))) {
-      suggested = p;
-      break;
-    }
-  }
-  if (suggested) chrome.storage.local.set({ mcpDetectedPort: suggested });
-  broadcastStatus(
-    false,
-    `Port ${port} is already used by AutoDOM in another browser. ` +
-      (suggested
-        ? `Set this browser to port ${suggested} in the popup (and start your MCP client with --port ${suggested}).`
-        : "Pick a different port in the popup."),
-    "warn",
-  );
+  _linkProblem = OLD_BRIDGE_PROBLEM;
+  broadcastStatus(false, OLD_BRIDGE_PROBLEM, "warn");
 }
 
+// Older bridges end an idle session with SESSION_TIMEOUT. Reconnect without
+// changing the shown status: close the socket and let onclose's reconnect
+// (and its short-drop grace) handle it.
 async function _onWsConn_SESSION_TIMEOUT(message) {
     _debugWarn("[AutoDOM] Server closed session:", message.message);
-    const keepRetrying = autoConnectEnabled;
-    if (!keepRetrying) {
-      // Mark as timed out BEFORE disconnect so onclose treats this as a final stop
-      _sessionTimedOut = true;
-      _setShouldRunMcp(false);
-      stopAutoConnect();
-    }
     stopInactivityTimer();
-    disconnectWebSocket(); // also releases AutoDOM's tab group
-    chrome.storage.local.set({ mcpRunning: keepRetrying });
-    // Explicitly hide border and chat on ALL tabs (including non-active)
-    broadcastToAllTabs([
-      { type: "HIDE_SESSION_BORDER" },
-      { type: "HIDE_CHAT_PANEL" },
-    ]);
-    if (keepRetrying) {
-      broadcastStatus(
-        false,
-        `${message.message} Auto-connect is retrying.`,
-        "warn",
-      );
-      startAutoConnect(getCurrentPort());
-    } else {
-      broadcastStatus(false, message.message, "warn");
-    }
-    // Also send explicit MCP stop to all tabs so chat-panel tears down
-    broadcastMcpStopToAllTabs();
+    try {
+      ws?.close(1000, "session_timeout");
+    } catch (_) {}
     return;
 }
 
@@ -4914,6 +5002,27 @@ async function _onWsConn_BRIDGE_STATUS_RESPONSE(message) {
     _bridgeStatusWaiters.clear();
 }
 
+// BROWSER_STATE: whether this browser is the active one, the other linked
+// browsers, and how many agent clients are bound here. Sent on link and on
+// every change; older bridges never send it.
+async function _onWsConn_BROWSER_STATE(message) {
+  const state = message.state === "standby" ? "standby" : "active";
+  const activeLabel = typeof message.activeLabel === "string" ? message.activeLabel : null;
+  const browsers = Array.isArray(message.browsers)
+    ? message.browsers.map((b) => ({ label: b?.label ?? null, state: b?.state === "active" ? "active" : "standby" }))
+    : [];
+  const clients = Number(message.clients) || 0;
+  _browserState = { state, activeLabel };
+  _linkBrowsers = browsers;
+  _linkInUse = clients > 0;
+  try {
+    chrome.storage.session?.set({
+      browserState: { you: message.you ?? null, state, activeLabel, browsers, clients },
+    });
+  } catch (_) {}
+  broadcastStatus(isConnected);
+}
+
 async function _onWsConn_PING(message) {
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "PONG" }));
@@ -4935,6 +5044,7 @@ const _WS_CONN_MESSAGE_HANDLERS = Object.freeze({
   INACTIVITY_WARNING: _onWsConn_INACTIVITY_WARNING,
   SESSION_TIMEOUT: _onWsConn_SESSION_TIMEOUT,
   PORT_BUSY_OTHER_BROWSER: _onWsConn_PORT_BUSY_OTHER_BROWSER,
+  BROWSER_STATE: _onWsConn_BROWSER_STATE,
   TOOL_CALL: _onWsConn_TOOL_CALL,
   TOOL_CANCEL: _onWsConn_TOOL_CANCEL,
   CLIENT_GONE: _onWsConn_CLIENT_GONE,
@@ -4987,6 +5097,7 @@ function connectWebSocket(port) {
 
   try {
     ws = new WebSocket(`ws://127.0.0.1:${getCurrentPort()}`);
+    const socket = ws;
 
     // Whether THIS socket ever opened. A close after a successful open is a
     // bridge restart/blip on a port that works, not a bad port choice.
@@ -4995,6 +5106,7 @@ function connectWebSocket(port) {
       isConnected = true;
       _connectFailureStreak = 0;
       socketOpened = true;
+      _noteLinkUp();
       _noteBridgeActivity();
       _cancelIsolationDisconnectRelease();
       _startupRestoreOnly = false;
@@ -5008,15 +5120,14 @@ function connectWebSocket(port) {
       // popup banner disappears.
       chrome.storage.local.remove("mcpDetectedPort");
       stopAutoConnect();
-      // Send KEEPALIVE immediately so the bridge recognises us as the
-      // Chrome extension right away, instead of waiting 20 s for the
-      // first setInterval tick.
-      ws.send(_keepaliveMsg());
       // Learn the bridge's pid/role/version for the Bridge check. Older
       // servers ignore the unknown type, leaving bridgeInfo null.
       bridgeInfo = null;
-      ws.send(JSON.stringify({ type: "BRIDGE_STATUS", id: "ext-open" }));
-      startKeepAlive();
+      // Send KEEPALIVE as soon as the browser id is known so the bridge
+      // recognises us right away, instead of waiting 20 s for the first
+      // setInterval tick. Never before: a KEEPALIVE without an id links as
+      // "legacy", and two "legacy" browsers knock each other off.
+      _sendFirstKeepalive(socket);
       if (!autoConnectEnabled) {
         startInactivityTimer();
       } else {
@@ -5060,6 +5171,7 @@ function connectWebSocket(port) {
 
     ws.onclose = (event) => {
       ws = null;
+      if (socketOpened) _linkLostAt = Date.now();
       isConnected = false;
       stopKeepAlive();
       stopInactivityTimer();
@@ -5113,10 +5225,8 @@ function connectWebSocket(port) {
           chrome.storage.local.set({
             mcpRunning: true,
           });
-          broadcastStatus(
-            false,
+          _deferLinkLostNotice(
             `Disconnected from ws://127.0.0.1:${currentPort}. Falling back to last working port ${fallbackPort}.`,
-            "warn",
           );
           startAutoConnect(fallbackPort, { initialDelayMs: RECONNECT_INITIAL_DELAY_MS });
         } else if (shouldRunMcp) {
@@ -5124,11 +5234,7 @@ function connectWebSocket(port) {
           // port so the extension doesn't permanently drift to lastConnectedPort.
           wsPort = _requestedPort;
           chrome.storage.local.set({ mcpRunning: true });
-          broadcastStatus(
-            false,
-            "Disconnected from MCP bridge server. Auto-reconnect is retrying.",
-            "warn",
-          );
+          _deferLinkLostNotice("Disconnected from MCP bridge server. Auto-reconnect is retrying.");
           // Short pause before the first reconnect so a node-server restart
           // can bind the port; backoff (3s, 6s, …) covers slower restarts.
           // Kept well under the bridge's RECONNECT_GRACE_MS so a tool call
@@ -5137,17 +5243,8 @@ function connectWebSocket(port) {
         } else {
           stopAutoConnect();
           chrome.storage.local.set({ mcpRunning: false });
-          broadcastStatus(
-            false,
-            "Disconnected from MCP bridge server. Click Connect to retry.",
-            "warn",
-          );
+          _deferLinkLostNotice("Disconnected from MCP bridge server.");
         }
-        broadcastToAllTabs([
-          { type: "HIDE_SESSION_BORDER" },
-          { type: "HIDE_CHAT_PANEL" },
-        ]);
-        broadcastMcpStopToAllTabs();
       }
     };
 
@@ -5191,6 +5288,8 @@ function connectWebSocket(port) {
       // after several consecutive failures so a bridge restart is not
       // mistaken for a wrong port.
       _connectFailureStreak += 1;
+      // Nothing is listening: ask the native helper to start the bridge.
+      if (!socketOpened) _maybeEnsureBroker(getCurrentPort(), _connectFailureStreak);
       probeBridgePortMismatch(getCurrentPort());
     };
   } catch (err) {
@@ -5250,25 +5349,47 @@ const RECONNECT_INITIAL_DELAY_MS = 750;
 const KEEPALIVE_TIMEOUT_MS = 10000; // If no pong within this time, disconnect
 
 // Stable per-browser-profile id. A service-worker restart keeps it (same
-// storage); another browser or profile has its own. The broker uses it to
-// refuse a *different* browser that tries to take over a port another live
-// browser is already using, instead of silently stealing the bridge.
+// storage); another browser or profile has its own. The bridge links each
+// browser under it, so the first KEEPALIVE on a socket waits until it is
+// loaded (_autodomInstanceIdLoaded). If the read fails, keepalives go out
+// without an id, as before.
 let _autodomInstanceId = null;
-try {
-  chrome.storage.local.get("autodomInstanceId", (r) => {
-    if (r?.autodomInstanceId) {
-      _autodomInstanceId = r.autodomInstanceId;
-    } else {
-      _autodomInstanceId =
-        (globalThis.crypto?.randomUUID?.() || `inst_${Date.now()}_${Math.random().toString(36).slice(2)}`);
-      chrome.storage.local.set({ autodomInstanceId: _autodomInstanceId });
-    }
-  });
-} catch (_) {}
+const _autodomInstanceIdLoaded = new Promise((resolve) => {
+  try {
+    chrome.storage.local.get("autodomInstanceId", (r) => {
+      try {
+        if (r?.autodomInstanceId) {
+          _autodomInstanceId = r.autodomInstanceId;
+        } else {
+          _autodomInstanceId =
+            (globalThis.crypto?.randomUUID?.() || `inst_${Date.now()}_${Math.random().toString(36).slice(2)}`);
+          chrome.storage.local.set({ autodomInstanceId: _autodomInstanceId });
+        }
+      } catch (_) {}
+      resolve();
+    });
+  } catch (_) {
+    resolve();
+  }
+});
 function _keepaliveMsg() {
-  return JSON.stringify(
-    _autodomInstanceId ? { type: "KEEPALIVE", instanceId: _autodomInstanceId } : { type: "KEEPALIVE" },
-  );
+  const msg = { type: "KEEPALIVE" };
+  if (_autodomInstanceId) msg.instanceId = _autodomInstanceId;
+  msg.browser = { name: _browserName(), hasWindow: _hasNormalWindow };
+  return JSON.stringify(msg);
+}
+
+// First frames on a newly opened socket: KEEPALIVE (once the browser id and
+// window state are known), then BRIDGE_STATUS, then the keepalive timer.
+function _sendFirstKeepalive(socket) {
+  void Promise.all([_autodomInstanceIdLoaded, _windowStateKnown]).then(() => {
+    if (ws !== socket || socket.readyState !== WebSocket.OPEN) return;
+    try {
+      socket.send(_keepaliveMsg());
+      socket.send(JSON.stringify({ type: "BRIDGE_STATUS", id: "ext-open" }));
+    } catch (_) {}
+    startKeepAlive();
+  });
 }
 
 function startKeepAlive() {
@@ -5672,44 +5793,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
-  if (message.type === "STOP_MCP") {
-    _setShouldRunMcp(false);
-    autoConnectEnabled = false;
-    autoConnectFallbackTried = false;
-    stopAutoConnect();
-    chrome.storage.local.set({ autoConnect: false, mcpRunning: false });
-    void _syncOffscreenKeepalive("stop_mcp");
-    disconnectWebSocket();
-    sendResponse({ success: true });
+  // The extension always links: Stop and the auto-connect switch are gone.
+  // Older popups still send these, so they answer but change nothing.
+  if (message.type === "STOP_MCP" || message.type === "SET_AUTO_CONNECT") {
+    sendResponse({ ok: true });
     return false;
   }
 
-  if (message.type === "SET_AUTO_CONNECT") {
-    const autoConnect = !!message.value;
-    autoConnectEnabled = autoConnect;
-    autoConnectFallbackTried = false;
-    chrome.storage.local.set({ autoConnect });
-    if (autoConnect) {
-      _setShouldRunMcp(true);
-      _startupRestoreOnly = false;
-      chrome.storage.local.set({ mcpRunning: true });
-      if (isConnected) {
-        stopInactivityTimer();
-      } else {
-        startAutoConnect(getCurrentPort());
-      }
-    } else {
-      _startupRestoreOnly = false;
-      if (isConnected) {
-        startInactivityTimer();
-      } else {
-        _setShouldRunMcp(false);
-        stopAutoConnect();
-        chrome.storage.local.set({ mcpRunning: false });
-      }
+  // Make this browser the active one on the bridge.
+  if (message.type === "USE_THIS_BROWSER") {
+    let ok = false;
+    if (isConnected && ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify({ type: "BROWSER_USE" }));
+        ok = true;
+      } catch (_) {}
     }
-    void _syncOffscreenKeepalive("set_auto_connect");
-    sendResponse({ success: true });
+    sendResponse({ ok });
     return false;
   }
 
@@ -5752,6 +5852,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       port: getCurrentPort(),
       recording: sessionRecording.active,
       provider: _providerStatusPayload(aiProviderSettings, effectiveModel),
+      link: _linkStatusNow(),
+      browsers: _linkBrowsers,
     });
     return false;
   }
@@ -6607,6 +6709,8 @@ function broadcastStatus(connected, log, logLevel) {
       running: shouldRunMcp,
       log,
       logLevel,
+      link: _linkStatusNow(),
+      browsers: _linkBrowsers,
     })
     .catch(() => {}); // popup may not be open
 
@@ -13686,8 +13790,7 @@ try {
 }
 
 // ─── Auto-connect on service worker startup ──────────────────
-// The extension auto-connects on startup only when the user explicitly
-// enables auto-connect in the popup.
+// The extension always links on startup; there is no switch for it.
 
 let autoConnectInterval = null;
 let autoConnectPort = null;
@@ -13722,7 +13825,6 @@ function startAutoConnect(port, opts) {
       );
     }
     connectWebSocket(nextPort);
-    _maybeEnsureBroker(nextPort, _autoConnectAttempt);
     // Exponential backoff: 3s, 6s, 12s, max 30s (or opts.maxDelayMs)
     const nextDelay = Math.min(
       3000 * Math.pow(2, _autoConnectAttempt - 1),
@@ -13737,15 +13839,16 @@ function startAutoConnect(port, opts) {
   }
 }
 
-// After a few failed reconnects, ask the native helper to start a broker
-// for this port. `ensure` is spawn-only: it never stops or nudges another
-// client's server. Throttled so a browser left open with no MCP client does
-// not keep a broker alive around the clock (an idle broker exits by itself).
-const ENSURE_BROKER_AFTER_ATTEMPTS = 3;
-const ENSURE_BROKER_THROTTLE_MS = 15 * 60 * 1000;
+// When a connect is refused (nothing listening), ask the native helper to
+// start a broker for this port. `ensure` is spawn-only: it never stops or
+// nudges another client's server. Called from ws.onerror with the count of
+// consecutive refusals; asks from the first one on, at most every 30 s. The
+// bridge stays up while a browser is linked, so this is how it first starts.
+const ENSURE_BROKER_AFTER_ATTEMPTS = 1;
+const ENSURE_BROKER_THROTTLE_MS = 30000;
 const _lastEnsureByPort = new Map();
 function _maybeEnsureBroker(port, attempt) {
-  if (attempt !== ENSURE_BROKER_AFTER_ATTEMPTS) return;
+  if (attempt < ENSURE_BROKER_AFTER_ATTEMPTS) return;
   const last = _lastEnsureByPort.get(port) || 0;
   if (Date.now() - last < ENSURE_BROKER_THROTTLE_MS) return;
   _lastEnsureByPort.set(port, Date.now());
@@ -13764,13 +13867,11 @@ function stopAutoConnect() {
   autoConnectPort = null;
 }
 
-// Restore desired state on service worker load.
-// The auto-connect preference and the session-scoped run flag (a Connect
-// click) survive worker restarts.
+// Restore the port and provider settings on service worker load, then link.
+// The run flag is always on, whatever `autoConnect` holds in storage.
 chrome.storage.local.get(
   [
     "mcpPort",
-    "autoConnect",
     "mcpRunning",
     "aiProviderSource",
     "aiProviderApiKey",
@@ -13785,23 +13886,14 @@ chrome.storage.local.get(
   async (result) => {
     const stored = _storageResult(result, "startup settings");
     const port = stored.mcpPort || 9876;
-    const autoConnect = stored.autoConnect === true;
-    autoConnectEnabled = autoConnect;
+    autoConnectEnabled = true;
     autoConnectFallbackTried = false;
     wsPort = port;
     _requestedPort = port;
     lastConnectedPort =
       Number(stored.mcpLastConnectedPort || stored.serverPort || port) || port;
-    // A Connect click (auto-connect off) used to be forgotten whenever
-    // Chrome recycled the worker, silently dropping the bridge until the
-    // user noticed. The session-scoped run flag keeps it.
-    let runFlag = false;
-    try {
-      const flag = await _runFlagStorage?.get?.("mcpShouldRun");
-      runFlag = flag?.mcpShouldRun === true;
-    } catch (_) {}
-    _setShouldRunMcp(autoConnect || runFlag);
-    _startupRestoreOnly = shouldRunMcp;
+    _setShouldRunMcp(true);
+    _startupRestoreOnly = true;
 
     // Migrate legacy plaintext key (chrome.storage.local) → session storage.
     let apiKey = await _readApiKey();
@@ -14925,7 +15017,13 @@ async function _hasNativeMessagingPermission() {
 }
 
 function _nativeHostRequest(cmd, extra = {}) {
-  return new Promise((resolve) => {
+  return new Promise((_resolve) => {
+    // `unavailable` means Chrome could not reach the helper: it is missing
+    // (the popup then says "Set up AutoDOM"). Any other reply means it is there.
+    const resolve = (res) => {
+      _helperState = res?.unavailable ? "missing" : "ok";
+      _resolve(res);
+    };
     if (typeof chrome.runtime?.sendNativeMessage !== "function") {
       resolve({ ok: false, unavailable: true, error: "nativeMessaging permission not granted" });
       return;

@@ -11,6 +11,9 @@
 //   sw.cdp      -> every chrome.debugger.sendCommand
 //   sw.calls    -> every executeScript { name, args, target, world }
 //   sw.css      -> insertCSS / removeCSS calls
+//
+// Link tests pass { noSocket, WebSocket, globals, setup(chrome) } to let the
+// worker open its own sockets, with their own timers and chrome.* stubs.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -180,20 +183,25 @@ export function loadSw(page = {}) {
     crypto: globalThis.crypto,
     fetch: () => Promise.reject(new Error("no network in tests")),
     navigator: { userAgent: "node" },
-    WebSocket: FakeWebSocket,
+    WebSocket: page.WebSocket || FakeWebSocket,
     Blob,
     btoa,
     atob,
+    // Overrides for the sandbox globals, e.g. a fake clock's timers and Date.
+    ...(page.globals || {}),
   };
   ctx.globalThis = ctx;
   ctx.self = ctx;
   ctx.importScripts = (...files) => {
     for (const f of files) vm.runInContext(readFileSync(resolve(bgDir, f), "utf8"), ctx, { filename: f });
   };
+  // Last chance to replace chrome.* stubs before the worker's top level runs.
+  if (typeof page.setup === "function") page.setup(chrome, ctx);
   vm.createContext(ctx);
   vm.runInContext(swSrc, ctx, { filename: "service-worker.js" });
+  // page.noSocket: leave the worker to open its own sockets (link tests).
   const ws = new FakeWebSocket();
-  vm.runInContext("ws = __ws; isConnected = true;", Object.assign(ctx, { __ws: ws }));
+  if (!page.noSocket) vm.runInContext("ws = __ws; isConnected = true;", Object.assign(ctx, { __ws: ws }));
   let seq = 0;
   const tool = async (name, params, clientId = "codex") => {
     const id = `c${++seq}`;

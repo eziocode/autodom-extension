@@ -20,11 +20,11 @@
     "sidePanel",
     "downloads",
     "offscreen",
-    "notifications"
+    "notifications",
+    "nativeMessaging"
   ],
   "optional_permissions": [
-    "tabCapture",
-    "nativeMessaging"
+    "tabCapture"
   ],
   "host_permissions": [
     "<all_urls>"
