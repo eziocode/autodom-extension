@@ -251,7 +251,7 @@ copy `skills/autodom/` into the agent's skills folder (Claude Code:
 | Ready | green | This browser is linked and is the active one |
 | In use | green | An agent is working in this browser right now |
 | Standby | grey | Another linked browser is active. The line under the word names it; press **Use this browser** to switch |
-| Set up AutoDOM | amber | The native helper is not installed. Run `./setup.sh` in your AutoDOM folder, then reopen the popup |
+| Set up AutoDOM | amber | The native helper is not installed. Run `setup.sh` (`setup.ps1` on Windows) in your AutoDOM folder, then reopen this popup |
 | Problem | red | The link failed. The line under the word says why; open Bridge check |
 
 With two or more browsers linked, the popup lists them under **Browsers** with
@@ -328,7 +328,9 @@ The MCP bridge server process died or failed to start.
 | Verify server starts | `cd server; '{}' \| node index.js 2>&1 \| Select-Object -First 10` |
 | Check path is absolute | The `args` value in your MCP config must be a full path (use forward slashes or escaped backslashes inside JSON) |
 
-### "Chrome extension is not connected"
+### "AutoDOM is not linked to a browser"
+
+Older bridges word this error "Chrome extension is not connected".
 
 The bridge is running but the extension hasn't connected via WebSocket.
 
@@ -340,7 +342,7 @@ The bridge is running but the extension hasn't connected via WebSocket.
 | Check port | Make sure the port in the popup (Config → Advanced) matches the server's port (default 9876) |
 | Verify bridge is listening | macOS/Linux: `lsof -ti:9876` &nbsp;•&nbsp; Windows: `Get-NetTCPConnection -LocalPort 9876 -State Listen` |
 
-### Extension shows "Connected" but IDE says tools are unavailable
+### Extension shows "Ready" but IDE says tools are unavailable
 
 The extension connected to a zombie bridge process that the IDE no longer controls.
 

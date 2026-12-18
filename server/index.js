@@ -5524,7 +5524,7 @@ function callExtensionTool(tool, params, options = {}) {
           );
           wrappedResolve({
             error:
-              "Chrome extension is not connected. Open the extension popup and click Connect.",
+              "AutoDOM is not linked to a browser. Open the browser with the AutoDOM extension; it links by itself. If the popup shows a Problem, open Bridge check.",
           });
           return;
         }

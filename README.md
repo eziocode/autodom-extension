@@ -98,7 +98,7 @@ shows one status word:
 | Ready | This browser is linked and is the active one |
 | In use | An agent is working in this browser right now |
 | Standby | Another linked browser is active; press **Use this browser** to switch |
-| Set up AutoDOM | The native helper is not installed; run `./setup.sh` as the popup says |
+| Set up AutoDOM | The native helper is not installed; run `setup.sh` (`setup.ps1` on Windows) as the popup says |
 | Problem | The link failed; the line under the word says why, and Bridge check can fix it |
 
 With two or more browsers linked, the popup lists them and which one is active. Tool

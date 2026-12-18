@@ -5232,7 +5232,7 @@ function connectWebSocket(port) {
         _startupRestoreOnly = false;
         broadcastStatus(
           false,
-          "Bridge not reachable yet. Auto-connect will keep retrying.",
+          "Bridge not reachable yet. AutoDOM keeps retrying by itself.",
           "info",
         );
       } else if (!isConnected) {
@@ -5282,7 +5282,7 @@ function _kickBridgeConnect(reason = "chat_request") {
     chrome.storage.local.set({ mcpPort: port, mcpRunning: true });
     void _syncOffscreenKeepalive(reason);
     connectWebSocket(port);
-    // Keep retrying briefly even when auto-connect toggle is off.
+    // Keep retrying briefly on top of the normal reconnect back-off.
     startAutoConnect(port, { initialDelayMs: 1200, maxDelayMs: 4000 });
   } catch (_) {}
 }
@@ -5585,7 +5585,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({
         ok: false,
         error:
-          "MCP bridge not connected. Click 'Connect / Start MCP' first — the CLI is launched by the bridge process, not the browser.",
+          "MCP bridge not connected. AutoDOM links by itself; wait for the popup to show Ready (or open Bridge check if it shows a Problem) — the CLI is launched by the bridge process, not the browser.",
       });
       return false;
     }
@@ -5630,7 +5630,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({
         ok: false,
         error:
-          "MCP bridge not connected. Click 'Connect / Start MCP' first — npm install runs in the local bridge process.",
+          "MCP bridge not connected. AutoDOM links by itself; wait for the popup to show Ready (or open Bridge check if it shows a Problem) — npm install runs in the local bridge process.",
       });
       return false;
     }
@@ -5675,7 +5675,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // ── Unpacked self-update via bridge server ───────────────────
   if (message.type === "AUTODOM_SELF_UPDATE") {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-      sendResponse({ ok: false, error: "Bridge not connected. Click Connect first." });
+      sendResponse({ ok: false, error: "Bridge not connected. AutoDOM links by itself; wait for the popup to show Ready, then try again." });
       return false;
     }
     _startBridgeSelfUpdate(message.source || "popup").then(
@@ -14421,7 +14421,7 @@ async function _maybeAutoApplyPendingUpdate(pending, source) {
 // "downloading" marker is always written before the frame is sent.
 async function _startBridgeSelfUpdate(source, { scope = "all" } = {}) {
   if (!ws || ws.readyState !== WebSocket.OPEN) {
-    return { ok: false, error: "Bridge not connected. Click Connect first." };
+    return { ok: false, error: "Bridge not connected. AutoDOM links by itself; wait for the popup to show Ready, then try again." };
   }
   const id = ++selfUpdateIdCounter;
   // Write the downloading state to storage BEFORE sending so the popup never
@@ -15125,7 +15125,7 @@ async function _runBridgeCheck() {
   if (isConnected) {
     row("connection", "Extension ↔ bridge", "ok", `Connected on ws://127.0.0.1:${getCurrentPort()}`);
   } else {
-    const why = shouldRunMcp ? "reconnecting" : "not started (Connect is off)";
+    const why = shouldRunMcp ? "reconnecting" : "not started";
     row(
       "connection",
       "Extension ↔ bridge",
