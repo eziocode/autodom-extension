@@ -13,6 +13,9 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const WebSocket = require("ws");
+// A throwaway data folder, so the bridge never reads or writes the developer's ~/.autodom.
+const AUTODOM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "autodom-test-"));
+process.on("exit", () => fs.rmSync(AUTODOM_HOME, { recursive: true, force: true }));
 
 const PORT = 19896;
 const LOCK = path.join(os.tmpdir(), `autodom-bridge-${PORT}.json`);
@@ -52,7 +55,7 @@ writeVersion("9.0.1");
 
 const proc = cp.spawn("node", [path.join(DIR, "index.js"), "--port", String(PORT)], {
   stdio: ["pipe", "pipe", "pipe"],
-  env: { ...process.env, AUTODOM_INACTIVITY_TIMEOUT: "0", AUTODOM_RESTART_IDLE_MS: "200", AUTODOM_BROKER: "0" },
+  env: { ...process.env, AUTODOM_HOME, AUTODOM_INACTIVITY_TIMEOUT: "0", AUTODOM_RESTART_IDLE_MS: "200", AUTODOM_BROKER: "0" },
 });
 const stderrLines = [];
 proc.stderr.on("data", (d) => stderrLines.push(String(d)));

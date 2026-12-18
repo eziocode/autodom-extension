@@ -21,6 +21,9 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const WebSocket = require("ws");
+// A throwaway data folder, so the bridge never reads or writes the developer's ~/.autodom.
+const AUTODOM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "autodom-test-"));
+process.on("exit", () => fs.rmSync(AUTODOM_HOME, { recursive: true, force: true }));
 
 const PORT = 19889;
 const TOOL_TIMEOUT = 1500;
@@ -36,6 +39,7 @@ function spawnClient(name) {
     stdio: ["pipe", "pipe", "pipe"],
     env: {
       ...process.env,
+      AUTODOM_HOME,
       AUTODOM_INACTIVITY_TIMEOUT: "0",
       AUTODOM_TOOL_TIMEOUT: String(TOOL_TIMEOUT),
     },

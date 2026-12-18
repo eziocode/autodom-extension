@@ -3,6 +3,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const ws = require('ws');
+// A throwaway data folder, so the bridge never reads or writes the developer's ~/.autodom.
+const AUTODOM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'autodom-test-'));
+process.on('exit', () => fs.rmSync(AUTODOM_HOME, { recursive: true, force: true }));
 
 const PORT = 19876;
 const LOCK = path.join(os.tmpdir(), `autodom-bridge-${PORT}.json`);
@@ -10,7 +13,7 @@ const LOCK = path.join(os.tmpdir(), `autodom-bridge-${PORT}.json`);
 // Start server on a non-default port to avoid clashing with a real install
 const p = cp.spawn('node', ['index.js', '--port', String(PORT)], {
   stdio: ['pipe', 'pipe', 'pipe'],
-  env: { ...process.env, AUTODOM_INACTIVITY_TIMEOUT: '0' },
+  env: { ...process.env, AUTODOM_HOME, AUTODOM_INACTIVITY_TIMEOUT: '0' },
 });
 p.stdout.on('data', d => console.log('STDOUT:', d.toString()));
 p.stderr.on('data', d => console.log('STDERR:', d.toString()));

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -18,13 +19,16 @@ const SELFTEST = join(root, "scripts/mcp-selftest.mjs");
 const FREE_PORT = 9931;
 const SQUATTED_PORT = 9932;
 const OTHER_PORT = 9933;
+// A throwaway data folder, so the bridge never reads or writes the developer's ~/.autodom.
+const AUTODOM_HOME = mkdtempSync(join(tmpdir(), "autodom-test-"));
+process.on("exit", () => rmSync(AUTODOM_HOME, { recursive: true, force: true }));
 
 async function selftest(args, env = {}) {
   try {
     const { stdout } = await execFileAsync(
       process.execPath,
       [SELFTEST, SERVER, "--json", ...args],
-      { cwd: root, timeout: 60000, env: { ...process.env, ...env } },
+      { cwd: root, timeout: 60000, env: { ...process.env, AUTODOM_HOME, ...env } },
     );
     return JSON.parse(stdout);
   } catch (err) {
@@ -145,6 +149,7 @@ test("SIGHUP does not kill the bridge", async () => {
   const child = spawn(process.execPath, [SERVER, "--port", String(OTHER_PORT + 1)], {
     stdio: ["pipe", "pipe", "pipe"],
     cwd: join(root, "server"),
+    env: { ...process.env, AUTODOM_HOME },
   });
   let stderr = "";
   child.stderr.on("data", (c) => { stderr += c.toString("utf8"); });
