@@ -76,10 +76,8 @@ let keepAliveInterval = null;
 // button and no auto-connect switch any more (SET_AUTO_CONNECT / STOP_MCP
 // answer but change nothing).
 let shouldRunMcp = true;
-let autoConnectEnabled = true;
 let lastConnectedPort = 9876;
 let autoConnectFallbackTried = false;
-let _sessionTimedOut = false; // Set when server or extension inactivity timeout fires
 
 // ─── Bridge watchdog ─────────────────────────────────────────
 // Reconnect backoff runs on setTimeout, which dies whenever Chrome suspends
@@ -89,20 +87,11 @@ let _sessionTimedOut = false; // Set when server or extension inactivity timeout
 // the worker) and re-kicks the connection every 30 s while the bridge
 // should be running.
 const BRIDGE_WATCHDOG_ALARM = "autodom-bridge-watchdog";
-// "User wants the bridge" must survive worker restarts (not just the
-// auto-connect toggle), but not a browser restart — session storage.
-const _runFlagStorage =
-  (typeof chrome !== "undefined" && chrome.storage?.session) ||
-  (typeof chrome !== "undefined" && chrome.storage?.local) ||
-  null;
 let bridgeInfo = null; // last BRIDGE_STATUS_RESPONSE from the connected bridge
 const _bridgeStatusWaiters = new Set();
 
 function _setShouldRunMcp(value) {
   shouldRunMcp = !!value;
-  try {
-    _runFlagStorage?.set({ mcpShouldRun: shouldRunMcp });
-  } catch (_) {}
   _syncBridgeWatchdog();
 }
 
@@ -146,7 +135,7 @@ function _bridgeLongIdle() {
 
 function _bridgeWatchdogTick() {
   _syncBridgeWatchdog();
-  if (!shouldRunMcp || isConnected || _sessionTimedOut) return;
+  if (!shouldRunMcp || isConnected) return;
   if (ws && ws.readyState === WebSocket.CONNECTING) return;
   const port = _requestedPort || getCurrentPort();
   // An older bridge on this port refused us (PORT_BUSY_OTHER_BROWSER): honour
@@ -5128,11 +5117,7 @@ function connectWebSocket(port) {
       // setInterval tick. Never before: a KEEPALIVE without an id links as
       // "legacy", and two "legacy" browsers knock each other off.
       _sendFirstKeepalive(socket);
-      if (!autoConnectEnabled) {
-        startInactivityTimer();
-      } else {
-        stopInactivityTimer();
-      }
+      stopInactivityTimer();
       broadcastStatus(true, "Connected to MCP bridge server", "success");
       _debugLog("[AutoDOM] WebSocket connected");
       // If a self-update was in progress when the bridge disconnected, the
@@ -5184,67 +5169,48 @@ function connectWebSocket(port) {
       // session's tab group; the idle sweep is the backstop.
       _scheduleIsolationDisconnectRelease();
 
-      // Any close transitions the extension into a fully stopped state.
-      if (_sessionTimedOut) {
-        _debugLog(
-          "[AutoDOM] WebSocket closed after session timeout — not reconnecting",
-        );
-        _sessionTimedOut = false;
-        _setShouldRunMcp(false);
-        stopAutoConnect();
-        void _syncOffscreenKeepalive("session_timeout");
-        broadcastStatus(false, "Session timed out due to inactivity", "warn");
-        broadcastToAllTabs([
-          { type: "HIDE_SESSION_BORDER" },
-          { type: "HIDE_CHAT_PANEL" },
-        ]);
-        broadcastMcpStopToAllTabs();
-        chrome.storage.local.set({ mcpRunning: false });
-      } else {
-        const currentPort = getCurrentPort();
-        const fallbackPort =
-          Number.isFinite(lastConnectedPort) && lastConnectedPort > 0
-            ? lastConnectedPort
-            : null;
+      const currentPort = getCurrentPort();
+      const fallbackPort =
+        Number.isFinite(lastConnectedPort) && lastConnectedPort > 0
+          ? lastConnectedPort
+          : null;
 
-        // Fall back only when the current port never connected (the user
-        // picked a dead port). A working port whose bridge restarted (an
-        // in-place update, Fix) must be retried as-is — falling back used to
-        // move the extension onto another port's bridge and strand the IDEs
-        // on this one.
-        if (
-          autoConnectEnabled &&
-          !socketOpened &&
-          !isConnected &&
-          fallbackPort &&
-          fallbackPort !== currentPort &&
-          !autoConnectFallbackTried
-        ) {
-          autoConnectFallbackTried = true;
-          wsPort = fallbackPort;
-          chrome.storage.local.set({
-            mcpRunning: true,
-          });
-          _deferLinkLostNotice(
-            `Disconnected from ws://127.0.0.1:${currentPort}. Falling back to last working port ${fallbackPort}.`,
-          );
-          startAutoConnect(fallbackPort, { initialDelayMs: RECONNECT_INITIAL_DELAY_MS });
-        } else if (shouldRunMcp) {
-          // After the fallback cycle is exhausted, always retry the user-requested
-          // port so the extension doesn't permanently drift to lastConnectedPort.
-          wsPort = _requestedPort;
-          chrome.storage.local.set({ mcpRunning: true });
-          _deferLinkLostNotice("Disconnected from MCP bridge server. Auto-reconnect is retrying.");
-          // Short pause before the first reconnect so a node-server restart
-          // can bind the port; backoff (3s, 6s, …) covers slower restarts.
-          // Kept well under the bridge's RECONNECT_GRACE_MS so a tool call
-          // made during a blip waits for the reconnect instead of failing.
-          startAutoConnect(_requestedPort, { initialDelayMs: RECONNECT_INITIAL_DELAY_MS });
-        } else {
-          stopAutoConnect();
-          chrome.storage.local.set({ mcpRunning: false });
-          _deferLinkLostNotice("Disconnected from MCP bridge server.");
-        }
+      // Fall back only when the current port never connected (the user
+      // picked a dead port). A working port whose bridge restarted (an
+      // in-place update, Fix) must be retried as-is — falling back used to
+      // move the extension onto another port's bridge and strand the IDEs
+      // on this one.
+      if (
+        !socketOpened &&
+        !isConnected &&
+        fallbackPort &&
+        fallbackPort !== currentPort &&
+        !autoConnectFallbackTried
+      ) {
+        autoConnectFallbackTried = true;
+        wsPort = fallbackPort;
+        chrome.storage.local.set({
+          mcpRunning: true,
+        });
+        _deferLinkLostNotice(
+          `Disconnected from ws://127.0.0.1:${currentPort}. Falling back to last working port ${fallbackPort}.`,
+        );
+        startAutoConnect(fallbackPort, { initialDelayMs: RECONNECT_INITIAL_DELAY_MS });
+      } else if (shouldRunMcp) {
+        // After the fallback cycle is exhausted, always retry the user-requested
+        // port so the extension doesn't permanently drift to lastConnectedPort.
+        wsPort = _requestedPort;
+        chrome.storage.local.set({ mcpRunning: true });
+        _deferLinkLostNotice("Disconnected from MCP bridge server. Auto-reconnect is retrying.");
+        // Short pause before the first reconnect so a node-server restart
+        // can bind the port; backoff (3s, 6s, …) covers slower restarts.
+        // Kept well under the bridge's RECONNECT_GRACE_MS so a tool call
+        // made during a blip waits for the reconnect instead of failing.
+        startAutoConnect(_requestedPort, { initialDelayMs: RECONNECT_INITIAL_DELAY_MS });
+      } else {
+        stopAutoConnect();
+        chrome.storage.local.set({ mcpRunning: false });
+        _deferLinkLostNotice("Disconnected from MCP bridge server.");
       }
     };
 
@@ -5260,7 +5226,7 @@ function connectWebSocket(port) {
           "Bridge not reachable yet. Auto-connect will keep retrying.",
           "info",
         );
-      } else if (autoConnectEnabled && !isConnected) {
+      } else if (!isConnected) {
         const currentPort = getCurrentPort();
         if (
           Number.isFinite(lastConnectedPort) &&
@@ -5297,32 +5263,6 @@ function connectWebSocket(port) {
   }
 }
 
-function disconnectWebSocket() {
-  globalThis.AutoDOMPlayback?.clearAll().catch(_logPlaybackCleanupError);
-  stopKeepAlive();
-  stopInactivityTimer();
-  resolvePendingAiRequests("MCP stopped before the AI agent replied.");
-  // Step snapshots go first, while the socket is still open to tell the server.
-  // releaseAll below only reaches clients still in the tab-group map (not at
-  // all without isolation).
-  _stepTrailDropAll("disconnect");
-  if (ws) {
-    ws.onclose = null; // prevent duplicate stop handling
-    ws.close();
-    ws = null;
-  }
-  isConnected = false;
-  _cancelIsolationDisconnectRelease();
-  globalThis.AutoDOMTabGroup?.releaseAll("disconnect").catch(() => {});
-  chrome.storage.local.set({ mcpRunning: false });
-  broadcastStatus(false, "Disconnected", "info");
-  // Hide session border and chat panel on all tabs
-  broadcastToAllTabs([
-    { type: "HIDE_SESSION_BORDER" },
-    { type: "HIDE_CHAT_PANEL" },
-  ]);
-}
-
 function _kickBridgeConnect(reason = "chat_request") {
   try {
     const port = getCurrentPort();
@@ -5330,7 +5270,6 @@ function _kickBridgeConnect(reason = "chat_request") {
     _requestedPort = port;
     _setShouldRunMcp(true);
     _startupRestoreOnly = false;
-    _sessionTimedOut = false;
     chrome.storage.local.set({ mcpPort: port, mcpRunning: true });
     void _syncOffscreenKeepalive(reason);
     connectWebSocket(port);
@@ -5583,7 +5522,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     _requestedPort = port;
     _setShouldRunMcp(true);
     _startupRestoreOnly = false;
-    _sessionTimedOut = false; // Clear timeout flag on fresh start
     chrome.storage.local.set({ mcpPort: port, mcpRunning: true });
     void _syncOffscreenKeepalive("start_mcp");
 
@@ -13810,7 +13748,7 @@ function startAutoConnect(port, opts) {
   // attempt that lands during the boot window. Default 0 (legacy behavior).
   const initialDelayMs = Math.max(0, Number(opts?.initialDelayMs) || 0);
   const tryConnect = () => {
-    if (!shouldRunMcp || isConnected || _sessionTimedOut) return;
+    if (!shouldRunMcp || isConnected) return;
     // Another browser owns this port: back off for a while instead of
     // hammering it (it may close later and free the port).
     if (_portBusyUntil.get(nextPort) > Date.now()) {
@@ -13886,7 +13824,6 @@ chrome.storage.local.get(
   async (result) => {
     const stored = _storageResult(result, "startup settings");
     const port = stored.mcpPort || 9876;
-    autoConnectEnabled = true;
     autoConnectFallbackTried = false;
     wsPort = port;
     _requestedPort = port;
@@ -15161,11 +15098,7 @@ async function _runBridgeCheck() {
   if (isConnected) {
     row("connection", "Extension ↔ bridge", "ok", `Connected on ws://127.0.0.1:${getCurrentPort()}`);
   } else {
-    const why = _sessionTimedOut
-      ? "session timed out"
-      : shouldRunMcp
-        ? "reconnecting"
-        : "not started (Connect is off)";
+    const why = shouldRunMcp ? "reconnecting" : "not started (Connect is off)";
     row(
       "connection",
       "Extension ↔ bridge",
@@ -15380,7 +15313,6 @@ async function _runBridgeFix() {
   }
 
   // Reconnect from a clean slate.
-  _sessionTimedOut = false;
   _startupRestoreOnly = false;
   autoConnectFallbackTried = false;
   wsPort = port;

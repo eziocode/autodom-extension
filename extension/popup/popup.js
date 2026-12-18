@@ -3877,23 +3877,10 @@ function initBridgeCheck() {
     }
   };
 
-  // Optional permission: asked on the Fix click (a user gesture) so an
-  // extension update never gets disabled over a new permission warning.
-  const ensureNativePermission = async () => {
-    try {
-      if (await chrome.permissions.contains({ permissions: ["nativeMessaging"] })) return true;
-      return await chrome.permissions.request({ permissions: ["nativeMessaging"] });
-    } catch (err) {
-      addLog(`Bridge helper permission: ${err?.message || err}`, "warn");
-      return false;
-    }
-  };
-
   checkBtn.addEventListener("click", runCheck);
 
   fixBtn.addEventListener("click", async () => {
     if (busy) return;
-    const granted = await ensureNativePermission();
     setBusy(true, "Fixing… (flush stale servers, restart bridge, reconnect)");
     addLog("Bridge fix started", "info");
     try {
@@ -3902,9 +3889,6 @@ function initBridgeCheck() {
         renderRows([{ label: "Fix failed", status: "fail", detail: res?.error || "Background worker unavailable" }]);
         addLog(`Bridge fix failed: ${res?.error || "unknown"}`, "error");
         return;
-      }
-      if (!granted) {
-        res.steps.unshift({ label: "Helper permission", ok: false, detail: "Declined — Fix can only reconnect." });
       }
       for (const st of res.steps) {
         addLog(`Bridge fix · ${st.label}: ${st.detail || (st.ok ? "ok" : "failed")}`, st.ok ? "success" : "warn");

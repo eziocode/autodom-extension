@@ -29,7 +29,6 @@ async function check(helperStatus, { connected = true } = {}) {
     isConnected: connected,
     _probeWsPort: async () => false,
     PORT_PROBE_RANGE: [9876],
-    _sessionTimedOut: false,
     shouldRunMcp: true,
     _requestBridgeStatus: async () => ({ pid: 15954, role: "primary", version: "6.2.0", proxies: [] }),
     _compareExtensionVersions: () => 0,
