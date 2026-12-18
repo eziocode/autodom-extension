@@ -5075,6 +5075,15 @@ function _isValidWsConnMessage(message) {
   );
 }
 
+// The port a socket was opened on, from its URL (null when unreadable).
+function _socketPort(sock) {
+  try {
+    return Number(new URL(sock.url).port) || null;
+  } catch (_) {
+    return null;
+  }
+}
+
 function connectWebSocket(port) {
   wsPort = port || getCurrentPort();
   if (
@@ -5524,6 +5533,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     _startupRestoreOnly = false;
     chrome.storage.local.set({ mcpPort: port, mcpRunning: true });
     void _syncOffscreenKeepalive("start_mcp");
+
+    // A socket open or opening on another port (the user changed the port
+    // under Advanced): drop it first, as Bridge Fix does, or connectWebSocket
+    // returns early and the worker stays on the old port.
+    if (
+      ws &&
+      (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) &&
+      _socketPort(ws) !== port
+    ) {
+      stopAutoConnect();
+      try {
+        ws.onclose = null;
+        ws.close();
+      } catch (_) {}
+      ws = null;
+      isConnected = false;
+      stopKeepAlive();
+    }
 
     // Connect to the WebSocket server (started by IDE or manually)
     connectWebSocket(port);

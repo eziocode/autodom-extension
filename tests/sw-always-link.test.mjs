@@ -207,6 +207,17 @@ test("links after install or update whatever autoConnect holds", async () => {
   }
 });
 
+test("a new port drops the old link and connects to the new one", async () => {
+  const env = linkEnv();
+  const first = await env.link();
+  assert.equal(first.url, "ws://127.0.0.1:9876");
+  const res = await env.message({ type: "START_MCP", port: 9877 });
+  assert.equal(res.success, true);
+  assert.equal(first.readyState, 3, "the socket on 9876 was closed");
+  await until(() => env.sockets.find((s) => s.url === "ws://127.0.0.1:9877"), "a WebSocket to 9877");
+  assert.equal((await env.message({ type: "GET_STATUS" })).port, 9877);
+});
+
 test("asks the helper to start the bridge on the first refusal", async () => {
   const env = linkEnv();
   const s = await env.firstSocket();
