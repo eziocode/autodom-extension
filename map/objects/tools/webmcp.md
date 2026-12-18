@@ -3,7 +3,7 @@ type: object
 cluster: tools
 universe: live
 status: verified
-verified: 2026-12-05 @ 97d8275
+verified: 2026-12-19 @ 7167b66
 title: "WebMCP passthrough"
 description: "Lists and calls tools a page registered via document.modelContext"
 entity: ../../../server/index.js
@@ -22,14 +22,14 @@ as destructive and goes through the normal gates. Listing has a timeout so a pag
 
 ## Shape
 
-- Server tools: `server/index.js:12141`, `:12148`; both forward via `callExtensionTool`.
-- SW handlers: `toolWebMcpListTools` (5 s timeout, `extension/background/service-worker.js:9183`),
-  `toolWebMcpCallTool` (`:9201`); page functions `_pageWebMcpList` (`:9127`),
-  `_pageWebMcpCall` (`:9151`); registered at `:6871`.
-- Off when feature flag `webmcp === false` (`WEBMCP_DISABLED_RESULT`, `:9180`).
-- Tiers: `webmcp_call_tool` destructive on server (`server/index.js:1231`) and in ActionGate
+- Server tools: `server/index.js:12417`, `:12424`; both forward via `callExtensionTool`.
+- SW handlers: `toolWebMcpListTools` (5 s timeout, `extension/background/service-worker.js:9276`),
+  `toolWebMcpCallTool` (`:9294`); page functions `_pageWebMcpList` (`:9220`),
+  `_pageWebMcpCall` (`:9244`); registered at `:6964`.
+- Off when feature flag `webmcp === false` (`WEBMCP_DISABLED_RESULT`, `:9273`).
+- Tiers: `webmcp_call_tool` destructive on server (`server/index.js:1377`) and in ActionGate
   (`extension/background/action-gate.js:161`); `webmcp_list_tools` read on server
-  (`server/index.js:1135`) and `SAFE_READ` in ActionGate (`extension/background/action-gate.js:96`).
+  (`server/index.js:1281`) and `SAFE_READ` in ActionGate (`extension/background/action-gate.js:96`).
 
 ## Connected to
 
@@ -51,4 +51,4 @@ as destructive and goes through the normal gates. Listing has a timeout so a pag
 
 ## See
 
-- Source: `extension/background/service-worker.js:9201`
+- Source: `extension/background/service-worker.js:9294`

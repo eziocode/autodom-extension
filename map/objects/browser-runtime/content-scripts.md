@@ -3,7 +3,7 @@ type: object
 cluster: browser-runtime
 universe: live
 status: verified
-verified: 2026-12-05 @ 97d8275
+verified: 2026-12-19 @ 7167b66
 title: "Content scripts"
 description: "Only session-border.js is declared (all URLs); chat-panel.js is injected on demand"
 entity: ../../../extension/content/session-border.js
@@ -27,8 +27,8 @@ lazy-injected, and tool code runs through `chrome.scripting.executeScript` per c
 - `session-border.js`: overlay id `__bmcp_session_border`, reads `autodom.features`
   (`overlaySessionBorder`, `overlayTakeoverPill`) directly: `extension/content/session-border.js:1-25`.
 - On-demand chat panel: `ensureChatPanelInjected(tabId)`,
-  `extension/background/service-worker.js:13513`.
-- Tool page functions: `executeInTab(..., world = "MAIN")` (`:8382`); workflow recorder runs in
+  `extension/background/service-worker.js:13606`.
+- Tool page functions: `executeInTab(..., world = "MAIN")` (`:8475`); workflow recorder runs in
   the ISOLATED world (`extension/background/workflow-engine.js:23-28`).
 
 ## Connected to

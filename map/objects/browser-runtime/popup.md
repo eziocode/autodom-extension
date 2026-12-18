@@ -3,7 +3,7 @@ type: object
 cluster: browser-runtime
 universe: live
 status: verified
-verified: 2026-12-05 @ 97d8275
+verified: 2026-12-19 @ 7167b66
 title: "Popup"
 description: "Settings UI: Status, Security, Config, Chat, Features, Logs tabs"
 entity: ../../../extension/popup/popup.js
@@ -17,7 +17,7 @@ entity: ../../../extension/popup/popup.js
 
 The side panel is for working; the popup is for configuring: connection port, security (Ask
 before act), AI provider, feature flags, logs, update check. It loads `feature-flags.js` directly
-so it writes the same normalized key the SW reads (`extension/popup/popup.html:1125-1127`).
+so it writes the same normalized key the SW reads (`extension/popup/popup.html:1123-1125`).
 
 ## Shape
 

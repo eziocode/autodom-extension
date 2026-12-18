@@ -58,7 +58,7 @@ The owner wants this instead:
 - A browser never updates an unpacked extension, and npm never updates a global package by
   itself.
 - The existing updater swaps `server/` and `extension/` only when they sit side by side in one
-  folder (`server/index.js:4509-4514`).
+  folder (`server/index.js:4749-4754`).
 - The bridge accepts the extension by its origin. Every copy keeps the manifest `key`, so the
   extension ID stays `kpjdffgogiajnkajnjneiboaincnaokf`.
 - Node 20.19+, 22.12+ or 23+ is still required on the machine.

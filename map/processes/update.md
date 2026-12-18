@@ -1,7 +1,7 @@
 ---
 type: process
 status: verified
-verified: 2026-12-05 @ 97d8275
+verified: 2026-12-19 @ 7167b66
 description: "Extension polls updates.xml every 30 min; server self-updates on SELF_UPDATE; unpacked via update.sh"
 consumes: [../objects/bridge/update-manifest.md, ../objects/bridge/version.md]
 produces: [../objects/bridge/self-restart.md]
@@ -25,15 +25,15 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
 ## Steps
 
 1. Alarm `autodom-periodic-update-check` every 30 min
-   (`extension/background/service-worker.js:225-228`, created `:14824`).
-2. `_runExtensionUpdateCheckNow` (`:14639`) → `_requestPublishedUpdateManifest` fetches
-   `update_url` (`:14293-14295`).
-3. Newer → `requestUpdateCheck` (`:14023-14033`) / `onUpdateAvailable` sets pending (`:14860`);
-   unpacked → `_maybeAutoSelfUpdateViaBridge` (`:14414`, deferred while an agent run is active).
-4. Server: `SELF_UPDATE` → `_handleSelfUpdate` (`server/index.js:4457`) →
-   `_runSelfUpdateInBackground` (`:4481`) using `server/update-utils.js`
+   (`extension/background/service-worker.js:341-344`, created `:14891`).
+2. `_runExtensionUpdateCheckNow` (`:14706`) → `_requestPublishedUpdateManifest` fetches
+   `update_url` (`:14360-14362`).
+3. Newer → `requestUpdateCheck` (`:14090-14100`) / `onUpdateAvailable` sets pending (`:14927`);
+   unpacked → `_maybeAutoSelfUpdateViaBridge` (`:14481`, deferred while an agent run is active).
+4. Server: `SELF_UPDATE` → `_handleSelfUpdate` (`server/index.js:4697`) →
+   `_runSelfUpdateInBackground` (`:4721`) using `server/update-utils.js`
    (`validateUpdateMetadata`, `downloadVerifiedArchive`, `atomicReplaceDirectories`).
-5. New server code on disk → `maybeRestartForUpdate` (`server/index.js:2022`) → relay restart.
+5. New server code on disk → `maybeRestartForUpdate` (`server/index.js:2153`) → relay restart.
 6. Manual unpacked path: `update.sh` → `scripts/update-unpacked.mjs`.
 
 ## If you change this
@@ -52,4 +52,4 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
 ## See
 
 - Objects: [update-manifest](../objects/bridge/update-manifest.md), [self-restart](../objects/bridge/self-restart.md)
-- Source: `extension/background/service-worker.js:14639`
+- Source: `extension/background/service-worker.js:14706`

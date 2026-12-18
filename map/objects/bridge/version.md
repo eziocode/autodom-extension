@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-05 @ 97d8275
+verified: 2026-12-19 @ 7167b66
 title: "Version"
 description: "One version in extension/manifest.json and server/package(-lock).json, bumped by scripts/bump-version.sh"
 entity: ../../../scripts/bump-version.sh
@@ -27,7 +27,7 @@ disagree.
   `:118-135`.
 - Bump: `scripts/bump-version.sh <X.Y.Z | patch | minor | major> [--commit] [--tag]`; commits
   "chore: bump version to X".
-- Runtime: `SERVER_VERSION` from `server/package.json`, `server/index.js:1318`.
+- Runtime: `SERVER_VERSION` from `server/package.json`, `server/index.js:1456`.
 - Release gate: `.github/workflows/release.yml` compares committed files to the tag (`:90`).
 
 ## Connected to

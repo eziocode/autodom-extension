@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-18 @ 63944f8
+verified: 2026-12-19 @ 7167b66
 title: "Native messaging host"
 description: "com.autodom.bridge helper: lets the extension inspect, reap and (re)start the local bridge without a terminal"
 entity: ../../../server/native-host.js
@@ -30,10 +30,10 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 - Installed per Chromium browser by `scripts/native-host-install.mjs` (host name `:34`), run from
   `setup.sh` / `setup.ps1`; wrapper `native-host.sh` / `.bat` bakes in the node path.
 - Extension side: `NATIVE_HOST_NAME`, `sendNativeMessage`:
-  `extension/background/service-worker.js:15008-15040`; required permission `nativeMessaging`
+  `extension/background/service-worker.js:14983-15015`; required permission `nativeMessaging`
   (`extension/manifest.json:24`). Each reply sets the helper state behind the popup's status
   word: `unavailable` → "missing" ("Set up AutoDOM"), anything else → "ok". A refused connect
-  sends `ensure` (`_maybeEnsureBroker`, `:13850`; from the first refusal, at most every 30 s).
+  sends `ensure` (`_maybeEnsureBroker`, `:13839`; from the first refusal, at most every 30 s).
 
 ## Connected to
 

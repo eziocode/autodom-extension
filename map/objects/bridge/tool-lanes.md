@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-05 @ 97d8275
+verified: 2026-12-19 @ 7167b66
 title: "Tool lanes"
 description: "Two schedulers: extension per-tab FIFO lanes, and server per-client round-robin lanes"
 entity: ../../../extension/background/tool-lanes.js
@@ -28,11 +28,11 @@ holder so one hung handler cannot block a tab forever.
   nested `batch_actions` steps skip their own keys; `CANCELLED` / `LANE_BUSY`; watchdog grace
   5 s. Header `:1-31`; export `:302`.
 - SW instances `_ToolLanes` (per tab) and `_admissionLanes` (per client pin/tab creation):
-  `extension/background/service-worker.js:4262-4265`; kill switch
-  `chrome.storage.local["autodom.features"].toolLanes === false` (`:4259-4260`).
+  `extension/background/service-worker.js:4346-4349`; kill switch
+  `chrome.storage.local["autodom.features"].toolLanes === false` (`:4343-4344`).
 - Server: `_lanes` per `clientId`, global in-flight cap `max(2, min(8, cpus))`, halved under
-  load, override `AUTODOM_MAX_INFLIGHT`: `server/index.js:3834-3865`; used for proxied calls at
-  `:3895`.
+  load, override `AUTODOM_MAX_INFLIGHT`: `server/index.js:3978-4009`; used for proxied calls at
+  `:4039`.
 
 ## Connected to
 

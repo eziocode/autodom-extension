@@ -3,7 +3,7 @@ type: object
 cluster: tools
 universe: live
 status: verified
-verified: 2026-12-05 @ 97d8275
+verified: 2026-12-19 @ 7167b66
 title: "Playwright-compatible aliases"
 description: "browser_* names mapped onto AutoDOM tools; callable by name, unlisted unless AUTODOM_PLAYWRIGHT_COMPAT=1"
 entity: ../../../server/index.js
@@ -18,15 +18,15 @@ entity: ../../../server/index.js
 
 Agents trained on Playwright MCP call `browser_*` names. Keeping them callable avoids failed
 turns; hiding them from `tools/list` saves ~6 KB of schema per session
-(`server/index.js:8484-8486`).
+(`server/index.js:8757-8759`).
 
 ## Shape
 
-- Catalog: `PLAYWRIGHT_COMPAT_TOOLS`, 20 entries, `server/index.js:8973-9297`; registered by
-  `_registerPlaywrightCompatTool` (`:8942`), loop at `:9299`.
+- Catalog: `PLAYWRIGHT_COMPAT_TOOLS`, 20 entries, `server/index.js:9246-9570`; registered by
+  `_registerPlaywrightCompatTool` (`:9215`), loop at `:9572`.
 - Alias test: any `browser_*` except `browser_fetch_raw`, plus `fetch_page_source`
-  (`_isPlaywrightAlias`, `:8938-8940`). `browser_fetch_raw` is a real tool, always listed.
-- Dispatch: `_callPlaywrightCompatTool`, `:8836`; snapshot, screenshot, console, network and
+  (`_isPlaywrightAlias`, `:9211-9213`). `browser_fetch_raw` is a real tool, always listed.
+- Dispatch: `_callPlaywrightCompatTool`, `:9109`; snapshot, screenshot, console, network and
   evaluate results go through ATK `compactResult`.
 
 ## Connected to
@@ -50,4 +50,4 @@ turns; hiding them from `tools/list` saves ~6 KB of schema per session
 
 ## See
 
-- Source: `server/index.js:8973`
+- Source: `server/index.js:9246`
