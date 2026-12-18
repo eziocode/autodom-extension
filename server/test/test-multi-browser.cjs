@@ -2,13 +2,20 @@
 //
 //   1. Browser A links → it is active.
 //   2. Browser B links → standby, A untouched, nobody refused.
-//   3. A worker's call lands on the active browser (A).
-//   4. B sends BROWSER_USE → B active, A standby.
+//   3. A worker's call lands on the active browser (A); A's BROWSER_STATE
+//      then counts one client.
+//   4. B sends BROWSER_USE → B active, A standby; the choice and the last
+//      active browser land in this port's own state file.
 //  4a. A worker that already used A keeps calling A after the switch.
+// 4a2. A session can only be released by its own browser: B's
+//      SESSION_RELEASED for A's client changes nothing.
 //  4b. A worker that never called lands on the active browser (B).
 //  4c. A call in flight stays on its browser while the active one changes.
-//  4d. SESSION_RELEASED from the browser moves its client to the active one.
+//  4d. SESSION_RELEASED from the browser moves its client to the active one,
+//      and A's BROWSER_STATE counts no client.
 //  4e. A TOOL_RESULT from another browser for the same id is ignored.
+//  4f. A drop and relink inside the grace is silent: the new socket gets
+//      exactly one BROWSER_STATE, B gets none.
 //   5. A drops; inside the grace window nothing is pushed.
 //   6. After the grace window A leaves the list.
 //   7. An older extension (no instanceId, no browser field) links as "Browser".
@@ -222,7 +229,8 @@ async function main() {
   const r3 = await call(w1);
   if (fromOf(r3) !== "A") return fail(`w1 list_tabs answered by ${fromOf(r3)}: ${JSON.stringify(r3)}`);
   const w1Client = toolCalls(A).at(-1).clientId;
-  ok(3, "w1 list_tabs → A");
+  await waitFor(() => lastState(A)?.clients === 1, 3000, "A: BROWSER_STATE with clients 1");
+  ok(3, "w1 list_tabs → A; A's BROWSER_STATE has clients 1");
 
   // 4 ── B is chosen
   const a4 = states(A).length;
@@ -230,12 +238,25 @@ async function main() {
   B.ws.send(JSON.stringify({ type: "BROWSER_USE" }));
   await waitState(B, b4, (s) => s.state === "active", 3000, "active after BROWSER_USE");
   await waitState(A, a4, (s) => s.state === "standby" && s.activeLabel === "Ulaa", 3000, "standby, active Ulaa");
-  ok(4, "BROWSER_USE → B active, A standby (activeLabel Ulaa)");
+  // The choice is remembered in this port's own file.
+  const stateFile = path.join(HOME, `active-browser-${PORT}.json`);
+  await waitFor(() => fs.existsSync(stateFile), 3000, "the per-port state file");
+  const saved = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  if (saved.instanceId !== "inst-B" || saved.lastActive !== "inst-B") return fail(`state file: ${JSON.stringify(saved)}`);
+  if (fs.existsSync(path.join(HOME, "active-browser.json"))) return fail("the default port's file was written");
+  ok(4, "BROWSER_USE → B active, A standby (activeLabel Ulaa); remembered in active-browser-<port>.json");
 
   // 4a ── w1 started on A and stays there
   const r4a = await call(w1);
   if (fromOf(r4a) !== "A") return fail(`w1 list_tabs after the switch answered by ${fromOf(r4a)}: ${JSON.stringify(r4a)}`);
   ok("4a", "w1 (started on A) list_tabs after the switch → A");
+
+  // 4a2 ── B cannot release a session bound to A
+  B.ws.send(JSON.stringify({ type: "SESSION_RELEASED", clientId: w1Client, reason: "idle" }));
+  await sleep(200);
+  const r4a2 = await call(w1);
+  if (fromOf(r4a2) !== "A") return fail(`w1 list_tabs after B's SESSION_RELEASED answered by ${fromOf(r4a2)}: ${JSON.stringify(r4a2)}`);
+  ok("4a2", "SESSION_RELEASED from B for A's client → w1 list_tabs still → A");
 
   // 4b ── w2 never called: it lands on the active browser
   const r4b = await call(w2);
@@ -258,7 +279,8 @@ async function main() {
   await sleep(200);
   const r4d = await call(w1);
   if (fromOf(r4d) !== "B") return fail(`w1 list_tabs after SESSION_RELEASED answered by ${fromOf(r4d)}: ${JSON.stringify(r4d)}`);
-  ok("4d", "SESSION_RELEASED from A → w1 list_tabs → B");
+  await waitFor(() => lastState(A)?.clients === 0, 3000, "A: BROWSER_STATE with clients 0");
+  ok("4d", "SESSION_RELEASED from A → w1 list_tabs → B; A's BROWSER_STATE has clients 0");
 
   // 4e ── a forged TOOL_RESULT from B for A's call is ignored
   const a4e = states(A).length;
@@ -278,9 +300,19 @@ async function main() {
   await waitState(B, b4e, (s) => s.state === "active", 3000, "active again");
   ok("4e", "a TOOL_RESULT from B for A's call is ignored → w3 list_tabs → A");
 
+  // 4f ── A drops and relinks with the same id inside the grace: silent
+  const b4f = states(B).length;
+  A.ws.close();
+  await sleep(100);
+  const A2 = await fakeBrowser("A", { instanceId: "inst-A", browser: { name: "Chrome", hasWindow: true } });
+  await sleep(400);
+  if (states(A2).length !== 1) return fail(`A's new socket got ${states(A2).length} BROWSER_STATE frames: ${JSON.stringify(states(A2))}`);
+  if (states(B).length !== b4f) return fail(`B got BROWSER_STATE for A's drop and relink: ${JSON.stringify(states(B).slice(b4f))}`);
+  ok("4f", "A dropped and relinked inside grace → one BROWSER_STATE on the new socket, none on B");
+
   // 5 ── A drops; nothing is pushed inside grace
   const b5 = states(B).length;
-  A.ws.close();
+  A2.ws.close();
   await sleep(300);
   if (states(B).length !== b5) return fail(`B got BROWSER_STATE inside grace: ${JSON.stringify(lastState(B))}`);
   ok(5, "A closed → no BROWSER_STATE within 300 ms");

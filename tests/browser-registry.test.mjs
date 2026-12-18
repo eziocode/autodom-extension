@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createBrowserRegistry, loadChosen, saveChosenTo, TAKEOVER_GRACE_MS } from "../server/browser-registry.js";
+import { createBrowserRegistry, loadChosen, saveChosenTo, loadState, saveStateTo, TAKEOVER_GRACE_MS } from "../server/browser-registry.js";
 
 function make(opts = {}) {
   let t = 1000; const saved = []; let changes = 0;
@@ -60,7 +60,8 @@ test("without a chosen browser a returning browser does not switch", () => {
   assert.equal(r.active(), "B");
 });
 test("a saved choice that never links is ignored", () => {
-  const { r } = make({ chosen: "GONE" }); r.link("A", {});
+  const { r, advance } = make({ chosen: "GONE" }); r.link("A", {});
+  advance(TAKEOVER_GRACE_MS);            // after the post-restart wait
   assert.equal(r.active(), "A");
 });
 test("linking the same browser twice keeps one entry", () => {
@@ -154,5 +155,69 @@ test("bindTo pins a client to a named browser", () => {
 test("bindTo refuses an unknown browser", () => {
   const { r } = make(); r.link("A", {}); r.link("B", {});
   assert.equal(r.bindTo("c1", "Z"), false);
+  assert.deepEqual(r.bind("c1"), { instanceId: "A", closed: false });
+});
+test("bindTo binds a linked browser that has no window", () => {
+  const { r, advance } = make(); r.link("A", {}); r.link("B", {});
+  r.setHasWindow("B", false); advance(TAKEOVER_GRACE_MS);
+  assert.equal(r.bindTo("c1", "B"), true);
+  assert.deepEqual(r.bind("c1"), { instanceId: "B", closed: false });
+});
+test("onClients fires when a browser's clients change", () => {
+  const calls = [];
+  const { r } = make({ onClients: (id) => calls.push(id) }); r.link("A", {});
+  r.bind("c1"); assert.deepEqual(calls, ["A"]);
+  r.bind("c1"); assert.deepEqual(calls, ["A"]);
+  r.release("c1"); assert.deepEqual(calls, ["A", "A"]);
+});
+test("an idle binding lapses", () => {
+  const { r, advance } = make(); r.link("A", {}); r.link("B", {});
+  assert.deepEqual(r.bind("c1"), { instanceId: "A", closed: false });
+  r.choose("B");
+  advance(300000);
+  assert.equal(r.boundTo("c1"), null);
+  assert.deepEqual(r.bind("c1"), { instanceId: "B", closed: false });
+});
+test("a busy client is not expired", () => {
+  const { r, advance } = make({ isBusy: () => true }); r.link("A", {}); r.link("B", {});
+  r.bind("c1"); r.choose("B");
+  advance(300000);
+  assert.deepEqual(r.bind("c1"), { instanceId: "A", closed: false });
+});
+test("after a restart the remembered browser is waited for", () => {
+  const { r } = make({ lastActive: "A" });
+  r.link("B", {}); assert.equal(r.active(), null);
+  r.link("A", {}); assert.equal(r.active(), "A");
+});
+test("the wait ends after the grace period", () => {
+  const { r, advance } = make({ lastActive: "A" });
+  r.link("B", {}); advance(TAKEOVER_GRACE_MS);
+  assert.equal(r.active(), "B");
+});
+test("the state file keeps the choice and the last active browser", () => {
+  const dir = mkdtempSync(join(tmpdir(), "autodom-reg-")); const f = join(dir, "active-browser.json");
+  assert.deepEqual(loadState(f), { chosen: null, lastActive: null });
+  saveStateTo(f, { chosen: "B", lastActive: "A" });
+  assert.deepEqual(JSON.parse(readFileSync(f, "utf8")), { instanceId: "B", lastActive: "A" });
+  assert.deepEqual(loadState(f), { chosen: "B", lastActive: "A" });
+  assert.equal(loadChosen(f), "B");
+  saveStateTo(f, { chosen: null, lastActive: "A" });
+  assert.deepEqual(loadState(f), { chosen: null, lastActive: "A" });
+  saveChosenTo(f, "C");                  // the old format
+  assert.equal(loadChosen(f), "C");
+  assert.deepEqual(loadState(f), { chosen: "C", lastActive: null });
+  saveStateTo(join(dir, "missing-dir", "x.json"), { chosen: "B", lastActive: null }); // must not throw
+});
+test("saveActive is told each new active browser", () => {
+  const saved = [];
+  const { r, advance } = make({ saveActive: (id) => saved.push(id) });
+  r.link("A", {}); r.link("B", {}); r.choose("B");
+  r.unlink("B"); advance(TAKEOVER_GRACE_MS); r.unlink("A"); advance(TAKEOVER_GRACE_MS);
+  assert.deepEqual(saved, ["A", "B", "A"]);
+});
+test("a browser that comes back takes its clients back", () => {
+  const { r, advance } = make(); r.link("A", {}); r.bind("c1");
+  r.unlink("A"); advance(TAKEOVER_GRACE_MS);
+  r.link("A", {});
   assert.deepEqual(r.bind("c1"), { instanceId: "A", closed: false });
 });

@@ -81,7 +81,7 @@ import {
   deleteCodeRunReplay,
 } from "./automation-store.js";
 import { decideReap } from "./bridge-reaper.js";
-import { createBrowserRegistry, loadChosen, saveChosenTo, TAKEOVER_GRACE_MS } from "./browser-registry.js";
+import { createBrowserRegistry, loadState, saveStateTo, TAKEOVER_GRACE_MS, BINDING_IDLE_MS } from "./browser-registry.js";
 import { ensureBroker } from "./broker-spawn.js";
 import {
   AtkOutput,
@@ -966,21 +966,44 @@ const execFileAsync = promisify(execFile);
 // KEEPALIVE ("legacy" for an older extension that sends none). Which one is
 // active is decided by the browser registry (server/browser-registry.js).
 const extensionSockets = new Map(); // instanceId → socket
-const ACTIVE_BROWSER_FILE = join(autodomHome(), "active-browser.json");
+// The remembered choice and the last active browser, one file per port
+// (bridges on different ports keep their own).
+const ACTIVE_BROWSER_FILE = join(
+  autodomHome(),
+  WS_PORT === DEFAULT_WS_PORT ? "active-browser.json" : `active-browser-${WS_PORT}.json`,
+);
+const _activeBrowserState = loadState(ACTIVE_BROWSER_FILE);
+function _saveActiveBrowserState() {
+  try {
+    mkdirSync(autodomHome(), { recursive: true });
+  } catch (_) {}
+  saveStateTo(ACTIVE_BROWSER_FILE, _activeBrowserState);
+}
 const browsers = createBrowserRegistry({
   graceMs: Number(process.env.AUTODOM_TAKEOVER_GRACE_MS) || TAKEOVER_GRACE_MS,
-  chosen: loadChosen(ACTIVE_BROWSER_FILE),
+  chosen: _activeBrowserState.chosen,
+  lastActive: _activeBrowserState.lastActive,
   saveChosen: (id) => {
-    try {
-      mkdirSync(autodomHome(), { recursive: true });
-    } catch (_) {}
-    saveChosenTo(ACTIVE_BROWSER_FILE, id);
+    _activeBrowserState.chosen = id;
+    _saveActiveBrowserState();
+  },
+  saveActive: (id) => {
+    _activeBrowserState.lastActive = id;
+    _saveActiveBrowserState();
   },
   onChange: () => {
     pushBrowserState();
     // A takeover may have made another browser active: wake calls waiting
     // for "the active browser".
     _signalExtensionReady();
+  },
+  // The clients bound to one browser changed: its "In use" may have too.
+  onClients: (instanceId) => pushBrowserStateTo(instanceId),
+  bindingIdleMs: Number(process.env.AUTODOM_BINDING_IDLE_MS) || BINDING_IDLE_MS,
+  // A call still in flight counts as use: never expire its client.
+  isBusy: (clientId) => {
+    for (const pending of pendingCalls.values()) if (pending.clientId === clientId) return true;
+    return false;
   },
 });
 let pendingCalls = new Map(); // id → { resolve, reject, timer }
@@ -1076,11 +1099,27 @@ function pushBrowserState() {
   }
 }
 
-// A tick applies takeovers whose grace has passed. Only the process that
-// owns the port ever links a browser; elsewhere the tick is skipped.
-setInterval(() => {
-  if (bridgeRole === BRIDGE_ROLE.PRIMARY) browsers.tick();
-}, 1000).unref();
+// One BROWSER_STATE to one browser (its clients changed). Not counted in
+// _browserStatePushes, which tracks the all-browser pushes.
+function pushBrowserStateTo(instanceId) {
+  const frame = _browserStateFor(instanceId);
+  if (frame) sendToExtension(instanceId, frame);
+}
+
+// A tick applies takeovers whose grace has passed and lets idle bindings
+// lapse. Only the process that owns the port ever links a browser, so only
+// it runs the tick (started and stopped by setBridgeRole).
+let _browserTickTimer = null;
+function _syncBrowserTick() {
+  if (bridgeRole === BRIDGE_ROLE.PRIMARY) {
+    if (_browserTickTimer) return;
+    _browserTickTimer = setInterval(() => browsers.tick(), 1000);
+    _browserTickTimer.unref?.();
+  } else if (_browserTickTimer) {
+    clearInterval(_browserTickTimer);
+    _browserTickTimer = null;
+  }
+}
 
 function _isExtensionReady(instanceId = browsers.active()) {
   return !!extensionSocketFor(instanceId);
@@ -2184,6 +2223,7 @@ function setBridgeRole(role, detail = "") {
   bridgeRole = role;
   bridgeRoleDetail = detail;
   isPrimaryServer = role === BRIDGE_ROLE.PRIMARY;
+  _syncBrowserTick();
 }
 
 // Resolved once the election has settled on a final role (primary, proxy
@@ -3455,7 +3495,10 @@ function _handleAiChatRequest(socket, message) {
       `[AutoDOM]   providerConfig.openaiBaseUrl: ${providerConfig?.openaiBaseUrl || "EMPTY"}\n`,
   );
 
-  if (!_isExtensionReady()) {
+  // A request from a browser's chat panel needs that browser, not the
+  // active one.
+  const chatBrowser = isExtensionSocket(socket) ? socket._autodomInstanceId : browsers.active();
+  if (!_isExtensionReady(chatBrowser)) {
     _safeSendAiResponse(socket, {
       type: "AI_CHAT_RESPONSE",
       id: id,
@@ -4101,6 +4144,7 @@ function _runInternalProxyCall(socket, message, release) {
       proxySocket: socket,
       release,
       instanceId,
+      clientId,
     });
 
     relaySentAt = performance.now();
@@ -4317,10 +4361,17 @@ function _handleKeepaliveOrPong(socket, message) {
   touchActivity();
   // Only identify as a browser (extension) on its first KEEPALIVE. Several
   // browsers may link at once; the registry decides which one is active.
-  if (!isExtensionSocket(socket)) _linkExtensionSocket(socket, message);
-  else if (socket._autodomInstanceId === "legacy" && typeof message.instanceId === "string" &&
+  // A socket registered as a worker (PROXY_HELLO) never links as a browser.
+  if (!isExtensionSocket(socket)) {
+    if (!proxyPeers.has(socket)) _linkExtensionSocket(socket, message);
+  } else if (socket._autodomInstanceId === "legacy" && typeof message.instanceId === "string" &&
            message.instanceId && message.instanceId !== "legacy") {
     _reregisterLegacySocket(socket, message);
+  } else if (message.type === "KEEPALIVE" && typeof message.browser?.hasWindow === "boolean" &&
+             extensionSocketFor(socket._autodomInstanceId) === socket) {
+    // A linked browser's later KEEPALIVE carries its window state too, so a
+    // wrong value (a lost BROWSER_WINDOWS) corrects itself.
+    browsers.setHasWindow(socket._autodomInstanceId, message.browser.hasWindow);
   }
   if (message.type === "KEEPALIVE" && socket.readyState === 1) {
     try {
@@ -5577,6 +5628,7 @@ function callExtensionTool(tool, params, options = {}) {
       reject,
       timer,
       instanceId,
+      clientId,
     });
 
     marks.sentAt = performance.now();
