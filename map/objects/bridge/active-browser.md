@@ -41,11 +41,15 @@ so a switch never moves work mid-flight; they only move when their browser is go
 - `bind(clientId)`: unbound binds to `active()`. Bound and its browser not gone: that browser, even if
   no longer active. Its browser gone (active or standby): `{ instanceId: null, closed: true }` exactly
   once, then the next call binds to `active()`. No active: `{ instanceId: null, closed: false }`.
+- `rename(fromId, toId)`: moves the entry to `toId` keeping label, window state, link order (its
+  place in `list()`), active role, most-recently-active stamp and every bound client; `chosen()` is
+  never rewritten. `false` and no change when `fromId` is unknown, `toId` exists, or they are equal.
+  `onChange` fires (the id is part of `list()`).
 - `list()` labels: a missing label is `"Browser"`; equal labels get ` 2`, ` 3` in link order.
 - `loadChosen(file)` returns `null` for a missing or unreadable file; `saveChosenTo(file, id)` writes
   `{"instanceId": "..."}` and never throws.
 
-Citations: `server/browser-registry.js` (`createBrowserRegistry`, `loadChosen`, `saveChosenTo`)
+Citations: `server/browser-registry.js` (`createBrowserRegistry`, `rename`, `loadChosen`, `saveChosenTo`)
 
 ## Connected to
 

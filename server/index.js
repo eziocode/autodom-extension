@@ -4212,6 +4212,47 @@ function _linkExtensionSocket(socket, message) {
   _signalExtensionReady();
 }
 
+// The extension omits instanceId until its async storage lookup finishes, so
+// an early KEEPALIVE links the socket as "legacy". When a later KEEPALIVE on
+// that socket carries the real id, move the browser to it.
+function _reregisterLegacySocket(socket, message) {
+  if (extensionSockets.get("legacy") !== socket) return; // replaced meanwhile
+  const realId = message.instanceId.slice(0, 80);
+  const info = message.browser && typeof message.browser === "object" ? message.browser : null;
+  const label = typeof info?.name === "string" ? info.name.slice(0, 60) : undefined;
+  const hasWindow = info ? (typeof info.hasWindow === "boolean" ? info.hasWindow : true) : undefined;
+
+  extensionSockets.delete("legacy");
+  socket._autodomInstanceId = realId;
+  // Another socket already holds the real id: replace it, as a relink does.
+  const older = extensionSockets.get(realId);
+  extensionSockets.set(realId, socket);
+  if (older && older !== socket) {
+    older._autodomCloseReason = "replaced_by_relink";
+    try {
+      older.terminate();
+    } catch (_) {}
+  }
+  diagLog(`extension re-registered: legacy → ${realId}`);
+
+  const pushesBefore = _browserStatePushes;
+  if (!older && browsers.rename("legacy", realId)) {
+    browsers.link(realId, { label, hasWindow });
+  } else {
+    browsers.link(realId, { label, hasWindow });
+    browsers.unlink("legacy");
+  }
+  if (_browserStatePushes === pushesBefore) {
+    const frame = _browserStateFor(realId);
+    if (frame) {
+      try {
+        socket.send(JSON.stringify(frame));
+      } catch (_) {}
+    }
+  }
+  _signalExtensionReady();
+}
+
 // ── BROWSER_WINDOWS / BROWSER_USE ────────────────────────────
 // A browser reports whether it has a window; a browser asks to be active.
 function _handleBrowserWindows(socket, message) {
@@ -4230,6 +4271,10 @@ function _handleKeepaliveOrPong(socket, message) {
   // Only identify as a browser (extension) on its first KEEPALIVE. Several
   // browsers may link at once; the registry decides which one is active.
   if (!isExtensionSocket(socket)) _linkExtensionSocket(socket, message);
+  else if (socket._autodomInstanceId === "legacy" && typeof message.instanceId === "string" &&
+           message.instanceId && message.instanceId !== "legacy") {
+    _reregisterLegacySocket(socket, message);
+  }
   if (message.type === "KEEPALIVE" && socket.readyState === 1) {
     try {
       socket.send(JSON.stringify({ type: "PONG" }));

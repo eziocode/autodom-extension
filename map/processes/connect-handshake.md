@@ -33,7 +33,7 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
 3. Extension: `connectWebSocket(port)` (`extension/background/service-worker.js:4979`); keepalive
    every 20 s, 10 s pong timeout (`:5248-5250`), message `KEEPALIVE` with a per-profile
    `instanceId` (`:5270`).
-4. Broker: `_handleKeepaliveOrPong` (`server/index.js:4227`) → on the first `KEEPALIVE`,
+4. Broker: `_handleKeepaliveOrPong` (`server/index.js:4268`) → on the first `KEEPALIVE`,
    `_linkExtensionSocket` (`:4162`): no refusal; id = `instanceId` or `"legacy"`; marks the socket,
    stores it in `extensionSockets` (a relink with the same id replaces and terminates the older
    socket), `browsers.link(id, { label: browser?.name, hasWindow })`, sends `SERVER_INFO`
@@ -41,6 +41,12 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
    the registry changed, else directly). Answers `PONG`. Later frames: `BROWSER_WINDOWS` →
    `browsers.setHasWindow`, `BROWSER_USE` → `browsers.choose`. Socket close unlinks only if it is
    still the stored socket for its id.
+   Re-registration: the extension omits `instanceId` until its async storage lookup finishes, so an
+   early `KEEPALIVE` links as `"legacy"`. A later `KEEPALIVE` on that socket with a real id →
+   `_reregisterLegacySocket` (`:4218`): moves the socket in `extensionSockets`; no other socket on
+   the real id → `browsers.rename("legacy", id)`; else the older socket is terminated and replaced
+   as in a relink and the `"legacy"` link is dropped (`unlink`). Its `browser` field updates label
+   and window state.
 5. Extension handles `SERVER_INFO` (`extension/background/service-worker.js:4863`). Ports
    9876–9880 are probed only for diagnostics (`PORT_PROBE_RANGE`, `:3807`).
 

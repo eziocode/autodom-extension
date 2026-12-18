@@ -124,3 +124,24 @@ test("onChange fires when the active browser or the list changes", () => {
   advance(TAKEOVER_GRACE_MS); assert.equal(r.active(), "A");
   assert.equal(changes(), 4);                  // takeover to A, B leaves the list
 });
+test("rename keeps the active role and the clients", () => {
+  const { r } = make(); r.link("legacy", {}); r.bind("c1");
+  assert.equal(r.rename("legacy", "A"), true);
+  assert.equal(r.active(), "A");
+  assert.equal(r.list().length, 1); assert.equal(r.list()[0].instanceId, "A");
+  assert.deepEqual(r.bind("c1"), { instanceId: "A", closed: false });
+  assert.deepEqual(r.clientsOn("A"), ["c1"]);
+});
+test("rename refuses an unknown source, an existing target, or the same id", () => {
+  const { r } = make(); r.link("A", {}); r.link("B", {});
+  const before = r.list();
+  assert.equal(r.rename("Z", "C"), false);
+  assert.equal(r.rename("A", "B"), false);
+  assert.equal(r.rename("A", "A"), false);
+  assert.deepEqual(r.list(), before);
+});
+test("rename does not rewrite the remembered choice", () => {
+  const { r } = make(); r.link("legacy", {}); r.choose("legacy");
+  r.rename("legacy", "A");
+  assert.equal(r.chosen(), "legacy"); assert.equal(r.active(), "A");
+});

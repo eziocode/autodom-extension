@@ -153,6 +153,28 @@ export function createBrowserRegistry({
       return true;
     },
 
+    // Move a browser to a new id, keeping everything about it and every
+    // client bound to it. A remembered choice is never rewritten.
+    rename(fromId, toId) {
+      if (fromId === toId || !browsers.has(fromId) || browsers.has(toId)) return false;
+      const before = snapshot();
+      const entries = [...browsers];
+      browsers.clear();
+      for (const [id, b] of entries) {
+        if (id === fromId) {
+          b.instanceId = toId;
+          browsers.set(toId, b);
+        } else {
+          browsers.set(id, b);
+        }
+      }
+      if (activeId === fromId) activeId = toId;
+      for (const c of clients.values()) if (c.instanceId === fromId) c.instanceId = toId;
+      settle();
+      changed(before);
+      return true;
+    },
+
     tick() {
       const before = snapshot();
       const t = now();

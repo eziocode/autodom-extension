@@ -9,6 +9,8 @@
 //   7. An older extension (no instanceId, no browser field) links as "Browser".
 //   8. The active browser drops; after grace the remaining one takes over.
 //   9. The same browser relinks on a second socket; calls go to the new one.
+//  10. A KEEPALIVE sent before the extension knows its id is re-registered
+//      under the real id when it arrives.
 const cp = require("child_process");
 const fs = require("fs");
 const os = require("os");
@@ -245,6 +247,28 @@ async function main() {
   if (fromOf(r9) !== "C") return fail(`w2 list_tabs after relink answered by ${fromOf(r9)}: ${JSON.stringify(r9)}`);
   if (!C2.seen.some((m) => m.type === "TOOL_CALL")) return fail("the call was not answered on C's second socket");
   ok(9, "C relinked on a second socket → w2 list_tabs answered there");
+
+  // 10 ── early keepalive without an id is re-registered once the id arrives
+  const D = await fakeBrowser("D", {});
+  await sleep(200);
+  D.ws.send(JSON.stringify({ type: "KEEPALIVE", instanceId: "D-real", browser: { name: "Edge", hasWindow: true } }));
+  await sleep(200);
+  const E = await fakeBrowser("E", {});
+  await sleep(200);
+  E.ws.send(JSON.stringify({ type: "KEEPALIVE", instanceId: "E-real", browser: { name: "Edge", hasWindow: true } }));
+  await sleep(1500);
+  for (const fb of [D, E]) {
+    if (fb.ws.readyState !== WebSocket.OPEN) return fail(`${fb.name}'s socket closed after re-registering`);
+    const last = lastState(fb);
+    if (!last) return fail(`${fb.name} got no BROWSER_STATE`);
+    const labels = last.browsers.map((x) => x.label);
+    if (labels.includes("Browser")) return fail(`${fb.name}'s last list still has a "Browser" entry: ${JSON.stringify(labels)}`);
+    if (!labels.includes("Edge")) return fail(`${fb.name}'s last list has no "Edge": ${JSON.stringify(labels)}`);
+  }
+  if (lastState(D).you !== "D-real" || lastState(E).you !== "E-real") {
+    return fail(`re-registered ids: D=${lastState(D).you} E=${lastState(E).you}`);
+  }
+  ok(10, "early keepalive without an id is re-registered (D shows as Edge, both sockets open)");
 
   console.log("PASS — multi browser");
   cleanup();
