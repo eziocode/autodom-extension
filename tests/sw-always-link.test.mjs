@@ -115,6 +115,7 @@ function linkEnv({ local = { autodomInstanceId: "inst-stored" }, holdInstanceId 
         runtimeMsgs.push(plain(m));
         return Promise.resolve();
       };
+      chrome.runtime.onInstalled = event();
       chrome.runtime.sendNativeMessage = (host, msg, cb) => {
         native.push(plain({ host, msg }));
         realSetTimeout(() => cb({ ok: true }), 0);
@@ -183,6 +184,27 @@ test("links without a click", async () => {
   const s = await env.firstSocket();
   assert.equal(s.url, "ws://127.0.0.1:9876");
   assert.equal((await env.message({ type: "GET_STATUS" })).running, true);
+});
+
+test("links after install or update whatever autoConnect holds", async () => {
+  for (const local of [{}, { autoConnect: false }]) {
+    const env = linkEnv({ local });
+    for (const reason of ["install", "update"]) {
+      env.sw.chrome.runtime.onInstalled.fire({ reason });
+      await tick(20);
+      const status = await env.message({ type: "GET_STATUS" });
+      assert.equal(status.running, true, `${reason} with ${JSON.stringify(local)}`);
+      // The link is live: drop whatever socket exists and a new one to 9876 is built.
+      const before = env.sockets.length;
+      for (const s of env.sockets) if (s.readyState !== 3) s.refuse();
+      await env.clock.advance(5000);
+      const fresh = env.sockets.slice(before);
+      assert.ok(
+        fresh.some((s) => s.url === "ws://127.0.0.1:9876"),
+        `a WebSocket to 9876 after ${reason} with ${JSON.stringify(local)}`,
+      );
+    }
+  }
 });
 
 test("asks the helper to start the bridge on the first refusal", async () => {

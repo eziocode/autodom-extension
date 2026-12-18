@@ -13959,17 +13959,17 @@ chrome.storage.local.get(
       );
     }
 
-    chrome.storage.local.set({ mcpRunning: shouldRunMcp });
-    if (shouldRunMcp) {
-      startAutoConnect(port);
-    } else {
-      stopAutoConnect();
-    }
+    // The link is always on: whatever ran while the provider settings
+    // loaded, the run flag stays true and the link starts.
+    _setShouldRunMcp(true);
+    chrome.storage.local.set({ mcpRunning: true });
+    startAutoConnect(port);
     void _syncOffscreenKeepalive("startup_restore");
   },
 );
 
-// Also auto-connect on extension install/update
+// Install and update link the same way the startup restore does. Nothing here
+// turns the link off: the stored `autoConnect` key is no longer read.
 chrome.runtime.onInstalled.addListener((details) => {
   void _refreshPeriodicUpdateScheduler("extension_installed");
 
@@ -14020,21 +14020,13 @@ chrome.runtime.onInstalled.addListener((details) => {
   })();
 
   chrome.storage.local.get(
-    [
-      "mcpPort",
-      "autoConnect",
-      "mcpRunning",
-      UPDATE_STORAGE_KEYS.autoUpdateEnabled,
-    ],
+    ["mcpPort", UPDATE_STORAGE_KEYS.autoUpdateEnabled],
     (result) => {
       const stored = _storageResult(result, "installed settings");
       const port = stored.mcpPort || 9876;
-      const autoConnect =
-        typeof stored.autoConnect === "boolean" ? stored.autoConnect : false;
       const autoUpdate = stored[UPDATE_STORAGE_KEYS.autoUpdateEnabled] === true;
-      const initialRunning = autoConnect;
 
-      _setShouldRunMcp(initialRunning);
+      _setShouldRunMcp(true);
       autoConnectFallbackTried = false;
       _startupRestoreOnly = false;
       wsPort = port;
@@ -14044,15 +14036,10 @@ chrome.runtime.onInstalled.addListener((details) => {
         port;
       chrome.storage.local.set({
         mcpPort: port,
-        autoConnect,
         [UPDATE_STORAGE_KEYS.autoUpdateEnabled]: autoUpdate,
-        mcpRunning: initialRunning,
+        mcpRunning: true,
       });
-      if (initialRunning) {
-        startAutoConnect(port);
-      } else {
-        stopAutoConnect();
-      }
+      startAutoConnect(port);
       void _syncOffscreenKeepalive("installed_restore");
     },
   );
