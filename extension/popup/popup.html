@@ -50,41 +50,27 @@
                         <div class="panel-header">
                             <span class="section-label">Status</span>
                         </div>
-                        <div class="status-card" id="statusCard">
-                            <div class="status-indicator" id="statusIndicator">
-                                <span class="status-dot"></span>
-                                <span class="status-label" id="statusLabel"
-                                    >Disconnected</span
-                                >
+                        <div class="status-card" id="statusCard" data-dot="red">
+                            <div class="status-row">
+                                <div class="status-indicator" id="statusIndicator">
+                                    <span class="status-dot"></span>
+                                    <span class="status-label" id="statusLabel"
+                                        >Problem</span
+                                    >
+                                </div>
+                                <button
+                                    type="button"
+                                    class="secondary-btn compact-btn"
+                                    id="useBrowserBtn"
+                                    hidden
+                                ></button>
                             </div>
-                            <p class="status-detail" id="statusDetail">
-                                Click Connect or enable auto-connect to start
-                                the bridge
-                            </p>
+                            <p class="status-detail" id="statusDetail" hidden></p>
                         </div>
-                    </section>
-
-                    <section class="panel">
-                        <div class="panel-header">
-                            <label class="section-label" for="portInput"
-                                >Port</label
-                            >
+                        <div class="browser-list-block" id="browsersBlock" hidden>
+                            <span class="section-label">Browsers</span>
+                            <ul class="browser-list" id="browsersList"></ul>
                         </div>
-                        <div class="field-row">
-                            <input
-                                type="number"
-                                id="portInput"
-                                value="9876"
-                                min="1024"
-                                max="65535"
-                                class="config-input"
-                            />
-                            <label class="checkbox-row" for="autoConnectToggle">
-                                <input type="checkbox" id="autoConnectToggle" />
-                                <span>Auto-connect</span>
-                            </label>
-                        </div>
-                        <p class="field-hint">Default WebSocket port: 9876</p>
                         <div
                             id="portMismatchHint"
                             class="field-hint notice-warn"
@@ -215,9 +201,6 @@
 
                     <section class="panel">
                         <div class="button-stack">
-                            <button class="action-btn" id="connectBtn">
-                                <span id="connectBtnText">Connect</span>
-                            </button>
                             <button
                                 class="secondary-btn ai-chat-btn"
                                 id="aiChatBtn"
@@ -656,6 +639,27 @@
                                 <span>Browser tool suite · Port <span id="configPort">9876</span> · stdio</span>
                             </div>
                         </div>
+
+                        <details class="advanced-details" id="advancedDetails">
+                            <summary>Advanced</summary>
+                            <div class="advanced-body">
+                                <label class="field-label" for="portInput"
+                                    >Port</label
+                                >
+                                <input
+                                    type="number"
+                                    id="portInput"
+                                    value="9876"
+                                    min="1024"
+                                    max="65535"
+                                    class="config-input"
+                                />
+                                <p class="field-hint">
+                                    Default WebSocket port: 9876. Change it only
+                                    if the bridge runs on another port.
+                                </p>
+                            </div>
+                        </details>
                     </section>
                 </div>
                 <div class="tab-content" id="tab-logs">
@@ -1119,6 +1123,7 @@
         ></div>
 
         <script src="../background/feature-flags.js"></script>
+        <script src="link-view.js"></script>
         <script src="popup.js"></script>
     </body>
 </html>

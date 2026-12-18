@@ -64,7 +64,7 @@ with the feature that needs it.
 | `activeTab`       | Tool calls always operate against the current tab. |
 | `scripting`       | `chrome.scripting.executeScript` is used by tools (`evaluate_script`, `query_elements`, …) and to lazy-inject the chat panel. |
 | `tabs`            | Tab management tools (`list_tabs`, `switch_tab`, `close_tab`, etc.). |
-| `storage`         | Persisting non-secret user preferences (port, auto-connect, provider choice). |
+| `storage`         | Persisting non-secret user preferences (port, provider choice). |
 | `debugger`        | `handle_dialog` and other tools that need CDP-only commands. |
 | `cookies`         | `get_cookies` / `set_cookie` tools. |
 | `clipboardWrite`  | Copy-to-clipboard from the chat panel. |

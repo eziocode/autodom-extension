@@ -88,7 +88,23 @@ The installer:
 Afterwards restart the browser and check that `ExtensionSettings` is active on
 its policy page (`chrome://policy`, `edge://policy`). Managed install and
 updates only work once the browser has accepted the policy. Then restart the
-IDE so it reloads its MCP config. The extension popup should show Connected.
+IDE so it reloads its MCP config. The extension popup should show Ready.
+
+The extension links to the bridge by itself; there is nothing to click. The popup
+shows one status word:
+
+| Word | Meaning |
+|---|---|
+| Ready | This browser is linked and is the active one |
+| In use | An agent is working in this browser right now |
+| Standby | Another linked browser is active; press **Use this browser** to switch |
+| Set up AutoDOM | The native helper is not installed; run `./setup.sh` as the popup says |
+| Problem | The link failed; the line under the word says why, and Bridge check can fix it |
+
+With two or more browsers linked, the popup lists them and which one is active. Tool
+calls go to the active browser; **Use this browser** makes the one you are looking at
+active, and the other browser's popup updates by itself. The port field is under
+**Advanced** at the bottom of the Config tab.
 
 Options: `--no-auto-update` (`-NoAutoUpdate` on PowerShell) skips the update
 channel; `--name autodom-edge --port 9877` registers a second instance for a
@@ -700,7 +716,8 @@ Details and extension permissions: [SECURITY.md](SECURITY.md).
 | Symptom | Fix |
 |---|---|
 | IDE reports "Transport closed" | Kill stale processes on the bridge port, restart the IDE |
-| Popup shows Disconnected | Click Connect; reload the extension; check the port matches the server's `--port` |
+| Popup shows Problem or Set up AutoDOM | Read the line under the word; run Bridge check, then Fix; reload the extension; check the port (Config, Advanced) matches the server's `--port` |
+| Popup shows Standby | Another browser is the active one; press **Use this browser** |
 | Forked or dev extension cannot connect | Add its ID to `AUTODOM_ALLOWED_EXTENSION_IDS` |
 | IDE lists no tools | Use an absolute path in the MCP config; run `node -v` (needs 20.19+); restart the IDE |
 | Tool calls fail on `chrome://` or Web Store pages | Extensions cannot inject there |

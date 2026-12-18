@@ -4,6 +4,21 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## Unreleased
+
+### Changed
+- **The popup shows one status word and a browser switch instead of a Connect
+  button.** The status word is `Ready`, `In use`, `Standby`, `Set up AutoDOM` or
+  `Problem`, with a line under it that says what to do. The Connect / Stop MCP
+  button and the Auto-connect switch are gone: the extension links to the
+  bridge by itself. With two or more browsers linked the popup lists them, and
+  **Use this browser** (or the disabled **Active**) makes this one the
+  browser that tool calls go to; the other browser's popup follows by itself.
+  The port field moved to **Advanced** at the bottom of the Config tab;
+  changing it stores the port and reconnects.
+
+---
+
 ## 8.4.0
 
 ### Changed
