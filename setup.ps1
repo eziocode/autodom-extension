@@ -406,5 +406,6 @@ $snippet = @{ mcpServers = @{ "$Name" = (Build-McpEntry "standard") } } | Conver
 Write-Host $snippet
 Write-Host ""
 Write-Host "  Then restart your IDE so it picks up the new MCP config." -ForegroundColor White
+Write-Host "  The extension links by itself: the browser popup shows Ready." -ForegroundColor White
 Write-Host "  Troubleshooting: see INSTALL.md or README.md"
 Write-Host ""

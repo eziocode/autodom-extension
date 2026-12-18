@@ -1,7 +1,7 @@
 ---
 type: process
 status: verified
-verified: 2026-12-05 @ 97d8275
+verified: 2026-12-19 @ 7167b66
 description: "chrome.alarms fires → workflow, prompt shortcut, or saved script (via bridge) runs in a background tab"
 consumes: [../objects/storage/schedules.md, ../objects/storage/workflows-runs.md, ../objects/storage/scripts-coderuns.md]
 produces: [../objects/storage/workflows-runs.md, ../objects/storage/scripts-coderuns.md]
@@ -28,10 +28,11 @@ scheduled script needs an IDE-started bridge and is skipped otherwise.
 1. `onAlarm` → `fire(id, "schedule")` (`extension/background/scheduler.js:290-295`); start-up
    `reconcile` re-arms and fires missed runs once (`:297`).
 2. Wiring `makeScheduler({...runWorkflow: _scheduledWorkflowRun...})`
-   (`extension/background/service-worker.js:7155-7161`).
-3. Workflow: `_scheduledWorkflowRun` (`:7060`) → `runWorkflow`; tab closed after unless `keepTab`.
-4. Script: `_scheduledScriptRun` (`:7107`) → `RUN_SCRIPT` → `_handleRunScript`
-   (`server/index.js:4849`) → `_runSavedScriptUnattended` → `RUN_SCRIPT_RESULT`.
+   (`extension/background/service-worker.js:7248-7254`).
+3. Workflow: `_scheduledWorkflowRun` (`:7153`) → `runWorkflow`; tab closed after unless `keepTab`.
+4. Script: `_scheduledScriptRun` (`:7200`) → `RUN_SCRIPT` → `_handleRunScript`
+   (`server/index.js:5100`) → `_runSavedScriptUnattended` (`:10202`; the run's client id is bound to
+   the browser that sent `RUN_SCRIPT`, released when the run ends) → `RUN_SCRIPT_RESULT`.
 
 ## If you change this
 

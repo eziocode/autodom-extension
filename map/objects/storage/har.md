@@ -3,7 +3,7 @@ type: object
 cluster: storage
 universe: live
 status: verified
-verified: 2026-12-05 @ 97d8275
+verified: 2026-12-19 @ 7167b66
 title: "HAR capture"
 description: "Per-tab HAR 1.2 from CDP events, segmented per test case, secrets redacted; written to disk on har_stop"
 entity: ../../../extension/background/har-recorder.js
@@ -28,7 +28,7 @@ unless `includeSensitive: true` (`extension/background/har-recorder.js:1-22`).
 - Lives in SW memory until stopped; exported as `globalThis.AutoDOMHar` at `:1069`.
 - Disk: `writeHarFiles` (one file or one per segment, optional curl script,
   `server/har-export.js:109`), `toCurl` (`:56`), `writeArtifact` (`:91`, also perf traces).
-- Tools `har_start`, `har_status`, `har_entries`, `har_stop`: `server/index.js:10808-10888`.
+- Tools `har_start`, `har_status`, `har_entries`, `har_stop`: `server/index.js:11084-11164`.
 
 ## Connected to
 

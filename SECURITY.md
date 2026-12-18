@@ -64,7 +64,7 @@ with the feature that needs it.
 | `activeTab`       | Tool calls always operate against the current tab. |
 | `scripting`       | `chrome.scripting.executeScript` is used by tools (`evaluate_script`, `query_elements`, …) and to lazy-inject the chat panel. |
 | `tabs`            | Tab management tools (`list_tabs`, `switch_tab`, `close_tab`, etc.). |
-| `storage`         | Persisting non-secret user preferences (port, auto-connect, provider choice). |
+| `storage`         | Persisting non-secret user preferences (port, provider choice). |
 | `debugger`        | `handle_dialog` and other tools that need CDP-only commands. |
 | `cookies`         | `get_cookies` / `set_cookie` tools. |
 | `clipboardWrite`  | Copy-to-clipboard from the chat panel. |
@@ -72,6 +72,7 @@ with the feature that needs it.
 | `sidePanel`       | Opens the bundled side-panel UI. |
 | `downloads`       | Saves user-requested artifacts such as generated exports. |
 | `offscreen`       | Keeps MV3 service-worker state alive during active sessions. |
+| `nativeMessaging` | Required. Starts and repairs the local bridge through the `com.autodom.bridge` helper. |
 | `host_permissions: ["<all_urls>"]` | Tools must operate on any page the user opens. |
 
 ## Tools that execute arbitrary JavaScript

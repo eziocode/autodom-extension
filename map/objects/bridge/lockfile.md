@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-05 @ 97d8275
+verified: 2026-12-19 @ 7167b66
 title: "Bridge lockfile"
 description: "tmpdir/autodom-bridge-<port>.json: owner pid, ports, serverPath, auth token (0600)"
 entity: ../../../server/index.js
@@ -21,13 +21,13 @@ only the same OS user can read the token. Written to a temp file and renamed, be
 
 ## Shape
 
-- Path: `lockFilePath`, `server/index.js:1321`; same path in `brokerLockPath`,
+- Path: `lockFilePath`, `server/index.js:1459`; same path in `brokerLockPath`,
   `server/broker-spawn.js:22`, and native host `lockPath`, `server/native-host.js:61`.
 - Fields `pid`, `port`, `httpPort?`, `mcpHttpPort?`, `serverPath`, `startedAt`, `token`:
-  `writeLockFile`, `server/index.js:1539-1573`; `readLockFile`, `:1527`.
-- Removed only by its owner (`pid` + `serverPath` match): `:1564-1579`.
+  `writeLockFile`, `server/index.js:1671-1705`; `readLockFile`, `:1659`.
+- Removed only by its owner (`pid` + `serverPath` match): `:1706-1721`.
 - Primary re-asserts it every 5 s (30 s when idle) if missing or owned by someone else, because
-  peers delete locks with dead pids and can race a fresh primary: `:1355-1374`.
+  peers delete locks with dead pids and can race a fresh primary: `:1508-1527`.
 - Spawn race guard is a separate file, `autodom-bridge-<port>.spawn`
   (`server/broker-spawn.js:26`).
 
@@ -42,7 +42,7 @@ only the same OS user can read the token. Written to a temp file and renamed, be
 ## If you change this
 
 - **Hits:** file name or fields → `broker-spawn.js`, `native-host.js`, proxy token lookup
-  (`server/index.js:2765-2781`), stale-lock cleanup (`decideReap`, `server/index.js:4391`); mode 0600 is a security property
+  (`server/index.js:2897-2913`), stale-lock cleanup (`decideReap`, `server/index.js:4631`); mode 0600 is a security property
   (`SECURITY.md`).
 - **Does not hit:** extension (it never reads the lockfile; it probes ports 9876–9880).
 
@@ -55,4 +55,4 @@ only the same OS user can read the token. Written to a temp file and renamed, be
 
 ## See
 
-- Source: `server/index.js:1539`
+- Source: `server/index.js:1671`

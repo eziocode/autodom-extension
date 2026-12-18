@@ -4,18 +4,27 @@
 //   1. Three workers start at once → exactly one broker process.
 //   2. Interleaved calls from two workers each get their own result.
 //   3. SIGKILL one worker → the others keep working, no reconnect needed.
-//   4. A second browser (different instanceId) is refused with
-//      PORT_BUSY_OTHER_BROWSER; the first browser stays connected.
+//   4. A second browser (different instanceId) links and receives
+//      BROWSER_STATE state "standby"; the first browser's socket stays open.
 //   5. Idle workers go dormant (detach) without their tab group being
 //      released (no CLIENT_GONE); the extension's Fix run while one client
 //      is idle and one active stops neither, and both keep working.
-//   6. No workers + no extension → the broker exits by itself.
+//   5a. All workers are killed while a browser stays linked; with a 4 s
+//      inactivity timeout, 9 s later the broker is still alive and the browser
+//      received neither SESSION_TIMEOUT nor INACTIVITY_WARNING.
+//   6. The browsers close → after the orphan window the broker exits by itself.
 //   7. A tool call after that spawns a fresh broker on demand.
+//
+// The 1 s AUTODOM_INACTIVITY_CHECK_MS makes a detached bridge that wrongly
+// starts the inactivity timer shut down during the dormant-worker step (5/5b).
 const cp = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const WebSocket = require("ws");
+// A throwaway data folder, so the bridge never reads or writes the developer's ~/.autodom.
+const AUTODOM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "autodom-test-"));
+process.on("exit", () => fs.rmSync(AUTODOM_HOME, { recursive: true, force: true }));
 
 const PORT = 19905;
 const LOCK = path.join(os.tmpdir(), `autodom-bridge-${PORT}.json`);
@@ -32,7 +41,9 @@ const alive = (pid) => {
 
 const ENV = {
   ...process.env,
-  AUTODOM_INACTIVITY_TIMEOUT: "0",
+  AUTODOM_HOME,
+  AUTODOM_INACTIVITY_TIMEOUT: "4000",
+  AUTODOM_INACTIVITY_CHECK_MS: "1000",
   AUTODOM_WORKER_IDLE_MS: "2500",
   AUTODOM_BROKER_ORPHAN_EXIT_MS: "3000",
   AUTODOM_AUTO_RESTART: "0",
@@ -201,18 +212,18 @@ async function main() {
   if (!alive(bp[0])) return fail("broker died with ide-a");
   ok("ide-a killed → broker and ide-b/ide-c unaffected");
 
-  // 4 ── a second browser cannot steal the port
+  // 4 ── a second browser links as standby; the first stays connected
   const seenB = [];
   const extB = await fakeExtension(lock.token, "browser-B", seenB);
-  await waitFor(() => seenB.some((m) => m.type === "PORT_BUSY_OTHER_BROWSER"), 3000, "PORT_BUSY_OTHER_BROWSER");
-  try {
-    extB.terminate();
-  } catch (_) {}
+  await waitFor(() => seenB.some((m) => m.type === "BROWSER_STATE"), 3000, "BROWSER_STATE for browser-B");
+  const stateB = seenB.find((m) => m.type === "BROWSER_STATE");
+  if (stateB.state !== "standby") return fail(`browser-B should be standby, got ${JSON.stringify(stateB)}`);
+  if (extA.readyState !== WebSocket.OPEN) return fail("browser-A's socket closed when browser-B linked");
   const rb3 = await call(b);
   if (rb3.error || seenA.filter((m) => m.type === "TOOL_CALL").length < 6) {
-    return fail(`browser-A no longer serves calls after browser-B tried to connect: ${text(rb3)}`);
+    return fail(`browser-A no longer serves calls after browser-B linked: ${text(rb3)}`);
   }
-  ok("browser-B refused; browser-A keeps serving");
+  ok("browser-B linked as standby; browser-A stays open and keeps serving");
 
   // 5 ── idle workers go dormant without releasing their tab groups
   await sleep(6500); // > AUTODOM_WORKER_IDLE_MS + check interval
@@ -245,12 +256,23 @@ async function main() {
   if (rb4.error || rc4.error) return fail(`after Fix: ${text(rb4)} / ${text(rc4)}`);
   ok("Fix with one client idle and one active stopped nothing; idle client woke and both work");
 
-  // 6 ── no workers + no extension → broker exits on its own
+  // 5a ── every worker gone, a browser still linked: the bridge stays up and
+  // the browser is never told the session timed out (inactivity timeout is 4 s).
   b.proc.kill("SIGKILL");
   c.proc.kill("SIGKILL");
+  const seenBefore5a = seenA.length;
+  await sleep(9000);
+  if (!alive(bp[0])) return fail("broker exited while a browser was still linked");
+  if (extA.readyState !== WebSocket.OPEN) return fail("browser-A's socket closed while it was linked");
+  const timedOut = seenA.slice(seenBefore5a).filter((m) => m.type === "SESSION_TIMEOUT" || m.type === "INACTIVITY_WARNING");
+  if (timedOut.length) return fail(`browser received ${timedOut.map((m) => m.type)} while linked`);
+  ok("no workers, browser linked → broker still alive after 9 s; no SESSION_TIMEOUT / INACTIVITY_WARNING");
+
+  // 6 ── no workers + no extension → broker exits on its own
   extA.terminate();
+  extB.terminate();
   await waitFor(() => !alive(bp[0]), 12000, "idle broker to exit");
-  ok("no workers + no extension → broker exited");
+  ok("no workers + no browsers → broker exited");
 
   // 7 ── the next tool call brings a broker back
   const d = spawnWorker("ide-d");

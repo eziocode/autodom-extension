@@ -74,7 +74,7 @@ After the script finishes:
    and confirm `ExtensionSettings` is active for AutoDOM. Only then should the
    browser install and update it from the GitHub Pages channel.
 2. **Restart your IDE** so it picks up the new MCP config.
-3. Open the AutoDOM popup in the browser → confirm it says **Connected**.
+3. Open the AutoDOM popup in the browser → confirm it says **Ready** (see [Status words](#status-words)).
 4. Your AI agent now has access to AutoDOM's browser-automation tool suite.
 
 If you ran with `--no-auto-update` / `-NoAutoUpdate`, install the extension
@@ -236,13 +236,27 @@ copy `skills/autodom/` into the agent's skills folder (Claude Code:
 
 > **Windows path note:** Use forward slashes or escaped backslashes inside JSON, e.g. `"C:/dev/autodom-extension/server/index.js"` or `"C:\\dev\\autodom-extension\\server\\index.js"`.
 
-### Step 4 — Connect
+### Step 4 — Check the link
 
 1. **Restart your IDE** after changing MCP config
 2. Click the AutoDOM icon in the browser toolbar
-3. The popup should show **Connected** (green status)
-4. If it shows Disconnected, click **Connect**
+3. The popup should show **Ready** (green dot). The extension links to the bridge by itself; there is no Connect button
+4. If it shows **Set up AutoDOM** or **Problem**, read the line under the word (see [Status words](#status-words))
 5. In your IDE, AutoDOM should appear as an available MCP server with its browser tools
+
+### Status words
+
+| Word | Dot | Meaning |
+|---|---|---|
+| Ready | green | This browser is linked and is the active one |
+| In use | green | An agent is working in this browser right now |
+| Standby | grey | Another linked browser is active. The line under the word names it; press **Use this browser** to switch |
+| Set up AutoDOM | amber | The native helper is not installed. Run `setup.sh` (`setup.ps1` on Windows) in your AutoDOM folder, then reopen this popup |
+| Problem | red | The link failed. The line under the word says why; open Bridge check |
+
+With two or more browsers linked, the popup lists them under **Browsers** with
+`active` or `standby`. Tool calls go to the active browser. Press **Use this
+browser** in the one you want and the other popup follows by itself.
 
 ---
 
@@ -283,7 +297,7 @@ By default AutoDOM uses port **9876**. To use a different port:
 }
 ```
 
-2. In the extension popup, change the port number to match (e.g. `9877`) and click Connect.
+2. In the extension popup, open **Config** → **Advanced** and change the port number to match (e.g. `9877`). The extension reconnects on that port by itself.
 
 ---
 
@@ -314,19 +328,21 @@ The MCP bridge server process died or failed to start.
 | Verify server starts | `cd server; '{}' \| node index.js 2>&1 \| Select-Object -First 10` |
 | Check path is absolute | The `args` value in your MCP config must be a full path (use forward slashes or escaped backslashes inside JSON) |
 
-### "Chrome extension is not connected"
+### "AutoDOM is not linked to a browser"
+
+Older bridges word this error "Chrome extension is not connected".
 
 The bridge is running but the extension hasn't connected via WebSocket.
 
 | Step | Action |
 |---|---|
 | Open popup | Click the AutoDOM icon in the browser toolbar |
-| Click Connect | If status shows Disconnected |
-| Reload extension | `chrome://extensions` → find AutoDOM → click refresh icon → then Connect |
-| Check port | Make sure the port in the popup matches the server's port (default 9876) |
+| Read the status word | **Set up AutoDOM** or **Problem**: the line under the word says what to do |
+| Reload extension | `chrome://extensions` → find AutoDOM → click refresh icon |
+| Check port | Make sure the port in the popup (Config → Advanced) matches the server's port (default 9876) |
 | Verify bridge is listening | macOS/Linux: `lsof -ti:9876` &nbsp;•&nbsp; Windows: `Get-NetTCPConnection -LocalPort 9876 -State Listen` |
 
-### Extension shows "Connected" but IDE says tools are unavailable
+### Extension shows "Ready" but IDE says tools are unavailable
 
 The extension connected to a zombie bridge process that the IDE no longer controls.
 

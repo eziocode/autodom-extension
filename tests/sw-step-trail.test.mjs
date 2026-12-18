@@ -448,20 +448,6 @@ test("a capture that finishes after the session ended sends nothing and leaves n
   assert.ok(drops(sw).some((d) => d.clientId === "codex"));
 });
 
-test("the user's Disconnect drops step state and tells the server first", async () => {
-  const sw = await ready({ cdp: cdpPage() });
-  await on(sw);
-  await sw.tool("click", CLICK);
-  await waitFor(() => frames(sw)[0]);
-  sw.run("disconnectWebSocket()");
-  const mine = drops(sw).filter((d) => d.clientId === "codex");
-  assert.equal(mine.length, 1, "STEPS_DROP went out before the socket closed");
-  assert.equal(mine[0].reason, "disconnect");
-  assert.equal(sw.run("_stepSeq.peek('codex')"), 0);
-  assert.equal(sw.run("_stepTabs.size"), 0);
-  assert.equal(sw.run("_debuggerHolds.get(1)?.has('steps:codex') === true"), false);
-});
-
 test("the chat panel's and scheduled scripts' client ids are not captured", async () => {
   const sw = await ready({ cdp: cdpPage() });
   await on(sw);

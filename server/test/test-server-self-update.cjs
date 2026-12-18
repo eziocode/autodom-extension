@@ -15,6 +15,9 @@ const http = require("http");
 const os = require("os");
 const path = require("path");
 const WebSocket = require("ws");
+// A throwaway data folder, so the bridge never reads or writes the developer's ~/.autodom.
+const AUTODOM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "autodom-test-"));
+process.on("exit", () => fs.rmSync(AUTODOM_HOME, { recursive: true, force: true }));
 
 const PORT = 19899;
 const LOCK = path.join(os.tmpdir(), `autodom-bridge-${PORT}.json`);
@@ -22,7 +25,7 @@ fs.rmSync(LOCK, { force: true });
 
 const REAL = path.resolve(__dirname, "..");
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "autodom-selfupdate-"));
-const SERVER_FILES = ["index.js", "self-restart.js", "update-utils.js", "bridge-reaper.js", "broker-spawn.js", "native-host.js", "automation-store.js", "har-export.js", "viewer-app.js", "timing-stats.js", "step-trail.js", "tool-args.js", "client-profile.js", "guide.js", "site-memory.js", "provider-tuning.js", "cli-resolver.js", "cli-detector.js", "package.json", "package-lock.json"];
+const SERVER_FILES = ["index.js", "self-restart.js", "update-utils.js", "bridge-reaper.js", "broker-spawn.js", "native-host.js", "automation-store.js", "har-export.js", "viewer-app.js", "timing-stats.js", "browser-registry.js", "step-trail.js", "tool-args.js", "client-profile.js", "guide.js", "site-memory.js", "provider-tuning.js", "cli-resolver.js", "cli-detector.js", "package.json", "package-lock.json"];
 const EXT_ID = "kpjdffgogiajnkajnjneiboaincnaokf";
 const CANON = "https://github.com/eziocode/autodom-extension/releases/download";
 
@@ -136,6 +139,7 @@ async function main() {
     stdio: ["pipe", "pipe", "pipe"],
     env: {
       ...process.env,
+      AUTODOM_HOME,
       AUTODOM_INACTIVITY_TIMEOUT: "0",
       AUTODOM_RESTART_IDLE_MS: "200",
       AUTODOM_UPDATE_METADATA_URL: `${base}/updates.json`,

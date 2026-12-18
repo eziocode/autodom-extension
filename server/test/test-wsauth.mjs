@@ -1,10 +1,13 @@
 import { WebSocket } from "ws";
 import { spawn } from "child_process";
-import { readFileSync, statSync } from "fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
 const PORT = 19876;
+// A throwaway data folder, so the bridge never reads or writes the developer's ~/.autodom.
+const AUTODOM_HOME = mkdtempSync(join(tmpdir(), "autodom-test-"));
+process.on("exit", () => rmSync(AUTODOM_HOME, { recursive: true, force: true }));
 const PACKAGED_CHROME_ORIGIN = "chrome-extension://kpjdffgogiajnkajnjneiboaincnaokf";
 const CONFIGURED_MOZ_ORIGIN =
   "moz-extension://11111111-1111-1111-1111-111111111111";
@@ -13,6 +16,7 @@ const proc = spawn("node", ["index.js", "--port", String(PORT)], {
   stdio: ["pipe", "pipe", "pipe"],
   env: {
     ...process.env,
+    AUTODOM_HOME,
     AUTODOM_INACTIVITY_TIMEOUT: "0",
     AUTODOM_ALLOWED_EXTENSION_ORIGINS: CONFIGURED_MOZ_ORIGIN,
   },

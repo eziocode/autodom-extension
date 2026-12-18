@@ -2,7 +2,7 @@
 # Processes
 
 - [approval-gating](approval-gating.md) - Admin block → user rule → hold → user answers → approved call re-runs with confirmed:true (verified)
-- [connect-handshake](connect-handshake.md) - Bridge election, then extension WebSocket connect, keepalive and SERVER_INFO (verified)
+- [connect-handshake](connect-handshake.md) - Bridge election, then extension WebSocket connect, keepalive, SERVER_INFO and BROWSER_STATE (verified)
 - [record-to-workflow](record-to-workflow.md) - Record user/agent actions → draft with variables and secrets → save → replay with self-heal (verified)
 - [release](release.md) - prepare-release.yml bumps + tags; release.yml builds, signs, publishes, regenerates the update channel (verified)
 - [scheduled-run](scheduled-run.md) - chrome.alarms fires → workflow, prompt shortcut, or saved script (via bridge) runs in a background tab (verified)

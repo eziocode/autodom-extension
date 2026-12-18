@@ -134,12 +134,26 @@ class FakeWebSocket {
   close() {}
 }
 
+// No bridge: the worker always tries to link, and its socket never opens.
+class PendingWebSocket extends FakeWebSocket {
+  constructor() {
+    super();
+    this.readyState = 0;
+  }
+}
+// Its reconnect timers must not keep the test process alive.
+const unrefTimeout = (...args) => {
+  const t = setTimeout(...args);
+  t.unref?.();
+  return t;
+};
+
 async function loadSw({ connected = true } = {}) {
   const env = makeEnv();
   const ctx = {
     chrome: env.chrome,
     console: { log() {}, warn() {}, error() {}, info() {}, debug() {} },
-    setTimeout,
+    setTimeout: connected ? setTimeout : unrefTimeout,
     clearTimeout,
     setInterval: () => 0,
     clearInterval() {},
@@ -153,7 +167,7 @@ async function loadSw({ connected = true } = {}) {
     crypto: globalThis.crypto,
     fetch: () => Promise.reject(new Error("no network in tests")),
     navigator: { userAgent: "node" },
-    WebSocket: FakeWebSocket,
+    WebSocket: connected ? FakeWebSocket : PendingWebSocket,
     Blob,
   };
   ctx.globalThis = ctx;

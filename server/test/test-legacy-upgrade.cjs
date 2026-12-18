@@ -10,6 +10,9 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const WebSocket = require("ws");
+// A throwaway data folder, so the bridge never reads or writes the developer's ~/.autodom.
+const AUTODOM_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "autodom-test-"));
+process.on("exit", () => fs.rmSync(AUTODOM_HOME, { recursive: true, force: true }));
 
 const PORT = 19901;
 const LOCK = path.join(os.tmpdir(), `autodom-bridge-${PORT}.json`);
@@ -25,7 +28,7 @@ const DISK_VERSION = JSON.parse(fs.readFileSync(path.join(REAL, "package.json"),
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "autodom-legacy-"));
 const DIR = path.join(ROOT, "autodom", "server");
 fs.mkdirSync(DIR, { recursive: true });
-for (const f of ["index.js", "self-restart.js", "update-utils.js", "bridge-reaper.js", "broker-spawn.js", "native-host.js", "automation-store.js", "har-export.js", "viewer-app.js", "timing-stats.js", "step-trail.js", "tool-args.js", "client-profile.js", "guide.js", "site-memory.js", "provider-tuning.js", "cli-resolver.js", "cli-detector.js", "package.json"]) {
+for (const f of ["index.js", "self-restart.js", "update-utils.js", "bridge-reaper.js", "broker-spawn.js", "native-host.js", "automation-store.js", "har-export.js", "viewer-app.js", "timing-stats.js", "browser-registry.js", "step-trail.js", "tool-args.js", "client-profile.js", "guide.js", "site-memory.js", "provider-tuning.js", "cli-resolver.js", "cli-detector.js", "package.json"]) {
   fs.copyFileSync(path.join(REAL, f), path.join(DIR, f));
 }
 fs.cpSync(path.join(REAL, "atk"), path.join(DIR, "atk"), { recursive: true });
@@ -43,7 +46,7 @@ function bridge() {
   const p = cp.spawn("node", [path.join(DIR, "index.js"), "--port", String(PORT)], {
     stdio: ["pipe", "pipe", "pipe"],
     // Real pre-5.4 bridges predate broker mode: model them as stdio primaries.
-    env: { ...process.env, AUTODOM_INACTIVITY_TIMEOUT: "0", AUTODOM_AUTO_RESTART: "0", AUTODOM_BROKER: "0" },
+    env: { ...process.env, AUTODOM_HOME, AUTODOM_INACTIVITY_TIMEOUT: "0", AUTODOM_AUTO_RESTART: "0", AUTODOM_BROKER: "0" },
   });
   p.stderr.on("data", () => {});
   procs.push(p);

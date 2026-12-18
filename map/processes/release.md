@@ -1,7 +1,7 @@
 ---
 type: process
 status: verified
-verified: 2026-12-05 @ 97d8275
+verified: 2026-12-19 @ 7167b66
 description: "prepare-release.yml bumps + tags; release.yml builds, signs, publishes, regenerates the update channel"
 consumes: [../objects/bridge/version.md]
 produces: [../objects/bridge/update-manifest.md]

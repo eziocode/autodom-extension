@@ -67,7 +67,7 @@ Never loop on take_screenshot to wait, and do not retry the same failing call un
 - USER_TAKEOVER: the user is using that tab. Wait retryAfterMs and try again; do not open another tab to work around it.
 - rateLimited: wait resetInMs.
 - timed out: the action may or may not have happened. take_snapshot to see, then decide.
-- Chrome extension is not connected: you cannot fix this. Ask the user to open the AutoDOM popup and press Connect.
+- AutoDOM is not linked to a browser: you cannot fix this. Ask the user to open the browser with the AutoDOM extension (it links by itself); if its popup shows a Problem, Bridge check can fix it.
 - Unknown tool / not in your list: use_tool with no arguments lists every other tool.`,
   },
   tools: {

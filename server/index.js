@@ -52,7 +52,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import { z } from "zod";
 import { fileURLToPath } from "url";
 import { execFile, spawn, spawnSync } from "child_process";
-import { promises as fs, readFileSync, rmSync, createWriteStream, mkdtempSync, writeFileSync } from "fs";
+import { promises as fs, readFileSync, rmSync, createWriteStream, mkdtempSync, mkdirSync, writeFileSync } from "fs";
 import { homedir, tmpdir, cpus as osCpus, loadavg as osLoadavg } from "os";
 import { join, isAbsolute, resolve as resolvePath } from "path";
 import { promisify } from "util";
@@ -81,6 +81,7 @@ import {
   deleteCodeRunReplay,
 } from "./automation-store.js";
 import { decideReap } from "./bridge-reaper.js";
+import { createBrowserRegistry, loadState, saveStateTo, TAKEOVER_GRACE_MS, BINDING_IDLE_MS } from "./browser-registry.js";
 import { ensureBroker } from "./broker-spawn.js";
 import {
   AtkOutput,
@@ -545,6 +546,11 @@ const INACTIVITY_TIMEOUT_MS = parseInt(
   process.env.AUTODOM_INACTIVITY_TIMEOUT || "600000",
   10,
 ); // 10 minutes default
+// How often the inactivity timer checks (test knob; floored at 250 ms).
+const INACTIVITY_CHECK_MS = Math.max(
+  250,
+  Number(process.env.AUTODOM_INACTIVITY_CHECK_MS) || 60000,
+);
 const PROXY_CONNECT_TIMEOUT_MS = parseInt(
   process.env.AUTODOM_PROXY_CONNECT_TIMEOUT || "4000",
   10,
@@ -778,11 +784,20 @@ function _cloneParams(params) {
 // Ask the extension to stop a tool call it is still running (a timeout on
 // our side, or the MCP client gave up). The extension answers with a
 // cancelled TOOL_RESULT, which we ignore because the id is gone by then.
-function sendToolCancel(id, reason) {
+// Goes to the browser the call was sent to; callers that already dropped the
+// pending entry pass its instanceId.
+function sendToolCancel(id, reason, instanceId = pendingCalls.get(id)?.instanceId) {
   try {
-    sendToExtensionImmediate({ type: "TOOL_CANCEL", id, reason });
+    sendToExtension(instanceId, { type: "TOOL_CANCEL", id, reason });
   } catch (_) {}
 }
+
+// One call fails with this when the browser its client was bound to has
+// closed; the client's next call binds to the active browser.
+const BROWSER_CLOSED_RESULT = Object.freeze({
+  error: "The browser this session was using has closed. The next call will use the active browser.",
+  code: "browser_closed",
+});
 
 const CANCELLED_RESULT_ERROR = "CANCELLED";
 // Extra time the primary waits on a proxied call beyond the secondary's
@@ -947,7 +962,50 @@ function isDomainAllowed(domain, tier) {
 const execFileAsync = promisify(execFile);
 
 // ─── State ───────────────────────────────────────────────────
-let extensionSocket = null;
+// Every linked browser's socket, by the instanceId it sent on its first
+// KEEPALIVE ("legacy" for an older extension that sends none). Which one is
+// active is decided by the browser registry (server/browser-registry.js).
+const extensionSockets = new Map(); // instanceId → socket
+// The remembered choice and the last active browser, one file per port
+// (bridges on different ports keep their own).
+const ACTIVE_BROWSER_FILE = join(
+  autodomHome(),
+  WS_PORT === DEFAULT_WS_PORT ? "active-browser.json" : `active-browser-${WS_PORT}.json`,
+);
+const _activeBrowserState = loadState(ACTIVE_BROWSER_FILE);
+function _saveActiveBrowserState() {
+  try {
+    mkdirSync(autodomHome(), { recursive: true });
+  } catch (_) {}
+  saveStateTo(ACTIVE_BROWSER_FILE, _activeBrowserState);
+}
+const browsers = createBrowserRegistry({
+  graceMs: Number(process.env.AUTODOM_TAKEOVER_GRACE_MS) || TAKEOVER_GRACE_MS,
+  chosen: _activeBrowserState.chosen,
+  lastActive: _activeBrowserState.lastActive,
+  saveChosen: (id) => {
+    _activeBrowserState.chosen = id;
+    _saveActiveBrowserState();
+  },
+  saveActive: (id) => {
+    _activeBrowserState.lastActive = id;
+    _saveActiveBrowserState();
+  },
+  onChange: () => {
+    pushBrowserState();
+    // A takeover may have made another browser active: wake calls waiting
+    // for "the active browser".
+    _signalExtensionReady();
+  },
+  // The clients bound to one browser changed: its "In use" may have too.
+  onClients: (instanceId) => pushBrowserStateTo(instanceId),
+  bindingIdleMs: Number(process.env.AUTODOM_BINDING_IDLE_MS) || BINDING_IDLE_MS,
+  // A call still in flight counts as use: never expire its client.
+  isBusy: (clientId) => {
+    for (const pending of pendingCalls.values()) if (pending.clientId === clientId) return true;
+    return false;
+  },
+});
 let pendingCalls = new Map(); // id → { resolve, reject, timer }
 // Seed call ids from the wall clock so ids issued by a restarted broker
 // never collide with ids a previous broker left in flight in the extension
@@ -981,22 +1039,104 @@ const _serverStartTime = Date.now(); // For diagnostics uptime reporting
 // elapses). Used to absorb transient WS drops so an in-flight tool call
 // doesn't fail just because the extension service-worker recycled or
 // the primary bridge restarted in the middle of the call.
-const _extReadyWaiters = new Set(); // { resolve, timer }
+const _extReadyWaiters = new Set(); // { resolve, timer, instanceId, followsActive }
 const _proxyReadyWaiters = new Set(); // { resolve, timer }
 
-function _isExtensionReady() {
-  return !!extensionSocket && extensionSocket.readyState === 1;
+function isExtensionSocket(socket) {
+  return !!socket && socket._autodomIsExtension === true;
+}
+
+// The open socket of a linked browser, or null.
+function extensionSocketFor(instanceId) {
+  const socket = instanceId == null ? null : extensionSockets.get(instanceId);
+  return socket && socket.readyState === 1 ? socket : null;
+}
+
+// Send one frame to one browser; false when its socket is not open.
+function sendToExtension(instanceId, messageObj) {
+  const socket = extensionSocketFor(instanceId);
+  if (!socket) return false;
+  socket.send(JSON.stringify(messageObj));
+  return true;
+}
+
+function broadcastToExtensions(messageObj) {
+  const frame = JSON.stringify(messageObj);
+  for (const socket of extensionSockets.values()) {
+    if (socket.readyState !== 1) continue;
+    try {
+      socket.send(frame);
+    } catch (_) {}
+  }
+}
+
+function _browserStateFor(instanceId, list = browsers.list()) {
+  const me = list.find((b) => b.instanceId === instanceId);
+  if (!me) return null;
+  const active = list.find((b) => b.state === "active");
+  return {
+    type: "BROWSER_STATE",
+    you: instanceId,
+    state: me.state,
+    activeLabel: active ? active.label : null,
+    browsers: list.map((b) => ({ label: b.label, state: b.state })),
+    clients: browsers.clientsOn(instanceId).length,
+  };
+}
+
+// One BROWSER_STATE per linked browser with an open socket.
+let _browserStatePushes = 0;
+function pushBrowserState() {
+  _browserStatePushes++;
+  const list = browsers.list();
+  for (const [instanceId, socket] of extensionSockets) {
+    if (socket.readyState !== 1) continue;
+    const frame = _browserStateFor(instanceId, list);
+    if (!frame) continue;
+    try {
+      socket.send(JSON.stringify(frame));
+    } catch (_) {}
+  }
+}
+
+// One BROWSER_STATE to one browser (its clients changed). Not counted in
+// _browserStatePushes, which tracks the all-browser pushes.
+function pushBrowserStateTo(instanceId) {
+  const frame = _browserStateFor(instanceId);
+  if (frame) sendToExtension(instanceId, frame);
+}
+
+// A tick applies takeovers whose grace has passed and lets idle bindings
+// lapse. Only the process that owns the port ever links a browser, so only
+// it runs the tick (started and stopped by setBridgeRole).
+let _browserTickTimer = null;
+function _syncBrowserTick() {
+  if (bridgeRole === BRIDGE_ROLE.PRIMARY) {
+    if (_browserTickTimer) return;
+    _browserTickTimer = setInterval(() => browsers.tick(), 1000);
+    _browserTickTimer.unref?.();
+  } else if (_browserTickTimer) {
+    clearInterval(_browserTickTimer);
+    _browserTickTimer = null;
+  }
+}
+
+function _isExtensionReady(instanceId = browsers.active()) {
+  return !!extensionSocketFor(instanceId);
 }
 
 function _isProxyReady() {
   return !!proxyClient && proxyClient.readyState === 1;
 }
 
-function _waitForExtensionReady(timeoutMs = RECONNECT_GRACE_MS) {
-  if (_isExtensionReady()) return Promise.resolve(true);
+// Without an explicit instanceId the wait is for "the active browser", which
+// may change while waiting (a takeover after grace).
+function _waitForExtensionReady(timeoutMs = RECONNECT_GRACE_MS, instanceId = browsers.active()) {
+  const followsActive = arguments.length < 2 || arguments[1] === undefined;
+  if (_isExtensionReady(instanceId)) return Promise.resolve(true);
   if (timeoutMs <= 0) return Promise.resolve(false);
   return new Promise((resolve) => {
-    const entry = { resolve, timer: null };
+    const entry = { resolve, timer: null, instanceId, followsActive };
     entry.timer = setTimeout(() => {
       _extReadyWaiters.delete(entry);
       resolve(false);
@@ -1021,12 +1161,18 @@ function _waitForProxyReady(timeoutMs = RECONNECT_GRACE_MS) {
   });
 }
 
+// Wake every waiter whose browser is now ready; a waiter on one named
+// browser that has left the registry (gone) is woken with false.
 function _signalExtensionReady() {
-  for (const entry of _extReadyWaiters) {
+  for (const entry of [..._extReadyWaiters]) {
+    const ready = _isExtensionReady(entry.followsActive ? browsers.active() : entry.instanceId);
+    const gone =
+      !ready && !entry.followsActive && !browsers.list().some((b) => b.instanceId === entry.instanceId);
+    if (!ready && !gone) continue;
     clearTimeout(entry.timer);
-    entry.resolve(true);
+    _extReadyWaiters.delete(entry);
+    entry.resolve(ready);
   }
-  _extReadyWaiters.clear();
 }
 
 function _signalProxyReady() {
@@ -1289,13 +1435,6 @@ const LEGACY_CLI_MODEL_DEFAULTS = new Set([
   "o4-mini",
 ]);
 
-// Send one frame to the extension, if it is connected.
-function sendToExtensionImmediate(messageObj) {
-  if (extensionSocket && extensionSocket.readyState === 1) {
-    extensionSocket.send(JSON.stringify(messageObj));
-  }
-}
-
 // Tell the extension a client's session is over (its bridge exited or its
 // proxy link dropped) so it can release that client's AutoDOM tab group.
 // Best effort: if the extension is gone, its own disconnect grace and idle
@@ -1305,11 +1444,10 @@ function notifyClientGone(clientId) {
   try {
     stepTrail.dropClient(clientId);
   } catch (_) {}
-  try {
-    if (extensionSocket && extensionSocket.readyState === 1) {
-      extensionSocket.send(JSON.stringify({ type: "CLIENT_GONE", clientId }));
-    }
-  } catch (_) {}
+  // Only the browser the client was bound to holds its tab group.
+  const instanceId = browsers.boundTo(clientId);
+  if (instanceId) sendToExtension(instanceId, { type: "CLIENT_GONE", clientId });
+  browsers.release(clientId);
 }
 
 // ─── WebSocket Server (for Chrome extension) ─────────────────
@@ -1334,7 +1472,8 @@ const proxyPeers = new Map();
 //   - no workers AND no extension (browser closed/offline) for
 //     BROKER_ORPHAN_EXIT_MS (2 min)              → exit
 //   - no workers (every MCP client quit or went dormant) for
-//     INACTIVITY_TIMEOUT_MS (10 min) even with the extension connected → exit
+//     INACTIVITY_TIMEOUT_MS (10 min) and no browser linked → exit
+//     (a linked browser keeps the broker up; there is no idle timer here)
 // A worker's next tool call, or the extension's `ensure` request, starts a
 // fresh broker on demand, so exiting here only ever saves resources.
 const BROKER_ORPHAN_EXIT_MS =
@@ -1346,8 +1485,12 @@ if (BRIDGE_ONLY) {
   let _nothingSince = Date.now();
   const _brokerIdleCheck = () => {
     const now = Date.now();
+    // A linked browser counts like an attached worker: while one is linked the
+    // 10-minute no-workers rule never starts, so the extension never sees the
+    // bridge vanish under it. Only the orphan rule below ends the broker.
     if (proxyPeers.size > 0) _noWorkersSince = now;
-    if (proxyPeers.size > 0 || extensionSocket) _nothingSince = now;
+    if (extensionSockets.size > 0) _noWorkersSince = now;
+    if (proxyPeers.size > 0 || extensionSockets.size > 0) _nothingSince = now;
     let why = null;
     if (now - _nothingSince >= BROKER_ORPHAN_EXIT_MS) {
       why = `no workers and no extension for ${Math.round((now - _nothingSince) / 1000)}s`;
@@ -1410,6 +1553,7 @@ function collectBridgeStatus() {
     recoveryAttempts,
     wsPort: WS_PORT,
     extensionConnected: _isExtensionReady(),
+    browsers: browsers.list(),
     proxyConnected: !isPrimaryServer && _isProxyReady(),
     proxies: [...proxyPeers.values()],
     pendingCalls: pendingCalls.size,
@@ -1472,17 +1616,11 @@ function startInactivityTimer() {
       // the WebSocket connection. Without this, the socket close event
       // races the message and the extension may try to auto-reconnect
       // instead of tearing down the UI (border, chat panel).
-      if (extensionSocket && extensionSocket.readyState === 1) {
-        try {
-          extensionSocket.send(
-            JSON.stringify({
-              type: "SESSION_TIMEOUT",
-              idleMinutes: parseFloat(idleMins),
-              message: `Session auto-closed after ${idleMins} minutes of inactivity. Reconnect from your IDE to start a new session.`,
-            }),
-          );
-        } catch (_) {}
-      }
+      broadcastToExtensions({
+        type: "SESSION_TIMEOUT",
+        idleMinutes: parseFloat(idleMins),
+        message: `Session auto-closed after ${idleMins} minutes of inactivity. Reconnect from your IDE to start a new session.`,
+      });
       // Give the extension ~500ms to receive and process SESSION_TIMEOUT
       // before we tear down the WebSocket server and exit.
       setTimeout(() => void shutdown(0), 500);
@@ -1497,19 +1635,13 @@ function startInactivityTimer() {
         `Inactivity warning: idle for ${idleMins}m, auto-shutdown in ${remainingSecs}s`,
       );
       // Send warning to extension so popup/chat can display it
-      if (extensionSocket && extensionSocket.readyState === 1) {
-        try {
-          extensionSocket.send(
-            JSON.stringify({
-              type: "INACTIVITY_WARNING",
-              idleMinutes: parseFloat(idleMins),
-              remainingSeconds: remainingSecs,
-            }),
-          );
-        } catch (_) {}
-      }
+      broadcastToExtensions({
+        type: "INACTIVITY_WARNING",
+        idleMinutes: parseFloat(idleMins),
+        remainingSeconds: remainingSecs,
+      });
     }
-  }, 60000); // Check every 60 seconds
+  }, INACTIVITY_CHECK_MS); // Check every 60 seconds by default
   inactivityTimer.unref();
 }
 
@@ -1772,16 +1904,15 @@ async function closeBridgeResources({ closeStdio }) {
     // reattach (respawning a broker if needed). Mark their sockets so the
     // close handlers do not send CLIENT_GONE and tear down their tab groups.
     for (const client of webSocketServer.clients) {
-      if (client !== extensionSocket) client._autodomDormant = true;
+      if (!isExtensionSocket(client)) client._autodomDormant = true;
     }
     for (const client of webSocketServer.clients) {
-      if (client === extensionSocket) continue;
+      if (isExtensionSocket(client)) continue;
       try {
         client.terminate();
       } catch (_) {}
     }
-    if (extensionSocket) {
-      const ext = extensionSocket;
+    for (const ext of extensionSockets.values()) {
       try {
         ext.close(1001, "server_shutdown");
       } catch (_) {}
@@ -1804,13 +1935,13 @@ async function closeBridgeResources({ closeStdio }) {
     proxyClient = null;
   }
 
-  // Close the extension socket reference if it somehow survived
-  if (extensionSocket) {
+  // Close the extension sockets if any somehow survived
+  for (const ext of extensionSockets.values()) {
     try {
-      extensionSocket.terminate();
+      ext.terminate();
     } catch (_) {}
-    extensionSocket = null;
   }
+  extensionSockets.clear();
 
   // Stop inactivity timer
   stopInactivityTimer();
@@ -1861,7 +1992,7 @@ async function shutdown(code = 0) {
 
   // Release this bridge's AutoDOM tab group before the sockets are torn
   // down, and give the frame a moment to flush.
-  if (extensionSocket && extensionSocket.readyState === 1) {
+  if (extensionSockets.size > 0) {
     if (_chatClientUsed) notifyClientGone(CHAT_CLIENT_ID);
     notifyClientGone(MY_CLIENT_ID);
     await delay(75);
@@ -2092,6 +2223,7 @@ function setBridgeRole(role, detail = "") {
   bridgeRole = role;
   bridgeRoleDetail = detail;
   isPrimaryServer = role === BRIDGE_ROLE.PRIMARY;
+  _syncBrowserTick();
 }
 
 // Resolved once the election has settled on a final role (primary, proxy
@@ -3015,8 +3147,8 @@ function setupWssConnection(wss) {
     socket.on("close", (code, reasonBuf) => {
       clearInterval(_pingInterval);
       const _role =
-        socket === extensionSocket
-          ? "extension"
+        isExtensionSocket(socket)
+          ? `extension:${socket._autodomInstanceId}`
           : proxyPeers.has(socket)
             ? `client:${proxyPeers.get(socket)?.clientId || "?"}`
             : "unknown";
@@ -3039,10 +3171,14 @@ function setupWssConnection(wss) {
       }
       if (gonePeer?.clientId && !socket._autodomDormant) notifyClientGone(gonePeer.clientId);
       proxyPeers.delete(socket);
-      if (socket === extensionSocket) {
-        extensionSocket = null;
-        process.stderr.write("[AutoDOM] Chrome extension disconnected\n");
-        stopInactivityTimer();
+      // Only the socket still stored for its browser unlinks it: an older
+      // socket replaced by a relink closes without effect.
+      const _extId = socket._autodomInstanceId;
+      if (isExtensionSocket(socket) && extensionSockets.get(_extId) === socket) {
+        extensionSockets.delete(_extId);
+        browsers.unlink(_extId);
+        process.stderr.write(`[AutoDOM] Chrome extension disconnected (${_extId})\n`);
+        if (extensionSockets.size === 0) stopInactivityTimer();
       }
     });
 
@@ -3359,7 +3495,10 @@ function _handleAiChatRequest(socket, message) {
       `[AutoDOM]   providerConfig.openaiBaseUrl: ${providerConfig?.openaiBaseUrl || "EMPTY"}\n`,
   );
 
-  if (!extensionSocket || extensionSocket.readyState !== 1) {
+  // A request from a browser's chat panel needs that browser, not the
+  // active one.
+  const chatBrowser = isExtensionSocket(socket) ? socket._autodomInstanceId : browsers.active();
+  if (!_isExtensionReady(chatBrowser)) {
     _safeSendAiResponse(socket, {
       type: "AI_CHAT_RESPONSE",
       id: id,
@@ -3367,6 +3506,11 @@ function _handleAiChatRequest(socket, message) {
     });
     return;
   }
+
+  // The chat agent's tool calls (heuristics, direct providers, the CLI's
+  // MCP endpoint) all run as CHAT_CLIENT_ID: act in the browser whose chat
+  // panel asked, whichever is active.
+  if (isExtensionSocket(socket)) browsers.bindTo(CHAT_CLIENT_ID, socket._autodomInstanceId);
 
   _runAiChatRequestAsync(socket, message);
 }
@@ -3923,7 +4067,8 @@ function _runInternalProxyCall(socket, message, release) {
     } catch (_) {}
   };
 
-  const dispatch = () => {
+  const clientId = message.clientId || "proxy_unknown";
+  const dispatch = (instanceId) => {
     const params = message.params || {};
     const tier = getToolTier(message.tool, params);
     const isRawFetchTool = message.tool === "fetch_page_source" || message.tool === "browser_fetch_raw";
@@ -3991,19 +4136,21 @@ function _runInternalProxyCall(socket, message, release) {
         if (!pendingCalls.has(internalId)) return;
         pendingCalls.delete(internalId);
         forget();
-        sendToolCancel(internalId, "proxy_timeout");
+        sendToolCancel(internalId, "proxy_timeout", instanceId);
         sendResult({
           error: `Tool "${message.tool}" timed out across proxy after ${timeoutMs}ms`,
         });
       }, timeoutMs + PROXY_RELAY_GRACE_MS),
       proxySocket: socket,
       release,
+      instanceId,
+      clientId,
     });
 
     relaySentAt = performance.now();
-    sendToExtensionImmediate({
+    sendToExtension(instanceId, {
       type: "TOOL_CALL",
-      clientId: message.clientId || "proxy_unknown",
+      clientId,
       id: internalId,
       tool: message.tool,
       params,
@@ -4019,31 +4166,44 @@ function _runInternalProxyCall(socket, message, release) {
     });
   };
 
-  if (_isExtensionReady()) {
-    dispatch();
-    return;
-  }
+  // The client's browser: the one it started in, until its session is
+  // released or that browser closes.
+  const attempt = () => {
+    const bound = browsers.bind(clientId);
+    if (bound.closed) {
+      sendResult({ ...BROWSER_CLOSED_RESULT });
+      return;
+    }
+    if (_isExtensionReady(bound.instanceId)) {
+      dispatch(bound.instanceId);
+      return;
+    }
 
-  // Absorb a transient extension drop (browser close/reopen, service-worker
-  // recycle, tab discard) exactly like the primary's own tool path does via
-  // _waitForExtensionReady(). Without this, a momentary blip surfaces in a
-  // SECONDARY IDE as a hard "Chrome extension is not connected" failure even
-  // though the primary would have waited it out — the asymmetry behind
-  // "secondary can't reach primary after closing the browser".
-  (async () => {
-    const ready = await _waitForExtensionReady();
-    if (ready && _isExtensionReady()) {
-      dispatch();
-    } else {
+    // Absorb a transient extension drop (browser close/reopen, service-worker
+    // recycle, tab discard) exactly like the primary's own tool path does via
+    // _waitForExtensionReady(). Without this, a momentary blip surfaces in a
+    // SECONDARY IDE as a hard "Chrome extension is not connected" failure even
+    // though the primary would have waited it out — the asymmetry behind
+    // "secondary can't reach primary after closing the browser".
+    // Unbound (no browser linked) waits for whichever browser becomes active.
+    (async () => {
+      const ready = await _waitForExtensionReady(RECONNECT_GRACE_MS, bound.instanceId ?? undefined);
+      // Ready again, or the binding changed while waiting (its browser
+      // closed, or the session was released): bind again.
+      if (ready || (bound.instanceId && browsers.boundTo(clientId) !== bound.instanceId)) {
+        attempt();
+      } else {
+        sendResult({
+          error: "Chrome extension is not connected to the primary server.",
+        });
+      }
+    })().catch(() => {
       sendResult({
         error: "Chrome extension is not connected to the primary server.",
       });
-    }
-  })().catch(() => {
-    sendResult({
-      error: "Chrome extension is not connected to the primary server.",
     });
-  });
+  };
+  attempt();
 }
 
 // ── INTERNAL_PROXY_CANCEL ────────────────────────────────────
@@ -4059,7 +4219,7 @@ function _cancelProxiedCall(socket, secondaryId, reason) {
     pendingCalls.delete(internalId);
     pending.release?.();
   }
-  sendToolCancel(internalId, reason || "proxy_cancelled");
+  sendToolCancel(internalId, reason || "proxy_cancelled", pending?.instanceId);
   return true;
 }
 
@@ -4069,10 +4229,12 @@ function _handleInternalProxyCancel(socket, message) {
 }
 
 // ── TOOL_RESULT ──────────────────────────────────────────────
-function _handleToolResult(_socket, message) {
+// Accepted only from the socket of the browser the call was sent to.
+function _handleToolResult(socket, message) {
   if (message.id == null) return;
   const pending = pendingCalls.get(message.id);
   if (pending) {
+    if (extensionSocketFor(pending.instanceId) !== socket) return;
     clearTimeout(pending.timer);
     pendingCalls.delete(message.id);
     pending.resolve(message.result, message.timing);
@@ -4080,58 +4242,136 @@ function _handleToolResult(_socket, message) {
 }
 
 // ── KEEPALIVE / PONG ─────────────────────────────────────────
+// First KEEPALIVE on a socket: register the browser. An older extension
+// sends no instanceId ("legacy") and no browser field.
+function _linkExtensionSocket(socket, message) {
+  const instanceId =
+    typeof message.instanceId === "string" && message.instanceId
+      ? message.instanceId.slice(0, 80)
+      : "legacy";
+  const info = message.browser && typeof message.browser === "object" ? message.browser : null;
+  const label = typeof info?.name === "string" ? info.name.slice(0, 60) : undefined;
+  const hasWindow = typeof info?.hasWindow === "boolean" ? info.hasWindow : true;
+
+  socket._autodomIsExtension = true;
+  socket._autodomInstanceId = instanceId;
+  const firstBrowser = extensionSockets.size === 0;
+  // Same browser on a new socket (service-worker restart): the new socket
+  // replaces the old one, whose close then has no effect.
+  const older = extensionSockets.get(instanceId);
+  extensionSockets.set(instanceId, socket);
+  if (older && older !== socket) {
+    older._autodomCloseReason = "replaced_by_relink";
+    try {
+      older.terminate();
+    } catch (_) {}
+  }
+  process.stderr.write(`[AutoDOM] Chrome extension connected (${instanceId})\n`);
+  // Start inactivity timer when the first browser links. A broker never runs
+  // it: its lifetime is _brokerIdleCheck alone, so it sends no SESSION_TIMEOUT
+  // or INACTIVITY_WARNING and never shuts down for idleness while linked.
+  if (firstBrowser && !BRIDGE_ONLY) startInactivityTimer();
+
+  const pushesBefore = _browserStatePushes;
+  browsers.link(instanceId, { label, hasWindow });
+  try {
+    socket.send(
+      JSON.stringify({
+        type: "SERVER_INFO",
+        serverPath: fileURLToPath(import.meta.url),
+        port: WS_PORT,
+        version: SERVER_VERSION,
+      }),
+    );
+  } catch (_) {}
+  // The registry pushes only when something changed (a relink within grace
+  // changes nothing), but a newly linked socket always learns its state.
+  if (_browserStatePushes === pushesBefore) {
+    const frame = _browserStateFor(instanceId);
+    if (frame) {
+      try {
+        socket.send(JSON.stringify(frame));
+      } catch (_) {}
+    }
+  }
+  // Wake any callExtensionTool() invocations that were waiting out
+  // a transient extension drop.
+  _signalExtensionReady();
+}
+
+// The extension omits instanceId until its async storage lookup finishes, so
+// an early KEEPALIVE links the socket as "legacy". When a later KEEPALIVE on
+// that socket carries the real id, move the browser to it.
+function _reregisterLegacySocket(socket, message) {
+  if (extensionSockets.get("legacy") !== socket) return; // replaced meanwhile
+  const realId = message.instanceId.slice(0, 80);
+  const info = message.browser && typeof message.browser === "object" ? message.browser : null;
+  const label = typeof info?.name === "string" ? info.name.slice(0, 60) : undefined;
+  const hasWindow = info ? (typeof info.hasWindow === "boolean" ? info.hasWindow : true) : undefined;
+
+  extensionSockets.delete("legacy");
+  socket._autodomInstanceId = realId;
+  // Calls in flight on this socket answer under its new id.
+  for (const pending of pendingCalls.values()) {
+    if (pending.instanceId === "legacy") pending.instanceId = realId;
+  }
+  // Another socket already holds the real id: replace it, as a relink does.
+  const older = extensionSockets.get(realId);
+  extensionSockets.set(realId, socket);
+  if (older && older !== socket) {
+    older._autodomCloseReason = "replaced_by_relink";
+    try {
+      older.terminate();
+    } catch (_) {}
+  }
+  diagLog(`extension re-registered: legacy → ${realId}`);
+
+  const pushesBefore = _browserStatePushes;
+  if (!older && browsers.rename("legacy", realId)) {
+    browsers.link(realId, { label, hasWindow });
+  } else {
+    browsers.link(realId, { label, hasWindow });
+    browsers.unlink("legacy");
+  }
+  if (_browserStatePushes === pushesBefore) {
+    const frame = _browserStateFor(realId);
+    if (frame) {
+      try {
+        socket.send(JSON.stringify(frame));
+      } catch (_) {}
+    }
+  }
+  _signalExtensionReady();
+}
+
+// ── BROWSER_WINDOWS / BROWSER_USE ────────────────────────────
+// A browser reports whether it has a window; a browser asks to be active.
+function _handleBrowserWindows(socket, message) {
+  if (!isExtensionSocket(socket)) return;
+  browsers.setHasWindow(socket._autodomInstanceId, message.hasWindow !== false);
+}
+
+function _handleBrowserUse(socket) {
+  if (!isExtensionSocket(socket)) return;
+  browsers.choose(socket._autodomInstanceId);
+}
+
 function _handleKeepaliveOrPong(socket, message) {
   // Reset inactivity timer on keepalive — the extension is still alive
   touchActivity();
-  const instanceId =
-    typeof message.instanceId === "string" ? message.instanceId.slice(0, 80) : null;
-  // A different browser (or profile) trying to take over a port whose
-  // current browser is still alive: refuse instead of stealing the bridge
-  // from it. Same instance (service-worker restart) or a dead/legacy
-  // current socket still hands over as before.
-  if (
-    extensionSocket &&
-    extensionSocket !== socket &&
-    extensionSocket.readyState === 1 &&
-    instanceId &&
-    extensionSocket._autodomInstanceId &&
-    extensionSocket._autodomInstanceId !== instanceId &&
-    Date.now() - (extensionSocket._autodomLastSeen || 0) < 45_000
-  ) {
-    diagLog(
-      `refusing extension instance ${instanceId}: port ${WS_PORT} already used by ${extensionSocket._autodomInstanceId}`,
-    );
-    try {
-      socket.send(JSON.stringify({ type: "PORT_BUSY_OTHER_BROWSER", port: WS_PORT }));
-    } catch (_) {}
-    socket._autodomCloseReason = "port_busy_other_browser";
-    setTimeout(() => {
-      try {
-        socket.close(4002, "port_busy_other_browser");
-      } catch (_) {}
-    }, 100).unref?.();
-    return;
-  }
-  if (instanceId) socket._autodomInstanceId = instanceId;
-  // Only identify as Chrome extension if we receive KEEPALIVE
-  if (extensionSocket !== socket) {
-    process.stderr.write("[AutoDOM] Chrome extension connected\n");
-    extensionSocket = socket;
-    // Start inactivity timer when extension connects
-    startInactivityTimer();
-    // Wake any callExtensionTool() invocations that were waiting out
-    // a transient extension drop.
-    _signalExtensionReady();
-    try {
-      socket.send(
-        JSON.stringify({
-          type: "SERVER_INFO",
-          serverPath: fileURLToPath(import.meta.url),
-          port: WS_PORT,
-          version: SERVER_VERSION,
-        }),
-      );
-    } catch (_) {}
+  // Only identify as a browser (extension) on its first KEEPALIVE. Several
+  // browsers may link at once; the registry decides which one is active.
+  // A socket registered as a worker (PROXY_HELLO) never links as a browser.
+  if (!isExtensionSocket(socket)) {
+    if (!proxyPeers.has(socket)) _linkExtensionSocket(socket, message);
+  } else if (socket._autodomInstanceId === "legacy" && typeof message.instanceId === "string" &&
+           message.instanceId && message.instanceId !== "legacy") {
+    _reregisterLegacySocket(socket, message);
+  } else if (message.type === "KEEPALIVE" && typeof message.browser?.hasWindow === "boolean" &&
+             extensionSocketFor(socket._autodomInstanceId) === socket) {
+    // A linked browser's later KEEPALIVE carries its window state too, so a
+    // wrong value (a lost BROWSER_WINDOWS) corrects itself.
+    browsers.setHasWindow(socket._autodomInstanceId, message.browser.hasWindow);
   }
   if (message.type === "KEEPALIVE" && socket.readyState === 1) {
     try {
@@ -4775,7 +5015,7 @@ async function _runSelfUpdateInBackground(socket, id, { scope = "all" } = {}) {
 // A secondary instance announcing itself right after connecting.
 function _handleProxyHello(socket, message) {
   const pid = Number.parseInt(message.pid, 10);
-  if (!(pid > 0) || socket === extensionSocket) return;
+  if (!(pid > 0) || isExtensionSocket(socket)) return;
   proxyPeers.set(socket, {
     pid,
     clientId:
@@ -4791,8 +5031,19 @@ function _handleProxyHello(socket, message) {
 // but the client is alive and will reattach on its next tool call, so its
 // tab group must survive: suppress CLIENT_GONE for this close.
 function _handleClientIdle(socket) {
-  if (socket === extensionSocket) return;
+  if (isExtensionSocket(socket)) return;
   socket._autodomDormant = true;
+}
+
+// ── SESSION_RELEASED ─────────────────────────────────────────
+// A browser ended a client's session (idle, finish_session): the client's
+// next call binds to the active browser. Only the browser the client is
+// bound to may release it.
+function _handleSessionReleased(socket, message) {
+  if (!isExtensionSocket(socket) || typeof message.clientId !== "string") return;
+  if (browsers.boundTo(message.clientId) !== socket._autodomInstanceId) return;
+  browsers.release(message.clientId);
+  diagLog(`session released client=${message.clientId} reason=${String(message.reason || "")}`);
 }
 
 // ── BRIDGE_STATUS ────────────────────────────────────────────
@@ -4837,7 +5088,7 @@ function _handleRestartStale(socket, message) {
 // a locator healed during a run): mirror it like _mirrorWorkflow does.
 // Only the extension socket may write here.
 function _handleWorkflowMirror(socket, message) {
-  if (socket !== extensionSocket) return;
+  if (!isExtensionSocket(socket)) return;
   const wf = message?.workflow;
   if (!wf || typeof wf !== "object" || !wf.id || !Array.isArray(wf.steps)) return;
   saveWorkflowFile(wf).catch((err) => diagLog(`workflow mirror failed id=${wf.id}: ${err.message}`));
@@ -4847,7 +5098,7 @@ function _handleWorkflowMirror(socket, message) {
 // unattended, and answer with a summary for the schedule's last status.
 // Only the extension socket may ask.
 async function _handleRunScript(socket, message) {
-  if (socket !== extensionSocket) return;
+  if (!isExtensionSocket(socket)) return;
   let result;
   try {
     const input = message.input && typeof message.input === "object" && !Array.isArray(message.input) ? message.input : {};
@@ -4855,6 +5106,8 @@ async function _handleRunScript(socket, message) {
       input,
       trigger: String(message.trigger || "schedule"),
       keepTab: message.keepTab === true,
+      // The run acts in the browser whose scheduler fired it.
+      instanceId: socket._autodomInstanceId,
     });
   } catch (err) {
     result = { ok: false, status: "failed", detail: err?.message || String(err) };
@@ -4867,14 +5120,14 @@ async function _handleRunScript(socket, message) {
 // A step snapshot from the extension (see step-trail.js for what is kept and
 // how). Only the extension socket may write; a bad frame is dropped, never fatal.
 function _handleStepFrame(socket, message) {
-  if (socket !== extensionSocket) return;
+  if (!isExtensionSocket(socket)) return;
   const r = stepTrail.write(message);
   if (!r.ok) diagLog(`step frame rejected: ${r.error}`);
 }
 
 // The extension ended a session: delete its frames now.
 function _handleStepsDrop(socket, message) {
-  if (socket !== extensionSocket) return;
+  if (!isExtensionSocket(socket)) return;
   if (typeof message?.clientId === "string") stepTrail.dropClient(message.clientId);
 }
 
@@ -4886,6 +5139,7 @@ const _WS_MESSAGE_HANDLERS = Object.freeze({
   RUN_SCRIPT: _handleRunScript,
   PROXY_HELLO: _handleProxyHello,
   CLIENT_IDLE: _handleClientIdle,
+  SESSION_RELEASED: _handleSessionReleased,
   BRIDGE_STATUS: _handleBridgeStatus,
   SELF_UPDATE: _handleSelfUpdate,
   AI_CHAT_ABORT: _handleAiChatAbort,
@@ -4903,6 +5157,8 @@ const _WS_MESSAGE_HANDLERS = Object.freeze({
   TOOL_RESULT: _handleToolResult,
   KEEPALIVE: _handleKeepaliveOrPong,
   PONG: _handleKeepaliveOrPong,
+  BROWSER_WINDOWS: _handleBrowserWindows,
+  BROWSER_USE: _handleBrowserUse,
   GET_TOOL_LOGS: _handleGetToolLogs,
   CLEAR_TOOL_LOGS: _handleClearToolLogs,
   SERVER_USAGE: _handleServerUsage,
@@ -5004,7 +5260,7 @@ function callExtensionTool(tool, params, options = {}) {
   // leaves for the extension, or for the primary when proxied.
   const marks = { startAt: performance.now(), sentAt: null, proxied: false };
   diagLog(
-    `toolCall START tool=${tool} isPrimary=${isPrimaryServer} extSocket=${extensionSocket ? "connected(state=" + extensionSocket.readyState + ")" : "null"} pendingCalls=${pendingCalls.size}`,
+    `toolCall START tool=${tool} isPrimary=${isPrimaryServer} active=${browsers.active() ?? "none"} extReady=${_isExtensionReady()} pendingCalls=${pendingCalls.size}`,
   );
   return new Promise((resolve, reject) => {
     const wrappedResolve = (rawResult, hopTiming) => {
@@ -5230,8 +5486,18 @@ function callExtensionTool(tool, params, options = {}) {
       return;
     }
 
-    // Primary server execution
-    if (!_isExtensionReady()) {
+    // Primary server execution. The call goes to the client's browser: the
+    // one it started in, until its session is released or that browser
+    // closes (then exactly one call says so).
+    const clientId = frameClientId();
+    const bound = browsers.bind(clientId);
+    if (bound.closed) {
+      diagLog(`toolCall FAIL tool=${tool} reason=browser_closed client=${clientId}`);
+      wrappedResolve({ ...BROWSER_CLOSED_RESULT });
+      return;
+    }
+    const instanceId = bound.instanceId;
+    if (!_isExtensionReady(instanceId)) {
       // Don't error out immediately on a transient drop — the extension's
       // service worker can recycle for sub-second windows, and the
       // background reconnect logic typically re-attaches well within
@@ -5240,20 +5506,25 @@ function callExtensionTool(tool, params, options = {}) {
       // hard-error response as before so the IDE gets a definitive
       // result instead of hanging.
       diagLog(
-        `toolCall WAIT tool=${tool} reason=extension_reconnect_grace socketState=${extensionSocket ? extensionSocket.readyState : "null"}`,
+        `toolCall WAIT tool=${tool} reason=extension_reconnect_grace browser=${instanceId ?? "none"}`,
       );
       // Note: we await inside a non-async Promise executor by switching
       // to an IIFE so we can `await` without changing callExtensionTool's
       // outer signature.
+      // Unbound (no browser linked) waits for whichever browser becomes
+      // active; a bound client waits for its own browser to relink.
       (async () => {
-        const ready = await _waitForExtensionReady();
-        if (!ready || !_isExtensionReady()) {
+        const ready = await _waitForExtensionReady(RECONNECT_GRACE_MS, instanceId ?? undefined);
+        // Its browser closed or its session was released while waiting:
+        // re-enter, which reports the closed browser or binds again.
+        const rebound = instanceId && browsers.boundTo(clientId) !== instanceId;
+        if (!ready && !rebound) {
           diagLog(
-            `toolCall FAIL tool=${tool} reason=extension_not_connected socketState=${extensionSocket ? extensionSocket.readyState : "null"}`,
+            `toolCall FAIL tool=${tool} reason=extension_not_connected browser=${instanceId ?? "none"}`,
           );
           wrappedResolve({
             error:
-              "Chrome extension is not connected. Open the extension popup and click Connect.",
+              "AutoDOM is not linked to a browser. Open the browser with the AutoDOM extension; it links by itself. If the popup shows a Problem, open Bridge check.",
           });
           return;
         }
@@ -5335,7 +5606,7 @@ function callExtensionTool(tool, params, options = {}) {
       pendingCalls.delete(id);
       detachAbort();
       // Stop the extension from finishing a call nobody is waiting for.
-      sendToolCancel(id, "timeout");
+      sendToolCancel(id, "timeout", instanceId);
       wrappedResolve({
         error: `Tool "${tool}" timed out after ${timeoutMs}ms`,
         hint: "The page or the browser did not answer in time. The action may or may not have happened: call take_snapshot to see the page as it is now before retrying. If nothing answers, call autodom_diagnostics.",
@@ -5345,7 +5616,7 @@ function callExtensionTool(tool, params, options = {}) {
       if (!pendingCalls.has(id)) return;
       clearTimeout(timer);
       pendingCalls.delete(id);
-      sendToolCancel(id, "client_cancelled");
+      sendToolCancel(id, "client_cancelled", instanceId);
       wrappedResolve(_cancelledToolResult(tool));
     });
 
@@ -5356,13 +5627,15 @@ function callExtensionTool(tool, params, options = {}) {
       },
       reject,
       timer,
+      instanceId,
+      clientId,
     });
 
     marks.sentAt = performance.now();
     try {
-      sendToExtensionImmediate({
+      sendToExtension(instanceId, {
         type: "TOOL_CALL",
-        clientId: frameClientId(),
+        clientId,
         id,
         tool,
         params,
@@ -9926,10 +10199,11 @@ async function _recordScriptRun(scriptId, summary, trigger) {
   }
 }
 
-async function _runSavedScriptUnattended(scriptId, { input = {}, trigger = "schedule", keepTab = false } = {}) {
+async function _runSavedScriptUnattended(scriptId, { input = {}, trigger = "schedule", keepTab = false, instanceId = null } = {}) {
   const script = await readScriptFile(scriptId);
   if (!script) return { ok: false, status: "failed", detail: `Script not found: ${scriptId}` };
   const clientId = `${MY_CLIENT_ID}:script:${++_scriptRunSeq}`;
+  if (instanceId) browsers.bindTo(clientId, instanceId);
   return scriptRunContext.run({ clientId }, async () => {
     let out;
     try {
@@ -9945,6 +10219,8 @@ async function _runSavedScriptUnattended(scriptId, { input = {}, trigger = "sche
     } finally {
       // Close what the run opened (its own isolation client only).
       if (!keepTab) await callExtensionTool("__finish_session", {}).catch(() => {});
+      // Each run has its own client id: drop its binding.
+      browsers.release(clientId);
     }
     const summary = _scriptRunSummary(out.report);
     await _recordScriptRun(script.id, summary, trigger);

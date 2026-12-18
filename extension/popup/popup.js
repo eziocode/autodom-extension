@@ -24,8 +24,9 @@ const DOM = {
   logContainer: $("#logContainer"),
   logFilter: $("#logFilter"),
   logClear: $("#logClear"),
-  connectBtn: $("#connectBtn"),
-  autoConnectToggle: $("#autoConnectToggle"),
+  useBrowserBtn: $("#useBrowserBtn"),
+  browsersBlock: $("#browsersBlock"),
+  browsersList: $("#browsersList"),
   autoUpdateToggle: $("#autoUpdateToggle"),
   periodicUpdateCheckToggle: $("#periodicUpdateCheckToggle"),
   updatePolicyNotice: $("#updatePolicyNotice"),
@@ -77,8 +78,9 @@ const DOM = {
   popupToast: $("#popupToast"),
 };
 
-let isRunning = false;
 let isConnected = false;
+// Last { link, browsers } from the service worker; rendered by updateUI().
+let linkStatus = {};
 let bridgeCheckVerdict = null; // last Bridge check verdict: ok | warn | fail
 let bridgeAutoCheck = null; // set by initBridgeCheck()
 
@@ -1183,11 +1185,10 @@ const _secretAreaName =
     ? "session"
     : "local";
 
-  // Load saved port, server path, auto-connect preference, and provider settings
+  // Load saved port, server path, and provider settings
   const stored = await readLocalStorage([
     "mcpPort",
     "serverPath",
-    "autoConnect",
     AUTO_UPDATE_STORAGE_KEY,
     PERIODIC_UPDATE_CHECKS_STORAGE_KEY,
     "aiProviderSource",
@@ -1219,7 +1220,6 @@ const _secretAreaName =
   }
   const port = stored.mcpPort || 9876;
   const serverPath = stored.serverPath || null;
-  const autoConnect = stored.autoConnect === true;
   const autoUpdate = stored[AUTO_UPDATE_STORAGE_KEY] === true;
   const periodicUpdateChecks =
     stored[PERIODIC_UPDATE_CHECKS_STORAGE_KEY] !== false;
@@ -1251,7 +1251,6 @@ const _secretAreaName =
   }
 
   DOM.portInput.value = port;
-  DOM.autoConnectToggle.checked = autoConnect;
   if (DOM.autoUpdateToggle) DOM.autoUpdateToggle.checked = autoUpdate;
   if (DOM.periodicUpdateCheckToggle)
     DOM.periodicUpdateCheckToggle.checked = periodicUpdateChecks;
@@ -1321,23 +1320,24 @@ const _secretAreaName =
   refreshTabInfo();
 
   // Request current status
-  const response = await sendRuntimeMessage({ type: "GET_STATUS" });
+  const response = await refreshStatus();
   if (response && !response.error) {
-    isRunning = !!response.running;
-    isConnected = !!response.connected;
-    updateUI();
     if (response.connected) {
       addLog("Connected to MCP bridge server", "success");
-    } else if (response.running) {
-      addLog("MCP connection attempt in progress.", "info");
+    } else {
+      addLog("Not linked to the bridge yet.", "info");
       // The bridge is wanted but down — diagnose it right away.
       bridgeAutoCheck?.();
-    } else {
-      addLog("Disconnected. Click Connect or enable auto-connect.", "info");
     }
   } else if (response?.error) {
     addLog(`Background worker unavailable: ${response.error}`, "error");
   }
+
+  // The status word can change without a STATUS_UPDATE (the native helper
+  // turning out to be missing, the 30 s "did not start" boundary), so ask
+  // again while the popup is open.
+  const statusTimer = setInterval(refreshStatus, STATUS_POLL_MS);
+  window.addEventListener("pagehide", () => clearInterval(statusTimer));
 
   // Init tabs
   initTabs();
@@ -1347,12 +1347,32 @@ const _secretAreaName =
 
   // Update config when port changes
   DOM.portInput.addEventListener("change", async () => {
+    const port = parseInt(DOM.portInput.value, 10);
+    if (isNaN(port) || port < 1024 || port > 65535) {
+      addLog("Invalid port. Must be 1024–65535.", "error");
+      return;
+    }
+    await chrome.storage.local.set({ mcpPort: port });
     const s = await readLocalStorage(["serverPath"], "server path");
-    generateConfigs(
-      parseInt(DOM.portInput.value, 10) || 9876,
-      s.serverPath || null,
-    );
+    generateConfigs(port, s.serverPath || null);
     refreshPortMismatchHint();
+    addLog(`Connecting to ws://127.0.0.1:${port}...`, "info");
+    const response = await sendRuntimeMessage({ type: "START_MCP", port });
+    if (!response || !response.success) {
+      addLog(response?.error || "Could not connect on that port.", "error");
+    }
+  });
+
+  DOM.useBrowserBtn.addEventListener("click", async () => {
+    DOM.useBrowserBtn.disabled = true;
+    const response = await sendRuntimeMessage({ type: "USE_THIS_BROWSER" });
+    if (!response?.ok) {
+      addLog(
+        response?.error || "Could not make this browser the active one.",
+        "error",
+      );
+    }
+    await refreshStatus();
   });
 
   // Port-mismatch guardrail: surfaces the live bridge port when the
@@ -1378,20 +1398,6 @@ const _secretAreaName =
       refreshPortMismatchHint();
     });
   }
-
-  // Update auto-connect preference
-  DOM.autoConnectToggle.addEventListener("change", async (e) => {
-    const autoConnect = e.target.checked;
-    await chrome.storage.local.set({ autoConnect });
-    // Tell service worker about the change
-    const response = await sendRuntimeMessage({
-      type: "SET_AUTO_CONNECT",
-      value: autoConnect,
-    });
-    if (response?.error) {
-      addLog(`Failed to update auto-connect: ${response.error}`, "error");
-    }
-  });
 
   if (DOM.autoUpdateToggle) {
     DOM.autoUpdateToggle.addEventListener("change", async (e) => {
@@ -3089,53 +3095,6 @@ async function installDefaultCliPackage() {
   }
 }
 
-DOM.connectBtn.addEventListener("click", async () => {
-  const port = parseInt(DOM.portInput.value, 10);
-  if (isNaN(port) || port < 1024 || port > 65535) {
-    addLog("Invalid port. Must be 1024–65535.", "error");
-    return;
-  }
-
-  await chrome.storage.local.set({ mcpPort: port });
-  const stored = await readLocalStorage(["serverPath"], "server path");
-  generateConfigs(port, stored.serverPath || null);
-
-  if (!isRunning) {
-    addLog(`Connecting to ws://127.0.0.1:${port}...`, "info");
-    isRunning = true;
-    isConnected = false;
-    updateUI();
-
-    const response = await sendRuntimeMessage({ type: "START_MCP", port });
-    if (!response || !response.success) {
-      isRunning = false;
-      isConnected = false;
-      updateUI();
-      addLog(response?.error || "Could not start MCP.", "error");
-      return;
-    }
-    if (response.connected) {
-      isConnected = true;
-      updateUI();
-      addLog("MCP connection established!", "success");
-    } else {
-      addLog("MCP start requested.", "info");
-    }
-  } else {
-    addLog("Stopping MCP...", "info");
-    isRunning = false;
-    isConnected = false;
-    updateUI();
-
-    const response = await sendRuntimeMessage({ type: "STOP_MCP" });
-    if (response?.error) {
-      addLog(`Failed to stop MCP: ${response.error}`, "error");
-    } else {
-      addLog("MCP stopped.", "warn");
-    }
-  }
-});
-
 DOM.logClear.addEventListener("click", () => {
   activityStorage.set({ [ACTIVITY_LOG_KEY]: [] }).catch(() => {});
   activityLogs = [];
@@ -3194,8 +3153,8 @@ if (DOM.tabIsolationToggle) {
 chrome.runtime.onMessage.addListener((message) => {
   if (message.type === "STATUS_UPDATE") {
     const wasConnected = isConnected;
-    isRunning = !!message.running;
     isConnected = !!message.connected;
+    linkStatus = { link: message.link, browsers: message.browsers };
     updateUI();
     if (!wasConnected && isConnected) ensureCliDetection();
     if (message.log) {
@@ -3234,28 +3193,84 @@ chrome.runtime.onMessage.addListener((message) => {
 });
 
 // ─── UI Helpers ──────────────────────────────────────────────
-function updateUI() {
-  if (isRunning) {
-    DOM.connectBtn.style.color = "#ef4444";
-    $("#connectBtnText").textContent = "Stop MCP";
-    DOM.statusCard.className = isConnected
-      ? "status-card connected"
-      : bridgeCheckVerdict === "fail"
-        ? "status-card error"
-        : "status-card";
-    DOM.statusLabel.textContent = isConnected ? "Connected" : "Connecting";
-    DOM.statusDetail.textContent = isConnected
-      ? `Bridge server on ws://127.0.0.1:${DOM.portInput.value}`
-      : `Trying ws://127.0.0.1:${DOM.portInput.value}`;
-    DOM.portInput.disabled = true;
+const STATUS_POLL_MS = 2000;
+const DOT_CARD_CLASS = {
+  green: "connected",
+  grey: "",
+  amber: "warn",
+  red: "error",
+};
+
+// A failed GET_STATUS (the worker waking up, a busy moment) keeps the last
+// good status on screen; only this many failures in a row show the failure.
+const STATUS_FAILS_BEFORE_SHOWN = 3;
+let _statusFailures = 0;
+let _statusInFlight = null;
+
+// Asks the service worker for the current status and re-renders. Used for
+// the first paint, after a switch, and by the 2 s poll. A request already in
+// flight is shared instead of starting another.
+function refreshStatus() {
+  if (!_statusInFlight) {
+    _statusInFlight = _fetchStatus().finally(() => {
+      _statusInFlight = null;
+    });
+  }
+  return _statusInFlight;
+}
+
+async function _fetchStatus() {
+  const response = await sendRuntimeMessage({ type: "GET_STATUS" });
+  const wasConnected = isConnected;
+  if (response && !response.error) {
+    _statusFailures = 0;
+    isConnected = !!response.connected;
+    linkStatus = { link: response.link, browsers: response.browsers };
   } else {
-    DOM.connectBtn.style.color = "";
-    $("#connectBtnText").textContent = "Connect";
-    DOM.statusCard.className = "status-card";
-    DOM.statusLabel.textContent = "Waiting";
-    DOM.statusDetail.textContent =
-      "Click Connect or enable auto-connect to start the bridge";
-    DOM.portInput.disabled = false;
+    _statusFailures += 1;
+    if (_statusFailures < STATUS_FAILS_BEFORE_SHOWN) return response;
+    isConnected = false;
+    linkStatus = {};
+  }
+  updateUI();
+  if (!wasConnected && isConnected) ensureCliDetection();
+  return response;
+}
+
+// Writes AutoDOMLinkView.linkView(...) into the Status tab. No status
+// decisions here: the word, dot, button and browser rows all come from it.
+function updateUI() {
+  const view = AutoDOMLinkView.linkView(linkStatus);
+  const dotClass = DOT_CARD_CLASS[view.dot];
+  DOM.statusCard.className = dotClass ? `status-card ${dotClass}` : "status-card";
+  DOM.statusCard.dataset.dot = view.dot;
+  DOM.statusLabel.textContent = view.word;
+  DOM.statusDetail.textContent = view.detail;
+  DOM.statusDetail.hidden = !view.detail;
+
+  if (view.button) {
+    DOM.useBrowserBtn.textContent = view.button.label;
+    DOM.useBrowserBtn.disabled = view.button.disabled;
+    DOM.useBrowserBtn.hidden = false;
+  } else {
+    DOM.useBrowserBtn.hidden = true;
+  }
+
+  DOM.browsersBlock.hidden = !view.showBrowsers;
+  DOM.browsersList.textContent = "";
+  if (view.showBrowsers) {
+    for (const row of view.rows) {
+      const li = document.createElement("li");
+      li.className = `browser-row ${row.state}`;
+      const name = document.createElement("span");
+      name.className = "browser-name";
+      name.textContent = row.label;
+      const state = document.createElement("span");
+      state.className = "browser-state";
+      state.textContent = row.state;
+      li.append(name, state);
+      DOM.browsersList.append(li);
+    }
   }
 
   updateProviderUI();
@@ -3881,23 +3896,10 @@ function initBridgeCheck() {
     }
   };
 
-  // Optional permission: asked on the Fix click (a user gesture) so an
-  // extension update never gets disabled over a new permission warning.
-  const ensureNativePermission = async () => {
-    try {
-      if (await chrome.permissions.contains({ permissions: ["nativeMessaging"] })) return true;
-      return await chrome.permissions.request({ permissions: ["nativeMessaging"] });
-    } catch (err) {
-      addLog(`Bridge helper permission: ${err?.message || err}`, "warn");
-      return false;
-    }
-  };
-
   checkBtn.addEventListener("click", runCheck);
 
   fixBtn.addEventListener("click", async () => {
     if (busy) return;
-    const granted = await ensureNativePermission();
     setBusy(true, "Fixing… (flush stale servers, restart bridge, reconnect)");
     addLog("Bridge fix started", "info");
     try {
@@ -3906,9 +3908,6 @@ function initBridgeCheck() {
         renderRows([{ label: "Fix failed", status: "fail", detail: res?.error || "Background worker unavailable" }]);
         addLog(`Bridge fix failed: ${res?.error || "unknown"}`, "error");
         return;
-      }
-      if (!granted) {
-        res.steps.unshift({ label: "Helper permission", ok: false, detail: "Declined — Fix can only reconnect." });
       }
       for (const st of res.steps) {
         addLog(`Bridge fix · ${st.label}: ${st.detail || (st.ok ? "ok" : "failed")}`, st.ok ? "success" : "warn");

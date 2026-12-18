@@ -3,7 +3,7 @@ type: object
 cluster: storage
 universe: live
 status: verified
-verified: 2026-12-05 @ 97d8275
+verified: 2026-12-19 @ 7167b66
 title: "Schedules and shortcuts"
 description: "chrome.alarms per schedule running a workflow, a prompt shortcut or a saved script"
 entity: ../../../extension/background/scheduler.js
@@ -26,11 +26,11 @@ fire time. Alarms fire only while the browser is open; a missed run fires once a
   1 min: `extension/background/scheduler.js:24-27`.
 - Specs: every N min, daily `HH:MM`, weekly `{days, time}`; `nextFireTime` (`:39`).
 - `makeScheduler` (`:116`), `onAlarm` (`:290`); wired in SW
-  `extension/background/service-worker.js:7155-7161`.
-- Runners: workflow `_scheduledWorkflowRun` (`:7060`, background tab, closed unless `keepTab`);
-  prompt shortcut (needs a direct AI provider); saved script `_scheduledScriptRun` (`:7107`)
+  `extension/background/service-worker.js:7248-7254`.
+- Runners: workflow `_scheduledWorkflowRun` (`:7153`, background tab, closed unless `keepTab`);
+  prompt shortcut (needs a direct AI provider); saved script `_scheduledScriptRun` (`:7200`)
   sends `RUN_SCRIPT` to the bridge and is skipped if no bridge is connected, waits up to 330 s.
-- Server side: `_handleRunScript` (`server/index.js:4849`, extension socket only).
+- Server side: `_handleRunScript` (`server/index.js:5100`, extension socket only).
 
 ## Connected to
 

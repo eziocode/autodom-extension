@@ -3,7 +3,7 @@ type: object
 cluster: tools
 universe: live
 status: verified
-verified: 2026-12-05 @ 97d8275
+verified: 2026-12-19 @ 7167b66
 title: "Code Mode (run_code)"
 description: "Model-written JS runs in a QuickJS sandbox calling autodom.<tool>; holds pause the script"
 entity: ../../../server/codemode/index.js
@@ -34,8 +34,8 @@ because vm is not a security boundary (`server/codemode/sandbox.js:10-13`).
   tier ceiling `tierAllows` (`:9`) for `run_code {allow}`.
 - Listing: `codeModeListing` hybrid / only / off from `AUTODOM_CODE_MODE`,
   `server/codemode/listing.js`.
-- Tools: `run_code` (`server/index.js:9790`), `script_save` (`:9956`), `code_api` (`:10058`),
-  `run_list` / `run_get` / `run_undo` (`:11872`, `:11905`, `:11790`); instance `codeMode` (`:9644`).
+- Tools: `run_code` (`server/index.js:10063`), `script_save` (`:10232`), `code_api` (`:10334`),
+  `run_list` / `run_get` / `run_undo` (`:12148`, `:12181`, `:12066`); instance `codeMode` (`:9917`).
 
 ## Connected to
 

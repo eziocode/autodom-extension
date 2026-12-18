@@ -3,7 +3,7 @@ type: object
 cluster: storage
 universe: live
 status: verified
-verified: 2026-12-05 @ 97d8275
+verified: 2026-12-19 @ 7167b66
 title: "Saved scripts and code runs"
 description: "~/.autodom/scripts (only copy) and runs/ (newest 50 run records, replay files while paused)"
 entity: ../../../server/automation-store.js
@@ -29,7 +29,7 @@ bridge restarts. Writes are temp-then-rename, mode 0600.
 - Runs: `CODE_RUNS_KEEP = 50` (`:116`), `saveCodeRun` (`:126`), replay files
   `saveCodeRunReplay` / `readCodeRunReplay` / `deleteCodeRunReplay` (`:141-160`),
   `listCodeRuns` (`:194`), `pruneCodeRuns` (`:210`).
-- Tools: `script_save` (`server/index.js:9956`), `script_list` (`:10030`), `run_list` (`:11872`).
+- Tools: `script_save` (`server/index.js:10232`), `script_list` (`:10306`), `run_list` (`:12148`).
 
 ## Connected to
 
