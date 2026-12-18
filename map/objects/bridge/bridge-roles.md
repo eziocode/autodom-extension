@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-05 @ 97d8275
+verified: 2026-12-18 @ 5524063
 title: "Bridge roles"
 description: "One server/index.js binary; per process a role: broker (owns port), worker/proxy, legacy primary, degraded"
 entity: ../../../server/index.js
@@ -26,23 +26,29 @@ never delays MCP `initialize`.
 ## Shape
 
 - `BRIDGE_ROLE` + `setBridgeRole`; `isPrimaryServer` is a derived mirror, never assigned
-  directly: `server/index.js:2074-2095`.
-- `BRIDGE_ONLY` = `--bridge-only` (`:341`); `BROKER_MODE` = not bridge-only and
-  `AUTODOM_BROKER !== "0"` (`:2580`). `AUTODOM_BROKER=0` = legacy "first stdio is primary".
-- Election: `establishBridgeRole`, up to `MAX_ELECTION_ROUNDS = 3` (`:2466`): `tryAcquireBridge`
+  directly: `server/index.js:2147-2168`.
+- `BRIDGE_ONLY` = `--bridge-only` (`:342`); `BROKER_MODE` = not bridge-only and
+  `AUTODOM_BROKER !== "0"` (`:2653`). `AUTODOM_BROKER=0` = legacy "first stdio is primary".
+- Election: `establishBridgeRole`, up to `MAX_ELECTION_ROUNDS = 3` (`:2539`): `tryAcquireBridge`
   (`ensureBroker`, else in-process primary) → proxy connect → else `degraded`:
-  `server/index.js:2612-2661`. Entry `bootstrapBridge` (`:2740`).
+  `server/index.js:2685-2734`. Entry `bootstrapBridge` (`:2813`).
 - Spawning the broker once under races: `ensureBroker` with an exclusive `.spawn` lock in tmpdir,
   `server/broker-spawn.js:92`, `:26`.
 - Worker dormancy: idle `AUTODOM_WORKER_IDLE_MS` (5 min) → `CLIENT_IDLE`, close link; next call
-  reattaches: `server/index.js:2582-2610`.
-- Broker exit: no workers and no extension for 2 min, or no workers for 10 min:
-  `server/index.js:1329-1363`.
-- `SIGUSR2` re-runs the election (sent by the native host): `server/index.js:408-419`.
+  reattaches: `server/index.js:2655-2683`.
+- Broker exit: no workers and no browser linked (`extensionSockets.size === 0`) for 2 min, or no
+  workers for 10 min: `_brokerIdleCheck`, `server/index.js:1432`.
+- Linked browsers: `extensionSockets` (instanceId → socket, `server/index.js:954`) plus one
+  `browsers` registry deciding the active one; a 1 s `browsers.tick()` interval; the chosen browser
+  is remembered in `<AUTODOM_HOME>/active-browser.json`. `TOOL_CALL` goes to the active browser
+  (`sendToExtensionImmediate`, `:1382`); session-wide frames (`CLIENT_GONE`, `SESSION_TIMEOUT`,
+  `INACTIVITY_WARNING`) go to every linked browser (`broadcastToExtensions`).
+- `SIGUSR2` re-runs the election (sent by the native host): `server/index.js:409-420`.
 
 ## Connected to
 
-- **owns:** the WebSocket listener (primary/broker only), `proxyPeers` (`:1327`).
+- **owns:** the WebSocket listener (primary/broker only), `proxyPeers` (`:1412`), the list of
+  linked browsers (`extensionSockets` and the [active-browser](active-browser.md) registry).
 - **owned-by:** whichever MCP client or native host started the process.
 - **joins:** [lockfile](lockfile.md) (how workers find the broker and its token);
   [ws-auth](../permissions/ws-auth.md); [tool-lanes](tool-lanes.md) (broker schedules workers
@@ -54,8 +60,8 @@ never delays MCP `initialize`.
 
 - **Hits:** proxy protocol frames (`PROXY_HELLO`, `INTERNAL_PROXY_CALL`, `CLIENT_IDLE`);
   native-host `scan` / reaper policy (it reads roles and lock owners); `BRIDGE_STATUS`
-  (`collectBridgeStatus`, `:1327`); tests `server/test/test-proxy-reconnect.cjs`, `test-broker-lifecycle.cjs`,
-  `test-reconnect.cjs`, `test-concurrency.cjs`, `tests/bridge-check.test.mjs`.
+  (`collectBridgeStatus`, `:1472`, which adds `browsers: browsers.list()`); tests `server/test/test-proxy-reconnect.cjs`, `test-broker-lifecycle.cjs`,
+  `test-reconnect.cjs`, `test-concurrency.cjs`, `test-multi-browser.cjs`, `tests/bridge-check.test.mjs`.
 - **Does not hit:** extension-side tab lanes or isolation; tool tiers and approvals.
 - **Outside the tree:** IDE MCP configs start `server/index.js` from a checkout by absolute path; moving or renaming it breaks every configured client. See [effects](../../effects/CONTEXT.md).
 
@@ -64,9 +70,9 @@ never delays MCP `initialize`.
 | Surface | Role |
 |---|---|
 | MCP clients (IDE, CLI) | start workers over stdio |
-| extension | connects to whichever process owns port 9876 |
+| extension | connects to whichever process owns port 9876; several browsers may link at once |
 | `autodom_diagnostics`, popup Bridge check | read role and status |
 
 ## See
 
-- Source: `server/index.js:2627`
+- Source: `server/index.js:2700`

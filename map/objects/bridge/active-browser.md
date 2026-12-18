@@ -50,8 +50,9 @@ Citations: `server/browser-registry.js` (`createBrowserRegistry`, `loadChosen`, 
 ## Connected to
 
 - **owns:** the active-browser decision and the client-to-browser binding.
-- **owned-by:** the bridge process (not yet wired into `server/index.js`).
-- **joins:** [bridge-roles](bridge-roles.md) (the process that will own one registry).
+- **owned-by:** the bridge process: one `browsers` registry in `server/index.js`, fed by
+  `_linkExtensionSocket`, socket close, `BROWSER_WINDOWS` and `BROWSER_USE`; ticked every 1 s.
+- **joins:** [bridge-roles](bridge-roles.md) (the process that owns one registry).
 - **looks-like-but-is-not:** the lockfile ([lockfile](lockfile.md)), which names the bridge, not a browser.
 
 ## If you change this
@@ -65,7 +66,7 @@ Citations: `server/browser-registry.js` (`createBrowserRegistry`, `loadChosen`, 
 
 | Surface | Role |
 |---|---|
-| bridge process | will drive `link` / `unlink` / `tick`, read `bind` |
+| bridge process | drives `link` / `unlink` / `tick` / `choose`; `bind` not read yet (every call goes to `active()`) |
 | extension | none |
 
 ## See
