@@ -1,0 +1,117 @@
+// tests/browser-registry.test.mjs
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createBrowserRegistry, loadChosen, saveChosenTo, TAKEOVER_GRACE_MS } from "../server/browser-registry.js";
+
+function make(opts = {}) {
+  let t = 1000; const saved = []; let changes = 0;
+  const r = createBrowserRegistry({ now: () => t, saveChosen: (id) => saved.push(id), onChange: () => changes++, ...opts });
+  return { r, saved, changes: () => changes, advance: (ms) => { t += ms; r.tick(); } };
+}
+
+test("one browser linked is active", () => {
+  const { r } = make(); r.link("A", { label: "Chrome" });
+  assert.equal(r.active(), "A");
+  assert.deepEqual(r.list(), [{ instanceId: "A", label: "Chrome", state: "active", hasWindow: true }]);
+});
+test("a second browser stays standby", () => {
+  const { r } = make(); r.link("A", {}); r.link("B", {});
+  assert.equal(r.active(), "A");
+  assert.equal(r.list().find((b) => b.instanceId === "B").state, "standby");
+});
+test("choose switches at once and is remembered", () => {
+  const { r, saved } = make(); r.link("A", {}); r.link("B", {});
+  assert.equal(r.choose("B"), true);
+  assert.equal(r.active(), "B"); assert.equal(r.chosen(), "B"); assert.deepEqual(saved, ["B"]);
+  assert.equal(r.choose("Z"), false);
+});
+test("active closing hands over only after the grace period", () => {
+  const { r, advance } = make(); r.link("A", {}); r.link("B", {});
+  r.unlink("A"); advance(TAKEOVER_GRACE_MS - 1); assert.equal(r.active(), "A");
+  advance(1); assert.equal(r.active(), "B");
+});
+test("active coming back within grace changes nothing", () => {
+  const { r, advance, changes } = make(); r.link("A", {}); r.link("B", {});
+  const before = changes(); r.unlink("A"); advance(1000); r.link("A", {}); advance(TAKEOVER_GRACE_MS);
+  assert.equal(r.active(), "A"); assert.equal(r.list().length, 2);
+  assert.equal(changes(), before);       // an unlinked browser stays listed, unchanged, until it is gone
+});
+test("no window left counts as closed", () => {
+  const { r, advance } = make(); r.link("A", {}); r.link("B", {});
+  r.setHasWindow("A", false); advance(TAKEOVER_GRACE_MS); assert.equal(r.active(), "B");
+});
+test("with three browsers the most recently active takes over", () => {
+  const { r, advance } = make(); r.link("A", {}); r.link("B", {}); r.link("C", {});
+  r.choose("C"); r.choose("A");          // C was active before A
+  r.unlink("A"); advance(TAKEOVER_GRACE_MS);
+  assert.equal(r.active(), "C");
+});
+test("the chosen browser becomes active again when it comes back", () => {
+  const { r, advance } = make(); r.link("A", {}); r.link("B", {}); r.choose("B");
+  r.unlink("B"); advance(TAKEOVER_GRACE_MS); assert.equal(r.active(), "A");
+  r.link("B", {}); assert.equal(r.active(), "B");
+});
+test("without a chosen browser a returning browser does not switch", () => {
+  const { r, advance } = make(); r.link("A", {}); r.link("B", {});
+  r.unlink("A"); advance(TAKEOVER_GRACE_MS); r.link("A", {});
+  assert.equal(r.active(), "B");
+});
+test("a saved choice that never links is ignored", () => {
+  const { r } = make({ chosen: "GONE" }); r.link("A", {});
+  assert.equal(r.active(), "A");
+});
+test("linking the same browser twice keeps one entry", () => {
+  const { r } = make(); r.link("A", { label: "Chrome" }); r.link("A", { label: "Chrome" });
+  assert.equal(r.list().length, 1); assert.equal(r.active(), "A");
+});
+test("equal labels are numbered, missing label is Browser", () => {
+  const { r } = make(); r.link("A", { label: "Chrome" }); r.link("B", { label: "Chrome" }); r.link("C", {});
+  assert.deepEqual(r.list().map((b) => b.label), ["Chrome", "Chrome 2", "Browser"]);
+});
+test("work stays on its browser after a switch", () => {
+  const { r } = make(); r.link("A", {}); r.link("B", {});
+  assert.deepEqual(r.bind("c1"), { instanceId: "A", closed: false });
+  r.choose("B");
+  assert.deepEqual(r.bind("c1"), { instanceId: "A", closed: false });
+  assert.deepEqual(r.bind("c2"), { instanceId: "B", closed: false });
+  assert.deepEqual(r.clientsOn("A"), ["c1"]);
+});
+test("release moves a client to the active browser", () => {
+  const { r } = make(); r.link("A", {}); r.link("B", {}); r.bind("c1"); r.choose("B");
+  r.release("c1"); assert.equal(r.boundTo("c1"), null);
+  assert.deepEqual(r.bind("c1"), { instanceId: "B", closed: false });
+});
+test("a closed browser is reported once, then the client moves", () => {
+  const { r, advance } = make(); r.link("A", {}); r.link("B", {}); r.bind("c1");
+  r.unlink("A"); advance(TAKEOVER_GRACE_MS);
+  assert.deepEqual(r.bind("c1"), { instanceId: null, closed: true });
+  assert.deepEqual(r.bind("c1"), { instanceId: "B", closed: false });
+});
+test("a standby browser that closes is reported once to its clients", () => {
+  const { r, advance } = make(); r.link("A", {}); r.link("B", {}); r.bind("c1"); r.choose("B");
+  r.unlink("A"); advance(TAKEOVER_GRACE_MS);
+  assert.equal(r.active(), "B");
+  assert.deepEqual(r.bind("c1"), { instanceId: null, closed: true });
+  assert.deepEqual(r.bind("c1"), { instanceId: "B", closed: false });
+});
+test("a lone browser with no window stays active and keeps its clients", () => {
+  const { r, advance } = make(); r.link("A", {}); r.bind("c1");
+  r.setHasWindow("A", false); advance(TAKEOVER_GRACE_MS * 3);
+  assert.equal(r.active(), "A");
+  assert.deepEqual(r.bind("c1"), { instanceId: "A", closed: false });
+});
+test("no browser linked", () => {
+  const { r } = make(); assert.equal(r.active(), null);
+  assert.deepEqual(r.bind("c1"), { instanceId: null, closed: false });
+});
+test("loadChosen and saveChosenTo", () => {
+  const dir = mkdtempSync(join(tmpdir(), "autodom-reg-")); const f = join(dir, "active-browser.json");
+  assert.equal(loadChosen(f), null);
+  saveChosenTo(f, "B"); assert.deepEqual(JSON.parse(readFileSync(f, "utf8")), { instanceId: "B" });
+  assert.equal(loadChosen(f), "B");
+  writeFileSync(f, "{not json"); assert.equal(loadChosen(f), null);
+  saveChosenTo(join(dir, "missing-dir", "x.json"), "B"); // must not throw
+});
