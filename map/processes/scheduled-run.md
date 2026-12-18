@@ -31,7 +31,8 @@ scheduled script needs an IDE-started bridge and is skipped otherwise.
    (`extension/background/service-worker.js:7155-7161`).
 3. Workflow: `_scheduledWorkflowRun` (`:7060`) → `runWorkflow`; tab closed after unless `keepTab`.
 4. Script: `_scheduledScriptRun` (`:7107`) → `RUN_SCRIPT` → `_handleRunScript`
-   (`server/index.js:4849`) → `_runSavedScriptUnattended` → `RUN_SCRIPT_RESULT`.
+   (`server/index.js:5037`) → `_runSavedScriptUnattended` (`:10138`; the run's client id is bound to
+   the browser that sent `RUN_SCRIPT`, released when the run ends) → `RUN_SCRIPT_RESULT`.
 
 ## If you change this
 

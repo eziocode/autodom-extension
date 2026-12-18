@@ -145,3 +145,14 @@ test("rename does not rewrite the remembered choice", () => {
   r.rename("legacy", "A");
   assert.equal(r.chosen(), "legacy"); assert.equal(r.active(), "A");
 });
+test("bindTo pins a client to a named browser", () => {
+  const { r } = make(); r.link("A", {}); r.link("B", {});
+  assert.equal(r.active(), "A");
+  assert.equal(r.bindTo("c1", "B"), true);
+  assert.deepEqual(r.bind("c1"), { instanceId: "B", closed: false });
+});
+test("bindTo refuses an unknown browser", () => {
+  const { r } = make(); r.link("A", {}); r.link("B", {});
+  assert.equal(r.bindTo("c1", "Z"), false);
+  assert.deepEqual(r.bind("c1"), { instanceId: "A", closed: false });
+});

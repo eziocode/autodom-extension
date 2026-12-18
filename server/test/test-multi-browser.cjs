@@ -4,10 +4,17 @@
 //   2. Browser B links → standby, A untouched, nobody refused.
 //   3. A worker's call lands on the active browser (A).
 //   4. B sends BROWSER_USE → B active, A standby.
+//  4a. A worker that already used A keeps calling A after the switch.
+//  4b. A worker that never called lands on the active browser (B).
+//  4c. A call in flight stays on its browser while the active one changes.
+//  4d. SESSION_RELEASED from the browser moves its client to the active one.
+//  4e. A TOOL_RESULT from another browser for the same id is ignored.
 //   5. A drops; inside the grace window nothing is pushed.
 //   6. After the grace window A leaves the list.
 //   7. An older extension (no instanceId, no browser field) links as "Browser".
-//   8. The active browser drops; after grace the remaining one takes over.
+//   8. A worker's browser drops; after grace exactly one call fails with
+//      browser_closed.
+//  8a. The next call lands on the browser that took over.
 //   9. The same browser relinks on a second socket; calls go to the new one.
 //  10. A KEEPALIVE sent before the extension knows its id is re-registered
 //      under the real id when it arrives.
@@ -98,11 +105,18 @@ function fromOf(resp) {
   return m ? m[1] : null;
 }
 
+// The result's code field, if any.
+function codeOf(resp) {
+  const m = /code\\*":\\*"([a-z_]+)/.exec(JSON.stringify(resp));
+  return m ? m[1] : null;
+}
+
 // A fake browser: records every frame, answers TOOL_CALL with its name.
+// Setting holdNext delays the answer to the next TOOL_CALL by that many ms.
 function fakeBrowser(name, keepalive) {
   const ws = new WebSocket(`ws://127.0.0.1:${PORT}/`, { headers: { Origin: ORIGIN } });
   sockets.push(ws);
-  const fb = { name, ws, seen: [] };
+  const fb = { name, ws, seen: [], holdNext: 0 };
   ws.on("message", (data) => {
     let frames;
     try {
@@ -115,7 +129,11 @@ function fakeBrowser(name, keepalive) {
       if (!m) continue;
       fb.seen.push(m);
       if (m.type === "TOOL_CALL") {
-        ws.send(JSON.stringify({ type: "TOOL_RESULT", id: m.id, result: { from: name } }));
+        const answer = () => ws.send(JSON.stringify({ type: "TOOL_RESULT", id: m.id, result: { from: name } }));
+        const hold = fb.holdNext;
+        fb.holdNext = 0;
+        if (hold > 0) setTimeout(answer, hold);
+        else answer();
       }
     }
   });
@@ -128,6 +146,7 @@ function fakeBrowser(name, keepalive) {
   });
 }
 
+const toolCalls = (fb) => fb.seen.filter((m) => m.type === "TOOL_CALL");
 const states = (fb) => fb.seen.filter((m) => m.type === "BROWSER_STATE");
 const lastState = (fb) => states(fb).at(-1);
 
@@ -202,6 +221,7 @@ async function main() {
   // 3 ── a call lands on the active browser
   const r3 = await call(w1);
   if (fromOf(r3) !== "A") return fail(`w1 list_tabs answered by ${fromOf(r3)}: ${JSON.stringify(r3)}`);
+  const w1Client = toolCalls(A).at(-1).clientId;
   ok(3, "w1 list_tabs → A");
 
   // 4 ── B is chosen
@@ -211,6 +231,52 @@ async function main() {
   await waitState(B, b4, (s) => s.state === "active", 3000, "active after BROWSER_USE");
   await waitState(A, a4, (s) => s.state === "standby" && s.activeLabel === "Ulaa", 3000, "standby, active Ulaa");
   ok(4, "BROWSER_USE → B active, A standby (activeLabel Ulaa)");
+
+  // 4a ── w1 started on A and stays there
+  const r4a = await call(w1);
+  if (fromOf(r4a) !== "A") return fail(`w1 list_tabs after the switch answered by ${fromOf(r4a)}: ${JSON.stringify(r4a)}`);
+  ok("4a", "w1 (started on A) list_tabs after the switch → A");
+
+  // 4b ── w2 never called: it lands on the active browser
+  const r4b = await call(w2);
+  if (fromOf(r4b) !== "B") return fail(`w2 list_tabs answered by ${fromOf(r4b)}: ${JSON.stringify(r4b)}`);
+  ok("4b", "w2 (first call) list_tabs → B");
+
+  // 4c ── a call in flight stays on A while the active browser changes twice
+  A.holdNext = 500;
+  const p4c = call(w1);
+  await sleep(150);
+  A.ws.send(JSON.stringify({ type: "BROWSER_USE" }));
+  await sleep(100);
+  B.ws.send(JSON.stringify({ type: "BROWSER_USE" }));
+  const r4c = await p4c;
+  if (fromOf(r4c) !== "A") return fail(`w1 held call answered by ${fromOf(r4c)}: ${JSON.stringify(r4c)}`);
+  ok("4c", "w1's held call stays on A across two switches");
+
+  // 4d ── A releases w1's session: w1 moves to the active browser (B)
+  A.ws.send(JSON.stringify({ type: "SESSION_RELEASED", clientId: w1Client, reason: "idle" }));
+  await sleep(200);
+  const r4d = await call(w1);
+  if (fromOf(r4d) !== "B") return fail(`w1 list_tabs after SESSION_RELEASED answered by ${fromOf(r4d)}: ${JSON.stringify(r4d)}`);
+  ok("4d", "SESSION_RELEASED from A → w1 list_tabs → B");
+
+  // 4e ── a forged TOOL_RESULT from B for A's call is ignored
+  const a4e = states(A).length;
+  A.ws.send(JSON.stringify({ type: "BROWSER_USE" }));
+  await waitState(A, a4e, (s) => s.state === "active", 3000, "active again");
+  const w3 = spawnWorker("ide-3");
+  const a4eCalls = toolCalls(A).length;
+  A.holdNext = 500;
+  const p4e = call(w3);
+  await waitFor(() => toolCalls(A).length > a4eCalls, 15000, "w3's TOOL_CALL on A");
+  const x = toolCalls(A).at(-1).id;
+  B.ws.send(JSON.stringify({ type: "TOOL_RESULT", id: x, result: { from: "B-forged" } }));
+  const r4e = await p4e;
+  if (fromOf(r4e) !== "A") return fail(`w3 list_tabs answered by ${fromOf(r4e)}: ${JSON.stringify(r4e)}`);
+  const b4e = states(B).length;
+  B.ws.send(JSON.stringify({ type: "BROWSER_USE" }));
+  await waitState(B, b4e, (s) => s.state === "active", 3000, "active again");
+  ok("4e", "a TOOL_RESULT from B for A's call is ignored → w3 list_tabs → A");
 
   // 5 ── A drops; nothing is pushed inside grace
   const b5 = states(B).length;
@@ -231,12 +297,17 @@ async function main() {
   await waitState(B, b7, (s) => s.browsers.some((x) => x.label === "Browser" && x.state === "standby"), 3000, "C listed as Browser");
   ok(7, "legacy C linked → standby, labelled Browser");
 
-  // 8 ── the active browser drops; after grace C takes over
+  // 8 ── w2's browser (B) drops; after grace exactly one call says so
   B.ws.close();
   await sleep(900);
   const r8 = await call(w2);
-  if (fromOf(r8) !== "C") return fail(`w2 list_tabs answered by ${fromOf(r8)}: ${JSON.stringify(r8)}`);
-  ok(8, "B closed, after grace w2 list_tabs → C");
+  if (codeOf(r8) !== "browser_closed") return fail(`w2 list_tabs after B closed: ${JSON.stringify(r8)}`);
+  ok(8, "B closed, after grace w2 list_tabs → browser_closed");
+
+  // 8a ── the next call lands on the browser that took over
+  const r8a = await call(w2);
+  if (fromOf(r8a) !== "C") return fail(`w2 list_tabs answered by ${fromOf(r8a)}: ${JSON.stringify(r8a)}`);
+  ok("8a", "w2 list_tabs again → C");
 
   // 9 ── C relinks on a second socket, the first closes
   const C2 = await fakeBrowser("C", {});

@@ -214,6 +214,15 @@ export function createBrowserRegistry({
       return { instanceId: activeId, closed: false };
     },
 
+    // Pin a client to a named browser (a request that started inside it),
+    // replacing any earlier binding. false and no change when unknown.
+    bindTo(clientId, instanceId) {
+      const b = browsers.get(instanceId);
+      if (!b || b.gone) return false;
+      clients.set(clientId, { instanceId, closed: false });
+      return true;
+    },
+
     boundTo(clientId) {
       const c = clients.get(clientId);
       return c && !c.closed ? c.instanceId : null;

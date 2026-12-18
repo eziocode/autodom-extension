@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-18 @ 5524063
+verified: 2026-12-18 @ b1e86f3
 title: "Bridge roles"
 description: "One server/index.js binary; per process a role: broker (owns port), worker/proxy, legacy primary, degraded"
 entity: ../../../server/index.js
@@ -40,9 +40,11 @@ never delays MCP `initialize`.
   workers for 10 min: `_brokerIdleCheck`, `server/index.js:1432`.
 - Linked browsers: `extensionSockets` (instanceId → socket, `server/index.js:954`) plus one
   `browsers` registry deciding the active one; a 1 s `browsers.tick()` interval; the chosen browser
-  is remembered in `<AUTODOM_HOME>/active-browser.json`. `TOOL_CALL` goes to the active browser
-  (`sendToExtensionImmediate`, `:1382`); session-wide frames (`CLIENT_GONE`, `SESSION_TIMEOUT`,
-  `INACTIVITY_WARNING`) go to every linked browser (`broadcastToExtensions`).
+  is remembered in `<AUTODOM_HOME>/active-browser.json`. `TOOL_CALL` and `TOOL_CANCEL` go to the
+  browser the client is bound to (`sendToExtension`, see [tool-call](../../processes/tool-call.md));
+  `CLIENT_GONE` goes to the client's bound browser only, then releases it (`notifyClientGone`,
+  `:1398`); `SESSION_TIMEOUT` and `INACTIVITY_WARNING` go to every linked browser
+  (`broadcastToExtensions`).
 - `SIGUSR2` re-runs the election (sent by the native host): `server/index.js:409-420`.
 
 ## Connected to

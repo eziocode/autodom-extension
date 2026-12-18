@@ -1,7 +1,7 @@
 ---
 type: process
 status: verified
-verified: 2026-12-05 @ 97d8275
+verified: 2026-12-18 @ b1e86f3
 description: "MCP client → worker → broker → extension SW → handler → page, and back"
 consumes: [../objects/tools/tool-registry.md, ../objects/tools/tool-args.md, ../objects/permissions/server-tiers.md, ../objects/permissions/action-gate.md, ../objects/bridge/tool-lanes.md, ../objects/browser-runtime/sw-tool-handlers.md]
 produces: [../objects/storage/audit-log.md, ../objects/storage/step-trail.md, ../objects/tools/atk-recall.md]
@@ -28,12 +28,24 @@ adds one relay hop so no client owns the port.
 
 1. SDK handler: preprocess args, resume approvals, call `execute`
    (`server/index.js:8641-8657`).
-2. `execute` → `callExtensionTool(tool, params)` (`server/index.js:4985`); tier, domain guard,
-   confirm mode (`:5271-5328`).
-3. Worker (proxy role): sends `INTERNAL_PROXY_CALL` to the broker (`server/index.js:5206`).
-   Owner of the port sends `TOOL_CALL` directly (`:5364`).
-4. Broker: `_handleInternalProxyCall` (`:3894`) → per-client lane `_scheduleOnLane` (`:3895`) →
-   same tier/domain checks (`:3928-3957`) → `TOOL_CALL` to the extension with a fresh id (`:4005`).
+2. `execute` → `callExtensionTool(tool, params)` (`server/index.js:5178`); tier, domain guard,
+   confirm mode.
+3. Worker (proxy role): sends `INTERNAL_PROXY_CALL` with its client id to the broker
+   (`server/index.js:5399`); a worker owns no browser socket and binds nothing.
+   Owner of the port binds the frame's client id, `browsers.bind(clientId)` (`:5430`), and sends
+   `TOOL_CALL` to that browser only, `sendToExtension(instanceId, …)` (`:5572`). The client keeps
+   its browser until `SESSION_RELEASED` (`_handleSessionReleased`, `:4979`), `CLIENT_GONE`
+   (`notifyClientGone`, `:1398`) or that browser closes; then exactly one call returns
+   `BROWSER_CLOSED_RESULT` (`code: "browser_closed"`, `:792`) and the next binds to the active
+   browser. A bound browser that is unlinked but not gone is waited for (`RECONNECT_GRACE_MS`);
+   with no browser linked the wait follows the active browser.
+4. Broker: `_handleInternalProxyCall` (`:3985`) → per-client lane `_scheduleOnLane` →
+   `_runInternalProxyCall` (`:3996`): the same bind (`attempt`, `:4117`), tier/domain checks, then
+   `TOOL_CALL` to the bound browser with a fresh id (`:4097`). Every `pendingCalls` entry on the
+   owner keeps the `instanceId` it was sent to; `sendToolCancel` (`:784`) goes there too.
+   A chat-panel request (`_handleAiChatRequest`, `:3430`) and a scheduled script
+   (`_runSavedScriptUnattended`, `:10138`) first pin their client id to the asking browser with
+   `browsers.bindTo`.
 5. Extension: `_onWsConn_TOOL_CALL` (`extension/background/service-worker.js:4453`) →
    `_runBridgeToolCall` (`:4493`, per-tab lanes) → `_runBridgeTool` (`:4587`) →
    `handleToolCallWithRecording` (`:13434`, `_bridgePolicyCheck`) → `handleToolCall` (`:7285`,
@@ -44,8 +56,10 @@ adds one relay hop so no client owns the port.
    asked with a second `take_snapshot` call. Diff baselines are kept per tab and URL
    (`_snapshotView`, `:8380`).
 6. Extension replies `TOOL_RESULT` (`extension/background/service-worker.js:4558`).
-7. Broker: `_handleToolResult` (`server/index.js:4072`) resolves the pending call; for a proxied
-   call `sendResult` forwards `TOOL_RESULT` to the worker (`:3909`).
+7. Broker: `_handleToolResult` (`server/index.js:4179`) resolves the pending call only when the
+   result arrived on the socket stored for that call's `instanceId` (another browser's
+   `TOOL_RESULT` for the same id is ignored); for a proxied call `sendResult` forwards
+   `TOOL_RESULT` to the worker.
 8. Worker: `wrappedResolve` turns `approvalRequired` into a hold and audits
    (`server/index.js:5032-5043`); SDK wrapper applies `finalizeResult` (ATK) (`:8658`).
 
@@ -56,7 +70,8 @@ is marked `isError` by `normalizeMcpToolResult` (`:8407`).
 
 ## If you change this
 
-- **Hits:** any frame field (`clientId`, `isolation`, `captureUndo`, `confirmed`) must be added on
+- **Hits:** the bind rules live in [active-browser](../objects/bridge/active-browser.md);
+  `server/test/test-multi-browser.cjs` checks 4a-4e, 8, 8a. Any frame field (`clientId`, `isolation`, `captureUndo`, `confirmed`) must be added on
   worker, broker relay and SW; timeout handling on both sides (`PROXY_RELAY_GRACE_MS`);
   `server/test/e2e.cjs`, `test-concurrency.cjs`, `test-tool-cancel.cjs`, `tests/sw-tool-lanes.test.mjs`.
 - **Does not hit:** chat-agent calls (they enter at `executeAgentTool`, not over the bridge).
@@ -71,4 +86,4 @@ is marked `isError` by `normalizeMcpToolResult` (`:8407`).
 ## See
 
 - Objects: [tool-registry](../objects/tools/tool-registry.md), [sw-tool-handlers](../objects/browser-runtime/sw-tool-handlers.md)
-- Source: `server/index.js:4985`
+- Source: `server/index.js:5178`

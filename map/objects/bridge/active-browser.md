@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-18 @ 3b29bdb
+verified: 2026-12-18 @ b1e86f3
 title: "Active browser"
 description: "Browser registry: which linked browser is active and which browser each agent client is bound to"
 entity: ../../../server/browser-registry.js
@@ -41,6 +41,10 @@ so a switch never moves work mid-flight; they only move when their browser is go
 - `bind(clientId)`: unbound binds to `active()`. Bound and its browser not gone: that browser, even if
   no longer active. Its browser gone (active or standby): `{ instanceId: null, closed: true }` exactly
   once, then the next call binds to `active()`. No active: `{ instanceId: null, closed: false }`.
+- `bindTo(clientId, instanceId)`: binds the client to that browser (replacing any earlier binding,
+  clearing a pending closed flag) and returns `true`; `false` and no change when the browser is not
+  in the registry (or gone). Used for requests that start inside a browser (chat panel, scheduled
+  script).
 - `rename(fromId, toId)`: moves the entry to `toId` keeping label, window state, link order (its
   place in `list()`), active role, most-recently-active stamp and every bound client; `chosen()` is
   never rewritten. `false` and no change when `fromId` is unknown, `toId` exists, or they are equal.
@@ -49,7 +53,7 @@ so a switch never moves work mid-flight; they only move when their browser is go
 - `loadChosen(file)` returns `null` for a missing or unreadable file; `saveChosenTo(file, id)` writes
   `{"instanceId": "..."}` and never throws.
 
-Citations: `server/browser-registry.js` (`createBrowserRegistry`, `rename`, `loadChosen`, `saveChosenTo`)
+Citations: `server/browser-registry.js` (`createBrowserRegistry`, `bindTo`, `rename`, `loadChosen`, `saveChosenTo`)
 
 ## Connected to
 
@@ -62,7 +66,7 @@ Citations: `server/browser-registry.js` (`createBrowserRegistry`, `rename`, `loa
 ## If you change this
 
 - **Hits:** the grace constant or the gone rule changes when handover happens; the `bind` result shape
-  is what bridge call routing will read; the saved file shape (`{"instanceId"}`) is read back by
+  is what bridge call routing reads ([tool-call](../../processes/tool-call.md) steps 3-4); the saved file shape (`{"instanceId"}`) is read back by
   `loadChosen`.
 - **Does not hit:** the extension (it never sees the registry).
 
@@ -70,7 +74,7 @@ Citations: `server/browser-registry.js` (`createBrowserRegistry`, `rename`, `loa
 
 | Surface | Role |
 |---|---|
-| bridge process | drives `link` / `unlink` / `tick` / `choose`; `bind` not read yet (every call goes to `active()`) |
+| bridge process | drives `link` / `unlink` / `tick` / `choose`; `bind` routes every `TOOL_CALL`; `bindTo` on chat and `RUN_SCRIPT`; `release` on `SESSION_RELEASED` / `CLIENT_GONE` |
 | extension | none |
 
 ## See
