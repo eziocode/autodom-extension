@@ -546,6 +546,11 @@ const INACTIVITY_TIMEOUT_MS = parseInt(
   process.env.AUTODOM_INACTIVITY_TIMEOUT || "600000",
   10,
 ); // 10 minutes default
+// How often the inactivity timer checks (test knob; floored at 250 ms).
+const INACTIVITY_CHECK_MS = Math.max(
+  250,
+  Number(process.env.AUTODOM_INACTIVITY_CHECK_MS) || 60000,
+);
 const PROXY_CONNECT_TIMEOUT_MS = parseInt(
   process.env.AUTODOM_PROXY_CONNECT_TIMEOUT || "4000",
   10,
@@ -1597,7 +1602,7 @@ function startInactivityTimer() {
         remainingSeconds: remainingSecs,
       });
     }
-  }, 60000); // Check every 60 seconds
+  }, INACTIVITY_CHECK_MS); // Check every 60 seconds by default
   inactivityTimer.unref();
 }
 

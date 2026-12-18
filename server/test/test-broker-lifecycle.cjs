@@ -14,6 +14,9 @@
 //      received neither SESSION_TIMEOUT nor INACTIVITY_WARNING.
 //   6. The browsers close → after the orphan window the broker exits by itself.
 //   7. A tool call after that spawns a fresh broker on demand.
+//
+// The 1 s AUTODOM_INACTIVITY_CHECK_MS makes a detached bridge that wrongly
+// starts the inactivity timer shut down during the dormant-worker step (5/5b).
 const cp = require("child_process");
 const fs = require("fs");
 const os = require("os");
@@ -40,6 +43,7 @@ const ENV = {
   ...process.env,
   AUTODOM_HOME,
   AUTODOM_INACTIVITY_TIMEOUT: "4000",
+  AUTODOM_INACTIVITY_CHECK_MS: "1000",
   AUTODOM_WORKER_IDLE_MS: "2500",
   AUTODOM_BROKER_ORPHAN_EXIT_MS: "3000",
   AUTODOM_AUTO_RESTART: "0",
