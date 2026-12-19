@@ -65,30 +65,48 @@ export function configLocations({ platform = process.platform, home = homedir(),
     appData = xdg && posix.isAbsolute(xdg) ? xdg : inHome(".config");
   }
 
-  const jetbrainsRoot = p.join(appData, "JetBrains");
-  let ides = [];
-  try {
-    ides = readdir(jetbrainsRoot).map(String).sort();
-  } catch {
-    ides = [];
+  // setup.sh wrote the store under $JETBRAINS_CONFIG_DIR (the JetBrains root, holding <IDE><ver>
+  // folders) when it was set, so that root is scanned too.
+  const jetbrainsRoots = [p.join(appData, "JetBrains")];
+  const override = envValue(env, "JETBRAINS_CONFIG_DIR");
+  if (override) jetbrainsRoots.push(p.resolve(override));
+  const jetbrains = [];
+  for (const root of jetbrainsRoots) {
+    let ides = [];
+    try {
+      ides = readdir(root).map(String).sort();
+    } catch {
+      ides = [];
+    }
+    for (const ide of ides) {
+      jetbrains.push({
+        tool: "JetBrains (Copilot and AI Assistant)",
+        file: p.join(root, ide, "options", "McpToolsStoreService.xml"),
+        format: "jetbrains-store",
+      });
+    }
   }
 
-  return [
+  const all = [
     { tool: "Claude Code", file: inHome(".claude.json"), format: "json-claude-code" },
     { tool: "Claude Desktop", file: p.join(appData, "Claude", "claude_desktop_config.json"), format: "json-mcpServers" },
     { tool: "Codex", file: inHome(".codex", "config.toml"), format: "toml-codex" },
     { tool: "Cursor", file: inHome(".cursor", "mcp.json"), format: "json-mcpServers" },
     { tool: "VS Code", file: inHome(".vscode", "mcp.json"), format: "json-mcpServers" },
     { tool: "VS Code (user)", file: p.join(appData, "Code", "User", "mcp.json"), format: "json-servers" },
-    ...ides.map((ide) => ({
-      tool: "JetBrains (Copilot and AI Assistant)",
-      file: p.join(jetbrainsRoot, ide, "options", "McpToolsStoreService.xml"),
-      format: "jetbrains-store",
-    })),
+    ...jetbrains,
     { tool: "Copilot (JetBrains)", file: inHome(".config", "github-copilot", "intellij", "mcp.json"), format: "json-servers" },
     { tool: "Gemini CLI", file: inHome(".gemini", "settings.json"), format: "json-mcpServers" },
     { tool: "Windsurf", file: inHome(".codeium", "windsurf", "mcp_config.json"), format: "json-mcpServers" },
   ];
+  // One location per file (an override naming the default root, or a path given twice).
+  const seen = new Set();
+  return all.filter(({ file }) => {
+    const key = win ? p.resolve(file).toLowerCase() : p.resolve(file);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 // ---- JSON -------------------------------------------------------------------------------------
@@ -487,6 +505,11 @@ export function rewriteEntry(
   let done = false;
   try {
     writeFile(tmp, updated, mode === undefined ? "utf8" : { encoding: "utf8", mode });
+    // The tool may have saved the file since it was read (Claude Code writes ~/.claude.json
+    // around session events); renaming now would drop that save, so give up instead.
+    if (String(readFile(real, "utf8")) !== text) {
+      throw new Error(`${entry.file} changed while it was being rewritten; try again`);
+    }
     renameWithRetrySync(tmp, real, { rename });
     done = true;
     return { backup };

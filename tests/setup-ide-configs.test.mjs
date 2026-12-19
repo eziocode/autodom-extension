@@ -258,6 +258,45 @@ test("a second run finds nothing", (t) => {
   assert.equal(readFileSync(join(s.home, ".codex", "config.toml"), "utf8"), '[mcp_servers.autodom]\ncommand = "autodom"\nargs = ["--port", "9878"]\n');
 });
 
+test("nothing is renamed when the file changed while rewriting", (t) => {
+  const s = sandbox(t);
+  const file = join(s.home, ".claude.json");
+  put(file, json({ mcpServers: { autodom: { command: "node", args: ["/src/autodom-extension/server/index.js"] } } }));
+  const before = readFileSync(file);
+  const [entry] = scan(s).entries;
+  // The second read (the check right before the rename) sees a save the tool made meanwhile.
+  let reads = 0;
+  const readFile = (path, enc) => {
+    reads++;
+    const text = readFileSync(path, enc);
+    return reads === 2 ? text.replace("{", '{\n  "numStartups": 5,') : text;
+  };
+  assert.throws(() => rewriteEntry(entry, { platform: "darwin", ...writeIo, readFile }), /changed while it was being rewritten/);
+  assert.equal(reads, 2);
+  assert.deepEqual(readFileSync(file), before);
+  assert.deepEqual(readdirSync(s.home).sort(), [".claude.json"]);
+});
+
+test("JETBRAINS_CONFIG_DIR is searched too", (t) => {
+  const s = sandbox(t);
+  const root = join(s.root, "jb-config");
+  const servers = [{ name: "autodom", transport: { type: "stdio", command: "node", args: ["/src/autodom-extension/server/index.js"] } }];
+  const attr = JSON.stringify(servers).replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+  const store = join(root, "WebStorm2025.1", "options", "McpToolsStoreService.xml");
+  put(store, `<application>\n  <component name="McpToolsStoreService">\n    <option name="servers" value="${attr}" />\n  </component>\n</application>\n`);
+  s.env = { JETBRAINS_CONFIG_DIR: root };
+  const { entries } = scan(s);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].file, store);
+  assert.equal(entries[0].format, "jetbrains-store");
+
+  // An override naming the default root lists each store once.
+  const defaultRoot = join(s.home, "Library", "Application Support", "JetBrains");
+  mkdirSync(join(defaultRoot, "IntelliJIdea2025.1"), { recursive: true });
+  const twice = configLocations({ platform: "darwin", home: s.home, env: { JETBRAINS_CONFIG_DIR: `${defaultRoot}/` } });
+  assert.equal(twice.filter((l) => l.format === "jetbrains-store").length, 1);
+});
+
 test("nothing is written when the write fails", (t) => {
   const s = sandbox(t);
   const file = join(s.home, ".cursor", "mcp.json");

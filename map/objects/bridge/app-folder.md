@@ -169,11 +169,12 @@ The move from a clone to the npm install: entries `setup.sh` wrote still start
   `<appdata>/Claude/claude_desktop_config.json`; Codex `~/.codex/config.toml` (`toml-codex`);
   Cursor `~/.cursor/mcp.json`; VS Code `~/.vscode/mcp.json` (what `setup.sh` writes) and
   "VS Code (user)" `<appdata>/Code/User/mcp.json` (`json-servers`); one "JetBrains (Copilot and AI
-  Assistant)" `jetbrains-store` per folder `readdir` lists under `<appdata>/JetBrains`
+  Assistant)" `jetbrains-store` per folder `readdir` lists under `<appdata>/JetBrains` and, when
+  set, under `$JETBRAINS_CONFIG_DIR` (the JetBrains root, as `setup.sh` read it)
   (`<IDE>/options/McpToolsStoreService.xml`); "Copilot (JetBrains)"
   `~/.config/github-copilot/intellij/mcp.json` (`json-servers`); Gemini CLI
   `~/.gemini/settings.json`; Windsurf `~/.codeium/windsurf/mcp_config.json`. The rest are
-  `json-mcpServers`.
+  `json-mcpServers`. Locations naming the same resolved file (case-folded on Windows) appear once.
 - `findOldEntries({ locations, appDir, readFile, exists, realpath, platform })` →
   `{ entries: [{ tool, file, format, name, scope, oldCommand, oldArgs, port }], unreadable: [{ tool,
   file, error }] }`. Old: the command or an argument is a path ending in `server/index.js`, `server/cli.js` or
@@ -192,7 +193,9 @@ The move from a clone to the npm install: entries `setup.sh` wrote still start
   the store replaces only its `servers` attribute (the shape `upsertStore` writes, other fields
   kept), and `llm.mcpServers.xml` is not touched. Order: build the new text, copy the file to
   `<file>.autodom-backup-<YYYYMMDD-HHMMSS>` (local time; `-2`, `-3`… when taken, `COPYFILE_EXCL`),
-  write `<real>.autodom-tmp-<pid>-<hex>` with the original mode, `renameWithRetrySync` it over the
+  write `<real>.autodom-tmp-<pid>-<hex>` with the original mode, read the real path again and
+  throw `… changed while it was being rewritten; try again` when it differs from the first read
+  (Claude Code saves `~/.claude.json` on its own), then `renameWithRetrySync` it over the
   real path (a symlink stays a symlink). Any failure removes the temp file and the backup and
   rethrows; the config is untouched. Imports nothing from `scripts/` (not in the npm package).
 
