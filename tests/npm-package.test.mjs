@@ -16,11 +16,13 @@ after(() => {
   for (const r of roots) rmSync(r, { recursive: true, force: true });
 });
 
+// Builds from this checkout pass --allow-dirty: they test the builder, and a developer running
+// the suite has uncommitted edits. The dirty-tree guard is tested on a throwaway repository.
 function build(...args) {
   const root = mkdtempSync(join(tmpdir(), "autodom npm-")); // the space is deliberate
   roots.push(root);
   const out = join(root, "pkg");
-  execFileSync(process.execPath, [BUILDER, "--out", out, ...args], { cwd: REPO, stdio: "pipe" });
+  execFileSync(process.execPath, [BUILDER, "--allow-dirty", "--out", out, ...args], { cwd: REPO, stdio: "pipe" });
   return { out, pkg: JSON.parse(readFileSync(join(out, "package.json"), "utf8")) };
 }
 
@@ -33,7 +35,19 @@ test("the package is named autodom and exposes the autodom command", () => {
   assert.equal(pkg.version, serverPkg.version);
   assert.deepEqual(pkg.dependencies, serverPkg.dependencies);
   assert.equal(pkg.scripts.postinstall, "node bin/autodom.mjs --postinstall");
-  assert.deepEqual(pkg.files, ["bin/", "server/", "extension/"]);
+  assert.deepEqual(pkg.files, ["bin/", "server/", "extension/", "npm-shrinkwrap.json"]);
+});
+
+test("the package pins the tested dependency tree", () => {
+  const { out } = built;
+  const lockfile = JSON.parse(readFileSync(join(REPO, "server", "package-lock.json"), "utf8"));
+  assert.ok(existsSync(join(out, "npm-shrinkwrap.json")), "npm-shrinkwrap.json is in the package");
+  const shrinkwrap = JSON.parse(readFileSync(join(out, "npm-shrinkwrap.json"), "utf8"));
+  assert.equal(shrinkwrap.packages["node_modules/ws"].version, lockfile.packages["node_modules/ws"].version);
+  assert.equal(shrinkwrap.name, "autodom");
+  assert.equal(shrinkwrap.version, serverPkg.version);
+  assert.equal(shrinkwrap.packages[""].name, "autodom");
+  assert.equal(shrinkwrap.packages[""].version, serverPkg.version);
 });
 
 test("it carries the server and the extension and nothing heavy", () => {
@@ -106,8 +120,9 @@ test("it refuses a non-empty folder that is not a previous build", () => {
   const root = mkdtempSync(join(tmpdir(), "autodom npm-"));
   roots.push(root);
   writeFileSync(join(root, "keep.txt"), "mine\n");
-  const r = runBuilder("--out", root);
+  const r = runBuilder("--allow-dirty", "--out", root);
   assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /not empty and not a previous build/);
   assert.equal(readFileSync(join(root, "keep.txt"), "utf8"), "mine\n");
 });
 
@@ -115,9 +130,31 @@ test("it rebuilds over its own previous output", () => {
   const root = mkdtempSync(join(tmpdir(), "autodom npm-"));
   roots.push(root);
   const out = join(root, "pkg");
-  assert.equal(runBuilder("--out", out).status, 0);
-  assert.equal(runBuilder("--out", out).status, 0);
+  assert.equal(runBuilder("--allow-dirty", "--out", out).status, 0);
+  assert.equal(runBuilder("--allow-dirty", "--out", out).status, 0);
   assert.equal(JSON.parse(readFileSync(join(out, "package.json"), "utf8")).name, "autodom");
+});
+
+const DIRTY_REFUSAL =
+  "Refusing to build: uncommitted changes under server/, extension/ or launcher/. Commit them, or pass --allow-dirty.";
+
+test("it refuses a dirty tree", (t) => {
+  const { base, repo } = throwawayRepo(t);
+  writeFileSync(join(repo, "server", "index.js"), "// an uncommitted edit\n", { flag: "a" });
+  const out = join(base, "pkg");
+  const r = runBuilder("--root", repo, "--out", out);
+  assert.notEqual(r.status, 0);
+  assert.ok(r.stderr.includes(DIRTY_REFUSAL), r.stderr);
+  assert.equal(existsSync(out), false, "no output was written");
+});
+
+test("--allow-dirty builds a dirty tree", (t) => {
+  const { base, repo } = throwawayRepo(t);
+  writeFileSync(join(repo, "launcher", "autodom.mjs"), "// an uncommitted edit\n", { flag: "a" });
+  const out = join(base, "pkg");
+  const r = runBuilder("--root", repo, "--out", out, "--allow-dirty");
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(readFileSync(join(out, "bin", "autodom.mjs"), "utf8"), /an uncommitted edit/);
 });
 
 test("--name changes only the name", () => {

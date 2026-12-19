@@ -9,7 +9,9 @@ What the package holds: the launcher (`launcher/autodom.mjs` and `bootstrap.mjs`
 `bin/autodom.mjs` and `bin/bootstrap.mjs`), a copy of `server/` (minus `server/test/`) and of
 `extension/`, and a `package.json` whose `version`, `engines`, `dependencies` and `license` come from
 `server/package.json`. Its `postinstall` runs `node bin/autodom.mjs --postinstall`. Only files that
-git tracks are packed.
+git tracks are packed. It also carries `npm-shrinkwrap.json`, a copy of `server/package-lock.json`
+with the root `name` and `version` set to the package's, so `npm install -g autodom` installs exactly
+the dependency tree the tests ran against, not whatever the version ranges resolve to that day.
 
 ## 1. Check the name is free
 
@@ -32,21 +34,30 @@ under a scope.
 ## 2. Build
 
 From a clean checkout of the release tag (the builder packs the tracked files as they are in the
-working tree, so uncommitted edits would be packed and untracked files left out):
+working tree, and leaves untracked files out):
 
 ```bash
 node scripts/build-npm-package.mjs            # writes dist/npm
 ```
 
-Options: `--out <dir>` (default `dist/npm`), `--name <npm name>` (default `autodom`); `--root
-<repository>` exists for tests. The output folder is cleared first, but only when it is empty or a
+The builder refuses a dirty tree: when `git status` shows uncommitted changes to tracked files
+under `server/`, `extension/` or `launcher/` (staged, modified or deleted), it exits with
+`Refusing to build: uncommitted changes under server/, extension/ or launcher/. Commit them, or pass --allow-dirty.`
+and writes nothing. Untracked files do not count, since they are never packed. `--allow-dirty`
+builds anyway; it is for local experiments and tests, never for a package you publish.
+
+Options: `--out <dir>` (default `dist/npm`), `--name <npm name>` (default `autodom`),
+`--allow-dirty` (see above); `--root <repository>` exists for tests. The output folder is cleared first, but only when it is empty or a
 previous build of the same package; the builder refuses the repository root, anything that contains
 it, anything inside `server/`, `extension/`, `launcher/` or `.git/`, and any other non-empty folder.
-Look at what will be published before you publish it:
+Look at what will be published before you publish it (the list includes `npm-shrinkwrap.json`):
 
 ```bash
 (cd dist/npm && npm pack --dry-run)
 ```
+
+If you change a dependency, run `npm install` in `server/` and commit the updated
+`server/package-lock.json` before building: the shrinkwrap is made from it.
 
 ## 3. Publish
 

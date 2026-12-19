@@ -313,7 +313,9 @@ async function main() {
   if (await portInUse(PORT)) return fail(`port ${PORT} is already in use; stop whatever holds it first`);
 
   // 1 ── build and install the package into a throwaway global prefix
-  cp.execFileSync(process.execPath, [path.join(REPO, "scripts", "build-npm-package.mjs"), "--out", D.pkg], {
+  // --allow-dirty: this test runs the working tree, edits included (the guard has unit tests).
+  const builder = path.join(REPO, "scripts", "build-npm-package.mjs");
+  cp.execFileSync(process.execPath, [builder, "--allow-dirty", "--out", D.pkg], {
     cwd: REPO,
     env: ENV,
     stdio: "pipe",
