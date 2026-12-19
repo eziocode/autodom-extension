@@ -8,6 +8,9 @@ const host = readFileSync(new URL("../server/native-host.js", import.meta.url), 
 // Execute the real orchestration functions with isolated I/O. Fix tests
 // must never signal or launch processes belonging to a developer's IDE.
 const checkSource = sw.slice(sw.indexOf("async function _runBridgeCheck()"), sw.indexOf("async function _runBridgeFix()"));
+// The install-place helpers the check's hints call (_setupCommandNow and friends),
+// sliced from the same file so the hints read exactly as the worker writes them.
+const installPlaceSource = sw.slice(sw.indexOf("let _installPlace ="), sw.indexOf("async function _readInstallMarker()"));
 const restartSource = host.slice(host.indexOf("async function restart("), host.indexOf("async function status()"));
 
 function snapshot({ listenerPid = 15954, lockAlive = false, primary = false, listening = true } = {}) {
@@ -36,7 +39,7 @@ async function check(helperStatus, { connected = true } = {}) {
     BRIDGE_WATCHDOG_ALARM: "watchdog",
     _hasOffscreenDocumentOpen: async () => true,
   };
-  return vm.runInNewContext(`${checkSource}\n_runBridgeCheck()`, context);
+  return vm.runInNewContext(`${installPlaceSource}\n${checkSource}\n_runBridgeCheck()`, context);
 }
 
 async function restart(after) {
