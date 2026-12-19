@@ -1,7 +1,7 @@
 // tests/app-home.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appDir, installKind, readInstallRecord, writeInstallRecord, ensureInstallMarker, MARKER_FILE, launcherTooOld } from "../server/app-home.js";
@@ -43,6 +43,15 @@ test("launcherTooOld", () => {
   assert.equal(launcherTooOld("8.6.0", "8.6.0"), false);
   assert.equal(launcherTooOld("8.6.0", undefined), false);
   assert.equal(launcherTooOld(null, "8.6.0"), false);
+});
+test("the install record is replaced, not truncated", () => {
+  const d = tmp();
+  writeInstallRecord(d, { launcherVersion: "8.5.0", source: "npm" });
+  const first = statSync(join(d, "install.json")).ino;
+  writeInstallRecord(d, { launcherVersion: "8.6.0" });
+  assert.notEqual(statSync(join(d, "install.json")).ino, first);     // a new file renamed over the old one
+  assert.deepEqual(readdirSync(d), ["install.json"]);                 // no temporary file left behind
+  assert.deepEqual(readInstallRecord(d), { launcherVersion: "8.6.0", source: "npm", marker: null });
 });
 test("writeInstallRecord never throws", () => {
   const d = tmp(); const f = join(d, "a-file"); writeFileSync(f, "x");

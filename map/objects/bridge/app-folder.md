@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-19 @ 7ba346e
+verified: 2026-12-19 @ f9a1955
 title: "AutoDOM folder"
 description: "~/AutoDOM: the folder the product owns (server, extension, install.json) and the helpers that read it"
 entity: ../../../server/app-home.js
@@ -32,7 +32,9 @@ can share one definition of "where" and "what kind".
 - `install.json` fields, each a string or `null`: `launcherVersion` (the launcher that last copied
   the folder), `source` (how it got there, e.g. `npm`), `marker`. `readInstallRecord` gives every
   field `null` for a missing or unreadable file; `writeInstallRecord` merges a patch, creates the
-  folder, and never throws.
+  folder, and never throws. It writes a temporary file in the same folder and renames it over
+  `install.json` (removing the temporary file on failure), so two launchers starting at once never
+  leave or read a truncated record.
 - Marker: `ensureInstallMarker(dir)` returns the record's `marker` (a 32-hex-char value is created
   and saved when absent) and writes `{"marker": "<value>"}` to `extension/install-marker.json`
   (`MARKER_FILE`) when that file is missing or differs, so the extension can read back which
@@ -41,14 +43,50 @@ can share one definition of "where" and "what kind".
 - `launcherTooOld(launcherVersion, minLauncher)`: true only when both are `X.Y.Z` and the first is
   lower, compared numerically per part.
 
-Citations: `server/app-home.js` (`appDir`, `installKind`, `readInstallRecord`, `writeInstallRecord`, `ensureInstallMarker`, `MARKER_FILE`, `launcherTooOld`)
+## The launcher (npm `autodom`)
+
+`launcher/autodom.mjs` is the npm bin (`bin/autodom.mjs` in the package); its logic is in
+`launcher/bootstrap.mjs` (`bin/bootstrap.mjs`), which imports the package's own
+`server/app-home.js`. Modules of the installed app (`native-host-install.js`) are imported from
+`<app>/server` at run time by `pathToFileURL`.
+
+- Commands (`resolveCommand`): `setup …`, `--postinstall`, `--version`/`-v`, `--help`/`-h`;
+  anything else, including no arguments, is the server and every argument passes through.
+- Bootstrap (`ensureAppInstalled({ packageRoot, appDir, launcherVersion })`): a half is present
+  when `server/index.js` / `extension/manifest.json` exists, and a present half is never touched.
+  A missing half is copied into `<appDir>/.staging-<pid>-<random>/` (the server gets the
+  package's `node_modules/` as `server/node_modules/`) and renamed into place; losing that rename
+  to another launcher counts as present. A partial half (folder without its file) is moved into
+  the staging folder and replaced. The staging folder is always removed. `install.json` gets
+  `{ launcherVersion, source: "npm" }` whenever either differs, so `npm update -g autodom` is
+  recorded even when nothing is copied.
+- Server path: bootstrap, then `repairNativeHostIfMissing` (failures ignored; it registers only
+  when the registered `native-host.js` is gone), then `node <app>/server/index.js <args>` with
+  inherited stdio, `AUTODOM_LAUNCHER_PID` and `AUTODOM_LAUNCHER_VERSION`; SIGINT and SIGTERM are
+  forwarded, SIGHUP ignored, the child's exit code is the launcher's (the `server/cli.js`
+  pattern). Nothing goes to stdout (the MCP channel); notes are one stderr line each.
+- `setup`: bootstrap, then `node <app>/server/setup/cli.js …`; one stderr line and exit 1 when
+  that file is missing.
+- Postinstall guard (`shouldRunPostinstall({ uid, env })`): runs only when `uid` is not 0 (no
+  root-owned folder under `sudo`), `npm_config_global` is `"true"`, and
+  `AUTODOM_SKIP_POSTINSTALL` is unset. It bootstraps and claims the helper with
+  `installNativeHost`, swallows every error, prints nothing and exits 0.
+- Too old: when `<app>/server/package.json` has `autodom.minLauncher` and `launcherTooOld` says
+  so, one stderr line asks for `npm update -g autodom`.
+- `--version` prints `autodom <launcher> (app <server/package.json version | not installed>)`.
+
+The package itself is built by `scripts/build-npm-package.mjs` (see [version](version.md)).
+
+Citations: `server/app-home.js` (`appDir`, `installKind`, `readInstallRecord`, `writeInstallRecord`, `ensureInstallMarker`, `MARKER_FILE`, `launcherTooOld`); `launcher/bootstrap.mjs` (`resolveCommand`, `ensureAppInstalled`, `shouldRunPostinstall`); `launcher/autodom.mjs`
 
 ## Connected to
 
 - **owns:** the definition of the product folder, its install record and the extension marker.
-- **owned-by:** whoever imports `server/app-home.js` (no process owns it; it holds no state).
+- **owned-by:** whoever imports `server/app-home.js` (no process owns it; it holds no state);
+  the npm launcher creates the folder.
 - **joins:** [version](version.md) (the versions the record and `launcherTooOld` compare);
-  [update-manifest](update-manifest.md) (the updater keeps the folder current).
+  [update-manifest](update-manifest.md) (the updater keeps the folder current);
+  [native-host](native-host.md) (the launcher repairs or, at postinstall, claims the helper).
 - **looks-like-but-is-not:** `~/.autodom/`, the lower-case state folder for the active-browser file
   ([active-browser](active-browser.md)); the lockfile ([lockfile](lockfile.md)) in the OS temp folder.
 
@@ -57,16 +95,22 @@ Citations: `server/app-home.js` (`appDir`, `installKind`, `readInstallRecord`, `
 - **Hits:** the folder name or the `AUTODOM_APP_DIR` override moves where the launcher installs and
   where the updater looks; the `install.json` field names and the marker file shape are read by
   later callers (launcher, bridge, extension) and by users' existing folders.
+- **Hits (launcher):** the sentinel files decide what is re-copied; anything printed on the server
+  path corrupts the IDE's MCP stream; the bin path and the postinstall command are pinned in the
+  package's `package.json` by `scripts/build-npm-package.mjs`; the setup path is
+  `server/setup/cli.js`.
 - **Does not hit:** `~/.autodom/` state files and the bridge lockfile.
 
 ## Surfaces
 
 | Surface | Role |
 |---|---|
-| launcher / bridge / updater | read and write the record, ask `installKind`, call `ensureInstallMarker` |
+| launcher | creates the folder, writes the record, repairs or claims the helper |
+| bridge / updater | read and write the record, ask `installKind`, call `ensureInstallMarker` |
 | extension | reads `extension/install-marker.json` |
 
 ## See
 
-- Source: `server/app-home.js`
-- Test: `tests/app-home.test.mjs`
+- Source: `server/app-home.js`, `launcher/bootstrap.mjs`, `launcher/autodom.mjs`
+- Test: `tests/app-home.test.mjs`, `tests/launcher-bootstrap.test.mjs`,
+  `server/test/test-npm-launcher.cjs` (builds, installs into a temp npm prefix, runs `autodom`)

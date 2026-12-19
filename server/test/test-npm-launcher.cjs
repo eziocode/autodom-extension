@@ -1,0 +1,351 @@
+// The npm launcher end to end: build the package, install it globally into a throwaway prefix,
+// and run the installed `autodom` command.
+//
+//   1. `npm install -g --prefix <t>/prefix <t>/pkg` → the bin exists; the postinstall copied the
+//      server into AUTODOM_APP_DIR and registered the helper for the one pre-created browser folder.
+//   2. `autodom --version` prints the launcher and app versions.
+//   3. `autodom --port P` serves a tools/call through a fake browser; stdout carries only
+//      JSON-RPC lines; the running server is <AUTODOM_APP_DIR>/server/index.js.
+//   4. A deleted extension folder is put back by the next start.
+//   5. A helper registration whose folder no longer exists is repaired to <AUTODOM_APP_DIR>/server.
+//   6. A registration for another folder that still exists (a clone) is left alone.
+//
+// Nothing outside one temporary folder is written: HOME, the app folder, the data folder, the
+// helper's home, the browser folders, TMPDIR (the bridge lock), the npm prefix, cache and
+// userconfig all point inside it, and it is removed at exit. `npm install` needs network for the
+// package's dependencies, as CI's `npm ci` does.
+const cp = require("child_process");
+const fs = require("fs");
+const net = require("net");
+const os = require("os");
+const path = require("path");
+const { pathToFileURL } = require("url");
+const WebSocket = require("ws");
+
+const PORT = 19921;
+const ORIGIN = "chrome-extension://kpjdffgogiajnkajnjneiboaincnaokf";
+const REPO = path.resolve(__dirname, "..", "..");
+// realpath: the broker names itself by its resolved path (/private/var on macOS, not /var).
+const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "autodom-npm-launcher-")));
+const D = {
+  home: path.join(T, "home"),
+  app: path.join(T, "AutoDOM"),
+  data: path.join(T, "data"),
+  nativeHome: path.join(T, "native-host"),
+  browser: path.join(T, "browser"),
+  tmp: path.join(T, "tmp"),
+  pkg: path.join(T, "pkg"),
+  prefix: path.join(T, "prefix"),
+  npmCache: path.join(T, "npm-cache"),
+};
+for (const k of ["home", "browser", "tmp", "prefix"]) fs.mkdirSync(D[k], { recursive: true });
+const APP_INDEX = path.join(D.app, "server", "index.js");
+const BIN = path.join(D.prefix, "bin", "autodom");
+const LOCK = path.join(D.tmp, `autodom-bridge-${PORT}.json`);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const ENV = { ...process.env };
+for (const k of Object.keys(ENV)) if (/^npm_/i.test(k)) delete ENV[k]; // nothing from an outer npm run
+delete ENV.AUTODOM_BROKER;
+delete ENV.AUTODOM_SKIP_POSTINSTALL;
+Object.assign(ENV, {
+  HOME: D.home,
+  USERPROFILE: D.home,
+  TMPDIR: D.tmp,
+  AUTODOM_APP_DIR: D.app,
+  AUTODOM_HOME: D.data,
+  AUTODOM_NATIVE_HOST_HOME: D.nativeHome,
+  AUTODOM_BROWSER_DIRS: D.browser,
+  AUTODOM_AUTO_RESTART: "0",
+  AUTODOM_SERVER_SELF_UPDATE: "0",
+  AUTODOM_INACTIVITY_TIMEOUT: "0",
+  npm_config_cache: D.npmCache,
+  npm_config_userconfig: path.join(T, "npmrc"),
+});
+
+const launchers = [];
+const sockets = [];
+
+// Processes running <app>/server/index.js (workers and the broker): all started by this test,
+// since the path is inside its own temporary folder.
+function appProcesses() {
+  const out = cp.execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" });
+  return out
+    .split("\n")
+    .filter((l) => l.includes(APP_INDEX))
+    .map((l) => Number.parseInt(l.trim(), 10))
+    .filter(Boolean);
+}
+
+let cleaned = false;
+function cleanup() {
+  if (cleaned) return;
+  cleaned = true;
+  for (const ws of sockets) {
+    try {
+      ws.terminate();
+    } catch (_) {}
+  }
+  for (const l of launchers) {
+    try {
+      l.proc.kill("SIGTERM");
+    } catch (_) {}
+  }
+  let pids = [];
+  try {
+    pids = appProcesses();
+  } catch (_) {}
+  for (const pid of pids) {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch (_) {}
+  }
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline && pids.some(alive)) cp.execFileSync("sleep", ["0.1"]);
+  for (const pid of pids.filter(alive)) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch (_) {}
+  }
+  fs.rmSync(T, { recursive: true, force: true });
+}
+process.on("exit", cleanup);
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+function fail(msg) {
+  console.error("FAIL:", msg);
+  cleanup();
+  process.exit(1);
+}
+function ok(n, msg) {
+  console.log(`ok ${n} — ${msg}`);
+}
+
+async function waitFor(pred, ms, what) {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (await pred()) return true;
+    await sleep(100);
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
+
+function portInUse(port) {
+  return new Promise((resolve) => {
+    const s = net.connect(port, "127.0.0.1");
+    s.once("connect", () => {
+      s.destroy();
+      resolve(true);
+    });
+    s.once("error", () => resolve(false));
+  });
+}
+
+function startLauncher(name) {
+  const p = cp.spawn(BIN, ["--port", String(PORT)], { stdio: ["pipe", "pipe", "pipe"], env: ENV });
+  const l = { name, proc: p, buf: "", err: "" };
+  p.stdout.on("data", (d) => (l.buf += d.toString()));
+  p.stderr.on("data", (d) => (l.err += d.toString()));
+  launchers.push(l);
+  return l;
+}
+
+let rpcId = 100;
+async function call(l, tool = "list_tabs", timeoutMs = 30000) {
+  const id = ++rpcId;
+  l.proc.stdin.write(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      method: "tools/call",
+      params: {
+        name: tool,
+        arguments: {},
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientInfo": { name: l.name, version: "1" },
+          "io.modelcontextprotocol/clientCapabilities": {},
+        },
+      },
+    }) + "\n",
+  );
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    for (const line of l.buf.split("\n")) {
+      if (!line.includes(`"id":${id}`)) continue;
+      try {
+        const msg = JSON.parse(line);
+        if (msg.id === id) return msg;
+      } catch (_) {}
+    }
+    await sleep(50);
+  }
+  throw new Error(`${l.name}: no response to ${tool} (id ${id})\n${l.err.split("\n").slice(-15).join("\n")}`);
+}
+
+// A fake browser: links with the extension's Origin and answers every TOOL_CALL with its name.
+function fakeBrowser(name) {
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/`, { headers: { Origin: ORIGIN } });
+  sockets.push(ws);
+  const fb = { name, ws, seen: [] };
+  ws.on("message", (data) => {
+    let frames;
+    try {
+      const raw = data.toString();
+      frames = raw.charCodeAt(0) === 91 ? JSON.parse(raw) : [JSON.parse(raw)];
+    } catch (_) {
+      return;
+    }
+    for (const m of frames) {
+      if (!m) continue;
+      fb.seen.push(m);
+      if (m.type === "TOOL_CALL") {
+        ws.send(JSON.stringify({ type: "TOOL_RESULT", id: m.id, result: { from: name } }));
+      }
+    }
+  });
+  return new Promise((resolve, reject) => {
+    ws.on("open", () => {
+      ws.send(JSON.stringify({ type: "KEEPALIVE", instanceId: `inst-${name}`, browser: { name: "Chrome", hasWindow: true } }));
+      resolve(fb);
+    });
+    ws.on("error", reject);
+  });
+}
+
+const answeredBy = (resp, name) => !resp.error && JSON.stringify(resp.result ?? "").includes(name);
+
+function onlyJsonRpc(l) {
+  const lines = l.buf.split("\n").filter((x) => x.trim() !== "");
+  for (const line of lines) {
+    let msg;
+    try {
+      msg = JSON.parse(line);
+    } catch (_) {
+      return `not JSON: ${line.slice(0, 200)}`;
+    }
+    if (!msg || msg.jsonrpc !== "2.0") return `not JSON-RPC: ${line.slice(0, 200)}`;
+  }
+  return null;
+}
+
+// The helper registration module, from the installed app (ESM, so imported by file URL).
+let nativeHostModule = null;
+async function nativeHost() {
+  if (!nativeHostModule) {
+    nativeHostModule = await import(pathToFileURL(path.join(D.app, "server", "native-host-install.js")).href);
+  }
+  return nativeHostModule;
+}
+async function registeredServerDir() {
+  const reg = (await nativeHost()).readNativeHostRegistration({ env: ENV });
+  return reg ? reg.serverDir : null;
+}
+
+async function main() {
+  if (await portInUse(PORT)) return fail(`port ${PORT} is already in use; stop whatever holds it first`);
+
+  // 1 ── build and install the package into a throwaway global prefix
+  cp.execFileSync(process.execPath, [path.join(REPO, "scripts", "build-npm-package.mjs"), "--out", D.pkg], {
+    cwd: REPO,
+    env: ENV,
+    stdio: "pipe",
+  });
+  const install = cp.spawnSync(
+    "npm",
+    ["install", "-g", "--prefix", D.prefix, "--install-links", "--no-audit", "--no-fund", D.pkg],
+    { cwd: T, env: ENV, encoding: "utf8", timeout: 300000 },
+  );
+  if (install.status !== 0) {
+    return fail(`npm install exited ${install.status}\n${install.stdout}\n${install.stderr}`);
+  }
+  if (!fs.existsSync(BIN)) return fail(`${BIN} was not created`);
+  if (!fs.existsSync(APP_INDEX)) return fail(`the postinstall did not create ${APP_INDEX}`);
+  if (!fs.existsSync(path.join(D.app, "server", "node_modules", "ws", "package.json"))) {
+    return fail("the postinstall did not copy the package's dependencies into the app's server");
+  }
+  const manifest = path.join(D.browser, "NativeMessagingHosts", "com.autodom.bridge.json");
+  if (!fs.existsSync(manifest)) return fail(`the postinstall did not register the helper at ${manifest}`);
+  if ((await registeredServerDir()) !== path.join(D.app, "server")) {
+    return fail(`the helper names ${await registeredServerDir()}, not the app's server`);
+  }
+  ok(1, "npm install -g → bin installed; postinstall created the app folder and registered the helper");
+
+  // 2 ── --version
+  const version = cp.execFileSync(BIN, ["--version"], { env: ENV, encoding: "utf8" }).trim();
+  if (!/^autodom \d+\.\d+\.\d+ \(app \d+\.\d+\.\d+\)$/.test(version)) return fail(`--version printed ${JSON.stringify(version)}`);
+  ok(2, `autodom --version → ${version}`);
+
+  // 3 ── the server path: a tools/call answered through a fake browser, stdout JSON-RPC only
+  const l1 = startLauncher("ide-1");
+  await waitFor(() => fs.existsSync(LOCK), 20000, "the bridge lock file");
+  await waitFor(async () => {
+    try {
+      await fakeBrowser("npmfake");
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }, 10000, "the fake browser to link");
+  await sleep(300);
+  const r1 = await call(l1);
+  if (!answeredBy(r1, "npmfake")) return fail(`list_tabs was not answered by the fake browser: ${JSON.stringify(r1)}`);
+  const bad = onlyJsonRpc(l1);
+  if (bad) return fail(`the launcher's stdout carried something other than JSON-RPC: ${bad}`);
+  if (!appProcesses().length) return fail(`no running process has ${APP_INDEX} on its command line`);
+  ok(3, "autodom serves tools/call from the app folder; stdout carried only JSON-RPC");
+
+  // 4 ── a deleted extension folder comes back on the next start
+  fs.rmSync(path.join(D.app, "extension"), { recursive: true, force: true });
+  const l2 = startLauncher("ide-2");
+  const r2 = await call(l2);
+  if (!answeredBy(r2, "npmfake")) return fail(`the second launcher did not start: ${JSON.stringify(r2)}`);
+  if (!fs.existsSync(path.join(D.app, "extension", "manifest.json"))) return fail("the extension folder was not put back");
+  ok(4, "a second start with the extension folder deleted → it starts and the folder is back");
+
+  // 5 ── a registration whose folder is gone is repaired
+  const gone = path.join(T, "gone-clone", "server");
+  fs.mkdirSync(gone, { recursive: true });
+  fs.writeFileSync(path.join(gone, "native-host.js"), "// stand-in\n");
+  (await nativeHost()).installNativeHost({ serverDir: gone, env: ENV });
+  fs.rmSync(path.join(T, "gone-clone"), { recursive: true, force: true });
+  if ((await registeredServerDir()) !== gone) return fail("could not set up the stale registration");
+  const l3 = startLauncher("ide-3");
+  const r3 = await call(l3);
+  if (r3.error) return fail(`the third launcher did not start: ${JSON.stringify(r3)}`);
+  if ((await registeredServerDir()) !== path.join(D.app, "server")) {
+    return fail(`a stale registration was not repaired: it names ${await registeredServerDir()}`);
+  }
+  ok(5, "a registration pointing at a deleted folder → repaired to the app's server");
+
+  // 6 ── a registration for another folder that still exists is left alone
+  const clone = path.join(T, "clone", "server");
+  fs.mkdirSync(clone, { recursive: true });
+  fs.writeFileSync(path.join(clone, "native-host.js"), "// stand-in clone\n");
+  (await nativeHost()).installNativeHost({ serverDir: clone, env: ENV });
+  const l4 = startLauncher("ide-4");
+  const r4 = await call(l4);
+  if (r4.error) return fail(`the fourth launcher did not start: ${JSON.stringify(r4)}`);
+  if ((await registeredServerDir()) !== clone) {
+    return fail(`an ordinary start took the helper from a live clone: it names ${await registeredServerDir()}`);
+  }
+  ok(6, "a registration for a clone that still exists → left alone");
+
+  for (const l of [l1, l2, l3, l4]) {
+    const extra = onlyJsonRpc(l);
+    if (extra) return fail(`${l.name}'s stdout carried something other than JSON-RPC: ${extra}`);
+  }
+  console.log("PASS — npm launcher");
+  cleanup();
+  process.exit(0);
+}
+
+main().catch((e) => fail(e.stack || e.message));
+setTimeout(() => fail("overall timeout"), 420000).unref();

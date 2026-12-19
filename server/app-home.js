@@ -1,7 +1,7 @@
 // The folder AutoDOM owns (~/AutoDOM): where it is, what kind of install a server folder is,
 // the install.json record, and the marker file the extension reads back. Pure helpers, Node
 // built-ins only, so the launcher, the bridge and the updater can all import it.
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -42,17 +42,33 @@ export function readInstallRecord(dir) {
   return record;
 }
 
-/** Merge patch into <dir>/install.json, creating dir. Never throws. */
+/**
+ * Merge patch into <dir>/install.json, creating dir. Never throws. The new record is written to
+ * a temporary file in the same folder and renamed over the old one, so a concurrent reader (two
+ * launchers starting at once) sees the old record or the new one, never a truncated file.
+ */
 export function writeInstallRecord(dir, patch) {
+  let tmp = null;
   try {
     const next = readInstallRecord(dir);
     for (const key of RECORD_FIELDS) {
       if (patch && typeof patch[key] === "string") next[key] = patch[key];
     }
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, RECORD_FILE), JSON.stringify(next, null, 2) + "\n");
+    tmp = join(dir, `${RECORD_FILE}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
+    writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n");
+    renameSync(tmp, join(dir, RECORD_FILE));
+    tmp = null;
   } catch {
     // best effort
+  } finally {
+    if (tmp) {
+      try {
+        rmSync(tmp, { force: true });
+      } catch {
+        // nothing more to do
+      }
+    }
   }
 }
 

@@ -55,6 +55,7 @@ jobs:
           node test/test-proxy-reconnect.cjs
           node test/test-broker-lifecycle.cjs
           node test/test-multi-browser.cjs
+          node test/test-npm-launcher.cjs
           node test/test-concurrency.cjs
           node test/e2e.cjs
           node test/test-isolation-lifecycle.cjs

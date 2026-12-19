@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-19 @ 7167b66
+verified: 2026-12-19 @ f9a1955
 title: "Version"
 description: "One version in extension/manifest.json and server/package(-lock).json, bumped by scripts/bump-version.sh"
 entity: ../../../scripts/bump-version.sh
@@ -29,17 +29,26 @@ disagree.
   "chore: bump version to X".
 - Runtime: `SERVER_VERSION` from `server/package.json`, `server/index.js:1456`.
 - Release gate: `.github/workflows/release.yml` compares committed files to the tag (`:90`).
+- npm package: `scripts/build-npm-package.mjs` writes the package's `package.json` with the
+  `version` (and `engines`, `dependencies`, `license`) of `server/package.json` at build time, so
+  the npm `autodom` version is the server version, not a fifth home to bump. The launcher reads it
+  back as its own version (`launcher/autodom.mjs`), passes it to the server as
+  `AUTODOM_LAUNCHER_VERSION`, records it as `install.json` `launcherVersion`, and compares it with
+  the installed app's `autodom.minLauncher` ([app-folder](app-folder.md)). Release CI does not
+  publish to npm.
 
 ## Connected to
 
-- **owns:** nothing else; derived names (`dist/autodom-chrome-<v>.zip`) come from it.
+- **owns:** nothing else; derived names (`dist/autodom-chrome-<v>.zip`) and the npm package
+  version (`dist/npm/package.json`) come from it.
 - **joins:** [self-restart](self-restart.md) (disk vs running);
   [update-manifest](update-manifest.md) (published version).
 - **looks-like-but-is-not:** `CHANGELOG.md` top entry (a note, not checked by the script).
 
 ## If you change this
 
-- **Hits:** all four homes at once (use the script); release workflow; self-restart staleness.
+- **Hits:** all four homes at once (use the script); release workflow; self-restart staleness;
+  the next npm package build (`tests/npm-package.test.mjs` pins package version = server version).
 - **Does not hit:** anything at runtime until the version on disk changes.
 
 ## Surfaces
@@ -48,7 +57,8 @@ disagree.
 |---|---|
 | maintainer, `prepare-release.yml` | write via script |
 | server, release CI | read |
+| `scripts/build-npm-package.mjs`, npm launcher | read (copy into the package; report as launcher version) |
 
 ## See
 
-- Source: `scripts/bump-version.sh`
+- Source: `scripts/bump-version.sh`, `scripts/build-npm-package.mjs`
