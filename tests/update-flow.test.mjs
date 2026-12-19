@@ -560,6 +560,8 @@ function loadAutoBridgeUpdater(overrides = {}) {
     WebSocket: { OPEN: 1 },
     ws: overrides.ws === undefined ? { readyState: 1 } : overrides.ws,
     _activeAgentRun: overrides.activeAgentRun ?? null,
+    // Where this copy was loaded from (tests/sw-install-place.test.mjs covers "elsewhere").
+    _installPlace: { bridge: "unknown", extension: "unknown", launcherUpdate: false },
     AUTO_UPDATE_RELOAD_COOLDOWN_MS: 10 * 60 * 1000,
     UPDATE_STORAGE_KEYS: {
       autoUpdateEnabled: "autodomAutoUpdateEnabled",

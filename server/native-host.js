@@ -22,7 +22,7 @@
  */
 
 import { execFile, spawn } from "child_process";
-import { promises as fs, openSync, readFileSync } from "fs";
+import { promises as fs, existsSync, openSync, readFileSync, realpathSync } from "fs";
 import net from "net";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
@@ -36,6 +36,7 @@ import {
   parseEtime,
   portFromCommand,
 } from "./bridge-reaper.js";
+import { appDir, installKind, readInstallRecord } from "./app-home.js";
 
 const execFileAsync = promisify(execFile);
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -501,13 +502,35 @@ async function status() {
   return summarize(snap, decideReap(snap));
 }
 
+// Where this helper's server folder sits (app-home.js: owned / clone /
+// bundle), and the launcher version recorded in the AutoDOM folder's
+// install.json (null when there is none). Reads only; writes nothing.
+// Same rules as SERVER_INSTALL in index.js: SERVER_DIR is a real path, so the
+// AutoDOM folder is compared by its real path and reported as configured.
+function installInfo() {
+  let root = dirname(SERVER_DIR);
+  let kind = "bundle";
+  let launcherVersion = null;
+  try {
+    const dir = appDir();
+    let realDir = dir;
+    try {
+      realDir = realpathSync(dir);
+    } catch {}
+    kind = installKind(SERVER_DIR, { appDir: realDir, isGit: existsSync(join(root, ".git")) });
+    if (kind === "owned") root = dir;
+    launcherVersion = readInstallRecord(dir).launcherVersion;
+  } catch {}
+  return { install: { kind, root }, launcherVersion };
+}
+
 async function handle(req) {
   const cmd = req?.cmd;
   const port = Number.parseInt(req?.port, 10) || undefined;
   try {
     switch (cmd) {
       case "version":
-        return { ok: true, host: HOST_NAME, version: VERSION, node: process.version, serverDir: SERVER_DIR };
+        return { ok: true, host: HOST_NAME, version: VERSION, node: process.version, serverDir: SERVER_DIR, ...installInfo() };
       case "status":
         return { ok: true, version: VERSION, ...(await status()) };
       case "flush":

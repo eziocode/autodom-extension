@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-19 @ 7167b66
+verified: 2026-12-19 @ 70f93e1
 title: "Native messaging host"
 description: "com.autodom.bridge helper: lets the extension inspect, reap and (re)start the local bridge without a terminal"
 entity: ../../../server/native-host.js
@@ -23,7 +23,10 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 ## Shape
 
 - Requests `{cmd: "version" | "status" | "flush" | "ensure" | "restart", port?, upgrade?}`:
-  `handle`, `server/native-host.js:504-530` (header at `:16` omits `ensure`).
+  `handle`, `server/native-host.js:504-530` (header at `:16` omits `ensure`). `version` also
+  answers `install: { kind, root }` and `launcherVersion` (`installInfo`: the `installKind` of its
+  own folder against the real path of `appDir()`, and `install.json`'s `launcherVersion` or null;
+  reads only), see [app-folder](app-folder.md).
 - `scan` (`:215`), `flush` (`:381`, uses `decideReap`), `startBridgeOnly` (`:428`),
   `restart` (`:460`), `ensure` (`:492`); framing 4-byte LE length + JSON (`:537`, `:546`).
 - CLI: `node server/native-host.js --cli status|flush|restart|version`.

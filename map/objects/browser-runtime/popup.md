@@ -3,7 +3,7 @@ type: object
 cluster: browser-runtime
 universe: live
 status: verified
-verified: 2026-12-19 @ 7167b66
+verified: 2026-12-19 @ 70f93e1
 title: "Popup"
 description: "Settings UI: Status, Security, Config, Chat, Features, Logs tabs"
 entity: ../../../extension/popup/popup.js
@@ -26,7 +26,9 @@ so it writes the same normalized key the SW reads (`extension/popup/popup.html:1
   replaced it).
 - Controller `extension/popup/popup.js` (~4k lines); header names the six tabs (`:1-6`).
 - Status tab: `popup.js` asks the SW for `GET_STATUS` on open and every 2 s (`refreshStatus`),
-  and re-renders on `STATUS_UPDATE`; both carry `link` and `browsers`.
+  and re-renders on `STATUS_UPDATE`; both carry `link` and `browsers` (and `install`
+  `{ bridge, extension, launcherUpdate }`, which the popup does not show yet; see
+  [app-folder](../bridge/app-folder.md)).
   `extension/popup/link-view.js` (`AutoDOMLinkView.linkView`) turns them into dot, word, detail,
   button and browser rows, and `updateUI` only writes that into the DOM. **Use this browser**
   sends `USE_THIS_BROWSER`. There is no Connect button or Auto-connect switch; the port field

@@ -169,6 +169,43 @@ let _linkLostNoticeTimer = null;
 let _linkLostNoticeText = null;
 let _linkLostNoticeShown = false;
 
+// ─── Install place ───────────────────────────────────────────
+// Where the bridge runs from (SERVER_INFO.install.kind) and whether this
+// extension is the copy in the bridge's owned folder (~/AutoDOM/extension),
+// proven by reading back the install-marker.json the bridge writes there.
+// An older bridge sends no install: everything stays "unknown". A copy loaded
+// from "elsewhere" is never replaced by the bridge (_startBridgeSelfUpdate).
+let _installPlace = { bridge: "unknown", extension: "unknown", launcherUpdate: false };
+let _installPlaceSeq = 0;
+
+function _installPlaceNow() {
+  return { ..._installPlace };
+}
+
+async function _readInstallMarker() {
+  try {
+    const res = await fetch(chrome.runtime.getURL("install-marker.json"), { cache: "no-store" });
+    if (!res.ok) return null;
+    const body = await res.json();
+    return typeof body?.marker === "string" && body.marker ? body.marker : null;
+  } catch (_) {
+    return null; // no file: not loaded from the owned folder
+  }
+}
+
+async function _noteInstallPlace(install) {
+  const seq = ++_installPlaceSeq;
+  const kind = ["owned", "clone", "bundle"].includes(install?.kind) ? install.kind : "unknown";
+  let extension = "unknown";
+  if (kind === "owned") {
+    const want = typeof install.marker === "string" && install.marker ? install.marker : null;
+    const have = want ? await _readInstallMarker() : null;
+    extension = want && have === want ? "owned" : "elsewhere";
+  }
+  if (seq !== _installPlaceSeq) return; // a newer SERVER_INFO won
+  _installPlace = { bridge: kind, extension, launcherUpdate: install?.launcherUpdate === true };
+}
+
 function _linkStatusNow() {
   const L = globalThis.AutoDOMLinkStatus;
   if (!L) return null;
@@ -4957,6 +4994,8 @@ async function _onWsConn_SERVER_INFO(message) {
       serverPath: message.serverPath,
     });
     _debugLog("[AutoDOM] Server path:", message.serverPath);
+    // Before any server sync below: it must know whether extension/ is ours.
+    await _noteInstallPlace(message.install);
     if (message.version) {
       void _maybeSyncServerToExtension(String(message.version)).catch(() => {});
     }
@@ -5843,6 +5882,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       provider: _providerStatusPayload(aiProviderSettings, effectiveModel),
       link: _linkStatusNow(),
       browsers: _linkBrowsers,
+      install: _installPlaceNow(),
     });
     return false;
   }
@@ -6700,6 +6740,7 @@ function broadcastStatus(connected, log, logLevel) {
       logLevel,
       link: _linkStatusNow(),
       browsers: _linkBrowsers,
+      install: _installPlaceNow(),
     })
     .catch(() => {}); // popup may not be open
 
@@ -14447,6 +14488,9 @@ async function _startBridgeSelfUpdate(source, { scope = "all" } = {}) {
   if (!ws || ws.readyState !== WebSocket.OPEN) {
     return { ok: false, error: "Bridge not connected. AutoDOM links by itself; wait for the popup to show Ready, then try again." };
   }
+  // This copy was not loaded from the owned folder of the bridge: the bridge
+  // may update its own server/, never the extension/ beside it.
+  if (_installPlace.extension === "elsewhere") scope = "server";
   const id = ++selfUpdateIdCounter;
   // Write the downloading state to storage BEFORE sending so the popup never
   // reads a stale terminal entry when it checks storage right after the OK.
@@ -14482,6 +14526,9 @@ async function _maybeAutoSelfUpdateViaBridge(details, source) {
   const version = details && details.version ? details.version : "";
   if (!version || !_isVersionNewerThanCurrent(version)) return false;
   if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  // The extension/ folder beside the bridge is not the one this copy was
+  // loaded from: replacing it would not update us.
+  if (_installPlace.extension === "elsewhere") return false;
   if (_activeAgentRun) {
     _debugLog(
       `[AutoDOM SW] Deferring bridge self-update ${version}; agent run is active`,
@@ -14582,6 +14629,7 @@ async function _maybeSyncServerToExtension(serverVersion, { force = false } = {}
     `[AutoDOM SW] Server ${serverVersion} is behind extension ${extVersion} — updating the bridge (${installType})`,
   );
   const started = await _startBridgeSelfUpdate("auto:server-behind", {
+    // A copy loaded from elsewhere is sent as "server" by _startBridgeSelfUpdate.
     scope: isDevelopment ? "all" : "server",
   });
   return started.ok;

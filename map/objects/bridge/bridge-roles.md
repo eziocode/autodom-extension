@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-19 @ 7167b66
+verified: 2026-12-19 @ 70f93e1
 title: "Bridge roles"
 description: "One server/index.js binary; per process a role: broker (owns port), worker/proxy, legacy primary, degraded"
 entity: ../../../server/index.js
@@ -66,7 +66,8 @@ never delays MCP `initialize`.
 
 - **Hits:** proxy protocol frames (`PROXY_HELLO`, `INTERNAL_PROXY_CALL`, `CLIENT_IDLE`);
   native-host `scan` / reaper policy (it reads roles and lock owners); `BRIDGE_STATUS`
-  (`collectBridgeStatus`, `:1530`, which adds `browsers: browsers.list()`); tests `server/test/test-proxy-reconnect.cjs`, `test-broker-lifecycle.cjs`,
+  (`collectBridgeStatus`, `:1530`, which adds `browsers: browsers.list()` and
+  `install: { kind, root, launcherUpdate }`, see [app-folder](app-folder.md)); tests `server/test/test-proxy-reconnect.cjs`, `test-broker-lifecycle.cjs`,
   `test-reconnect.cjs`, `test-concurrency.cjs`, `test-multi-browser.cjs`, `tests/bridge-check.test.mjs`.
 - **Does not hit:** extension-side tab lanes or isolation; tool tiers and approvals.
 - **Outside the tree:** IDE MCP configs start `server/index.js` from a checkout by absolute path; moving or renaming it breaks every configured client. See [effects](../../effects/CONTEXT.md).

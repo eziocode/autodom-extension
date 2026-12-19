@@ -48,11 +48,18 @@ import {
   readDiskVersion,
   startRelay,
 } from "./self-restart.js";
+import {
+  appDir,
+  ensureInstallMarker,
+  installKind,
+  launcherTooOld,
+  readInstallRecord,
+} from "./app-home.js";
 import { WebSocketServer, WebSocket } from "ws";
 import { z } from "zod";
 import { fileURLToPath } from "url";
 import { execFile, spawn, spawnSync } from "child_process";
-import { promises as fs, readFileSync, rmSync, createWriteStream, mkdtempSync, mkdirSync, writeFileSync } from "fs";
+import { promises as fs, existsSync, readFileSync, realpathSync, rmSync, createWriteStream, mkdtempSync, mkdirSync, writeFileSync } from "fs";
 import { homedir, tmpdir, cpus as osCpus, loadavg as osLoadavg } from "os";
 import { join, isAbsolute, resolve as resolvePath } from "path";
 import { promisify } from "util";
@@ -1458,6 +1465,52 @@ const SERVER_VERSION = JSON.parse(
 ).version;
 const lockFilePath = join(tmpdir(), `autodom-bridge-${WS_PORT}.json`);
 
+// What kind of install this bridge runs from (app-home.js), worked out once at
+// start: "owned" (~/AutoDOM/server), "clone" (a git checkout) or "bundle".
+// Only an owned install keeps ~/AutoDOM/extension/install-marker.json, the file
+// that lets the extension prove it was loaded from that folder; a clone or a
+// share bundle is never written to. launcherUpdate: the npm launcher that runs
+// this owned folder is older than server/package.json's autodom.minLauncher.
+const SERVER_INSTALL = (() => {
+  const serverDir = resolvePath(serverPath, "..");
+  let root = resolvePath(serverDir, "..");
+  let kind = "bundle";
+  try {
+    // serverPath is a real path (Node resolves the symlinks of the entry
+    // module), so the folder it is compared with must be one too (a macOS
+    // temp folder, a symlinked home).
+    const dir = appDir();
+    let realDir = dir;
+    try {
+      realDir = realpathSync(dir);
+    } catch (_) {}
+    // A .git entry is what classifyInstallRoot (update-utils.js) first checks
+    // to call a folder a git install; tested synchronously here so the very
+    // first SERVER_INFO already carries the kind.
+    kind = installKind(serverDir, { appDir: realDir, isGit: existsSync(join(root, ".git")) });
+    if (kind === "owned") root = dir; // reported as the user knows it (~/AutoDOM)
+  } catch (_) {}
+  let launcherUpdate = false;
+  if (kind === "owned") {
+    let minLauncher;
+    try {
+      minLauncher = JSON.parse(readFileSync(join(serverDir, "package.json"), "utf8"))
+        ?.autodom?.minLauncher;
+    } catch (_) {}
+    const launcherVersion =
+      process.env.AUTODOM_LAUNCHER_VERSION || readInstallRecord(root).launcherVersion;
+    launcherUpdate = launcherTooOld(launcherVersion, minLauncher);
+  }
+  return { kind, root, launcherUpdate };
+})();
+let _installMarker =
+  SERVER_INSTALL.kind === "owned" ? ensureInstallMarker(SERVER_INSTALL.root) : null;
+// After a self-update replaced extension/: the new folder has no marker file.
+function _reensureInstallMarker() {
+  if (SERVER_INSTALL.kind !== "owned") return;
+  _installMarker = ensureInstallMarker(SERVER_INSTALL.root);
+}
+
 // Proxy instances connected to us while we are primary: socket → { pid,
 // startedAt }. Populated by PROXY_HELLO. This is what lets BRIDGE_STATUS
 // (and the native-messaging reaper) tell a live IDE session apart from a
@@ -1566,6 +1619,7 @@ function collectBridgeStatus() {
     nodeVersion: process.version,
     lockFile: lockFilePath,
     lastActivityAgoMs: Date.now() - lastActivityTime,
+    install: { ...SERVER_INSTALL },
   };
 }
 
@@ -4281,6 +4335,13 @@ function _linkExtensionSocket(socket, message) {
         serverPath: fileURLToPath(import.meta.url),
         port: WS_PORT,
         version: SERVER_VERSION,
+        // Older extensions ignore it. marker is null unless kind is "owned".
+        install: {
+          kind: SERVER_INSTALL.kind,
+          root: SERVER_INSTALL.root,
+          marker: _installMarker,
+          launcherUpdate: SERVER_INSTALL.launcherUpdate,
+        },
       }),
     );
   } catch (_) {}
@@ -4821,6 +4882,7 @@ async function _runSelfUpdateInBackground(socket, id, { scope = "all" } = {}) {
       const lockBefore = await lockfileHash(serverDir);
       sendProgress(20, 0, 0, `Fetching v${latestVersion} from Git…`);
       const { tag, commit } = await gitUpdateToTag(installRoot, latestVersion);
+      _reensureInstallMarker(); // no-op unless this is the owned folder
       if ((await lockfileHash(serverDir)) !== lockBefore) {
         sendProgress(70, 0, 0, "Installing server dependencies…");
         await installServerDependencies(serverDir);
@@ -4966,6 +5028,9 @@ async function _runSelfUpdateInBackground(socket, id, { scope = "all" } = {}) {
         });
       }
       await atomicReplaceDirectories(pairs);
+      // The new extension/ came without a marker file: put it back before the
+      // extension reloads and reads it (owned folder only).
+      if (needExtension) _reensureInstallMarker();
       sendProgress(100, downloaded, contentLength, "Complete");
       reply({
         ok: true,
@@ -4985,6 +5050,7 @@ async function _runSelfUpdateInBackground(socket, id, { scope = "all" } = {}) {
     await atomicReplaceDirectory(extDir, stagingDir, backupDir);
     stagingDir = null;
     backupDir = null;
+    _reensureInstallMarker();
 
     sendProgress(100, downloaded, contentLength, "Complete");
     reply({

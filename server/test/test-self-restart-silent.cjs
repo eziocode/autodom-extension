@@ -34,6 +34,7 @@ for (const f of [
   "step-trail.js", "tool-args.js", "client-profile.js", "guide.js", "site-memory.js", "provider-tuning.js",
   "cli-resolver.js",
   "cli-detector.js",
+  "app-home.js",
   "package.json",
 ]) {
   fs.copyFileSync(path.join(REAL, f), path.join(DIR, f));

@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-19 @ f9a1955
+verified: 2026-12-19 @ 70f93e1
 title: "AutoDOM folder"
 description: "~/AutoDOM: the folder the product owns (server, extension, install.json) and the helpers that read it"
 entity: ../../../server/app-home.js
@@ -85,7 +85,30 @@ can share one definition of "where" and "what kind".
 
 The package itself is built by `scripts/build-npm-package.mjs` (see [version](version.md)).
 
-Citations: `server/app-home.js` (`appDir`, `installKind`, `readInstallRecord`, `writeInstallRecord`, `ensureInstallMarker`, `MARKER_FILE`, `launcherTooOld`); `launcher/bootstrap.mjs` (`resolveCommand`, `ensureAppInstalled`, `shouldRunPostinstall`); `launcher/autodom.mjs`
+## Who writes the marker, who reads it
+
+- The bridge (`server/index.js`, `SERVER_INSTALL`) works out its install once at start:
+  `installKind(<its server/>, { appDir: realpath(appDir()), isGit: <root>/.git exists })` (the
+  same `.git` test `classifyInstallRoot` starts with). Its own path is a real path, so the folder is
+  compared by real path; an owned `root` is reported as `appDir()` gives it.
+  `launcherUpdate` is `launcherTooOld(AUTODOM_LAUNCHER_VERSION || install.json launcherVersion,
+  server/package.json autodom.minLauncher)` for `owned`, else false.
+- Writer: only an `owned` bridge calls `ensureInstallMarker(root)`, at start and again
+  (`_reensureInstallMarker`) right after a self-update swapped `extension/` (bundle, legacy zip or
+  git path). A clone or share bundle is never written to.
+- Carried: `SERVER_INFO.install` `{ kind, root, marker, launcherUpdate }` (`marker` null unless
+  `owned`); `BRIDGE_STATUS` / `autodom_diagnostics` (`collectBridgeStatus`) carry
+  `{ kind, root, launcherUpdate }`; the helper's `version` reply carries `install: { kind, root }`
+  and `launcherVersion` (install.json's, or null) ([native-host](native-host.md)).
+- Reader: the service worker (`_noteInstallPlace`) fetches its own
+  `chrome.runtime.getURL("install-marker.json")` only when the bridge is `owned`, and calls itself
+  `owned` when the file's `marker` equals the frame's, else `elsewhere`; any other bridge kind (or
+  an older bridge with no `install`) leaves it `unknown`. `GET_STATUS` / `STATUS_UPDATE` carry
+  `install: { bridge, extension, launcherUpdate }`; the popup does not show it yet. `elsewhere`
+  gates the updater ([update](../../processes/update.md)).
+- Never shipped: `scripts/build-chrome.sh` leaves `install-marker.json` out of the Chrome zip.
+
+Citations: `server/app-home.js` (`appDir`, `installKind`, `readInstallRecord`, `writeInstallRecord`, `ensureInstallMarker`, `MARKER_FILE`, `launcherTooOld`); `launcher/bootstrap.mjs` (`resolveCommand`, `ensureAppInstalled`, `shouldRunPostinstall`); `launcher/autodom.mjs`; `server/index.js` (`SERVER_INSTALL`, `_reensureInstallMarker`, `SERVER_INFO`, `collectBridgeStatus`); `server/native-host.js` (`installInfo`); `extension/background/service-worker.js` (`_noteInstallPlace`, `_readInstallMarker`, `_installPlaceNow`)
 
 ## Connected to
 
@@ -103,6 +126,10 @@ Citations: `server/app-home.js` (`appDir`, `installKind`, `readInstallRecord`, `
 - **Hits:** the folder name or the `AUTODOM_APP_DIR` override moves where the launcher installs and
   where the updater looks; the `install.json` field names and the marker file shape are read by
   later callers (launcher, bridge, extension) and by users' existing folders.
+- **Hits (install place):** the `SERVER_INFO.install` and helper `version` fields are read by the
+  extension (and, later, the popup); an older extension ignores them, a newer extension against an
+  older bridge stays `unknown` and updates as before. A marker written outside an owned install,
+  or a marker shipped in a release zip, would make some other copy look `owned`.
 - **Hits (launcher):** the sentinel files decide what is re-copied; anything printed on the server
   path corrupts the IDE's MCP stream; the bin path and the postinstall command are pinned in the
   package's `package.json` by `scripts/build-npm-package.mjs`; the setup path is
@@ -114,11 +141,13 @@ Citations: `server/app-home.js` (`appDir`, `installKind`, `readInstallRecord`, `
 | Surface | Role |
 |---|---|
 | launcher | creates the folder, writes the record, repairs or claims the helper |
-| bridge / updater | read and write the record, ask `installKind`, call `ensureInstallMarker` |
-| extension | reads `extension/install-marker.json` |
+| bridge / updater | read the record, ask `installKind`, call `ensureInstallMarker` (owned only) |
+| helper | reports `install` and `launcherVersion` in its `version` reply |
+| extension | reads `extension/install-marker.json`, reports `install` in `GET_STATUS` / `STATUS_UPDATE` |
 
 ## See
 
 - Source: `server/app-home.js`, `launcher/bootstrap.mjs`, `launcher/autodom.mjs`
 - Test: `tests/app-home.test.mjs`, `tests/launcher-bootstrap.test.mjs`,
-  `server/test/test-npm-launcher.cjs` (builds, installs into a temp npm prefix, runs `autodom`)
+  `server/test/test-npm-launcher.cjs` (builds, installs into a temp npm prefix, runs `autodom`),
+  `tests/sw-install-place.test.mjs` (the extension side), `tests/native-host.test.mjs` (the helper)

@@ -1,7 +1,7 @@
 ---
 type: process
 status: verified
-verified: 2026-12-19 @ 7167b66
+verified: 2026-12-19 @ 70f93e1
 description: "Bridge election, then extension WebSocket connect, keepalive, SERVER_INFO and BROWSER_STATE"
 consumes: [../objects/bridge/bridge-roles.md, ../objects/bridge/lockfile.md, ../objects/permissions/ws-auth.md, ../objects/bridge/active-browser.md]
 produces: [../objects/bridge/bridge-roles.md]
@@ -48,7 +48,9 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
    `_linkExtensionSocket` (`:4247`): no refusal; id = `instanceId` or `"legacy"`; marks the socket,
    stores it in `extensionSockets` (a relink with the same id replaces and terminates the older
    socket), `browsers.link(id, { label: browser?.name, hasWindow })`, sends `SERVER_INFO`
-   {serverPath, port, version}, then the socket's own `BROWSER_STATE` (via `pushBrowserState` when
+   {serverPath, port, version, install: {kind, root, marker, launcherUpdate}} (`install` from
+   `SERVER_INSTALL`, see [app-folder](../objects/bridge/app-folder.md); older extensions ignore
+   it), then the socket's own `BROWSER_STATE` (via `pushBrowserState` when
    the registry changed, else directly). Answers `PONG`. Later frames: `BROWSER_WINDOWS` →
    `browsers.setHasWindow`, `BROWSER_USE` → `browsers.choose`. Socket close unlinks only if it is
    still the stored socket for its id.
@@ -58,7 +60,9 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
    the real id → `browsers.rename("legacy", id)`; else the older socket is terminated and replaced
    as in a relink and the `"legacy"` link is dropped (`unlink`). Its `browser` field updates label
    and window state.
-5. Extension handles `SERVER_INFO` (`extension/background/service-worker.js:4947`) and
+5. Extension handles `SERVER_INFO` (`_onWsConn_SERVER_INFO`: stores port and path, then
+   `_noteInstallPlace(message.install)`, which reads back `install-marker.json` for an owned
+   bridge, before any server sync; `install` is sent in `GET_STATUS` / `STATUS_UPDATE`) and
    `BROWSER_STATE` (`:5004`: stored in memory and `chrome.storage.session.browserState`, then a
    `STATUS_UPDATE`). The popup's status word comes from `AutoDOMLinkStatus.linkStatus`
    (`extension/background/link-status.js`), sent as `link` and `browsers` in `GET_STATUS` and
