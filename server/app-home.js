@@ -1,7 +1,7 @@
 // The folder AutoDOM owns (~/AutoDOM): where it is, what kind of install a server folder is,
 // the install.json record, and the marker file the extension reads back. Pure helpers, Node
 // built-ins only, so the launcher, the bridge and the updater can all import it.
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { rename as renameAsync } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -60,6 +60,37 @@ export function appDir(env = process.env, home = homedir()) {
 export function installKind(serverDir, { appDir: dir, isGit }) {
   if (resolve(serverDir) === join(resolve(dir), "server")) return "owned";
   return isGit ? "clone" : "bundle";
+}
+
+const realOrResolved = (path) => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+};
+
+/**
+ * What kind of install `serverDir` is, and its root: the one rule the bridge (index.js), the
+ * helper (native-host.js) and `autodom setup` share. The server folder and the app folder are
+ * compared by their real paths (a symlinked home, macOS's /var → /private/var), so either may be
+ * given through a link. root is the app folder as configured (~/AutoDOM, as the user knows it)
+ * for an owned install, else the server folder's parent. A clone is a parent with a .git entry
+ * (what classifyInstallRoot in update-utils.js checks first). Never throws: "bundle" when the app
+ * folder cannot be found (no home folder).
+ */
+export function ownedInstall(serverDir, { env = process.env, home } = {}) {
+  const parent = resolve(serverDir, "..");
+  try {
+    const dir = appDir(env, home === undefined ? homedir() : home);
+    const kind = installKind(realOrResolved(serverDir), {
+      appDir: realOrResolved(dir),
+      isGit: existsSync(join(parent, ".git")),
+    });
+    return { kind, root: kind === "owned" ? dir : parent };
+  } catch {
+    return { kind: "bundle", root: parent };
+  }
 }
 
 function emptyRecord() {

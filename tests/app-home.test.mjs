@@ -1,7 +1,7 @@
 // tests/app-home.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync, readdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync, readdirSync, realpathSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -15,6 +15,7 @@ import {
   renameWithRetry,
   renameWithRetrySync,
   RENAME_RETRY_DELAYS_MS,
+  ownedInstall,
 } from "../server/app-home.js";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "autodom app-"));   // the space is deliberate
@@ -73,6 +74,32 @@ test("installKind tells owned, clone and bundle apart", () => {
   assert.equal(installKind("/h/AutoDOM/server", { appDir: "/h/AutoDOM", isGit: false }), "owned");
   assert.equal(installKind("/src/autodom/server", { appDir: "/h/AutoDOM", isGit: true }), "clone");
   assert.equal(installKind("/dl/autodom-8.4.0-share/server", { appDir: "/h/AutoDOM", isGit: false }), "bundle");
+});
+test("ownedInstall: the app's own server folder, reached through a symlink", () => {
+  const t = realpathSync(tmp());
+  mkdirSync(join(t, "home", "AutoDOM", "server"), { recursive: true });
+  symlinkSync(join(t, "home"), join(t, "link"));
+  const realServer = join(t, "home", "AutoDOM", "server");
+  const linkedServer = join(t, "link", "AutoDOM", "server");
+  // The server is reached through the link; the home folder is the real one.
+  assert.deepEqual(ownedInstall(linkedServer, { env: {}, home: join(t, "home") }), {
+    kind: "owned",
+    root: join(t, "home", "AutoDOM"),
+  });
+  // The server is the real path; AUTODOM_APP_DIR names the link. root is reported as configured.
+  assert.deepEqual(ownedInstall(realServer, { env: { AUTODOM_APP_DIR: join(t, "link", "AutoDOM") }, home: "/nowhere" }), {
+    kind: "owned",
+    root: join(t, "link", "AutoDOM"),
+  });
+});
+test("ownedInstall: a clone and a bundle", () => {
+  const t = realpathSync(tmp());
+  mkdirSync(join(t, "src", "autodom", ".git"), { recursive: true });
+  mkdirSync(join(t, "src", "autodom", "server"), { recursive: true });
+  mkdirSync(join(t, "dl", "share", "server"), { recursive: true });
+  const env = { AUTODOM_APP_DIR: join(t, "AutoDOM") };
+  assert.deepEqual(ownedInstall(join(t, "src", "autodom", "server"), { env }), { kind: "clone", root: join(t, "src", "autodom") });
+  assert.deepEqual(ownedInstall(join(t, "dl", "share", "server"), { env }), { kind: "bundle", root: join(t, "dl", "share") });
 });
 test("the install record merges and survives a bad file", () => {
   const d = tmp();

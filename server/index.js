@@ -49,17 +49,16 @@ import {
   startRelay,
 } from "./self-restart.js";
 import {
-  appDir,
   ensureInstallMarker,
-  installKind,
   launcherTooOld,
+  ownedInstall,
   readInstallRecord,
 } from "./app-home.js";
 import { WebSocketServer, WebSocket } from "ws";
 import { z } from "zod";
 import { fileURLToPath } from "url";
 import { execFile, spawn, spawnSync } from "child_process";
-import { promises as fs, existsSync, readFileSync, realpathSync, rmSync, createWriteStream, mkdtempSync, mkdirSync, writeFileSync } from "fs";
+import { promises as fs, readFileSync, rmSync, createWriteStream, mkdtempSync, mkdirSync, writeFileSync } from "fs";
 import { homedir, tmpdir, cpus as osCpus, loadavg as osLoadavg } from "os";
 import { join, isAbsolute, resolve as resolvePath } from "path";
 import { promisify } from "util";
@@ -1473,23 +1472,10 @@ const lockFilePath = join(tmpdir(), `autodom-bridge-${WS_PORT}.json`);
 // this owned folder is older than server/package.json's autodom.minLauncher.
 const SERVER_INSTALL = (() => {
   const serverDir = resolvePath(serverPath, "..");
-  let root = resolvePath(serverDir, "..");
-  let kind = "bundle";
-  try {
-    // serverPath is a real path (Node resolves the symlinks of the entry
-    // module), so the folder it is compared with must be one too (a macOS
-    // temp folder, a symlinked home).
-    const dir = appDir();
-    let realDir = dir;
-    try {
-      realDir = realpathSync(dir);
-    } catch (_) {}
-    // A .git entry is what classifyInstallRoot (update-utils.js) first checks
-    // to call a folder a git install; tested synchronously here so the very
-    // first SERVER_INFO already carries the kind.
-    kind = installKind(serverDir, { appDir: realDir, isGit: existsSync(join(root, ".git")) });
-    if (kind === "owned") root = dir; // reported as the user knows it (~/AutoDOM)
-  } catch (_) {}
+  // ownedInstall (app-home.js) compares real paths and reports an owned root
+  // as the user knows it (~/AutoDOM); it is synchronous, so the very first
+  // SERVER_INFO already carries the kind.
+  const { kind, root } = ownedInstall(serverDir);
   let launcherUpdate = false;
   if (kind === "owned") {
     let minLauncher;

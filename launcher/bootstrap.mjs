@@ -32,12 +32,13 @@ export function resolveCommand(argv) {
 /**
  * The npm postinstall runs only for a real per-user global install: never as root (a root-owned
  * ~/AutoDOM and a helper registered for root help nobody), never for a local install, and never
- * when AUTODOM_SKIP_POSTINSTALL is set.
+ * when AUTODOM_SKIP_POSTINSTALL is set. A global install is npm_config_global=true or, as newer
+ * npm reports it, npm_config_location=global.
  */
 export function shouldRunPostinstall({ uid, env }) {
   const e = env || {};
   if (uid === 0) return false;
-  if (e.npm_config_global !== "true") return false;
+  if (e.npm_config_global !== "true" && e.npm_config_location !== "global") return false;
   if (e.AUTODOM_SKIP_POSTINSTALL !== undefined && e.AUTODOM_SKIP_POSTINSTALL !== "") return false;
   return true;
 }

@@ -245,3 +245,14 @@ test("postinstall is skipped under sudo, outside a global install, or when switc
   );
   assert.equal(shouldRunPostinstall({ uid: 501, env: { npm_config_global: "true" } }), true);
 });
+
+test("postinstall also runs when npm reports a global location", () => {
+  // npm 10+ sets npm_config_location=global for `npm install -g`, and may leave npm_config_global unset.
+  assert.equal(shouldRunPostinstall({ uid: 501, env: { npm_config_location: "global" } }), true);
+  assert.equal(shouldRunPostinstall({ uid: 0, env: { npm_config_location: "global" } }), false);
+  assert.equal(
+    shouldRunPostinstall({ uid: 501, env: { npm_config_location: "global", AUTODOM_SKIP_POSTINSTALL: "1" } }),
+    false,
+  );
+  assert.equal(shouldRunPostinstall({ uid: 501, env: { npm_config_location: "project" } }), false);
+});

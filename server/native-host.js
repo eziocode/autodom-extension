@@ -22,7 +22,7 @@
  */
 
 import { execFile, spawn } from "child_process";
-import { promises as fs, existsSync, openSync, readFileSync, realpathSync } from "fs";
+import { promises as fs, openSync, readFileSync } from "fs";
 import net from "net";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
@@ -36,7 +36,7 @@ import {
   parseEtime,
   portFromCommand,
 } from "./bridge-reaper.js";
-import { appDir, installKind, readInstallRecord } from "./app-home.js";
+import { appDir, ownedInstall, readInstallRecord } from "./app-home.js";
 import {
   bridgeLockPath as lockPath,
   readBridgeLock as readLock,
@@ -471,21 +471,12 @@ async function status() {
 // Where this helper's server folder sits (app-home.js: owned / clone /
 // bundle), and the launcher version recorded in the AutoDOM folder's
 // install.json (null when there is none). Reads only; writes nothing.
-// Same rules as SERVER_INSTALL in index.js: SERVER_DIR is a real path, so the
-// AutoDOM folder is compared by its real path and reported as configured.
+// Same rule as SERVER_INSTALL in index.js: ownedInstall (app-home.js).
 function installInfo() {
-  let root = dirname(SERVER_DIR);
-  let kind = "bundle";
+  const { kind, root } = ownedInstall(SERVER_DIR);
   let launcherVersion = null;
   try {
-    const dir = appDir();
-    let realDir = dir;
-    try {
-      realDir = realpathSync(dir);
-    } catch {}
-    kind = installKind(SERVER_DIR, { appDir: realDir, isGit: existsSync(join(root, ".git")) });
-    if (kind === "owned") root = dir;
-    launcherVersion = readInstallRecord(dir).launcherVersion;
+    launcherVersion = readInstallRecord(appDir()).launcherVersion;
   } catch {}
   return { install: { kind, root }, launcherVersion };
 }

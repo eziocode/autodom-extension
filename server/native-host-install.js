@@ -129,24 +129,40 @@ function skipsRegistry(env) {
   return Boolean(env.AUTODOM_NATIVE_HOST_HOME);
 }
 
+// PATH entries npm adds while it runs a package script: a project's
+// node_modules/.bin (which may hold a `node` package's shim) and npm's own
+// node-gyp-bin. A `node` found there is gone once the script ends.
+const NPM_SCRIPT_DIR = /node_modules[\\/]\.bin|node-gyp-bin/;
+
 // Prefer the `node` found on PATH (e.g. /opt/homebrew/bin/node, a stable
 // symlink) over process.execPath, which resolves to a version-pinned Cellar
-// path that disappears on the next `brew upgrade`.
-function stableNodePath() {
-  const exe = process.platform === "win32" ? "node.exe" : "node";
-  for (const dir of (process.env.PATH || "").split(delimiter)) {
-    if (!dir) continue;
+// path that disappears on the next `brew upgrade`. npm's script folders are
+// skipped; when none stable remains (an npm postinstall, npm_lifecycle_event
+// set, or no node on PATH at all) the running node is used.
+export function stableNodePath({ env = process.env, execPath = process.execPath, platform = process.platform } = {}) {
+  const exe = platform === "win32" ? "node.exe" : "node";
+  for (const dir of (env.PATH || env.Path || "").split(delimiter)) {
+    if (!dir || NPM_SCRIPT_DIR.test(dir)) continue;
     const candidate = join(dir, exe);
     try {
       accessSync(candidate, constants.X_OK);
       return candidate;
     } catch {}
   }
-  return process.execPath;
+  return execPath;
 }
 
 function wrapperName() {
   return process.platform === "win32" ? "native-host.bat" : "native-host.sh";
+}
+
+// The Windows wrapper. cmd reads a .bat in the console's code page, so a
+// path with a non-ASCII user name (C:\Users\Zoë\...) breaks unless the first
+// line switches to UTF-8 (65001); the file is written as UTF-8 without a BOM
+// (a BOM would be read as part of the first command). `@` keeps that line
+// silent and `@echo off` still silences the rest.
+export function windowsWrapperText(nodePath, hostJs) {
+  return `@chcp 65001 >nul\r\n@echo off\r\n"${nodePath}" "${hostJs}" %*\r\n`;
 }
 
 function writeWrapper(dir, serverDir) {
@@ -155,10 +171,7 @@ function writeWrapper(dir, serverDir) {
   mkdirSync(dir, { recursive: true });
   if (process.platform === "win32") {
     const path = join(dir, "native-host.bat");
-    writeFileAtomic(
-      path,
-      `@echo off\r\n"${stableNodePath()}" "${hostJs}" %*\r\n`,
-    );
+    writeFileAtomic(path, windowsWrapperText(stableNodePath(), hostJs));
     return path;
   }
   const path = join(dir, "native-host.sh");
@@ -224,10 +237,22 @@ export function installNativeHost({ serverDir, extensionIds = [], env = process.
   return { wrapper, extensionIds: ids, registered };
 }
 
-export function uninstallNativeHost({ env = process.env } = {}) {
+// A test that redirects only the browser folders (AUTODOM_BROWSER_DIRS) but
+// not the helper's home: its uninstall must not reach the real home folder or
+// the registry, only the given browser folders.
+function browserFoldersOnly(env) {
+  return env.AUTODOM_BROWSER_DIRS !== undefined && !env.AUTODOM_NATIVE_HOST_HOME;
+}
+
+// `rm` is injectable so tests can prove which paths would be removed.
+export function uninstallNativeHost({ env = process.env, rm = rmSync } = {}) {
   const removed = [];
+  const foldersOnly = browserFoldersOnly(env);
   if (process.platform === "win32") {
-    if (skipsRegistry(env)) {
+    if (foldersOnly) {
+      // Windows registers through the registry and the helper home, never
+      // through browser folders: nothing of a test's to remove.
+    } else if (skipsRegistry(env)) {
       const manifestPath = join(hostHome(env), `${HOST_NAME}.json`);
       if (existsSync(manifestPath)) removed.push(manifestPath);
     } else {
@@ -243,12 +268,12 @@ export function uninstallNativeHost({ env = process.env } = {}) {
     for (const browserDir of browserDirs(env)) {
       const path = join(browserDir, "NativeMessagingHosts", `${HOST_NAME}.json`);
       if (existsSync(path)) {
-        rmSync(path, { force: true });
+        rm(path, { force: true });
         removed.push(path);
       }
     }
   }
-  rmSync(hostHome(env), { recursive: true, force: true });
+  if (!foldersOnly) rm(hostHome(env), { recursive: true, force: true });
   return { removed };
 }
 
@@ -272,8 +297,10 @@ function readShellWord(s, i) {
   return any ? { word: out, next: i } : null;
 }
 
-function parseWrapper(text) {
-  if (process.platform === "win32") {
+// The native-host.js a wrapper's text runs, or null. The Windows form is
+// matched on any line, so a wrapper with or without the chcp line reads back.
+export function parseWrapper(text, platform = process.platform) {
+  if (platform === "win32") {
     const m = /^"([^"\r\n]+)" "([^"\r\n]+)" %\*\s*$/m.exec(text);
     return m ? m[2] : null;
   }

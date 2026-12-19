@@ -41,11 +41,12 @@ function sandbox(t, { installed = true, browserDirs = 2, apps = [], registered =
     AUTODOM_NATIVE_HOST_HOME: join(root, "host"),
     AUTODOM_BROWSER_DIRS: dirs.join(delimiter),
   };
-  if (registered === "clone") {
+  if (registered === "clone" || registered === "deleted clone") {
     const clone = join(root, "clone", "server");
     mkdirSync(clone, { recursive: true });
     writeFileSync(join(clone, "native-host.js"), "// stand-in clone\n");
     installNativeHost({ serverDir: clone, env });
+    if (registered === "deleted clone") rmSync(join(clone, "native-host.js"));
   } else if (registered) {
     installNativeHost({ serverDir: join(app, "server"), env });
   }
@@ -194,6 +195,20 @@ test("a fresh machine does not wait 35 seconds", opts, async (t) => {
     registered: true,
     state: { file: "active-browser.json", data: { instanceId: "x", lastActive: "x" } },
   });
+  const { code, lines, clock } = await setup(sb, {
+    argv: ["--port", "19921"],
+    bridge: { ok: true, spawned: true },
+    statuses: [[], [], [{ instanceId: "n1", label: "Chrome" }]],
+  });
+  assert.equal(code, 0, lines.join("\n"));
+  assert.ok(lines.includes("  ✓ Linked: Chrome. You're done."), lines.join("\n"));
+  assert.ok(clock < 35000, `the fake clock reached ${clock} ms`);
+});
+
+test("a registration for a deleted clone does not make setup wait", opts, async (t) => {
+  // The clone that registered the helper was deleted: its native-host.js is gone, so no
+  // extension can be served from it, and a fresh link must end the wait at once.
+  const sb = sandbox(t, { apps: ["Google Chrome"], registered: "deleted clone" });
   const { code, lines, clock } = await setup(sb, {
     argv: ["--port", "19921"],
     bridge: { ok: true, spawned: true },

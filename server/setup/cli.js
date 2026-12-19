@@ -12,11 +12,11 @@
 import { spawn } from "node:child_process";
 import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join, posix, resolve, win32 } from "node:path";
+import { delimiter, join, posix, win32 } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
-import { appDir, ensureInstallMarker } from "../app-home.js";
+import { appDir, ensureInstallMarker, ownedInstall } from "../app-home.js";
 import { autodomHome } from "../automation-store.js";
 import { queryBridgeStatus, readBridgeLock } from "../bridge-client.js";
 import { ensureBroker } from "../broker-spawn.js";
@@ -53,21 +53,14 @@ function savedBrowserState(env, port) {
   }
 }
 
-function realOrResolved(path) {
-  try {
-    return realpathSync(path);
-  } catch {
-    return resolve(path);
-  }
-}
-
 // True when the helper was registered for a server folder other than this app's own (a clone or
-// share bundle set up by setup.sh). The registration npm's postinstall writes names <app>/server
-// and says nothing about an extension.
-function registeredElsewhere(env, app) {
+// share bundle set up by setup.sh) that still has its native-host.js. The registration npm's
+// postinstall writes names <app>/server and says nothing about an extension; one for a folder
+// that was deleted since cannot serve an extension either.
+function registeredElsewhere(env, home) {
   try {
     const reg = readNativeHostRegistration({ env });
-    return reg !== null && realOrResolved(reg.serverDir) !== realOrResolved(join(app, "server"));
+    return reg !== null && reg.hostJsExists === true && ownedInstall(reg.serverDir, { env, home }).kind !== "owned";
   } catch {
     return false;
   }
@@ -159,7 +152,7 @@ export async function runSetup({
 
   // Read before this run claims the helper: a registration for another server folder means an
   // AutoDOM extension may already be installed.
-  const registeredBefore = registeredElsewhere(env, app);
+  const registeredBefore = registeredElsewhere(env, home);
   // Installing claims the helper, even from another checkout that registered it.
   try {
     const n = installNativeHost({ serverDir: join(app, "server"), env }).registered.length;
