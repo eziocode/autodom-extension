@@ -56,7 +56,7 @@ the server to hold. All state is local `chrome.storage`; there is no server enfo
 
 - **Hits:** new tool → add to `SAFE_READ` / `DEBUG_READ` / `DESTRUCTIVE` sets and to server
   `TOOL_TIERS`. Rule schema → `approval_rules` MCP tool, chat `/rules`, popup.
-  `approvalRequired` result shape → `server/index.js:5340-5350`. Batch handling →
+  `approvalRequired` result shape → `server/index.js:5533-5543`. Batch handling →
   `_batchStepPolicyCheck`, `extension/background/service-worker.js:13609`.
   Tests: `tests/action-gate.test.mjs`, `tests/approvals-audit.test.mjs`,
   `tests/sw-permission-gating.test.mjs`.

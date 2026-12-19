@@ -26,11 +26,11 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
 
 ## Steps
 
-1. `bootstrapBridge` (`server/index.js:2912`) → `establishBridgeRole` (`:2799`):
+1. `bootstrapBridge` (`server/index.js:3027`) → `establishBridgeRole` (`:2837`):
    `tryAcquireBridge` → `ensureBroker` (`server/broker-spawn.js:97`) → worker connects with
-   `ensureProxyClientConnected` (`server/index.js:2965`) using the lockfile token.
+   `ensureProxyClientConnected` (`server/index.js:3080`) using the lockfile token.
 2. Port owner listens: `bindWebSocketServer` with `verifyClient` origin-or-token
-   (`server/index.js:2644-2659`); `wss.on("connection")` (`:3141`).
+   (`server/index.js:2674-2697`); `wss.on("connection")` (`:3266`).
 3. Extension: the run flag is always on (`shouldRunMcp` / `autoConnectEnabled` start true; startup
    restore calls `_setShouldRunMcp(true)` whatever `autoConnect` holds,
    `extension/background/service-worker.js:13965`); `SET_AUTO_CONNECT` / `STOP_MCP` answer
@@ -44,7 +44,7 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
    timer: every 20 s, 10 s pong timeout (`:5407-5409`). Later: `BROWSER_WINDOWS` on a window
    count change, `SESSION_RELEASED` from `AutoDOMTabGroup.onRelease`, `BROWSER_USE` on the
    popup's `USE_THIS_BROWSER` (link-status block, `:155`).
-4. Broker: `_handleKeepaliveOrPong` (`server/index.js:4406`) → on the first `KEEPALIVE`,
+4. Broker: `_handleKeepaliveOrPong` (`server/index.js:4541`) → on the first `KEEPALIVE`,
    `_linkExtensionSocket` (`:4287`): no refusal; id = `instanceId` or `"legacy"`; marks the socket,
    stores it in `extensionSockets` (a relink with the same id replaces and terminates the older
    socket), `browsers.link(id, { label: browser?.name, hasWindow })`, sends `SERVER_INFO`
@@ -96,4 +96,4 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
 ## See
 
 - Objects: [bridge-roles](../objects/bridge/bridge-roles.md), [ws-auth](../objects/permissions/ws-auth.md), [active-browser](../objects/bridge/active-browser.md)
-- Source: `server/index.js:2912`
+- Source: `server/index.js:3027`

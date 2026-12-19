@@ -29,9 +29,9 @@ included) with exactly the params the user saw, never the retried request's.
   `server/index.js:813-846`.
 - Made by: confirm mode (`AUTODOM_CONFIRM_MODE=true` / `--confirm-mode`, destructive only,
   `server/index.js:715`, `:5643`, proxied `:5429`) and by an extension `approvalRequired`
-  result (`server/index.js:5340-5350`); also Code Mode page-eval and saved-script paths
+  result (`server/index.js:5533-5543`); also Code Mode page-eval and saved-script paths
   (`:9972`, `:10326`).
-- Released by `confirm_action` (`server/index.js:10505`), `cancel_action` (`:10555`), or
+- Released by `confirm_action` (`server/index.js:10704`), `cancel_action` (`:10555`), or
   inline elicitation: `_askForApproval` (`:9081`) → `_resumeApprovedTool` (`:9104`) →
   `_runApprovedCall` under `confirmedToolContext` (`:9137-9143`).
 - A paused `run_code` script resumes or gets `ApprovalDenied` instead (`codeMode.isSuspended`).

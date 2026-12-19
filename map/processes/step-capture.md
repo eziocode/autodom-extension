@@ -28,9 +28,9 @@ failed calls so numbering matches what really happened.
    (`extension/background/service-worker.js:7736`, `:7846`).
 2. `_stepAfter` skips `confirmRequired`, cancelled, dialog-open results (`:7858-7860`), numbers
    the step, starts capture; rules in `extension/background/step-trail.js`.
-3. `STEP_FRAME` → `_handleStepFrame` (`server/index.js:5174`) → `createStepTrail` store
+3. `STEP_FRAME` → `_handleStepFrame` (`server/index.js:5365`) → `createStepTrail` store
    (`server/step-trail.js:100`).
-4. Read via `step_trail` (`server/index.js:12435`); removed on `finish_session` / client gone /
+4. Read via `step_trail` (`server/index.js:12634`); removed on `finish_session` / client gone /
    exit / idle TTL.
 
 ## If you change this

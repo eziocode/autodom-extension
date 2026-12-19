@@ -36,7 +36,7 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
    and `_startBridgeSelfUpdate` sends every `SELF_UPDATE` (popup button, server sync) with
    `scope: "server"`, so the bridge never replaces an `extension/` folder the browser does not
    load. `owned` and `unknown` (a clone, a bundle, an older bridge) behave as before.
-4. Server: `SELF_UPDATE` → `_handleSelfUpdate` (`server/index.js:4744`) →
+4. Server: `SELF_UPDATE` → `_handleSelfUpdate` (`server/index.js:4879`) →
    `_runSelfUpdateInBackground` (`:4768`) using `server/update-utils.js`
    (`validateUpdateMetadata`, `downloadVerifiedArchive`, `atomicReplaceDirectories`). When
    `extension/` was swapped in an owned install, `_reensureInstallMarker` (`:1495`) writes
@@ -53,7 +53,7 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
    process that runs the owned server (the launcher's child, the broker from `spawnBrokerProcess`,
    the helper's `startBridgeOnly`, `server/cli.js`) works in `<app>`, not `<app>/server`
    (`server/test/test-npm-launcher.cjs` check 3b).
-5. New server code on disk → `maybeRestartForUpdate` (`server/index.js:2193`) → relay restart.
+5. New server code on disk → `maybeRestartForUpdate` (`server/index.js:2223`) → relay restart.
 6. Manual unpacked path: `update.sh` → `scripts/update-unpacked.mjs`.
 
 ## If you change this

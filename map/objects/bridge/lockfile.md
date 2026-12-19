@@ -25,7 +25,7 @@ only the same OS user can read the token. Written to a temp file and renamed, be
   `server/broker-spawn.js:22`, and `bridgeLockPath`, `server/bridge-client.js:10` (read by
   `readBridgeLock`, `:15`, for the native host and `autodom setup`).
 - Fields `pid`, `port`, `httpPort?`, `mcpHttpPort?`, `serverPath`, `startedAt`, `token`:
-  `writeLockFile`, `server/index.js:1711-1745`; `readLockFile`, `:1699`.
+  `writeLockFile`, `server/index.js:1738-1772`; `readLockFile`, `:1699`.
 - Removed only by its owner (`pid` + `serverPath` match): `:1746-1761`.
 - Primary re-asserts it every 5 s (30 s when idle) if missing or owned by someone else, because
   peers delete locks with dead pids and can race a fresh primary: `:1547-1566`.
@@ -44,7 +44,7 @@ only the same OS user can read the token. Written to a temp file and renamed, be
 ## If you change this
 
 - **Hits:** file name or fields → `broker-spawn.js`, `bridge-client.js` (native host, setup), proxy token lookup
-  (`server/index.js:2937-2953`), stale-lock cleanup (`decideReap`, `server/index.js:4678`); mode 0600 is a security property
+  (`server/index.js:3052-3068`), stale-lock cleanup (`decideReap`, `server/index.js:4813`); mode 0600 is a security property
   (`SECURITY.md`).
 - **Does not hit:** extension (it never reads the lockfile; it probes ports 9876–9880).
 
@@ -57,4 +57,4 @@ only the same OS user can read the token. Written to a temp file and renamed, be
 
 ## See
 
-- Source: `server/index.js:1711`
+- Source: `server/index.js:1738`

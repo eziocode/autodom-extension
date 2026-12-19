@@ -83,7 +83,13 @@ export async function retireBridge(port, timeoutMs = 1500) {
         const msg = JSON.parse(data.toString("utf8"));
         if (msg?.type !== "BRIDGE_RETIRE_RESULT") return;
         if (msg.ok !== true) return finish({ ok: false, error: msg.error || "refused" });
-        finish({ ok: true, pid: msg.pid, proxyPeers: msg.proxyPeers, pendingCalls: msg.pendingCalls });
+        finish({
+          ok: true,
+          pid: msg.pid,
+          proxyPeers: msg.proxyPeers,
+          pendingCalls: msg.pendingCalls,
+          localRuns: msg.localRuns,
+        });
       } catch {}
     });
     ws.on("error", () => finish({ ok: false, error: "unreachable" }));

@@ -1,15 +1,21 @@
 // An old bridge steps down when asked (BRIDGE_RETIRE, used by `autodom setup`
 // to move people off a clone's broker that still owns the port).
 //
-//   1. A worker starts the broker; a fake browser links (extension origin).
-//   2. retireBridge(19925) while the worker is attached → ok, with the counts
-//      that keep it up; the broker is still alive 3 s later.
-//   3. The worker exits → the broker exits within 5 s; the fake browser's
-//      socket closes with 1000 (normal); the lock file is gone.
-//   4. On a fresh broker, BRIDGE_RETIRE from an extension-origin socket and
-//      from a token socket that linked as a browser is refused (ok: false);
-//      the broker does not retire (still alive once its worker has gone).
-//   5. retireBridge stops that broker too (it is idle).
+//   1. Worker A starts the broker; a fake browser links (extension origin).
+//   2. retireBridge(19925) while A is attached → ok, with the counts that
+//      keep it up; the broker is still alive 3 s later.
+//   2b. The retiring broker refuses a new worker: a raw PROXY_HELLO gets
+//      PROXY_REFUSED and close 1013; workers B and C are refused and never
+//      join proxyPeers. C (AUTODOM_RETIRE_WAIT_MS=1000) gives up and its tool
+//      call answers that an older AutoDOM is still in use.
+//   3. A exits → the broker exits within 5 s; the browser socket closes 1000.
+//      B, still waiting, re-elects and ends up attached to a fresh broker.
+//   4. On that broker, BRIDGE_RETIRE from an extension-origin socket and from
+//      a token socket that linked as a browser is refused (ok: false); the
+//      broker does not retire (still alive once B has gone).
+//   5. A browser-started run (RUN_SCRIPT) is going when retireBridge is
+//      called on the now idle broker: it stays up until the run has answered,
+//      then exits, closing the browser socket with 1000.
 //
 // Port 19925 only, with a throwaway HOME, AUTODOM_HOME and TMPDIR (the lock
 // file lives in TMPDIR), so the developer's own bridge is never touched.
@@ -33,6 +39,7 @@ const PORT = 19925;
 const LOCK = path.join(TMP, `autodom-bridge-${PORT}.json`);
 const SERVER_CWD = path.resolve(__dirname, "..");
 const EXT_ORIGIN = "chrome-extension://kpjdffgogiajnkajnjneiboaincnaokf";
+const REFUSED_LOG = "Refused by a retiring AutoDOM bridge";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const alive = (pid) => {
   try {
@@ -52,23 +59,57 @@ const ENV = {
   AUTODOM_AUTO_RESTART: "0",
 };
 delete ENV.AUTODOM_BROKER;
+delete ENV.AUTODOM_RETIRE_WAIT_MS;
 
 const workers = [];
 const brokerPids = new Set();
 const sockets = [];
 
-function spawnWorker(name) {
+function spawnWorker(name, extraEnv = {}) {
   const p = cp.spawn("node", ["index.js", "--port", String(PORT)], {
     cwd: SERVER_CWD,
     stdio: ["pipe", "pipe", "pipe"],
-    env: ENV,
+    env: { ...ENV, ...extraEnv },
   });
-  const w = { name, proc: p, err: "", exited: false };
-  p.stdout.on("data", () => {});
+  const w = { name, proc: p, buf: "", err: "", exited: false };
+  p.stdout.on("data", (d) => (w.buf += d.toString()));
   p.stderr.on("data", (d) => (w.err += d.toString()));
   p.on("exit", () => (w.exited = true));
   workers.push(w);
   return w;
+}
+
+let rpcId = 100;
+async function call(w, tool = "list_tabs", timeoutMs = 25000) {
+  const id = ++rpcId;
+  w.proc.stdin.write(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      method: "tools/call",
+      params: {
+        name: tool,
+        arguments: {},
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientInfo": { name: w.name, version: "1" },
+          "io.modelcontextprotocol/clientCapabilities": {},
+        },
+      },
+    }) + "\n",
+  );
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    for (const line of w.buf.split("\n")) {
+      if (!line.includes(`"id":${id}`)) continue;
+      try {
+        const msg = JSON.parse(line);
+        if (msg.id === id) return msg;
+      } catch (_) {}
+    }
+    await sleep(50);
+  }
+  throw new Error(`${w.name}: no response to ${tool} (id ${id})`);
 }
 
 function readLock() {
@@ -79,20 +120,28 @@ function readLock() {
   }
 }
 
-// A browser socket: by extension origin, or by token (as other tests do).
-function fakeBrowser({ token, origin, instanceId }) {
+// A socket to the bridge: by extension origin or by token. With instanceId it
+// links as a browser (KEEPALIVE) and answers every TOOL_CALL.
+function connect({ token, origin, instanceId }) {
   const url = token ? `ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(token)}` : `ws://127.0.0.1:${PORT}/`;
   const ws = new WebSocket(url, origin ? { origin } : {});
-  const b = { ws, seen: [], closeCode: null };
+  const b = { ws, seen: [], closeCode: null, closedAt: 0 };
   sockets.push(ws);
   ws.on("message", (data) => {
     try {
       const raw = data.toString();
       const m = raw.charCodeAt(0) === 91 ? JSON.parse(raw)[0] : JSON.parse(raw);
-      if (m) b.seen.push(m);
+      if (!m) return;
+      b.seen.push(m);
+      if (instanceId && m.type === "TOOL_CALL") {
+        ws.send(JSON.stringify({ type: "TOOL_RESULT", id: m.id, result: { ok: true } }));
+      }
     } catch (_) {}
   });
-  ws.on("close", (code) => (b.closeCode = code));
+  ws.on("close", (code) => {
+    b.closeCode = code;
+    b.closedAt = Date.now();
+  });
   return new Promise((resolve, reject) => {
     ws.on("open", () => {
       if (instanceId) ws.send(JSON.stringify({ type: "KEEPALIVE", instanceId }));
@@ -139,85 +188,123 @@ async function waitFor(pred, ms, what) {
   throw new Error(`timed out waiting for ${what}`);
 }
 
-// Start a worker and wait until its broker owns the port and the worker is attached.
-async function startBroker(bc, name) {
-  const w = spawnWorker(name);
-  await waitFor(() => !!readLock()?.token, 15000, "broker lock file");
-  const lock = readLock();
-  brokerPids.add(lock.pid);
-  if (lock.pid === w.proc.pid) throw new Error("the stdio worker owns the port, not a broker");
-  await waitFor(async () => {
-    const s = await bc.queryBridgeStatus(PORT, lock.token);
-    return s && s.bridgeOnly === true && s.proxies.length >= 1;
-  }, 15000, "worker attached to the broker");
-  return { w, lock };
-}
-
 async function main() {
   const bc = await import(pathToFileURL(path.join(SERVER_CWD, "bridge-client.js")).href);
+  const status = (token) => bc.queryBridgeStatus(PORT, token);
   const stale = readLock();
   if (stale && alive(stale.pid)) return fail(`a bridge already serves port ${PORT}; stop it first`);
   fs.rmSync(LOCK, { force: true });
 
-  // 1 ── a worker starts the broker; a browser links by extension origin
-  const { w: w1, lock: lock1 } = await startBroker(bc, "ide-1");
-  const browser = await fakeBrowser({ origin: EXT_ORIGIN, instanceId: "browser-A" });
+  // 1 ── worker A starts the broker; a browser links by extension origin
+  const a = spawnWorker("ide-a");
+  await waitFor(() => !!readLock()?.token, 15000, "broker lock file");
+  const lock1 = readLock();
+  brokerPids.add(lock1.pid);
+  if (lock1.pid === a.proc.pid) return fail("the stdio worker owns the port, not a broker");
+  await waitFor(async () => (await status(lock1.token))?.proxies?.length >= 1, 15000, "worker A attached");
+  const browser = await connect({ origin: EXT_ORIGIN, instanceId: "browser-A" });
   await waitFor(() => browser.seen.some((m) => m.type === "SERVER_INFO"), 5000, "browser link (SERVER_INFO)");
-  ok(`broker pid ${lock1.pid} up, worker attached, browser linked`);
+  ok(`broker pid ${lock1.pid} up, worker A attached, browser linked`);
 
-  // 2 ── retire while a worker is attached: accepted, but the broker stays up
+  // 2 ── retire while A is attached: accepted, but the broker stays up
   if (typeof bc.retireBridge !== "function") return fail("bridge-client.js exports no retireBridge");
   const r1 = await bc.retireBridge(PORT);
   if (!r1 || r1.ok !== true) return fail(`retireBridge while busy: ${JSON.stringify(r1)}`);
   if (r1.pid !== lock1.pid) return fail(`retire answered by pid ${r1.pid}, broker is ${lock1.pid}`);
   if (!(r1.proxyPeers >= 1)) return fail(`busy retire reply should carry the worker count: ${JSON.stringify(r1)}`);
-  await sleep(3000);
-  if (!alive(lock1.pid)) return fail("broker exited while a worker was still attached");
-  if (browser.ws.readyState !== WebSocket.OPEN) return fail("browser socket closed while the broker was busy");
-  ok(`retire accepted while busy (${JSON.stringify(r1)}); broker still alive 3 s later`);
+  const retiredAt = Date.now();
+  ok(`retire accepted while busy (${JSON.stringify(r1)})`);
 
-  // 3 ── the worker exits → the broker exits, closing the browser socket with 1000
-  w1.proc.kill("SIGKILL");
+  // 2b ── the retiring broker refuses new workers
+  const raw = await connect({ token: lock1.token });
+  raw.ws.send(JSON.stringify({ type: "PROXY_HELLO", pid: process.pid, clientId: "raw" }));
+  await waitFor(() => raw.closeCode != null, 3000, "refused hello socket close");
+  const refused = raw.seen.find((m) => m.type === "PROXY_REFUSED");
+  if (!refused || refused.reason !== "retiring") return fail(`expected PROXY_REFUSED retiring, got ${JSON.stringify(raw.seen)}`);
+  if (raw.closeCode !== 1013) return fail(`refused hello closed with ${raw.closeCode}, expected 1013`);
+  const b = spawnWorker("ide-b");
+  const c = spawnWorker("ide-c", { AUTODOM_RETIRE_WAIT_MS: "1000" });
+  await waitFor(() => b.err.includes(REFUSED_LOG) && c.err.includes(REFUSED_LOG), 15000, "workers B and C refused");
+  const s1 = await status(lock1.token);
+  const peerPids = (s1?.proxies || []).map((p) => p.pid);
+  if (peerPids.length !== 1 || peerPids[0] !== a.proc.pid) return fail(`proxyPeers should be A only, got ${peerPids}`);
+  ok("PROXY_REFUSED + 1013 for a new hello; workers B and C refused, proxyPeers is A only");
+
+  await sleep(2000); // C: 1 s wait + one poll, then degraded
+  const rc = await call(c);
+  const rcText = JSON.stringify(rc.result ?? rc.error ?? rc);
+  if (!/older AutoDOM/.test(rcText) || !/restart your other AI tools/.test(rcText)) {
+    return fail(`C's tool call should name the older AutoDOM, got ${rcText}`);
+  }
+  c.proc.kill("SIGKILL");
+  ok("worker C gave up after its wait; its tool call says an older AutoDOM is still in use");
+
+  await sleep(Math.max(0, 3000 - (Date.now() - retiredAt)));
+  if (!alive(lock1.pid)) return fail("broker exited while worker A was still attached");
+  if (browser.ws.readyState !== WebSocket.OPEN) return fail("browser socket closed while the broker was busy");
+  ok("retiring broker still alive ≥ 3 s after retire while A is attached");
+
+  // 3 ── A exits → the old broker exits (browser closed 1000); B re-elects
+  a.proc.kill("SIGKILL");
   await waitFor(() => !alive(lock1.pid), 5000, "retiring broker to exit once idle");
   await waitFor(() => browser.closeCode != null, 2000, "browser socket close");
   if (browser.closeCode !== 1000) return fail(`browser socket closed with ${browser.closeCode}, expected 1000`);
   if (browser.seen.some((m) => m.type === "SESSION_TIMEOUT")) return fail("browser was sent SESSION_TIMEOUT");
-  await waitFor(() => !fs.existsSync(LOCK), 2000, "lock file removal");
-  ok("worker gone → broker exited within 5 s; browser closed 1000; lock file removed");
+  ok("A gone → old broker exited within 5 s; browser closed 1000, no SESSION_TIMEOUT");
 
-  // 4 ── a fresh broker refuses BRIDGE_RETIRE from browser sockets
-  const { w: w2, lock: lock2 } = await startBroker(bc, "ide-2");
-  if (lock2.pid === lock1.pid) return fail("no fresh broker");
-  const byOrigin = await fakeBrowser({ origin: EXT_ORIGIN });
-  const linked = await fakeBrowser({ token: lock2.token, instanceId: "browser-B" });
+  let lock2 = null;
+  await waitFor(async () => {
+    const l = readLock();
+    if (!l?.token || l.pid === lock1.pid) return false;
+    const s = await status(l.token);
+    if (!s || s.pid === lock1.pid || !s.proxies.some((p) => p.pid === b.proc.pid)) return false;
+    lock2 = l;
+    return true;
+  }, 15000, "worker B attached to a fresh broker");
+  brokerPids.add(lock2.pid);
+  ok(`waiting worker B re-elected: attached to fresh broker pid ${lock2.pid}`);
+
+  // 4 ── the fresh broker refuses BRIDGE_RETIRE from browser sockets
+  const byOrigin = await connect({ origin: EXT_ORIGIN });
+  const linked = await connect({ token: lock2.token, instanceId: "browser-B" });
   await waitFor(() => linked.seen.some((m) => m.type === "SERVER_INFO"), 5000, "token browser link");
   byOrigin.ws.send(JSON.stringify({ type: "BRIDGE_RETIRE", id: "o" }));
   linked.ws.send(JSON.stringify({ type: "BRIDGE_RETIRE", id: "l" }));
   await sleep(1000);
-  for (const [label, b] of [["extension-origin socket", byOrigin], ["linked token socket", linked]]) {
-    const res = b.seen.filter((m) => m.type === "BRIDGE_RETIRE_RESULT");
+  for (const [label, s] of [["extension-origin socket", byOrigin], ["linked token socket", linked]]) {
+    const res = s.seen.filter((m) => m.type === "BRIDGE_RETIRE_RESULT");
     if (res.some((m) => m.ok !== false)) return fail(`${label} was allowed to retire: ${JSON.stringify(res)}`);
     if (!res.length) return fail(`${label} got no refusal reply`);
   }
-  w2.proc.kill("SIGKILL");
-  await waitFor(async () => {
-    const s = await bc.queryBridgeStatus(PORT, lock2.token);
-    return s && s.proxies.length === 0;
-  }, 5000, "worker detach from the fresh broker");
+  b.proc.kill("SIGKILL");
+  await waitFor(async () => (await status(lock2.token))?.proxies?.length === 0, 5000, "worker B detach");
   await sleep(2000);
   if (!alive(lock2.pid)) return fail("broker exited after a refused BRIDGE_RETIRE");
+  byOrigin.ws.close();
   ok("extension-origin and linked token sockets refused; broker stays up with no worker");
 
-  // 5 ── retiring an idle broker stops it at once
-  byOrigin.ws.close();
+  // 5 ── a browser-started run holds the retire until it has answered
+  fs.mkdirSync(path.join(AUTODOM_HOME, "scripts"), { recursive: true });
+  fs.writeFileSync(
+    path.join(AUTODOM_HOME, "scripts", "slow.json"),
+    JSON.stringify({ id: "slow", name: "Slow", code: "await sleep(2500); return 1;", allow: "read", timeoutMs: 20000 }),
+  );
+  linked.ws.send(JSON.stringify({ type: "RUN_SCRIPT", id: "run1", scriptId: "slow", keepTab: true, trigger: "schedule" }));
+  await sleep(400);
   const r2 = await bc.retireBridge(PORT);
-  if (!r2 || r2.ok !== true) return fail(`retireBridge while idle: ${JSON.stringify(r2)}`);
-  await waitFor(() => !alive(lock2.pid), 5000, "idle broker to exit on retire");
+  if (!r2 || r2.ok !== true) return fail(`retireBridge during a run: ${JSON.stringify(r2)}`);
+  if (!(r2.localRuns >= 1)) return fail(`retire reply should count the browser's run: ${JSON.stringify(r2)}`);
+  await sleep(1200);
+  if (!alive(lock2.pid)) return fail("broker exited while a browser-started run was going");
+  await waitFor(() => linked.seen.some((m) => m.type === "RUN_SCRIPT_RESULT"), 10000, "RUN_SCRIPT_RESULT");
+  const result = linked.seen.find((m) => m.type === "RUN_SCRIPT_RESULT");
+  await waitFor(() => !alive(lock2.pid), 5000, "broker to exit once the run answered");
   await waitFor(() => linked.closeCode != null, 2000, "linked browser close");
   if (linked.closeCode !== 1000) return fail(`linked browser closed with ${linked.closeCode}, expected 1000`);
+  await waitFor(() => !fs.existsSync(LOCK), 2000, "lock file removal");
   const r3 = await bc.retireBridge(PORT);
   if (r3.ok !== false) return fail(`retireBridge with no bridge should be ok:false, got ${JSON.stringify(r3)}`);
-  ok("idle broker retired at once; no bridge → ok:false");
+  ok(`run held the retire (${JSON.stringify(r2)}); result ${JSON.stringify(result.result?.status ?? result.result)} came first, then exit, close 1000, lock removed`);
 
   console.log("PASS — bridge retire");
   cleanup();
@@ -225,4 +312,4 @@ async function main() {
 }
 
 main().catch((e) => fail(e.stack || e.message));
-setTimeout(() => fail("overall timeout"), 90000).unref();
+setTimeout(() => fail("overall timeout"), 120000).unref();

@@ -29,7 +29,7 @@ bridge restarts. Writes are temp-then-rename, mode 0600.
 - Runs: `CODE_RUNS_KEEP = 50` (`:116`), `saveCodeRun` (`:126`), replay files
   `saveCodeRunReplay` / `readCodeRunReplay` / `deleteCodeRunReplay` (`:141-160`),
   `listCodeRuns` (`:194`), `pruneCodeRuns` (`:210`).
-- Tools: `script_save` (`server/index.js:10284`), `script_list` (`:10358`), `run_list` (`:12200`).
+- Tools: `script_save` (`server/index.js:10483`), `script_list` (`:10358`), `run_list` (`:12200`).
 
 ## Connected to
 

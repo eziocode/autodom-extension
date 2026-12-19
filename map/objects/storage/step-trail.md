@@ -30,7 +30,7 @@ validated client ids, image magic check, size cap, ring of frames, deleted when 
 - Deleted on `finish_session`, client gone, process exit, idle TTL, "Clear temp" (`:12-13`).
 - Extension: `shouldCapture` and label rules in `extension/background/step-trail.js`; capture in
   `_withStepCapture` (`extension/background/service-worker.js:7846`), applied at `:7736`.
-- Server: `STEP_FRAME` handler (`server/index.js:5189`); tool `step_trail` (`:12435`).
+- Server: `STEP_FRAME` handler (`server/index.js:5380`); tool `step_trail` (`:12435`).
 - Flags `stepCapture` owned / all / off, width 480, quality 40, max 200
   (`extension/background/feature-flags.js:48-51`).
 

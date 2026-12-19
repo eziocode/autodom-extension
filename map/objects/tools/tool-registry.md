@@ -25,11 +25,11 @@ lean by default and planned per client when the whole list is asked for.
 
 ## Shape
 
-- `toolDefinitions` + shim `server.addTool`: `server/index.js:8655-8666`; 135 `server.addTool(`
+- `toolDefinitions` + shim `server.addTool`: `server/index.js:8854-8865`; 135 `server.addTool(`
   sites.
 - `createAutoDomMcpServer`: per tool `registerTool` with lenient input schema; handler runs in
   `mcpRequestContext`, resumes approvals, calls `execute`, then `finalizeResult` (ATK) and
-  `normalizeMcpToolResult`: `server/index.js:8936-8987`.
+  `normalizeMcpToolResult`: `server/index.js:9135-9186`.
 - `tools/list` overridden to `toolListFor(clientInfo)` after registration: `:9033-9035`.
 - Listing: `listingFor` / `toolListFor` (`:8873-8907`); `_listedToolDefinitions` hides Playwright
   aliases unless `AUTODOM_PLAYWRIGHT_COMPAT=1` and applies `AUTODOM_CODE_MODE` (`:8819-8827`).
@@ -39,12 +39,12 @@ lean by default and planned per client when the whole list is asked for.
   every client. `AUTODOM_TOOLS=full` lists everything, cut per client as before. Env, in order of
   precedence: `AUTODOM_LISTING_BUDGET`, `AUTODOM_CLIENT_PROFILE=off`, `AUTODOM_TOOLS`,
   the client's own budget; `AUTODOM_CLIENT` names the client.
-- `use_tool` (`server/index.js:10432`): lists, describes and calls any tool the list leaves out,
+- `use_tool` (`server/index.js:10631`): lists, describes and calls any tool the list leaves out,
   through that tool's own `execute` in the same request context, so holds and audit name the
   inner tool. `normalizeMcpToolResult` sets `isError` on a failed result.
-- Server instructions text sent at `initialize`: `_serverInstructions`, `server/index.js:8829`.
+- Server instructions text sent at `initialize`: `_serverInstructions`, `server/index.js:9028`.
 - Agent guide: topics in `server/guide.js`, served as resources `autodom://guide[/<topic>]`
-  (`server/index.js:8990`), the `autodom_task` prompt (`:8998`) and `code_api {guide}` (`:10386`).
+  (`server/index.js:9189`), the `autodom_task` prompt (`:8998`) and `code_api {guide}` (`:10386`).
   `skills/autodom/SKILL.md` is generated from it by `scripts/build-skill.mjs`;
   `tests/guide.test.mjs` fails when the file is stale or a topic names a tool that does not exist.
 
@@ -95,4 +95,4 @@ lean by default and planned per client when the whole list is asked for.
 
 ## See
 
-- Source: `server/index.js:8936`
+- Source: `server/index.js:9135`

@@ -22,7 +22,7 @@ as destructive and goes through the normal gates. Listing has a timeout so a pag
 
 ## Shape
 
-- Server tools: `server/index.js:12469`, `:12476`; both forward via `callExtensionTool`.
+- Server tools: `server/index.js:12668`, `:12476`; both forward via `callExtensionTool`.
 - SW handlers: `toolWebMcpListTools` (5 s timeout, `extension/background/service-worker.js:9380`),
   `toolWebMcpCallTool` (`:9398`); page functions `_pageWebMcpList` (`:9324`),
   `_pageWebMcpCall` (`:9348`); registered at `:7068`.

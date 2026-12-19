@@ -42,7 +42,7 @@ can be read, diffed or deleted by hand.
   (`extension/background/service-worker.js:13540`, `:13662`); the server strips the marker, learns
   nothing and forgets which site the client was on.
 - `AUTODOM_SITE_MEMORY=off` (`siteMemoryEnabled`, `server/site-memory.js:34`) turns it all off.
-- Tool `site_notes`: `server/index.js:10478`; not in the lean list, reached through `use_tool`.
+- Tool `site_notes`: `server/index.js:10677`; not in the lean list, reached through `use_tool`.
 
 ## Connected to
 

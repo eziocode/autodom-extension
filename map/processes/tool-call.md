@@ -27,11 +27,11 @@ adds one relay hop so no client owns the port.
 ## Steps
 
 1. SDK handler: preprocess args, resume approvals, call `execute`
-   (`server/index.js:8966-8982`).
-2. `execute` → `callExtensionTool(tool, params)` (`server/index.js:5293`); tier, domain guard,
+   (`server/index.js:9165-9181`).
+2. `execute` → `callExtensionTool(tool, params)` (`server/index.js:5486`); tier, domain guard,
    confirm mode.
 3. Worker (proxy role): sends `INTERNAL_PROXY_CALL` with its client id to the broker
-   (`server/index.js:5514`); a worker owns no browser socket and binds nothing.
+   (`server/index.js:5713`); a worker owns no browser socket and binds nothing.
    Owner of the port binds the frame's client id, `browsers.bind(clientId)` (`:5545`), and sends
    `TOOL_CALL` to that browser only, `sendToExtension(instanceId, …)` (`:5688`). The client keeps
    its browser until `SESSION_RELEASED` (`_handleSessionReleased`, `:5094`), `CLIENT_GONE`
@@ -50,20 +50,20 @@ adds one relay hop so no client owns the port.
    `_runBridgeToolCall` (`:4673`, per-tab lanes) → `_runBridgeTool` (`:4767`) →
    `handleToolCallWithRecording` (`:13631`, `_bridgePolicyCheck`) → `handleToolCall` (`:7482`,
    rate limit) → `TOOL_HANDLERS.get(tool)` (`:7558`) → `executeInTab` (`:8579`).
-   An action tool called with `snapshot` (`_actionWithSnapshot`, `server/index.js:8715`) sends
+   An action tool called with `snapshot` (`_actionWithSnapshot`, `server/index.js:8914`) sends
    `snapshotAfter: true`; the extension returns the snapshot on the same result
    (`__snapshot`, removed before the client sees it). An extension that does not return one is
    asked with a second `take_snapshot` call. Diff baselines are kept per tab and URL
    (`_snapshotView`, `:8705`).
 6. Extension replies `TOOL_RESULT` (`extension/background/service-worker.js:4738`).
-7. Broker: `_handleToolResult` (`server/index.js:4273`) resolves the pending call only when the
+7. Broker: `_handleToolResult` (`server/index.js:4408`) resolves the pending call only when the
    result arrived on the socket stored for that call's `instanceId` (another browser's
    `TOOL_RESULT` for the same id is ignored); for a proxied call `sendResult` forwards
    `TOOL_RESULT` to the worker.
 8. Worker: `wrappedResolve` turns `approvalRequired` into a hold and audits
-   (`server/index.js:5340-5351`); SDK wrapper applies `finalizeResult` (ATK) (`:8983`).
+   (`server/index.js:5533-5544`); SDK wrapper applies `finalizeResult` (ATK) (`:8983`).
 
-A tool that is not in the client's list is reached with `use_tool` (`server/index.js:10432`): it runs
+A tool that is not in the client's list is reached with `use_tool` (`server/index.js:10631`): it runs
 the named tool's `execute` inside the same request context, with that tool's name, so steps 2-8
 (lenient arguments, tiers, holds, audit, ATK) apply to the inner tool unchanged. A failed result
 is marked `isError` by `normalizeMcpToolResult` (`:8732`).
@@ -86,4 +86,4 @@ is marked `isError` by `normalizeMcpToolResult` (`:8732`).
 ## See
 
 - Objects: [tool-registry](../objects/tools/tool-registry.md), [sw-tool-handlers](../objects/browser-runtime/sw-tool-handlers.md)
-- Source: `server/index.js:5293`
+- Source: `server/index.js:5486`
