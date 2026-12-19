@@ -13,7 +13,13 @@
  * word is one of "Ready", "In use", "Standby", "Set up AutoDOM", "Problem".
  * button is "active" (this browser is the active one), "use" (offer to make
  * it active) or null. setupHint is the "Set up AutoDOM" detail (the worker
- * picks it from the install kind); SETUP_HINT, the npm line, when not given.
+ * picks it from the install kind and platform); SETUP_HINT, the npm line,
+ * when not given.
+ *
+ *   AutoDOMLinkStatus.setupHintFor(platform) -> string
+ *
+ * The npm line for a platform: SETUP_HINT_WINDOWS on "win" (Windows
+ * PowerShell 5.1 rejects `&&`, so it names the two commands), else SETUP_HINT.
  */
 (function () {
   "use strict";
@@ -23,6 +29,11 @@
   // How long a first start may take before it counts as a problem.
   const START_GRACE_MS = 30000;
   const SETUP_HINT = "Run: npm install -g @aswincodes/autodom && autodom setup";
+  const SETUP_HINT_WINDOWS = "Run npm install -g @aswincodes/autodom, then autodom setup";
+
+  function setupHintFor(platform) {
+    return platform === "win" ? SETUP_HINT_WINDOWS : SETUP_HINT;
+  }
 
   function linkStatus(facts = {}) {
     const {
@@ -53,7 +64,14 @@
     return { word: "Problem", detail: "AutoDOM did not start. Open Bridge check.", button: null };
   }
 
-  const api = { linkStatus, LINK_BLIP_GRACE_MS, START_GRACE_MS, SETUP_HINT };
+  const api = {
+    linkStatus,
+    setupHintFor,
+    LINK_BLIP_GRACE_MS,
+    START_GRACE_MS,
+    SETUP_HINT,
+    SETUP_HINT_WINDOWS,
+  };
   if (typeof globalThis !== "undefined") globalThis.AutoDOMLinkStatus = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })();

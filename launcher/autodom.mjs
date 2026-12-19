@@ -172,7 +172,10 @@ function printHelp() {
       `autodom ${LAUNCHER_VERSION}: let AI agents drive your Chromium browser.`,
       "",
       "Install:",
-      "  npm install -g @aswincodes/autodom && autodom setup",
+      // Windows PowerShell 5.1 rejects `&&`: two commands there.
+      ...(process.platform === "win32"
+        ? ["  npm install -g @aswincodes/autodom", "  autodom setup"]
+        : ["  npm install -g @aswincodes/autodom && autodom setup"]),
       "",
       "Usage:",
       "  autodom setup       prepare the AutoDOM folder, register the helper, add the extension",

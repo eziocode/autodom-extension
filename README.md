@@ -73,8 +73,16 @@ itself in place (`AUTODOM_AUTO_RESTART=0` disables this).
 npm install -g @aswincodes/autodom && autodom setup
 ```
 
+Windows PowerShell 5.1 does not accept `&&`; run the two commands on separate lines:
+
+```powershell
+npm install -g @aswincodes/autodom
+autodom setup
+```
+
 Supported installs are `npm install -g @aswincodes/autodom` and `npx -y @aswincodes/autodom`; pnpm global installs are
-not supported yet (the first start fails with a clear error).
+not supported yet (the first start fails with a clear error). npm 11 may warn that it skipped the
+package's install scripts; that is harmless, because `autodom setup` does the same work.
 
 1. **Install** with the line above (Node.js 20.19+, 22.12+ or 23+).
 2. **Add the extension.** `autodom setup` opens the `extension` folder in your file manager with
@@ -96,7 +104,7 @@ not supported yet (the first start fails with a clear error).
    command = "autodom"
    ```
 
-   For Claude Code: `claude mcp add autodom -- autodom`.
+   For Claude Code: `claude mcp add --scope user autodom -- autodom` (every project; on Windows `-- cmd /c autodom`).
 
 The first run copies the server and the extension into `~/AutoDOM` (`%USERPROFILE%\AutoDOM` on
 Windows; `AUTODOM_APP_DIR` picks another folder: a full path, since `~` is not expanded, set in
@@ -133,6 +141,15 @@ Options: `--no-auto-update` (`-NoAutoUpdate` on PowerShell) skips the update
 channel; `--name autodom-edge --port 9877` registers a second instance for a
 second browser profile.
 
+Already running from a clone? AutoDOM now installs with npm and updates itself:
+`npm install -g @aswincodes/autodom && autodom setup` (in Windows PowerShell, run `npm install -g @aswincodes/autodom`
+and `autodom setup` as two commands). In a terminal, setup asks `[Y/n]` for each old IDE
+entry it finds, keeps a backup named `<file>.autodom-backup-<YYYYMMDD-HHMMSS>` before each
+rewrite, and asks the old bridge to stop once nothing is using it. Without a terminal it
+changes nothing and lists the entries. Your clone is left as it is. Details are in
+[INSTALL.md](INSTALL.md). The popup's **Config** tab shows snippets for Claude Code, Claude
+Desktop, Codex, Cursor, VS Code, JetBrains (Copilot and AI Assistant), Gemini CLI and Windsurf.
+
 ### Status words
 
 The extension links to the bridge by itself; there is nothing to click. The popup
@@ -143,7 +160,7 @@ shows one status word:
 | Ready | This browser is linked and is the active one |
 | In use | An agent is working in this browser right now |
 | Standby | Another linked browser is active; press **Use this browser** to switch |
-| Set up AutoDOM | The native helper is not installed; run the line the popup shows, `npm install -g @aswincodes/autodom && autodom setup` (from a clone: `setup.sh`, `setup.ps1` on Windows) |
+| Set up AutoDOM | The native helper is not installed; run the line the popup shows, `npm install -g @aswincodes/autodom && autodom setup` (on Windows it names the two commands `npm install -g @aswincodes/autodom`, then `autodom setup`; from a clone: `setup.sh`, `setup.ps1` on Windows) |
 | Problem | The link failed; the line under the word says why, and Bridge check can fix it |
 
 With two or more browsers linked, the popup lists them and which one is active. Tool

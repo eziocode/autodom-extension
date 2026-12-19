@@ -26,9 +26,9 @@ agents cannot.
 
 - Side panel: `extension/sidepanel/index.html:22-24` loads `bootstrap.js`,
   `common/webext-api.js`, `content/chat-panel.js`; toolbar icon opens it
-  (`setPanelBehavior`, `extension/background/service-worker.js:13876-13879`;
+  (`setPanelBehavior`, `extension/background/service-worker.js:13930-13933`;
   `side_panel` in manifest).
-- Overlay: injected by `ensureChatPanelInjected` (`:13710`); command `toggle-chat-panel`
+- Overlay: injected by `ensureChatPanelInjected` (`:13751`); command `toggle-chat-panel`
   Ctrl/Cmd+Shift+K (manifest `commands`).
 - Talks to SW; SW routes to the chat agent ([agent-tools](agent-tools.md)) or to the IDE agent
   over the bridge (`get_pending_chat_requests` / `respond_to_chat`).

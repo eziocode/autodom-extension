@@ -76,6 +76,16 @@ const DOM = {
   confirmSubmitToggle: $("#confirmSubmitToggle"),
   tabIsolationToggle: $("#tabIsolationToggle"),
   popupToast: $("#popupToast"),
+  noticeArea: $("#noticeArea"),
+  installLine: $("#installLine"),
+  installState: $("#installState"),
+  toolSelect: $("#toolSelect"),
+  toolWhere: $("#toolWhere"),
+  toolSnippet: $("#toolSnippet"),
+  toolSnippetLabel: $("#toolSnippetLabel"),
+  extensionDirPath: $("#extensionDirPath"),
+  moveDetails: $("#moveDetails"),
+  moveInstallLine: $("#moveInstallLine"),
 };
 
 let isConnected = false;
@@ -86,6 +96,16 @@ let linkStatus = {};
 // folder's setup script (GET_STATUS.setupIsScript), which is re-run rather than run.
 let setupCommand = "autodom setup";
 let setupIsScript = false;
+// Last good GET_STATUS / STATUS_UPDATE payload (null when none yet or the worker is
+// unreachable). The notice area is drawn from it by renderNotices().
+let latestStatus = null;
+// chrome.storage.local.noticeDismissals: { migrate?: {until}|{forever:true}, elsewhere?: {version} }
+let noticeDismissals = {};
+// Config tab: the tool picked in "Connect your tools", the stored bridge port, and the
+// last GET_INSTALL_INFO answer (null until the worker answers).
+let configTool = null;
+let configPort = 9876;
+let installInfo = null;
 let bridgeCheckVerdict = null; // last Bridge check verdict: ok | warn | fail
 let bridgeAutoCheck = null; // set by initBridgeCheck()
 
@@ -1193,7 +1213,8 @@ const _secretAreaName =
   // Load saved port, server path, and provider settings
   const stored = await readLocalStorage([
     "mcpPort",
-    "serverPath",
+    "noticeDismissals",
+    "configTool",
     AUTO_UPDATE_STORAGE_KEY,
     PERIODIC_UPDATE_CHECKS_STORAGE_KEY,
     "aiProviderSource",
@@ -1224,7 +1245,8 @@ const _secretAreaName =
     } catch (_) {}
   }
   const port = stored.mcpPort || 9876;
-  const serverPath = stored.serverPath || null;
+  configPort = Number(port) || 9876;
+  noticeDismissals = normalizeDismissals(stored.noticeDismissals);
   const autoUpdate = stored[AUTO_UPDATE_STORAGE_KEY] === true;
   const periodicUpdateChecks =
     stored[PERIODIC_UPDATE_CHECKS_STORAGE_KEY] !== false;
@@ -1347,8 +1369,8 @@ const _secretAreaName =
   // Init tabs
   initTabs();
 
-  // Generate config snippets with auto-detected path
-  generateConfigs(port, serverPath);
+  // Config tab: install line, tool picker, install state
+  initConfigTab(stored.configTool);
 
   // Update config when port changes
   DOM.portInput.addEventListener("change", async () => {
@@ -1358,8 +1380,8 @@ const _secretAreaName =
       return;
     }
     await chrome.storage.local.set({ mcpPort: port });
-    const s = await readLocalStorage(["serverPath"], "server path");
-    generateConfigs(port, s.serverPath || null);
+    configPort = port;
+    renderToolSnippet();
     refreshPortMismatchHint();
     addLog(`Connecting to ws://127.0.0.1:${port}...`, "info");
     const response = await sendRuntimeMessage({ type: "START_MCP", port });
@@ -1394,8 +1416,8 @@ const _secretAreaName =
       if (!Number.isFinite(detected) || detected <= 0) return;
       DOM.portInput.value = String(detected);
       await chrome.storage.local.set({ mcpPort: detected });
-      const s = await readLocalStorage(["serverPath"], "server path");
-      generateConfigs(detected, s.serverPath || null);
+      configPort = detected;
+      renderToolSnippet();
       addLog(`Switched to detected bridge port ${detected}.`, "info");
       try {
         await sendRuntimeMessage({ type: "START_MCP", port: detected });
@@ -1590,13 +1612,16 @@ const _secretAreaName =
     });
   }
 
-  // Listen for path/provider updates (both local and session areas)
+  // Listen for provider and Config tab updates (both local and session areas)
   chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (changes.serverPath) {
-      generateConfigs(
-        parseInt(DOM.portInput.value, 10) || 9876,
-        changes.serverPath.newValue,
-      );
+    if (areaName === "local" && changes.mcpPort) {
+      configPort = Number(changes.mcpPort.newValue) || 9876;
+      renderToolSnippet();
+    }
+
+    if (areaName === "local" && changes.noticeDismissals) {
+      noticeDismissals = normalizeDismissals(changes.noticeDismissals.newValue);
+      renderNotices();
     }
 
     if (areaName === "local" && (changes.mcpDetectedPort || changes.mcpPort)) {
@@ -2521,45 +2546,47 @@ function initTabs() {
     });
   });
 
-  // Copy buttons
-  $$(".copy-btn").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const targetId = btn.dataset.copy;
-      const el = $(`#${targetId}`);
-      if (el) {
-        const textDetail = el.textContent.trim();
-        let success = false;
-
-        try {
-          // Try modern API first
-          await navigator.clipboard.writeText(textDetail);
-          success = true;
-        } catch (err) {
-          // Fallback to legacy execCommand (reliable in extension popups)
-          try {
-            const textArea = document.createElement("textarea");
-            textArea.value = textDetail;
-            // Avoid scrolling to bottom
-            textArea.style.top = "0";
-            textArea.style.left = "0";
-            textArea.style.position = "fixed";
-            document.body.appendChild(textArea);
-            textArea.focus();
-            textArea.select();
-            success = document.execCommand("copy");
-            document.body.removeChild(textArea);
-          } catch (_) {}
-        }
-
-        if (success) {
-          btn.classList.add("copied");
-          setTimeout(() => btn.classList.remove("copied"), 1500);
-        } else {
-          addLog("Failed to copy text", "error");
-        }
-      }
+  // Copy buttons: data-copy names the element whose text is copied.
+  $$(".copy-btn[data-copy]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const el = document.getElementById(btn.dataset.copy);
+      if (el) copyText(el.textContent.trim(), btn);
     });
   });
+}
+
+// Copies text and flashes the button. Shared by the data-copy buttons and the
+// Copy buttons the notice area draws.
+async function copyText(text, btn) {
+  let success = false;
+
+  try {
+    // Try modern API first
+    await navigator.clipboard.writeText(text);
+    success = true;
+  } catch (err) {
+    // Fallback to legacy execCommand (reliable in extension popups)
+    try {
+      const textArea = document.createElement("textarea");
+      textArea.value = text;
+      // Avoid scrolling to bottom
+      textArea.style.top = "0";
+      textArea.style.left = "0";
+      textArea.style.position = "fixed";
+      document.body.appendChild(textArea);
+      textArea.focus();
+      textArea.select();
+      success = document.execCommand("copy");
+      document.body.removeChild(textArea);
+    } catch (_) {}
+  }
+
+  if (success) {
+    btn.classList.add("copied");
+    setTimeout(() => btn.classList.remove("copied"), 1500);
+  } else {
+    addLog("Failed to copy text", "error");
+  }
 }
 
 function activateTab(tabName) {
@@ -2616,37 +2643,253 @@ async function refreshPortMismatchHint() {
   }
 }
 
-// ─── Config Generation ───────────────────────────────────────
-function generateConfigs(port, detectedPath) {
-  const isDetected = !!detectedPath;
-  const serverPath = detectedPath || "autodom-extension/server/index.js";
+// ─── Notices ─────────────────────────────────────────────────
+// The notice area above every tab. Which notices exist, their words and their
+// buttons all come from AutoDOMNotices.notices(); this only draws them and
+// stores the person's dismissals (chrome.storage.local.noticeDismissals).
+const NOTICE_ACTION_LABELS = {
+  "show-how": "Show me how",
+  "remind-later": "Remind me later",
+  never: "Don't show again",
+  dismiss: "Dismiss",
+  "how-to-switch": "How to switch",
+};
+let _noticeSignature = null;
 
-  const portArgs = port !== 9876 ? `, "--port", "${port}"` : "";
+function normalizeDismissals(raw) {
+  return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+}
 
-  $("#configPort").textContent = port;
-
-  $("#serverPath").textContent = isDetected
-    ? serverPath
-    : `${serverPath}  (connect to auto-detect full path)`;
-  $("#serverPath").style.color = isDetected ? "#22c55e" : "#f59e0b";
-
-  // Unified JSON config (VS Code, IntelliJ, Gemini CLI, Claude Desktop)
-  $("#mcpConfig").textContent = `{
-  "mcpServers": {
-    "autodom": {
-      "command": "node",
-      "args": ["${serverPath}"${portArgs}]
-    }
+function currentNotices() {
+  try {
+    const list = globalThis.AutoDOMNotices?.notices({
+      status: latestStatus,
+      dismissed: noticeDismissals,
+      now: Date.now(),
+      platform: detectPlatform(),
+    });
+    return Array.isArray(list) ? list : [];
+  } catch (_) {
+    return [];
   }
-}`;
+}
 
-  // TOML config (Codex)
-  const tomlArgs = port !== 9876
-    ? `["${serverPath}", "--port", "${port}"]`
-    : `["${serverPath}"]`;
-  $("#tomlConfig").textContent = `[mcp_servers.autodom]
-command = "node"
-args = ${tomlArgs}`;
+// Redraws only when the list changed, so the 2 s status poll does not steal
+// focus from a button or reset a Copy button's "copied" flash.
+function renderNotices() {
+  const area = DOM.noticeArea;
+  if (!area) return;
+  try {
+    const list = currentNotices();
+    const signature = JSON.stringify(list);
+    if (signature === _noticeSignature) return;
+    _noticeSignature = signature;
+    area.textContent = "";
+    list.forEach((notice, index) => area.append(buildNotice(notice, index === 0)));
+  } catch (err) {
+    console.warn("[AutoDOM Popup] notice render failed:", err?.message || err);
+  }
+}
+
+function buildNotice(notice, isFirst) {
+  const card = document.createElement("div");
+  card.className = `notice ${notice.tone === "warn" ? "notice-warn" : "notice-info"}`;
+  if (!isFirst) card.classList.add("notice-more");
+  card.dataset.notice = String(notice.id);
+
+  const title = document.createElement("p");
+  title.className = "notice-title";
+  title.textContent = notice.title || "";
+  card.append(title);
+
+  if (notice.detail) {
+    const detail = document.createElement("p");
+    detail.className = "notice-detail";
+    detail.textContent = notice.detail;
+    card.append(detail);
+  }
+
+  if (notice.command) {
+    const row = document.createElement("div");
+    row.className = "notice-command";
+    const code = document.createElement("code");
+    code.textContent = notice.command;
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "copy-btn";
+    copy.title = "Copy command";
+    copy.textContent = "Copy";
+    copy.addEventListener("click", () => copyText(notice.command, copy));
+    row.append(code, copy);
+    card.append(row);
+  }
+
+  const actions = (Array.isArray(notice.actions) ? notice.actions : []).filter(
+    (id) => Object.prototype.hasOwnProperty.call(NOTICE_ACTION_LABELS, id),
+  );
+  if (actions.length) {
+    const bar = document.createElement("div");
+    bar.className = "notice-actions";
+    for (const id of actions) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "secondary-btn compact-btn";
+      btn.dataset.action = id;
+      btn.textContent = NOTICE_ACTION_LABELS[id];
+      btn.addEventListener("click", () => onNoticeAction(id));
+      bar.append(btn);
+    }
+    card.append(bar);
+  }
+  return card;
+}
+
+function onNoticeAction(action) {
+  switch (action) {
+    case "show-how":
+    case "how-to-switch":
+      showMoveSection();
+      break;
+    case "remind-later":
+      dismissNotice("migrate", {
+        until: Date.now() + globalThis.AutoDOMNotices.REMIND_LATER_MS,
+      });
+      break;
+    case "never":
+      dismissNotice("migrate", { forever: true });
+      break;
+    case "dismiss":
+      dismissNotice("elsewhere", { version: latestStatus?.extensionVersion });
+      break;
+  }
+}
+
+// Hides the notice at once, then stores the dismissal.
+function dismissNotice(key, value) {
+  noticeDismissals = { ...noticeDismissals, [key]: value };
+  renderNotices();
+  try {
+    Promise.resolve(
+      chrome.storage.local.set({ noticeDismissals }),
+    ).catch(() => {});
+  } catch (_) {}
+}
+
+// Opens the Config tab with "Move to the npm install" expanded.
+function showMoveSection() {
+  activateTab("config");
+  const details = DOM.moveDetails;
+  if (!details) return;
+  details.open = true;
+  const summary = details.querySelector("summary");
+  if (summary) summary.focus();
+  if (details.scrollIntoView) details.scrollIntoView({ block: "start" });
+}
+
+// ─── Config tab ──────────────────────────────────────────────
+const DEFAULT_EXTENSION_DIR = "~/AutoDOM/extension";
+const SNIPPET_KIND_LABEL = {
+  cli: "Command",
+  json: "JSON",
+  toml: "TOML",
+  steps: "Steps",
+};
+
+function detectPlatform() {
+  const raw = String(
+    navigator.userAgentData?.platform || navigator.platform || "",
+  ).toLowerCase();
+  if (raw.includes("mac")) return "mac";
+  if (raw.includes("win")) return "win";
+  return "linux";
+}
+
+function initConfigTab(storedTool) {
+  // Two lines on Windows (PowerShell 5.1 rejects `&&`); Copy copies what is shown.
+  const installLine =
+    globalThis.AutoDOMNotices?.installLine?.(detectPlatform()) || "";
+  if (DOM.installLine) DOM.installLine.textContent = installLine;
+  if (DOM.moveInstallLine) DOM.moveInstallLine.textContent = installLine;
+
+  const tools = globalThis.AutoDOMSnippets?.TOOLS || [];
+  if (DOM.toolSelect && tools.length) {
+    DOM.toolSelect.textContent = "";
+    for (const tool of tools) {
+      const option = document.createElement("option");
+      option.value = tool.id;
+      option.textContent = tool.name;
+      DOM.toolSelect.append(option);
+    }
+    configTool = tools.some((t) => t.id === storedTool)
+      ? storedTool
+      : tools[0].id;
+    DOM.toolSelect.value = configTool;
+    DOM.toolSelect.addEventListener("change", () => {
+      configTool = DOM.toolSelect.value;
+      try {
+        Promise.resolve(chrome.storage.local.set({ configTool })).catch(
+          () => {},
+        );
+      } catch (_) {}
+      renderToolSnippet();
+    });
+  }
+  renderToolSnippet();
+
+  renderInstallInfo();
+  refreshInstallInfo();
+  document.addEventListener(TAB_ACTIVATED_EVENT, (event) => {
+    if (event.detail?.tab === "config") refreshInstallInfo();
+  });
+}
+
+function renderToolSnippet() {
+  if (!DOM.toolSnippet) return;
+  let snippet = null;
+  try {
+    snippet = configTool
+      ? globalThis.AutoDOMSnippets?.snippetFor(configTool, {
+          platform: detectPlatform(),
+          port: configPort,
+        })
+      : null;
+  } catch (_) {
+    snippet = null;
+  }
+  DOM.toolWhere.textContent = snippet ? snippet.where : "";
+  DOM.toolSnippet.textContent = snippet ? snippet.text : "";
+  DOM.toolSnippetLabel.textContent =
+    (snippet && SNIPPET_KIND_LABEL[snippet.kind]) || "Snippet";
+}
+
+async function refreshInstallInfo() {
+  const response = await sendRuntimeMessage({ type: "GET_INSTALL_INFO" });
+  installInfo = response && typeof response === "object" ? response : {};
+  renderInstallInfo();
+}
+
+function renderInstallInfo() {
+  const helper = installInfo?.helper;
+  if (DOM.installState && installInfo) {
+    const ok = !!helper && helper.ok === true;
+    let text = "Not installed yet";
+    if (ok) {
+      text = "✓ Installed";
+      if (typeof helper.version === "string" && helper.version) {
+        text += ` — v${helper.version}`;
+      }
+      if (typeof helper.launcherVersion === "string" && helper.launcherVersion) {
+        text += ` (launcher v${helper.launcherVersion})`;
+      }
+    }
+    DOM.installState.textContent = text;
+    DOM.installState.classList.toggle("is-installed", ok);
+  }
+  if (DOM.extensionDirPath) {
+    const dir = installInfo?.appExtensionDir;
+    DOM.extensionDirPath.textContent =
+      typeof dir === "string" && dir ? dir : DEFAULT_EXTENSION_DIR;
+  }
 }
 
 // ─── Event Listeners ─────────────────────────────────────────
@@ -3160,6 +3403,7 @@ chrome.runtime.onMessage.addListener((message) => {
     const wasConnected = isConnected;
     isConnected = !!message.connected;
     linkStatus = { link: message.link, browsers: message.browsers };
+    latestStatus = Object.assign({}, latestStatus || {}, message);
     if (typeof message.setupCommand === "string" && message.setupCommand) setupCommand = message.setupCommand;
     if (typeof message.setupIsScript === "boolean") setupIsScript = message.setupIsScript;
     updateUI();
@@ -3233,6 +3477,7 @@ async function _fetchStatus() {
     _statusFailures = 0;
     isConnected = !!response.connected;
     linkStatus = { link: response.link, browsers: response.browsers };
+    latestStatus = response;
     if (typeof response.setupCommand === "string" && response.setupCommand) setupCommand = response.setupCommand;
     if (typeof response.setupIsScript === "boolean") setupIsScript = response.setupIsScript;
   } else {
@@ -3240,6 +3485,7 @@ async function _fetchStatus() {
     if (_statusFailures < STATUS_FAILS_BEFORE_SHOWN) return response;
     isConnected = false;
     linkStatus = {};
+    latestStatus = null;
   }
   updateUI();
   if (!wasConnected && isConnected) ensureCliDetection();
@@ -3282,6 +3528,7 @@ function updateUI() {
     }
   }
 
+  renderNotices();
   updateProviderUI();
 }
 

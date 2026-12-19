@@ -6,7 +6,15 @@ Let AI agents drive your Chromium browser (Chrome, Edge, Brave, Arc, Vivaldi, Ul
 npm install -g @aswincodes/autodom && autodom setup
 ```
 
-Supported installs are `npm install -g @aswincodes/autodom` and `npx -y @aswincodes/autodom`; pnpm global installs are not supported yet.
+Windows PowerShell 5.1 does not accept `&&`; run the two commands on separate lines:
+
+```powershell
+npm install -g @aswincodes/autodom
+autodom setup
+```
+
+Supported installs are `npm install -g @aswincodes/autodom` and `npx -y @aswincodes/autodom`; pnpm global installs are not supported yet. npm 11 may warn that it
+skipped the package's install scripts; that is harmless, because `autodom setup` does the same work.
 
 ## Three steps
 
@@ -23,7 +31,7 @@ Supported installs are `npm install -g @aswincodes/autodom` and `npx -y @aswinco
    On Windows, Node-based clients cannot start npm's `autodom.cmd` shim directly; use
    `{ "command": "cmd", "args": ["/c", "autodom"] }` there.
 
-   For Claude Code: `claude mcp add autodom -- autodom`.
+   For Claude Code: `claude mcp add --scope user autodom -- autodom` (every project; on Windows `-- cmd /c autodom`).
 
 ## Where it lives
 

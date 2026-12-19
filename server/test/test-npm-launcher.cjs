@@ -12,10 +12,14 @@
 //   6. A registration for another folder that still exists (a clone) is left alone.
 //   7. `autodom setup --no-wait --browser none` prints the steps and the extension folder's path.
 //   8. `autodom setup --browser none` waits, and ends when a fake browser links: "Linked: Chrome".
+//   9. An old entry in HOME's `.cursor/mcp.json` and no terminal: `autodom setup --no-wait` names
+//      it and leaves the file's bytes as they were.
 //
 // Nothing outside one temporary folder is written: HOME, the app folder, the data folder, the
 // helper's home, the browser folders, TMPDIR (the bridge lock), the npm prefix, cache and
-// userconfig all point inside it, and it is removed at exit. `npm install` needs network for the
+// userconfig all point inside it, and it is removed at exit. The variables that move IDE config
+// folders (APPDATA, XDG_CONFIG_HOME, JETBRAINS_CONFIG_DIR) are removed, so setup reads only
+// HOME's. `npm install` needs network for the
 // package's dependencies, as CI's `npm ci` does. `autodom setup` runs with a PATH holding only
 // `node`, so no file manager, clipboard tool or browser can be started.
 // AUTODOM_TEST_SHOW_OUTPUT=1 prints what `autodom setup` printed in check 8.
@@ -53,6 +57,7 @@ const ENV = { ...process.env };
 for (const k of Object.keys(ENV)) if (/^npm_/i.test(k)) delete ENV[k]; // nothing from an outer npm run
 delete ENV.AUTODOM_BROKER;
 delete ENV.AUTODOM_SKIP_POSTINSTALL;
+for (const k of ["APPDATA", "XDG_CONFIG_HOME", "JETBRAINS_CONFIG_DIR"]) delete ENV[k];
 Object.assign(ENV, {
   HOME: D.home,
   USERPROFILE: D.home,
@@ -449,6 +454,25 @@ async function main() {
   if (s8.code !== 0) return fail(`autodom setup exited ${s8.code}\n${s8.out}\n${s8.err}`);
   if (!s8.out.includes("✓ Linked: Chrome. You're done.")) return fail(`autodom setup did not report the link:\n${s8.out}`);
   ok(8, "autodom setup → a browser links two seconds later → \"✓ Linked: Chrome. You're done.\"");
+
+  // 9 ── an old IDE entry and no terminal: named, never rewritten
+  fs.writeFileSync(path.join(T, "clone", "server", "index.js"), "// stand-in clone\n");
+  const cursorDir = path.join(D.home, ".cursor");
+  fs.mkdirSync(cursorDir, { recursive: true });
+  const cursorFile = path.join(cursorDir, "mcp.json");
+  const cursorBytes = Buffer.from(
+    JSON.stringify({ mcpServers: { autodom: { command: "node", args: [path.join(T, "clone", "server", "index.js")] } } }, null, 2) + "\n",
+  );
+  fs.writeFileSync(cursorFile, cursorBytes);
+  const s9 = await startSetup(["--no-wait", "--browser", "none", "--port", String(PORT)]).done;
+  if (s9.code !== 0) return fail(`autodom setup with an old entry exited ${s9.code}\n${s9.out}\n${s9.err}`);
+  if (!s9.out.includes('Run "autodom setup" in a terminal')) {
+    return fail(`autodom setup without a terminal did not name the old entry:\n${s9.out}`);
+  }
+  if (!fs.readFileSync(cursorFile).equals(cursorBytes)) return fail(`autodom setup without a terminal changed ${cursorFile}`);
+  const leftovers = fs.readdirSync(cursorDir).filter((f) => f !== "mcp.json");
+  if (leftovers.length) return fail(`autodom setup without a terminal left ${leftovers.join(", ")} in ${cursorDir}`);
+  ok(9, "an old .cursor/mcp.json entry, no terminal → named, the file's bytes unchanged");
 
   for (const l of [l1, l2, l3, l4]) {
     const extra = onlyJsonRpc(l);

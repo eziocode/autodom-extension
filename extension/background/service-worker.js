@@ -168,6 +168,23 @@ let _linkProblem = null; // explicit problem text (an older bridge refused us)
 let _linkLostNoticeTimer = null;
 let _linkLostNoticeText = null;
 let _linkLostNoticeShown = false;
+// The bridge's version from the last SERVER_INFO on the live link (null for an
+// older bridge that sends none). Kept through a blip, cleared once the link has
+// been down for LINK_BLIP_GRACE_MS. Sent as GET_STATUS / STATUS_UPDATE serverVersion.
+let _serverVersion = null;
+
+function _serverVersionNow() {
+  if (!isConnected && _everLinked && Date.now() - _linkLostAt >= LINK_BLIP_GRACE_MS) _serverVersion = null;
+  return _serverVersion;
+}
+
+function _extensionVersion() {
+  try {
+    return chrome.runtime.getManifest?.().version || "";
+  } catch (_) {
+    return "";
+  }
+}
 
 // ─── Install place ───────────────────────────────────────────
 // Where the bridge runs from (SERVER_INFO.install.kind) and whether this
@@ -177,6 +194,10 @@ let _linkLostNoticeShown = false;
 // from "elsewhere" is never replaced by the bridge (_startBridgeSelfUpdate).
 let _installPlace = { bridge: "unknown", extension: "unknown", launcherUpdate: false };
 let _installPlaceSeq = 0;
+// Whether this link's SERVER_INFO has set _installPlace yet (reset on every socket open).
+// Until then GET_STATUS / STATUS_UPDATE give the stored kind, or no bridge kind at all, so
+// a restarted worker's popup does not show the migrate banner ("unknown") to an npm user.
+let _installPlaceLive = false;
 
 // The last kind a SERVER_INFO gave, kept in chrome.storage.local so a restarted
 // worker (MV3 restarts it often) still names the right setup command before any
@@ -200,7 +221,9 @@ function _rememberInstallKind(kind) {
 }
 
 function _installPlaceNow() {
-  return { ..._installPlace };
+  if (_installPlaceLive) return { ..._installPlace };
+  const { bridge: _live, ...rest } = _installPlace;
+  return _storedInstallKind ? { ...rest, bridge: _storedInstallKind } : rest;
 }
 
 // The kind the setup hints go by: the live one, else the stored one, else null (npm).
@@ -226,10 +249,23 @@ function _setupIsScriptNow() {
   return _hasSetupSh(_installKindNow());
 }
 
-// The "Set up AutoDOM" status detail: the npm line (AutoDOMLinkStatus.SETUP_HINT)
-// unless this is a clone or a share bundle.
+// "win" on Windows, else "other". navigator.platform is "Win32" there and
+// userAgentData.platform "Windows"; a bare includes("win") would also match "darwin".
+function _platformNow() {
+  try {
+    const raw = String(
+      globalThis.navigator?.userAgentData?.platform || globalThis.navigator?.platform || "",
+    );
+    return /^win/i.test(raw) ? "win" : "other";
+  } catch (_) {
+    return "other";
+  }
+}
+
+// The "Set up AutoDOM" status detail: the npm line for this platform
+// (AutoDOMLinkStatus.setupHintFor) unless this is a clone or a share bundle.
 function _setupHintNow() {
-  if (!_setupIsScriptNow()) return globalThis.AutoDOMLinkStatus?.SETUP_HINT ?? null;
+  if (!_setupIsScriptNow()) return globalThis.AutoDOMLinkStatus?.setupHintFor?.(_platformNow()) ?? null;
   return `Run ${_setupCommandNow()} in your AutoDOM folder, then reopen this popup.`;
 }
 
@@ -262,6 +298,7 @@ async function _noteInstallPlace(install) {
   }
   if (seq !== _installPlaceSeq) return; // a newer SERVER_INFO won
   _installPlace = { bridge: kind, extension, launcherUpdate: install?.launcherUpdate === true };
+  _installPlaceLive = true;
 }
 
 function _linkStatusNow() {
@@ -301,6 +338,7 @@ function _deferLinkLostNotice(text) {
     _linkLostNoticeTimer = null;
     if (isConnected) return;
     _linkLostNoticeShown = true;
+    _serverVersion = null;
     _browserState = null;
     _linkBrowsers = [];
     _linkInUse = false;
@@ -5041,6 +5079,8 @@ async function _bridgeDiagnostics(clientId) {
 }
 
 async function _onWsConn_SERVER_INFO(message) {
+    // An older bridge may send no version: serverVersion is then null.
+    _serverVersion = message.version ? String(message.version) : null;
     // Store the server's actual filesystem path for the Config tab
     if (message.port) {
       lastConnectedPort = Number(message.port) || lastConnectedPort;
@@ -5215,6 +5255,7 @@ function connectWebSocket(port) {
       const blipRelink =
         _everLinked && !_linkLostNoticeShown && Date.now() - _linkLostAt < LINK_BLIP_GRACE_MS;
       socketOpened = true;
+      _installPlaceLive = false; // this link's SERVER_INFO has not come yet
       _noteLinkUp();
       _noteBridgeActivity();
       _cancelIsolationDisconnectRelease();
@@ -5935,6 +5976,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const effectiveModel = _effectiveConfiguredProviderModel(aiProviderSettings);
     sendResponse({
       connected: isConnected,
+      linked: isConnected,
       running: shouldRunMcp,
       port: getCurrentPort(),
       recording: sessionRecording.active,
@@ -5944,8 +5986,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       install: _installPlaceNow(),
       setupCommand: _setupCommandNow(),
       setupIsScript: _setupIsScriptNow(),
+      serverVersion: _serverVersionNow(),
+      extensionVersion: _extensionVersion(),
     });
     return false;
+  }
+
+  if (message.type === "GET_INSTALL_INFO") {
+    _getInstallInfo()
+      .then(sendResponse)
+      .catch(() => sendResponse({ helper: { ok: false }, appExtensionDir: null }));
+    return true;
   }
 
   if (message.type === "SET_AI_PROVIDER") {
@@ -6796,6 +6847,7 @@ function broadcastStatus(connected, log, logLevel) {
     .sendMessage({
       type: "STATUS_UPDATE",
       connected,
+      linked: connected,
       running: shouldRunMcp,
       log,
       logLevel,
@@ -6804,6 +6856,8 @@ function broadcastStatus(connected, log, logLevel) {
       install: _installPlaceNow(),
       setupCommand: _setupCommandNow(),
       setupIsScript: _setupIsScriptNow(),
+      serverVersion: _serverVersionNow(),
+      extensionVersion: _extensionVersion(),
     })
     .catch(() => {}); // popup may not be open
 
@@ -15124,6 +15178,44 @@ function _nativeHostRequest(cmd, extra = {}) {
       resolve({ ok: false, unavailable: true, error: err?.message || String(err) });
     }
   });
+}
+
+// GET_INSTALL_INFO: the helper's version and install folder, for the popup's
+// Config tab. The helper is asked at most once per INSTALL_INFO_TTL_MS and its
+// answer kept in memory. appExtensionDir is <root>/extension when the helper's
+// kind (this answer's, else the last one that named a kind) is "owned".
+const INSTALL_INFO_TTL_MS = 10000;
+let _installInfoCache = null; // { at, promise }
+let _lastHelperInstall = null; // { kind, root } from the last helper answer that had one
+
+function _installInfoFromHelper(res) {
+  if (!res || res.ok !== true) return { ok: false };
+  const str = (v) => (typeof v === "string" && v ? v : null);
+  return {
+    ok: true,
+    version: str(res.version),
+    launcherVersion: str(res.launcherVersion),
+    kind: str(res.install?.kind),
+    root: str(res.install?.root),
+  };
+}
+
+function _appExtensionDir(install) {
+  if (install?.kind !== "owned" || !install.root) return null;
+  const sep = install.root.includes("\\") && !install.root.includes("/") ? "\\" : "/";
+  return `${install.root.replace(/[\\/]+$/, "")}${sep}extension`;
+}
+
+function _getInstallInfo() {
+  const now = Date.now();
+  if (_installInfoCache && now - _installInfoCache.at < INSTALL_INFO_TTL_MS) return _installInfoCache.promise;
+  const promise = _nativeHostRequest("version").then((res) => {
+    const helper = _installInfoFromHelper(res);
+    if (helper.ok && helper.kind) _lastHelperInstall = { kind: helper.kind, root: helper.root };
+    return { helper, appExtensionDir: _appExtensionDir(_lastHelperInstall) };
+  });
+  _installInfoCache = { at: now, promise };
+  return promise;
 }
 
 function _requestBridgeStatus(timeoutMs = 2000) {

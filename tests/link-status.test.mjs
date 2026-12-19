@@ -53,6 +53,13 @@ test("no helper asks for setup", () =>
 test("the setup hint is the npm install line", () =>
   assert.equal(L.SETUP_HINT, "Run: npm install -g @aswincodes/autodom && autodom setup"));
 
+test("on Windows the setup hint names two commands, no &&", () => {
+  assert.equal(L.SETUP_HINT_WINDOWS, "Run npm install -g @aswincodes/autodom, then autodom setup");
+  assert.equal(L.setupHintFor("win"), L.SETUP_HINT_WINDOWS);
+  assert.doesNotMatch(L.setupHintFor("win"), /&&/);
+  for (const p of ["mac", "linux", "other", undefined]) assert.equal(L.setupHintFor(p), L.SETUP_HINT, String(p));
+});
+
 test("a given setupHint replaces the npm line in Set up AutoDOM", () => {
   const unlinked = { linked: false, everLinked: false, unlinkedForMs: 60000, helper: "missing", browserState: null };
   const hint = "Run ./setup.sh in your AutoDOM folder, then reopen this popup.";

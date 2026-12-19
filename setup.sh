@@ -653,3 +653,7 @@ echo -e "  • The extension links by itself: the browser popup shows ${BOLD}Rea
 echo ""
 echo -e "  ${YELLOW}Troubleshooting?${NC} See ${CYAN}INSTALL.md${NC} or ${CYAN}README.md${NC}"
 echo ""
+echo -e "  ${BOLD}AutoDOM now installs with npm and updates itself:${NC}"
+echo -e "      ${CYAN}npm install -g @aswincodes/autodom && autodom setup${NC}"
+echo -e "  It asks before changing your IDE settings and keeps a backup. Your clone is left as it is."
+echo ""

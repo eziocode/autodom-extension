@@ -30,7 +30,7 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
 - Server opt-out: `AUTODOM_ISOLATION=0` / `--no-isolation`, idle override
   `AUTODOM_ISOLATION_IDLE_MS`, sent on every `TOOL_CALL` frame (`server/index.js:723-729`);
   chat-panel requests bypass isolation (`:730-732`).
-- Tools `pin_tab` (`server/index.js:11283`), `finish_session` (`:11335`).
+- Tools `pin_tab` (`server/index.js:11486`), `finish_session` (`:11538`).
 
 ## Connected to
 

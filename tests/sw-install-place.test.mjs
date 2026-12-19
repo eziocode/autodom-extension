@@ -53,9 +53,10 @@ const MARKER_URL = "chrome-extension://test/install-marker.json";
 
 // markerFile: the body served at install-marker.json, or null for a 404.
 // helperMissing: the browser reports the native helper as not registered.
+// navigator: fields merged into the worker's navigator (platform, userAgentData).
 // store: a plain object standing in for chrome.storage.local that outlives the worker (the
 // harness's own area forgets every set), so a second placeEnv with it is a worker restart.
-function placeEnv({ markerFile = null, helperMissing = false, store = null } = {}) {
+function placeEnv({ markerFile = null, helperMissing = false, store = null, navigator = null } = {}) {
   const sockets = [];
   class TestSocket {
     static CONNECTING = 0;
@@ -97,6 +98,7 @@ function placeEnv({ markerFile = null, helperMissing = false, store = null } = {
   const sw = loadSw({
     noSocket: true,
     WebSocket: TestSocket,
+    navigator,
     local: { autodomInstanceId: "inst-place", autodomAutoUpdateEnabled: true },
     globals: { ...fakeClock(), fetch },
     setup(chrome) {
@@ -398,9 +400,68 @@ test("a clone kind survives a worker restart", async () => {
     return r.setupCommand === "./setup.sh" ? r : null;
   }, "setupCommand ./setup.sh after the restart");
   assert.equal(st.setupIsScript, true);
-  assert.equal(st.install.bridge, "unknown", "the live kind is still unknown");
+  assert.equal(st.install.bridge, "clone", "no SERVER_INFO yet: the stored kind");
   const status = await setupStatus(second);
   assert.equal(status.link.detail, SCRIPT_LINE);
+});
+
+// ─── Before SERVER_INFO on a link ────────────────────────────
+// A restarted worker links before the bridge's SERVER_INFO arrives. Until it does, install.bridge
+// is the stored kind, or absent when none was stored, so the popup's migrate banner (which an
+// "unknown" bridge turns on) does not flash for an npm user. An older bridge that sends
+// SERVER_INFO without install still ends up "unknown".
+
+const { readFile: readSrc } = await import("node:fs/promises");
+const vm = await import("node:vm");
+async function popupNotices(status) {
+  const src = await readSrc(new URL("../extension/popup/notices.js", import.meta.url), "utf8");
+  const ctx = { Array, Object, String, JSON, Date, isNaN, parseInt };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(src, ctx);
+  return plain(ctx.AutoDOMNotices.notices({ status, dismissed: {}, now: Date.now() })).map((n) => n.id);
+}
+
+test("linked before SERVER_INFO: the stored kind, then the live one", async () => {
+  const store = { lastInstallKind: "owned" };
+  const env = placeEnv({ store, markerFile: { marker: "abc" } });
+  const s = await env.link();
+  const before = await until(async () => {
+    const st = await env.message({ type: "GET_STATUS" });
+    return st.linked && st.install?.bridge === "owned" ? st : null;
+  }, "the stored kind while linked");
+  assert.deepEqual(await popupNotices(before), [], "no migrate banner for an npm user");
+
+  // An older bridge answers SERVER_INFO without install: unknown, which shows the banner.
+  await env.serverInfo(s, null);
+  const after = await until(async () => {
+    const st = await env.message({ type: "GET_STATUS" });
+    return st.install?.bridge === "unknown" ? st : null;
+  }, "bridge unknown after an older SERVER_INFO");
+  assert.deepEqual(await popupNotices(after), ["migrate"]);
+  assert.equal(store.lastInstallKind, "owned", "unknown is never stored");
+
+  // A relink starts over: the stored kind until this link's SERVER_INFO.
+  s.close(1006);
+  env.sw.run("connectWebSocket()");
+  const s2 = await until(() => env.sockets[1], "the second WebSocket");
+  s2.open();
+  await until(async () => {
+    const st = await env.message({ type: "GET_STATUS" });
+    return st.linked && st.install?.bridge === "owned";
+  }, "the stored kind after a relink");
+});
+
+test("linked before SERVER_INFO with nothing stored: no bridge kind, so no banner", async () => {
+  const env = placeEnv({ store: {} });
+  const s = await env.link();
+  const st = await until(async () => {
+    const r = await env.message({ type: "GET_STATUS" });
+    return r.linked ? r : null;
+  }, "linked");
+  assert.equal(Object.hasOwn(st.install, "bridge"), false, JSON.stringify(st.install));
+  assert.deepEqual(await popupNotices(st), []);
+  await env.serverInfo(s, null);
+  await until(async () => (await env.message({ type: "GET_STATUS" })).install?.bridge === "unknown", "bridge unknown");
 });
 
 test("with no kind ever seen the hint is the npm line", async () => {
@@ -409,6 +470,19 @@ test("with no kind ever seen the hint is the npm line", async () => {
   assert.equal(status.link.detail, NPM_LINE);
   assert.equal(status.setupCommand, "autodom setup");
   assert.equal(status.setupIsScript, false);
+});
+
+test("on Windows the npm hint names two commands (PowerShell 5.1 rejects &&)", async () => {
+  for (const nav of [{ platform: "Win32" }, { userAgentData: { platform: "Windows" } }]) {
+    const env = placeEnv({ store: {}, helperMissing: true, navigator: nav });
+    const status = await setupStatus(env);
+    assert.equal(status.link.detail, "Run npm install -g @aswincodes/autodom, then autodom setup", JSON.stringify(nav));
+  }
+  for (const nav of [{ platform: "MacIntel" }, { platform: "darwin" }, { platform: "Linux x86_64" }]) {
+    const env = placeEnv({ store: {}, helperMissing: true, navigator: nav });
+    const status = await setupStatus(env);
+    assert.equal(status.link.detail, NPM_LINE, JSON.stringify(nav));
+  }
 });
 
 test("a live kind wins over the stored one", async () => {

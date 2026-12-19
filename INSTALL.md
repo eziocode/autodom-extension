@@ -35,8 +35,20 @@ AutoDOM uses **TCP port 9876** on localhost for the WebSocket bridge between the
 npm install -g @aswincodes/autodom && autodom setup
 ```
 
+Windows PowerShell 5.1 does not accept `&&`; run the two commands on separate lines:
+
+```powershell
+npm install -g @aswincodes/autodom
+autodom setup
+```
+
 Supported installs are `npm install -g @aswincodes/autodom` and `npx -y @aswincodes/autodom`. pnpm global
 installs are not supported yet: the first start fails with a clear error.
+
+npm 11 may print `npm warn install-scripts … has install scripts not yet covered by allowScripts`.
+That is expected and harmless: npm skipped AutoDOM's postinstall step, and `autodom setup` does the
+same work (it copies AutoDOM to `~/AutoDOM` and registers the native helper). You do not need
+`--allow-scripts`.
 
 1. **Install** with the line above. It needs Node.js v20.19+, v22.12+, or v23+.
 2. **Add the extension as `autodom setup` shows.** Setup opens the `extension` folder in your
@@ -69,10 +81,11 @@ installs are not supported yet: the first start fails with a clear error.
    command = "autodom"
    ```
 
-   Claude Code:
+   Claude Code (`--scope user` adds it for every project; on Windows end the line with
+   `-- cmd /c autodom`):
 
    ```bash
-   claude mcp add autodom -- autodom
+   claude mcp add --scope user autodom -- autodom
    ```
 
    In IntelliJ / JetBrains IDEs use Settings → Tools → MCP Servers → **+** → **stdio**,
@@ -85,11 +98,29 @@ installs are not supported yet: the first start fails with a clear error.
 Then restart your IDE and open the AutoDOM popup: it should say **Ready** (see
 [Status words](#status-words)).
 
-> **Already installed from a clone?** Either keep using the clone (run `./setup.sh`, or
-> `setup.ps1` on Windows, there as before) or switch fully: remove the old extension from your
-> browser, add the one `autodom setup` opens, and change your IDE entries to the command
-> `autodom`. Do not mix the two: with both registered, which folder serves the browser depends
-> on which one started first.
+> **Already installed from a clone?** You can keep using the clone (run `./setup.sh`, or
+> `setup.ps1` on Windows, there as before), or let `autodom setup` do the move. Do not mix the
+> two: with both registered, which folder serves the browser depends on which one started first.
+> What `autodom setup` does for a clone install:
+>
+> - **Old IDE entries.** In a terminal it asks `[Y/n]` for each old entry it finds and rewrites
+>   the ones you accept to the command `autodom`. Before each rewrite it keeps a backup named
+>   `<file>.autodom-backup-<YYYYMMDD-HHMMSS>` next to the file. Press Ctrl-C or Ctrl-D at a
+>   prompt to stop setup there: the remaining entries are left as they are and nothing else is
+>   changed. Without a terminal it changes nothing and lists the entries it found, so you can
+>   change them yourself.
+> - **The old bridge.** An old bridge is asked to stop once nothing is using it (not when you
+>   declined every old entry). If it cannot be asked, setup says to restart your AI tools and
+>   then prints the command that stops it; until then the browser still links through the old
+>   bridge.
+> - **The extension.** Step 2 tells you to remove the AutoDOM you loaded from the old folder,
+>   then drag the highlighted `extension` folder onto the page. An AutoDOM installed by your
+>   company stays as it is.
+>
+> Your clone is left as it is. The popup offers the same move: a banner reading **AutoDOM now
+> installs with npm and updates itself.** and a **Move to the npm install** section in the
+> **Config** tab. That tab also shows a snippet to copy for Claude Code, Claude Desktop, Codex,
+> Cursor, VS Code, JetBrains (Copilot and AI Assistant), Gemini CLI and Windsurf.
 
 ### Where it lives
 
@@ -339,7 +370,7 @@ copy `skills/autodom/` into the agent's skills folder (Claude Code:
 | Ready | green | This browser is linked and is the active one |
 | In use | green | An agent is working in this browser right now |
 | Standby | grey | Another linked browser is active. The line under the word names it; press **Use this browser** to switch |
-| Set up AutoDOM | amber | The native helper is not installed. Run `npm install -g @aswincodes/autodom && autodom setup`, then reopen this popup (from a clone: `setup.sh`, or `setup.ps1` on Windows, in your AutoDOM folder) |
+| Set up AutoDOM | amber | The native helper is not installed. Run `npm install -g @aswincodes/autodom && autodom setup` (on Windows the popup names two commands, `npm install -g @aswincodes/autodom`, then `autodom setup`: PowerShell 5.1 rejects `&&`), then reopen this popup (from a clone: `setup.sh`, or `setup.ps1` on Windows, in your AutoDOM folder) |
 | Problem | red | The link failed. The line under the word says why; open Bridge check |
 
 With two or more browsers linked, the popup lists them under **Browsers** with

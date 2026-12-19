@@ -182,7 +182,7 @@ export function loadSw(page = {}) {
     structuredClone,
     crypto: globalThis.crypto,
     fetch: () => Promise.reject(new Error("no network in tests")),
-    navigator: { userAgent: "node" },
+    navigator: { userAgent: "node", ...(page.navigator || {}) },
     WebSocket: page.WebSocket || FakeWebSocket,
     Blob,
     btoa,

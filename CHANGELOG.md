@@ -4,6 +4,37 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## Unreleased
+
+### Added
+- **Moving from a clone to the npm install.** The popup shows a banner, **AutoDOM now
+  installs with npm and updates itself.**, while the browser uses AutoDOM from a downloaded
+  folder, and the **Config** tab has a **Move to the npm install** section and copyable
+  snippets for Claude Code, Claude Desktop, Codex, Cursor, VS Code, JetBrains (Copilot and
+  AI Assistant), Gemini CLI and Windsurf. In a terminal, `autodom setup` asks `[Y/n]` for
+  each old IDE entry it finds and rewrites it to the command `autodom`, first keeping a
+  backup named `<file>.autodom-backup-<YYYYMMDD-HHMMSS>`; an interrupted prompt (Ctrl-C or
+  Ctrl-D) stops setup (exit 130) and changes nothing more, and without a terminal setup
+  changes nothing and lists the entries. A file it cannot read or rewrite gets the same
+  snippet the popup shows. An old bridge is asked to stop once nothing is using it (also on
+  another port an old entry used; not when every old entry was declined); if it cannot be
+  asked, setup says to restart your AI tools, then prints the command that stops it, and
+  does not call the setup done while the browser links through it. Step 2 now says to remove
+  the AutoDOM loaded from the old folder, then drag the highlighted `extension` folder onto
+  the page; an AutoDOM installed by your company stays as it is. The old `setup.sh` ends
+  with a notice pointing at `npm install -g @aswincodes/autodom && autodom setup`; `setup.ps1` prints the
+  two commands on separate lines, since Windows PowerShell 5.1 does not accept `&&`. On
+  Windows the popup's move banner, the Config tab's install block and `autodom --help` show
+  the same two lines too, and their Copy buttons copy both lines. The
+  Claude Code snippet is `claude mcp add --scope user autodom -- autodom` (every project).
+- **`autodom setup` names the browser you picked.** It now says `✓ Brave extensions page opened`
+  (not always "Chrome"), and a browser that reports only a generic brand, as Ulaa does, is shown as
+  `Linked: Ulaa` instead of `Linked: Browser`. The docs say npm 11's "install scripts not yet covered
+  by allowScripts" warning is harmless.
+- **Windows install lines.** On Windows the popup's **Set up AutoDOM** line reads
+  `Run npm install -g @aswincodes/autodom, then autodom setup`, since Windows PowerShell 5.1
+  rejects `&&`.
+
 ## 8.5.1
 
 - **The npm package is `@aswincodes/autodom`.** npm refused the plain name `autodom` as
