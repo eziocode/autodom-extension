@@ -1,9 +1,28 @@
 # Publishing the `@aswincodes/autodom` npm package (maintainer-only)
 
 Users install AutoDOM with `npm install -g @aswincodes/autodom && autodom setup`. The package is built from
-this repository by `scripts/build-npm-package.mjs` and published **by hand**: no GitHub workflow
-publishes to npm, so a release tag alone never puts anything on the registry. Run these steps
-yourself, on your own machine, after the release for the same version has been tagged.
+this repository by `scripts/build-npm-package.mjs`. **The release workflow publishes it**: pushing a
+`vX.Y.Z` tag runs `.github/workflows/release.yml`, whose `npm` job builds the package from a clean
+checkout of the tag and publishes it with npm trusted publishing. That needs no token and no 2FA
+prompt, and npm attaches a provenance statement. A re-run skips a version that is already on npm.
+Sections 2–4 are the manual fallback, for when the workflow cannot publish.
+
+## Trusted publishing: one-time setup
+
+Do this once on npmjs.com, signed in as the package's owner:
+
+1. Open <https://www.npmjs.com/package/@aswincodes/autodom/access> (the package's **Settings**).
+2. Under **Trusted Publisher**, choose **GitHub Actions** and enter:
+   - Organization or user: `eziocode`
+   - Repository: `autodom-extension`
+   - Workflow filename: `release.yml`
+   - Environment: leave empty
+3. Save. Optionally, under **Publishing access**, choose to require two-factor authentication and
+   disallow tokens. Trusted publishing keeps working with that setting, and nobody can then publish
+   from a laptop with a stolen token.
+
+Until this is set, the `npm` job fails at `npm publish` with an authentication error. The rest of
+the release (GitHub Release, update channel) is not affected, because it runs in the `release` job.
 
 What the package holds: the launcher (`launcher/autodom.mjs` and `bootstrap.mjs`, as
 `bin/autodom.mjs` and `bin/bootstrap.mjs`), a copy of `server/` (minus `server/test/`) and of
@@ -54,7 +73,9 @@ Look at what will be published before you publish it (the list includes `npm-shr
 If you change a dependency, run `npm install` in `server/` and commit the updated
 `server/package-lock.json` before building: the shrinkwrap is made from it.
 
-## 3. Publish
+## 3. Publish by hand (fallback)
+
+Only when the workflow's `npm` job could not publish:
 
 ```bash
 npm login                                # once
@@ -112,9 +133,10 @@ starting the server. For that case `server/package.json` has an optional field:
 
 ## Checklist per release
 
-1. Release tag `vX.Y.Z` is out and the update channel is live (see `.github/workflows/release.yml`).
-2. `npm view @aswincodes/autodom version` shows the previous version (or the name is free for the first time).
-3. Build, inspect with `npm pack --dry-run`, publish.
-4. Verify in a clean prefix.
-5. If `autodom.minLauncher` was raised in this release, confirm the package you published carries
+1. Push the release tag `vX.Y.Z`. The `release` job publishes the GitHub Release and the update
+   channel, then the `npm` job publishes the package.
+2. `npm view @aswincodes/autodom version` shows `X.Y.Z`. If the `npm` job failed, read its log, then
+   publish by hand (sections 2–3).
+3. Verify in a clean prefix.
+4. If `autodom.minLauncher` was raised in this release, confirm the package you published carries
    that launcher version.

@@ -30,6 +30,8 @@ env:
 jobs:
   release:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -284,3 +286,62 @@ jobs:
             echo
             echo "Existing installs will pick up this version on their next scheduled update check."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Publishes the npm package @aswincodes/autodom with npm trusted publishing (OIDC): no token
+  # and no 2FA prompt. Needs a one-time setting on npmjs.com: the package's Settings → Trusted
+  # publisher → GitHub Actions, repository eziocode/autodom-extension, workflow release.yml
+  # (docs/NPM-PUBLISH.md). Runs in its own job on a clean checkout of the tag, so the package
+  # never carries the Chrome `key` the release job injects into manifest.json.
+  npm:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write   # the OIDC token npm trusts instead of a publish token
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Trusted publishing needs npm 11.5.1 or newer; Node 24 ships it.
+      - name: Use Node.js 24
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.x
+          registry-url: https://registry.npmjs.org
+
+      - name: Check npm supports trusted publishing
+        run: |
+          node -e '
+            const [a, b, c] = process.argv[1].split(".").map(Number);
+            const ok = a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1)));
+            if (!ok) { console.error("✘ npm " + process.argv[1] + " is older than 11.5.1"); process.exit(1); }
+            console.log("npm " + process.argv[1]);
+          ' "$(npm --version)"
+
+      - name: Build the npm package
+        id: pkg
+        env:
+          V: ${{ needs.release.outputs.version }}
+        run: |
+          node scripts/build-npm-package.mjs
+          NAME="$(node -p 'require("./dist/npm/package.json").name')"
+          BUILT="$(node -p 'require("./dist/npm/package.json").version')"
+          if [[ "$BUILT" != "$V" ]]; then
+            echo "✘ built $NAME@$BUILT, but the release is v$V" >&2
+            exit 1
+          fi
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          (cd dist/npm && npm pack --dry-run)
+
+      # npm never accepts the same version twice, so a re-run after a successful publish skips.
+      - name: Publish to npm
+        env:
+          NAME: ${{ steps.pkg.outputs.name }}
+          V: ${{ needs.release.outputs.version }}
+        run: |
+          if [[ "$(npm view "$NAME@$V" version 2>/dev/null)" == "$V" ]]; then
+            echo "$NAME@$V is already on npm; nothing to publish."
+            exit 0
+          fi
+          npm publish ./dist/npm --access public
+          echo "## Published $NAME@$V to npm" >> "$GITHUB_STEP_SUMMARY"
