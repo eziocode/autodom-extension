@@ -30,7 +30,10 @@ same-user access with a random token that only the mode-0600 lockfile exposes.
 - Token from `?token=` or `Authorization: Bearer`: `tokenFromRequest`, `:692-702`;
   constant-time compare `safeTokenEqual`, `:704-710`.
 - Enforced in `verifyClient` of `bindWebSocketServer`: origin OR token, else 401:
-  `server/index.js:2650-2659`. Max frame 32 MB (`:623`).
+  `server/index.js:2673-2690`. Max frame 32 MB (`:623`). The gate that passed is kept on the
+  socket as `socket._authBy` (`"origin"` or `"token"`, connection handler `:3174`; origin wins
+  when both are present); `BRIDGE_RETIRE` is honoured only for `"token"` sockets that are not
+  linked browsers (see [bridge-roles](../bridge/bridge-roles.md)).
 - Token is written into the lockfile for peers: `server/index.js:1727`
   (see [lockfile](../bridge/lockfile.md)).
 - Related but separate: opt-in REST API checks `AUTODOM_HTTP_TOKEN` (`:13449-13457`); opt-in
@@ -63,4 +66,4 @@ same-user access with a random token that only the mode-0600 lockfile exposes.
 
 ## See
 
-- Source: `server/index.js:2644`
+- Source: `server/index.js:2667`

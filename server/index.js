@@ -1503,6 +1503,13 @@ function _reensureInstallMarker() {
 // zombie that holds no link to anything.
 const proxyPeers = new Map();
 
+// BRIDGE_RETIRE (from `autodom setup`, moving off an older install's broker):
+// once set, _brokerIdleCheck exits as soon as no worker is attached and no
+// call is in flight, closing browser sockets with 1000 so they reconnect
+// quietly to whichever bridge their helper starts next. Broker only.
+let bridgeRetiring = false;
+let _beginBrokerRetire = null;
+
 // Detached --bridge-only daemons have no IDE to decide their lifetime.
 // Exit once neither the extension nor any proxy has been connected for
 // the inactivity window; the extension keepalive and proxy links keep us
@@ -1523,6 +1530,11 @@ if (BRIDGE_ONLY) {
   let _noWorkersSince = Date.now();
   let _nothingSince = Date.now();
   const _brokerIdleCheck = () => {
+    if (bridgeRetiring && !shutdownStarted && proxyPeers.size === 0 && pendingCalls.size === 0) {
+      process.stderr.write(`[AutoDOM] broker: retiring on request, now idle — exiting\n`);
+      void shutdown(0);
+      return;
+    }
     const now = Date.now();
     // A linked browser counts like an attached worker: while one is linked the
     // 10-minute no-workers rule never starts, so the extension never sees the
@@ -1542,6 +1554,14 @@ if (BRIDGE_ONLY) {
     }
   };
   setInterval(_brokerIdleCheck, Math.min(30000, Math.max(1000, BROKER_ORPHAN_EXIT_MS / 4))).unref();
+  // While retiring, check often so the exit follows the last worker closely.
+  _beginBrokerRetire = () => {
+    if (bridgeRetiring) return;
+    bridgeRetiring = true;
+    process.stderr.write(`[AutoDOM] broker: asked to retire — exiting once idle\n`);
+    setInterval(_brokerIdleCheck, 250).unref();
+    setImmediate(_brokerIdleCheck);
+  };
 }
 
 // The lock file is the only way a new instance learns the primary's auth
@@ -1954,7 +1974,10 @@ async function closeBridgeResources({ closeStdio }) {
     }
     for (const ext of extensionSockets.values()) {
       try {
-        ext.close(1001, "server_shutdown");
+        // A retiring bridge closes normally (1000): the browser reconnects
+        // quietly to the bridge that replaces it.
+        if (bridgeRetiring) ext.close(1000, "bridge_retired");
+        else ext.close(1001, "server_shutdown");
       } catch (_) {}
       // Do not let a slow close handshake hold the shutdown.
       setTimeout(() => {
@@ -2649,9 +2672,17 @@ function bindWebSocketServer() {
       maxPayload: WS_MAX_MESSAGE_BYTES,
       verifyClient: (info, cb) => {
         const origin = info.origin || info.req.headers.origin || "";
-        if (isAllowedOrigin(origin)) return cb(true);
+        // Which gate let the socket in becomes socket._authBy (see the
+        // connection handler); BRIDGE_RETIRE needs "token".
+        if (isAllowedOrigin(origin)) {
+          info.req._autodomAuthBy = "origin";
+          return cb(true);
+        }
         const token = tokenFromRequest(info.req);
-        if (token && safeTokenEqual(token, AUTH_TOKEN)) return cb(true);
+        if (token && safeTokenEqual(token, AUTH_TOKEN)) {
+          info.req._autodomAuthBy = "token";
+          return cb(true);
+        }
         process.stderr.write(
           `[AutoDOM] Rejected WS connection (origin=${origin || "(none)"}, token=${token ? "invalid" : "missing"})\n`,
         );
@@ -3138,7 +3169,9 @@ async function ensureBridgeReadyForDiagnostics() {
 }
 
 function setupWssConnection(wss) {
-  wss.on("connection", (socket) => {
+  wss.on("connection", (socket, req) => {
+    // "origin" (extension) or "token" (lockfile holder), set by verifyClient.
+    socket._authBy = req?._autodomAuthBy === "token" ? "token" : "origin";
     // Use WebSocket-level pings for faster keepalive detection.
     // Binary pings are ~50 bytes vs ~80+ bytes for JSON keepalive messages,
     // and they're handled at the protocol level without parsing overhead.
@@ -5116,6 +5149,38 @@ function _handleBridgeStatus(socket, message) {
   } catch (_) {}
 }
 
+// ── BRIDGE_RETIRE ────────────────────────────────────────────
+// `autodom setup` asks an older install's broker to step down (retireBridge in
+// bridge-client.js). Only a socket that authenticated with the lockfile token
+// and is not a linked browser may ask: a web page or the extension must never
+// make the bridge exit. Accepted → exits once idle (see _beginBrokerRetire);
+// the reply carries the counts that keep it up until then.
+function _handleBridgeRetire(socket, message) {
+  const reply = (frame, then) => {
+    try {
+      socket.send(JSON.stringify({ type: "BRIDGE_RETIRE_RESULT", id: message.id, ...frame }), () => then?.());
+    } catch (_) {
+      then?.();
+    }
+  };
+  if (socket._authBy !== "token" || isExtensionSocket(socket)) {
+    diagLog(`BRIDGE_RETIRE refused (auth=${socket._authBy}, extension=${isExtensionSocket(socket)})`);
+    return reply({ ok: false, error: "BRIDGE_RETIRE needs the lockfile token" });
+  }
+  if (!_beginBrokerRetire) {
+    return reply({ ok: false, error: "not a broker (--bridge-only)" });
+  }
+  reply(
+    {
+      ok: true,
+      pid: process.pid,
+      proxyPeers: proxyPeers.size,
+      pendingCalls: pendingCalls.size,
+    },
+    _beginBrokerRetire,
+  );
+}
+
 // ── RESTART_STALE ────────────────────────────────────────────
 // The extension's "Fix" (and the post-update flow) asks the primary to move
 // every stale bridge onto the version on disk. Proxies are told over their
@@ -5193,6 +5258,7 @@ const _WS_MESSAGE_HANDLERS = Object.freeze({
   CLIENT_IDLE: _handleClientIdle,
   SESSION_RELEASED: _handleSessionReleased,
   BRIDGE_STATUS: _handleBridgeStatus,
+  BRIDGE_RETIRE: _handleBridgeRetire,
   SELF_UPDATE: _handleSelfUpdate,
   AI_CHAT_ABORT: _handleAiChatAbort,
   CHECK_CLI_BINARY: _handleCheckCliBinary,
