@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-19 @ 7167b66
+verified: 2026-12-19 @ 64a8ba2
 title: "Update manifest"
 description: "gh-pages updates.xml (Chrome) + updates.json (checksummed, for unpacked/server self-update)"
 entity: ../../../scripts/build-update-manifests.mjs
@@ -31,7 +31,11 @@ version.
   `validateUpdateMetadata` (canonical URL pinned, `:20-43`), `downloadVerifiedArchive` (`:233`),
   `atomicReplaceDirectories` (`:177`), `gitUpdateToTag` for git checkouts (`:384`),
   `MAX_UPDATE_BYTES` 50 MB (`:7`).
-- Server self-update entry: `_runSelfUpdateInBackground`, `server/index.js:4721`.
+- Server self-update entry: `_runSelfUpdateInBackground`, `server/index.js:4782`.
+- Share bundle (`autodom-<v>-share.zip`, packed by `scripts/pack-release.sh`): `server/` without
+  `node_modules` and `extension/` without `install-marker.json`, so a swap never carries one
+  machine's marker. It is what keeps the npm install's owned folder (`~/AutoDOM`) current, both
+  halves together; `server/test/test-owned-folder-update.cjs` proves it.
 - Enterprise force-install points at the same `updates.xml`
   (`enterprise/common/extension-settings.json`).
 
@@ -49,7 +53,8 @@ version.
 - **Hits:** every installed client's update path (outside the repo: gh-pages); canonical URL
   pattern in `validateUpdateMetadata`; `scripts/verify-update-channel.mjs`; tests
   `tests/update-manifest.test.mjs`, `tests/update-flow.test.mjs`,
-  `tests/update-unpacked-bundle.test.mjs`, `server/test/test-update-utils.mjs`.
+  `tests/update-unpacked-bundle.test.mjs`, `server/test/test-update-utils.mjs`,
+  `server/test/test-server-self-update.cjs`, `server/test/test-owned-folder-update.cjs`.
 - **Does not hit:** bridge election or tool calls.
 - **Outside the tree:** gh-pages `updates.xml` / `updates.json` are read by every installed copy and by enterprise force-install. See [effects](../../effects/CONTEXT.md).
 

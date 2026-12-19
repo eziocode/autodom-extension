@@ -28,7 +28,9 @@ mkdir -p "$STAGE/server"
 rsync -a --exclude 'node_modules' --exclude '.DS_Store' server/ "$STAGE/server/"
 
 mkdir -p "$STAGE/extension"
-rsync -a --exclude '.DS_Store' extension/ "$STAGE/extension/"
+# Never ship the marker the bridge writes into an owned ~/AutoDOM/extension: it
+# names one machine's install (build-chrome.sh excludes it the same way).
+rsync -a --exclude '.DS_Store' --exclude '/install-marker.json' extension/ "$STAGE/extension/"
 
 mkdir -p "$STAGE/scripts"
 cp scripts/build-chrome.sh   "$STAGE/scripts/"

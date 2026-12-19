@@ -1,7 +1,7 @@
 ---
 type: process
 status: verified
-verified: 2026-12-19 @ 70f93e1
+verified: 2026-12-19 @ 64a8ba2
 description: "Extension polls updates.xml every 30 min; server self-updates on SELF_UPDATE; unpacked via update.sh"
 consumes: [../objects/bridge/update-manifest.md, ../objects/bridge/version.md]
 produces: [../objects/bridge/self-restart.md]
@@ -36,18 +36,25 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
    and `_startBridgeSelfUpdate` sends every `SELF_UPDATE` (popup button, server sync) with
    `scope: "server"`, so the bridge never replaces an `extension/` folder the browser does not
    load. `owned` and `unknown` (a clone, a bundle, an older bridge) behave as before.
-4. Server: `SELF_UPDATE` → `_handleSelfUpdate` (`server/index.js:4697`) →
-   `_runSelfUpdateInBackground` (`:4721`) using `server/update-utils.js`
+4. Server: `SELF_UPDATE` → `_handleSelfUpdate` (`server/index.js:4758`) →
+   `_runSelfUpdateInBackground` (`:4782`) using `server/update-utils.js`
    (`validateUpdateMetadata`, `downloadVerifiedArchive`, `atomicReplaceDirectories`). When
-   `extension/` was swapped in an owned install, `_reensureInstallMarker` writes
+   `extension/` was swapped in an owned install, `_reensureInstallMarker` (`:1509`) writes
    `install-marker.json` back before the result is sent.
-5. New server code on disk → `maybeRestartForUpdate` (`server/index.js:2153`) → relay restart.
+   The owned folder (`~/AutoDOM`, see [app-folder](../objects/bridge/app-folder.md)) has no
+   `.git`, so it takes the share-bundle path like any bundle: both halves swap together
+   (`scope: "server"` swaps only `server/`), `node_modules` is carried over when the lockfile is
+   unchanged, and `<app>/install.json` sits outside both swapped folders, so the swap never
+   touches it. Proven end to end by `server/test/test-owned-folder-update.cjs`.
+5. New server code on disk → `maybeRestartForUpdate` (`server/index.js:2207`) → relay restart.
 6. Manual unpacked path: `update.sh` → `scripts/update-unpacked.mjs`.
 
 ## If you change this
 
 - **Hits:** every installed client; `tests/update-flow.test.mjs`, `tests/update-unpacked-bundle.test.mjs`,
-  `tests/sw-install-place.test.mjs` (the `elsewhere` gate), `server/test/test-server-self-update.cjs`.
+  `tests/sw-install-place.test.mjs` (the `elsewhere` gate), `server/test/test-server-self-update.cjs`,
+  `server/test/test-owned-folder-update.cjs` (owned folder: both halves, marker, record,
+  `launcherUpdate`).
 - **Does not hit:** release CI (producer side).
 
 ## Surfaces

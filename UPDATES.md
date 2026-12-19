@@ -102,6 +102,7 @@ disk:
 
 | Install root | Method | Notes |
 |---|---|---|
+| `~/AutoDOM` (npm install; `AUTODOM_APP_DIR` moves it) | Verified share bundle | Streams the release's share bundle, checks its SHA-256 against `updates.json`, and swaps `server/` and `extension/` together, atomically with rollback. `install.json` is left alone and `extension/install-marker.json` is written back after the swap. |
 | No `.git` (share bundle) | Verified ZIP | Streams the release ZIP, checks its SHA-256 against `updates.json`, validates the staged manifest, swaps `extension/` atomically with rollback. |
 | Clean clone of `eziocode/autodom-extension` | `git fetch --tags` + `checkout v<X.Y.Z>` | Moves `extension/` and `server/` together and leaves the checkout coherent. Ends on a detached release tag. |
 | Clone with uncommitted changes | Refused | Commit or stash first. AutoDOM never discards local work. |
@@ -114,6 +115,14 @@ reloads itself. Otherwise click the ↻ button once in the popup footer.
 
 The `bash update.sh` script performs the same update from a terminal, using the
 same rules.
+
+npm is for the first install only. After `npm install -g autodom` has copied
+`server/` and `extension/` into `~/AutoDOM`, the bridge keeps that folder
+current through the verified share bundle above, both halves together, with no
+npm involved. Run `npm update -g autodom` only when the launcher itself must
+change: a release whose `server/package.json` raises `autodom.minLauncher`
+above the installed launcher's version, which the bridge reports to the
+extension as `install.launcherUpdate`.
 
 ---
 
