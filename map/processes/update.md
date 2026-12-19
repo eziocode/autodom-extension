@@ -44,8 +44,11 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
    The owned folder (`~/AutoDOM`, see [app-folder](../objects/bridge/app-folder.md)) has no
    `.git`, so it takes the share-bundle path like any bundle: both halves swap together
    (`scope: "server"` swaps only `server/`), `node_modules` is carried over when the lockfile is
-   unchanged, and `<app>/install.json` sits outside both swapped folders, so the swap never
-   touches it. Proven end to end by `server/test/test-owned-folder-update.cjs`.
+   unchanged (npm runs only when dependencies change), and `<app>/install.json` sits outside both
+   swapped folders, so the swap never touches it. `server/test/test-owned-folder-update.cjs`
+   covers this end to end, including a refused bundle leaving both trees and `install.json`
+   byte-identical (refusal happens at download, before any swap). Rollback of a swap that fails
+   half-way is covered by `server/test/test-update-utils.mjs` (`atomicReplaceDirectories`).
 5. New server code on disk → `maybeRestartForUpdate` (`server/index.js:2207`) → relay restart.
 6. Manual unpacked path: `update.sh` → `scripts/update-unpacked.mjs`.
 

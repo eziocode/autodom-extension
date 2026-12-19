@@ -103,11 +103,16 @@ disk:
 | Install root | Method | Notes |
 |---|---|---|
 | `~/AutoDOM` (npm install; `AUTODOM_APP_DIR` moves it) | Verified share bundle | Streams the release's share bundle, checks its SHA-256 against `updates.json`, and swaps `server/` and `extension/` together, atomically with rollback. `install.json` is left alone and `extension/install-marker.json` is written back after the swap. |
-| No `.git` (share bundle) | Verified ZIP | Streams the release ZIP, checks its SHA-256 against `updates.json`, validates the staged manifest, swaps `extension/` atomically with rollback. |
+| No `.git` (share bundle) | Verified share bundle | Streams the release's share bundle, checks its SHA-256 against `updates.json`, validates both staged halves, and swaps `server/` and `extension/` together, atomically with rollback (only `server/` when the extension is loaded from another folder). A release without a share bundle falls back to the Chrome ZIP, which updates `extension/` only. |
 | Clean clone of `eziocode/autodom-extension` | `git fetch --tags` + `checkout v<X.Y.Z>` | Moves `extension/` and `server/` together and leaves the checkout coherent. Ends on a detached release tag. |
 | Clone with uncommitted changes | Refused | Commit or stash first. AutoDOM never discards local work. |
 | Clone with a different `origin` (fork) | Refused | Update it yourself with `git pull`. |
 | Install root nested inside another repository | Refused | AutoDOM will not move a checkout it does not own. |
+
+The swap and its rollback when a later folder fails to move are tested in
+`server/test/test-update-utils.mjs`; the owned folder end to end (both halves,
+a refused bundle that leaves every file as it was, a server-only update) in
+`server/test/test-owned-folder-update.cjs`.
 
 With **Auto-apply updates** enabled this needs no interaction: the background
 update check notices the new release, the bridge applies it, and the extension
@@ -118,9 +123,11 @@ same rules.
 
 npm is for the first install only. After `npm install -g autodom` has copied
 `server/` and `extension/` into `~/AutoDOM`, the bridge keeps that folder
-current through the verified share bundle above, both halves together, with no
-npm involved. Run `npm update -g autodom` only when the launcher itself must
-change: a release whose `server/package.json` raises `autodom.minLauncher`
+current through the verified share bundle above, both halves together. The
+updater needs npm only when a release changes the server's dependencies (it
+then runs `npm ci`, or `npm install`, on the staged server before anything goes
+live); otherwise it reuses the installed `node_modules`. Run
+`npm update -g autodom` only when the launcher itself must change: a release whose `server/package.json` raises `autodom.minLauncher`
 above the installed launcher's version, which the bridge reports to the
 extension as `install.launcherUpdate`.
 

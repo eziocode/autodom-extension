@@ -40,6 +40,15 @@ test("share bundle includes verified unpacked updater implementation", async () 
   assert.match(source, /cp scripts\/update-unpacked\.mjs "\$STAGE\/scripts\/"/);
 });
 
+test("share bundle never packs the owned folder's install marker", async () => {
+  // The bridge writes extension/install-marker.json into ~/AutoDOM; it names one machine's
+  // install and must never reach a release (build-chrome.sh excludes it the same way).
+  const source = await readFile(join(root, "scripts/pack-release.sh"), "utf8");
+  const extensionCopy = source.split("\n").find((l) => /^rsync .* extension\/ "\$STAGE\/extension\/"/.test(l));
+  assert.ok(extensionCopy, "pack-release.sh has no rsync of extension/ into the stage");
+  assert.match(extensionCopy, /--exclude '\/install-marker\.json'/);
+});
+
 test("share bundle ships the scripts its installers invoke", async () => {
   // setup.sh and setup.ps1 shell out to all of these. If the bundle omits
   // one, setup fails only for share-bundle users — never in-repo.

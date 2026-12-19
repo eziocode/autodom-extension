@@ -6,8 +6,13 @@
 //      owned, root <app> (as configured), the record's marker; <app>/extension holds the marker.
 //   2. SELF_UPDATE (scope "all") → both halves at the new version; install.json untouched; the
 //      marker file is back; node_modules came along.
-//   3. A share zip that does not match its SHA-256 → refused; nothing changed, nothing left over.
-//   4. SELF_UPDATE (scope "server") against a newer release → only server/ moves.
+//   3. A share zip that does not match its SHA-256 → refused at download, before anything is
+//      staged or swapped: server/ and extension/ trees and install.json are byte-identical
+//      afterwards, nothing left over. This proves refusal, not rollback: rollback of a swap that
+//      fails half-way is covered by server/test/test-update-utils.mjs ("atomicReplaceDirectories
+//      rolls back the pairs already swapped when a later one fails").
+//   4. SELF_UPDATE (scope "server") against a newer release → only server/ moves; the extension/
+//      tree, marker included, is byte-identical afterwards.
 //   5. install.json's launcherVersion older than package.json's autodom.minLauncher, bridge
 //      restarted → SERVER_INFO.install.launcherUpdate is true.
 //
@@ -16,7 +21,8 @@
 // temporary folder is written: the app folder, the data folder, HOME, TMPDIR (the bridge lock and
 // the downloaded zip), the helper's home and the browser folders all point inside it, and it is
 // removed at exit. The bridge runs with AUTODOM_AUTO_RESTART=0, so it never respawns itself as a
-// detached process; this test restarts it by hand for check 5.
+// detached process; this test restarts it by hand for check 5. Restarting onto new code after a
+// swap is covered by server/test/test-server-self-update.cjs and test-self-restart*.cjs.
 const cp = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -150,6 +156,8 @@ Object.assign(ENV, {
   AUTODOM_HOME: D.data,
   AUTODOM_NATIVE_HOST_HOME: D.nativeHome,
   AUTODOM_BROWSER_DIRS: D.browser,
+  // No detached respawn after a server swap. Restarting onto new code is covered by
+  // test-server-self-update.cjs (restart in place after an update) and test-self-restart-fleet.cjs.
   AUTODOM_AUTO_RESTART: "0",
   AUTODOM_INACTIVITY_TIMEOUT: "0",
 });
@@ -322,6 +330,35 @@ const markerOnDisk = () => {
   }
 };
 const record = () => readJson(path.join(D.app, "install.json"));
+const fileHash = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+// One hash for a folder tree: sorted relative paths, each with its kind and bytes (a symlink's
+// target), node_modules skipped. Any added, removed, renamed or rewritten file changes it.
+function treeHash(dir) {
+  const h = crypto.createHash("sha256");
+  const walk = (rel) => {
+    for (const name of fs.readdirSync(path.join(dir, rel)).sort()) {
+      if (name === "node_modules") continue;
+      const r = rel ? `${rel}/${name}` : name;
+      const st = fs.lstatSync(path.join(dir, r));
+      if (st.isDirectory()) {
+        h.update(`d ${r}\0`);
+        walk(r);
+      } else if (st.isSymbolicLink()) {
+        h.update(`l ${r}\0${fs.readlinkSync(path.join(dir, r))}\0`);
+      } else {
+        h.update(`f ${r}\0${st.size}\0`);
+        h.update(fs.readFileSync(path.join(dir, r)));
+      }
+    }
+  };
+  walk("");
+  return h.digest("hex");
+}
+const snapshot = () => ({
+  server: treeHash(path.join(D.app, "server")),
+  extension: treeHash(path.join(D.app, "extension")),
+  record: fileHash(path.join(D.app, "install.json")),
+});
 const leftovers = () =>
   fs.readdirSync(D.app).filter((n) => n.startsWith(".autodom-update-") || n.includes("backup"));
 
@@ -375,24 +412,31 @@ async function main() {
   const tampered = Buffer.from(releases.bad.bytes);
   tampered[tampered.length >> 1] ^= 0xff;
   published = { version: V_BAD, bytes: tampered, sha: releases.bad.sha };
+  const before3 = snapshot();
   res = await selfUpdate(fb, "all");
   if (res.ok) return fail(`tampered bundle accepted: ${JSON.stringify(res)}`);
   if (!/SHA-256/.test(res.error || "")) return fail(`tampered bundle refused for another reason: ${JSON.stringify(res)}`);
   if (version("server/package.json") !== V_NEW || version("extension/manifest.json") !== V_NEW) {
     return fail(`folders changed by a refused update: server ${version("server/package.json")}, extension ${version("extension/manifest.json")}`);
   }
+  const after3 = snapshot();
+  for (const k of ["server", "extension", "record"]) {
+    if (after3[k] !== before3[k]) return fail(`refused update changed ${k === "record" ? "install.json" : `${k}/`}`);
+  }
   if (leftovers().length) return fail(`left in the app folder: ${leftovers().join(", ")}`);
-  ok(3, "a share zip that does not match its SHA-256 is refused; both halves stay; nothing left over");
+  ok(3, "a share zip that does not match its SHA-256 is refused; server/, extension/ and install.json byte-identical; nothing left over");
 
   // 4 ── scope "server" moves only the server half
   published = releases.newer;
-  res = await selfUpdate(fb, "server");
-  if (!res.ok || res.serverUpdated !== true || res.extensionUpdated !== false) return fail(`scope "server" result: ${JSON.stringify(res)}`);
+  const extBefore4 = treeHash(path.join(D.app, "extension"));
+  res = await selfUpdate(fb, "server");  if (!res.ok || res.serverUpdated !== true || res.extensionUpdated !== false) return fail(`scope "server" result: ${JSON.stringify(res)}`);
   if (version("server/package.json") !== V_NEWER) return fail(`server/package.json at ${version("server/package.json")}`);
   if (version("extension/manifest.json") !== V_NEW) return fail(`scope "server" moved extension/ to ${version("extension/manifest.json")}`);
+  if (treeHash(path.join(D.app, "extension")) !== extBefore4) return fail(`scope "server" changed the extension/ tree`);
+  if (markerOnDisk() !== MARKER) return fail(`after the server swap extension/install-marker.json holds ${JSON.stringify(markerOnDisk())}`);
   if (!fs.existsSync(path.join(D.app, "server", "node_modules", "ws"))) return fail("server/node_modules/ws missing after the server swap");
   if (leftovers().length) return fail(`left in the app folder: ${leftovers().join(", ")}`);
-  ok(4, `SELF_UPDATE "server" → server at ${V_NEWER}, extension stays at ${V_NEW}`);
+  ok(4, `SELF_UPDATE "server" → server at ${V_NEWER}; extension/ tree (marker included) byte-identical at ${V_NEW}`);
 
   // 5 ── a launcher older than the server's minLauncher is reported after a restart
   writeJson(path.join(D.app, "install.json"), { ...record(), launcherVersion: "0.0.1" });

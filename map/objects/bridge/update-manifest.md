@@ -35,7 +35,8 @@ version.
 - Share bundle (`autodom-<v>-share.zip`, packed by `scripts/pack-release.sh`): `server/` without
   `node_modules` and `extension/` without `install-marker.json`, so a swap never carries one
   machine's marker. It is what keeps the npm install's owned folder (`~/AutoDOM`) current, both
-  halves together; `server/test/test-owned-folder-update.cjs` proves it.
+  halves together; `server/test/test-owned-folder-update.cjs` covers that end to end. The swap's
+  rollback is covered by `server/test/test-update-utils.mjs`, not by that process test.
 - Enterprise force-install points at the same `updates.xml`
   (`enterprise/common/extension-settings.json`).
 
