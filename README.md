@@ -65,9 +65,43 @@ itself in place (`AUTODOM_AUTO_RESTART=0` disables this).
 | Browser | Chrome or Edge for managed install; Brave best effort; Arc, Ulaa, and other browsers use the unpacked/manual path |
 | Client | Any MCP client; the installer configures IntelliJ-family IDEs, VS Code, Cursor, Claude Desktop and Gemini CLI |
 | Port | `9876` on `127.0.0.1`, changeable with `--port` |
-| Privileges | One-time admin prompt for managed browser policy (skippable) |
+| Privileges | None for the npm install; one-time admin prompt for managed browser policy from a clone (skippable) |
 
 ## Install
+
+```bash
+npm install -g autodom && autodom setup
+```
+
+Supported installs are `npm install -g autodom` and `npx -y autodom`; pnpm global installs are
+not supported yet (the first start fails with a clear error).
+
+1. **Install** with the line above (Node.js 20.19+, 22.12+ or 23+).
+2. **Add the extension.** `autodom setup` opens the `extension` folder in your file manager with
+   it selected, copies its path, and opens your browser's extensions page. Turn on Developer
+   mode, then drag the folder onto the page (or press Load unpacked and paste the path). Setup
+   then waits until the extension links to the bridge and says so.
+3. **Point your AI tool at AutoDOM.** The MCP server is the command `autodom`, with no
+   arguments:
+
+   ```json
+   { "mcpServers": { "autodom": { "command": "autodom" } } }
+   ```
+
+   ```toml
+   [mcp_servers.autodom]
+   command = "autodom"
+   ```
+
+   For Claude Code: `claude mcp add autodom -- autodom`.
+
+The first run copies the server and the extension into `~/AutoDOM` (`%USERPROFILE%\AutoDOM` on
+Windows; `AUTODOM_APP_DIR` picks another folder) and runs them from there. AutoDOM keeps that
+folder current itself, both halves together, so new versions arrive without npm; see
+[UPDATES.md](UPDATES.md). `autodom setup` takes `--port <n>`, `--browser <id|none>` and
+`--no-wait`, and can be re-run at any time (for example for a second browser).
+
+### From a clone (development, fleets)
 
 ```bash
 git clone https://github.com/eziocode/autodom-extension.git
@@ -90,6 +124,12 @@ its policy page (`chrome://policy`, `edge://policy`). Managed install and
 updates only work once the browser has accepted the policy. Then restart the
 IDE so it reloads its MCP config. The extension popup should show Ready.
 
+Options: `--no-auto-update` (`-NoAutoUpdate` on PowerShell) skips the update
+channel; `--name autodom-edge --port 9877` registers a second instance for a
+second browser profile.
+
+### Status words
+
 The extension links to the bridge by itself; there is nothing to click. The popup
 shows one status word:
 
@@ -98,17 +138,13 @@ shows one status word:
 | Ready | This browser is linked and is the active one |
 | In use | An agent is working in this browser right now |
 | Standby | Another linked browser is active; press **Use this browser** to switch |
-| Set up AutoDOM | The native helper is not installed; run `setup.sh` (`setup.ps1` on Windows) as the popup says |
+| Set up AutoDOM | The native helper is not installed; run the line the popup shows, `npm install -g autodom && autodom setup` (from a clone: `setup.sh`, `setup.ps1` on Windows) |
 | Problem | The link failed; the line under the word says why, and Bridge check can fix it |
 
 With two or more browsers linked, the popup lists them and which one is active. Tool
 calls go to the active browser; **Use this browser** makes the one you are looking at
 active, and the other browser's popup updates by itself. The port field is under
-**Advanced** at the bottom of the Config tab.
-
-Options: `--no-auto-update` (`-NoAutoUpdate` on PowerShell) skips the update
-channel; `--name autodom-edge --port 9877` registers a second instance for a
-second browser profile. Manual steps for each IDE are in
+**Advanced** at the bottom of the Config tab. Manual steps for each IDE are in
 [INSTALL.md](INSTALL.md).
 
 ## Verify
@@ -126,7 +162,9 @@ Expected: every line prefixed with a check mark, ending with
 
 ## Client configuration
 
-Any stdio MCP client needs the same entry. The path must be absolute, because
+With the npm install the entry is the command `autodom` and nothing else (shown in
+[Install](#install)). Running from a clone, any stdio MCP client needs the same
+entry with the path to `server/index.js`. The path must be absolute, because
 IDE working directories are unpredictable.
 
 ```json
@@ -749,10 +787,11 @@ server/
   self-restart.js, update-utils.js, bridge-reaper.js, native-host.js
   automation-store.js, har-export.js, viewer-app.js, step-trail.js
   test/          bridge integration tests (reconnect, proxy, self-update, ...)
+launcher/        the npm `autodom` command (autodom.mjs, bootstrap.mjs)
 enterprise/      managed-policy templates (macOS plist, Windows registry, Linux JSON)
-scripts/         build, pack, version bump, update manifests, mcp-selftest
+scripts/         build, pack, build-npm-package, version bump, update manifests, mcp-selftest
 tests/           unit tests (node:test)
-docs/            workflow guide, Code Mode benchmark, release signing runbook
+docs/            workflow guide, Code Mode benchmark, release signing runbook, npm publishing guide
 map/             map of the code for agents and editors (start at map/AGENTS.md)
 setup.sh, setup.ps1, update.sh
 ```
@@ -807,7 +846,8 @@ Signing is described in [docs/RELEASE-SIGNING.md](docs/RELEASE-SIGNING.md).
 
 | Document | Contents |
 |---|---|
-| [INSTALL.md](INSTALL.md) | Manual install, per-IDE setup, ports, uninstall |
+| [INSTALL.md](INSTALL.md) | npm install, manual install, per-IDE setup, ports, uninstall |
+| [docs/NPM-PUBLISH.md](docs/NPM-PUBLISH.md) | Publishing the `autodom` npm package (owner) |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 | [docs/WORKFLOWS.md](docs/WORKFLOWS.md) | Record, replay, self-heal, export, schedule; approvals, take-over, audit log |
 | [AUTOMATION.md](AUTOMATION.md) | Running automation without an AI model |

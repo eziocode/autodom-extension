@@ -1,8 +1,8 @@
 ---
 type: process
 status: verified
-verified: 2026-12-19 @ 7167b66
-description: "prepare-release.yml bumps + tags; release.yml builds, signs, publishes, regenerates the update channel"
+verified: 2026-12-19 @ 98595e5
+description: "prepare-release.yml bumps + tags; release.yml builds, signs, publishes, regenerates the update channel; npm publish is a manual step"
 consumes: [../objects/bridge/version.md]
 produces: [../objects/bridge/update-manifest.md]
 ---
@@ -38,11 +38,22 @@ assets and verified live afterwards.
    `build-update-manifests.mjs` (`.github/workflows/release.yml:224`), push to gh-pages
    (`.github/workflows/release.yml:242`), verify live channel with `verify-update-channel.mjs`
    (`.github/workflows/release.yml:261`).
+5. Manual, after the tag, by the owner (no workflow does it): publish the npm package. `npm view
+   autodom`, `node scripts/build-npm-package.mjs`, `npm publish dist/npm` (`--access public` for
+   a scoped name), then `npm install -g autodom` in a clean prefix to verify
+   (`docs/NPM-PUBLISH.md`). The package version is `server/package.json`'s, so it needs no fifth
+   home in `scripts/bump-version.sh`. Existing installs do not need it: the updater keeps
+   `~/AutoDOM` current from the share bundle ([app-folder](../objects/bridge/app-folder.md)); a
+   new package matters for first installs, and for a release that raises `autodom.minLauncher` in
+   `server/package.json` (set only when the launcher itself changed in a way older launchers
+   cannot run), whose launcher version must be on npm before users are told to
+   `npm update -g autodom`.
 
 ## If you change this
 
 - **Hits:** asset names (`validateUpdateMetadata` pins the canonical URL); signing key runbook
-  `docs/RELEASE-SIGNING.md`; `tests/release-workflow.test.mjs`.
+  `docs/RELEASE-SIGNING.md`; `tests/release-workflow.test.mjs`; the npm publishing guide
+  `docs/NPM-PUBLISH.md` and the package builder `scripts/build-npm-package.mjs`.
 - **Does not hit:** runtime code.
 
 ## Surfaces
@@ -55,4 +66,4 @@ assets and verified live afterwards.
 ## See
 
 - Objects: [version](../objects/bridge/version.md), [update-manifest](../objects/bridge/update-manifest.md)
-- Source: `.github/workflows/release.yml`
+- Source: `.github/workflows/release.yml`, `scripts/build-npm-package.mjs`, `docs/NPM-PUBLISH.md`

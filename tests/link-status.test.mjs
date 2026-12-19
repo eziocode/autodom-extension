@@ -50,8 +50,8 @@ test("no helper asks for setup", () =>
     { word: "Set up AutoDOM", detail: L.SETUP_HINT, button: null },
   ));
 
-test("the setup hint names both setup scripts", () =>
-  assert.equal(L.SETUP_HINT, "Run setup.sh (setup.ps1 on Windows) in your AutoDOM folder, then reopen this popup."));
+test("the setup hint is the npm install line", () =>
+  assert.equal(L.SETUP_HINT, "Run: npm install -g autodom && autodom setup"));
 
 test("first start shows Ready while the bridge starts", () =>
   assert.deepEqual(plain(s({ linked: false, everLinked: false, unlinkedForMs: 2000, browserState: null })), {

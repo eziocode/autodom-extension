@@ -1,0 +1,111 @@
+# Publishing the `autodom` npm package (maintainer-only)
+
+Users install AutoDOM with `npm install -g autodom && autodom setup`. The package is built from
+this repository by `scripts/build-npm-package.mjs` and published **by hand**: no GitHub workflow
+publishes to npm, so a release tag alone never puts anything on the registry. Run these steps
+yourself, on your own machine, after the release for the same version has been tagged.
+
+What the package holds: the launcher (`launcher/autodom.mjs` and `bootstrap.mjs`, as
+`bin/autodom.mjs` and `bin/bootstrap.mjs`), a copy of `server/` (minus `server/test/`) and of
+`extension/`, and a `package.json` whose `version`, `engines`, `dependencies` and `license` come from
+`server/package.json`. Its `postinstall` runs `node bin/autodom.mjs --postinstall`. Only files that
+git tracks are packed.
+
+## 1. Check the name is free
+
+```bash
+npm view autodom
+```
+
+A 404 (`E404`) means the name is free. If `autodom` is taken by someone else, publish under a scope
+you own instead and build with `--name`:
+
+```bash
+node scripts/build-npm-package.mjs --name @your-scope/autodom
+npm publish dist/npm --access public
+```
+
+The command stays `autodom` (the package's `bin` entry does not change with the name), but every
+document and the popup's setup hint say `npm install -g autodom`; change those lines if you ship
+under a scope.
+
+## 2. Build
+
+From a clean checkout of the release tag (the builder packs the tracked files as they are in the
+working tree, so uncommitted edits would be packed and untracked files left out):
+
+```bash
+node scripts/build-npm-package.mjs            # writes dist/npm
+```
+
+Options: `--out <dir>` (default `dist/npm`), `--name <npm name>` (default `autodom`); `--root
+<repository>` exists for tests. The output folder is cleared first, but only when it is empty or a
+previous build of the same package; the builder refuses the repository root, anything that contains
+it, anything inside `server/`, `extension/`, `launcher/` or `.git/`, and any other non-empty folder.
+Look at what will be published before you publish it:
+
+```bash
+(cd dist/npm && npm pack --dry-run)
+```
+
+## 3. Publish
+
+```bash
+npm login                      # once; your account must be allowed to publish the name
+npm publish dist/npm           # add --access public for a scoped name
+```
+
+The version is the server's version (`server/package.json`), so it is the same number as the
+release. npm never lets a version be published twice: if something is wrong after publishing, fix it
+and bump the version (`scripts/bump-version.sh`) rather than trying to replace it.
+
+## 4. Verify in a clean prefix
+
+Install what you just published into a throw-away prefix, with the postinstall step switched off and
+the AutoDOM folder pointed somewhere disposable, so nothing touches your real `~/AutoDOM`, your
+browsers' folders or the registry:
+
+```bash
+PREFIX="$(mktemp -d)"
+AUTODOM_SKIP_POSTINSTALL=1 AUTODOM_APP_DIR="$PREFIX/app" npm install -g autodom --prefix "$PREFIX"
+AUTODOM_APP_DIR="$PREFIX/app" "$PREFIX/bin/autodom" --version    # autodom X.Y.Z (app not installed)
+AUTODOM_APP_DIR="$PREFIX/app" "$PREFIX/bin/autodom" --help
+```
+
+On Windows the command is `"$PREFIX\autodom.cmd"`. `autodom --version` printing the version you
+published is the check; do not run `autodom setup` against a prefix you want to keep clean, because
+setup registers the native helper for your real browsers.
+
+## `autodom.minLauncher`
+
+Most releases never need npm: once installed, AutoDOM updates the server and the extension in
+`~/AutoDOM` by itself, and the launcher (the small `autodom` command npm installs) only copies the
+first files and starts `~/AutoDOM/server/index.js`. A new *release* therefore reaches existing
+installs without a new *package*.
+
+The one exception is a release that the installed launcher cannot run, for example a new way of
+starting the server. For that case `server/package.json` has an optional field:
+
+```json
+{ "autodom": { "minLauncher": "8.5.0" } }
+```
+
+- **Set it** to the first launcher version that can run the release, only when the launcher itself
+  changed in a way older launchers cannot handle. The value is an `X.Y.Z` version of the npm package
+  (a launcher's version is the version of the package it came in, which is the server version at
+  build time), so publish that package version before, or together with, the release that sets it.
+- **Leave it unset** otherwise. Do not raise it for ordinary releases: it makes every user with an
+  older launcher run `npm update -g autodom`.
+- **What users see.** A launcher older than the installed app's `minLauncher` prints one line to
+  stderr (`this launcher is older than the installed app needs. Run: npm update -g autodom`), and the
+  bridge reports `install.launcherUpdate` to the extension. Anything that is not a plain `X.Y.Z`
+  compares as "not too old".
+
+## Checklist per release
+
+1. Release tag `vX.Y.Z` is out and the update channel is live (see `.github/workflows/release.yml`).
+2. `npm view autodom version` shows the previous version (or the name is free for the first time).
+3. Build, inspect with `npm pack --dry-run`, publish.
+4. Verify in a clean prefix.
+5. If `autodom.minLauncher` was raised in this release, confirm the package you published carries
+   that launcher version.

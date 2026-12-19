@@ -34,6 +34,7 @@ One job: say how to read the map, which names collide, and what in the tree is n
 | bridge / primary / proxy / broker | roles of one `server/index.js` process |
 | lanes | extension per-tab mutex (`AutoDOMToolLanes`) vs server per-client fairness (`_scheduleOnLane`) |
 | native host | `com.autodom.bridge` repair helper (`server/native-host.js`), not the MCP server |
+| launcher / wrapper / `server/cli.js` | the **launcher** is the npm `autodom` bin (`launcher/autodom.mjs`, `bin/autodom.mjs` in the package); the **wrapper** is the helper's generated `native-host.sh` / `.bat` script; `server/cli.js` is the older `npx autodom-server` entry, a different command |
 | popup words Ready / In use / Standby | `isConnected`, `shouldRunMcp`, `extensionSockets`, `browsers` (registry) |
 
 "Recording" means four things: the session action log (`start_recording`), the workflow

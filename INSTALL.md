@@ -29,9 +29,73 @@ AutoDOM uses **TCP port 9876** on localhost for the WebSocket bridge between the
 
 ---
 
-## Quick Setup (Recommended)
+## Install with npm (recommended)
 
-### macOS / Linux
+```bash
+npm install -g autodom && autodom setup
+```
+
+Supported installs are `npm install -g autodom` and `npx -y autodom`. pnpm global
+installs are not supported yet: the first start fails with a clear error.
+
+1. **Install** with the line above. It needs Node.js v20.19+, v22.12+, or v23+.
+2. **Add the extension as `autodom setup` shows.** Setup opens the `extension` folder in your
+   file manager with it selected, copies the folder's path, and opens your browser's
+   extensions page. Turn on **Developer mode**, then drag the folder onto the page (or press
+   **Load unpacked** and paste the path). Setup waits until the extension links to the bridge
+   and prints `Linked: <browser>`. If it times out it prints what to check; run
+   `autodom setup` again at any time (for example for a second browser). Flags:
+   `--port <n>`, `--browser <id|none>` (pick the browser to open, or `none` to open no page),
+   `--no-wait`.
+3. **Point your AI tool at AutoDOM.** The MCP server is the command `autodom` with no
+   arguments. Put this in your IDE's MCP config (locations in the table above):
+
+   ```json
+   { "mcpServers": { "autodom": { "command": "autodom" } } }
+   ```
+
+   Codex CLI (`~/.codex/config.toml`):
+
+   ```toml
+   [mcp_servers.autodom]
+   command = "autodom"
+   ```
+
+   Claude Code:
+
+   ```bash
+   claude mcp add autodom -- autodom
+   ```
+
+   In IntelliJ / JetBrains IDEs use Settings → Tools → MCP Servers → **+** → **stdio**,
+   name `autodom`, command `autodom`, no arguments. If your IDE cannot find the command,
+   put the full path from `which autodom` (`where autodom` on Windows) in `command`.
+
+Then restart your IDE and open the AutoDOM popup: it should say **Ready** (see
+[Status words](#status-words)).
+
+### Where it lives
+
+`npm install -g` also runs a postinstall step that prepares `~/AutoDOM`
+(`%USERPROFILE%\AutoDOM` on Windows; set `AUTODOM_APP_DIR` to use another folder) and
+registers the native helper. It does nothing under `sudo`, outside a global install, or when
+`AUTODOM_SKIP_POSTINSTALL` is set, and it never fails the install; `autodom setup` does the
+same work and reports any problem. The server and the extension run from `~/AutoDOM`, not from
+npm's folder, so the extension path you load stays put. AutoDOM keeps both halves of
+`~/AutoDOM` up to date itself (see [UPDATES.md](UPDATES.md)); `npm update -g autodom` is
+needed only when AutoDOM tells you the launcher itself is too old. `autodom --version` shows
+the launcher and installed app versions.
+
+---
+
+## From a clone (development, fleets)
+
+Run AutoDOM from a git checkout or a share bundle instead: Quick Setup and Manual Setup
+below, up to [Status words](#status-words), are that path.
+
+### Quick Setup
+
+#### macOS / Linux
 
 ```bash
 cd autodom-extension
@@ -44,7 +108,7 @@ cd autodom-extension
 ./setup.sh --name autodom-edge --port 9877
 ```
 
-### Windows (PowerShell)
+#### Windows (PowerShell)
 
 ```powershell
 cd autodom-extension
@@ -89,16 +153,16 @@ manually:
 
 ---
 
-## Manual Setup
+### Manual Setup
 
-### Step 1 — Install Server Dependencies
+#### Step 1 — Install Server Dependencies
 
 ```bash
 cd autodom-extension/server
 npm install
 ```
 
-### Step 2 — Load the Browser Extension
+#### Step 2 — Load the Browser Extension
 
 1. Go to `chrome://extensions` (or `edge://extensions`, `brave://extensions`)
 2. Enable **Developer mode** (top-right toggle)
@@ -113,7 +177,7 @@ npm install
 > `requestUpdateCheck`: share bundles use AutoDOM's bridge updater, while Git
 > worktrees require `git pull` followed by Reload on the extensions page.
 
-### Step 3 — Configure Your IDE
+#### Step 3 — Configure Your IDE
 
 The MCP server config is the same JSON everywhere — only the file location differs.
 
@@ -130,7 +194,7 @@ The MCP server config is the same JSON everywhere — only the file location dif
 }
 ```
 
-#### IntelliJ / JetBrains IDEs
+##### IntelliJ / JetBrains IDEs
 
 **GitHub Copilot agent mode** reads from `McpToolsStoreService.xml`:
 
@@ -156,7 +220,7 @@ If autodom does not appear in the AI Assistant list, the server definition from 
 
 Add an entry with `name="autodom"` and `enabled="true"` inside the `<commands>` block.
 
-#### VS Code / Cursor
+##### VS Code / Cursor
 
 Create `.vscode/mcp.json` in your workspace root:
 
@@ -171,7 +235,7 @@ Create `.vscode/mcp.json` in your workspace root:
 }
 ```
 
-#### Claude Desktop
+##### Claude Desktop
 
 Edit the Claude Desktop config (path varies by OS):
 
@@ -192,7 +256,7 @@ Edit the Claude Desktop config (path varies by OS):
 }
 ```
 
-#### Gemini CLI
+##### Gemini CLI
 
 Edit `~/.gemini/settings.json` (Windows: `%USERPROFILE%\.gemini\settings.json`):
 
@@ -207,7 +271,7 @@ Edit `~/.gemini/settings.json` (Windows: `%USERPROFILE%\.gemini\settings.json`):
 }
 ```
 
-#### Codex CLI
+##### Codex CLI
 
 Add the server to `~/.codex/config.toml`:
 
@@ -217,13 +281,13 @@ command = "node"
 args = ["/absolute/path/to/autodom-extension/server/index.js"]
 ```
 
-#### Claude Code
+##### Claude Code
 
 ```bash
 claude mcp add autodom -- node /absolute/path/to/autodom-extension/server/index.js
 ```
 
-#### Optional: the agent guide as a skill
+##### Optional: the agent guide as a skill
 
 AutoDOM serves a short guide for the model itself (the working loop, choosing
 elements, waiting, what to do when a call fails): MCP resources
@@ -236,7 +300,7 @@ copy `skills/autodom/` into the agent's skills folder (Claude Code:
 
 > **Windows path note:** Use forward slashes or escaped backslashes inside JSON, e.g. `"C:/dev/autodom-extension/server/index.js"` or `"C:\\dev\\autodom-extension\\server\\index.js"`.
 
-### Step 4 — Check the link
+#### Step 4 — Check the link
 
 1. **Restart your IDE** after changing MCP config
 2. Click the AutoDOM icon in the browser toolbar
@@ -244,14 +308,14 @@ copy `skills/autodom/` into the agent's skills folder (Claude Code:
 4. If it shows **Set up AutoDOM** or **Problem**, read the line under the word (see [Status words](#status-words))
 5. In your IDE, AutoDOM should appear as an available MCP server with its browser tools
 
-### Status words
+## Status words
 
 | Word | Dot | Meaning |
 |---|---|---|
 | Ready | green | This browser is linked and is the active one |
 | In use | green | An agent is working in this browser right now |
 | Standby | grey | Another linked browser is active. The line under the word names it; press **Use this browser** to switch |
-| Set up AutoDOM | amber | The native helper is not installed. Run `setup.sh` (`setup.ps1` on Windows) in your AutoDOM folder, then reopen this popup |
+| Set up AutoDOM | amber | The native helper is not installed. Run `npm install -g autodom && autodom setup`, then reopen this popup (from a clone: `setup.sh`, or `setup.ps1` on Windows, in your AutoDOM folder) |
 | Problem | red | The link failed. The line under the word says why; open Bridge check |
 
 With two or more browsers linked, the popup lists them under **Browsers** with
@@ -262,7 +326,9 @@ browser** in the one you want and the other popup follows by itself.
 
 ## Verifying the Setup
 
-Run a quick sanity check from your terminal:
+With the npm install, `autodom --version` prints the launcher and installed app
+versions (`autodom X.Y.Z (app X.Y.Z)`); the popup saying **Ready** is the real
+check. From a clone, run a quick sanity check from your terminal:
 
 ```bash
 cd autodom-extension/server
@@ -284,7 +350,9 @@ Press `Ctrl+C` to stop.
 
 By default AutoDOM uses port **9876**. To use a different port:
 
-1. In your MCP config, add `--port`:
+1. In your MCP config, add `--port`. With the npm install the arguments go to the
+   server as they are (`{ "command": "autodom", "args": ["--port", "9877"] }`); also run
+   `autodom setup --port 9877` so setup waits on that port. From a clone:
 
 ```json
 {
@@ -438,6 +506,9 @@ Chrome extensions cannot inject scripts into `chrome://` URLs, `chrome-extension
 
 ## Stopping the Server
 
+With the npm install, run `node ~/AutoDOM/server/index.js --stop` (the same command, on the
+server in the AutoDOM folder). From a clone:
+
 ```bash
 cd autodom-extension/server
 
@@ -454,7 +525,9 @@ pkill -f "autodom.*index.js"
 
 1. Remove the MCP server entry from your IDE config
 2. Remove the extension from `chrome://extensions`
-3. Delete the `autodom-extension/` folder
+3. Delete the `autodom-extension/` folder. For the npm install, run `npm uninstall -g autodom`
+   and delete the `~/AutoDOM` folder (`%USERPROFILE%\AutoDOM` on Windows, or the folder
+   `AUTODOM_APP_DIR` named)
 4. Clean up any leftover processes:
 
 **macOS / Linux:**

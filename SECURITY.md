@@ -164,6 +164,31 @@ show page content, so:
 Frames are not sent anywhere but the local bridge, and reach a model only when
 the agent calls `step_trail {action: "get"}`.
 
+## The npm install and the AutoDOM folder
+
+`npm install -g autodom && autodom setup` installs a small launcher. The first time it runs
+it copies the server and the extension into a folder AutoDOM owns, `~/AutoDOM`
+(`%USERPROFILE%\AutoDOM` on Windows; `AUTODOM_APP_DIR` moves it), and runs them from there. It
+holds `server/`, `extension/` and `install.json`, a record of which launcher put it there.
+The folder is in your home directory, and the postinstall step never creates it as root.
+
+- **What the postinstall step does.** `npm install -g` runs `autodom --postinstall`, which
+  prepares `~/AutoDOM` and registers the native helper (`com.autodom.bridge`, below) for the
+  Chromium browsers it finds. AutoDOM's step makes no network request, prints nothing, and always exits 0,
+  so it can never fail an install.
+- **When it does nothing.** Under `sudo` or as root (a root-owned `~/AutoDOM` and a helper
+  registered for root would help nobody), for a local (non-global) install, and when
+  `AUTODOM_SKIP_POSTINSTALL` is set. `autodom setup` does the same work on request and reports
+  problems.
+- **Who owns the native helper.** The helper is registered per user (no admin) and its manifest
+  allows only AutoDOM's extension ID. Installing claims it: `npm install`, `autodom setup` and
+  `setup.sh` register it for the server folder they run from, even if another checkout had it.
+  An ordinary start (`autodom` run by your IDE) never takes it from a checkout that still
+  exists; it repairs the registration only when the registered `native-host.js` is gone.
+- **What the updater touches.** It keeps `~/AutoDOM` current from the checksum-verified share
+  bundle described in [UPDATES.md](UPDATES.md). An extension loaded from any other folder is
+  never replaced by it.
+
 ## Reporting a vulnerability
 
 Please open a private security advisory on the GitHub repository, or

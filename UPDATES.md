@@ -8,6 +8,7 @@ provided you install it via one of the supported paths below.
 |---|---|---|
 | Chrome / Edge | Managed enterprise policy, when the browser/device accepts externally hosted force-installed extensions | Silent background updates after the policy is confirmed active |
 | Brave | Existing Chromium-style policy templates | Best-effort; verify `ExtensionSettings` on `brave://policy` before relying on it |
+| Any supported unpacked browser | `npm install -g autodom && autodom setup`; the extension is loaded from `~/AutoDOM/extension` | Bridge updater: server and extension update together from `~/AutoDOM`. npm is for the first install; `npm update -g autodom` is needed only when a release must change the launcher itself. |
 | Arc / Ulaa / other Chromium browsers | Vendor-managed policy support is not established by AutoDOM | Use an unpacked share bundle or manual update path |
 | Any supported unpacked browser | `Load unpacked` from a clone or share bundle | Bridge updater, automatically when *Auto-apply updates* is on. Share bundles are replaced from the verified ZIP; clean clones are moved to the release tag with Git. |
 
@@ -120,6 +121,13 @@ reloads itself. Otherwise click the ↻ button once in the popup footer.
 
 The `bash update.sh` script performs the same update from a terminal, using the
 same rules.
+
+A copy of the extension loaded from any folder other than `~/AutoDOM/extension` (an
+older `Load unpacked` of a clone, say) keeps working against the bridge, but the updater
+never replaces it: the extension compares its own `install-marker.json` with
+the bridge's marker, and when they differ the updater changes the server only. Update
+that copy by hand (`git pull` and Reload on the extensions page,
+or load `~/AutoDOM/extension` instead).
 
 npm is for the first install only. After `npm install -g autodom` has copied
 `server/` and `extension/` into `~/AutoDOM`, the bridge keeps that folder
