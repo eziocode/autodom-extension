@@ -38,11 +38,14 @@ assets and verified live afterwards.
    `build-update-manifests.mjs` (`.github/workflows/release.yml:224`), push to gh-pages
    (`.github/workflows/release.yml:242`), verify live channel with `verify-update-channel.mjs`
    (`.github/workflows/release.yml:261`).
-5. Manual, after the tag, by the owner (no workflow does it): publish the npm package `@aswincodes/autodom`
-   (npm refuses the plain name `autodom` as too similar to `autod`): `npm view
-   @aswincodes/autodom version`, `node scripts/build-npm-package.mjs`,
-   `npm publish ./dist/npm --access public`, then `npm install -g @aswincodes/autodom` in a clean prefix to verify
-   (`docs/NPM-PUBLISH.md`). The package version is `server/package.json`'s, so it needs no fifth
+5. npm: the `npm` job (`.github/workflows/release.yml:295`, `needs: release`, `id-token: write`)
+   checks out the tag clean (no Chrome `key`), builds `@aswincodes/autodom` with
+   `build-npm-package.mjs` and checks the version matches the tag
+   (`.github/workflows/release.yml:321`). It then runs `npm publish ./dist/npm --access public` by
+   npm trusted publishing (OIDC, no token or 2FA prompt), skipping a version already on npm
+   (`.github/workflows/release.yml:337`). npm refuses the plain name `autodom` as too similar to
+   `autod`. This needs the one-time Trusted Publisher setting on npmjs.com; the manual fallback is in
+   `docs/NPM-PUBLISH.md`. The package version is `server/package.json`'s, so it needs no fifth
    home in `scripts/bump-version.sh`. Existing installs do not need it: the updater keeps
    `~/AutoDOM` current from the share bundle ([app-folder](../objects/bridge/app-folder.md)); a
    new package matters for first installs, and for a release that raises `autodom.minLauncher` in

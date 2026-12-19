@@ -35,6 +35,34 @@ test("release workflow pins the CRX packer version", async () => {
   assert.doesNotMatch(source, /npx --yes crx3@\d+\s/);
 });
 
+test("the npm job publishes with trusted publishing and never holds a token", async () => {
+  const source = await workflow("release.yml");
+  const at = source.indexOf("\n  npm:\n");
+  assert.ok(at > 0, "release.yml has an npm job");
+  const job = source.slice(at);
+  const release = source.slice(0, at);
+
+  // Runs after the release job and takes the version from it, so it publishes what was released.
+  assert.match(job, /needs: release/);
+  assert.match(job, /needs\.release\.outputs\.version/);
+  assert.match(release, /outputs:\s*\n\s+version: \$\{\{ steps\.ver\.outputs\.version \}\}/);
+
+  // OIDC trusted publishing: id-token for this job only, read-only contents, npm 11.5.1+ via Node 24.
+  assert.match(job, /id-token: write/);
+  assert.match(job, /contents: read/);
+  assert.doesNotMatch(release, /id-token/);
+  assert.match(job, /node-version: 24\.x/);
+  assert.match(job, /npm publish \.\/dist\/npm --access public/);
+
+  // No long-lived npm token anywhere, and no Chrome signing secrets in the job that builds the package.
+  assert.doesNotMatch(source, /NPM_TOKEN|NODE_AUTH_TOKEN/);
+  assert.doesNotMatch(job, /secrets\./);
+
+  // The package is built from the tag as committed: the release job's key injection never reaches it.
+  assert.match(job, /node scripts\/build-npm-package\.mjs(?!\s+--allow-dirty)/);
+  assert.doesNotMatch(job, /--allow-dirty/);
+});
+
 test("share bundle includes verified unpacked updater implementation", async () => {
   const source = await readFile(join(root, "scripts/pack-release.sh"), "utf8");
   assert.match(source, /cp scripts\/update-unpacked\.mjs "\$STAGE\/scripts\/"/);
