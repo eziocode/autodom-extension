@@ -51,7 +51,7 @@ test("no helper asks for setup", () =>
   ));
 
 test("the setup hint is the npm install line", () =>
-  assert.equal(L.SETUP_HINT, "Run: npm install -g autodom && autodom setup"));
+  assert.equal(L.SETUP_HINT, "Run: npm install -g @aswincodes/autodom && autodom setup"));
 
 test("a given setupHint replaces the npm line in Set up AutoDOM", () => {
   const unlinked = { linked: false, everLinked: false, unlinkedForMs: 60000, helper: "missing", browserState: null };

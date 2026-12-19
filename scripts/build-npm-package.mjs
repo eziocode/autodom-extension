@@ -36,7 +36,7 @@ import { fileURLToPath } from "node:url";
 let ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 function parseArgs(argv) {
-  const opts = { out: null, name: "autodom", root: ROOT, allowDirty: false };
+  const opts = { out: null, name: "@aswincodes/autodom", root: ROOT, allowDirty: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const value = () => {

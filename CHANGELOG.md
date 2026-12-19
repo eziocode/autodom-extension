@@ -4,6 +4,17 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## 8.5.1
+
+- **The npm package is `@aswincodes/autodom`.** npm refused the plain name `autodom` as
+  too similar to an existing package, so 8.5.0 was never published to npm. Install with
+  `npm install -g @aswincodes/autodom && autodom setup`; the command is still `autodom`,
+  and so is every IDE entry. The popup's setup hint, the launcher's messages, `autodom setup`
+  and all docs now name the scoped package. Where 8.5.0's notes below say
+  `npm install -g autodom`, read `npm install -g @aswincodes/autodom`.
+- **Publishing:** `docs/NPM-PUBLISH.md` now publishes with `npm publish ./dist/npm --access public`.
+  Without the `./`, npm reads `dist/npm` as a GitHub repository.
+
 ## 8.5.0
 
 Zero-setup release. In short:

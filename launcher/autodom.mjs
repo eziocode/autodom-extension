@@ -60,7 +60,7 @@ function warnIfLauncherTooOld() {
     const pkg = JSON.parse(readFileSync(join(SERVER_DIR, "package.json"), "utf8"));
     const min = pkg && pkg.autodom && pkg.autodom.minLauncher;
     if (B.launcherTooOld(LAUNCHER_VERSION, min)) {
-      note("this launcher is older than the installed app needs. Run: npm update -g autodom");
+      note("this launcher is older than the installed app needs. Run: npm update -g @aswincodes/autodom");
     }
   } catch {
     // no readable package.json: nothing to compare
@@ -117,7 +117,7 @@ function runChild(script, args, { forwardSigint }) {
 
 async function runServer(args) {
   if (!(await prepareApp())) {
-    note(`the server is missing from ${SERVER_DIR}. Reinstall: npm install -g autodom`);
+    note(`the server is missing from ${SERVER_DIR}. Reinstall: npm install -g @aswincodes/autodom`);
     process.exit(1);
   }
   warnIfLauncherTooOld();
@@ -132,7 +132,7 @@ async function runServer(args) {
 
 async function runSetup(args) {
   if (!(await prepareApp())) {
-    note(`the server is missing from ${SERVER_DIR}. Reinstall: npm install -g autodom`);
+    note(`the server is missing from ${SERVER_DIR}. Reinstall: npm install -g @aswincodes/autodom`);
     process.exit(1);
   }
   warnIfLauncherTooOld();
@@ -172,7 +172,7 @@ function printHelp() {
       `autodom ${LAUNCHER_VERSION}: let AI agents drive your Chromium browser.`,
       "",
       "Install:",
-      "  npm install -g autodom && autodom setup",
+      "  npm install -g @aswincodes/autodom && autodom setup",
       "",
       "Usage:",
       "  autodom setup       prepare the AutoDOM folder, register the helper, add the extension",

@@ -30,7 +30,7 @@ const built = build();
 
 test("the package is named autodom and exposes the autodom command", () => {
   const { pkg } = built;
-  assert.equal(pkg.name, "autodom");
+  assert.equal(pkg.name, "@aswincodes/autodom");
   assert.deepEqual(pkg.bin, { autodom: "bin/autodom.mjs" });
   assert.equal(pkg.version, serverPkg.version);
   assert.deepEqual(pkg.dependencies, serverPkg.dependencies);
@@ -44,9 +44,9 @@ test("the package pins the tested dependency tree", () => {
   assert.ok(existsSync(join(out, "npm-shrinkwrap.json")), "npm-shrinkwrap.json is in the package");
   const shrinkwrap = JSON.parse(readFileSync(join(out, "npm-shrinkwrap.json"), "utf8"));
   assert.equal(shrinkwrap.packages["node_modules/ws"].version, lockfile.packages["node_modules/ws"].version);
-  assert.equal(shrinkwrap.name, "autodom");
+  assert.equal(shrinkwrap.name, "@aswincodes/autodom");
   assert.equal(shrinkwrap.version, serverPkg.version);
-  assert.equal(shrinkwrap.packages[""].name, "autodom");
+  assert.equal(shrinkwrap.packages[""].name, "@aswincodes/autodom");
   assert.equal(shrinkwrap.packages[""].version, serverPkg.version);
 });
 
@@ -132,7 +132,7 @@ test("it rebuilds over its own previous output", () => {
   const out = join(root, "pkg");
   assert.equal(runBuilder("--allow-dirty", "--out", out).status, 0);
   assert.equal(runBuilder("--allow-dirty", "--out", out).status, 0);
-  assert.equal(JSON.parse(readFileSync(join(out, "package.json"), "utf8")).name, "autodom");
+  assert.equal(JSON.parse(readFileSync(join(out, "package.json"), "utf8")).name, "@aswincodes/autodom");
 });
 
 const DIRTY_REFUSAL =

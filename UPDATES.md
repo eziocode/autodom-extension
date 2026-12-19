@@ -8,7 +8,7 @@ provided you install it via one of the supported paths below.
 |---|---|---|
 | Chrome / Edge | Managed enterprise policy, when the browser/device accepts externally hosted force-installed extensions | Silent background updates after the policy is confirmed active |
 | Brave | Existing Chromium-style policy templates | Best-effort; verify `ExtensionSettings` on `brave://policy` before relying on it |
-| Any supported browser, npm install | `npm install -g autodom && autodom setup`; the extension is loaded from `~/AutoDOM/extension` | Bridge updater: server and extension update together from `~/AutoDOM`. npm is for the first install; `npm update -g autodom` is needed only when a release must change the launcher itself. |
+| Any supported browser, npm install | `npm install -g @aswincodes/autodom && autodom setup`; the extension is loaded from `~/AutoDOM/extension` | Bridge updater: server and extension update together from `~/AutoDOM`. npm is for the first install; `npm update -g @aswincodes/autodom` is needed only when a release must change the launcher itself. |
 | Arc / Ulaa / other Chromium browsers | Vendor-managed policy support is not established by AutoDOM | Use an unpacked share bundle or manual update path |
 | Any supported unpacked browser | `Load unpacked` from a clone or share bundle | Bridge updater, automatically when *Auto-apply updates* is on. Share bundles are replaced from the verified ZIP; clean clones are moved to the release tag with Git. |
 
@@ -129,13 +129,13 @@ the bridge's marker, and when they differ the updater changes the server only. U
 that copy by hand (`git pull` and Reload on the extensions page,
 or load `~/AutoDOM/extension` instead).
 
-npm is for the first install only. After `npm install -g autodom` has copied
+npm is for the first install only. After `npm install -g @aswincodes/autodom` has copied
 `server/` and `extension/` into `~/AutoDOM`, the bridge keeps that folder
 current through the verified share bundle above, both halves together. The
 updater needs npm only when a release changes the server's dependencies (it
 then runs `npm ci`, or `npm install`, on the staged server before anything goes
 live); otherwise it reuses the installed `node_modules`. Run
-`npm update -g autodom` only when the launcher itself must change: a release whose `server/package.json` raises `autodom.minLauncher`
+`npm update -g @aswincodes/autodom` only when the launcher itself must change: a release whose `server/package.json` raises `autodom.minLauncher`
 above the installed launcher's version, which the bridge reports to the
 extension as `install.launcherUpdate`.
 
