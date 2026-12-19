@@ -182,6 +182,26 @@ function _installPlaceNow() {
   return { ..._installPlace };
 }
 
+// The command the setup hints name. A clone or a share bundle has setup.sh; an npm
+// install (owned), an older bridge and no bridge at all use `autodom setup`.
+function _hasSetupSh(kind) {
+  return kind === "clone" || kind === "bundle";
+}
+
+function _setupCommandFor(kind) {
+  return _hasSetupSh(kind) ? "./setup.sh" : "autodom setup";
+}
+
+function _setupCommandNow() {
+  return _setupCommandFor(_installPlace.bridge);
+}
+
+// What the Bridge check shows under "Run once, then restart the browser".
+function _helperCommandNow() {
+  const command = _setupCommandNow();
+  return _hasSetupSh(_installPlace.bridge) ? `${command} --extension-id ${chrome.runtime.id}` : command;
+}
+
 async function _readInstallMarker() {
   try {
     const res = await fetch(chrome.runtime.getURL("install-marker.json"), { cache: "no-store" });
@@ -5883,6 +5903,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       link: _linkStatusNow(),
       browsers: _linkBrowsers,
       install: _installPlaceNow(),
+      setupCommand: _setupCommandNow(),
     });
     return false;
   }
@@ -6741,6 +6762,7 @@ function broadcastStatus(connected, log, logLevel) {
       link: _linkStatusNow(),
       browsers: _linkBrowsers,
       install: _installPlaceNow(),
+      setupCommand: _setupCommandNow(),
     })
     .catch(() => {}); // popup may not be open
 
@@ -15115,7 +15137,7 @@ async function _runBridgeCheck() {
       "helper",
       "Bridge helper",
       "warn",
-      `Not installed (${helperVersion?.error || "no reply"}). Run ./setup.sh once, then restart the browser.`,
+      `Not installed (${helperVersion?.error || "no reply"}). Run ${_setupCommandNow()} once, then restart the browser.`,
     );
   }
 
@@ -15242,7 +15264,7 @@ async function _runBridgeCheck() {
               ? "It restarts itself when idle — click Fix to do it now."
               : helper
                 ? "It cannot restart itself — click Fix to restart it (IDEs reconnect on next use)."
-                : "It cannot restart itself. Run ./setup.sh once so Fix can restart it, or reload the AutoDOM MCP server in your IDE."),
+                : `It cannot restart itself. Run ${_setupCommandNow()} once so Fix can restart it, or reload the AutoDOM MCP server in your IDE.`),
           true,
         );
       } else if (info.version && extVersion && _compareExtensionVersions(info.version, extVersion) < 0) {
@@ -15251,7 +15273,7 @@ async function _runBridgeCheck() {
           "Versions",
           "warn",
           info.autoRestart === undefined
-            ? `Server v${info.version} is older than extension v${extVersion} and predates self-updating, so it cannot update itself. Click Fix to restart it${helper ? "" : " (needs the bridge helper: run ./setup.sh once)"}.`
+            ? `Server v${info.version} is older than extension v${extVersion} and predates self-updating, so it cannot update itself. Click Fix to restart it${helper ? "" : " (needs the bridge helper: run ${_setupCommandNow()} once)"}.`
             : `Server v${info.version} is older than extension v${extVersion}. AutoDOM updates the server by itself — click Fix to do it now.`,
           true,
         );
@@ -15290,6 +15312,8 @@ async function _runBridgeCheck() {
     helper,
     connected: isConnected,
     extensionId: chrome.runtime.id,
+    setupCommand: _setupCommandNow(),
+    helperCommand: _helperCommandNow(),
     checkedAt: Date.now(),
     rows,
   };
@@ -15321,7 +15345,7 @@ async function _runBridgeFix() {
         helper,
         helper
           ? `Bridge v${info.version} predates self-updating — restarting it below.`
-          : `Bridge v${info.version} predates self-updating and cannot restart itself. Run ./setup.sh once (it registers the helper Fix needs), or reload the AutoDOM MCP server in your IDE.`,
+          : `Bridge v${info.version} predates self-updating and cannot restart itself. Run ${_setupCommandNow()} once (it registers the helper Fix needs), or reload the AutoDOM MCP server in your IDE.`,
       );
     } else if (
       info?.version &&
@@ -15394,7 +15418,7 @@ async function _runBridgeFix() {
     step(
       "Bridge helper",
       false,
-      "Not available — only reconnecting. Run ./setup.sh once to let Fix restart servers.",
+      `Not available — only reconnecting. Run ${_setupCommandNow()} once to let Fix restart servers.`,
     );
     // Without the helper we cannot start a server, so follow a live bridge
     // on a neighbouring port if exactly one answers.
@@ -15461,8 +15485,8 @@ async function _runBridgeFix() {
         "Server version",
         false,
         helper
-          ? `Bridge PID ${after.pid} still runs v${after.version} (files are v${after.diskVersion}). Reload the AutoDOM MCP server in your IDE, or run ./setup.sh.`
-          : `Bridge still runs v${after.version} (files are v${after.diskVersion}). Run ./setup.sh once so Fix can restart it, or reload the AutoDOM MCP server in your IDE.`,
+          ? `Bridge PID ${after.pid} still runs v${after.version} (files are v${after.diskVersion}). Reload the AutoDOM MCP server in your IDE, or run ${_setupCommandNow()}.`
+          : `Bridge still runs v${after.version} (files are v${after.diskVersion}). Run ${_setupCommandNow()} once so Fix can restart it, or reload the AutoDOM MCP server in your IDE.`,
       );
     }
   }

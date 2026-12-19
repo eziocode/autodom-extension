@@ -8,7 +8,7 @@ provided you install it via one of the supported paths below.
 |---|---|---|
 | Chrome / Edge | Managed enterprise policy, when the browser/device accepts externally hosted force-installed extensions | Silent background updates after the policy is confirmed active |
 | Brave | Existing Chromium-style policy templates | Best-effort; verify `ExtensionSettings` on `brave://policy` before relying on it |
-| Any supported unpacked browser | `npm install -g autodom && autodom setup`; the extension is loaded from `~/AutoDOM/extension` | Bridge updater: server and extension update together from `~/AutoDOM`. npm is for the first install; `npm update -g autodom` is needed only when a release must change the launcher itself. |
+| Any supported browser, npm install | `npm install -g autodom && autodom setup`; the extension is loaded from `~/AutoDOM/extension` | Bridge updater: server and extension update together from `~/AutoDOM`. npm is for the first install; `npm update -g autodom` is needed only when a release must change the launcher itself. |
 | Arc / Ulaa / other Chromium browsers | Vendor-managed policy support is not established by AutoDOM | Use an unpacked share bundle or manual update path |
 | Any supported unpacked browser | `Load unpacked` from a clone or share bundle | Bridge updater, automatically when *Auto-apply updates* is on. Share bundles are replaced from the verified ZIP; clean clones are moved to the release tag with Git. |
 

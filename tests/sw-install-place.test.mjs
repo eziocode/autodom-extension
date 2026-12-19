@@ -52,7 +52,8 @@ function fakeClock() {
 const MARKER_URL = "chrome-extension://test/install-marker.json";
 
 // markerFile: the body served at install-marker.json, or null for a 404.
-function placeEnv({ markerFile = null } = {}) {
+// helperMissing: the browser reports the native helper as not registered.
+function placeEnv({ markerFile = null, helperMissing = false } = {}) {
   const sockets = [];
   class TestSocket {
     static CONNECTING = 0;
@@ -102,7 +103,18 @@ function placeEnv({ markerFile = null } = {}) {
         return Promise.resolve();
       };
       chrome.runtime.onInstalled = event();
+      chrome.runtime.id = "kpjdffgogiajnkajnjneiboaincnaokf";
       chrome.runtime.sendNativeMessage = (_host, _msg, cb) => realSetTimeout(() => cb({ ok: true }), 0);
+      if (helperMissing) {
+        chrome.permissions = { contains: async () => true };
+        chrome.runtime.sendNativeMessage = (_host, _msg, cb) => {
+          chrome.runtime.lastError = { message: "Specified native messaging host not found." };
+          realSetTimeout(() => {
+            cb(undefined);
+            chrome.runtime.lastError = undefined;
+          }, 0);
+        };
+      }
       chrome.management = { getSelf: (cb) => cb({ installType: "development" }) };
       chrome.windows = autoStub();
       Object.assign(chrome.windows, {
@@ -232,4 +244,90 @@ test("a launcher that is too old is passed on", async () => {
   await env.serverInfo(s, { ...OWNED, launcherUpdate: true });
   const install = await env.installAfter("owned");
   assert.equal(install.launcherUpdate, true);
+});
+
+// ─── Which setup command the hints name ──────────────────────
+// An npm install has no setup.sh: its hints say `autodom setup`. A clone or a
+// share bundle keeps the ./setup.sh text. No bridge yet counts as npm.
+
+const SETUP_CASES = [
+  { name: "an npm install", install: OWNED, expected: "autodom setup" },
+  { name: "a clone", install: { kind: "clone", root: "/src", marker: null, launcherUpdate: false }, expected: "./setup.sh" },
+  { name: "a share bundle", install: { kind: "bundle", root: "/b", marker: null, launcherUpdate: false }, expected: "./setup.sh" },
+  { name: "an older bridge", install: null, expected: "autodom setup" },
+];
+
+// Runs the worker's Bridge check, answering the BRIDGE_STATUS requests it sends over a linked
+// socket (the worker's own timeout is on the fake clock and would never fire).
+async function runCheck(env, socket) {
+  let answered = 0;
+  const timer = setInterval(() => {
+    const asked = socket ? socket.sent.filter((f) => f.type === "BRIDGE_STATUS").length : 0;
+    while (answered < asked) {
+      answered += 1;
+      socket.deliver({ type: "BRIDGE_STATUS_RESPONSE", status: { version: "1.0.0", pid: 1 } });
+    }
+  }, 2);
+  try {
+    return plain(await env.sw.run("_runBridgeCheck()"));
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+test("GET_STATUS carries the setup command for the install kind", async () => {
+  for (const { name, install, expected } of SETUP_CASES) {
+    const env = placeEnv({ markerFile: { marker: "abc" } });
+    const s = await env.link();
+    await env.serverInfo(s, install);
+    await tick(10);
+    const st = await env.message({ type: "GET_STATUS" });
+    assert.equal(st.setupCommand, expected, name);
+  }
+});
+
+test("no bridge means the npm hint", async () => {
+  const env = placeEnv();
+  const st = await env.message({ type: "GET_STATUS" });
+  assert.equal(st.setupCommand, "autodom setup");
+});
+
+test("the helper hint names autodom setup for an npm install", async () => {
+  const env = placeEnv({ markerFile: { marker: "abc" }, helperMissing: true });
+  const s = await env.link();
+  await env.serverInfo(s, OWNED);
+  await env.installAfter("owned");
+  const check = await runCheck(env, s);
+  const helper = check.rows.find((r) => r.id === "helper");
+  assert.match(helper.detail, /Not installed/);
+  assert.match(helper.detail, /autodom setup/);
+  assert.doesNotMatch(helper.detail, /setup\.sh/);
+  assert.equal(check.helperCommand, "autodom setup");
+});
+
+test("a clone keeps the setup.sh hint", async () => {
+  const env = placeEnv({ helperMissing: true });
+  const s = await env.link();
+  await env.serverInfo(s, { kind: "clone", root: "/src", marker: null, launcherUpdate: false });
+  await until(async () => (await env.message({ type: "GET_STATUS" })).install?.bridge === "clone", "bridge clone");
+  const check = await runCheck(env, s);
+  const helper = check.rows.find((r) => r.id === "helper");
+  assert.match(helper.detail, /Run \.\/setup\.sh once, then restart the browser\./);
+  assert.equal(check.helperCommand, `./setup.sh --extension-id ${check.extensionId}`);
+});
+
+test("no bridge means the helper hint names autodom setup", async () => {
+  const env = placeEnv({ helperMissing: true });
+  const check = await runCheck(env, null);
+  const helper = check.rows.find((r) => r.id === "helper");
+  assert.match(helper.detail, /autodom setup/);
+  assert.doesNotMatch(helper.detail, /setup\.sh/);
+});
+
+test("the worker names ./setup.sh in one place only", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const src = await readFile(new URL("../extension/background/service-worker.js", import.meta.url), "utf8");
+  const code = src.split("\n").filter((l) => !/^\s*\/\//.test(l));
+  const hits = code.filter((l) => l.includes("./setup.sh"));
+  assert.equal(hits.length, 1, hits.join("\n"));
 });

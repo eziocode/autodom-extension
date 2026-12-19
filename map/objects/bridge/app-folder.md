@@ -153,8 +153,15 @@ The package itself is built by `scripts/build-npm-package.mjs` (see [version](ve
   `chrome.runtime.getURL("install-marker.json")` only when the bridge is `owned`, and calls itself
   `owned` when the file's `marker` equals the frame's, else `elsewhere`; any other bridge kind (or
   an older bridge with no `install`) leaves it `unknown`. `GET_STATUS` / `STATUS_UPDATE` carry
-  `install: { bridge, extension, launcherUpdate }`; the popup does not show it yet. `elsewhere`
+  `install: { bridge, extension, launcherUpdate }`; the popup does not show it. `elsewhere`
   gates the updater ([update](../../processes/update.md)).
+- Setup hints: the worker's Bridge check / Fix texts and the popup's helper hint and
+  blocked-update toast name the command by the bridge kind (`_setupCommandFor`): `./setup.sh` for
+  `clone` and `bundle`, `autodom setup` for `owned`, an older bridge and no bridge. The worker
+  sends it as `GET_STATUS` / `STATUS_UPDATE` `setupCommand` and, with `--extension-id <id>` added
+  for the clone form, as `helperCommand` in the Bridge check result; the popup only displays
+  them. (`SETUP_HINT` in `link-status.js` is fixed: the npm line.) Pinned in
+  `tests/sw-install-place.test.mjs`.
 - Never shipped: `scripts/build-chrome.sh` leaves `install-marker.json` out of the Chrome zip.
 
 Citations: `server/app-home.js` (`appDir`, `installKind`, `readInstallRecord`, `writeInstallRecord`, `ensureInstallMarker`, `MARKER_FILE`, `launcherTooOld`); `launcher/bootstrap.mjs` (`resolveCommand`, `ensureAppInstalled`, `shouldRunPostinstall`); `launcher/autodom.mjs`; `server/setup/cli.js` (`runSetup`); `server/setup/platform.js` (`BROWSERS`, `revealCommand`, `clipboardCommand`, `clipboardInput`, `extensionsPageCommand`, `detectBrowsers`); `server/bridge-client.js` (`readBridgeLock`, `queryBridgeStatus`); `server/browser-registry.js` (`loadState`); `server/automation-store.js` (`autodomHome`); `server/native-host-install.js` (`readNativeHostRegistration`); `server/index.js` (`SERVER_INSTALL`, `_reensureInstallMarker`, `SERVER_INFO`, `collectBridgeStatus`); `server/native-host.js` (`installInfo`); `extension/background/service-worker.js` (`_noteInstallPlace`, `_readInstallMarker`, `_installPlaceNow`)
