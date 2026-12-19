@@ -6,6 +6,8 @@ Let AI agents drive your Chromium browser (Chrome, Edge, Brave, Arc, Vivaldi, Ul
 npm install -g autodom && autodom setup
 ```
 
+Supported installs are `npm install -g autodom` and `npx -y autodom`; pnpm global installs are not supported yet.
+
 ## Three steps
 
 1. **Install** with the line above. It needs Node.js 20.19 or newer.

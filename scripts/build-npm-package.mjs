@@ -3,9 +3,10 @@
 // extension/. On first run the launcher copies those two into ~/AutoDOM and from then on starts
 // only what lives there (see launcher/bootstrap.mjs).
 //
-//   node scripts/build-npm-package.mjs [--out <dir>] [--name <npm name>]
+//   node scripts/build-npm-package.mjs [--out <dir>] [--name <npm name>] [--root <repository>]
 //
-// Defaults: --out dist/npm, --name autodom. The output folder is replaced, but only when it is
+// Defaults: --root the repository this script lives in, --out <root>/dist/npm, --name autodom.
+// The output folder is replaced, but only when it is
 // empty or a previous build of the same package, never a source folder. Only files git tracks
 // under server/ (minus server/test/) and extension/ are packed, so it must run in a git checkout.
 // This script only builds; nothing here publishes.
@@ -25,10 +26,12 @@ import {
 import { dirname, join, relative, resolve, isAbsolute, parse, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+// The repository the package is built from: the one this script lives in, unless --root names
+// another (tests build from a throwaway repository). Every source path below comes from it.
+let ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 function parseArgs(argv) {
-  const opts = { out: join(ROOT, "dist", "npm"), name: "autodom" };
+  const opts = { out: null, name: "autodom", root: ROOT };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const value = () => {
@@ -38,8 +41,10 @@ function parseArgs(argv) {
     };
     if (a === "--out") opts.out = resolve(value());
     else if (a === "--name") opts.name = value();
+    else if (a === "--root") opts.root = resolve(value());
     else throw new Error(`unknown argument: ${a}`);
   }
+  if (!opts.out) opts.out = join(opts.root, "dist", "npm");
   return opts;
 }
 
@@ -114,7 +119,8 @@ function assertSafeOut(out, name) {
 }
 
 function main() {
-  const { out, name } = parseArgs(process.argv.slice(2));
+  const { out, name, root } = parseArgs(process.argv.slice(2));
+  ROOT = root;
   assertSafeOut(out, name);
   const files = trackedFiles();
   const server = JSON.parse(readFileSync(join(ROOT, "server", "package.json"), "utf8"));

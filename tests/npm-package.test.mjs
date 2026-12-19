@@ -2,9 +2,9 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, dirname, basename } from "node:path";
+import { cpSync, mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { devNull, tmpdir } from "node:os";
+import { join, dirname, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -52,26 +52,54 @@ test("it carries the server and the extension and nothing heavy", () => {
   assert.equal(existsSync(join(out, "server", "test")), false);
 });
 
-test("untracked files are never packed", (t) => {
-  const stray = join(REPO, "server", `.env-test-${process.pid}-${Date.now()}`);
-  writeFileSync(stray, "SECRET=1\n");
-  t.after(() => rmSync(stray, { force: true }));
-  const { out } = build();
-  assert.equal(existsSync(join(out, "server", basename(stray))), false);
-  assert.ok(existsSync(join(out, "server", "index.js")));
-});
+// A throwaway git repository holding copies of server/ (no node_modules, no test), extension/
+// and launcher/, inside <base>/repo so that <base> is an ancestor this test owns. Tests that add
+// files or aim --out at source folders use it, never the real checkout.
+function throwawayRepo(t) {
+  const base = mkdtempSync(join(tmpdir(), "autodom repo-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const repo = join(base, "repo");
+  const serverSrc = join(REPO, "server");
+  cpSync(serverSrc, join(repo, "server"), {
+    recursive: true,
+    filter: (src) => !["node_modules", "test"].includes(relative(serverSrc, src).split(sep)[0]),
+  });
+  cpSync(join(REPO, "extension"), join(repo, "extension"), { recursive: true });
+  cpSync(join(REPO, "launcher"), join(repo, "launcher"), { recursive: true });
+  // No global or system git config: no signing, hooks or templates from the developer's setup.
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" };
+  const git = (...args) => execFileSync("git", args, { cwd: repo, env, stdio: "pipe" });
+  git("init", "-q");
+  git("config", "user.name", "AutoDOM test");
+  git("config", "user.email", "test@example.invalid");
+  git("config", "commit.gpgsign", "false");
+  git("add", "-A");
+  git("commit", "-q", "-m", "fixture");
+  return { base, repo };
+}
 
 const runBuilder = (...args) => spawnSync(process.execPath, [BUILDER, ...args], { cwd: REPO, encoding: "utf8" });
 
-test("it refuses to clear a source folder", () => {
+test("untracked files are never packed", (t) => {
+  const { base, repo } = throwawayRepo(t);
+  writeFileSync(join(repo, "server", ".env-test"), "SECRET=1\n");
+  const out = join(base, "pkg");
+  const r = runBuilder("--root", repo, "--out", out);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(existsSync(join(out, "server", ".env-test")), false);
+  assert.ok(existsSync(join(out, "server", "index.js")));
+});
+
+test("it refuses to clear a source folder", (t) => {
+  const { base, repo } = throwawayRepo(t);
   for (const dir of ["server", "extension", "launcher", "."]) {
-    const r = runBuilder("--out", join(REPO, dir));
+    const r = runBuilder("--root", repo, "--out", join(repo, dir));
     assert.notEqual(r.status, 0, `--out ${dir} was accepted`);
   }
-  assert.notEqual(runBuilder("--out", dirname(REPO)).status, 0); // an ancestor of the repository
-  assert.ok(existsSync(join(REPO, "server", "index.js")));
-  assert.ok(existsSync(join(REPO, "extension", "manifest.json")));
-  assert.ok(existsSync(join(REPO, "launcher", "autodom.mjs")));
+  assert.notEqual(runBuilder("--root", repo, "--out", base).status, 0); // an ancestor of the repository
+  assert.ok(existsSync(join(repo, "server", "index.js")));
+  assert.ok(existsSync(join(repo, "extension", "manifest.json")));
+  assert.ok(existsSync(join(repo, "launcher", "autodom.mjs")));
 });
 
 test("it refuses a non-empty folder that is not a previous build", () => {

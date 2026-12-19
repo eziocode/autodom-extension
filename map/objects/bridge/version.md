@@ -38,6 +38,7 @@ disagree.
   files `git ls-files` tracks under `server/` (minus `server/test/`) and `extension/`, and clears
   its output folder only when it is empty or a previous build of the same name, never the
   repository, an ancestor, or anything inside `server/`, `extension/`, `launcher/` or `.git/`.
+  `--root <dir>` builds from another repository (tests use a throwaway one); default is its own.
   Release CI does not publish to npm.
 
 ## Connected to
