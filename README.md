@@ -88,6 +88,9 @@ not supported yet (the first start fails with a clear error).
    { "mcpServers": { "autodom": { "command": "autodom" } } }
    ```
 
+   On Windows, Node-based clients cannot start npm's `autodom.cmd` shim directly; use
+   `{ "command": "cmd", "args": ["/c", "autodom"] }` there.
+
    ```toml
    [mcp_servers.autodom]
    command = "autodom"
@@ -96,7 +99,9 @@ not supported yet (the first start fails with a clear error).
    For Claude Code: `claude mcp add autodom -- autodom`.
 
 The first run copies the server and the extension into `~/AutoDOM` (`%USERPROFILE%\AutoDOM` on
-Windows; `AUTODOM_APP_DIR` picks another folder) and runs them from there. AutoDOM keeps that
+Windows; `AUTODOM_APP_DIR` picks another folder: a full path, since `~` is not expanded, set in
+your login environment, since the helper the browser starts does not see a value set only in a
+shell) and runs them from there. AutoDOM keeps that
 folder current itself, both halves together, so new versions arrive without npm; see
 [UPDATES.md](UPDATES.md). `autodom setup` takes `--port <n>`, `--browser <id|none>` and
 `--no-wait`, and can be re-run at any time (for example for a second browser).

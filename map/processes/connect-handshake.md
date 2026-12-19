@@ -27,7 +27,7 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
 ## Steps
 
 1. `bootstrapBridge` (`server/index.js:2872`) → `establishBridgeRole` (`:2759`):
-   `tryAcquireBridge` → `ensureBroker` (`server/broker-spawn.js:92`) → worker connects with
+   `tryAcquireBridge` → `ensureBroker` (`server/broker-spawn.js:97`) → worker connects with
    `ensureProxyClientConnected` (`server/index.js:2925`) using the lockfile token.
 2. Port owner listens: `bindWebSocketServer` with `verifyClient` origin-or-token
    (`server/index.js:2604-2619`); `wss.on("connection")` (`:3101`).
@@ -62,7 +62,8 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
    and window state.
 5. Extension handles `SERVER_INFO` (`_onWsConn_SERVER_INFO`: stores port and path, then
    `_noteInstallPlace(message.install)`, which reads back `install-marker.json` for an owned
-   bridge, before any server sync; `install` is sent in `GET_STATUS` / `STATUS_UPDATE`) and
+   bridge and saves a known kind as `chrome.storage.local` `lastInstallKind`, before any server
+   sync; `install` is sent in `GET_STATUS` / `STATUS_UPDATE`) and
    `BROWSER_STATE` (`:5004`: stored in memory and `chrome.storage.session.browserState`, then a
    `STATUS_UPDATE`). The popup's status word comes from `AutoDOMLinkStatus.linkStatus`
    (`extension/background/link-status.js`), sent as `link` and `browsers` in `GET_STATUS` and

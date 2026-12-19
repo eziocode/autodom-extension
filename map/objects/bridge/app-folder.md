@@ -25,10 +25,23 @@ can share one definition of "where" and "what kind".
 ## Shape
 
 - Location: `appDir(env, home)` is `env.AUTODOM_APP_DIR` (resolved) when set, else `<home>/AutoDOM`.
+  `~` in the override is not expanded (`path.resolve` makes it relative to the current folder), and
+  a value set only in one shell is not seen by the helper the browser starts; the user docs say so.
 - Three entries: `server/` (the bridge), `extension/` (what the browser loads), `install.json`
-  (the record).
+  (the record); beside them, `<half>.partial-<YYYYMMDD-HHMMSS>[-<n>]` folders the launcher moved
+  aside (below), which nothing removes.
 - Kind: `installKind(serverDir, { appDir, isGit })` is `owned` when `serverDir` is `<appDir>/server`,
   else `clone` when a git checkout, else `bundle` (an unpacked release download).
+  `ownedInstall(serverDir, { env, home })` is the one rule every caller uses: it compares the real
+  paths of `serverDir` and `appDir(env, home)` (so either may come through a symlink), takes
+  `isGit` from a `.git` entry in the server folder's parent, and returns `{ kind, root }` with
+  `root` the app folder as configured for `owned`, else that parent. It never throws (`bundle`
+  when there is no home folder).
+- Renames on Windows: `renameWithRetry(from, to, { rename, platform, sleep })` (and
+  `renameWithRetrySync`) retry `EPERM`, `EACCES` and `EBUSY` on win32 ten times, waiting
+  `RENAME_RETRY_DELAYS_MS` (50 ms growing to 1 s, about 5 s in all); any other error, and every
+  failure elsewhere, is final. Used by `writeInstallRecord`, the launcher's `placeHalf` and the
+  helper's `writeFileAtomic`.
 - `install.json` fields, each a string or `null`: `launcherVersion` (the launcher that last copied
   the folder), `source` (how it got there, e.g. `npm`), `marker`. `readInstallRecord` gives every
   field `null` for a missing or unreadable file; `writeInstallRecord` merges a patch, creates the
@@ -52,23 +65,30 @@ can share one definition of "where" and "what kind".
 
 - Commands (`resolveCommand`): `setup …`, `--postinstall`, `--version`/`-v`, `--help`/`-h`;
   anything else, including no arguments, is the server and every argument passes through.
-- Bootstrap (`ensureAppInstalled({ packageRoot, appDir, launcherVersion })`): a half is present
+- Bootstrap (`ensureAppInstalled({ packageRoot, appDir, launcherVersion, log })`): a half is present
   when `server/index.js` / `extension/manifest.json` exists, and a present half is never touched.
-  A missing half is copied into `<appDir>/.staging-<pid>-<random>/` and renamed into place;
-  losing that rename to another launcher counts as present. The server half gets the package's
+  A missing half is copied into `<appDir>/.staging-<pid>-<random>/` and renamed into place
+  (`renameWithRetry`); losing that rename to another launcher counts as present. The server half gets the package's
   `node_modules/` as `server/node_modules/`, or, when its dependencies were hoisted beside the
   package (npx, a local-folder install), the packages of the `node_modules` folder holding them
   (symlinks followed). It is never placed unless every dependency in `server/package.json`, and
   every dependency of those, resolves from inside the staged server; otherwise
   `ensureAppInstalled` rejects and the launcher reports it. A partial half (folder without its
-  file) is moved into the staging folder and replaced. The staging folder is always removed, and
+  file) is never deleted: before the new half is placed it is renamed aside to
+  `<appDir>/<half>.partial-<YYYYMMDD-HHMMSS>` (local time; `-2`, `-3`… when taken), outside any
+  staging folder, and `log` (default stderr) gets one line, `AutoDOM: moved an incomplete <half>
+  folder aside to <path>`. When the extension half was placed by this run, `ensureInstallMarker`
+  writes the record's marker into it (best effort). The staging folder is always removed, and
   each run first sweeps `.staging-<pid>-*` folders whose process is gone (a crash mid-copy).
   `install.json` gets
   `{ launcherVersion, source: "npm" }` whenever either differs, so `npm update -g autodom` is
   recorded even when nothing is copied.
 - Server path: bootstrap, then `repairNativeHostIfMissing` (failures ignored; it registers only
   when the registered `native-host.js` is gone), then `node <app>/server/index.js <args>` with
-  inherited stdio, `AUTODOM_LAUNCHER_PID` and `AUTODOM_LAUNCHER_VERSION`; SIGINT and SIGTERM are
+  inherited stdio, `AUTODOM_LAUNCHER_PID` and `AUTODOM_LAUNCHER_VERSION`, and `<app>` (not
+  `<app>/server`) as its current folder: Windows refuses to rename a folder that is a running
+  process's current folder, and the updater renames `server/` first (the broker spawn and the
+  helper's `startBridgeOnly` do the same); SIGINT and SIGTERM are
   forwarded, SIGHUP ignored, the child's exit code is the launcher's (the `server/cli.js`
   pattern). Nothing goes to stdout (the MCP channel); notes are one stderr line each.
 - `setup`: bootstrap, then `node <app>/server/setup/cli.js …`; one stderr line and exit 1 when
@@ -86,8 +106,9 @@ can share one definition of "where" and "what kind".
 - Claims the helper: `installNativeHost({ serverDir: <app>/server, env })`; `✓ Helper registered
   for N browsers`, or `! No Chromium browser found …` when nothing was registered
   ([native-host](native-host.md)).
-- Reveals `<app>/extension` (`revealCommand`: `open -R`, `explorer /select,<path>`, `xdg-open
-  <parent>`) and puts its path on the clipboard (`clipboardCommand`: `pbcopy`, `clip`, `wl-copy`,
+- Reveals `<app>/extension` (`revealCommand`: `open -R`, `explorer /select,"<path>"` with
+  `verbatim: true`, which the runner turns into `windowsVerbatimArguments` so the quotes reach
+  explorer and a space survives, `xdg-open <parent>`) and puts its path on the clipboard (`clipboardCommand`: `pbcopy`, `clip`, `wl-copy`,
   `xclip -selection clipboard`; the text goes on stdin as `clipboardInput` gives it: UTF-8, or on
   Windows UTF-16LE with a byte-order mark, the only form `clip` reads without the console code
   page mangling `José`); one line for whichever worked.
@@ -110,8 +131,9 @@ can share one definition of "where" and "what kind".
   (`<AUTODOM_HOME>/active-browser.json` for 9876, else `active-browser-<port>.json`, read with
   `loadState`; skipped when the data folder cannot be found) names a chosen or last-active
   browser, or `readNativeHostRegistration({ env })`, read before this run registers the helper,
-  names a `serverDir` other than `<app>/server` (real paths compared: a clone or share bundle set
-  up by `setup.sh`). The registration npm's postinstall writes for `<app>/server` does not count,
+  names a `serverDir` that still has its `native-host.js` (`hostJsExists`) and that
+  `ownedInstall` does not call `owned` (a clone or share bundle set up by `setup.sh`; a deleted
+  clone does not count). The registration npm's postinstall writes for `<app>/server` does not count,
   so right after `npm install -g autodom` there is no settle and any new id ends the wait. Then it polls every 1000 ms for 110 s; the first `instanceId` not in
   the baseline prints `✓ Linked: <its label>. You're done.` and exits 0. Ids, not labels: a removed
   and re-added extension gets a new id (it keeps the id in `chrome.storage.local`, which uninstall
@@ -123,7 +145,8 @@ can share one definition of "where" and "what kind".
   not done. `explorer` on Windows (it exits 1 even when it worked) and browser binaries (Windows,
   Linux) run detached and count as done once started.
 - Postinstall guard (`shouldRunPostinstall({ uid, env })`): runs only when `uid` is not 0 (no
-  root-owned folder under `sudo`), `npm_config_global` is `"true"`, and
+  root-owned folder under `sudo`), `npm_config_global` is `"true"` or `npm_config_location` is
+  `"global"`, and
   `AUTODOM_SKIP_POSTINSTALL` is unset. It bootstraps and claims the helper with
   `installNativeHost`, swallows every error, prints nothing and exits 0. `autodom.mjs` imports
   only Node built-ins statically; the bootstrap and `app-home.js` modules and the app folder
@@ -136,10 +159,9 @@ The package itself is built by `scripts/build-npm-package.mjs` (see [version](ve
 
 ## Who writes the marker, who reads it
 
-- The bridge (`server/index.js`, `SERVER_INSTALL`) works out its install once at start:
-  `installKind(<its server/>, { appDir: realpath(appDir()), isGit: <root>/.git exists })` (the
-  same `.git` test `classifyInstallRoot` starts with). Its own path is a real path, so the folder is
-  compared by real path; an owned `root` is reported as `appDir()` gives it.
+- The bridge (`server/index.js`, `SERVER_INSTALL`) works out its install once at start with
+  `ownedInstall(<its server/>)` (the `.git` test is the one `classifyInstallRoot` starts with);
+  an owned `root` is reported as `appDir()` gives it.
   `launcherUpdate` is `launcherTooOld(AUTODOM_LAUNCHER_VERSION || install.json launcherVersion,
   server/package.json autodom.minLauncher)` for `owned`, else false.
 - Writer: only an `owned` bridge calls `ensureInstallMarker(root)`, at start and again
@@ -156,15 +178,20 @@ The package itself is built by `scripts/build-npm-package.mjs` (see [version](ve
   `install: { bridge, extension, launcherUpdate }`; the popup does not show it. `elsewhere`
   gates the updater ([update](../../processes/update.md)).
 - Setup hints: the worker's Bridge check / Fix texts and the popup's helper hint and
-  blocked-update toast name the command by the bridge kind (`_setupCommandFor`): `./setup.sh` for
-  `clone` and `bundle`, `autodom setup` for `owned`, an older bridge and no bridge. The worker
-  sends it as `GET_STATUS` / `STATUS_UPDATE` `setupCommand` and, with `--extension-id <id>` added
-  for the clone form, as `helperCommand` in the Bridge check result; the popup only displays
-  them. (`SETUP_HINT` in `link-status.js` is fixed: the npm line.) Pinned in
-  `tests/sw-install-place.test.mjs`.
+  blocked-update toast name the command by the install kind (`_setupCommandFor`): `./setup.sh` for
+  `clone` and `bundle`, `autodom setup` for `owned`, an older bridge and no bridge. The kind is
+  the live one, else the last one a `SERVER_INFO` gave (`_installKindNow`), which the worker keeps
+  in `chrome.storage.local` `lastInstallKind` and reads at start, so a restarted worker still names
+  `./setup.sh` for a clone. The worker sends it as `GET_STATUS` / `STATUS_UPDATE` `setupCommand`
+  plus `setupIsScript` (the popup's toast says `Re-run <command>` for the script) and, with
+  `--extension-id <id>` added for the clone form, as `helperCommand` in the Bridge check result;
+  the popup only displays them. The "Set up AutoDOM" status detail is `linkStatus`'s `setupHint`
+  input (`_setupHintNow`): `SETUP_HINT` (the npm line) unless the kind is `clone` or `bundle`,
+  then `Run ./setup.sh in your AutoDOM folder, then reopen this popup.` Pinned in
+  `tests/sw-install-place.test.mjs` and `tests/link-status.test.mjs`.
 - Never shipped: `scripts/build-chrome.sh` leaves `install-marker.json` out of the Chrome zip.
 
-Citations: `server/app-home.js` (`appDir`, `installKind`, `readInstallRecord`, `writeInstallRecord`, `ensureInstallMarker`, `MARKER_FILE`, `launcherTooOld`); `launcher/bootstrap.mjs` (`resolveCommand`, `ensureAppInstalled`, `shouldRunPostinstall`); `launcher/autodom.mjs`; `server/setup/cli.js` (`runSetup`); `server/setup/platform.js` (`BROWSERS`, `revealCommand`, `clipboardCommand`, `clipboardInput`, `extensionsPageCommand`, `detectBrowsers`); `server/bridge-client.js` (`readBridgeLock`, `queryBridgeStatus`); `server/browser-registry.js` (`loadState`); `server/automation-store.js` (`autodomHome`); `server/native-host-install.js` (`readNativeHostRegistration`); `server/index.js` (`SERVER_INSTALL`, `_reensureInstallMarker`, `SERVER_INFO`, `collectBridgeStatus`); `server/native-host.js` (`installInfo`); `extension/background/service-worker.js` (`_noteInstallPlace`, `_readInstallMarker`, `_installPlaceNow`)
+Citations: `server/app-home.js` (`appDir`, `installKind`, `ownedInstall`, `renameWithRetry`, `renameWithRetrySync`, `RENAME_RETRY_DELAYS_MS`, `readInstallRecord`, `writeInstallRecord`, `ensureInstallMarker`, `MARKER_FILE`, `launcherTooOld`); `launcher/bootstrap.mjs` (`resolveCommand`, `ensureAppInstalled`, `placeHalf`, `shouldRunPostinstall`); `launcher/autodom.mjs`; `server/setup/cli.js` (`runSetup`); `server/setup/platform.js` (`BROWSERS`, `revealCommand`, `clipboardCommand`, `clipboardInput`, `extensionsPageCommand`, `detectBrowsers`); `server/bridge-client.js` (`readBridgeLock`, `queryBridgeStatus`); `server/browser-registry.js` (`loadState`); `server/automation-store.js` (`autodomHome`); `server/native-host-install.js` (`readNativeHostRegistration`); `server/index.js` (`SERVER_INSTALL`, `_reensureInstallMarker`, `SERVER_INFO`, `collectBridgeStatus`); `server/native-host.js` (`installInfo`); `extension/background/service-worker.js` (`_noteInstallPlace`, `_readInstallMarker`, `_installPlaceNow`, `_installKindNow`, `_setupHintNow`); `extension/background/link-status.js` (`linkStatus`, `SETUP_HINT`)
 
 ## Connected to
 
@@ -207,7 +234,7 @@ Citations: `server/app-home.js` (`appDir`, `installKind`, `readInstallRecord`, `
 |---|---|
 | launcher | creates the folder, writes the record, repairs or claims the helper |
 | `autodom setup` | claims the helper, shows the `extension` folder, waits for the link |
-| bridge / updater | read the record, ask `installKind`, call `ensureInstallMarker` (owned only) |
+| bridge / updater | read the record, ask `ownedInstall`, call `ensureInstallMarker` (owned only) |
 | helper | reports `install` and `launcherVersion` in its `version` reply |
 | extension | reads `extension/install-marker.json`, reports `install` in `GET_STATUS` / `STATUS_UPDATE` |
 

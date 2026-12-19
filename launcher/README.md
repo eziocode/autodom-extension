@@ -20,6 +20,9 @@ Supported installs are `npm install -g autodom` and `npx -y autodom`; pnpm globa
    { "mcpServers": { "autodom": { "command": "autodom" } } }
    ```
 
+   On Windows, Node-based clients cannot start npm's `autodom.cmd` shim directly; use
+   `{ "command": "cmd", "args": ["/c", "autodom"] }` there.
+
    For Claude Code: `claude mcp add autodom -- autodom`.
 
 ## Where it lives
@@ -27,7 +30,9 @@ Supported installs are `npm install -g autodom` and `npx -y autodom`; pnpm globa
 The first run copies the server and the extension into `~/AutoDOM` (`%USERPROFILE%\AutoDOM` on
 Windows) and runs them from there. AutoDOM keeps that folder up to date itself, so new versions
 arrive without npm; run `npm update -g autodom` only when AutoDOM asks you to. Set
-`AUTODOM_APP_DIR` to use another folder.
+`AUTODOM_APP_DIR` to use another folder: give a full path (`~` is not expanded), and set it in
+your login environment rather than one shell, because the helper your browser starts does not
+see a value set only in a terminal.
 
 `autodom --version` shows the launcher and installed versions; `autodom --help` lists the commands.
 

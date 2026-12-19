@@ -49,6 +49,10 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
    covers this end to end, including a refused bundle leaving both trees and `install.json`
    byte-identical (refusal happens at download, before any swap). Rollback of a swap that fails
    half-way is covered by `server/test/test-update-utils.mjs` (`atomicReplaceDirectories`).
+   On Windows a folder that is a running process's current folder cannot be renamed, so every
+   process that runs the owned server (the launcher's child, the broker from `spawnBrokerProcess`,
+   the helper's `startBridgeOnly`, `server/cli.js`) works in `<app>`, not `<app>/server`
+   (`server/test/test-npm-launcher.cjs` check 3b).
 5. New server code on disk → `maybeRestartForUpdate` (`server/index.js:2207`) → relay restart.
 6. Manual unpacked path: `update.sh` → `scripts/update-unpacked.mjs`.
 

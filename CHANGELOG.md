@@ -17,11 +17,19 @@ All notable changes to AutoDOM are documented in this file.
   first install; `npm update -g autodom` is needed only when a release raises
   `autodom.minLauncher` in `server/package.json`. An extension loaded from any other
   folder keeps working but is never replaced by the updater. The popup's
-  **Set up AutoDOM** line now reads `Run: npm install -g autodom && autodom setup`.
-  Installing from a clone with `setup.sh` / `setup.ps1` works as before. The
+  **Set up AutoDOM** line now reads `Run: npm install -g autodom && autodom setup`
+  (for a clone or a share bundle it names `./setup.sh`, remembered across worker
+  restarts). Installing from a clone with `setup.sh` / `setup.ps1` works as before. The
   package is built with `scripts/build-npm-package.mjs` and published by hand
   ([docs/NPM-PUBLISH.md](docs/NPM-PUBLISH.md)); pnpm global installs are not
   supported yet.
+- **The npm install on Windows:** the bridge no longer works inside `server/` (Windows
+  refused to swap a folder in use, so every update failed), folder and file renames are
+  retried while a scanner holds them, the helper's `.bat` handles a non-ASCII user name,
+  and `autodom setup` reveals a folder whose path has a space.
+- **The npm package pins its dependencies** with an `npm-shrinkwrap.json` made from
+  `server/package-lock.json`, so an install gets the tree the release was tested with;
+  the builder refuses a tree with uncommitted changes unless given `--allow-dirty`.
 
 ### Changed
 - **The popup shows one status word and a browser switch instead of a Connect

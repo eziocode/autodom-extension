@@ -24,11 +24,14 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 
 - Requests `{cmd: "version" | "status" | "flush" | "ensure" | "restart", port?, upgrade?}`:
   `handle`, `server/native-host.js:489-518` (header at `:16` omits `ensure`). `version` also
-  answers `install: { kind, root }` and `launcherVersion` (`installInfo`: the `installKind` of its
-  own folder against the real path of `appDir()`, and `install.json`'s `launcherVersion` or null;
-  reads only), see [app-folder](app-folder.md).
+  answers `install: { kind, root }` and `launcherVersion` (`installInfo`: `ownedInstall` of its
+  own folder, and `install.json`'s `launcherVersion` or null; reads only), see
+  [app-folder](app-folder.md).
 - `scan` (`:178`), `flush` (`:344`, uses `decideReap`), `startBridgeOnly` (`:391`),
   `restart` (`:423`), `ensure` (`:455`); framing 4-byte LE length + JSON (`:522`, `:531`).
+  `startBridgeOnly` starts the broker with the parent of the server folder as its current folder
+  (`cwd`, or WMI's `CurrentDirectory` on Windows), never `server/` itself, so the updater can
+  rename `server/` on Windows.
 - Reaching a bridge: the lock file path, `readBridgeLock(port)` and
   `queryBridgeStatus(port, token, timeoutMs = 1500)` (a `BRIDGE_STATUS` request over the bridge's
   WebSocket with the lock's token; `null` on any failure) live in `server/bridge-client.js`, shared
@@ -38,14 +41,23 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 - Registered per Chromium browser by `server/native-host-install.js` (`HOST_NAME`, `installNativeHost`,
   `uninstallNativeHost`); `scripts/native-host-install.mjs` is a thin command over it (same flags,
   output, exit 2 when nothing was registered), run from `setup.sh` / `setup.ps1`. Wrapper
-  `native-host.sh` / `.bat` bakes in the node path. The module lives under `server/` so the
-  product's updater keeps it current.
+  `native-host.sh` / `.bat` bakes in the node path (`stableNodePath({ env, execPath, platform })`:
+  the first `node` on PATH, skipping npm's script folders `node_modules/.bin` and `node-gyp-bin`,
+  else the running node, which is what an npm postinstall gets). The `.bat`
+  (`windowsWrapperText`) is `@chcp 65001 >nul`, `@echo off`, then the quoted node and
+  `native-host.js` with `%*`, CRLF, UTF-8 without a BOM, so a non-ASCII user name in the paths
+  survives cmd's code page; `parseWrapper(text, platform)` reads both it and the older form
+  without the `chcp` line. The module lives under `server/` so the product's updater keeps it
+  current.
 - Where it writes: `hostHome()` and `browserDirs()` read two env overrides, `AUTODOM_NATIVE_HOST_HOME`
   and `AUTODOM_BROWSER_DIRS` (split on the path delimiter, macOS/Linux). Tests set both to temporary
   folders. A defined `AUTODOM_BROWSER_DIRS` wins even when empty (no browsers); with only
   `AUTODOM_NATIVE_HOST_HOME` set, `browserDirs()` is `[]`, so a redirected home never reaches real
-  browsers. With `AUTODOM_NATIVE_HOST_HOME` set on Windows the registry is not touched. The wrapper
-  and each manifest are written to a temp file and renamed into place, so a concurrent reader never
+  browsers. With `AUTODOM_NATIVE_HOST_HOME` set on Windows the registry is not touched. With only
+  `AUTODOM_BROWSER_DIRS` set, `uninstallNativeHost({ env, rm })` removes only the manifests in
+  those folders: never the real `hostHome()`, and on Windows nothing (`rm` is injectable for
+  tests). The wrapper and each manifest are written to a temp file and renamed into place
+  (`writeFileAtomic`, retried on Windows by `renameWithRetrySync`), so a concurrent reader never
   sees a truncated wrapper.
 - Repair rule: `readNativeHostRegistration()` parses the wrapper (null when absent or unparseable) and
   `repairNativeHostIfMissing({serverDir})` registers only when that is null or the registered

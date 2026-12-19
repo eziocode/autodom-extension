@@ -33,7 +33,8 @@ never delays MCP `initialize`.
   (`ensureBroker`, else in-process primary) → proxy connect → else `degraded`:
   `server/index.js:2744-2793`. Entry `bootstrapBridge` (`:2872`).
 - Spawning the broker once under races: `ensureBroker` with an exclusive `.spawn` lock in tmpdir,
-  `server/broker-spawn.js:92`, `:26`.
+  `server/broker-spawn.js:97`, `:26`. `spawnBrokerProcess` starts it detached with the parent of
+  the server folder as its current folder (Windows cannot rename a folder a process works in).
 - Worker dormancy: idle `AUTODOM_WORKER_IDLE_MS` (5 min) → `CLIENT_IDLE`, close link; next call
   reattaches: `server/index.js:2714-2742`.
 - Broker exit: only when no worker is attached and no browser is linked

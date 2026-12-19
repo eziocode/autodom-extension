@@ -39,6 +39,12 @@ disagree.
   its output folder only when it is empty or a previous build of the same name, never the
   repository, an ancestor, or anything inside `server/`, `extension/`, `launcher/` or `.git/`.
   `--root <dir>` builds from another repository (tests use a throwaway one); default is its own.
+  It refuses, writing nothing, when `git status --porcelain --untracked-files=no` shows changes to
+  tracked files under `server/`, `extension/` or `launcher/` (`Refusing to build: uncommitted
+  changes under server/, extension/ or launcher/. Commit them, or pass --allow-dirty.`), unless
+  `--allow-dirty` is given. The package also carries `npm-shrinkwrap.json` (listed in `files`):
+  `server/package-lock.json` with the root `name` and `version`, top level and `packages[""]`,
+  set to the package's, so the version homes there are copied, not a new one to bump.
   Release CI does not publish to npm.
 
 ## Connected to
@@ -52,7 +58,8 @@ disagree.
 ## If you change this
 
 - **Hits:** all four homes at once (use the script); release workflow; self-restart staleness;
-  the next npm package build (`tests/npm-package.test.mjs` pins package version = server version).
+  the next npm package build (`tests/npm-package.test.mjs` pins package version = server version
+  and the shrinkwrap's dependency tree = `server/package-lock.json`'s).
 - **Does not hit:** anything at runtime until the version on disk changes.
 
 ## Surfaces

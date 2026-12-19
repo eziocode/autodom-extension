@@ -54,6 +54,14 @@ installs are not supported yet: the first start fails with a clear error.
    { "mcpServers": { "autodom": { "command": "autodom" } } }
    ```
 
+   On Windows, npm installs `autodom` as a `.cmd` shim, which clients that start the command
+   from Node (VS Code, Cursor, Claude Desktop and most others) cannot run directly. Start it
+   through `cmd` there:
+
+   ```json
+   { "mcpServers": { "autodom": { "command": "cmd", "args": ["/c", "autodom"] } } }
+   ```
+
    Codex CLI (`~/.codex/config.toml`):
 
    ```toml
@@ -87,7 +95,14 @@ Then restart your IDE and open the AutoDOM popup: it should say **Ready** (see
 
 `npm install -g` also runs a postinstall step that prepares `~/AutoDOM`
 (`%USERPROFILE%\AutoDOM` on Windows; set `AUTODOM_APP_DIR` to use another folder) and
-registers the native helper. It does nothing under `sudo`, outside a global install, or when
+registers the native helper.
+
+Two things to know about `AUTODOM_APP_DIR`. Give it a full path: `~` is not expanded (a value
+of `~/AutoDOM2` names a folder called `~` in the current folder). And set it where every
+AutoDOM process sees it, not only in one shell: the native helper is started by the browser,
+which does not see a variable you exported in a terminal, so set it in your login environment
+(for example `launchctl setenv` on macOS, `~/.profile` or `environment.d` on Linux, or the user
+environment variables on Windows), then restart the browser and your IDE. It does nothing under `sudo`, outside a global install, or when
 `AUTODOM_SKIP_POSTINSTALL` is set, and it never fails the install; `autodom setup` does the
 same work and reports any problem. The server and the extension run from `~/AutoDOM`, not from
 npm's folder, so the extension path you load stays put. AutoDOM keeps both halves of
