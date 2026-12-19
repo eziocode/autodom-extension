@@ -56,8 +56,11 @@ const MARKER_URL = "chrome-extension://test/install-marker.json";
 // navigator: fields merged into the worker's navigator (platform, userAgentData).
 // store: a plain object standing in for chrome.storage.local that outlives the worker (the
 // harness's own area forgets every set), so a second placeEnv with it is a worker restart.
-function placeEnv({ markerFile = null, helperMissing = false, store = null, navigator = null } = {}) {
+// helperBrowser: what the helper answers to { cmd: "browser" } (undefined: an older helper that
+// does not know the request). nativeCalls collects every command sent to the helper.
+function placeEnv({ markerFile = null, helperMissing = false, store = null, navigator = null, helperBrowser } = {}) {
   const sockets = [];
+  const nativeCalls = [];
   class TestSocket {
     static CONNECTING = 0;
     static OPEN = 1;
@@ -125,7 +128,17 @@ function placeEnv({ markerFile = null, helperMissing = false, store = null, navi
       };
       chrome.runtime.onInstalled = event();
       chrome.runtime.id = "kpjdffgogiajnkajnjneiboaincnaokf";
-      chrome.runtime.sendNativeMessage = (_host, _msg, cb) => realSetTimeout(() => cb({ ok: true }), 0);
+      chrome.permissions = { contains: async () => true };
+      chrome.runtime.sendNativeMessage = (_host, msg, cb) => {
+        nativeCalls.push(msg?.cmd);
+        const reply =
+          msg?.cmd === "browser"
+            ? helperBrowser === undefined
+              ? { ok: false, error: "unknown cmd: browser" }
+              : { ok: true, browser: helperBrowser }
+            : { ok: true };
+        realSetTimeout(() => cb(reply), 0);
+      };
       if (helperMissing) {
         chrome.permissions = { contains: async () => true };
         chrome.runtime.sendNativeMessage = (_host, _msg, cb) => {
@@ -177,7 +190,7 @@ function placeEnv({ markerFile = null, helperMissing = false, store = null, navi
       const st = await message({ type: "GET_STATUS" });
       return st.install && st.install.extension === want ? st.install : null;
     }, `install.extension "${want}"`);
-  return { sw, sockets, fetched, runtimeMsgs, message, link, serverInfo, installAfter };
+  return { sw, sockets, fetched, runtimeMsgs, nativeCalls, message, link, serverInfo, installAfter };
 }
 
 const OWNED = { kind: "owned", root: "/h/AutoDOM", marker: "abc", launcherUpdate: false };
@@ -502,4 +515,46 @@ test("the worker names ./setup.sh in one place only", async () => {
   const code = src.split("\n").filter((l) => !/^\s*\/\//.test(l));
   const hits = code.filter((l) => l.includes("./setup.sh"));
   assert.equal(hits.length, 1, hits.join("\n"));
+});
+
+// ── The browser's name: brands first, then the helper that the browser launched ──
+
+const ENGINE_ONLY = { userAgentData: { brands: [{ brand: "Chromium", version: "159" }, { brand: "Not/A)Brand", version: "8" }] } };
+const keepaliveNames = (s) => s.sent.filter((f) => f.type === "KEEPALIVE").map((f) => f.browser && f.browser.name);
+
+test("a browser whose brands say only Chromium is named by the helper", async () => {
+  const store = {};
+  const env = placeEnv({ store, navigator: ENGINE_ONLY, helperBrowser: "Ulaa" });
+  const s = await env.link();
+  await until(() => keepaliveNames(s).includes("Ulaa"), "a KEEPALIVE that names Ulaa");
+  assert.equal(store.helperBrowserName, "Ulaa", "a real answer is remembered");
+  assert.equal(keepaliveNames(s).at(-1), "Ulaa");
+  assert.equal(env.nativeCalls.filter((c) => c === "browser").length, 1, "the helper is asked once");
+});
+
+test("a brand that names the browser never asks the helper", async () => {
+  const nav = { userAgentData: { brands: [{ brand: "Chromium", version: "159" }, { brand: "Brave", version: "159" }] } };
+  const env = placeEnv({ store: {}, navigator: nav, helperBrowser: "Ulaa" });
+  const s = await env.link();
+  await tick(30);
+  assert.deepEqual([...new Set(keepaliveNames(s))], ["Brave"]);
+  assert.equal(env.nativeCalls.includes("browser"), false);
+});
+
+test("a remembered name is used without asking the helper again", async () => {
+  const env = placeEnv({ store: { helperBrowserName: "Ulaa" }, navigator: ENGINE_ONLY, helperBrowser: "Other" });
+  const s = await env.link();
+  await until(() => keepaliveNames(s).includes("Ulaa"), "a KEEPALIVE that names Ulaa");
+  assert.equal(env.nativeCalls.includes("browser"), false);
+});
+
+test("a helper that cannot name the browser leaves it as Chromium", async () => {
+  for (const helperBrowser of [null, "", undefined]) {
+    const store = {};
+    const env = placeEnv({ store, navigator: ENGINE_ONLY, helperBrowser });
+    const s = await env.link();
+    await tick(30);
+    assert.deepEqual([...new Set(keepaliveNames(s))], ["Chromium"], JSON.stringify(helperBrowser));
+    assert.equal(store.helperBrowserName, undefined);
+  }
 });

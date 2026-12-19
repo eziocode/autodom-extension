@@ -4,6 +4,15 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## Unreleased
+
+- **Ulaa is named Ulaa.** The popup's list of linked browsers, and the `Linked:` line of
+  `autodom setup`, now show Ulaa instead of "Chromium". Ulaa lists only "Chromium" in its brand
+  list and has no brand in its user-agent, so when the brands say nothing the extension asks the
+  native helper, which the browser launches, and the helper reads the name of the browser's
+  application from its parent processes (macOS and Linux; Windows keeps "Chromium"). The
+  answer is remembered. A browser that names itself, such as Brave or Edge, never asks.
+
 ## 8.6.1
 
 - **Releases publish to npm by themselves.** Pushing a `vX.Y.Z` tag now also builds

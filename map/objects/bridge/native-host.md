@@ -22,13 +22,19 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 
 ## Shape
 
-- Requests `{cmd: "version" | "status" | "flush" | "ensure" | "restart", port?, upgrade?}`:
-  `handle`, `server/native-host.js:484-513` (header at `:16` omits `ensure`). `version` also
+- Requests `{cmd: "version" | "browser" | "status" | "flush" | "ensure" | "restart", port?, upgrade?}`:
+  `handle`, `server/native-host.js:486-523` (header at `:16` omits `ensure`). `browser` answers
+  `{ ok, version, browser }`: the name of the browser that launched the helper, or null (macOS and
+  Linux; Windows is null). `server/browser-name.js` walks the parent processes from `process.ppid`
+  up to the first `<Name>.app/Contents/MacOS/` (macOS) or executable that is not a shell or runtime
+  wrapper (Linux). The extension asks once, only when its own brand list says just "Chromium"
+  (Ulaa does), and uses the answer as its label; see [popup](../browser-runtime/popup.md) and
+  `_askHelperForBrowserName` in the service worker. `version` also
   answers `install: { kind, root }` and `launcherVersion` (`installInfo`: `ownedInstall` of its
   own folder, and `install.json`'s `launcherVersion` or null; reads only), see
   [app-folder](app-folder.md).
-- `scan` (`:178`), `flush` (`:344`, uses `decideReap`), `startBridgeOnly` (`:391`),
-  `restart` (`:427`), `ensure` (`:459`); framing 4-byte LE length + JSON (`:517`, `:526`).
+- `scan` (`:180`), `flush` (`:346`, uses `decideReap`), `startBridgeOnly` (`:393`),
+  `restart` (`:429`), `ensure` (`:461`); framing 4-byte LE length + JSON (`:527`, `:536`).
   `startBridgeOnly` starts the broker with the parent of the server folder as its current folder
   (`cwd`, or WMI's `CurrentDirectory` on Windows), never `server/` itself, so the updater can
   rename `server/` on Windows.
@@ -86,7 +92,7 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 - **Hits (imports):** a module `native-host.js` newly imports must join the copied-file lists of
   `tests/native-host.test.mjs` and the process tests that copy `server/` file by file
   (`test-self-restart*.cjs`, `test-server-self-update.cjs`, `test-legacy-upgrade.cjs`); it already
-  imports `bridge-reaper.js`, `app-home.js` and `bridge-client.js`. `bridge-client.js` is also
+  imports `bridge-reaper.js`, `app-home.js`, `browser-name.js` and `bridge-client.js`. `bridge-client.js` is also
   used by `server/setup/cli.js`: its `queryBridgeStatus` reply shape (`collectBridgeStatus`) is
   what setup's wait reads.
 - **Does not hit:** MCP tool calls (never pass through it).
@@ -102,4 +108,4 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 
 ## See
 
-- Source: `server/native-host.js:484`, `server/native-host-install.js`, `server/bridge-client.js`
+- Source: `server/native-host.js:486`, `server/native-host-install.js`, `server/bridge-client.js`
