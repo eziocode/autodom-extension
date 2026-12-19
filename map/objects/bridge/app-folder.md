@@ -97,7 +97,9 @@ can share one definition of "where" and "what kind".
 ## `autodom setup` (guided install)
 
 `server/setup/cli.js` (`runSetup`, every outside effect a parameter: `io`, `run`, `sleep`,
-`ensureBridge`, `status`, `now`, plus `exists` / `has` probes and `home`) over the pure tables in
+`ensureBridge`, `status`, `now`, plus `exists` / `has` probes and `home`, and for the move
+`ideConfigs` (`{ configLocations, findOldEntries, rewriteEntry }` over `node:fs`), `retire`
+(`retireBridge`) and `readLock` (`readBridgeLock`)) over the pure tables in
 `server/setup/platform.js`. Flags `--port <n>` (default 9876), `--browser <id|none>`,
 `--no-wait`. Prints to stdout, two-space indent, `~` for the home folder when a path is inside it.
 
@@ -106,6 +108,27 @@ can share one definition of "where" and "what kind".
 - Claims the helper: `installNativeHost({ serverDir: <app>/server, env })`; `✓ Helper registered
   for N browsers`, or `! No Chromium browser found …` when nothing was registered
   ([native-host](native-host.md)).
+- Old IDE entries (the move from a clone): `findOldEntries` over `configLocations({ platform,
+  home, env })` with `appDir: <app>` (below). Any entry or unreadable file prints `  Found AutoDOM
+  in <n> tool setting(s) that point(s) at an old folder` (n counts both). Without a TTY nothing is
+  changed: that line ends `. Run "autodom setup" in a terminal to update them, or change each to
+  the command autodom.`, then `    <tool> (<file>)` per entry. On a TTY it ends `:`, then per entry
+  `  Use autodom in <tool> (<file>)? [Y/n] ` (empty, `y`, `yes` in any case is yes, anything else
+  no): yes is one `rewriteEntry(entry, { platform })` and `  ✓ <tool> now uses autodom (backup:
+  <path>)`, or when it throws `  ! Could not update <tool> (<file>): <message>. Add this yourself:`
+  and the snippet, then the next entry; no is `  - <tool> left as it is`. Each unreadable file:
+  `  ! Could not read <file>: <error>. Add this yourself:` and the snippet. Snippet (six-space
+  indent, `ideSnippet`): TOML `[mcp_servers.autodom]` for Codex, else JSON under `servers` (VS Code
+  and `json-servers` files) or `mcpServers`; `cmd /c autodom` on win32, `--port <n>` for another
+  port (the entry's, or setup's for an unreadable file). `  Restart those tools to use the new
+  setting.` when anything was rewritten or a snippet shown.
+- Old bridge: one `status(port)` question; a reply whose `install.kind` is not `owned` (no
+  `install` counts as not owned) gets `retire(port)` ([bridge-roles](bridge-roles.md)): `  ✓ The
+  old AutoDOM bridge will stop once nothing is using it` on `ok`, else `  ! The old AutoDOM bridge
+  is still running. To stop it, run: node "<root>/server/index.js" --stop` (` --port <n>` for
+  another port; root from the reply's `install.root`, else two folders up from the lock's
+  `serverPath`, printed in full) or, root unknown, `… Close your AI tools and browser, then run
+  autodom setup again.` No reply: nothing.
 - Reveals `<app>/extension` (`revealCommand`: `open -R`, `explorer /select,"<path>"` with
   `verbatim: true`, which the runner turns into `windowsVerbatimArguments` so the quotes reach
   explorer and a space survives, `xdg-open <parent>`) and puts its path on the clipboard (`clipboardCommand`: `pbcopy`, `clip`, `wl-copy`,
@@ -120,7 +143,10 @@ can share one definition of "where" and "what kind".
   invalid answer opens none); without a TTY none. `extensionsPageCommand` opens
   `chrome://extensions` (`open -a <app>` on macOS, the browser's binary elsewhere, by its full
   install path on Windows); otherwise it prints `Open this page in your browser: chrome://extensions`.
-- Two numbered steps, then the full extension path to paste after Load unpacked.
+- Two numbered steps, then the full extension path to paste after Load unpacked. After a move
+  (old entries found, an old bridge, or `registeredElsewhere` before this run) step 2 is `Remove
+  the AutoDOM you loaded from the old folder, then drag …` and `(An AutoDOM installed by your
+  company stays as it is.)` follows the paste line.
 - Wait (skipped by `--no-wait`, exit 0): `ensureBridge(port)` (`ensureBroker` with
   `<app>/server/index.js`; its `{ ok, spawned }` is kept), then the baseline: the `instanceId`s
   `status(port)` lists (`readBridgeLock` + `queryBridgeStatus` from `server/bridge-client.js`, so
@@ -158,7 +184,7 @@ can share one definition of "where" and "what kind".
 ### Old IDE entries (`server/setup/ide-configs.js`)
 
 The move from a clone to the npm install: entries `setup.sh` wrote still start
-`node <clone>/server/index.js`. Not yet called by `runSetup` (setup will ask per entry).
+`node <clone>/server/index.js`. `runSetup` asks about each one (above).
 
 - `configLocations({ platform, home, env, readdir })`: one `{ tool, file, format }` per place, in
   the popup's order, paths built with `win32` or `posix` for the platform (`darwin`/`win32`/`linux`,
@@ -243,7 +269,7 @@ The package itself is built by `scripts/build-npm-package.mjs` (see [version](ve
   `tests/sw-install-place.test.mjs` and `tests/link-status.test.mjs`.
 - Never shipped: `scripts/build-chrome.sh` leaves `install-marker.json` out of the Chrome zip.
 
-Citations: `server/app-home.js` (`appDir`, `installKind`, `ownedInstall`, `renameWithRetry`, `renameWithRetrySync`, `RENAME_RETRY_DELAYS_MS`, `readInstallRecord`, `writeInstallRecord`, `ensureInstallMarker`, `MARKER_FILE`, `launcherTooOld`); `launcher/bootstrap.mjs` (`resolveCommand`, `ensureAppInstalled`, `placeHalf`, `shouldRunPostinstall`); `launcher/autodom.mjs`; `server/setup/cli.js` (`runSetup`); `server/setup/platform.js` (`BROWSERS`, `revealCommand`, `clipboardCommand`, `clipboardInput`, `extensionsPageCommand`, `detectBrowsers`); `server/setup/ide-configs.js` (`configLocations`, `findOldEntries`, `rewriteEntry`); `server/bridge-client.js` (`readBridgeLock`, `queryBridgeStatus`); `server/browser-registry.js` (`loadState`); `server/automation-store.js` (`autodomHome`); `server/native-host-install.js` (`readNativeHostRegistration`); `server/index.js` (`SERVER_INSTALL`, `_reensureInstallMarker`, `SERVER_INFO`, `collectBridgeStatus`); `server/native-host.js` (`installInfo`); `extension/background/service-worker.js` (`_noteInstallPlace`, `_readInstallMarker`, `_installPlaceNow`, `_installKindNow`, `_setupHintNow`, `_getInstallInfo`, `_installInfoFromHelper`, `_appExtensionDir`, `INSTALL_INFO_TTL_MS`); `extension/background/link-status.js` (`linkStatus`, `SETUP_HINT`)
+Citations: `server/app-home.js` (`appDir`, `installKind`, `ownedInstall`, `renameWithRetry`, `renameWithRetrySync`, `RENAME_RETRY_DELAYS_MS`, `readInstallRecord`, `writeInstallRecord`, `ensureInstallMarker`, `MARKER_FILE`, `launcherTooOld`); `launcher/bootstrap.mjs` (`resolveCommand`, `ensureAppInstalled`, `placeHalf`, `shouldRunPostinstall`); `launcher/autodom.mjs`; `server/setup/cli.js` (`runSetup`); `server/setup/platform.js` (`BROWSERS`, `revealCommand`, `clipboardCommand`, `clipboardInput`, `extensionsPageCommand`, `detectBrowsers`); `server/setup/ide-configs.js` (`configLocations`, `findOldEntries`, `rewriteEntry`); `server/bridge-client.js` (`readBridgeLock`, `queryBridgeStatus`, `retireBridge`); `server/browser-registry.js` (`loadState`); `server/automation-store.js` (`autodomHome`); `server/native-host-install.js` (`readNativeHostRegistration`); `server/index.js` (`SERVER_INSTALL`, `_reensureInstallMarker`, `SERVER_INFO`, `collectBridgeStatus`); `server/native-host.js` (`installInfo`); `extension/background/service-worker.js` (`_noteInstallPlace`, `_readInstallMarker`, `_installPlaceNow`, `_installKindNow`, `_setupHintNow`, `_getInstallInfo`, `_installInfoFromHelper`, `_appExtensionDir`, `INSTALL_INFO_TTL_MS`); `extension/background/link-status.js` (`linkStatus`, `SETUP_HINT`)
 
 ## Connected to
 
@@ -277,7 +303,9 @@ Citations: `server/app-home.js` (`appDir`, `installKind`, `ownedInstall`, `renam
   labels (`Chrome 2` numbering), to the `legacy` placeholder, to the state file's name or fields
   (`active-browser*.json`, `loadState`) or to `queryBridgeStatus` changes when it ends or what it
   says; a new external command must stay an argument array and be missing from the node-only PATH
-  of `server/test/test-npm-launcher.cjs` checks 7–8.
+  of `server/test/test-npm-launcher.cjs` checks 7–9. The move writes users' IDE config files and
+  stops another install's bridge: it must stay behind a TTY answer per entry, and `retire` only
+  for a bridge that is not `owned`.
 - **Hits (old IDE entries):** `ide-configs.js` writes users' own IDE config files, outside the
   repo: a change to the new command must match the popup's snippets
   (`extension/popup/mcp-snippets.js`) and the Global Constraints form; a location or format
@@ -290,7 +318,7 @@ Citations: `server/app-home.js` (`appDir`, `installKind`, `ownedInstall`, `renam
 | Surface | Role |
 |---|---|
 | launcher | creates the folder, writes the record, repairs or claims the helper |
-| `autodom setup` | claims the helper, shows the `extension` folder, waits for the link |
+| `autodom setup` | claims the helper, offers to rewrite old IDE entries, retires an old bridge, shows the `extension` folder, waits for the link |
 | bridge / updater | read the record, ask `ownedInstall`, call `ensureInstallMarker` (owned only) |
 | helper | reports `install` and `launcherVersion` in its `version` reply |
 | extension | reads `extension/install-marker.json`, reports `install` in `GET_STATUS` / `STATUS_UPDATE`, the helper's install in `GET_INSTALL_INFO` |
@@ -302,6 +330,6 @@ Citations: `server/app-home.js` (`appDir`, `installKind`, `ownedInstall`, `renam
 - Test: `tests/app-home.test.mjs`, `tests/launcher-bootstrap.test.mjs`,
   `tests/setup-platform.test.mjs`, `tests/setup-cli.test.mjs`, `tests/setup-ide-configs.test.mjs`,
   `server/test/test-npm-launcher.cjs` (builds, installs into a temp npm prefix, runs `autodom`;
-  checks 7–8 run `autodom setup`),
+  checks 7–9 run `autodom setup`),
   `tests/sw-install-place.test.mjs` (the extension side), `tests/sw-install-info.test.mjs`
   (`GET_INSTALL_INFO`), `tests/native-host.test.mjs` (the helper)
