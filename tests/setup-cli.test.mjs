@@ -9,13 +9,16 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
+import { installNativeHost } from "../server/native-host-install.js";
 import { runSetup } from "../server/setup/cli.js";
 
 // On Windows the helper is registered in one manifest file whatever the browser folders say.
 const opts = { skip: process.platform === "win32" };
 const PAGE = "chrome://extensions";
 
-function sandbox(t, { installed = true, browserDirs = 2, apps = [] } = {}) {
+// registered: a helper registration exists before setup runs (an earlier install).
+// state: { file, data } written into the data folder (AUTODOM_HOME), as the bridge saves it.
+function sandbox(t, { installed = true, browserDirs = 2, apps = [], registered = false, state = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), "autodom-setup-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const app = join(root, "AutoDOM");
@@ -33,9 +36,15 @@ function sandbox(t, { installed = true, browserDirs = 2, apps = [] } = {}) {
   const env = {
     ...process.env,
     AUTODOM_APP_DIR: app,
+    AUTODOM_HOME: join(root, "data"),
     AUTODOM_NATIVE_HOST_HOME: join(root, "host"),
     AUTODOM_BROWSER_DIRS: dirs.join(delimiter),
   };
+  if (registered) installNativeHost({ serverDir: join(app, "server"), env });
+  if (state) {
+    mkdirSync(env.AUTODOM_HOME, { recursive: true });
+    writeFileSync(join(env.AUTODOM_HOME, state.file), JSON.stringify(state.data));
+  }
   const appSet = new Set(apps.map((a) => `/Applications/${a}.app`));
   return { root, app, ext: join(app, "extension"), env, exists: (p) => appSet.has(p) };
 }
@@ -146,19 +155,52 @@ test("a browser that was already linked does not end the wait", opts, async (t) 
 });
 
 // The bridge was just started, so the first status is empty: an extension that was already
-// installed reconnects within its 30 s alarm and must not count as the new one.
-test("an extension that was already installed does not end the wait after a cold start", opts, async (t) => {
-  const sb = sandbox(t, { apps: ["Google Chrome"] });
-  const old = { instanceId: "old", label: "Chrome" };
-  const { code, lines } = await setup(sb, {
+// installed reconnects within its 30 s alarm and must not count as the new one. "Already
+// installed" is known from an earlier helper registration or the bridge's saved browser state.
+for (const [name, earlier] of [
+  ["an earlier registration", { registered: true }],
+  ["a saved browser state", { state: { file: "active-browser-19921.json", data: { instanceId: null, lastActive: "old" } } }],
+]) {
+  test(`an extension that was already installed does not end the wait after a cold start (${name})`, opts, async (t) => {
+    const sb = sandbox(t, { apps: ["Google Chrome"], ...earlier });
+    const old = { instanceId: "old", label: "Chrome" };
+    const { code, lines } = await setup(sb, {
+      argv: ["--port", "19921"],
+      bridge: { ok: true, spawned: true },
+      statuses: (clock) => (clock < 5000 ? null : clock < 40000 ? [old] : [old, { instanceId: "new", label: "Ulaa" }]),
+    });
+    assert.equal(code, 0, lines.join("\n"));
+    assert.ok(lines.includes("  ✓ Linked: Ulaa. You're done."), lines.join("\n"));
+    assert.ok(!lines.some((l) => l.includes("Linked: Chrome")));
+    // Nothing extra is printed while the baseline settles.
+    assert.equal(lines[lines.indexOf("  Waiting for the extension…") + 1], "  ✓ Linked: Ulaa. You're done.");
+  });
+}
+
+test("a fresh machine does not wait 35 seconds", opts, async (t) => {
+  // No earlier registration; a state file for another port does not count.
+  const sb = sandbox(t, {
+    apps: ["Google Chrome"],
+    state: { file: "active-browser.json", data: { instanceId: "x", lastActive: "x" } },
+  });
+  const { code, lines, clock } = await setup(sb, {
+    argv: ["--port", "19921"],
     bridge: { ok: true, spawned: true },
-    statuses: (clock) => (clock < 5000 ? null : clock < 40000 ? [old] : [old, { instanceId: "new", label: "Ulaa" }]),
+    statuses: [[], [], [{ instanceId: "n1", label: "Chrome" }]],
+  });
+  assert.equal(code, 0, lines.join("\n"));
+  assert.ok(lines.includes("  ✓ Linked: Chrome. You're done."), lines.join("\n"));
+  assert.ok(clock < 35000, `the fake clock reached ${clock} ms`);
+});
+
+test("a legacy placeholder never ends the wait", opts, async (t) => {
+  const sb = sandbox(t, { apps: ["Google Chrome"] });
+  const { code, lines } = await setup(sb, {
+    statuses: [[], [{ instanceId: "legacy", label: "Browser" }], [{ instanceId: "real", label: "Ulaa" }]],
   });
   assert.equal(code, 0, lines.join("\n"));
   assert.ok(lines.includes("  ✓ Linked: Ulaa. You're done."), lines.join("\n"));
-  assert.ok(!lines.some((l) => l.includes("Linked: Chrome")));
-  // Nothing extra is printed while the baseline settles.
-  assert.equal(lines[lines.indexOf("  Waiting for the extension…") + 1], "  ✓ Linked: Ulaa. You're done.");
+  assert.ok(!lines.some((l) => l.includes("Linked: Browser")));
 });
 
 test("a re-add in the same browser is noticed", opts, async (t) => {
@@ -260,7 +302,8 @@ test("no link in time", opts, async (t) => {
   assert.ok(!lines.some((l) => l.includes("Linked:") || l.includes("could not start")));
   assert.equal(clock, 110000);
 
-  // An unanswered first status settles for 35 s first; the 110 s start after that.
+  // The first run registered the helper, so this one has an earlier install: an unanswered first
+  // status settles for 35 s first, and the 110 s start after that.
   const late = await setup(sb, { statuses: [null, []] });
   assert.equal(late.code, 2);
   assert.equal(late.clock, 35000 + 110000);

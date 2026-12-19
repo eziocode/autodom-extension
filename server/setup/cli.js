@@ -17,9 +17,11 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 import { appDir, ensureInstallMarker } from "../app-home.js";
+import { autodomHome } from "../automation-store.js";
 import { queryBridgeStatus, readBridgeLock } from "../bridge-client.js";
 import { ensureBroker } from "../broker-spawn.js";
-import { installNativeHost } from "../native-host-install.js";
+import { loadState } from "../browser-registry.js";
+import { installNativeHost, readNativeHostRegistration } from "../native-host-install.js";
 import {
   BROWSERS,
   EXTENSIONS_PAGE,
@@ -34,8 +36,18 @@ const DEFAULT_PORT = 9876;
 const POLL_MS = 1000;
 const WAIT_LIMIT_MS = 110000;
 // After a cold start (or an unanswered first status), extensions that were already installed
-// reconnect within their 30 s alarm; the baseline keeps collecting them this long.
+// reconnect within their 30 s alarm; the baseline keeps collecting them this long. Only when an
+// earlier extension may exist: on a fresh machine any new browser is the one being added.
 const SETTLE_MS = 35000;
+// The id the bridge links an extension under until its real id arrives (then renamed).
+const PLACEHOLDER_ID = "legacy";
+
+// The bridge's saved browser state for `port` (browser-registry.js), one file per port as
+// server/index.js names it.
+function savedBrowserState(env, port) {
+  const file = port === DEFAULT_PORT ? "active-browser.json" : `active-browser-${port}.json`;
+  return loadState(join(autodomHome(env), file));
+}
 
 function parseArgs(argv) {
   const out = { port: DEFAULT_PORT, browser: null, wait: true };
@@ -65,10 +77,13 @@ function shortPath(path, home, platform) {
   return `~${p.sep}${rel}`;
 }
 
-// The linked browsers a status lists, by instance id (an entry without one is skipped).
+// The linked browsers a status lists, by instance id. An entry without one, or under the
+// placeholder id, is skipped: it neither ends the wait nor joins the baseline.
 function browsersOf(status) {
   const list = status && Array.isArray(status.browsers) ? status.browsers : [];
-  return list.filter((b) => b && typeof b.instanceId === "string" && b.instanceId !== "");
+  return list.filter(
+    (b) => b && typeof b.instanceId === "string" && b.instanceId !== "" && b.instanceId !== PLACEHOLDER_ID,
+  );
 }
 
 /**
@@ -117,6 +132,13 @@ export async function runSetup({
   ensureInstallMarker(app);
   log(`  ✓ Installed to ${show(app)}`);
 
+  // A registration made before this run means an AutoDOM extension may already be installed.
+  let registeredBefore = false;
+  try {
+    registeredBefore = readNativeHostRegistration({ env }) !== null;
+  } catch {
+    // unreadable: treated as none
+  }
   // Installing claims the helper, even from another checkout that registered it.
   try {
     const n = installNativeHost({ serverDir: join(app, "server"), env }).registered.length;
@@ -190,7 +212,9 @@ export async function runSetup({
   // and re-add in the same browser (a new id, same label) still counts as new.
   const first = await askStatus();
   const before = new Set(browsersOf(first).map((b) => b.instanceId));
-  if ((bridge && bridge.spawned) || first === null) {
+  const state = savedBrowserState(env, opts.port);
+  const earlierExtension = registeredBefore || Boolean(state.chosen || state.lastActive);
+  if (earlierExtension && ((bridge && bridge.spawned) || first === null)) {
     const settleStart = now();
     while (now() - settleStart < SETTLE_MS) {
       await sleep(POLL_MS);

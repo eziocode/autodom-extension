@@ -104,13 +104,19 @@ can share one definition of "where" and "what kind".
   `<app>/server/index.js`; its `{ ok, spawned }` is kept), then the baseline: the `instanceId`s
   `status(port)` lists (`readBridgeLock` + `queryBridgeStatus` from `server/bridge-client.js`, so
   `collectBridgeStatus().browsers` from [active-browser](active-browser.md)). When the broker was
-  just spawned or that first status is null, the baseline keeps adding every id it sees, polling
-  every 1000 ms for 35 s (an installed extension reconnects within its 30 s alarm), printing
-  nothing. Then it polls every 1000 ms for 110 s; the first `instanceId` not in the baseline
-  prints `✓ Linked: <its label>. You're done.` and exits 0. Ids, not labels: a removed and re-added
-  extension gets a new id (it keeps the id in `chrome.storage.local`, which uninstall clears) under
-  the same label. Otherwise a four-line "has not linked yet" checklist (plus `AutoDOM could not
-  start its bridge on port <port>…` when `ensureBroker` answered `ok: false`) and exit 2.
+  just spawned or that first status is null, and an earlier extension may exist, the baseline
+  keeps adding every id it sees, polling every 1000 ms for 35 s (an installed extension reconnects
+  within its 30 s alarm), printing nothing. "May exist": `readNativeHostRegistration({ env })` was
+  non-null before this run registered the helper, or the bridge's state file for the port
+  (`<AUTODOM_HOME>/active-browser.json` for 9876, else `active-browser-<port>.json`, read with
+  `loadState`) names a chosen or last-active browser. On a fresh machine there is no settle and
+  any new id ends the wait. Then it polls every 1000 ms for 110 s; the first `instanceId` not in
+  the baseline prints `✓ Linked: <its label>. You're done.` and exits 0. Ids, not labels: a removed
+  and re-added extension gets a new id (it keeps the id in `chrome.storage.local`, which uninstall
+  clears) under the same label. The placeholder id `legacy` (the bridge renames it to the real id
+  moments later) never ends the wait and never joins the baseline. Otherwise a four-line "has not
+  linked yet" checklist (plus `AutoDOM could not start its bridge on port <port>…` when
+  `ensureBroker` answered `ok: false`) and exit 2.
 - Every command runs through `spawn` with an argument array, no shell; a failure to start counts as
   not done. `explorer` on Windows (it exits 1 even when it worked) and browser binaries (Windows,
   Linux) run detached and count as done once started.
@@ -149,7 +155,7 @@ The package itself is built by `scripts/build-npm-package.mjs` (see [version](ve
   gates the updater ([update](../../processes/update.md)).
 - Never shipped: `scripts/build-chrome.sh` leaves `install-marker.json` out of the Chrome zip.
 
-Citations: `server/app-home.js` (`appDir`, `installKind`, `readInstallRecord`, `writeInstallRecord`, `ensureInstallMarker`, `MARKER_FILE`, `launcherTooOld`); `launcher/bootstrap.mjs` (`resolveCommand`, `ensureAppInstalled`, `shouldRunPostinstall`); `launcher/autodom.mjs`; `server/setup/cli.js` (`runSetup`); `server/setup/platform.js` (`BROWSERS`, `revealCommand`, `clipboardCommand`, `clipboardInput`, `extensionsPageCommand`, `detectBrowsers`); `server/bridge-client.js` (`readBridgeLock`, `queryBridgeStatus`); `server/index.js` (`SERVER_INSTALL`, `_reensureInstallMarker`, `SERVER_INFO`, `collectBridgeStatus`); `server/native-host.js` (`installInfo`); `extension/background/service-worker.js` (`_noteInstallPlace`, `_readInstallMarker`, `_installPlaceNow`)
+Citations: `server/app-home.js` (`appDir`, `installKind`, `readInstallRecord`, `writeInstallRecord`, `ensureInstallMarker`, `MARKER_FILE`, `launcherTooOld`); `launcher/bootstrap.mjs` (`resolveCommand`, `ensureAppInstalled`, `shouldRunPostinstall`); `launcher/autodom.mjs`; `server/setup/cli.js` (`runSetup`); `server/setup/platform.js` (`BROWSERS`, `revealCommand`, `clipboardCommand`, `clipboardInput`, `extensionsPageCommand`, `detectBrowsers`); `server/bridge-client.js` (`readBridgeLock`, `queryBridgeStatus`); `server/browser-registry.js` (`loadState`); `server/automation-store.js` (`autodomHome`); `server/native-host-install.js` (`readNativeHostRegistration`); `server/index.js` (`SERVER_INSTALL`, `_reensureInstallMarker`, `SERVER_INFO`, `collectBridgeStatus`); `server/native-host.js` (`installInfo`); `extension/background/service-worker.js` (`_noteInstallPlace`, `_readInstallMarker`, `_installPlaceNow`)
 
 ## Connected to
 
@@ -180,7 +186,9 @@ Citations: `server/app-home.js` (`appDir`, `installKind`, `readInstallRecord`, `
 - **Hits (setup):** its lines are what a non-technical user reads (pinned in
   `tests/setup-cli.test.mjs`); the wait ends on a new `instanceId` in `BRIDGE_STATUS` `browsers`
   and prints its label, so a change to how the extension keeps its instance id, to the registry's
-  labels (`Chrome 2` numbering) or to `queryBridgeStatus` changes when it ends or what it says; a new external command must stay an argument array and be missing from the node-only PATH
+  labels (`Chrome 2` numbering), to the `legacy` placeholder, to the state file's name or fields
+  (`active-browser*.json`, `loadState`) or to `queryBridgeStatus` changes when it ends or what it
+  says; a new external command must stay an argument array and be missing from the node-only PATH
   of `server/test/test-npm-launcher.cjs` checks 7–8.
 - **Does not hit:** `~/.autodom/` state files and the bridge lockfile.
 

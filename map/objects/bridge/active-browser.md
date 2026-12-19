@@ -90,7 +90,9 @@ Citations: `server/browser-registry.js` (`createBrowserRegistry`, `bind`, `bindT
 
 - **Hits:** the grace constant or the gone rule changes when handover happens; the `bind` result shape
   is what bridge call routing reads ([tool-call](../../processes/tool-call.md) steps 3-4); the saved file shape (`{"instanceId", "lastActive"}`) is read back by
-  `loadState` / `loadChosen`.
+  `loadState` / `loadChosen`. `autodom setup` (`server/setup/cli.js`) also reads the file, and
+  `list()`'s `instanceId`s and labels, to decide when a newly added extension has linked
+  ([app-folder](app-folder.md)).
 - **Hits the extension too:** `list()` and `clientsOn()` become `BROWSER_STATE` (`browsers`, `clients`),
   which the popup renders as the Browsers list and the In use word; `onChange` and `onClients` decide
   when it is sent.
