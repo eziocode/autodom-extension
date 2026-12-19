@@ -65,7 +65,7 @@ test("a helper inside the AutoDOM folder reports an owned install", async () => 
   const app = join(mkdtempSync(join(tmpdir(), "autodom-app-")), "AutoDOM");
   try {
     mkdirSync(join(app, "server"), { recursive: true });
-    for (const f of ["native-host.js", "bridge-reaper.js", "bridge-client.js", "app-home.js", "package.json"]) {
+    for (const f of ["native-host.js", "bridge-reaper.js", "bridge-client.js", "app-home.js", "browser-name.js", "package.json"]) {
       copyFileSync(join(root, "server", f), join(app, "server", f));
     }
     symlinkSync(join(root, "server", "node_modules"), join(app, "server", "node_modules"), "junction");

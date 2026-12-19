@@ -13,7 +13,8 @@
  * and talks to it with the native-messaging framing: 4-byte little-endian
  * length + UTF-8 JSON, both directions.
  *
- * Requests:  { cmd: "version" | "status" | "flush" | "restart", port?, upgrade? }
+ * Requests:  { cmd: "version" | "browser" | "status" | "flush" | "restart", port?, upgrade? }
+ *            browser: the name of the browser that launched the helper, or null.
  *            upgrade:true also restarts bridges that run older code than the
  *            installed server and cannot restart themselves (pre-5.4.0).
  *
@@ -37,6 +38,7 @@ import {
   portFromCommand,
 } from "./bridge-reaper.js";
 import { appDir, ownedInstall, readInstallRecord } from "./app-home.js";
+import { detectBrowserName } from "./browser-name.js";
 import {
   bridgeLockPath as lockPath,
   readBridgeLock as readLock,
@@ -488,6 +490,14 @@ async function handle(req) {
     switch (cmd) {
       case "version":
         return { ok: true, host: HOST_NAME, version: VERSION, node: process.version, serverDir: SERVER_DIR, ...installInfo() };
+      case "browser":
+        // The browser that launched this helper, for browsers whose own brand list says only
+        // "Chromium" (browser-name.js). null when unknown, including on Windows.
+        return {
+          ok: true,
+          version: VERSION,
+          browser: await detectBrowserName({ listProcesses: listProcessesPosix }),
+        };
       case "status":
         return { ok: true, version: VERSION, ...(await status()) };
       case "flush":

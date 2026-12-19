@@ -67,6 +67,11 @@ so a switch never moves work mid-flight; they only move when their browser is go
   never rewritten. `false` and no change when `fromId` is unknown, `toId` exists, or they are equal.
   `onChange` fires (the id is part of `list()`).
 - `list()` labels: a missing label is `"Browser"`; equal labels get ` 2`, ` 3` in link order.
+  The label is `KEEPALIVE.browser.name`, from the extension's `_browserName()`: the first
+  `navigator.userAgentData.brands` entry that is not "Chromium" or "Not…"; else the name the native
+  helper gave (`browser` request, remembered in `storage.local` as `helperBrowserName`); else
+  "Chromium". Ulaa reports only "Chromium", so it is named by the helper
+  ([native-host](native-host.md)).
 - State file: `loadState(file)` returns `{ chosen, lastActive }` (both `null` for a missing or
   unreadable file, `lastActive` `null` for an older `{"instanceId"}` file); `saveStateTo(file,
   { chosen, lastActive })` writes `{"instanceId": <chosen or null>, "lastActive": <id or null>}` and

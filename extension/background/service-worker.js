@@ -357,7 +357,7 @@ function _browserName() {
       if (name && name !== "Chromium" && !name.startsWith("Not")) return name;
     }
   } catch (_) {}
-  return "Chromium";
+  return _helperBrowserName || _askHelperForBrowserName() || "Chromium"; // see the end of the file
 }
 
 let _hasNormalWindow = false;
@@ -19555,4 +19555,34 @@ async function toolEmulateMedia(params, ctx) {
     features,
   });
   return { success: true, media: media || "(unchanged)", features };
+}
+
+// ─── The browser's name from the native helper ───────────────────────────────
+// _browserName() reads navigator.userAgentData.brands. Some Chromium browsers (Ulaa) list only
+// "Chromium" there and carry no brand in the user-agent either. The browser itself launches the
+// native helper, so the helper can name the app (server/browser-name.js). Asked at most once per
+// worker start, and only when the brands said nothing; a real answer is kept in storage.local.
+// `var`: _browserName() may run before this part of the file has.
+var _helperBrowserName = null;
+var _helperBrowserAsked = false;
+
+// Always returns null: the answer arrives later, and sends one KEEPALIVE so the bridge relabels us.
+function _askHelperForBrowserName() {
+  if (_helperBrowserAsked) return null;
+  _helperBrowserAsked = true;
+  void (async () => {
+    try {
+      const saved = (await chrome.storage.local.get("helperBrowserName"))?.helperBrowserName;
+      let name = typeof saved === "string" ? saved.trim() : "";
+      if (!name && (await _hasNativeMessagingPermission())) {
+        const res = await _nativeHostRequest("browser");
+        name = res?.ok === true && typeof res.browser === "string" ? res.browser.trim().slice(0, 60) : "";
+        if (name) chrome.storage.local.set({ helperBrowserName: name });
+      }
+      if (!name) return;
+      _helperBrowserName = name;
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(_keepaliveMsg());
+    } catch (_) {}
+  })();
+  return null;
 }

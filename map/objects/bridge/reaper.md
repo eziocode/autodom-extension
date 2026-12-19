@@ -29,7 +29,7 @@ can be unit-tested; the native host gathers the snapshot and applies it.
 - `decideReap(...)`: `server/bridge-reaper.js:64`; helpers `portFromCommand` (`:29`),
   `parseEtime` (`:35`).
 - Legacy (pre-5.4.0) restart decision: `decideLegacyRestart`, `:186`.
-- Applied by native host `flush`: `server/native-host.js:344-389` (nudge, re-decide, kill).
+- Applied by native host `flush`: `server/native-host.js:346-391` (nudge, re-decide, kill).
 - Also used in the server for stale-lock cleanup only: `server/index.js:4813`.
 
 ## Connected to
