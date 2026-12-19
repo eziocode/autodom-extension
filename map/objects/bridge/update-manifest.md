@@ -26,7 +26,7 @@ version.
 - Generator: `scripts/build-update-manifests.mjs:1-25` (writes `dist/update-manifests`;
   replaces `updates.xml` with a single version).
 - Extension `update_url`: `extension/manifest.json:7`; SW polls it
-  (`extension/background/service-worker.js:438`, reads at `:14466`).
+  (`extension/background/service-worker.js:463`, reads at `:14507`).
 - Server helpers: `compareExtensionVersions` (`server/update-utils.js:9`),
   `validateUpdateMetadata` (canonical URL pinned, `:20-43`), `downloadVerifiedArchive` (`:233`),
   `atomicReplaceDirectories` (`:177`), `gitUpdateToTag` for git checkouts (`:384`),

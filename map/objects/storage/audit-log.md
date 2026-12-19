@@ -30,7 +30,7 @@ prompts and site decisions the server never sees. Params are redacted by key nam
 - Retention: `pruneAudit` deletes daily files older than `AUTODOM_AUDIT_RETENTION_DAYS`
   (default 90, `0` keeps forever) (`server/automation-store.js:284-320`); run at bridge
   start-up and daily (`server/index.js:848-857`). Test `tests/audit-retention.test.mjs`.
-- Tool `audit_query`: `server/index.js:12571`.
+- Tool `audit_query`: `server/index.js:12575`.
 - Extension log: `appendAudit` / `getAuditLog`, cap `AUDIT_LIMIT = 500`,
   `extension/background/action-gate.js:42`, `:480-487`.
 

@@ -25,11 +25,11 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
 ## Steps
 
 1. Alarm `autodom-periodic-update-check` every 30 min
-   (`extension/background/service-worker.js:437-440`, created `:15002`).
-2. `_runExtensionUpdateCheckNow` (`:14817`) → `_requestPublishedUpdateManifest` fetches
-   `update_url` (`:14464-14466`).
-3. Newer → `requestUpdateCheck` (`:14194-14204`) / `onUpdateAvailable` sets pending (`:15038`);
-   unpacked → `_maybeAutoSelfUpdateViaBridge` (`:14588`, deferred while an agent run is active).
+   (`extension/background/service-worker.js:462-465`, created `:15043`).
+2. `_runExtensionUpdateCheckNow` (`:14858`) → `_requestPublishedUpdateManifest` fetches
+   `update_url` (`:14505-14507`).
+3. Newer → `requestUpdateCheck` (`:14235-14245`) / `onUpdateAvailable` sets pending (`:15079`);
+   unpacked → `_maybeAutoSelfUpdateViaBridge` (`:14629`, deferred while an agent run is active).
    Gate: when the extension knows it was loaded from somewhere other than the bridge's owned
    folder (`_installPlace.extension === "elsewhere"`, see
    [app-folder](../objects/bridge/app-folder.md)), `_maybeAutoSelfUpdateViaBridge` returns false
@@ -37,7 +37,7 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
    `scope: "server"`, so the bridge never replaces an `extension/` folder the browser does not
    load. `owned` and `unknown` (a clone, a bundle, an older bridge) behave as before.
 4. Server: `SELF_UPDATE` → `_handleSelfUpdate` (`server/index.js:4879`) →
-   `_runSelfUpdateInBackground` (`:4768`) using `server/update-utils.js`
+   `_runSelfUpdateInBackground` (`:4903`) using `server/update-utils.js`
    (`validateUpdateMetadata`, `downloadVerifiedArchive`, `atomicReplaceDirectories`). When
    `extension/` was swapped in an owned install, `_reensureInstallMarker` (`:1495`) writes
    `install-marker.json` back before the result is sent.
@@ -74,4 +74,4 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
 ## See
 
 - Objects: [update-manifest](../objects/bridge/update-manifest.md), [self-restart](../objects/bridge/self-restart.md)
-- Source: `extension/background/service-worker.js:14817`
+- Source: `extension/background/service-worker.js:14858`

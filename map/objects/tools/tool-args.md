@@ -27,8 +27,8 @@ unchanged (`server/tool-args.js:1-21`).
 - `buildArgSpec(jsonSchema)` (`server/tool-args.js:89`), `normalizeToolArgs(tool, args, spec)`
   (`:425`), `suggestParam` (`:220`), `argNotesText` (`:488`).
 - Wiring: `_lenientInputSchema` wraps each schema in `z.preprocess` and carries `_argNotes`;
-  falls back to plain validation if the schema cannot be extended: `server/index.js:9112-9127`.
-- Notes appended to the result as one text line: `_withArgNotes`, `:8930-8934`.
+  falls back to plain validation if the schema cannot be extended: `server/index.js:9116-9131`.
+- Notes appended to the result as one text line: `_withArgNotes`, `:9133-9137`.
 
 ## Connected to
 

@@ -22,13 +22,13 @@ only the same OS user can read the token. Written to a temp file and renamed, be
 ## Shape
 
 - Path: `lockFilePath`, `server/index.js:1465`; same path in `brokerLockPath`,
-  `server/broker-spawn.js:22`, and `bridgeLockPath`, `server/bridge-client.js:10` (read by
-  `readBridgeLock`, `:15`, for the native host and `autodom setup`).
+  `server/broker-spawn.js:22`, and `bridgeLockPath`, `server/bridge-client.js:11` (read by
+  `readBridgeLock`, `:16`, for the native host and `autodom setup`).
 - Fields `pid`, `port`, `httpPort?`, `mcpHttpPort?`, `serverPath`, `startedAt`, `token`:
-  `writeLockFile`, `server/index.js:1738-1772`; `readLockFile`, `:1699`.
-- Removed only by its owner (`pid` + `serverPath` match): `:1746-1761`.
+  `writeLockFile`, `server/index.js:1738-1772`; `readLockFile`, `:1726`.
+- Removed only by its owner (`pid` + `serverPath` match): `:1773-1788`.
 - Primary re-asserts it every 5 s (30 s when idle) if missing or owned by someone else, because
-  peers delete locks with dead pids and can race a fresh primary: `:1547-1566`.
+  peers delete locks with dead pids and can race a fresh primary: `:1574-1593`.
 - Spawn race guard is a separate file, `autodom-bridge-<port>.spawn`
   (`server/broker-spawn.js:26`).
 

@@ -36,8 +36,8 @@ same-user access with a random token that only the mode-0600 lockfile exposes.
   linked browsers (see [bridge-roles](../bridge/bridge-roles.md)).
 - Token is written into the lockfile for peers: `server/index.js:1754`
   (see [lockfile](../bridge/lockfile.md)).
-- Related but separate: opt-in REST API checks `AUTODOM_HTTP_TOKEN` (`:13648-13656`); opt-in
-  MCP-over-HTTP allows extension or localhost origins (`:13837-13845`).
+- Related but separate: opt-in REST API checks `AUTODOM_HTTP_TOKEN` (`:13652-13660`); opt-in
+  MCP-over-HTTP allows extension or localhost origins (`:13841-13849`).
 
 ## Connected to
 
@@ -46,7 +46,7 @@ same-user access with a random token that only the mode-0600 lockfile exposes.
 - **joins:** [lockfile](../bridge/lockfile.md) (token distribution);
   [bridge-roles](../bridge/bridge-roles.md) (proxies connect with the token).
 - **looks-like-but-is-not:** the approval-state HMAC for inline approvals
-  (`safeTokenEqual(mac, ...)`, `server/index.js:9260`), which signs a confirmId, not a client.
+  (`safeTokenEqual(mac, ...)`, `server/index.js:9264`), which signs a confirmId, not a client.
 
 ## If you change this
 

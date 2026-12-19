@@ -33,19 +33,19 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
    (`server/index.js:2674-2697`); `wss.on("connection")` (`:3266`).
 3. Extension: the run flag is always on (`shouldRunMcp` / `autoConnectEnabled` start true; startup
    restore calls `_setShouldRunMcp(true)` whatever `autoConnect` holds,
-   `extension/background/service-worker.js:13965`); `SET_AUTO_CONNECT` / `STOP_MCP` answer
-   `{ ok: true }` and change nothing. `startAutoConnect` (`:13893`) and the 30 s watchdog
-   (`_bridgeWatchdogTick`, `:136`) call `connectWebSocket(port)` (`:5194`); both skip a port in
+   `extension/background/service-worker.js:14006`); `SET_AUTO_CONNECT` / `STOP_MCP` answer
+   `{ ok: true }` and change nothing. `startAutoConnect` (`:13934`) and the 30 s watchdog
+   (`_bridgeWatchdogTick`, `:136`) call `connectWebSocket(port)` (`:5221`); both skip a port in
    its `PORT_BUSY_OTHER_BROWSER` back-off. A refused connect (`ws.onerror` on a socket that never
-   opened) calls `_maybeEnsureBroker` (`:13943`): helper `ensure` from the first refusal, at most
-   every 30 s. On open, `_sendFirstKeepalive` (`:5447`) waits for the per-profile `instanceId`
-   storage read and the window count, then sends `KEEPALIVE` (`_keepaliveMsg`, `:5435`:
+   opened) calls `_maybeEnsureBroker` (`:13984`): helper `ensure` from the first refusal, at most
+   every 30 s. On open, `_sendFirstKeepalive` (`:5475`) waits for the per-profile `instanceId`
+   storage read and the window count, then sends `KEEPALIVE` (`_keepaliveMsg`, `:5463`:
    `instanceId`, `browser: { name, hasWindow }`), then `BRIDGE_STATUS`, then starts the keepalive
-   timer: every 20 s, 10 s pong timeout (`:5407-5409`). Later: `BROWSER_WINDOWS` on a window
+   timer: every 20 s, 10 s pong timeout (`:5435-5437`). Later: `BROWSER_WINDOWS` on a window
    count change, `SESSION_RELEASED` from `AutoDOMTabGroup.onRelease`, `BROWSER_USE` on the
    popup's `USE_THIS_BROWSER` (link-status block, `:155`).
 4. Broker: `_handleKeepaliveOrPong` (`server/index.js:4541`) → on the first `KEEPALIVE`,
-   `_linkExtensionSocket` (`:4287`): no refusal; id = `instanceId` or `"legacy"`; marks the socket,
+   `_linkExtensionSocket` (`:4422`): no refusal; id = `instanceId` or `"legacy"`; marks the socket,
    stores it in `extensionSockets` (a relink with the same id replaces and terminates the older
    socket), `browsers.link(id, { label: browser?.name, hasWindow })`, sends `SERVER_INFO`
    {serverPath, port, version, install: {kind, root, marker, launcherUpdate}} (`install` from
@@ -56,7 +56,7 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
    still the stored socket for its id.
    Re-registration: an older extension omits `instanceId` until its async storage lookup finishes,
    so its early `KEEPALIVE` links as `"legacy"` (this one waits for the id, step 3). A later `KEEPALIVE` on that socket with a real id →
-   `_reregisterLegacySocket` (`:4352`): moves the socket in `extensionSockets`; no other socket on
+   `_reregisterLegacySocket` (`:4487`): moves the socket in `extensionSockets`; no other socket on
    the real id → `browsers.rename("legacy", id)`; else the older socket is terminated and replaced
    as in a relink and the `"legacy"` link is dropped (`unlink`). Its `browser` field updates label
    and window state.
@@ -68,14 +68,14 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
    with the stored kind as `bridge`, or no `bridge` when none is stored), with `linked` (= `connected`),
    `serverVersion` (`_serverVersionNow`: kept through a blip, null once the link has been down
    for `LINK_BLIP_GRACE_MS`) and `extensionVersion` (the manifest's)) and
-   `BROWSER_STATE` (`:5102`: stored in memory and `chrome.storage.session.browserState`, then a
+   `BROWSER_STATE` (`:5129`: stored in memory and `chrome.storage.session.browserState`, then a
    `STATUS_UPDATE`). The popup's status word comes from `AutoDOMLinkStatus.linkStatus`
    (`extension/background/link-status.js`), sent as `link` and `browsers` in `GET_STATUS` and
    `STATUS_UPDATE`. A socket close shows nothing (no "Disconnected", no border or chat teardown)
-   until `LINK_BLIP_GRACE_MS` (10 s) passes without a new link (`_deferLinkLostNotice`, `:296`).
-   Older bridges: `PORT_BUSY_OTHER_BROWSER` (`:4288`) sets a problem and a 5-minute back-off;
-   `SESSION_TIMEOUT` (`:4298`) closes the socket and reconnects. Ports 9876–9880 are probed only
-   for diagnostics (`PORT_PROBE_RANGE`, `:4019`).
+   until `LINK_BLIP_GRACE_MS` (10 s) passes without a new link (`_deferLinkLostNotice`, `:320`).
+   Older bridges: `PORT_BUSY_OTHER_BROWSER` (`:4313`) sets a problem and a 5-minute back-off;
+   `SESSION_TIMEOUT` (`:4323`) closes the socket and reconnects. Ports 9876–9880 are probed only
+   for diagnostics (`PORT_PROBE_RANGE`, `:4044`).
 
 ## If you change this
 
