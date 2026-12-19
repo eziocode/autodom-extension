@@ -7,10 +7,11 @@
 //
 // Node built-ins only (plus the package's own server/app-home.js): this runs before anything is
 // installed, and on the server path it must never write to stdout (the MCP channel).
-import { existsSync } from "node:fs";
-import { copyFile, lstat, mkdir, readdir, readlink, rename, rm, symlink } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
+import { copyFile, lstat, mkdir, readdir, realpath, rename, rm, stat } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
-import { join } from "node:path";
+import { createRequire } from "node:module";
+import { basename, dirname, join } from "node:path";
 import { readInstallRecord, writeInstallRecord } from "../server/app-home.js";
 
 export { launcherTooOld } from "../server/app-home.js";
@@ -39,21 +40,162 @@ export function shouldRunPostinstall({ uid, env }) {
   return true;
 }
 
-// Recursive copy: folders, files (mode kept) and symlinks (copied as links, not followed).
-// `skip` names entries left out at the top level only.
-async function copyTree(from, to, skip = []) {
+// Recursive copy of folders and files (mode kept). Symlinks are followed and their target's
+// content copied, so links that point outside the tree (pnpm's .pnpm store, npm link) still work
+// once moved; a link back into one of its own ancestors and a broken link are skipped. `skip`
+// names entries left out at the top level only.
+async function copyTree(from, to, { skip = [], ancestors = new Set() } = {}) {
+  const real = await realpath(from);
+  if (ancestors.has(real)) return;
+  const chain = new Set(ancestors).add(real);
   await mkdir(to, { recursive: true });
   for (const entry of await readdir(from, { withFileTypes: true })) {
     if (skip.includes(entry.name)) continue;
     const src = join(from, entry.name);
     const dst = join(to, entry.name);
-    if (entry.isDirectory()) {
-      await copyTree(src, dst);
-    } else if (entry.isSymbolicLink()) {
-      await symlink(await readlink(src), dst);
-    } else if (entry.isFile()) {
-      await copyFile(src, dst);
+    let info;
+    try {
+      info = await stat(src);
+    } catch {
+      continue; // broken link
     }
+    if (info.isDirectory()) await copyTree(src, dst, { ancestors: chain });
+    else if (info.isFile()) await copyFile(src, dst);
+  }
+}
+
+function readJson(file) {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+// The packages a package folder needs at run time: `dependencies`, minus optional ones.
+function dependencyNames(pkgDir) {
+  const pkg = readJson(join(pkgDir, "package.json")) || {};
+  const optional = new Set(Object.keys(pkg.optionalDependencies || {}));
+  return Object.keys(pkg.dependencies || {}).filter((name) => !optional.has(name));
+}
+
+// Where Node would find package `name` starting at `fromDir`: <dir>/node_modules/<name> for dir
+// and each ancestor (a folder named node_modules gets no node_modules of its own), stopping
+// after `stopAt` when given. Null when not found.
+function findPackageDir(name, fromDir, stopAt = null) {
+  let dir = fromDir;
+  for (;;) {
+    if (basename(dir) !== "node_modules") {
+      const candidate = join(dir, "node_modules", name);
+      if (existsSync(join(candidate, "package.json"))) return candidate;
+    }
+    if (stopAt && dir === stopAt) return null;
+    const up = dirname(dir);
+    if (up === dir) return null;
+    dir = up;
+  }
+}
+
+function missingDependency(name, neededBy) {
+  const by = neededBy ? ` (needed by ${neededBy})` : "";
+  return new Error(
+    `the server's dependency "${name}"${by} was not found next to the package; reinstall with: npm install -g autodom`,
+  );
+}
+
+// Every package the staged server needs, and everything those need, must resolve from inside the
+// staged server folder; otherwise the half is never placed (it would be "present" forever and
+// fail to start with ERR_MODULE_NOT_FOUND).
+function verifyDependencies(serverDir) {
+  const seen = new Set();
+  const stack = dependencyNames(serverDir).map((name) => ({ name, from: serverDir, by: null }));
+  while (stack.length) {
+    const { name, from, by } = stack.pop();
+    const dir = findPackageDir(name, from, serverDir);
+    if (!dir) throw missingDependency(name, by);
+    if (seen.has(dir)) continue;
+    seen.add(dir);
+    for (const dep of dependencyNames(dir)) stack.push({ name: dep, from: dir, by: name });
+  }
+  const req = createRequire(join(serverDir, "package.json"));
+  for (const name of dependencyNames(serverDir)) {
+    try {
+      req.resolve(name);
+    } catch (err) {
+      // An import-only package (no require entry) is still there; anything else is missing.
+      if (!err || err.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED") throw missingDependency(name, null);
+    }
+  }
+}
+
+// Copy each package of a node_modules folder that `dest` does not have yet, leaving out dot
+// entries (.bin, .pnpm, .package-lock.json) and the AutoDOM package itself.
+async function copyMissingPackages(container, dest, selfReal) {
+  const copyOne = async (src, dst) => {
+    if (existsSync(dst)) return;
+    let real;
+    try {
+      real = await realpath(src);
+    } catch {
+      return;
+    }
+    if (real === selfReal) return;
+    await copyTree(src, dst);
+  };
+  for (const entry of await readdir(container)) {
+    if (entry.startsWith(".")) continue;
+    if (entry.startsWith("@")) {
+      for (const sub of await readdir(join(container, entry))) {
+        await copyOne(join(container, entry, sub), join(dest, entry, sub));
+      }
+    } else {
+      await copyOne(join(container, entry), join(dest, entry));
+    }
+  }
+}
+
+// Fill <staged>/node_modules: the package's own node_modules when it has one (npm install -g),
+// else the folder where its dependencies were hoisted (npx, a local-folder install), then check
+// that everything resolves.
+async function stageServerDependencies(packageRoot, stagedServer) {
+  const dest = join(stagedServer, "node_modules");
+  const own = join(packageRoot, "node_modules");
+  if (existsSync(own)) await copyTree(own, dest);
+  const selfReal = await realpath(packageRoot);
+  for (const name of dependencyNames(stagedServer)) {
+    if (existsSync(join(dest, name, "package.json"))) continue;
+    const found = findPackageDir(name, packageRoot);
+    if (!found) continue; // reported by verifyDependencies
+    const container = name.startsWith("@") ? dirname(dirname(found)) : dirname(found);
+    await copyMissingPackages(container, dest, selfReal);
+  }
+  verifyDependencies(stagedServer);
+}
+
+const isPidAlive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === "EPERM");
+  }
+};
+
+// A launcher killed mid-copy leaves its .staging-<pid>-* folder behind; remove the ones whose
+// process is gone. This process's own and a live process's are left alone.
+async function sweepCrashedStaging(appDir) {
+  let names;
+  try {
+    names = await readdir(appDir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const m = /^\.staging-(\d+)-/.exec(name);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    if (pid === process.pid || isPidAlive(pid)) continue;
+    await rm(join(appDir, name), { recursive: true, force: true }).catch(() => {});
   }
 }
 
@@ -100,6 +242,7 @@ async function placeHalf(staged, target, sentinel, stagingDir) {
  * rewritten when the launcher version or the source differs from the record.
  */
 export async function ensureAppInstalled({ packageRoot, appDir, launcherVersion }) {
+  await sweepCrashedStaging(appDir);
   const result = {};
   const missing = [];
   for (const half of HALVES) {
@@ -115,9 +258,8 @@ export async function ensureAppInstalled({ packageRoot, appDir, launcherVersion 
       for (const half of missing) {
         const staged = join(stagingDir, half.name);
         if (half.name === "server") {
-          await copyTree(join(packageRoot, "server"), staged, ["node_modules"]);
-          const deps = join(packageRoot, "node_modules");
-          if (existsSync(deps)) await copyTree(deps, join(staged, "node_modules"));
+          await copyTree(join(packageRoot, "server"), staged, { skip: ["node_modules"] });
+          await stageServerDependencies(packageRoot, staged); // throws rather than place a broken server
         } else {
           await copyTree(join(packageRoot, half.name), staged);
         }

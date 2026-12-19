@@ -54,10 +54,16 @@ can share one definition of "where" and "what kind".
   anything else, including no arguments, is the server and every argument passes through.
 - Bootstrap (`ensureAppInstalled({ packageRoot, appDir, launcherVersion })`): a half is present
   when `server/index.js` / `extension/manifest.json` exists, and a present half is never touched.
-  A missing half is copied into `<appDir>/.staging-<pid>-<random>/` (the server gets the
-  package's `node_modules/` as `server/node_modules/`) and renamed into place; losing that rename
-  to another launcher counts as present. A partial half (folder without its file) is moved into
-  the staging folder and replaced. The staging folder is always removed. `install.json` gets
+  A missing half is copied into `<appDir>/.staging-<pid>-<random>/` and renamed into place;
+  losing that rename to another launcher counts as present. The server half gets the package's
+  `node_modules/` as `server/node_modules/`, or, when its dependencies were hoisted beside the
+  package (npx, a local-folder install), the packages of the `node_modules` folder holding them
+  (symlinks followed). It is never placed unless every dependency in `server/package.json`, and
+  every dependency of those, resolves from inside the staged server; otherwise
+  `ensureAppInstalled` rejects and the launcher reports it. A partial half (folder without its
+  file) is moved into the staging folder and replaced. The staging folder is always removed, and
+  each run first sweeps `.staging-<pid>-*` folders whose process is gone (a crash mid-copy).
+  `install.json` gets
   `{ launcherVersion, source: "npm" }` whenever either differs, so `npm update -g autodom` is
   recorded even when nothing is copied.
 - Server path: bootstrap, then `repairNativeHostIfMissing` (failures ignored; it registers only
@@ -70,7 +76,9 @@ can share one definition of "where" and "what kind".
 - Postinstall guard (`shouldRunPostinstall({ uid, env })`): runs only when `uid` is not 0 (no
   root-owned folder under `sudo`), `npm_config_global` is `"true"`, and
   `AUTODOM_SKIP_POSTINSTALL` is unset. It bootstraps and claims the helper with
-  `installNativeHost`, swallows every error, prints nothing and exits 0.
+  `installNativeHost`, swallows every error, prints nothing and exits 0. `autodom.mjs` imports
+  only Node built-ins statically; the bootstrap and `app-home.js` modules and the app folder
+  (which calls `os.homedir()`, throwing when there is no home) are loaded inside that one try.
 - Too old: when `<app>/server/package.json` has `autodom.minLauncher` and `launcherTooOld` says
   so, one stderr line asks for `npm update -g autodom`.
 - `--version` prints `autodom <launcher> (app <server/package.json version | not installed>)`.

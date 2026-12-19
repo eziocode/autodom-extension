@@ -9,17 +9,17 @@
 //
 // IDEs start `autodom` over stdio, so on the server path stdout belongs to the MCP protocol:
 // this file writes nothing there, only one-line notes to stderr.
+//
+// Only Node built-ins are imported statically. The launcher's own modules are loaded by load(),
+// and nothing that can throw runs at module level, so --postinstall can wrap all of its work in
+// one try and never fail an npm install (a missing home folder makes os.homedir() throw).
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { appDir } from "../server/app-home.js";
-import { ensureAppInstalled, launcherTooOld, resolveCommand, shouldRunPostinstall } from "./bootstrap.mjs";
 
 // The package root: bin/.. in the npm package (launcher/.. in the repository).
 const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const APP_DIR = appDir(process.env);
-const SERVER_DIR = join(APP_DIR, "server");
 
 function readVersion(file) {
   try {
@@ -35,6 +35,18 @@ const LAUNCHER_VERSION =
   readVersion(join(PACKAGE_ROOT, "server", "package.json")) ||
   "0.0.0";
 
+// Set by load().
+let B = null; // ./bootstrap.mjs
+let APP_DIR = null;
+let SERVER_DIR = null;
+
+async function load() {
+  B = await import("./bootstrap.mjs");
+  const { appDir } = await import("../server/app-home.js");
+  APP_DIR = appDir(process.env);
+  SERVER_DIR = join(APP_DIR, "server");
+}
+
 const note = (line) => process.stderr.write(`AutoDOM: ${line}\n`);
 
 // Modules of the installed app are loaded from <app>/server at run time, by file URL (an absolute
@@ -47,7 +59,7 @@ function warnIfLauncherTooOld() {
   try {
     const pkg = JSON.parse(readFileSync(join(SERVER_DIR, "package.json"), "utf8"));
     const min = pkg && pkg.autodom && pkg.autodom.minLauncher;
-    if (launcherTooOld(LAUNCHER_VERSION, min)) {
+    if (B.launcherTooOld(LAUNCHER_VERSION, min)) {
       note("this launcher is older than the installed app needs. Run: npm update -g autodom");
     }
   } catch {
@@ -58,7 +70,7 @@ function warnIfLauncherTooOld() {
 // Copy a missing half of ~/AutoDOM from the package. True when the server is there afterwards.
 async function prepareApp() {
   try {
-    await ensureAppInstalled({ packageRoot: PACKAGE_ROOT, appDir: APP_DIR, launcherVersion: LAUNCHER_VERSION });
+    await B.ensureAppInstalled({ packageRoot: PACKAGE_ROOT, appDir: APP_DIR, launcherVersion: LAUNCHER_VERSION });
   } catch (err) {
     note(`could not prepare ${APP_DIR}: ${err && err.message ? err.message : err}`);
   }
@@ -130,16 +142,19 @@ async function runSetup(args) {
   runChild(cli, args, { forwardSigint: false });
 }
 
+// Everything, including loading the launcher's own modules and finding the app folder, happens
+// inside this one try: an npm install must never fail because of AutoDOM.
 async function runPostinstall() {
   try {
+    await load();
     const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
-    if (shouldRunPostinstall({ uid, env: process.env })) {
-      await ensureAppInstalled({ packageRoot: PACKAGE_ROOT, appDir: APP_DIR, launcherVersion: LAUNCHER_VERSION });
+    if (B.shouldRunPostinstall({ uid, env: process.env })) {
+      await B.ensureAppInstalled({ packageRoot: PACKAGE_ROOT, appDir: APP_DIR, launcherVersion: LAUNCHER_VERSION });
       const { installNativeHost } = await importFromApp("native-host-install.js");
       installNativeHost({ serverDir: SERVER_DIR, env: process.env });
     }
   } catch {
-    // never fail an npm install: `autodom setup` does the same work and reports problems
+    // `autodom setup` does the same work and reports problems
   }
   process.exit(0);
 }
@@ -168,9 +183,14 @@ function printHelp() {
   );
 }
 
-const { kind, args } = resolveCommand(process.argv.slice(2));
-if (kind === "version") printVersion();
-else if (kind === "help") printHelp();
-else if (kind === "postinstall") await runPostinstall();
-else if (kind === "setup") await runSetup(args);
-else await runServer(args);
+const argv = process.argv.slice(2);
+if (argv[0] === "--postinstall") {
+  await runPostinstall();
+} else {
+  await load();
+  const { kind, args } = B.resolveCommand(argv);
+  if (kind === "version") printVersion();
+  else if (kind === "help") printHelp();
+  else if (kind === "setup") await runSetup(args);
+  else await runServer(args);
+}

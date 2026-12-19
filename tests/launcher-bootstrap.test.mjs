@@ -1,9 +1,12 @@
 // tests/launcher-bootstrap.test.mjs
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, rmSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
+import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { resolveCommand, ensureAppInstalled, shouldRunPostinstall } from "../launcher/bootstrap.mjs";
 
 const roots = [];
@@ -109,6 +112,92 @@ test("two runs at once leave one complete folder", async () => {
   assert.ok(existsSync(join(appDir, "server", "node_modules", "ws", "package.json")));
   assert.ok(existsSync(join(appDir, "extension", "manifest.json")));
   assert.deepEqual(staging(appDir), []);
+});
+
+test("dependencies found next to the package are copied", async () => {
+  // npx / a local-folder install: the dependency is hoisted beside the package, not inside it.
+  const base = tmp();
+  const packageRoot = join(base, "node_modules", "autodom");
+  mkdirSync(join(packageRoot, "server"), { recursive: true });
+  writeFileSync(join(packageRoot, "server", "index.js"), "// server\n");
+  writeFileSync(
+    join(packageRoot, "server", "package.json"),
+    JSON.stringify({ version: "8.5.0", dependencies: { ws: "^8.0.0" } }),
+  );
+  mkdirSync(join(packageRoot, "extension"), { recursive: true });
+  writeFileSync(join(packageRoot, "extension", "manifest.json"), "{}");
+  mkdirSync(join(base, "node_modules", "ws"), { recursive: true });
+  writeFileSync(join(base, "node_modules", "ws", "package.json"), JSON.stringify({ name: "ws", version: "8.0.0", main: "index.js" }));
+  writeFileSync(join(base, "node_modules", "ws", "index.js"), "module.exports = 1;\n");
+
+  const appDir = join(tmp(), "AutoDOM");
+  const res = await ensureAppInstalled({ packageRoot, appDir, launcherVersion: "8.5.0" });
+  assert.equal(res.server, "created");
+  const resolved = createRequire(join(appDir, "server", "package.json")).resolve("ws");
+  assert.equal(resolved, join(realpathSync(appDir), "server", "node_modules", "ws", "index.js"));
+  assert.equal(existsSync(join(appDir, "server", "node_modules", "autodom")), false); // not itself
+  assert.deepEqual(staging(appDir), []);
+});
+
+test("a server half is never placed without its dependencies", async () => {
+  const packageRoot = fakePackage();
+  const missing = `autodom-missing-${process.pid}-${Date.now()}`;
+  writeFileSync(
+    join(packageRoot, "server", "package.json"),
+    JSON.stringify({ version: "8.5.0", dependencies: { ws: "^8.0.0", [missing]: "1.0.0" } }),
+  );
+  const appDir = join(tmp(), "AutoDOM");
+  await assert.rejects(ensureAppInstalled({ packageRoot, appDir, launcherVersion: "8.5.0" }), new RegExp(missing));
+  assert.equal(existsSync(join(appDir, "server")), false);
+  assert.deepEqual(staging(appDir), []);
+});
+
+test("a crashed staging folder is swept", async () => {
+  let pid = 999999;
+  while (pid > 1) {
+    try {
+      process.kill(pid, 0);
+      pid--;
+    } catch (err) {
+      if (err.code === "ESRCH") break;
+      pid--;
+    }
+  }
+  const packageRoot = fakePackage();
+  const appDir = join(tmp(), "AutoDOM");
+  const crashed = join(appDir, `.staging-${pid}-abc`);
+  mkdirSync(join(crashed, "server", "node_modules"), { recursive: true });
+  writeFileSync(join(crashed, "server", "index.js"), "// half-copied\n");
+  const mine = join(appDir, `.staging-${process.pid}-mine`); // this process: left alone
+  mkdirSync(mine, { recursive: true });
+  await ensureAppInstalled({ packageRoot, appDir, launcherVersion: "8.5.0" });
+  assert.equal(existsSync(crashed), false);
+  assert.equal(existsSync(mine), true);
+});
+
+test("the postinstall never fails, even without a home folder", () => {
+  const launcher = join(dirname(fileURLToPath(import.meta.url)), "..", "launcher", "autodom.mjs");
+  // os.homedir() throws (no HOME and no passwd entry) for everything the launcher loads.
+  const noHome =
+    "data:text/javascript," +
+    encodeURIComponent(
+      'import os from "node:os"; import { syncBuiltinESMExports } from "node:module";' +
+        'os.homedir = () => { throw new Error("no home"); }; syncBuiltinESMExports();',
+    );
+  const base = {
+    PATH: process.env.PATH,
+    npm_config_global: "true",
+    AUTODOM_NATIVE_HOST_HOME: join(tmp(), "native-host"),
+    AUTODOM_BROWSER_DIRS: "",
+  };
+  const run = (args, env) => spawnSync(process.execPath, [...args, launcher, "--postinstall"], { env, encoding: "utf8" });
+
+  const r1 = run(["--import", noHome], base);
+  assert.deepEqual([r1.status, r1.stdout, r1.stderr], [0, "", ""]);
+
+  const app = join(tmp(), "AutoDOM");
+  const r2 = run([], { ...base, AUTODOM_APP_DIR: app });
+  assert.deepEqual([r2.status, r2.stdout, r2.stderr], [0, "", ""]);
 });
 
 test("postinstall is skipped under sudo, outside a global install, or when switched off", () => {
