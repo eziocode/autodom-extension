@@ -249,10 +249,23 @@ function _setupIsScriptNow() {
   return _hasSetupSh(_installKindNow());
 }
 
-// The "Set up AutoDOM" status detail: the npm line (AutoDOMLinkStatus.SETUP_HINT)
-// unless this is a clone or a share bundle.
+// "win" on Windows, else "other". navigator.platform is "Win32" there and
+// userAgentData.platform "Windows"; a bare includes("win") would also match "darwin".
+function _platformNow() {
+  try {
+    const raw = String(
+      globalThis.navigator?.userAgentData?.platform || globalThis.navigator?.platform || "",
+    );
+    return /^win/i.test(raw) ? "win" : "other";
+  } catch (_) {
+    return "other";
+  }
+}
+
+// The "Set up AutoDOM" status detail: the npm line for this platform
+// (AutoDOMLinkStatus.setupHintFor) unless this is a clone or a share bundle.
 function _setupHintNow() {
-  if (!_setupIsScriptNow()) return globalThis.AutoDOMLinkStatus?.SETUP_HINT ?? null;
+  if (!_setupIsScriptNow()) return globalThis.AutoDOMLinkStatus?.setupHintFor?.(_platformNow()) ?? null;
   return `Run ${_setupCommandNow()} in your AutoDOM folder, then reopen this popup.`;
 }
 

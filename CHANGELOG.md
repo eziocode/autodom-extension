@@ -18,7 +18,8 @@ All notable changes to AutoDOM are documented in this file.
   `autodom.minLauncher` in `server/package.json`. An extension loaded from any other
   folder keeps working but is never replaced by the updater. The popup's
   **Set up AutoDOM** line now reads `Run: npm install -g autodom && autodom setup`
-  (for a clone or a share bundle it names `./setup.sh`, remembered across worker
+  (on Windows `Run npm install -g autodom, then autodom setup`, since Windows PowerShell
+  5.1 rejects `&&`; for a clone or a share bundle it names `./setup.sh`, remembered across worker
   restarts). Installing from a clone with `setup.sh` / `setup.ps1` works as before. The
   package is built with `scripts/build-npm-package.mjs` and published by hand
   ([docs/NPM-PUBLISH.md](docs/NPM-PUBLISH.md)); pnpm global installs are not
@@ -47,7 +48,9 @@ All notable changes to AutoDOM are documented in this file.
   the AutoDOM loaded from the old folder, then drag the highlighted `extension` folder onto
   the page; an AutoDOM installed by your company stays as it is. The old `setup.sh` ends
   with a notice pointing at `npm install -g autodom && autodom setup`; `setup.ps1` prints the
-  two commands on separate lines, since Windows PowerShell 5.1 does not accept `&&`. The
+  two commands on separate lines, since Windows PowerShell 5.1 does not accept `&&`. On
+  Windows the popup's move banner, the Config tab's install block and `autodom --help` show
+  the same two lines too, and their Copy buttons copy both lines. The
   Claude Code snippet is `claude mcp add --scope user autodom -- autodom` (every project).
 
 ### Changed

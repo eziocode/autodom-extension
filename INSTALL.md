@@ -365,7 +365,7 @@ copy `skills/autodom/` into the agent's skills folder (Claude Code:
 | Ready | green | This browser is linked and is the active one |
 | In use | green | An agent is working in this browser right now |
 | Standby | grey | Another linked browser is active. The line under the word names it; press **Use this browser** to switch |
-| Set up AutoDOM | amber | The native helper is not installed. Run `npm install -g autodom && autodom setup`, then reopen this popup (from a clone: `setup.sh`, or `setup.ps1` on Windows, in your AutoDOM folder) |
+| Set up AutoDOM | amber | The native helper is not installed. Run `npm install -g autodom && autodom setup` (on Windows the popup names two commands, `npm install -g autodom`, then `autodom setup`: PowerShell 5.1 rejects `&&`), then reopen this popup (from a clone: `setup.sh`, or `setup.ps1` on Windows, in your AutoDOM folder) |
 | Problem | red | The link failed. The line under the word says why; open Bridge check |
 
 With two or more browsers linked, the popup lists them under **Browsers** with

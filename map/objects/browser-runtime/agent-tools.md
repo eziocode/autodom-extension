@@ -26,7 +26,7 @@ function-calling API (`extension/background/agent-tools.js:1-23`).
   `media-tools.js` (loaded first, `extension/background/service-worker.js:22-26`).
 - Exports `formatToolsForOpenAI` / `Anthropic` / `Ollama`, `truncateToolResult`:
   `globalThis.AutoDOMAgent`, `:1265`.
-- Execution: `executeAgentTool`, `extension/background/service-worker.js:1680` — rate limit,
+- Execution: `executeAgentTool`, `extension/background/service-worker.js:1693` — rate limit,
   takeover check, ActionGate `requestDecision` (`:1722`), then the `TOOL_HANDLERS` entry.
 - The chat agent is gated like any caller: Ask before act runs on every call (header
   `extension/background/agent-tools.js:15-17`).
@@ -34,7 +34,7 @@ function-calling API (`extension/background/agent-tools.js:1-23`).
   `extension/background/providers.js` (`resolveTuning` `:250`, markers `provider-tuning`), copied
   in `server/provider-tuning.js`; `tests/provider-tuning.test.mjs` keeps the copies identical.
   Settings live under storage key `aiProviderTuning`, written by the popup and watched by the
-  worker (`extension/background/service-worker.js:1091`). Claude is sent `output_config.effort`
+  worker (`extension/background/service-worker.js:1104`). Claude is sent `output_config.effort`
   and never a temperature. A 400 that names a knob is retried once without it (`_postTuned`,
   `extension/background/providers.js:347`). The server reads `AUTODOM_PROVIDER_EFFORT`,
   `AUTODOM_PROVIDER_TEMPERATURE`, `AUTODOM_PROVIDER_MAX_TOKENS`, `AUTODOM_OLLAMA_NUM_CTX`.

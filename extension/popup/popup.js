@@ -2666,6 +2666,7 @@ function currentNotices() {
       status: latestStatus,
       dismissed: noticeDismissals,
       now: Date.now(),
+      platform: detectPlatform(),
     });
     return Array.isArray(list) ? list : [];
   } catch (_) {
@@ -2804,7 +2805,9 @@ function detectPlatform() {
 }
 
 function initConfigTab(storedTool) {
-  const installLine = globalThis.AutoDOMNotices?.INSTALL_LINE || "";
+  // Two lines on Windows (PowerShell 5.1 rejects `&&`); Copy copies what is shown.
+  const installLine =
+    globalThis.AutoDOMNotices?.installLine?.(detectPlatform()) || "";
   if (DOM.installLine) DOM.installLine.textContent = installLine;
   if (DOM.moveInstallLine) DOM.moveInstallLine.textContent = installLine;
 

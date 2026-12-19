@@ -33,7 +33,7 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
    (`server/index.js:2674-2697`); `wss.on("connection")` (`:3266`).
 3. Extension: the run flag is always on (`shouldRunMcp` / `autoConnectEnabled` start true; startup
    restore calls `_setShouldRunMcp(true)` whatever `autoConnect` holds,
-   `extension/background/service-worker.js:14006`); `SET_AUTO_CONNECT` / `STOP_MCP` answer
+   `extension/background/service-worker.js:14019`); `SET_AUTO_CONNECT` / `STOP_MCP` answer
    `{ ok: true }` and change nothing. `startAutoConnect` (`:13934`) and the 30 s watchdog
    (`_bridgeWatchdogTick`, `:136`) call `connectWebSocket(port)` (`:5221`); both skip a port in
    its `PORT_BUSY_OTHER_BROWSER` back-off. A refused connect (`ws.onerror` on a socket that never

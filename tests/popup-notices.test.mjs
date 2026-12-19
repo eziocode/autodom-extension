@@ -21,6 +21,7 @@ function load() {
 const plain = (x) => JSON.parse(JSON.stringify(x));
 const NOW = 1_800_000_000_000;
 const INSTALL = "npm install -g autodom && autodom setup";
+const INSTALL_WIN = "npm install -g autodom\nautodom setup";
 
 function status(over = {}) {
   const { install, ...rest } = over;
@@ -63,6 +64,31 @@ test("a clone bridge shows the migration banner", () => {
   );
   assert.equal(list[0].command, INSTALL);
   assert.deepEqual(list[0].actions, ["show-how", "remind-later", "never"]);
+});
+
+test("on Windows the migrate banner shows two lines, no &&", () => {
+  const { notices } = load();
+  const list = plain(
+    notices({
+      status: status({ install: { bridge: "clone", extension: "unknown" } }),
+      dismissed: {},
+      now: NOW,
+      platform: "win",
+    }),
+  );
+  assert.equal(list[0].id, "migrate");
+  assert.equal(list[0].command, INSTALL_WIN);
+  assert.doesNotMatch(list[0].command, /&&/);
+});
+
+test("installLine: two lines on win, the one line elsewhere", () => {
+  const N = load();
+  assert.equal(N.INSTALL_LINE, INSTALL);
+  assert.equal(N.INSTALL_LINES_WINDOWS, INSTALL_WIN);
+  assert.equal(N.installLine("win"), INSTALL_WIN);
+  for (const p of ["mac", "linux", undefined, null, "Windows"]) {
+    assert.equal(N.installLine(p), INSTALL, String(p));
+  }
 });
 
 test("an older bridge counts as old", () => {

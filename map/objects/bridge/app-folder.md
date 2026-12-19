@@ -65,6 +65,8 @@ can share one definition of "where" and "what kind".
 
 - Commands (`resolveCommand`): `setup …`, `--postinstall`, `--version`/`-v`, `--help`/`-h`;
   anything else, including no arguments, is the server and every argument passes through.
+  `--help` (`printHelp`) shows the install as one line, or as two lines (`npm install -g autodom`,
+  `autodom setup`) when `process.platform` is `win32`: Windows PowerShell 5.1 rejects `&&`.
 - Bootstrap (`ensureAppInstalled({ packageRoot, appDir, launcherVersion, log })`): a half is present
   when `server/index.js` / `extension/manifest.json` exists, and a present half is never touched.
   A missing half is copied into `<appDir>/.staging-<pid>-<random>/` and renamed into place
@@ -286,12 +288,16 @@ The package itself is built by `scripts/build-npm-package.mjs` (see [version](ve
   plus `setupIsScript` (the popup's toast says `Re-run <command>` for the script) and, with
   `--extension-id <id>` added for the clone form, as `helperCommand` in the Bridge check result;
   the popup only displays them. The "Set up AutoDOM" status detail is `linkStatus`'s `setupHint`
-  input (`_setupHintNow`): `SETUP_HINT` (the npm line) unless the kind is `clone` or `bundle`,
-  then `Run ./setup.sh in your AutoDOM folder, then reopen this popup.` Pinned in
-  `tests/sw-install-place.test.mjs` and `tests/link-status.test.mjs`.
+  input (`_setupHintNow`): the npm line, `setupHintFor(_platformNow())`, unless the kind is
+  `clone` or `bundle`, then `Run ./setup.sh in your AutoDOM folder, then reopen this popup.` The
+  npm line is `SETUP_HINT` (`Run: npm install -g autodom && autodom setup`), or on Windows
+  (`_platformNow`: `navigator.userAgentData.platform` / `navigator.platform` starting with `win`)
+  `SETUP_HINT_WINDOWS` (`Run npm install -g autodom, then autodom setup`), because Windows
+  PowerShell 5.1 rejects `&&`. Pinned in `tests/sw-install-place.test.mjs` and
+  `tests/link-status.test.mjs`.
 - Never shipped: `scripts/build-chrome.sh` leaves `install-marker.json` out of the Chrome zip.
 
-Citations: `server/app-home.js` (`appDir`, `installKind`, `ownedInstall`, `renameWithRetry`, `renameWithRetrySync`, `RENAME_RETRY_DELAYS_MS`, `readInstallRecord`, `writeInstallRecord`, `ensureInstallMarker`, `MARKER_FILE`, `launcherTooOld`); `launcher/bootstrap.mjs` (`resolveCommand`, `ensureAppInstalled`, `placeHalf`, `shouldRunPostinstall`); `launcher/autodom.mjs`; `server/setup/cli.js` (`runSetup`, `ideSnippet`, `popupSnippets`, `SNIPPET_IDS`, `EXIT_INTERRUPTED`); `extension/popup/mcp-snippets.js` (`snippetFor`); `server/setup/platform.js` (`BROWSERS`, `revealCommand`, `clipboardCommand`, `clipboardInput`, `extensionsPageCommand`, `detectBrowsers`); `server/setup/ide-configs.js` (`configLocations`, `findOldEntries`, `serversKeyIn`, `rewriteEntry`); `server/bridge-client.js` (`readBridgeLock`, `queryBridgeStatus`, `retireBridge`); `server/browser-registry.js` (`loadState`); `server/automation-store.js` (`autodomHome`); `server/native-host-install.js` (`readNativeHostRegistration`); `server/index.js` (`SERVER_INSTALL`, `_reensureInstallMarker`, `SERVER_INFO`, `collectBridgeStatus`); `server/native-host.js` (`installInfo`); `extension/background/service-worker.js` (`_noteInstallPlace`, `_readInstallMarker`, `_installPlaceNow`, `_installKindNow`, `_setupHintNow`, `_getInstallInfo`, `_installInfoFromHelper`, `_appExtensionDir`, `INSTALL_INFO_TTL_MS`); `extension/background/link-status.js` (`linkStatus`, `SETUP_HINT`)
+Citations: `server/app-home.js` (`appDir`, `installKind`, `ownedInstall`, `renameWithRetry`, `renameWithRetrySync`, `RENAME_RETRY_DELAYS_MS`, `readInstallRecord`, `writeInstallRecord`, `ensureInstallMarker`, `MARKER_FILE`, `launcherTooOld`); `launcher/bootstrap.mjs` (`resolveCommand`, `ensureAppInstalled`, `placeHalf`, `shouldRunPostinstall`); `launcher/autodom.mjs` (`printHelp`); `server/setup/cli.js` (`runSetup`, `ideSnippet`, `popupSnippets`, `SNIPPET_IDS`, `EXIT_INTERRUPTED`); `extension/popup/mcp-snippets.js` (`snippetFor`); `server/setup/platform.js` (`BROWSERS`, `revealCommand`, `clipboardCommand`, `clipboardInput`, `extensionsPageCommand`, `detectBrowsers`); `server/setup/ide-configs.js` (`configLocations`, `findOldEntries`, `serversKeyIn`, `rewriteEntry`); `server/bridge-client.js` (`readBridgeLock`, `queryBridgeStatus`, `retireBridge`); `server/browser-registry.js` (`loadState`); `server/automation-store.js` (`autodomHome`); `server/native-host-install.js` (`readNativeHostRegistration`); `server/index.js` (`SERVER_INSTALL`, `_reensureInstallMarker`, `SERVER_INFO`, `collectBridgeStatus`); `server/native-host.js` (`installInfo`); `extension/background/service-worker.js` (`_noteInstallPlace`, `_readInstallMarker`, `_installPlaceNow`, `_installKindNow`, `_setupHintNow`, `_platformNow`, `_getInstallInfo`, `_installInfoFromHelper`, `_appExtensionDir`, `INSTALL_INFO_TTL_MS`); `extension/background/link-status.js` (`linkStatus`, `setupHintFor`, `SETUP_HINT`, `SETUP_HINT_WINDOWS`)
 
 ## Connected to
 

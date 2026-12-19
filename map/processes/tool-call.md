@@ -46,7 +46,7 @@ adds one relay hop so no client owns the port.
    A chat-panel request (`_handleAiChatRequest`, `:3647`) and a scheduled script
    (`_runSavedScriptUnattended`, `:10457`) first pin their client id to the asking browser with
    `browsers.bindTo`.
-5. Extension: `_onWsConn_TOOL_CALL` (`extension/background/service-worker.js:4658`) →
+5. Extension: `_onWsConn_TOOL_CALL` (`extension/background/service-worker.js:4671`) →
    `_runBridgeToolCall` (`:4698`, per-tab lanes) → `_runBridgeTool` (`:4792`) →
    `handleToolCallWithRecording` (`:13672`, `_bridgePolicyCheck`) → `handleToolCall` (`:7523`,
    rate limit) → `TOOL_HANDLERS.get(tool)` (`:7599`) → `executeInTab` (`:8620`).
@@ -55,7 +55,7 @@ adds one relay hop so no client owns the port.
    (`__snapshot`, removed before the client sees it). An extension that does not return one is
    asked with a second `take_snapshot` call. Diff baselines are kept per tab and URL
    (`_snapshotView`, `:8908`).
-6. Extension replies `TOOL_RESULT` (`extension/background/service-worker.js:4763`).
+6. Extension replies `TOOL_RESULT` (`extension/background/service-worker.js:4776`).
 7. Broker: `_handleToolResult` (`server/index.js:4408`) resolves the pending call only when the
    result arrived on the socket stored for that call's `instanceId` (another browser's
    `TOOL_RESULT` for the same id is ignored); for a proxied call `sendResult` forwards

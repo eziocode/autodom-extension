@@ -6,6 +6,13 @@ Let AI agents drive your Chromium browser (Chrome, Edge, Brave, Arc, Vivaldi, Ul
 npm install -g autodom && autodom setup
 ```
 
+Windows PowerShell 5.1 does not accept `&&`; run the two commands on separate lines:
+
+```powershell
+npm install -g autodom
+autodom setup
+```
+
 Supported installs are `npm install -g autodom` and `npx -y autodom`; pnpm global installs are not supported yet.
 
 ## Three steps

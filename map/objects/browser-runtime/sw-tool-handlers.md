@@ -39,7 +39,7 @@ in its manifest instead (`extension/background/service-worker.js:10-12`).
   (`:8155`). For click, type_text, press_key, select_option and fill_form the page observer is
   armed inside the action's own injection (`_wfAct` `:8211`, page entry `_pageWfObserveAct`
   `extension/background/workflow-engine.js:1370`); other tools arm with a call of their own.
-  `_settleAndCollect` (`extension/background/service-worker.js:8232`) probes and collects in one
+  `_settleAndCollect` (`extension/background/service-worker.js:8245`) probes and collects in one
   injection once the DOM is quiet. The 50 ms quiet window (`OBSERVE_QUIET_MS`) is the floor of
   every observed action: `docs/action-bench.json`, `scripts/action-bench.mjs`.
 - A selector or text target that is not on the page yet is retried on the worker's clock for
@@ -83,4 +83,4 @@ in its manifest instead (`extension/background/service-worker.js:10-12`).
 
 ## See
 
-- Source: `extension/background/service-worker.js:7003`
+- Source: `extension/background/service-worker.js:7016`

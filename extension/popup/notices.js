@@ -5,12 +5,16 @@
  * sends (GET_STATUS) and what the person has already dismissed, so popup.js
  * only draws the result and makes no notice decisions of its own.
  *
- *   AutoDOMNotices.notices({ status, dismissed, now }) -> Array<Notice>
+ *   AutoDOMNotices.notices({ status, dismissed, now, platform }) -> Array<Notice>
+ *   AutoDOMNotices.installLine(platform) -> string
  *
  * - status: { linked, install: { bridge, extension, launcherUpdate },
  *             serverVersion, extensionVersion, setupCommand }
  * - dismissed: { migrate?: { until } | { forever: true },
  *                elsewhere?: { version } }
+ * - platform: "win", "mac" or "linux" (popup.js detectPlatform). On "win" the
+ *   install command is two lines, INSTALL_LINES_WINDOWS: Windows PowerShell 5.1
+ *   rejects `&&`. Anything else gets the one line, INSTALL_LINE.
  * - Notice: { id, tone, title, detail, command, actions }, most important
  *   first, at most one of each id. Order: migrate, elsewhere, launcher, skew.
  * - A missing or malformed status returns [] and never throws.
@@ -22,6 +26,7 @@
 (function () {
   const REMIND_LATER_MS = 7 * 24 * 60 * 60 * 1000;
   const INSTALL_LINE = "npm install -g autodom && autodom setup";
+  const INSTALL_LINES_WINDOWS = "npm install -g autodom\nautodom setup";
   const LAUNCHER_COMMAND = "npm update -g autodom";
   const OLD_BRIDGES = ["clone", "bundle", "unknown"];
 
@@ -52,6 +57,10 @@
     return 0;
   }
 
+  function installLine(platform) {
+    return platform === "win" ? INSTALL_LINES_WINDOWS : INSTALL_LINE;
+  }
+
   function migrateDismissed(entry, now) {
     if (!isObject(entry)) return false;
     if (entry.forever === true) return true;
@@ -78,7 +87,7 @@
         title: "AutoDOM now installs with npm and updates itself.",
         detail:
           "Your browser is using AutoDOM from a downloaded folder. Moving takes a minute and keeps your settings.",
-        command: INSTALL_LINE,
+        command: installLine(args.platform),
         actions: ["show-how", "remind-later", "never"],
       });
     }
@@ -141,7 +150,13 @@
     return out;
   }
 
-  const api = { notices, REMIND_LATER_MS, INSTALL_LINE };
+  const api = {
+    notices,
+    installLine,
+    REMIND_LATER_MS,
+    INSTALL_LINE,
+    INSTALL_LINES_WINDOWS,
+  };
   if (typeof globalThis !== "undefined") globalThis.AutoDOMNotices = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })();

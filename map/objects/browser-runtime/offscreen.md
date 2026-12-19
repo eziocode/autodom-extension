@@ -23,7 +23,7 @@ keeps long MCP sessions warm (optional heartbeat) and owns the tab-capture strea
 
 - Recorder protocol `AUTODOM_REC_START` / `STOP` / `STATUS` / `RELEASE`, messages tagged
   `__autodom_recorder: true`: `extension/offscreen.js:11-24`.
-- Created via `chrome.offscreen.createDocument` (`extension/background/service-worker.js:591`,
+- Created via `chrome.offscreen.createDocument` (`extension/background/service-worker.js:604`,
   `:7475`); needs `offscreen` permission, `tabCapture` is optional.
 - Saved through SW `DOWNLOAD_LAST_RECORDING` (chrome.downloads), which then releases the blob.
 

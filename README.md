@@ -73,6 +73,13 @@ itself in place (`AUTODOM_AUTO_RESTART=0` disables this).
 npm install -g autodom && autodom setup
 ```
 
+Windows PowerShell 5.1 does not accept `&&`; run the two commands on separate lines:
+
+```powershell
+npm install -g autodom
+autodom setup
+```
+
 Supported installs are `npm install -g autodom` and `npx -y autodom`; pnpm global installs are
 not supported yet (the first start fails with a clear error).
 
@@ -134,7 +141,8 @@ channel; `--name autodom-edge --port 9877` registers a second instance for a
 second browser profile.
 
 Already running from a clone? AutoDOM now installs with npm and updates itself:
-`npm install -g autodom && autodom setup`. In a terminal, setup asks `[Y/n]` for each old IDE
+`npm install -g autodom && autodom setup` (in Windows PowerShell, run `npm install -g autodom`
+and `autodom setup` as two commands). In a terminal, setup asks `[Y/n]` for each old IDE
 entry it finds, keeps a backup named `<file>.autodom-backup-<YYYYMMDD-HHMMSS>` before each
 rewrite, and asks the old bridge to stop once nothing is using it. Without a terminal it
 changes nothing and lists the entries. Your clone is left as it is. Details are in
@@ -151,7 +159,7 @@ shows one status word:
 | Ready | This browser is linked and is the active one |
 | In use | An agent is working in this browser right now |
 | Standby | Another linked browser is active; press **Use this browser** to switch |
-| Set up AutoDOM | The native helper is not installed; run the line the popup shows, `npm install -g autodom && autodom setup` (from a clone: `setup.sh`, `setup.ps1` on Windows) |
+| Set up AutoDOM | The native helper is not installed; run the line the popup shows, `npm install -g autodom && autodom setup` (on Windows it names the two commands `npm install -g autodom`, then `autodom setup`; from a clone: `setup.sh`, `setup.ps1` on Windows) |
 | Problem | The link failed; the line under the word says why, and Bridge check can fix it |
 
 With two or more browsers linked, the popup lists them and which one is active. Tool

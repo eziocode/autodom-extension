@@ -53,9 +53,10 @@ const MARKER_URL = "chrome-extension://test/install-marker.json";
 
 // markerFile: the body served at install-marker.json, or null for a 404.
 // helperMissing: the browser reports the native helper as not registered.
+// navigator: fields merged into the worker's navigator (platform, userAgentData).
 // store: a plain object standing in for chrome.storage.local that outlives the worker (the
 // harness's own area forgets every set), so a second placeEnv with it is a worker restart.
-function placeEnv({ markerFile = null, helperMissing = false, store = null } = {}) {
+function placeEnv({ markerFile = null, helperMissing = false, store = null, navigator = null } = {}) {
   const sockets = [];
   class TestSocket {
     static CONNECTING = 0;
@@ -97,6 +98,7 @@ function placeEnv({ markerFile = null, helperMissing = false, store = null } = {
   const sw = loadSw({
     noSocket: true,
     WebSocket: TestSocket,
+    navigator,
     local: { autodomInstanceId: "inst-place", autodomAutoUpdateEnabled: true },
     globals: { ...fakeClock(), fetch },
     setup(chrome) {
@@ -468,6 +470,19 @@ test("with no kind ever seen the hint is the npm line", async () => {
   assert.equal(status.link.detail, NPM_LINE);
   assert.equal(status.setupCommand, "autodom setup");
   assert.equal(status.setupIsScript, false);
+});
+
+test("on Windows the npm hint names two commands (PowerShell 5.1 rejects &&)", async () => {
+  for (const nav of [{ platform: "Win32" }, { userAgentData: { platform: "Windows" } }]) {
+    const env = placeEnv({ store: {}, helperMissing: true, navigator: nav });
+    const status = await setupStatus(env);
+    assert.equal(status.link.detail, "Run npm install -g autodom, then autodom setup", JSON.stringify(nav));
+  }
+  for (const nav of [{ platform: "MacIntel" }, { platform: "darwin" }, { platform: "Linux x86_64" }]) {
+    const env = placeEnv({ store: {}, helperMissing: true, navigator: nav });
+    const status = await setupStatus(env);
+    assert.equal(status.link.detail, NPM_LINE, JSON.stringify(nav));
+  }
 });
 
 test("a live kind wins over the stored one", async () => {

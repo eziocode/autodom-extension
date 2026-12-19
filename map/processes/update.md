@@ -25,7 +25,7 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
 ## Steps
 
 1. Alarm `autodom-periodic-update-check` every 30 min
-   (`extension/background/service-worker.js:462-465`, created `:15043`).
+   (`extension/background/service-worker.js:475-478`, created `:15043`).
 2. `_runExtensionUpdateCheckNow` (`:14858`) → `_requestPublishedUpdateManifest` fetches
    `update_url` (`:14505-14507`).
 3. Newer → `requestUpdateCheck` (`:14235-14245`) / `onUpdateAvailable` sets pending (`:15079`);
@@ -74,4 +74,4 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
 ## See
 
 - Objects: [update-manifest](../objects/bridge/update-manifest.md), [self-restart](../objects/bridge/self-restart.md)
-- Source: `extension/background/service-worker.js:14858`
+- Source: `extension/background/service-worker.js:14871`

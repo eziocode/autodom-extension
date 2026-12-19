@@ -1348,6 +1348,7 @@ select.config-input {
     font-size: 10.5px;
     line-height: 1.35;
     overflow-wrap: anywhere;
+    white-space: pre-wrap; /* the Windows install command is two lines */
 }
 
 .notice-actions {

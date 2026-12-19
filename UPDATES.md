@@ -8,7 +8,7 @@ provided you install it via one of the supported paths below.
 |---|---|---|
 | Chrome / Edge | Managed enterprise policy, when the browser/device accepts externally hosted force-installed extensions | Silent background updates after the policy is confirmed active |
 | Brave | Existing Chromium-style policy templates | Best-effort; verify `ExtensionSettings` on `brave://policy` before relying on it |
-| Any supported browser, npm install | `npm install -g autodom && autodom setup`; the extension is loaded from `~/AutoDOM/extension` | Bridge updater: server and extension update together from `~/AutoDOM`. npm is for the first install; `npm update -g autodom` is needed only when a release must change the launcher itself. |
+| Any supported browser, npm install | `npm install -g autodom && autodom setup` (Windows PowerShell 5.1: run `npm install -g autodom` and `autodom setup` as two commands); the extension is loaded from `~/AutoDOM/extension` | Bridge updater: server and extension update together from `~/AutoDOM`. npm is for the first install; `npm update -g autodom` is needed only when a release must change the launcher itself. |
 | Arc / Ulaa / other Chromium browsers | Vendor-managed policy support is not established by AutoDOM | Use an unpacked share bundle or manual update path |
 | Any supported unpacked browser | `Load unpacked` from a clone or share bundle | Bridge updater, automatically when *Auto-apply updates* is on. Share bundles are replaced from the verified ZIP; clean clones are moved to the release tag with Git. |
 
@@ -129,7 +129,8 @@ the bridge's marker, and when they differ the updater changes the server only. U
 that copy by hand (`git pull` and Reload on the extensions page,
 or load `~/AutoDOM/extension` instead).
 
-To move a clone install to the npm install, run `npm install -g autodom && autodom setup`.
+To move a clone install to the npm install, run `npm install -g autodom && autodom setup`
+(in Windows PowerShell 5.1, which rejects `&&`, run `npm install -g autodom`, then `autodom setup`).
 Setup offers to rewrite old IDE entries (with a backup first) and asks the old bridge to stop
 once nothing is using it; its step 2 tells you to remove the AutoDOM you loaded from the old
 folder, then drag the highlighted `extension` folder onto the page. An AutoDOM installed by
