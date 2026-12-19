@@ -205,7 +205,7 @@ test("the happy path prints the steps and the link", opts, async (t) => {
     "  ✓ Installed to ~/AutoDOM",
     "  ✓ Helper registered for 2 browsers",
     "  ✓ Folder opened, path copied",
-    "  ✓ Chrome extensions page opened",
+    "  ✓ Google Chrome extensions page opened",
     "",
     "  1. Turn on Developer mode (top right)",
     '  2. Drag the highlighted "extension" folder onto the page',
@@ -300,6 +300,19 @@ test("a legacy placeholder never ends the wait", opts, async (t) => {
   assert.ok(!lines.some((l) => l.includes("Linked: Browser")));
 });
 
+test("a link with a generic label is named after the browser that was picked", opts, async (t) => {
+  // Ulaa reports no brand of its own, so the bridge lists it as "Browser".
+  const sb = sandbox(t, { apps: ["Ulaa"] });
+  const { code, lines } = await setup(sb, { statuses: [[], [{ instanceId: "u1", label: "Browser" }]] });
+  assert.equal(code, 0, lines.join("\n"));
+  assert.ok(lines.includes("  ✓ Ulaa extensions page opened"), lines.join("\n"));
+  assert.ok(lines.includes("  ✓ Linked: Ulaa. You're done."), lines.join("\n"));
+
+  // No browser picked: the bridge's label is all there is.
+  const none = await setup(sb, { argv: ["--browser", "none"], statuses: [[], [{ instanceId: "u2", label: "Browser 2" }]] });
+  assert.ok(none.lines.includes("  ✓ Linked: Browser 2. You're done."), none.lines.join("\n"));
+});
+
 test("a re-add in the same browser is noticed", opts, async (t) => {
   const sb = sandbox(t, { apps: ["Google Chrome"] });
   const { code, lines } = await setup(sb, {
@@ -368,7 +381,7 @@ test("several browsers on a terminal: the answer picks one, an empty answer none
   const picked = await setup(sb, { argv: ["--no-wait"], answer: "2" });
   assert.deepEqual(picked.calls.ask, ["  Which browser? [1] Google Chrome  [2] Ulaa "]);
   assert.deepEqual(pageOpened(picked.calls).map((c) => c.args), [["-a", "Ulaa", PAGE]]);
-  assert.ok(picked.lines.includes("  ✓ Chrome extensions page opened"));
+  assert.ok(picked.lines.includes("  ✓ Ulaa extensions page opened"));
 
   for (const answer of ["", "7", "chrome"]) {
     const none = await setup(sb, { argv: ["--no-wait"], answer });
@@ -384,7 +397,7 @@ test("--browser picks without asking", opts, async (t) => {
   assert.equal(code, 0);
   assert.deepEqual(calls.ask, []);
   assert.deepEqual(pageOpened(calls).map((c) => c.args), [["-a", "Ulaa", PAGE]]);
-  assert.ok(lines.includes("  ✓ Chrome extensions page opened"));
+  assert.ok(lines.includes("  ✓ Ulaa extensions page opened"));
 
   const none = await setup(sb, { argv: ["--browser", "none", "--no-wait"] });
   assert.deepEqual(none.calls.ask, []);

@@ -45,6 +45,11 @@ autodom setup
 Supported installs are `npm install -g @aswincodes/autodom` and `npx -y @aswincodes/autodom`. pnpm global
 installs are not supported yet: the first start fails with a clear error.
 
+npm 11 may print `npm warn install-scripts … has install scripts not yet covered by allowScripts`.
+That is expected and harmless: npm skipped AutoDOM's postinstall step, and `autodom setup` does the
+same work (it copies AutoDOM to `~/AutoDOM` and registers the native helper). You do not need
+`--allow-scripts`.
+
 1. **Install** with the line above. It needs Node.js v20.19+, v22.12+, or v23+.
 2. **Add the extension as `autodom setup` shows.** Setup opens the `extension` folder in your
    file manager with it selected, copies the folder's path, and opens your browser's

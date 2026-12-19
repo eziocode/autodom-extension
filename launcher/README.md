@@ -13,7 +13,8 @@ npm install -g @aswincodes/autodom
 autodom setup
 ```
 
-Supported installs are `npm install -g @aswincodes/autodom` and `npx -y @aswincodes/autodom`; pnpm global installs are not supported yet.
+Supported installs are `npm install -g @aswincodes/autodom` and `npx -y @aswincodes/autodom`; pnpm global installs are not supported yet. npm 11 may warn that it
+skipped the package's install scripts; that is harmless, because `autodom setup` does the same work.
 
 ## Three steps
 

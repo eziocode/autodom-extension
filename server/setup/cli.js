@@ -410,7 +410,7 @@ export async function runSetup({
     // A browser binary keeps running as the browser; `open` returns at once.
     if (page) pageOpened = await safeRun(page, page.cmd === "open" ? {} : { detached: true });
   }
-  log(pageOpened ? "  ✓ Chrome extensions page opened" : `  Open this page in your browser: ${EXTENSIONS_PAGE}`);
+  log(pageOpened ? `  ✓ ${browser.name} extensions page opened` : `  Open this page in your browser: ${EXTENSIONS_PAGE}`);
 
   log("");
   log("  1. Turn on Developer mode (top right)");
@@ -456,11 +456,14 @@ export async function runSetup({
     await sleep(POLL_MS);
     const linked = browsersOf(await askStatus()).find((b) => !before.has(b.instanceId));
     if (linked) {
+      // Some browsers (Ulaa) report only a generic brand; the browser the user picked names it better.
+      const generic = !linked.label || /^(browser|chromium)( \d+)?$/i.test(String(linked.label).trim());
+      const name = generic ? (browser ? browser.name : linked.label || "a browser") : linked.label;
       // An old bridge on setup's port that did not retire is the one serving this link.
       log(
         failedRetire.has(opts.port)
-          ? `  ✓ Linked: ${linked.label || "a browser"}, still through the old bridge. Stop it as shown above to finish.`
-          : `  ✓ Linked: ${linked.label || "a browser"}. You're done.`,
+          ? `  ✓ Linked: ${name}, still through the old bridge. Stop it as shown above to finish.`
+          : `  ✓ Linked: ${name}. You're done.`,
       );
       return 0;
     }

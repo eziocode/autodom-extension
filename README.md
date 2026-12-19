@@ -81,7 +81,8 @@ autodom setup
 ```
 
 Supported installs are `npm install -g @aswincodes/autodom` and `npx -y @aswincodes/autodom`; pnpm global installs are
-not supported yet (the first start fails with a clear error).
+not supported yet (the first start fails with a clear error). npm 11 may warn that it skipped the
+package's install scripts; that is harmless, because `autodom setup` does the same work.
 
 1. **Install** with the line above (Node.js 20.19+, 22.12+ or 23+).
 2. **Add the extension.** `autodom setup` opens the `extension` folder in your file manager with

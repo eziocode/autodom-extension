@@ -27,6 +27,10 @@ All notable changes to AutoDOM are documented in this file.
   Windows the popup's move banner, the Config tab's install block and `autodom --help` show
   the same two lines too, and their Copy buttons copy both lines. The
   Claude Code snippet is `claude mcp add --scope user autodom -- autodom` (every project).
+- **`autodom setup` names the browser you picked.** It now says `✓ Brave extensions page opened`
+  (not always "Chrome"), and a browser that reports only a generic brand, as Ulaa does, is shown as
+  `Linked: Ulaa` instead of `Linked: Browser`. The docs say npm 11's "install scripts not yet covered
+  by allowScripts" warning is harmless.
 - **Windows install lines.** On Windows the popup's **Set up AutoDOM** line reads
   `Run npm install -g @aswincodes/autodom, then autodom setup`, since Windows PowerShell 5.1
   rejects `&&`.
