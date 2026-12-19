@@ -40,8 +40,20 @@ function sandbox(t, { installed = true, browserDirs = 2, apps = [] } = {}) {
   return { root, app, ext: join(app, "extension"), env, exists: (p) => appSet.has(p) };
 }
 
-// A setup run with fakes. statuses: what status() answers, in turn; the last one repeats.
-async function setup(sb, { argv = [], runResult = true, statuses = [[]], isTTY = true, answer = "" } = {}) {
+// A setup run with fakes. statuses: what status() answers, in turn; the last one repeats. Or a
+// function of the fake clock. bridge: what ensureBridge() resolves to.
+async function setup(
+  sb,
+  {
+    argv = [],
+    runResult = true,
+    statuses = [[]],
+    isTTY = true,
+    answer = "",
+    bridge = { ok: true, spawned: false },
+    platform = "darwin",
+  } = {},
+) {
   let clock = 0;
   const calls = { run: [], ask: [], ensure: [], status: [], sleep: 0 };
   const lines = [];
@@ -57,7 +69,7 @@ async function setup(sb, { argv = [], runResult = true, statuses = [[]], isTTY =
   const code = await runSetup({
     argv,
     env: sb.env,
-    platform: "darwin",
+    platform,
     home: sb.root,
     exists: sb.exists,
     has: () => false,
@@ -73,10 +85,11 @@ async function setup(sb, { argv = [], runResult = true, statuses = [[]], isTTY =
     now: () => clock,
     ensureBridge: async (port) => {
       calls.ensure.push(port);
+      return bridge;
     },
     status: async (port) => {
       calls.status.push(port);
-      const s = statuses[Math.min(i++, statuses.length - 1)];
+      const s = typeof statuses === "function" ? statuses(clock) : statuses[Math.min(i++, statuses.length - 1)];
       return s === null ? null : { browsers: s };
     },
   });
@@ -96,7 +109,7 @@ const pageOpened = (calls) => calls.run.filter((c) => c.args.includes(PAGE));
 
 test("the happy path prints the steps and the link", opts, async (t) => {
   const sb = sandbox(t, { apps: ["Google Chrome"] });
-  const { code, lines, calls } = await setup(sb, { statuses: [[], [{ label: "Chrome" }]] });
+  const { code, lines, calls } = await setup(sb, { statuses: [[], [{ instanceId: "c1", label: "Chrome" }]] });
   assert.equal(code, 0);
   assertInOrder(lines, [
     "AutoDOM setup",
@@ -121,15 +134,59 @@ test("the happy path prints the steps and the link", opts, async (t) => {
 
 test("a browser that was already linked does not end the wait", opts, async (t) => {
   const sb = sandbox(t, { apps: ["Google Chrome"] });
-  const chrome = { label: "Chrome" };
+  const chrome = { instanceId: "c1", label: "Chrome" };
   const { code, lines, calls } = await setup(sb, {
-    statuses: [[chrome], [chrome], [chrome], [chrome, { label: "Ulaa" }]],
+    statuses: [[chrome], [chrome], [chrome], [chrome, { instanceId: "u1", label: "Ulaa" }]],
   });
   assert.equal(code, 0);
   assert.ok(lines.includes("  ✓ Linked: Ulaa. You're done."), lines.join("\n"));
   assert.ok(!lines.some((l) => l.includes("Linked: Chrome")));
   assert.equal(calls.status.length, 4);
   assert.equal(calls.sleep, 3);
+});
+
+// The bridge was just started, so the first status is empty: an extension that was already
+// installed reconnects within its 30 s alarm and must not count as the new one.
+test("an extension that was already installed does not end the wait after a cold start", opts, async (t) => {
+  const sb = sandbox(t, { apps: ["Google Chrome"] });
+  const old = { instanceId: "old", label: "Chrome" };
+  const { code, lines } = await setup(sb, {
+    bridge: { ok: true, spawned: true },
+    statuses: (clock) => (clock < 5000 ? null : clock < 40000 ? [old] : [old, { instanceId: "new", label: "Ulaa" }]),
+  });
+  assert.equal(code, 0, lines.join("\n"));
+  assert.ok(lines.includes("  ✓ Linked: Ulaa. You're done."), lines.join("\n"));
+  assert.ok(!lines.some((l) => l.includes("Linked: Chrome")));
+  // Nothing extra is printed while the baseline settles.
+  assert.equal(lines[lines.indexOf("  Waiting for the extension…") + 1], "  ✓ Linked: Ulaa. You're done.");
+});
+
+test("a re-add in the same browser is noticed", opts, async (t) => {
+  const sb = sandbox(t, { apps: ["Google Chrome"] });
+  const { code, lines } = await setup(sb, {
+    statuses: [[{ instanceId: "a", label: "Chrome" }], [{ instanceId: "a", label: "Chrome" }], [{ instanceId: "b", label: "Chrome" }]],
+  });
+  assert.equal(code, 0, lines.join("\n"));
+  assert.ok(lines.includes("  ✓ Linked: Chrome. You're done."), lines.join("\n"));
+});
+
+test("a bridge that cannot start is named in the checklist", opts, async (t) => {
+  const sb = sandbox(t, { apps: ["Google Chrome"] });
+  const { code, lines } = await setup(sb, { argv: ["--port", "19921"], bridge: { ok: false, spawned: false }, statuses: [[]] });
+  assert.equal(code, 2);
+  assertInOrder(lines, [
+    "  The extension has not linked yet. Check:",
+    "   - AutoDOM could not start its bridge on port 19921; another program may be using it",
+    '  Run "autodom setup" again at any time.',
+  ]);
+});
+
+test("on Windows the folder path reaches clip as UTF-16 with a byte-order mark", opts, async (t) => {
+  const sb = sandbox(t);
+  const { calls } = await setup(sb, { argv: ["--no-wait"], platform: "win32" });
+  const clip = calls.run.find((c) => c.cmd === "clip");
+  assert.ok(Buffer.isBuffer(clip.options.input), JSON.stringify(clip));
+  assert.equal(clip.options.input.toString("utf16le"), `﻿${sb.ext}`);
 });
 
 test("nothing can be opened", opts, async (t) => {
@@ -191,7 +248,7 @@ test("--browser picks without asking", opts, async (t) => {
 
 test("no link in time", opts, async (t) => {
   const sb = sandbox(t, { apps: ["Google Chrome"] });
-  const { code, lines, clock } = await setup(sb, { argv: ["--port", "19921"], statuses: [null, []] });
+  const { code, lines, clock } = await setup(sb, { argv: ["--port", "19921"], statuses: [[]] });
   assert.equal(code, 2);
   assertInOrder(lines, [
     "  Waiting for the extension…",
@@ -200,8 +257,13 @@ test("no link in time", opts, async (t) => {
     '   - the AutoDOM popup: "Set up AutoDOM" means the browser needs a restart to see the helper',
     '  Run "autodom setup" again at any time.',
   ]);
-  assert.ok(!lines.some((l) => l.includes("Linked:")));
+  assert.ok(!lines.some((l) => l.includes("Linked:") || l.includes("could not start")));
   assert.equal(clock, 110000);
+
+  // An unanswered first status settles for 35 s first; the 110 s start after that.
+  const late = await setup(sb, { statuses: [null, []] });
+  assert.equal(late.code, 2);
+  assert.equal(late.clock, 35000 + 110000);
 });
 
 test("not installed", opts, async (t) => {
@@ -217,7 +279,10 @@ test("not installed", opts, async (t) => {
 
 test("commands get argument arrays", opts, async (t) => {
   const sb = sandbox(t, { apps: ["Google Chrome", "Ulaa"] });
-  const { calls } = await setup(sb, { argv: ["--browser", "chrome"], statuses: [[], [{ label: "Chrome" }]] });
+  const { calls } = await setup(sb, {
+    argv: ["--browser", "chrome"],
+    statuses: [[], [{ instanceId: "c1", label: "Chrome" }]],
+  });
   assert.ok(calls.run.length >= 3, JSON.stringify(calls.run));
   for (const { cmd, args } of calls.run) {
     assert.ok(Array.isArray(args), `${cmd}: args is not an array`);

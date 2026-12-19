@@ -24,6 +24,7 @@ import {
   BROWSERS,
   EXTENSIONS_PAGE,
   clipboardCommand,
+  clipboardInput,
   detectBrowsers,
   extensionsPageCommand,
   revealCommand,
@@ -32,6 +33,9 @@ import {
 const DEFAULT_PORT = 9876;
 const POLL_MS = 1000;
 const WAIT_LIMIT_MS = 110000;
+// After a cold start (or an unanswered first status), extensions that were already installed
+// reconnect within their 30 s alarm; the baseline keeps collecting them this long.
+const SETTLE_MS = 35000;
 
 function parseArgs(argv) {
   const out = { port: DEFAULT_PORT, browser: null, wait: true };
@@ -61,9 +65,10 @@ function shortPath(path, home, platform) {
   return `~${p.sep}${rel}`;
 }
 
-function labelsOf(status) {
+// The linked browsers a status lists, by instance id (an entry without one is skipped).
+function browsersOf(status) {
   const list = status && Array.isArray(status.browsers) ? status.browsers : [];
-  return list.map((b) => b && b.label).filter((l) => typeof l === "string" && l !== "");
+  return list.filter((b) => b && typeof b.instanceId === "string" && b.instanceId !== "");
 }
 
 /**
@@ -75,8 +80,9 @@ function labelsOf(status) {
  * @param {(cmd: string, args: string[], options?: { input?: string, detached?: boolean }) => Promise<boolean>} o.run
  *   true when the command exited 0 (detached: when it started)
  * @param {(ms: number) => Promise<void>} o.sleep
- * @param {(port: number) => Promise<void>} o.ensureBridge
- * @param {(port: number) => Promise<{ browsers: Array<{ label: string }> } | null>} o.status
+ * @param {(port: number) => Promise<{ ok: boolean, spawned: boolean } | void>} o.ensureBridge
+ *   ensureBroker's result: spawned starts the baseline settle, ok:false adds a checklist line
+ * @param {(port: number) => Promise<{ browsers: Array<{ instanceId: string, label: string }> } | null>} o.status
  * @param {() => number} o.now
  * @param {(path: string) => boolean} [o.exists] probes for installed browsers
  * @param {(bin: string) => boolean} [o.has] true when an executable is on PATH
@@ -131,7 +137,7 @@ export async function runSetup({
   // explorer.exe exits 1 even when it opened the window: starting it is the success.
   const opened = reveal ? await safeRun(reveal, platform === "win32" ? { detached: true } : {}) : false;
   const clip = clipboardCommand(platform, has);
-  const copied = clip ? await safeRun(clip, { input: ext }) : false;
+  const copied = clip ? await safeRun(clip, { input: clipboardInput(platform, ext) }) : false;
   if (opened && copied) log("  ✓ Folder opened, path copied");
   else if (opened) log("  ✓ Folder opened");
   else if (copied) log("  ✓ Path copied");
@@ -140,7 +146,7 @@ export async function runSetup({
   if (opts.browser && opts.browser !== "none") {
     browser = BROWSERS.find((b) => b.id === opts.browser) || null;
   } else if (!opts.browser) {
-    const found = detectBrowsers({ platform, exists, has });
+    const found = detectBrowsers({ platform, exists, has, env });
     if (found.length === 1) {
       browser = found[0];
     } else if (found.length >= 2 && io.isTTY) {
@@ -153,7 +159,7 @@ export async function runSetup({
   let pageOpened = false;
   if (browser) {
     const entry = BROWSERS.find((b) => b.id === browser.id);
-    const page = extensionsPageCommand(platform, entry, has);
+    const page = extensionsPageCommand(platform, entry, has, { env, exists });
     // A browser binary keeps running as the browser; `open` returns at once.
     if (page) pageOpened = await safeRun(page, page.cmd === "open" ? {} : { detached: true });
   }
@@ -167,8 +173,9 @@ export async function runSetup({
   if (!opts.wait) return 0;
 
   log("  Waiting for the extension…");
+  let bridge = null;
   try {
-    await ensureBridge(opts.port);
+    bridge = await ensureBridge(opts.port);
   } catch {
     // the wait below reports it if nothing ever links
   }
@@ -179,17 +186,30 @@ export async function runSetup({
       return null;
     }
   };
-  const before = new Set(labelsOf(await askStatus()));
+  // Browsers linked before the user added the extension: compared by instance id, so a remove
+  // and re-add in the same browser (a new id, same label) still counts as new.
+  const first = await askStatus();
+  const before = new Set(browsersOf(first).map((b) => b.instanceId));
+  if ((bridge && bridge.spawned) || first === null) {
+    const settleStart = now();
+    while (now() - settleStart < SETTLE_MS) {
+      await sleep(POLL_MS);
+      for (const b of browsersOf(await askStatus())) before.add(b.instanceId);
+    }
+  }
   const start = now();
   while (now() - start < WAIT_LIMIT_MS) {
     await sleep(POLL_MS);
-    const linked = labelsOf(await askStatus()).find((l) => !before.has(l));
+    const linked = browsersOf(await askStatus()).find((b) => !before.has(b.instanceId));
     if (linked) {
-      log(`  ✓ Linked: ${linked}. You're done.`);
+      log(`  ✓ Linked: ${linked.label || "a browser"}. You're done.`);
       return 0;
     }
   }
   log("  The extension has not linked yet. Check:");
+  if (bridge && bridge.ok === false) {
+    log(`   - AutoDOM could not start its bridge on port ${opts.port}; another program may be using it`);
+  }
   log(`   - Developer mode is on, and the "extension" folder from ${show(app)} is the one you added`);
   log('   - the AutoDOM popup: "Set up AutoDOM" means the browser needs a restart to see the helper');
   log('  Run "autodom setup" again at any time.');

@@ -11,6 +11,7 @@ import {
   extensionsPageCommand,
   revealCommand,
 } from "../server/setup/platform.js";
+import * as setupPlatform from "../server/setup/platform.js";
 
 const browser = (id) => BROWSERS.find((b) => b.id === id);
 
@@ -74,4 +75,44 @@ test("detectBrowsers returns only what exists, in table order", () => {
     ["brave", "vivaldi"],
   );
   assert.deepEqual(detectBrowsers({ platform: "aix", exists: () => true, has: () => true }), []);
+});
+
+test("Windows finds browsers in their usual install folders", () => {
+  // Windows environment names are case-insensitive; a copied env keeps whatever case it had.
+  const env = {
+    LOCALAPPDATA: "C:\\Users\\José\\AppData\\Local",
+    ProgramFiles: "C:\\Program Files",
+    "PROGRAMFILES(X86)": "C:\\Program Files (x86)",
+  };
+  const chromeExe = "C:\\Users\\José\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe";
+  const edgeExe = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+  const files = new Set([chromeExe, edgeExe]);
+  const exists = (p) => files.has(p);
+  const none = () => false;
+  assert.deepEqual(detectBrowsers({ platform: "win32", exists, has: none, env }), [
+    { id: "chrome", name: "Google Chrome" },
+    { id: "edge", name: "Microsoft Edge" },
+  ]);
+  assert.deepEqual(extensionsPageCommand("win32", browser("chrome"), none, { env, exists }), {
+    cmd: chromeExe,
+    args: ["chrome://extensions"],
+  });
+  assert.deepEqual(extensionsPageCommand("win32", browser("edge"), none, { env, exists }), {
+    cmd: edgeExe,
+    args: ["chrome://extensions"],
+  });
+  // Not in a usual folder and not on PATH: nothing to run.
+  assert.equal(extensionsPageCommand("win32", browser("brave"), none, { env, exists }), null);
+});
+
+test("the Windows clipboard gets UTF-16 with a byte-order mark", () => {
+  const { clipboardInput } = setupPlatform;
+  const path = "C:\\Users\\José\\AutoDOM\\extension";
+  const input = clipboardInput("win32", path);
+  assert.ok(Buffer.isBuffer(input));
+  assert.deepEqual([...input.subarray(0, 2)], [0xff, 0xfe]);
+  assert.equal(input.toString("utf16le"), `\uFEFF${path}`);
+  // Elsewhere the clipboard tools read UTF-8 text.
+  assert.equal(clipboardInput("darwin", "/h/José/AutoDOM/extension"), "/h/José/AutoDOM/extension");
+  assert.equal(clipboardInput("linux", "/h/José/AutoDOM/extension"), "/h/José/AutoDOM/extension");
 });

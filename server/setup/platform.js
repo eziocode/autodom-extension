@@ -1,20 +1,23 @@
 // Per-platform tables for `autodom setup` (setup/cli.js): the command that reveals a folder in
-// the file manager, the one that copies text (read from stdin), the one that opens
-// chrome://extensions in a given browser, and which browsers are installed. Pure: no I/O. What
-// exists on this machine comes in through `exists(path)` and `has(bin)` (an executable on PATH).
-// Every command is { cmd, args } for execFile/spawn without a shell.
-import { posix } from "node:path";
+// the file manager, the one that copies text (read from stdin) and the bytes it reads, the one
+// that opens chrome://extensions in a given browser, and which browsers are installed. Pure: no
+// I/O. What exists on this machine comes in through `exists(path)`, `has(bin)` (an executable on
+// PATH) and, for Windows install folders, `env`. Every command is { cmd, args } for
+// execFile/spawn without a shell.
+import { posix, win32 } from "node:path";
 
 export const EXTENSIONS_PAGE = "chrome://extensions";
 
 // Chromium browsers, in the order setup lists them. macApp: the app name under /Applications
-// (and for `open -a`); winExe: the executable, when it is on PATH; linuxBins: the commands that
-// start it, first found wins.
+// (and for `open -a`); winPath: the executable under %LOCALAPPDATA%, %ProgramFiles% or
+// %ProgramFiles(x86)%; winExe: its name, tried on PATH when it is in none of those; linuxBins:
+// the commands that start it, first found wins.
 export const BROWSERS = [
   {
     id: "chrome",
     name: "Google Chrome",
     macApp: "Google Chrome",
+    winPath: "Google\\Chrome\\Application\\chrome.exe",
     winExe: "chrome.exe",
     linuxBins: ["google-chrome", "google-chrome-stable"],
   },
@@ -22,15 +25,63 @@ export const BROWSERS = [
     id: "edge",
     name: "Microsoft Edge",
     macApp: "Microsoft Edge",
+    winPath: "Microsoft\\Edge\\Application\\msedge.exe",
     winExe: "msedge.exe",
     linuxBins: ["microsoft-edge", "microsoft-edge-stable"],
   },
-  { id: "brave", name: "Brave", macApp: "Brave Browser", winExe: "brave.exe", linuxBins: ["brave-browser", "brave"] },
-  { id: "ulaa", name: "Ulaa", macApp: "Ulaa", winExe: "ulaa.exe", linuxBins: ["ulaa"] },
-  { id: "vivaldi", name: "Vivaldi", macApp: "Vivaldi", winExe: "vivaldi.exe", linuxBins: ["vivaldi", "vivaldi-stable"] },
-  { id: "chromium", name: "Chromium", macApp: "Chromium", linuxBins: ["chromium", "chromium-browser"] },
+  {
+    id: "brave",
+    name: "Brave",
+    macApp: "Brave Browser",
+    winPath: "BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+    winExe: "brave.exe",
+    linuxBins: ["brave-browser", "brave"],
+  },
+  {
+    id: "ulaa",
+    name: "Ulaa",
+    macApp: "Ulaa",
+    winPath: "Zoho\\Ulaa\\Application\\ulaa.exe",
+    winExe: "ulaa.exe",
+    linuxBins: ["ulaa"],
+  },
+  {
+    id: "vivaldi",
+    name: "Vivaldi",
+    macApp: "Vivaldi",
+    winPath: "Vivaldi\\Application\\vivaldi.exe",
+    winExe: "vivaldi.exe",
+    linuxBins: ["vivaldi", "vivaldi-stable"],
+  },
+  {
+    id: "chromium",
+    name: "Chromium",
+    macApp: "Chromium",
+    winPath: "Chromium\\Application\\chrome.exe",
+    linuxBins: ["chromium", "chromium-browser"],
+  },
   { id: "arc", name: "Arc", macApp: "Arc" },
 ];
+
+const WINDOWS_ROOTS = ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"];
+
+// Windows environment names are case-insensitive, and a copied env keeps whatever case it had.
+function envValue(env, name) {
+  const key = Object.keys(env || {}).find((k) => k.toLowerCase() === name.toLowerCase());
+  return key ? env[key] : undefined;
+}
+
+// The browser's executable in its usual Windows install folder, or null.
+function windowsInstall(browser, env, exists) {
+  if (!browser.winPath || !exists) return null;
+  for (const root of WINDOWS_ROOTS) {
+    const dir = envValue(env, root);
+    if (!dir) continue;
+    const file = win32.join(dir, browser.winPath);
+    if (exists(file)) return file;
+  }
+  return null;
+}
 
 /** Show `path` in the file manager: selected on macOS and Windows, its parent folder on Linux. */
 export function revealCommand(platform, path) {
@@ -52,14 +103,28 @@ export function clipboardCommand(platform, has) {
   return null;
 }
 
-/** Open chrome://extensions in `browser`; null when that cannot be done on this platform. */
-export function extensionsPageCommand(platform, browser, has) {
+/**
+ * What to write to the clipboard command's stdin. clip.exe reads piped bytes in the console's
+ * code page unless they are UTF-16LE with a byte-order mark, so on Windows a path like
+ * C:\Users\José\… is sent that way; the other tools read UTF-8 text.
+ */
+export function clipboardInput(platform, text) {
+  return platform === "win32" ? Buffer.from(`\uFEFF${text}`, "utf16le") : text;
+}
+
+/**
+ * Open chrome://extensions in `browser`; null when that cannot be done on this platform. On
+ * Windows the browser is started by the full path of its usual install folder (`env`, `exists`),
+ * else by name when it is on PATH.
+ */
+export function extensionsPageCommand(platform, browser, has, { env = {}, exists = null } = {}) {
   if (!browser) return null;
   if (platform === "darwin") {
     return browser.macApp ? { cmd: "open", args: ["-a", browser.macApp, EXTENSIONS_PAGE] } : null;
   }
   if (platform === "win32") {
-    return browser.winExe && has(browser.winExe) ? { cmd: browser.winExe, args: [EXTENSIONS_PAGE] } : null;
+    const exe = windowsInstall(browser, env, exists) || (browser.winExe && has(browser.winExe) ? browser.winExe : null);
+    return exe ? { cmd: exe, args: [EXTENSIONS_PAGE] } : null;
   }
   if (platform === "linux") {
     const bin = (browser.linuxBins || []).find((b) => has(b));
@@ -68,14 +133,16 @@ export function extensionsPageCommand(platform, browser, has) {
   return null;
 }
 
-function installed(platform, browser, exists, has) {
+function installed(platform, browser, exists, has, env) {
   if (platform === "darwin") return Boolean(browser.macApp) && exists(`/Applications/${browser.macApp}.app`);
-  if (platform === "win32") return Boolean(browser.winExe) && has(browser.winExe);
+  if (platform === "win32") {
+    return Boolean(windowsInstall(browser, env, exists)) || (Boolean(browser.winExe) && has(browser.winExe));
+  }
   if (platform === "linux") return (browser.linuxBins || []).some((b) => has(b));
   return false;
 }
 
-/** The browsers installed on this machine, in table order. */
-export function detectBrowsers({ platform, exists, has }) {
-  return BROWSERS.filter((b) => installed(platform, b, exists, has)).map(({ id, name }) => ({ id, name }));
+/** The browsers installed on this machine, in table order. `env` gives the Windows folders. */
+export function detectBrowsers({ platform, exists, has, env = {} }) {
+  return BROWSERS.filter((b) => installed(platform, b, exists, has, env)).map(({ id, name }) => ({ id, name }));
 }

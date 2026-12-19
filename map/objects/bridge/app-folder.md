@@ -88,20 +88,29 @@ can share one definition of "where" and "what kind".
   ([native-host](native-host.md)).
 - Reveals `<app>/extension` (`revealCommand`: `open -R`, `explorer /select,<path>`, `xdg-open
   <parent>`) and puts its path on the clipboard (`clipboardCommand`: `pbcopy`, `clip`, `wl-copy`,
-  `xclip -selection clipboard`; the text goes on stdin); one line for whichever worked.
+  `xclip -selection clipboard`; the text goes on stdin as `clipboardInput` gives it: UTF-8, or on
+  Windows UTF-16LE with a byte-order mark, the only form `clip` reads without the console code
+  page mangling `José`); one line for whichever worked.
 - Browser (`BROWSERS`: chrome, edge, brave, ulaa, vivaldi, chromium, arc; `detectBrowsers` checks
-  `/Applications/<macApp>.app` on macOS, the executable on PATH elsewhere): `--browser` wins and
+  `/Applications/<macApp>.app` on macOS; on Windows `<winPath>` under `%LOCALAPPDATA%`,
+  `%ProgramFiles%`, `%ProgramFiles(x86)%` (names read case-insensitively from `env`), else
+  `winExe` on PATH; the executable on PATH on Linux): `--browser` wins and
   never asks; one found is used; two or more on a TTY ask `Which browser? [1] …` (an empty or
   invalid answer opens none); without a TTY none. `extensionsPageCommand` opens
-  `chrome://extensions` (`open -a <app>` on macOS, the browser's binary elsewhere); otherwise it
-  prints `Open this page in your browser: chrome://extensions`.
+  `chrome://extensions` (`open -a <app>` on macOS, the browser's binary elsewhere, by its full
+  install path on Windows); otherwise it prints `Open this page in your browser: chrome://extensions`.
 - Two numbered steps, then the full extension path to paste after Load unpacked.
 - Wait (skipped by `--no-wait`, exit 0): `ensureBridge(port)` (`ensureBroker` with
-  `<app>/server/index.js`), note the labels `status(port)` lists (`readBridgeLock` +
-  `queryBridgeStatus` from `server/bridge-client.js`, so `collectBridgeStatus().browsers` from
-  [active-browser](active-browser.md)), then poll every 1000 ms; the first label not in that first
-  set prints `✓ Linked: <label>. You're done.` and exits 0. After 110 s a four-line "has not linked
-  yet" checklist and exit 2.
+  `<app>/server/index.js`; its `{ ok, spawned }` is kept), then the baseline: the `instanceId`s
+  `status(port)` lists (`readBridgeLock` + `queryBridgeStatus` from `server/bridge-client.js`, so
+  `collectBridgeStatus().browsers` from [active-browser](active-browser.md)). When the broker was
+  just spawned or that first status is null, the baseline keeps adding every id it sees, polling
+  every 1000 ms for 35 s (an installed extension reconnects within its 30 s alarm), printing
+  nothing. Then it polls every 1000 ms for 110 s; the first `instanceId` not in the baseline
+  prints `✓ Linked: <its label>. You're done.` and exits 0. Ids, not labels: a removed and re-added
+  extension gets a new id (it keeps the id in `chrome.storage.local`, which uninstall clears) under
+  the same label. Otherwise a four-line "has not linked yet" checklist (plus `AutoDOM could not
+  start its bridge on port <port>…` when `ensureBroker` answered `ok: false`) and exit 2.
 - Every command runs through `spawn` with an argument array, no shell; a failure to start counts as
   not done. `explorer` on Windows (it exits 1 even when it worked) and browser binaries (Windows,
   Linux) run detached and count as done once started.
@@ -140,7 +149,7 @@ The package itself is built by `scripts/build-npm-package.mjs` (see [version](ve
   gates the updater ([update](../../processes/update.md)).
 - Never shipped: `scripts/build-chrome.sh` leaves `install-marker.json` out of the Chrome zip.
 
-Citations: `server/app-home.js` (`appDir`, `installKind`, `readInstallRecord`, `writeInstallRecord`, `ensureInstallMarker`, `MARKER_FILE`, `launcherTooOld`); `launcher/bootstrap.mjs` (`resolveCommand`, `ensureAppInstalled`, `shouldRunPostinstall`); `launcher/autodom.mjs`; `server/setup/cli.js` (`runSetup`); `server/setup/platform.js` (`BROWSERS`, `revealCommand`, `clipboardCommand`, `extensionsPageCommand`, `detectBrowsers`); `server/bridge-client.js` (`readBridgeLock`, `queryBridgeStatus`); `server/index.js` (`SERVER_INSTALL`, `_reensureInstallMarker`, `SERVER_INFO`, `collectBridgeStatus`); `server/native-host.js` (`installInfo`); `extension/background/service-worker.js` (`_noteInstallPlace`, `_readInstallMarker`, `_installPlaceNow`)
+Citations: `server/app-home.js` (`appDir`, `installKind`, `readInstallRecord`, `writeInstallRecord`, `ensureInstallMarker`, `MARKER_FILE`, `launcherTooOld`); `launcher/bootstrap.mjs` (`resolveCommand`, `ensureAppInstalled`, `shouldRunPostinstall`); `launcher/autodom.mjs`; `server/setup/cli.js` (`runSetup`); `server/setup/platform.js` (`BROWSERS`, `revealCommand`, `clipboardCommand`, `clipboardInput`, `extensionsPageCommand`, `detectBrowsers`); `server/bridge-client.js` (`readBridgeLock`, `queryBridgeStatus`); `server/index.js` (`SERVER_INSTALL`, `_reensureInstallMarker`, `SERVER_INFO`, `collectBridgeStatus`); `server/native-host.js` (`installInfo`); `extension/background/service-worker.js` (`_noteInstallPlace`, `_readInstallMarker`, `_installPlaceNow`)
 
 ## Connected to
 
@@ -169,9 +178,9 @@ Citations: `server/app-home.js` (`appDir`, `installKind`, `readInstallRecord`, `
   package's `package.json` by `scripts/build-npm-package.mjs`; the setup path is
   `server/setup/cli.js`.
 - **Hits (setup):** its lines are what a non-technical user reads (pinned in
-  `tests/setup-cli.test.mjs`); the wait ends on a new `label` in `BRIDGE_STATUS` `browsers`, so a
-  change to the registry's labels (`Chrome 2` numbering) or to `queryBridgeStatus` changes when it
-  ends; a new external command must stay an argument array and be missing from the node-only PATH
+  `tests/setup-cli.test.mjs`); the wait ends on a new `instanceId` in `BRIDGE_STATUS` `browsers`
+  and prints its label, so a change to how the extension keeps its instance id, to the registry's
+  labels (`Chrome 2` numbering) or to `queryBridgeStatus` changes when it ends or what it says; a new external command must stay an argument array and be missing from the node-only PATH
   of `server/test/test-npm-launcher.cjs` checks 7–8.
 - **Does not hit:** `~/.autodom/` state files and the bridge lockfile.
 
