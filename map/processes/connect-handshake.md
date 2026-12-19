@@ -64,7 +64,8 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
    (null when an older bridge sends none), stores port and path, then
    `_noteInstallPlace(message.install)`, which reads back `install-marker.json` for an owned
    bridge and saves a known kind as `chrome.storage.local` `lastInstallKind`, before any server
-   sync; `install` is sent in `GET_STATUS` / `STATUS_UPDATE`, with `linked` (= `connected`),
+   sync; `install` is sent in `GET_STATUS` / `STATUS_UPDATE` (before this link's `SERVER_INFO`
+   with the stored kind as `bridge`, or no `bridge` when none is stored), with `linked` (= `connected`),
    `serverVersion` (`_serverVersionNow`: kept through a blip, null once the link has been down
    for `LINK_BLIP_GRACE_MS`) and `extensionVersion` (the manifest's)) and
    `BROWSER_STATE` (`:5102`: stored in memory and `chrome.storage.session.browserState`, then a

@@ -7,15 +7,17 @@
 //
 //   node <app>/server/setup/cli.js [--port <n>] [--browser <id|none>] [--no-wait]
 //
-// Exit codes: 0 done (or --no-wait), 1 not installed, 2 the extension did not link in time.
+// Exit codes: 0 done (or --no-wait), 1 not installed, 2 the extension did not link in time,
+// 130 a [Y/n] prompt was closed by Ctrl-C or Ctrl-D (setup stops there, changing nothing more).
 // runSetup takes every outside effect as a parameter, so tests run it without opening windows,
 // writing the clipboard or using a port. Commands always get an argument array, never a shell.
 import { spawn } from "node:child_process";
-import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join, posix, win32 } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 
 import { appDir, ensureInstallMarker, ownedInstall } from "../app-home.js";
 import { autodomHome } from "../automation-store.js";
@@ -102,23 +104,67 @@ const isYes = (answer) => typeof answer === "string" && /^(y|yes)?$/i.test(answe
 
 const errorText = (err) => (err && err.message ? err.message : String(err));
 
-// The entry to add by hand when a config file could not be read or rewritten: TOML for Codex,
-// else JSON under the tool's top-level key (`servers` for VS Code and the json-servers files,
-// `mcpServers` otherwise). `cmd /c autodom` on Windows; `--port <n>` for a port other than 9876.
-function ideSnippet(tool, format, platform, port) {
-  const win = platform === "win32";
-  const command = win ? "cmd" : "autodom";
-  const args = win ? ["/c", "autodom"] : [];
-  if (port && port !== DEFAULT_PORT) args.push("--port", String(port));
-  if (format === "toml-codex" || tool === "Codex") {
-    const lines = ["[mcp_servers.autodom]", `command = ${JSON.stringify(command)}`];
-    if (args.length) lines.push(`args = [${args.map((a) => JSON.stringify(a)).join(", ")}]`);
-    return lines;
+// Exit code for a prompt closed by Ctrl-C or Ctrl-D (128 + SIGINT, as a shell reports it).
+const EXIT_INTERRUPTED = 130;
+
+// The popup's snippet builder, extension/popup/mcp-snippets.js, so setup prints exactly what the
+// Config tab shows. The npm package ships extension/ beside server/ and ~/AutoDOM holds both, so
+// it is two folders up from here. It is a browser script (no module syntax, no browser globals at
+// load), run in a fresh vm context. null when it cannot be loaded.
+let popupSnippetsCache;
+function popupSnippets() {
+  if (popupSnippetsCache !== undefined) return popupSnippetsCache;
+  try {
+    const src = readFileSync(new URL("../../extension/popup/mcp-snippets.js", import.meta.url), "utf8");
+    const ctx = {};
+    vm.runInNewContext(src, ctx, { filename: "mcp-snippets.js" });
+    popupSnippetsCache = ctx.AutoDOMSnippets && typeof ctx.AutoDOMSnippets.snippetFor === "function" ? ctx.AutoDOMSnippets : null;
+  } catch {
+    popupSnippetsCache = null;
   }
-  const key = format === "json-servers" || String(tool).startsWith("VS Code") ? "servers" : "mcpServers";
-  const server = args.length ? { command, args } : { command };
-  return JSON.stringify({ [key]: { autodom: server } }, null, 2).split("\n");
+  return popupSnippetsCache;
 }
+
+// Setup's tool names (setup/ide-configs.js configLocations) → the popup's snippet ids.
+const SNIPPET_IDS = {
+  "Claude Code": "claude-code",
+  "Claude Desktop": "claude-desktop",
+  Codex: "codex",
+  Cursor: "cursor",
+  "VS Code": "vscode",
+  "VS Code (user)": "vscode",
+  "JetBrains (Copilot and AI Assistant)": "jetbrains",
+  "Copilot (JetBrains)": "jetbrains",
+  "Gemini CLI": "gemini",
+  Windsurf: "windsurf",
+};
+
+const snippetPlatform = (platform) => (platform === "win32" ? "win" : platform === "darwin" ? "mac" : "linux");
+
+// The entry to add by hand when a config file could not be read or rewritten: the popup's
+// snippet for the tool (snippetFor: a command for Claude Code, TOML for Codex, JSON under
+// `servers` with "type": "stdio" for VS Code, the Settings steps for JetBrains, JSON under
+// `mcpServers` otherwise; `cmd /c autodom` on Windows, `--port <n>` for a port other than 9876).
+// serversKey: the key the file already uses; a VS Code file under `mcpServers` (setup.sh wrote
+// ~/.vscode/mcp.json so, and rewriteEntry keeps it) gets the snippet under that key instead, so
+// it does not end up with both.
+function ideSnippet(tool, platform, port, serversKey) {
+  const id = SNIPPET_IDS[tool];
+  const api = popupSnippets();
+  const snippet = api && id ? api.snippetFor(id, { platform: snippetPlatform(platform), port: port || DEFAULT_PORT }) : null;
+  if (!snippet) {
+    const portArg = port && port !== DEFAULT_PORT ? ` --port ${port}` : "";
+    return [`Set its command to: ${platform === "win32" ? "cmd /c autodom" : "autodom"}${portArg}`];
+  }
+  let text = String(snippet.text);
+  if (id === "vscode" && serversKey === "mcpServers") {
+    text = JSON.stringify({ mcpServers: JSON.parse(text).servers }, null, 2);
+  }
+  return text.split("\n");
+}
+
+// The servers key an entry's file uses, from the format it was read in.
+const formatKey = (format) => (format === "json-servers" ? "servers" : format === "json-mcpServers" ? "mcpServers" : null);
 
 // The install root of the bridge that answered `reply`: its status's install.root, else two
 // folders up from the lock file's serverPath (<root>/server/index.js); null when neither says.
@@ -226,75 +272,100 @@ export async function runSetup({
     // nothing to offer
   }
   const settings = [...found.entries, ...found.unreadable];
+  // A ~/.claude.json project entry names its project, so several of them read apart.
+  const label = (s) => (typeof s.scope === "string" && s.scope !== "" ? `${s.tool} for ${show(s.scope)}` : s.tool);
+  // The entries rewritten to autodom, and whether every entry offered was declined (no retire then).
+  const rewritten = [];
+  let declinedAll = false;
   if (settings.length > 0) {
     const n = settings.length;
     const counted = `${n} tool setting${n === 1 ? " that points" : "s that point"} at an old folder`;
     if (!io.isTTY) {
       log(`  Found AutoDOM in ${counted}. Run "autodom setup" in a terminal to update them, or change each to the command autodom.`);
-      for (const s of settings) log(`    ${s.tool} (${show(s.file)})`);
+      for (const s of settings) log(`    ${label(s)} (${show(s.file)})`);
     } else {
       log(`  Found AutoDOM in ${counted}:`);
       let restart = false;
-      const addYourself = (lead, tool, file, port) => {
-        const loc = locations.find((l) => l.file === file);
+      const addYourself = (lead, tool, port, serversKey) => {
         log(`${lead}. Add this yourself:`);
-        for (const line of ideSnippet(tool, loc ? loc.format : null, platform, port)) log(`      ${line}`);
+        for (const line of ideSnippet(tool, platform, port, serversKey)) log(`      ${line}`);
         restart = true;
       };
-      // A closed prompt (null) stops the questions: this entry and every later one stay as they are.
+      // A closed prompt (null: Ctrl-C, Ctrl-D) stops setup: this entry and every later one stay
+      // as they are, and nothing after this step runs.
       let closed = false;
+      let accepted = 0;
       for (const entry of found.entries) {
-        const answer = closed ? null : await io.ask(`  Use autodom in ${entry.tool} (${show(entry.file)})? [Y/n] `);
+        const answer = closed ? null : await io.ask(`  Use autodom in ${label(entry)} (${show(entry.file)})? [Y/n] `);
         if (answer === null || answer === undefined) closed = true;
         if (closed || !isYes(answer)) {
-          log(`  - ${entry.tool} left as it is`);
+          log(`  - ${label(entry)} left as it is`);
           continue;
         }
+        accepted += 1;
         try {
           const { backup } = ideConfigs.rewriteEntry(entry, { platform });
-          log(`  ✓ ${entry.tool} now uses autodom (backup: ${show(backup)})`);
+          log(`  ✓ ${label(entry)} now uses autodom (backup: ${show(backup)})`);
+          rewritten.push(entry);
           restart = true;
         } catch (err) {
-          addYourself(`  ! Could not update ${entry.tool} (${show(entry.file)}): ${errorText(err)}`, entry.tool, entry.file, entry.port);
+          addYourself(`  ! Could not update ${label(entry)} (${show(entry.file)}): ${errorText(err)}`, entry.tool, entry.port, formatKey(entry.format));
         }
       }
+      if (closed) {
+        if (restart) log("  Restart those tools to use the new setting.");
+        return EXIT_INTERRUPTED;
+      }
+      declinedAll = found.entries.length > 0 && accepted === 0;
       for (const u of found.unreadable) {
-        addYourself(`  ! Could not read ${show(u.file)}: ${u.error}`, u.tool, u.file, opts.port);
+        addYourself(`  ! Could not read ${show(u.file)}: ${u.error}`, u.tool, opts.port, u.serversKey);
       }
       if (restart) log("  Restart those tools to use the new setting.");
     }
   }
 
-  // A bridge from another folder serving the port (no install field: from before it was
-  // reported) is asked to stop once nothing uses it. Nothing answering: nothing to retire.
-  let reply = null;
-  try {
-    reply = await status(opts.port);
-  } catch {
-    reply = null;
-  }
-  const oldBridge = Boolean(reply) && !(reply.install && reply.install.kind === "owned");
-  if (oldBridge) {
+  // A bridge from another folder serving a port (no install field: from before it was reported)
+  // is asked to stop once nothing uses it: setup's port, then each other port a rewritten entry
+  // names (it now starts the new bridge there). Nothing answering: nothing to retire. Every old
+  // entry declined: the old bridge stays, as the user chose. Returns true when a bridge from
+  // another folder answered; stillRunning is set when one did not agree to retire.
+  const pathApi = platform === "win32" ? win32 : posix;
+  const failedRetire = new Set();
+  const retireOld = async (port, onPort) => {
+    let reply = null;
+    try {
+      reply = await status(port);
+    } catch {
+      reply = null;
+    }
+    const old = Boolean(reply) && !(reply.install && reply.install.kind === "owned");
+    if (!old || declinedAll) return old;
     let retired = null;
     try {
-      retired = await retire(opts.port);
+      retired = await retire(port);
     } catch {
       retired = null;
     }
+    const which = onPort ? `The old AutoDOM bridge on port ${port}` : "The old AutoDOM bridge";
     if (retired && retired.ok) {
-      log("  ✓ The old AutoDOM bridge will stop once nothing is using it");
-    } else {
-      // Bridges from before this change ignore the request and stay while a browser is linked.
-      const root = await bridgeRoot(reply, readLock, opts.port, platform);
-      const p = platform === "win32" ? win32 : posix;
-      const portArg = opts.port === DEFAULT_PORT ? "" : ` --port ${opts.port}`;
-      log(
-        root
-          ? `  ! The old AutoDOM bridge is still running. To stop it, run: node "${p.join(root, "server", "index.js")}" --stop${portArg}`
-          : "  ! The old AutoDOM bridge is still running. Close your AI tools and browser, then run autodom setup again.",
-      );
+      log(`  ✓ ${which} will stop once nothing is using it`);
+      return old;
     }
-  }
+    // Bridges from before BRIDGE_RETIRE ignore it and stay while a browser is linked. Stopping
+    // one cuts off the AI tools still using it, so they are restarted first.
+    failedRetire.add(port);
+    const root = await bridgeRoot(reply, readLock, port, platform);
+    const portArg = port === DEFAULT_PORT ? "" : ` --port ${port}`;
+    log(
+      root
+        ? `  ! ${which} is still running. Restart your AI tools, then stop it: node "${pathApi.join(root, "server", "index.js")}" --stop${portArg}`
+        : `  ! ${which} is still running. Restart your AI tools and browser, then run autodom setup again.`,
+    );
+    return old;
+  };
+  const oldBridge = await retireOld(opts.port, false);
+  const otherPorts = [...new Set(rewritten.map((e) => e.port || DEFAULT_PORT))].filter((p) => p !== opts.port);
+  for (const port of otherPorts) await retireOld(port, true);
   const moved = found.entries.length > 0 || oldBridge || registeredBefore;
 
   const safeRun = async (c, options = {}) => {
@@ -385,7 +456,12 @@ export async function runSetup({
     await sleep(POLL_MS);
     const linked = browsersOf(await askStatus()).find((b) => !before.has(b.instanceId));
     if (linked) {
-      log(`  ✓ Linked: ${linked.label || "a browser"}. You're done.`);
+      // An old bridge on setup's port that did not retire is the one serving this link.
+      log(
+        failedRetire.has(opts.port)
+          ? `  ✓ Linked: ${linked.label || "a browser"}, still through the old bridge. Stop it as shown above to finish.`
+          : `  ✓ Linked: ${linked.label || "a browser"}. You're done.`,
+      );
       return 0;
     }
   }

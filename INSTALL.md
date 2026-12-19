@@ -35,6 +35,13 @@ AutoDOM uses **TCP port 9876** on localhost for the WebSocket bridge between the
 npm install -g autodom && autodom setup
 ```
 
+Windows PowerShell 5.1 does not accept `&&`; run the two commands on separate lines:
+
+```powershell
+npm install -g autodom
+autodom setup
+```
+
 Supported installs are `npm install -g autodom` and `npx -y autodom`. pnpm global
 installs are not supported yet: the first start fails with a clear error.
 
@@ -69,10 +76,11 @@ installs are not supported yet: the first start fails with a clear error.
    command = "autodom"
    ```
 
-   Claude Code:
+   Claude Code (`--scope user` adds it for every project; on Windows end the line with
+   `-- cmd /c autodom`):
 
    ```bash
-   claude mcp add autodom -- autodom
+   claude mcp add --scope user autodom -- autodom
    ```
 
    In IntelliJ / JetBrains IDEs use Settings → Tools → MCP Servers → **+** → **stdio**,
@@ -93,10 +101,13 @@ Then restart your IDE and open the AutoDOM popup: it should say **Ready** (see
 > - **Old IDE entries.** In a terminal it asks `[Y/n]` for each old entry it finds and rewrites
 >   the ones you accept to the command `autodom`. Before each rewrite it keeps a backup named
 >   `<file>.autodom-backup-<YYYYMMDD-HHMMSS>` next to the file. Press Ctrl-C or Ctrl-D at a
->   prompt and nothing is changed. Without a terminal it changes nothing and lists the entries
->   it found, so you can change them yourself.
-> - **The old bridge.** An old bridge is asked to stop once nothing is using it. If it cannot be
->   asked, setup prints how to stop it.
+>   prompt to stop setup there: the remaining entries are left as they are and nothing else is
+>   changed. Without a terminal it changes nothing and lists the entries it found, so you can
+>   change them yourself.
+> - **The old bridge.** An old bridge is asked to stop once nothing is using it (not when you
+>   declined every old entry). If it cannot be asked, setup says to restart your AI tools and
+>   then prints the command that stops it; until then the browser still links through the old
+>   bridge.
 > - **The extension.** Step 2 tells you to remove the AutoDOM you loaded from the old folder,
 >   then drag the highlighted `extension` folder onto the page. An AutoDOM installed by your
 >   company stays as it is.

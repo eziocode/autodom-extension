@@ -23,7 +23,7 @@ Supported installs are `npm install -g autodom` and `npx -y autodom`; pnpm globa
    On Windows, Node-based clients cannot start npm's `autodom.cmd` shim directly; use
    `{ "command": "cmd", "args": ["/c", "autodom"] }` there.
 
-   For Claude Code: `claude mcp add autodom -- autodom`.
+   For Claude Code: `claude mcp add --scope user autodom -- autodom` (every project; on Windows `-- cmd /c autodom`).
 
 ## Where it lives
 

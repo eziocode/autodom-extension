@@ -30,7 +30,7 @@ Work on branch `feat/config-tab-migration`, cut from `main` at `62203f0`.
 1. **A user with several AutoDOM entries in one file** (for example `autodom` and `autodom-edge --port 9877`). Each entry is asked about separately, and each keeps its own port. → Task 5.
 2. **An IDE config that is not valid JSON, has comments, or is a symlink** (a dotfiles repo). The file is reported as "could not read" and left untouched, with no backup or write. A symlink is written through to its target, never replaced by a plain file. → Task 5.
 3. **A file that already has `autodom` pointing at `~/AutoDOM`** next to an old entry. Only the old one is offered, and running setup twice changes nothing the second time. → Task 5.
-4. **The popup opened while the bridge is not linked, or linked to an older bridge without `install` or `version`.** No banner, no version notice, and no thrown error. → Task 2.
+4. **The popup opened while the bridge is not linked, or linked to an older bridge without `install` or `version`.** Not linked: no banner. Linked to an older bridge without `install`: the migrate banner shows (rule 1: `unknown` counts as old, spec §10). No `version`: no version notice. Never a thrown error. → Task 2.
 5. **"Don't show again" pressed, then the user moves to npm and later back to a clone.** The banner stays hidden, because the dismissal is permanent, and the Config tab entry is still there. → Tasks 2 and 4.
 
 ---
@@ -56,7 +56,7 @@ globalThis.AutoDOMSnippets = { TOOLS, snippetFor };
 
 Rules:
 - `entry` means `{ "command": "autodom" }`. On `win` it is `{ "command": "cmd", "args": ["/c", "autodom"] }`. A port other than 9876 adds `"args"` (or extends them) with `"--port", "<n>"`.
-- `claude-code`: kind `cli`, where `Terminal`, text `claude mcp add autodom -- autodom`. On `win`: `claude mcp add autodom -- cmd /c autodom`. The port is appended as ` --port <n>`.
+- `claude-code`: kind `cli`, where `Terminal`, text `claude mcp add --scope user autodom -- autodom`. On `win`: `claude mcp add --scope user autodom -- cmd /c autodom`. (`--scope user`: every project; final-review fix wave.) The port is appended as ` --port <n>`.
 - `claude-desktop`: kind `json`, text `{"mcpServers":{"autodom": entry}}` pretty-printed with 2 spaces. Where is `~/Library/Application Support/Claude/claude_desktop_config.json` (mac), `%APPDATA%\Claude\claude_desktop_config.json` (win), or `~/.config/Claude/claude_desktop_config.json` (linux).
 - `codex`: kind `toml`, where `~/.codex/config.toml` (win `%USERPROFILE%\.codex\config.toml`). Text is `[mcp_servers.autodom]` + newline + `command = "autodom"`, plus an `args = [...]` line only when there are args. On win: `command = "cmd"` and `args = ["/c", "autodom"]`.
 - `cursor`: json `mcpServers`, where `~/.cursor/mcp.json` (win `%USERPROFILE%\.cursor\mcp.json`).
@@ -72,7 +72,7 @@ Rules:
 "tools are listed in the spec's order": TOOLS.map(t => t.name) deep-equals
   ["Claude Code","Claude Desktop","Codex","Cursor","VS Code","JetBrains (Copilot and AI Assistant)","Gemini CLI","Windsurf"]
 "Claude Code is one command": snippetFor("claude-code",{platform:"mac",port:9876}) deep-equals
-  { where:"Terminal", kind:"cli", text:"claude mcp add autodom -- autodom" }
+  { where:"Terminal", kind:"cli", text:"claude mcp add --scope user autodom -- autodom" }
 "a custom port reaches every snippet": for each TOOLS id with platform "linux", port 9877 → text contains "9877"
 "Windows uses cmd /c": snippetFor("cursor",{platform:"win",port:9876}).text parsed as JSON
   → mcpServers.autodom deep-equals { command:"cmd", args:["/c","autodom"] }

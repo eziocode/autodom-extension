@@ -144,6 +144,7 @@ test("a broken file with an old entry is reported, not touched", (t) => {
   assert.equal(unreadable[0].tool, "Cursor");
   assert.equal(unreadable[0].file, file);
   assert.equal(typeof unreadable[0].error, "string");
+  assert.equal(unreadable[0].serversKey, "mcpServers", "the key its text uses, for the snippet");
   assert.deepEqual(readFileSync(file), before);
   assert.deepEqual(readdirSync(dirname(file)), ["mcp.json"]);
 });

@@ -75,6 +75,14 @@ test("an older bridge counts as old", () => {
   assert.ok(ids(list).includes("migrate"));
 });
 
+test("no bridge kind yet (no SERVER_INFO on this link, none stored): no banner", () => {
+  const { notices } = load();
+  const s = status();
+  delete s.install.bridge;
+  s.install.extension = "unknown";
+  assert.deepEqual(ids(notices({ status: s, dismissed: {}, now: NOW })), []);
+});
+
 test("not linked: no banner", () => {
   const { notices } = load();
   const list = notices({

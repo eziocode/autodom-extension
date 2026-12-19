@@ -7,9 +7,12 @@
 //   2b. The retiring broker refuses a new worker: a raw PROXY_HELLO gets
 //      PROXY_REFUSED and close 1013; workers B and C are refused and never
 //      join proxyPeers. C (AUTODOM_RETIRE_WAIT_MS=1000) gives up and its tool
-//      call answers that an older AutoDOM is still in use.
+//      call answers that an older AutoDOM is still in use, without the
+//      `--stop` advice.
 //   3. A exits → the broker exits within 5 s; the browser socket closes 1000.
-//      B, still waiting, re-elects and ends up attached to a fresh broker.
+//      ensureBroker (the helper's ensure, run by the test with the sandbox
+//      env) and B, still waiting and re-electing, leave one fresh broker; B
+//      ends up attached to it and the browser relinks to it (another pid).
 //   4. On that broker, BRIDGE_RETIRE from an extension-origin socket and from
 //      a token socket that linked as a browser is refused (ok: false); the
 //      broker does not retire (still alive once B has gone).
@@ -236,8 +239,9 @@ async function main() {
   if (!/older AutoDOM/.test(rcText) || !/restart your other AI tools/.test(rcText)) {
     return fail(`C's tool call should name the older AutoDOM, got ${rcText}`);
   }
+  if (/--stop/.test(rcText)) return fail(`C's tool call should not say to stop the bridge by hand, got ${rcText}`);
   c.proc.kill("SIGKILL");
-  ok("worker C gave up after its wait; its tool call says an older AutoDOM is still in use");
+  ok("worker C gave up after its wait; its tool call says an older AutoDOM is still in use, with no --stop advice");
 
   await sleep(Math.max(0, 3000 - (Date.now() - retiredAt)));
   if (!alive(lock1.pid)) return fail("broker exited while worker A was still attached");
@@ -252,6 +256,20 @@ async function main() {
   if (browser.seen.some((m) => m.type === "SESSION_TIMEOUT")) return fail("browser was sent SESSION_TIMEOUT");
   ok("A gone → old broker exited within 5 s; browser closed 1000, no SESSION_TIMEOUT");
 
+  // 3b ── the helper's ensure (here: the test calls ensureBroker with the sandbox env, under the
+  // same spawn lock B's re-election uses) leaves one fresh broker on the port
+  const bs = await import(pathToFileURL(path.join(SERVER_CWD, "broker-spawn.js")).href);
+  const ensured = await bs.ensureBroker({
+    indexJs: path.join(SERVER_CWD, "index.js"),
+    port: PORT,
+    spawnFn: (o) => {
+      const pid = bs.spawnBrokerProcess({ ...o, env: ENV });
+      brokerPids.add(pid);
+      return pid;
+    },
+  });
+  if (!ensured.ok) return fail(`ensureBroker after the retire: ${JSON.stringify(ensured)}`);
+
   let lock2 = null;
   await waitFor(async () => {
     const l = readLock();
@@ -262,7 +280,20 @@ async function main() {
     return true;
   }, 15000, "worker B attached to a fresh broker");
   brokerPids.add(lock2.pid);
-  ok(`waiting worker B re-elected: attached to fresh broker pid ${lock2.pid}`);
+  ok(`waiting worker B re-elected: attached to fresh broker pid ${lock2.pid} (ensure: ${JSON.stringify(ensured)})`);
+
+  // 3c ── the browser whose socket the retiring broker closed relinks to the fresh one
+  const relinked = await connect({ origin: EXT_ORIGIN, instanceId: "browser-A" });
+  await waitFor(() => relinked.seen.some((m) => m.type === "SERVER_INFO"), 5000, "browser relink (SERVER_INFO)");
+  let s3 = null;
+  await waitFor(async () => {
+    s3 = await status(lock2.token);
+    return !!s3?.browsers?.some((x) => x.instanceId === "browser-A");
+  }, 5000, "browser-A listed by the fresh broker");
+  if (s3.pid === lock1.pid || s3.pid !== lock2.pid) return fail(`relinked to pid ${s3.pid}; old ${lock1.pid}, fresh ${lock2.pid}`);
+  relinked.ws.close();
+  await waitFor(() => relinked.closeCode != null, 2000, "relinked browser close");
+  ok(`browser relinked to the fresh broker pid ${s3.pid} (old pid ${lock1.pid})`);
 
   // 4 ── the fresh broker refuses BRIDGE_RETIRE from browser sockets
   const byOrigin = await connect({ origin: EXT_ORIGIN });

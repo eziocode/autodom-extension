@@ -332,6 +332,15 @@ function parsePort(args) {
   return null;
 }
 
+// The servers key a JSON file's raw text uses (`mcpServers` first, then `servers`), else null:
+// setup's snippet for an unreadable file keeps that key, so the file does not end up with both.
+function serversKeyIn(format, text) {
+  if (!String(format).startsWith("json-")) return null;
+  if (/"mcpServers"\s*:/.test(text)) return "mcpServers";
+  if (/"servers"\s*:/.test(text)) return "servers";
+  return null;
+}
+
 // `autodom` already, directly or through `cmd /c`.
 function runsAutodom(command, args) {
   if (/^autodom(\.cmd)?$/i.test(baseName(command))) return true;
@@ -344,8 +353,8 @@ function runsAutodom(command, args) {
  * name or path that says autodom; or `npx … autodom-server`. An entry running `autodom` (or
  * `cmd /c autodom`) is never old. `port` is the value after `--port`, else null. Missing files
  * and files that cannot be read are skipped; a file that does not parse goes into `unreadable`
- * with the reason only when its text names autodom and a server/index.js, cli.js, wrapper.js or
- * autodom-server.
+ * (`{ tool, file, error, serversKey }`, serversKey the JSON key its text uses or null) only when
+ * its text names autodom and a server/index.js, cli.js, wrapper.js or autodom-server.
  */
 export function findOldEntries({
   locations,
@@ -374,7 +383,7 @@ export function findOldEntries({
       // Reported only when the text itself looks like it holds an old AutoDOM entry: a VS Code
       // mcp.json with comments and no AutoDOM in it is none of setup's business.
       if (/autodom/i.test(text) && OLD_TEXT.test(text)) {
-        unreadable.push({ tool, file, error: err && err.message ? err.message : String(err) });
+        unreadable.push({ tool, file, error: err && err.message ? err.message : String(err), serversKey: serversKeyIn(format, text) });
       }
       continue;
     }

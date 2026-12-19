@@ -101,8 +101,9 @@ function oldEntry(sb, tool, rel) {
 // function of the fake clock. bridge: what ensureBridge() resolves to. probe: the answer to the
 // first status() question, asked right after the helper is claimed for an old bridge (an owned
 // bridge by default); it is recorded in calls.probe, so calls.status holds only the wait's
-// questions. answers: what io.ask answers, in turn (else always `answer`). ide, retire, readLock:
-// the fakes for those injectables.
+// questions. probes: the first answer for other ports (an old entry's own port), also recorded in
+// calls.probe. answers: what io.ask answers, in turn (else always `answer`). ide, retire,
+// readLock: the fakes for those injectables (retired may be a function of the port).
 async function setup(
   sb,
   {
@@ -115,6 +116,7 @@ async function setup(
     bridge = { ok: true, spawned: false },
     platform = "darwin",
     probe = { browsers: [], install: { kind: "owned", root: sb.app } },
+    probes = {},
     ide = fakeIde(),
     retired = { ok: true, pid: 1 },
     lock = null,
@@ -133,11 +135,12 @@ async function setup(
   };
   let i = 0;
   let probed = false;
+  const probedPorts = new Set();
   const code = await runSetup({
     ideConfigs: ide,
     retire: async (port) => {
       calls.retire.push(port);
-      return retired;
+      return typeof retired === "function" ? retired(port) : retired;
     },
     readLock: async (port) => {
       calls.readLock.push(port);
@@ -168,6 +171,11 @@ async function setup(
         probed = true;
         calls.probe.push(port);
         return probe;
+      }
+      if (Object.hasOwn(probes, port) && !probedPorts.has(port)) {
+        probedPorts.add(port);
+        calls.probe.push(port);
+        return probes[port];
       }
       calls.status.push(port);
       const s = typeof statuses === "function" ? statuses(clock) : statuses[Math.min(i++, statuses.length - 1)];
@@ -470,15 +478,28 @@ test("old IDE entries are offered one by one", opts, async (t) => {
   assert.ok(lines.some((l) => l.startsWith("  ✓ Claude Desktop now uses autodom (backup: ")));
 });
 
-test("a closed prompt (Ctrl-C, Ctrl-D) rewrites nothing and asks no more", opts, async (t) => {
-  const sb = sandbox(t);
-  const ide = fakeIde({ entries: [oldEntry(sb, "Claude Desktop", "Library/Application Support/Claude/claude_desktop_config.json"), oldEntry(sb, "Cursor", ".cursor/mcp.json")] });
-  const { code, lines, calls } = await setup(sb, { argv: NO_WAIT, ide, answers: [null, "y"] });
-  assert.equal(code, 0);
+test("a closed prompt (Ctrl-C, Ctrl-D) stops setup: exit 130 and nothing more is changed", opts, async (t) => {
+  const sb = sandbox(t, { apps: ["Google Chrome"] });
+  const ide = fakeIde({
+    entries: [oldEntry(sb, "Claude Desktop", "Library/Application Support/Claude/claude_desktop_config.json"), oldEntry(sb, "Cursor", ".cursor/mcp.json")],
+    unreadable: [{ tool: "Codex", file: join(sb.root, ".codex", "config.toml"), error: "bad" }],
+  });
+  const { code, lines, calls } = await setup(sb, {
+    ide,
+    answers: [null, "y"],
+    probe: { browsers: [], install: { kind: "clone", root: join(sb.root, "clone") } },
+    statuses: [[], [{ instanceId: "c1", label: "Chrome" }]],
+  });
+  assert.equal(code, 130);
   assert.deepEqual(ide.calls.rewrite, []);
   assert.equal(calls.ask.length, 1);
-  assertInOrder(lines, ["  - Claude Desktop left as it is", "  - Cursor left as it is", "  1. Turn on Developer mode (top right)"]);
-  assert.ok(!lines.some((l) => l.includes("Restart those tools")), lines.join("\n"));
+  assert.deepEqual(calls.retire, [], "no retire");
+  assert.deepEqual(calls.run, [], "no folder reveal, clipboard or browser page");
+  assert.deepEqual(calls.ensure, [], "no wait");
+  assert.deepEqual(calls.status, [], "no wait");
+  assert.equal(lines.at(-1), "  - Cursor left as it is", lines.join("\n"));
+  assertInOrder(lines, ["  - Claude Desktop left as it is", "  - Cursor left as it is"]);
+  assert.ok(!lines.some((l) => l.includes("Restart those tools") || l.includes("Add this yourself")), lines.join("\n"));
 });
 
 test("without a terminal nothing is rewritten", opts, async (t) => {
@@ -513,6 +534,57 @@ test("an unreadable file gets the snippet", opts, async (t) => {
   ]);
   const at = lines.indexOf('      command = "autodom"');
   assert.equal(lines[at + 1], "  Restart those tools to use the new setting.");
+});
+
+// The text after "Add this yourself:" for each snippet, six-space indent dropped.
+function snippetAfter(lines, lead) {
+  const at = lines.findIndex((l) => l.startsWith(lead));
+  assert.ok(at >= 0, `missing ${JSON.stringify(lead)}\n--- got:\n${lines.join("\n")}`);
+  const out = [];
+  for (let k = at + 1; k < lines.length && lines[k].startsWith("      "); k++) out.push(lines[k].slice(6));
+  return out.join("\n");
+}
+
+test("fallback snippets are the popup's: TOML for Codex, servers + stdio for VS Code, steps for JetBrains", opts, async (t) => {
+  const sb = sandbox(t);
+  const vscodeHome = { ...oldEntry(sb, "VS Code", ".vscode/mcp.json"), port: 9877 };
+  const ide = fakeIde({
+    entries: [vscodeHome],
+    unreadable: [
+      { tool: "Codex", file: join(sb.root, ".codex", "config.toml"), error: "bad" },
+      { tool: "VS Code (user)", file: join(sb.root, "Library", "Application Support", "Code", "User", "mcp.json"), error: "comments" },
+      { tool: "JetBrains (Copilot and AI Assistant)", file: join(sb.root, "jb", "options", "McpToolsStoreService.xml"), error: "broken" },
+    ],
+    fail: () => "disk full",
+  });
+  const { lines } = await setup(sb, { argv: NO_WAIT, ide, answers: ["y"] });
+  assert.equal(snippetAfter(lines, "  ! Could not read ~/.codex/config.toml"), '[mcp_servers.autodom]\ncommand = "autodom"');
+  assert.deepEqual(JSON.parse(snippetAfter(lines, "  ! Could not read ~/Library/Application Support/Code/User/mcp.json")), {
+    servers: { autodom: { type: "stdio", command: "autodom" } },
+  });
+  // ~/.vscode/mcp.json as setup.sh wrote it, under mcpServers: the snippet keeps that key.
+  assert.deepEqual(JSON.parse(snippetAfter(lines, "  ! Could not update VS Code (~/.vscode/mcp.json)")), {
+    mcpServers: { autodom: { type: "stdio", command: "autodom", args: ["--port", "9877"] } },
+  });
+  const steps = snippetAfter(lines, "  ! Could not read ~/jb/options/McpToolsStoreService.xml");
+  assert.match(steps, /^Settings → Tools → MCP Servers → \+ → stdio\. Name: autodom\. Command: autodom$/m);
+  assert.match(steps, /AI Assistant: Settings → Tools → AI Assistant → MCP Servers → enable autodom/);
+
+  // An unreadable ~/.vscode/mcp.json whose text uses mcpServers keeps it too; on Windows, cmd /c.
+  const win = fakeIde({
+    unreadable: [
+      { tool: "VS Code", file: join(sb.root, ".vscode", "mcp.json"), error: "comments", serversKey: "mcpServers" },
+      { tool: "Codex", file: join(sb.root, ".codex", "config.toml"), error: "bad" },
+    ],
+  });
+  const w = await setup(sb, { argv: NO_WAIT, ide: win, platform: "win32" });
+  const vs = w.lines.findIndex((l) => l.includes("mcp.json: comments. Add this yourself:"));
+  const codex = w.lines.findIndex((l) => l.includes("config.toml: bad. Add this yourself:"));
+  assert.ok(vs >= 0 && codex >= 0, w.lines.join("\n"));
+  assert.deepEqual(JSON.parse(snippetAfter(w.lines, w.lines[vs])), {
+    mcpServers: { autodom: { type: "stdio", command: "cmd", args: ["/c", "autodom"] } },
+  });
+  assert.equal(snippetAfter(w.lines, w.lines[codex]), '[mcp_servers.autodom]\ncommand = "cmd"\nargs = ["/c", "autodom"]');
 });
 
 test("a rewrite that fails gets the snippet and the next entry is still offered", opts, async (t) => {
@@ -573,7 +645,9 @@ test("an old bridge that does not retire is named with the command that stops it
   });
   assert.deepEqual(fromStatus.calls.retire, [9876]);
   assert.ok(
-    fromStatus.lines.includes('  ! The old AutoDOM bridge is still running. To stop it, run: node "/old/AutoDOM clone/server/index.js" --stop'),
+    fromStatus.lines.includes(
+      '  ! The old AutoDOM bridge is still running. Restart your AI tools, then stop it: node "/old/AutoDOM clone/server/index.js" --stop',
+    ),
     fromStatus.lines.join("\n"),
   );
   assert.ok(!fromStatus.lines.includes(RETIRED));
@@ -588,9 +662,38 @@ test("an old bridge that does not retire is named with the command that stops it
   });
   assert.deepEqual(fromLock.calls.retire, [9876]);
   assert.ok(
-    fromLock.lines.includes('  ! The old AutoDOM bridge is still running. To stop it, run: node "/old/share/server/index.js" --stop'),
+    fromLock.lines.includes('  ! The old AutoDOM bridge is still running. Restart your AI tools, then stop it: node "/old/share/server/index.js" --stop'),
     fromLock.lines.join("\n"),
   );
+
+  // Another port is named in the command.
+  const otherPort = await setup(sb, {
+    argv: [...NO_WAIT, "--port", "9877"],
+    probe: { browsers: [], install: { kind: "clone", root: "/old/clone" } },
+    retired: { ok: false },
+  });
+  assert.deepEqual(otherPort.calls.retire, [9877]);
+  assert.ok(
+    otherPort.lines.includes('  ! The old AutoDOM bridge is still running. Restart your AI tools, then stop it: node "/old/clone/server/index.js" --stop --port 9877'),
+    otherPort.lines.join("\n"),
+  );
+});
+
+test("in wait mode a link through an old bridge that did not retire is not called done", opts, async (t) => {
+  const sb = sandbox(t, { apps: ["Google Chrome"] });
+  const linked = { instanceId: "c1", label: "Chrome" };
+  const failed = await setup(sb, {
+    probe: { browsers: [], install: { kind: "clone", root: "/old/clone" } },
+    retired: { ok: false },
+    statuses: [[], [linked]],
+  });
+  assert.equal(failed.code, 0);
+  assert.equal(failed.lines.at(-1), "  ✓ Linked: Chrome, still through the old bridge. Stop it as shown above to finish.");
+  assert.ok(!failed.lines.some((l) => l.includes("You're done")), failed.lines.join("\n"));
+
+  // Retired: the usual finish.
+  const retired = await setup(sb, { probe: { browsers: [], install: { kind: "clone", root: "/old/clone" } }, statuses: [[], [linked]] });
+  assert.equal(retired.lines.at(-1), "  ✓ Linked: Chrome. You're done.");
 });
 
 test("an old bridge that does not retire and whose folder is unknown", opts, async (t) => {
@@ -598,9 +701,88 @@ test("an old bridge that does not retire and whose folder is unknown", opts, asy
   const { lines, calls } = await setup(sb, { argv: NO_WAIT, probe: { browsers: [] }, retired: { ok: false }, lock: null });
   assert.deepEqual(calls.retire, [9876]);
   assert.ok(
-    lines.includes("  ! The old AutoDOM bridge is still running. Close your AI tools and browser, then run autodom setup again."),
+    lines.includes("  ! The old AutoDOM bridge is still running. Restart your AI tools and browser, then run autodom setup again."),
     lines.join("\n"),
   );
+});
+
+test("an old entry's own port gets its old bridge retired too", opts, async (t) => {
+  const sb = sandbox(t);
+  const edge = { ...oldEntry(sb, "Cursor", ".cursor/mcp.json"), name: "autodom-edge", port: 9877 };
+  const third = { ...oldEntry(sb, "Gemini CLI", ".gemini/settings.json"), port: 9878 };
+  const declined = { ...oldEntry(sb, "Windsurf", ".codeium/windsurf/mcp_config.json"), port: 9879 };
+  const same = oldEntry(sb, "Claude Desktop", "Library/Application Support/Claude/claude_desktop_config.json");
+  const ide = fakeIde({ entries: [edge, third, declined, same] });
+  const { lines, calls } = await setup(sb, {
+    argv: NO_WAIT,
+    ide,
+    answers: ["y", "y", "n", "y"],
+    probes: {
+      9877: { browsers: [], install: { kind: "clone", root: "/old/clone" } },
+      9878: { browsers: [], install: { kind: "owned", root: sb.app } },
+      9879: { browsers: [], install: { kind: "clone", root: "/old/clone" } },
+    },
+    retired: (port) => (port === 9877 ? { ok: true, pid: 2 } : { ok: false }),
+  });
+  // 9876 (setup's own port, owned here) first, then each rewritten entry's other port once.
+  assert.deepEqual(calls.probe, [9876, 9877, 9878]);
+  assert.deepEqual(calls.retire, [9877]);
+  assertInOrder(lines, ["  Restart those tools to use the new setting.", "  ✓ The old AutoDOM bridge on port 9877 will stop once nothing is using it"]);
+  assert.ok(!lines.some((l) => l.includes("port 9878") || l.includes("port 9879")), lines.join("\n"));
+
+  // When it does not retire, the ! line names that port and its stop command.
+  const ide2 = fakeIde({ entries: [{ ...edge }] });
+  const failed = await setup(sb, {
+    argv: NO_WAIT,
+    ide: ide2,
+    probes: { 9877: { browsers: [], install: { kind: "clone", root: "/old/clone" } } },
+    retired: { ok: false },
+  });
+  assert.deepEqual(failed.calls.retire, [9877]);
+  assert.ok(
+    failed.lines.includes(
+      '  ! The old AutoDOM bridge on port 9877 is still running. Restart your AI tools, then stop it: node "/old/clone/server/index.js" --stop --port 9877',
+    ),
+    failed.lines.join("\n"),
+  );
+});
+
+test("declining every old entry leaves the old bridge alone", opts, async (t) => {
+  const sb = sandbox(t);
+  const ide = fakeIde({ entries: [oldEntry(sb, "Cursor", ".cursor/mcp.json"), oldEntry(sb, "Gemini CLI", ".gemini/settings.json")] });
+  const old = { browsers: [], install: { kind: "clone", root: "/old/clone" } };
+  const declined = await setup(sb, { argv: NO_WAIT, ide, answer: "n", probe: old });
+  assert.equal(declined.code, 0);
+  assert.deepEqual(declined.calls.retire, []);
+  assert.ok(!declined.lines.some((l) => l === RETIRED || l.startsWith(STILL_RUNNING)), declined.lines.join("\n"));
+  // Step 2 still says to remove the old extension: an old bridge is still a move.
+  assert.ok(declined.lines.includes(MOVE_STEP_2), declined.lines.join("\n"));
+
+  // One yes is enough to retire it; no entries at all still retires it.
+  const one = await setup(sb, { argv: NO_WAIT, ide, answers: ["n", "y"], probe: old });
+  assert.deepEqual(one.calls.retire, [9876]);
+  const none = await setup(sb, { argv: NO_WAIT, ide: fakeIde(), probe: old });
+  assert.deepEqual(none.calls.retire, [9876]);
+});
+
+test("a Claude Code project entry names its project", opts, async (t) => {
+  const sb = sandbox(t);
+  const project = (dir) => ({ ...oldEntry(sb, "Claude Code", ".claude.json"), format: "json-claude-code", scope: join(sb.root, ...dir.split("/")) });
+  const app = project("work/app");
+  const site = project("work/site");
+  const top = oldEntry(sb, "Claude Code", ".claude.json");
+  const ide = fakeIde({ entries: [top, app, site] });
+  const { lines, calls } = await setup(sb, { argv: NO_WAIT, ide, answers: ["n", "y", "n"] });
+  assert.deepEqual(calls.ask, [
+    "  Use autodom in Claude Code (~/.claude.json)? [Y/n] ",
+    "  Use autodom in Claude Code for ~/work/app (~/.claude.json)? [Y/n] ",
+    "  Use autodom in Claude Code for ~/work/site (~/.claude.json)? [Y/n] ",
+  ]);
+  assertInOrder(lines, [
+    "  - Claude Code left as it is",
+    "  ✓ Claude Code for ~/work/app now uses autodom (backup: ~/.claude.json.autodom-backup-20261219-101500)",
+    "  - Claude Code for ~/work/site left as it is",
+  ]);
 });
 
 test("a move changes step 2", opts, async (t) => {

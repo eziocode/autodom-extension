@@ -14,7 +14,10 @@
  * - port: a port other than 9876 adds `--port <n>` after `autodom`.
  * - An unknown id returns null.
  *
- * Loaded by popup.html before popup.js; no dependencies.
+ * Loaded by popup.html before popup.js; no dependencies. `autodom setup`
+ * (server/setup/cli.js) runs this same file in a Node vm context for the
+ * snippet it prints when it cannot rewrite a config file, so it must not
+ * touch browser globals at load.
  */
 (function () {
   const DEFAULT_PORT = 9876;
@@ -47,10 +50,11 @@
     return pretty({ mcpServers: { autodom: e } });
   }
 
+  // --scope user: AutoDOM in every project, not only the folder the command runs in.
   function claudeCode(win, port) {
     let text = win
-      ? "claude mcp add autodom -- cmd /c autodom"
-      : "claude mcp add autodom -- autodom";
+      ? "claude mcp add --scope user autodom -- cmd /c autodom"
+      : "claude mcp add --scope user autodom -- autodom";
     if (port !== DEFAULT_PORT) text += " --port " + port;
     return { where: "Terminal", kind: "cli", text };
   }

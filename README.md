@@ -96,7 +96,7 @@ not supported yet (the first start fails with a clear error).
    command = "autodom"
    ```
 
-   For Claude Code: `claude mcp add autodom -- autodom`.
+   For Claude Code: `claude mcp add --scope user autodom -- autodom` (every project; on Windows `-- cmd /c autodom`).
 
 The first run copies the server and the extension into `~/AutoDOM` (`%USERPROFILE%\AutoDOM` on
 Windows; `AUTODOM_APP_DIR` picks another folder: a full path, since `~` is not expanded, set in

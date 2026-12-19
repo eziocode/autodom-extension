@@ -38,12 +38,17 @@ All notable changes to AutoDOM are documented in this file.
   AI Assistant), Gemini CLI and Windsurf. In a terminal, `autodom setup` asks `[Y/n]` for
   each old IDE entry it finds and rewrites it to the command `autodom`, first keeping a
   backup named `<file>.autodom-backup-<YYYYMMDD-HHMMSS>`; an interrupted prompt (Ctrl-C or
-  Ctrl-D) changes nothing, and without a terminal setup changes nothing and lists the
-  entries. An old bridge is asked to stop once nothing is using it; if it cannot be asked,
-  setup prints how to stop it. Step 2 now says to remove the AutoDOM loaded from the old
-  folder, then drag the highlighted `extension` folder onto the page; an AutoDOM installed
-  by your company stays as it is. The old `setup.sh` and `setup.ps1` end with a notice
-  pointing at `npm install -g autodom && autodom setup`.
+  Ctrl-D) stops setup (exit 130) and changes nothing more, and without a terminal setup
+  changes nothing and lists the entries. A file it cannot read or rewrite gets the same
+  snippet the popup shows. An old bridge is asked to stop once nothing is using it (also on
+  another port an old entry used; not when every old entry was declined); if it cannot be
+  asked, setup says to restart your AI tools, then prints the command that stops it, and
+  does not call the setup done while the browser links through it. Step 2 now says to remove
+  the AutoDOM loaded from the old folder, then drag the highlighted `extension` folder onto
+  the page; an AutoDOM installed by your company stays as it is. The old `setup.sh` ends
+  with a notice pointing at `npm install -g autodom && autodom setup`; `setup.ps1` prints the
+  two commands on separate lines, since Windows PowerShell 5.1 does not accept `&&`. The
+  Claude Code snippet is `claude mcp add --scope user autodom -- autodom` (every project).
 
 ### Changed
 - **The popup shows one status word and a browser switch instead of a Connect

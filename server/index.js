@@ -5601,11 +5601,15 @@ function callExtensionTool(tool, params, options = {}) {
           return;
         }
         diagLog(`toolCall FAIL tool=${tool} reason=bridge_degraded`);
+        // Waiting out a retiring older bridge: the detail already says to restart the other
+        // AI tools; stopping the bridge by hand would cut those tools off, so it is not offered.
+        const stopHint =
+          _retiringBridgePid != null ? "" : " Run `node server/index.js --stop`, then reconnect AutoDOM.";
         wrappedResolve({
           error:
             `AutoDOM owns neither the WebSocket port ${WS_PORT} nor a proxy link to a primary bridge` +
-            `${bridgeRoleDetail ? ` (${bridgeRoleDetail})` : ""}. ` +
-            "Run `node server/index.js --stop`, then reconnect AutoDOM.",
+            `${bridgeRoleDetail ? ` (${bridgeRoleDetail})` : ""}.` +
+            stopHint,
         });
       })();
       return;

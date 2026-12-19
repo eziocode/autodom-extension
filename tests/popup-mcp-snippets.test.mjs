@@ -41,7 +41,12 @@ test("Claude Code is one command", () => {
   const { snippetFor } = load();
   assert.deepEqual(
     plain(snippetFor("claude-code", { platform: "mac", port: 9876 })),
-    { where: "Terminal", kind: "cli", text: "claude mcp add autodom -- autodom" },
+    { where: "Terminal", kind: "cli", text: "claude mcp add --scope user autodom -- autodom" },
+  );
+  // For every project (user scope); cmd /c on Windows; another port appended.
+  assert.equal(
+    snippetFor("claude-code", { platform: "win", port: 9877 }).text,
+    "claude mcp add --scope user autodom -- cmd /c autodom --port 9877",
   );
 });
 

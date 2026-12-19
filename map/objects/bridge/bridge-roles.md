@@ -62,9 +62,12 @@ never delays MCP `initialize`.
   and the lock pid every 500 ms for `AUTODOM_RETIRE_WAIT_MS` (60 s, `:2894`), then re-runs
   `establishBridgeRole` (spawning a broker from its own install); still held → `degraded` with a
   detail that an older AutoDOM is still in use and to restart the other AI tools, shown by the
-  degraded tool error. Meanwhile `ensureProxyClientConnected` never rejoins it and
-  `recoverBridge` (`:2962`) waits on the same promise. Test: `server/test/test-bridge-retire.cjs`
-  (port 19925).
+  degraded tool error, which then leaves out its usual "Run `node server/index.js --stop`"
+  sentence (stopping it would cut those tools off). Meanwhile `ensureProxyClientConnected` never
+  rejoins it and `recoverBridge` (`:2962`) waits on the same promise. Test:
+  `server/test/test-bridge-retire.cjs` (port 19925; includes the relink: after the retiring
+  broker exits, `ensureBroker` plus the waiting worker leave one fresh broker and the browser
+  links to it under another pid).
 - Linked browsers: `extensionSockets` (instanceId → socket, `server/index.js:974`) plus one
   `browsers` registry deciding the active one; a 1 s `browsers.tick()` interval; the chosen browser
   is remembered in `<AUTODOM_HOME>/active-browser.json`. `TOOL_CALL` and `TOOL_CANCEL` go to the

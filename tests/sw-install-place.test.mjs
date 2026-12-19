@@ -398,9 +398,68 @@ test("a clone kind survives a worker restart", async () => {
     return r.setupCommand === "./setup.sh" ? r : null;
   }, "setupCommand ./setup.sh after the restart");
   assert.equal(st.setupIsScript, true);
-  assert.equal(st.install.bridge, "unknown", "the live kind is still unknown");
+  assert.equal(st.install.bridge, "clone", "no SERVER_INFO yet: the stored kind");
   const status = await setupStatus(second);
   assert.equal(status.link.detail, SCRIPT_LINE);
+});
+
+// ─── Before SERVER_INFO on a link ────────────────────────────
+// A restarted worker links before the bridge's SERVER_INFO arrives. Until it does, install.bridge
+// is the stored kind, or absent when none was stored, so the popup's migrate banner (which an
+// "unknown" bridge turns on) does not flash for an npm user. An older bridge that sends
+// SERVER_INFO without install still ends up "unknown".
+
+const { readFile: readSrc } = await import("node:fs/promises");
+const vm = await import("node:vm");
+async function popupNotices(status) {
+  const src = await readSrc(new URL("../extension/popup/notices.js", import.meta.url), "utf8");
+  const ctx = { Array, Object, String, JSON, Date, isNaN, parseInt };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(src, ctx);
+  return plain(ctx.AutoDOMNotices.notices({ status, dismissed: {}, now: Date.now() })).map((n) => n.id);
+}
+
+test("linked before SERVER_INFO: the stored kind, then the live one", async () => {
+  const store = { lastInstallKind: "owned" };
+  const env = placeEnv({ store, markerFile: { marker: "abc" } });
+  const s = await env.link();
+  const before = await until(async () => {
+    const st = await env.message({ type: "GET_STATUS" });
+    return st.linked && st.install?.bridge === "owned" ? st : null;
+  }, "the stored kind while linked");
+  assert.deepEqual(await popupNotices(before), [], "no migrate banner for an npm user");
+
+  // An older bridge answers SERVER_INFO without install: unknown, which shows the banner.
+  await env.serverInfo(s, null);
+  const after = await until(async () => {
+    const st = await env.message({ type: "GET_STATUS" });
+    return st.install?.bridge === "unknown" ? st : null;
+  }, "bridge unknown after an older SERVER_INFO");
+  assert.deepEqual(await popupNotices(after), ["migrate"]);
+  assert.equal(store.lastInstallKind, "owned", "unknown is never stored");
+
+  // A relink starts over: the stored kind until this link's SERVER_INFO.
+  s.close(1006);
+  env.sw.run("connectWebSocket()");
+  const s2 = await until(() => env.sockets[1], "the second WebSocket");
+  s2.open();
+  await until(async () => {
+    const st = await env.message({ type: "GET_STATUS" });
+    return st.linked && st.install?.bridge === "owned";
+  }, "the stored kind after a relink");
+});
+
+test("linked before SERVER_INFO with nothing stored: no bridge kind, so no banner", async () => {
+  const env = placeEnv({ store: {} });
+  const s = await env.link();
+  const st = await until(async () => {
+    const r = await env.message({ type: "GET_STATUS" });
+    return r.linked ? r : null;
+  }, "linked");
+  assert.equal(Object.hasOwn(st.install, "bridge"), false, JSON.stringify(st.install));
+  assert.deepEqual(await popupNotices(st), []);
+  await env.serverInfo(s, null);
+  await until(async () => (await env.message({ type: "GET_STATUS" })).install?.bridge === "unknown", "bridge unknown");
 });
 
 test("with no kind ever seen the hint is the npm line", async () => {

@@ -194,6 +194,10 @@ function _extensionVersion() {
 // from "elsewhere" is never replaced by the bridge (_startBridgeSelfUpdate).
 let _installPlace = { bridge: "unknown", extension: "unknown", launcherUpdate: false };
 let _installPlaceSeq = 0;
+// Whether this link's SERVER_INFO has set _installPlace yet (reset on every socket open).
+// Until then GET_STATUS / STATUS_UPDATE give the stored kind, or no bridge kind at all, so
+// a restarted worker's popup does not show the migrate banner ("unknown") to an npm user.
+let _installPlaceLive = false;
 
 // The last kind a SERVER_INFO gave, kept in chrome.storage.local so a restarted
 // worker (MV3 restarts it often) still names the right setup command before any
@@ -217,7 +221,9 @@ function _rememberInstallKind(kind) {
 }
 
 function _installPlaceNow() {
-  return { ..._installPlace };
+  if (_installPlaceLive) return { ..._installPlace };
+  const { bridge: _live, ...rest } = _installPlace;
+  return _storedInstallKind ? { ...rest, bridge: _storedInstallKind } : rest;
 }
 
 // The kind the setup hints go by: the live one, else the stored one, else null (npm).
@@ -279,6 +285,7 @@ async function _noteInstallPlace(install) {
   }
   if (seq !== _installPlaceSeq) return; // a newer SERVER_INFO won
   _installPlace = { bridge: kind, extension, launcherUpdate: install?.launcherUpdate === true };
+  _installPlaceLive = true;
 }
 
 function _linkStatusNow() {
@@ -5235,6 +5242,7 @@ function connectWebSocket(port) {
       const blipRelink =
         _everLinked && !_linkLostNoticeShown && Date.now() - _linkLostAt < LINK_BLIP_GRACE_MS;
       socketOpened = true;
+      _installPlaceLive = false; // this link's SERVER_INFO has not come yet
       _noteLinkUp();
       _noteBridgeActivity();
       _cancelIsolationDisconnectRelease();
