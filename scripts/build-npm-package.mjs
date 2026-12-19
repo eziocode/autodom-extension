@@ -5,15 +5,21 @@
 //
 //   node scripts/build-npm-package.mjs [--out <dir>] [--name <npm name>]
 //
-// Defaults: --out dist/npm, --name autodom. The output folder is replaced. This script only
-// builds; nothing here publishes.
+// Defaults: --out dist/npm, --name autodom. The output folder is replaced, but only when it is
+// empty or a previous build of the same package, never a source folder. Only files git tracks
+// under server/ (minus server/test/) and extension/ are packed, so it must run in a git checkout.
+// This script only builds; nothing here publishes.
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve, isAbsolute, parse, sep } from "node:path";
@@ -40,29 +46,77 @@ function parseArgs(argv) {
 // Dev junk left out everywhere, as scripts/build-chrome.sh does for the extension.
 const junk = (name) => name === ".DS_Store" || name.endsWith(".swp");
 
-function copyTree(from, to, skipTop = []) {
-  mkdirSync(to, { recursive: true });
-  for (const entry of readdirSync(from, { withFileTypes: true })) {
-    if (junk(entry.name) || skipTop.includes(entry.name)) continue;
-    const src = join(from, entry.name);
-    const dst = join(to, entry.name);
-    if (entry.isDirectory()) copyTree(src, dst);
-    else if (entry.isFile()) copyFileSync(src, dst);
+// Only files git tracks are packed, so an untracked .env, log or local config in a developer's
+// checkout never ends up in a published package.
+function trackedFiles() {
+  let out;
+  try {
+    out = execFileSync("git", ["ls-files", "-z", "--", "server", "extension"], {
+      cwd: ROOT,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (err) {
+    throw new Error(
+      `cannot list tracked files with git in ${ROOT} (git missing, or not a git checkout): ${err.message.split("\n")[0]}`,
+    );
+  }
+  return out
+    .split("\0")
+    .filter(Boolean)
+    .filter((f) => !f.startsWith("server/test/") && !f.startsWith("server/node_modules/"))
+    .filter((f) => !f.split("/").some(junk));
+}
+
+function copyTracked(files, out) {
+  for (const rel of files) {
+    const src = join(ROOT, ...rel.split("/"));
+    let info;
+    try {
+      info = lstatSync(src);
+    } catch {
+      continue; // tracked but deleted in the working tree
+    }
+    if (!info.isFile()) continue;
+    const dst = join(out, ...rel.split("/"));
+    mkdirSync(dirname(dst), { recursive: true });
+    copyFileSync(src, dst);
   }
 }
 
-// The output folder is deleted first: refuse anything that is, or contains, the repository.
-function assertSafeOut(out) {
-  const rel = relative(out, ROOT);
-  const outside = rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
-  if (out === parse(out).root || !outside) {
-    throw new Error(`refusing to replace ${out}: it is or contains the repository`);
+const isInside = (child, parent) => {
+  const rel = relative(parent, child);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+};
+
+// The output folder is cleared before writing. Refuse the repository root, any ancestor of it,
+// anything inside its source folders, and a non-empty folder that is not a previous build of
+// this same package (its package.json names `name`).
+function assertSafeOut(out, name) {
+  if (out === parse(out).root || isInside(ROOT, out)) {
+    throw new Error(`refusing to clear ${out}: it is or contains the repository`);
+  }
+  for (const dir of ["server", "extension", "launcher", ".git"]) {
+    if (isInside(out, join(ROOT, dir))) throw new Error(`refusing to clear ${out}: it is inside ${dir}/`);
+  }
+  if (!existsSync(out)) return;
+  if (!statSync(out).isDirectory()) throw new Error(`refusing to replace ${out}: it is not a folder`);
+  if (readdirSync(out).length === 0) return;
+  let previous = null;
+  try {
+    previous = JSON.parse(readFileSync(join(out, "package.json"), "utf8")).name;
+  } catch {
+    // no readable package.json
+  }
+  if (previous !== name) {
+    throw new Error(`refusing to clear ${out}: it is not empty and not a previous build of ${name}`);
   }
 }
 
 function main() {
   const { out, name } = parseArgs(process.argv.slice(2));
-  assertSafeOut(out);
+  assertSafeOut(out, name);
+  const files = trackedFiles();
   const server = JSON.parse(readFileSync(join(ROOT, "server", "package.json"), "utf8"));
 
   rmSync(out, { recursive: true, force: true });
@@ -89,8 +143,7 @@ function main() {
   copyFileSync(join(ROOT, "launcher", "bootstrap.mjs"), join(out, "bin", "bootstrap.mjs"));
   copyFileSync(join(ROOT, "launcher", "README.md"), join(out, "README.md"));
 
-  copyTree(join(ROOT, "server"), join(out, "server"), ["node_modules", "test"]);
-  copyTree(join(ROOT, "extension"), join(out, "extension"));
+  copyTracked(files, out);
 
   process.stdout.write(`[OK] ${name}@${server.version} → ${out}\n`);
 }

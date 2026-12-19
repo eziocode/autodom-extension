@@ -1,10 +1,10 @@
 // tests/npm-package.test.mjs — runs scripts/build-npm-package.mjs into a temporary folder.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
+import { join, dirname, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -50,6 +50,46 @@ test("it carries the server and the extension and nothing heavy", () => {
   }
   assert.equal(existsSync(join(out, "server", "node_modules")), false);
   assert.equal(existsSync(join(out, "server", "test")), false);
+});
+
+test("untracked files are never packed", (t) => {
+  const stray = join(REPO, "server", `.env-test-${process.pid}-${Date.now()}`);
+  writeFileSync(stray, "SECRET=1\n");
+  t.after(() => rmSync(stray, { force: true }));
+  const { out } = build();
+  assert.equal(existsSync(join(out, "server", basename(stray))), false);
+  assert.ok(existsSync(join(out, "server", "index.js")));
+});
+
+const runBuilder = (...args) => spawnSync(process.execPath, [BUILDER, ...args], { cwd: REPO, encoding: "utf8" });
+
+test("it refuses to clear a source folder", () => {
+  for (const dir of ["server", "extension", "launcher", "."]) {
+    const r = runBuilder("--out", join(REPO, dir));
+    assert.notEqual(r.status, 0, `--out ${dir} was accepted`);
+  }
+  assert.notEqual(runBuilder("--out", dirname(REPO)).status, 0); // an ancestor of the repository
+  assert.ok(existsSync(join(REPO, "server", "index.js")));
+  assert.ok(existsSync(join(REPO, "extension", "manifest.json")));
+  assert.ok(existsSync(join(REPO, "launcher", "autodom.mjs")));
+});
+
+test("it refuses a non-empty folder that is not a previous build", () => {
+  const root = mkdtempSync(join(tmpdir(), "autodom npm-"));
+  roots.push(root);
+  writeFileSync(join(root, "keep.txt"), "mine\n");
+  const r = runBuilder("--out", root);
+  assert.notEqual(r.status, 0);
+  assert.equal(readFileSync(join(root, "keep.txt"), "utf8"), "mine\n");
+});
+
+test("it rebuilds over its own previous output", () => {
+  const root = mkdtempSync(join(tmpdir(), "autodom npm-"));
+  roots.push(root);
+  const out = join(root, "pkg");
+  assert.equal(runBuilder("--out", out).status, 0);
+  assert.equal(runBuilder("--out", out).status, 0);
+  assert.equal(JSON.parse(readFileSync(join(out, "package.json"), "utf8")).name, "autodom");
 });
 
 test("--name changes only the name", () => {

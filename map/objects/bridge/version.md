@@ -34,8 +34,11 @@ disagree.
   the npm `autodom` version is the server version, not a fifth home to bump. The launcher reads it
   back as its own version (`launcher/autodom.mjs`), passes it to the server as
   `AUTODOM_LAUNCHER_VERSION`, records it as `install.json` `launcherVersion`, and compares it with
-  the installed app's `autodom.minLauncher` ([app-folder](app-folder.md)). Release CI does not
-  publish to npm.
+  the installed app's `autodom.minLauncher` ([app-folder](app-folder.md)). The builder packs only
+  files `git ls-files` tracks under `server/` (minus `server/test/`) and `extension/`, and clears
+  its output folder only when it is empty or a previous build of the same name, never the
+  repository, an ancestor, or anything inside `server/`, `extension/`, `launcher/` or `.git/`.
+  Release CI does not publish to npm.
 
 ## Connected to
 
