@@ -79,10 +79,12 @@ async function prepareApp() {
 
 // Run `node <script> <args>` with inherited stdio and exit with its code. Node cannot exec-replace
 // itself, so the child's orphan watchdog gets AUTODOM_LAUNCHER_PID (see server/cli.js).
+// The child works in the app folder, not in server/: Windows will not rename a folder that is a
+// running process's current folder, and the updater renames server/ first.
 function runChild(script, args, { forwardSigint }) {
   const child = spawn(process.execPath, [script, ...args], {
     stdio: "inherit",
-    cwd: SERVER_DIR,
+    cwd: APP_DIR,
     env: {
       ...process.env,
       AUTODOM_LAUNCHER_PID: String(process.pid),

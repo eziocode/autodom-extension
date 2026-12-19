@@ -469,9 +469,11 @@ async function main() {
   // entirely; cli.js is for --setup/--doctor and manual `npx` use.
   const serverArgs = [INDEX_JS, ...argv.filter((a) => a !== "--setup" && a !== "--doctor" && a !== "--config")];
 
+  // The server works in the parent folder, not in server/ (Windows will not
+  // rename a folder that is a running process's current folder).
   const child = spawn(process.execPath, serverArgs, {
     stdio: "inherit",
-    cwd: SERVER_DIR,
+    cwd: ROOT_DIR,
     env: { ...process.env, AUTODOM_LAUNCHER_PID: String(process.pid) },
   });
 

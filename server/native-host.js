@@ -391,6 +391,10 @@ async function flush(port, { upgrade = false } = {}) {
 async function startBridgeOnly(port) {
   const logFile = join(tmpdir(), `autodom-bridge-only-${port}.log`);
   const args = [INDEX_JS, "--bridge-only", "--port", String(port)];
+  // The bridge works in the parent of the server folder: Windows will not
+  // rename a folder that is a running process's current folder, and the
+  // updater renames server/.
+  const workDir = dirname(SERVER_DIR);
   if (IS_WIN) {
     // Chrome runs native hosts inside a kill-on-close job object, so a
     // plain detached child dies with us. WMI creates the process outside
@@ -399,7 +403,7 @@ async function startBridgeOnly(port) {
     const psCmd =
       `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create ` +
       `-Arguments @{ CommandLine = '${cmdLine.replace(/'/g, "''")}'; ` +
-      `CurrentDirectory = '${SERVER_DIR.replace(/'/g, "''")}' }; $r.ProcessId`;
+      `CurrentDirectory = '${workDir.replace(/'/g, "''")}' }; $r.ProcessId`;
     const { stdout } = await execFileAsync("powershell", [
       "-NoProfile",
       "-NonInteractive",
@@ -411,7 +415,7 @@ async function startBridgeOnly(port) {
   // stdout MUST NOT be inherited: it is Chrome's native-messaging pipe.
   const fd = openSync(logFile, "a");
   const child = spawn(process.execPath, args, {
-    cwd: SERVER_DIR,
+    cwd: workDir,
     detached: true,
     stdio: ["ignore", fd, fd],
     env: { ...process.env, AUTODOM_NATIVE_HOST_SPAWNED: "1" },

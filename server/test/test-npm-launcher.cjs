@@ -5,7 +5,8 @@
 //      server into AUTODOM_APP_DIR and registered the helper for the one pre-created browser folder.
 //   2. `autodom --version` prints the launcher and app versions.
 //   3. `autodom --port P` serves a tools/call through a fake browser; stdout carries only
-//      JSON-RPC lines; the running server is <AUTODOM_APP_DIR>/server/index.js.
+//      JSON-RPC lines; the running server is <AUTODOM_APP_DIR>/server/index.js, and no server
+//      process has its current folder inside <AUTODOM_APP_DIR>/server (read with /proc or lsof).
 //   4. A deleted extension folder is put back by the next start.
 //   5. A helper registration whose folder no longer exists is repaired to <AUTODOM_APP_DIR>/server.
 //   6. A registration for another folder that still exists (a clone) is left alone.
@@ -86,6 +87,28 @@ function appProcesses() {
     .filter((l) => l.includes(APP_INDEX))
     .map((l) => Number.parseInt(l.trim(), 10))
     .filter(Boolean);
+}
+
+// A process's current folder: a path, null when the process is gone, undefined when this system
+// offers neither /proc/<pid>/cwd nor lsof.
+function processCwd(pid) {
+  try {
+    return fs.realpathSync(fs.readlinkSync(`/proc/${pid}/cwd`));
+  } catch (_) {}
+  let out;
+  try {
+    out = cp.execFileSync("lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], { encoding: "utf8" });
+  } catch (err) {
+    if (err && err.code === "ENOENT") return undefined;
+    return alive(pid) ? undefined : null;
+  }
+  const line = out.split("\n").find((l) => l.startsWith("n"));
+  if (!line) return null;
+  try {
+    return fs.realpathSync(line.slice(1));
+  } catch (_) {
+    return line.slice(1);
+  }
 }
 
 let cleaned = false;
@@ -336,8 +359,25 @@ async function main() {
   if (!answeredBy(r1, "npmfake")) return fail(`list_tabs was not answered by the fake browser: ${JSON.stringify(r1)}`);
   const bad = onlyJsonRpc(l1);
   if (bad) return fail(`the launcher's stdout carried something other than JSON-RPC: ${bad}`);
-  if (!appProcesses().length) return fail(`no running process has ${APP_INDEX} on its command line`);
+  const running = appProcesses();
+  if (!running.length) return fail(`no running process has ${APP_INDEX} on its command line`);
   ok(3, "autodom serves tools/call from the app folder; stdout carried only JSON-RPC");
+
+  // 3b ── no server process works inside <app>/server: Windows will not rename a folder that is a
+  // running process's current folder, and the updater renames server/ first.
+  const serverDir = path.join(D.app, "server");
+  let checked = 0;
+  for (const pid of running) {
+    const cwd = processCwd(pid);
+    if (cwd === undefined) break; // no tool to read it
+    if (cwd === null) continue; // exited meanwhile
+    checked++;
+    if (cwd === serverDir || cwd.startsWith(serverDir + path.sep)) {
+      return fail(`PID ${pid} runs with its current folder inside ${serverDir} (${cwd})`);
+    }
+  }
+  if (checked) ok("3b", `the server processes' current folder is outside <app>/server (${checked} checked)`);
+  else console.log("skip 3b — neither /proc/<pid>/cwd nor lsof could read a process's current folder");
 
   // 4 ── a deleted extension folder comes back on the next start
   fs.rmSync(path.join(D.app, "extension"), { recursive: true, force: true });
