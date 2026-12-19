@@ -7,31 +7,6 @@ All notable changes to AutoDOM are documented in this file.
 ## Unreleased
 
 ### Added
-- **Install with npm: `npm install -g autodom && autodom setup`.** The new `autodom`
-  command copies the server and the extension into a folder AutoDOM owns,
-  `~/AutoDOM` (`AUTODOM_APP_DIR` moves it), and runs them from there. `autodom setup`
-  registers the native helper, shows the `extension` folder (selected) and copies
-  its path, opens the browser's extensions page, and waits until the extension
-  links. The MCP server entry is the command `autodom` with no arguments. The
-  existing updater keeps both halves of `~/AutoDOM` current, so npm is only for the
-  first install; `npm update -g autodom` is needed only when a release raises
-  `autodom.minLauncher` in `server/package.json`. An extension loaded from any other
-  folder keeps working but is never replaced by the updater. The popup's
-  **Set up AutoDOM** line now reads `Run: npm install -g autodom && autodom setup`
-  (on Windows `Run npm install -g autodom, then autodom setup`, since Windows PowerShell
-  5.1 rejects `&&`; for a clone or a share bundle it names `./setup.sh`, remembered across worker
-  restarts). Installing from a clone with `setup.sh` / `setup.ps1` works as before. The
-  package is built with `scripts/build-npm-package.mjs` and published by hand
-  ([docs/NPM-PUBLISH.md](docs/NPM-PUBLISH.md)); pnpm global installs are not
-  supported yet.
-- **The npm install on Windows:** the bridge no longer works inside `server/` (Windows
-  refused to swap a folder in use, so every update failed), folder and file renames are
-  retried while a scanner holds them, the helper's `.bat` handles a non-ASCII user name,
-  and `autodom setup` reveals a folder whose path has a space.
-- **The npm package pins its dependencies** with an `npm-shrinkwrap.json` made from
-  `server/package-lock.json`, so an install gets the tree the release was tested with;
-  the builder refuses a tree with uncommitted changes unless given `--allow-dirty`.
-
 - **Moving from a clone to the npm install.** The popup shows a banner, **AutoDOM now
   installs with npm and updates itself.**, while the browser uses AutoDOM from a downloaded
   folder, and the **Config** tab has a **Move to the npm install** section and copyable
@@ -47,11 +22,67 @@ All notable changes to AutoDOM are documented in this file.
   does not call the setup done while the browser links through it. Step 2 now says to remove
   the AutoDOM loaded from the old folder, then drag the highlighted `extension` folder onto
   the page; an AutoDOM installed by your company stays as it is. The old `setup.sh` ends
-  with a notice pointing at `npm install -g autodom && autodom setup`; `setup.ps1` prints the
+  with a notice pointing at `npm install -g @aswincodes/autodom && autodom setup`; `setup.ps1` prints the
   two commands on separate lines, since Windows PowerShell 5.1 does not accept `&&`. On
   Windows the popup's move banner, the Config tab's install block and `autodom --help` show
   the same two lines too, and their Copy buttons copy both lines. The
   Claude Code snippet is `claude mcp add --scope user autodom -- autodom` (every project).
+- **Windows install lines.** On Windows the popup's **Set up AutoDOM** line reads
+  `Run npm install -g @aswincodes/autodom, then autodom setup`, since Windows PowerShell 5.1
+  rejects `&&`.
+
+## 8.5.1
+
+- **The npm package is `@aswincodes/autodom`.** npm refused the plain name `autodom` as
+  too similar to an existing package, so 8.5.0 was never published to npm. Install with
+  `npm install -g @aswincodes/autodom && autodom setup`; the command is still `autodom`,
+  and so is every IDE entry. The popup's setup hint, the launcher's messages, `autodom setup`
+  and all docs now name the scoped package. Where 8.5.0's notes below say
+  `npm install -g autodom`, read `npm install -g @aswincodes/autodom`.
+- **Publishing:** `docs/NPM-PUBLISH.md` now publishes with `npm publish ./dist/npm --access public`.
+  Without the `./`, npm reads `dist/npm` as a GitHub repository.
+
+## 8.5.0
+
+Zero-setup release. In short:
+
+- **Steady link.** The extension links to the bridge by itself and keeps the link;
+  there is no Connect button any more, and the bridge stays up while a browser is linked.
+- **One active browser.** Several browsers share one bridge port; one is active and
+  the others wait on standby. **Use this browser** in the popup switches it.
+- **Install with npm.** `npm install -g autodom && autodom setup` replaces cloning the
+  repository (cloning and `setup.sh` / `setup.ps1` still work).
+- **The `~/AutoDOM` folder.** The server and the extension run from a folder AutoDOM
+  owns (`AUTODOM_APP_DIR` moves it).
+- **`autodom setup`** registers the native helper, shows the extension folder, opens the
+  browser's extensions page and waits until the extension links.
+- **Both halves update themselves.** The updater keeps the server and the extension in
+  `~/AutoDOM` current, so npm is needed only for the first install.
+
+### Added
+- **Install with npm: `npm install -g autodom && autodom setup`.** The new `autodom`
+  command copies the server and the extension into a folder AutoDOM owns,
+  `~/AutoDOM` (`AUTODOM_APP_DIR` moves it), and runs them from there. `autodom setup`
+  registers the native helper, shows the `extension` folder (selected) and copies
+  its path, opens the browser's extensions page, and waits until the extension
+  links. The MCP server entry is the command `autodom` with no arguments. The
+  existing updater keeps both halves of `~/AutoDOM` current, so npm is only for the
+  first install; `npm update -g autodom` is needed only when a release raises
+  `autodom.minLauncher` in `server/package.json`. An extension loaded from any other
+  folder keeps working but is never replaced by the updater. The popup's
+  **Set up AutoDOM** line now reads `Run: npm install -g autodom && autodom setup`
+  (for a clone or a share bundle it names `./setup.sh`, remembered across worker
+  restarts). Installing from a clone with `setup.sh` / `setup.ps1` works as before. The
+  package is built with `scripts/build-npm-package.mjs` and published by hand
+  ([docs/NPM-PUBLISH.md](docs/NPM-PUBLISH.md)); pnpm global installs are not
+  supported yet.
+- **The npm install on Windows:** the bridge no longer works inside `server/` (Windows
+  refused to swap a folder in use, so every update failed), folder and file renames are
+  retried while a scanner holds them, the helper's `.bat` handles a non-ASCII user name,
+  and `autodom setup` reveals a folder whose path has a space.
+- **The npm package pins its dependencies** with an `npm-shrinkwrap.json` made from
+  `server/package-lock.json`, so an install gets the tree the release was tested with;
+  the builder refuses a tree with uncommitted changes unless given `--allow-dirty`.
 
 ### Changed
 - **The popup shows one status word and a browser switch instead of a Connect

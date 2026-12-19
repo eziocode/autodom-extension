@@ -3,7 +3,7 @@
  *
  * Builds, for each IDE or agent tool, where the AutoDOM MCP entry goes and a
  * ready-to-paste snippet for it. Every tool starts AutoDOM with the command
- * `autodom` (installed by `npm install -g autodom && autodom setup`).
+ * `autodom` (installed by `npm install -g @aswincodes/autodom && autodom setup`).
  *
  *   AutoDOMSnippets.TOOLS -> [{ id, name }]   (in display order)
  *   AutoDOMSnippets.snippetFor(id, { platform, port }) ->

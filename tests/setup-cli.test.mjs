@@ -259,7 +259,7 @@ for (const [name, earlier] of [
 }
 
 test("a fresh machine does not wait 35 seconds", opts, async (t) => {
-  // Right after `npm install -g autodom`: the postinstall registered the helper for this app's
+  // Right after `npm install -g @aswincodes/autodom`: the postinstall registered the helper for this app's
   // server, and that does not count. A state file for another port does not count either.
   const sb = sandbox(t, {
     apps: ["Google Chrome"],
@@ -423,7 +423,7 @@ test("not installed", opts, async (t) => {
   assert.equal(code, 1);
   assert.deepEqual(lines, [
     "AutoDOM setup",
-    "  ✗ AutoDOM is not installed in ~/AutoDOM. Run: npm install -g autodom",
+    "  ✗ AutoDOM is not installed in ~/AutoDOM. Run: npm install -g @aswincodes/autodom",
   ]);
   assert.deepEqual(calls.run, []);
 });

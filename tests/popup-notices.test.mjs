@@ -20,8 +20,8 @@ function load() {
 
 const plain = (x) => JSON.parse(JSON.stringify(x));
 const NOW = 1_800_000_000_000;
-const INSTALL = "npm install -g autodom && autodom setup";
-const INSTALL_WIN = "npm install -g autodom\nautodom setup";
+const INSTALL = "npm install -g @aswincodes/autodom && autodom setup";
+const INSTALL_WIN = "npm install -g @aswincodes/autodom\nautodom setup";
 
 function status(over = {}) {
   const { install, ...rest } = over;
@@ -207,7 +207,7 @@ test("an old launcher is named", () => {
     list[0].detail,
     "This AutoDOM needs a newer launcher than the one npm installed.",
   );
-  assert.equal(list[0].command, "npm update -g autodom");
+  assert.equal(list[0].command, "npm update -g @aswincodes/autodom");
   assert.deepEqual(list[0].actions, []);
 });
 

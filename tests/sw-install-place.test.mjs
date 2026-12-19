@@ -375,7 +375,7 @@ test("a legacy server with no helper names the setup command, interpolated", asy
 // A clone user's worker restarts (MV3 does that all the time) before any bridge answers: the
 // hints must still name ./setup.sh, from the kind the last SERVER_INFO gave.
 
-const NPM_LINE = "Run: npm install -g autodom && autodom setup";
+const NPM_LINE = "Run: npm install -g @aswincodes/autodom && autodom setup";
 const SCRIPT_LINE = "Run ./setup.sh in your AutoDOM folder, then reopen this popup.";
 
 // The Set up AutoDOM status, once a helper request has found the helper missing.
@@ -476,7 +476,7 @@ test("on Windows the npm hint names two commands (PowerShell 5.1 rejects &&)", a
   for (const nav of [{ platform: "Win32" }, { userAgentData: { platform: "Windows" } }]) {
     const env = placeEnv({ store: {}, helperMissing: true, navigator: nav });
     const status = await setupStatus(env);
-    assert.equal(status.link.detail, "Run npm install -g autodom, then autodom setup", JSON.stringify(nav));
+    assert.equal(status.link.detail, "Run npm install -g @aswincodes/autodom, then autodom setup", JSON.stringify(nav));
   }
   for (const nav of [{ platform: "MacIntel" }, { platform: "darwin" }, { platform: "Linux x86_64" }]) {
     const env = placeEnv({ store: {}, helperMissing: true, navigator: nav });

@@ -25,9 +25,9 @@
  */
 (function () {
   const REMIND_LATER_MS = 7 * 24 * 60 * 60 * 1000;
-  const INSTALL_LINE = "npm install -g autodom && autodom setup";
-  const INSTALL_LINES_WINDOWS = "npm install -g autodom\nautodom setup";
-  const LAUNCHER_COMMAND = "npm update -g autodom";
+  const INSTALL_LINE = "npm install -g @aswincodes/autodom && autodom setup";
+  const INSTALL_LINES_WINDOWS = "npm install -g @aswincodes/autodom\nautodom setup";
+  const LAUNCHER_COMMAND = "npm update -g @aswincodes/autodom";
   const OLD_BRIDGES = ["clone", "bundle", "unknown"];
 
   function isObject(x) {

@@ -166,7 +166,7 @@ the agent calls `step_trail {action: "get"}`.
 
 ## The npm install and the AutoDOM folder
 
-`npm install -g autodom && autodom setup` (two commands in Windows PowerShell, which rejects
+`npm install -g @aswincodes/autodom && autodom setup` (two commands in Windows PowerShell, which rejects
 `&&`) installs a small launcher. The first time it runs
 it copies the server and the extension into a folder AutoDOM owns, `~/AutoDOM`
 (`%USERPROFILE%\AutoDOM` on Windows; `AUTODOM_APP_DIR` moves it), and runs them from there. It

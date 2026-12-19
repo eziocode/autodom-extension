@@ -410,7 +410,7 @@ Write-Host "  The extension links by itself: the browser popup shows Ready." -Fo
 Write-Host "  Troubleshooting: see INSTALL.md or README.md"
 Write-Host ""
 Write-Host "  AutoDOM now installs with npm and updates itself. Run these two commands, one after the other:" -ForegroundColor White
-Write-Host "      npm install -g autodom" -ForegroundColor Cyan
+Write-Host "      npm install -g @aswincodes/autodom" -ForegroundColor Cyan
 Write-Host "      autodom setup" -ForegroundColor Cyan
 Write-Host "  It asks before changing your IDE settings and keeps a backup. Your clone is left as it is."
 Write-Host ""

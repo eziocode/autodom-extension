@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// `autodom setup`: the guided part of `npm install -g autodom && autodom setup`. The launcher has
+// `autodom setup`: the guided part of `npm install -g @aswincodes/autodom && autodom setup`. The launcher has
 // already copied server/ and extension/ into the AutoDOM folder; this claims the native helper,
 // offers to point old IDE entries (from a clone's setup.sh) at `autodom` and asks an old bridge to
 // retire, shows the extension folder in the file manager (selected) and copies its path, opens the
@@ -244,7 +244,7 @@ export async function runSetup({
 
   log("AutoDOM setup");
   if (!existsSync(join(ext, "manifest.json"))) {
-    log(`  ✗ AutoDOM is not installed in ${show(app)}. Run: npm install -g autodom`);
+    log(`  ✗ AutoDOM is not installed in ${show(app)}. Run: npm install -g @aswincodes/autodom`);
     return 1;
   }
   ensureInstallMarker(app);

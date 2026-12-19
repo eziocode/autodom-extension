@@ -102,7 +102,7 @@ function findPackageDir(name, fromDir, stopAt = null) {
 function missingDependency(name, neededBy) {
   const by = neededBy ? ` (needed by ${neededBy})` : "";
   return new Error(
-    `the server's dependency "${name}"${by} was not found next to the package; reinstall with: npm install -g autodom`,
+    `the server's dependency "${name}"${by} was not found next to the package; reinstall with: npm install -g @aswincodes/autodom`,
   );
 }
 

@@ -65,7 +65,7 @@ can share one definition of "where" and "what kind".
 
 - Commands (`resolveCommand`): `setup …`, `--postinstall`, `--version`/`-v`, `--help`/`-h`;
   anything else, including no arguments, is the server and every argument passes through.
-  `--help` (`printHelp`) shows the install as one line, or as two lines (`npm install -g autodom`,
+  `--help` (`printHelp`) shows the install as one line, or as two lines (`npm install -g @aswincodes/autodom`,
   `autodom setup`) when `process.platform` is `win32`: Windows PowerShell 5.1 rejects `&&`.
 - Bootstrap (`ensureAppInstalled({ packageRoot, appDir, launcherVersion, log })`): a half is present
   when `server/index.js` / `extension/manifest.json` exists, and a present half is never touched.
@@ -83,7 +83,7 @@ can share one definition of "where" and "what kind".
   writes the record's marker into it (best effort). The staging folder is always removed, and
   each run first sweeps `.staging-<pid>-*` folders whose process is gone (a crash mid-copy).
   `install.json` gets
-  `{ launcherVersion, source: "npm" }` whenever either differs, so `npm update -g autodom` is
+  `{ launcherVersion, source: "npm" }` whenever either differs, so `npm update -g @aswincodes/autodom` is
   recorded even when nothing is copied.
 - Server path: bootstrap, then `repairNativeHostIfMissing` (failures ignored; it registers only
   when the registered `native-host.js` is gone), then `node <app>/server/index.js <args>` with
@@ -175,7 +175,7 @@ can share one definition of "where" and "what kind".
   names a `serverDir` that still has its `native-host.js` (`hostJsExists`) and that
   `ownedInstall` does not call `owned` (a clone or share bundle set up by `setup.sh`; a deleted
   clone does not count). The registration npm's postinstall writes for `<app>/server` does not count,
-  so right after `npm install -g autodom` there is no settle and any new id ends the wait. Then it polls every 1000 ms for 110 s; the first `instanceId` not in
+  so right after `npm install -g @aswincodes/autodom` there is no settle and any new id ends the wait. Then it polls every 1000 ms for 110 s; the first `instanceId` not in
   the baseline prints `✓ Linked: <its label>. You're done.` (when the old bridge on setup's port
   did not agree to retire: `✓ Linked: <its label>, still through the old bridge. Stop it as shown
   above to finish.`) and exits 0. Ids, not labels: a removed
@@ -195,7 +195,7 @@ can share one definition of "where" and "what kind".
   only Node built-ins statically; the bootstrap and `app-home.js` modules and the app folder
   (which calls `os.homedir()`, throwing when there is no home) are loaded inside that one try.
 - Too old: when `<app>/server/package.json` has `autodom.minLauncher` and `launcherTooOld` says
-  so, one stderr line asks for `npm update -g autodom`.
+  so, one stderr line asks for `npm update -g @aswincodes/autodom`.
 - `--version` prints `autodom <launcher> (app <server/package.json version | not installed>)`.
 
 ### Old IDE entries (`server/setup/ide-configs.js`)
@@ -290,9 +290,9 @@ The package itself is built by `scripts/build-npm-package.mjs` (see [version](ve
   the popup only displays them. The "Set up AutoDOM" status detail is `linkStatus`'s `setupHint`
   input (`_setupHintNow`): the npm line, `setupHintFor(_platformNow())`, unless the kind is
   `clone` or `bundle`, then `Run ./setup.sh in your AutoDOM folder, then reopen this popup.` The
-  npm line is `SETUP_HINT` (`Run: npm install -g autodom && autodom setup`), or on Windows
+  npm line is `SETUP_HINT` (`Run: npm install -g @aswincodes/autodom && autodom setup`), or on Windows
   (`_platformNow`: `navigator.userAgentData.platform` / `navigator.platform` starting with `win`)
-  `SETUP_HINT_WINDOWS` (`Run npm install -g autodom, then autodom setup`), because Windows
+  `SETUP_HINT_WINDOWS` (`Run npm install -g @aswincodes/autodom, then autodom setup`), because Windows
   PowerShell 5.1 rejects `&&`. Pinned in `tests/sw-install-place.test.mjs` and
   `tests/link-status.test.mjs`.
 - Never shipped: `scripts/build-chrome.sh` leaves `install-marker.json` out of the Chrome zip.

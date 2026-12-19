@@ -38,7 +38,7 @@ so it writes the same normalized key the SW reads (`extension/popup/popup.html:1
   words and buttons from the last status, `noticeDismissals` and the platform (`detectPlatform`);
   `renderNotices` in `popup.js` only draws them (`textContent`, `white-space: pre-wrap`), on
   every `updateUI`. The migrate notice's command is `installLine(platform)`: `INSTALL_LINE`
-  (`npm install -g autodom && autodom setup`), or on `win` `INSTALL_LINES_WINDOWS`, the same two
+  (`npm install -g @aswincodes/autodom && autodom setup`), or on `win` `INSTALL_LINES_WINDOWS`, the same two
   commands on two lines, because Windows PowerShell 5.1 rejects `&&`. Copy copies what is shown. Show me how / How to switch open Config
   with "Move to the npm install" expanded. Remind me later stores `{ until }` (7 days), Don't
   show again `{ forever: true }` (both under `migrate`), Dismiss `{ version }` (under

@@ -28,8 +28,8 @@
   const LINK_BLIP_GRACE_MS = 10000;
   // How long a first start may take before it counts as a problem.
   const START_GRACE_MS = 30000;
-  const SETUP_HINT = "Run: npm install -g autodom && autodom setup";
-  const SETUP_HINT_WINDOWS = "Run npm install -g autodom, then autodom setup";
+  const SETUP_HINT = "Run: npm install -g @aswincodes/autodom && autodom setup";
+  const SETUP_HINT_WINDOWS = "Run npm install -g @aswincodes/autodom, then autodom setup";
 
   function setupHintFor(platform) {
     return platform === "win" ? SETUP_HINT_WINDOWS : SETUP_HINT;

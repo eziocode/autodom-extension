@@ -51,10 +51,10 @@ test("no helper asks for setup", () =>
   ));
 
 test("the setup hint is the npm install line", () =>
-  assert.equal(L.SETUP_HINT, "Run: npm install -g autodom && autodom setup"));
+  assert.equal(L.SETUP_HINT, "Run: npm install -g @aswincodes/autodom && autodom setup"));
 
 test("on Windows the setup hint names two commands, no &&", () => {
-  assert.equal(L.SETUP_HINT_WINDOWS, "Run npm install -g autodom, then autodom setup");
+  assert.equal(L.SETUP_HINT_WINDOWS, "Run npm install -g @aswincodes/autodom, then autodom setup");
   assert.equal(L.setupHintFor("win"), L.SETUP_HINT_WINDOWS);
   assert.doesNotMatch(L.setupHintFor("win"), /&&/);
   for (const p of ["mac", "linux", "other", undefined]) assert.equal(L.setupHintFor(p), L.SETUP_HINT, String(p));
