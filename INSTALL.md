@@ -77,6 +77,12 @@ installs are not supported yet: the first start fails with a clear error.
 Then restart your IDE and open the AutoDOM popup: it should say **Ready** (see
 [Status words](#status-words)).
 
+> **Already installed from a clone?** Either keep using the clone (run `./setup.sh`, or
+> `setup.ps1` on Windows, there as before) or switch fully: remove the old extension from your
+> browser, add the one `autodom setup` opens, and change your IDE entries to the command
+> `autodom`. Do not mix the two: with both registered, which folder serves the browser depends
+> on which one started first.
+
 ### Where it lives
 
 `npm install -g` also runs a postinstall step that prepares `~/AutoDOM`

@@ -81,9 +81,11 @@ const DOM = {
 let isConnected = false;
 // Last { link, browsers } from the service worker; rendered by updateUI().
 let linkStatus = {};
-// The command the setup hints name, from GET_STATUS.setupCommand (the worker decides: `./setup.sh`
-// for a clone or share bundle, `autodom setup` otherwise).
+// The command the setup hints name, from GET_STATUS.setupCommand (the worker decides: setup.sh
+// for a clone or share bundle, `autodom setup` otherwise), and whether that command is the
+// folder's setup script (GET_STATUS.setupIsScript), which is re-run rather than run.
 let setupCommand = "autodom setup";
+let setupIsScript = false;
 let bridgeCheckVerdict = null; // last Bridge check verdict: ok | warn | fail
 let bridgeAutoCheck = null; // set by initBridgeCheck()
 
@@ -207,7 +209,7 @@ async function maybeShowUpdateInstallInterventionPrompt(availableUpdate) {
     const alreadyShown = stored?.[UPDATE_INSTALL_INTERVENTION_VERSION_KEY] || "";
     if (alreadyShown === version) return;
     showPopupToast(
-      `v${version} is available but couldn't apply automatically. ${setupCommand === "./setup.sh" ? "Re-run setup.sh" : `Run ${setupCommand}`}, or update manually via your browser's Extensions page.`,
+      `v${version} is available but couldn't apply automatically. ${setupIsScript ? `Re-run ${setupCommand}` : `Run ${setupCommand}`}, or update manually via your browser's Extensions page.`,
       "warn",
       5200,
     );
@@ -3159,6 +3161,7 @@ chrome.runtime.onMessage.addListener((message) => {
     isConnected = !!message.connected;
     linkStatus = { link: message.link, browsers: message.browsers };
     if (typeof message.setupCommand === "string" && message.setupCommand) setupCommand = message.setupCommand;
+    if (typeof message.setupIsScript === "boolean") setupIsScript = message.setupIsScript;
     updateUI();
     if (!wasConnected && isConnected) ensureCliDetection();
     if (message.log) {
@@ -3231,6 +3234,7 @@ async function _fetchStatus() {
     isConnected = !!response.connected;
     linkStatus = { link: response.link, browsers: response.browsers };
     if (typeof response.setupCommand === "string" && response.setupCommand) setupCommand = response.setupCommand;
+    if (typeof response.setupIsScript === "boolean") setupIsScript = response.setupIsScript;
   } else {
     _statusFailures += 1;
     if (_statusFailures < STATUS_FAILS_BEFORE_SHOWN) return response;

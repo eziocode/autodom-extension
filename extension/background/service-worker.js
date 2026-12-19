@@ -178,8 +178,34 @@ let _linkLostNoticeShown = false;
 let _installPlace = { bridge: "unknown", extension: "unknown", launcherUpdate: false };
 let _installPlaceSeq = 0;
 
+// The last kind a SERVER_INFO gave, kept in chrome.storage.local so a restarted
+// worker (MV3 restarts it often) still names the right setup command before any
+// bridge answers. The live kind always wins.
+const LAST_INSTALL_KIND_KEY = "lastInstallKind";
+const INSTALL_KINDS = ["owned", "clone", "bundle"];
+let _storedInstallKind = null;
+try {
+  chrome.storage?.local?.get?.([LAST_INSTALL_KIND_KEY], (stored) => {
+    const kind = stored?.[LAST_INSTALL_KIND_KEY];
+    if (INSTALL_KINDS.includes(kind)) _storedInstallKind = kind;
+  });
+} catch (_) {}
+
+function _rememberInstallKind(kind) {
+  if (!INSTALL_KINDS.includes(kind)) return;
+  _storedInstallKind = kind;
+  try {
+    chrome.storage?.local?.set?.({ [LAST_INSTALL_KIND_KEY]: kind });
+  } catch (_) {}
+}
+
 function _installPlaceNow() {
   return { ..._installPlace };
+}
+
+// The kind the setup hints go by: the live one, else the stored one, else null (npm).
+function _installKindNow() {
+  return _installPlace.bridge !== "unknown" ? _installPlace.bridge : _storedInstallKind;
 }
 
 // The command the setup hints name. A clone or a share bundle has setup.sh; an npm
@@ -193,13 +219,24 @@ function _setupCommandFor(kind) {
 }
 
 function _setupCommandNow() {
-  return _setupCommandFor(_installPlace.bridge);
+  return _setupCommandFor(_installKindNow());
+}
+
+function _setupIsScriptNow() {
+  return _hasSetupSh(_installKindNow());
+}
+
+// The "Set up AutoDOM" status detail: the npm line (AutoDOMLinkStatus.SETUP_HINT)
+// unless this is a clone or a share bundle.
+function _setupHintNow() {
+  if (!_setupIsScriptNow()) return globalThis.AutoDOMLinkStatus?.SETUP_HINT ?? null;
+  return `Run ${_setupCommandNow()} in your AutoDOM folder, then reopen this popup.`;
 }
 
 // What the Bridge check shows under "Run once, then restart the browser".
 function _helperCommandNow() {
   const command = _setupCommandNow();
-  return _hasSetupSh(_installPlace.bridge) ? `${command} --extension-id ${chrome.runtime.id}` : command;
+  return _setupIsScriptNow() ? `${command} --extension-id ${chrome.runtime.id}` : command;
 }
 
 async function _readInstallMarker() {
@@ -215,7 +252,8 @@ async function _readInstallMarker() {
 
 async function _noteInstallPlace(install) {
   const seq = ++_installPlaceSeq;
-  const kind = ["owned", "clone", "bundle"].includes(install?.kind) ? install.kind : "unknown";
+  const kind = INSTALL_KINDS.includes(install?.kind) ? install.kind : "unknown";
+  _rememberInstallKind(kind);
   let extension = "unknown";
   if (kind === "owned") {
     const want = typeof install.marker === "string" && install.marker ? install.marker : null;
@@ -237,6 +275,7 @@ function _linkStatusNow() {
     browserState: _browserState,
     inUse: _linkInUse,
     problem: _linkProblem,
+    setupHint: _setupHintNow(),
   });
 }
 
@@ -5904,6 +5943,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       browsers: _linkBrowsers,
       install: _installPlaceNow(),
       setupCommand: _setupCommandNow(),
+      setupIsScript: _setupIsScriptNow(),
     });
     return false;
   }
@@ -6763,6 +6803,7 @@ function broadcastStatus(connected, log, logLevel) {
       browsers: _linkBrowsers,
       install: _installPlaceNow(),
       setupCommand: _setupCommandNow(),
+      setupIsScript: _setupIsScriptNow(),
     })
     .catch(() => {}); // popup may not be open
 

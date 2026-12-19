@@ -53,7 +53,9 @@ const MARKER_URL = "chrome-extension://test/install-marker.json";
 
 // markerFile: the body served at install-marker.json, or null for a 404.
 // helperMissing: the browser reports the native helper as not registered.
-function placeEnv({ markerFile = null, helperMissing = false } = {}) {
+// store: a plain object standing in for chrome.storage.local that outlives the worker (the
+// harness's own area forgets every set), so a second placeEnv with it is a worker restart.
+function placeEnv({ markerFile = null, helperMissing = false, store = null } = {}) {
   const sockets = [];
   class TestSocket {
     static CONNECTING = 0;
@@ -98,6 +100,23 @@ function placeEnv({ markerFile = null, helperMissing = false } = {}) {
     local: { autodomInstanceId: "inst-place", autodomAutoUpdateEnabled: true },
     globals: { ...fakeClock(), fetch },
     setup(chrome) {
+      if (store) {
+        const seed = { autodomInstanceId: "inst-place", autodomAutoUpdateEnabled: true };
+        chrome.storage.local.get = (k, cb) => {
+          const out = {};
+          for (const key of Array.isArray(k) ? k : [k]) {
+            const v = store[key] !== undefined ? store[key] : seed[key];
+            if (v !== undefined) out[key] = structuredClone(v);
+          }
+          if (typeof cb === "function") realSetTimeout(() => cb(out), 0);
+          return Promise.resolve(out);
+        };
+        chrome.storage.local.set = (o, cb) => {
+          Object.assign(store, structuredClone(plain(o)));
+          if (typeof cb === "function") realSetTimeout(cb, 0);
+          return Promise.resolve();
+        };
+      }
       chrome.runtime.sendMessage = (m) => {
         runtimeMsgs.push(plain(m));
         return Promise.resolve();
@@ -348,6 +367,59 @@ test("a legacy server with no helper names the setup command, interpolated", asy
     assert.match(row.detail, expected, name);
     assert.doesNotMatch(row.detail, /\$\{/, name);
   }
+});
+
+// ─── The kind outlives the worker ────────────────────────────
+// A clone user's worker restarts (MV3 does that all the time) before any bridge answers: the
+// hints must still name ./setup.sh, from the kind the last SERVER_INFO gave.
+
+const NPM_LINE = "Run: npm install -g autodom && autodom setup";
+const SCRIPT_LINE = "Run ./setup.sh in your AutoDOM folder, then reopen this popup.";
+
+// The Set up AutoDOM status, once a helper request has found the helper missing.
+async function setupStatus(env) {
+  await env.sw.run('_nativeHostRequest("version")');
+  return until(async () => {
+    const st = await env.message({ type: "GET_STATUS" });
+    return st.link && st.link.word === "Set up AutoDOM" ? st : null;
+  }, "the Set up AutoDOM status");
+}
+
+test("a clone kind survives a worker restart", async () => {
+  const store = {};
+  const first = placeEnv({ store, helperMissing: true });
+  const s = await first.link();
+  await first.serverInfo(s, { kind: "clone", root: "/src", marker: null, launcherUpdate: false });
+  await until(() => store.lastInstallKind === "clone", "lastInstallKind saved");
+
+  const second = placeEnv({ store, helperMissing: true }); // no SERVER_INFO this time
+  const st = await until(async () => {
+    const r = await second.message({ type: "GET_STATUS" });
+    return r.setupCommand === "./setup.sh" ? r : null;
+  }, "setupCommand ./setup.sh after the restart");
+  assert.equal(st.setupIsScript, true);
+  assert.equal(st.install.bridge, "unknown", "the live kind is still unknown");
+  const status = await setupStatus(second);
+  assert.equal(status.link.detail, SCRIPT_LINE);
+});
+
+test("with no kind ever seen the hint is the npm line", async () => {
+  const env = placeEnv({ store: {}, helperMissing: true });
+  const status = await setupStatus(env);
+  assert.equal(status.link.detail, NPM_LINE);
+  assert.equal(status.setupCommand, "autodom setup");
+  assert.equal(status.setupIsScript, false);
+});
+
+test("a live kind wins over the stored one", async () => {
+  const store = { lastInstallKind: "clone" };
+  const env = placeEnv({ store, markerFile: { marker: "abc" }, helperMissing: true });
+  const s = await env.link();
+  await env.serverInfo(s, OWNED);
+  await env.installAfter("owned");
+  const st = await env.message({ type: "GET_STATUS" });
+  assert.equal(st.setupCommand, "autodom setup");
+  assert.equal(store.lastInstallKind, "owned");
 });
 
 test("the worker names ./setup.sh in one place only", async () => {
