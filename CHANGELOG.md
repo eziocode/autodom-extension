@@ -4,7 +4,22 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
-## Unreleased
+## 8.5.0
+
+Zero-setup release. In short:
+
+- **Steady link.** The extension links to the bridge by itself and keeps the link;
+  there is no Connect button any more, and the bridge stays up while a browser is linked.
+- **One active browser.** Several browsers share one bridge port; one is active and
+  the others wait on standby. **Use this browser** in the popup switches it.
+- **Install with npm.** `npm install -g autodom && autodom setup` replaces cloning the
+  repository (cloning and `setup.sh` / `setup.ps1` still work).
+- **The `~/AutoDOM` folder.** The server and the extension run from a folder AutoDOM
+  owns (`AUTODOM_APP_DIR` moves it).
+- **`autodom setup`** registers the native helper, shows the extension folder, opens the
+  browser's extensions page and waits until the extension links.
+- **Both halves update themselves.** The updater keeps the server and the extension in
+  `~/AutoDOM` current, so npm is needed only for the first install.
 
 ### Added
 - **Install with npm: `npm install -g autodom && autodom setup`.** The new `autodom`
