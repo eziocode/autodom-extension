@@ -60,10 +60,13 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
    the real id → `browsers.rename("legacy", id)`; else the older socket is terminated and replaced
    as in a relink and the `"legacy"` link is dropped (`unlink`). Its `browser` field updates label
    and window state.
-5. Extension handles `SERVER_INFO` (`_onWsConn_SERVER_INFO`: stores port and path, then
+5. Extension handles `SERVER_INFO` (`_onWsConn_SERVER_INFO`: keeps `version` as `_serverVersion`
+   (null when an older bridge sends none), stores port and path, then
    `_noteInstallPlace(message.install)`, which reads back `install-marker.json` for an owned
    bridge and saves a known kind as `chrome.storage.local` `lastInstallKind`, before any server
-   sync; `install` is sent in `GET_STATUS` / `STATUS_UPDATE`) and
+   sync; `install` is sent in `GET_STATUS` / `STATUS_UPDATE`, with `linked` (= `connected`),
+   `serverVersion` (`_serverVersionNow`: kept through a blip, null once the link has been down
+   for `LINK_BLIP_GRACE_MS`) and `extensionVersion` (the manifest's)) and
    `BROWSER_STATE` (`:5102`: stored in memory and `chrome.storage.session.browserState`, then a
    `STATUS_UPDATE`). The popup's status word comes from `AutoDOMLinkStatus.linkStatus`
    (`extension/background/link-status.js`), sent as `link` and `browsers` in `GET_STATUS` and
@@ -76,6 +79,7 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
 ## If you change this
 
 - **Hits:** keepalive interval vs MV3 idle; first-keepalive wait (`tests/sw-always-link.test.mjs`);
+  `serverVersion` / `extensionVersion` / `linked` and the blip rule (`tests/sw-install-info.test.mjs`);
   status words (`tests/link-status.test.mjs`); `instanceId` rule (one entry per id in
   [active-browser](../objects/bridge/active-browser.md)); `server/test/test-reconnect.cjs`,
   `test-proxy-reconnect.cjs`, `test-multi-browser.cjs`, `server/test/test-wsauth.mjs`.

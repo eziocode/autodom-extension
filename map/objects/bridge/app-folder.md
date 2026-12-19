@@ -177,6 +177,14 @@ The package itself is built by `scripts/build-npm-package.mjs` (see [version](ve
   an older bridge with no `install`) leaves it `unknown`. `GET_STATUS` / `STATUS_UPDATE` carry
   `install: { bridge, extension, launcherUpdate }`; the popup does not show it. `elsewhere`
   gates the updater ([update](../../processes/update.md)).
+- Helper's install, for the Config tab: the runtime request `GET_INSTALL_INFO` (`_getInstallInfo`)
+  answers `{ helper: { ok: true, version, launcherVersion, kind, root } | { ok: false },
+  appExtensionDir }` from the helper's `version` reply (`_installInfoFromHelper`; a missing field
+  is `null`, a missing or failing helper is `{ ok: false }`). It asks the helper at most once per
+  `INSTALL_INFO_TTL_MS` (10 s), sharing the in-flight request, and keeps the answer in memory
+  only. `appExtensionDir` (`_appExtensionDir`) is `<root>/extension` (a backslash for a
+  Windows-only root) when the kind of this answer, else of the last answer that named one
+  (`_lastHelperInstall`), is `owned`; otherwise `null`. Pinned in `tests/sw-install-info.test.mjs`.
 - Setup hints: the worker's Bridge check / Fix texts and the popup's helper hint and
   blocked-update toast name the command by the install kind (`_setupCommandFor`): `./setup.sh` for
   `clone` and `bundle`, `autodom setup` for `owned`, an older bridge and no bridge. The kind is
@@ -191,7 +199,7 @@ The package itself is built by `scripts/build-npm-package.mjs` (see [version](ve
   `tests/sw-install-place.test.mjs` and `tests/link-status.test.mjs`.
 - Never shipped: `scripts/build-chrome.sh` leaves `install-marker.json` out of the Chrome zip.
 
-Citations: `server/app-home.js` (`appDir`, `installKind`, `ownedInstall`, `renameWithRetry`, `renameWithRetrySync`, `RENAME_RETRY_DELAYS_MS`, `readInstallRecord`, `writeInstallRecord`, `ensureInstallMarker`, `MARKER_FILE`, `launcherTooOld`); `launcher/bootstrap.mjs` (`resolveCommand`, `ensureAppInstalled`, `placeHalf`, `shouldRunPostinstall`); `launcher/autodom.mjs`; `server/setup/cli.js` (`runSetup`); `server/setup/platform.js` (`BROWSERS`, `revealCommand`, `clipboardCommand`, `clipboardInput`, `extensionsPageCommand`, `detectBrowsers`); `server/bridge-client.js` (`readBridgeLock`, `queryBridgeStatus`); `server/browser-registry.js` (`loadState`); `server/automation-store.js` (`autodomHome`); `server/native-host-install.js` (`readNativeHostRegistration`); `server/index.js` (`SERVER_INSTALL`, `_reensureInstallMarker`, `SERVER_INFO`, `collectBridgeStatus`); `server/native-host.js` (`installInfo`); `extension/background/service-worker.js` (`_noteInstallPlace`, `_readInstallMarker`, `_installPlaceNow`, `_installKindNow`, `_setupHintNow`); `extension/background/link-status.js` (`linkStatus`, `SETUP_HINT`)
+Citations: `server/app-home.js` (`appDir`, `installKind`, `ownedInstall`, `renameWithRetry`, `renameWithRetrySync`, `RENAME_RETRY_DELAYS_MS`, `readInstallRecord`, `writeInstallRecord`, `ensureInstallMarker`, `MARKER_FILE`, `launcherTooOld`); `launcher/bootstrap.mjs` (`resolveCommand`, `ensureAppInstalled`, `placeHalf`, `shouldRunPostinstall`); `launcher/autodom.mjs`; `server/setup/cli.js` (`runSetup`); `server/setup/platform.js` (`BROWSERS`, `revealCommand`, `clipboardCommand`, `clipboardInput`, `extensionsPageCommand`, `detectBrowsers`); `server/bridge-client.js` (`readBridgeLock`, `queryBridgeStatus`); `server/browser-registry.js` (`loadState`); `server/automation-store.js` (`autodomHome`); `server/native-host-install.js` (`readNativeHostRegistration`); `server/index.js` (`SERVER_INSTALL`, `_reensureInstallMarker`, `SERVER_INFO`, `collectBridgeStatus`); `server/native-host.js` (`installInfo`); `extension/background/service-worker.js` (`_noteInstallPlace`, `_readInstallMarker`, `_installPlaceNow`, `_installKindNow`, `_setupHintNow`, `_getInstallInfo`, `_installInfoFromHelper`, `_appExtensionDir`, `INSTALL_INFO_TTL_MS`); `extension/background/link-status.js` (`linkStatus`, `SETUP_HINT`)
 
 ## Connected to
 
@@ -236,7 +244,7 @@ Citations: `server/app-home.js` (`appDir`, `installKind`, `ownedInstall`, `renam
 | `autodom setup` | claims the helper, shows the `extension` folder, waits for the link |
 | bridge / updater | read the record, ask `ownedInstall`, call `ensureInstallMarker` (owned only) |
 | helper | reports `install` and `launcherVersion` in its `version` reply |
-| extension | reads `extension/install-marker.json`, reports `install` in `GET_STATUS` / `STATUS_UPDATE` |
+| extension | reads `extension/install-marker.json`, reports `install` in `GET_STATUS` / `STATUS_UPDATE`, the helper's install in `GET_INSTALL_INFO` |
 
 ## See
 
@@ -246,4 +254,5 @@ Citations: `server/app-home.js` (`appDir`, `installKind`, `ownedInstall`, `renam
   `tests/setup-platform.test.mjs`, `tests/setup-cli.test.mjs`,
   `server/test/test-npm-launcher.cjs` (builds, installs into a temp npm prefix, runs `autodom`;
   checks 7–8 run `autodom setup`),
-  `tests/sw-install-place.test.mjs` (the extension side), `tests/native-host.test.mjs` (the helper)
+  `tests/sw-install-place.test.mjs` (the extension side), `tests/sw-install-info.test.mjs`
+  (`GET_INSTALL_INFO`), `tests/native-host.test.mjs` (the helper)

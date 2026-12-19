@@ -168,6 +168,23 @@ let _linkProblem = null; // explicit problem text (an older bridge refused us)
 let _linkLostNoticeTimer = null;
 let _linkLostNoticeText = null;
 let _linkLostNoticeShown = false;
+// The bridge's version from the last SERVER_INFO on the live link (null for an
+// older bridge that sends none). Kept through a blip, cleared once the link has
+// been down for LINK_BLIP_GRACE_MS. Sent as GET_STATUS / STATUS_UPDATE serverVersion.
+let _serverVersion = null;
+
+function _serverVersionNow() {
+  if (!isConnected && _everLinked && Date.now() - _linkLostAt >= LINK_BLIP_GRACE_MS) _serverVersion = null;
+  return _serverVersion;
+}
+
+function _extensionVersion() {
+  try {
+    return chrome.runtime.getManifest?.().version || "";
+  } catch (_) {
+    return "";
+  }
+}
 
 // ─── Install place ───────────────────────────────────────────
 // Where the bridge runs from (SERVER_INFO.install.kind) and whether this
@@ -301,6 +318,7 @@ function _deferLinkLostNotice(text) {
     _linkLostNoticeTimer = null;
     if (isConnected) return;
     _linkLostNoticeShown = true;
+    _serverVersion = null;
     _browserState = null;
     _linkBrowsers = [];
     _linkInUse = false;
@@ -5041,6 +5059,8 @@ async function _bridgeDiagnostics(clientId) {
 }
 
 async function _onWsConn_SERVER_INFO(message) {
+    // An older bridge may send no version: serverVersion is then null.
+    _serverVersion = message.version ? String(message.version) : null;
     // Store the server's actual filesystem path for the Config tab
     if (message.port) {
       lastConnectedPort = Number(message.port) || lastConnectedPort;
@@ -5935,6 +5955,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const effectiveModel = _effectiveConfiguredProviderModel(aiProviderSettings);
     sendResponse({
       connected: isConnected,
+      linked: isConnected,
       running: shouldRunMcp,
       port: getCurrentPort(),
       recording: sessionRecording.active,
@@ -5944,8 +5965,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       install: _installPlaceNow(),
       setupCommand: _setupCommandNow(),
       setupIsScript: _setupIsScriptNow(),
+      serverVersion: _serverVersionNow(),
+      extensionVersion: _extensionVersion(),
     });
     return false;
+  }
+
+  if (message.type === "GET_INSTALL_INFO") {
+    _getInstallInfo()
+      .then(sendResponse)
+      .catch(() => sendResponse({ helper: { ok: false }, appExtensionDir: null }));
+    return true;
   }
 
   if (message.type === "SET_AI_PROVIDER") {
@@ -6796,6 +6826,7 @@ function broadcastStatus(connected, log, logLevel) {
     .sendMessage({
       type: "STATUS_UPDATE",
       connected,
+      linked: connected,
       running: shouldRunMcp,
       log,
       logLevel,
@@ -6804,6 +6835,8 @@ function broadcastStatus(connected, log, logLevel) {
       install: _installPlaceNow(),
       setupCommand: _setupCommandNow(),
       setupIsScript: _setupIsScriptNow(),
+      serverVersion: _serverVersionNow(),
+      extensionVersion: _extensionVersion(),
     })
     .catch(() => {}); // popup may not be open
 
@@ -15124,6 +15157,44 @@ function _nativeHostRequest(cmd, extra = {}) {
       resolve({ ok: false, unavailable: true, error: err?.message || String(err) });
     }
   });
+}
+
+// GET_INSTALL_INFO: the helper's version and install folder, for the popup's
+// Config tab. The helper is asked at most once per INSTALL_INFO_TTL_MS and its
+// answer kept in memory. appExtensionDir is <root>/extension when the helper's
+// kind (this answer's, else the last one that named a kind) is "owned".
+const INSTALL_INFO_TTL_MS = 10000;
+let _installInfoCache = null; // { at, promise }
+let _lastHelperInstall = null; // { kind, root } from the last helper answer that had one
+
+function _installInfoFromHelper(res) {
+  if (!res || res.ok !== true) return { ok: false };
+  const str = (v) => (typeof v === "string" && v ? v : null);
+  return {
+    ok: true,
+    version: str(res.version),
+    launcherVersion: str(res.launcherVersion),
+    kind: str(res.install?.kind),
+    root: str(res.install?.root),
+  };
+}
+
+function _appExtensionDir(install) {
+  if (install?.kind !== "owned" || !install.root) return null;
+  const sep = install.root.includes("\\") && !install.root.includes("/") ? "\\" : "/";
+  return `${install.root.replace(/[\\/]+$/, "")}${sep}extension`;
+}
+
+function _getInstallInfo() {
+  const now = Date.now();
+  if (_installInfoCache && now - _installInfoCache.at < INSTALL_INFO_TTL_MS) return _installInfoCache.promise;
+  const promise = _nativeHostRequest("version").then((res) => {
+    const helper = _installInfoFromHelper(res);
+    if (helper.ok && helper.kind) _lastHelperInstall = { kind: helper.kind, root: helper.root };
+    return { helper, appExtensionDir: _appExtensionDir(_lastHelperInstall) };
+  });
+  _installInfoCache = { at: now, promise };
+  return promise;
 }
 
 function _requestBridgeStatus(timeoutMs = 2000) {
