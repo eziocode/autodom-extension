@@ -45,6 +45,8 @@
 	            </nav>
 
             <main class="app-main">
+                <div class="notice-area" id="noticeArea" role="status"></div>
+
                 <div class="tab-content active" id="tab-status">
                     <section class="panel">
                         <div class="panel-header">
@@ -591,53 +593,79 @@
                 </div>
 
                 <div class="tab-content" id="tab-config">
-                    <section class="panel">
+                    <section class="panel" id="configInstallPanel">
                         <div class="panel-header">
-                            <span class="section-label">Setup Config</span>
+                            <span class="section-label">Install</span>
                         </div>
-                        <div class="config-info">
+                        <div class="config-block">
+                            <div class="config-block-header">
+                                <span class="config-block-label">Run in a terminal</span>
+                                <button type="button" class="copy-btn" data-copy="installLine" title="Copy install command">Copy</button>
+                            </div>
+                            <pre class="config-code" id="installLine"></pre>
+                        </div>
+                        <p class="field-hint config-install-state" id="installState">Checking…</p>
+                    </section>
+
+                    <section class="panel" id="configToolsPanel">
+                        <div class="panel-header">
+                            <span class="section-label">Connect your tools</span>
+                        </div>
+                        <div class="field-stack">
+                            <label class="field-label" for="toolSelect">Tool</label>
+                            <select id="toolSelect" class="config-input"></select>
+                            <p class="field-hint config-where" id="toolWhere"></p>
                             <div class="config-block">
                                 <div class="config-block-header">
-                                    <span class="config-block-label">Server Path</span>
-                                    <button class="copy-btn" data-copy="serverPath" title="Copy path">Copy</button>
+                                    <span class="config-block-label" id="toolSnippetLabel">Snippet</span>
+                                    <button type="button" class="copy-btn" data-copy="toolSnippet" title="Copy snippet">Copy</button>
                                 </div>
-                                <pre class="config-code" id="serverPath"></pre>
-                            </div>
-
-                            <div class="config-block">
-                                <div class="config-block-header">
-                                    <span class="config-block-label">MCP Config</span>
-                                    <button class="copy-btn" data-copy="mcpConfig" title="Copy config">Copy</button>
-                                </div>
-                                <pre class="config-code" id="mcpConfig"></pre>
-                            </div>
-
-                            <div class="config-destinations">
-                                <p class="field-hint">Paste into your IDE config file:</p>
-                                <table class="dest-table">
-                                    <tbody>
-                                        <tr><td class="dest-ide">VS Code / Cursor</td><td class="dest-file">.vscode/mcp.json</td></tr>
-                                        <tr><td class="dest-ide">IntelliJ / JetBrains</td><td class="dest-file">.junie/mcp.json</td></tr>
-                                        <tr><td class="dest-ide">Gemini CLI</td><td class="dest-file">~/.gemini/settings.json</td></tr>
-                                        <tr><td class="dest-ide">Claude Desktop</td><td class="dest-file">claude_desktop_config.json</td></tr>
-                                        <tr><td class="dest-ide">Codex</td><td class="dest-file">~/.codex/config.toml <span class="dest-note">(use TOML format)</span></td></tr>
-                                    </tbody>
-                                </table>
-                            </div>
-
-                            <div class="config-block">
-                                <div class="config-block-header">
-                                    <span class="config-block-label">Codex / TOML</span>
-                                    <button class="copy-btn" data-copy="tomlConfig" title="Copy TOML config">Copy</button>
-                                </div>
-                                <pre class="config-code" id="tomlConfig"></pre>
-                            </div>
-
-                            <div class="config-note">
-                                <span>Browser tool suite · Port <span id="configPort">9876</span> · stdio</span>
+                                <pre class="config-code" id="toolSnippet"></pre>
                             </div>
                         </div>
+                    </section>
 
+                    <section class="panel" id="configOtherBrowserPanel">
+                        <details class="config-details" id="otherBrowserDetails">
+                            <summary>Add AutoDOM to another browser</summary>
+                            <ol class="config-steps">
+                                <li>Open the browser's extensions page and turn on Developer mode.</li>
+                                <li>Drag the <code>extension</code> folder onto that page, or press Load unpacked and choose it.</li>
+                                <li>Done. AutoDOM shows up in the browser's extension list.</li>
+                            </ol>
+                            <div class="config-block">
+                                <div class="config-block-header">
+                                    <span class="config-block-label">The extension folder</span>
+                                    <button type="button" class="copy-btn" data-copy="extensionDirPath" title="Copy folder path">Copy</button>
+                                </div>
+                                <pre class="config-code" id="extensionDirPath">~/AutoDOM/extension</pre>
+                            </div>
+                            <p class="field-hint">Or run: <code>autodom setup</code></p>
+                        </details>
+                    </section>
+
+                    <section class="panel" id="configMovePanel">
+                        <details class="config-details" id="moveDetails">
+                            <summary>Move to the npm install</summary>
+                            <ol class="config-steps">
+                                <li>
+                                    <span>Run this. It asks before changing your IDE settings and keeps a backup.</span>
+                                    <div class="config-block">
+                                        <div class="config-block-header">
+                                            <span class="config-block-label">Run in a terminal</span>
+                                            <button type="button" class="copy-btn" data-copy="moveInstallLine" title="Copy install command">Copy</button>
+                                        </div>
+                                        <pre class="config-code" id="moveInstallLine"></pre>
+                                    </div>
+                                </li>
+                                <li>On the extensions page, remove the AutoDOM you loaded from the old folder, then add the <code>extension</code> folder it opens.</li>
+                                <li>Restart your IDEs.</li>
+                                <li>Your old folder is left as it is; delete it when you no longer need it.</li>
+                            </ol>
+                        </details>
+                    </section>
+
+                    <section class="panel" id="configAdvancedPanel">
                         <details class="advanced-details" id="advancedDetails">
                             <summary>Advanced</summary>
                             <div class="advanced-body">
@@ -1122,6 +1150,8 @@
 
         <script src="../background/feature-flags.js"></script>
         <script src="link-view.js"></script>
+        <script src="mcp-snippets.js"></script>
+        <script src="notices.js"></script>
         <script src="popup.js"></script>
     </body>
 </html>

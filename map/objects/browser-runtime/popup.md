@@ -3,7 +3,7 @@ type: object
 cluster: browser-runtime
 universe: live
 status: verified
-verified: 2026-12-19 @ 2f1ae7b
+verified: 2026-12-19 @ f58d810
 title: "Popup"
 description: "Settings UI: Status, Security, Config, Chat, Features, Logs tabs"
 entity: ../../../extension/popup/popup.js
@@ -17,7 +17,7 @@ entity: ../../../extension/popup/popup.js
 
 The side panel is for working; the popup is for configuring: connection port, security (Ask
 before act), AI provider, feature flags, logs, update check. It loads `feature-flags.js` directly
-so it writes the same normalized key the SW reads (`extension/popup/popup.html:1123-1125`).
+so it writes the same normalized key the SW reads (`extension/popup/popup.html:1151-1155`).
 
 ## Shape
 
@@ -27,12 +27,26 @@ so it writes the same normalized key the SW reads (`extension/popup/popup.html:1
 - Controller `extension/popup/popup.js` (~4k lines); header names the six tabs (`:1-6`).
 - Status tab: `popup.js` asks the SW for `GET_STATUS` on open and every 2 s (`refreshStatus`),
   and re-renders on `STATUS_UPDATE`; both carry `link` and `browsers` (and `install`
-  `{ bridge, extension, launcherUpdate }`, which the popup does not show yet; see
+  `{ bridge, extension, launcherUpdate }`, `linked`, `serverVersion`, `extensionVersion`; see
   [app-folder](../bridge/app-folder.md)).
   `extension/popup/link-view.js` (`AutoDOMLinkView.linkView`) turns them into dot, word, detail,
   button and browser rows, and `updateUI` only writes that into the DOM. **Use this browser**
   sends `USE_THIS_BROWSER`. There is no Connect button or Auto-connect switch; the port field
   sits in Config, Advanced, and a change stores `mcpPort` and sends `START_MCP`.
+- Notice area (`#noticeArea`, `role="status"`, first child of `<main>`, so on every tab):
+  `extension/popup/notices.js` (`AutoDOMNotices.notices`) decides which notices exist, their
+  words and buttons from the last status and `noticeDismissals`; `renderNotices` in `popup.js`
+  only draws them (`textContent`), on every `updateUI`. Show me how / How to switch open Config
+  with "Move to the npm install" expanded. Remind me later stores `{ until }` (7 days), Don't
+  show again `{ forever: true }` (both under `migrate`), Dismiss `{ version }` (under
+  `elsewhere`), all in `chrome.storage.local.noticeDismissals`.
+- Config tab (`extension/popup/popup.html:595-689`): Install (the install line, and
+  `GET_INSTALL_INFO` as "Installed" or "Not installed yet"); Connect your tools (a select over
+  `AutoDOMSnippets.TOOLS` from `extension/popup/mcp-snippets.js`, snippet by `snippetFor` for the
+  platform and the stored `mcpPort`, last choice in `configTool`); Add AutoDOM to another browser
+  (`appExtensionDir`, else `~/AutoDOM/extension`); Move to the npm install (`#moveDetails`);
+  Advanced (the port field). The old Server Path, MCP Config and TOML blocks are gone, so
+  nothing in the popup reads the `serverPath` storage key any more (the SW still writes it).
 - Config tab, provider section: Effort select and Advanced (temperature, max reply tokens,
   Ollama context window) write storage key `aiProviderTuning` on change, apart from the
   provider's save and connection test (`initProviderTuning`, end of `extension/popup/popup.js`).
@@ -48,7 +62,8 @@ so it writes the same normalized key the SW reads (`extension/popup/popup.html:1
 
 ## If you change this
 
-- **Hits:** tab ids used by docs (`README.md`, `AUTOMATION.md`); settings keys shared with SW.
+- **Hits:** tab ids used by docs (`README.md`, `AUTOMATION.md`); settings keys shared with SW;
+  `GET_STATUS` / `STATUS_UPDATE` / `GET_INSTALL_INFO` shapes the notices and Config tab read.
 - **Does not hit:** tool execution.
 
 ## Surfaces

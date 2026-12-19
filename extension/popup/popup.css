@@ -858,48 +858,6 @@ select.config-input {
     border-color: var(--success);
 }
 
-/* ─── Config Destinations Table ────────── */
-
-.config-destinations {
-    margin: 2px 0 4px;
-}
-
-.dest-table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 11.5px;
-    margin-top: 6px;
-}
-
-.dest-table td {
-    padding: 4px 6px;
-    border-bottom: 1px solid var(--border);
-    vertical-align: middle;
-}
-
-.dest-table tr:last-child td {
-    border-bottom: none;
-}
-
-.dest-ide {
-    color: var(--text-secondary);
-    font-weight: 500;
-    width: 44%;
-}
-
-.dest-file {
-    font-family: var(--mono);
-    font-size: 10.5px;
-    color: var(--text-muted);
-}
-
-.dest-note {
-    font-family: inherit;
-    font-size: 10px;
-    color: var(--text-muted);
-    opacity: 0.7;
-}
-
 /* ─── Activity Log ─────────────────────── */
 
 .log-section {
@@ -1326,12 +1284,138 @@ select.config-input {
     line-height: 1.4;
 }
 
-/* ─── Config Tab (Setup Config) ─────────── */
+/* ─── Notice area (above every tab) ─────── */
 
-.config-info {
+.notice-area {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
+}
+
+.notice-area:empty {
+    display: none;
+}
+
+.notice {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 10px;
+    border: 1px solid color-mix(in oklch, var(--focus-ring) 35%, var(--border));
+    border-radius: 8px;
+    background: color-mix(in oklch, var(--focus-ring) 7%, var(--bg-raised));
+    color: var(--text-secondary);
+}
+
+.notice-warn {
+    border-color: color-mix(in oklch, var(--warn) 55%, var(--border));
+    background: color-mix(in oklch, var(--warn) 13%, var(--bg-raised));
+}
+
+.notice-more {
+    padding: 8px 10px;
+}
+
+.notice-title {
+    margin: 0;
+    font-size: 12.5px;
+    font-weight: 700;
+    line-height: 1.35;
+    color: var(--text);
+}
+
+.notice-detail {
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 1.4;
+}
+
+.notice-command {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.notice-command code {
+    flex: 1;
+    min-width: 0;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-inset);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+}
+
+.notice-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+/* ─── Config Tab ────────────────────────── */
+
+.config-install-state.is-installed {
+    color: var(--success);
+    font-weight: 600;
+}
+
+.config-where {
+    margin: 0;
+}
+
+.config-details > summary {
+    cursor: pointer;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-secondary);
+    padding: 2px 0;
+    user-select: none;
+}
+
+.config-details > summary:hover {
+    color: var(--text);
+}
+
+.config-details > summary:focus-visible {
+    outline: none;
+    border-radius: 4px;
+    box-shadow: var(--focus-ring-shadow);
+}
+
+.config-details[open] > summary {
+    margin-bottom: 8px;
+}
+
+.config-steps {
+    margin: 0 0 8px;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--text-secondary);
+}
+
+.config-steps li > .config-block {
+    margin-top: 4px;
+}
+
+.config-steps code,
+.config-details .field-hint code {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--text);
+}
+
+#configAdvancedPanel .advanced-details {
+    margin-top: 0;
 }
 
 .config-block {
@@ -1371,18 +1455,6 @@ select.config-input {
     max-height: 180px;
     overflow: auto;
 }
-
-.config-note {
-    padding: 6px 10px;
-    background: var(--bg-raised);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    font-size: 11.5px;
-    color: var(--text-muted);
-    text-align: center;
-}
-
-.config-note span { display: inline; }
 
 /* ─── Chat tab toggles ─────────────────────────────────────── */
 .chat-toggle-row {
