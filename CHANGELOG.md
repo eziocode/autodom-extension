@@ -4,7 +4,17 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
-## Unreleased
+## 8.6.0
+
+Moving clone users to the npm install. In short:
+
+- **A Config tab for every tool.** Copyable snippets for Claude Code, Claude Desktop, Codex,
+  Cursor, VS Code, JetBrains, Gemini CLI and Windsurf, plus the install line and the installed version.
+- **A migration banner** for anyone still on a clone or share bundle, and notices for a copy
+  updated by hand, an outdated launcher, and mismatched versions.
+- **`autodom setup` does the move:** it offers to switch each old IDE entry to `autodom`
+  (with a backup), asks the old bridge to step down once idle, and tells you to remove the
+  old extension.
 
 ### Added
 - **Moving from a clone to the npm install.** The popup shows a banner, **AutoDOM now
