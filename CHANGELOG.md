@@ -4,6 +4,15 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## 8.6.1
+
+- **Releases publish to npm by themselves.** Pushing a `vX.Y.Z` tag now also builds
+  `@aswincodes/autodom` from a clean checkout of the tag and publishes it with npm trusted
+  publishing (no token, no two-factor prompt). A version that is already on npm is skipped.
+  8.6.1 is the first release published this way; `docs/NPM-PUBLISH.md` has the one-time setting
+  on npmjs.com and the manual steps as a fallback. The extension and the server are unchanged
+  from 8.6.0.
+
 ## 8.6.0
 
 Moving clone users to the npm install. In short:
