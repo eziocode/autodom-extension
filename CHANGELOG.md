@@ -4,7 +4,7 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
-## Unreleased
+## 8.6.2
 
 - **Ulaa is named Ulaa.** The popup's list of linked browsers, and the `Linked:` line of
   `autodom setup`, now show Ulaa instead of "Chromium". Ulaa lists only "Chromium" in its brand
