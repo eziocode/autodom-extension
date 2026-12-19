@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-19 @ aaaa0bb
+verified: 2026-12-19 @ 2f1ae7b
 title: "Bridge lockfile"
 description: "tmpdir/autodom-bridge-<port>.json: owner pid, ports, serverPath, auth token (0600)"
 entity: ../../../server/index.js
@@ -21,14 +21,14 @@ only the same OS user can read the token. Written to a temp file and renamed, be
 
 ## Shape
 
-- Path: `lockFilePath`, `server/index.js:1459`; same path in `brokerLockPath`,
+- Path: `lockFilePath`, `server/index.js:1465`; same path in `brokerLockPath`,
   `server/broker-spawn.js:22`, and `bridgeLockPath`, `server/bridge-client.js:10` (read by
   `readBridgeLock`, `:15`, for the native host and `autodom setup`).
 - Fields `pid`, `port`, `httpPort?`, `mcpHttpPort?`, `serverPath`, `startedAt`, `token`:
-  `writeLockFile`, `server/index.js:1671-1705`; `readLockFile`, `:1659`.
-- Removed only by its owner (`pid` + `serverPath` match): `:1706-1721`.
+  `writeLockFile`, `server/index.js:1711-1745`; `readLockFile`, `:1699`.
+- Removed only by its owner (`pid` + `serverPath` match): `:1746-1761`.
 - Primary re-asserts it every 5 s (30 s when idle) if missing or owned by someone else, because
-  peers delete locks with dead pids and can race a fresh primary: `:1508-1527`.
+  peers delete locks with dead pids and can race a fresh primary: `:1547-1566`.
 - Spawn race guard is a separate file, `autodom-bridge-<port>.spawn`
   (`server/broker-spawn.js:26`).
 
@@ -44,7 +44,7 @@ only the same OS user can read the token. Written to a temp file and renamed, be
 ## If you change this
 
 - **Hits:** file name or fields → `broker-spawn.js`, `bridge-client.js` (native host, setup), proxy token lookup
-  (`server/index.js:2897-2913`), stale-lock cleanup (`decideReap`, `server/index.js:4631`); mode 0600 is a security property
+  (`server/index.js:2937-2953`), stale-lock cleanup (`decideReap`, `server/index.js:4678`); mode 0600 is a security property
   (`SECURITY.md`).
 - **Does not hit:** extension (it never reads the lockfile; it probes ports 9876–9880).
 
@@ -57,4 +57,4 @@ only the same OS user can read the token. Written to a temp file and renamed, be
 
 ## See
 
-- Source: `server/index.js:1671`
+- Source: `server/index.js:1711`

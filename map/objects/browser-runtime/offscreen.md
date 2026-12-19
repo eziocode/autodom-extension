@@ -3,7 +3,7 @@ type: object
 cluster: browser-runtime
 universe: live
 status: verified
-verified: 2026-12-19 @ 7167b66
+verified: 2026-12-19 @ 2f1ae7b
 title: "Offscreen document"
 description: "Keepalive heartbeat for the SW and host for the tab video recorder (MediaRecorder)"
 entity: ../../../extension/offscreen.js
@@ -23,8 +23,8 @@ keeps long MCP sessions warm (optional heartbeat) and owns the tab-capture strea
 
 - Recorder protocol `AUTODOM_REC_START` / `STOP` / `STATUS` / `RELEASE`, messages tagged
   `__autodom_recorder: true`: `extension/offscreen.js:11-24`.
-- Created via `chrome.offscreen.createDocument` (`extension/background/service-worker.js:470`,
-  `:7330`); needs `offscreen` permission, `tabCapture` is optional.
+- Created via `chrome.offscreen.createDocument` (`extension/background/service-worker.js:566`,
+  `:7434`); needs `offscreen` permission, `tabCapture` is optional.
 - Saved through SW `DOWNLOAD_LAST_RECORDING` (chrome.downloads), which then releases the blob.
 
 ## Connected to

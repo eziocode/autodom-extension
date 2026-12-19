@@ -1,7 +1,7 @@
 ---
 type: process
 status: verified
-verified: 2026-12-19 @ 98595e5
+verified: 2026-12-19 @ 2f1ae7b
 description: "prepare-release.yml bumps + tags; release.yml builds, signs, publishes, regenerates the update channel; npm publish is a manual step"
 consumes: [../objects/bridge/version.md]
 produces: [../objects/bridge/update-manifest.md]

@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-19 @ aaaa0bb
+verified: 2026-12-19 @ 2f1ae7b
 title: "Native messaging host"
 description: "com.autodom.bridge helper: lets the extension inspect, reap and (re)start the local bridge without a terminal"
 entity: ../../../server/native-host.js
@@ -23,12 +23,12 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 ## Shape
 
 - Requests `{cmd: "version" | "status" | "flush" | "ensure" | "restart", port?, upgrade?}`:
-  `handle`, `server/native-host.js:489-518` (header at `:16` omits `ensure`). `version` also
+  `handle`, `server/native-host.js:484-513` (header at `:16` omits `ensure`). `version` also
   answers `install: { kind, root }` and `launcherVersion` (`installInfo`: `ownedInstall` of its
   own folder, and `install.json`'s `launcherVersion` or null; reads only), see
   [app-folder](app-folder.md).
 - `scan` (`:178`), `flush` (`:344`, uses `decideReap`), `startBridgeOnly` (`:391`),
-  `restart` (`:423`), `ensure` (`:455`); framing 4-byte LE length + JSON (`:522`, `:531`).
+  `restart` (`:427`), `ensure` (`:459`); framing 4-byte LE length + JSON (`:517`, `:526`).
   `startBridgeOnly` starts the broker with the parent of the server folder as its current folder
   (`cwd`, or WMI's `CurrentDirectory` on Windows), never `server/` itself, so the updater can
   rename `server/` on Windows.
@@ -65,10 +65,10 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
   helper (the npm postinstall and `autodom setup` call `installNativeHost` for `<app>/server`); an
   ordinary start never takes it from a checkout that still exists.
 - Extension side: `NATIVE_HOST_NAME`, `sendNativeMessage`:
-  `extension/background/service-worker.js:14983-15015`; required permission `nativeMessaging`
+  `extension/background/service-worker.js:15094-15126`; required permission `nativeMessaging`
   (`extension/manifest.json:24`). Each reply sets the helper state behind the popup's status
   word: `unavailable` → "missing" ("Set up AutoDOM"), anything else → "ok". A refused connect
-  sends `ensure` (`_maybeEnsureBroker`, `:13839`; from the first refusal, at most every 30 s).
+  sends `ensure` (`_maybeEnsureBroker`, `:13943`; from the first refusal, at most every 30 s).
 
 ## Connected to
 
@@ -102,4 +102,4 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 
 ## See
 
-- Source: `server/native-host.js:489`, `server/native-host-install.js`, `server/bridge-client.js`
+- Source: `server/native-host.js:484`, `server/native-host-install.js`, `server/bridge-client.js`

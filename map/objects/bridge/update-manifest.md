@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-19 @ 64a8ba2
+verified: 2026-12-19 @ 2f1ae7b
 title: "Update manifest"
 description: "gh-pages updates.xml (Chrome) + updates.json (checksummed, for unpacked/server self-update)"
 entity: ../../../scripts/build-update-manifests.mjs
@@ -26,12 +26,12 @@ version.
 - Generator: `scripts/build-update-manifests.mjs:1-25` (writes `dist/update-manifests`;
   replaces `updates.xml` with a single version).
 - Extension `update_url`: `extension/manifest.json:7`; SW polls it
-  (`extension/background/service-worker.js:342`, reads at `:14362`).
+  (`extension/background/service-worker.js:438`, reads at `:14466`).
 - Server helpers: `compareExtensionVersions` (`server/update-utils.js:9`),
   `validateUpdateMetadata` (canonical URL pinned, `:20-43`), `downloadVerifiedArchive` (`:233`),
   `atomicReplaceDirectories` (`:177`), `gitUpdateToTag` for git checkouts (`:384`),
   `MAX_UPDATE_BYTES` 50 MB (`:7`).
-- Server self-update entry: `_runSelfUpdateInBackground`, `server/index.js:4782`.
+- Server self-update entry: `_runSelfUpdateInBackground`, `server/index.js:4768`.
 - Share bundle (`autodom-<v>-share.zip`, packed by `scripts/pack-release.sh`): `server/` without
   `node_modules` and `extension/` without `install-marker.json`, so a swap never carries one
   machine's marker. It is what keeps the npm install's owned folder (`~/AutoDOM`) current, both

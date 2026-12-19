@@ -3,7 +3,7 @@ type: object
 cluster: storage
 universe: live
 status: verified
-verified: 2026-12-19 @ 7167b66
+verified: 2026-12-19 @ 2f1ae7b
 title: "Site memory"
 description: "Per-origin notes, fixes and misses under ~/.autodom/sites, handed back as one site_notes line"
 entity: ../../../server/site-memory.js
@@ -33,16 +33,16 @@ can be read, diffed or deleted by hand.
   quotes a `value` is dropped).
 - `createSiteMemory` (`:118`): `observe` (`:185`) learns visits, settle time, misses and fixes;
   `hintFor` (`:234`) picks the one line; `read`, `addNote`, `forget`, `flush`.
-- Server wiring: every extension result passes `_siteAfter` (`server/index.js:861`, called at
-  `:5325`). The site a client is on comes from results that carry a URL (navigate,
+- Server wiring: every extension result passes `_siteAfter` (`server/index.js:867`, called at
+  `:5377`). The site a client is on comes from results that carry a URL (navigate,
   take_snapshot, get_page_info, get_dom_state, open_new_tab, switch_tab) and from
   `page_changes.navigation`. A hint is added on a failed call, and once per session on the
   first navigate to a site.
 - Private windows: the extension marks results `__private`
-  (`extension/background/service-worker.js:13436`, `:13558`); the server strips the marker, learns
+  (`extension/background/service-worker.js:13540`, `:13662`); the server strips the marker, learns
   nothing and forgets which site the client was on.
 - `AUTODOM_SITE_MEMORY=off` (`siteMemoryEnabled`, `server/site-memory.js:34`) turns it all off.
-- Tool `site_notes`: `server/index.js:10426`; not in the lean list, reached through `use_tool`.
+- Tool `site_notes`: `server/index.js:10478`; not in the lean list, reached through `use_tool`.
 
 ## Connected to
 

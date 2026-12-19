@@ -3,7 +3,7 @@ type: object
 cluster: permissions
 universe: live
 status: verified
-verified: 2026-12-19 @ 7167b66
+verified: 2026-12-19 @ 2f1ae7b
 title: "Confirmation hold"
 description: "Server parks a gated call for 5 min until confirm_action, inline elicitation, or cancel"
 entity: ../../../server/index.js
@@ -23,17 +23,17 @@ included) with exactly the params the user saw, never the retried request's.
 
 ## Shape
 
-- `pendingConfirmations` Map, ids from a counter: `server/index.js:761-762`.
+- `pendingConfirmations` Map, ids from a counter: `server/index.js:767-768`.
 - `_holdForConfirmation(...)`: stores tool, params, domain, tier, rule, MCP `execute`; deletes
   itself after 300 000 ms; returns `{confirmRequired, confirmId, message}`:
-  `server/index.js:807-840`.
+  `server/index.js:813-846`.
 - Made by: confirm mode (`AUTODOM_CONFIRM_MODE=true` / `--confirm-mode`, destructive only,
-  `server/index.js:709`, `:5591`, proxied `:5377`) and by an extension `approvalRequired`
-  result (`server/index.js:5288-5298`); also Code Mode page-eval and saved-script paths
-  (`:9920`, `:10274`).
-- Released by `confirm_action` (`server/index.js:10453`), `cancel_action` (`:10503`), or
-  inline elicitation: `_askForApproval` (`:9029`) → `_resumeApprovedTool` (`:9052`) →
-  `_runApprovedCall` under `confirmedToolContext` (`:9085-9091`).
+  `server/index.js:715`, `:5643`, proxied `:5429`) and by an extension `approvalRequired`
+  result (`server/index.js:5340-5350`); also Code Mode page-eval and saved-script paths
+  (`:9972`, `:10326`).
+- Released by `confirm_action` (`server/index.js:10505`), `cancel_action` (`:10555`), or
+  inline elicitation: `_askForApproval` (`:9081`) → `_resumeApprovedTool` (`:9104`) →
+  `_runApprovedCall` under `confirmedToolContext` (`:9137-9143`).
 - A paused `run_code` script resumes or gets `ApprovalDenied` instead (`codeMode.isSuspended`).
 
 ## Connected to
@@ -64,4 +64,4 @@ included) with exactly the params the user saw, never the retried request's.
 
 ## See
 
-- Source: `server/index.js:807`
+- Source: `server/index.js:813`

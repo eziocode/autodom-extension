@@ -3,7 +3,7 @@ type: object
 cluster: browser-runtime
 universe: live
 status: verified
-verified: 2026-12-19 @ 70f93e1
+verified: 2026-12-19 @ 2f1ae7b
 title: "Popup"
 description: "Settings UI: Status, Security, Config, Chat, Features, Logs tabs"
 entity: ../../../extension/popup/popup.js

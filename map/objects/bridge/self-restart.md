@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-19 @ 7167b66
+verified: 2026-12-19 @ 2f1ae7b
 title: "Self-restart"
 description: "A stale bridge hands its work to a fresh process and stays as a relay, keeping the IDE's PID and pipes"
 entity: ../../../server/self-restart.js
@@ -27,12 +27,12 @@ client's MCP `initialize` is replayed so the stateful session survives
 - Pure helpers: `readDiskVersion` (`server/self-restart.js:37`), `isNewerVersion` (`:49`),
   `preflightServer` (`:63`), `createHandshakeTap` (`:89`), `startRelay` (`:163`).
 - Switch: `SELF_RESTART_ENABLED` unless `--no-auto-restart` / `AUTODOM_AUTO_RESTART=0`
-  (`server/index.js:2012`); settle delay `AUTODOM_RESTART_SETTLE_MS` 10 s (`:2022`).
+  (`server/index.js:2052`); settle delay `AUTODOM_RESTART_SETTLE_MS` 10 s (`:2062`).
 - Gate: `maybeRestartForUpdate` waits for stale code to settle and the bridge to be idle, retries
-  forced requests: `server/index.js:2153-2177`. `restartInPlace` preflights the new code first
-  and stays on the old version if it is not ready: `:2069-2081`.
+  forced requests: `server/index.js:2193-2217`. `restartInPlace` preflights the new code first
+  and stays on the old version if it is not ready: `:2109-2121`.
 - Fleet: primary sends `BRIDGE_CHECK_STALE` to every proxy, then restarts itself:
-  `requestFleetRestartCheck`, `:2178-2188`.
+  `requestFleetRestartCheck`, `:2218-2228`.
 - Bridges older than `SELF_RESTART_MIN_VERSION` 5.4.0 cannot do this; the native host restarts
   them (`server/bridge-reaper.js:164`, `decideLegacyRestart` `:186`).
 

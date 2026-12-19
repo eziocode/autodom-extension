@@ -3,7 +3,7 @@ type: object
 cluster: storage
 universe: live
 status: verified
-verified: 2026-12-19 @ 7167b66
+verified: 2026-12-19 @ 2f1ae7b
 title: "Tab group isolation"
 description: "Per-client 'AutoDOM' tab group: owned tabs closed, adopted tabs restored; state in chrome.storage.session"
 entity: ../../../extension/background/tab-isolation.js
@@ -28,9 +28,9 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
   "AutoDOM", color blue, idle 300 s: `extension/background/tab-isolation.js:25-30`.
 - Per-client state `{groupId, owned, adopted, lastActivity, inflight}` (`:33-34`).
 - Server opt-out: `AUTODOM_ISOLATION=0` / `--no-isolation`, idle override
-  `AUTODOM_ISOLATION_IDLE_MS`, sent on every `TOOL_CALL` frame (`server/index.js:717-723`);
-  chat-panel requests bypass isolation (`:724-726`).
-- Tools `pin_tab` (`server/index.js:11231`), `finish_session` (`:11283`).
+  `AUTODOM_ISOLATION_IDLE_MS`, sent on every `TOOL_CALL` frame (`server/index.js:723-729`);
+  chat-panel requests bypass isolation (`:730-732`).
+- Tools `pin_tab` (`server/index.js:11283`), `finish_session` (`:11335`).
 
 ## Connected to
 

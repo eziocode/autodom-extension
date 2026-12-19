@@ -1,7 +1,7 @@
 ---
 type: process
 status: verified
-verified: 2026-12-19 @ 70f93e1
+verified: 2026-12-19 @ 2f1ae7b
 description: "Bridge election, then extension WebSocket connect, keepalive, SERVER_INFO and BROWSER_STATE"
 consumes: [../objects/bridge/bridge-roles.md, ../objects/bridge/lockfile.md, ../objects/permissions/ws-auth.md, ../objects/bridge/active-browser.md]
 produces: [../objects/bridge/bridge-roles.md]
@@ -26,26 +26,26 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
 
 ## Steps
 
-1. `bootstrapBridge` (`server/index.js:2872`) → `establishBridgeRole` (`:2759`):
+1. `bootstrapBridge` (`server/index.js:2912`) → `establishBridgeRole` (`:2799`):
    `tryAcquireBridge` → `ensureBroker` (`server/broker-spawn.js:97`) → worker connects with
-   `ensureProxyClientConnected` (`server/index.js:2925`) using the lockfile token.
+   `ensureProxyClientConnected` (`server/index.js:2965`) using the lockfile token.
 2. Port owner listens: `bindWebSocketServer` with `verifyClient` origin-or-token
-   (`server/index.js:2604-2619`); `wss.on("connection")` (`:3101`).
+   (`server/index.js:2644-2659`); `wss.on("connection")` (`:3141`).
 3. Extension: the run flag is always on (`shouldRunMcp` / `autoConnectEnabled` start true; startup
    restore calls `_setShouldRunMcp(true)` whatever `autoConnect` holds,
-   `extension/background/service-worker.js:13861`); `SET_AUTO_CONNECT` / `STOP_MCP` answer
-   `{ ok: true }` and change nothing. `startAutoConnect` (`:13789`) and the 30 s watchdog
-   (`_bridgeWatchdogTick`, `:136`) call `connectWebSocket(port)` (`:5096`); both skip a port in
+   `extension/background/service-worker.js:13965`); `SET_AUTO_CONNECT` / `STOP_MCP` answer
+   `{ ok: true }` and change nothing. `startAutoConnect` (`:13893`) and the 30 s watchdog
+   (`_bridgeWatchdogTick`, `:136`) call `connectWebSocket(port)` (`:5194`); both skip a port in
    its `PORT_BUSY_OTHER_BROWSER` back-off. A refused connect (`ws.onerror` on a socket that never
-   opened) calls `_maybeEnsureBroker` (`:13839`): helper `ensure` from the first refusal, at most
-   every 30 s. On open, `_sendFirstKeepalive` (`:5349`) waits for the per-profile `instanceId`
-   storage read and the window count, then sends `KEEPALIVE` (`_keepaliveMsg`, `:5337`:
+   opened) calls `_maybeEnsureBroker` (`:13943`): helper `ensure` from the first refusal, at most
+   every 30 s. On open, `_sendFirstKeepalive` (`:5447`) waits for the per-profile `instanceId`
+   storage read and the window count, then sends `KEEPALIVE` (`_keepaliveMsg`, `:5435`:
    `instanceId`, `browser: { name, hasWindow }`), then `BRIDGE_STATUS`, then starts the keepalive
-   timer: every 20 s, 10 s pong timeout (`:5309-5311`). Later: `BROWSER_WINDOWS` on a window
+   timer: every 20 s, 10 s pong timeout (`:5407-5409`). Later: `BROWSER_WINDOWS` on a window
    count change, `SESSION_RELEASED` from `AutoDOMTabGroup.onRelease`, `BROWSER_USE` on the
    popup's `USE_THIS_BROWSER` (link-status block, `:155`).
-4. Broker: `_handleKeepaliveOrPong` (`server/index.js:4359`) → on the first `KEEPALIVE`,
-   `_linkExtensionSocket` (`:4247`): no refusal; id = `instanceId` or `"legacy"`; marks the socket,
+4. Broker: `_handleKeepaliveOrPong` (`server/index.js:4406`) → on the first `KEEPALIVE`,
+   `_linkExtensionSocket` (`:4287`): no refusal; id = `instanceId` or `"legacy"`; marks the socket,
    stores it in `extensionSockets` (a relink with the same id replaces and terminates the older
    socket), `browsers.link(id, { label: browser?.name, hasWindow })`, sends `SERVER_INFO`
    {serverPath, port, version, install: {kind, root, marker, launcherUpdate}} (`install` from
@@ -56,7 +56,7 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
    still the stored socket for its id.
    Re-registration: an older extension omits `instanceId` until its async storage lookup finishes,
    so its early `KEEPALIVE` links as `"legacy"` (this one waits for the id, step 3). A later `KEEPALIVE` on that socket with a real id →
-   `_reregisterLegacySocket` (`:4305`): moves the socket in `extensionSockets`; no other socket on
+   `_reregisterLegacySocket` (`:4352`): moves the socket in `extensionSockets`; no other socket on
    the real id → `browsers.rename("legacy", id)`; else the older socket is terminated and replaced
    as in a relink and the `"legacy"` link is dropped (`unlink`). Its `browser` field updates label
    and window state.
@@ -64,14 +64,14 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
    `_noteInstallPlace(message.install)`, which reads back `install-marker.json` for an owned
    bridge and saves a known kind as `chrome.storage.local` `lastInstallKind`, before any server
    sync; `install` is sent in `GET_STATUS` / `STATUS_UPDATE`) and
-   `BROWSER_STATE` (`:5004`: stored in memory and `chrome.storage.session.browserState`, then a
+   `BROWSER_STATE` (`:5102`: stored in memory and `chrome.storage.session.browserState`, then a
    `STATUS_UPDATE`). The popup's status word comes from `AutoDOMLinkStatus.linkStatus`
    (`extension/background/link-status.js`), sent as `link` and `browsers` in `GET_STATUS` and
    `STATUS_UPDATE`. A socket close shows nothing (no "Disconnected", no border or chat teardown)
-   until `LINK_BLIP_GRACE_MS` (10 s) passes without a new link (`_deferLinkLostNotice`, `:200`).
-   Older bridges: `PORT_BUSY_OTHER_BROWSER` (`:4192`) sets a problem and a 5-minute back-off;
-   `SESSION_TIMEOUT` (`:4202`) closes the socket and reconnects. Ports 9876–9880 are probed only
-   for diagnostics (`PORT_PROBE_RANGE`, `:3923`).
+   until `LINK_BLIP_GRACE_MS` (10 s) passes without a new link (`_deferLinkLostNotice`, `:296`).
+   Older bridges: `PORT_BUSY_OTHER_BROWSER` (`:4288`) sets a problem and a 5-minute back-off;
+   `SESSION_TIMEOUT` (`:4298`) closes the socket and reconnects. Ports 9876–9880 are probed only
+   for diagnostics (`PORT_PROBE_RANGE`, `:4019`).
 
 ## If you change this
 
@@ -92,4 +92,4 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
 ## See
 
 - Objects: [bridge-roles](../objects/bridge/bridge-roles.md), [ws-auth](../objects/permissions/ws-auth.md), [active-browser](../objects/bridge/active-browser.md)
-- Source: `server/index.js:2872`
+- Source: `server/index.js:2912`
