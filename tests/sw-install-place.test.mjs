@@ -324,6 +324,32 @@ test("no bridge means the helper hint names autodom setup", async () => {
   assert.doesNotMatch(helper.detail, /setup\.sh/);
 });
 
+test("a legacy server with no helper names the setup command, interpolated", async () => {
+  // runCheck answers BRIDGE_STATUS with version 1.0.0 and no autoRestart: older than the
+  // extension and predating self-updating.
+  const cases = [
+    { name: "an npm install", install: OWNED, expected: /run autodom setup once/ },
+    { name: "an older bridge", install: null, expected: /run autodom setup once/ },
+    {
+      name: "a clone",
+      install: { kind: "clone", root: "/src", marker: null, launcherUpdate: false },
+      expected: /run \.\/setup\.sh once/,
+    },
+  ];
+  for (const { name, install, expected } of cases) {
+    const env = placeEnv({ markerFile: { marker: "abc" }, helperMissing: true });
+    const s = await env.link();
+    await env.serverInfo(s, install);
+    if (install) await until(async () => (await env.message({ type: "GET_STATUS" })).install?.bridge === install.kind, `bridge ${install.kind}`);
+    const check = await runCheck(env, s);
+    const row = check.rows.find((r) => r.id === "version");
+    assert.ok(row, `${name}: a Versions row`);
+    assert.match(row.detail, /predates self-updating/, name);
+    assert.match(row.detail, expected, name);
+    assert.doesNotMatch(row.detail, /\$\{/, name);
+  }
+});
+
 test("the worker names ./setup.sh in one place only", async () => {
   const { readFile } = await import("node:fs/promises");
   const src = await readFile(new URL("../extension/background/service-worker.js", import.meta.url), "utf8");

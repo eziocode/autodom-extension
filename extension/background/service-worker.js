@@ -15273,7 +15273,7 @@ async function _runBridgeCheck() {
           "Versions",
           "warn",
           info.autoRestart === undefined
-            ? `Server v${info.version} is older than extension v${extVersion} and predates self-updating, so it cannot update itself. Click Fix to restart it${helper ? "" : " (needs the bridge helper: run ${_setupCommandNow()} once)"}.`
+            ? `Server v${info.version} is older than extension v${extVersion} and predates self-updating, so it cannot update itself. Click Fix to restart it${helper ? "" : ` (needs the bridge helper: run ${_setupCommandNow()} once)`}.`
             : `Server v${info.version} is older than extension v${extVersion}. AutoDOM updates the server by itself — click Fix to do it now.`,
           true,
         );
