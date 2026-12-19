@@ -29,12 +29,14 @@ O = [objects/](../objects/CONTEXT.md), P = [processes/](../processes/_index.md).
 | step snapshots | O [step-trail](../objects/storage/step-trail.md); P [step-capture](../processes/step-capture.md) | file permissions; no typed text in labels | tool results |
 | chat panel, side panel, content scripts | O [chat-panel](../objects/browser-runtime/chat-panel.md), [content-scripts](../objects/browser-runtime/content-scripts.md), [agent-tools](../objects/browser-runtime/agent-tools.md) | both hosts at once; declared scripts run on every page | MCP tool list |
 | schedules | O [schedules](../objects/storage/schedules.md); P [scheduled-run](../processes/scheduled-run.md) | scripts need a bridge | workflow or script formats |
+| the `~/AutoDOM` folder layout (`server/`, `extension/`, `install.json`, the marker) or `AUTODOM_APP_DIR` | O [app-folder](../objects/bridge/app-folder.md), [native-host](../objects/bridge/native-host.md), [update-manifest](../objects/bridge/update-manifest.md); P [update](../processes/update.md), [release](../processes/release.md) | users' existing folders and the marker the extension reads; the launcher's sentinel files; `autodom setup` lines; `scripts/build-npm-package.mjs` pins the bin and postinstall | `~/.autodom` state; the bridge lockfile |
 
 ## Outside the tree (what points in)
 
 Nothing inside the repo names these; they break silently. Recorded on the card each one lands on.
 
-Confirmed by the owner 2026-12-05.
+Confirmed by the owner 2026-12-05, except the two rows marked (npm install), which were added
+2026-12-19 from the code.
 
 | Consumer | Points at | Card |
 |---|---|---|
@@ -44,3 +46,5 @@ Confirmed by the owner 2026-12-05.
 | gh-pages update channel (`updates.xml`, `updates.json`) | read by every installed copy and enterprise force-install | [update-manifest](../objects/bridge/update-manifest.md) |
 | `~/.autodom` user data (`audit/`, `runs/`, `scripts/`, `workflows/`, `filters.json`) | file layout and JSON shapes | [scripts-coderuns](../objects/storage/scripts-coderuns.md), [audit-log](../objects/storage/audit-log.md), [workflows-runs](../objects/storage/workflows-runs.md), [atk-recall](../objects/tools/atk-recall.md) |
 | Deployed enterprise browser policies | extension ID, `update_url`, `blockedUrlPatterns` key | [enterprise-policy](../objects/permissions/enterprise-policy.md) |
+| (npm install) users' `~/AutoDOM` folders (or `AUTODOM_APP_DIR`) | the layout `server/`, `extension/`, `install.json` (`launcherVersion`, `source`, `marker`) and `extension/install-marker.json`; browsers hold `~/AutoDOM/extension` as the unpacked path | [app-folder](../objects/bridge/app-folder.md), [update](../processes/update.md) |
+| (npm install) IDE configs that name the command `autodom` with no arguments (JSON `mcpServers`, Codex TOML, `claude mcp add autodom -- autodom`) | the launcher bin `autodom`, its argument pass-through to `server/index.js`, and nothing on stdout | [app-folder](../objects/bridge/app-folder.md) |

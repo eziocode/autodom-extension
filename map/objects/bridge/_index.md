@@ -2,6 +2,7 @@
 # Bridge
 
 - [Active browser](active-browser.md) - Browser registry: which linked browser is active and which browser each agent client is bound to (verified)
+- [AutoDOM folder](app-folder.md) - ~/AutoDOM: the folder the product owns (server, extension, install.json) and the helpers that read it (verified)
 - [Bridge roles](bridge-roles.md) - One server/index.js binary; per process a role: broker (owns port), worker/proxy, legacy primary, degraded (verified)
 - [Bridge lockfile](lockfile.md) - tmpdir/autodom-bridge-<port>.json: owner pid, ports, serverPath, auth token (0600) (verified)
 - [Native messaging host](native-host.md) - com.autodom.bridge helper: lets the extension inspect, reap and (re)start the local bridge without a terminal (verified)

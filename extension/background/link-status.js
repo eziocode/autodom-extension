@@ -7,11 +7,13 @@
  *
  *   AutoDOMLinkStatus.linkStatus({
  *     linked, unlinkedForMs, everLinked, helper, browserState, inUse, problem,
+ *     setupHint,
  *   }) -> { word, detail, button }
  *
  * word is one of "Ready", "In use", "Standby", "Set up AutoDOM", "Problem".
  * button is "active" (this browser is the active one), "use" (offer to make
- * it active) or null.
+ * it active) or null. setupHint is the "Set up AutoDOM" detail (the worker
+ * picks it from the install kind); SETUP_HINT, the npm line, when not given.
  */
 (function () {
   "use strict";
@@ -20,7 +22,7 @@
   const LINK_BLIP_GRACE_MS = 10000;
   // How long a first start may take before it counts as a problem.
   const START_GRACE_MS = 30000;
-  const SETUP_HINT = "Run setup.sh (setup.ps1 on Windows) in your AutoDOM folder, then reopen this popup.";
+  const SETUP_HINT = "Run: npm install -g autodom && autodom setup";
 
   function linkStatus(facts = {}) {
     const {
@@ -31,6 +33,7 @@
       browserState = null,
       inUse = false,
       problem = null,
+      setupHint = null,
     } = facts;
 
     if (problem) return { word: "Problem", detail: String(problem), button: null };
@@ -43,7 +46,7 @@
       return { word: "Ready", detail: "", button: "active" };
     }
 
-    if (helper === "missing") return { word: "Set up AutoDOM", detail: SETUP_HINT, button: null };
+    if (helper === "missing") return { word: "Set up AutoDOM", detail: setupHint || SETUP_HINT, button: null };
 
     if (unlinkedForMs < START_GRACE_MS) return { word: "Ready", detail: "Starting AutoDOM…", button: null };
 

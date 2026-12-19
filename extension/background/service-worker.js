@@ -169,6 +169,101 @@ let _linkLostNoticeTimer = null;
 let _linkLostNoticeText = null;
 let _linkLostNoticeShown = false;
 
+// ─── Install place ───────────────────────────────────────────
+// Where the bridge runs from (SERVER_INFO.install.kind) and whether this
+// extension is the copy in the bridge's owned folder (~/AutoDOM/extension),
+// proven by reading back the install-marker.json the bridge writes there.
+// An older bridge sends no install: everything stays "unknown". A copy loaded
+// from "elsewhere" is never replaced by the bridge (_startBridgeSelfUpdate).
+let _installPlace = { bridge: "unknown", extension: "unknown", launcherUpdate: false };
+let _installPlaceSeq = 0;
+
+// The last kind a SERVER_INFO gave, kept in chrome.storage.local so a restarted
+// worker (MV3 restarts it often) still names the right setup command before any
+// bridge answers. The live kind always wins.
+const LAST_INSTALL_KIND_KEY = "lastInstallKind";
+const INSTALL_KINDS = ["owned", "clone", "bundle"];
+let _storedInstallKind = null;
+try {
+  chrome.storage?.local?.get?.([LAST_INSTALL_KIND_KEY], (stored) => {
+    const kind = stored?.[LAST_INSTALL_KIND_KEY];
+    if (INSTALL_KINDS.includes(kind)) _storedInstallKind = kind;
+  });
+} catch (_) {}
+
+function _rememberInstallKind(kind) {
+  if (!INSTALL_KINDS.includes(kind)) return;
+  _storedInstallKind = kind;
+  try {
+    chrome.storage?.local?.set?.({ [LAST_INSTALL_KIND_KEY]: kind });
+  } catch (_) {}
+}
+
+function _installPlaceNow() {
+  return { ..._installPlace };
+}
+
+// The kind the setup hints go by: the live one, else the stored one, else null (npm).
+function _installKindNow() {
+  return _installPlace.bridge !== "unknown" ? _installPlace.bridge : _storedInstallKind;
+}
+
+// The command the setup hints name. A clone or a share bundle has setup.sh; an npm
+// install (owned), an older bridge and no bridge at all use `autodom setup`.
+function _hasSetupSh(kind) {
+  return kind === "clone" || kind === "bundle";
+}
+
+function _setupCommandFor(kind) {
+  return _hasSetupSh(kind) ? "./setup.sh" : "autodom setup";
+}
+
+function _setupCommandNow() {
+  return _setupCommandFor(_installKindNow());
+}
+
+function _setupIsScriptNow() {
+  return _hasSetupSh(_installKindNow());
+}
+
+// The "Set up AutoDOM" status detail: the npm line (AutoDOMLinkStatus.SETUP_HINT)
+// unless this is a clone or a share bundle.
+function _setupHintNow() {
+  if (!_setupIsScriptNow()) return globalThis.AutoDOMLinkStatus?.SETUP_HINT ?? null;
+  return `Run ${_setupCommandNow()} in your AutoDOM folder, then reopen this popup.`;
+}
+
+// What the Bridge check shows under "Run once, then restart the browser".
+function _helperCommandNow() {
+  const command = _setupCommandNow();
+  return _setupIsScriptNow() ? `${command} --extension-id ${chrome.runtime.id}` : command;
+}
+
+async function _readInstallMarker() {
+  try {
+    const res = await fetch(chrome.runtime.getURL("install-marker.json"), { cache: "no-store" });
+    if (!res.ok) return null;
+    const body = await res.json();
+    return typeof body?.marker === "string" && body.marker ? body.marker : null;
+  } catch (_) {
+    return null; // no file: not loaded from the owned folder
+  }
+}
+
+async function _noteInstallPlace(install) {
+  const seq = ++_installPlaceSeq;
+  const kind = INSTALL_KINDS.includes(install?.kind) ? install.kind : "unknown";
+  _rememberInstallKind(kind);
+  let extension = "unknown";
+  if (kind === "owned") {
+    const want = typeof install.marker === "string" && install.marker ? install.marker : null;
+    const have = want ? await _readInstallMarker() : null;
+    extension = want && have === want ? "owned" : "elsewhere";
+  }
+  if (seq !== _installPlaceSeq) return; // a newer SERVER_INFO won
+  _installPlace = { bridge: kind, extension, launcherUpdate: install?.launcherUpdate === true };
+}
+
 function _linkStatusNow() {
   const L = globalThis.AutoDOMLinkStatus;
   if (!L) return null;
@@ -180,6 +275,7 @@ function _linkStatusNow() {
     browserState: _browserState,
     inUse: _linkInUse,
     problem: _linkProblem,
+    setupHint: _setupHintNow(),
   });
 }
 
@@ -4957,6 +5053,8 @@ async function _onWsConn_SERVER_INFO(message) {
       serverPath: message.serverPath,
     });
     _debugLog("[AutoDOM] Server path:", message.serverPath);
+    // Before any server sync below: it must know whether extension/ is ours.
+    await _noteInstallPlace(message.install);
     if (message.version) {
       void _maybeSyncServerToExtension(String(message.version)).catch(() => {});
     }
@@ -5843,6 +5941,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       provider: _providerStatusPayload(aiProviderSettings, effectiveModel),
       link: _linkStatusNow(),
       browsers: _linkBrowsers,
+      install: _installPlaceNow(),
+      setupCommand: _setupCommandNow(),
+      setupIsScript: _setupIsScriptNow(),
     });
     return false;
   }
@@ -6700,6 +6801,9 @@ function broadcastStatus(connected, log, logLevel) {
       logLevel,
       link: _linkStatusNow(),
       browsers: _linkBrowsers,
+      install: _installPlaceNow(),
+      setupCommand: _setupCommandNow(),
+      setupIsScript: _setupIsScriptNow(),
     })
     .catch(() => {}); // popup may not be open
 
@@ -14447,6 +14551,9 @@ async function _startBridgeSelfUpdate(source, { scope = "all" } = {}) {
   if (!ws || ws.readyState !== WebSocket.OPEN) {
     return { ok: false, error: "Bridge not connected. AutoDOM links by itself; wait for the popup to show Ready, then try again." };
   }
+  // This copy was not loaded from the owned folder of the bridge: the bridge
+  // may update its own server/, never the extension/ beside it.
+  if (_installPlace.extension === "elsewhere") scope = "server";
   const id = ++selfUpdateIdCounter;
   // Write the downloading state to storage BEFORE sending so the popup never
   // reads a stale terminal entry when it checks storage right after the OK.
@@ -14482,6 +14589,9 @@ async function _maybeAutoSelfUpdateViaBridge(details, source) {
   const version = details && details.version ? details.version : "";
   if (!version || !_isVersionNewerThanCurrent(version)) return false;
   if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  // The extension/ folder beside the bridge is not the one this copy was
+  // loaded from: replacing it would not update us.
+  if (_installPlace.extension === "elsewhere") return false;
   if (_activeAgentRun) {
     _debugLog(
       `[AutoDOM SW] Deferring bridge self-update ${version}; agent run is active`,
@@ -14582,6 +14692,7 @@ async function _maybeSyncServerToExtension(serverVersion, { force = false } = {}
     `[AutoDOM SW] Server ${serverVersion} is behind extension ${extVersion} — updating the bridge (${installType})`,
   );
   const started = await _startBridgeSelfUpdate("auto:server-behind", {
+    // A copy loaded from elsewhere is sent as "server" by _startBridgeSelfUpdate.
     scope: isDevelopment ? "all" : "server",
   });
   return started.ok;
@@ -15067,7 +15178,7 @@ async function _runBridgeCheck() {
       "helper",
       "Bridge helper",
       "warn",
-      `Not installed (${helperVersion?.error || "no reply"}). Run ./setup.sh once, then restart the browser.`,
+      `Not installed (${helperVersion?.error || "no reply"}). Run ${_setupCommandNow()} once, then restart the browser.`,
     );
   }
 
@@ -15194,7 +15305,7 @@ async function _runBridgeCheck() {
               ? "It restarts itself when idle — click Fix to do it now."
               : helper
                 ? "It cannot restart itself — click Fix to restart it (IDEs reconnect on next use)."
-                : "It cannot restart itself. Run ./setup.sh once so Fix can restart it, or reload the AutoDOM MCP server in your IDE."),
+                : `It cannot restart itself. Run ${_setupCommandNow()} once so Fix can restart it, or reload the AutoDOM MCP server in your IDE.`),
           true,
         );
       } else if (info.version && extVersion && _compareExtensionVersions(info.version, extVersion) < 0) {
@@ -15203,7 +15314,7 @@ async function _runBridgeCheck() {
           "Versions",
           "warn",
           info.autoRestart === undefined
-            ? `Server v${info.version} is older than extension v${extVersion} and predates self-updating, so it cannot update itself. Click Fix to restart it${helper ? "" : " (needs the bridge helper: run ./setup.sh once)"}.`
+            ? `Server v${info.version} is older than extension v${extVersion} and predates self-updating, so it cannot update itself. Click Fix to restart it${helper ? "" : ` (needs the bridge helper: run ${_setupCommandNow()} once)`}.`
             : `Server v${info.version} is older than extension v${extVersion}. AutoDOM updates the server by itself — click Fix to do it now.`,
           true,
         );
@@ -15242,6 +15353,8 @@ async function _runBridgeCheck() {
     helper,
     connected: isConnected,
     extensionId: chrome.runtime.id,
+    setupCommand: _setupCommandNow(),
+    helperCommand: _helperCommandNow(),
     checkedAt: Date.now(),
     rows,
   };
@@ -15273,7 +15386,7 @@ async function _runBridgeFix() {
         helper,
         helper
           ? `Bridge v${info.version} predates self-updating — restarting it below.`
-          : `Bridge v${info.version} predates self-updating and cannot restart itself. Run ./setup.sh once (it registers the helper Fix needs), or reload the AutoDOM MCP server in your IDE.`,
+          : `Bridge v${info.version} predates self-updating and cannot restart itself. Run ${_setupCommandNow()} once (it registers the helper Fix needs), or reload the AutoDOM MCP server in your IDE.`,
       );
     } else if (
       info?.version &&
@@ -15346,7 +15459,7 @@ async function _runBridgeFix() {
     step(
       "Bridge helper",
       false,
-      "Not available — only reconnecting. Run ./setup.sh once to let Fix restart servers.",
+      `Not available — only reconnecting. Run ${_setupCommandNow()} once to let Fix restart servers.`,
     );
     // Without the helper we cannot start a server, so follow a live bridge
     // on a neighbouring port if exactly one answers.
@@ -15413,8 +15526,8 @@ async function _runBridgeFix() {
         "Server version",
         false,
         helper
-          ? `Bridge PID ${after.pid} still runs v${after.version} (files are v${after.diskVersion}). Reload the AutoDOM MCP server in your IDE, or run ./setup.sh.`
-          : `Bridge still runs v${after.version} (files are v${after.diskVersion}). Run ./setup.sh once so Fix can restart it, or reload the AutoDOM MCP server in your IDE.`,
+          ? `Bridge PID ${after.pid} still runs v${after.version} (files are v${after.diskVersion}). Reload the AutoDOM MCP server in your IDE, or run ${_setupCommandNow()}.`
+          : `Bridge still runs v${after.version} (files are v${after.diskVersion}). Run ${_setupCommandNow()} once so Fix can restart it, or reload the AutoDOM MCP server in your IDE.`,
       );
     }
   }

@@ -1,7 +1,7 @@
 ---
 type: process
 status: verified
-verified: 2026-12-19 @ 7167b66
+verified: 2026-12-19 @ 2f1ae7b
 description: "Extension polls updates.xml every 30 min; server self-updates on SELF_UPDATE; unpacked via update.sh"
 consumes: [../objects/bridge/update-manifest.md, ../objects/bridge/version.md]
 produces: [../objects/bridge/self-restart.md]
@@ -25,21 +25,43 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
 ## Steps
 
 1. Alarm `autodom-periodic-update-check` every 30 min
-   (`extension/background/service-worker.js:341-344`, created `:14891`).
-2. `_runExtensionUpdateCheckNow` (`:14706`) → `_requestPublishedUpdateManifest` fetches
-   `update_url` (`:14360-14362`).
-3. Newer → `requestUpdateCheck` (`:14090-14100`) / `onUpdateAvailable` sets pending (`:14927`);
-   unpacked → `_maybeAutoSelfUpdateViaBridge` (`:14481`, deferred while an agent run is active).
-4. Server: `SELF_UPDATE` → `_handleSelfUpdate` (`server/index.js:4697`) →
-   `_runSelfUpdateInBackground` (`:4721`) using `server/update-utils.js`
-   (`validateUpdateMetadata`, `downloadVerifiedArchive`, `atomicReplaceDirectories`).
-5. New server code on disk → `maybeRestartForUpdate` (`server/index.js:2153`) → relay restart.
+   (`extension/background/service-worker.js:437-440`, created `:15002`).
+2. `_runExtensionUpdateCheckNow` (`:14817`) → `_requestPublishedUpdateManifest` fetches
+   `update_url` (`:14464-14466`).
+3. Newer → `requestUpdateCheck` (`:14194-14204`) / `onUpdateAvailable` sets pending (`:15038`);
+   unpacked → `_maybeAutoSelfUpdateViaBridge` (`:14588`, deferred while an agent run is active).
+   Gate: when the extension knows it was loaded from somewhere other than the bridge's owned
+   folder (`_installPlace.extension === "elsewhere"`, see
+   [app-folder](../objects/bridge/app-folder.md)), `_maybeAutoSelfUpdateViaBridge` returns false
+   and `_startBridgeSelfUpdate` sends every `SELF_UPDATE` (popup button, server sync) with
+   `scope: "server"`, so the bridge never replaces an `extension/` folder the browser does not
+   load. `owned` and `unknown` (a clone, a bundle, an older bridge) behave as before.
+4. Server: `SELF_UPDATE` → `_handleSelfUpdate` (`server/index.js:4744`) →
+   `_runSelfUpdateInBackground` (`:4768`) using `server/update-utils.js`
+   (`validateUpdateMetadata`, `downloadVerifiedArchive`, `atomicReplaceDirectories`). When
+   `extension/` was swapped in an owned install, `_reensureInstallMarker` (`:1495`) writes
+   `install-marker.json` back before the result is sent.
+   The owned folder (`~/AutoDOM`, see [app-folder](../objects/bridge/app-folder.md)) has no
+   `.git`, so it takes the share-bundle path like any bundle: both halves swap together
+   (`scope: "server"` swaps only `server/`), `node_modules` is carried over when the lockfile is
+   unchanged (npm runs only when dependencies change), and `<app>/install.json` sits outside both
+   swapped folders, so the swap never touches it. `server/test/test-owned-folder-update.cjs`
+   covers this end to end, including a refused bundle leaving both trees and `install.json`
+   byte-identical (refusal happens at download, before any swap). Rollback of a swap that fails
+   half-way is covered by `server/test/test-update-utils.mjs` (`atomicReplaceDirectories`).
+   On Windows a folder that is a running process's current folder cannot be renamed, so every
+   process that runs the owned server (the launcher's child, the broker from `spawnBrokerProcess`,
+   the helper's `startBridgeOnly`, `server/cli.js`) works in `<app>`, not `<app>/server`
+   (`server/test/test-npm-launcher.cjs` check 3b).
+5. New server code on disk → `maybeRestartForUpdate` (`server/index.js:2193`) → relay restart.
 6. Manual unpacked path: `update.sh` → `scripts/update-unpacked.mjs`.
 
 ## If you change this
 
 - **Hits:** every installed client; `tests/update-flow.test.mjs`, `tests/update-unpacked-bundle.test.mjs`,
-  `server/test/test-server-self-update.cjs`.
+  `tests/sw-install-place.test.mjs` (the `elsewhere` gate), `server/test/test-server-self-update.cjs`,
+  `server/test/test-owned-folder-update.cjs` (owned folder: both halves, marker, record,
+  `launcherUpdate`).
 - **Does not hit:** release CI (producer side).
 
 ## Surfaces
@@ -52,4 +74,4 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
 ## See
 
 - Objects: [update-manifest](../objects/bridge/update-manifest.md), [self-restart](../objects/bridge/self-restart.md)
-- Source: `extension/background/service-worker.js:14706`
+- Source: `extension/background/service-worker.js:14817`

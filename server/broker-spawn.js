@@ -15,7 +15,7 @@ import net from "node:net";
 import { spawn } from "node:child_process";
 import { promises as fs, openSync, closeSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -62,12 +62,17 @@ async function readJson(path) {
   }
 }
 
-/** Start a detached broker process. Returns its pid. */
+/**
+ * Start a detached broker process. Returns its pid. Its current folder is the
+ * parent of the server folder: Windows will not rename a folder that is a
+ * running process's current folder, and the updater renames server/.
+ */
 export function spawnBrokerProcess({ indexJs, port, execPath = process.execPath, env = process.env }) {
   const logFile = join(tmpdir(), `autodom-bridge-only-${port}.log`);
   const fd = openSync(logFile, "a");
   try {
     const child = spawn(execPath, [indexJs, "--bridge-only", "--port", String(port)], {
+      cwd: dirname(dirname(indexJs)),
       detached: true,
       stdio: ["ignore", fd, fd],
       windowsHide: true,

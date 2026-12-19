@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-19 @ 7167b66
+verified: 2026-12-19 @ 2f1ae7b
 title: "Native messaging host"
 description: "com.autodom.bridge helper: lets the extension inspect, reap and (re)start the local bridge without a terminal"
 entity: ../../../server/native-host.js
@@ -23,17 +23,52 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 ## Shape
 
 - Requests `{cmd: "version" | "status" | "flush" | "ensure" | "restart", port?, upgrade?}`:
-  `handle`, `server/native-host.js:504-530` (header at `:16` omits `ensure`).
-- `scan` (`:215`), `flush` (`:381`, uses `decideReap`), `startBridgeOnly` (`:428`),
-  `restart` (`:460`), `ensure` (`:492`); framing 4-byte LE length + JSON (`:537`, `:546`).
+  `handle`, `server/native-host.js:484-513` (header at `:16` omits `ensure`). `version` also
+  answers `install: { kind, root }` and `launcherVersion` (`installInfo`: `ownedInstall` of its
+  own folder, and `install.json`'s `launcherVersion` or null; reads only), see
+  [app-folder](app-folder.md).
+- `scan` (`:178`), `flush` (`:344`, uses `decideReap`), `startBridgeOnly` (`:391`),
+  `restart` (`:427`), `ensure` (`:459`); framing 4-byte LE length + JSON (`:517`, `:526`).
+  `startBridgeOnly` starts the broker with the parent of the server folder as its current folder
+  (`cwd`, or WMI's `CurrentDirectory` on Windows), never `server/` itself, so the updater can
+  rename `server/` on Windows.
+- Reaching a bridge: the lock file path, `readBridgeLock(port)` and
+  `queryBridgeStatus(port, token, timeoutMs = 1500)` (a `BRIDGE_STATUS` request over the bridge's
+  WebSocket with the lock's token; `null` on any failure) live in `server/bridge-client.js`, shared
+  with `autodom setup` ([app-folder](app-folder.md)). The helper imports them under its old names
+  (`lockPath`, `readLock`), so its behaviour is unchanged.
 - CLI: `node server/native-host.js --cli status|flush|restart|version`.
-- Installed per Chromium browser by `scripts/native-host-install.mjs` (host name `:34`), run from
-  `setup.sh` / `setup.ps1`; wrapper `native-host.sh` / `.bat` bakes in the node path.
+- Registered per Chromium browser by `server/native-host-install.js` (`HOST_NAME`, `installNativeHost`,
+  `uninstallNativeHost`); `scripts/native-host-install.mjs` is a thin command over it (same flags,
+  output, exit 2 when nothing was registered), run from `setup.sh` / `setup.ps1`. Wrapper
+  `native-host.sh` / `.bat` bakes in the node path (`stableNodePath({ env, execPath, platform })`:
+  the first `node` on PATH, skipping npm's script folders `node_modules/.bin` and `node-gyp-bin`,
+  else the running node, which is what an npm postinstall gets). The `.bat`
+  (`windowsWrapperText`) is `@chcp 65001 >nul`, `@echo off`, then the quoted node and
+  `native-host.js` with `%*`, CRLF, UTF-8 without a BOM, so a non-ASCII user name in the paths
+  survives cmd's code page; `parseWrapper(text, platform)` reads both it and the older form
+  without the `chcp` line. The module lives under `server/` so the product's updater keeps it
+  current.
+- Where it writes: `hostHome()` and `browserDirs()` read two env overrides, `AUTODOM_NATIVE_HOST_HOME`
+  and `AUTODOM_BROWSER_DIRS` (split on the path delimiter, macOS/Linux). Tests set both to temporary
+  folders. A defined `AUTODOM_BROWSER_DIRS` wins even when empty (no browsers); with only
+  `AUTODOM_NATIVE_HOST_HOME` set, `browserDirs()` is `[]`, so a redirected home never reaches real
+  browsers. With `AUTODOM_NATIVE_HOST_HOME` set on Windows the registry is not touched. With only
+  `AUTODOM_BROWSER_DIRS` set, `uninstallNativeHost({ env, rm })` removes only the manifests in
+  those folders: never the real `hostHome()`, and on Windows nothing (`rm` is injectable for
+  tests). The wrapper and each manifest are written to a temp file and renamed into place
+  (`writeFileAtomic`, retried on Windows by `renameWithRetrySync`), so a concurrent reader never
+  sees a truncated wrapper.
+- Repair rule: `readNativeHostRegistration()` parses the wrapper (null when absent or unparseable) and
+  `repairNativeHostIfMissing({serverDir})` registers only when that is null or the registered
+  `native-host.js` no longer exists; otherwise `"kept"`. It never throws. Installing claims the
+  helper (the npm postinstall and `autodom setup` call `installNativeHost` for `<app>/server`); an
+  ordinary start never takes it from a checkout that still exists.
 - Extension side: `NATIVE_HOST_NAME`, `sendNativeMessage`:
-  `extension/background/service-worker.js:14983-15015`; required permission `nativeMessaging`
+  `extension/background/service-worker.js:15094-15126`; required permission `nativeMessaging`
   (`extension/manifest.json:24`). Each reply sets the helper state behind the popup's status
   word: `unavailable` → "missing" ("Set up AutoDOM"), anything else → "ok". A refused connect
-  sends `ensure` (`_maybeEnsureBroker`, `:13839`; from the first refusal, at most every 30 s).
+  sends `ensure` (`_maybeEnsureBroker`, `:13943`; from the first refusal, at most every 30 s).
 
 ## Connected to
 
@@ -45,8 +80,15 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 
 ## If you change this
 
-- **Hits:** command names → SW caller (`ensure` on refusal) and popup Bridge check/Fix; install script and setup
-  scripts (host manifest paths per OS); `tests/native-host.test.mjs`.
+- **Hits:** command names → SW caller (`ensure` on refusal) and popup Bridge check/Fix; install module,
+  command and setup scripts (host manifest paths per OS); `tests/native-host.test.mjs`,
+  `tests/native-host-install.test.mjs`.
+- **Hits (imports):** a module `native-host.js` newly imports must join the copied-file lists of
+  `tests/native-host.test.mjs` and the process tests that copy `server/` file by file
+  (`test-self-restart*.cjs`, `test-server-self-update.cjs`, `test-legacy-upgrade.cjs`); it already
+  imports `bridge-reaper.js`, `app-home.js` and `bridge-client.js`. `bridge-client.js` is also
+  used by `server/setup/cli.js`: its `queryBridgeStatus` reply shape (`collectBridgeStatus`) is
+  what setup's wait reads.
 - **Does not hit:** MCP tool calls (never pass through it).
 - **Outside the tree:** per-browser `NativeMessagingHosts/com.autodom.bridge.json` manifests and the installed wrapper hold absolute paths to `server/native-host.js`; rerun `scripts/native-host-install.mjs` after moving it. See [effects](../../effects/CONTEXT.md).
 
@@ -56,7 +98,8 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 |---|---|
 | popup / Bridge check & Fix | calls |
 | setup scripts | install |
+| `autodom setup` / npm postinstall | install (claims the helper for `<app>/server`) |
 
 ## See
 
-- Source: `server/native-host.js:504`
+- Source: `server/native-host.js:484`, `server/native-host-install.js`, `server/bridge-client.js`

@@ -50,8 +50,17 @@ test("no helper asks for setup", () =>
     { word: "Set up AutoDOM", detail: L.SETUP_HINT, button: null },
   ));
 
-test("the setup hint names both setup scripts", () =>
-  assert.equal(L.SETUP_HINT, "Run setup.sh (setup.ps1 on Windows) in your AutoDOM folder, then reopen this popup."));
+test("the setup hint is the npm install line", () =>
+  assert.equal(L.SETUP_HINT, "Run: npm install -g autodom && autodom setup"));
+
+test("a given setupHint replaces the npm line in Set up AutoDOM", () => {
+  const unlinked = { linked: false, everLinked: false, unlinkedForMs: 60000, helper: "missing", browserState: null };
+  const hint = "Run ./setup.sh in your AutoDOM folder, then reopen this popup.";
+  assert.deepEqual(plain(s({ ...unlinked, setupHint: hint })), { word: "Set up AutoDOM", detail: hint, button: null });
+  assert.equal(s({ ...unlinked, setupHint: "" }).detail, L.SETUP_HINT);
+  assert.equal(s({ ...unlinked, setupHint: null }).detail, L.SETUP_HINT);
+  assert.equal(s({ setupHint: hint }).detail, ""); // only the setup state uses it
+});
 
 test("first start shows Ready while the bridge starts", () =>
   assert.deepEqual(plain(s({ linked: false, everLinked: false, unlinkedForMs: 2000, browserState: null })), {

@@ -3,7 +3,7 @@ type: object
 cluster: permissions
 universe: live
 status: verified
-verified: 2026-12-19 @ 7167b66
+verified: 2026-12-19 @ 2f1ae7b
 title: "ActionGate (Ask before act)"
 description: "Extension-side risk classes, per-site permissions, approval rules and in-page prompts"
 entity: ../../../extension/background/action-gate.js
@@ -33,13 +33,13 @@ the server to hold. All state is local `chrome.storage`; there is no server enfo
 - **Chat-agent path** `requestDecision`: admin policy → gate off → cross-host transition grant →
   approved-batch origin → per-origin category policy (`resolveDecision`, destructive always asks)
   → prompt in chat panel: `:522-598`, `:293-307`. Called from `executeAgentTool`,
-  `extension/background/service-worker.js:1601`.
+  `extension/background/service-worker.js:1697`.
 - **Bridge path** approval rules `{match, tier, policy, tools?}`, first match wins:
   `normalizeRules` / `matchApprovalRule`: `:705-751`. Applied by `_bridgePolicyCheck`,
-  `extension/background/service-worker.js:13424-13470`: admin policy → user takeover →
+  `extension/background/service-worker.js:13528-13574`: admin policy → user takeover →
   rule (`deny` → blocked, `ask` → `approvalRequired`).
 - Bridge agents cannot change rules: `approval_rules_set` / `takeover_set` are refused at
-  `extension/background/service-worker.js:13426-13428`.
+  `extension/background/service-worker.js:13530-13532`.
 
 ## Connected to
 
@@ -56,8 +56,8 @@ the server to hold. All state is local `chrome.storage`; there is no server enfo
 
 - **Hits:** new tool → add to `SAFE_READ` / `DEBUG_READ` / `DESTRUCTIVE` sets and to server
   `TOOL_TIERS`. Rule schema → `approval_rules` MCP tool, chat `/rules`, popup.
-  `approvalRequired` result shape → `server/index.js:5288-5298`. Batch handling →
-  `_batchStepPolicyCheck`, `extension/background/service-worker.js:13505`.
+  `approvalRequired` result shape → `server/index.js:5340-5350`. Batch handling →
+  `_batchStepPolicyCheck`, `extension/background/service-worker.js:13609`.
   Tests: `tests/action-gate.test.mjs`, `tests/approvals-audit.test.mjs`,
   `tests/sw-permission-gating.test.mjs`.
 - **Does not hit:** server domain lists or confirm mode; WebSocket auth.

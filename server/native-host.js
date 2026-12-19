@@ -36,6 +36,12 @@ import {
   parseEtime,
   portFromCommand,
 } from "./bridge-reaper.js";
+import { appDir, ownedInstall, readInstallRecord } from "./app-home.js";
+import {
+  bridgeLockPath as lockPath,
+  readBridgeLock as readLock,
+  queryBridgeStatus,
+} from "./bridge-client.js";
 
 const execFileAsync = promisify(execFile);
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -57,10 +63,6 @@ function log(msg) {
 }
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
-
-function lockPath(port) {
-  return join(tmpdir(), `autodom-bridge-${port}.json`);
-}
 
 function isAlive(pid) {
   if (!(pid > 0)) return false;
@@ -138,14 +140,6 @@ async function listBridges() {
     }));
 }
 
-async function readLock(port) {
-  try {
-    return JSON.parse(await fs.readFile(lockPath(port), "utf8"));
-  } catch {
-    return null;
-  }
-}
-
 // pid that owns the LISTEN socket on a port, or null.
 async function listenerPid(port) {
   try {
@@ -178,37 +172,6 @@ function isPortListening(port, timeoutMs = 800) {
     sock.setTimeout(timeoutMs, () => done(false));
     sock.once("connect", () => done(true));
     sock.once("error", () => done(false));
-  });
-}
-
-// Ask a primary for BRIDGE_STATUS using the token from its lock file.
-function queryBridgeStatus(port, token, timeoutMs = 1500) {
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      try {
-        ws.terminate();
-      } catch {}
-      resolve(value);
-    };
-    const ws = new WebSocket(
-      `ws://127.0.0.1:${port}/?token=${encodeURIComponent(token)}`,
-    );
-    const timer = setTimeout(() => finish(null), timeoutMs);
-    ws.on("open", () => {
-      ws.send(JSON.stringify({ type: "BRIDGE_STATUS", id: "native-host" }));
-    });
-    ws.on("message", (data) => {
-      try {
-        const msg = JSON.parse(data.toString("utf8"));
-        if (msg?.type === "BRIDGE_STATUS_RESPONSE") finish(msg.status || null);
-      } catch {}
-    });
-    ws.on("error", () => finish(null));
-    ws.on("close", () => finish(null));
   });
 }
 
@@ -428,6 +391,10 @@ async function flush(port, { upgrade = false } = {}) {
 async function startBridgeOnly(port) {
   const logFile = join(tmpdir(), `autodom-bridge-only-${port}.log`);
   const args = [INDEX_JS, "--bridge-only", "--port", String(port)];
+  // The bridge works in the parent of the server folder: Windows will not
+  // rename a folder that is a running process's current folder, and the
+  // updater renames server/.
+  const workDir = dirname(SERVER_DIR);
   if (IS_WIN) {
     // Chrome runs native hosts inside a kill-on-close job object, so a
     // plain detached child dies with us. WMI creates the process outside
@@ -436,7 +403,7 @@ async function startBridgeOnly(port) {
     const psCmd =
       `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create ` +
       `-Arguments @{ CommandLine = '${cmdLine.replace(/'/g, "''")}'; ` +
-      `CurrentDirectory = '${SERVER_DIR.replace(/'/g, "''")}' }; $r.ProcessId`;
+      `CurrentDirectory = '${workDir.replace(/'/g, "''")}' }; $r.ProcessId`;
     const { stdout } = await execFileAsync("powershell", [
       "-NoProfile",
       "-NonInteractive",
@@ -448,7 +415,7 @@ async function startBridgeOnly(port) {
   // stdout MUST NOT be inherited: it is Chrome's native-messaging pipe.
   const fd = openSync(logFile, "a");
   const child = spawn(process.execPath, args, {
-    cwd: SERVER_DIR,
+    cwd: workDir,
     detached: true,
     stdio: ["ignore", fd, fd],
     env: { ...process.env, AUTODOM_NATIVE_HOST_SPAWNED: "1" },
@@ -501,13 +468,26 @@ async function status() {
   return summarize(snap, decideReap(snap));
 }
 
+// Where this helper's server folder sits (app-home.js: owned / clone /
+// bundle), and the launcher version recorded in the AutoDOM folder's
+// install.json (null when there is none). Reads only; writes nothing.
+// Same rule as SERVER_INSTALL in index.js: ownedInstall (app-home.js).
+function installInfo() {
+  const { kind, root } = ownedInstall(SERVER_DIR);
+  let launcherVersion = null;
+  try {
+    launcherVersion = readInstallRecord(appDir()).launcherVersion;
+  } catch {}
+  return { install: { kind, root }, launcherVersion };
+}
+
 async function handle(req) {
   const cmd = req?.cmd;
   const port = Number.parseInt(req?.port, 10) || undefined;
   try {
     switch (cmd) {
       case "version":
-        return { ok: true, host: HOST_NAME, version: VERSION, node: process.version, serverDir: SERVER_DIR };
+        return { ok: true, host: HOST_NAME, version: VERSION, node: process.version, serverDir: SERVER_DIR, ...installInfo() };
       case "status":
         return { ok: true, version: VERSION, ...(await status()) };
       case "flush":

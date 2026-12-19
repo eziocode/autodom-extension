@@ -13,10 +13,12 @@ echo "[*] Building Chrome zip v${VERSION}..."
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR" "$ROOT/dist"
 
-# Mirror extension/ but exclude dev junk.
+# Mirror extension/ but exclude dev junk, and the marker the bridge writes into
+# an owned ~/AutoDOM/extension (it names one machine's install, never a release).
 rsync -a \
     --exclude '.DS_Store' \
     --exclude '*.swp' \
+    --exclude '/install-marker.json' \
     "$SRC/" "$OUT_DIR/"
 
 (cd "$OUT_DIR" && zip -qr "$ZIP_NAMED" .)
