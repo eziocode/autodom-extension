@@ -2,6 +2,7 @@
 // the install.json record, and the marker file the extension reads back. Pure helpers, Node
 // built-ins only, so the launcher, the bridge and the updater can all import it.
 import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, rmSync } from "node:fs";
+import { rename as renameAsync } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -9,6 +10,45 @@ import { randomBytes } from "node:crypto";
 export const MARKER_FILE = "install-marker.json";
 const RECORD_FILE = "install.json";
 const RECORD_FIELDS = ["launcherVersion", "source", "marker"];
+
+// On Windows a rename fails for a while when an antivirus scanner, the search indexer or an
+// editor holds a file in the folder open. These codes are retried there; anything else, and
+// every failure on other systems, is final.
+const RENAME_RETRY_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+/** Waits between the ten tries on Windows: 50 ms growing to 1 s, about 5 s in all. */
+export const RENAME_RETRY_DELAYS_MS = Object.freeze([50, 90, 162, 292, 525, 945, 1000, 1000, 1000]);
+
+const sleepAsync = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const retryable = (err, platform, attempt) =>
+  platform === "win32" && attempt < RENAME_RETRY_DELAYS_MS.length && RENAME_RETRY_CODES.has(err && err.code);
+
+/**
+ * rename(from, to), retried on win32 for EPERM, EACCES and EBUSY (RENAME_RETRY_DELAYS_MS);
+ * once elsewhere. `rename`, `platform` and `sleep` are injectable for tests.
+ */
+export async function renameWithRetry(from, to, { rename = renameAsync, platform = process.platform, sleep = sleepAsync } = {}) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await rename(from, to);
+    } catch (err) {
+      if (!retryable(err, platform, attempt)) throw err;
+      await sleep(RENAME_RETRY_DELAYS_MS[attempt]);
+    }
+  }
+}
+
+/** renameWithRetry for synchronous callers (the wait blocks the thread). */
+export function renameWithRetrySync(from, to, { rename = renameSync, platform = process.platform, sleep = sleepSync } = {}) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return rename(from, to);
+    } catch (err) {
+      if (!retryable(err, platform, attempt)) throw err;
+      sleep(RENAME_RETRY_DELAYS_MS[attempt]);
+    }
+  }
+}
 
 /** The product's folder: AUTODOM_APP_DIR (resolved) when set, else <home>/AutoDOM. */
 export function appDir(env = process.env, home = homedir()) {
@@ -57,7 +97,7 @@ export function writeInstallRecord(dir, patch) {
     mkdirSync(dir, { recursive: true });
     tmp = join(dir, `${RECORD_FILE}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
     writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n");
-    renameSync(tmp, join(dir, RECORD_FILE));
+    renameWithRetrySync(tmp, join(dir, RECORD_FILE));
     tmp = null;
   } catch {
     // best effort

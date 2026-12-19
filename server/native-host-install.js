@@ -26,12 +26,12 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import { renameWithRetrySync } from "./app-home.js";
 
 export const HOST_NAME = "com.autodom.bridge";
 const DEFAULT_EXTENSION_ID = "kpjdffgogiajnkajnjneiboaincnaokf";
@@ -91,13 +91,14 @@ export function browserDirs(env = process.env) {
 }
 
 // Write to a temporary file in the same folder, then rename into place, so a
-// concurrent reader sees the old file or the new one, never an empty one.
+// concurrent reader sees the old file or the new one, never an empty one. On
+// Windows the rename is retried while a scanner or a browser holds the file.
 function writeFileAtomic(path, data, mode) {
   const tmp = `${path}.${process.pid}.tmp`;
   try {
     writeFileSync(tmp, data);
     if (mode !== undefined) chmodSync(tmp, mode);
-    renameSync(tmp, path);
+    renameWithRetrySync(tmp, path);
   } catch (err) {
     rmSync(tmp, { force: true });
     throw err;

@@ -8,13 +8,15 @@
 // Node built-ins only (plus the package's own server/app-home.js): this runs before anything is
 // installed, and on the server path it must never write to stdout (the MCP channel).
 import { existsSync, readFileSync } from "node:fs";
-import { copyFile, lstat, mkdir, readdir, realpath, rename, rm, stat } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, realpath, rm, stat } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
-import { readInstallRecord, writeInstallRecord } from "../server/app-home.js";
+import { ensureInstallMarker, readInstallRecord, renameWithRetry, writeInstallRecord } from "../server/app-home.js";
 
 export { launcherTooOld } from "../server/app-home.js";
+
+const writeNote = (line) => process.stderr.write(`${line}\n`);
 
 /** What the command line asks for; anything unrecognised goes to the server untouched. */
 export function resolveCommand(argv) {
@@ -214,20 +216,33 @@ const HALVES = [
   { name: "extension", sentinel: "manifest.json" },
 ];
 
+const pad = (n) => String(n).padStart(2, "0");
+const stamp = (d) =>
+  `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+
+// A free <appDir>/<half>.partial-<YYYYMMDD-HHMMSS>[-<n>] name, beside the app's halves and outside
+// any staging folder, so nothing AutoDOM sweeps ever removes it.
+async function partialName(appDir, half) {
+  const base = join(appDir, `${half}.partial-${stamp(new Date())}`);
+  let candidate = base;
+  for (let n = 2; await exists(candidate); n++) candidate = `${base}-${n}`;
+  return candidate;
+}
+
 // Move a staged half into place. "created" when this call put it there; "present" when another
-// process got there first. A partial folder (no sentinel) is moved aside into the staging folder
-// first, so it is removed with it.
-async function placeHalf(staged, target, sentinel, stagingDir) {
-  try {
-    await rename(staged, target);
-    return "created";
-  } catch (err) {
+// process got there first. A folder already at the target without its sentinel (an incomplete
+// half: a user's edits, a crashed copy) is renamed aside to <half>.partial-<time>, never deleted.
+// The check comes first: Windows refuses to rename onto an existing folder with EPERM, which
+// renameWithRetry would retry for seconds.
+async function placeHalf(staged, target, { appDir, half, sentinel, log }) {
+  if (await exists(target)) {
     if (existsSync(join(target, sentinel))) return "present";
-    if (!(await exists(target))) throw err;
+    const aside = await partialName(appDir, half);
+    await renameWithRetry(target, aside);
+    log(`AutoDOM: moved an incomplete ${half} folder aside to ${aside}`);
   }
-  await rename(target, join(stagingDir, `partial-${randomBytes(4).toString("hex")}`));
   try {
-    await rename(staged, target);
+    await renameWithRetry(staged, target);
     return "created";
   } catch (err) {
     if (existsSync(join(target, sentinel))) return "present";
@@ -239,9 +254,11 @@ async function placeHalf(staged, target, sentinel, stagingDir) {
  * Make sure <appDir> holds a server and an extension, copying a missing half from the package.
  * A half is staged in <appDir>/.staging-<pid>-<random>/ and renamed into place, so a reader (or a
  * second launcher starting at the same moment) never sees a half-copied folder. install.json is
- * rewritten when the launcher version or the source differs from the record.
+ * rewritten when the launcher version or the source differs from the record. A newly placed
+ * extension gets the record's install marker (ensureInstallMarker), so the bridge can still tell
+ * it is the owned copy. `log` receives the one-line notes (default: stderr, never stdout).
  */
-export async function ensureAppInstalled({ packageRoot, appDir, launcherVersion }) {
+export async function ensureAppInstalled({ packageRoot, appDir, launcherVersion, log = writeNote }) {
   await sweepCrashedStaging(appDir);
   const result = {};
   const missing = [];
@@ -263,10 +280,23 @@ export async function ensureAppInstalled({ packageRoot, appDir, launcherVersion 
         } else {
           await copyTree(join(packageRoot, half.name), staged);
         }
-        result[half.name] = await placeHalf(staged, join(appDir, half.name), half.sentinel, stagingDir);
+        result[half.name] = await placeHalf(staged, join(appDir, half.name), {
+          appDir,
+          half: half.name,
+          sentinel: half.sentinel,
+          log,
+        });
       }
     } finally {
       await rm(stagingDir, { recursive: true, force: true });
+    }
+  }
+
+  if (result.extension === "created") {
+    try {
+      ensureInstallMarker(appDir); // best effort: it never throws, and this never stops a start
+    } catch {
+      // nothing to do
     }
   }
 

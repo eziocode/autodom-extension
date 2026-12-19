@@ -91,12 +91,48 @@ test("a missing half is created and the present half is left alone", async () =>
   // A partial half (the folder is there, its manifest is not) is replaced too.
   rmSync(join(appDir, "extension", "manifest.json"));
   writeFileSync(join(appDir, "extension", "stray.txt"), "x");
-  res = await ensureAppInstalled({ packageRoot, appDir, launcherVersion: "8.5.0" });
+  res = await ensureAppInstalled({ packageRoot, appDir, launcherVersion: "8.5.0", log: () => {} });
   assert.deepEqual(res, { server: "present", extension: "created" });
   assert.ok(existsSync(join(appDir, "extension", "manifest.json")));
   assert.equal(existsSync(join(appDir, "extension", "stray.txt")), false);
   assert.equal(readFileSync(join(appDir, "server", "index.js"), "utf8"), "// sentinel\n");
   assert.deepEqual(staging(appDir), []);
+});
+
+test("an incomplete half is moved aside, not deleted", async () => {
+  const packageRoot = fakePackage();
+  const appDir = join(tmp(), "AutoDOM");
+  mkdirSync(join(appDir, "extension"), { recursive: true });
+  writeFileSync(join(appDir, "extension", "note.txt"), "mine\n");
+  const lines = [];
+  const res = await ensureAppInstalled({ packageRoot, appDir, launcherVersion: "8.5.0", log: (l) => lines.push(l) });
+  assert.equal(res.extension, "created");
+  assert.ok(existsSync(join(appDir, "extension", "manifest.json")));
+  const aside = readdirSync(appDir).filter((n) => /^extension\.partial-\d{8}-\d{6}(-\d+)?$/.test(n));
+  assert.equal(aside.length, 1, readdirSync(appDir).join(", "));
+  assert.equal(readFileSync(join(appDir, aside[0], "note.txt"), "utf8"), "mine\n");
+  assert.deepEqual(lines, [`AutoDOM: moved an incomplete extension folder aside to ${join(appDir, aside[0])}`]);
+
+  // A second incomplete half (in the same second it gets a counter) never replaces the first.
+  rmSync(join(appDir, "extension", "manifest.json"));
+  await ensureAppInstalled({ packageRoot, appDir, launcherVersion: "8.5.0", log: () => {} });
+  assert.equal(readFileSync(join(appDir, aside[0], "note.txt"), "utf8"), "mine\n");
+  assert.ok(readdirSync(appDir).filter((n) => n.startsWith("extension.partial-")).length >= 2);
+  assert.deepEqual(staging(appDir), []);
+});
+
+test("a recreated extension half gets the record's marker", async () => {
+  const packageRoot = fakePackage();
+  const appDir = join(tmp(), "AutoDOM");
+  await ensureAppInstalled({ packageRoot, appDir, launcherVersion: "8.5.0" });
+  const marker = "0123456789abcdef0123456789abcdef";
+  writeFileSync(join(appDir, "install.json"), JSON.stringify({ launcherVersion: "8.5.0", source: "npm", marker }));
+  rmSync(join(appDir, "extension"), { recursive: true, force: true });
+  const res = await ensureAppInstalled({ packageRoot, appDir, launcherVersion: "8.5.0" });
+  assert.equal(res.extension, "created");
+  const file = JSON.parse(readFileSync(join(appDir, "extension", "install-marker.json"), "utf8"));
+  assert.equal(file.marker, marker);
+  assert.equal(record(appDir).marker, marker);
 });
 
 test("two runs at once leave one complete folder", async () => {

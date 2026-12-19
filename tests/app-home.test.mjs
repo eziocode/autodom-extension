@@ -4,9 +4,66 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appDir, installKind, readInstallRecord, writeInstallRecord, ensureInstallMarker, MARKER_FILE, launcherTooOld } from "../server/app-home.js";
+import {
+  appDir,
+  installKind,
+  readInstallRecord,
+  writeInstallRecord,
+  ensureInstallMarker,
+  MARKER_FILE,
+  launcherTooOld,
+  renameWithRetry,
+  renameWithRetrySync,
+  RENAME_RETRY_DELAYS_MS,
+} from "../server/app-home.js";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "autodom app-"));   // the space is deliberate
+
+// A rename that fails with the given codes, in order, then succeeds.
+function flakyRename(codes) {
+  const calls = [];
+  const fail = (from, to) => {
+    calls.push([from, to]);
+    const code = codes[calls.length - 1];
+    if (code) throw Object.assign(new Error(`${code}: rename`), { code });
+  };
+  return { calls, sync: fail, async: async (from, to) => fail(from, to) };
+}
+
+test("renameWithRetry retries EPERM, EACCES and EBUSY on Windows", async () => {
+  const r = flakyRename(["EPERM", "EPERM"]);
+  const slept = [];
+  await renameWithRetry("a", "b", { rename: r.async, platform: "win32", sleep: async (ms) => slept.push(ms) });
+  assert.equal(r.calls.length, 3);
+  assert.deepEqual(slept, RENAME_RETRY_DELAYS_MS.slice(0, 2));
+
+  const s = flakyRename(["EBUSY", "EACCES"]);
+  renameWithRetrySync("a", "b", { rename: s.sync, platform: "win32", sleep: () => {} });
+  assert.equal(s.calls.length, 3);
+});
+test("renameWithRetry rejects a non-retryable error at once, and renames once off Windows", async () => {
+  const r = flakyRename(["ENOENT"]);
+  await assert.rejects(
+    renameWithRetry("a", "b", { rename: r.async, platform: "win32", sleep: async () => {} }),
+    { code: "ENOENT" },
+  );
+  assert.equal(r.calls.length, 1);
+  const p = flakyRename(["EPERM"]);
+  await assert.rejects(renameWithRetry("a", "b", { rename: p.async, platform: "darwin", sleep: async () => {} }), { code: "EPERM" });
+  assert.equal(p.calls.length, 1);
+  const s = flakyRename(["ENOENT"]);
+  assert.throws(() => renameWithRetrySync("a", "b", { rename: s.sync, platform: "win32", sleep: () => {} }), { code: "ENOENT" });
+  assert.equal(s.calls.length, 1);
+});
+test("renameWithRetry gives up after about ten tries and five seconds", async () => {
+  assert.equal(RENAME_RETRY_DELAYS_MS.length, 9);
+  assert.equal(RENAME_RETRY_DELAYS_MS[0], 50);
+  const total = RENAME_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0);
+  assert.ok(total >= 4000 && total <= 6000, `total ${total} ms`);
+  const r = flakyRename(Array(20).fill("EPERM"));
+  await assert.rejects(renameWithRetry("a", "b", { rename: r.async, platform: "win32", sleep: async () => {} }), { code: "EPERM" });
+  assert.equal(r.calls.length, 10);
+});
 
 test("the folder is ~/AutoDOM unless AUTODOM_APP_DIR is set", () => {
   assert.equal(appDir({}, "/home/u"), join("/home/u", "AutoDOM"));
