@@ -35,6 +35,8 @@ import { renameWithRetrySync } from "../app-home.js";
 const DEFAULT_PORT = 9876;
 // A clone's or bundle's entry point; two folders up is its install root.
 const SERVER_FILE = /[\\/]server[\\/](index|cli|wrapper)\.js$/;
+// The same, anywhere in a file's raw text (a JSON-escaped backslash is two), or autodom-server.
+const OLD_TEXT = /server[\\/]+(index|cli|wrapper)\.js|autodom-server/i;
 const BACKUP_TAG = ".autodom-backup-";
 
 const isWin = (platform) => platform === "win32" || platform === "win";
@@ -341,7 +343,9 @@ function runsAutodom(command, args) {
  * or wrapper.js whose install root (two folders up) is not `appDir` (real paths compared), under a
  * name or path that says autodom; or `npx … autodom-server`. An entry running `autodom` (or
  * `cmd /c autodom`) is never old. `port` is the value after `--port`, else null. Missing files
- * are skipped; a file that cannot be read or parsed goes into `unreadable` with the reason.
+ * and files that cannot be read are skipped; a file that does not parse goes into `unreadable`
+ * with the reason only when its text names autodom and a server/index.js, cli.js, wrapper.js or
+ * autodom-server.
  */
 export function findOldEntries({
   locations,
@@ -357,11 +361,21 @@ export function findOldEntries({
   const unreadable = [];
   for (const { tool, file, format } of locations) {
     if (!exists(file)) continue;
+    let text;
+    try {
+      text = String(readFile(file, "utf8"));
+    } catch {
+      continue; // no text, so nothing says it holds AutoDOM
+    }
     let servers;
     try {
-      servers = readServers(format, String(readFile(file, "utf8")));
+      servers = readServers(format, text);
     } catch (err) {
-      unreadable.push({ tool, file, error: err && err.message ? err.message : String(err) });
+      // Reported only when the text itself looks like it holds an old AutoDOM entry: a VS Code
+      // mcp.json with comments and no AutoDOM in it is none of setup's business.
+      if (/autodom/i.test(text) && OLD_TEXT.test(text)) {
+        unreadable.push({ tool, file, error: err && err.message ? err.message : String(err) });
+      }
       continue;
     }
     for (const { name, scope, command, args: rawArgs } of servers) {

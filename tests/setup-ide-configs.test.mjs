@@ -133,10 +133,10 @@ test("Claude Code project scopes are searched", (t) => {
   assert.equal(entries[0].scope, "/p");
 });
 
-test("a broken file is reported, not touched", (t) => {
+test("a broken file with an old entry is reported, not touched", (t) => {
   const s = sandbox(t);
   const file = join(s.home, ".cursor", "mcp.json");
-  put(file, "{ // comment\n}");
+  put(file, '{ // comment\n  "mcpServers": { "autodom": { "command": "node", "args": ["/src/autodom-extension/server/index.js"] } }\n}');
   const before = readFileSync(file);
   const { entries, unreadable } = scan(s);
   assert.deepEqual(entries, []);
@@ -146,6 +146,24 @@ test("a broken file is reported, not touched", (t) => {
   assert.equal(typeof unreadable[0].error, "string");
   assert.deepEqual(readFileSync(file), before);
   assert.deepEqual(readdirSync(dirname(file)), ["mcp.json"]);
+});
+
+test("a broken file without an old entry is not reported", (t) => {
+  const s = sandbox(t);
+  const file = join(s.home, ".vscode", "mcp.json");
+  // JSONC with no AutoDOM in it.
+  put(file, '{ // my servers\n  "servers": { "git": { "command": "git-mcp" } }\n}');
+  assert.deepEqual(scan(s), { entries: [], unreadable: [] });
+  // JSONC whose AutoDOM entry already runs autodom.
+  put(file, '{ // my servers\n  "servers": { "autodom": { "command": "autodom" } }\n}');
+  assert.deepEqual(scan(s), { entries: [], unreadable: [] });
+  // A file that cannot be read at all gives no text to go on.
+  put(file, json({ servers: {} }));
+  const locations = configLocations({ platform: "darwin", home: s.home, env: s.env });
+  const denied = () => {
+    throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+  };
+  assert.deepEqual(findOldEntries({ locations, appDir: s.appDir, ...findIo, readFile: denied }), { entries: [], unreadable: [] });
 });
 
 test("rewrite keeps the port, other fields and other entries", (t) => {

@@ -96,8 +96,9 @@ function shortPath(path, home, platform) {
   return `~${p.sep}${rel}`;
 }
 
-// An empty answer, y or yes (any case) is yes; anything else is no.
-const isYes = (answer) => /^(y|yes)?$/i.test(String(answer ?? "").trim());
+// An empty answer, y or yes (any case) is yes; anything else is no. Not a string (null: the
+// prompt was closed by Ctrl-C or Ctrl-D) is no: an interrupt is not consent.
+const isYes = (answer) => typeof answer === "string" && /^(y|yes)?$/i.test(answer.trim());
 
 const errorText = (err) => (err && err.message ? err.message : String(err));
 
@@ -149,7 +150,8 @@ function browsersOf(status) {
  * @param {string[]} o.argv
  * @param {object} o.env
  * @param {string} o.platform
- * @param {{ log(line: string): void, ask(question: string): Promise<string>, isTTY: boolean }} o.io
+ * @param {{ log(line: string): void, ask(question: string): Promise<string | null>, isTTY: boolean }} o.io
+ *   ask resolves null when the prompt closes without an answer (Ctrl-C, Ctrl-D)
  * @param {(cmd: string, args: string[], options?: { input?: string | Buffer, detached?: boolean, verbatim?: boolean }) => Promise<boolean>} o.run
  *   true when the command exited 0 (detached: when it started); input (a string or a Buffer) is
  *   written to its stdin; verbatim: pass the arguments to a Windows program unescaped
@@ -239,9 +241,12 @@ export async function runSetup({
         for (const line of ideSnippet(tool, loc ? loc.format : null, platform, port)) log(`      ${line}`);
         restart = true;
       };
+      // A closed prompt (null) stops the questions: this entry and every later one stay as they are.
+      let closed = false;
       for (const entry of found.entries) {
-        const answer = await io.ask(`  Use autodom in ${entry.tool} (${show(entry.file)})? [Y/n] `);
-        if (!isYes(answer)) {
+        const answer = closed ? null : await io.ask(`  Use autodom in ${entry.tool} (${show(entry.file)})? [Y/n] `);
+        if (answer === null || answer === undefined) closed = true;
+        if (closed || !isYes(answer)) {
           log(`  - ${entry.tool} left as it is`);
           continue;
         }
@@ -462,7 +467,7 @@ function terminalIo() {
           resolve(answer);
         });
         rl.once("close", () => {
-          if (!answered) resolve("");
+          if (!answered) resolve(null); // Ctrl-C or Ctrl-D: no answer
         });
       }),
   };

@@ -470,6 +470,17 @@ test("old IDE entries are offered one by one", opts, async (t) => {
   assert.ok(lines.some((l) => l.startsWith("  ✓ Claude Desktop now uses autodom (backup: ")));
 });
 
+test("a closed prompt (Ctrl-C, Ctrl-D) rewrites nothing and asks no more", opts, async (t) => {
+  const sb = sandbox(t);
+  const ide = fakeIde({ entries: [oldEntry(sb, "Claude Desktop", "Library/Application Support/Claude/claude_desktop_config.json"), oldEntry(sb, "Cursor", ".cursor/mcp.json")] });
+  const { code, lines, calls } = await setup(sb, { argv: NO_WAIT, ide, answers: [null, "y"] });
+  assert.equal(code, 0);
+  assert.deepEqual(ide.calls.rewrite, []);
+  assert.equal(calls.ask.length, 1);
+  assertInOrder(lines, ["  - Claude Desktop left as it is", "  - Cursor left as it is", "  1. Turn on Developer mode (top right)"]);
+  assert.ok(!lines.some((l) => l.includes("Restart those tools")), lines.join("\n"));
+});
+
 test("without a terminal nothing is rewritten", opts, async (t) => {
   const sb = sandbox(t);
   const ide = fakeIde({
@@ -624,4 +635,23 @@ test("a fresh install keeps the old step 2", opts, async (t) => {
   ]);
   assert.ok(!lines.includes(MOVE_STEP_2) && !lines.includes(COMPANY), lines.join("\n"));
   assert.ok(!lines.some((l) => l.includes("Found AutoDOM")), lines.join("\n"));
+});
+
+test("a fresh install prints exactly today's lines", opts, async (t) => {
+  const sb = sandbox(t, { registered: true });
+  const { code, lines, calls } = await setup(sb, { argv: NO_WAIT, ide: fakeIde({ entries: [], unreadable: [] }) });
+  assert.equal(code, 0);
+  assert.deepEqual(calls.retire, []);
+  assert.deepEqual(lines, [
+    "AutoDOM setup",
+    "  ✓ Installed to ~/AutoDOM",
+    "  ✓ Helper registered for 2 browsers",
+    "  ✓ Folder opened, path copied",
+    `  Open this page in your browser: ${PAGE}`,
+    "",
+    "  1. Turn on Developer mode (top right)",
+    OLD_STEP_2,
+    `     (or press Load unpacked and paste: ${sb.ext})`,
+    "",
+  ]);
 });

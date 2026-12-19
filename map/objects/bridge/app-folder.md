@@ -114,7 +114,8 @@ can share one definition of "where" and "what kind".
   changed: that line ends `. Run "autodom setup" in a terminal to update them, or change each to
   the command autodom.`, then `    <tool> (<file>)` per entry. On a TTY it ends `:`, then per entry
   `  Use autodom in <tool> (<file>)? [Y/n] ` (empty, `y`, `yes` in any case is yes, anything else
-  no): yes is one `rewriteEntry(entry, { platform })` and `  ✓ <tool> now uses autodom (backup:
+  no; a prompt closed by Ctrl-C or Ctrl-D answers `null`, which is no for that entry and every
+  later one, asked no more, and setup carries on): yes is one `rewriteEntry(entry, { platform })` and `  ✓ <tool> now uses autodom (backup:
   <path>)`, or when it throws `  ! Could not update <tool> (<file>): <message>. Add this yourself:`
   and the snippet, then the next entry; no is `  - <tool> left as it is`. Each unreadable file:
   `  ! Could not read <file>: <error>. Add this yourself:` and the snippet. Snippet (six-space
@@ -207,9 +208,11 @@ The move from a clone to the npm install: entries `setup.sh` wrote still start
   `server/wrapper.js` (either slash; `SERVER_FILE`), its root two folders up is not `appDir` (real paths, the nearest existing parent for a missing
   one; case-folded on Windows), and the name or that path matches `/autodom/i`; or `npx` with an
   `autodom-server[@…]` argument. `autodom` / `cmd /c autodom` is never old. `port` follows
-  `--port` (or `--port=`), else null. A file that fails to read or parse (JSON with comments,
-  a TOML `command`/`args` it cannot read, a broken store attribute) is `unreadable` and gets the
-  snippet instead; missing files are skipped. Writes nothing.
+  `--port` (or `--port=`), else null. A file that fails to parse (JSON with comments, a TOML
+  `command`/`args` it cannot read, a broken store attribute) is `unreadable` and gets the snippet
+  instead, but only when its raw text matches `/autodom/i` and `OLD_TEXT` (`server[\\/]+(index|cli|wrapper)\.js`
+  or `autodom-server`), so a commented VS Code `mcp.json` without an old entry is never reported;
+  missing files and files that cannot be read (no text, e.g. `EACCES`) are skipped. Writes nothing.
 - `rewriteEntry(entry, { platform, readFile, writeFile, copyFile, realpath, now, rename, remove,
   stat })` → `{ backup }`. Re-reads the real path of `entry.file`, throws when the entry is gone
   or its command/args changed, and sets command/args to `autodom` (`cmd` `/c autodom` on win),
