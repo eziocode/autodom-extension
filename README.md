@@ -133,6 +133,14 @@ Options: `--no-auto-update` (`-NoAutoUpdate` on PowerShell) skips the update
 channel; `--name autodom-edge --port 9877` registers a second instance for a
 second browser profile.
 
+Already running from a clone? AutoDOM now installs with npm and updates itself:
+`npm install -g autodom && autodom setup`. In a terminal, setup asks `[Y/n]` for each old IDE
+entry it finds, keeps a backup named `<file>.autodom-backup-<YYYYMMDD-HHMMSS>` before each
+rewrite, and asks the old bridge to stop once nothing is using it. Without a terminal it
+changes nothing and lists the entries. Your clone is left as it is. Details are in
+[INSTALL.md](INSTALL.md). The popup's **Config** tab shows snippets for Claude Code, Claude
+Desktop, Codex, Cursor, VS Code, JetBrains (Copilot and AI Assistant), Gemini CLI and Windsurf.
+
 ### Status words
 
 The extension links to the bridge by itself; there is nothing to click. The popup

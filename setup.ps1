@@ -409,3 +409,7 @@ Write-Host "  Then restart your IDE so it picks up the new MCP config." -Foregro
 Write-Host "  The extension links by itself: the browser popup shows Ready." -ForegroundColor White
 Write-Host "  Troubleshooting: see INSTALL.md or README.md"
 Write-Host ""
+Write-Host "  AutoDOM now installs with npm and updates itself:" -ForegroundColor White
+Write-Host "      npm install -g autodom && autodom setup" -ForegroundColor Cyan
+Write-Host "  It asks before changing your IDE settings and keeps a backup. Your clone is left as it is."
+Write-Host ""

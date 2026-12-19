@@ -31,6 +31,20 @@ All notable changes to AutoDOM are documented in this file.
   `server/package-lock.json`, so an install gets the tree the release was tested with;
   the builder refuses a tree with uncommitted changes unless given `--allow-dirty`.
 
+- **Moving from a clone to the npm install.** The popup shows a banner, **AutoDOM now
+  installs with npm and updates itself.**, while the browser uses AutoDOM from a downloaded
+  folder, and the **Config** tab has a **Move to the npm install** section and copyable
+  snippets for Claude Code, Claude Desktop, Codex, Cursor, VS Code, JetBrains (Copilot and
+  AI Assistant), Gemini CLI and Windsurf. In a terminal, `autodom setup` asks `[Y/n]` for
+  each old IDE entry it finds and rewrites it to the command `autodom`, first keeping a
+  backup named `<file>.autodom-backup-<YYYYMMDD-HHMMSS>`; an interrupted prompt (Ctrl-C or
+  Ctrl-D) changes nothing, and without a terminal setup changes nothing and lists the
+  entries. An old bridge is asked to stop once nothing is using it; if it cannot be asked,
+  setup prints how to stop it. Step 2 now says to remove the AutoDOM loaded from the old
+  folder, then drag the highlighted `extension` folder onto the page; an AutoDOM installed
+  by your company stays as it is. The old `setup.sh` and `setup.ps1` end with a notice
+  pointing at `npm install -g autodom && autodom setup`.
+
 ### Changed
 - **The popup shows one status word and a browser switch instead of a Connect
   button.** The status word is `Ready`, `In use`, `Standby`, `Set up AutoDOM` or

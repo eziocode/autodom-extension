@@ -129,6 +129,12 @@ the bridge's marker, and when they differ the updater changes the server only. U
 that copy by hand (`git pull` and Reload on the extensions page,
 or load `~/AutoDOM/extension` instead).
 
+To move a clone install to the npm install, run `npm install -g autodom && autodom setup`.
+Setup offers to rewrite old IDE entries (with a backup first) and asks the old bridge to stop
+once nothing is using it; its step 2 tells you to remove the AutoDOM you loaded from the old
+folder, then drag the highlighted `extension` folder onto the page. An AutoDOM installed by
+your company stays as it is. See [INSTALL.md](INSTALL.md).
+
 npm is for the first install only. After `npm install -g autodom` has copied
 `server/` and `extension/` into `~/AutoDOM`, the bridge keeps that folder
 current through the verified share bundle above, both halves together. The

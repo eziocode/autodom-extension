@@ -85,11 +85,26 @@ installs are not supported yet: the first start fails with a clear error.
 Then restart your IDE and open the AutoDOM popup: it should say **Ready** (see
 [Status words](#status-words)).
 
-> **Already installed from a clone?** Either keep using the clone (run `./setup.sh`, or
-> `setup.ps1` on Windows, there as before) or switch fully: remove the old extension from your
-> browser, add the one `autodom setup` opens, and change your IDE entries to the command
-> `autodom`. Do not mix the two: with both registered, which folder serves the browser depends
-> on which one started first.
+> **Already installed from a clone?** You can keep using the clone (run `./setup.sh`, or
+> `setup.ps1` on Windows, there as before), or let `autodom setup` do the move. Do not mix the
+> two: with both registered, which folder serves the browser depends on which one started first.
+> What `autodom setup` does for a clone install:
+>
+> - **Old IDE entries.** In a terminal it asks `[Y/n]` for each old entry it finds and rewrites
+>   the ones you accept to the command `autodom`. Before each rewrite it keeps a backup named
+>   `<file>.autodom-backup-<YYYYMMDD-HHMMSS>` next to the file. Press Ctrl-C or Ctrl-D at a
+>   prompt and nothing is changed. Without a terminal it changes nothing and lists the entries
+>   it found, so you can change them yourself.
+> - **The old bridge.** An old bridge is asked to stop once nothing is using it. If it cannot be
+>   asked, setup prints how to stop it.
+> - **The extension.** Step 2 tells you to remove the AutoDOM you loaded from the old folder,
+>   then drag the highlighted `extension` folder onto the page. An AutoDOM installed by your
+>   company stays as it is.
+>
+> Your clone is left as it is. The popup offers the same move: a banner reading **AutoDOM now
+> installs with npm and updates itself.** and a **Move to the npm install** section in the
+> **Config** tab. That tab also shows a snippet to copy for Claude Code, Claude Desktop, Codex,
+> Cursor, VS Code, JetBrains (Copilot and AI Assistant), Gemini CLI and Windsurf.
 
 ### Where it lives
 
