@@ -106,11 +106,13 @@ can share one definition of "where" and "what kind".
   `collectBridgeStatus().browsers` from [active-browser](active-browser.md)). When the broker was
   just spawned or that first status is null, and an earlier extension may exist, the baseline
   keeps adding every id it sees, polling every 1000 ms for 35 s (an installed extension reconnects
-  within its 30 s alarm), printing nothing. "May exist": `readNativeHostRegistration({ env })` was
-  non-null before this run registered the helper, or the bridge's state file for the port
+  within its 30 s alarm), printing nothing. "May exist": the bridge's state file for the port
   (`<AUTODOM_HOME>/active-browser.json` for 9876, else `active-browser-<port>.json`, read with
-  `loadState`) names a chosen or last-active browser. On a fresh machine there is no settle and
-  any new id ends the wait. Then it polls every 1000 ms for 110 s; the first `instanceId` not in
+  `loadState`; skipped when the data folder cannot be found) names a chosen or last-active
+  browser, or `readNativeHostRegistration({ env })`, read before this run registers the helper,
+  names a `serverDir` other than `<app>/server` (real paths compared: a clone or share bundle set
+  up by `setup.sh`). The registration npm's postinstall writes for `<app>/server` does not count,
+  so right after `npm install -g autodom` there is no settle and any new id ends the wait. Then it polls every 1000 ms for 110 s; the first `instanceId` not in
   the baseline prints `✓ Linked: <its label>. You're done.` and exits 0. Ids, not labels: a removed
   and re-added extension gets a new id (it keeps the id in `chrome.storage.local`, which uninstall
   clears) under the same label. The placeholder id `legacy` (the bridge renames it to the real id

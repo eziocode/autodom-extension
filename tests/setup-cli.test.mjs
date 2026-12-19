@@ -16,7 +16,8 @@ import { runSetup } from "../server/setup/cli.js";
 const opts = { skip: process.platform === "win32" };
 const PAGE = "chrome://extensions";
 
-// registered: a helper registration exists before setup runs (an earlier install).
+// registered: a helper registration exists before setup runs. true: for <app>/server, as the npm
+// postinstall writes it; "clone": for another server folder, as setup.sh in a clone writes it.
 // state: { file, data } written into the data folder (AUTODOM_HOME), as the bridge saves it.
 function sandbox(t, { installed = true, browserDirs = 2, apps = [], registered = false, state = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), "autodom-setup-"));
@@ -40,7 +41,14 @@ function sandbox(t, { installed = true, browserDirs = 2, apps = [], registered =
     AUTODOM_NATIVE_HOST_HOME: join(root, "host"),
     AUTODOM_BROWSER_DIRS: dirs.join(delimiter),
   };
-  if (registered) installNativeHost({ serverDir: join(app, "server"), env });
+  if (registered === "clone") {
+    const clone = join(root, "clone", "server");
+    mkdirSync(clone, { recursive: true });
+    writeFileSync(join(clone, "native-host.js"), "// stand-in clone\n");
+    installNativeHost({ serverDir: clone, env });
+  } else if (registered) {
+    installNativeHost({ serverDir: join(app, "server"), env });
+  }
   if (state) {
     mkdirSync(env.AUTODOM_HOME, { recursive: true });
     writeFileSync(join(env.AUTODOM_HOME, state.file), JSON.stringify(state.data));
@@ -156,12 +164,13 @@ test("a browser that was already linked does not end the wait", opts, async (t) 
 
 // The bridge was just started, so the first status is empty: an extension that was already
 // installed reconnects within its 30 s alarm and must not count as the new one. "Already
-// installed" is known from an earlier helper registration or the bridge's saved browser state.
+// installed" is known from the bridge's saved browser state, or a helper registration for another
+// server folder (a clone); the registration npm's postinstall wrote for this app does not count.
 for (const [name, earlier] of [
-  ["an earlier registration", { registered: true }],
   ["a saved browser state", { state: { file: "active-browser-19921.json", data: { instanceId: null, lastActive: "old" } } }],
+  ["an earlier clone registration makes setup wait for old extensions", { registered: "clone" }],
 ]) {
-  test(`an extension that was already installed does not end the wait after a cold start (${name})`, opts, async (t) => {
+  test(`an extension that was already installed does not end the wait after a cold start: ${name}`, opts, async (t) => {
     const sb = sandbox(t, { apps: ["Google Chrome"], ...earlier });
     const old = { instanceId: "old", label: "Chrome" };
     const { code, lines } = await setup(sb, {
@@ -178,9 +187,11 @@ for (const [name, earlier] of [
 }
 
 test("a fresh machine does not wait 35 seconds", opts, async (t) => {
-  // No earlier registration; a state file for another port does not count.
+  // Right after `npm install -g autodom`: the postinstall registered the helper for this app's
+  // server, and that does not count. A state file for another port does not count either.
   const sb = sandbox(t, {
     apps: ["Google Chrome"],
+    registered: true,
     state: { file: "active-browser.json", data: { instanceId: "x", lastActive: "x" } },
   });
   const { code, lines, clock } = await setup(sb, {
@@ -302,11 +313,15 @@ test("no link in time", opts, async (t) => {
   assert.ok(!lines.some((l) => l.includes("Linked:") || l.includes("could not start")));
   assert.equal(clock, 110000);
 
-  // The first run registered the helper, so this one has an earlier install: an unanswered first
-  // status settles for 35 s first, and the 110 s start after that.
-  const late = await setup(sb, { statuses: [null, []] });
+  // With an earlier clone registration, an unanswered first status settles for 35 s first, and
+  // the 110 s start after that. Without one, there is no settle.
+  const cloned = sandbox(t, { apps: ["Google Chrome"], registered: "clone" });
+  const late = await setup(cloned, { statuses: [null, []] });
   assert.equal(late.code, 2);
   assert.equal(late.clock, 35000 + 110000);
+  const fresh = await setup(sandbox(t, { apps: ["Google Chrome"], registered: true }), { statuses: [null, []] });
+  assert.equal(fresh.code, 2);
+  assert.equal(fresh.clock, 110000);
 });
 
 test("not installed", opts, async (t) => {

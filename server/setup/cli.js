@@ -12,7 +12,7 @@
 import { spawn } from "node:child_process";
 import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join, posix, win32 } from "node:path";
+import { delimiter, join, posix, resolve, win32 } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
@@ -43,10 +43,34 @@ const SETTLE_MS = 35000;
 const PLACEHOLDER_ID = "legacy";
 
 // The bridge's saved browser state for `port` (browser-registry.js), one file per port as
-// server/index.js names it.
+// server/index.js names it. Nothing saved when the data folder cannot be found (no home folder).
 function savedBrowserState(env, port) {
   const file = port === DEFAULT_PORT ? "active-browser.json" : `active-browser-${port}.json`;
-  return loadState(join(autodomHome(env), file));
+  try {
+    return loadState(join(autodomHome(env), file));
+  } catch {
+    return { chosen: null, lastActive: null };
+  }
+}
+
+function realOrResolved(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+// True when the helper was registered for a server folder other than this app's own (a clone or
+// share bundle set up by setup.sh). The registration npm's postinstall writes names <app>/server
+// and says nothing about an extension.
+function registeredElsewhere(env, app) {
+  try {
+    const reg = readNativeHostRegistration({ env });
+    return reg !== null && realOrResolved(reg.serverDir) !== realOrResolved(join(app, "server"));
+  } catch {
+    return false;
+  }
 }
 
 function parseArgs(argv) {
@@ -92,8 +116,9 @@ function browsersOf(status) {
  * @param {object} o.env
  * @param {string} o.platform
  * @param {{ log(line: string): void, ask(question: string): Promise<string>, isTTY: boolean }} o.io
- * @param {(cmd: string, args: string[], options?: { input?: string, detached?: boolean }) => Promise<boolean>} o.run
- *   true when the command exited 0 (detached: when it started)
+ * @param {(cmd: string, args: string[], options?: { input?: string | Buffer, detached?: boolean }) => Promise<boolean>} o.run
+ *   true when the command exited 0 (detached: when it started); input (a string or a Buffer) is
+ *   written to its stdin
  * @param {(ms: number) => Promise<void>} o.sleep
  * @param {(port: number) => Promise<{ ok: boolean, spawned: boolean } | void>} o.ensureBridge
  *   ensureBroker's result: spawned starts the baseline settle, ok:false adds a checklist line
@@ -132,13 +157,9 @@ export async function runSetup({
   ensureInstallMarker(app);
   log(`  ✓ Installed to ${show(app)}`);
 
-  // A registration made before this run means an AutoDOM extension may already be installed.
-  let registeredBefore = false;
-  try {
-    registeredBefore = readNativeHostRegistration({ env }) !== null;
-  } catch {
-    // unreadable: treated as none
-  }
+  // Read before this run claims the helper: a registration for another server folder means an
+  // AutoDOM extension may already be installed.
+  const registeredBefore = registeredElsewhere(env, app);
   // Installing claims the helper, even from another checkout that registered it.
   try {
     const n = installNativeHost({ serverDir: join(app, "server"), env }).registered.length;
@@ -242,8 +263,8 @@ export async function runSetup({
 
 // ─── The real effects ────────────────────────────────────────
 
-// Run without a shell. Resolves true on exit 0; with detached, true once the process started
-// (it is left running). Never rejects.
+// Run without a shell. input (a string or a Buffer) goes to its stdin. Resolves true on exit 0;
+// with detached, true once the process started (it is left running). Never rejects.
 function runCommand(cmd, args, { input, detached = false } = {}) {
   return new Promise((resolve) => {
     let child;
