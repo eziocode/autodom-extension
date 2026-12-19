@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-19 @ 7167b66
+verified: 2026-12-19 @ aaaa0bb
 title: "Bridge lockfile"
 description: "tmpdir/autodom-bridge-<port>.json: owner pid, ports, serverPath, auth token (0600)"
 entity: ../../../server/index.js
@@ -22,7 +22,8 @@ only the same OS user can read the token. Written to a temp file and renamed, be
 ## Shape
 
 - Path: `lockFilePath`, `server/index.js:1459`; same path in `brokerLockPath`,
-  `server/broker-spawn.js:22`, and native host `lockPath`, `server/native-host.js:61`.
+  `server/broker-spawn.js:22`, and `bridgeLockPath`, `server/bridge-client.js:10` (read by
+  `readBridgeLock`, `:15`, for the native host and `autodom setup`).
 - Fields `pid`, `port`, `httpPort?`, `mcpHttpPort?`, `serverPath`, `startedAt`, `token`:
   `writeLockFile`, `server/index.js:1671-1705`; `readLockFile`, `:1659`.
 - Removed only by its owner (`pid` + `serverPath` match): `:1706-1721`.
@@ -36,12 +37,13 @@ only the same OS user can read the token. Written to a temp file and renamed, be
 - **owns:** distribution of `AUTH_TOKEN` to local peers.
 - **owned-by:** the primary / broker ([bridge-roles](bridge-roles.md)).
 - **joins:** [ws-auth](../permissions/ws-auth.md) (the token it carries);
-  [reaper](reaper.md) (stale locks); [native-host](native-host.md) (reads it to query status).
+  [reaper](reaper.md) (stale locks); [native-host](native-host.md) and `autodom setup`
+  ([app-folder](app-folder.md)) read it through `server/bridge-client.js` to query status.
 - **looks-like-but-is-not:** the `.spawn` lock (serializes broker start, holds no token).
 
 ## If you change this
 
-- **Hits:** file name or fields → `broker-spawn.js`, `native-host.js`, proxy token lookup
+- **Hits:** file name or fields → `broker-spawn.js`, `bridge-client.js` (native host, setup), proxy token lookup
   (`server/index.js:2897-2913`), stale-lock cleanup (`decideReap`, `server/index.js:4631`); mode 0600 is a security property
   (`SECURITY.md`).
 - **Does not hit:** extension (it never reads the lockfile; it probes ports 9876–9880).

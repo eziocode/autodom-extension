@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-19 @ 70f93e1
+verified: 2026-12-19 @ aaaa0bb
 title: "Native messaging host"
 description: "com.autodom.bridge helper: lets the extension inspect, reap and (re)start the local bridge without a terminal"
 entity: ../../../server/native-host.js
@@ -23,12 +23,17 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 ## Shape
 
 - Requests `{cmd: "version" | "status" | "flush" | "ensure" | "restart", port?, upgrade?}`:
-  `handle`, `server/native-host.js:504-530` (header at `:16` omits `ensure`). `version` also
+  `handle`, `server/native-host.js:489-518` (header at `:16` omits `ensure`). `version` also
   answers `install: { kind, root }` and `launcherVersion` (`installInfo`: the `installKind` of its
   own folder against the real path of `appDir()`, and `install.json`'s `launcherVersion` or null;
   reads only), see [app-folder](app-folder.md).
-- `scan` (`:215`), `flush` (`:381`, uses `decideReap`), `startBridgeOnly` (`:428`),
-  `restart` (`:460`), `ensure` (`:492`); framing 4-byte LE length + JSON (`:537`, `:546`).
+- `scan` (`:178`), `flush` (`:344`, uses `decideReap`), `startBridgeOnly` (`:391`),
+  `restart` (`:423`), `ensure` (`:455`); framing 4-byte LE length + JSON (`:522`, `:531`).
+- Reaching a bridge: the lock file path, `readBridgeLock(port)` and
+  `queryBridgeStatus(port, token, timeoutMs = 1500)` (a `BRIDGE_STATUS` request over the bridge's
+  WebSocket with the lock's token; `null` on any failure) live in `server/bridge-client.js`, shared
+  with `autodom setup` ([app-folder](app-folder.md)). The helper imports them under its old names
+  (`lockPath`, `readLock`), so its behaviour is unchanged.
 - CLI: `node server/native-host.js --cli status|flush|restart|version`.
 - Registered per Chromium browser by `server/native-host-install.js` (`HOST_NAME`, `installNativeHost`,
   `uninstallNativeHost`); `scripts/native-host-install.mjs` is a thin command over it (same flags,
@@ -45,7 +50,8 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 - Repair rule: `readNativeHostRegistration()` parses the wrapper (null when absent or unparseable) and
   `repairNativeHostIfMissing({serverDir})` registers only when that is null or the registered
   `native-host.js` no longer exists; otherwise `"kept"`. It never throws. Installing claims the
-  helper; an ordinary start never takes it from a checkout that still exists.
+  helper (the npm postinstall and `autodom setup` call `installNativeHost` for `<app>/server`); an
+  ordinary start never takes it from a checkout that still exists.
 - Extension side: `NATIVE_HOST_NAME`, `sendNativeMessage`:
   `extension/background/service-worker.js:14983-15015`; required permission `nativeMessaging`
   (`extension/manifest.json:24`). Each reply sets the helper state behind the popup's status
@@ -65,6 +71,12 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 - **Hits:** command names → SW caller (`ensure` on refusal) and popup Bridge check/Fix; install module,
   command and setup scripts (host manifest paths per OS); `tests/native-host.test.mjs`,
   `tests/native-host-install.test.mjs`.
+- **Hits (imports):** a module `native-host.js` newly imports must join the copied-file lists of
+  `tests/native-host.test.mjs` and the process tests that copy `server/` file by file
+  (`test-self-restart*.cjs`, `test-server-self-update.cjs`, `test-legacy-upgrade.cjs`); it already
+  imports `bridge-reaper.js`, `app-home.js` and `bridge-client.js`. `bridge-client.js` is also
+  used by `server/setup/cli.js`: its `queryBridgeStatus` reply shape (`collectBridgeStatus`) is
+  what setup's wait reads.
 - **Does not hit:** MCP tool calls (never pass through it).
 - **Outside the tree:** per-browser `NativeMessagingHosts/com.autodom.bridge.json` manifests and the installed wrapper hold absolute paths to `server/native-host.js`; rerun `scripts/native-host-install.mjs` after moving it. See [effects](../../effects/CONTEXT.md).
 
@@ -74,7 +86,8 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 |---|---|
 | popup / Bridge check & Fix | calls |
 | setup scripts | install |
+| `autodom setup` / npm postinstall | install (claims the helper for `<app>/server`) |
 
 ## See
 
-- Source: `server/native-host.js:504`, `server/native-host-install.js`
+- Source: `server/native-host.js:489`, `server/native-host-install.js`, `server/bridge-client.js`

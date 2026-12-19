@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-19 @ 7167b66
+verified: 2026-12-19 @ aaaa0bb
 title: "Process reaper"
 description: "Pure kill/nudge/keep policy over every bridge process; never kills one whose parent is alive"
 entity: ../../../server/bridge-reaper.js
@@ -29,7 +29,7 @@ can be unit-tested; the native host gathers the snapshot and applies it.
 - `decideReap(...)`: `server/bridge-reaper.js:64`; helpers `portFromCommand` (`:29`),
   `parseEtime` (`:35`).
 - Legacy (pre-5.4.0) restart decision: `decideLegacyRestart`, `:186`.
-- Applied by native host `flush`: `server/native-host.js:381-426` (nudge, re-decide, kill).
+- Applied by native host `flush`: `server/native-host.js:344-389` (nudge, re-decide, kill).
 - Also used in the server for stale-lock cleanup only: `server/index.js:4631`.
 
 ## Connected to

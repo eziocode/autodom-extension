@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-19 @ 70f93e1
+verified: 2026-12-19 @ aaaa0bb
 title: "AutoDOM folder"
 description: "~/AutoDOM: the folder the product owns (server, extension, install.json) and the helpers that read it"
 entity: ../../../server/app-home.js
@@ -72,7 +72,39 @@ can share one definition of "where" and "what kind".
   forwarded, SIGHUP ignored, the child's exit code is the launcher's (the `server/cli.js`
   pattern). Nothing goes to stdout (the MCP channel); notes are one stderr line each.
 - `setup`: bootstrap, then `node <app>/server/setup/cli.js …`; one stderr line and exit 1 when
-  that file is missing.
+  that file is missing. What that command does is below.
+
+## `autodom setup` (guided install)
+
+`server/setup/cli.js` (`runSetup`, every outside effect a parameter: `io`, `run`, `sleep`,
+`ensureBridge`, `status`, `now`, plus `exists` / `has` probes and `home`) over the pure tables in
+`server/setup/platform.js`. Flags `--port <n>` (default 9876), `--browser <id|none>`,
+`--no-wait`. Prints to stdout, two-space indent, `~` for the home folder when a path is inside it.
+
+- `<app>/extension/manifest.json` missing: `  ✗ AutoDOM is not installed in <app>. Run: npm install
+  -g autodom`, exit 1. Otherwise `ensureInstallMarker(app)`, `  ✓ Installed to <app>`.
+- Claims the helper: `installNativeHost({ serverDir: <app>/server, env })`; `✓ Helper registered
+  for N browsers`, or `! No Chromium browser found …` when nothing was registered
+  ([native-host](native-host.md)).
+- Reveals `<app>/extension` (`revealCommand`: `open -R`, `explorer /select,<path>`, `xdg-open
+  <parent>`) and puts its path on the clipboard (`clipboardCommand`: `pbcopy`, `clip`, `wl-copy`,
+  `xclip -selection clipboard`; the text goes on stdin); one line for whichever worked.
+- Browser (`BROWSERS`: chrome, edge, brave, ulaa, vivaldi, chromium, arc; `detectBrowsers` checks
+  `/Applications/<macApp>.app` on macOS, the executable on PATH elsewhere): `--browser` wins and
+  never asks; one found is used; two or more on a TTY ask `Which browser? [1] …` (an empty or
+  invalid answer opens none); without a TTY none. `extensionsPageCommand` opens
+  `chrome://extensions` (`open -a <app>` on macOS, the browser's binary elsewhere); otherwise it
+  prints `Open this page in your browser: chrome://extensions`.
+- Two numbered steps, then the full extension path to paste after Load unpacked.
+- Wait (skipped by `--no-wait`, exit 0): `ensureBridge(port)` (`ensureBroker` with
+  `<app>/server/index.js`), note the labels `status(port)` lists (`readBridgeLock` +
+  `queryBridgeStatus` from `server/bridge-client.js`, so `collectBridgeStatus().browsers` from
+  [active-browser](active-browser.md)), then poll every 1000 ms; the first label not in that first
+  set prints `✓ Linked: <label>. You're done.` and exits 0. After 110 s a four-line "has not linked
+  yet" checklist and exit 2.
+- Every command runs through `spawn` with an argument array, no shell; a failure to start counts as
+  not done. `explorer` on Windows (it exits 1 even when it worked) and browser binaries (Windows,
+  Linux) run detached and count as done once started.
 - Postinstall guard (`shouldRunPostinstall({ uid, env })`): runs only when `uid` is not 0 (no
   root-owned folder under `sudo`), `npm_config_global` is `"true"`, and
   `AUTODOM_SKIP_POSTINSTALL` is unset. It bootstraps and claims the helper with
@@ -108,7 +140,7 @@ The package itself is built by `scripts/build-npm-package.mjs` (see [version](ve
   gates the updater ([update](../../processes/update.md)).
 - Never shipped: `scripts/build-chrome.sh` leaves `install-marker.json` out of the Chrome zip.
 
-Citations: `server/app-home.js` (`appDir`, `installKind`, `readInstallRecord`, `writeInstallRecord`, `ensureInstallMarker`, `MARKER_FILE`, `launcherTooOld`); `launcher/bootstrap.mjs` (`resolveCommand`, `ensureAppInstalled`, `shouldRunPostinstall`); `launcher/autodom.mjs`; `server/index.js` (`SERVER_INSTALL`, `_reensureInstallMarker`, `SERVER_INFO`, `collectBridgeStatus`); `server/native-host.js` (`installInfo`); `extension/background/service-worker.js` (`_noteInstallPlace`, `_readInstallMarker`, `_installPlaceNow`)
+Citations: `server/app-home.js` (`appDir`, `installKind`, `readInstallRecord`, `writeInstallRecord`, `ensureInstallMarker`, `MARKER_FILE`, `launcherTooOld`); `launcher/bootstrap.mjs` (`resolveCommand`, `ensureAppInstalled`, `shouldRunPostinstall`); `launcher/autodom.mjs`; `server/setup/cli.js` (`runSetup`); `server/setup/platform.js` (`BROWSERS`, `revealCommand`, `clipboardCommand`, `extensionsPageCommand`, `detectBrowsers`); `server/bridge-client.js` (`readBridgeLock`, `queryBridgeStatus`); `server/index.js` (`SERVER_INSTALL`, `_reensureInstallMarker`, `SERVER_INFO`, `collectBridgeStatus`); `server/native-host.js` (`installInfo`); `extension/background/service-worker.js` (`_noteInstallPlace`, `_readInstallMarker`, `_installPlaceNow`)
 
 ## Connected to
 
@@ -117,7 +149,9 @@ Citations: `server/app-home.js` (`appDir`, `installKind`, `readInstallRecord`, `
   the npm launcher creates the folder.
 - **joins:** [version](version.md) (the versions the record and `launcherTooOld` compare);
   [update-manifest](update-manifest.md) (the updater keeps the folder current);
-  [native-host](native-host.md) (the launcher repairs or, at postinstall, claims the helper).
+  [native-host](native-host.md) (the launcher repairs or, at postinstall and `autodom setup`,
+  claims the helper); [active-browser](active-browser.md) and [lockfile](lockfile.md) (setup's
+  wait reads the bridge's linked-browser labels with the lock's token).
 - **looks-like-but-is-not:** `~/.autodom/`, the lower-case state folder for the active-browser file
   ([active-browser](active-browser.md)); the lockfile ([lockfile](lockfile.md)) in the OS temp folder.
 
@@ -134,6 +168,11 @@ Citations: `server/app-home.js` (`appDir`, `installKind`, `readInstallRecord`, `
   path corrupts the IDE's MCP stream; the bin path and the postinstall command are pinned in the
   package's `package.json` by `scripts/build-npm-package.mjs`; the setup path is
   `server/setup/cli.js`.
+- **Hits (setup):** its lines are what a non-technical user reads (pinned in
+  `tests/setup-cli.test.mjs`); the wait ends on a new `label` in `BRIDGE_STATUS` `browsers`, so a
+  change to the registry's labels (`Chrome 2` numbering) or to `queryBridgeStatus` changes when it
+  ends; a new external command must stay an argument array and be missing from the node-only PATH
+  of `server/test/test-npm-launcher.cjs` checks 7–8.
 - **Does not hit:** `~/.autodom/` state files and the bridge lockfile.
 
 ## Surfaces
@@ -141,13 +180,17 @@ Citations: `server/app-home.js` (`appDir`, `installKind`, `readInstallRecord`, `
 | Surface | Role |
 |---|---|
 | launcher | creates the folder, writes the record, repairs or claims the helper |
+| `autodom setup` | claims the helper, shows the `extension` folder, waits for the link |
 | bridge / updater | read the record, ask `installKind`, call `ensureInstallMarker` (owned only) |
 | helper | reports `install` and `launcherVersion` in its `version` reply |
 | extension | reads `extension/install-marker.json`, reports `install` in `GET_STATUS` / `STATUS_UPDATE` |
 
 ## See
 
-- Source: `server/app-home.js`, `launcher/bootstrap.mjs`, `launcher/autodom.mjs`
+- Source: `server/app-home.js`, `launcher/bootstrap.mjs`, `launcher/autodom.mjs`,
+  `server/setup/cli.js`, `server/setup/platform.js`
 - Test: `tests/app-home.test.mjs`, `tests/launcher-bootstrap.test.mjs`,
-  `server/test/test-npm-launcher.cjs` (builds, installs into a temp npm prefix, runs `autodom`),
+  `tests/setup-platform.test.mjs`, `tests/setup-cli.test.mjs`,
+  `server/test/test-npm-launcher.cjs` (builds, installs into a temp npm prefix, runs `autodom`;
+  checks 7–8 run `autodom setup`),
   `tests/sw-install-place.test.mjs` (the extension side), `tests/native-host.test.mjs` (the helper)

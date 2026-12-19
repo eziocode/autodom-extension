@@ -9,11 +9,15 @@
 //   4. A deleted extension folder is put back by the next start.
 //   5. A helper registration whose folder no longer exists is repaired to <AUTODOM_APP_DIR>/server.
 //   6. A registration for another folder that still exists (a clone) is left alone.
+//   7. `autodom setup --no-wait --browser none` prints the steps and the extension folder's path.
+//   8. `autodom setup --browser none` waits, and ends when a fake browser links: "Linked: Chrome".
 //
 // Nothing outside one temporary folder is written: HOME, the app folder, the data folder, the
 // helper's home, the browser folders, TMPDIR (the bridge lock), the npm prefix, cache and
 // userconfig all point inside it, and it is removed at exit. `npm install` needs network for the
-// package's dependencies, as CI's `npm ci` does.
+// package's dependencies, as CI's `npm ci` does. `autodom setup` runs with a PATH holding only
+// `node`, so no file manager, clipboard tool or browser can be started.
+// AUTODOM_TEST_SHOW_OUTPUT=1 prints what `autodom setup` printed in check 8.
 const cp = require("child_process");
 const fs = require("fs");
 const net = require("net");
@@ -62,6 +66,13 @@ Object.assign(ENV, {
   npm_config_cache: D.npmCache,
   npm_config_userconfig: path.join(T, "npmrc"),
 });
+
+// `autodom setup` gets a PATH with only `node` on it: `open`, `explorer`, `xdg-open`, `pbcopy`,
+// `clip`, `wl-copy`, `xclip` and every browser are missing, so the real desktop is never touched.
+const MIN_BIN = path.join(T, "min-bin");
+fs.mkdirSync(MIN_BIN);
+fs.symlinkSync(process.execPath, path.join(MIN_BIN, "node"));
+const SETUP_ENV = { ...ENV, PATH: MIN_BIN };
 
 const launchers = [];
 const sockets = [];
@@ -249,6 +260,32 @@ async function registeredServerDir() {
   return reg ? reg.serverDir : null;
 }
 
+// `autodom setup <args>` with the node-only PATH. Resolves { code, out, err } when it exits.
+function startSetup(args, timeoutMs = 60000) {
+  const p = cp.spawn(BIN, ["setup", ...args], { stdio: ["ignore", "pipe", "pipe"], env: SETUP_ENV });
+  const s = { proc: p, out: "", err: "" };
+  launchers.push(s);
+  p.stdout.on("data", (d) => (s.out += d.toString()));
+  p.stderr.on("data", (d) => (s.err += d.toString()));
+  s.done = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`autodom setup did not exit\n${s.out}\n${s.err}`)), timeoutMs);
+    p.on("exit", (code) => {
+      clearTimeout(timer);
+      resolve({ code, out: s.out, err: s.err });
+    });
+  });
+  return s;
+}
+
+// The labels of the browsers the bridge on PORT lists, asked the way `autodom setup` asks
+// (the installed app's bridge-client.js, with the token from this test's lock file).
+async function linkedLabels() {
+  const { queryBridgeStatus } = await import(pathToFileURL(path.join(D.app, "server", "bridge-client.js")).href);
+  const lock = JSON.parse(fs.readFileSync(LOCK, "utf8"));
+  const status = await queryBridgeStatus(PORT, lock.token);
+  return status ? (status.browsers || []).map((b) => b.label) : null;
+}
+
 async function main() {
   if (await portInUse(PORT)) return fail(`port ${PORT} is already in use; stop whatever holds it first`);
 
@@ -337,6 +374,39 @@ async function main() {
     return fail(`an ordinary start took the helper from a live clone: it names ${await registeredServerDir()}`);
   }
   ok(6, "a registration for a clone that still exists → left alone");
+
+  // 7 ── autodom setup, not waiting: the steps and the folder's full path
+  const extDir = path.join(D.app, "extension");
+  const s7 = await startSetup(["--no-wait", "--browser", "none", "--port", String(PORT)]).done;
+  if (s7.code !== 0) return fail(`autodom setup --no-wait exited ${s7.code}\n${s7.out}\n${s7.err}`);
+  for (const want of ["AutoDOM setup", extDir, "Turn on Developer mode"]) {
+    if (!s7.out.includes(want)) return fail(`autodom setup did not print ${JSON.stringify(want)}:\n${s7.out}`);
+  }
+  if (/Folder opened|Path copied|extensions page opened/.test(s7.out)) {
+    return fail(`autodom setup started a desktop tool despite the node-only PATH:\n${s7.out}`);
+  }
+  if ((await registeredServerDir()) !== path.join(D.app, "server")) {
+    return fail(`autodom setup did not claim the helper: it names ${await registeredServerDir()}`);
+  }
+  ok(7, "autodom setup --no-wait → the steps, the extension folder's path, and the helper claimed");
+
+  // 8 ── autodom setup waits for a browser that was not linked when it started
+  for (const ws of sockets.splice(0)) ws.terminate();
+  // The bridge forgets an unlinked browser after its grace period; until then a new one named
+  // "Chrome" would be listed as "Chrome 2".
+  await waitFor(async () => {
+    const labels = await linkedLabels();
+    return Array.isArray(labels) && labels.length === 0;
+  }, 20000, "the bridge to forget the earlier fake browser");
+  const setup = startSetup(["--browser", "none", "--port", String(PORT)]);
+  await waitFor(() => setup.out.includes("Waiting for the extension…"), 30000, "autodom setup to start waiting");
+  await sleep(2000);
+  await fakeBrowser("setuplink");
+  const s8 = await setup.done;
+  if (process.env.AUTODOM_TEST_SHOW_OUTPUT) console.log(s8.out.replace(/^/gm, "    | "));
+  if (s8.code !== 0) return fail(`autodom setup exited ${s8.code}\n${s8.out}\n${s8.err}`);
+  if (!s8.out.includes("✓ Linked: Chrome. You're done.")) return fail(`autodom setup did not report the link:\n${s8.out}`);
+  ok(8, "autodom setup → a browser links two seconds later → \"✓ Linked: Chrome. You're done.\"");
 
   for (const l of [l1, l2, l3, l4]) {
     const extra = onlyJsonRpc(l);
