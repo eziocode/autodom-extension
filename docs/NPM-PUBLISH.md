@@ -17,9 +17,21 @@ Do this once on npmjs.com, signed in as the package's owner:
    - Repository: `autodom-extension`
    - Workflow filename: `release.yml`
    - Environment: leave empty
-3. Save. Optionally, under **Publishing access**, choose to require two-factor authentication and
+   - Allowed actions: tick **Allow `npm publish`**. `npm stage publish` is always allowed, but the
+     workflow runs a plain `npm publish`, which is refused unless this box is ticked. npm labels it
+     "not recommended" because the alternative is staged publishing, where the workflow only stages
+     a version and you approve each one with two-factor authentication. Leave `npm dist-tag` unticked.
+3. Click **Set up connection** and confirm with your two-factor method (a security key, for
+   example). The fields cannot be changed afterwards; to change one, delete the connection and
+   create a new one.
+4. Optionally, under **Publishing access**, choose to require two-factor authentication and
    disallow tokens. Trusted publishing keeps working with that setting, and nobody can then publish
    from a laptop with a stolen token.
+
+A new connection shows **Pending validation**. It becomes valid after one successful publish from
+the workflow, and npm expires an unvalidated connection after about two days (the page shows the
+deadline). A version already on npm is skipped by the job, so the validating publish needs a new
+version: push the next release tag.
 
 Until this is set, the `npm` job fails at `npm publish` with an authentication error. The rest of
 the release (GitHub Release, update channel) is not affected, because it runs in the `release` job.
