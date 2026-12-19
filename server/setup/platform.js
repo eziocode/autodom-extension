@@ -86,8 +86,10 @@ function windowsInstall(browser, env, exists) {
 /** Show `path` in the file manager: selected on macOS and Windows, its parent folder on Linux. */
 export function revealCommand(platform, path) {
   if (platform === "darwin") return { cmd: "open", args: ["-R", path] };
-  // explorer parses "/select,<path>" as one argument, spaces included.
-  if (platform === "win32") return { cmd: "explorer", args: [`/select,${path}`] };
+  // explorer parses its own command line: the path must be quoted inside the one /select,
+  // argument, and the quotes must reach it as written (verbatim: the runner passes
+  // windowsVerbatimArguments, so Node does not escape them), or a space splits the path.
+  if (platform === "win32") return { cmd: "explorer", args: [`/select,"${path}"`], verbatim: true };
   if (platform === "linux") return { cmd: "xdg-open", args: [posix.dirname(path)] };
   return null;
 }

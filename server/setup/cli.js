@@ -109,9 +109,9 @@ function browsersOf(status) {
  * @param {object} o.env
  * @param {string} o.platform
  * @param {{ log(line: string): void, ask(question: string): Promise<string>, isTTY: boolean }} o.io
- * @param {(cmd: string, args: string[], options?: { input?: string | Buffer, detached?: boolean }) => Promise<boolean>} o.run
+ * @param {(cmd: string, args: string[], options?: { input?: string | Buffer, detached?: boolean, verbatim?: boolean }) => Promise<boolean>} o.run
  *   true when the command exited 0 (detached: when it started); input (a string or a Buffer) is
- *   written to its stdin
+ *   written to its stdin; verbatim: pass the arguments to a Windows program unescaped
  * @param {(ms: number) => Promise<void>} o.sleep
  * @param {(port: number) => Promise<{ ok: boolean, spawned: boolean } | void>} o.ensureBridge
  *   ensureBroker's result: spawned starts the baseline settle, ok:false adds a checklist line
@@ -171,7 +171,11 @@ export async function runSetup({
 
   const reveal = revealCommand(platform, ext);
   // explorer.exe exits 1 even when it opened the window: starting it is the success.
-  const opened = reveal ? await safeRun(reveal, platform === "win32" ? { detached: true } : {}) : false;
+  const revealOptions = {
+    ...(platform === "win32" ? { detached: true } : {}),
+    ...(reveal && reveal.verbatim ? { verbatim: true } : {}),
+  };
+  const opened = reveal ? await safeRun(reveal, revealOptions) : false;
   const clip = clipboardCommand(platform, has);
   const copied = clip ? await safeRun(clip, { input: clipboardInput(platform, ext) }) : false;
   if (opened && copied) log("  ✓ Folder opened, path copied");
@@ -257,8 +261,9 @@ export async function runSetup({
 // ─── The real effects ────────────────────────────────────────
 
 // Run without a shell. input (a string or a Buffer) goes to its stdin. Resolves true on exit 0;
-// with detached, true once the process started (it is left running). Never rejects.
-function runCommand(cmd, args, { input, detached = false } = {}) {
+// with detached, true once the process started (it is left running); with verbatim, the
+// arguments reach a Windows program exactly as written (windowsVerbatimArguments). Never rejects.
+function runCommand(cmd, args, { input, detached = false, verbatim = false } = {}) {
   return new Promise((resolve) => {
     let child;
     try {
@@ -266,6 +271,7 @@ function runCommand(cmd, args, { input, detached = false } = {}) {
         stdio: [input !== undefined ? "pipe" : "ignore", "ignore", "ignore"],
         detached,
         windowsHide: true,
+        ...(verbatim ? { windowsVerbatimArguments: true } : {}),
       });
     } catch {
       resolve(false);

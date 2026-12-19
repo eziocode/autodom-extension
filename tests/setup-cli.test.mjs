@@ -257,6 +257,13 @@ test("on Windows the folder path reaches clip as UTF-16 with a byte-order mark",
   assert.equal(clip.options.input.toString("utf16le"), `﻿${sb.ext}`);
 });
 
+test("on Windows explorer is started detached with its arguments passed verbatim", opts, async (t) => {
+  const sb = sandbox(t);
+  const { calls } = await setup(sb, { argv: ["--no-wait"], platform: "win32" });
+  const explorer = calls.run.find((c) => c.cmd === "explorer");
+  assert.deepEqual(explorer, { cmd: "explorer", args: [`/select,"${sb.ext}"`], options: { detached: true, verbatim: true } });
+});
+
 test("nothing can be opened", opts, async (t) => {
   const sb = sandbox(t, { browserDirs: 0 });
   const { code, lines, calls } = await setup(sb, { argv: ["--no-wait"], runResult: false });

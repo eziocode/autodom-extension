@@ -20,9 +20,12 @@ test("reveal", () => {
     cmd: "open",
     args: ["-R", "/h/Auto DOM/extension"],
   });
-  assert.deepEqual(revealCommand("win32", "C:\\Users\\José\\AutoDOM\\extension"), {
+  // explorer splits its command line itself: the path is quoted inside the one argument and Node
+  // must pass it verbatim (no escaping of those quotes), so a space in the path survives.
+  assert.deepEqual(revealCommand("win32", "C:\\Users\\José Silva\\AutoDOM\\extension"), {
     cmd: "explorer",
-    args: ["/select,C:\\Users\\José\\AutoDOM\\extension"],
+    args: ['/select,"C:\\Users\\José Silva\\AutoDOM\\extension"'],
+    verbatim: true,
   });
   assert.deepEqual(revealCommand("linux", "/h/AutoDOM/extension"), { cmd: "xdg-open", args: ["/h/AutoDOM"] });
   assert.equal(revealCommand("aix", "/h/AutoDOM/extension"), null);
