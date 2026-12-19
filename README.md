@@ -70,10 +70,10 @@ itself in place (`AUTODOM_AUTO_RESTART=0` disables this).
 ## Install
 
 ```bash
-npm install -g autodom && autodom setup
+npm install -g @aswincodes/autodom && autodom setup
 ```
 
-Supported installs are `npm install -g autodom` and `npx -y autodom`; pnpm global installs are
+Supported installs are `npm install -g @aswincodes/autodom` and `npx -y @aswincodes/autodom`; pnpm global installs are
 not supported yet (the first start fails with a clear error).
 
 1. **Install** with the line above (Node.js 20.19+, 22.12+ or 23+).
@@ -143,7 +143,7 @@ shows one status word:
 | Ready | This browser is linked and is the active one |
 | In use | An agent is working in this browser right now |
 | Standby | Another linked browser is active; press **Use this browser** to switch |
-| Set up AutoDOM | The native helper is not installed; run the line the popup shows, `npm install -g autodom && autodom setup` (from a clone: `setup.sh`, `setup.ps1` on Windows) |
+| Set up AutoDOM | The native helper is not installed; run the line the popup shows, `npm install -g @aswincodes/autodom && autodom setup` (from a clone: `setup.sh`, `setup.ps1` on Windows) |
 | Problem | The link failed; the line under the word says why, and Bridge check can fix it |
 
 With two or more browsers linked, the popup lists them and which one is active. Tool

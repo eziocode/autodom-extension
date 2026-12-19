@@ -373,7 +373,7 @@ test("a legacy server with no helper names the setup command, interpolated", asy
 // A clone user's worker restarts (MV3 does that all the time) before any bridge answers: the
 // hints must still name ./setup.sh, from the kind the last SERVER_INFO gave.
 
-const NPM_LINE = "Run: npm install -g autodom && autodom setup";
+const NPM_LINE = "Run: npm install -g @aswincodes/autodom && autodom setup";
 const SCRIPT_LINE = "Run ./setup.sh in your AutoDOM folder, then reopen this popup.";
 
 // The Set up AutoDOM status, once a helper request has found the helper missing.

@@ -81,7 +81,7 @@ can share one definition of "where" and "what kind".
   writes the record's marker into it (best effort). The staging folder is always removed, and
   each run first sweeps `.staging-<pid>-*` folders whose process is gone (a crash mid-copy).
   `install.json` gets
-  `{ launcherVersion, source: "npm" }` whenever either differs, so `npm update -g autodom` is
+  `{ launcherVersion, source: "npm" }` whenever either differs, so `npm update -g @aswincodes/autodom` is
   recorded even when nothing is copied.
 - Server path: bootstrap, then `repairNativeHostIfMissing` (failures ignored; it registers only
   when the registered `native-host.js` is gone), then `node <app>/server/index.js <args>` with
@@ -134,7 +134,7 @@ can share one definition of "where" and "what kind".
   names a `serverDir` that still has its `native-host.js` (`hostJsExists`) and that
   `ownedInstall` does not call `owned` (a clone or share bundle set up by `setup.sh`; a deleted
   clone does not count). The registration npm's postinstall writes for `<app>/server` does not count,
-  so right after `npm install -g autodom` there is no settle and any new id ends the wait. Then it polls every 1000 ms for 110 s; the first `instanceId` not in
+  so right after `npm install -g @aswincodes/autodom` there is no settle and any new id ends the wait. Then it polls every 1000 ms for 110 s; the first `instanceId` not in
   the baseline prints `✓ Linked: <its label>. You're done.` and exits 0. Ids, not labels: a removed
   and re-added extension gets a new id (it keeps the id in `chrome.storage.local`, which uninstall
   clears) under the same label. The placeholder id `legacy` (the bridge renames it to the real id
@@ -152,7 +152,7 @@ can share one definition of "where" and "what kind".
   only Node built-ins statically; the bootstrap and `app-home.js` modules and the app folder
   (which calls `os.homedir()`, throwing when there is no home) are loaded inside that one try.
 - Too old: when `<app>/server/package.json` has `autodom.minLauncher` and `launcherTooOld` says
-  so, one stderr line asks for `npm update -g autodom`.
+  so, one stderr line asks for `npm update -g @aswincodes/autodom`.
 - `--version` prints `autodom <launcher> (app <server/package.json version | not installed>)`.
 
 The package itself is built by `scripts/build-npm-package.mjs` (see [version](version.md)).

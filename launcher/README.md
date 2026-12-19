@@ -3,10 +3,10 @@
 Let AI agents drive your Chromium browser (Chrome, Edge, Brave, Arc, Vivaldi, Ulaa) through MCP.
 
 ```sh
-npm install -g autodom && autodom setup
+npm install -g @aswincodes/autodom && autodom setup
 ```
 
-Supported installs are `npm install -g autodom` and `npx -y autodom`; pnpm global installs are not supported yet.
+Supported installs are `npm install -g @aswincodes/autodom` and `npx -y @aswincodes/autodom`; pnpm global installs are not supported yet.
 
 ## Three steps
 
@@ -29,7 +29,7 @@ Supported installs are `npm install -g autodom` and `npx -y autodom`; pnpm globa
 
 The first run copies the server and the extension into `~/AutoDOM` (`%USERPROFILE%\AutoDOM` on
 Windows) and runs them from there. AutoDOM keeps that folder up to date itself, so new versions
-arrive without npm; run `npm update -g autodom` only when AutoDOM asks you to. Set
+arrive without npm; run `npm update -g @aswincodes/autodom` only when AutoDOM asks you to. Set
 `AUTODOM_APP_DIR` to use another folder: give a full path (`~` is not expanded), and set it in
 your login environment rather than one shell, because the helper your browser starts does not
 see a value set only in a terminal.

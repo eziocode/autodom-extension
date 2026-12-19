@@ -32,10 +32,10 @@ AutoDOM uses **TCP port 9876** on localhost for the WebSocket bridge between the
 ## Install with npm (recommended)
 
 ```bash
-npm install -g autodom && autodom setup
+npm install -g @aswincodes/autodom && autodom setup
 ```
 
-Supported installs are `npm install -g autodom` and `npx -y autodom`. pnpm global
+Supported installs are `npm install -g @aswincodes/autodom` and `npx -y @aswincodes/autodom`. pnpm global
 installs are not supported yet: the first start fails with a clear error.
 
 1. **Install** with the line above. It needs Node.js v20.19+, v22.12+, or v23+.
@@ -106,7 +106,7 @@ environment variables on Windows), then restart the browser and your IDE. It doe
 `AUTODOM_SKIP_POSTINSTALL` is set, and it never fails the install; `autodom setup` does the
 same work and reports any problem. The server and the extension run from `~/AutoDOM`, not from
 npm's folder, so the extension path you load stays put. AutoDOM keeps both halves of
-`~/AutoDOM` up to date itself (see [UPDATES.md](UPDATES.md)); `npm update -g autodom` is
+`~/AutoDOM` up to date itself (see [UPDATES.md](UPDATES.md)); `npm update -g @aswincodes/autodom` is
 needed only when AutoDOM tells you the launcher itself is too old. `autodom --version` shows
 the launcher and installed app versions.
 
@@ -339,7 +339,7 @@ copy `skills/autodom/` into the agent's skills folder (Claude Code:
 | Ready | green | This browser is linked and is the active one |
 | In use | green | An agent is working in this browser right now |
 | Standby | grey | Another linked browser is active. The line under the word names it; press **Use this browser** to switch |
-| Set up AutoDOM | amber | The native helper is not installed. Run `npm install -g autodom && autodom setup`, then reopen this popup (from a clone: `setup.sh`, or `setup.ps1` on Windows, in your AutoDOM folder) |
+| Set up AutoDOM | amber | The native helper is not installed. Run `npm install -g @aswincodes/autodom && autodom setup`, then reopen this popup (from a clone: `setup.sh`, or `setup.ps1` on Windows, in your AutoDOM folder) |
 | Problem | red | The link failed. The line under the word says why; open Bridge check |
 
 With two or more browsers linked, the popup lists them under **Browsers** with
@@ -574,7 +574,7 @@ pkill -f "autodom.*index.js"
 2. Remove the extension from `chrome://extensions`
 3. Delete the `autodom-extension/` folder (from a clone). For the npm install, first stop the
    bridge (`node ~/AutoDOM/server/index.js --stop`; PowerShell `node $HOME\AutoDOM\server\index.js --stop`,
-   cmd `node %USERPROFILE%\AutoDOM\server\index.js --stop`), then run `npm uninstall -g autodom`
+   cmd `node %USERPROFILE%\AutoDOM\server\index.js --stop`), then run `npm uninstall -g @aswincodes/autodom`
    and delete the `~/AutoDOM` folder (`%USERPROFILE%\AutoDOM` on Windows, or the folder
    `AUTODOM_APP_DIR` named). The npm install's leftovers are listed in step 5.
 4. Clean up any leftover processes from a clone:

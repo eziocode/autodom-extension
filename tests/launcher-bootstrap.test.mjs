@@ -175,6 +175,31 @@ test("dependencies found next to the package are copied", async () => {
   assert.deepEqual(staging(appDir), []);
 });
 
+test("a scoped package finds hoisted dependencies and does not copy itself", async () => {
+  // The published name is @aswincodes/autodom: the package sits one folder deeper.
+  const base = tmp();
+  const packageRoot = join(base, "node_modules", "@aswincodes", "autodom");
+  mkdirSync(join(packageRoot, "server"), { recursive: true });
+  writeFileSync(join(packageRoot, "server", "index.js"), "// server\n");
+  writeFileSync(
+    join(packageRoot, "server", "package.json"),
+    JSON.stringify({ version: "8.5.1", dependencies: { ws: "^8.0.0" } }),
+  );
+  mkdirSync(join(packageRoot, "extension"), { recursive: true });
+  writeFileSync(join(packageRoot, "extension", "manifest.json"), "{}");
+  mkdirSync(join(base, "node_modules", "ws"), { recursive: true });
+  writeFileSync(join(base, "node_modules", "ws", "package.json"), JSON.stringify({ name: "ws", version: "8.0.0", main: "index.js" }));
+  writeFileSync(join(base, "node_modules", "ws", "index.js"), "module.exports = 1;\n");
+
+  const appDir = join(tmp(), "AutoDOM");
+  const res = await ensureAppInstalled({ packageRoot, appDir, launcherVersion: "8.5.1" });
+  assert.equal(res.server, "created");
+  const resolved = createRequire(join(appDir, "server", "package.json")).resolve("ws");
+  assert.equal(resolved, join(realpathSync(appDir), "server", "node_modules", "ws", "index.js"));
+  assert.equal(existsSync(join(appDir, "server", "node_modules", "@aswincodes", "autodom")), false); // not itself
+  assert.deepEqual(staging(appDir), []);
+});
+
 test("a server half is never placed without its dependencies", async () => {
   const packageRoot = fakePackage();
   const missing = `autodom-missing-${process.pid}-${Date.now()}`;
