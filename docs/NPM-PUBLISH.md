@@ -24,8 +24,10 @@ you own instead and build with `--name`:
 
 ```bash
 node scripts/build-npm-package.mjs --name @your-scope/autodom
-npm publish dist/npm --access public
+npm publish ./dist/npm --access public
 ```
+
+Replace `@your-scope` with your own npm user or organisation name; do not publish it as written.
 
 The command stays `autodom` (the package's `bin` entry does not change with the name), but every
 document and the popup's setup hint say `npm install -g autodom`; change those lines if you ship
@@ -63,8 +65,11 @@ If you change a dependency, run `npm install` in `server/` and commit the update
 
 ```bash
 npm login                      # once; your account must be allowed to publish the name
-npm publish dist/npm           # add --access public for a scoped name
+npm publish ./dist/npm         # add --access public for a scoped name
 ```
+
+Keep the `./`. Without it npm reads `dist/npm` as the GitHub repository `github.com/dist/npm`
+and fails with `Permission denied (publickey)`.
 
 The version is the server's version (`server/package.json`), so it is the same number as the
 release. npm never lets a version be published twice: if something is wrong after publishing, fix it

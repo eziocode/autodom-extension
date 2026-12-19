@@ -39,7 +39,7 @@ assets and verified live afterwards.
    (`.github/workflows/release.yml:242`), verify live channel with `verify-update-channel.mjs`
    (`.github/workflows/release.yml:261`).
 5. Manual, after the tag, by the owner (no workflow does it): publish the npm package. `npm view
-   autodom`, `node scripts/build-npm-package.mjs`, `npm publish dist/npm` (`--access public` for
+   autodom`, `node scripts/build-npm-package.mjs`, `npm publish ./dist/npm` (`--access public` for
    a scoped name), then `npm install -g autodom` in a clean prefix to verify
    (`docs/NPM-PUBLISH.md`). The package version is `server/package.json`'s, so it needs no fifth
    home in `scripts/bump-version.sh`. Existing installs do not need it: the updater keeps
