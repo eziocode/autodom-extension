@@ -155,6 +155,47 @@ can share one definition of "where" and "what kind".
   so, one stderr line asks for `npm update -g autodom`.
 - `--version` prints `autodom <launcher> (app <server/package.json version | not installed>)`.
 
+### Old IDE entries (`server/setup/ide-configs.js`)
+
+The move from a clone to the npm install: entries `setup.sh` wrote still start
+`node <clone>/server/index.js`. Not yet called by `runSetup` (setup will ask per entry).
+
+- `configLocations({ platform, home, env, readdir })`: one `{ tool, file, format }` per place, in
+  the popup's order, paths built with `win32` or `posix` for the platform (`darwin`/`win32`/`linux`,
+  or `mac`/`win`). Desktop-app folder: `~/Library/Application Support`, `%APPDATA%` (read
+  case-insensitively from `env`, else `<home>\AppData\Roaming`), or `$XDG_CONFIG_HOME` (when
+  absolute) else `~/.config`. Claude Code `~/.claude.json` (`json-claude-code`: top-level
+  `mcpServers` and every `projects[<path>].mcpServers`); Claude Desktop
+  `<appdata>/Claude/claude_desktop_config.json`; Codex `~/.codex/config.toml` (`toml-codex`);
+  Cursor `~/.cursor/mcp.json`; VS Code `~/.vscode/mcp.json` (what `setup.sh` writes) and
+  "VS Code (user)" `<appdata>/Code/User/mcp.json` (`json-servers`); one "JetBrains (Copilot and AI
+  Assistant)" `jetbrains-store` per folder `readdir` lists under `<appdata>/JetBrains`
+  (`<IDE>/options/McpToolsStoreService.xml`); "Copilot (JetBrains)"
+  `~/.config/github-copilot/intellij/mcp.json` (`json-servers`); Gemini CLI
+  `~/.gemini/settings.json`; Windsurf `~/.codeium/windsurf/mcp_config.json`. The rest are
+  `json-mcpServers`.
+- `findOldEntries({ locations, appDir, readFile, exists, realpath, platform })` →
+  `{ entries: [{ tool, file, format, name, scope, oldCommand, oldArgs, port }], unreadable: [{ tool,
+  file, error }] }`. Old: the command or an argument is a path ending in `server/index.js`, `server/cli.js` or
+  `server/wrapper.js` (either slash; `SERVER_FILE`), its root two folders up is not `appDir` (real paths, the nearest existing parent for a missing
+  one; case-folded on Windows), and the name or that path matches `/autodom/i`; or `npx` with an
+  `autodom-server[@…]` argument. `autodom` / `cmd /c autodom` is never old. `port` follows
+  `--port` (or `--port=`), else null. A file that fails to read or parse (JSON with comments,
+  a TOML `command`/`args` it cannot read, a broken store attribute) is `unreadable` and gets the
+  snippet instead; missing files are skipped. Writes nothing.
+- `rewriteEntry(entry, { platform, readFile, writeFile, copyFile, realpath, now, rename, remove,
+  stat })` → `{ backup }`. Re-reads the real path of `entry.file`, throws when the entry is gone
+  or its command/args changed, and sets command/args to `autodom` (`cmd` `/c autodom` on win),
+  plus `--port <n>` when the old port was not 9876; no `args` key on mac/Linux without a port.
+  JSON is re-serialised with 2-space indentation (BOM, CRLF and the trailing newline kept); TOML
+  replaces only the `command` and `args` lines of `[mcp_servers.<name>]` (multi-line arrays too);
+  the store replaces only its `servers` attribute (the shape `upsertStore` writes, other fields
+  kept), and `llm.mcpServers.xml` is not touched. Order: build the new text, copy the file to
+  `<file>.autodom-backup-<YYYYMMDD-HHMMSS>` (local time; `-2`, `-3`… when taken, `COPYFILE_EXCL`),
+  write `<real>.autodom-tmp-<pid>-<hex>` with the original mode, `renameWithRetrySync` it over the
+  real path (a symlink stays a symlink). Any failure removes the temp file and the backup and
+  rethrows; the config is untouched. Imports nothing from `scripts/` (not in the npm package).
+
 The package itself is built by `scripts/build-npm-package.mjs` (see [version](version.md)).
 
 ## Who writes the marker, who reads it
@@ -199,7 +240,7 @@ The package itself is built by `scripts/build-npm-package.mjs` (see [version](ve
   `tests/sw-install-place.test.mjs` and `tests/link-status.test.mjs`.
 - Never shipped: `scripts/build-chrome.sh` leaves `install-marker.json` out of the Chrome zip.
 
-Citations: `server/app-home.js` (`appDir`, `installKind`, `ownedInstall`, `renameWithRetry`, `renameWithRetrySync`, `RENAME_RETRY_DELAYS_MS`, `readInstallRecord`, `writeInstallRecord`, `ensureInstallMarker`, `MARKER_FILE`, `launcherTooOld`); `launcher/bootstrap.mjs` (`resolveCommand`, `ensureAppInstalled`, `placeHalf`, `shouldRunPostinstall`); `launcher/autodom.mjs`; `server/setup/cli.js` (`runSetup`); `server/setup/platform.js` (`BROWSERS`, `revealCommand`, `clipboardCommand`, `clipboardInput`, `extensionsPageCommand`, `detectBrowsers`); `server/bridge-client.js` (`readBridgeLock`, `queryBridgeStatus`); `server/browser-registry.js` (`loadState`); `server/automation-store.js` (`autodomHome`); `server/native-host-install.js` (`readNativeHostRegistration`); `server/index.js` (`SERVER_INSTALL`, `_reensureInstallMarker`, `SERVER_INFO`, `collectBridgeStatus`); `server/native-host.js` (`installInfo`); `extension/background/service-worker.js` (`_noteInstallPlace`, `_readInstallMarker`, `_installPlaceNow`, `_installKindNow`, `_setupHintNow`, `_getInstallInfo`, `_installInfoFromHelper`, `_appExtensionDir`, `INSTALL_INFO_TTL_MS`); `extension/background/link-status.js` (`linkStatus`, `SETUP_HINT`)
+Citations: `server/app-home.js` (`appDir`, `installKind`, `ownedInstall`, `renameWithRetry`, `renameWithRetrySync`, `RENAME_RETRY_DELAYS_MS`, `readInstallRecord`, `writeInstallRecord`, `ensureInstallMarker`, `MARKER_FILE`, `launcherTooOld`); `launcher/bootstrap.mjs` (`resolveCommand`, `ensureAppInstalled`, `placeHalf`, `shouldRunPostinstall`); `launcher/autodom.mjs`; `server/setup/cli.js` (`runSetup`); `server/setup/platform.js` (`BROWSERS`, `revealCommand`, `clipboardCommand`, `clipboardInput`, `extensionsPageCommand`, `detectBrowsers`); `server/setup/ide-configs.js` (`configLocations`, `findOldEntries`, `rewriteEntry`); `server/bridge-client.js` (`readBridgeLock`, `queryBridgeStatus`); `server/browser-registry.js` (`loadState`); `server/automation-store.js` (`autodomHome`); `server/native-host-install.js` (`readNativeHostRegistration`); `server/index.js` (`SERVER_INSTALL`, `_reensureInstallMarker`, `SERVER_INFO`, `collectBridgeStatus`); `server/native-host.js` (`installInfo`); `extension/background/service-worker.js` (`_noteInstallPlace`, `_readInstallMarker`, `_installPlaceNow`, `_installKindNow`, `_setupHintNow`, `_getInstallInfo`, `_installInfoFromHelper`, `_appExtensionDir`, `INSTALL_INFO_TTL_MS`); `extension/background/link-status.js` (`linkStatus`, `SETUP_HINT`)
 
 ## Connected to
 
@@ -234,6 +275,11 @@ Citations: `server/app-home.js` (`appDir`, `installKind`, `ownedInstall`, `renam
   (`active-browser*.json`, `loadState`) or to `queryBridgeStatus` changes when it ends or what it
   says; a new external command must stay an argument array and be missing from the node-only PATH
   of `server/test/test-npm-launcher.cjs` checks 7–8.
+- **Hits (old IDE entries):** `ide-configs.js` writes users' own IDE config files, outside the
+  repo: a change to the new command must match the popup's snippets
+  (`extension/popup/mcp-snippets.js`) and the Global Constraints form; a location or format
+  change decides which files are offered; the "old" rule must keep rejecting `autodom` and the
+  app folder's own `server/index.js`, or a second run would rewrite again.
 - **Does not hit:** `~/.autodom/` state files and the bridge lockfile.
 
 ## Surfaces
@@ -249,9 +295,9 @@ Citations: `server/app-home.js` (`appDir`, `installKind`, `ownedInstall`, `renam
 ## See
 
 - Source: `server/app-home.js`, `launcher/bootstrap.mjs`, `launcher/autodom.mjs`,
-  `server/setup/cli.js`, `server/setup/platform.js`
+  `server/setup/cli.js`, `server/setup/platform.js`, `server/setup/ide-configs.js`
 - Test: `tests/app-home.test.mjs`, `tests/launcher-bootstrap.test.mjs`,
-  `tests/setup-platform.test.mjs`, `tests/setup-cli.test.mjs`,
+  `tests/setup-platform.test.mjs`, `tests/setup-cli.test.mjs`, `tests/setup-ide-configs.test.mjs`,
   `server/test/test-npm-launcher.cjs` (builds, installs into a temp npm prefix, runs `autodom`;
   checks 7–8 run `autodom setup`),
   `tests/sw-install-place.test.mjs` (the extension side), `tests/sw-install-info.test.mjs`
