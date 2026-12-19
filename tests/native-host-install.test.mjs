@@ -5,12 +5,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
 import {
   HOST_NAME,
+  browserDirs,
   installNativeHost,
   readNativeHostRegistration,
   repairNativeHostIfMissing,
@@ -115,6 +124,48 @@ test("repair never throws", opts, (t) => {
   const empty = join(root, "empty", "server");
   mkdirSync(empty, { recursive: true });
   assert.equal(repairNativeHostIfMissing({ serverDir: empty, env }), "failed");
+});
+
+test("an empty browser list means no browsers", opts, (t) => {
+  const { root, env } = sandbox(t);
+  env.AUTODOM_BROWSER_DIRS = "";
+  const serverDir = makeServerDir(root, "server");
+  assert.deepEqual(browserDirs(env), []);
+  assert.equal(installNativeHost({ serverDir, env }).registered.length, 0);
+});
+
+test("a redirected host home never reaches real browsers", opts, (t) => {
+  const { root, env } = sandbox(t);
+  delete env.AUTODOM_BROWSER_DIRS;
+  assert.ok(!("AUTODOM_BROWSER_DIRS" in env));
+  assert.deepEqual(browserDirs(env), []);
+  const serverDir = makeServerDir(root, "server");
+  assert.equal(installNativeHost({ serverDir, env }).registered.length, 0);
+});
+
+test("the wrapper is replaced, not truncated", opts, (t) => {
+  const { root, env } = sandbox(t, { browsers: ["Chrome"] });
+  const write = (dir) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "native-host.js"), "process.stdout.write(process.argv[1]);");
+    return dir;
+  };
+  const a = write(join(root, "A", "server"));
+  const b = write(join(root, "B", "server"));
+  const first = installNativeHost({ serverDir: a, env });
+  const wrapperIno = statSync(first.wrapper).ino;
+  const manifestPath = first.registered[0];
+  const manifestIno = statSync(manifestPath).ino;
+  const second = installNativeHost({ serverDir: b, env });
+  assert.notEqual(statSync(second.wrapper).ino, wrapperIno);
+  assert.notEqual(statSync(manifestPath).ino, manifestIno);
+  assert.deepEqual(readdirSync(env.AUTODOM_NATIVE_HOST_HOME), ["native-host.sh"]);
+  assert.deepEqual(readdirSync(join(root, "Chrome", "NativeMessagingHosts")), [
+    `${HOST_NAME}.json`,
+  ]);
+  assert.equal(statSync(second.wrapper).mode & 0o777, 0o755);
+  const out = execFileSync("/bin/sh", [second.wrapper], { encoding: "utf8" });
+  assert.equal(out, join(b, "native-host.js"));
 });
 
 test("an invalid extension id is refused", opts, (t) => {

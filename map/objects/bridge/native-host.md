@@ -34,7 +34,11 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
   product's updater keeps it current.
 - Where it writes: `hostHome()` and `browserDirs()` read two env overrides, `AUTODOM_NATIVE_HOST_HOME`
   and `AUTODOM_BROWSER_DIRS` (split on the path delimiter, macOS/Linux). Tests set both to temporary
-  folders; with `AUTODOM_NATIVE_HOST_HOME` set on Windows the registry is not touched.
+  folders. A defined `AUTODOM_BROWSER_DIRS` wins even when empty (no browsers); with only
+  `AUTODOM_NATIVE_HOST_HOME` set, `browserDirs()` is `[]`, so a redirected home never reaches real
+  browsers. With `AUTODOM_NATIVE_HOST_HOME` set on Windows the registry is not touched. The wrapper
+  and each manifest are written to a temp file and renamed into place, so a concurrent reader never
+  sees a truncated wrapper.
 - Repair rule: `readNativeHostRegistration()` parses the wrapper (null when absent or unparseable) and
   `repairNativeHostIfMissing({serverDir})` registers only when that is null or the registered
   `native-host.js` no longer exists; otherwise `"kept"`. It never throws. Installing claims the
