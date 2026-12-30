@@ -1,4 +1,5 @@
 // tests/npm-package.test.mjs — runs scripts/build-npm-package.mjs into a temporary folder.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
