@@ -411,8 +411,7 @@ not update it.
 - **The chat is a sidebar.** Click AutoDOM's icon in the toolbar, or press Alt+Shift+K, to open or
   close it. Alt+Shift+L opens it too, but Firefox leaves the keyboard with the page: click the prompt
   before you type. A click on an AutoDOM notification cannot open the sidebar; it tells you to use the icon.
-- **You can take away AutoDOM's access to websites**, in `about:addons` or from its icon. Page tools
-  then answer that it is missing, and the sidebar shows **Allow access to websites**. Nothing has to be
+- **You can take away AutoDOM's access to websites**, in `about:addons`. Page tools then answer that it is missing, and the sidebar shows **Allow access to websites**. Nothing has to be
   restarted after you allow it.
 - **A tab recording has no sound** and takes about 10 pictures a second. It needs no permission, and
   goes on while the tab is in the background.
