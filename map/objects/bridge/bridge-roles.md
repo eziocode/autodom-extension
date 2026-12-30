@@ -43,8 +43,6 @@ never delays MCP `initialize`.
   no-workers rule never fires while one is linked, and a broker never starts the inactivity timer
   (no `SESSION_TIMEOUT` / `INACTIVITY_WARNING` from it). Legacy mode (`AUTODOM_BROKER=0`) keeps
   that timer.
-- A dormant worker's link closes 50 ms after `CLIENT_IDLE`, but `proxyClient` is cleared at once: a
-  call in between opens a new link instead of losing its answer on the closing one.
 - Client gone: a stdio process exits when its starter dies. stdin `end`/`close` (`:355-368`), stdout
   `EPIPE` (`:372`) and the parent heartbeat (`:467`) all call `shutdown` (`:2036`). A
   `--bridge-only` broker outlives its starter: stdin and heartbeat skip it, and it writes nothing
@@ -52,6 +50,8 @@ never delays MCP `initialize`.
   (`:320`): unhandled, the keep-alive `uncaughtException` handler would log it to stderr again,
   without end, and while every tick throws Node settles no promise. For that reason `shutdown`
   arms its 3 s hard exit before its first `await`. Test: `server/test/test-parent-death.cjs`.
+- A dormant worker's link closes 50 ms after `CLIENT_IDLE`, but `proxyClient` is cleared at once: a
+  call in between opens a new link instead of losing its answer on the closing one.
 - Retire on request: frame `BRIDGE_RETIRE` (`_handleBridgeRetire`, `server/index.js:5278`), sent
   by `retireBridge(port, timeoutMs = 1500)` in `server/bridge-client.js` (lock token) for
   `autodom setup` moving off an older install's broker. Accepted only from a socket whose
