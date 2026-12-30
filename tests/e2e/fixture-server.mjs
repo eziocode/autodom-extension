@@ -147,9 +147,10 @@ const PAGES = {
   "/dialogs-late": () =>
     html(
       "Dialogs, late",
-      `<button id="alert">Alert</button><button id="slow">Slow</button><input id="asks" value="before">`,
+      `<button id="alert">Alert</button><button id="slow">Slow</button><button id="after">After</button><input id="asks" value="before">`,
       `window.answers = [];
       document.getElementById("alert").onclick = () => { alert("hello alert"); answers.push("alert done"); };
+      document.getElementById("after").onclick = () => setTimeout(() => answers.push("after " + confirm("after?")), 400);
       document.getElementById("slow").onclick = () => fetch("/api/item?wait=1500").then(() => answers.push("slow " + confirm("slow?")));
       document.getElementById("asks").onchange = (e) => { if (e.target.value === "new") answers.push("asks " + confirm("keep it?")); };`,
     ),

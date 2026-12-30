@@ -81,8 +81,10 @@ export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
       return;
     }
     frames.push(msg);
+    // What the handler puts in msg.frame is sent beside the result.
+    msg.frame = {};
     const result = await onToolCall(msg);
-    ws.send(JSON.stringify({ type: "TOOL_RESULT", id: msg.id, result }));
+    ws.send(JSON.stringify({ type: "TOOL_RESULT", id: msg.id, result, ...msg.frame }));
   });
   ws?.send(JSON.stringify({ type: "KEEPALIVE", instanceId: "undo-e2e", features: ["domains", "approvals"] }));
   await new Promise((r) => setTimeout(r, 300));

@@ -1136,6 +1136,14 @@
   "detail": ""
  },
  {
+  "tool": "handle_dialog",
+  "case": "a question that opens after its click has replied, and after an answered one: called not reported yet",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 4668,
+  "detail": ""
+ },
+ {
   "tool": "batch_actions",
   "case": "a click that opens a dialog and its answer, also after an earlier one",
   "group": "dialogs",
@@ -1184,6 +1192,46 @@
   "detail": ""
  },
  {
+  "tool": "run_code",
+  "case": "no note about a dialog when the tab was closed",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 1937,
+  "detail": ""
+ },
+ {
+  "tool": "run_code",
+  "case": "no note about a dialog when the page was left",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 2187,
+  "detail": ""
+ },
+ {
+  "tool": "run_code",
+  "case": "no note about a dialog when the script returns the click's result as text",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 169,
+  "detail": ""
+ },
+ {
+  "tool": "run_code",
+  "case": "a question that the page asks by itself after an answered one: the reply names it, and it can be answered",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 2250,
+  "detail": ""
+ },
+ {
+  "tool": "run_code",
+  "case": "a script that returns only the words of the open question: the reply names it",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 572,
+  "detail": ""
+ },
+ {
   "tool": "handle_dialog",
   "case": "a dialog from before AutoDOM watched the tab: a clear error, no hang",
   "group": "dialogs",
@@ -1229,6 +1277,14 @@
   "group": "dialogs",
   "status": "pass",
   "ms": 474,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
+  "case": "one dialog after the other, answered at once: each is named before it is answered",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 588,
   "detail": ""
  },
  {

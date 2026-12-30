@@ -890,9 +890,24 @@ function frameClientId() {
 // undo data for it, and { undo } is filled with what it reported.
 const codeUndoContext = new AsyncLocalStorage();
 const dialogNotes = createDialogNotes();
+// The notes never decide whether a reply arrives: whatever goes wrong in them stays here.
+function _inNotes(work, otherwise) {
+  try {
+    return work();
+  } catch (err) {
+    diagLog(`dialog notes failed: ${err?.message || err}`);
+    return otherwise?.();
+  }
+}
 
 function codeUndoFrameFields(store = codeUndoContext.getStore()) {
   return store?.runId ? { captureUndo: { runId: store.runId, seq: store.seq } } : {};
+}
+
+// Open dialogs that a note has named to this client: they may be answered.
+function toldDialogsFrameField() {
+  const keys = dialogNotes.toldKeys(frameClientId());
+  return keys.length ? { toldDialogs: keys } : {};
 }
 
 function isolationFrameFields() {
@@ -3291,7 +3306,7 @@ async function ensureProxyClientConnected() {
             if (pending) {
               clearTimeout(pending.timer);
               pendingCalls.delete(message.id);
-              pending.resolve(message.result, message.timing);
+              pending.resolve(message.result, message.timing, message.dialogState);
             } else if (dialogIn(message.result)) {
               ws.send(JSON.stringify({ type: "INTERNAL_PROXY_CANCEL", id: message.id, reason: "late_reply" }));
             }
@@ -3299,6 +3314,8 @@ async function ensureProxyClientConnected() {
             approvals.decide(message.confirmId, message.approved === true);
           } else if (message?.type === "APPROVAL_SHOWN") {
             _shownApprovals.get(message.confirmId)?.({ ok: message.ok === true, why: String(message.why || "") });
+          } else if (message?.type === "DIALOG_OPENED" || message?.type === "DIALOG_CLOSED") {
+            _noteDialog(message);
           } else if (message?.type === "PROXY_REFUSED" && message.reason === "retiring") {
             // The close (1013) that follows starts _waitForRetiredBridge.
             _retiringBridgePid = Number.parseInt(message.pid, 10) > 0 ? Number.parseInt(message.pid, 10) : 0;
@@ -3755,7 +3772,7 @@ function _handleAiChatRequest(socket, message) {
     try {
       await dialogNotes.run(notes, () => _runAiChatRequestAsync(socket, message));
     } finally {
-      notes.end();
+      _inNotes(() => notes.end());
       _brokerLocalRuns--;
     }
   })();
@@ -4296,7 +4313,7 @@ function _runInternalProxyCall(socket, message, release) {
   // Send a TOOL_RESULT back to the secondary, but only if its socket is
   // still open — it may have closed while we were waiting on the extension.
   let relaySentAt = null;
-  const sendResult = (result, extTiming) => {
+  const sendResult = (result, extTiming, dialogState) => {
     release();
     if (!socket || socket.readyState !== 1) return;
     const timing =
@@ -4308,7 +4325,7 @@ function _runInternalProxyCall(socket, message, release) {
         : undefined;
     try {
       socket.send(
-        JSON.stringify({ type: "TOOL_RESULT", id: message.id, result, ...(timing ? { timing } : {}) }),
+        JSON.stringify({ type: "TOOL_RESULT", id: message.id, result, dialogState, ...(timing ? { timing } : {}) }),
       );
     } catch (_) {}
   };
@@ -4350,10 +4367,10 @@ function _runInternalProxyCall(socket, message, release) {
       release();
     };
     pendingCalls.set(internalId, {
-      resolve: (res, extTiming) => {
+      resolve: (res, extTiming, dialogState) => {
         forget();
         if (dialogIn(res)) _keepNamingCall(socket, message.id, internalId, instanceId);
-        sendResult(res, extTiming);
+        sendResult(res, extTiming, dialogState);
       },
       reject: () => {},
       // Backstop only: the secondary times out first and sends
@@ -4387,6 +4404,7 @@ function _runInternalProxyCall(socket, message, release) {
         : {}),
       ..._domainFrameFields(limits, tier),
       ...(message.isolation === false ? { isolation: false } : {}),
+      ...(Array.isArray(message.toldDialogs) ? { toldDialogs: message.toldDialogs } : {}),
       ...(Number.isFinite(message.isolationIdleMs)
         ? { isolationIdleMs: message.isolationIdleMs }
         : {}),
@@ -4523,11 +4541,24 @@ function _handleToolResult(socket, message) {
     if (extensionSocketFor(pending.instanceId) !== socket) return;
     clearTimeout(pending.timer);
     pendingCalls.delete(message.id);
-    pending.resolve(message.result, message.timing);
+    pending.resolve(message.result, message.timing, message.dialogState);
   } else if (dialogIn(message.result) && isExtensionSocket(socket)) {
     // It crossed our cancel: nobody hears of that dialog.
     sendToolCancel(message.id, "late_reply", socket._autodomInstanceId);
   }
+}
+
+// ── DIALOG_OPENED / DIALOG_CLOSED ────────────────────────────
+// A native dialog in a client's tab. Every secondary hears it: each knows its own clients.
+function _handleDialogEvent(socket, message) {
+  if (!isExtensionSocket(socket)) return;
+  _noteDialog(message);
+  for (const peer of proxyPeers.keys()) if (peer.readyState === 1) peer.send(JSON.stringify(message));
+}
+function _noteDialog({ type, key, dialog, clients }) {
+  if (typeof key !== "string") return;
+  if (type === "DIALOG_CLOSED") dialogNotes.closed(key);
+  else if (dialogIn({ dialog }) && Array.isArray(clients)) dialogNotes.opened(key, dialog, clients);
 }
 
 // ── KEEPALIVE / PONG ─────────────────────────────────────────
@@ -5552,6 +5583,8 @@ const _WS_MESSAGE_HANDLERS = Object.freeze({
   INTERNAL_APPROVAL: _handleInternalApproval,
   APPROVAL_DECISION: _handleApprovalDecision,
   TOOL_RESULT: _handleToolResult,
+  DIALOG_OPENED: _handleDialogEvent,
+  DIALOG_CLOSED: _handleDialogEvent,
   GET_UPLOAD_CONTENTS: _handleGetUploadContents,
   KEEPALIVE: _handleKeepaliveOrPong,
   PONG: _handleKeepaliveOrPong,
@@ -5690,6 +5723,7 @@ function callExtensionTool(tool, params, options = {}) {
   // socket's message handler, where codeUndoContext.getStore() is empty.
   const undoStore = codeUndoContext.getStore() || null;
   const notes = dialogNotes.current();
+  _inNotes(() => notes?.calls(frameClientId()));
   const approval = confirmedToolContext.getStore() || (options?.confirmed === true ? { confirmed: true, tool } : null);
   const confirmedExecution = approval?.confirmed === true;
   // Aborted when the MCP client cancels the request it is waiting on.
@@ -5711,7 +5745,7 @@ function callExtensionTool(tool, params, options = {}) {
     `toolCall START tool=${tool} isPrimary=${isPrimaryServer} active=${browsers.active() ?? "none"} extReady=${_isExtensionReady()} pendingCalls=${pendingCalls.size}`,
   );
   return new Promise((resolve, reject) => {
-    const wrappedResolve = (rawResult, hopTiming) => {
+    const wrappedResolve = (rawResult, hopTiming, dialogState) => {
       let result = rawResult;
       // Undo summary for a run_code call: into its context, never to callers.
       if (result && typeof result === "object" && !Array.isArray(result) && "__undo" in result) {
@@ -5719,7 +5753,8 @@ function callExtensionTool(tool, params, options = {}) {
         if (undoStore && __undo && typeof __undo === "object") undoStore.undo = __undo;
         result = rest;
       }
-      notes?.heard(tool, result, () => marks.takeBack());
+      // Not heard: then nobody knows whether the agent will hear of its dialog.
+      _inNotes(() => notes?.heard(tool, result, () => marks.takeBack(), { dialogState }), () => dialogIn(result) && marks.takeBack());
       let timingRec = null;
       if (marks.sentAt != null) {
         timingRec = buildTimingRecord({
@@ -5910,9 +5945,9 @@ function callExtensionTool(tool, params, options = {}) {
         });
 
         pendingCalls.set(id, {
-          resolve: (res, hopTiming) => {
+          resolve: (res, hopTiming, dialogState) => {
             detachAbort();
-            wrappedResolve(res, hopTiming);
+            wrappedResolve(res, hopTiming, dialogState);
           },
           reject,
           timer,
@@ -5933,6 +5968,7 @@ function callExtensionTool(tool, params, options = {}) {
               domains: DOMAIN_LIMITS,
               ...isolationFrameFields(),
               ...codeUndoFrameFields(undoStore),
+              ...toldDialogsFrameField(),
             }),
           );
         } catch (err) {
@@ -6044,9 +6080,9 @@ function callExtensionTool(tool, params, options = {}) {
     });
 
     pendingCalls.set(id, {
-      resolve: (res, hopTiming) => {
+      resolve: (res, hopTiming, dialogState) => {
         detachAbort();
-        wrappedResolve(res, hopTiming);
+        wrappedResolve(res, hopTiming, dialogState);
       },
       reject,
       timer,
@@ -6069,6 +6105,7 @@ function callExtensionTool(tool, params, options = {}) {
         ..._domainFrameFields(DOMAIN_LIMITS, tier),
         ...isolationFrameFields(),
         ...codeUndoFrameFields(undoStore),
+        ...toldDialogsFrameField(),
       });
     } catch (err) {
       pendingCalls.delete(id);
@@ -7744,9 +7781,9 @@ async function callCliBrowserAgent({
   // A plan's steps and long results do not reach the CLI in full: add the dialogs.
   const notes = dialogNotes.current();
   const askCli = async ({ prompt, ...options }) => {
-    const missing = notes?.missingFrom(prompt) || [];
+    const missing = _inNotes(() => notes?.missingFrom(prompt)) || [];
     const answer = await runCliPrompt({ prompt: [prompt, ...missing, ...(missing.length ? [PAGE_NOTE] : [])].join("\n"), ...options });
-    notes?.told();
+    _inNotes(() => notes?.told());
     return answer;
   };
 
@@ -9302,23 +9339,25 @@ function _withArgNotes(result, notes) {
 async function _namingDialogs(signal, call) {
   const notes = dialogNotes.start();
   // At once: the client's next call may be on its way.
-  const detachAbort = _onClientAbort(signal, () => notes.end());
+  const end = () => _inNotes(() => notes.end());
+  const detachAbort = _onClientAbort(signal, end);
   try {
-    let result = await dialogNotes.run(notes, call);
+    const result = await dialogNotes.run(notes, call);
     if (signal?.aborted) return result;
     if (!Array.isArray(result?.content)) {
       // The user is asked for an approval first. A paused script goes on after that.
       notes.reportsOn(null);
       return result;
     }
-    const missing = notes.missingFrom(result.content.map((block) => block.text || "").join("\n"));
+    const missing = _inNotes(() => notes.missingFrom(result.content.map((block) => block.text || ""))) || [];
+    // Whatever comes of this, the note goes along: its dialog may have been passed on.
+    _inNotes(() => notes.told());
+    if (!missing.length) return result;
     // What the dialog says is the page's text.
-    if (missing.length) result = { ...result, content: [...result.content, { type: "text", text: [...missing, PAGE_NOTE].join("\n") }] };
-    notes.told();
-    return result;
+    return { ...result, content: [...result.content, { type: "text", text: [...missing, PAGE_NOTE].join("\n") }] };
   } finally {
     detachAbort();
-    notes.end();
+    end();
   }
 }
 

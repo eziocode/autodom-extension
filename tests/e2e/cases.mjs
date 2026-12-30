@@ -1004,7 +1004,7 @@ function imageSize({ data }) {
     setup: async (t) => {
       await openWith("#alert")(t);
       await t.must("handle_dialog", { action: "accept" });
-      equal((await t.call("handle_dialog", { action: "accept" })).error, "The dialog that was reported is no longer open. Nothing was answered. No other dialog is open.");
+      equal((await t.call("handle_dialog", { action: "accept" })).error, "Nothing was answered. No other dialog is open.");
     },
     run: async (t) => {
       // Not observed, so its reply says nothing of the dialog and comes only after it.
@@ -1016,9 +1016,27 @@ function imageSize({ data }) {
       return { ...answered, refused };
     },
     check: async (r, page) => {
-      match(String(r.refused.error), /Nothing was answered\. Another one is open: confirm "sure\?"/);
+      match(String(r.refused.error), /^Nothing was answered\. A dialog is open that has not been reported yet: confirm "sure\?"\. Call handle_dialog again to answer it\.$/);
       equal(r.json.dialog.message, "sure?");
       deepEqual(await eventually(() => page.eval("answers.slice()"), (a) => a.length === 2, "the page got no answer"), ["alert done", "confirm false"]);
+    },
+  });
+  dialogs("handle_dialog", "a question that opens after its click has replied, and after an answered one: called not reported yet", {
+    page: "/dialogs-late",
+    setup: async (t) => {
+      await openWith("#alert")(t);
+      await t.must("handle_dialog", { action: "accept" });
+      const { json } = await t.must("click", { selector: "#after", observe: false }); // a busy machine waits long enough to see it
+      equal(json.page_changes?.dialog, undefined);
+      await sleep(2000); // a hidden tab holds timers back for up to a second
+    },
+    run: async (t) => {
+      const refused = await t.call("handle_dialog", { action: "accept" });
+      return { ...(await t.must("handle_dialog", { action: "accept" })), refused };
+    },
+    check: async (r, page) => {
+      equal(r.refused.error, 'Nothing was answered. A dialog is open that has not been reported yet: confirm "after?". Call handle_dialog again to answer it.');
+      deepEqual(await eventually(() => page.eval("answers.slice()"), (a) => a.length === 2, "the page got no answer"), ["alert done", "after true"]);
     },
   });
   for (const [tool, args] of [
@@ -1062,7 +1080,7 @@ function imageSize({ data }) {
         return { ...(await t.must("handle_dialog", { action: "dismiss" })), refused };
       },
       check: async (r, page) => {
-        equal(r.refused.error, `The dialog that was reported is no longer open. Nothing was answered. Another one is open: confirm "${question}".`);
+        equal(r.refused.error, `Nothing was answered. A dialog is open that has not been reported yet: confirm "${question}". Call handle_dialog again to answer it.`);
         deepEqual(await eventually(() => page.eval("answers.slice()"), (a) => a.length === 2, "the page got no answer"), ["alert done", `${question.replace("?", "").replace("sure", "confirm")} false`]);
       },
     });
@@ -1080,6 +1098,44 @@ function imageSize({ data }) {
     check: async (r, page) => {
       match(r.told.text, /"result":"done".*\n.*"message":"sure\?"/s);
       deepEqual(await eventually(() => page.eval("answers.slice()"), (a) => a.length === 2, "the page got no answer"), ["alert done", "confirm true"]);
+    },
+  });
+  const ownTab = async (t) => (await t.must("list_tabs", {})).json.tabs.find((x) => x.url.includes(t.key)).id;
+  for (const [name, rest, meanwhile] of [
+    ["the tab was closed", (id) => `await autodom.close_tab({ tabId: ${id} }); return "done";`],
+    ["the page was left", () => `await sleep(2000); return "done";`, (t, id) => t.extension(`chrome.tabs.update(${id}, { url: ${JSON.stringify(t.url("/basic?left"))} }).then(() => true)`)],
+    ["the script returns the click's result as text", () => `return JSON.stringify(r);`],
+  ]) {
+    dialogs("run_code", `no note about a dialog when ${name}`, {
+      run: async (t) => {
+        const id = await ownTab(t);
+        const running = t.call("run_code", { code: `const r = await autodom.click({ selector: "#confirm" }); if (r.interrupted !== "dialog") throw new Error("no dialog"); ${rest(id)}` });
+        if (meanwhile) await sleep(1000).then(() => meanwhile(t, id));
+        return running;
+      },
+      check: (r) => {
+        match(r.raw.content[0].text, /^\{"ok":true.*"calls":\["click/);
+        deepEqual(r.raw.content.slice(1), []);
+      },
+    });
+  }
+  dialogs("run_code", "a question that the page asks by itself after an answered one: the reply names it, and it can be answered", {
+    page: "/dialogs-late",
+    run: async (t) => {
+      const told = await t.call("run_code", { code: `await autodom.click({ selector: "#alert" }); await autodom.handle_dialog({ action: "accept" });
+        await autodom.click({ selector: "#after", observe: false }); await sleep(2000); return "done";` });
+      return { ...(await t.must("handle_dialog", { action: "accept" })), told };
+    },
+    check: async (r, page) => {
+      deepEqual(r.told.raw.content.slice(1).map((c) => c.text), ['This native dialog opened and was not answered: {"type":"confirm","message":"after?"}']);
+      deepEqual(await eventually(() => page.eval("answers.slice()"), (a) => a.length === 2, "the page got no answer"), ["alert done", "after true"]);
+    },
+  });
+  dialogs("run_code", "a script that returns only the words of the open question: the reply names it", {
+    args: { code: `const r = await autodom.click({ selector: "#confirm" }); return r.page_changes.dialog.message;` },
+    check: (r) => {
+      equal(JSON.parse(r.raw.content[0].text).result, "sure?");
+      equal(r.raw.content[1]?.text, 'This native dialog opened and was not answered: {"type":"confirm","message":"sure?"}');
     },
   });
   // Attached for the console, but not listening for dialogs: Chromium then answers for no dialog at all.
@@ -1132,6 +1188,28 @@ function imageSize({ data }) {
     },
     check: async (r, page) => {
       deepEqual(r.messages, ["question 1", "question 2", "question 3"]);
+      deepEqual(await eventually(() => page.eval("answers.slice()"), (a) => a.length === 3, "the page is still waiting"), ["1 true", "2 false", "3 true"]);
+    },
+  });
+  dialogs("handle_dialog", "one dialog after the other, answered at once: each is named before it is answered", {
+    run: async (t) => {
+      const said = [(await t.must("click", { selector: "#chain" }, { timeout: 8000 })).text];
+      const unnamed = [];
+      let last;
+      for (let calls = 0, done = 0; done < 3 && calls < 12; calls++) {
+        last = await t.call("handle_dialog", { action: done === 1 ? "dismiss" : "accept" });
+        const reply = JSON.parse(last.raw.content[0].text);
+        // The next question may open just after the reply: then this call is refused, and names it.
+        if (reply.success) {
+          done++;
+          if (!said.join().includes(reply.dialog.message)) unnamed.push(reply.dialog.message);
+        } else await sleep(50);
+        said.push(last.text);
+      }
+      return { ...last, unnamed };
+    },
+    check: async (r, page) => {
+      deepEqual(r.unnamed, []);
       deepEqual(await eventually(() => page.eval("answers.slice()"), (a) => a.length === 3, "the page is still waiting"), ["1 true", "2 false", "3 true"]);
     },
   });

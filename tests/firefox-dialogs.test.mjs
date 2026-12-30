@@ -206,7 +206,7 @@ test("a dialog is held, reported and answered, and its request never leaves the 
   const page = await open(1, { type: "prompt", message: "name?", defaultPrompt: "nobody" });
   assert.equal(page.done, false);
   assert.deepEqual(events, [[1, "Opening", { type: "prompt", message: "name?", defaultPrompt: "nobody", dialogId: page.id }]]);
-  assert.deepEqual(await answer(true, "Ada"), { dialog: { type: "prompt", message: "name?", defaultPrompt: "nobody" } });
+  assert.deepEqual(await answer(true, "Ada"), { dialog: { type: "prompt", message: "name?", defaultPrompt: "nobody", dialogId: page.id } });
   await page.over;
   assert.deepEqual([page.reply, page.answer], [{ cancel: true }, { accept: true, text: "Ada" }]);
   assert.deepEqual(events.slice(1), [[1, "Closed", {}]]);
@@ -1153,6 +1153,7 @@ test("the user's takeover hands an open dialog to the user", async () => {
 // ─── A dialog is named when the agent gets the reply ─────────
 
 const send = (sw, message) => sw.run(`_onWsConn_${message.type}(${JSON.stringify(message)})`);
+const UNREPORTED = 'Nothing was answered. A dialog is open that has not been reported yet: confirm "Delete everything?". Call handle_dialog again to answer it.';
 const NEXT = 'The dialog that was reported is no longer open. Nothing was answered. Another one is open: confirm "Delete everything?".';
 // "Save draft?" was named and is gone. The click that runs now, call "late", asks next.
 async function namedThenClick({ tell = true } = {}) {
@@ -1195,6 +1196,66 @@ test("a dialog that opens after its call was given up, or whose reply is taken b
     await other.over;
     assert.deepEqual(other.answer, { accept: false }, when);
   }
+});
+
+test("after an answered dialog the refusal says that the next one was not reported yet, not that one is gone", async () => {
+  const { sw, open, openBlocked } = await firefox();
+  await sw.tool("click", { selector: "#go" });
+  await open(1, { message: "Save draft?" });
+  assert.equal((await sw.tool("handle_dialog", { action: "accept" })).result.success, true);
+  await settle();
+  const early = (await sw.tool("handle_dialog", { action: "accept" })).result;
+  assert.deepEqual(plain(early), { error: "Nothing was answered. No other dialog is open." });
+  const page = await open(1, { message: "Delete everything?" });
+  const { result } = await sw.tool("handle_dialog", { action: "accept" });
+  assert.deepEqual(plain(result), { error: UNREPORTED, dialog: { type: "confirm", message: "Delete everything?" } });
+  assert.equal(page.done, false);
+  assert.equal((await sw.tool("handle_dialog", { action: "dismiss" })).result.success, true);
+  // One that only the user can answer: no call helps.
+  await openBlocked(1, { message: "strict?" });
+  await new Promise((r) => setTimeout(r, 150));
+  assert.match((await sw.tool("handle_dialog", { action: "accept" })).result.error, /^Nothing was answered\. A dialog is open that has not been reported yet: confirm "strict\?"\. Only the user can answer it \(.*security policy.*\)\.$/);
+});
+
+test("the server is told when a dialog that a reply named has closed, not when it goes to the user", async () => {
+  const frames = (sw) => {
+    const [{ key }] = sw.ws.sent.filter((m) => m.type === "DIALOG_OPENED");
+    return sw.ws.sent.flatMap((m) => {
+      const about = (what) => [m.key === key || m.dialogState?.key === key ? what : `${what}, another key`];
+      if (/^DIALOG_/.test(m.type)) return about(m.type.slice(7));
+      return m.dialogState ? about(m.dialogState.open) : [];
+    });
+  };
+  for (const [how, end, want] of [
+    ["by the page", async ({ page }) => page.close(), ["CLOSED"]],
+    ["answered", async ({ sw }) => sw.tool("handle_dialog", { action: "accept" }), ["CLOSED", false]],
+    ["answered after its session had ended", async ({ sw }) => (await sw.run("AutoDOMFirefoxCdp.detach({ tabId: 1 })"), sw.run("_forgetDialogTab(1)"), sw.tool("handle_dialog", { action: "accept" })), ["CLOSED", false]],
+    ["its tab closed", async ({ sw }) => sw.chrome.tabs.onRemoved.fire(1), ["CLOSED"]],
+    ["the user takes over: the native dialog opens", async ({ sw }) => sw.run("_setTakeover(1, true)"), []],
+  ]) {
+    const { sw, open } = await firefox();
+    await sw.tool("click", { selector: "#go" });
+    const page = await open(1, { message: "Save draft?" });
+    assert.equal((await sw.tool("get_page_info", {})).result.error, "DIALOG_OPEN");
+    await end({ sw, page });
+    await settle();
+    assert.deepEqual(frames(sw), ["OPENED", true, ...want], how);
+  }
+});
+
+test("a dialog that the agent never heard of is not called one that was reported", async () => {
+  const { sw, open } = await firefox();
+  await sw.tool("click", { selector: "#go" });
+  const old = await open(1, { message: "Save draft?" });
+  await sw.tool("get_page_info", {});
+  old.close();
+  await settle();
+  // A script kept it to itself.
+  await send(sw, { type: "TOOL_CANCEL", id: sw.ws.sent.filter((m) => m.type === "TOOL_RESULT").at(-1).id, reason: "not_delivered" });
+  assert.deepEqual(plain((await sw.tool("handle_dialog", { action: "accept" })).result), { error: "Nothing was answered. No other dialog is open." });
+  await open(1, { message: "Delete everything?" });
+  assert.equal((await sw.tool("handle_dialog", { action: "accept" })).result.error, UNREPORTED);
+  assert.equal((await sw.tool("handle_dialog", { action: "accept" })).result.success, true);
 });
 
 test("a refusal nobody got names nothing either; in a tab where nothing was named the first is answered", async () => {
@@ -1243,7 +1304,7 @@ async function chat(sw, turns) {
     if (turn instanceof Error) throw turn;
     return { response: "done", toolCalls: turn.map(([name, args = {}], i) => ({ id: `t${asked.length}-${i}`, name, arguments: JSON.stringify(args) })) };
   };
-  sw.run("AutoDOMActionGate.requestDecision = async () => ({ allowed: true })");
+  sw.run("AutoDOMActionGate.requestDecision = async ({ toolName }) => (await globalThis.__gate?.(toolName), { allowed: true })");
   sw.ctx.__chat = { providerType: "openai", text: "go", context: {}, conversationHistory: [], initialTabId: 1, panelSurface: 1, attachments: [] };
   await sw.run("runAgentLoop(__chat)").catch(() => {});
   return asked;
@@ -1267,6 +1328,61 @@ test("the chat agent: a dialog in a failed take_screenshot is named once the mod
       assert.equal((await sw.tool("handle_dialog", { action: "accept" })).result.error, NEXT);
       await sw.tool("handle_dialog", { action: "accept" });
     }
+  }
+});
+
+test("the chat agent: a call may answer the dialog that an earlier call of the same turn opened, and no other", async () => {
+  const ask = async (message, turn) => {
+    const { sw, page, open } = await firefox();
+    await sw.tool("click", { selector: "#go" });
+    const old = await open(1, { message: "Save draft?" });
+    await sw.tool("get_page_info", {});
+    old.close();
+    await settle();
+    let asked;
+    page.duringClick = async () => {
+      asked = await open(1, { message });
+      await new Promise(() => {});
+    };
+    await chat(sw, turn(sw, open, (d) => (asked = d)));
+    while (!asked) await settle();
+    return { sw, asked };
+  };
+  const { asked } = await ask("Delete everything?", () => [[["click", { selector: "#x" }], ["handle_dialog", { action: "accept" }]], []]);
+  await settle();
+  assert.deepEqual(asked.answer ?? asked.done, { accept: true });
+  // Only named by the refusal of a call, not opened by it.
+  const { sw, asked: other } = await ask("Delete everything?", (sw, open, keep) => {
+    sw.ctx.__open = async () => keep(await open(1, { message: "Delete everything?" }));
+    sw.run("(() => { const h = TOOL_HANDLERS.get('list_tabs'); TOOL_HANDLERS.set('list_tabs', async (...a) => (await __open(), h(...a))); })()");
+    return [[["list_tabs"], ["take_screenshot"], ["handle_dialog", { action: "accept" }]], new Error("offline")];
+  });
+  assert.equal(other.done, false);
+  await sw.tool("handle_dialog", { action: "accept" });
+  await sw.tool("handle_dialog", { action: "accept" });
+});
+
+test("the chat agent: a turn does not answer what came in place of its dialog, in a tab where nothing was named", async () => {
+  for (const wrap of [(calls) => calls, (calls) => [["batch_actions", { actions: calls.map(([tool, args]) => ({ tool, args })) }]]]) {
+    const { sw, page, open } = await firefox();
+    await sw.tool("click", { selector: "#go" });
+    let first, other;
+    page.duringClick = async () => {
+      first = await open(1, { message: "Save draft?" });
+      await new Promise(() => {});
+    };
+    const turns = [wrap([["click", { selector: "#x" }], ["handle_dialog", { action: "accept" }]]), []];
+    sw.ctx.__gate = async (tool) => {
+      if (tool !== "handle_dialog") return;
+      while (!first) await settle();
+      first.close();
+      await settle();
+      other = await open(1, { message: "Delete everything?" });
+    };
+    const asked = await chat(sw, turns);
+    assert.equal(other.done, false);
+    assert.match(asked.at(-1), /not been reported yet: confirm .*Delete everything\?/);
+    assert.equal((await sw.tool("handle_dialog", { action: "dismiss" })).result.success, true);
   }
 });
 
