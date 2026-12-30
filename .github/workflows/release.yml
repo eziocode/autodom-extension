@@ -15,8 +15,10 @@ on:
         required: false
         type: string
 
+# Three jobs, so that no job has everything: `build` runs the dependencies and can only read,
+# `sign` holds the CRX key and runs our own packer only, `release` may write and installs nothing.
 permissions:
-  contents: write   # create the GitHub Release + push to gh-pages
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -28,7 +30,7 @@ env:
   CHROME_EXTENSION_ID: ${{ vars.CHROME_EXTENSION_ID }}
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.ver.outputs.version }}
@@ -94,11 +96,9 @@ jobs:
 
       - name: Validate required secrets / vars
         env:
-          CRX_PRIVATE_KEY: ${{ secrets.CHROME_CRX_PRIVATE_KEY }}
           EXTENSION_KEY: ${{ secrets.CHROME_EXTENSION_KEY }}
         run: |
           missing=()
-          [[ -z "$CRX_PRIVATE_KEY" ]] && missing+=("secret CHROME_CRX_PRIVATE_KEY")
           [[ -z "$EXTENSION_KEY"  ]] && missing+=("secret CHROME_EXTENSION_KEY")
           [[ -z "$CHROME_EXTENSION_ID"       ]] && missing+=("var CHROME_EXTENSION_ID")
           if (( ${#missing[@]} )); then
@@ -164,30 +164,82 @@ jobs:
       - name: Build Chrome zip (Web Store-ready)
         run: bash scripts/build-chrome.sh
 
-      - name: Pack signed CRX
-        env:
-          PEM: ${{ secrets.CHROME_CRX_PRIVATE_KEY }}
-          V: ${{ steps.ver.outputs.version }}
-        run: |
-          umask 077
-          KEY_FILE="$(mktemp)"
-          trap 'shred -u "$KEY_FILE"' EXIT
-          printf '%s\n' "$PEM" > "$KEY_FILE"
-          npx --yes crx3@2.0.0 \
-            --keyPath="$KEY_FILE" \
-            --crxPath="dist/autodom-${V}.crx" \
-            "dist/chrome"
-          ls -lh "dist/autodom-${V}.crx"
-
       # The share bundle (server/ + extension/) is what lets an installed
       # bridge update its own server without anyone re-running setup.sh.
       - name: Pack share bundle
         run: bash scripts/pack-release.sh
 
+      - name: Hand the archives to the next jobs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archives
+          path: |
+            dist/autodom-chrome-${{ steps.ver.outputs.version }}.zip
+            dist/autodom-${{ steps.ver.outputs.version }}-share.zip
+          if-no-files-found: error
+
+  # The CRX key is here and nowhere else. Nothing is installed: scripts/pack-crx.mjs uses node:crypto.
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22.x
+
+      - name: Get the archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: archives
+          path: dist
+
+      - name: Pack signed CRX
+        env:
+          PEM: ${{ secrets.CHROME_CRX_PRIVATE_KEY }}
+          V: ${{ needs.build.outputs.version }}
+        run: node scripts/pack-crx.mjs --zip "dist/autodom-chrome-${V}.zip" --out "dist/autodom-${V}.crx" --id "$CHROME_EXTENSION_ID"
+
+      - name: Hand on the CRX
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crx
+          path: dist/autodom-${{ needs.build.outputs.version }}.crx
+          if-no-files-found: error
+
+  release:
+    needs: [build, sign]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # create the GitHub Release + push to gh-pages
+    outputs:
+      version: ${{ needs.build.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22.x
+
+      - name: Get the archives and the CRX
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
       - name: Compute release checksums
         id: sums
         env:
-          V: ${{ steps.ver.outputs.version }}
+          V: ${{ needs.build.outputs.version }}
         run: |
           CRX_SHA256="$(sha256sum "dist/autodom-${V}.crx" | awk '{print $1}')"
           ZIP_SHA256="$(sha256sum "dist/autodom-chrome-${V}.zip" | awk '{print $1}')"
@@ -201,7 +253,7 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          V: ${{ steps.ver.outputs.version }}
+          V: ${{ needs.build.outputs.version }}
         run: |
           if ! gh release view "v${V}" >/dev/null 2>&1; then
             gh release create "v${V}" --title "AutoDOM v${V}" --generate-notes || \
@@ -215,7 +267,7 @@ jobs:
 
       - name: Verify uploaded release assets
         env:
-          V: ${{ steps.ver.outputs.version }}
+          V: ${{ needs.build.outputs.version }}
         run: |
           for asset in "autodom-${V}.crx" "autodom-chrome-${V}.zip" "autodom-${V}-share.zip"; do
             curl --fail --location --silent --show-error --retry 5 --retry-all-errors \
@@ -225,7 +277,7 @@ jobs:
 
       - name: Generate update manifests
         env:
-          V: ${{ steps.ver.outputs.version }}
+          V: ${{ needs.build.outputs.version }}
           CRX_SHA256: ${{ steps.sums.outputs.crx_sha256 }}
           ZIP_SHA256: ${{ steps.sums.outputs.zip_sha256 }}
           SHARE_SHA256: ${{ steps.sums.outputs.share_sha256 }}
@@ -243,7 +295,7 @@ jobs:
 
       - name: Publish update manifests to GitHub Pages
         env:
-          V: ${{ steps.ver.outputs.version }}
+          V: ${{ needs.build.outputs.version }}
         run: |
           git fetch origin gh-pages
           git worktree add --detach gh-pages-publish origin/gh-pages
@@ -262,7 +314,7 @@ jobs:
 
       - name: Verify live update channel
         env:
-          V: ${{ steps.ver.outputs.version }}
+          V: ${{ needs.build.outputs.version }}
         run: |
           for attempt in {1..12}; do
             if node scripts/verify-update-channel.mjs \
@@ -277,11 +329,11 @@ jobs:
       - name: Summary
         run: |
           {
-            echo "## AutoDOM v${{ steps.ver.outputs.version }} released"
+            echo "## AutoDOM v${{ needs.build.outputs.version }} released"
             echo
-            echo "- CRX: \`dist/autodom-${{ steps.ver.outputs.version }}.crx\`"
-            echo "- Chrome zip: \`dist/autodom-chrome-${{ steps.ver.outputs.version }}.zip\`"
-            echo "- Share bundle (server + extension): \`dist/autodom-${{ steps.ver.outputs.version }}-share.zip\`"
+            echo "- CRX: \`dist/autodom-${{ needs.build.outputs.version }}.crx\`"
+            echo "- Chrome zip: \`dist/autodom-chrome-${{ needs.build.outputs.version }}.zip\`"
+            echo "- Share bundle (server + extension): \`dist/autodom-${{ needs.build.outputs.version }}-share.zip\`"
             echo "- updates.xml + updates.json published to \`gh-pages\`."
             echo
             echo "Existing installs will pick up this version on their next scheduled update check."
