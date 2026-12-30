@@ -174,6 +174,20 @@ test("separate clients get separate groups", async () => {
   assert.equal(Tab.clientOwning(b.id), "c2");
 });
 
+test("the last normal window: never a popup, whatever the browser makes of the filter", async () => {
+  const { Tab, chrome, created } = load();
+  const windows = [{ id: 1, type: "normal" }, { id: 9, type: "popup" }];
+  chrome.windows.getLastFocused = async () => windows[1]; // Firefox ignores windowTypes here
+  chrome.windows.getAll = async () => windows;
+  assert.equal((await Tab.lastNormalWindow()).id, 1, "the only one");
+  windows.push({ id: 2, type: "normal" });
+  assert.equal(await Tab.lastNormalWindow(), null, "which of two was last is not known");
+  await Tab.createOwnedTab("c1", {});
+  assert.equal("windowId" in created[0], false, "the browser then takes its last normal window");
+  chrome.windows.getLastFocused = async () => windows[2];
+  assert.equal((await Tab.lastNormalWindow()).id, 2);
+});
+
 test("release closes owned tabs and restores adopted tabs to their original spot", async () => {
   const { Tab, tabs, groups, addTab } = load();
   // The user's window: [u0, u1(in user group 50), u2]

@@ -2697,6 +2697,7 @@ async function runAgentLoop({
         aborted: !!aborted,
       });
       _endAgentRunHandle(runHandle.runId);
+      AutoDOMBrowser.clientEnded(agentCtx.clientId).then((left) => left && _debugWarn("[AutoDOM]", left), () => {});
     };
     const finish = (payload) => {
       endRun(payload.aborted);
@@ -8055,7 +8056,12 @@ function _isObservedCall(tool, params) {
 // Every tool answers with an object. Chromium gives null for a page function that threw, or
 // whose page went away, and says nothing about it.
 const _NO_PAGE_ANSWER = "The page gave no answer: the tool's script failed in it, or the page went away. The browser does not say why; most often a selector is not valid CSS.";
-const _callHandler = async (handler, params, ctx) => (await handler(params || {}, ctx)) ?? { error: _NO_PAGE_ANSWER };
+const _callHandler = async (handler, params, ctx) => {
+  const result = (await handler(params || {}, ctx)) ?? { error: _NO_PAGE_ANSWER };
+  if (typeof result !== "object" || Array.isArray(result)) return result;
+  const note = AutoDOMBrowser.noteOnReply(ctx?.tabId);
+  return note ? { ...result, note: [result.note, note].filter(Boolean).join(" ") } : result;
+};
 
 function _runToolHandler(tool, handler, params, ctx) {
   AutoDOMRequests.track(ctx?.tabId);

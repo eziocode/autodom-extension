@@ -259,9 +259,11 @@ function makeFirefox({ tab = {}, more = [], biggest = 5000, unreachable = false,
       // As Firefox does: the document says what its request said.
       begins: async (filter, sent) => {
         fresh = { frameId: 0, documentId: `doc${++state.docs}`, ...newDocument({ ...doc, ...more, agent: sent }) };
+        await settle(state.beginsAfter ?? 0);
         state.documents.set(tabId, [fresh]);
         webNavigation.onCommitted.fire({ tabId, frameId: 0, documentId: fresh.documentId, url });
-        if (filter) await new Promise((resolve) => (filter.written.push = (item) => (resolve(), Array.prototype.push.call(filter.written, item))));
+        if (state.whenBegun) await state.whenBegun(fresh);
+        if (filter && !filter.written.length) await new Promise((resolve) => (filter.written.push = (item) => (resolve(), Array.prototype.push.call(filter.written, item))));
         fresh.first = fresh.run("navigator.userAgent");
         fresh.place = await readPlace(fresh);
       },
@@ -432,6 +434,88 @@ test("with a long latency too, a page has its values before its first script", a
   fx.state.slowScripts = 0;
   assert.ok(next.ms >= 1290);
   assert.deepEqual([next.first, next.place], ["Fake/1", [12.5, 77.5]]);
+});
+
+test("a page too busy for the add-on is held for as long as it takes", async () => {
+  const fx = await firefox();
+  await fx.call("set_geolocation", { latitude: 12.5, longitude: 77.5 });
+  fx.state.slowScripts = 2100; // each of them longer than a call into a page may take elsewhere
+  const next = await fx.open(1);
+  fx.state.slowScripts = 0;
+  assert.deepEqual(next.place, [12.5, 77.5]);
+  assert.equal((await fx.call("get_page_info", {})).note, undefined);
+});
+
+test("a page that begins long after its content has come has its values too", async () => {
+  const fx = await firefox();
+  await fx.call("set_geolocation", { latitude: 12.5, longitude: 77.5 });
+  fx.tabs.get(1).status = "loading";
+  fx.state.beginsAfter = 2500;
+  assert.deepEqual((await fx.open(1)).place, [12.5, 77.5]);
+});
+
+test("content let go before the page had its values: they are set all the same, and the next reply says so", async () => {
+  const fx = await firefox();
+  await fx.call("set_geolocation", { latitude: 12.5, longitude: 77.5 });
+  fx.state.beginsAfter = 1500; // the tab does not say that it is loading
+  await fx.open(1);
+  await settle(20);
+  assert.deepEqual(await fx.where(), [12.5, 77.5]);
+  const { note } = await fx.call("get_page_info", {});
+  assert.match(note, /may have read the real location/);
+  assert.equal((await fx.call("get_page_info", {})).note, undefined, "once");
+});
+
+test("a held page that goes away lets its content go: replaced, closed, or its request given up", async () => {
+  for (const end of ["replaced", "closed", "given up"]) {
+    const fx = await firefox({ more: [{ id: 2 }] });
+    await fx.call("set_geolocation", { latitude: 12.5, longitude: 77.5 });
+    let filter;
+    const { filterResponseData } = fx.webRequest;
+    fx.sw.chrome.webRequest.filterResponseData = (id) => (filter ??= filterResponseData(id));
+    fx.state.stuck = new Set();
+    const begun = new Promise((resolve) => (fx.state.whenBegun = async () => (resolve(), new Promise(() => {}))));
+    fx.state.stuck.add(1);
+    fx.open(1);
+    await begun;
+    await settle(20);
+    assert.equal(filter.written.length, 0, "held");
+    if (end === "replaced") fx.webNavigation.onCommitted.fire({ tabId: 1, frameId: 0, documentId: "another", url: SITE });
+    if (end === "closed") await fx.api.tabs.remove(1);
+    if (end === "given up") filter.onerror();
+    await settle(20);
+    assert.equal(filter.written.length, 1, end);
+  }
+});
+
+test("a page that never begins, because the tab goes somewhere else first, is not held either", async () => {
+  const fx = await firefox();
+  await fx.call("set_geolocation", { latitude: 12.5, longitude: 77.5 });
+  fx.tabs.get(1).status = "loading";
+  const first = fx.request(1, { type: "main_frame", mime: "text/html" });
+  await settle(20);
+  assert.deepEqual((await fx.open(1)).place, [12.5, 77.5]);
+  assert.ok((await first).all < 900);
+});
+
+test("a page that begins just as its tab is given back is the user's own", async () => {
+  const cases = { "before it begins": 0, "between two calls into it": 60 };
+  for (const [name, after] of Object.entries(cases)) {
+    const fx = await firefox({ owned: false, more: [{ id: 2 }] });
+    await fx.call("emulate", { userAgent: "Fake/1" });
+    await fx.call("set_geolocation", { latitude: 12.5, longitude: 77.5 });
+    fx.state.slowScripts = 40;
+    let ended;
+    fx.state.beginsAfter = after ? 0 : 30;
+    const opening = fx.open(1);
+    await settle(after || 5);
+    ended = fx.call("finish_session", {});
+    await Promise.all([opening, ended]);
+    await settle(300);
+    fx.state.slowScripts = 0;
+    assert.equal(fx.page().run("navigator.userAgent"), "OWN", name);
+    assert.deepEqual(await fx.where(), [1, 2], name);
+  }
 });
 
 test("a page whose values take long to arrive is held until it has them", async () => {
@@ -844,6 +928,95 @@ test("after a restart: a tab that closed meanwhile leaves no blank one, and the 
   next.webNavigation.onCommitted.fire({ tabId: 1, frameId: 0, documentId: next.page().documentId, url: SITE });
   await settle();
   assert.equal(next.page().run("navigator.userAgent"), "Fake/1");
+});
+
+// ─── Where new tabs go ───────────────────────────────────────
+
+test("a new tab goes to the user's window, not into the one that gives a tab its size", async () => {
+  const fx = await firefox({ owned: false, more: [{ id: 2 }] });
+  fx.state.otherApp = true; // so the popup stays the window used last
+  await fx.call("set_viewport", { width: 400, height: 500 });
+  const popup = fx.tabs.get(1).windowId;
+  const { result } = await fx.sw.tool("open_new_tab", { url: SITE });
+  assert.equal(fx.tabs.get(result.tabId).windowId, 1);
+  await fx.call("pin_tab", { tabId: 1 });
+  assert.deepEqual(await fx.call("emulate", { reset: true }), { success: true, reset: true });
+  assert.deepEqual([fx.tabs.get(1).windowId, fx.windows.has(popup)], [1, false]);
+});
+
+test("the tab comes back also when its group has gone to the popup window", async () => {
+  const fx = await firefox({ owned: false, more: [{ id: 2 }] });
+  await fx.call("set_viewport", { width: 400, height: 500 });
+  const popup = fx.tabs.get(1).windowId;
+  const { result } = await fx.sw.tool("open_new_tab", { url: SITE });
+  // The user drags AutoDOM's group there.
+  Object.assign(fx.tabs.get(result.tabId), { windowId: popup, index: 1 });
+  fx.groups.get(fx.tabs.get(result.tabId).groupId).windowId = popup;
+  await fx.call("pin_tab", { tabId: 1 });
+  const reply = await fx.call("emulate", { reset: true });
+  assert.deepEqual([reply, fx.tabs.get(1).windowId], [{ success: true, reset: true }, 1]);
+});
+
+test("a reset that leaves the tab where it was is no success", async () => {
+  const fx = await firefox({ owned: false, more: [{ id: 2 }] });
+  await fx.call("set_viewport", { width: 400, height: 500 });
+  fx.sw.chrome.tabs.move = async () => {};
+  fx.sw.chrome.tabs.group = async () => 1;
+  assert.match((await fx.call("emulate", { reset: true })).error, /did not get its own size back/);
+});
+
+// ─── One bad entry, one bad part ─────────────────────────────
+
+test("a popup of the site that the user has emptied: later calls work, also after a restart", async () => {
+  const at = (windowId) => ({ windowId, width: 300, height: 300, home: null, was: { width: 300, height: 300 } });
+  const session = { __autodom_firefox_emulation: [[77, { viewport: at(9) }], [76, null], [1, { userAgent: "Fake/1", viewport: at(9) }]] };
+  const fx = await firefox({ more: [{ id: 2 }], session });
+  assert.deepEqual(await fx.call("emulate", { reset: true }), { success: true, reset: true }, "tab 1 is not in window 9 any more");
+  await fx.sw.tool("emulate", { viewport: { width: 400, height: 500 } });
+  assert.deepEqual(size(fx), [400, 500]);
+});
+
+test("an earlier size that does not come back is said", async () => {
+  const fx = await withGroup({ biggest: 900 });
+  await fx.call("set_viewport", { width: 400, height: 500 });
+  const { update } = fx.api.windows;
+  fx.sw.chrome.windows.update = async (id, props) => update(id, props.width == null ? props : { ...props, width: 900 }); // it sticks there
+  const { error } = await fx.call("set_viewport", { width: 2000, height: 600 });
+  assert.match(error, /instead of 2000×600.*Nor did it go back to 400×500/);
+});
+
+test("a part that cannot be ended: the others are undone", async () => {
+  const fx = await firefox({ more: [{ id: 2 }] });
+  await fx.call("emulate", { network: "offline" });
+  const { executeScript } = fx.sw.chrome.scripting;
+  let calls = 0;
+  fx.sw.chrome.scripting.executeScript = (spec) => {
+    if (spec.func?.name === "_emulateInPage" && ++calls === 2) return new Promise(() => {}); // the end of "offline"
+    return executeScript(spec);
+  };
+  const { error } = await fx.call("emulate", { userAgent: "Fake/1", network: { offline: false } });
+  assert.match(error, /does not respond/);
+  assert.equal(fx.page().run("navigator.userAgent"), "OWN");
+  assert.deepEqual(await fx.request(1), { cancelled: true }, "as before the call");
+});
+
+test("the end of a chat's run ends what it emulated, and a chat leaves nothing that outlasts the last client", async () => {
+  const fx = await firefox({ owned: false, more: [{ id: 2 }] });
+  await fx.call("finish_session", {});
+  fx.sw.run("AutoDOMTabGroup.isEnabled = async () => false");
+  const { AutoDOMBrowser } = fx.sw.ctx;
+  const chat = "chat:1:run1";
+  const set = () => AutoDOMBrowser.cdp.sendCommand({ tabId: 1 }, "Emulation.setUserAgentOverride", { userAgent: "Fake/1" });
+  await AutoDOMBrowser.cdp.attach({ tabId: 1 }).catch(() => {});
+  await AutoDOMBrowser.emulating(async () => ({ id: 1 }), chat, set);
+  await AutoDOMBrowser.clientEnded(chat);
+  assert.deepEqual([fx.page().run("navigator.userAgent"), fx.own()], ["OWN", 0]);
+  await AutoDOMBrowser.emulating(async () => ({ id: 1 }), chat, set);
+  await fx.sw.tool("emulate", { network: { latencyMs: 1 } });
+  await AutoDOMBrowser.clientEnded(chat);
+  assert.equal(fx.page().run("navigator.userAgent"), "Fake/1", "a client of the server still uses it");
+  await fx.call("finish_session", {});
+  assert.deepEqual([fx.page().run("navigator.userAgent"), fx.own()], ["OWN", 0]);
 });
 
 // ─── What Firefox cannot do ──────────────────────────────────

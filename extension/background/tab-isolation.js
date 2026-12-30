@@ -283,13 +283,21 @@
         return (await api().tabGroups.get(s.groupId)).windowId;
       } catch (_) {}
     }
+    return (await lastNormalWindow())?.id;
+  }
+
+  // The normal window used last, or null when that is not known: Firefox ignores windowTypes
+  // here and may give a popup. Without a windowId, tabs.create takes the right one by itself.
+  async function lastNormalWindow() {
+    const { windows } = api();
+    const isNormal = (win) => win && (win.type ?? "normal") === "normal";
     try {
-      const win = await api().windows.getLastFocused({
-        windowTypes: ["normal"],
-      });
-      return win?.id;
+      const last = await windows.getLastFocused({ windowTypes: ["normal"] });
+      if (isNormal(last)) return last;
+      const all = (await windows.getAll({ windowTypes: ["normal"] })).filter(isNormal);
+      return all.length === 1 ? all[0] : null;
     } catch (_) {
-      return undefined;
+      return null;
     }
   }
 
@@ -365,6 +373,11 @@
   async function regroupTab(clientId, tabId) {
     const s = clients.get(clientId);
     if (!s || !ownsTab(clientId, tabId)) return;
+    // A group in a popup window would take the tab there again.
+    try {
+      const { windowId } = await api().tabGroups.get(s.groupId);
+      if ((await api().windows.get(windowId)).type !== "normal") s.groupId = null;
+    } catch (_) {}
     await groupTab(s, tabId);
     await persist();
   }
@@ -651,6 +664,7 @@
     adoptTab,
     claimTab,
     regroupTab,
+    lastNormalWindow,
     ownsTab,
     isOwnedByAnyClient,
     clientOwning,

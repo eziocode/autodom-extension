@@ -11,7 +11,8 @@
  * All of it lasts until it is reset, the tab closes or the session ends; a detach does
  * not end it.
  *
- *   AutoDOMFirefoxEmulation = { emulating, isViewportWindow, leavePage, linkChanged }
+ *   AutoDOMFirefoxEmulation = { emulating, isViewportWindow, leavePage, linkChanged, noteOnReply,
+ *                               sessionEnded }
  *   (see background/browser-adapter.js)
  */
 (function () {
@@ -20,12 +21,14 @@
   const { registerDomain, refusal } = AutoDOMFirefoxCdp;
   const PAGE_FILE = "firefox/emulation-page.js";
   const STORAGE_KEY = "__autodom_firefox_emulation";
-  const HOLD_MS = 1000; // for a document that never begins: a download, an empty answer
+  const HOLD_MS = 1000; // how often to look whether a document will still begin
+  const HOLD_AT_MOST_MS = 15000; // for one that says neither
   const PAGE_MS = 2000; // for any call into a page: it may be busy, or wait in a dialog
   const LOST_MS = 500; // for the request of a navigation that nobody waits for
   const AWAKE_MS = 20000; // Firefox suspends this page after 30 s
   const LINK_LOST_MS = 30000; // as long as the service worker waits before it ends the sessions
   const VALUES = { userAgent: "user agent", geolocation: "location", network: "network" };
+  const PAGE_VALUES = { userAgent: "user agent", geolocation: "location", offline: "network state" };
   const RESIZE_MS = 400;
   const RESIZE_TRIES = 5;
   const REDIRECTS = [301, 302, 303, 307, 308];
@@ -37,7 +40,12 @@
   const tabs = new Map();
   const listening = new Map(); // tabId -> function that removes its listeners
   const leaving = new Map(); // tabId -> functions to call when a page does not load because it is offline
-  const coming = new Map(); // "tabId/frameId" -> { begun, ready }, functions for its next document
+  // "tabId/frameId" -> what holds the content of its next document (nextDocument), and of one
+  // that has begun and is getting its values
+  const coming = new Map();
+  const beginning = new Map();
+  const agentSent = new Set(); // "tabId/frameId" whose next document was asked for with another user agent
+  const exposed = new Map(); // tabId -> what to say with the next reply: a page may have read real values
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -74,12 +82,14 @@
     AutoDOMTabGroup.onRelease(sessionEnded);
     const saved = (await chrome.storage.session.get(STORAGE_KEY).catch(() => null))?.[STORAGE_KEY] ?? [];
     for (const [tabId, state] of saved) {
-      if (!(await chrome.tabs.get(tabId).catch(() => null))) {
-        await removeBlank(state.viewport?.home);
-        continue;
+      try {
+        if (await chrome.tabs.get(tabId).catch(() => null)) {
+          tabs.set(tabId, { ...state });
+          listen(tabId);
+        } else await removeBlank(state?.viewport?.home);
+      } catch (err) {
+        console.warn("[AutoDOM] Emulation of tab", tabId, err?.message || err);
       }
-      tabs.set(tabId, state);
-      listen(tabId);
     }
     if (saved.length) save();
   }
@@ -106,41 +116,101 @@
     return Boolean(window.__autodomEmulate);
   }
 
-  // Tells the documents of `target` what holds now. Returns the frames reached.
-  async function tellPage(target, values) {
-    const json = JSON.stringify({ ...values, own: navigator.userAgent });
-    const told = await runInPage(target, { func: _emulateInPage, args: [json] });
-    const without = told.filter((frame) => frame.result === false).map((frame) => frame.documentId);
-    if (!values || !without.length) return told;
-    target = { tabId: target.tabId, documentIds: without };
-    await runInPage(target, { files: [PAGE_FILE], world: "MAIN" });
-    return runInPage(target, { func: _emulateInPage, args: [json] });
+  // Tells the documents of `target` what holds for the tab at the moment of each call: it may
+  // be given back meanwhile. install: also a document that knows nothing yet, though nothing
+  // is emulated, because it says what its request said.
+  async function tellPage(target, { install = false, run = runInPage } = {}) {
+    const { tabId } = target;
+    const tell = (to) => run(to, { func: _emulateInPage, args: [JSON.stringify({ ...pageValues(tabId), own: navigator.userAgent })] });
+    const without = (await tell(target)).filter((frame) => frame.result === false).map((frame) => frame.documentId);
+    if (!without.length || !(install || pageValues(tabId))) return;
+    const documents = { tabId, documentIds: without };
+    await run(documents, { files: [PAGE_FILE], world: "MAIN" });
+    await tell(documents);
   }
 
+  // No limit: the content of the document waits for it, and a page too busy for this cannot
+  // run its own scripts either.
+  const runInDocument = (target, more) => chrome.scripting.executeScript({ target, injectImmediately: true, ...more });
+
   chrome.webNavigation.onCommitted.addListener(async ({ tabId, frameId, documentId }) => {
+    const key = `${tabId}/${frameId}`;
+    const document = coming.get(key);
+    coming.delete(key);
+    document?.begins();
+    // What the frame showed is gone, and with a page all its frames.
+    letGo(beginning, tabId, frameId);
+    if (frameId === 0) letGo(coming, tabId, 0);
+    if (document) beginning.set(key, document);
+    const install = agentSent.delete(key) || Boolean(document);
+
     await ready();
-    if (!tabs.has(tabId)) return;
-    const document = coming.get(`${tabId}/${frameId}`);
-    document?.begun();
-    await tellPage({ tabId, documentIds: [documentId] }, pageValues(tabId)).catch(() => {}); // already gone, or a page no add-on reaches
-    document?.ready();
+    if (install || tabs.has(tabId)) {
+      const names = Object.keys(pageValues(tabId) ?? {}).map((name) => PAGE_VALUES[name]);
+      const isSet = await tellPage({ tabId, documentIds: [documentId] }, { install, run: runInDocument }).then(() => true, () => false); // gone, or a page no add-on reaches
+      const isTold = document && names.length && (document.isLate || (!isSet && (await isShown(tabId, frameId, documentId))));
+      if (isTold) exposed.set(tabId, `The page did not respond in time and began before its emulated values were set, so it may have read the real ${names.join(" and ")}.`);
+    }
+    if (beginning.get(key) === document) beginning.delete(key);
+    document?.letGo();
   });
 
-  // The document that an answer brings. held: until it has its values. The wait for one that
-  // may never begin starts with its content, so what delays the answer does not count.
+  async function isShown(tabId, frameId, documentId) {
+    const frame = await chrome.webNavigation.getFrame({ tabId, frameId }).catch(() => null);
+    return frame?.documentId === documentId;
+  }
+
+  // Lets the content go of the frame's documents in `map`, or of all in the tab for frame 0.
+  function letGo(map, tabId, frameId = 0) {
+    for (const [key, document] of map) {
+      if (key !== `${tabId}/${frameId}` && !(frameId === 0 && key.startsWith(`${tabId}/`))) continue;
+      map.delete(key);
+      document?.letGo();
+    }
+  }
+
+  // For the next reply about the tab.
+  function noteOnReply(tabId) {
+    const note = exposed.get(tabId);
+    exposed.delete(tabId);
+    return note;
+  }
+
+  // Holds the content of the document that an answer brings until it has its values, or is
+  // gone. One that has not begun may still do so in a busy page, or never: a download. The
+  // time starts with the content, so what delays the answer does not count.
   function nextDocument({ tabId, frameId }) {
     const key = `${tabId}/${frameId}`;
-    const next = {};
+    const next = { isLate: false };
     next.held = new Promise((resolve) => {
       let timer;
-      next.begun = () => clearTimeout(timer);
-      next.ready = () => {
-        clearTimeout(timer);
-        if (coming.get(key) === next) coming.delete(key);
+      let waited = 0;
+      let isOver = false; // it has begun, or its content is no longer held
+      const lookAgain = () => (timer = setTimeout(look, HOLD_MS));
+      const look = async () => {
+        waited += HOLD_MS;
+        // Only for a page does the tab say so, not for a frame in it.
+        const tab = await chrome.tabs.get(tabId).catch(() => null);
+        if (isOver) return;
+        if (tab && waited < HOLD_AT_MOST_MS && (frameId !== 0 || tab.status === "loading")) return lookAgain();
+        next.isLate = true;
         resolve();
       };
-      next.contentComes = () => (timer = setTimeout(next.ready, HOLD_MS));
+      next.contentComes = () => isOver || lookAgain();
+      next.begins = () => {
+        isOver = true;
+        clearTimeout(timer);
+      };
+      next.letGo = () => {
+        next.begins();
+        resolve();
+      };
+      next.isGone = () => {
+        if (coming.get(key) === next) coming.delete(key);
+        next.letGo();
+      };
     });
+    coming.get(key)?.letGo(); // it will not begin any more
     coming.set(key, next);
     return next;
   }
@@ -149,7 +219,10 @@
 
   const contentType = (headers) => headers?.find(({ name }) => name.toLowerCase() === "content-type")?.value ?? "";
   // Only these can run a script.
-  const bringsScripts = ({ type, responseHeaders }) => ["main_frame", "sub_frame"].includes(type) && /^$|html|xml/i.test(contentType(responseHeaders));
+  const isDocument = ({ type }) => ["main_frame", "sub_frame"].includes(type);
+  const isDownload = (headers) => headers?.some(({ name, value }) => name.toLowerCase() === "content-disposition" && /^\s*attachment/i.test(value));
+  const bringsScripts = (answer) =>
+    isDocument(answer) && ![204, 205].includes(answer.statusCode) && !isDownload(answer.responseHeaders) && /^$|html|xml/i.test(contentType(answer.responseHeaders));
 
   function listen(tabId) {
     const state = tabs.get(tabId);
@@ -170,9 +243,11 @@
       if (type === "main_frame") leaving.get(tabId)?.forEach((lost) => lost());
       return { cancel: true };
     }
-    function onBeforeSendHeaders({ requestId, requestHeaders }) {
+    function onBeforeSendHeaders(request) {
+      const { requestId, requestHeaders, frameId } = request;
       const { userAgent, network } = now();
       if (network?.latency) sentAt.set(requestId, performance.now());
+      if (isDocument(request)) agentSent[userAgent ? "add" : "delete"](`${tabId}/${frameId}`);
       if (!userAgent) return;
       return { requestHeaders: [...requestHeaders.filter(({ name }) => name.toLowerCase() !== "user-agent"), { name: "User-Agent", value: userAgent }] };
     }
@@ -195,7 +270,7 @@
       let turn = document?.held ?? Promise.resolve();
       if (document) {
         filter.onstart = document.contentComes;
-        filter.onerror = document.ready;
+        filter.onerror = document.isGone;
       }
       const next = (work) => (turn = turn.then(work).catch(() => {})); // the request was given up
       filter.ondata = ({ data }) =>
@@ -265,7 +340,7 @@
     };
     put(changes);
     if (JSON.stringify(pageValues(tabId)) === inPage) return;
-    const tell = () => tellPage({ tabId, allFrames: true }, pageValues(tabId));
+    const tell = () => tellPage({ tabId, allFrames: true }, { install: true });
     try {
       await tell();
     } catch (err) {
@@ -301,20 +376,24 @@
     try {
       const reply = await work();
       const state = tabs.get(tabId);
-      // A chat in the panel has no session that ends.
+      // A tool the user starts in the panel has no session that ends. A chat's run has.
       if (state && clientId && !clientId.startsWith("panel:") && AutoDOMTabGroup.clientOwning(tabId) == null) {
         tabs.set(tabId, { ...state, by: [...new Set([...(state.by ?? []), clientId])] });
         save();
       }
       return left.length && !reply?.error ? { error: `Not everything was reset: ${left.join("; ")}.` } : reply;
     } catch (err) {
-      if (err.left) throw err;
+      if (err.left && onlyEnds(before, tabs.get(tabId) ?? {})) throw err;
       const problems = await rollBack(tabId, before);
       throw problems.length ? new Error(`${err.message}. Not undone: ${problems.join("; ")}`) : err;
     } finally {
       leftovers.delete(tabId);
     }
   }
+
+  const differing = (a, b) => Object.keys(VALUES).filter((name) => JSON.stringify(a[name]) !== JSON.stringify(b[name]));
+  // A call that was only to end something: that stays ended, also if the page does not know it yet.
+  const onlyEnds = (before, now) => before.viewport === now.viewport && differing(before, now).every((name) => !now[name]);
 
   async function rollBack(tabId, before) {
     const problems = [];
@@ -325,7 +404,7 @@
       const { viewport } = before;
       await (viewport ? setViewport(tabId, viewport.width, viewport.height) : clearViewport(tabId)).catch((err) => problems.push(`the size of the page (${err.message})`));
     }
-    const differs = Object.keys(VALUES).filter((name) => JSON.stringify(now[name]) !== JSON.stringify(before[name]));
+    const differs = differing(before, now);
     if (differs.length) {
       await update(tabId, Object.fromEntries(differs.map((name) => [name, before[name] ?? null])), { force: true })
         .catch((err) => problems.push(`${differs.map((name) => VALUES[name]).join(" and ")} (${err.message})`));
@@ -481,7 +560,7 @@
     const client = AutoDOMTabGroup.clientOwning(tabId);
     const group = await alive(client ? AutoDOMTabGroup.list(client).groupId : home.groupId);
     const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
-    const last = await chrome.windows.getLastFocused().catch(() => null);
+    const last = await AutoDOMTabGroup.lastNormalWindow();
     const place = [group?.windowId, home.windowId, last?.id, windows[0]?.id].find((id) => windows.some((win) => win.id === id));
     if (place == null) await toNewWindow(tabId, { type: "normal" });
     else {
@@ -498,12 +577,14 @@
       else if (home.group) await chrome.tabGroups.update(await chrome.tabs.group({ tabIds: [tabId] }), home.group);
       if (home.pinned || !client) await move(); // pinning and grouping change its place
       if (comesToFront) await chrome.tabs.update(tabId, { active: true });
+      if ((await chrome.tabs.get(tabId)).windowId !== place) throw new Error("Firefox did not put the tab back into its window");
     }
     await removeBlank(home);
   }
 
   // The tab that kept the user's window open, unless the user has used it since.
-  async function removeBlank({ blankId, windowId } = {}) {
+  async function removeBlank(home) {
+    const { blankId, windowId } = home ?? {};
     const blank = blankId != null && (await chrome.tabs.get(blankId).catch(() => null));
     if (!blank || blank.url !== "about:blank" || blank.windowId !== windowId) return;
     if ((await chrome.tabs.query({ windowId })).length > 1) await chrome.tabs.remove(blankId).catch(() => {});
@@ -525,12 +606,14 @@
       try {
         await fit(tabId, viewport.windowId, width, height);
       } catch (err) {
-        if (isThere) await fit(tabId, viewport.windowId, before.width, before.height).catch(() => {});
-        else {
-          await moveBack(tabId, viewport);
-          await keep(null);
+        if (!isThere) {
+          // Else rollBack() tries again, and says so.
+          await moveBack(tabId, viewport).then(() => keep(null), () => {});
+          throw err;
         }
-        throw err;
+        const { width: w, height: h } = before;
+        const isBack = await fit(tabId, viewport.windowId, w, h).then(() => true, () => false);
+        throw isBack ? err : new Error(`${err.message}. Nor did it go back to ${w}×${h}`);
       }
       await keep({ ...viewport, width, height });
     });
@@ -553,6 +636,10 @@
     save();
   }
   chrome.tabs.onRemoved.addListener(async (tabId) => {
+    letGo(coming, tabId);
+    letGo(beginning, tabId);
+    exposed.delete(tabId);
+    for (const key of agentSent) if (key.startsWith(`${tabId}/`)) agentSent.delete(key);
     await ready();
     const { viewport } = tabs.get(tabId) ?? {};
     forget(tabId);
@@ -645,5 +732,5 @@
     },
   });
 
-  globalThis.AutoDOMFirefoxEmulation = { emulating, isViewportWindow, leavePage, linkChanged };
+  globalThis.AutoDOMFirefoxEmulation = { emulating, isViewportWindow, leavePage, linkChanged, noteOnReply, sessionEnded };
 })();

@@ -36,6 +36,8 @@
  *     emulating(getTab, clientId, work) -> Promise   runs a tool that emulates something in the
  *                                     tab. Firefox undoes all of it when a part fails, and
  *                                     notes who asked, to end it with that session
+ *     clientEnded(clientId) -> Promise   a client that no tab belongs to is done: a chat's run
+ *     noteOnReply(tabId) -> string | undefined   what the next reply about the tab must say
  *     emulationNote({ userAgent, network, geolocation }) -> string | undefined   how long these
  *                                     last, and what they do not reach
  *     isViewportWindow(windowId)      AutoDOM made this window to give one tab its size, so it
@@ -122,6 +124,8 @@
     dialogNotReported() {},
     dialogToAnswer() {},
     leavePage: (_what, _tabId, leave) => leave(),
+    clientEnded: async () => {},
+    noteOnReply() {},
     emulating: (_getTab, _clientId, work) => work(),
     emulationNote: ({ geolocation }) => (geolocation ? undefined : "Applied until emulate {reset:true}, the tab closes, or the debugger is detached."),
     isViewportWindow: () => false,
