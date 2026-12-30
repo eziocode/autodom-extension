@@ -4990,7 +4990,8 @@ async function _runBridgeTool(message, entry, clientId, toolName, params) {
       // Tools that used to activate/focus a tab now only re-target
       // this client's working tab.
       const nextTabId = _repinTargetFromResult(toolName, params, result);
-      if (nextTabId != null) {
+      // Not to a popup that wait_for_popup saw and that is not the client's.
+      if (nextTabId != null && Tab.ownsTab(clientId, nextTabId)) {
         const nextTab = await chrome.tabs.get(nextTabId).catch(() => null);
         if (nextTab) _setClientPin(clientId, nextTab);
       }
@@ -11682,6 +11683,9 @@ function _waitForOpened(ctx, timeout, listen, late) {
   });
 }
 
+// `asked`: the address the page opened it with, for a tab that is not there yet.
+const _newTabUrl = (tab, asked) => tab.pendingUrl || (tab.url === "about:blank" && asked) || tab.url || asked;
+
 // 18. Wait for a new tab to open (e.g. after clicking a link with target=_blank)
 async function toolWaitForNewTab(params, ctx) {
   const timeout = params?.timeout || 10000;
@@ -11692,7 +11696,7 @@ async function toolWaitForNewTab(params, ctx) {
     newTab: {
       id: tab.id,
       title: tab.title,
-      url: tab.pendingUrl || (tab.url === "about:blank" && url) || tab.url || url,
+      url: _newTabUrl(tab, url),
       status: tab.status,
       windowId: tab.windowId,
     },
@@ -18521,6 +18525,21 @@ async function toolListPopups(params, ctx) {
   };
 }
 
+// Under isolation: the tab the client's later calls work in, if it is the client's.
+async function _targetWindow(clientId, windowId, tabId) {
+  const { type, tabs = [] } = await chrome.windows.get(windowId, { populate: true });
+  const tab = tabs.find((t) => (tabId ? t.id === tabId : t.active));
+  if (!tab) return { error: `Window ${windowId} has ${tabId ? `no tab ${tabId}` : "no tab in front"}.` };
+  if (!_AutoDOMTabGroup().ownsTab(clientId, tab.id)) {
+    return {
+      error:
+        `Window ${windowId} was not opened by AutoDOM's page, so it is protected. ` +
+        `If the user wants AutoDOM to work there, adopt it with pin_tab {tabId: ${tab.id}}.`,
+    };
+  }
+  return { success: true, windowId, type, activeTab: { id: tab.id, title: tab.title, url: tab.url } };
+}
+
 // Switch focus to a popup/window by windowId, optionally activate a specific tab
 async function toolSwitchToPopup(params, ctx) {
   const { windowId, tabId } = params;
@@ -18528,16 +18547,16 @@ async function toolSwitchToPopup(params, ctx) {
   try {
     // Isolation: re-target only. The popup is not raised over the user's
     // window and no tab is activated.
-    if (!_isolatedClientId(ctx)) {
-      await chrome.windows.update(windowId, { focused: true });
-      if (tabId) {
-        await chrome.tabs.update(tabId, { active: true });
-      } else {
-        // Activate the first tab in the window
-        const tabs = await chrome.tabs.query({ windowId });
-        if (tabs.length > 0) {
-          await chrome.tabs.update(tabs[0].id, { active: true });
-        }
+    const isoClient = _isolatedClientId(ctx);
+    if (isoClient) return await _targetWindow(isoClient, windowId, tabId);
+    await chrome.windows.update(windowId, { focused: true });
+    if (tabId) {
+      await chrome.tabs.update(tabId, { active: true });
+    } else {
+      // Activate the first tab in the window
+      const tabs = await chrome.tabs.query({ windowId });
+      if (tabs.length > 0) {
+        await chrome.tabs.update(tabs[0].id, { active: true });
       }
     }
     const win = await chrome.windows.get(windowId, { populate: true });
@@ -18578,63 +18597,66 @@ async function toolClosePopup(params, ctx) {
 async function toolWaitForPopup(params, ctx) {
   const timeout = params?.timeout || 10000;
   const isoClient = _isolatedClientId(ctx);
-  const existingWindows = await chrome.windows.getAll();
-  const existingIds = new Set(existingWindows.map((w) => w.id));
+  const existingIds = new Set((await chrome.windows.getAll()).map((w) => w.id));
 
-  return new Promise((resolve) => {
-    let resolved = false;
-    const timer = setTimeout(() => {
-      if (!resolved) {
-        resolved = true;
-        detachCancel();
-        chrome.windows.onCreated.removeListener(listener);
-        resolve({
-          success: false,
-          error: `No new popup/window opened within ${timeout}ms`,
-        });
-      }
-    }, timeout);
-    const detachCancel = _onCallCancel(ctx, (reason) => {
-      if (resolved) return;
-      resolved = true;
-      clearTimeout(timer);
-      chrome.windows.onCreated.removeListener(listener);
-      resolve(_cancelledResult(reason));
-    });
-
-    const listener = async (win) => {
-      if (!existingIds.has(win.id) && !resolved) {
-        resolved = true;
-        clearTimeout(timer);
-        detachCancel();
-        chrome.windows.onCreated.removeListener(listener);
-        // Let Chrome attach the initial tab, then return promptly.
-        await new Promise((r) => setTimeout(r, 300));
-        const updatedWin = await chrome.windows.get(win.id, {
-          populate: true,
-        });
-        // Optionally switch focus to the new popup
-        if (params?.switchTo !== false && !isoClient) {
-          await chrome.windows.update(win.id, { focused: true });
-        }
-        const activeTab = (updatedWin.tabs || []).find((t) => t.active);
-        resolve({
-          success: true,
-          window: {
-            windowId: updatedWin.id,
-            type: updatedWin.type,
-            state: updatedWin.state,
-            width: updatedWin.width,
-            height: updatedWin.height,
-          },
-          activeTab: activeTab
-            ? { id: activeTab.id, title: activeTab.title, url: activeTab.url }
-            : null,
-        });
-      }
+  // null when the window has closed again
+  const describe = async (windowId, url) => {
+    const win = await chrome.windows.get(windowId, { populate: true }).catch(() => null);
+    if (!win) return null;
+    const activeTab = (win.tabs || []).find((t) => t.active);
+    return {
+      success: true,
+      window: {
+        windowId: win.id,
+        type: win.type,
+        state: win.state,
+        width: win.width,
+        height: win.height,
+      },
+      activeTab: activeTab
+        ? { id: activeTab.id, title: activeTab.title, url: _newTabUrl(activeTab, url) }
+        : null,
     };
-    chrome.windows.onCreated.addListener(listener);
-  });
+  };
+
+  const seen = []; // new windows; under isolation the client's own popup goes first
+  const listen = (found) => {
+    const onWindow = async (win) => {
+      if (existingIds.has(win.id)) return;
+      seen.push(win.id);
+      if (isoClient) return;
+      // Let Chrome attach the initial tab, then return promptly.
+      await _sleep(300);
+      const answer = await describe(win.id);
+      if (!answer) return;
+      if (params?.switchTo !== false) await chrome.windows.update(win.id, { focused: true }).catch(() => {});
+      found(answer);
+    };
+    chrome.windows.onCreated.addListener(onWindow);
+    // Isolation: the popup of this client's page belongs to the session by now
+    // (tab-isolation.js). The caller re-targets, and nothing is brought to the front.
+    const stopTabs = isoClient && _AutoDOMTabGroup().onChildTab(async (clientId, { tabId, url }) => {
+      const tab = clientId === isoClient && (await chrome.tabs.get(tabId).catch(() => null));
+      const answer = tab && !existingIds.has(tab.windowId) && (await describe(tab.windowId, url));
+      if (answer) found(answer);
+    });
+    return () => {
+      chrome.windows.onCreated.removeListener(onWindow);
+      if (stopTabs) stopTabs();
+    };
+  };
+  // Another page's popup is named when no own one came, but it is not the client's to use.
+  const late = async () => {
+    for (const windowId of seen) {
+      const answer = await describe(windowId);
+      if (!answer) continue;
+      const tabId = answer.activeTab?.id;
+      if (!isoClient || _AutoDOMTabGroup().ownsTab(isoClient, tabId)) return answer;
+      return { ...answer, hint: `This window was not opened by AutoDOM's page, so it was not switched to. If the user wants AutoDOM to work there, adopt it with pin_tab {tabId: ${tabId}}.` };
+    }
+    return { success: false, error: `No new popup/window opened within ${timeout}ms` };
+  };
+  return _waitForOpened(ctx, timeout, listen, late);
 }
 
 // ─── iframe Tools ────────────────────────────────────────────

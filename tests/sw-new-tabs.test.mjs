@@ -2,7 +2,7 @@
 // decided in tab-isolation.js (tests/tab-isolation.test.mjs).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { event, ready } from "./helpers/sw-harness.mjs";
+import { event, plain, ready } from "./helpers/sw-harness.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -138,4 +138,95 @@ test("a click sent while wait_for_new_tab waits runs at once, and its tab is the
   const click = await sw.tool("click", { selector: "#open" });
   assert.ok(click.ms < 500, `the click took ${click.ms} ms`);
   assert.equal((await waiting).result.newTab?.id, click.result.page_changes.new_tabs[0].tabId);
+});
+
+// ── Popup windows ───────────────────────────────────────────
+
+const POPUP = { type: "popup" };
+const popupsOf = async (sw) => (await sw.tool("list_popups", { popupsOnly: true })).result.windows.map((w) => w.windowId);
+
+test("a popup of AutoDOM's page stays a popup and is the answer of wait_for_popup", async () => {
+  const sw = await load();
+  const waiting = sw.tool("wait_for_popup", { timeout: 1000 });
+  await sleep(20);
+  const { tabId, windowId } = sw.opens(sw.own, POPUP);
+  const { result } = await waiting;
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.deepEqual([result.window.windowId, result.window.type, result.activeTab.id, result.activeTab.url, result.hint], [windowId, "popup", tabId, "https://crm.test/child", undefined]);
+  assert.deepEqual(await popupsOf(sw), [windowId]);
+  assert.equal(sw.grouped.includes(tabId), false);
+  assert.equal((await sw.tool("__get_pinned_tab")).result.tabId, tabId);
+  assert.deepEqual(plain(sw.focused), [[1, { focused: true }]], "the user's window comes back to the front");
+});
+
+test("wait_for_popup: AutoDOM's own popup is the answer, also when another one came first", async () => {
+  const sw = await load();
+  const waiting = sw.tool("wait_for_popup", { timeout: 1500 });
+  await sleep(20);
+  sw.opens(2, POPUP);
+  await sleep(400);
+  const { windowId } = sw.opens(sw.own, POPUP);
+  assert.equal((await waiting).result.window?.windowId, windowId);
+});
+
+test("wait_for_popup: another page's popup is named at the end of the time, and not used", async () => {
+  const sw = await load();
+  const waiting = sw.tool("wait_for_popup", { timeout: 300 });
+  await sleep(20);
+  const { tabId, windowId } = sw.opens(2, POPUP);
+  const { result, ms } = await waiting;
+  assert.equal(result.window.windowId, windowId);
+  assert.match(result.hint, new RegExp(`not opened by AutoDOM's page.*pin_tab.*${tabId}`));
+  assert.ok(ms >= 300 && ms < 800, `${ms} ms`);
+  assert.equal((await sw.tool("__get_pinned_tab")).result.tabId, sw.own);
+});
+
+test("wait_for_popup answers in time whatever becomes of the popup", async () => {
+  const sw = await load();
+  const waiting = sw.tool("wait_for_popup", { timeout: 300 });
+  await sleep(20);
+  await sw.chrome.tabs.remove(sw.opens(sw.own, POPUP).tabId);
+  await sw.chrome.tabs.remove(sw.opens(2, POPUP).tabId);
+  const { result, ms } = await waiting;
+  assert.deepEqual([result.success, result.error], [false, "No new popup/window opened within 300ms"]);
+  assert.ok(ms < 800, `${ms} ms`);
+});
+
+test("wait_for_popup without isolation answers too when the popup closes at once", async () => {
+  const sw = await load({ local: { isolationEnabled: false } });
+  const waiting = sw.tool("wait_for_popup", { timeout: 600 });
+  await sleep(20);
+  await sw.chrome.tabs.remove(sw.opens(2, POPUP).tabId);
+  assert.equal((await waiting).result.error, "No new popup/window opened within 600ms");
+});
+
+test("switch_to_popup: AutoDOM's popup becomes the target; another page's is an error that names the way", async () => {
+  const sw = await load();
+  const mine = sw.opens(sw.own, POPUP);
+  const theirs = sw.opens(2, POPUP);
+  await sleep(20);
+  const refused = (await sw.tool("switch_to_popup", { windowId: theirs.windowId })).result;
+  assert.match(refused.error, new RegExp(`Window ${theirs.windowId} .*pin_tab.*${theirs.tabId}`));
+  assert.equal(refused.success, undefined);
+  assert.equal((await sw.tool("__get_pinned_tab")).result.tabId, sw.own, "the target is what it was");
+  const { result } = await sw.tool("switch_to_popup", { windowId: mine.windowId });
+  assert.deepEqual([result.success, result.activeTab.id], [true, mine.tabId]);
+  assert.equal((await sw.tool("__get_pinned_tab")).result.tabId, mine.tabId);
+  assert.match((await sw.tool("switch_to_popup", { windowId: mine.windowId, tabId: 2 })).result.error, /no tab 2/);
+  assert.match((await sw.tool("switch_to_popup", { windowId: 12345 })).result.error, /^Failed to switch to window/);
+});
+
+test("pin_tab adopts another page's popup and leaves it a popup; finish_session does not close it", async () => {
+  const sw = await load();
+  const mine = sw.opens(sw.own, POPUP);
+  const theirs = sw.opens(2, POPUP);
+  await sleep(20);
+  assert.equal((await sw.tool("pin_tab", { tabId: theirs.tabId })).result.adopted, true);
+  assert.equal(sw.tabs.get(theirs.tabId).windowId, theirs.windowId);
+  const before = [...sw.tabs.keys()];
+  const { result } = await sw.tool("finish_session");
+  assert.deepEqual(result.closed.sort(), [sw.own, mine.tabId].sort());
+  assert.equal(sw.windows.has(mine.windowId), false);
+  assert.equal(sw.windows.has(theirs.windowId), true);
+  assert.deepEqual([...sw.tabs.keys()], before.filter((id) => ![sw.own, mine.tabId].includes(id)), "no blank tab is left for the popup");
 });

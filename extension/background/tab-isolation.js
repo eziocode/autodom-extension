@@ -255,11 +255,21 @@
     }
   }
 
+  async function isPopup(windowId) {
+    try {
+      return (await api().windows.get(windowId)).type === "popup";
+    } catch (_) {
+      return false;
+    }
+  }
+
   // Put a tab into this client's group, creating the group on first use.
-  // Grouping is best-effort: pinned tabs and popup windows can't be
-  // grouped, but the tab stays tracked so release() still cleans it up.
+  // Grouping is best-effort: pinned tabs can't be grouped, and one of a popup
+  // window would leave it, which closes the window. The tab stays tracked, so
+  // release() still cleans it up.
   async function groupTab(s, tabId) {
     try {
+      if (await isPopup((await api().tabs.get(tabId)).windowId)) return false;
       if (!(await groupIsAlive(s.groupId))) s.groupId = null;
       if (s.groupId == null) {
         s.groupId = await api().tabs.group({ tabIds: [tabId] });
@@ -409,7 +419,8 @@
 
   // Close tabs, but never leave a window empty (that would close the
   // window and look like the browser quit): open a background about:blank
-  // replacement first, same guard close_tab has. A tab the browser will not
+  // replacement first, same guard close_tab has. A popup may go with its tab,
+  // as long as the browser has a window left. A tab the browser will not
   // close without the user stays open; `refused` is then the { error } for the tool.
   async function closeTabs(tabIds) {
     const closed = [];
@@ -431,7 +442,7 @@
       try {
         total = (await api().tabs.query({ windowId })).length;
       } catch (_) {}
-      if (total <= count) {
+      if (total <= count && !((await isPopup(windowId)) && (await hasNormalWindow()))) {
         try {
           const blank = await api().tabs.create({
             windowId,
@@ -462,6 +473,14 @@
       } catch (_) {}
     }
     return { closed, refused };
+  }
+
+  async function hasNormalWindow() {
+    try {
+      return (await api().windows.getAll({ windowTypes: ["normal"] })).length > 0;
+    } catch (_) {
+      return false;
+    }
   }
 
   // Session-end hooks. Everything that holds per-client state outside this
@@ -651,11 +670,19 @@
     return () => childHooks.delete(fn);
   }
 
-  // The browser shows a tab that a page in the background opens. Put back the one it replaced.
+  // The browser shows what a page in the background opens. Put back the tab that a new tab
+  // replaced, and the user's window that a popup came in front of.
   async function backToFront(newTabId) {
+    const { tabs, windows } = api();
     for (const now of front.values()) {
-      if (now.tabId === newTabId && now.before != null) await api().tabs.update(now.before, { active: true }).catch(() => {});
+      if (now.tabId === newTabId && now.before != null) await tabs.update(now.before, { active: true }).catch(() => {});
     }
+    try {
+      const { type, focused } = await windows.get((await tabs.get(newTabId)).windowId);
+      if (type !== "popup" || !focused) return;
+      const users = await windows.getLastFocused({ windowTypes: ["normal"] });
+      await windows.update(users.id, { focused: true });
+    } catch (_) {}
   }
 
   // Pages our tabs open (target=_blank, window.open) belong to the session
@@ -667,7 +694,9 @@
     openedTabs.set(tab.id, { source: tab.openerTabId, clientId });
     if (openedTabs.size > OPENED_KEPT) openedTabs.delete(openedTabs.keys().next().value);
     if (!clientId || ownsTab(clientId, tab.id)) return;
-    if (!wasInFront(tab.openerTabId, tab.id)) await backToFront(tab.id);
+    const inFront = wasInFront(tab.openerTabId, tab.id);
+    if (!(await tabExists(tab.id))) return; // closed again at once
+    if (!inFront) await backToFront(tab.id);
     await claimTab(clientId, tab.id);
     for (const fn of [...childHooks]) fn(clientId, { tabId: tab.id, url: tab.url });
   }

@@ -39,7 +39,11 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
   - Who opened it comes from `webNavigation.onCreatedNavigationTarget`, not from `openerTabId`: Chromium
     names the tab in front there, for a Cmd+T tab too, and Firefox names none for a popup.
   - The browser shows a tab that a background page opens; the user's tab is put back in front.
-  - `onChildTab(fn)` tells the tools (`wait_for_new_tab`), `openedFrom(tab)` gives the page it came from
+  - A popup window stays one: its tab is tracked but never grouped, because grouping would move it out and
+    close the window. `finish_session` closes it, with no blank tab in its place. `switch_to_popup` refuses
+    a window whose tab is not the client's; `wait_for_popup` names such a one only when its time is up, with
+    a `hint`, and does not switch to it.
+  - `onChildTab(fn)` tells the tools (`wait_for_new_tab`, `wait_for_popup`), `openedFrom(tab)` gives the page it came from
     (`page_changes.new_tabs`).
 - Tools `pin_tab` (`server/index.js:11575`), `finish_session` (`:11627`).
 

@@ -988,16 +988,55 @@ function imageSize({ data }) {
         await open(t, page);
         return waiting;
       },
-      check: (r) => equal(r.json.window.type, "popup"),
+      check: async (r, _, t) => {
+        equal(r.json.window.type, "popup");
+        // Later calls work in AutoDOM's popup, and stay on its page for another one.
+        equal(await titleNow(t), open === ownPopup ? "Second" : "Popups");
+      },
     });
     popups("list_popups", whose, { setup: async (t, page) => void (await open(t, page)), args: { popupsOnly: true }, check: onePopup });
   }
+  const windowOf = async (t, urlPart) => (await eventually(() => tabNow(t, urlPart), Boolean, `no tab with ${urlPart}`)).windowId;
   popups("switch_to_popup", "later calls act on the popup", {
-    args: async (t) => ({ windowId: await foreignPopup(t) }),
+    args: async (t, page) => (await ownPopup(t, page), { windowId: await windowOf(t, `/second?popup&${t.key}`) }),
     check: async (_, __, t) => {
       const { json, error } = await t.call("get_page_info");
       equal(error, undefined);
       equal(json.title, "Second");
+      equal((await tabNow(t, `/second?popup&${t.key}`)).type, "popup");
+    },
+  });
+  popups("switch_to_popup", "another page's popup is refused, and pin_tab is the way to it", {
+    args: async (t) => ({ windowId: await foreignPopup(t) }),
+    expectsError: true,
+    check: async (r, _, t) => {
+      const [, id] = r.json.error.match(/^Window \d+ was not opened by AutoDOM's page, .*pin_tab \{tabId: (\d+)\}/) ?? assert.fail(r.text);
+      equal(await titleNow(t), "Popups");
+      await t.must("pin_tab", { tabId: Number(id) });
+      equal(await titleNow(t), "Second");
+      equal((await tabNow(t, `/second?popup&${t.key}`)).type, "popup", "adopting it closed its window");
+    },
+  });
+  popups("wait_for_popup", "answers within its time when nothing opens", {
+    run: async (t) => {
+      const started = Date.now();
+      return { ...(await t.call("wait_for_popup", { timeout: 1000 })), ms: Date.now() - started };
+    },
+    expectsError: true,
+    check: (r) => {
+      equal(r.json.error, "No new popup/window opened within 1000ms");
+      ok(r.ms >= 1000 && r.ms < 3000, `${r.ms} ms`);
+    },
+  });
+  popups("finish_session", "closes AutoDOM's popup and leaves another page's", {
+    setup: async (t, page) => {
+      await ownPopup(t, page);
+      await t.extension(`chrome.windows.create({ type: "popup", url: ${JSON.stringify(t.url("/basic?theirs"))}, width: 320, height: 240 }).then(() => 1)`);
+      await theirs(t, `/basic?theirs&${t.key}`);
+    },
+    check: async (_, __, t) => {
+      await eventually(() => t.page(`/second?popup&${t.key}`).exists(), (there) => !there, "the popup is still open");
+      equal(await t.page(`/basic?theirs&${t.key}`).exists(), true);
     },
   });
   popups("close_popup", "closes it", {
