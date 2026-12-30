@@ -1577,6 +1577,14 @@
  },
  {
   "tool": "get_network_requests",
+  "case": "a cross-site call after its preflight is a plain success",
+  "group": "network",
+  "status": "pass",
+  "ms": 412,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
   "case": "refused with cookies, then asked again without: the second is no failure",
   "group": "network",
   "status": "pass",
