@@ -56,8 +56,8 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
   without the `chcp` line. The module lives under `server/` so the product's updater keeps it
   current.
 - Where it writes: `hostHome()` and `browserDirs()` read two env overrides, `AUTODOM_NATIVE_HOST_HOME`
-  and `AUTODOM_BROWSER_DIRS` (split on the path delimiter, macOS/Linux). Tests set both to temporary
-  folders. A defined `AUTODOM_BROWSER_DIRS` wins even when empty (no browsers); with only
+  and `AUTODOM_BROWSER_DIRS` (split on the path delimiter, macOS/Linux); `~` is the home folder.
+  A defined `AUTODOM_BROWSER_DIRS` wins even when empty (no browsers); with only
   `AUTODOM_NATIVE_HOST_HOME` set, `browserDirs()` is `[]`, so a redirected home never reaches real
   browsers. With `AUTODOM_NATIVE_HOST_HOME` set on Windows the registry is not touched. With only
   `AUTODOM_BROWSER_DIRS` set, `uninstallNativeHost({ env, rm })` removes only the manifests in
@@ -65,6 +65,11 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
   tests). The wrapper and each manifest are written to a temp file and renamed into place
   (`writeFileAtomic`, retried on Windows by `renameWithRetrySync`), so a concurrent reader never
   sees a truncated wrapper.
+- Under test nothing outside the test's folder is touched: with `AUTODOM_TEST_ROOT` set, or inside
+  `node --test` (`NODE_TEST_CONTEXT`), `guardTest` follows links and checks every path before the
+  first write or removal, and throws when one leads out or no root is set. `tests/helpers/isolate.cjs`,
+  loaded first by each test, makes the folder, points HOME, TMPDIR and AutoDOM's folders into it
+  and removes it when the process ends; `tests/test-isolation.test.mjs` checks both.
 - Repair rule: `readNativeHostRegistration()` parses the wrapper (null when absent or unparseable) and
   `repairNativeHostIfMissing({serverDir})` registers only when that is null or the registered
   `native-host.js` no longer exists; otherwise `"kept"`. It never throws. Installing claims the

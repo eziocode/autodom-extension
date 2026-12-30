@@ -13,10 +13,14 @@
 //   - the host manifest into each browser's NativeMessagingHosts dir
 //     (macOS/Linux), or registers it under HKCU (Windows).
 //
-// Two environment overrides exist so tests never touch the real machine:
+// Two environment overrides choose other folders (both accept ~):
 //   AUTODOM_NATIVE_HOST_HOME  where the wrapper (and Windows manifest) go
 //   AUTODOM_BROWSER_DIRS      browser user-data roots, split on path.delimiter
 //                             (macOS/Linux only)
+//
+// Under test (AUTODOM_TEST_ROOT set, or run by `node --test`) every path must lead
+// into AUTODOM_TEST_ROOT, or nothing is written or removed at all. Tests get that
+// folder from tests/helpers/isolate.cjs.
 
 import { execFileSync } from "node:child_process";
 import {
@@ -24,13 +28,15 @@ import {
   chmodSync,
   constants,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
 import { renameWithRetrySync } from "./app-home.js";
 
 export const HOST_NAME = "com.autodom.bridge";
@@ -80,10 +86,15 @@ const WINDOWS_REGISTRY_ROOTS = [
   "HKCU\\Software\\Zoho\\Ulaa",
 ];
 
+// A path from the environment: absolute, without "..", and with ~ as the home folder.
+function givenPath(path) {
+  return resolve(path.replace(/^~(?=$|[\\/])/, () => homedir()));
+}
+
 export function browserDirs(env = process.env) {
   // A defined override wins, even when empty: empty means "no browsers".
   if (env.AUTODOM_BROWSER_DIRS !== undefined) {
-    return env.AUTODOM_BROWSER_DIRS.split(delimiter).filter(Boolean);
+    return env.AUTODOM_BROWSER_DIRS.split(delimiter).filter(Boolean).map(givenPath);
   }
   // A redirected host home (tests) must never reach the real browsers' folders.
   if (env.AUTODOM_NATIVE_HOST_HOME) return [];
@@ -106,7 +117,7 @@ function writeFileAtomic(path, data, mode) {
 }
 
 export function hostHome(env = process.env) {
-  if (env.AUTODOM_NATIVE_HOST_HOME) return env.AUTODOM_NATIVE_HOST_HOME;
+  if (env.AUTODOM_NATIVE_HOST_HOME) return givenPath(env.AUTODOM_NATIVE_HOST_HOME);
   if (process.platform === "win32") {
     return join(
       env.LOCALAPPDATA || join(homedir(), "AppData", "Local"),
@@ -122,6 +133,41 @@ export function hostHome(env = process.env) {
     "autodom",
     "native-host",
   );
+}
+
+const manifestIn = (browserDir) => join(browserDir, "NativeMessagingHosts", `${HOST_NAME}.json`);
+
+// Where a path really leads: links resolved, also when its last parts do not exist yet.
+// null for a link to nothing: writing there would create what it names.
+function leadsTo(path) {
+  for (let known = path; ; known = dirname(known)) {
+    try {
+      return join(realpathSync(known), relative(known, path));
+    } catch {
+      if (lstatSync(known, { throwIfNoEntry: false }) || dirname(known) === known) return null;
+    }
+  }
+}
+
+// Called before the first write or removal, with every path that could be touched.
+function guardTest(paths, env) {
+  // Both count, so an `env` handed in cannot widen the limit of the process itself.
+  const roots = [process.env.AUTODOM_TEST_ROOT, env.AUTODOM_TEST_ROOT].filter(Boolean);
+  if (roots.length === 0) {
+    if (!env.NODE_TEST_CONTEXT && !process.env.NODE_TEST_CONTEXT) return; // a real install
+    throw new Error("A test must not register the native helper on this machine: load tests/helpers/isolate.cjs, which sets AUTODOM_TEST_ROOT. Nothing was changed.");
+  }
+  for (const root of new Set(roots)) {
+    const real = realpathSync(root);
+    for (const path of paths) {
+      if (!leadsTo(path)?.startsWith(real + sep)) {
+        throw new Error(`A test must not touch ${path}: it is outside the test folder ${real}. Nothing was changed.`);
+      }
+    }
+  }
+  if (process.platform === "win32" && !skipsRegistry(env)) {
+    throw new Error("A test must not touch the registry: set AUTODOM_NATIVE_HOST_HOME, and the registry is left alone. Nothing was changed.");
+  }
 }
 
 // Tests redirect the Windows host folder; the registry must stay untouched then.
@@ -204,6 +250,7 @@ export function installNativeHost({ serverDir, extensionIds = [], env = process.
     if (!/^[a-p]{32}$/.test(id)) throw new Error(`Invalid extension ID '${id}'`);
   }
   const home = hostHome(env);
+  guardTest([home, ...browserDirs(env).map(manifestIn)], env);
   const wrapper = writeWrapper(home, serverDir);
   const manifest = manifestJson(wrapper, ids);
   const registered = [];
@@ -227,9 +274,8 @@ export function installNativeHost({ serverDir, extensionIds = [], env = process.
   } else {
     for (const browserDir of browserDirs(env)) {
       if (!existsSync(browserDir)) continue;
-      const dir = join(browserDir, "NativeMessagingHosts");
-      mkdirSync(dir, { recursive: true });
-      const path = join(dir, `${HOST_NAME}.json`);
+      const path = manifestIn(browserDir);
+      mkdirSync(dirname(path), { recursive: true });
       writeFileAtomic(path, manifest);
       registered.push(path);
     }
@@ -248,6 +294,7 @@ function browserFoldersOnly(env) {
 export function uninstallNativeHost({ env = process.env, rm = rmSync } = {}) {
   const removed = [];
   const foldersOnly = browserFoldersOnly(env);
+  guardTest([...(foldersOnly ? [] : [hostHome(env)]), ...browserDirs(env).map(manifestIn)], env);
   if (process.platform === "win32") {
     if (foldersOnly) {
       // Windows registers through the registry and the helper home, never
@@ -266,7 +313,7 @@ export function uninstallNativeHost({ env = process.env, rm = rmSync } = {}) {
     }
   } else {
     for (const browserDir of browserDirs(env)) {
-      const path = join(browserDir, "NativeMessagingHosts", `${HOST_NAME}.json`);
+      const path = manifestIn(browserDir);
       if (existsSync(path)) {
         rm(path, { force: true });
         removed.push(path);

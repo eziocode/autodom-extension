@@ -1,3 +1,4 @@
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";

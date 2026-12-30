@@ -4,6 +4,7 @@
 // reaches the script's run record (it is resolved from the socket's own
 // async context), that captureUndo is sent with each script call, and that
 // a paused run can't be undone until it is cancelled.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { startBridge } from "./helpers/fake-bridge.mjs";

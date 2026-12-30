@@ -6,6 +6,7 @@
 //   h.reply = (m) => r  the result for a TOOL_CALL (default { success: true })
 //   await h.call(tool, args)  an MCP tools/call over stdio, parsed
 //   await h.stop()
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
 const fs = require("fs");
 const os = require("os");

@@ -23,6 +23,7 @@
 // package's dependencies, as CI's `npm ci` does. `autodom setup` runs with a PATH holding only
 // `node`, so no file manager, clipboard tool or browser can be started.
 // AUTODOM_TEST_SHOW_OUTPUT=1 prints what `autodom setup` printed in check 8.
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
 const fs = require("fs");
 const net = require("net");

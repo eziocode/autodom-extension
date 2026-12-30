@@ -10,6 +10,7 @@
 //   - autodom_diagnostics names the client and what it was shown
 //
 // The pieces are unit tested in tool-args.test.mjs and client-profile.test.mjs.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { startBridge as startLeanBridge } from "./helpers/fake-bridge.mjs";

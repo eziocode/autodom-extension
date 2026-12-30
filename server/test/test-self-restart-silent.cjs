@@ -2,6 +2,7 @@
 // successor whose client stayed quiet) must still restart onto a newer
 // server when asked. It used to wait for a handshake that never came, so
 // Fix reported "Moving 7.4.0 → 7.5.0" and the bridge stayed on 7.4.0.
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
 const fs = require("fs");
 const os = require("os");

@@ -17,6 +17,7 @@
 //
 // The 1 s AUTODOM_INACTIVITY_CHECK_MS makes a detached bridge that wrongly
 // starts the inactivity timer shut down during the dormant-worker step (5/5b).
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
 const fs = require("fs");
 const os = require("os");

@@ -2,6 +2,7 @@
 // model that does not write run_code scripts. Against the real server with a
 // fake extension: the inner tool runs as if called by name (lenient
 // arguments, holds, output shaping), and failures say so with isError.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { startBridge } from "./helpers/fake-bridge.mjs";

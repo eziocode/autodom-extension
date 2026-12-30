@@ -1,6 +1,7 @@
 // Verify: a tool call issued while extension is disconnected, with the
 // extension reconnecting within RECONNECT_GRACE_MS, completes successfully
 // instead of returning "Chrome extension is not connected".
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require('child_process');
 const fs = require('fs');
 const os = require('os');
