@@ -688,6 +688,18 @@ ends. `finish_session`, an IDE disconnect, or the idle timeout
 (`AUTODOM_ISOLATION_IDLE_MS`) closes the tabs AutoDOM opened.
 `AUTODOM_ISOLATION=0` returns to following the active tab.
 
+**Your tab keeps its size.** AutoDOM works at the tab's real size and never
+resizes or un-maximises a browser window. The size of the page changes only
+when a call asks for it (`set_viewport`, `emulate {viewport}`), only in that
+session's own tab, and the real size returns with `emulate {reset:true}` or when
+the session ends. A full-page screenshot enlarges the page for a moment and puts
+it back.
+
+One thing AutoDOM cannot prevent: while its debugger is attached to a tab,
+Chrome shows a "started debugging this browser" bar in the window, which takes
+about 56 px of height from every tab in it. It goes away a few seconds after the
+session ends. Starting Chrome with `--silent-debugger-extension-api` hides it.
+
 ## Configuration reference
 
 The server port is a flag, not an environment variable: `--port N`.

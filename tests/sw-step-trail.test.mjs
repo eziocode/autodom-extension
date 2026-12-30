@@ -3,7 +3,7 @@
 // action's result, and that every way a session ends drops its state.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ready, plain } from "./helpers/sw-harness.mjs";
+import { ready, plain, jpegSize } from "./helpers/sw-harness.mjs";
 
 const JPEG_B64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 0xff, 0xd9]).toString("base64");
 const VIEW = [1000, 700, 2, 0, 120]; // innerWidth, innerHeight, dpr, scrollX, scrollY
@@ -46,25 +46,47 @@ test("an action gets a step number, and a small frame reaches the server", async
   assert.equal(f.target, "#save");
   assert.equal(f.ok, true);
   assert.equal(f.mime, "image/jpeg");
-  assert.equal(f.data, JPEG_B64);
+  assert.deepEqual(jpegSize(f.data), { width: 480, height: 336 }, "the image itself is small");
   assert.equal(f.tabId, 1);
   assert.equal(f.max, 200);
   assert.equal(f.w, 480, "long edge is the configured width");
   assert.equal(f.h, 336);
 });
 
-test("the frame is rendered small by CDP itself: a clip with a scale, jpeg, low quality", async () => {
+test("a step frame never scales the live tab: no clip, shrunk afterwards", async () => {
   const sw = await ready({ cdp: cdpPage() });
   await on(sw);
   await sw.tool("click", CLICK);
-  await waitFor(() => frames(sw)[0]);
+  const f = await waitFor(() => frames(sw)[0]);
   const shot = sw.cdp.find((c) => c.method === "Page.captureScreenshot").params;
-  assert.equal(shot.format, "jpeg");
-  assert.equal(shot.quality, 40);
+  assert.equal(shot.clip, undefined);
+  assert.equal(shot.captureBeyondViewport, undefined);
   assert.equal(shot.fromSurface, true);
-  assert.equal(shot.captureBeyondViewport, false);
-  // 480px out of a 1000 CSS px wide viewport at dpr 2: 480 / (1000 * 2)
-  assert.deepEqual(plain(shot.clip), { x: 0, y: 120, width: 1000, height: 700, scale: 0.24 });
+  assert.deepEqual(plain(sw.images), [{ crop: null, width: 480, height: 336, quality: 0.4 }]);
+  assert.deepEqual([f.w, f.h], [480, 336]);
+  assert.equal(sw.cdp.some((c) => c.method.startsWith("Emulation.")), false);
+});
+
+test("no frame when the image cannot be shrunk; the action is unchanged", async () => {
+  const sw = await ready({ cdp: cdpPage(), globals: { OffscreenCanvas: undefined } });
+  await on(sw);
+  const { result } = await sw.tool("click", CLICK);
+  assert.equal(result.success, true);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(sw.cdp.some((c) => c.method === "Page.captureScreenshot"));
+  assert.equal(frames(sw).length, 0, "a full-size picture is never sent as a frame");
+});
+
+test("while Chrome is still busy with an old frame, actions carry no step and do not queue behind it", async () => {
+  const sw = await ready({ cdp: cdpPage({ "Page.captureScreenshot": () => new Promise(() => {}) }) });
+  await on(sw);
+  assert.equal((await sw.tool("click", CLICK)).result.step, 1);
+  const second = await sw.tool("click", CLICK); // waits for the barrier
+  const third = await sw.tool("click", CLICK);
+  assert.equal(second.result.success, true);
+  assert.equal(second.result.step, undefined);
+  assert.equal(third.result.step, undefined);
+  assert.equal(sw.cdp.filter((c) => c.method === "Page.captureScreenshot").length, 1);
 });
 
 test("width and quality follow the settings", async () => {
@@ -74,7 +96,7 @@ test("width and quality follow the settings", async () => {
   const f = await waitFor(() => frames(sw)[0]);
   assert.equal(f.w, 240);
   assert.equal(f.max, 50);
-  assert.equal(sw.cdp.find((c) => c.method === "Page.captureScreenshot").params.quality, 25);
+  assert.equal(sw.images[0].quality, 0.25);
 });
 
 test("a frame never carries what was typed, and urls lose their query", async () => {
@@ -227,6 +249,21 @@ test("no glide, no wait: a cursor that did not move leaves the frame as quick as
   await sw.tool("click", CLICK);
   assert.ok(await waitFor(() => frames(sw)[0]));
   assert.ok(at.shot - at.drawn < 200, `${at.shot - at.drawn}ms`);
+});
+
+test("quick clicks on one spot each keep their frame: the wait ends when the page says the cursor did not move", async () => {
+  const sw = await ready({
+    cdp: cdpPage({ "Page.captureScreenshot": () => new Promise((r) => setTimeout(() => r({ data: JPEG_B64 }), 50)) }),
+    // The draw answers a little after the action, as in a real page: no glide.
+    scripts: { _pageWfRunAction: pointer, _pageDrawActionCursor: () => new Promise((r) => setTimeout(() => r(0), 20)) },
+  });
+  await on(sw);
+  const clicks = [];
+  for (let i = 0; i < 4; i++) clicks.push(await sw.tool("click", CLICK));
+  assert.deepEqual(clicks.map((c) => c.result.step), [1, 2, 3, 4]);
+  assert.ok(clicks.slice(1).every((c) => c.ms < 400), `no click waits out the longest glide (${clicks.map((c) => c.ms).join(", ")} ms)`);
+  await waitFor(() => frames(sw).length === 4);
+  assert.equal(frames(sw).length, 4);
 });
 
 test("a hidden tab or an old page that returns nothing from the draw does not delay the frame", async () => {

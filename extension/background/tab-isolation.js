@@ -360,6 +360,11 @@
     } catch (_) {
       return false; // user closed it — nothing to restore
     }
+    for (const fn of giveBackHooks) {
+      try {
+        await fn(tabId);
+      } catch (_) {}
+    }
     try {
       if ((tab.groupId ?? NO_GROUP) !== NO_GROUP) {
         await api().tabs.ungroup([tabId]);
@@ -442,6 +447,14 @@
     if (typeof fn !== "function") return () => {};
     releaseHooks.add(fn);
     return () => releaseHooks.delete(fn);
+  }
+
+  // Awaited with the tab id before an adopted tab goes back to the user, on
+  // every path: whatever AutoDOM changed about the tab itself is undone here.
+  const giveBackHooks = new Set();
+  function onGiveBack(fn) {
+    giveBackHooks.add(fn);
+    return () => giveBackHooks.delete(fn);
   }
 
   /** End a client's session: close owned tabs, restore adopted ones. */
@@ -588,6 +601,7 @@
     touch,
     release,
     onRelease,
+    onGiveBack,
     releaseAll,
     releaseAdopted,
     closeManagedTab,
