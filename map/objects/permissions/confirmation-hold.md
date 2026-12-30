@@ -35,12 +35,19 @@ included) with exactly the params the user saw, never the retried request's.
   accepted only from a linked browser, and in the browser only from the side panel (no
   `sender.tab`). `APPROVAL_DONE` withdraws a request.
 - Made by: confirm mode (`AUTODOM_CONFIRM_MODE=true` / `--confirm-mode`, destructive only,
-  `server/index.js:848`, `:5881`, proxied `:5701`) and by an extension `approvalRequired`
-  result (`server/index.js:5601-5612`); also Code Mode page-eval and saved-script paths
-  (`:10198`, `:10552`).
+  `server/index.js:848`, `:5915`, proxied `:5740`) and by an extension `approvalRequired`
+  result (`server/index.js:5639-5651`); also Code Mode page-eval and saved-script paths
+  (`:10236`, `:10590`).
 - Released by `confirm_action` after the user's yes, `cancel_action`, or
-  inline elicitation: `_askForApproval` (`:9302`) → `_resumeApprovedTool` (`:9326`) →
-  `_runApprovedCall` under `confirmedToolContext` (`:9359-9365`).
+  inline elicitation: `_askForApproval` (`:9336`) → `_resumeApprovedTool` (`:9360`) →
+  `_runApprovedCall` under `confirmedToolContext` (`:9393-9403`).
+- The answer counts for one page. A hold keeps `shown: { site, tabId }`: from the extension's
+  `approvalRequired` result, or asked for first with the internal call `__approval_page`
+  (`_holdOnPage`; null when the call names its URL, `actsOnPage` in `action-gate.js`). The
+  approved call carries it as `approvedFor`, plus `asked` when the server held it. The extension
+  compares just before it acts (`handleToolCallWithRecording`): another site or tab, or no page
+  given, returns `pageChanged`, runs nothing and stores no grant, and the server holds it again.
+  The chat agent's prompts (`executeAgentTool`) and `CONFIRM_SUBMIT_ACTION` compare too.
 - A paused `run_code` script resumes or gets `ApprovalDenied` instead (`codeMode.isSuspended`).
 
 ## Connected to
@@ -59,7 +66,7 @@ included) with exactly the params the user saw, never the retried request's.
   it); the 5-minute expiry text in `confirm_action` errors; Code Mode resume (`run_code
   {resume}`); elicitation clients (`_clientSupportsInlineApproval`); the `approvals` entry in
   `KEEPALIVE.features` (a browser without it cannot ask). Tests: `tests/approvals.test.mjs`,
-  `tests/sw-approvals.test.mjs`, `server/test/test-approvals.cjs`.
+  `tests/sw-approvals.test.mjs`, `tests/sw-held-page.test.mjs`, `server/test/test-approvals.cjs`.
 - **Does not hit:** how risk is classified (server-tiers / ActionGate decide that); the
   extension's own prompt flow.
 
@@ -74,4 +81,4 @@ included) with exactly the params the user saw, never the retried request's.
 
 ## See
 
-- Source: `server/index.js:952`
+- Source: `server/index.js:986`

@@ -613,7 +613,7 @@
       transition,
     });
 
-    return decision;
+    return { ...decision, asked: true };
   }
 
   function _safeParamsPreview(params) {
@@ -791,6 +791,15 @@
   // ── Calls that reach a site through the user's login ────────
   const COOKIE_TOOLS = new Set(["get_cookies", "set_cookie", "delete_cookie", "clear_cookies"]);
 
+  /** Does a call act on whatever page is there, rather than on a URL it names or on none? */
+  const PAGE_TOOLS = new Set(["close_tab", "browser_close", "close_popup", "browser_navigate_back"]);
+  function actsOnPage(tool, params) {
+    if (PAGE_TOOLS.has(tool)) return true;
+    if (/^(script|schedule)_/.test(tool)) return false; // files of the server, not the page
+    if (tool === "navigate" || tool === "browser_navigate") return limitTarget(tool, params).kind !== "url";
+    return ["tab", "steps"].includes(limitTarget(tool, params).kind);
+  }
+
   /** The URL a call acts on when it names one, else null (it acts on the page). */
   function callUrl(tool, params) {
     const t = limitTarget(tool, params);
@@ -869,7 +878,7 @@
     privateFile,
     uploadFiles,
     uploadRefusal,
-    domainLimits: { limitTarget, normalizeLimits, limitsActive, limitsCover, checkCall },
+    domainLimits: { limitTarget, actsOnPage, normalizeLimits, limitsActive, limitsCover, checkCall },
     siteDataNeed,
     callUrl,
     toolRisk: { TOOLS, toolRisk },
