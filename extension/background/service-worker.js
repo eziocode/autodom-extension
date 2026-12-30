@@ -71,6 +71,9 @@ try {
   if (typeof importScripts === "function" && !globalThis.AutoDOMRequests) {
     importScripts("request-watch.js");
   }
+  if (typeof importScripts === "function" && !globalThis.AutoDOMBlockedPopups) {
+    importScripts("blocked-popups.js");
+  }
 } catch (_) {
   // Already loaded (Firefox path) — ignore.
 }
@@ -8486,8 +8489,9 @@ async function _observeAction(params, ctx, run, tool) {
     : OBSERVE_CAP_MS;
   const watch = _watchTabRequests(tab.id);
   const created = [];
-  const onCreated = (t) => created.push(t.id);
+  const onCreated = (t) => created.push(t);
   chrome.tabs.onCreated.addListener(onCreated);
+  let stopWatchingOpens = null;
   const fused = ctx && _FUSED_OBSERVE_TOOLS.has(tool) ? (ctx._observe = { tabId: tab.id, armed: false, ok: false }) : null;
   try {
     // Both wait for a page that is loading or busy, and for ever while a dialog
@@ -8495,6 +8499,7 @@ async function _observeAction(params, ctx, run, tool) {
     const ready = await _beforeDeadline(ctx, Promise.all([
       fused ? null : _callWfPage(tab.id, P._pageWfObserveArm, []).catch(() => null),
       _armDialogWatch(tab.id),
+      AutoDOMBlockedPopups.watch(tab.id).then((stop) => (stopWatchingOpens = stop)),
     ]));
     if (ready === _BLOCKED) return _pageBlockedResult("before");
     const [armed] = ready;
@@ -8514,16 +8519,24 @@ async function _observeAction(params, ctx, run, tool) {
       return result;
     }
     const settleStart = _swNow();
-    const changes = await guard(_settleAndCollect(tab, cap, watch, created));
+    let blocked = null;
+    const settled = async () => {
+      const changes = await _settleAndCollect(tab, cap, watch, created);
+      blocked = await _blockedPopup(tab.id, stopWatchingOpens, created);
+      return changes;
+    };
+    const changes = await guard(settled());
     _noteSwCost("settle", _swNow() - settleStart);
     if (changes === _DIALOG) {
       const dialog = _pendingDialogs.get(tab.id);
       return { ...result, hint: _dialogHint(dialog), page_changes: { dialog } };
     }
     if (changes === _BLOCKED) return { ...result, page_changes: { blocked: true, settled: false } };
+    if (blocked) return { ...result, hint: _popupHint(blocked.url), page_changes: { ...changes, popup_blocked: blocked } };
     return changes ? { ...result, page_changes: changes } : result;
   } finally {
     if (fused) delete ctx._observe;
+    stopWatchingOpens?.();
     watch.stop();
     chrome.tabs.onCreated.removeListener(onCreated);
   }
@@ -8552,6 +8565,27 @@ async function _wfAct(ctx, tabId, kind, args, frameId, documentId) {
   if (!armed) o.armed = false;
   return rest;
 }
+
+const POPUP_LATE_MS = 1000; // a tab that opens comes sooner than this
+
+// { url } of a window that the page tried to open and the browser blocked, else null.
+async function _blockedPopup(tabId, stopWatching, created) {
+  const [first] = await stopWatching();
+  if (!first) return null;
+  const opened = () => created.some((t) => _AutoDOMTabGroup().openedFrom(t) === tabId);
+  const until = Date.now() + POPUP_LATE_MS;
+  while (!first.sure && Date.now() < until) {
+    if (opened()) return null;
+    await _sleep(50);
+  }
+  return { url: first.url };
+}
+
+const _popupHint = (url) => {
+  const byAddress = url === "about:blank" ? "" : " Open its address with open_new_tab.";
+  const byClick = AutoDOMBrowser.can.trustedInput ? " If the page needs the window itself (a sign-in, for example), use click_at_coordinates with trusted:true, which counts as a real click." : " If the page needs the window itself (a sign-in, for example), ask the user to click there.";
+  return `The browser blocked a window that the page tried to open, because this was not a click of the user's.${byAddress}${byClick}`;
+};
 
 async function _settleAndCollect(tab, cap, watch, created) {
   const P = globalThis.AutoDOMWorkflow._page;
@@ -8602,7 +8636,7 @@ async function _settleAndCollect(tab, cap, watch, created) {
     };
   }
   const opened = [];
-  for (const id of created) {
+  for (const { id } of created) {
     const t = await chrome.tabs.get(id).catch(() => null);
     if (t && _AutoDOMTabGroup().openedFrom(t) === tab.id) opened.push({ tabId: t.id, url: t.pendingUrl || t.url || "", title: t.title || "" });
   }

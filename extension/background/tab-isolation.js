@@ -582,7 +582,8 @@
   // So long after a call that acted on a page, a tab it opens is still that call's doing.
   const ACTED_MS = 1000;
   const acting = new Map(); // tabId -> { calls, endedAt }
-  const openedTabs = new Map(); // tabId -> { source, clientId } of the tabs that a page opened
+  const openedTabs = new Map(); // tabId -> { source, clientId } of the last tabs that pages opened
+  const OPENED_KEPT = 100; // also when they have closed: a tab made for a download closes at once
   // windowId -> { tabId, before }: the tab in front, and the one it took the place of.
   // before is undefined when it is not known, null when there was none.
   const front = new Map();
@@ -664,6 +665,7 @@
     if (!started) await Promise.all([ready(), frontKnown]);
     const clientId = childOf(tab);
     openedTabs.set(tab.id, { source: tab.openerTabId, clientId });
+    if (openedTabs.size > OPENED_KEPT) openedTabs.delete(openedTabs.keys().next().value);
     if (!clientId || ownsTab(clientId, tab.id)) return;
     if (!wasInFront(tab.openerTabId, tab.id)) await backToFront(tab.id);
     await claimTab(clientId, tab.id);
@@ -680,7 +682,6 @@
       c.tabs.onRemoved?.addListener((tabId) => {
         onTabRemoved(tabId);
         acting.delete(tabId);
-        openedTabs.delete(tabId);
       });
       c.tabs.onActivated?.addListener(onTabActivated);
       c.windows?.onRemoved?.addListener((windowId) => front.delete(windowId));

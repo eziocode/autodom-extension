@@ -888,6 +888,48 @@ function imageSize({ data }) {
       await eventually(() => t.page(`/second?blank&${t.key}`).exists(), Boolean, `no tab, and the reply does not say so: ${r.text.slice(0, 200)}`);
     },
   });
+  // Clicks that open what they should, or nothing, and a page that is itself again.
+  tabs("click", "no word of a blocked window when none was blocked", {
+    browsers: ["chrome"], // Firefox blocks the link
+    page: "/popups",
+    run: async (t, page) => {
+      await page.eval(`void document.body.insertAdjacentHTML("beforeend", '<button id="plain">Nothing</button><a id="link" target="_blank" rel="noopener" href="/second?link&${t.key}">Link</a><a id="stopped" target="_blank" href="/second?stopped">Handled</a>')`);
+      await page.eval(`void (stopped.onclick = (e) => e.preventDefault())`);
+      const replies = [];
+      for (const id of ["plain", "stopped", "link"]) replies.push(await t.must("click", { selector: `#${id}` }));
+      return { json: replies.map((r) => r.json), text: replies.map((r) => r.text).join("\n") };
+    },
+    check: async (r, _, t) => {
+      equal(r.json.length, 3);
+      equal(/popup_blocked/.test(r.text), false, r.text);
+      equal(r.json[2].page_changes.new_tabs.length, 1, r.text);
+      await eventually(() => t.page(`/second?link&${t.key}`).exists(), Boolean, "the link opened no tab");
+      deepEqual(await t.page(`/popups?${t.key}`).eval(`[window.open.toString().replace(/\\s+/g, " "), Object.getOwnPropertyNames(window).filter((name) => /^[0-9a-f]{8}-/.test(name))]`), ["function open() { [native code] }", []]);
+    },
+  });
+  tabs("iframe_interact", "window.open in a frame that is blocked is reported", {
+    page: "/frames",
+    setup: (_, page) => page.eval(`void (document.getElementById("same").contentDocument.getElementById("inner").onclick = () => document.getElementById("same").contentWindow.open("/second?framed"))`),
+    args: async (t) => {
+      const { json } = await t.must("list_iframes");
+      return { frameId: json.iframes.find((f) => f.url.includes("?same")).frameId, action: "click", selector: "#inner" };
+    },
+    check: (r) => match(r.json.page_changes.popup_blocked.url, /\/second\?framed$/),
+  });
+  tabs("click_at_coordinates", "trusted: the window opens where a click was blocked", {
+    browsers: ["chrome"],
+    page: "/popups",
+    run: async (t, page) => {
+      const blocked = await t.must("click", { selector: "#tab" });
+      match(blocked.json.hint, /click_at_coordinates/);
+      const [x, y] = await page.eval(`(({ x, y, width, height }) => [x + width / 2, y + height / 2])(document.getElementById("tab").getBoundingClientRect())`);
+      return t.call("click_at_coordinates", { x, y, trusted: true });
+    },
+    check: async (r, _, t) => {
+      equal(await t.page(`/popups?${t.key}`).eval("window.opened"), true);
+      equal(/popup_blocked/.test(r.text), false, r.text);
+    },
+  });
   tabs("pin_tab", "targets a tab by id", {
     setup: (t) => t.must("open_new_tab", { url: second(t) }),
     args: async (t) => ({ tabId: await tabId(t, `/basic?${t.key}`) }),
