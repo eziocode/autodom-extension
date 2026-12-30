@@ -547,6 +547,18 @@ test("a page that is loading or busy for some seconds is waited for, not called 
   }
 });
 
+test("a call with a second or less still runs on a healthy page", async () => {
+  for (const limit of [300, 500, 1000, 1500]) {
+    const page = dialogBrowser();
+    page.duringAction = null;
+    page.arming = () => new Promise((r) => setTimeout(r, 20));
+    const sw = await ownTab(page);
+    const { result } = await sw.tool("double_click", { selector: "#save", observe: 0 }, limit);
+    assert.notEqual(result.error, "PAGE_BLOCKED", `${limit} ms`);
+    assert.equal(sw.calls.includes("_pageWfRunAction"), true, `${limit} ms: ${JSON.stringify(result)}`);
+  }
+});
+
 test("a dialog that is no longer there does not stay in the way", async () => {
   const page = dialogBrowser();
   const sw = await ownTab(page);

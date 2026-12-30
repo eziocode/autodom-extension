@@ -7840,11 +7840,12 @@ const _isPageBlocked = (tabId, extra) =>
     _sleep(PAGE_BLOCKED_PROBE_MS).then(() => true),
   ]);
 
-// `promise`, or _BLOCKED a second before the call itself times out.
+// `promise`, or _BLOCKED a second before the call itself times out; with less than
+// two seconds left, halfway.
 function _beforeDeadline(ctx, promise) {
   let timer;
-  const left = (ctx?.deadline ?? Date.now() + 30000) - Date.now() - 1000;
-  const late = new Promise((resolve) => (timer = setTimeout(resolve, Math.max(0, left), _BLOCKED)));
+  const left = (ctx?.deadline ?? Date.now() + 30000) - Date.now();
+  const late = new Promise((resolve) => (timer = setTimeout(resolve, Math.max(left - 1000, left / 2), _BLOCKED)));
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
