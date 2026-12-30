@@ -36,7 +36,10 @@ import {
   gitUpdateToTag,
   installServerDependencies,
   locateStagedBundle,
+  loadUpdate,
   lockfileHash,
+  notSignedYet,
+  readUpdateKeys,
   prepareStagedServerDependencies,
   validateStagedExtension,
   validateUpdateMetadata,
@@ -4965,15 +4968,16 @@ async function _runSelfUpdateInBackground(socket, id, { scope = "all" } = {}) {
     }
 
     sendProgress(2, 0, 0, "Fetching latest version info…");
-    const metadataRes = await fetchWithTimeout(
-      UPDATE_METADATA_URL,
-      {},
-      15000,
-    );
-    if (!metadataRes.ok) {
-      throw new Error(`updates.json HTTP ${metadataRes.status}`);
-    }
-    const metadata = await metadataRes.json();
+    const { metadata, waiting } = await loadUpdate({
+      metadataUrl: UPDATE_METADATA_URL,
+      keys: await readUpdateKeys(serverDir),
+      fetchJson: async (url) => {
+        const res = await fetchWithTimeout(url, {}, 15000);
+        if (res.status === 404) return null;
+        if (!res.ok) throw new Error(`${url.split("/").at(-1)} HTTP ${res.status}`);
+        return res.json();
+      },
+    });
     const {
       version: latestVersion,
       url: zipUrl,
@@ -4993,6 +4997,7 @@ async function _runSelfUpdateInBackground(socket, id, { scope = "all" } = {}) {
       scope === "all" && compareExtensionVersions(currentVersion, latestVersion) < 0;
     const needServer = compareExtensionVersions(serverOnDisk, latestVersion) < 0;
 
+    if (!needExtension && !needServer && waiting) throw new Error(notSignedYet(waiting));
     if (!needExtension && !needServer) {
       sendProgress(100, 0, 0, `Already on v${currentVersion}`);
       reply({
@@ -5015,7 +5020,7 @@ async function _runSelfUpdateInBackground(socket, id, { scope = "all" } = {}) {
     if (install.kind === "git") {
       const lockBefore = await lockfileHash(serverDir);
       sendProgress(20, 0, 0, `Fetching v${latestVersion} from Git…`);
-      const { tag, commit } = await gitUpdateToTag(installRoot, latestVersion);
+      const { tag, commit } = await gitUpdateToTag(installRoot, latestVersion, undefined, { commit: metadata.commit });
       _reensureInstallMarker(); // no-op unless this is the owned folder
       if ((await lockfileHash(serverDir)) !== lockBefore) {
         sendProgress(70, 0, 0, "Installing server dependencies…");
