@@ -195,7 +195,10 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
   function registerHelper() {
     const firefoxWasRun = process.platform === "darwin" ? ["Library", "Application Support", "Firefox"] : [".mozilla", "firefox"];
     mkdirSync(join(home, ...firefoxWasRun), { recursive: true });
-    const out = execFileSync(process.execPath, [NATIVE_HELPER_SETUP, "--json"], { env: { PATH: process.env.PATH, HOME: home }, encoding: "utf8" });
+    const out = execFileSync(process.execPath, [NATIVE_HELPER_SETUP, "--json"], {
+      env: { PATH: process.env.PATH, HOME: home, AUTODOM_TEST_ROOT: home },
+      encoding: "utf8",
+    });
     const paths = JSON.parse(out).registered;
     if (paths.length !== 1 || !paths[0].startsWith(home)) throw new Error(`the helper was registered in ${paths.join(", ") || "no folder"}`);
     registered = true;

@@ -1,7 +1,9 @@
 // Native-helper registration module (server/native-host-install.js).
-// Every test points AUTODOM_NATIVE_HOST_HOME and AUTODOM_BROWSER_DIRS at fresh
-// temporary folders, so nothing here touches the real home folder, a real
-// browser's NativeMessagingHosts folder or the Windows registry.
+// Every test points AUTODOM_NATIVE_HOST_HOME and AUTODOM_BROWSER_DIRS, or `home`,
+// at fresh temporary folders, so nothing here touches the real home folder, a real
+// browser's NativeMessagingHosts folder or the Windows registry. The installer
+// refuses anything outside helpers/isolate.cjs's folder.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -242,7 +244,7 @@ test("an uninstall aimed at test browser folders never removes the real helper h
 
   const testEnv = { ...env };
   delete testEnv.AUTODOM_NATIVE_HOST_HOME; // only the browser folders are redirected
-  const realHome = hostHome(testEnv);
+  const realHome = hostHome(testEnv); // the default one, here in the temporary home
   const removed = [];
   // The spy removes only what lies inside this test's folder; anything else is recorded, never touched.
   const rm = (path, options) => {

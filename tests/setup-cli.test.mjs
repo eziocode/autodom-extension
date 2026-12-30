@@ -3,6 +3,7 @@
 // folder, the helper's home and the browser folders are fresh temporary folders, so nothing here
 // opens a window, writes the clipboard, touches the real home folder, a real browser's
 // NativeMessagingHosts folder or the Windows registry, or uses a port.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";

@@ -76,6 +76,11 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
   named by `HKCU\Software\Mozilla\NativeMessagingHosts\com.autodom.bridge` (Windows, file
   `com.autodom.bridge.firefox.json`). On macOS and Linux only when Firefox was run there. Left out
   when either env override is set; tests pass a temporary `home` (and `platform`, `reg`) instead.
+- Guard for tests (`assertInsideTest`): with `AUTODOM_TEST_ROOT` set, or inside `node --test`, install
+  and uninstall check every target first (`nativeHostTargets`; links and `~` resolved) and refuse the
+  whole call when one is outside that folder, or when the real registry would be used.
+  `tests/helpers/isolate.cjs` sets the variable, a temporary home and a temporary folder for the test
+  and everything it starts, and removes them at the end. Real installs set neither and are not checked.
 - Repair rule: `readNativeHostRegistration()` parses the wrapper (null when absent or unparseable) and
   `repairNativeHostIfMissing({serverDir})` registers only when that is null or the registered
   `native-host.js` no longer exists; otherwise `"kept"`. It never throws. Installing claims the

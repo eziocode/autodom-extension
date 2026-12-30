@@ -62,6 +62,7 @@ Object.assign(ENV, {
   HOME: D.home,
   USERPROFILE: D.home,
   TMPDIR: D.tmp,
+  AUTODOM_TEST_ROOT: T, // the helper's installer refuses any place outside it
   AUTODOM_APP_DIR: D.app,
   AUTODOM_HOME: D.data,
   AUTODOM_NATIVE_HOST_HOME: D.nativeHome,

@@ -37,6 +37,19 @@ It cites source; source wins when they disagree.
 | build / release | `scripts/build-extensions.mjs` (Chrome + Firefox packages), `scripts/build-chrome.sh`, `scripts/bump-version.sh`, `.github/workflows/release.yml` |
 | user docs | `README.md`, `INSTALL.md`, `UPDATES.md`, `SECURITY.md`, `docs/WORKFLOWS.md` |
 
+## Test isolation
+
+- Tests and trial runs write only to a unique temp folder, never to real user or
+  system locations such as ~/Library, ~/.config, browser profiles, app data or
+  installed app folders.
+- Paths must be injectable. If code has a hardcoded real path, make it
+  configurable before testing it.
+- Clean up in teardown, even on failure. Delete only what the test created.
+- If a test can't avoid a real location, stop and ask me first.
+
+Here: load `tests/helpers/isolate.cjs` first in every test that writes files or starts a process.
+`server/native-host-install.js` refuses to touch anything outside its folder under test.
+
 ## The one rule
 
 Changing code a card cites? Update the card in the same change, then run

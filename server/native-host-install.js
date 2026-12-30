@@ -20,6 +20,9 @@
 //                             (macOS/Linux only)
 // With either one set, Firefox is left out: its folder is not a browser root.
 // Tests of Firefox pass a temporary `home` instead.
+//
+// A third one arms a guard: with AUTODOM_TEST_ROOT set, or inside `node --test`,
+// nothing is written or removed outside that folder (assertInsideTest).
 
 import { execFileSync } from "node:child_process";
 import {
@@ -28,12 +31,14 @@ import {
   constants,
   existsSync,
   mkdirSync,
+  lstatSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { renameWithRetrySync } from "./app-home.js";
 
 export const HOST_NAME = "com.autodom.bridge";
@@ -100,6 +105,45 @@ function firefoxHostsDir(env, { platform, home }) {
   return roots.some((dir) => existsSync(dir)) ? hosts : null;
 }
 
+// A folder named by an environment override. `~` is the home folder, as in a shell.
+function givenDir(dir, home) {
+  return resolve(/^~(?=$|[\\/])/.test(dir) ? join(home, dir.slice(1)) : dir);
+}
+
+// Where a path really leads: links followed, also when its last parts do not exist yet.
+function realTarget(path) {
+  const rest = [];
+  for (let at = resolve(path); ; at = dirname(at)) {
+    try {
+      return join(realpathSync(at), ...rest);
+    } catch {
+      // A link to nothing: writing would create what it names.
+      if (lstatSync(at, { throwIfNoEntry: false })) return null;
+      if (dirname(at) === at) return null;
+      rest.unshift(basename(at));
+    }
+  }
+}
+
+// A test must never reach the user's real browsers. Called with every folder before the
+// first write or removal. Does nothing outside tests.
+function assertInsideTest(paths, env, { usesRegistry }) {
+  const root = env.AUTODOM_TEST_ROOT || process.env.AUTODOM_TEST_ROOT;
+  if (!root) {
+    if (!env.NODE_TEST_CONTEXT && !process.env.NODE_TEST_CONTEXT) return;
+    throw new Error("A test may not register the native helper without AUTODOM_TEST_ROOT (tests/helpers/isolate.cjs sets it)");
+  }
+  const realRoot = realpathSync(root);
+  for (const path of paths) {
+    const target = realTarget(path);
+    const way = target && relative(realRoot, target);
+    if (!target || way === ".." || way.startsWith(`..${sep}`) || isAbsolute(way)) {
+      throw new Error(`Refused: ${path} is outside the test's own folder ${root}`);
+    }
+  }
+  if (usesRegistry) throw new Error("Refused: a test may not change the real registry");
+}
+
 const FIREFOX_REGISTRY_KEY = `HKCU\\Software\\Mozilla\\NativeMessagingHosts\\${HOST_NAME}`;
 const runReg = (args) => execFileSync("reg", args, { stdio: "ignore" });
 
@@ -117,7 +161,7 @@ function windowsRegistrations(home) {
 export function browserDirs(env = process.env, { platform = process.platform, home = homedir() } = {}) {
   // A defined override wins, even when empty: empty means "no browsers".
   if (env.AUTODOM_BROWSER_DIRS !== undefined) {
-    return env.AUTODOM_BROWSER_DIRS.split(delimiter).filter(Boolean);
+    return env.AUTODOM_BROWSER_DIRS.split(delimiter).filter(Boolean).map((dir) => givenDir(dir, home));
   }
   // A redirected host home (tests) must never reach the real browsers' folders.
   if (env.AUTODOM_NATIVE_HOST_HOME) return [];
@@ -140,7 +184,7 @@ function writeFileAtomic(path, data, mode) {
 }
 
 export function hostHome(env = process.env, { platform = process.platform, home = homedir() } = {}) {
-  if (env.AUTODOM_NATIVE_HOST_HOME) return env.AUTODOM_NATIVE_HOST_HOME;
+  if (env.AUTODOM_NATIVE_HOST_HOME) return givenDir(env.AUTODOM_NATIVE_HOST_HOME, home);
   if (platform === "win32") {
     return join(
       env.LOCALAPPDATA || join(home, "AppData", "Local"),
@@ -233,6 +277,15 @@ function manifestJson(wrapperPath, caller) {
   ) + "\n";
 }
 
+// Every file and folder an install can write, by the same rules it uses. Only names them.
+export function nativeHostTargets({ env = process.env, platform = process.platform, home = homedir() } = {}) {
+  const place = { platform, home };
+  const helperDir = hostHome(env, place);
+  if (platform === "win32") return { helperDir, manifests: windowsRegistrations(helperDir).map((r) => r.manifestPath) };
+  const dirs = [...browserDirs(env, place).map((dir) => join(dir, "NativeMessagingHosts")), firefoxHostsDir(env, place)];
+  return { helperDir, manifests: dirs.filter(Boolean).map((dir) => join(dir, `${HOST_NAME}.json`)) };
+}
+
 // `platform`, `home` and `reg` are injectable so tests can prove each platform's paths.
 export function installNativeHost({
   serverDir,
@@ -247,7 +300,11 @@ export function installNativeHost({
     if (!/^[a-p]{32}$/.test(id)) throw new Error(`Invalid extension ID '${id}'`);
   }
   const place = { platform, home: userHome };
-  const home = hostHome(env, place);
+  const targets = nativeHostTargets({ env, ...place });
+  assertInsideTest([targets.helperDir, ...targets.manifests.map(dirname)], env, {
+    usesRegistry: platform === "win32" && !skipsRegistry(env) && reg === runReg,
+  });
+  const home = targets.helperDir;
   const wrapper = writeWrapper(home, serverDir, platform);
   const manifest = manifestJson(wrapper, { allowed_origins: ids.map((id) => `chrome-extension://${id}/`) });
   const firefoxManifest = manifestJson(wrapper, { allowed_extensions: [FIREFOX_EXTENSION_ID] });
@@ -303,6 +360,10 @@ export function uninstallNativeHost({
   const removed = [];
   const place = { platform, home };
   const foldersOnly = browserFoldersOnly(env);
+  const targets = nativeHostTargets({ env, ...place });
+  assertInsideTest([...(foldersOnly ? [] : [targets.helperDir]), ...(platform === "win32" ? [] : targets.manifests.map(dirname))], env, {
+    usesRegistry: platform === "win32" && !foldersOnly && !skipsRegistry(env) && reg === runReg,
+  });
   if (platform === "win32") {
     if (foldersOnly) {
       // Windows registers through the registry and the helper home, never
@@ -319,9 +380,7 @@ export function uninstallNativeHost({
       }
     }
   } else {
-    const dirs = browserDirs(env, place).map((dir) => join(dir, "NativeMessagingHosts"));
-    for (const dir of [...dirs, firefoxHostsDir(env, place)].filter(Boolean)) {
-      const path = join(dir, `${HOST_NAME}.json`);
+    for (const path of targets.manifests) {
       if (existsSync(path)) {
         rm(path, { force: true });
         removed.push(path);
