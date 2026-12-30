@@ -7738,8 +7738,11 @@ const _BLOCKED = Symbol("blocked");
 const PAGE_BLOCKED_AFTER_MS = 1500;
 const PAGE_BLOCKED_PROBE_MS = 1000;
 const _DIALOG_HINT = 'A native dialog is open and blocks the page. Call handle_dialog {action:"accept"|"dismiss"} first.';
-const _dialogHint = (dialog) =>
-  dialog?.only_user ? `A native dialog is open and blocks the page. Only the user can answer it (${dialog.only_user}): ask them to.` : _DIALOG_HINT;
+const _onlyUser = new WeakMap(); // pending dialog → why only the user can answer it (Firefox)
+const _dialogHint = (dialog) => {
+  const why = _onlyUser.get(dialog);
+  return why ? `A native dialog is open and blocks the page. Only the user can answer it (${why}): ask them to.` : _DIALOG_HINT;
+};
 // Tools that still work, or must work, while a dialog is open.
 const _DIALOG_SAFE_TOOLS = new Set([
   "handle_dialog", "switch_tab", "open_new_tab", "close_tab", "pin_tab", "unpin_tab",
@@ -7770,8 +7773,8 @@ if (AutoDOMBrowser.cdp?.onEvent) {
         type: params?.type || "alert",
         message: String(params?.message || "").slice(0, 500),
         ...(params?.defaultPrompt ? { default_prompt: String(params.defaultPrompt).slice(0, 200) } : {}),
-        ...(params?.onlyUser ? { only_user: params.onlyUser } : {}), // never in Chromium
       });
+      if (params?.onlyUser) _onlyUser.set(_pendingDialogs.get(tabId), params.onlyUser);
       if (params?.type === "prompt") _promptDefaults.set(_pendingDialogs.get(tabId), String(params.defaultPrompt ?? ""));
       for (const wake of [...(_dialogWaiters.get(tabId) || [])]) wake();
     } else if (method === "Page.javascriptDialogClosed") {
@@ -7791,7 +7794,7 @@ async function _armDialogWatch(tabId) {
   if (_whyNot("Page.handleJavaScriptDialog") || _dialogWatchTabs.has(tabId)) return;
   const mode = (await _getFeatures()).dialogWatch || "owned";
   const shared = _debuggerAttached.has(tabId);
-  if (!shared) {
+  if (!shared && !AutoDOMBrowser.can.watchQuietly) {
     if (mode === "off") return;
     if (mode !== "always" && !_AutoDOMTabGroup()?.isOwnedByAnyClient?.(tabId)) return;
   }
@@ -7895,7 +7898,12 @@ function _isObservedCall(tool, params) {
 function _runToolHandler(tool, handler, params, ctx) {
   const dialog = ctx?.tabId != null ? _pendingDialogs.get(ctx.tabId) : null;
   if (dialog && !_DIALOG_SAFE_TOOLS.has(tool) && !_LANE_FREE_TOOLS.has(tool)) {
-    return { error: "DIALOG_OPEN", dialog, hint: _dialogHint(dialog) };
+    return AutoDOMBrowser.isDialogOpen(ctx.tabId).then((open) => {
+      const now = _pendingDialogs.get(ctx.tabId);
+      if (open && now) return { error: "DIALOG_OPEN", dialog: now, hint: _dialogHint(now) };
+      if (now === dialog) _pendingDialogs.delete(ctx.tabId);
+      return _runToolHandler(tool, handler, params, ctx);
+    });
   }
   const exec = () => {
     const run = () => handler(params || {}, ctx);
@@ -11341,6 +11349,7 @@ async function toolCloseTab(params, ctx) {
   const { tabId } = params;
   if (!tabId) return { error: "tabId is required" };
   const isoClient = _isolatedClientId(ctx);
+  let origin; // of a tab of the user's
   if (isoClient) {
     const Tab = _AutoDOMTabGroup();
     if (!Tab.ownsTab(isoClient, tabId)) {
@@ -11357,6 +11366,7 @@ async function toolCloseTab(params, ctx) {
       // An adopted user tab is put back, not closed.
       return { success: true, released: true, restoredTabId: tabId };
     }
+    origin = r.origin;
   }
   try {
     // Safety guard: never let AutoDOM close the last tab in a window.
@@ -11370,9 +11380,10 @@ async function toolCloseTab(params, ctx) {
     }
 
     const tabsInWindow = await chrome.tabs.query({ windowId: targetTab.windowId });
+    let blank = null;
     if (tabsInWindow.length <= 1) {
       try {
-        await chrome.tabs.create({
+        blank = await chrome.tabs.create({
           windowId: targetTab.windowId,
           url: "about:blank",
           active: !isoClient,
@@ -11387,7 +11398,8 @@ async function toolCloseTab(params, ctx) {
 
     const refused = await AutoDOMBrowser.leavePage("close_tab", tabId, () => chrome.tabs.remove(tabId));
     if (refused?.error) {
-      if (isoClient) await _AutoDOMTabGroup().claimTab(isoClient, tabId);
+      if (isoClient) await _AutoDOMTabGroup().keepManagedTab(isoClient, tabId, origin);
+      if (blank) await chrome.tabs.remove(blank.id).catch(() => {});
       return refused;
     }
     return { success: true, closedTabId: tabId };

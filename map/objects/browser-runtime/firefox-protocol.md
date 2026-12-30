@@ -37,19 +37,27 @@ answering those commands leaves the tools the same in both browsers.
   - `DOM.setFileInputFiles` takes the contents (`fileData`) that the tool asked the bridge for
     ([tool-call](../../processes/tool-call.md)), and only in the document the tool checked.
 
-- `extension/firefox/dialogs.js` and the content script `extension/firefox/dialog-hook.js`: the events
+- `extension/firefox/dialogs.js` with two content scripts: the events
   `Page.javascriptDialogOpening` / `Closed` and `Page.handleJavaScriptDialog`.
-  - The hook replaces the page's `alert`, `confirm` and `prompt`. Its function blocks in a synchronous
-    request to `<origin>/__autodom_dialog__?<random id>`. A blocking `webRequest` listener, always
-    registered, holds it, reads the dialog from the hook's world, writes the answer there and cancels.
-    Every such request is cancelled, whoever sent it, so none reaches a site.
-  - Held only in tabs AutoDOM opened, while linked, with `dialogWatch` not `off` and without a
-    takeover; at most 5 minutes, 5 in a tab, 50 in all. Otherwise, and on pages whose policy blocks
-    the request, the browser's own dialog opens. In a watched tab it is then reported with `onlyUser`
-    (why the agent cannot answer), and answering it is the "not possible" error.
-  - The hook is registered only while linked, and leaves a tab that is not AutoDOM's at once. When the
-    add-on is updated, turned off or removed, the three functions throw in AutoDOM's open tabs until
-    they are reloaded: Firefox gives the page's script no notice.
+  - `extension/firefox/dialog-page.js` runs as code of the page and wraps `alert`, `confirm` and
+    `prompt` in a `Proxy`. It asks `extension/firefox/dialog-hook.js`, in the add-on's own world, which
+    blocks in a synchronous request to `<origin>/__autodom_dialog__?<random id>`. A blocking
+    `webRequest` listener, always registered, holds it, reads the dialog from the hook, writes the
+    answer there and cancels. Every such request is cancelled, whoever sent it, so none reaches a
+    site. The page can see the address in its performance entries: a random ID, no text.
+  - Held only in tabs AutoDOM opened (with `dialogWatch: always` also in adopted ones), while linked,
+    with `dialogWatch` not `off` and without a takeover; at most 5 minutes, 5 in a tab, 50 in all.
+    Otherwise, and on pages whose policy blocks the request, the browser's own dialog opens. In a tab
+    AutoDOM works in it is then reported with `onlyUser` (why the agent cannot answer), and
+    answering it is the "not possible" error.
+  - Both scripts are registered only while linked. A tab that is not AutoDOM's gets the browser's own
+    functions back a moment after its page starts, an adopted one when it is given back
+    (`onTabReleased` in `extension/background/tab-isolation.js`).
+  - When the add-on is updated, turned off or removed, its own world dies but the page's part does
+    not: it catches the error and calls the browser's function, also where the page has saved one of
+    the wrappers. Held requests are ended in the background page's `unload`.
+  - What a page can tell: `String(confirm)` has no name, a frame called `dialog` in a stack, and
+    "Object" in place of its own code in one error text.
   - `leavePage`: the "leave this page?" question cannot be seen or answered, so the page is asked to
     tell just before `navigate`, `close_tab` and `finish_session`.
 
@@ -73,9 +81,9 @@ answering those commands leaves the tools the same in both browsers.
 | Surface | Role |
 |---|---|
 | service worker | sends commands, listens to events |
-| pages in AutoDOM's tabs | run `dialog-hook.js` |
+| pages in AutoDOM's tabs | run `dialog-page.js` and `dialog-hook.js` |
 
 ## See
 
 - Source: `extension/firefox/cdp-shim.js`, `extension/firefox/page-domain.js`,
-  `extension/firefox/dialogs.js`, `extension/firefox/dialog-hook.js`
+  `extension/firefox/dialogs.js`, `extension/firefox/dialog-hook.js`, `extension/firefox/dialog-page.js`

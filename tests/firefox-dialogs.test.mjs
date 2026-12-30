@@ -1,6 +1,6 @@
-// Page dialogs in Firefox: firefox/dialog-hook.js stands in for the page's alert, confirm
-// and prompt, firefox/dialogs.js holds and answers them, and handle_dialog works as it does
-// in Chromium. tests/e2e runs the same in a real Firefox.
+// Page dialogs in Firefox: firefox/dialog-page.js wraps the page's alert, confirm and
+// prompt, firefox/dialog-hook.js makes them wait, firefox/dialogs.js holds and answers
+// them, and handle_dialog works as it does in Chromium. tests/e2e runs the same in a real Firefox.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -40,6 +40,9 @@ function addPages(chrome) {
   const documents = new Map(); // documentId -> { tabId, frameId, waiting, window }
   const registered = new Map();
   const injected = [];
+  const unhooked = []; // tabIds
+  const stuck = new Set(); // tabs that run no script
+  const hooked = []; // what the next hook files return, if not true
   const gone = new Set(); // tabs whose pages have been left
   let ids = 0;
   const documentOf = (tabId, frameId = 0, documentId = `doc-${tabId}-${frameId}`) => {
@@ -50,6 +53,7 @@ function addPages(chrome) {
         __autodomDialogs: {
           read: (id) => waiting.get(id)?.dialog ?? null,
           answer: (id, answer) => Boolean(waiting.get(id) && (waiting.get(id).answer = answer)),
+          unhook: () => unhooked.push(tabId),
         },
         addEventListener: (type, fn) => type === "beforeunload" && listeners.push(fn),
         removeEventListener: (_, fn) => listeners.splice(listeners.indexOf(fn), 1),
@@ -62,8 +66,12 @@ function addPages(chrome) {
     getRegisteredContentScripts: async ({ ids }) => ids.filter((id) => registered.has(id)).map((id) => registered.get(id)),
     registerContentScripts: async (scripts) => scripts.forEach((s) => registered.set(s.id, plain(s))),
     unregisterContentScripts: async ({ ids }) => ids.forEach((id) => registered.delete(id)),
-    async executeScript({ target, func, args = [], files }) {
-      if (files) return void injected.push(plain({ target, files }));
+    async executeScript({ target, func, args = [], files, world }) {
+      if (stuck.has(target.tabId)) return new Promise(() => {});
+      if (files) {
+        injected.push(plain({ target, files, ...(world && { world }) }));
+        return (target.frameIds ?? [0]).map((frameId) => ({ frameId, result: files[0].endsWith("dialog-hook.js") ? hooked.length ? hooked.shift() : true : undefined }));
+      }
       const found = [...documents.values()].filter((d) => d.tabId === target.tabId && (!target.documentIds || target.documentIds.includes(d.documentId)));
       if (!found.length) throw new Error("Invalid documentId");
       return found.map((d) => {
@@ -74,6 +82,8 @@ function addPages(chrome) {
     },
   };
   chrome.webRequest = { onBeforeRequest: event(), onCompleted: event(), onErrorOccurred: event() };
+  const ended = chrome.webRequest.onErrorOccurred.addListener;
+  chrome.webRequest.onErrorOccurred.addListener = (fn) => ended(fn);
   chrome.webNavigation = { onCommitted: event(), onCompleted: event(), onBeforeNavigate: event(), getFrame: async ({ tabId, frameId }) => (gone.has(tabId) ? null : { documentId: `doc-${tabId}-${frameId}` }) };
   chrome.runtime.onMessage = event();
   chrome.tabs.onRemoved = event();
@@ -99,17 +109,20 @@ function addPages(chrome) {
     chrome.webRequest.onBeforeRequest.listeners.unshift(fn);
   };
   // The page calls confirm() (or another): it waits until its request is over.
-  const open = async (tabId, dialog = {}, { frameId, documentId } = {}) => {
+  const open = async (tabId, dialog = {}, { frameId, documentId, stillWaiting = false } = {}) => {
     const d = documentOf(tabId, frameId, documentId);
     const id = `id-${++ids}`;
     const entry = { dialog: { type: "confirm", message: "sure?", defaultPrompt: "", ...dialog }, answer: null };
     d.waiting.set(id, entry);
     const state = request(`${SITE}/__autodom_dialog__?${id}`, d);
+    state.requestId = String(ids);
     state.over = state.over.then(() => {
       d.waiting.delete(id);
       state.answer = plain(entry.answer);
-      // Without an answer the hook opens the browser's dialog and says so.
-      if (!entry.answer) fire(d, { type: "AUTODOM_DIALOG_NATIVE", id, dialog: entry.dialog });
+      // The hook says when it goes on, and without an answer that the browser's dialog opens.
+      if (entry.answer) {
+        if (!stillWaiting) fire(d, { type: "AUTODOM_DIALOG_CLOSED", id });
+      } else fire(d, { type: "AUTODOM_DIALOG_NATIVE", id, dialog: entry.dialog });
       return state;
     });
     state.close = () => fire(d, { type: "AUTODOM_DIALOG_CLOSED", id });
@@ -124,22 +137,27 @@ function addPages(chrome) {
     await settle();
     return { close: () => fire(d, { type: "AUTODOM_DIALOG_CLOSED", id }) };
   };
-  return { documentOf, open, openBlocked, request, registered, injected, gone, fire };
+  return { documentOf, open, openBlocked, request, registered, injected, hooked, unhooked, stuck, gone, fire };
 }
 
 // Only the Firefox files. Tab 1 is AutoDOM's own, tab 2 the user's.
-async function dialogs({ mode = "owned", linked = true, owned = [1], watch = true } = {}) {
+async function dialogs({ mode = "owned", linked = true, owned = [1], adopted = [], watch = true } = {}) {
   const time = clock();
   const chrome = { runtime: {}, tabs: { get: async (id) => ({ id }) }, storage: { onChanged: event() } };
   const pages = addPages(chrome);
   const own = new Set(owned);
+  const theirs = new Set(adopted);
+  const given = [];
+  const unload = [];
   const release = [];
   const ctx = vm.createContext({
-    chrome, navigator: {}, console: { error() {}, warn() {} }, crypto, URL, setInterval, clearInterval, setTimeout: time.setTimeout, clearTimeout: time.clearTimeout,
+    chrome, navigator: {}, console: { error() {}, warn() {} }, crypto, URL, addEventListener: (type, fn) => type === "unload" && unload.push(fn), setInterval, clearInterval, setTimeout: time.setTimeout, clearTimeout: time.clearTimeout,
     AutoDOMFeatures: { KEY: "autodom.features", get: async () => ({ dialogWatch: mode }), normalize: (value) => ({ dialogWatch: value?.dialogWatch ?? "owned" }) },
     AutoDOMTabGroup: {
       ready: async () => {},
       isOwnedByAnyClient: (id) => own.has(id),
+      clientOwning: (id) => (own.has(id) || theirs.has(id) ? "client" : null),
+      onTabReleased: (fn) => given.push(fn),
       snapshot: () => [{ owned: [...own], adopted: [] }],
       managedTabIds: () => new Set(own),
       onRelease: (fn) => release.push(fn),
@@ -153,6 +171,13 @@ async function dialogs({ mode = "owned", linked = true, owned = [1], watch = tru
   cdp.onEvent.addListener((at, method, params) => events.push(plain([at.tabId, method.replace("Page.javascriptDialog", ""), params])));
   const env = {
     browser, cdp, chrome, time, events, own, ...pages,
+    unload: () => unload.forEach((fn) => fn()),
+    // As unpin_tab and finish_session do with a tab of the user's.
+    giveBack: async (tabId) => {
+      theirs.delete(tabId);
+      given.forEach((fn) => fn(tabId));
+      await settle();
+    },
     release: (clientId) => release.forEach((fn) => fn(clientId, "finish_session")),
     answer: async (accept, promptText, tabId = 1) => plain(await cdp.sendCommand({ tabId }, "Page.handleJavaScriptDialog", { accept, ...(promptText !== undefined && { promptText }) })),
     setMode: async (value) => {
@@ -228,6 +253,8 @@ test("tabs AutoDOM does not own, no link, or dialogWatch off: the native dialog,
   for (const [name, options, tabId] of [
     ["the user's tab", {}, 2],
     ["the user's tab, always", { mode: "always" }, 2],
+    ["an adopted tab, owned", { adopted: [2] }, 2],
+    ["an adopted tab, off", { adopted: [2], mode: "off" }, 2],
     ["not linked", { linked: false }, 1],
     ["switched off", { mode: "off" }, 1],
   ]) {
@@ -268,6 +295,25 @@ test("after a takeover new dialogs are the user's, until the tab is handed back"
   native.close();
   browser.takeoverChanged(1, false);
   assert.equal((await open(1)).done, false);
+});
+
+test("with dialogWatch always, dialogs of an adopted tab are held until it is given back", async () => {
+  const { open, cdp, answer, giveBack, unhooked, fire, documentOf } = await dialogs({ mode: "always", adopted: [2] });
+  await cdp.attach({ tabId: 2 });
+  await cdp.sendCommand({ tabId: 2 }, "Page.enable");
+  const page = await open(2);
+  assert.equal(page.done, false);
+  await answer(true, undefined, 2);
+  await page.over;
+  assert.deepEqual(page.answer, { accept: true });
+
+  const last = await open(2);
+  const gone = [];
+  cdp.onDetach.addListener(({ tabId }) => gone.push(tabId));
+  await giveBack(2);
+  assert.deepEqual([last.done, last.answer], [true, null], "the user answers it now");
+  assert.deepEqual([unhooked, gone], [[2], [2]]);
+  assert.equal(await fire(documentOf(2), { type: "AUTODOM_DIALOG_HOOK" }), false);
 });
 
 test("nobody answers for 5 minutes: the user gets the native dialog", async () => {
@@ -398,6 +444,70 @@ test("the hook ends its call by itself (the frame was removed): the request is l
   assert.equal(events.at(-1)[1], "Closed");
 });
 
+test("a held request that ends by itself is let go, and so is its dialog", async () => {
+  const { open, chrome, events } = await dialogs();
+  const page = await open(1, {}, { frameId: 7 });
+  chrome.webRequest.onErrorOccurred.fire({ tabId: 1, requestId: "another" });
+  assert.equal(events.length, 1);
+  chrome.webRequest.onErrorOccurred.fire({ tabId: 1, requestId: page.requestId });
+  await settle();
+  assert.deepEqual([page.done, events.at(-1)[1]], [true, "Closed"]);
+});
+
+test("a dialog of a removed frame is neither reported nor answered", async () => {
+  for (const kind of ["open", "openBlocked"]) {
+    const env = await dialogs();
+    await env[kind](1);
+    await env.time.pass(100);
+    assert.equal(await env.browser.isDialogOpen(1), true, kind);
+    env.gone.add(1);
+    assert.equal(await env.browser.isDialogOpen(1), false, kind);
+    assert.equal(env.events.at(-1)[1], "Closed", kind);
+    await assert.rejects(env.answer(true), /No dialog is showing/, kind);
+  }
+});
+
+test("the add-on goes away: every held request is ended first, and none is held after", async () => {
+  const { open, unload } = await dialogs();
+  const pages = [await open(1), await open(1, {}, { frameId: 7 })];
+  unload();
+  pages.push(await open(1));
+  assert.deepEqual(pages.map((page) => [page.done, page.reply]), Array(3).fill([true, { cancel: true }]));
+});
+
+test("a page that has its answer but cannot go on yet: an error that says so", async () => {
+  const { open, answer, time } = await dialogs();
+  const page = await open(1, {}, { stillWaiting: true });
+  const reply = answer(true).then(() => "success", (err) => err.message);
+  await settle();
+  await time.pass(1000);
+  assert.match(await reply, /has the answer but is still waiting.*another open dialog/);
+  assert.deepEqual(page.answer, { accept: true });
+});
+
+test("a page that runs no script holds nothing up for longer than a second", async () => {
+  const env = await dialogs();
+  const held = await env.open(1);
+  env.stuck.add(1);
+  const reply = env.answer(true).then(() => "success", (err) => err.message);
+  const other = env.request(`${SITE}/__autodom_dialog__?x`, env.documentOf(1));
+  await settle();
+  await env.time.pass(1000);
+  assert.match(await reply, /went away/);
+  await settle();
+  assert.deepEqual([held.done, other.done], [true, true]);
+});
+
+test("a tab whose page has its own functions is not watched: nobody would report them", async () => {
+  const { cdp, hooked, injected, own } = await dialogs();
+  own.add(3);
+  injected.length = 0;
+  hooked.push(null, false); // not there yet, then nothing to wrap
+  await cdp.attach({ tabId: 3 });
+  await assert.rejects(cdp.sendCommand({ tabId: 3 }, "Page.enable"), /own functions/);
+  assert.deepEqual(injected.map((i) => [i.files[0], i.world]), [["firefox/dialog-hook.js", undefined], ["firefox/dialog-page.js", "MAIN"], ["firefox/dialog-hook.js", undefined]]);
+});
+
 test("an answer that no longer finds its page is an error", async () => {
   const { open, documentOf, answer } = await dialogs();
   const page = await open(1);
@@ -415,15 +525,17 @@ test("the hook is registered only while linked and dialogWatch is not off", asyn
   assert.deepEqual(there(), []);
   browser.linkChanged(true);
   await settle();
+  const everywhere = { matches: ["<all_urls>"], allFrames: true, matchOriginAsFallback: true, runAt: "document_start", persistAcrossSessions: false };
   assert.deepEqual(there(), [
-    { id: "autodom-dialog-hook", js: ["firefox/dialog-hook.js"], matches: ["<all_urls>"], allFrames: true, matchOriginAsFallback: true, runAt: "document_start", persistAcrossSessions: false },
+    { id: "autodom-dialog-hook", js: ["firefox/dialog-hook.js"], ...everywhere },
+    { id: "autodom-dialog-page", js: ["firefox/dialog-page.js"], world: "MAIN", ...everywhere },
   ]);
   // AutoDOM's own tabs that loaded before.
   assert.deepEqual(injected, [{ target: { tabId: 1, allFrames: true }, files: ["firefox/dialog-hook.js"] }]);
   await setMode("off");
   assert.deepEqual(there(), []);
   await setMode("owned");
-  assert.equal(there().length, 1);
+  assert.equal(there().length, 2);
   browser.linkChanged(false);
   browser.linkChanged(true);
   browser.linkChanged(false);
@@ -441,27 +553,53 @@ test("the hook stays only in AutoDOM's tabs and in tabs it watches", async () =>
   assert.equal(await asks(2), true);
 });
 
-// The page and the add-on's own view of it are one object here; Firefox keeps them apart.
-function hookedPage({ answer = null, origin = SITE, frame = null, event: current, reply } = {}) {
+// A page and the add-on's own world, apart as in Firefox: exportFunction returns a
+// wrapper that is not the object the page gets, and die() kills what the page holds
+// of the add-on.
+function hookedPage({ answer = null, origin = SITE, frame = null, event: current = undefined, reply, before = "" } = {}) {
   const shown = [];
   const asked = [];
   const messages = [];
   const page = vm.createContext({ console });
-  vm.runInContext("var window = globalThis; window.wrappedJSObject = window; class Window {}; Object.setPrototypeOf(window, Window.prototype)", page);
+  vm.runInContext("var window = globalThis; window.window = window; window.top = window; window.document = {};", page);
   for (const [name, value] of [["alert", undefined], ["confirm", true], ["prompt", "native text"]]) {
     page.__native = (self, args) => {
-      if (args.some((a) => typeof a === "symbol")) throw vm.runInContext(`new TypeError("can't convert symbol to string")`, page);
+      if (self != null && self !== page.window) throw vm.runInContext(`new TypeError("not a Window")`, page);
       shown.push([name, ...args]);
       return value;
     };
-    vm.runInContext(`{ const run = __native; window.${name} = { ${name}(...args) { return run(this, args); } }.${name}; }`, page);
+    vm.runInContext(`{ const run = __native; window.${name} = { ${name}(...args) { return run(this, args.map((a) => "".concat(a))); } }.${name}; Object.defineProperty(${name}, "length", { value: 0 }); }`, page);
   }
-  // Print as the browser's own functions do.
-  vm.runInContext(`{ const { toString } = Function.prototype; const own = [alert, confirm, prompt]; Function.prototype.toString = function () { return own.includes(this) ? "function " + this.name + "() {\\n    [native code]\\n}" : toString.call(this); }; }`, page);
-  Object.assign(page, {
-    origin, event: current, frameElement: frame, parent: null, top: null, document: {}, crypto: { getRandomValues: (a) => crypto.getRandomValues(a) },
-    exportFunction: (fn) => fn,
-    cloneInto: (value) => value,
+  delete page.__native;
+  const browserOwn = new Set([page.alert, page.confirm, page.prompt]);
+  vm.runInContext(before, page);
+
+  let dead = false;
+  const toPage = (fn) => {
+    page.__fn = (...args) => {
+      if (dead) throw vm.runInContext(`new TypeError("can't access dead object")`, page);
+      return fn(...args);
+    };
+    const made = vm.runInContext("((fn) => function (...args) { return fn(...args); })(__fn)", page);
+    delete page.__fn;
+    return made;
+  };
+  const addon = vm.createContext({ console });
+  vm.runInContext("var window = globalThis;", addon);
+  // String() of the browser's functions, as Firefox gives it.
+  addon.__own = (fn) => browserOwn.has(fn);
+  vm.runInContext(`{ const own = __own; const { toString } = Function.prototype; Function.prototype.toString = function () { return own(this) ? "function " + this.name + "() {\\n    [native code]\\n}" : toString.call(this); }; }`, addon);
+  Object.assign(addon, {
+    wrappedJSObject: page.window, origin, event: current, frameElement: frame, crypto: { getRandomValues: (a) => crypto.getRandomValues(a) },
+    exportFunction(fn, target, { defineAs } = {}) {
+      const made = toPage(fn);
+      if (defineAs) target[defineAs] = made;
+      return { wrappedJSObject: made };
+    },
+    cloneInto(value) {
+      if (Array.isArray(value)) return vm.runInContext("(...items) => items", page)(...value);
+      return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, typeof v === "function" ? toPage(v) : v]));
+    },
     chrome: { runtime: { sendMessage: async (m) => (messages.push(plain(m)), reply?.(m)) } },
     XMLHttpRequest: class {
       open(method, url, async) {
@@ -471,22 +609,26 @@ function hookedPage({ answer = null, origin = SITE, frame = null, event: current
       send() {
         asked.push(this.url);
         const id = this.url.split("?")[1];
-        const { __autodomDialogs: hook } = page;
-        asked.dialog = plain(hook.read(id));
-        if (answer) hook.answer(id, answer);
+        asked.dialog = plain(addon.__autodomDialogs.read(id));
+        if (answer) addon.__autodomDialogs.answer(id, answer);
         throw new Error("NetworkError");
       }
     },
   });
-  vm.runInContext("window.parent = window.top = window", page);
-  const before = { alert: page.alert, confirm: page.confirm, prompt: page.prompt };
-  const load = () => vm.runInContext(source("firefox/dialog-hook.js"), page);
-  load();
-  return { page, shown, asked, messages, before, load, run: (js) => vm.runInContext(js, page) };
+  addon.parent = addon.window;
+  const own = { alert: page.alert, confirm: page.confirm, prompt: page.prompt };
+  const load = () => {
+    const there = vm.runInContext(source("firefox/dialog-hook.js"), addon);
+    if (there === null) vm.runInContext(source("firefox/dialog-page.js"), page);
+    return vm.runInContext(source("firefox/dialog-hook.js"), addon);
+  };
+  const hooked = load();
+  return { page, shown, asked, messages, own, load, hooked, run: (js) => vm.runInContext(js, page), unhook: () => addon.__autodomDialogs.unhook(), die: () => (dead = true) };
 }
 
 test("the page gets the values the browser's own functions give", () => {
   const accepted = hookedPage({ answer: { accept: true } });
+  assert.equal(accepted.hooked, true);
   assert.equal(accepted.run("alert('a')"), undefined);
   assert.equal(accepted.run("confirm('a')"), true);
   assert.equal(accepted.run("prompt('a')"), "");
@@ -496,6 +638,16 @@ test("the page gets the values the browser's own functions give", () => {
   const dismissed = hookedPage({ answer: { accept: false } });
   assert.deepEqual([dismissed.run("alert('a')"), dismissed.run("confirm('a')"), dismissed.run("prompt('a', 'def')")], [undefined, false, null]);
   assert.deepEqual(accepted.shown, []);
+  assert.deepEqual(accepted.messages.map((m) => m.type).slice(-1), ["AUTODOM_DIALOG_CLOSED"], "and the add-on hears that the page goes on");
+});
+
+test("name, length and keys are the browser's, and nothing is left on the page", () => {
+  const { run, own, page } = hookedPage();
+  for (const name of ["alert", "confirm", "prompt"]) {
+    assert.notEqual(page[name], own[name]);
+    assert.deepEqual([page[name].name, page[name].length, Reflect.ownKeys(page[name])], [name, 0, Reflect.ownKeys(own[name])]);
+  }
+  assert.equal(run("Object.getOwnPropertyNames(window).filter((n) => /autodom/i.test(n)).length"), 0);
 });
 
 test("the texts are converted as the browser converts them", () => {
@@ -520,6 +672,7 @@ test("errors are the page's own, and convert nothing twice", () => {
   assert.equal(run("try { confirm(Symbol('x')) } catch (e) { e instanceof TypeError }"), true);
   assert.equal(run("var n = 0; try { confirm({ toString() { n++; throw new RangeError('boom') } }) } catch (e) { e.message + n }"), "boom1");
   assert.equal(run("try { new confirm('x') } catch (e) { e instanceof TypeError }"), true);
+  assert.equal(run("try { confirm.call({}, 'x') } catch (e) { e.message }"), "not a Window");
   assert.deepEqual(asked, []);
 });
 
@@ -535,10 +688,11 @@ test("without an answer the browser's own dialog opens, and the add-on hears of 
     ["no origin to ask on", { origin: "null" }, 0],
   ]) {
     const { run, shown, asked, messages } = hookedPage(options);
+    messages.length = 0;
     assert.equal(run("prompt({ toString: () => 'q' }, 'd')"), "native text", name);
     assert.deepEqual(shown, [["prompt", "q", "d"]], name);
     assert.equal(asked.length, requests, name);
-    const [, native, closed] = messages;
+    const [native, closed] = messages;
     assert.deepEqual(native, { type: "AUTODOM_DIALOG_NATIVE", id: native.id, dialog: { type: "prompt", message: "q", defaultPrompt: "d" } }, name);
     assert.deepEqual(closed, { type: "AUTODOM_DIALOG_CLOSED", id: native.id }, name);
   }
@@ -558,19 +712,42 @@ test("where the browser shows no dialog, the hook asks for none", () => {
   }
 });
 
+const keep = (value) => ({ reply: (m) => (m.type === "AUTODOM_DIALOG_HOOK" ? value : undefined) });
+
 test("a page the hook is not for gets its own functions back; what it put there itself stays", async () => {
-  const mine = hookedPage({ reply: (m) => (m.type === "AUTODOM_DIALOG_HOOK" ? true : undefined) });
+  const mine = hookedPage(keep(true));
   await settle();
-  assert.notEqual(mine.page.confirm, mine.before.confirm);
-  const other = hookedPage({ reply: (m) => (m.type === "AUTODOM_DIALOG_HOOK" ? false : undefined) });
-  other.run("window.alert = function mine() {}");
+  assert.notEqual(mine.page.confirm, mine.own.confirm);
+  const other = hookedPage(keep(false));
+  other.run("window.alert = function mine() {}; window.saved = confirm");
   await settle();
-  assert.equal(other.page.confirm, other.before.confirm);
+  assert.equal(other.page.confirm, other.own.confirm);
   assert.equal(other.run("alert.name"), "mine");
+  // A function the page has saved asks nothing any more.
+  assert.equal(other.run("saved('x')"), true);
+  assert.deepEqual([other.asked, other.shown], [[], [["confirm", "x"]]]);
   // Asked for again, once AutoDOM watches the tab.
-  other.load();
-  assert.notEqual(other.page.confirm, other.before.confirm);
+  assert.equal(other.load(), true);
+  assert.notEqual(other.page.confirm, other.own.confirm);
   assert.equal(other.run("alert.name"), "mine");
+});
+
+test("the add-on goes away: the page's functions are the browser's again, a saved one too", () => {
+  const { run, die, shown, asked } = hookedPage({ answer: { accept: false } });
+  run("window.saved = prompt");
+  die();
+  assert.deepEqual([run("alert('a')"), run("confirm('b')"), run("saved('c', 'd')")], [undefined, true, "native text"]);
+  assert.deepEqual(shown, [["alert", "a"], ["confirm", "b"], ["prompt", "c", "d"]]);
+  assert.deepEqual(asked, []);
+  // Only that error is caught, never one of the page's.
+  assert.equal(run("try { confirm({ toString() { throw new RangeError('boom') } }) } catch (e) { e.message }"), "boom");
+});
+
+test("a page that has its own functions already keeps them, and the hook says it is not there", () => {
+  const { hooked, run, asked } = hookedPage({ before: "for (const n of ['alert', 'confirm', 'prompt']) window[n] = () => 'mine'" });
+  assert.equal(hooked, false);
+  assert.equal(run("confirm('x')"), "mine");
+  assert.deepEqual(asked, []);
 });
 
 // ─── "Leave this page?" ──────────────────────────────────────
@@ -616,13 +793,17 @@ test("leaving waits only a moment for a page that says nothing, and passes failu
 
 // ─── Under the real worker ───────────────────────────────────
 
-async function firefox({ local } = {}) {
+async function firefox({ local, scriptMs = 0 } = {}) {
   let pages;
   const sw = await ready({ gecko: true, local, setup: (chrome) => {
     const { executeScript } = chrome.scripting ?? {};
     pages = addPages(chrome);
     const own = chrome.scripting.executeScript;
-    chrome.scripting.executeScript = (spec) => (spec.files?.[0].startsWith("firefox/") || ["_readDialog", "_answerDialog", "_watchLeave"].includes(spec.func?.name) ? own(spec) : executeScript(spec));
+    chrome.scripting.executeScript = async (spec) => {
+      const ours = spec.files?.[0].startsWith("firefox/") || ["_readDialog", "_answerDialog", "_watchLeave", "_removeHook"].includes(spec.func?.name);
+      if (ours && scriptMs) await new Promise((r) => setTimeout(r, scriptMs));
+      return ours ? own(spec) : executeScript(spec);
+    };
   } });
   sw.run("AutoDOMTabGroup.isOwnedByAnyClient = (id) => id === 1; AutoDOMBrowser.linkChanged(true)");
   await settle();
@@ -651,19 +832,24 @@ test("a dialog only the user can answer: said so by the other tools, and an erro
   await new Promise((r) => setTimeout(r, 150));
   const blocked = (await sw.tool("get_page_info", {})).result;
   assert.equal(blocked.error, "DIALOG_OPEN");
-  assert.match(blocked.hint, /Only the user can answer it/);
+  assert.match(blocked.hint, /Only the user can answer it \(.*security policy/);
+  assert.deepEqual(Object.keys(blocked.dialog), ["type", "message"], "no field that Chromium does not have");
   const { result } = await sw.tool("handle_dialog", { action: "accept" });
   assert.match(result.error, /^handle_dialog is not possible in Firefox: \S/);
   assert.equal(result.success, undefined);
 });
 
 test("the next dialog of the page is not lost when the first one is answered", async () => {
-  const { sw, open } = await firefox();
+  // Slower than a timer of 0 ms, as in the browser.
+  const { sw, open } = await firefox({ scriptMs: 20 });
   await sw.tool("click", { selector: "#go" });
+  const wait = () => new Promise((r) => setTimeout(r, 80));
   await open(1, { message: "one" });
+  await wait();
   const second = await open(1, { message: "two" });
-  await sw.tool("handle_dialog", { action: "accept" });
-  await settle();
+  await wait();
+  assert.equal((await sw.tool("handle_dialog", { action: "accept" })).result.dialog.message, "one");
+  await wait();
   assert.equal((await sw.tool("get_page_info", {})).result.dialog?.message, "two");
   await sw.tool("handle_dialog", { action: "accept" });
   await second.over;

@@ -13,11 +13,15 @@
  *                                     cdp.whyNot(method): only the stand-in has it.
  *     can: { trustedInput, axTree, cspEval, tabSound,
  *            localFiles               open a file by its path; if not, the bridge sends contents
- *            showToCapture }          bring a hidden tab forward for a moment to photograph it
+ *            showToCapture,           bring a hidden tab forward for a moment to photograph it
+ *            watchQuietly }           learn of dialogs without a debugging bar, so in every tab
+ *                                     AutoDOM acts on, whatever dialogWatch says
  *     keepAwake(on)                   keep the background page from being suspended
  *     panel.toggle(windowId) -> Promise<boolean>   false: no panel of its own
  *     linkChanged(on)                 the link to the bridge began or ended
  *     takeoverChanged(tabId, on)      the user took a tab over, or gave it back
+ *     isDialogOpen(tabId) -> Promise<boolean>   whether the dialog last reported for the
+ *                                     tab is still there. Chromium reports the end itself
  *     leavePage(what, tabId, leave) -> Promise   runs leave(), which navigates or closes the
  *                                     tab. { error } when the page asks the user first and
  *                                     this browser lets nobody else answer
@@ -92,11 +96,12 @@
     get cdp() {
       return chrome.debugger;
     },
-    can: { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true },
+    can: { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true, watchQuietly: false },
     keepAwake() {}, // the socket and the offscreen page do it
     panel: { toggle: togglePanel },
     linkChanged() {},
     takeoverChanged() {},
+    isDialogOpen: async () => true,
     leavePage: (_what, _tabId, leave) => leave(),
     needsLinkProof: false,
     setupHint: null,

@@ -11,7 +11,7 @@
  * browser's own dialog. Pages keep the hook after the link ended and while this
  * page sleeps, so the listener is always there.
  *
- *   AutoDOMFirefoxDialogs = { linkChanged, takeoverChanged, leavePage }
+ *   AutoDOMFirefoxDialogs = { linkChanged, takeoverChanged, isDialogOpen, leavePage }
  *   (see background/browser-adapter.js)
  */
 (function () {
@@ -19,26 +19,32 @@
 
   const { registerDomain, emit, onDetach } = AutoDOMFirefoxCdp;
 
+  // In this order: the page's part takes the link that the hook leaves for it.
   const HOOK_FILE = "firefox/dialog-hook.js";
+  const PAGE_FILE = "firefox/dialog-page.js";
   const HOOK_ID = "autodom-dialog-hook";
+  const PAGE_ID = "autodom-dialog-page";
   const TYPES = ["alert", "confirm", "prompt"];
   const HOLD_MS = 5 * 60 * 1000;
   const MAX_IN_TAB = 5;
   const MAX_IN_ALL = 50;
   const MAX_TEXT = 10000;
+  const ANSWER_MS = 1000; // a script in the page, and the page's thanks for an answer
   const SHOWN_AFTER_MS = 100; // a native dialog gone sooner was never on screen
   const CANCEL = { cancel: true };
 
   let linked = false;
+  let closing = false; // this page is going away
   let mode = "owned"; // the dialogWatch setting
   const takenOver = new Set(); // tabIds
   const watched = new Set(); // tabIds that sent Page.enable
   // tabId -> its open dialogs, the one tools see first:
-  // { id, tabId, frameId, documentId, type, message, defaultPrompt, timer,
+  // { id, requestId, tabId, frameId, documentId, type, message, defaultPrompt, timer,
   //   release: ends the held request; null: the user's own dialog,
   //   onlyUser: why the agent cannot answer it }
   const open = new Map();
-  let asking = []; // tabIds of requests whose dialog is being read
+  const asking = []; // tabIds of requests whose dialog is being read
+  const answered = new Map(); // id -> function to call when the page has its answer
 
   const within = (ms, promise, otherwise) => {
     let timer;
@@ -56,11 +62,14 @@
     AutoDOMTabGroup.onRelease((clientId) => {
       for (const tabId of AutoDOMTabGroup.managedTabIds(clientId)) giveToUser(tabId, "the session has ended");
     });
+    AutoDOMTabGroup.onTabReleased(leaveTab);
     const [features] = await Promise.all([AutoDOMFeatures.get(), AutoDOMTabGroup.ready()]);
     mode = features.dialogWatch;
   }
 
-  const isOwned = (tabId) => AutoDOMTabGroup.isOwnedByAnyClient(tabId);
+  // The tabs whose dialogs AutoDOM may hold: those it opened and, with dialogWatch
+  // "always", those it has adopted.
+  const isOurs = (tabId) => AutoDOMTabGroup.isOwnedByAnyClient(tabId) || (mode === "always" && AutoDOMTabGroup.clientOwning(tabId) != null);
   const inTab = (tabId) => open.get(tabId) ?? [];
   const isHeld = (dialog) => Boolean(dialog.release);
 
@@ -69,7 +78,7 @@
     if (!linked) return "AutoDOM is not linked to its server";
     if (mode === "off") return "the dialogWatch setting is off";
     if (takenOver.has(tabId)) return "the user has taken over the tab";
-    if (!isOwned(tabId)) return "AutoDOM did not open this tab";
+    if (!isOurs(tabId)) return "AutoDOM did not open this tab";
     return null;
   }
 
@@ -94,6 +103,17 @@
   }
 
   function remove(dialog) {
+    take(dialog);
+    letGo(dialog);
+    showNext(dialog.tabId);
+  }
+
+  // Later: handle_dialog forgets the tab's dialog once its command has returned.
+  function showNext(tabId) {
+    if (inTab(tabId).length) setTimeout(show, 0, tabId);
+  }
+
+  function take(dialog) {
     const { tabId } = dialog;
     const dialogs = inTab(tabId);
     const at = dialogs.indexOf(dialog);
@@ -101,11 +121,7 @@
     clearTimeout(dialog.timer);
     dialogs.splice(at, 1);
     if (!dialogs.length) open.delete(tabId);
-    letGo(dialog);
-    if (at > 0) return;
-    emit(tabId, "Page.javascriptDialogClosed");
-    // Later: handle_dialog forgets the tab's dialog once its command has returned.
-    if (dialogs.length) setTimeout(show, 0, tabId);
+    if (at === 0) emit(tabId, "Page.javascriptDialogClosed");
   }
 
   function letGo(dialog) {
@@ -144,8 +160,24 @@
 
   // At once, not when the page has loaded: a dialog can hold up the loading.
   async function inDocument(tabId, documentId, func, args) {
-    const [frame] = await chrome.scripting.executeScript({ target: { tabId, documentIds: [documentId] }, func, args, injectImmediately: true });
+    const run = chrome.scripting.executeScript({ target: { tabId, documentIds: [documentId] }, func, args, injectImmediately: true });
+    const [frame] = await within(ANSWER_MS, run, []);
     return frame?.result;
+  }
+
+  // Firefox says nothing when a frame is removed from its page.
+  async function dropGone(tabId) {
+    for (const dialog of [...inTab(tabId)]) if (!(await isThere(dialog))) remove(dialog);
+  }
+  async function isThere({ tabId, frameId, documentId }) {
+    const frame = await chrome.webNavigation.getFrame({ tabId, frameId }).catch(() => null);
+    return frame?.documentId === documentId;
+  }
+
+  async function isDialogOpen(tabId) {
+    await dropGone(tabId);
+    show(tabId);
+    return inTab(tabId).length > 0;
   }
 
   // What the hook says about a dialog, as far as it can be one.
@@ -156,9 +188,9 @@
   }
 
   // Returns when the request may end. Tab, frame and document come from the browser.
-  async function hold({ url, tabId, frameId, documentId }) {
+  async function hold({ url, requestId, tabId, frameId, documentId }) {
     await ready();
-    if (whyUser(tabId) || isFull(tabId)) return;
+    if (closing || whyUser(tabId) || isFull(tabId)) return;
     const id = new URL(url).search.slice(1);
     asking.push(tabId);
     let dialog = null;
@@ -168,30 +200,44 @@
     } finally {
       asking.splice(asking.indexOf(tabId), 1);
     }
-    if (!dialog || whyUser(tabId) || inTab(tabId).some((other) => other.id === id)) return;
+    if (!dialog || closing || whyUser(tabId) || inTab(tabId).some((other) => other.id === id)) return;
     await new Promise((release) => {
-      const held = { ...dialog, id, tabId, frameId, documentId, release };
+      const held = { ...dialog, id, requestId, tabId, frameId, documentId, release };
       held.timer = setTimeout(giveUp, HOLD_MS, held, "nobody answered it for 5 minutes");
       add(held);
       if (inTab(tabId)[0] === held) show(tabId);
     });
   }
 
+  const REQUESTS = { urls: ["*://*/__autodom_dialog__*"] };
   chrome.webRequest.onBeforeRequest.addListener(
     async (details) => {
       if (details.tabId >= 0 && details.type === "xmlhttprequest") await hold(details).catch(() => {});
       return CANCEL;
     },
-    { urls: ["*://*/__autodom_dialog__*"] },
+    REQUESTS,
     ["blocking"],
   );
+
+  // It ended by itself, with its page or frame.
+  chrome.webRequest.onErrorOccurred.addListener(({ tabId, requestId }) => {
+    const dialog = inTab(tabId).find((held) => isHeld(held) && held.requestId === requestId);
+    if (dialog) remove(dialog);
+  }, REQUESTS);
+
+  // The add-on is reloaded, updated or turned off: a request still held then would
+  // go on to the site.
+  addEventListener("unload", () => {
+    closing = true;
+    [...open.values()].flat().forEach(letGo);
+  });
 
   // The browser's own dialog opens in the page.
   function nativeOpened(tabId, { frameId, documentId }, { id, dialog }) {
     const known = inTab(tabId).find((other) => other.id === id);
     if (known) return giveUp(known, "the page did not wait for the answer");
     const shown = checked(dialog);
-    if (!shown || !(isOwned(tabId) || watched.has(tabId))) return;
+    if (!shown || !(isOurs(tabId) || watched.has(tabId))) return;
     const why = whyUser(tabId) ?? (isFull(tabId) ? "the page opened too many dialogs at once" : "the page's own security policy keeps AutoDOM from answering");
     const native = { ...shown, id, tabId, frameId, documentId, release: null, onlyUser: why };
     native.timer = setTimeout(showNative, SHOWN_AFTER_MS, native);
@@ -199,25 +245,24 @@
   }
 
   async function showNative(native) {
-    const { tabId, frameId, documentId } = native;
     // The page may have been left just before its message came.
-    const frame = await chrome.webNavigation.getFrame({ tabId, frameId }).catch(() => null);
-    if (frame?.documentId !== documentId) remove(native);
-    else if (inTab(tabId)[0] === native) show(tabId);
+    if (!(await isThere(native))) remove(native);
+    else if (inTab(native.tabId)[0] === native) show(native.tabId);
   }
 
   async function onHookMessage(message, sender) {
     const tabId = sender.tab?.id; // none: the tab is already closed
     await ready();
     if (tabId == null) return;
-    if (message.type === "AUTODOM_DIALOG_HOOK") return isOwned(tabId) || watched.has(tabId) || openedByOwned(sender.tab);
+    if (message.type === "AUTODOM_DIALOG_HOOK") return isOurs(tabId) || watched.has(tabId) || openedByOurs(sender.tab);
     if (message.type === "AUTODOM_DIALOG_NATIVE") return void nativeOpened(tabId, sender, message);
+    answered.get(message.id)?.(true);
     const closed = inTab(tabId).find((dialog) => dialog.id === message.id);
     if (closed) remove(closed);
   }
 
   // A page of ours opened it: it becomes AutoDOM's in a moment (tab-isolation.js).
-  const openedByOwned = (tab) => tab.openerTabId != null && isOwned(tab.openerTabId);
+  const openedByOurs = (tab) => tab.openerTabId != null && AutoDOMTabGroup.isOwnedByAnyClient(tab.openerTabId);
 
   chrome.runtime.onMessage.addListener((message, sender) => {
     if (message?.type === "AUTODOM_LEAVING") leaving.get(message.id)?.told(message.asks);
@@ -241,8 +286,31 @@
 
   // ─── The hook ───────────────────────────────────────────────
 
-  const addHook = (tabId) =>
-    chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: [HOOK_FILE], injectImmediately: true }).catch(() => {});
+  // Into a tab that loaded without it, or was given back. Returns whether the page's
+  // functions ask the hook: false when the page has its own in all three places, or
+  // wrappers of an earlier run of the add-on.
+  async function addHook(tabId) {
+    const inject = (target, more) => chrome.scripting.executeScript({ target: { tabId, ...target }, injectImmediately: true, ...more });
+    const first = await inject({ allFrames: true }, { files: [HOOK_FILE] });
+    const missing = first.filter((frame) => frame.result === null).map((frame) => frame.frameId);
+    if (missing.length) await inject({ frameIds: missing }, { files: [PAGE_FILE], world: "MAIN" });
+    if (!missing.includes(0)) return first.find((frame) => frame.frameId === 0)?.result;
+    const [top] = await inject({ frameIds: [0] }, { files: [HOOK_FILE] });
+    return top?.result;
+  }
+
+  function _removeHook() {
+    window.__autodomDialogs?.unhook();
+  }
+
+  // The tab is the user's again. The session goes too, so that the tab is watched
+  // anew when it is adopted again.
+  function leaveTab(tabId) {
+    if (AutoDOMTabGroup.clientOwning(tabId) != null) return; // another client has it too
+    giveToUser(tabId, "the session has ended");
+    AutoDOMFirefoxCdp.detach({ tabId }).catch(() => {});
+    chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: _removeHook, injectImmediately: true }).catch(() => {});
+  }
 
   // New pages get the hook only while it is of use.
   let registering = Promise.resolve();
@@ -251,12 +319,14 @@
       const wanted = linked && mode !== "off";
       const there = (await chrome.scripting.getRegisteredContentScripts({ ids: [HOOK_ID] })).length > 0;
       if (wanted === there) return;
-      if (!wanted) return chrome.scripting.unregisterContentScripts({ ids: [HOOK_ID] });
+      if (!wanted) return chrome.scripting.unregisterContentScripts({ ids: [HOOK_ID, PAGE_ID] });
+      const everywhere = { matches: ["<all_urls>"], allFrames: true, matchOriginAsFallback: true, runAt: "document_start", persistAcrossSessions: false };
       await chrome.scripting.registerContentScripts([
-        { id: HOOK_ID, js: [HOOK_FILE], matches: ["<all_urls>"], allFrames: true, matchOriginAsFallback: true, runAt: "document_start", persistAcrossSessions: false },
+        { id: HOOK_ID, js: [HOOK_FILE], ...everywhere },
+        { id: PAGE_ID, js: [PAGE_FILE], world: "MAIN", ...everywhere },
       ]);
       // AutoDOM's tabs that loaded while there was no link.
-      for (const { owned } of AutoDOMTabGroup.snapshot()) owned.forEach(addHook);
+      for (const { owned } of AutoDOMTabGroup.snapshot()) for (const tabId of owned) addHook(tabId).catch(() => {});
     }).catch((err) => console.warn("[AutoDOM] Dialog hook:", err?.message || err));
   }
 
@@ -297,23 +367,39 @@
     async enable(tabId) {
       await ready();
       watched.add(tabId);
-      // Not in Firefox's own dialog: scripts wait there until it is answered.
-      if (!inTab(tabId).length) await within(1000, addHook(tabId));
+      await dropGone(tabId);
+      const hooked = inTab(tabId).length > 0 || (await within(ANSWER_MS, addHook(tabId).catch(() => null), null));
+      // Nobody would report the page's dialogs. The caller then watches the page itself.
+      if (hooked === false) {
+        watched.delete(tabId);
+        throw new Error("the page's own functions are in place of alert, confirm and prompt");
+      }
       show(tabId);
     },
 
     async handleJavaScriptDialog(tabId, { accept, promptText }) {
+      await dropGone(tabId);
       const [dialog] = inTab(tabId);
       if (!dialog) throw new Error("No dialog is showing");
       if (!isHeld(dialog)) throw notPossible("handle_dialog", dialog.onlyUser);
       // Out of the list first, so a second call cannot answer it too.
-      const { release } = dialog;
-      dialog.release = null;
-      remove(dialog);
+      take(dialog);
+      const { id } = dialog;
       const answer = { accept: accept === true, ...(promptText !== undefined && { text: String(promptText) }) };
-      const taken = await inDocument(tabId, dialog.documentId, _answerDialog, [dialog.id, answer]).catch(() => false);
-      release();
-      if (!taken) throw new Error("the page went away before it got the answer");
+      const goesOn = new Promise((resolve) => answered.set(id, resolve));
+      try {
+        const given = await inDocument(tabId, dialog.documentId, _answerDialog, [id, answer]).catch(() => false);
+        letGo(dialog);
+        if (!given) throw new Error("the page went away before it got the answer");
+        // Two pages of a site can wait at once, and only the last one can go on.
+        if (!(await within(ANSWER_MS, goesOn, false))) {
+          throw new Error("the page has the answer but is still waiting, probably for another open dialog of the same site, in this tab or another; answer that one next");
+        }
+      } finally {
+        answered.delete(id);
+        letGo(dialog);
+        showNext(tabId);
+      }
     },
   });
 
@@ -362,5 +448,5 @@
     }
   }
 
-  globalThis.AutoDOMFirefoxDialogs = { linkChanged, takeoverChanged, leavePage };
+  globalThis.AutoDOMFirefoxDialogs = { linkChanged, takeoverChanged, isDialogOpen, leavePage };
 })();

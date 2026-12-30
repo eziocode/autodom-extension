@@ -131,7 +131,7 @@ function load(opts) {
   const ctx = { chrome: env.chrome, Date, Promise, JSON, Math, Number, Map, Set, Array, Object };
   ctx.globalThis = ctx;
   vm.runInNewContext(src, ctx);
-  return { ...env, Tab: ctx.AutoDOMTabGroup };
+  return { ...env, ctx, Tab: ctx.AutoDOMTabGroup };
 }
 
 test("tab groups unavailable → isolation disabled", async () => {
@@ -350,6 +350,46 @@ test("closeManagedTab on an adopted tab restores instead of closing", async () =
 });
 
 // ── Source-level guards on the service worker ───────────────────────────
+
+test("a tab of the user's is reported as given back, however that happens", async () => {
+  const { Tab, addTab } = load();
+  const back = [];
+  Tab.onTabReleased((id) => back.push([id, Tab.clientOwning(id)]));
+  for (const id of [2, 3, 4]) {
+    addTab({ id });
+    await Tab.adoptTab("c1", id);
+  }
+  const own = await Tab.createOwnedTab("c1", {});
+  await Tab.releaseAdopted("c1", 2);
+  await Tab.closeManagedTab("c1", 3, {});
+  await Tab.release("c1", "finish_session");
+  assert.deepEqual(back, [[2, null], [3, null], [4, null]], `not ${own.id}, which was never the user's`);
+});
+
+test("a tab that would not close stays what it was: adopted with its old place, or AutoDOM's", async () => {
+  const { Tab, addTab, removed } = load();
+  addTab({ id: 2 });
+  await Tab.adoptTab("c1", 2);
+  const own = await Tab.createOwnedTab("c1", {});
+  for (const id of [2, own.id]) {
+    const { origin } = await Tab.closeManagedTab("c1", id, { force: true });
+    await Tab.keepManagedTab("c1", id, origin);
+  }
+  assert.deepEqual(plain(Tab.list("c1")).adopted, [2]);
+  assert.deepEqual(plain(Tab.list("c1")).owned, [own.id]);
+  const { closed, restored } = plain(await Tab.release("c1", "finish_session"));
+  assert.deepEqual([closed, restored], [[own.id], [2]]);
+  assert.equal(removed.includes(2), false);
+});
+
+test("release leaves no blank tab behind when the last tab of a window refuses to close", async () => {
+  const { ctx, Tab, tabs } = load();
+  const own = await Tab.createOwnedTab("c1", {});
+  ctx.AutoDOMBrowser = { leavePage: async () => ({ error: "asks first" }) };
+  const out = plain(await Tab.release("c1", "finish_session"));
+  assert.deepEqual([out.closed, out.refused], [[], { error: "asks first" }]);
+  assert.deepEqual([...tabs.keys()], [own.id]);
+});
 
 test("service worker loads the isolation module and grants tabGroups", () => {
   assert.match(swSrc, /importScripts\("tab-isolation\.js"\)/);

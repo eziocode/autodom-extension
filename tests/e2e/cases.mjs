@@ -948,6 +948,90 @@ function imageSize({ data }) {
   const nativeOpen = (t) => eventually(() => native(t), (d) => d.length, "the browser shows no dialog");
   const settings = (t, features) => t.extension(`chrome.storage.local.set({ "autodom.features": ${JSON.stringify(features)} }).then(() => true)`);
 
+  inFirefox("handle_dialog", "two frames ask at once: each dialog is named before it is answered", {
+    page: "/dialog-frames",
+    setup: async (t, page) => {
+      await page.eval(`(same.contentWindow.postMessage("ask", "*"), cross.contentWindow.postMessage("ask", "*"), true)`);
+      await sleep(700);
+    },
+    run: async (t) => {
+      const named = [];
+      let last;
+      for (const action of ["accept", "dismiss"]) {
+        const blocked = await t.call("get_page_info", {});
+        named.push(blocked.json?.dialog?.message);
+        last = await t.must("handle_dialog", { action });
+        equal(last.json.dialog.message, named.at(-1));
+      }
+      return { ...last, named };
+    },
+    check: async (r, page) => {
+      const seen = await eventually(() => page.eval("answers.slice()"), (a) => a.length === 2, "a frame got no answer");
+      deepEqual([...r.named].sort(), ["in the frame cross", "in the frame same"]);
+      deepEqual(seen.sort(), r.named.map((text, i) => `${text.split(" ").at(-1)} ${i === 0}`).sort());
+    },
+  });
+  // By the add-on: the driver runs nothing in a tab that shows a native dialog.
+  const removeFrame = async (t) => {
+    const removed = await t.extension(`(async () => {
+      const tab = (await chrome.tabs.query({})).find((x) => x.url?.includes(${JSON.stringify(t.key)}));
+      const [frame] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => (document.getElementById("cross").remove(), !document.getElementById("cross")) });
+      return frame.result;
+    })()`);
+    equal(removed, true);
+  };
+  for (const [kind, page, button] of [["held", "/dialog-frames", "#ask"], ["native", "/dialog-frame-none", "#confirm"]]) {
+    inFirefox("handle_dialog", `the frame with the dialog is removed (${kind})`, {
+      page,
+      setup: async (t, top) => {
+        const { text } = await t.must("iframe_interact", { iframeSelector: "#cross", action: "click", selector: button }, { timeout: 8000 });
+        match(text, /"dialog"/);
+        equal((await t.call("get_page_info", {})).error, "DIALOG_OPEN");
+        await removeFrame(t);
+      },
+      args: { action: "accept" },
+      expectsError: true,
+      check: async (r, _, t) => {
+        match(String(r.error), /no dialog/i);
+        equal((await t.call("get_page_info", {})).error, undefined);
+        await t.must("navigate", { url: t.url("/second") });
+      },
+    });
+    inFirefox("navigate", `after the frame with the dialog was removed (${kind})`, {
+      page,
+      setup: async (t, top) => {
+        await t.must("iframe_interact", { iframeSelector: "#cross", action: "click", selector: button }, { timeout: 8000 });
+        await removeFrame(t);
+      },
+      args: (t) => ({ url: t.url("/second") }),
+      check: (_, top) => titled(top, "Second"),
+    });
+  }
+  inFirefox("handle_dialog", "a page and its popup both wait: no success before the page has its answer", {
+    page: "/dialog-opener",
+    setup: async (t, page) => {
+      await page.userClick("popup");
+      const popup = t.page("/dialogs?popup");
+      await titled(popup, "Dialogs");
+      await page.eval("later()");
+      await sleep(300);
+      await popup.eval(`later("confirm")`);
+      await sleep(300);
+    },
+    run: async (t, page) => {
+      const early = await t.call("handle_dialog", { action: "accept" });
+      const soFar = await page.eval("answers.slice()");
+      const { json } = await t.must("list_tabs", {});
+      await t.must("pin_tab", { tabId: json.tabs.find((x) => x.url.includes("?popup")).id });
+      return { ...(await t.must("handle_dialog", { action: "accept" })), early, soFar };
+    },
+    check: async (r, page, t) => {
+      deepEqual(r.soFar, []);
+      match(String(r.early.error), /has the answer but is still waiting/);
+      deepEqual(await answers(page), ["opener true"]);
+      deepEqual(await answers(t.page("/dialogs?popup")), ["confirm true"]);
+    },
+  });
   inFirefox("handle_dialog", "under a service worker that answers every fetch", {
     page: "/dialog-worker",
     setup: async (t, page) => {
@@ -975,17 +1059,24 @@ function imageSize({ data }) {
       await eventually(() => t.call("get_page_info", {}), (x) => x.error === undefined, "a dialog still counts as open");
     },
   });
-  inFirefox("handle_dialog", "the page sees no difference", {
-    page: "/dialog-values",
-    run: async (t, page) => {
+  inFirefox("handle_dialog", "the page sees no difference, except how a function prints and one error text", {
+    page: undefined,
+    run: async (t) => {
       const own = "/dialog-values?own";
-      await t.must("click", { selector: "#start" }); // from here on AutoDOM watches the tab
-      // The same page in a tab of the user's.
+      // The same page as Firefox alone shows it: loaded while there is no hook.
+      t.undo(() => settings(t, {}));
+      await settings(t, { dialogWatch: "off" });
+      await eventually(() => t.extension("chrome.scripting.getRegisteredContentScripts().then((all) => all.length)"), (n) => n === 0, "the hook is still registered");
       await t.extension(`chrome.tabs.create({ url: ${JSON.stringify(t.url(own))}, active: false }).then(() => true)`);
       await titled(t.page(own), "Dialog values");
-      await sleep(300);
+      await settings(t, {});
+      await eventually(() => t.extension("chrome.scripting.getRegisteredContentScripts().then((all) => all.length)"), (n) => n === 2, "the hook is not registered");
+
+      await t.must("navigate", { url: t.url("/dialog-values?ours") });
+      const page = t.page("/dialog-values?ours");
+      await t.must("click", { selector: "#start" }); // from here on AutoDOM watches the tab
       const looks = [await page.eval("look()"), await t.page(own).eval("look()")];
-      const count = (await page.eval("calls.length"));
+      const count = await page.eval("calls.length");
       let last;
       const texts = [];
       for (let n = 0; n < count; n++) {
@@ -1003,13 +1094,22 @@ function imageSize({ data }) {
         await t.session.driver.nativeDialogs(own, n % 2 && dialog.type !== "alert" ? "dismiss" : "accept");
         await eventually(() => t.page(own).eval("results.length").catch(() => -1), (done) => done === n + 1, `native call ${n} did not return`);
       }
-      return { ...last, looks, texts, nativeTexts, results: [await page.eval("results.slice()"), await t.page(own).eval("results.slice()")] };
+      const addresses = await page.eval("performance.getEntriesByType('resource').map((e) => e.name).filter((name) => name.includes('autodom'))");
+      return { ...last, looks, texts, nativeTexts, addresses, results: [await page.eval("results.slice()"), await t.page(own).eval("results.slice()")] };
     },
-    timeout: 60000,
     check: (r) => {
-      deepEqual(r.looks[0], r.looks[1]);
+      const [{ printed, ...ours }, { printed: native, ...own }] = r.looks;
+      deepEqual(native, ["alert", "confirm", "prompt"].map((name) => `function ${name}() {\n    [native code]\n}`));
+      deepEqual(printed, Array(3).fill("function () {\n    [native code]\n}")); // a Proxy has no name here
+      // In one message Firefox quotes the page's own code, which a wrapper hides.
+      match(own.errors[4], /can't convert Object\.create\(\.\.\.\) to string$/);
+      own.errors[4] = own.errors[4].replace("Object.create(...)", "Object");
+      deepEqual(ours, own);
       deepEqual(r.texts, r.nativeTexts);
       deepEqual(r.results[0], r.results[1]);
+      // The page can list the requests: a random ID and nothing else.
+      ok(r.addresses.length > 0);
+      for (const address of r.addresses) match(address, /\/__autodom_dialog__\?[0-9a-f]{32}$/);
     },
   });
   inFirefox("handle_dialog", "the user's own tab shows its native dialog", {
@@ -1030,13 +1130,15 @@ function imageSize({ data }) {
       deepEqual(r.answers, ["confirm true"]);
     },
   });
-  inFirefox("handle_dialog", "a tab of the user's that AutoDOM adopted: only the user can answer, also with dialogWatch always", {
+  const usersTab = async (t, path) => {
+    const tabId = await t.extension(`chrome.tabs.create({ url: ${JSON.stringify(t.url(path))}, active: false }).then((tab) => tab.id)`);
+    await eventually(() => t.page(t.key).eval("document.readyState").catch(() => ""), (now) => now === "complete", "the page did not load");
+    return tabId;
+  };
+  inFirefox("handle_dialog", "a tab of the user's that AutoDOM adopted: only the user can answer", {
     page: undefined,
     setup: async (t) => {
-      t.undo(() => settings(t, {}));
-      await settings(t, { dialogWatch: "always" });
-      const tabId = await t.extension(`chrome.tabs.create({ url: ${JSON.stringify(t.url("/dialogs"))}, active: false }).then((tab) => tab.id)`);
-      await titled(t.page(t.key), "Dialogs");
+      const tabId = await usersTab(t, "/dialogs");
       await t.must("pin_tab", { tabId });
       const { json } = await t.must("click", { selector: "#confirm" }, { timeout: 8000 });
       match(json.hint, /Only the user can answer it/);
@@ -1050,6 +1152,81 @@ function imageSize({ data }) {
       deepEqual(await answers(page), ["confirm true"]);
     },
   });
+  inFirefox("handle_dialog", "the same with dialogWatch always: the agent answers", {
+    page: undefined,
+    setup: async (t) => {
+      t.undo(() => settings(t, {}));
+      await settings(t, { dialogWatch: "always" });
+      await t.must("pin_tab", { tabId: await usersTab(t, "/dialogs") });
+      await openWith("#confirm")(t);
+      deepEqual(await native(t), []);
+    },
+    args: { action: "accept" },
+    check: async (_, page) => deepEqual(await answers(page), ["confirm true"]),
+  });
+
+  // All three functions and the one the page has saved open the browser's own dialog.
+  const nativeAgain = async (t, page) => {
+    const expected = { alert: "undefined", confirm: "true", prompt: "text", saved: "text" };
+    for (const [n, name] of Object.keys(expected).entries()) {
+      await page.eval(`start("${name}")`);
+      const [dialog] = await eventually(() => native(t), (d) => d.length, `${name} opened no dialog`);
+      equal(dialog.text, `from ${name}`);
+      await native(t, "accept");
+      await eventually(() => page.eval("results.length").catch(() => -1), (done) => done === n + 1, `${name} did not return`);
+    }
+    deepEqual(await page.eval("results.slice()"), Object.entries(expected).map(([name, value]) => `${name}: ${value}`));
+    deepEqual(hookRequests(t), []);
+  };
+  const isPlain = (page) => eventually(() => page.eval("[alert, confirm, prompt].map(String).join()"), (all) => /alert.*confirm.*prompt/s.test(all), "the page does not have the browser's own functions back");
+  const disabled = (name, prepare) =>
+    inFirefox("handle_dialog", `the add-on is turned off: ${name}`, {
+      page: undefined,
+      run: async (t) => {
+        await prepare(t, t.page(t.key));
+        const r = await t.call("handle_dialog", { action: "accept" }); // no dialog; the page is what counts
+        await t.session.driver.disable();
+        return r;
+      },
+      expectsError: true,
+      check: async (r, page, t) => {
+        match(String(r.error), /no dialog is showing|NO_AUTODOM_TAB/i);
+        await nativeAgain(t, page);
+      },
+    });
+  disabled("a tab of the user's", async (t, page) => {
+    await usersTab(t, "/dialog-early");
+    await isPlain(page);
+  });
+  disabled("a tab given back by finish_session", async (t, page) => {
+    await settings(t, { dialogWatch: "always" });
+    await t.must("pin_tab", { tabId: await usersTab(t, "/dialog-early") });
+    await openWith("#go")(t);
+    await t.must("handle_dialog", { action: "accept" });
+    await page.eval("(results.length = 0)");
+    await t.must("finish_session", {});
+    await isPlain(page);
+  });
+  disabled("AutoDOM's own tab", async (t) => {
+    await t.must("navigate", { url: t.url("/dialog-early") });
+  });
+  for (const [name, end] of [
+    ["reloaded", (t) => t.extension("chrome.runtime.reload()").catch(() => {})],
+    ["turned off", (t) => t.session.driver.disable()],
+  ]) {
+    inFirefox("get_page_info", `the add-on is ${name} while a dialog is held`, {
+      setup: openWith("#confirm"),
+      expectsError: true,
+      check: async (r, page, t) => {
+        equal(r.error, "DIALOG_OPEN");
+        await end(t);
+        deepEqual(await nativeOpen(t), [{ type: "confirm", text: "sure?" }]);
+        deepEqual(hookRequests(t), []);
+        await native(t, "accept");
+        deepEqual(await answers(page), ["confirm true"]);
+      },
+    });
+  }
   inFirefox("handle_dialog", "the user takes the tab over while a dialog is open", {
     setup: async (t) => {
       await openWith("#confirm")(t);
@@ -1111,6 +1288,8 @@ function imageSize({ data }) {
   // "Leave this page?" comes only once the user has used the page.
   const asksToLeave = async (t, page) => {
     await page.userClick("touch");
+    // Marionette answers this question by itself in the tab it has selected.
+    await t.session.driver.privileged("");
     t.undo(() => native(t, "accept"));
   };
   const tabOf = async (t) => ({ tabId: (await t.must("list_tabs", {})).json.tabs.find((x) => x.url.includes(t.key)).id });
@@ -1136,6 +1315,24 @@ function imageSize({ data }) {
       },
     });
   }
+  inFirefox("finish_session", "a tab of the user's that refused close_tab with force is put back, not closed", {
+    page: undefined,
+    setup: async (t) => {
+      const page = t.page(t.key);
+      const tabId = await usersTab(t, "/ask-to-leave");
+      await t.must("pin_tab", { tabId });
+      await asksToLeave(t, page);
+      match(String((await t.call("close_tab", { tabId, force: true })).error), /only the user can answer/);
+      await nativeOpen(t);
+      await native(t, "dismiss");
+      await titled(page, "Ask to leave");
+    },
+    args: {},
+    check: async (r, page) => {
+      equal(r.json.restored.length, 1);
+      equal(await page.exists(), true);
+    },
+  });
   dialogs("navigate", "a page that asks before it is left, but that no user has touched", {
     page: "/ask-to-leave",
     args: (t) => ({ url: t.url("/second") }),

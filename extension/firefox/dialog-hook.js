@@ -1,11 +1,12 @@
 /**
  * AutoDOM — alert, confirm and prompt of a page, in Firefox
  *
- * Firefox gives add-ons no way to see or answer a page's dialog. This content
- * script puts its own functions in place of the page's three. They stop the page
- * as a dialog does, with a synchronous request that dialogs.js holds. dialogs.js
- * reads the dialog from here, leaves the answer here and cancels the request, so
- * nothing reaches the site. The address names only the call, never its text.
+ * Firefox gives add-ons no way to see or answer a page's dialog. dialog-page.js
+ * wraps the page's three functions, and they ask here, in the add-on's own world.
+ * This stops the page as a dialog does, with a synchronous request that dialogs.js
+ * holds. dialogs.js reads the dialog from here, leaves the answer here and cancels
+ * the request, so nothing reaches the site. The address names only the call, never
+ * its text.
  *
  * No answer: the browser's own dialog opens. The page must notice none of this.
  */
@@ -13,34 +14,21 @@
   "use strict";
 
   const STATE = "__autodomDialogs"; // on the add-on's view of the window, which the page cannot see
-  if (window[STATE]) {
-    window[STATE].hook();
-    return;
-  }
+  if (window[STATE]) return window[STATE].hook();
 
+  const MAX_TEXT = 10000; // what dialogs.js is told; the browser's own dialog gets all of it
   const page = window.wrappedJSObject;
   const waiting = new Map(); // id -> { dialog, answer }
-  const MAX_TEXT = 10000; // what dialogs.js is told; the browser's own dialog gets all of it
-  const browserOwn = {}; // name -> the browser's function
-  const replacements = {}; // name -> ours
+  const shown = []; // ids of the browser's own dialogs, the last on top; null: not reported
+  let place = null; // of dialog-page.js
+  let active = true;
 
   const report = (message) => {
     try {
       return chrome.runtime.sendMessage(message).catch(() => {});
     } catch (_) {} // the frame is already gone
   };
-
-  // A page may have put its own function there; that one is left alone.
-  const isBrowserOwn = (name, fn) =>
-    typeof fn === "function" && new RegExp(`^function ${name}\\(\\) \\{\\s*\\[native code\\]\\s*\\}$`).test(Function.prototype.toString.call(fn));
-
-  // As the browser takes a text from the page: missing or undefined is "", but
-  // alert(undefined) says "undefined".
-  function textOf(name, args, i) {
-    const value = args[i];
-    if (i >= args.length || (value === undefined && name !== "alert")) return "";
-    return `${value?.wrappedJSObject ?? value}`; // runs the page's own toString
-  }
+  const brief = ({ type, message, defaultPrompt }) => ({ type, message: message.slice(0, MAX_TEXT), defaultPrompt: defaultPrompt.slice(0, MAX_TEXT) });
 
   // While a page is being left, and in a frame sandboxed without allow-modals, the
   // browser opens no dialog and answers at once.
@@ -57,7 +45,7 @@
   }
 
   // Blocks until dialogs.js has decided. null: no answer from AutoDOM.
-  function ask(id, dialog) {
+  function wait(id, dialog) {
     const { origin } = window; // about:blank and srcdoc frames have their parent's
     if (!/^https?:/.test(origin)) return null;
     const call = { dialog, answer: null };
@@ -71,82 +59,52 @@
     return call.answer;
   }
 
-  function isThisTab(target) {
-    if (target === window || target === undefined) return true;
-    try {
-      return target.window === target && target.top === window.top && Boolean(target.document);
-    } catch (_) {
-      return false; // a window of another site
-    }
-  }
-
-  function call(name, self, args) {
-    const own = browserOwn[name];
-    // Not for this tab, or an error: the browser's function knows what to do.
-    if (!isThisTab(self)) return Reflect.apply(own, self, args);
-    const given = args.slice(0, name === "prompt" ? 2 : 1);
-    let texts;
-    try {
-      texts = given.map((_, i) => textOf(name, given, i));
-    } catch (error) {
-      // An error of the page's goes on. One made here (for a symbol, say) would look foreign to it.
-      if (error instanceof TypeError) return Reflect.apply(own, self, args);
-      throw error;
-    }
-    if (!shownByBrowser()) return Reflect.apply(own, self, texts);
-
-    const [message = "", defaultPrompt = ""] = texts;
+  // Called by the page's functions. null: open the browser's own dialog, then call closed().
+  function ask(type, message, defaultPrompt) {
+    shown.push(null);
+    if (!active || !shownByBrowser()) return null;
     const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
-    const dialog = { type: name, message, defaultPrompt };
-    const answer = ask(id, dialog);
-    if (answer) {
-      if (name === "alert") return undefined;
-      if (name === "confirm") return answer.accept;
-      return answer.accept ? answer.text ?? defaultPrompt : null;
+    const dialog = { type, message, defaultPrompt };
+    const answer = wait(id, dialog);
+    if (!answer) {
+      shown[shown.length - 1] = id;
+      report({ type: "AUTODOM_DIALOG_NATIVE", id, dialog: brief(dialog) });
+      return null;
     }
-    report({ type: "AUTODOM_DIALOG_NATIVE", id, dialog: brief(dialog) });
-    try {
-      return Reflect.apply(own, self, texts);
-    } finally {
-      report({ type: "AUTODOM_DIALOG_CLOSED", id });
-    }
+    shown.pop();
+    report({ type: "AUTODOM_DIALOG_CLOSED", id });
+    const value = type === "alert" ? undefined : type === "confirm" ? answer.accept : answer.accept ? answer.text ?? defaultPrompt : null;
+    return cloneInto([value], page);
   }
 
-  const brief = ({ type, message, defaultPrompt }) => ({ type, message: message.slice(0, MAX_TEXT), defaultPrompt: defaultPrompt.slice(0, MAX_TEXT) });
-
-  for (const name of ["alert", "confirm", "prompt"]) {
-    // A method, because `new alert()` is an error.
-    const { [name]: fn } = {
-      [name](...args) {
-        return call(name, this, args);
-      },
-    };
-    const exported = exportFunction(fn, page);
-    Object.defineProperty(exported.wrappedJSObject ?? exported, "length", { value: 0, configurable: true });
-    replacements[name] = exported;
+  function closed() {
+    const id = shown.pop();
+    if (id) report({ type: "AUTODOM_DIALOG_CLOSED", id });
   }
 
-  // Also run again by dialogs.js, in a tab it starts to watch.
+  // A page may have put its own function there; that one is left alone.
+  const isBrowserOwn = (name) =>
+    typeof page[name] === "function" && new RegExp(`^function ${name}\\(\\) \\{\\s*\\[native code\\]\\s*\\}$`).test(Function.prototype.toString.call(page[name]));
+
+  // Runs again when dialogs.js starts to watch the tab. Returns whether the page's
+  // functions ask here; null: dialog-page.js has not run yet.
   function hook() {
-    for (const [name, replacement] of Object.entries(replacements)) {
-      if (!isBrowserOwn(name, page[name]) || page[name] === replacement) continue;
-      browserOwn[name] = page[name];
-      page[name] = replacement;
-    }
+    active = true;
     // Only AutoDOM's tabs need this. Known a moment after the page starts.
     report({ type: "AUTODOM_DIALOG_HOOK" })?.then((keep) => {
       if (keep === false) unhook();
     });
+    return place && place(true);
   }
 
   function unhook() {
-    for (const [name, replacement] of Object.entries(replacements)) {
-      if (page[name] === replacement) page[name] = browserOwn[name];
-    }
+    active = false; // for a function the page has saved
+    place?.(false);
   }
 
   window[STATE] = {
     hook,
+    unhook,
     read: (id) => (waiting.has(id) ? brief(waiting.get(id).dialog) : null),
     answer(id, answer) {
       const call = waiting.get(id);
@@ -154,5 +112,11 @@
       return Boolean(call);
     },
   };
-  hook();
+
+  const link = (pagePlace) => {
+    place = pagePlace;
+    return cloneInto({ ask, closed, isBrowserOwn }, page, { cloneFunctions: true });
+  };
+  exportFunction(link, page, { defineAs: "__autodomDialogLink" });
+  return hook();
 })();

@@ -353,7 +353,16 @@
 
   // ── release ─────────────────────────────────────────────────
 
+  // Called with the tabId when a tab the user opened is theirs again.
+  const tabHooks = new Set();
+  const onTabReleased = (fn) => void tabHooks.add(fn);
+
   async function restoreAdopted(tabId, origin) {
+    for (const fn of tabHooks) {
+      try {
+        fn(tabId);
+      } catch (_) {}
+    }
     let tab;
     try {
       tab = await api().tabs.get(tabId);
@@ -403,6 +412,7 @@
       } catch (_) {}
     }
     const byWindow = new Map();
+    const blanks = new Map(); // windowId -> the replacement's tabId
     for (const t of tabs) {
       byWindow.set(t.windowId, (byWindow.get(t.windowId) || 0) + 1);
     }
@@ -413,11 +423,12 @@
       } catch (_) {}
       if (total <= count) {
         try {
-          await api().tabs.create({
+          const blank = await api().tabs.create({
             windowId,
             url: "about:blank",
             active: false,
           });
+          blanks.set(windowId, blank?.id);
         } catch (_) {
           // Can't guarantee the window survives — leave its tabs alone.
           for (const t of tabs.filter((x) => x.windowId === windowId)) {
@@ -431,8 +442,13 @@
     for (const id of alive) {
       try {
         const reply = await leavePage("finish_session", id, () => api().tabs.remove(id));
-        if (reply?.error) refused = reply;
-        else closed.push(id);
+        if (reply?.error) {
+          refused = reply;
+          // Its window keeps this tab, so it needs no other.
+          const windowId = tabs.find((t) => t.id === id)?.windowId;
+          if (blanks.has(windowId)) await api().tabs.remove(blanks.get(windowId));
+          blanks.delete(windowId);
+        } else closed.push(id);
       } catch (_) {}
     }
     return { closed, refused };
@@ -503,10 +519,19 @@
       await releaseAdopted(clientId, tabId);
       return { handled: true, restored: true };
     }
-    if (s.adopted.has(tabId)) s.adopted.delete(tabId);
+    const origin = s.adopted.get(tabId);
+    s.adopted.delete(tabId);
     s.owned.delete(tabId);
     await persist();
-    return { handled: false };
+    return { handled: false, origin };
+  }
+
+  /** The tab did not close after all: `origin` as closeManagedTab gave it. */
+  async function keepManagedTab(clientId, tabId, origin) {
+    const s = stateFor(clientId);
+    if (origin) s.adopted.set(tabId, origin);
+    else s.owned.add(tabId);
+    await persist();
   }
 
   // ── idle sweep / listeners ──────────────────────────────────
@@ -592,9 +617,11 @@
     touch,
     release,
     onRelease,
+    onTabReleased,
     releaseAll,
     releaseAdopted,
     closeManagedTab,
+    keepManagedTab,
     sweepIdle,
     onTabRemoved,
     onTabCreated,

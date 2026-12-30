@@ -284,6 +284,10 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
     downloads,
     privileged,
     nativeDialogs,
+    // Turns the add-on off, for good: there is no driver.extension() afterwards.
+    disable: () =>
+      privileged(`const { AddonManager } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
+        await (await AddonManager.getAddonByID(${JSON.stringify(addonId)})).disable();`),
     registerHelper,
     page: (urlPart) => ({
       exists: () => marionette.exclusive(() => selectPage(urlPart)),

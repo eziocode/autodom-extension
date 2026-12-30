@@ -46,7 +46,7 @@ test("chromium adapter is a pass-through", () => {
   const { browser, timers } = adapter(CHROMIUM, chrome);
   assert.equal(browser.cdp, chrome.debugger);
   assert.equal(browser.engine, "chromium");
-  assert.deepEqual(plain(browser.can), { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true });
+  assert.deepEqual(plain(browser.can), { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true, watchQuietly: false });
   browser.keepAwake(true);
   assert.equal(timers.size, 0);
 });
@@ -85,7 +85,7 @@ test("gecko name is Firefox, and it cannot do what only DevTools can", () => {
   const { browser, ctx } = adapter(GECKO);
   assert.equal(browser.name(), "Firefox");
   assert.equal(browser.engine, "gecko");
-  assert.deepEqual(plain(browser.can), { trustedInput: false, axTree: false, cspEval: false, tabSound: false, localFiles: false, showToCapture: false });
+  assert.deepEqual(plain(browser.can), { trustedInput: false, axTree: false, cspEval: false, tabSound: false, localFiles: false, showToCapture: false, watchQuietly: true });
   assert.deepEqual(plain(browser.notPossible("print_to_pdf", "no API")), { error: "print_to_pdf is not possible in Firefox: no API" });
   // The debugger's stand-in loads after the adapter, so it is looked up each time.
   assert.equal(browser.cdp, undefined);

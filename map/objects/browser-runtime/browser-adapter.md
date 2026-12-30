@@ -31,7 +31,8 @@ Chromium's `importScripts` list has only the adapter.
   "not possible" error with the reason from `cdp.whyNot(method)`.
 - `can.trustedInput`, `can.axTree`, `can.cspEval`, `can.tabSound`, `can.localFiles` (open a file by
   its path), `can.showToCapture` (bring a hidden tab forward for a moment to photograph it): all
-  true on Chromium, false in Firefox.
+  true on Chromium, false in Firefox. `can.watchQuietly` (learn of dialogs without a debugging bar,
+  so in every tab AutoDOM acts on) is the reverse.
 - `keepAwake(on)`: nothing on Chromium. In Firefox `runtime.getPlatformInfo()` every 20 s, because
   the event page is suspended after 30 s even while socket messages flow. Driven by
   `_syncOffscreenKeepalive`, so it follows `_bridgeLongIdle()`: after 10 minutes without a link or
@@ -41,6 +42,8 @@ Chromium's `importScripts` list has only the adapter.
   user's own click.
 - `linkChanged(on)`, `takeoverChanged(tabId, on)`: told by the service worker; Firefox decides with
   them who answers a page's dialogs. Nothing on Chromium.
+- `isDialogOpen(tabId)`: asked before a tool is refused with `DIALOG_OPEN`; Firefox does not report
+  the end of a dialog whose frame was removed.
 - `leavePage(what, tabId, leave)`: runs `leave()`. In Firefox it gives the "not possible" error when
   the page asks the user before it is left.
 - `needsLinkProof`, `setupHint`: Firefox links with a proof from the helper

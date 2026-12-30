@@ -152,6 +152,8 @@ const PAGES = {
       document.getElementById("chain").onclick = () => { for (const n of [1, 2, 3]) answers.push(n + " " + confirm("question " + n)); };
       // Not from a click, and not from a timer, which a hidden tab holds back.
       document.getElementById("soon").onclick = () => fetch("/api/item?wait=300").then(() => answers.push("soon " + confirm("soon?")));
+      // Starts a dialog and returns.
+      window.later = (id) => { const c = new MessageChannel(); c.port1.onmessage = () => document.getElementById(id).click(); c.port2.postMessage(0); return true; };
       // What a page can send by itself.
       document.getElementById("forge").onclick = async () => {
         const url = "/__autodom_dialog__?" + "0".repeat(32);
@@ -172,7 +174,22 @@ const PAGES = {
       `<iframe id="same" src="/dialog-child?same"></iframe><iframe id="cross" src="http://localhost:${port}/dialog-child?cross"></iframe>`,
       `window.answers = []; addEventListener("message", (e) => answers.push(e.data));`,
     ),
-  "/dialog-child": () => html("Dialog child", `<button id="ask">Ask</button>`, `ask.onclick = () => parent.postMessage(location.search.slice(1) + " " + confirm("in a frame?"), "*");`),
+  "/dialog-child": () => html("Dialog child", `<button id="ask">Ask</button>`, `const which = location.search.slice(1); ask.onclick = () => parent.postMessage(which + " " + confirm("in the frame " + which), "*"); onmessage = () => ask.click();`),
+  "/dialog-frame-none": ({ port }) =>
+    html("Dialog frame, no requests", `<iframe id="cross" src="http://localhost:${port}/dialogs-none"></iframe>`),
+  "/dialog-opener": () =>
+    html(
+      "Dialog opener",
+      `<button id="popup">Open</button>`,
+      `window.answers = []; popup.onclick = () => window.open("/dialogs?popup&" + location.search.slice(1));
+      window.later = () => { const c = new MessageChannel(); c.port1.onmessage = () => answers.push("opener " + confirm("in the opener?")); c.port2.postMessage(0); return true; };`,
+    ),
+  // Its first script keeps one of the three functions, as some libraries do.
+  "/dialog-early": () => `<!doctype html><html lang="en"><head><script>window.saved = prompt;</script><meta charset="utf-8"><title>Dialog early</title></head><body><button id="go">Go</button><script>
+      window.results = [];
+      window.start = (name) => { const c = new MessageChannel(); c.port1.onmessage = () => { let r; try { r = String(window[name]("from " + name, "text")); } catch (e) { r = "threw " + e; } results.push(name + ": " + r); }; c.port2.postMessage(0); return true; };
+      window.go.onclick = () => start("confirm");
+    </script></body></html>`,
   // Under a service worker that answers every fetch, also AutoDOM's if it saw it.
   "/dialog-worker": () =>
     html(
@@ -188,11 +205,12 @@ const PAGES = {
       "Dialog values",
       `<button id="start">Start</button><iframe id="blank"></iframe><iframe id="srcdoc" srcdoc="<p>x"></iframe><iframe id="quiet" sandbox="allow-scripts allow-same-origin" srcdoc="<p>x"></iframe>`,
       `const shape = (name) => { const d = Object.getOwnPropertyDescriptor(window, name); const f = d.value;
-        return [d.writable, d.enumerable, d.configurable, f.name, f.length, String(f), Reflect.ownKeys(f).sort().join(), Object.getPrototypeOf(f) === Function.prototype].join("|"); };
+        return [d.writable, d.enumerable, d.configurable, f.name, f.length, f instanceof Function, Reflect.ownKeys(f).sort().join(), Object.getPrototypeOf(f) === Function.prototype].join("|"); };
       const attempt = (work) => { try { const r = work(); return typeof r + " " + r; } catch (e) { return e.name + (e instanceof TypeError ? " (TypeError)" : "") + ": " + e.message; } };
       const strict = () => { "use strict"; const f = confirm; return f("strict"); };
       window.look = () => ({
         shapes: ["alert", "confirm", "prompt"].map(shape),
+        printed: ["alert", "confirm", "prompt"].map((name) => String(window[name])),
         errors: [() => new confirm("x"), () => confirm.call({}, "x"), () => confirm(Symbol("x")), () => prompt("x", Symbol("x")), () => confirm(Object.create(null)), () => confirm({ toString() { throw new RangeError("mine"); } })].map(attempt),
         quiet: attempt(() => quiet.contentWindow.confirm("no modals here")),
       });

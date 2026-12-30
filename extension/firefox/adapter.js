@@ -29,7 +29,7 @@
     get cdp() {
       return globalThis.AutoDOMFirefoxCdp;
     },
-    can: { trustedInput: false, axTree: false, cspEval: false, tabSound: false, localFiles: false, showToCapture: false },
+    can: { trustedInput: false, axTree: false, cspEval: false, tabSound: false, localFiles: false, showToCapture: false, watchQuietly: true },
     keepAwake,
     panel: {
       // Firefox refuses this unless it runs directly in the user's click or key press.
@@ -40,6 +40,7 @@
     },
     linkChanged: (on) => AutoDOMFirefoxDialogs.linkChanged(on),
     takeoverChanged: (tabId, on) => AutoDOMFirefoxDialogs.takeoverChanged(tabId, on),
+    isDialogOpen: (tabId) => AutoDOMFirefoxDialogs.isDialogOpen(tabId),
     leavePage: (what, tabId, leave) => AutoDOMFirefoxDialogs.leavePage(what, tabId, leave),
     needsLinkProof: true,
     setupHint: "Run `autodom setup`, then restart Firefox.",
