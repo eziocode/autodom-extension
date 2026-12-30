@@ -35,8 +35,9 @@ never delays MCP `initialize`.
 - Spawning the broker once under races: `ensureBroker` with an exclusive `.spawn` lock in tmpdir,
   `server/broker-spawn.js:97`, `:26`. `spawnBrokerProcess` starts it detached with the parent of
   the server folder as its current folder (Windows cannot rename a folder a process works in).
-- Worker dormancy: idle `AUTODOM_WORKER_IDLE_MS` (5 min) → `CLIENT_IDLE`, close link; next call
-  reattaches: `server/index.js:2792-2820`.
+- Worker dormancy: idle `AUTODOM_WORKER_IDLE_MS` (5 min) → `CLIENT_IDLE`, close link 50 ms
+  later; next call reattaches: `server/index.js:2792-2820`. `proxyClient` is cleared at once, so a
+  call in those 50 ms opens a new link instead of losing its answer on the closing one.
 - Broker exit: only when no worker is attached and no browser is linked
   (`extensionSockets.size === 0`) for `BROKER_ORPHAN_EXIT_MS` (2 min): `_brokerIdleCheck`,
   `server/index.js:1536`. A linked browser counts like an attached worker, so the 10-minute
@@ -102,7 +103,7 @@ never delays MCP `initialize`.
   (`collectBridgeStatus`, `:1596`, which adds `browsers: browsers.list()` and
   `install: { kind, root, launcherUpdate }`, see [app-folder](app-folder.md)); tests `server/test/test-proxy-reconnect.cjs`, `test-broker-lifecycle.cjs`,
   `test-reconnect.cjs`, `test-concurrency.cjs`, `test-multi-browser.cjs`, `test-bridge-retire.cjs`,
-  `test-parent-death.cjs`,
+  `test-parent-death.cjs`, `test-idle-wake.cjs`,
   `tests/bridge-check.test.mjs`.
 - **Does not hit:** extension-side tab lanes or isolation; tool tiers and approvals.
 - **Outside the tree:** IDE MCP configs start `server/index.js` from a checkout by absolute path; moving or renaming it breaks every configured client. See [effects](../../effects/CONTEXT.md).
