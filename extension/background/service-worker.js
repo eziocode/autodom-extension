@@ -1595,6 +1595,10 @@ function _makeCallContext(init = {}) {
     batchDepth: 0,
     heldLanes: new Set(),
     run: init.run ?? null,
+    // Domain limits of the MCP server this call came from, and the tier it
+    // gave the call (see domainLimits in action-gate.js).
+    domainLimits: init.domainLimits ?? null,
+    serverTier: init.serverTier ?? null,
   };
 }
 
@@ -4891,6 +4895,8 @@ async function _runBridgeTool(message, entry, clientId, toolName, params) {
       windowId: pinCtx?.windowId ?? null,
       signal,
       deadline: entry.deadline,
+      domainLimits: globalThis.AutoDOMActionGate?.domainLimits.normalizeLimits(message.domains),
+      serverTier: typeof message.tier === "string" ? message.tier : null,
     });
     entry.ctx = ctx;
     if (!isolated && lanesOn && ctx.tabId == null) {
@@ -5474,7 +5480,8 @@ const _autodomInstanceIdLoaded = new Promise((resolve) => {
   }
 });
 function _keepaliveMsg() {
-  const msg = { type: "KEEPALIVE" };
+  // features: what the bridge may rely on this extension to do.
+  const msg = { type: "KEEPALIVE", features: ["domains"] };
   if (_autodomInstanceId) msg.instanceId = _autodomInstanceId;
   msg.browser = { name: _browserName(), hasWindow: _hasNormalWindow };
   return JSON.stringify(msg);
@@ -7228,6 +7235,7 @@ try {
       // run_undo writes to each recorded call's tab. The bridge checked the
       // caller's tab; every other destination gets the same checks here.
       checkUndoTarget: _checkUndoTarget,
+      stepGuard: _workflowStepGuard,
     });
     for (const [name, fn] of Object.entries(workflowEngine.handlers)) {
       TOOL_HANDLERS.set(name, fn);
@@ -13594,6 +13602,8 @@ async function _bridgePolicyCheck(tool, params, ctx) {
   if (ctx && tab?.incognito) ctx._private = true;
   const policyBlock = await _adminPolicyBlock(tool, params, tab);
   if (policyBlock) return policyBlock;
+  const limitBlock = _domainLimitBlock(tool, params, ctx, tab);
+  if (limitBlock) return limitBlock;
   if (tab && _takeoverTabs.has(tab.id) && tier !== "read") {
     return {
       error: "USER_TAKEOVER: the user has taken control of this tab. Wait and retry after they click \"Hand back\".",
@@ -13628,6 +13638,36 @@ async function _bridgePolicyCheck(tool, params, ctx) {
   };
 }
 
+// The MCP server's domain limits for this call, judged on the page the tab shows
+// now. The server's tier decides what is a read; a batch step has only its name.
+function _domainLimitBlock(tool, params, ctx, tab) {
+  const Limits = globalThis.AutoDOMActionGate?.domainLimits;
+  if (!Limits?.limitsActive(ctx?.domainLimits)) return null;
+  const nested = ctx.batchDepth > 0 || !ctx.serverTier;
+  const tier = !nested ? ctx.serverTier : /^wait_for_/.test(tool) ? "read" : globalThis.AutoDOMActionGate.tierOf(tool, params);
+  return Limits.checkCall(ctx.domainLimits, { tool, params, tier, tabUrl: tab?.url || "" });
+}
+
+// For a workflow run started by a call with domain limits: checks one step just
+// before it runs. Returns null when there is nothing to check. Holds the limits
+// only, not the call, because a run outlives the call that started it.
+function _workflowStepGuard(callCtx) {
+  const limits = callCtx?.domainLimits;
+  if (!globalThis.AutoDOMActionGate?.domainLimits.limitsActive(limits)) return null;
+  return async (tabId, step) => {
+    if (["wait", "upload", "assert"].includes(step.action)) return null;
+    const navigates = step.action === "navigate";
+    const tab = navigates ? null : await chrome.tabs.get(tabId).catch(() => null);
+    const r = globalThis.AutoDOMActionGate.domainLimits.checkCall(limits, {
+      tool: navigates ? "navigate" : `workflow step ${step.action}`,
+      params: navigates ? { url: step.url } : {},
+      tier: "write",
+      tabUrl: tab?.url || "",
+    });
+    return r ? r.error : null;
+  };
+}
+
 // null when run_undo may write to tabId for this caller, else the reason.
 async function _checkUndoTarget(tabId, callCtx, { ownedOnly = false } = {}) {
   if (callCtx?.tabId != null && tabId === callCtx.tabId) return null; // checked by the bridge
@@ -13635,7 +13675,7 @@ async function _checkUndoTarget(tabId, callCtx, { ownedOnly = false } = {}) {
   if (ownedOnly && callCtx?.isolated && callCtx.clientId && Tab?.ownsTab && !Tab.ownsTab(callCtx.clientId, tabId)) {
     return "that tab is not one of this client's AutoDOM tabs";
   }
-  const sub = _makeCallContext({ origin: callCtx?.origin || "bridge", clientId: callCtx?.clientId ?? null, tabId });
+  const sub = _makeCallContext({ origin: callCtx?.origin || "bridge", clientId: callCtx?.clientId ?? null, tabId, domainLimits: callCtx?.domainLimits });
   const r = await _bridgePolicyCheck("run_undo", {}, sub);
   if (!r) return null;
   if (r.approvalRequired) return `${r.message} Pin that tab (pin_tab) and run run_undo again for its calls, so it can be approved.`;

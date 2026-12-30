@@ -61,6 +61,7 @@ import { execFile, spawn, spawnSync } from "child_process";
 import { promises as fs, readFileSync, rmSync, createWriteStream, mkdtempSync, mkdirSync, writeFileSync } from "fs";
 import { createHttpGuard, readJsonBody, sendJson } from "./http-guard.js";
 import { redactToolCall } from "./redact.js";
+import { checkCall as checkDomainLimits, limitTarget, limitsActive, limitsFromText, normalizeLimits } from "./domain-policy.js";
 import { homedir, tmpdir, cpus as osCpus, loadavg as osLoadavg } from "os";
 import { join, isAbsolute, resolve as resolvePath } from "path";
 import { promisify } from "util";
@@ -610,27 +611,18 @@ const HTTP_PORT = parseInt(
 const HTTP_TOKEN = String(process.env.AUTODOM_HTTP_TOKEN || "").trim();
 
 // ─── Domain Guardrails ───────────────────────────────────────
-// Controls which domains agents can perform write/destructive actions on.
-// Set via environment variables (comma-separated) or CLI args.
-// If ALLOWED_DOMAINS is set, ONLY those domains permit write/destructive ops.
-// If BLOCKED_DOMAINS is set, those domains block write/destructive ops.
-// Read-only tools are always permitted on any domain.
-const ALLOWED_DOMAINS = (
-  process.env.AUTODOM_ALLOWED_DOMAINS ||
-  getArgValue("--allowed-domains") ||
-  ""
-)
-  .split(",")
-  .map((d) => d.trim().toLowerCase())
-  .filter(Boolean);
-const BLOCKED_DOMAINS = (
-  process.env.AUTODOM_BLOCKED_DOMAINS ||
-  getArgValue("--blocked-domains") ||
-  ""
-)
-  .split(",")
-  .map((d) => d.trim().toLowerCase())
-  .filter(Boolean);
+// Which domains agents may change things on, comma-separated, from the
+// environment or the command line. With an allowlist ONLY those domains permit
+// write/destructive tools; a blocklist wins over it. Read-only tools always run.
+// The rules are in domain-policy.js. They are this process's own limits: a worker
+// sends them with each call, so they apply whichever process owns the port.
+const { limits: DOMAIN_LIMITS, ignored: _badDomains } = limitsFromText(
+  process.env.AUTODOM_ALLOWED_DOMAINS || getArgValue("--allowed-domains"),
+  process.env.AUTODOM_BLOCKED_DOMAINS || getArgValue("--blocked-domains"),
+);
+if (_badDomains.length) {
+  process.stderr.write(`[AutoDOM] Domain limits: not a domain, ignored: ${_badDomains.join(", ")}\n`);
+}
 
 // ─── WebSocket Auth ──────────────────────────────────────────
 // Two layers of defence:
@@ -969,41 +961,28 @@ function _auditToolCall({ tool, params, tier, result, confirmed }) {
   }).catch(() => {});
 }
 
-function isDomainAllowed(domain, tier) {
-  // Read-only tools are always allowed
-  if (tier === "read") return { allowed: true };
-
-  if (!domain) return { allowed: true }; // No domain context, allow
-
-  const normalizedDomain = domain.toLowerCase();
-
-  // Check blocklist first
-  if (BLOCKED_DOMAINS.length > 0) {
-    const blocked = BLOCKED_DOMAINS.some(
-      (d) => normalizedDomain === d || normalizedDomain.endsWith("." + d),
-    );
-    if (blocked) {
-      return {
-        allowed: false,
-        error: `Domain "${domain}" is blocked for ${tier} operations. Blocked domains: ${BLOCKED_DOMAINS.join(", ")}`,
-      };
-    }
+// Why this call may not go to a browser under `limits`, or null. The server judges
+// targets a tool names; the page in the tab is for the extension, so a browser that
+// cannot check it (instanceId given, "domains" not in its features) is refused.
+function _domainRefusal(limits, tool, params, tier, instanceId) {
+  if ((tool === "fetch_page_source" || tool === "browser_fetch_raw") && tier !== "read" && !/^https?:\/\/[^/]/i.test(String(params?.url || "").trim())) {
+    return { error: `${tool} requires a valid URL for ${tier} requests`, blocked: true, domain: null, tier };
   }
+  const refused = checkDomainLimits(limits, { tool, params, tier });
+  if (refused || !instanceId || !limitsActive(limits) || tier === "read") return refused;
+  const { kind } = limitTarget(tool, params);
+  if ((kind !== "tab" && kind !== "steps") || extensionSocketFor(instanceId)?._autodomFeatures?.includes("domains")) return null;
+  return {
+    error: "Domain limits are set, but the AutoDOM extension in this browser is too old to check which page a call acts on. Update the extension (popup, Update), then try again.",
+    blocked: true,
+    domain: null,
+    tier,
+  };
+}
 
-  // Check allowlist (if set, only allowed domains pass)
-  if (ALLOWED_DOMAINS.length > 0) {
-    const allowed = ALLOWED_DOMAINS.some(
-      (d) => normalizedDomain === d || normalizedDomain.endsWith("." + d),
-    );
-    if (!allowed) {
-      return {
-        allowed: false,
-        error: `Domain "${domain}" is not in the allowed list for ${tier} operations. Allowed domains: ${ALLOWED_DOMAINS.join(", ")}`,
-      };
-    }
-  }
-
-  return { allowed: true };
+// The limits on a TOOL_CALL frame, with the tier they were judged by.
+function _domainFrameFields(limits, tier) {
+  return limitsActive(limits) ? { domains: limits, tier } : {};
 }
 
 const execFileAsync = promisify(execFile);
@@ -4287,7 +4266,6 @@ function _runInternalProxyCall(socket, message, release) {
   const dispatch = (instanceId) => {
     const params = message.params || {};
     const tier = getToolTier(message.tool, params);
-    const isRawFetchTool = message.tool === "fetch_page_source" || message.tool === "browser_fetch_raw";
     // The worker holds destructive calls for confirm_action and sends the
     // approved one marked `confirmed`; anything else is refused here.
     if (CONFIRM_MODE && tier === "destructive" && message.confirmed !== true) {
@@ -4298,33 +4276,13 @@ function _runInternalProxyCall(socket, message, release) {
       });
       return;
     }
-    if (isRawFetchTool && tier !== "read") {
-      let checkDomain = null;
-      try {
-        const targetUrl = new URL(params.url);
-        if (targetUrl.protocol === "http:" || targetUrl.protocol === "https:") {
-          checkDomain = targetUrl.hostname;
-        }
-      } catch {}
-      if (!checkDomain) {
-        sendResult({
-          error: `${message.tool} requires a valid URL for ${tier} requests`,
-          blocked: true,
-          domain: null,
-          tier,
-        });
-        return;
-      }
-      const domainCheck = isDomainAllowed(checkDomain, tier);
-      if (!domainCheck.allowed) {
-        sendResult({
-          error: domainCheck.error,
-          blocked: true,
-          domain: checkDomain,
-          tier,
-        });
-        return;
-      }
+    // The calling client's limits, even when it has none. A worker from before
+    // it sent them is held to this process's.
+    const limits = normalizeLimits(message.domains) || DOMAIN_LIMITS;
+    const refused = _domainRefusal(limits, message.tool, params, tier, instanceId);
+    if (refused) {
+      sendResult(refused);
+      return;
     }
 
     // We hijack the ID to map it back
@@ -4372,6 +4330,7 @@ function _runInternalProxyCall(socket, message, release) {
       params,
       timeoutMs,
       ...(message.confirmed === true ? { confirmed: true } : {}),
+      ..._domainFrameFields(limits, tier),
       ...(message.isolation === false ? { isolation: false } : {}),
       ...(Number.isFinite(message.isolationIdleMs)
         ? { isolationIdleMs: message.isolationIdleMs }
@@ -4582,6 +4541,10 @@ function _handleBrowserUse(socket) {
 function _handleKeepaliveOrPong(socket, message) {
   // Reset inactivity timer on keepalive — the extension is still alive
   touchActivity();
+  // What this extension can do; older ones send nothing.
+  if (message.type === "KEEPALIVE") {
+    socket._autodomFeatures = Array.isArray(message.features) ? message.features.filter((f) => typeof f === "string").slice(0, 20) : [];
+  }
   // Only identify as a browser (extension) on its first KEEPALIVE. Several
   // browsers may link at once; the registry decides which one is active.
   // A socket registered as a worker (PROXY_HELLO) never links as a browser.
@@ -5663,6 +5626,12 @@ function callExtensionTool(tool, params, options = {}) {
       // the approved call on marked `confirmed`. The primary refuses
       // unconfirmed destructive calls from secondaries in confirm mode.
       const proxyTier = getToolTier(tool, params);
+      const refused = _domainRefusal(DOMAIN_LIMITS, tool, params, proxyTier);
+      if (refused) {
+        diagLog(`toolCall BLOCKED (worker) tool=${tool} domain=${refused.domain} tier=${proxyTier}`);
+        wrappedResolve(refused);
+        return;
+      }
       if (CONFIRM_MODE && proxyTier === "destructive" && !confirmedExecution) {
         const held = _holdForConfirmation({
           mcpCall,
@@ -5761,6 +5730,7 @@ function callExtensionTool(tool, params, options = {}) {
               params,
               timeoutMs,
               ...(confirmedExecution ? { confirmed: true } : {}),
+              domains: DOMAIN_LIMITS,
               ...isolationFrameFields(),
               ...codeUndoFrameFields(undoStore),
             }),
@@ -5832,52 +5802,12 @@ function callExtensionTool(tool, params, options = {}) {
     }
 
     // ─── Domain Guardrails Check ─────────────────────────────
-    // For write/destructive tools, verify the current domain is allowed.
-    // We check against the last-known URL from the extension state.
     const tier = getToolTier(tool, params);
     if (tier !== "read") {
-      // Extract domain from params when the tool targets an explicit URL.
-      let checkDomain = null;
-      const isRawFetchTool = tool === "fetch_page_source" || tool === "browser_fetch_raw";
-      if (isRawFetchTool && params.url) {
-        try {
-          const targetUrl = new URL(params.url);
-          if (targetUrl.protocol === "http:" || targetUrl.protocol === "https:") {
-            checkDomain = targetUrl.hostname;
-          }
-        } catch {}
-      } else if (tool === "navigate" && params.url) {
-        try {
-          checkDomain = new URL(
-            params.url.startsWith("http")
-              ? params.url
-              : "https://" + params.url,
-          ).hostname;
-        } catch {}
-      }
-      if (isRawFetchTool && !checkDomain) {
-        wrappedResolve({
-          error: `${tool} requires a valid URL for ${tier} requests`,
-          blocked: true,
-          domain: null,
-          tier,
-        });
-        return;
-      }
-      // For other tools, we rely on the extension reporting the current tab URL
-      // which comes through in tool results. Domain check uses what we have.
-
-      const domainCheck = isDomainAllowed(checkDomain, tier);
-      if (!domainCheck.allowed) {
-        diagLog(
-          `toolCall BLOCKED tool=${tool} domain=${checkDomain} tier=${tier}`,
-        );
-        wrappedResolve({
-          error: domainCheck.error,
-          blocked: true,
-          domain: checkDomain,
-          tier,
-        });
+      const refused = _domainRefusal(DOMAIN_LIMITS, tool, params, tier, instanceId);
+      if (refused) {
+        diagLog(`toolCall BLOCKED tool=${tool} domain=${refused.domain} tier=${tier}`);
+        wrappedResolve(refused);
         return;
       }
 
@@ -5885,7 +5815,7 @@ function callExtensionTool(tool, params, options = {}) {
       // For destructive tools in confirm mode, return a confirmation request
       if (CONFIRM_MODE && tier === "destructive" && !confirmedExecution) {
         // Auto-expires after 5 minutes.
-        const held = _holdForConfirmation({ mcpCall, tool, params, domain: checkDomain, tier });
+        const held = _holdForConfirmation({ mcpCall, tool, params, domain: _toolTargetDomain(tool, params), tier });
         diagLog(
           `toolCall CONFIRM_REQUIRED tool=${tool} confirmId=${held.confirmId}`,
         );
@@ -5936,6 +5866,7 @@ function callExtensionTool(tool, params, options = {}) {
         params,
         timeoutMs,
         ...(confirmedExecution ? { confirmed: true } : {}),
+        ..._domainFrameFields(DOMAIN_LIMITS, tier),
         ...isolationFrameFields(),
         ...codeUndoFrameFields(undoStore),
       });
