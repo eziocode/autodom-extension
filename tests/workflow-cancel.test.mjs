@@ -440,6 +440,27 @@ test("page: one that is replaced by a hidden one is waited for until it shows", 
   }
 });
 
+test("page: one that is hidden during the question and stays hidden is not found", async () => {
+  for (const [what, hide] of [
+    ["replaced by a hidden one", (lib, el) => (lib.remove(el), lib.button({ hidden: true }))],
+    ["hidden", (_, el) => ((el.hidden = true), el)],
+  ]) {
+    let first, now;
+    const lib = pageLib((message, page, n) => void (n === 1 && (now = hide(lib, first))));
+    first = lib.button();
+    const res = await lib.run();
+    assert.deepEqual([res.ok, res.notFound, first.clicks, now.clicks], [false, true, 0, 0], what);
+    assert.deepEqual(lib.page.questions, ["may I", "gone"], what);
+  }
+});
+
+test("page: one that is hidden from the start is still used when the time is up", async () => {
+  const lib = pageLib();
+  const el = lib.button({ hidden: true });
+  assert.equal((await lib.run()).ok, true);
+  assert.deepEqual([el.clicks, lib.page.questions], [1, ["may I"]]);
+});
+
 test("page: cancelled while it looks again: refused, and nothing is clicked", async () => {
   let first;
   const lib = pageLib((message, page, n) => {

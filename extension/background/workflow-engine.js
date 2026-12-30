@@ -754,6 +754,7 @@
         return { ok: true };
       }
       let hit;
+      let wasGone = false; // then only one that can be used will do, also when the time is up
       for (;;) {
         do {
           if (step.ref) {
@@ -765,10 +766,11 @@
           if (hit && usable(hit.el)) break;
           await sleep(150);
         } while (Date.now() < deadline);
-        if (!hit) return { ok: false, notFound: true, error: "element not found" };
+        if (!hit || (wasGone && !usable(hit.el))) return { ok: false, notFound: true, error: "element not found" };
         const answer = await askToAct(token, hit, step);
         if (answer === "no") return REFUSED;
         if (answer === "yes") break;
+        wasGone = true;
         if (Date.now() >= deadline) return { ok: false, notFound: true, error: "element not found" };
       }
       const prev = prevOf(hit.el, step);
