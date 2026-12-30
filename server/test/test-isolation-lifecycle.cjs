@@ -43,8 +43,17 @@ function fail(msg) {
   process.exit(1);
 }
 
-setTimeout(() => {
-  const lock = JSON.parse(fs.readFileSync(LOCK, 'utf8'));
+// The lock file says the bridge is up; how long that takes depends on the machine.
+const started = Date.now();
+const starting = setInterval(() => {
+  let lock;
+  try {
+    lock = JSON.parse(fs.readFileSync(LOCK, 'utf8'));
+  } catch (_) {
+    if (Date.now() - started > 15000) fail('the bridge did not start');
+    return;
+  }
+  clearInterval(starting);
   const extension = new ws(
     `ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(lock.token)}`,
   );
@@ -71,7 +80,7 @@ setTimeout(() => {
 
   // IDE disconnects.
   setTimeout(() => p.stdin.end(), 2500);
-}, 1000);
+}, 100);
 
 setTimeout(() => {
   if (!toolCall) return fail('extension never received a TOOL_CALL');
