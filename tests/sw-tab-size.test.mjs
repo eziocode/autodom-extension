@@ -230,6 +230,16 @@ test("a tab another session is pinned to keeps its debugger when the one that si
 
 // Chrome's own words. The attachment of a stopped worker is still ours.
 const INHERITED = "Another debugger is already attached to the tab with id: 1.";
+
+// Chromium 159 answers Page.enable only after a dialog that is open. The worker has restarted
+// meanwhile, so all it can tell is that nobody said "not attached".
+test("a debugger of our own with a dialog open: handle_dialog answers it, and does not wait for it", async () => {
+  const sw = await ready({ attachError: INHERITED, inherited: true, cdp: { "Page.enable": () => new Promise(() => {}) } });
+  const { result, ms } = await sw.tool("handle_dialog", { action: "accept" });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.ok(ms < 3000, `${ms} ms`);
+  assert.ok(sw.cdp.some((c) => c.method === "Page.handleJavaScriptDialog"));
+});
 test("after a worker restart, emulate reset still brings the real size back", async () => {
   const sw = await ready({ attachError: INHERITED, inherited: true, session: { "autodom.tabSize": [[1, { clientId: "codex", metrics: S800 }]] } });
   const { result } = await sw.tool("emulate", { reset: true });
