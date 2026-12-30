@@ -41,6 +41,8 @@
     linkChanged: (on) => AutoDOMFirefoxDialogs.linkChanged(on),
     takeoverChanged: (tabId, on) => AutoDOMFirefoxDialogs.takeoverChanged(tabId, on),
     isDialogOpen: (tabId) => AutoDOMFirefoxDialogs.isDialogOpen(tabId),
+    dialogReported: (tabId) => AutoDOMFirefoxDialogs.dialogReported(tabId),
+    dialogToAnswer: (tabId) => AutoDOMFirefoxDialogs.dialogToAnswer(tabId),
     leavePage: (what, tabId, leave) => AutoDOMFirefoxDialogs.leavePage(what, tabId, leave),
     needsLinkProof: true,
     setupHint: "Run `autodom setup`, then restart Firefox.",

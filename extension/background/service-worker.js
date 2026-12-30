@@ -7739,6 +7739,12 @@ const PAGE_BLOCKED_AFTER_MS = 1500;
 const PAGE_BLOCKED_PROBE_MS = 1000;
 const _DIALOG_HINT = 'A native dialog is open and blocks the page. Call handle_dialog {action:"accept"|"dismiss"} first.';
 const _onlyUser = new WeakMap(); // pending dialog → why only the user can answer it (Firefox)
+// For a tool's reply that names the tab's dialog. Tells the browser that it did.
+function _reportDialog(tabId) {
+  const dialog = _pendingDialogs.get(tabId);
+  if (dialog) AutoDOMBrowser.dialogReported(tabId);
+  return dialog;
+}
 const _dialogHint = (dialog) => {
   const why = _onlyUser.get(dialog);
   return why ? `A native dialog is open and blocks the page. Only the user can answer it (${why}): ask them to.` : _DIALOG_HINT;
@@ -7901,7 +7907,7 @@ function _runToolHandler(tool, handler, params, ctx) {
   if (dialog && !_DIALOG_SAFE_TOOLS.has(tool) && !_LANE_FREE_TOOLS.has(tool)) {
     return AutoDOMBrowser.isDialogOpen(ctx.tabId).then((open) => {
       const now = _pendingDialogs.get(ctx.tabId);
-      if (open && now) return { error: "DIALOG_OPEN", dialog: now, hint: _dialogHint(now) };
+      if (open && now) return { error: "DIALOG_OPEN", dialog: _reportDialog(ctx.tabId), hint: _dialogHint(now) };
       if (now === dialog) _pendingDialogs.delete(ctx.tabId);
       return _runToolHandler(tool, handler, params, ctx);
     });
@@ -8325,7 +8331,7 @@ async function _observeAction(params, ctx, run, tool) {
       _dialogWatchTabs.has(tab.id) ? _orDialog(tab.id, promise) : _orBlocked(tab.id, promise);
     const result = await guard(run());
     if (result === _DIALOG) {
-      const dialog = _pendingDialogs.get(tab.id);
+      const dialog = _reportDialog(tab.id);
       return { success: true, interrupted: "dialog", hint: _dialogHint(dialog), page_changes: { dialog } };
     }
     if (result === _BLOCKED) return _pageBlockedResult("during");
@@ -8338,7 +8344,7 @@ async function _observeAction(params, ctx, run, tool) {
     const changes = await guard(_settleAndCollect(tab, cap, watch, created));
     _noteSwCost("settle", _swNow() - settleStart);
     if (changes === _DIALOG) {
-      const dialog = _pendingDialogs.get(tab.id);
+      const dialog = _reportDialog(tab.id);
       return { ...result, hint: _dialogHint(dialog), page_changes: { dialog } };
     }
     if (changes === _BLOCKED) return { ...result, page_changes: { blocked: true, settled: false } };
@@ -11606,6 +11612,7 @@ async function toolHandleDialog(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { action, promptText } = params; // action: accept | dismiss
   const dialog = _pendingDialogs.get(tab.id);
+  const dialogId = AutoDOMBrowser.dialogToAnswer(tab.id);
   // Only this one: the page's next dialog may be open already.
   const forget = () => {
     if (_pendingDialogs.get(tab.id) === dialog) _pendingDialogs.delete(tab.id);
@@ -11614,7 +11621,7 @@ async function toolHandleDialog(params, ctx) {
     await ensureDebugger(tab.id);
     // No Page.enable here: while a dialog is open it is answered only after the
     // dialog (Chromium 159), and it does not bring back one that opened before it.
-    const handleParams = { accept: action !== "dismiss" };
+    const handleParams = { accept: action !== "dismiss", ...(dialogId && { dialogId }) };
     // Without a text Chromium would answer "", not the default that OK gives.
     const text = promptText ?? (handleParams.accept ? _promptDefaults.get(dialog) : undefined);
     if (text !== undefined) handleParams.promptText = text;
@@ -11626,7 +11633,7 @@ async function toolHandleDialog(params, ctx) {
     forget();
     return { success: true, action, ...(dialog ? { dialog } : {}) };
   } catch (err) {
-    if (err.notPossible) return { error: err.message }; // the exact text, only in Firefox
+    if (err.asIs) return { error: err.message }; // the whole text, only in Firefox
     // A page still loading is not blocked: ask it at once.
     if (await _isPageBlocked(tab.id, { injectImmediately: true })) {
       return { error: "Dialog handling failed: the page is blocked, but not by a dialog AutoDOM can answer. It may have opened before AutoDOM watched this tab. Only the user can answer that one." };

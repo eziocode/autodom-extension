@@ -44,6 +44,9 @@ Chromium's `importScripts` list has only the adapter.
   them who answers a page's dialogs. Nothing on Chromium.
 - `isDialogOpen(tabId)`: asked before a tool is refused with `DIALOG_OPEN`; Firefox does not report
   the end of a dialog whose frame was removed.
+- `dialogReported(tabId)`, `dialogToAnswer(tabId)`: which dialog a tool has named to the agent, and
+  the `dialogId` that keeps an answer from going to another one. Firefox only; Chromium answers the
+  dialog that is open.
 - `leavePage(what, tabId, leave)`: runs `leave()`. In Firefox it gives the "not possible" error when
   the page asks the user before it is left.
 - `needsLinkProof`, `setupHint`: Firefox links with a proof from the helper

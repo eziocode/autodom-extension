@@ -50,12 +50,18 @@ answering those commands leaves the tools the same in both browsers.
     Otherwise, and on pages whose policy blocks the request, the browser's own dialog opens. In a tab
     AutoDOM works in it is then reported with `onlyUser` (why the agent cannot answer), and
     answering it is the "not possible" error.
+  - An answer goes to the dialog a tool has named, by its ID. When that one is gone, `handle_dialog`
+    is an error that names the next one, and nothing is answered.
+  - With `dialogWatch: off` nothing is registered; a tab AutoDOM works in gets the scripts at each
+    navigation instead, so that its native dialogs are still reported.
+  - A tab that still has the wrappers of an earlier run of the add-on is not watched until it is
+    reloaded. Nothing marks them: a mark the page could read would let it recognise the browser.
   - Both scripts are registered only while linked. A tab that is not AutoDOM's gets the browser's own
     functions back a moment after its page starts, an adopted one when it is given back
     (`onTabReleased` in `extension/background/tab-isolation.js`).
   - When the add-on is updated, turned off or removed, its own world dies but the page's part does
     not: it catches the error and calls the browser's function, also where the page has saved one of
-    the wrappers. Held requests are ended in the background page's `unload`.
+    the wrappers. All open requests are ended in the background page's `unload`.
   - What a page can tell: `String(confirm)` has no name, a frame called `dialog` in a stack, and
     "Object" in place of its own code in one error text.
   - `leavePage`: the "leave this page?" question cannot be seen or answered, so the page is asked to

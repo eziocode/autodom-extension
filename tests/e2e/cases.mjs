@@ -980,6 +980,27 @@ function imageSize({ data }) {
     })()`);
     equal(removed, true);
   };
+  inFirefox("handle_dialog", "two frames ask, the reported one is removed: nothing is answered in its place", {
+    page: "/dialog-frames",
+    setup: async (t, page) => {
+      await page.eval(`(cross.contentWindow.postMessage("ask", "*"), true)`);
+      await eventually(() => t.call("get_page_info", {}), (r) => r.json?.dialog?.message === "in the frame cross", "the first dialog is not reported");
+      await page.eval(`(same.contentWindow.postMessage("ask", "*"), true)`);
+      await sleep(400);
+      await removeFrame(t);
+    },
+    run: async (t, page) => {
+      const early = await t.call("handle_dialog", { action: "accept" });
+      const soFar = await page.eval("answers.slice()");
+      return { ...(await t.must("handle_dialog", { action: "dismiss" })), early, soFar };
+    },
+    check: async (r, page) => {
+      match(String(r.early.error), /reported is no longer open\. Nothing was answered\. .*in the frame same/);
+      deepEqual(r.soFar, []);
+      equal(r.json.dialog.message, "in the frame same");
+      deepEqual(await answers(page), ["same false"]);
+    },
+  });
   for (const [kind, page, button] of [["held", "/dialog-frames", "#ask"], ["native", "/dialog-frame-none", "#confirm"]]) {
     inFirefox("handle_dialog", `the frame with the dialog is removed (${kind})`, {
       page,
@@ -992,7 +1013,7 @@ function imageSize({ data }) {
       args: { action: "accept" },
       expectsError: true,
       check: async (r, _, t) => {
-        match(String(r.error), /no dialog/i);
+        match(String(r.error), /reported is no longer open\. Nothing was answered/);
         equal((await t.call("get_page_info", {})).error, undefined);
         await t.must("navigate", { url: t.url("/second") });
       },
@@ -1150,6 +1171,24 @@ function imageSize({ data }) {
       match(String(r.error), /^handle_dialog is not possible in Firefox: AutoDOM did not open this tab, .*only the user can answer/);
       await native(t, "accept");
       deepEqual(await answers(page), ["confirm true"]);
+    },
+  });
+  inFirefox("click", "the same with dialogWatch off, on the second page of the tab: told at once", {
+    page: undefined,
+    setup: async (t) => {
+      t.undo(() => settings(t, {}));
+      await settings(t, { dialogWatch: "off" });
+      await t.must("pin_tab", { tabId: await usersTab(t, "/dialogs") });
+      await t.must("click", { selector: "#after" });
+      await t.must("navigate", { url: t.url("/dialogs?second") });
+    },
+    args: { selector: "#confirm" },
+    timeout: 8000,
+    check: async (r, _, t) => {
+      match(String(r.json?.hint), /Only the user can answer it/);
+      deepEqual(await nativeOpen(t), [{ type: "confirm", text: "sure?" }]);
+      await native(t, "accept");
+      deepEqual(await answers(t.page("/dialogs?second")), ["confirm true"]);
     },
   });
   inFirefox("handle_dialog", "the same with dialogWatch always: the agent answers", {
