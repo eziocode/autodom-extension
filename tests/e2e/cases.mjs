@@ -2969,6 +2969,9 @@ function imageSize({ data }) {
           await eventually(() => t.driver.sidebar.eval("document.activeElement?.id"), (id) => id === "__autodom_chat_input", "the cursor is not in the prompt");
           // Firefox leaves the keyboard with the page: no add-on can move it into a sidebar.
           await t.driver.sidebar.click(`document.getElementById("__autodom_chat_input")`);
+          const tips = await t.driver.sidebar.eval(`document.querySelector(".welcome-tips-body").textContent.replace(/\\s+/g, " ")`);
+          match(tips, /Toggle panel Alt\+Shift\+K Go to the prompt Alt\+Shift\+L, then click it/);
+          ok(!tips.includes("Ctrl"), tips);
           for (const key of "/help") await t.driver.pressKeys(key);
           await eventually(prompt, (value) => value === "/help", "what the user types does not reach the prompt");
           await t.driver.pressKeys("Enter");

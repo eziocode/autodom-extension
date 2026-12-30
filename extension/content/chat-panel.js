@@ -204,6 +204,12 @@
     ];
   }
 
+  // The manifest says them: Firefox has its own.
+  const shortcut = (name) => chrome.runtime.getManifest().commands[name].suggested_key.default;
+  const shortcutKeys = (name) => shortcut(name).split("+").map((key) => `<kbd>${key}</kbd>`).join("+");
+  // Firefox leaves the keyboard with the page when a sidebar opens.
+  const promptNeedsClick = () => !!chrome.runtime.getManifest().sidebar_action;
+
   function getWelcomeMarkup(options = {}) {
     const {
       subtitle,
@@ -228,11 +234,11 @@
           <div class="welcome-tips-body">
             <div class="welcome-tips-row">
               <span class="tip-label">Toggle panel</span>
-              <span><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd></span>
+              <span>${shortcutKeys("toggle-chat-panel")}</span>
             </div>
             <div class="welcome-tips-row">
               <span class="tip-label">Go to the prompt</span>
-              <span><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd></span>
+              <span>${shortcutKeys("toggle-inline-ai")}${promptNeedsClick() ? ", then click it" : ""}</span>
             </div>
             <div class="welcome-tips-row">
               <span class="tip-label">Send</span>
@@ -6291,8 +6297,7 @@
   }
 
   function _handleHelpCommand() {
-    // The manifest says them: Firefox has its own.
-    const shortcut = (name) => chrome.runtime.getManifest().commands[name].suggested_key.default.replace(/^Ctrl/, "Cmd/Ctrl");
+    const keys = (name) => shortcut(name).replace(/^Ctrl/, "Cmd/Ctrl");
     // Help is always available regardless of connection status
     const helpText =
       "\u{1F4D6} AutoDOM AI Chat Commands\n\n" +
@@ -6326,8 +6331,8 @@
       "  /rules \u2014 Approval rules for IDE agents (add deny|ask|allow <site> [write|destructive|any] [tool,tool], rm <n>, clear)\n" +
       "  /extract \u2014 Extract page text\n\n" +
       "Shortcuts:\n" +
-      `  ${shortcut("toggle-chat-panel")} \u2014 Toggle sidebar\n` +
-      `  ${shortcut("toggle-inline-ai")} \u2014 Go to the prompt`;
+      `  ${keys("toggle-chat-panel")} \u2014 Toggle sidebar\n` +
+      `  ${keys("toggle-inline-ai")} \u2014 Go to the prompt${promptNeedsClick() ? ", then click it" : ""}`;
     addMessage("assistant", helpText);
     _pushHistory({ role: "assistant", content: helpText });
   }

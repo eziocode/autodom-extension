@@ -104,7 +104,12 @@
     const port = sidePanelPorts.get(windowId);
     if (port) return port.postMessage({ type: "AUTODOM_SIDEPANEL_FOCUS" });
     focusPrompt.add(windowId);
-    await open(windowId);
+    try {
+      await open(windowId);
+    } catch (err) {
+      focusPrompt.delete(windowId); // or a panel opened later would take the cursor
+      throw err;
+    }
   }
 
   // Listens in every browser: a panel page nobody answers reconnects for ever.

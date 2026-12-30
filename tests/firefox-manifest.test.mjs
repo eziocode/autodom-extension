@@ -47,7 +47,15 @@ test("the Firefox manifest drops Chromium-only parts and adds Firefox ones", () 
     open_at_install: false,
   });
   // Firefox would put the button inside its Extensions menu; the texts say "in the toolbar".
-  assert.deepEqual(m.action, { ...chrome.action, default_area: "navbar" });
+  const { theme_icons: themeIcons, ...action } = m.action;
+  assert.deepEqual(action, { ...chrome.action, default_area: "navbar" });
+  // `light` is the icon for a toolbar with light text, so a dark one.
+  assert.deepEqual(themeIcons.map((icon) => icon.size), [16, 32]);
+  for (const { light, dark } of themeIcons) {
+    assert.notEqual(light, dark);
+    for (const file of [light, dark]) assert.ok(existsSync(join(REPO, "extension", file)), file);
+    assert.match(light, /^firefox\//, "Chromium's package does not carry it");
+  }
   assert.equal(m.commands["toggle-chat-panel"].suggested_key.default, "Alt+Shift+K");
   assert.equal(m.commands["toggle-inline-ai"].suggested_key.default, "Alt+Shift+L");
 });

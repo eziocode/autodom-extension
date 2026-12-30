@@ -153,6 +153,22 @@ test("the prompt shortcut opens the panel once, with the cursor in the prompt", 
   }
 });
 
+test("a prompt shortcut that was refused is forgotten: the next open does not grab the cursor", async () => {
+  for (const files of [CHROMIUM, GECKO]) {
+    const onConnect = event();
+    const open = async () => {
+      throw new Error("may only be called from a user input handler");
+    };
+    const { browser } = adapter(files, { runtime: { onConnect }, sidePanel: { open }, sidebarAction: { open } });
+    await assert.rejects(browser.panel.openPrompt(7), /user input handler/);
+    const sent = [];
+    const port = { name: "autodom-sidepanel", onMessage: event(), onDisconnect: event(), postMessage: (m) => sent.push(plain(m)) };
+    onConnect.fire(port);
+    port.onMessage.fire({ type: "AUTODOM_SIDEPANEL_HELLO", windowId: 7 });
+    assert.deepEqual(sent, []);
+  }
+});
+
 // ─── The worker on Firefox ───────────────────────────────────
 
 // The worker with its toolbar button, shortcuts and notifications in hand.

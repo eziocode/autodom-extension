@@ -64,6 +64,8 @@ export function toFirefoxManifest(chromeManifest) {
   };
   // Without it Firefox puts the button inside its Extensions menu, not in the toolbar.
   m.action.default_area = "navbar";
+  // The icon is nearly black. `light` is the one for a dark toolbar, which has light text.
+  m.action.theme_icons = [[16, "icons/icon16.png"], [32, "icons/icon48.png"]].map(([size, dark]) => ({ light: "firefox/icon-on-dark.svg", dark, size }));
   // Ctrl+Shift+K belongs to Firefox's Web Console, and it cannot be overridden.
   m.commands["toggle-chat-panel"].suggested_key = { default: "Alt+Shift+K" };
   m.commands["toggle-inline-ai"].suggested_key = { default: "Alt+Shift+L" };
