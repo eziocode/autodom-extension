@@ -6,6 +6,9 @@
 // client gives up on a call. So each MCP call, run_code script and chat request keeps
 // notes of the dialogs its tool calls named and did not answer. They are added to the
 // text for the agent where it does not show them, or taken back in the extension.
+//
+// The same way they look after what the extension says must be told: `__tell`, a text that
+// is also in the result's `note`.
 import { AsyncLocalStorage } from "node:async_hooks";
 
 // Longest time between the end of a script and the reply about it.
@@ -22,11 +25,13 @@ const line = ({ dialog }) => `This native dialog opened and was not answered: ${
 
 class Notes {
   #open = []; // { dialog, takeBack: [functions] }
+  #told = new Set(); // texts that must be in the reply
   #script = null; // the notes of the run_code script this call reports on
   #over = false;
 
   /** A tool call has its result. takeBack: tells the extension that the agent did not get it. */
   heard(tool, result, takeBack) {
+    if (typeof result?.__tell === "string" && !this.#over) this.#told.add(result.__tell);
     const dialog = dialogIn(result);
     if (!dialog) return;
     const at = this.#open.findIndex((note) => note.dialog.type === dialog.type && note.dialog.message === dialog.message);
@@ -44,15 +49,20 @@ class Notes {
   /** What the agent's text has to say in addition. */
   missingFrom(text) {
     const shown = dense(text);
-    return this.#all()
+    const texts = [...this.#told, ...(this.#script ? this.#script.#told : [])];
+    const dialogs = this.#all()
       .filter(({ dialog: { type, message } }) => !shown.includes(dense(JSON.stringify({ type, message }).slice(1, -1))))
       .map(line);
+    return [...dialogs, ...new Set(texts.filter((note) => !shown.includes(dense(note)) && !shown.includes(dense(JSON.stringify(note).slice(1, -1)))))];
   }
 
   /** The agent has the text. */
   told() {
     this.#open = [];
-    if (this.#script) this.#script.#open = [];
+    this.#told.clear();
+    if (!this.#script) return;
+    this.#script.#open = [];
+    this.#script.#told.clear();
   }
 
   /** Nothing more goes to the agent from here. */

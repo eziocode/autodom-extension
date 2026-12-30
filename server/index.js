@@ -5667,6 +5667,10 @@ function callExtensionTool(tool, params, options = {}) {
         result = rest;
       }
       notes?.heard(tool, result, () => marks.takeBack());
+      if (result && typeof result === "object" && "__tell" in result) {
+        const { __tell, ...rest } = result;
+        result = rest;
+      }
       let timingRec = null;
       if (marks.sentAt != null) {
         timingRec = buildTimingRecord({
@@ -9062,9 +9066,11 @@ function _withoutAtkParams(params = {}) {
 // changed since the last snapshot of the same page; anything else records
 // the baseline so a later diff has one.
 function snapshotWithHighlights(snap, text = snap.snapshot) {
-  return snap.contextHighlights?.length
-    ? "contextHighlights " + JSON.stringify(snap.contextHighlights) + "\n" + text
-    : text;
+  return [
+    snap.contextHighlights?.length && "contextHighlights " + JSON.stringify(snap.contextHighlights),
+    text,
+    snap.note && `note: ${snap.note}`,
+  ].filter(Boolean).join("\n");
 }
 
 function _snapshotView(snap, mode) {
@@ -10049,6 +10055,7 @@ function screenshotToolResult(result, params = {}) {
   if (result.truncated) lines.push(`Page is ${result.pageHeight}px tall; the image stops at 12000px.`);
   if (result.legend?.length) lines.push("Marked elements (click {ref}):", ...result.legend);
   if (result.diff) lines.push(`diff: ${JSON.stringify(result.diff)}`);
+  if (result.note) lines.push(`note: ${result.note}`);
   if (lines.length) content.push({ type: "text", text: lines.join("\n") });
   return { content };
 }
