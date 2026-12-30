@@ -349,8 +349,11 @@
   function _postData(s, req) {
     const text = req.postData;
     if (text == null && !req.hasPostData) return undefined;
-    const headers = req.headers || {};
-    const mimeType = headers["Content-Type"] || headers["content-type"] || "";
+    // Spelled as the page did. Redaction depends on it, so no spelling may be missed.
+    const mimeType = Object.entries(req.headers || {})
+      .filter(([name]) => name.toLowerCase() === "content-type")
+      .map(([, value]) => value)
+      .join(", ");
     if (text == null) return { mimeType, text: "", comment: "Body not delivered by the browser (too large or binary)." };
     if (s.opts.includeSensitive) return { mimeType, text };
     if (/x-www-form-urlencoded/i.test(mimeType)) {
