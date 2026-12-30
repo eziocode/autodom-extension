@@ -2278,20 +2278,42 @@
     // Call a page entry point; inject the library only when the page says
     // it is missing (first call on a new document) and retry once. A call
     // that throws (document replaced mid-call) waits for the tab, injects
-    // and retries once too.
-    async function execLib(tabId, fn, args) {
-      let res;
-      try {
-        res = await exec(tabId, fn, args);
-      } catch (_) {
+    // and retries once too, unless `acted(err)` says that the first try may
+    // have acted: then nobody knows, and the reply says so.
+    async function execLib(tabId, fn, args, acted) {
+      for (let last = false; ; last = true) {
+        let res;
+        try {
+          res = await exec(tabId, fn, args);
+        } catch (err) {
+          if (acted && acted(err)) return notKnown(err && err.message);
+          if (last) throw err;
+          await injectLib(tabId);
+          continue;
+        }
+        if (last || !res || !res.needLib) return res;
         await injectLib(tabId);
-        return exec(tabId, fn, args);
       }
-      if (res && res.needLib) {
-        await injectLib(tabId);
-        res = await exec(tabId, fn, args);
-      }
-      return res;
+    }
+    const notKnown = (why) => ({
+      ok: false,
+      unknown: true,
+      error: `It is not known whether this step acted: ${why || "the page went away before it answered"}. Look at the page before you do it again.`,
+    });
+    // The browser's words for a call that never got into a page.
+    const neverRan = (err) => /^(cannot (access|inject)|missing host permission|no (tab|frame) with id|invalid (tab|frame) id)/i.test(String((err && err.message) || err));
+
+    // A step of a run, in the page. The page asks before it acts (mayAct), so without a yes
+    // nothing was done, and the step can go on in the page that came instead.
+    async function actInPage(live, tabId, fn, args) {
+      const acted = () => !!live.acted;
+      const res = await execLib(tabId, fn, [...args, live.token], acted);
+      if (res != null || live.cancel) return res; // null: the page went away, or its code failed
+      if (acted()) return notKnown();
+      live.token += "+"; // the page that went away may come back, and still ask
+      await Promise.resolve(ctx.waitForTabComplete(tabId, 8000)).catch(() => {});
+      const again = await execLib(tabId, fn, [...args, live.token], acted);
+      return again == null && acted() && !live.cancel ? notKnown() : again;
     }
 
     async function injectRecorder(tabId) {
@@ -2618,7 +2640,8 @@
       }
       if (!chosen || live.cancel) return null;
       live.healedVia = chosen.via;
-      const acted = await execLib(tabId, _pageWfActOnRef, [chosen.candidate.ref, step, live.token]);
+      const acted = await actInPage(live, tabId, _pageWfActOnRef, [chosen.candidate.ref, step]);
+      if (acted && acted.unknown) return acted;
       if (!acted || !acted.ok) {
         if (acted) live.acted = null; // it answered that nothing was done
         return null;
@@ -3043,7 +3066,7 @@
               } else if (step.action === "upload") {
                 res = { ok: true, skipped: true, note: raw.note || "file upload steps are not replayed" };
               } else {
-                res = await stepResult(live, execLib(tab.id, _pageWfRunStep, [step, step.timeoutMs || stepTimeoutMs, live.token]));
+                res = await stepResult(live, actInPage(live, tab.id, _pageWfRunStep, [step, step.timeoutMs || stepTimeoutMs]));
                 again = heldBack(live, res);
                 if (!again && !live.cancel && (!res || !res.ok) && res && res.notFound && mode === "heal" && step.locator) {
                   const healed = await stepResult(live, healStep(tab.id, step, { vision, showMarks: flags.overlayVisionMarks !== false }, live));
@@ -3356,9 +3379,10 @@
             if (op.type === "field") {
               // Bound ops restore only on their origin and only an unchanged
               // field; older ones (no origin) replay as before.
+              const mayHave = (err) => !neverRan(err);
               const r = op.origin || op.expectedHash
-                ? await execLib(tabId, _pageWfRestoreField, [op.origin || "", op.step.locator, op.expectedHash || null, { action: op.step.action, value: op.step.value }])
-                : await execLib(tabId, _pageWfRunStep, [op.step, 2000]);
+                ? await execLib(tabId, _pageWfRestoreField, [op.origin || "", op.step.locator, op.expectedHash || null, { action: op.step.action, value: op.step.value }], mayHave)
+                : await execLib(tabId, _pageWfRunStep, [op.step, 2000], mayHave);
               results.push({
                 ...item,
                 status: r && r.ok ? "undone" : r && r.conflict ? "conflict" : "failed",

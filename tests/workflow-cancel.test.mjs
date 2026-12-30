@@ -182,7 +182,7 @@ function cancelEnv({ page = {}, candidates = [], llmPick, waitForTabComplete, up
           return { ok: true, found: false };
         case P._pageWfRestoreField:
           log.restored.push(args[3].value);
-          return { ok: true };
+          return page.restore ? page.restore() : { ok: true };
         default:
           return { ok: true };
       }
@@ -604,6 +604,65 @@ test("cancelled while the user has the tab: the run ends, and the step has not a
   });
   assert.equal(run.status, "cancelled");
   assert.deepEqual(run.steps, []);
+});
+
+// ─── the page goes away in the middle of a step ──────────────
+
+async function runSteps(env, steps, options = {}) {
+  return plain(await env.engine.handlers.workflow_run({ workflow: { name: "w", steps }, ...options }));
+}
+const click = { action: "click", locator: btn("a") };
+const NOT_KNOWN = /^Step 1 .* failed: It is not known whether this step acted: /;
+
+test("a click whose page went away after its yes is not done again, and is not called not found", async () => {
+  for (const goes of [() => { throw new Error("Frame with ID 0 was removed."); }, () => null]) {
+    let clicks = 0;
+    const env = cancelEnv({ candidates: [{ ref: "@e1", role: "button", accessibleName: "a", tag: "button", id: "a" }], page: { step: async (_s, token, ask) => { if (ask(token)) clicks++; return goes(); } } });
+    const run = await runSteps(env, [click]);
+    assert.equal(clicks, 1);
+    assert.match(run.error, NOT_KNOWN);
+    assert.deepEqual([run.status, env.log.acted], ["failed", []], "and nothing is healed");
+  }
+});
+
+test("a page that went away while the step still waited: the step goes on in the new one", async () => {
+  for (const goes of [() => { throw new Error("Frame with ID 0 was removed."); }, () => null]) {
+    let tries = 0;
+    let first;
+    let clicks = 0;
+    const env = cancelEnv({ page: { step: async (_s, token, ask) => {
+      if (++tries === 1) return (first = token), goes();
+      if (!ask(token)) return { ok: false, cancelled: true };
+      clicks++;
+      return { ok: true };
+    } } });
+    const run = await runSteps(env, [click]);
+    assert.deepEqual([run.status, tries, clicks], ["passed", 2, 1], JSON.stringify(run));
+    assert.equal(env.ask(first), false, "the first page can no longer get a yes");
+  }
+});
+
+test("a healed click whose page went away is not known to have acted, not 'not found'", async () => {
+  let clicks = 0;
+  const env = cancelEnv({
+    candidates: [{ ref: "@e1", role: "button", accessibleName: "a", tag: "button", id: "a2" }],
+    page: { step: async () => ({ ok: false, notFound: true, error: "element not found" }), act: async (token, ask) => { if (ask(token)) clicks++; throw new Error("Frame with ID 0 was removed."); } },
+  });
+  const run = await runSteps(env, [click]);
+  assert.equal(clicks, 1);
+  assert.match(run.error, NOT_KNOWN);
+});
+
+test("undo: a field is set a second time only when the first try cannot have reached the page", async () => {
+  for (const [message, tries, status] of [["Frame with ID 0 was removed.", 1, "failed"], ["No frame with id 0 in tab with id 7", 2, "undone"]]) {
+    let calls = 0;
+    const env = cancelEnv({ page: { step: async (_s, token, ask) => (ask(token), { ok: true, origin: "https://x.test", afterHash: "h", prev: { kind: "value", value: "old" } }), restore: () => { if (++calls === 1) throw new Error(message); return { ok: true }; } } });
+    const run = await runSteps(env, [fill]);
+    const undone = plain(await env.engine.handlers.run_undo({ runId: run.runId }));
+    assert.equal(calls, tries, message);
+    assert.equal(undone.results[0].status, status);
+    if (status === "failed") assert.match(undone.results[0].reason, /^It is not known whether this step acted/);
+  }
 });
 
 test("a dry run and a batch are cancelled as fast", async () => {
