@@ -318,7 +318,7 @@ name) and `AUTODOM_CODE_MODE=only` lists just them.
 | Tabs and frames | `list_tabs`, `open_new_tab`, `switch_tab`, `close_tab`, `pin_tab`, `unpin_tab`, `get_pinned_tab`, `finish_session`, popups (`list_popups`, `switch_to_popup`, `close_popup`, `wait_for_popup`), `list_iframes`, `iframe_interact`, `list_shadow_roots`, `shadow_interact` |
 | Scripting | `execute_code`, `evaluate_script`, `execute_async_script` (deprecated), `batch_actions` |
 | Debugging | `get_console_logs`, `get_network_requests`, `har_start`, `har_status`, `har_entries`, `wait_for_request`, `har_stop`, `performance_start_trace`, `performance_stop_trace`, `network_rules`, `emulate`, `emulate_media`, `set_viewport`, `set_geolocation`, `print_to_pdf` |
-| Storage | `get_cookies`, `set_cookie`, `delete_cookie`, `clear_cookies`, `get_storage`, `set_storage`, `set_attribute` |
+| Storage | `get_cookies` (values hidden unless you approve `values:true`), `set_cookie`, `delete_cookie`, `clear_cookies`, `get_storage`, `set_storage`, `set_attribute` |
 | Workflows | `workflow_record_start`, `workflow_record_stop`, `workflow_save`, `workflow_list`, `workflow_get`, `workflow_run`, `workflow_run_many`, `workflow_export`, `run_list`, `run_get`, `run_cancel`, `run_undo`, `schedule_create`, `schedule_list`, `schedule_update`, `schedule_delete` |
 | Control and audit | `approval_rules`, `audit_query`, `get_tool_tiers`, `confirm_action`, `cancel_action`, `autodom_diagnostics`, `get_session_summary` |
 | Output | `recall`, `token_stats` |
@@ -520,12 +520,13 @@ Every tool has a safety tier, returned by `get_tool_tiers`:
 | Tier | Meaning | Examples |
 |---|---|---|
 | read | no side effects | `take_snapshot`, `get_html`, `get_console_logs`, `list_tabs` |
-| write | changes page or browser state | `click`, `type_text`, `set_cookie`, `scroll`, `emulate` |
-| destructive | navigation, data loss or arbitrary code | `navigate`, `fill_form`, `batch_actions`, `execute_code`, `evaluate_script`, `clear_cookies`, `workflow_run` |
+| write | changes the page, and can be undone | `click`, `type_text`, `scroll`, `select_option`, `set_attribute` |
+| destructive | leaves the page, stores or sends something, reaches files, or runs code | `navigate`, `open_new_tab`, `fill_form`, `upload_file`, `set_cookie`, `execute_code`, `batch_actions`, `workflow_run` |
 
-Destructive calls are held for confirmation according to
-`AUTODOM_CONFIRM_MODE`. Clients that support MCP elicitation get an inline
-approval prompt; others use `confirm_action` / `cancel_action`. Per-site rules
+With `AUTODOM_CONFIRM_MODE=true`, destructive calls are held until you approve them.
+Clients that support MCP elicitation ask you inline. For the others, AutoDOM's icon in the
+browser toolbar shows how many actions wait: click it and answer in the side panel. The
+agent's `confirm_action` only waits for your answer; it cannot approve. Per-site rules
 (`approval_rules`) and domain allow/deny lists apply on top. Every write and
 destructive call is recorded in the audit log (`audit_query`).
 
@@ -564,10 +565,11 @@ return links.filter((h) => h.includes("/docs/")).slice(0, 10);
   the page's full network and cookie access, which the script sandbox itself
   never has. It is gated separately from the tier ceiling (`allow`): set
   `pageEval: "deny"` on a run or saved script to refuse it (the script gets
-  `PageEvalDenied`), or `"ask"` to hold each call for `confirm_action`.
+  `PageEvalDenied`), or `"ask"` to hold each call for your approval. In confirm mode every
+  call is held, like `execute_code`.
   `AUTODOM_CODE_PAGE_EVAL=allow|ask|deny` sets it for the whole server; a run
   or script can only make it stricter, and an unknown value denies.
-- `AUTODOM_SCRIPT_SAVE=ask` holds every `script_save` for `confirm_action`
+- `AUTODOM_SCRIPT_SAVE=ask` holds every `script_save` for your approval
   (the hold carries the script's code, and says when it replaces a saved
   script); `deny` refuses saves. A saved script reruns without a model and
   can be scheduled, so a person may want to review what a model persists.
@@ -597,8 +599,8 @@ return links.filter((h) => h.includes("/docs/")).slice(0, 10);
 - Every inner call is the same tool an MCP client would call: zod-validated,
   then run through domain guardrails, confirm mode, approval rules and the
   audit log. A call held for approval pauses the script and `run_code`
-  returns the hold. Approving it (inline prompt or `confirm_action`) runs that
-  call and resumes the script, and you get the script's result or its next
+  returns the hold. Once you approve it (inline prompt or AutoDOM's side panel), the call
+  runs and the script resumes, and the client gets the script's result or its next
   hold. Declining (`cancel_action`) makes the call throw `ApprovalDenied`
   inside the script. Time spent waiting does not count toward `timeoutMs`. A
   paused script is discarded after 5 minutes, together with its hold; at most
@@ -748,8 +750,8 @@ Output and tool listing:
 | `AUTODOM_TRUST_PROJECT_FILTERS` | `0` | `1`: honour a project-local `.autodom/filters.json` |
 | `AUTODOM_PLAYWRIGHT_COMPAT` | `0` | `1`: list the Playwright-compatible aliases |
 | `AUTODOM_CODE_MODE` | list them | `0`/`off`: hide `run_code`, `code_api` and `script_*` from `tools/list` (still callable); `only`: list just the Code Mode set. Any other value lists them. |
-| `AUTODOM_CODE_PAGE_EVAL` | `allow` | `ask`: each `page.eval` in a `run_code` script needs `confirm_action`; `deny`: refuse it |
-| `AUTODOM_SCRIPT_SAVE` | `allow` | `ask`: each `script_save` needs `confirm_action`; `deny`: refuse saves |
+| `AUTODOM_CODE_PAGE_EVAL` | `allow` | `ask`: each `page.eval` in a `run_code` script needs your approval; `deny`: refuse it |
+| `AUTODOM_SCRIPT_SAVE` | `allow` | `ask`: each `script_save` needs your approval; `deny`: refuse saves |
 
 Tool gating:
 
@@ -757,7 +759,8 @@ Tool gating:
 |---|---|
 | `AUTODOM_ALLOWED_DOMAINS` | Comma-separated allowlist: only these sites, and their subdomains, may be changed |
 | `AUTODOM_BLOCKED_DOMAINS` | Comma-separated denylist; wins over the allowlist |
-| `AUTODOM_CONFIRM_MODE` | `true`: hold destructive tools until `confirm_action` (default off) |
+| `AUTODOM_FILE_DIRS` | More folders AutoDOM may upload from, import workflows from and export to, separated like `PATH` |
+| `AUTODOM_CONFIRM_MODE` | `true`: hold destructive tools until you approve them (default off) |
 | `AUTODOM_HTTP_TOKEN` | Bearer token for `--http-port` and `--mcp-http-port`; without it both refuse every call |
 
 The domain lists cover every tool that is not read-only: opening a page, and

@@ -42,6 +42,20 @@ All notable changes to AutoDOM are documented in this file.
   cover every tool that is not read-only, checked against the page the tab shows.
 - **A plan runs only when you approve it.** The chat agent's plan used to count as approved when
   nobody answered or the panel could not be reached. Now the run stops.
+- **Only you can approve a held action.** `confirm_action` used to run it as soon as the agent
+  asked. Now it waits for you: MCP clients that can prompt ask inline, for the others AutoDOM's
+  toolbar icon shows how many actions wait and its side panel has Approve and Reject.
+- **Uploads always ask**, and name the file and the site. To allow them on a site for good, type
+  `/rules add allow <site> any upload_file` in the side panel's chat; rules can name tools now.
+- **Cookie values are hidden.** `get_cookies {values:true}` and `har_start {includeSensitive:true}`
+  ask first. So do cookies and logged-in raw fetches of another site than the current page's, once
+  per site and session; `credentials:"omit"` never asks. Block lists now cover those reads.
+- **Files stay in your folders.** Uploads, workflow imports and exports use Desktop, Documents,
+  Downloads and the like, the project folder, and what you add in `AUTODOM_FILE_DIRS`; never hidden
+  files or keys. `workflow_export {path}` no longer replaces a file unless you pass `overwrite:true`.
+- **Confirm mode holds more.** The server and the extension rated 47 tools differently; the stricter
+  rating now applies on both sides. Newly held: opening, closing and switching tabs, cookie and
+  storage changes, dialogs, uploads, emulation, viewport and recordings.
 
 ## 8.6.2
 

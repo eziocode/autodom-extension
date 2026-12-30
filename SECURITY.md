@@ -56,6 +56,64 @@ in this order:
 Only `/health` works without the token. The REST API runs only listed tools,
 checks their arguments, and refuses bodies over 4 MiB.
 
+## Approvals
+
+Some calls run only after you approve them:
+
+| Call | When |
+|---|---|
+| Every destructive tool | with `AUTODOM_CONFIRM_MODE=true` |
+| What one of your approval rules answers with "ask" | always |
+| `upload_file` | always, each time |
+| `get_cookies {values:true}`, `har_start {includeSensitive:true}` | once per site and session |
+| Cookies, or a raw fetch with your login, of another site than the current page's | once per site and session |
+| `page.eval` in scripts, `script_save` | with `AUTODOM_CODE_PAGE_EVAL=ask`, `AUTODOM_SCRIPT_SAVE=ask` |
+
+- **You answer, not the agent.** An MCP client that supports elicitation asks you
+  inline. For the others the number on AutoDOM's toolbar icon says how many calls
+  wait: click it and answer in the side panel. `confirm_action` waits for that
+  answer; it cannot give it.
+- **Only the side panel counts.** An answer from a web page, a content script, the
+  chat panel inside a page, or AutoDOM's own page opened in a tab is refused, since
+  an agent can click there. No tool may open or act on AutoDOM's own pages.
+- **What runs is what you saw.** The held call runs once with the held parameters.
+  It expires after 5 minutes. No answer, no browser and a rejection all mean it
+  does not run.
+- **A standing yes.** An approval rule with `allow` that names the tool answers for
+  you on the sites it matches: `/rules add allow github.com any upload_file` in the
+  side panel's chat. A rule that names no tool does not.
+- A client that answers its own elicitation prompts approves in your place: that is
+  up to the client.
+
+The risk of each tool is one table, used by the server and the extension alike
+(`server/tool-tiers.js`).
+
+## Cookies and other sites
+
+`get_cookies` lists names, flags and expiry with the values hidden. Raw fetches
+(`fetch_page_source`, `browser_fetch_raw`, `verify_artifact_counts`) run freely on
+the current page's site and its subdomains, and on any site with
+`credentials: "omit"`, which sends no login. The administrator's blocklist, your
+approval rules and the domain limits judge the URL a call names. A fetch that is
+redirected to a blocked site returns nothing.
+
+JavaScript run in a page can still read what that page can: its storage, and
+cookies without the HttpOnly flag.
+
+## Files
+
+Uploads, workflow imports, and exports, HARs and traces with a path of their own use
+only these folders: Desktop, Documents, Downloads, Pictures, Movies, Music, the
+system's temporary folder, `~/.autodom/exports` and `~/.autodom/workflows`, the folder
+the MCP server was started in (the project, in an IDE; never your home folder or `/`),
+and those in `AUTODOM_FILE_DIRS`.
+
+- A path is judged by where it leads, with links resolved.
+- Hidden files and folders, keys, password stores and files named after credentials
+  are never used.
+- A written file is readable only by you, and an existing one is replaced only with
+  `overwrite: true`.
+
 ## Domain limits
 
 `AUTODOM_ALLOWED_DOMAINS` and `AUTODOM_BLOCKED_DOMAINS` decide which sites an
@@ -65,7 +123,8 @@ call runs, batch and workflow steps included, because only the browser knows
 where a redirect or a click has led.
 
 - Read-only tools are not limited: the lists protect a site from being changed,
-  not from being read.
+  not from being read. The exceptions are cookies and raw fetches, which can reach a
+  site no tab shows.
 - Each client is held to the lists set for it, whichever AutoDOM process owns
   the port. Approving a call does not lift them.
 - A browser whose extension is too old to check pages is refused, and an

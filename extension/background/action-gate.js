@@ -41,145 +41,82 @@
 
   const AUDIT_LIMIT = 500;
 
-  // Risk classification. Any tool not listed defaults to "mutating" (the
-  // conservative middle tier) so new tools don't silently bypass the gate.
-  const SAFE_READ = new Set([
-    "get_page_info",
-    "get_dom_state",
-    "query_elements",
-    "extract_text",
-    "extract_data",
-    "get_html",
-    "list_tabs",
-    "list_downloads",
-    "wait_for_download",
-    "list_iframes",
-    "list_shadow_roots",
-    "list_popups",
-    "check_element_state",
-    "get_bounding_box",
-    "get_dom_details",
-    "get_computed_style",
-    "take_screenshot",
-    "take_snapshot",
-    "get_cookies",
-    "get_storage",
-    "get_session_summary",
-    "get_recording",
-    "get_tool_tiers",
-    "verify_artifact_counts",
-    "deep_query",
-    "wait_for_network_idle",
-    "get_pending_chat_requests",
-    "browser_snapshot",
-    "browser_take_screenshot",
-    "browser_wait_for",
-    // Media / image reads (media-tools.js). media_control is mutating.
-    "media_list",
-    "media_get_captions",
-    "media_capture_frame",
-    "media_sample_frames",
-    "media_verify_playback",
-    "media_read_chunk",
-    "image_list",
-    "image_get_data",
-    "macro_record_stop",
-    "tab_recording_status",
-    // Workflow engine reads.
-    "workflow_list",
-    "workflow_get",
-    "workflow_export",
-    "workflow_record_stop",
-    "run_list",
-    "run_get",
-    "schedule_list",
-    "webmcp_list_tools",
-  ]);
+  // ── How risky each tool is ──────────────────────────────────
+  // Kept word for word in step with server/tool-tiers.js
+  // (tests/tool-tiers.test.mjs). A new tool goes into both.
+  const TOOLS = {
+    // Looks only. Nothing on the page, the site or this machine changes.
+    read: `
+      get_dom_state get_page_info get_tool_tiers deep_query list_iframes list_shadow_roots list_popups
+      code_api script_list script_get take_screenshot take_snapshot media_list media_get_captions
+      media_capture_frame media_sample_frames media_verify_playback media_read_chunk image_list
+      image_get_data query_elements extract_text extract_data get_html check_element_state get_cookies
+      get_storage fetch_page_source browser_fetch_raw verify_artifact_counts list_tabs list_downloads
+      wait_for_download get_pinned_tab autodom_diagnostics recall token_stats get_recording
+      get_session_summary wait_for_text wait_for_element wait_for_navigation wait_for_new_tab
+      wait_for_network_idle wait_for_popup get_pending_chat_requests browser_snapshot
+      browser_take_screenshot browser_wait_for get_bounding_box get_dom_details get_computed_style
+      workflow_list workflow_get workflow_export workflow_record_stop workflow_view run_list run_get
+      run_report_view schedule_list webmcp_list_tools audit_query step_trail approval_rules
+      cancel_action macro_record_stop tab_recording_status`,
+    // Reads that can show tokens and personal data: console output and network traffic.
+    "debug-read": `
+      get_network_requests get_console_logs har_status har_stop har_entries wait_for_request
+      browser_console_messages browser_network_requests`,
+    // Changes this page or AutoDOM's own records, and can be undone.
+    write: `
+      click click_by_index click_at_coordinates double_click middle_click right_click force_click hover
+      type_text type_by_index press_key key_down key_up scroll select_option set_attribute drag_and_drop
+      iframe_interact shadow_interact canvas_interact media_control browser_click browser_type
+      browser_hover browser_press_key browser_select_option browser_drag set_geolocation emulate_media
+      performance_start_trace performance_stop_trace har_start pin_tab unpin_tab finish_session
+      confirm_action workflow_save workflow_delete workflow_from_recording run_cancel schedule_delete
+      script_delete site_notes`,
+    // Leaves the page, sends or stores something, runs code, reaches files, or runs other tools.
+    destructive: `
+      navigate open_new_tab close_tab switch_tab switch_to_popup close_popup handle_dialog fill_form
+      upload_file set_cookie delete_cookie clear_cookies set_storage network_rules emulate set_viewport
+      print_to_pdf execute_code evaluate_script execute_async_script run_automation_script
+      browser_navigate browser_navigate_back browser_tabs browser_resize browser_handle_dialog
+      browser_evaluate browser_close batch_actions run_code use_tool script_save respond_to_chat
+      start_recording stop_recording workflow_record_start workflow_run workflow_run_many run_undo
+      schedule_create schedule_update schedule_run_now macro_record_start macro_replay
+      tab_recording_start tab_recording_stop webmcp_call_tool`,
+  };
+  const RISKS = new Map(
+    Object.entries(TOOLS).flatMap(([risk, names]) => names.trim().split(/\s+/).map((name) => [name, risk])),
+  );
+  const FETCH_TOOLS = new Set(["fetch_page_source", "browser_fetch_raw", "verify_artifact_counts"]);
+  const INTERACT_READS = new Set(["query", "query_all", "extract_text", "get_dom_state", "check_element_state"]);
 
-  // Debugging reads (console output, network traffic) can expose tokens,
-  // PII and API payloads, so they are reads that silentReads does not
-  // cover: they ask once per origin unless "Allow on <origin>" is chosen.
-  const DEBUG_READ = new Set([
-    "get_console_logs",
-    "get_network_requests",
-    "browser_console_messages",
-    "browser_network_requests",
-    "har_start",
-    "har_status",
-    "har_stop",
-    "har_entries",
-    "wait_for_request",
-  ]);
+  /** "read" | "debug-read" | "write" | "destructive". An unlisted tool counts as "write". */
+  function toolRisk(tool, params) {
+    const p = params || {};
+    const action = String(p.action || "").toLowerCase();
+    if (FETCH_TOOLS.has(tool)) {
+      const method = String(p.method || "GET").toUpperCase();
+      return (method === "GET" || method === "HEAD") && p.body === undefined ? "read" : "destructive";
+    }
+    if (tool === "get_cookies") return p.values === true ? "destructive" : "read";
+    if (tool === "har_start" && p.includeSensitive === true) return "destructive";
+    if (tool === "network_rules" && (action || "list") === "list") return "read";
+    if (tool === "iframe_interact" || tool === "shadow_interact") {
+      return INTERACT_READS.has(String(p.action || "query")) ? "read" : "write";
+    }
+    if (tool === "browser_tabs" && (action || "list") === "list") return "read";
+    if (tool === "browser_tabs" && action === "select") return "write";
+    return RISKS.get(tool) || "write";
+  }
 
   // Tools whose `url` param moves the page (or a new tab) to another site.
   const NAVIGATING_TOOLS = new Set(["navigate", "browser_navigate", "open_new_tab", "har_start"]);
 
-  // Anything in this list bypasses a site's "allow mutating" rule and is
-  // always prompted unless the origin is Full Trust (v2 — not yet exposed).
-  const DESTRUCTIVE = new Set([
-    "navigate",
-    "batch_actions",
-    "evaluate_script",
-    "execute_async_script",
-    "execute_code",
-    "run_automation_script",
-    "set_cookie",
-    "set_storage",
-    "upload_file",
-    "close_tab",
-    "open_new_tab",
-    "switch_tab",
-    "switch_to_popup",
-    "close_popup",
-    "start_recording",
-    "stop_recording",
-    "emulate",
-    "network_rules",
-    "set_viewport",
-    "handle_dialog",
-    "browser_navigate",
-    "browser_navigate_back",
-    "browser_tabs",
-    "browser_resize",
-    "browser_handle_dialog",
-    "browser_evaluate",
-    "browser_close",
-    "clear_cookies",
-    "print_to_pdf",
-    // Macro + tab recorders persist data and (for tab recording) capture
-    // off-screen state. Always confirm.
-    "macro_record_start",
-    "macro_replay",
-    "tab_recording_start",
-    "tab_recording_stop",
-    // Replaying a workflow performs every recorded step; recording
-    // captures typed values. Always confirm.
-    "workflow_run",
-    "workflow_run_many",
-    "run_undo",
-    "workflow_record_start",
-    "webmcp_call_tool",
-  ]);
+  // "safe-read" never asks (silentReads). "debug-read" asks once per site.
+  // "mutating" asks and can be allowed for a site. "destructive" always asks.
+  const CATEGORIES = { read: "safe-read", "debug-read": "debug-read", write: "mutating", destructive: "destructive" };
 
   function classify(toolName, params = {}) {
-    // Parameter-aware classification for compatibility tools that can represent
-    // both read and state-changing operations.
-    if (toolName === "fetch_page_source" || toolName === "browser_fetch_raw") {
-      const method = String(params?.method || "GET").toUpperCase();
-      return (method === "GET" || method === "HEAD") && params?.body === undefined
-        ? "safe-read"
-        : "destructive";
-    }
-    if (toolName === "browser_tabs") {
-      const action = String(params?.action || "list").toLowerCase();
-      if (action === "list") return "safe-read";
-      if (action === "select") return "mutating";
-      if (action === "new" || action === "close") return "destructive";
-    }
-    if (SAFE_READ.has(toolName)) return "safe-read";
-    if (DEBUG_READ.has(toolName)) return "debug-read";
-    if (DESTRUCTIVE.has(toolName)) return "destructive";
-    return "mutating";
+    return CATEGORIES[toolRisk(toolName, params)];
   }
 
   function normalizeOrigin(url) {
@@ -530,12 +467,13 @@
     category,
     batchOrigin,
   }) {
-    const cat = category || classify(toolName, params);
+    // Cookie values and other sites' logged-in data: always asked, never remembered.
+    const cat = category || (siteDataNeed(toolName, params, pageUrl || origin) ? "destructive" : classify(toolName, params));
     const target = targetUrl === undefined ? navigationTarget(toolName, params) : targetUrl;
 
     // 1. Administrator policy beats every user setting, including the
     //    master toggle.
-    const blockedBy = await policyBlockFor(pageUrl || origin, target);
+    const blockedBy = await policyBlockFor(pageUrl || origin, target, callUrl(toolName, params));
     if (blockedBy) {
       await appendAudit({ origin, toolName, category: cat, decision: "deny-policy", reason: blockedBy });
       return {
@@ -697,9 +635,8 @@
   const RULE_POLICIES = new Set(["allow", "ask", "deny"]);
 
   function tierOf(toolName, params) {
-    const c = classify(toolName, params);
-    if (c === "safe-read" || c === "debug-read") return "read";
-    return c === "mutating" ? "write" : "destructive";
+    const risk = toolRisk(toolName, params);
+    return risk === "debug-read" ? "read" : risk;
   }
 
   function hostMatches(pattern, host) {
@@ -771,9 +708,11 @@
   const STEP_TOOLS = new Set(["batch_actions", "workflow_run", "workflow_run_many"]);
   // Tools that act on the URL they are given, or on the page when they get none.
   const URL_TOOLS = new Set([
-    "set_cookie", "delete_cookie", "clear_cookies", "har_start", "workflow_record_start",
-    "fetch_page_source", "browser_fetch_raw",
+    "get_cookies", "set_cookie", "delete_cookie", "clear_cookies", "har_start", "workflow_record_start",
+    "fetch_page_source", "browser_fetch_raw", "verify_artifact_counts",
   ]);
+  // Reads that can reach a site no tab shows, with the user's login. Limits cover them too.
+  const SITE_DATA_READS = new Set(["get_cookies", "fetch_page_source", "browser_fetch_raw", "verify_artifact_counts"]);
 
   /** What a call must be checked against: { kind: "url"|"tab"|"steps"|"none", url? }. */
   function limitTarget(tool, params) {
@@ -822,12 +761,17 @@
     return !!limits && (limits.allow.length > 0 || limits.block.length > 0);
   }
 
+  /** False for a plain read, which runs everywhere. */
+  function limitsCover(tool, tier) {
+    return tier !== "read" || SITE_DATA_READS.has(tool);
+  }
+
   /**
    * null when the call may run, else { error, blocked, domain, tier }. Without a
    * tabUrl a call that needs one passes: the caller cannot judge it.
    */
   function checkCall(limits, { tool, params, tier, tabUrl }) {
-    if (!limitsActive(limits) || tier === "read") return null;
+    if (!limitsActive(limits) || !limitsCover(tool, tier)) return null;
     const target = limitTarget(tool, params);
     if (target.kind === "none" || target.kind === "steps") return null;
     const url = target.kind === "url" ? target.url : tabUrl;
@@ -846,8 +790,85 @@
     return null;
   }
 
+  // ── Calls that reach a site through the user's login ────────
+  const COOKIE_TOOLS = new Set(["get_cookies", "set_cookie", "delete_cookie", "clear_cookies"]);
+
+  /** The URL a call acts on when it names one, else null (it acts on the page). */
+  function callUrl(tool, params) {
+    const t = limitTarget(tool, params);
+    return t.kind === "url" ? t.url : null;
+  }
+
+  /**
+   * null when the call may run without asking, else { key, host, why, hint }: it
+   * shows cookie values or unmasked traffic, or uses the user's login on a site other than the page's.
+   * `key` names what an approval covers.
+   */
+  function siteDataNeed(tool, params, pageUrl) {
+    if (tool === "har_start" && params?.includeSensitive === true) {
+      const host = limitHost(callUrl(tool, params) || pageUrl) || "";
+      return {
+        key: `har:${host}`,
+        host,
+        why: "This records what the tab sends and receives with nothing masked: login cookies, tokens and passwords.",
+        hint: "Leave out includeSensitive to record with secrets masked.",
+      };
+    }
+    const fetches = FETCH_TOOLS.has(tool);
+    if (!fetches && !COOKIE_TOOLS.has(tool)) return null;
+    // Without credentials a fetch sees what anybody sees.
+    if (fetches && params?.credentials && params.credentials !== "include") return null;
+    const page = limitHost(pageUrl) || "";
+    const url = callUrl(tool, params);
+    const host = (url ? limitHost(url) : page) || "";
+    if (tool === "get_cookies" && params?.values === true) {
+      return {
+        key: `values:${host}`,
+        host,
+        why: `This shows the values of your cookies for ${host || "this page"}, login cookies included.`,
+        hint: "Leave out values:true to see the cookies' names only.",
+      };
+    }
+    const own = page && host && (host === page || host.endsWith(`.${page}`) || page.endsWith(`.${host}`));
+    if (!url || own) return null;
+    return {
+      key: `site:${host}`,
+      host,
+      why: `${tool} uses your login on ${host || url}, which is not the site this session is on (${page || "no page is open"}).`,
+      hint: fetches
+        ? 'To avoid asking: navigate to that site first, or pass credentials:"omit" to fetch without the login.'
+        : "To avoid asking: navigate to that site first.",
+    };
+  }
+
+  // ── Uploads ─────────────────────────────────────────────────
+  // The server resolves the path and checks the folder (server/file-access.js).
+  // This holds for every caller, the chat agent included: nothing hidden, no keys.
+  const PRIVATE_NAME =
+    /^\.|\.(pem|key|p12|pfx|p8|ppk|jks|keystore|kdbx?|ovpn)$|^id_(rsa|dsa|ecdsa|ed25519)|^(credentials?|secrets?|passwords?|tokens?)(\.[a-z0-9]+)?$|service[-_]?account.*\.json$|^autodom-bridge-|^(login data|cookies|web data|logins\.json|key[34]\.db|cookies\.sqlite|wallet\.dat|known_hosts|authorized_keys)$/i;
+
+  function uploadFiles(params) {
+    return Array.isArray(params?.files) && params.files.length ? params.files.map(String) : params?.filePath ? [String(params.filePath)] : [];
+  }
+
+  /** Why these files may not be uploaded, or null. */
+  function uploadRefusal(params) {
+    for (const file of uploadFiles(params)) {
+      const parts = file.split(/[\\/]+/).filter(Boolean);
+      if (parts.some((p) => /^\.[^.]/.test(p)) || PRIVATE_NAME.test(parts.at(-1) || "")) {
+        return `${file} is hidden or looks like a private file (a key or a login), so AutoDOM does not upload it.`;
+      }
+    }
+    return null;
+  }
+
   globalThis.AutoDOMActionGate = {
-    domainLimits: { limitTarget, normalizeLimits, limitsActive, checkCall },
+    uploadFiles,
+    uploadRefusal,
+    domainLimits: { limitTarget, normalizeLimits, limitsActive, limitsCover, checkCall },
+    siteDataNeed,
+    callUrl,
+    toolRisk: { TOOLS, toolRisk },
     classify,
     tierOf,
     hostMatches,

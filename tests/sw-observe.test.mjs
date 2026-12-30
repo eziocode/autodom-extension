@@ -175,10 +175,11 @@ function loadSw(page = {}) {
   const ws = new FakeWebSocket();
   vm.runInContext("ws = __ws; isConnected = true;", Object.assign(ctx, { __ws: ws }));
   let seq = 0;
-  const tool = async (name, params) => {
+  // extra: more fields of the TOOL_CALL frame.
+  const tool = async (name, params, extra = {}) => {
     const id = `c${++seq}`;
     const t0 = Date.now();
-    vm.runInContext("_onWsConn_TOOL_CALL(__msg)", Object.assign(ctx, { __msg: { type: "TOOL_CALL", id, clientId: "codex", tool: name, params } }));
+    vm.runInContext("_onWsConn_TOOL_CALL(__msg)", Object.assign(ctx, { __msg: { type: "TOOL_CALL", id, clientId: "codex", tool: name, params, ...extra } }));
     const end = Date.now() + 8000;
     while (Date.now() < end) {
       const r = ws.sent.find((m) => m.type === "TOOL_RESULT" && m.id === id);
@@ -780,7 +781,7 @@ test("upload_file hands CDP the element's objectId and checks the input", async 
       "Runtime.callFunctionOn": () => ({ result: { value: kind } }),
     },
   });
-  const ok = await sw.tool("upload_file", { ref: "@e4", files: ["/tmp/a.pdf", "/tmp/b.pdf"] });
+  const ok = await sw.tool("upload_file", { ref: "@e4", files: ["/tmp/a.pdf", "/tmp/b.pdf"] }, { confirmed: true });
   assert.equal(ok.result.success, true, JSON.stringify(ok.result));
   const set = sw.cdp.find((c) => c.method === "DOM.setFileInputFiles").params;
   assert.deepEqual(JSON.parse(JSON.stringify(set)), { files: ["/tmp/a.pdf", "/tmp/b.pdf"], objectId: "obj-7" });
@@ -788,15 +789,15 @@ test("upload_file hands CDP the element's objectId and checks the input", async 
   assert.ok(!sw.cdp.some((c) => c.method === "DOM.requestNode"), "no node-id round trip");
 
   kind = "single";
-  const many = await sw.tool("upload_file", { selector: "#cv", files: ["/a", "/b"] });
+  const many = await sw.tool("upload_file", { selector: "#cv", files: ["/a", "/b"] }, { confirmed: true });
   assert.match(many.result.error, /takes one file/);
   kind = "no";
-  const notFile = await sw.tool("upload_file", { selector: "#name", filePath: "/a" });
+  const notFile = await sw.tool("upload_file", { selector: "#name", filePath: "/a" }, { confirmed: true });
   assert.match(notFile.result.error, /is not an <input type="file">/);
-  const missing = await sw.tool("upload_file", { selector: "#missing", filePath: "/a" });
+  const missing = await sw.tool("upload_file", { selector: "#missing", filePath: "/a" }, { confirmed: true });
   assert.match(missing.result.error, /File input not found/);
   kind = "single";
-  const quoted = await sw.tool("upload_file", { selector: "input[name='cv']", filePath: "/a" });
+  const quoted = await sw.tool("upload_file", { selector: "input[name='cv']", filePath: "/a" }, { confirmed: true });
   assert.ok(quoted.result.success, "selectors with quotes are passed as data, not spliced");
 });
 

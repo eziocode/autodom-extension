@@ -159,7 +159,9 @@ Where files go:
 - Every saved workflow is mirrored to
   `~/.autodom/workflows/<id>.json`, so you can review and version it.
 - `workflow_export { save: true }` writes to `~/.autodom/exports/`, or to an
-  explicit `path` you give it.
+  explicit `path` in your own folders (Desktop, Documents, Downloads, ...), the project or a
+  folder in `AUTODOM_FILE_DIRS`. An existing file is kept unless you pass `overwrite: true`.
+  `workflow_save { path }` reads from the same folders.
 - `workflow_save { path: "flow.md" }` imports a routine, either JSON or the
   Markdown export, so you can edit a routine in a pull request and load it
   back.
@@ -254,15 +256,20 @@ chat panel:
 /rules add deny *.mybank.com any
 /rules add ask github.com destructive
 /rules add allow localhost
+/rules add allow github.com any upload_file
 /rules
 ```
+
+A tool name at the end limits the rule to that tool (several with commas). An `allow` rule that
+names a tool is also your standing yes for the calls that always ask: `upload_file`, cookie
+values, and another site's logged-in data.
 
 How they work:
 
 - The first matching rule wins.
 - `deny` blocks the call.
-- `ask` holds the call. Older MCP clients approve it with `confirm_action`.
-  Clients on MCP 2026-07-28 that support elicitation instead get an inline
+- `ask` holds the call until you approve it in AutoDOM's side panel (click its icon in the
+  browser toolbar). Clients on MCP 2026-07-28 that support elicitation instead get an inline
   "Allow this action?" prompt (`inputRequired`), and the retry carries a
   signed, single-use approval.
 - Agents can read the rules with the `approval_rules` tool but cannot change

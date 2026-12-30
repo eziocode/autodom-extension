@@ -5,14 +5,15 @@ universe: live
 status: verified
 verified: 2026-12-19 @ 2f1ae7b
 title: "Confirmation hold"
-description: "Server parks a gated call for 5 min until confirm_action, inline elicitation, or cancel"
-entity: ../../../server/index.js
+description: "Server parks a gated call for 5 min until the user approves it (inline or in the side panel)"
+entity: ../../../server/approvals.js
 ---
 
 # Confirmation hold
 
-A held tool call in the bridge: `pendingConfirmations` entries made by `_holdForConfirmation`,
-released by MCP tools `confirm_action` / `cancel_action` or by an inline MCP approval answer.
+A held tool call in the bridge: an entry of `createApprovals` (`server/approvals.js`) made by
+`_holdForConfirmation`. It runs only on the user's yes: an inline MCP approval answer, or a click in
+the browser's side panel. `confirm_action` waits for that answer; it cannot give it.
 
 ## Why this shape
 
@@ -23,23 +24,29 @@ included) with exactly the params the user saw, never the retried request's.
 
 ## Shape
 
-- `pendingConfirmations` Map, ids from a counter: `server/index.js:799-800`.
-- `_holdForConfirmation(...)`: stores tool, params, domain, tier, rule, MCP `execute`; deletes
-  itself after 300 000 ms; returns `{confirmRequired, confirmId, message}`:
-  `server/index.js:845-878`.
+- `server/approvals.js`: `hold` (random id, 5 min, at most 20 waiting), `decide` (first answer
+  only), `wait`, `take` (once, only if approved), `drop`.
+- `_holdForConfirmation(...)` in `server/index.js`: stores tool, params, domain, tier, rule, MCP
+  `execute`; returns `{confirmRequired, confirmId, message}`.
+- Asking in the browser: `_showApproval` → `APPROVAL_REQUEST` (a worker sends it as
+  `INTERNAL_APPROVAL`, and the broker stamps the worker's client id on it) →
+  `extension/background/approvals.js` keeps it, badge and notification →
+  `extension/sidepanel/approvals.js` draws it. The answer comes back as `APPROVAL_DECISION`,
+  accepted only from a linked browser, and in the browser only from the side panel (no
+  `sender.tab`). `APPROVAL_DONE` withdraws a request.
 - Made by: confirm mode (`AUTODOM_CONFIRM_MODE=true` / `--confirm-mode`, destructive only,
-  `server/index.js:747`, `:5816`, proxied `:5635`) and by an extension `approvalRequired`
-  result (`server/index.js:5536-5546`); also Code Mode page-eval and saved-script paths
-  (`:10146`, `:10500`).
-- Released by `confirm_action` (`server/index.js:10680`), `cancel_action` (`:10730`), or
-  inline elicitation: `_askForApproval` (`:9255`) → `_resumeApprovedTool` (`:9278`) →
-  `_runApprovedCall` under `confirmedToolContext` (`:9311-9317`).
+  `server/index.js:749`, `:5759`, proxied `:5579`) and by an extension `approvalRequired`
+  result (`server/index.js:5479-5490`); also Code Mode page-eval and saved-script paths
+  (`:10094`, `:10448`).
+- Released by `confirm_action` after the user's yes, `cancel_action`, or
+  inline elicitation: `_askForApproval` (`:9198`) → `_resumeApprovedTool` (`:9222`) →
+  `_runApprovedCall` under `confirmedToolContext` (`:9255-9261`).
 - A paused `run_code` script resumes or gets `ApprovalDenied` instead (`codeMode.isSuspended`).
 
 ## Connected to
 
 - **owns:** the confirmId lifecycle.
-- **owned-by:** the bridge process; lost on restart (in-memory Map).
+- **owned-by:** the process of the MCP client (a worker behind a broker); lost on restart.
 - **joins:** [server-tiers](server-tiers.md), [action-gate](action-gate.md) (producers);
   [code-mode](../tools/code-mode.md) (suspended runs); [audit-log](../storage/audit-log.md)
   (`held_for_confirmation`, confirmed, declined entries).
@@ -50,7 +57,9 @@ included) with exactly the params the user saw, never the retried request's.
 
 - **Hits:** `confirmRequired` result shape (agents and `tests/permission-gating.test.mjs` read
   it); the 5-minute expiry text in `confirm_action` errors; Code Mode resume (`run_code
-  {resume}`); elicitation clients (`_clientSupportsInlineApproval`).
+  {resume}`); elicitation clients (`_clientSupportsInlineApproval`); the `approvals` entry in
+  `KEEPALIVE.features` (a browser without it cannot ask). Tests: `tests/approvals.test.mjs`,
+  `tests/sw-approvals.test.mjs`, `server/test/test-approvals.cjs`.
 - **Does not hit:** how risk is classified (server-tiers / ActionGate decide that); the
   extension's own prompt flow.
 
@@ -58,10 +67,11 @@ included) with exactly the params the user saw, never the retried request's.
 
 | Surface | Role |
 |---|---|
-| IDE agent | receives `confirmId`; calls `confirm_action` / `cancel_action` |
+| IDE agent | receives `confirmId`; `confirm_action` waits for the user, `cancel_action` drops it |
+| browser side panel | lists what waits; Approve / Reject |
 | MCP client with elicitation | shows "Allow this action" to the user |
 | Code Mode | pauses and resumes scripts on holds |
 
 ## See
 
-- Source: `server/index.js:845`
+- Source: `server/index.js:853`

@@ -1,6 +1,7 @@
 // The operator's domain limits: AUTODOM_ALLOWED_DOMAINS and AUTODOM_BLOCKED_DOMAINS.
 //
-// They cover every tool that is not read-only. What a call is checked against:
+// They cover every tool that is not read-only, and the reads that can reach a site no
+// tab shows (cookies, raw fetches). What a call is checked against:
 //
 //   url    the target the tool names (navigate, open_new_tab, a cookie or fetch URL)
 //   tab    the page in the tab, for everything that acts on a page
@@ -22,9 +23,11 @@ const NO_CHECK_TOOLS = new Set([
 const STEP_TOOLS = new Set(["batch_actions", "workflow_run", "workflow_run_many"]);
 // Tools that act on the URL they are given, or on the page when they get none.
 const URL_TOOLS = new Set([
-  "set_cookie", "delete_cookie", "clear_cookies", "har_start", "workflow_record_start",
-  "fetch_page_source", "browser_fetch_raw",
+  "get_cookies", "set_cookie", "delete_cookie", "clear_cookies", "har_start", "workflow_record_start",
+  "fetch_page_source", "browser_fetch_raw", "verify_artifact_counts",
 ]);
+// Reads that can reach a site no tab shows, with the user's login. Limits cover them too.
+const SITE_DATA_READS = new Set(["get_cookies", "fetch_page_source", "browser_fetch_raw", "verify_artifact_counts"]);
 
 /** What a call must be checked against: { kind: "url"|"tab"|"steps"|"none", url? }. */
 export function limitTarget(tool, params) {
@@ -73,12 +76,17 @@ export function limitsActive(limits) {
   return !!limits && (limits.allow.length > 0 || limits.block.length > 0);
 }
 
+/** False for a plain read, which runs everywhere. */
+export function limitsCover(tool, tier) {
+  return tier !== "read" || SITE_DATA_READS.has(tool);
+}
+
 /**
  * null when the call may run, else { error, blocked, domain, tier }. Without a
  * tabUrl a call that needs one passes: the caller cannot judge it.
  */
 export function checkCall(limits, { tool, params, tier, tabUrl }) {
-  if (!limitsActive(limits) || tier === "read") return null;
+  if (!limitsActive(limits) || !limitsCover(tool, tier)) return null;
   const target = limitTarget(tool, params);
   if (target.kind === "none" || target.kind === "steps") return null;
   const url = target.kind === "url" ? target.url : tabUrl;

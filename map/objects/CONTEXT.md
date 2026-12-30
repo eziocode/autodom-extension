@@ -30,6 +30,6 @@ Do NOT load: other clusters' cards, whole source files when a cited line range a
 `python3 -I map/_tools/links.py map` passes, and a person (or a cold agent) opens the card's
 cited lines and confirms they say what the card says. Code wins over a comment or a card.
 
-Note: one fact, two live homes. Tool risk tiers are defined in `server/index.js` (`TOOL_TIERS`)
-and `extension/background/action-gate.js` (`classify` / `tierOf`); a new tool goes in both. See
+Note: one fact, two copies. Tool risk is the table `TOOLS` in `server/tool-tiers.js` and in
+`extension/background/action-gate.js`; a new tool goes in both, and a test compares them. See
 [server-tiers](permissions/server-tiers.md).

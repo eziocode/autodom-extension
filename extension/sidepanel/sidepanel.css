@@ -20,3 +20,103 @@ body {
 * {
   box-sizing: border-box;
 }
+
+/* Actions waiting for the user's approval (approvals.js), above the chat and
+   its settings overlay. */
+#approvalArea {
+  --card: #262a28;
+  --well: #1b1d1c;
+  --line: #4a4f4c;
+  --text: #f5f5f5;
+  --soft: #c3c8c5;
+  position: fixed;
+  inset: 0 0 auto 0;
+  z-index: 2147483647;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 80vh;
+  padding: 10px;
+  overflow-y: auto;
+}
+#approvalArea[hidden] {
+  display: none;
+}
+@media (prefers-color-scheme: light) {
+  #approvalArea {
+    --card: #ffffff;
+    --well: #f4f4f2;
+    --line: #cfd2cf;
+    --text: #1b1d1c;
+    --soft: #4c524f;
+  }
+}
+.approval-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid #f97316;
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--soft);
+  font-size: 12px;
+  line-height: 1.45;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.35);
+}
+.approval-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.approval-reason,
+.approval-error {
+  margin: 0;
+}
+.approval-error {
+  color: #ef4444;
+}
+.approval-params {
+  max-height: 180px;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--well);
+  color: var(--text);
+  font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.approval-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.approval-actions button {
+  min-height: 32px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.approval-actions .approval-approve {
+  border-color: #c2410c;
+  background: #c2410c;
+  color: #ffffff;
+}
+.approval-actions button:focus-visible {
+  outline: 2px solid #f97316;
+  outline-offset: 2px;
+}
+.approval-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

@@ -24,22 +24,29 @@ the server to hold. All state is local `chrome.storage`; there is no server enfo
 
 ## Shape
 
-- Risk classes: `classify(tool, params)` → `safe-read` | `debug-read` | `mutating` |
-  `destructive`; unknown tools → `mutating`: `extension/background/action-gate.js:164-183`.
-- `tierOf` maps those onto server words `read` / `write` / `destructive`: `:699-703`.
+- Risk table `TOOLS` and `toolRisk(tool, params)`: a copy of `server/tool-tiers.js`, kept word for
+  word. `classify` names the levels `safe-read` | `debug-read` | `mutating` | `destructive`;
+  unknown tools → `mutating`. `tierOf` gives the server's words (`debug-read` is `read`).
 - Storage keys `autodomSitePermissions`, `autodomDomainTransitions`, `autodomAuditLog`
   (capped 500), `autodomActionGateSettings`: `:27-42`; rules key `autodom.approvalRules`: `:314`.
   Cached in memory, dropped on `storage.onChanged`: `:311-340`.
 - **Chat-agent path** `requestDecision`: admin policy → gate off → cross-host transition grant →
   approved-batch origin → per-origin category policy (`resolveDecision`, destructive always asks)
   → prompt in chat panel: `:522-598`, `:293-307`. Called from `executeAgentTool`,
-  `extension/background/service-worker.js:1745`.
+  `extension/background/service-worker.js:1751`.
 - **Bridge path** approval rules `{match, tier, policy, tools?}`, first match wins:
-  `normalizeRules` / `matchApprovalRule`: `:711-757`. Applied by `_bridgePolicyCheck`,
-  `extension/background/service-worker.js:13558-13606`: admin policy → user takeover →
+  `normalizeRules` / `matchApprovalRule`: `:715-761`. Applied by `_bridgePolicyCheck`,
+  `extension/background/service-worker.js:13656-13706`: admin policy → user takeover →
   rule (`deny` → blocked, `ask` → `approvalRequired`).
+- Calls that ask without a rule: `_standingAsk` in the service worker, from `siteDataNeed` here:
+  cookie values, and cookies or logged-in fetches of another site than the page's. A rule that
+  names the tool with `allow` answers for the user; an approval is kept in `_siteGrants` per
+  client and site until the session ends.
+- Uploads: `_standingAsk` holds every `upload_file`; `uploadRefusal` refuses hidden and key files
+  for every caller. The server checks folders and links first (`server/file-access.js`,
+  `_callUpload` in `server/index.js`).
 - Bridge agents cannot change rules: `approval_rules_set` / `takeover_set` are refused at
-  `extension/background/service-worker.js:13560-13562`.
+  `extension/background/service-worker.js:13658-13660`.
 
 ## Connected to
 
@@ -48,16 +55,16 @@ the server to hold. All state is local `chrome.storage`; there is no server enfo
 - **joins:** [enterprise-policy](enterprise-policy.md) (checked first on both paths);
   [confirmation-hold](confirmation-hold.md) (turns `approvalRequired` into a held call);
   [chat-panel](../browser-runtime/chat-panel.md) (shows the prompt).
-- **looks-like-but-is-not:** [server-tiers](server-tiers.md) (operator-side, separate table);
+- **looks-like-but-is-not:** [server-tiers](server-tiers.md) (operator-side; same table, own copy);
   [audit-log](../storage/audit-log.md) (server JSONL; this file keeps its own capped log in
   `chrome.storage`).
 
 ## If you change this
 
-- **Hits:** new tool → add to `SAFE_READ` / `DEBUG_READ` / `DESTRUCTIVE` sets and to server
-  `TOOL_TIERS`. Rule schema → `approval_rules` MCP tool, chat `/rules`, popup.
-  `approvalRequired` result shape → `server/index.js:5536-5546`. Batch handling →
-  `_batchStepPolicyCheck`, `extension/background/service-worker.js:13671`.
+- **Hits:** new tool → add to `TOOLS` here and in `server/tool-tiers.js`
+  (`tests/tool-tiers.test.mjs` compares them). Rule schema → `approval_rules` MCP tool, chat `/rules`, popup.
+  `approvalRequired` result shape → `server/index.js:5479-5490`. Batch handling →
+  `_batchStepPolicyCheck`, `extension/background/service-worker.js:13807`.
   Tests: `tests/action-gate.test.mjs`, `tests/approvals-audit.test.mjs`,
   `tests/sw-permission-gating.test.mjs`.
 - **Hits:** `domainLimits` in the same file is a copy of `server/domain-policy.js`: change both

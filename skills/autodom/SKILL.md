@@ -59,7 +59,7 @@ A failed result has isError and {"error": ...}, usually with a hint. Do what the
 - stale or unknown ref: the page changed. take_snapshot again.
 - Ambiguous target: pass one of the returned candidates back.
 - DIALOG_OPEN, or interrupted:"dialog": a native alert/confirm is open and blocks the page. handle_dialog {action:"accept"|"dismiss"}, then continue.
-- confirmRequired with a confirmId: the action is held for approval, not failed. confirm_action {confirmId} runs it, cancel_action {confirmId} drops it. Confirm only what the user asked for.
+- confirmRequired with a confirmId: the action waits for the user's approval, it did not fail. Tell them to answer in AutoDOM's side panel (its icon in the browser toolbar), then confirm_action {confirmId}: it waits for the answer and runs the action. You cannot approve for them. cancel_action {confirmId} drops it.
 - USER_TAKEOVER: the user is using that tab. Wait retryAfterMs and try again; do not open another tab to work around it.
 - rateLimited: wait resetInMs.
 - timed out: the action may or may not have happened. take_snapshot to see, then decide.
@@ -96,4 +96,4 @@ page.eval(fn, ...args) runs fn inside the page and returns its value: use it to 
 
 code_api {} lists every tool by area; code_api {tools:["click"]} gives exact parameter and result types. Look a tool up before you guess its parameters.
 
-A step that needs approval pauses the script; confirm_action resumes it. No fetch, timers or files inside a script.
+A step that needs approval pauses the script; confirm_action waits for the user's answer and resumes it. No fetch, timers or files inside a script.

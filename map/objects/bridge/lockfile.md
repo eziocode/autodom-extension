@@ -21,14 +21,14 @@ only the same OS user can read the token. Written to a temp file and renamed, be
 
 ## Shape
 
-- Path: `lockFilePath`, `server/index.js:1485`; same path in `brokerLockPath`,
+- Path: `lockFilePath`, `server/index.js:1363`; same path in `brokerLockPath`,
   `server/broker-spawn.js:22`, and `bridgeLockPath`, `server/bridge-client.js:11` (read by
   `readBridgeLock`, `:16`, for the native host and `autodom setup`).
 - Fields `pid`, `port`, `httpPort?`, `mcpHttpPort?`, `serverPath`, `startedAt`, `token`:
-  `writeLockFile`, `server/index.js:1758-1792`; `readLockFile`, `:1746`.
-- Removed only by its owner (`pid` + `serverPath` match): `:1793-1808`.
+  `writeLockFile`, `server/index.js:1636-1670`; `readLockFile`, `:1624`.
+- Removed only by its owner (`pid` + `serverPath` match): `:1671-1686`.
 - Primary re-asserts it every 5 s (30 s when idle) if missing or owned by someone else, because
-  peers delete locks with dead pids and can race a fresh primary: `:1594-1613`.
+  peers delete locks with dead pids and can race a fresh primary: `:1472-1491`.
 - Spawn race guard is a separate file, `autodom-bridge-<port>.spawn`
   (`server/broker-spawn.js:26`).
 
@@ -44,7 +44,7 @@ only the same OS user can read the token. Written to a temp file and renamed, be
 ## If you change this
 
 - **Hits:** file name or fields → `broker-spawn.js`, `bridge-client.js` (native host, setup), proxy token lookup
-  (`server/index.js:3072-3088`), stale-lock cleanup (`decideReap`, `server/index.js:4816`); mode 0600 is a security property
+  (`server/index.js:2950-2966`), stale-lock cleanup (`decideReap`, `server/index.js:4740`); mode 0600 is a security property
   (`SECURITY.md`).
 - **Does not hit:** extension (it never reads the lockfile; it probes ports 9876–9880).
 
@@ -57,4 +57,4 @@ only the same OS user can read the token. Written to a temp file and renamed, be
 
 ## See
 
-- Source: `server/index.js:1758`
+- Source: `server/index.js:1636`

@@ -60,8 +60,11 @@ import { fileURLToPath } from "url";
 import { execFile, spawn, spawnSync } from "child_process";
 import { promises as fs, readFileSync, rmSync, createWriteStream, mkdtempSync, mkdirSync, writeFileSync } from "fs";
 import { createHttpGuard, readJsonBody, sendJson } from "./http-guard.js";
-import { redactToolCall } from "./redact.js";
-import { checkCall as checkDomainLimits, limitTarget, limitsActive, limitsFromText, normalizeLimits } from "./domain-policy.js";
+import { redactParams, redactToolCall } from "./redact.js";
+import { checkCall as checkDomainLimits, limitTarget, limitsActive, limitsCover, limitsFromText, normalizeLimits } from "./domain-policy.js";
+import { TOOL_TIERS, getToolTier } from "./tool-tiers.js";
+import { createApprovals } from "./approvals.js";
+import { readableFile } from "./file-access.js";
 import { homedir, tmpdir, cpus as osCpus, loadavg as osLoadavg } from "os";
 import { join, isAbsolute, resolve as resolvePath } from "path";
 import { promisify } from "util";
@@ -741,9 +744,8 @@ function noHttpTokenNote(flag) {
   return HTTP_TOKEN ? "" : `[AutoDOM] ${flag}: AUTODOM_HTTP_TOKEN is not set, so every call is refused. Set it and restart.\n`;
 }
 
-// Confirm mode: when enabled, destructive tools return a confirmation
-// request instead of executing directly. The agent must call
-// confirm_action to proceed.
+// Confirm mode: when enabled, destructive tools are held until the user
+// approves them (see _holdForConfirmation).
 const CONFIRM_MODE =
   hasArg("--confirm-mode") || process.env.AUTODOM_CONFIRM_MODE === "true";
 
@@ -796,12 +798,15 @@ function isolationFrameFields() {
   };
 }
 
-let pendingConfirmations = new Map(); // id → { tool, params, domain, tier, timestamp }
-let confirmIdCounter = 0;
+// Held calls waiting for the user (approvals.js). One that ends any other way
+// than by the user's answer is taken out of the browser's list.
+const approvals = createApprovals({ onEnd: (confirmId) => void _sendApproval({ type: "APPROVAL_DONE", confirmId }) });
+// How long confirm_action waits for the user before it reports back.
+const CONFIRM_WAIT_MS = Number(process.env.AUTODOM_CONFIRM_WAIT_MS) || 25_000;
 
-// Set while re-running a tool the user already approved (confirm_action or
-// an MCP inputRequired answer), so every extension call it makes skips the
-// confirmation hold.
+// Set while re-running a tool the user already approved (confirm_action after
+// the user's yes, or an MCP inputRequired answer), so every extension call it
+// makes skips the confirmation hold.
 const confirmedToolContext = new AsyncLocalStorage();
 
 // The MCP request a tool is running for, so callExtensionTool can pick up
@@ -842,25 +847,43 @@ const CANCELLED_RESULT_ERROR = "CANCELLED";
 // own timeout before giving up on it itself.
 const PROXY_RELAY_GRACE_MS = 1000;
 
-function _holdForConfirmation({ tool, params, domain, tier, rule, reason, mcpCall: callerMcp }) {
-  const confirmId = ++confirmIdCounter;
+// Hold a call until the user approves it. A client that can prompt (elicitation)
+// asks inline when it gets this result (_askForApproval); for the others the
+// side panel of the linked browser asks, and confirm_action waits for the answer.
+function _holdForConfirmation({ tool, params, domain, tier, rule, reason, hint, mcpCall: callerMcp }) {
   // Captured by callExtensionTool at entry: the hold itself is often
   // created from the TOOL_RESULT socket callback, outside the MCP call's
   // async context.
   const mcpCall = callerMcp || mcpRequestContext.getStore();
-  pendingConfirmations.set(confirmId, {
+  const runs = typeof mcpCall?.execute === "function";
+  const confirmId = approvals.hold({
     tool,
     params,
     domain,
     tier,
     rule: rule || null,
-    timestamp: Date.now(),
+    reason: reason || null, // for the user
+    hint: hint || null, // for the agent
+    client: mcpCall?.clientInfo?.name || null,
     // The MCP tool whose execute made the held extension call.
-    mcpTool: typeof mcpCall?.execute === "function" ? mcpCall.tool : null,
-    mcpParams: typeof mcpCall?.execute === "function" ? _cloneParams(mcpCall.params) : undefined,
-    execute: typeof mcpCall?.execute === "function" ? mcpCall.execute : null,
+    mcpTool: runs ? mcpCall.tool : null,
+    // An upload re-runs with the checked paths the user saw.
+    mcpParams: runs ? _cloneParams(tool === "upload_file" && mcpCall.tool === tool ? params : mcpCall.params) : undefined,
+    execute: runs ? mcpCall.execute : null,
   });
-  setTimeout(() => pendingConfirmations.delete(confirmId), 300000);
+  if (confirmId === null) {
+    return {
+      error: "Too many actions are waiting for the user's approval, so this one was refused. Wait for their answers (confirm_action), or drop some with cancel_action.",
+      blocked: true,
+      tier,
+    };
+  }
+  if (!mcpCall?.asksInline) void _showApproval(confirmId);
+  return _heldResult(confirmId);
+}
+
+function _heldResult(confirmId) {
+  const { tool, params, domain, tier, rule, reason, hint } = approvals.get(confirmId);
   return {
     confirmRequired: true,
     confirmId,
@@ -869,10 +892,69 @@ function _holdForConfirmation({ tool, params, domain, tier, rule, reason, mcpCal
     domain,
     ...(rule ? { rule } : {}),
     message:
-      `${reason || `This is a destructive action (${tool}).`} ` +
-      `Call confirm_action with confirmId=${confirmId} to proceed, or cancel_action to abort.`,
+      `${reason || `This is a destructive action (${tool}).`} It runs only when the user approves it, in AutoDOM's side panel (they click its icon in the browser toolbar). ` +
+      `Tell them, then call confirm_action with confirmId=${confirmId}: it waits for their answer and runs the action. cancel_action drops it.${hint ? ` ${hint}` : ""}`,
     params,
   };
+}
+
+const APPROVAL_PARAMS_MAX = 4000;
+const _shownApprovals = new Map(); // confirmId -> resolve, while a broker answers APPROVAL_SHOWN
+
+/** Ask in the browser's side panel. { ok } or { ok: false, why } when nobody can be asked there. */
+async function _showApproval(confirmId) {
+  const hold = approvals.get(confirmId);
+  if (hold?.state !== "waiting") return { ok: true };
+  const params = JSON.stringify(redactParams(hold.params ?? {}), null, 1);
+  return _sendApproval({
+    type: "APPROVAL_REQUEST",
+    confirmId,
+    tool: hold.tool,
+    via: hold.mcpTool && hold.mcpTool !== hold.tool ? hold.mcpTool : null,
+    tier: hold.tier,
+    domain: hold.domain || null,
+    reason: hold.reason,
+    client: hold.client,
+    params: params.length > APPROVAL_PARAMS_MAX ? `${params.slice(0, APPROVAL_PARAMS_MAX)}\n… (${params.length} characters in all)` : params,
+    expiresAt: hold.expiresAt,
+  });
+}
+
+// The frame goes to this client's browser: directly when this process owns the
+// port, else through the broker, which stamps our client id on it.
+async function _sendApproval(frame) {
+  if (isPrimaryServer) return _deliverApproval(MY_CLIENT_ID, frame);
+  if (frame.type === "APPROVAL_DONE") {
+    if (_isProxyReady()) proxyClient.send(JSON.stringify({ type: "INTERNAL_APPROVAL", frame }));
+    return { ok: true };
+  }
+  if (!(await ensureProxyClientConnected()) && !(await recoverBridge())) {
+    return { ok: false, why: "AutoDOM's bridge is not running, so nobody could be asked." };
+  }
+  if (isPrimaryServer) return _deliverApproval(MY_CLIENT_ID, frame);
+  return new Promise((resolve) => {
+    const finish = (answer) => {
+      clearTimeout(timer);
+      _shownApprovals.delete(frame.confirmId);
+      resolve(answer);
+    };
+    const timer = setTimeout(
+      () => finish({ ok: false, why: "The AutoDOM bridge did not pass the question on; it may be from an older version. Close every AI tool that uses AutoDOM, then try again." }),
+      3000,
+    );
+    _shownApprovals.set(frame.confirmId, finish);
+    proxyClient.send(JSON.stringify({ type: "INTERNAL_APPROVAL", frame }));
+  });
+}
+
+function _deliverApproval(clientId, frame) {
+  const socket = extensionSocketFor(browsers.boundTo(clientId) ?? browsers.active());
+  if (!socket) return { ok: false, why: "No browser is linked, so nobody could be asked. Open the browser that has AutoDOM." };
+  if (!socket._autodomFeatures?.includes("approvals")) {
+    return { ok: false, why: "The AutoDOM extension in this browser is too old to ask for approval. Update it (settings, Updates)." };
+  }
+  socket.send(JSON.stringify({ ...frame, clientId }));
+  return { ok: true };
 }
 
 // ─── Audit log (~/.autodom/audit/YYYY-MM-DD.jsonl) ───────────
@@ -969,7 +1051,7 @@ function _domainRefusal(limits, tool, params, tier, instanceId) {
     return { error: `${tool} requires a valid URL for ${tier} requests`, blocked: true, domain: null, tier };
   }
   const refused = checkDomainLimits(limits, { tool, params, tier });
-  if (refused || !instanceId || !limitsActive(limits) || tier === "read") return refused;
+  if (refused || !instanceId || !limitsActive(limits) || !limitsCover(tool, tier)) return refused;
   const { kind } = limitTarget(tool, params);
   if ((kind !== "tab" && kind !== "steps") || extensionSocketFor(instanceId)?._autodomFeatures?.includes("domains")) return null;
   return {
@@ -1221,210 +1303,6 @@ let mcpHttpHandler = null;
 // via the `get_pending_chat_requests` / `respond_to_chat` tools.
 let pendingChatRequests = new Map(); // id → { text, context, socket, timestamp }
 let chatRequestIdCounter = 0;
-
-// ─── Tool Safety Tiers ───────────────────────────────────────
-// Classifies every tool as 'read' (safe, no side effects),
-// 'write' (modifies page state), or 'destructive' (irreversible actions
-// like form submission, purchases, navigation away from page).
-// Used by guardrails: confirm-before-execute, dry-run, and domain budgets.
-const TOOL_TIERS = new Map([
-  // Read-only / inspection tools
-  ["get_dom_state", "read"],
-  ["get_page_info", "read"],
-  ["get_tool_tiers", "read"],
-  ["deep_query", "read"],
-  ["list_iframes", "read"],
-  ["list_shadow_roots", "read"],
-  ["list_popups", "read"],
-  ["code_api", "read"],
-  ["script_list", "read"],
-  ["script_get", "read"],
-  ["take_screenshot", "read"],
-  ["take_snapshot", "read"],
-  ["media_list", "read"],
-  ["media_get_captions", "read"],
-  ["media_capture_frame", "read"],
-  ["media_sample_frames", "read"],
-  ["media_verify_playback", "read"],
-  ["media_read_chunk", "read"],
-  ["image_list", "read"],
-  ["image_get_data", "read"],
-  ["media_control", "write"],
-  ["query_elements", "read"],
-  ["extract_text", "read"],
-  ["extract_data", "read"],
-  ["get_html", "read"],
-  ["check_element_state", "read"],
-  ["get_cookies", "read"],
-  ["get_storage", "read"],
-  ["fetch_page_source", "read"],
-  ["browser_fetch_raw", "read"],
-  ["verify_artifact_counts", "read"],
-  ["get_network_requests", "read"],
-  ["get_console_logs", "read"],
-  // har_start can open a URL; status/stop only read what was captured.
-  ["har_start", "write"],
-  ["har_status", "read"],
-  ["har_stop", "read"],
-  ["har_entries", "read"],
-  ["wait_for_request", "read"],
-  ["list_tabs", "read"],
-  ["list_downloads", "read"],
-  ["wait_for_download", "read"],
-  ["pin_tab", "read"],
-  ["unpin_tab", "read"],
-  ["get_pinned_tab", "read"],
-  ["finish_session", "read"],
-  ["autodom_diagnostics", "read"],
-  ["recall", "read"],
-  ["token_stats", "read"],
-  ["get_recording", "read"],
-  ["get_session_summary", "read"],
-  ["wait_for_text", "read"],
-  ["wait_for_element", "read"],
-  ["wait_for_navigation", "read"],
-  ["wait_for_new_tab", "read"],
-  ["wait_for_network_idle", "read"],
-  ["get_pending_chat_requests", "read"],
-  ["browser_snapshot", "read"],
-  ["browser_console_messages", "read"],
-  ["browser_network_requests", "read"],
-  ["browser_take_screenshot", "read"],
-  ["browser_wait_for", "read"],
-  ["get_bounding_box", "read"],
-  ["get_dom_details", "read"],
-  ["get_computed_style", "read"],
-  ["workflow_list", "read"],
-  ["workflow_get", "read"],
-  ["workflow_export", "read"],
-  ["workflow_record_stop", "read"],
-  ["workflow_from_recording", "read"],
-  ["run_list", "read"],
-  ["run_get", "read"],
-  ["run_report_view", "read"],
-  ["workflow_view", "read"],
-  ["schedule_list", "read"],
-  ["webmcp_list_tools", "read"],
-  ["audit_query", "read"],
-  ["step_trail", "read"],
-  ["approval_rules", "read"],
-
-  // Write tools — modify page state but are generally reversible
-  ["click", "write"],
-  ["iframe_interact", "write"],
-  ["shadow_interact", "write"],
-  ["switch_to_popup", "write"],
-  ["wait_for_popup", "read"],
-  ["close_popup", "write"],
-  // Answering a held action is not itself the action; the held call
-  // keeps its own tier.
-  ["confirm_action", "write"],
-  ["cancel_action", "read"],
-  ["click_by_index", "write"],
-  ["type_text", "write"],
-  ["type_by_index", "write"],
-  ["hover", "write"],
-  ["press_key", "write"],
-  ["scroll", "write"],
-  ["select_option", "write"],
-  ["set_attribute", "write"],
-  ["set_cookie", "write"],
-  ["set_storage", "write"],
-  ["right_click", "write"],
-  ["drag_and_drop", "write"],
-  ["switch_tab", "write"],
-  ["open_new_tab", "write"],
-  ["close_tab", "write"],
-  ["set_viewport", "write"],
-  ["handle_dialog", "write"],
-  ["start_recording", "write"],
-  ["stop_recording", "write"],
-  ["emulate", "write"],
-  ["upload_file", "write"],
-  ["performance_start_trace", "write"],
-  ["performance_stop_trace", "write"],
-  ["network_rules", "write"],
-  ["browser_click", "write"],
-  ["browser_type", "write"],
-  ["browser_hover", "write"],
-  ["browser_press_key", "write"],
-  ["browser_select_option", "write"],
-  ["browser_drag", "write"],
-  ["double_click", "write"],
-  ["middle_click", "write"],
-  ["force_click", "write"],
-  ["click_at_coordinates", "write"],
-  ["key_down", "write"],
-  ["key_up", "write"],
-  ["set_geolocation", "write"],
-  ["delete_cookie", "write"],
-  ["emulate_media", "write"],
-  ["workflow_record_start", "write"],
-  ["workflow_save", "write"],
-  ["workflow_delete", "write"],
-  ["run_cancel", "write"],
-  ["schedule_delete", "write"],
-
-  // Destructive tools — irreversible actions (navigation, form submission)
-  ["navigate", "destructive"],
-  ["fill_form", "destructive"],
-  ["batch_actions", "destructive"],
-  // A script can reach any bound tool; each inner call is tiered on its own.
-  ["run_code", "destructive"],
-  // Calls one tool by name; that tool is tiered on its own.
-  ["use_tool", "destructive"],
-  // Local notes about a site, on this machine only.
-  ["site_notes", "write"],
-  // A saved script can later run unattended from a schedule.
-  ["script_save", "destructive"],
-  ["script_delete", "write"],
-  ["respond_to_chat", "destructive"],
-  ["execute_code", "destructive"],
-  ["evaluate_script", "destructive"],
-  ["execute_async_script", "destructive"],
-  ["browser_navigate", "destructive"],
-  ["browser_navigate_back", "destructive"],
-  ["browser_tabs", "destructive"],
-  ["browser_resize", "destructive"],
-  ["browser_handle_dialog", "destructive"],
-  ["browser_evaluate", "destructive"],
-  ["browser_close", "destructive"],
-  ["clear_cookies", "destructive"],
-  ["print_to_pdf", "destructive"],
-  // Replays every recorded step (form fills, submits, navigation).
-  ["workflow_run", "destructive"],
-  ["workflow_run_many", "destructive"],
-  ["run_undo", "destructive"],
-  // Schedules replay workflows unattended later.
-  ["schedule_create", "destructive"],
-  ["schedule_update", "destructive"],
-  ["schedule_run_now", "destructive"],
-  // Page-defined tools can do anything the site allows (orders, sends).
-  ["webmcp_call_tool", "destructive"],
-]);
-
-const INTERACT_READ_ACTIONS = new Set(["query", "query_all", "extract_text", "get_dom_state", "check_element_state"]);
-
-function getToolTier(toolName, params = {}) {
-  // Parameter-aware tiering for composite compatibility tools.
-  if (toolName === "fetch_page_source" || toolName === "browser_fetch_raw") {
-    const method = String(params?.method || "GET").toUpperCase();
-    return (method === "GET" || method === "HEAD") && params?.body === undefined
-      ? "read"
-      : "destructive";
-  }
-  if (toolName === "network_rules") return (params?.action || "list") === "list" ? "read" : "write";
-  if (toolName === "iframe_interact" || toolName === "shadow_interact") {
-    return INTERACT_READ_ACTIONS.has(String(params?.action || "query")) ? "read" : "write";
-  }
-  if (toolName === "browser_tabs") {
-    const action = String(params?.action || "list").toLowerCase();
-    if (action === "list") return "read";
-    if (action === "select") return "write";
-    if (action === "new" || action === "close") return "destructive";
-  }
-  return TOOL_TIERS.get(toolName) || "write"; // Default to write (safe assumption)
-}
 
 // ─── Direct AI Provider Routing ──────────────────────────────
 // Allows the in-browser chat to route directly to OpenAI/Anthropic
@@ -3247,6 +3125,10 @@ async function ensureProxyClientConnected() {
               pendingCalls.delete(message.id);
               pending.resolve(message.result, message.timing);
             }
+          } else if (message?.type === "APPROVAL_DECISION") {
+            approvals.decide(message.confirmId, message.approved === true);
+          } else if (message?.type === "APPROVAL_SHOWN") {
+            _shownApprovals.get(message.confirmId)?.({ ok: message.ok === true, why: String(message.why || "") });
           } else if (message?.type === "PROXY_REFUSED" && message.reason === "retiring") {
             // The close (1013) that follows starts _waitForRetiredBridge.
             _retiringBridgePid = Number.parseInt(message.pid, 10) > 0 ? Number.parseInt(message.pid, 10) : 0;
@@ -4381,6 +4263,48 @@ function _runInternalProxyCall(socket, message, release) {
   attempt();
 }
 
+// ── Approvals between a worker, this broker and the browser ──
+// A worker asks through us. Its own client id goes on the frame, so one session
+// can neither ask nor withdraw in another's name.
+function _handleInternalApproval(socket, message) {
+  const clientId = proxyPeers.get(socket)?.clientId;
+  const f = message.frame;
+  if (!clientId || !f || !Number.isSafeInteger(f.confirmId)) return;
+  if (f.type === "APPROVAL_DONE") {
+    _deliverApproval(clientId, { type: f.type, confirmId: f.confirmId });
+    return;
+  }
+  if (f.type !== "APPROVAL_REQUEST") return;
+  const text = (v, max) => (typeof v === "string" ? v.slice(0, max) : null);
+  const shown = _deliverApproval(clientId, {
+    type: f.type,
+    confirmId: f.confirmId,
+    tool: text(f.tool, 100),
+    via: text(f.via, 100),
+    tier: text(f.tier, 20),
+    domain: text(f.domain, 300),
+    reason: text(f.reason, 2000),
+    client: text(f.client, 100),
+    params: text(f.params, APPROVAL_PARAMS_MAX + 100),
+    expiresAt: Number(f.expiresAt) || Date.now(),
+  });
+  socket.send(JSON.stringify({ type: "APPROVAL_SHOWN", confirmId: f.confirmId, ...shown }));
+}
+
+// The user answered in the side panel. Only a linked browser may say so.
+function _handleApprovalDecision(socket, message) {
+  if (!isExtensionSocket(socket) || !Number.isSafeInteger(message.confirmId)) return;
+  const approved = message.approved === true;
+  if (message.clientId === MY_CLIENT_ID) {
+    approvals.decide(message.confirmId, approved);
+    return;
+  }
+  for (const [peer, info] of proxyPeers) {
+    if (info.clientId !== message.clientId || peer.readyState !== 1) continue;
+    peer.send(JSON.stringify({ type: "APPROVAL_DECISION", confirmId: message.confirmId, approved }));
+  }
+}
+
 // ── INTERNAL_PROXY_CANCEL ────────────────────────────────────
 // A secondary gave up on a call it proxied through us (its own timeout or
 // its MCP client cancelled): stop the extension from working on it.
@@ -5402,6 +5326,8 @@ const _WS_MESSAGE_HANDLERS = Object.freeze({
     ),
   INTERNAL_PROXY_CALL: _handleInternalProxyCall,
   INTERNAL_PROXY_CANCEL: _handleInternalProxyCancel,
+  INTERNAL_APPROVAL: _handleInternalApproval,
+  APPROVAL_DECISION: _handleApprovalDecision,
   TOOL_RESULT: _handleToolResult,
   KEEPALIVE: _handleKeepaliveOrPong,
   PONG: _handleKeepaliveOrPong,
@@ -5472,21 +5398,38 @@ function _cancelledToolResult(tool) {
 
 // Hostname a tool explicitly targets (navigate / raw fetch URLs), or null.
 function _toolTargetDomain(tool, params) {
-  const url = params && typeof params.url === "string" ? params.url : "";
-  if (!url) return null;
+  const { kind, url } = limitTarget(tool, params);
+  if (kind !== "url") return null;
   try {
-    if (tool === "fetch_page_source" || tool === "browser_fetch_raw") {
-      const u = new URL(url);
-      return u.protocol === "http:" || u.protocol === "https:" ? u.hostname : null;
+    return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `https://${url}`).hostname || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+// Uploads name files on this machine. Every path is checked (file-access.js) and
+// replaced by where it really leads, so what the user approves is what is sent.
+async function _callUpload(params, options) {
+  const named = Array.isArray(params?.files) && params.files.length ? params.files : params?.filePath ? [params.filePath] : [];
+  const { filePath: _one, ...rest } = params || {};
+  const approved = options?.confirmed === true || confirmedToolContext.getStore()?.confirmed === true;
+  try {
+    const files = [];
+    for (const path of named) {
+      const real = await readableFile(path);
+      if (approved && real !== path) throw new Error(`${path} changed after it was approved.`);
+      files.push(real);
     }
-    if (tool === "navigate") {
-      return new URL(url.startsWith("http") ? url : "https://" + url).hostname;
-    }
-  } catch (_) {}
-  return null;
+    return callExtensionTool("upload_file", { ...rest, files }, { ...options, filesChecked: true });
+  } catch (err) {
+    const result = { error: `Not uploaded: ${err.message}`, blocked: true };
+    _auditToolCall({ tool: "upload_file", params, tier: getToolTier("upload_file", params), result });
+    return result;
+  }
 }
 
 function callExtensionTool(tool, params, options = {}) {
+  if (tool === "upload_file" && !options.filesChecked) return _callUpload(params, options);
   // Read now, in the caller's async context: the reply is resolved from the
   // socket's message handler, where codeUndoContext.getStore() is empty.
   const undoStore = codeUndoContext.getStore() || null;
@@ -5542,6 +5485,7 @@ function callExtensionTool(tool, params, options = {}) {
           tier: result.tier || auditTier,
           rule: result.rule,
           reason: result.message,
+          hint: result.hint,
         });
       }
       _auditToolCall({ tool, params, tier: auditTier, result, confirmed: confirmedExecution });
@@ -5803,14 +5747,13 @@ function callExtensionTool(tool, params, options = {}) {
 
     // ─── Domain Guardrails Check ─────────────────────────────
     const tier = getToolTier(tool, params);
+    const refused = _domainRefusal(DOMAIN_LIMITS, tool, params, tier, instanceId);
+    if (refused) {
+      diagLog(`toolCall BLOCKED tool=${tool} domain=${refused.domain} tier=${tier}`);
+      wrappedResolve(refused);
+      return;
+    }
     if (tier !== "read") {
-      const refused = _domainRefusal(DOMAIN_LIMITS, tool, params, tier, instanceId);
-      if (refused) {
-        diagLog(`toolCall BLOCKED tool=${tool} domain=${refused.domain} tier=${tier}`);
-        wrappedResolve(refused);
-        return;
-      }
-
       // ─── Confirm Mode ───────────────────────────────────────
       // For destructive tools in confirm mode, return a confirmation request
       if (CONFIRM_MODE && tier === "destructive" && !confirmedExecution) {
@@ -9147,7 +9090,7 @@ function createAutoDomMcpServer() {
         // Read now, before any await, so a concurrent request from another
         // client cannot change what this one reports.
         const clientInfo = _requestClientInfo(mcpServer, context);
-        return mcpRequestContext.run({ signal: context?.mcpReq?.signal || null, tool: name, params, execute, clientInfo }, async () => {
+        return mcpRequestContext.run({ signal: context?.mcpReq?.signal || null, tool: name, params, execute, clientInfo, asksInline: _clientSupportsInlineApproval(context) }, async () => {
           const resumed = await _resumeApprovedTool(name, params, context, execute);
           // A resumed run_code script can pause at its next held call.
           if (resumed !== undefined) {
@@ -9212,10 +9155,10 @@ function createAutoDomMcpServer() {
 }
 
 // ─── Approvals over MCP (protocol 2026-07-28 multi-round-trip) ──
-// A held destructive call is normally approved with confirm_action. Clients
-// on the 2026-07-28 revision that support elicitation get the question
-// inline instead: the tool returns inputRequired, the host asks the user,
-// and the retried call carries the answer plus our signed requestState.
+// Clients on the 2026-07-28 revision that support elicitation get the question
+// about a held call inline: the tool returns inputRequired, the host asks the
+// user, and the retried call carries the answer plus our signed requestState.
+// For other clients the browser's side panel asks (_showApproval).
 const APPROVAL_STATE_KEY = randomBytes(32);
 
 function _signApprovalState(confirmId, tool) {
@@ -9262,6 +9205,7 @@ function _askForApproval(tool, value, context) {
       approve: inputRequired.elicit({
         message:
           `AutoDOM wants to run ${held.tool} (${held.tier})${where}.` +
+          (approvals.get(held.confirmId)?.reason ? ` ${approvals.get(held.confirmId).reason}` : "") +
           (held.rule ? ` Your approval rule "${held.rule.match}" asks first.` : "") +
           " Allow it? Steps that run cannot be undone by cancelling later.",
         requestedSchema: {
@@ -9286,8 +9230,8 @@ async function _resumeApprovedTool(tool, params, context, execute) {
   }
   const confirmId = _verifyApprovalState(state, tool);
   if (confirmId == null) return undefined;
-  const pending = pendingConfirmations.get(confirmId);
-  pendingConfirmations.delete(confirmId);
+  // The client's prompt answered: that is the user's word.
+  const pending = approvals.drop(confirmId);
   if (!pending) {
     return { error: "This approval expired (5 min) or was already used. Call the tool again." };
   }
@@ -9482,7 +9426,7 @@ const PLAYWRIGHT_COMPAT_TOOLS = [
       credentials: z
         .enum(["include", "omit", "same-origin"])
         .optional()
-        .describe("Fetch credentials mode, default include"),
+        .describe("include (default) sends the user's login and asks them first when the URL is on another site than the current tab; omit never asks"),
       responseType: z
         .enum(["auto", "text", "json", "base64"])
         .optional()
@@ -9524,7 +9468,7 @@ const PLAYWRIGHT_COMPAT_TOOLS = [
       credentials: z
         .enum(["include", "omit", "same-origin"])
         .optional()
-        .describe("Fetch credentials mode, default include"),
+        .describe("include (default) sends the user's login and asks them first when the URL is on another site than the current tab; omit never asks"),
       responseType: z
         .enum(["auto", "text", "json", "base64"])
         .optional()
@@ -9564,7 +9508,7 @@ const PLAYWRIGHT_COMPAT_TOOLS = [
       credentials: z
         .enum(["include", "omit", "same-origin"])
         .optional()
-        .describe("Fetch credentials mode, default include"),
+        .describe("include (default) sends the user's login and asks them first when the URL is on another site than the current tab; omit never asks"),
       countMode: z
         .enum(["generic", "sync_history", "both"])
         .optional()
@@ -10106,10 +10050,8 @@ server.addTool({
   parameters: z.object({}),
   execute: async () => {
     const tiers = {};
-    for (const [tool, tier] of TOOL_TIERS) {
-      tiers[tool] = tier;
-    }
-    return JSON.stringify({ tiers, totalTools: TOOL_TIERS.size });
+    for (const { name } of toolDefinitions) tiers[name] = getToolTier(name);
+    return JSON.stringify({ tiers, totalTools: toolDefinitions.length });
   },
 });
 
@@ -10140,9 +10082,15 @@ const _pageEvalPolicy = () => _envPolicy("AUTODOM_CODE_PAGE_EVAL");
 // to review what a model persists. Scripts already on disk still run.
 const _scriptSavePolicy = () => _envPolicy("AUTODOM_SCRIPT_SAVE");
 
+// Who asked for a script, for the holds its calls make.
+const _callerOf = (context) => ({
+  clientInfo: mcpRequestContext.getStore()?.clientInfo,
+  asksInline: _clientSupportsInlineApproval(context),
+});
+
 const codeMode = createCodeMode({
   pageEvalPolicy: _pageEvalPolicy,
-  holdPageEval: (def, params) =>
+  holdPageEval: (def, params, context) =>
     _holdForConfirmation({
       tool: def.name,
       params,
@@ -10151,7 +10099,7 @@ const codeMode = createCodeMode({
       rule: null,
       reason:
         "A run_code script wants to run JavaScript in the page (page.eval). That code gets the page's full network and cookie access, which the script sandbox itself does not have.",
-      mcpCall: { tool: def.name, params, execute: def.execute },
+      mcpCall: { ..._callerOf(context), tool: def.name, params, execute: def.execute },
     }),
   onPageEvalDenied: ({ tool, params, tier, why }) =>
     _auditToolCall({ tool, params, tier, result: { blocked: true, error: `page.eval refused by ${why}` } }),
@@ -10160,11 +10108,11 @@ const codeMode = createCodeMode({
   tierOf: getToolTier,
   parseHeld: _parseHeld,
   hidden: PLAYWRIGHT_COMPAT_NAMES,
-  onHoldDiscarded: (confirmId) => pendingConfirmations.delete(confirmId),
+  onHoldDiscarded: (confirmId) => approvals.drop(confirmId),
   onRunUpdate: (record, replay) => _persistCodeRun(record, replay),
   invoke: (def, params, { signal, context, undo }) => {
     const call = () =>
-      mcpRequestContext.run({ signal: signal || null, tool: def.name, params, execute: def.execute }, () =>
+      mcpRequestContext.run({ ..._callerOf(context), signal: signal || null, tool: def.name, params, execute: def.execute }, () =>
         def.execute(params, context),
       );
     if (!undo?.runId) return call();
@@ -10334,7 +10282,7 @@ server.addTool({
         const live = await _readCodeRunNow(resume);
         return JSON.stringify({
           error: "That run is still paused in this bridge; answer its hold instead.",
-          ...(live?.pending?.confirmId ? { confirmId: live.pending.confirmId, hint: "confirm_action or cancel_action with this confirmId" } : {}),
+          ...(live?.pending?.confirmId ? { confirmId: live.pending.confirmId, hint: "confirm_action waits for the user's approval; cancel_action drops it" } : {}),
         });
       }
       await _codeRunWrites.get(resume);
@@ -10675,35 +10623,62 @@ server.addTool({
   },
 });
 
-// Confirm a destructive action that was held for confirmation
+// Wait for the user's answer to a held action and run it if they said yes.
 server.addTool({
   name: "confirm_action",
   description:
-    "Confirm and execute a destructive action that was held for confirmation. " +
-    "When confirm mode is enabled, destructive tools (navigate, fill_form) return a " +
-    "confirmId instead of executing. Call this with that confirmId to proceed.",
+    "Wait for the user's answer to an action that was held for approval, then run it if they approved. " +
+    "It cannot approve for them: they answer in AutoDOM's side panel in their browser. " +
+    "If they have not answered yet it says so; call it again to keep waiting.",
   parameters: z.object({
     confirmId: z
       .number()
-      .describe("The confirmId from the confirmation request"),
+      .describe("The confirmId from the held result"),
   }),
   execute: async ({ confirmId }, context) => {
-    const pending = pendingConfirmations.get(confirmId);
-    if (!pending) {
+    let hold = approvals.get(confirmId);
+    if (!hold) {
       return JSON.stringify({
         error: `No pending confirmation with id ${confirmId}. It may have expired (5 min timeout) or already been confirmed/cancelled.`,
         hint: "A run_code script paused at an approval can be resumed after that with run_code {resume: runId} (run_list kind:code lists resumable runs).",
       });
     }
-    pendingConfirmations.delete(confirmId);
-    if (codeMode.isSuspended(confirmId)) {
-      _auditToolCall({ tool: "confirm_action", params: { confirmId, tool: pending.tool }, tier: pending.tier, result: { confirmed: true } });
-      return _resumeCodeModeRun(confirmId, pending, context);
+    if (hold.state === "waiting") {
+      // This client can prompt: hand the hold back, and the wrapper asks inline.
+      if (_clientSupportsInlineApproval(context)) return JSON.stringify(_heldResult(confirmId));
+      const shown = await _showApproval(confirmId);
+      if (!shown.ok) return JSON.stringify({ error: `${hold.tool} was not approved and did not run. ${shown.why}`, confirmId, tier: hold.tier });
+      const state = await approvals.wait(confirmId, { ms: CONFIRM_WAIT_MS, signal: context?.mcpReq?.signal });
+      if (state === "waiting") {
+        return JSON.stringify({
+          waitingForUser: true,
+          confirmId,
+          tool: hold.tool,
+          message: `The user has not answered yet, so ${hold.tool} did not run. They approve or reject it in AutoDOM's side panel (its icon in the browser toolbar). Tell them, then call confirm_action again.`,
+        });
+      }
+      if (state === "gone") return JSON.stringify({ error: `The approval of ${hold.tool} expired or was cancelled; it did not run.`, confirmId });
+      hold = approvals.get(confirmId);
     }
 
+    const audit = (result) =>
+      _auditToolCall({ tool: "confirm_action", params: { confirmId, tool: hold.tool }, tier: hold.tier, result });
+    const paused = codeMode.isSuspended(confirmId);
+    if (hold.state === "rejected") {
+      approvals.drop(confirmId);
+      audit({ blocked: true, domain: hold.domain });
+      const message = `The user rejected ${hold.tool}; it did not run.`;
+      return paused
+        ? _codeModeOutput(await codeMode.deny(confirmId, { signal: context?.mcpReq?.signal, reason: message }))
+        : JSON.stringify({ cancelled: true, tool: hold.tool, message });
+    }
+
+    const pending = approvals.take(confirmId);
+    if (!pending) return JSON.stringify({ error: `${hold.tool} was already run or cancelled.`, confirmId });
+    audit({ confirmed: true });
+    if (paused) return _resumeCodeModeRun(confirmId, pending, context);
     try {
       const result = _parseToolValue(await _runApprovedCall(pending, context, null));
-      _auditToolCall({ tool: "confirm_action", params: { confirmId, tool: pending.tool }, tier: pending.tier, result: { confirmed: true } });
       return JSON.stringify(
         {
           confirmed: true,
@@ -10729,22 +10704,22 @@ server.addTool({
 server.addTool({
   name: "cancel_action",
   description:
-    "Cancel a destructive action that was held for confirmation. " +
-    "This discards the pending action without executing it.",
+    "Cancel an action that is held for the user's approval. " +
+    "This discards it without executing it.",
   parameters: z.object({
     confirmId: z.number().describe("The confirmId to cancel"),
   }),
   execute: async ({ confirmId }, context) => {
-    const pending = pendingConfirmations.get(confirmId);
+    const paused = codeMode.isSuspended(confirmId);
+    const pending = approvals.drop(confirmId);
     if (!pending) {
       return JSON.stringify({
         error: `No pending confirmation with id ${confirmId}.`,
       });
     }
-    pendingConfirmations.delete(confirmId);
     // A paused run_code script: the call throws ApprovalDenied inside it and
     // the script carries on; return what it does next.
-    if (codeMode.isSuspended(confirmId)) {
+    if (paused) {
       return _codeModeOutput(await codeMode.deny(confirmId, { signal: context?.mcpReq?.signal }));
     }
     return JSON.stringify({
@@ -11309,7 +11284,7 @@ const HAR_TAB_PARAM = z.number().optional().describe("Tab of the recording (defa
 server.addTool({
   name: "har_start",
   description:
-    "Record a HAR of the active tab over CDP, for API testing or a flow the user performs by hand. Each entry says which AutoDOM tool call (or user action) triggered it. Call again with a new label to start the next test case in the same recording. Credentials, cookies and sensitive body keys are redacted unless includeSensitive. Asks the user once per site.",
+    "Record a HAR of the active tab over CDP, for API testing or a flow the user performs by hand. Each entry says which AutoDOM tool call (or user action) triggered it. Call again with a new label to start the next test case in the same recording. Credentials, cookies and sensitive body keys are redacted; includeSensitive keeps them and asks the user first.",
   parameters: z.object({
     url: z.string().optional().describe("Open this URL first (its load is recorded)"),
     label: z.string().optional().describe("Test-case name; while recording, starts the next segment"),
@@ -11324,7 +11299,7 @@ server.addTool({
       .optional(),
     includeBodies: z.boolean().optional().describe("Save text response bodies (default true)"),
     maxBodyBytes: z.number().optional().describe("Stored response body byte limit (default 262144, capped at 1048576); longer bodies are truncated"),
-    includeSensitive: z.boolean().optional().describe("Keep Authorization/Cookie headers, tokens and password fields unredacted (default false)"),
+    includeSensitive: z.boolean().optional().describe("Keep Authorization/Cookie headers, tokens and password fields unredacted (default false). Needs the user's approval"),
     redact: z
       .object({
         headers: z.array(z.string()).optional().describe("More header names to redact"),
@@ -11796,12 +11771,14 @@ server.addTool({
 // 25. Get cookies
 server.addTool({
   name: "get_cookies",
-  description: "Get all cookies for the current page URL or a specific URL.",
+  description:
+    "List the cookies of the current page or a URL: names, flags and expiry. Values are hidden; values:true asks the user to show them. Another site than the current one also asks.",
   parameters: z.object({
     url: z
       .string()
       .optional()
       .describe("URL to get cookies for (uses current page if omitted)"),
+    values: z.boolean().optional().describe("Include the values. Needs the user's approval"),
   }),
   execute: async (params) => {
     const result = await callExtensionTool("get_cookies", params);
@@ -12342,13 +12319,14 @@ server.addTool({
     id: z.string().describe("Workflow id or exact name"),
     format: z.enum(["playwright", "markdown", "json"]).optional().default("markdown"),
     save: z.boolean().optional().default(false),
-    path: z.string().optional().describe("Write to this file (.ts, .js, .md or .json; parent folder must exist)"),
+    path: z.string().optional().describe("Write to this file (.ts, .js, .md or .json; in the user's own folders, the project or AUTODOM_FILE_DIRS; the folder must exist)"),
+    overwrite: z.boolean().optional().describe("Replace an existing file at path"),
   }),
   execute: async (params) => {
     const result = await callExtensionTool("workflow_export", { id: params.id, format: params.format });
     if (result?.ok && (params.save || params.path)) {
       try {
-        result.file = await writeExport({ filename: result.filename, content: result.content, path: params.path });
+        result.file = await writeExport({ filename: result.filename, content: result.content, path: params.path, overwrite: params.overwrite === true });
       } catch (err) {
         result.fileError = err.message;
       }
@@ -12730,7 +12708,7 @@ async function _scheduleRunNow(id) {
     return {
       started: false,
       runNow: { held: true, confirmId: settled.confirmId, tier: settled.tier, message: settled.message },
-      hint: `The run is held for confirmation. Call confirm_action { confirmId: ${settled.confirmId} } to start it.`,
+      hint: `The run is held for confirmation. The user approves it in AutoDOM's side panel; confirm_action { confirmId: ${settled.confirmId} } waits for that and starts it.`,
     };
   }
   if (settled.skipped) {
@@ -12859,7 +12837,7 @@ server.addTool({
 // 43. Upload File
 server.addTool({
   name: "upload_file",
-  description: 'Set the files of an input[type="file"], chosen by @eN ref or CSS selector. Paths are absolute paths on the machine running the browser.',
+  description: 'Set the files of an input[type="file"], chosen by @eN ref or CSS selector. Paths are absolute, on the machine running the browser, in the user\'s own folders, the project or AUTODOM_FILE_DIRS; no hidden or key files. Each upload asks the user first.',
   parameters: z.object({
     ref: z.string().optional().describe('Snapshot ref, e.g. "@e12"'),
     selector: z.string().optional().describe("CSS selector of the file input"),

@@ -23,21 +23,21 @@ same-user access with a random token that only the mode-0600 lockfile exposes.
 
 ## Shape
 
-- `AUTH_TOKEN` = `AUTODOM_TOKEN` or 32 random bytes per process: `server/index.js:634-635`.
+- `AUTH_TOKEN` = `AUTODOM_TOKEN` or 32 random bytes per process: `server/index.js:637-638`.
 - Default origin `chrome-extension://kpjdffgogiajnkajnjneiboaincnaokf`
-  (`DEFAULT_CHROME_EXTENSION_ID`, `:646`); extra IDs/origins (incl. Firefox UUIDs) via
-  `AUTODOM_ALLOWED_EXTENSION_ORIGINS` / `..._IDS` / `--allowed-extension-origins`: `:669-681`.
-- Token from `?token=` or `Authorization: Bearer`: `tokenFromRequest`, `:710-720`;
-  constant-time compare `safeTokenEqual`, `:722-728`.
+  (`DEFAULT_CHROME_EXTENSION_ID`, `:649`); extra IDs/origins (incl. Firefox UUIDs) via
+  `AUTODOM_ALLOWED_EXTENSION_ORIGINS` / `..._IDS` / `--allowed-extension-origins`: `:672-684`.
+- Token from `?token=` or `Authorization: Bearer`: `tokenFromRequest`, `:713-723`;
+  constant-time compare `safeTokenEqual`, `:725-731`.
 - Enforced in `verifyClient` of `bindWebSocketServer`: origin OR token, else 401:
-  `server/index.js:2700-2717`. Max frame 32 MB (`:641`). The gate that passed is kept on the
-  socket as `socket._authBy` (`"origin"` or `"token"`, connection handler `:3288`; origin wins
+  `server/index.js:2578-2595`. Max frame 32 MB (`:644`). The gate that passed is kept on the
+  socket as `socket._authBy` (`"origin"` or `"token"`, connection handler `:3170`; origin wins
   when both are present); `BRIDGE_RETIRE` is honoured only for `"token"` sockets that are not
   linked browsers (see [bridge-roles](../bridge/bridge-roles.md)).
-- Token is written into the lockfile for peers: `server/index.js:1774`
+- Token is written into the lockfile for peers: `server/index.js:1652`
   (see [lockfile](../bridge/lockfile.md)).
 - Related but separate: the two optional HTTP ports (REST, `startHttpApiServer`,
-  `:13584`; MCP over HTTP, `:13779`) share one guard, `createHttpGuard` in
+  `:13562`; MCP over HTTP, `:13757`) share one guard, `createHttpGuard` in
   `server/http-guard.js`: loopback Host, then Origin (none, the extension, a loopback page), then
   `Authorization: Bearer <AUTODOM_HTTP_TOKEN>`. No token configured means 401 for every call; a
   token in the URL is not accepted. `/health` is open. Test `server/test/test-http-guard.cjs`.
@@ -49,7 +49,7 @@ same-user access with a random token that only the mode-0600 lockfile exposes.
 - **joins:** [lockfile](../bridge/lockfile.md) (token distribution);
   [bridge-roles](../bridge/bridge-roles.md) (proxies connect with the token).
 - **looks-like-but-is-not:** the approval-state HMAC for inline approvals
-  (`safeTokenEqual(mac, ...)`, `server/index.js:9235`), which signs a confirmId, not a client.
+  (`safeTokenEqual(mac, ...)`, `server/index.js:9178`), which signs a confirmId, not a client.
 
 ## If you change this
 
@@ -69,4 +69,4 @@ same-user access with a random token that only the mode-0600 lockfile exposes.
 
 ## See
 
-- Source: `server/index.js:2694`
+- Source: `server/index.js:2572`

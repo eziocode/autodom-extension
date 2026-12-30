@@ -48,6 +48,10 @@ try {
   if (typeof importScripts === "function" && !globalThis.AutoDOMActionGate) {
     importScripts("action-gate.js");
   }
+  // Actions an MCP client may run only after the user approved them in the side panel.
+  if (typeof importScripts === "function" && !globalThis.AutoDOMApprovals) {
+    importScripts("approvals.js");
+  }
   if (typeof importScripts === "function" && !globalThis.AutoDOMTabGroup) {
     importScripts("tab-isolation.js");
   }
@@ -1736,6 +1740,8 @@ async function executeAgentTool(toolName, params, ctx) {
   const inBatch = ctx?.batchDepth > 0;
   if (Gate) {
     try {
+      const ownPage = _ownPageBlock(toolName, params, _gateTab);
+      if (ownPage) return { ok: false, denied: true, ...ownPage };
       const gateOrigin = Gate.normalizeOrigin(_gateTab?.url || "");
       if (inBatch && ctx?.origin !== "agent") {
         const blocked = await _batchStepPolicyCheck(toolName, params, ctx, _gateTab);
@@ -2562,11 +2568,16 @@ const PLAN_APPROVAL_TIMEOUT_MS = 120000; // as long as an ActionGate prompt
 async function _requestPlanApproval(surface, planArgs, signal) {
   const requestId = `plan_${Date.now()}_${++_planApprovalIdCounter}`;
   return new Promise((resolve) => {
+    let timer = null;
     const refuse = (message) => {
       if (!_pendingPlanApprovals.delete(requestId)) return;
+      clearTimeout(timer);
       resolve({ approved: false, message });
     };
-    _pendingPlanApprovals.set(requestId, resolve);
+    _pendingPlanApprovals.set(requestId, (answer) => {
+      clearTimeout(timer);
+      resolve(answer);
+    });
     signal?.addEventListener("abort", () => refuse("The run was stopped before the plan was approved."), { once: true });
     _sendToPanel(surface, {
       type: "PLAN_APPROVAL_REQUEST",
@@ -2575,7 +2586,7 @@ async function _requestPlanApproval(surface, planArgs, signal) {
       approach: planArgs.approach || "",
       title: planArgs.title || "Agent Plan",
     }).catch(() => refuse("The plan was not approved: no chat panel could be reached to ask you."));
-    setTimeout(() => refuse("The plan was not approved: no answer within 2 minutes."), PLAN_APPROVAL_TIMEOUT_MS);
+    timer = setTimeout(() => refuse("The plan was not approved: no answer within 2 minutes."), PLAN_APPROVAL_TIMEOUT_MS);
   });
 }
 
@@ -4362,6 +4373,8 @@ async function _onWsConn_CLIENT_GONE(message) {
     const clientId = message?.clientId;
     if (!clientId) return;
     _clientPins.delete(clientId);
+    _siteGrants.delete(clientId);
+    void _approvals?.dropClient(clientId);
     _stepTrailRelease(clientId, "client_gone");
     await globalThis.AutoDOMTabGroup?.release(clientId, "client_gone");
 }
@@ -5200,6 +5213,8 @@ const _WS_CONN_MESSAGE_HANDLERS = Object.freeze({
   TOOL_CALL: _onWsConn_TOOL_CALL,
   TOOL_CANCEL: _onWsConn_TOOL_CANCEL,
   CLIENT_GONE: _onWsConn_CLIENT_GONE,
+  APPROVAL_REQUEST: _onWsConn_APPROVAL_REQUEST,
+  APPROVAL_DONE: (message) => _approvals?.remove(message),
   SERVER_INFO: _onWsConn_SERVER_INFO,
   BRIDGE_STATUS_RESPONSE: _onWsConn_BRIDGE_STATUS_RESPONSE,
   RESTART_STALE_RESULT: _onWsConn_RESTART_STALE_RESULT,
@@ -5491,7 +5506,7 @@ const _autodomInstanceIdLoaded = new Promise((resolve) => {
 });
 function _keepaliveMsg() {
   // features: what the bridge may rely on this extension to do.
-  const msg = { type: "KEEPALIVE", features: ["domains"] };
+  const msg = { type: "KEEPALIVE", features: ["domains", "approvals"] };
   if (_autodomInstanceId) msg.instanceId = _autodomInstanceId;
   msg.browser = { name: _browserName(), hasWindow: _hasNormalWindow };
   return JSON.stringify(msg);
@@ -5548,6 +5563,61 @@ function stopKeepAlive() {
     keepAliveInterval = null;
   }
   _lastPongTime = 0;
+}
+
+// ─── Actions waiting for the user's approval (approvals.js) ──
+const APPROVAL_NOTE_ID = "autodom.approval";
+const _approvals = globalThis.AutoDOMApprovals?.make({
+  storage: chrome.storage?.session,
+  extensionId: chrome.runtime.id,
+  panelUrl: chrome.runtime.getURL?.("sidepanel/index.html"),
+  send(frame) {
+    if (!isConnected || !ws || ws.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify(frame));
+    return true;
+  },
+  changed(list, added) {
+    void _drawBadge(list.length);
+    if (added) {
+      chrome.notifications?.create?.(APPROVAL_NOTE_ID, {
+        type: "basic",
+        iconUrl: chrome.runtime.getURL("icons/icon128.png"),
+        title: "AutoDOM needs your approval",
+        message: `${added.client || "An AI tool"} wants to run ${added.via || added.tool}${added.domain ? ` on ${added.domain}` : ""}. Click the AutoDOM icon in the toolbar to answer.`,
+      });
+    } else if (!list.length) {
+      chrome.notifications?.clear?.(APPROVAL_NOTE_ID);
+    }
+  },
+});
+chrome.notifications?.onClicked?.addListener((id) => {
+  if (id !== APPROVAL_NOTE_ID) return;
+  // Needs a user gesture; where a notification click is not one, the icon works.
+  chrome.windows.getLastFocused((win) => void chrome.sidePanel?.open?.({ windowId: win?.id })?.catch?.(() => {}));
+});
+
+// The toolbar badge: how many actions wait for the user, else a dot for an update.
+async function _drawBadge(waiting) {
+  if (!chrome.action?.setBadgeText) return;
+  const count = waiting ?? (await _approvals?.count()) ?? 0;
+  let text = count ? String(count) : "";
+  if (!count) {
+    const got = await chrome.storage.local.get([UPDATE_STORAGE_KEYS.pending, UPDATE_STORAGE_KEYS.available]).catch(() => null);
+    if (got?.[UPDATE_STORAGE_KEYS.pending] || got?.[UPDATE_STORAGE_KEYS.available]) text = "•";
+  }
+  chrome.action.setBadgeText({ text });
+  if (text) chrome.action.setBadgeBackgroundColor?.({ color: "#f97316" }); // --accent in popup.css
+}
+
+// The server names the site when the call names a URL; otherwise it is the page
+// this client works on, which only we know.
+async function _onWsConn_APPROVAL_REQUEST(message) {
+  let domain = message.domain;
+  if (!domain) {
+    const ctx = _makeCallContext({ origin: "bridge", clientId: message.clientId });
+    domain = _hostOf((await getActiveTab(ctx).catch(() => null))?.url);
+  }
+  await _approvals?.add({ ...message, domain });
 }
 
 // ─── Message Handler from Popup ──────────────────────────────
@@ -5863,6 +5933,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       (err) => sendResponse({ ok: false, error: err?.message || String(err) }),
     );
     return true; // Keep port open for the async sendResponse
+  }
+
+  // ── Approvals: approvals.js answers the side panel only ─────
+  if (message.type === "APPROVALS_LIST" || message.type === "APPROVAL_DECIDE") {
+    if (!_approvals) return false;
+    (message.type === "APPROVALS_LIST" ? _approvals.list(sender) : _approvals.decide(message, sender)).then(sendResponse, (err) =>
+      sendResponse({ ok: false, error: String(err?.message || err) }),
+    );
+    return true;
   }
 
   // ── ActionGate messages ─────────────────────────────────────
@@ -11456,10 +11535,12 @@ async function toolGetCookies(params, ctx) {
   const tab = await getActiveTab(ctx);
   const url = params?.url || tab.url;
   const cookies = await chrome.cookies.getAll({ url });
+  const show = params?.values === true; // approved before we got here (_standingAsk)
   return {
+    ...(show || !cookies.length ? {} : { note: "Values are hidden. get_cookies {values:true} asks the user to show them." }),
     cookies: cookies.map((c) => ({
       name: c.name,
-      value: c.value,
+      value: show ? c.value : `[hidden, ${c.value.length} characters]`,
       domain: c.domain,
       path: c.path,
       secure: c.secure,
@@ -11985,6 +12066,18 @@ function _extractLinksFromHtml(html, url) {
   return [...new Set(links)];
 }
 
+// A fetch follows redirects. When it ends on a blocked site nothing of it is returned.
+async function _fetchLandingBlock(url, finalUrl, ctx) {
+  const Gate = globalThis.AutoDOMActionGate;
+  if (!Gate || _hostOf(finalUrl) === _hostOf(url)) return null;
+  const tool = "fetch_page_source";
+  const limited = ctx?.domainLimits && Gate.domainLimits.checkCall(ctx.domainLimits, { tool, params: { url: finalUrl }, tier: "read" });
+  const pattern = await Gate.policyBlockFor(finalUrl);
+  if (!limited && !pattern) return null;
+  const why = pattern ? `administrator policy (${pattern})` : limited.error;
+  return { ok: false, blocked: true, error: `The request was redirected to ${_hostOf(finalUrl)}, which is blocked: ${why}` };
+}
+
 // Fetch the raw response of any URL directly via HTTP without navigating a tab.
 // Useful as a fallback when artifact/report pages, including .gz payloads,
 // do not render cleanly through tab-based DOM tools.
@@ -12030,6 +12123,11 @@ async function toolFetchPageSource(params, ctx) {
       signal: ac ? ac.signal : undefined,
     });
     const finalUrl = response.url || url;
+    const landed = await _fetchLandingBlock(url, finalUrl, ctx);
+    if (landed) {
+      ac?.abort();
+      return landed;
+    }
     const responseHeaders = {};
     response.headers.forEach((value, key) => {
       responseHeaders[key] = value;
@@ -13582,11 +13680,13 @@ async function _bridgePolicyCheck(tool, params, ctx) {
   }
   if (!Gate?.matchApprovalRule) return null;
   const rules = await Gate.getApprovalRules();
-  if (!rules.length) return null;
-  const target = Gate.navigationTarget?.(tool, params) || tab?.url;
+  const target = Gate.callUrl(tool, params) || Gate.navigationTarget?.(tool, params) || tab?.url;
   const host = _hostOf(target);
-  const rule = Gate.matchApprovalRule(rules, { host, tier, tool });
-  if (!rule || rule.policy === "allow") return null;
+  const rule = rules.length ? Gate.matchApprovalRule(rules, { host, tier, tool }) : null;
+  if (!rule || rule.policy === "allow") {
+    // A rule that names the tool is the user's standing yes.
+    return rule?.tools?.includes(tool) ? null : _standingAsk(tool, params, ctx, tab, tier);
+  }
   if (rule.policy === "deny") {
     return {
       error: `Blocked by your approval rule (${rule.policy} ${rule.tier} on ${rule.match}): ${tool} on ${host || "this page"}.`,
@@ -13605,6 +13705,29 @@ async function _bridgePolicyCheck(tool, params, ctx) {
     message: `Your approval rule asks before ${tier} actions on ${rule.match} (${tool} on ${host || "this page"}).`,
   };
 }
+
+// Calls that ask even without a rule. `standalone`: the approval of a batch does
+// not cover them. An approved one is remembered under `grant` until the session ends.
+const _siteGrants = new Map(); // clientId -> Set of siteDataNeed keys
+
+function _standingAsk(tool, params, ctx, tab, tier) {
+  if (tool === "upload_file") {
+    const files = globalThis.AutoDOMActionGate.uploadFiles(params);
+    const host = _hostOf(tab?.url);
+    // Never remembered: each upload is another file leaving this machine.
+    return { approvalRequired: true, standalone: true, tool, tier, domain: host, message: `This gives ${host || "the page"} ${files.length === 1 ? "a file" : `${files.length} files`} from your computer: ${files.join(", ")}.` };
+  }
+  const need = globalThis.AutoDOMActionGate.siteDataNeed(tool, params, tab?.url);
+  if (!need || _siteGrants.get(ctx?.clientId ?? null)?.has(need.key)) return null;
+  return { approvalRequired: true, standalone: true, grant: need.key, tool, tier, domain: need.host, message: need.why, hint: need.hint };
+}
+
+function _rememberGrant(ctx, key) {
+  const client = ctx?.clientId ?? null;
+  if (!_siteGrants.has(client)) _siteGrants.set(client, new Set());
+  _siteGrants.get(client).add(key);
+}
+globalThis.AutoDOMTabGroup?.onRelease?.((clientId) => _siteGrants.delete(clientId));
 
 // The MCP server's domain limits for this call, judged on the page the tab shows
 // now. The server's tier decides what is a read; a batch step has only its name.
@@ -13650,12 +13773,25 @@ async function _checkUndoTarget(tabId, callCtx, { ownedOnly = false } = {}) {
   return r.error || "blocked by policy";
 }
 
+// AutoDOM's own pages (settings, side panel) hold its settings and the user's
+// approvals. No caller may open one in a tab or act in it.
+function _ownPageBlock(tool, params, tab) {
+  const own = chrome.runtime.getURL?.("");
+  const target = globalThis.AutoDOMActionGate?.domainLimits?.limitTarget(tool, params);
+  if (typeof own !== "string" || !own || !target) return null;
+  const url = target.kind === "url" ? target.url : target.kind === "tab" ? tab?.url : "";
+  if (!String(url || "").trim().toLowerCase().replace(/^view-source:/, "").startsWith(own.toLowerCase())) return null;
+  return { error: `${tool} is not allowed on AutoDOM's own pages. Navigate to a website first.`, blocked: true };
+}
+
 // Administrator blockedUrlPatterns (chrome.storage.managed) for the page
 // and, for navigating tools, the destination. Applies to every caller.
 async function _adminPolicyBlock(tool, params, tab) {
   const Gate = globalThis.AutoDOMActionGate;
+  const ownPage = _ownPageBlock(tool, params, tab);
+  if (ownPage) return ownPage;
   if (!Gate?.policyBlockFor) return null;
-  const pattern = await Gate.policyBlockFor(tab?.url, Gate.navigationTarget(tool, params));
+  const pattern = await Gate.policyBlockFor(tab?.url, Gate.navigationTarget(tool, params), Gate.callUrl(tool, params));
   if (!pattern) return null;
   return {
     error: `Blocked by administrator policy (${pattern}): ${tool} is not allowed on this site.`,
@@ -13678,7 +13814,7 @@ async function _batchStepPolicyCheck(tool, params, ctx, tab) {
     const Gate = globalThis.AutoDOMActionGate;
     const stepOrigin = Gate?.normalizeOrigin(tab?.url || "");
     const crossing = Gate?.transitionOf(tab?.url || "", Gate.navigationTarget(tool, params));
-    const confirmed = ctx?.batchConfirmed || ctx?.origin === "confirm";
+    const confirmed = !blocked.standalone && (ctx?.batchConfirmed || ctx?.origin === "confirm");
     if (confirmed && !crossing && stepOrigin && stepOrigin === ctx.batchOrigin) return null;
     return {
       error: `${blocked.message} Call ${tool} on its own (not inside batch_actions) so it can be confirmed.`,
@@ -13694,6 +13830,7 @@ async function handleToolCallWithRecording(tool, params, id, meta = {}, ctx) {
   if (meta.bridge) {
     const blocked = await _bridgePolicyCheck(tool, params, ctx);
     if (blocked && !(blocked.approvalRequired && meta.confirmed)) return blocked;
+    if (blocked?.grant) _rememberGrant(ctx, blocked.grant);
     if (ctx && meta.confirmed) ctx.batchConfirmed = true;
   }
   // Record the tool call (filter sensitive params). recordAction is a
@@ -14157,9 +14294,7 @@ chrome.runtime.onInstalled.addListener((details) => {
         },
         `onInstalled:${details?.reason || "unknown"}`,
       );
-      if (chrome.action && chrome.action.setBadgeText) {
-        chrome.action.setBadgeText({ text: "" });
-      }
+      void _drawBadge();
       if (chrome.action && chrome.action.setTitle) {
         const actionTitle =
           chrome.runtime.getManifest()?.action?.default_title || "AutoDOM";
@@ -14790,12 +14925,7 @@ async function _setAvailableUpdate(details, runtimeStatus, source) {
       },
       source,
     );
-    if (chrome.action && chrome.action.setBadgeText) {
-      chrome.action.setBadgeText({ text: "•" });
-    }
-    if (chrome.action && chrome.action.setBadgeBackgroundColor) {
-      chrome.action.setBadgeBackgroundColor({ color: "#f97316" });
-    }
+    void _drawBadge();
     if (chrome.action && chrome.action.setTitle) {
       chrome.action.setTitle({
         title:
@@ -14845,13 +14975,7 @@ async function _setPendingUpdate(version, source) {
         resolve();
       }
     });
-    if (chrome.action && chrome.action.setBadgeText) {
-      chrome.action.setBadgeText({ text: "•" });
-    }
-    if (chrome.action && chrome.action.setBadgeBackgroundColor) {
-      // Match the accent (--accent: #f97316 in popup.css).
-      chrome.action.setBadgeBackgroundColor({ color: "#f97316" });
-    }
+    void _drawBadge();
     if (chrome.action && chrome.action.setTitle) {
       chrome.action.setTitle({
         title: version && version !== "?"
@@ -14947,9 +15071,7 @@ async function _runExtensionUpdateCheckNow(opts = {}) {
         },
         source,
       );
-      if (chrome.action && chrome.action.setBadgeText) {
-        chrome.action.setBadgeText({ text: "" });
-      }
+      void _drawBadge();
       if (chrome.action && chrome.action.setTitle) {
         const actionTitle =
           chrome.runtime.getManifest()?.action?.default_title || "AutoDOM";
@@ -16584,8 +16706,10 @@ async function toolEmulate(params, ctx) {
 async function toolUploadFile(params, ctx) {
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
-  const files = Array.isArray(params?.files) && params.files.length ? params.files.map(String) : params?.filePath ? [String(params.filePath)] : [];
+  const files = globalThis.AutoDOMActionGate.uploadFiles(params);
   if (!files.length) return { error: "Pass files (absolute paths) or filePath" };
+  const refused = globalThis.AutoDOMActionGate?.uploadRefusal(params);
+  if (refused) return { error: refused, blocked: true };
   const target = String(params?.ref || params?.uid || params?.selector || "");
   if (!target) return { error: "Pass ref, selector or uid of the file input" };
   const ref = /^@?(e\d+)$/.exec(target)?.[1];

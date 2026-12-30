@@ -69,5 +69,5 @@ test("workflow steps are checked one by one, navigation by its target", async ()
 test("the browser tells the bridge it can check pages", async () => {
   const sw = await on("https://ok.test/");
   const msg = JSON.parse(await sw.run("_keepaliveMsg()"));
-  assert.deepEqual(msg.features, ["domains"]);
+  assert.ok(msg.features.includes("domains"));
 });

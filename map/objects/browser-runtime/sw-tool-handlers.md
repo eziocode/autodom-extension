@@ -24,22 +24,22 @@ in its manifest instead (`extension/background/service-worker.js:10-12`).
 ## Shape
 
 - Module load order (flags first, `media-tools` before `agent-tools`):
-  `extension/background/service-worker.js:13-68`.
-- `TOOL_HANDLERS = new Map([...])`, 105 literal entries: `:7020-7169`. Added later:
-  media handlers (`:7185`, `:7191`), workflow engine handlers (`:7237`), scheduler handlers
-  (`:7438`).
-- Bridge calls enter at `_onWsConn_TOOL_CALL` (`:4672`) and reach `handleToolCall` (`:7541`);
+  `extension/background/service-worker.js:13-72`.
+- `TOOL_HANDLERS = new Map([...])`, 105 literal entries: `:7099-7248`. Added later:
+  media handlers (`:7264`, `:7270`), workflow engine handlers (`:7316`), scheduler handlers
+  (`:7517`).
+- Bridge calls enter at `_onWsConn_TOOL_CALL` (`:4698`) and reach `handleToolCall` (`:7633`);
   full hop list in [tool-call](../../processes/tool-call.md). `handleToolCall` applies a
-  per-domain rate limit (off by default, `rateLimitConfig` `:3597`), then looks up the handler;
-  a missing one returns `Unknown tool` (`:7617-7618`).
-- Chat-agent entry: `executeAgentTool` (`:1690`) — rate limit, takeover, ActionGate, then handler.
+  per-domain rate limit (off by default, `rateLimitConfig` `:3608`), then looks up the handler;
+  a missing one returns `Unknown tool` (`:7696-7697`).
+- Chat-agent entry: `executeAgentTool` (`:1707`) — rate limit, takeover, ActionGate, then handler.
 - Page work: `executeInTab(tabId, func, args, world)` via `chrome.scripting.executeScript`
-  (`:8639`); target tab `getActiveTab(ctx)` (`:8315`).
-- Observed actions (`OBSERVED_TOOLS` `:7765`) report `page_changes` through `_observeAction`
-  (`:8174`). For click, type_text, press_key, select_option and fill_form the page observer is
-  armed inside the action's own injection (`_wfAct` `:8230`, page entry `_pageWfObserveAct`
+  (`:8718`); target tab `getActiveTab(ctx)` (`:8407`).
+- Observed actions (`OBSERVED_TOOLS` `:7844`) report `page_changes` through `_observeAction`
+  (`:8253`). For click, type_text, press_key, select_option and fill_form the page observer is
+  armed inside the action's own injection (`_wfAct` `:8309`, page entry `_pageWfObserveAct`
   `extension/background/workflow-engine.js:1370`); other tools arm with a call of their own.
-  `_settleAndCollect` (`extension/background/service-worker.js:8264`) probes and collects in one
+  `_settleAndCollect` (`extension/background/service-worker.js:8343`) probes and collects in one
   injection once the DOM is quiet. The 50 ms quiet window (`OBSERVE_QUIET_MS`) is the floor of
   every observed action: `docs/action-bench.json`, `scripts/action-bench.mjs`.
 - A selector or text target that is not on the page yet is retried on the worker's clock for
@@ -55,7 +55,7 @@ in its manifest instead (`extension/background/service-worker.js:10-12`).
 - The policy check hands the tab it read to the rate limit (`ctx._preTab`, `:13579`), and a
   page loaded in AutoDOM's own tab group gets the page library at once (`tabs.onUpdated`
   listener above `_contextHighlights`). Time spent settling and waiting on the step barrier is
-  counted in `_swCostTotals` (`:4369`) and shown by `autodom_diagnostics`.
+  counted in `_swCostTotals` (`:4409`) and shown by `autodom_diagnostics`.
 
 ## Connected to
 
@@ -83,4 +83,4 @@ in its manifest instead (`extension/background/service-worker.js:10-12`).
 
 ## See
 
-- Source: `extension/background/service-worker.js:7033`
+- Source: `extension/background/service-worker.js:7112`

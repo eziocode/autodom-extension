@@ -1,7 +1,7 @@
 // AUTODOM_ALLOWED_DOMAINS / AUTODOM_BLOCKED_DOMAINS through the real server, in both
 // ways it runs: owning the port itself, and as a worker behind a broker (the default).
 //
-//   1. A blocked target never reaches the browser.
+//   1. A blocked target never reaches the browser, cookie reads and raw fetches included.
 //   2. Every other call carries the limits and its tier, so the extension can check
 //      the page in the tab.
 //   3. Behind a broker the worker's own limits apply, not those of whoever started
@@ -27,6 +27,8 @@ async function owner() {
       ["navigate", { url: "HTTPS://a.evil.test" }],
       ["use_tool", { name: "open_new_tab", args: { url: "https://blocked.test/" } }],
       ["use_tool", { name: "set_cookie", args: { name: "a", value: "b", url: "https://blocked.test/" } }],
+      ["use_tool", { name: "get_cookies", args: { url: "https://blocked.test/" } }],
+      ["use_tool", { name: "fetch_page_source", args: { url: "https://blocked.test/x" } }],
     ]) {
       const before = h.frames.length;
       const r = await h.call(tool, args);

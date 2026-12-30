@@ -4,6 +4,8 @@ import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { TOOL_TIERS } from "../server/tool-tiers.js";
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 async function source(path) {
@@ -42,7 +44,6 @@ test("public MCP registration is unique and structurally complete", async () => 
   assert.equal(new Set(inventory).size, inventory.length);
   assert.equal(inventory.length, 157, "review public inventory when adding/removing tools");
   assert.equal(compat.length, 23, "browser_* aliases are hidden from tools/list; keep mcp-handshake's listed count in sync");
-  assert.match(server, /function getToolTier\(toolName, params = \{\}\)/);
 
   for (const name of direct) {
     const registration = new RegExp(
@@ -55,15 +56,9 @@ test("public MCP registration is unique and structurally complete", async () => 
 
 test("every registered tool has an explicit safety tier", async () => {
   const server = await source("server/index.js");
-  const start = server.indexOf("const TOOL_TIERS = new Map([");
-  const end = server.indexOf("]);", start);
-  assert.notEqual(start, -1);
-  const tiered = new Set(
-    [...server.slice(start, end).matchAll(/\["([a-z0-9_]+)",\s*"(read|write|destructive)"\]/g)].map((m) => m[1]),
-  );
   // An unlisted tool falls back to "write": a read-only tool is then held
   // by write guardrails, and it is missing from get_tool_tiers.
-  const untiered = namesFromAddToolCalls(server).filter((name) => !tiered.has(name));
+  const untiered = namesFromAddToolCalls(server).filter((name) => !TOOL_TIERS.has(name));
   assert.deepEqual(untiered, []);
 });
 

@@ -58,7 +58,8 @@ test("classify maps known tools to the right tier", () => {
   assert.equal(Gate.classify("extract_text"), "safe-read");
   assert.equal(Gate.classify("click"), "mutating");
   assert.equal(Gate.classify("type_text"), "mutating");
-  assert.equal(Gate.classify("fill_form"), "mutating");
+  // It can submit: the same tier as on the server (tool-tiers.test.mjs).
+  assert.equal(Gate.classify("fill_form"), "destructive");
   assert.equal(Gate.classify("navigate"), "destructive");
   assert.equal(Gate.classify("evaluate_script"), "destructive");
   assert.equal(Gate.classify("set_cookie"), "destructive");
