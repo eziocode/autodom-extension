@@ -100,10 +100,23 @@ test("a request open for longer than the limit counts as one that never ends", a
 test("a short timeout: a long poll that has just begun does not hold it up to the end", async () => {
   const { begin, idle } = await load();
   begin("/poll");
-  const { result, ms } = await idle({ timeout: 800 });
+  const { result, ms } = await idle({ timeout: 3000 });
   assert.equal(result.success, true, JSON.stringify(result));
-  assert.ok(ms >= 590 && ms < 800, `it took ${ms} ms`);
-  assert.match(result.note, /GET https:\/\/crm\.test\/poll .*no answer for longer than 0\.6 s/s);
+  assert.ok(ms >= 2240 && ms < 3000, `it took ${ms} ms`);
+  assert.match(result.note, /GET https:\/\/crm\.test\/poll .*no answer for longer than 2\.3 s/s);
+});
+
+test("a very short timeout: a GET counts as a long poll only after 2 s", async () => {
+  const { begin, idle } = await load();
+  begin("/list");
+  const early = (await idle({ timeout: 1000 })).result;
+  assert.equal(early.success, false, JSON.stringify(early));
+  assert.match(early.error, /within 1000ms: 1 request still running: GET https:\/\/crm\.test\/list/);
+  // Now it is that old.
+  const { result, ms } = await idle({ timeout: 1500 });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.ok(ms >= 900 && ms < 1500, `it took ${ms} ms`);
+  assert.match(result.note, /no answer for longer than 2 s/);
 });
 
 test("a short timeout: what does not look like a long poll is still waited for", async () => {

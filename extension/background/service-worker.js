@@ -13731,6 +13731,7 @@ async function toolOpenNewTab(params, ctx) {
 
 // 37. Wait for network idle
 const ENDLESS_AFTER_MS = 5000; // or half the time the caller allows, if that is more
+const POLL_AFTER_MS = 2000;
 const _requestText = ({ url, method, ms }) => `${method} ${url.split(/[?#]/)[0].slice(0, 120)} (${(ms / 1000).toFixed(1)} s)`;
 const _requestList = (list) => list.slice(0, 5).map(_requestText).join(", ") + (list.length > 5 ? ` and ${list.length - 5} more` : "");
 const _requestCount = (list) => `${list.length} request${list.length === 1 ? "" : "s"}`;
@@ -13742,8 +13743,9 @@ async function toolWaitForNetworkIdle(params, ctx) {
   const timeout = params?.timeout || 10000;
   const idleTime = params?.idleTime || 500;
   const endlessAfterMs = Math.max(ENDLESS_AFTER_MS, timeout / 2);
-  // With less time a long poll would always use it up, so it is given most of it.
-  const unansweredAfterMs = Math.min(endlessAfterMs, timeout * 0.75);
+  // With less time a long poll would always use it up, so it is given most of it. But a GET
+  // that is only slow must not pass for one: in a very short wait it is still running.
+  const unansweredAfterMs = Math.min(endlessAfterMs, Math.max(POLL_AFTER_MS, timeout * 0.75));
   const seconds = (ms) => `${Number((ms / 1000).toFixed(1))} s`;
   const start = Date.now();
   const left = () => timeout - (Date.now() - start);

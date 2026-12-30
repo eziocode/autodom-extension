@@ -60,7 +60,7 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   (`onTabTaken`) or is first used, because a page tells only about finished ones; it stops when the tab is
   closed or given back. Event streams, video and audio, WebSockets, and requests open for longer than 5 s
   (or half the `timeout`, if more) count as connections that never end: not waited for, and named in
-  `note`. With a short `timeout` also a GET by script with no answer for 3/4 of it, as in long polling.
+  `note`. With a short `timeout` also a GET by script with no answer for 3/4 of it (at least 2 s), as in long polling.
   At most 20 tabs are watched, never fewer than are waited for; a tab nobody watches is not called idle. Not seen: requests of a page's service worker, and those that began before the watch.
 - Native dialogs: `_armDialogWatch` enables Page events on AutoDOM's own tabs (`dialogWatch`) before
   an observed action and before `navigate`; a dialog then ends the action (`interrupted: "dialog"`)
