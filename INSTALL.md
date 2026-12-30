@@ -414,6 +414,8 @@ not update it.
 - **You can take away AutoDOM's access to websites**, in `about:addons` or from its icon. Page tools
   then answer that it is missing, and the sidebar shows **Allow access to websites**. Nothing has to be
   restarted after you allow it.
+- **A tab recording has no sound** and takes about 10 pictures a second. It needs no permission, and
+  goes on while the tab is in the background.
 - Some tools and options do not exist in Firefox. They return
   `<tool or option> is not possible in Firefox: <reason>`.
 

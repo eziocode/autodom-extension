@@ -6291,6 +6291,8 @@
   }
 
   function _handleHelpCommand() {
+    // The manifest says them: Firefox has its own.
+    const shortcut = (name) => chrome.runtime.getManifest().commands[name].suggested_key.default.replace(/^Ctrl/, "Cmd/Ctrl");
     // Help is always available regardless of connection status
     const helpText =
       "\u{1F4D6} AutoDOM AI Chat Commands\n\n" +
@@ -6324,8 +6326,8 @@
       "  /rules \u2014 Approval rules for IDE agents (add deny|ask|allow <site> [write|destructive|any] [tool,tool], rm <n>, clear)\n" +
       "  /extract \u2014 Extract page text\n\n" +
       "Shortcuts:\n" +
-      "  Cmd/Ctrl+Shift+K \u2014 Toggle sidebar\n" +
-      "  Cmd/Ctrl+Shift+L \u2014 Go to the prompt";
+      `  ${shortcut("toggle-chat-panel")} \u2014 Toggle sidebar\n` +
+      `  ${shortcut("toggle-inline-ai")} \u2014 Go to the prompt`;
     addMessage("assistant", helpText);
     _pushHistory({ role: "assistant", content: helpText });
   }

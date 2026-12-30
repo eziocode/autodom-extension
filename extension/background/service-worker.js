@@ -5781,9 +5781,10 @@ chrome.notifications?.onClicked?.addListener((id) => {
   if (id !== APPROVAL_NOTE_ID) return;
   // Needs a user gesture. Where a notification click is not one (Firefox), the user is told
   // what is, with the window that has the icon in front.
-  chrome.windows.getLastFocused((win) => void AutoDOMBrowser.panel.open(win?.id).catch((err) => {
+  chrome.windows.getLastFocused((win) => void AutoDOMBrowser.panel.open(win?.id).catch(async (err) => {
     _debugWarn("[AutoDOM] The notification could not open the panel:", err?.message || err);
     if (win?.id != null) chrome.windows.update(win.id, { focused: true }).catch(() => {});
+    if (!(await _approvals?.count())) return; // answered meanwhile
     _noteApproval("AutoDOM's side panel did not open from here. Click the AutoDOM icon in the toolbar to answer.");
   }));
 });

@@ -2907,8 +2907,10 @@ function imageSize({ data }) {
           await eventually(() => t.driver.sidebar.eval("document.activeElement?.id"), (id) => id === "__autodom_chat_input", "the cursor is not in the prompt");
           // Firefox leaves the keyboard with the page: no add-on can move it into a sidebar.
           await t.driver.sidebar.click(`document.getElementById("__autodom_chat_input")`);
-          await t.driver.pressKeys("h");
-          await eventually(prompt, (value) => value === "h", "what the user types does not reach the prompt");
+          for (const key of "/help") await t.driver.pressKeys(key);
+          await eventually(prompt, (value) => value === "/help", "what the user types does not reach the prompt");
+          await t.driver.pressKeys("Enter");
+          await eventually(() => t.driver.sidebar.eval("document.body.textContent"), (text) => text.includes("Alt+Shift+K — Toggle sidebar") && !text.includes("Ctrl+Shift+K"), "/help names other shortcuts");
         }
         await t.driver.sidebar.click(inQuestion("Reject"));
         match((await t.call("confirm_action", refused)).json.message, /The user rejected click; it did not run/);
@@ -2926,6 +2928,25 @@ function imageSize({ data }) {
       },
     });
   }
+  approval("confirm_action", "a click on the notification says how to open the sidebar, which Firefox refuses it", {
+    browsers: ["firefox"],
+    alone: true,
+    run: async (t) => {
+      const wanted = await held(t, t.page(t.key));
+      const note = (accept, what) => eventually(() => t.driver.notifications(), (now) => accept.test(now["autodom.approval"] ?? ""), what);
+      await note(/wants to run click on localhost\. Click the AutoDOM icon in the toolbar to answer/, "no notification");
+      await t.driver.notifications("autodom.approval");
+      await note(/did not open from here\. Click the AutoDOM icon in the toolbar to answer/, "the refusal was not told");
+      equal(await t.driver.sidebar.isOpen(), false);
+      await t.driver.clickBrowser(TOOLBAR_ICON);
+      await eventually(t.driver.sidebar.isOpen, Boolean, "the icon did not open the sidebar");
+      await t.driver.sidebar.click(inQuestion("Approve"));
+      const reply = await t.call("confirm_action", wanted);
+      equal((await t.driver.notifications())["autodom.approval"], undefined);
+      return reply;
+    },
+    check: (_, page) => sawEvent(page, "click:go"),
+  });
   approval("approval_rules", "shows the user's rule", { check: (r) => match(r.text, /localhost/) });
   // The panel's side of it, which no agent may call.
   const asPanel = (tool, params) => async (t) => {

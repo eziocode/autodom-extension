@@ -346,6 +346,13 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
           await new Promise((r) => win.setTimeout(r, 50));
         }
         throw new Error("Firefox did not ask the user");`),
+    // The add-on's notifications, by ID, and a click on one, as Firefox reports it from the system.
+    notifications: (clicked) =>
+      privileged(`const { ExtensionParent } = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
+        const extension = ExtensionParent.GlobalManager.getExtension(${JSON.stringify(addonId)});
+        const { notificationsMap } = await ExtensionParent.apiManager.asyncGetAPI("notifications", extension);
+        ${clicked ? `notificationsMap.emit("clicked", ${JSON.stringify(clicked)});` : ""}
+        return Object.fromEntries([...notificationsMap].map(([id, note]) => [id, note.options.message]));`),
     // What the switch "Access your data for all websites" in about:addons does.
     revokeSiteAccess: () =>
       privileged(`const { ExtensionPermissions } = ChromeUtils.importESModule("resource://gre/modules/ExtensionPermissions.sys.mjs");
