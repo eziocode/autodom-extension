@@ -15,6 +15,7 @@
 // so this test leaves it out.
 //
 // Usage:  node server/test/test-server-flush.cjs
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
 const fs = require("fs");
 const os = require("os");

@@ -22,6 +22,7 @@
 //
 // Port 19925 only, with a throwaway HOME, AUTODOM_HOME and TMPDIR (the lock
 // file lives in TMPDIR), so the developer's own bridge is never touched.
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
 const fs = require("fs");
 const os = require("os");

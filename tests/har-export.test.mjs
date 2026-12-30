@@ -1,5 +1,6 @@
 // har_stop's file writer: one file or one per test-case segment, the curl
 // script, and the path rules.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, statSync, writeFileSync, existsSync } from "node:fs";

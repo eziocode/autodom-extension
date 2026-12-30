@@ -11,6 +11,7 @@
 // Compare two builds by running once per --extension dir (e.g. a worktree of
 // main) and reading the two tables; --write stores the run in
 // docs/action-bench.json under its label.
+import "../tests/helpers/isolate.cjs"; // first: own home, temp and data folders
 import { createServer } from "node:http";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
