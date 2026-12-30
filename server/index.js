@@ -62,6 +62,7 @@ import { promises as fs, readFileSync, rmSync, createWriteStream, mkdtempSync, m
 import { createHttpGuard, readJsonBody, sendJson } from "./http-guard.js";
 import { redactToolCall } from "./redact.js";
 import { checkCall as checkDomainLimits, limitTarget, limitsActive, limitsFromText, normalizeLimits } from "./domain-policy.js";
+import { TOOL_TIERS, getToolTier } from "./tool-tiers.js";
 import { homedir, tmpdir, cpus as osCpus, loadavg as osLoadavg } from "os";
 import { join, isAbsolute, resolve as resolvePath } from "path";
 import { promisify } from "util";
@@ -1221,210 +1222,6 @@ let mcpHttpHandler = null;
 // via the `get_pending_chat_requests` / `respond_to_chat` tools.
 let pendingChatRequests = new Map(); // id → { text, context, socket, timestamp }
 let chatRequestIdCounter = 0;
-
-// ─── Tool Safety Tiers ───────────────────────────────────────
-// Classifies every tool as 'read' (safe, no side effects),
-// 'write' (modifies page state), or 'destructive' (irreversible actions
-// like form submission, purchases, navigation away from page).
-// Used by guardrails: confirm-before-execute, dry-run, and domain budgets.
-const TOOL_TIERS = new Map([
-  // Read-only / inspection tools
-  ["get_dom_state", "read"],
-  ["get_page_info", "read"],
-  ["get_tool_tiers", "read"],
-  ["deep_query", "read"],
-  ["list_iframes", "read"],
-  ["list_shadow_roots", "read"],
-  ["list_popups", "read"],
-  ["code_api", "read"],
-  ["script_list", "read"],
-  ["script_get", "read"],
-  ["take_screenshot", "read"],
-  ["take_snapshot", "read"],
-  ["media_list", "read"],
-  ["media_get_captions", "read"],
-  ["media_capture_frame", "read"],
-  ["media_sample_frames", "read"],
-  ["media_verify_playback", "read"],
-  ["media_read_chunk", "read"],
-  ["image_list", "read"],
-  ["image_get_data", "read"],
-  ["media_control", "write"],
-  ["query_elements", "read"],
-  ["extract_text", "read"],
-  ["extract_data", "read"],
-  ["get_html", "read"],
-  ["check_element_state", "read"],
-  ["get_cookies", "read"],
-  ["get_storage", "read"],
-  ["fetch_page_source", "read"],
-  ["browser_fetch_raw", "read"],
-  ["verify_artifact_counts", "read"],
-  ["get_network_requests", "read"],
-  ["get_console_logs", "read"],
-  // har_start can open a URL; status/stop only read what was captured.
-  ["har_start", "write"],
-  ["har_status", "read"],
-  ["har_stop", "read"],
-  ["har_entries", "read"],
-  ["wait_for_request", "read"],
-  ["list_tabs", "read"],
-  ["list_downloads", "read"],
-  ["wait_for_download", "read"],
-  ["pin_tab", "read"],
-  ["unpin_tab", "read"],
-  ["get_pinned_tab", "read"],
-  ["finish_session", "read"],
-  ["autodom_diagnostics", "read"],
-  ["recall", "read"],
-  ["token_stats", "read"],
-  ["get_recording", "read"],
-  ["get_session_summary", "read"],
-  ["wait_for_text", "read"],
-  ["wait_for_element", "read"],
-  ["wait_for_navigation", "read"],
-  ["wait_for_new_tab", "read"],
-  ["wait_for_network_idle", "read"],
-  ["get_pending_chat_requests", "read"],
-  ["browser_snapshot", "read"],
-  ["browser_console_messages", "read"],
-  ["browser_network_requests", "read"],
-  ["browser_take_screenshot", "read"],
-  ["browser_wait_for", "read"],
-  ["get_bounding_box", "read"],
-  ["get_dom_details", "read"],
-  ["get_computed_style", "read"],
-  ["workflow_list", "read"],
-  ["workflow_get", "read"],
-  ["workflow_export", "read"],
-  ["workflow_record_stop", "read"],
-  ["workflow_from_recording", "read"],
-  ["run_list", "read"],
-  ["run_get", "read"],
-  ["run_report_view", "read"],
-  ["workflow_view", "read"],
-  ["schedule_list", "read"],
-  ["webmcp_list_tools", "read"],
-  ["audit_query", "read"],
-  ["step_trail", "read"],
-  ["approval_rules", "read"],
-
-  // Write tools — modify page state but are generally reversible
-  ["click", "write"],
-  ["iframe_interact", "write"],
-  ["shadow_interact", "write"],
-  ["switch_to_popup", "write"],
-  ["wait_for_popup", "read"],
-  ["close_popup", "write"],
-  // Answering a held action is not itself the action; the held call
-  // keeps its own tier.
-  ["confirm_action", "write"],
-  ["cancel_action", "read"],
-  ["click_by_index", "write"],
-  ["type_text", "write"],
-  ["type_by_index", "write"],
-  ["hover", "write"],
-  ["press_key", "write"],
-  ["scroll", "write"],
-  ["select_option", "write"],
-  ["set_attribute", "write"],
-  ["set_cookie", "write"],
-  ["set_storage", "write"],
-  ["right_click", "write"],
-  ["drag_and_drop", "write"],
-  ["switch_tab", "write"],
-  ["open_new_tab", "write"],
-  ["close_tab", "write"],
-  ["set_viewport", "write"],
-  ["handle_dialog", "write"],
-  ["start_recording", "write"],
-  ["stop_recording", "write"],
-  ["emulate", "write"],
-  ["upload_file", "write"],
-  ["performance_start_trace", "write"],
-  ["performance_stop_trace", "write"],
-  ["network_rules", "write"],
-  ["browser_click", "write"],
-  ["browser_type", "write"],
-  ["browser_hover", "write"],
-  ["browser_press_key", "write"],
-  ["browser_select_option", "write"],
-  ["browser_drag", "write"],
-  ["double_click", "write"],
-  ["middle_click", "write"],
-  ["force_click", "write"],
-  ["click_at_coordinates", "write"],
-  ["key_down", "write"],
-  ["key_up", "write"],
-  ["set_geolocation", "write"],
-  ["delete_cookie", "write"],
-  ["emulate_media", "write"],
-  ["workflow_record_start", "write"],
-  ["workflow_save", "write"],
-  ["workflow_delete", "write"],
-  ["run_cancel", "write"],
-  ["schedule_delete", "write"],
-
-  // Destructive tools — irreversible actions (navigation, form submission)
-  ["navigate", "destructive"],
-  ["fill_form", "destructive"],
-  ["batch_actions", "destructive"],
-  // A script can reach any bound tool; each inner call is tiered on its own.
-  ["run_code", "destructive"],
-  // Calls one tool by name; that tool is tiered on its own.
-  ["use_tool", "destructive"],
-  // Local notes about a site, on this machine only.
-  ["site_notes", "write"],
-  // A saved script can later run unattended from a schedule.
-  ["script_save", "destructive"],
-  ["script_delete", "write"],
-  ["respond_to_chat", "destructive"],
-  ["execute_code", "destructive"],
-  ["evaluate_script", "destructive"],
-  ["execute_async_script", "destructive"],
-  ["browser_navigate", "destructive"],
-  ["browser_navigate_back", "destructive"],
-  ["browser_tabs", "destructive"],
-  ["browser_resize", "destructive"],
-  ["browser_handle_dialog", "destructive"],
-  ["browser_evaluate", "destructive"],
-  ["browser_close", "destructive"],
-  ["clear_cookies", "destructive"],
-  ["print_to_pdf", "destructive"],
-  // Replays every recorded step (form fills, submits, navigation).
-  ["workflow_run", "destructive"],
-  ["workflow_run_many", "destructive"],
-  ["run_undo", "destructive"],
-  // Schedules replay workflows unattended later.
-  ["schedule_create", "destructive"],
-  ["schedule_update", "destructive"],
-  ["schedule_run_now", "destructive"],
-  // Page-defined tools can do anything the site allows (orders, sends).
-  ["webmcp_call_tool", "destructive"],
-]);
-
-const INTERACT_READ_ACTIONS = new Set(["query", "query_all", "extract_text", "get_dom_state", "check_element_state"]);
-
-function getToolTier(toolName, params = {}) {
-  // Parameter-aware tiering for composite compatibility tools.
-  if (toolName === "fetch_page_source" || toolName === "browser_fetch_raw") {
-    const method = String(params?.method || "GET").toUpperCase();
-    return (method === "GET" || method === "HEAD") && params?.body === undefined
-      ? "read"
-      : "destructive";
-  }
-  if (toolName === "network_rules") return (params?.action || "list") === "list" ? "read" : "write";
-  if (toolName === "iframe_interact" || toolName === "shadow_interact") {
-    return INTERACT_READ_ACTIONS.has(String(params?.action || "query")) ? "read" : "write";
-  }
-  if (toolName === "browser_tabs") {
-    const action = String(params?.action || "list").toLowerCase();
-    if (action === "list") return "read";
-    if (action === "select") return "write";
-    if (action === "new" || action === "close") return "destructive";
-  }
-  return TOOL_TIERS.get(toolName) || "write"; // Default to write (safe assumption)
-}
 
 // ─── Direct AI Provider Routing ──────────────────────────────
 // Allows the in-browser chat to route directly to OpenAI/Anthropic
@@ -10106,10 +9903,8 @@ server.addTool({
   parameters: z.object({}),
   execute: async () => {
     const tiers = {};
-    for (const [tool, tier] of TOOL_TIERS) {
-      tiers[tool] = tier;
-    }
-    return JSON.stringify({ tiers, totalTools: TOOL_TIERS.size });
+    for (const { name } of toolDefinitions) tiers[name] = getToolTier(name);
+    return JSON.stringify({ tiers, totalTools: toolDefinitions.length });
   },
 });
 

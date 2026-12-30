@@ -63,11 +63,9 @@ lean by default and planned per client when the whole list is asked for.
 
 - **Hits — adding a tool, the checklist (forget one → what happens):**
   1. `server.addTool({...})` in `server/index.js` → not offered at all.
-  2. `TOOL_TIERS` entry (`server/index.js:1230`) → defaults to `write`; CI test "every registered
-     tool has an explicit safety tier" fails (`tests/tool-contract.test.mjs:56`).
-  3. ActionGate set `SAFE_READ` / `DEBUG_READ` / `DESTRUCTIVE`
-     (`extension/background/action-gate.js:46` onward) → defaults to `mutating`, so users get
-     asked before a read.
+  2. `TOOLS` in `server/tool-tiers.js` → defaults to `write`; `tests/tool-tiers.test.mjs` fails.
+  3. The same line in `TOOLS` of `extension/background/action-gate.js` → defaults to `mutating`,
+     so users get asked before a read; the same test fails.
   4. `TOOL_HANDLERS` entry if it calls the extension (`extension/background/service-worker.js:7033`)
      → every call returns `Unknown tool: <name>` (`extension/background/service-worker.js:7631`).
   5. `CORE_ORDER` (`server/client-profile.js:37`), optional → listed last under

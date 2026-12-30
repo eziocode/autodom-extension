@@ -32,7 +32,7 @@ for (const f of [
   "bridge-reaper.js",
   "broker-spawn.js",
   "native-host.js",
-  "bridge-client.js", "http-guard.js", "redact.js", "domain-policy.js",
+  "bridge-client.js", "http-guard.js", "redact.js", "domain-policy.js", "tool-tiers.js",
   "automation-store.js",
   "har-export.js",
   "viewer-app.js",

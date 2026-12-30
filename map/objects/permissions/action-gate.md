@@ -24,9 +24,9 @@ the server to hold. All state is local `chrome.storage`; there is no server enfo
 
 ## Shape
 
-- Risk classes: `classify(tool, params)` → `safe-read` | `debug-read` | `mutating` |
-  `destructive`; unknown tools → `mutating`: `extension/background/action-gate.js:164-183`.
-- `tierOf` maps those onto server words `read` / `write` / `destructive`: `:699-703`.
+- Risk table `TOOLS` and `toolRisk(tool, params)`: a copy of `server/tool-tiers.js`, kept word for
+  word. `classify` names the levels `safe-read` | `debug-read` | `mutating` | `destructive`;
+  unknown tools → `mutating`. `tierOf` gives the server's words (`debug-read` is `read`).
 - Storage keys `autodomSitePermissions`, `autodomDomainTransitions`, `autodomAuditLog`
   (capped 500), `autodomActionGateSettings`: `:27-42`; rules key `autodom.approvalRules`: `:314`.
   Cached in memory, dropped on `storage.onChanged`: `:311-340`.
@@ -48,14 +48,14 @@ the server to hold. All state is local `chrome.storage`; there is no server enfo
 - **joins:** [enterprise-policy](enterprise-policy.md) (checked first on both paths);
   [confirmation-hold](confirmation-hold.md) (turns `approvalRequired` into a held call);
   [chat-panel](../browser-runtime/chat-panel.md) (shows the prompt).
-- **looks-like-but-is-not:** [server-tiers](server-tiers.md) (operator-side, separate table);
+- **looks-like-but-is-not:** [server-tiers](server-tiers.md) (operator-side; same table, own copy);
   [audit-log](../storage/audit-log.md) (server JSONL; this file keeps its own capped log in
   `chrome.storage`).
 
 ## If you change this
 
-- **Hits:** new tool → add to `SAFE_READ` / `DEBUG_READ` / `DESTRUCTIVE` sets and to server
-  `TOOL_TIERS`. Rule schema → `approval_rules` MCP tool, chat `/rules`, popup.
+- **Hits:** new tool → add to `TOOLS` here and in `server/tool-tiers.js`
+  (`tests/tool-tiers.test.mjs` compares them). Rule schema → `approval_rules` MCP tool, chat `/rules`, popup.
   `approvalRequired` result shape → `server/index.js:5536-5546`. Batch handling →
   `_batchStepPolicyCheck`, `extension/background/service-worker.js:13671`.
   Tests: `tests/action-gate.test.mjs`, `tests/approvals-audit.test.mjs`,
