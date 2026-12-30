@@ -35,15 +35,16 @@ never delays MCP `initialize`.
 - Spawning the broker once under races: `ensureBroker` with an exclusive `.spawn` lock in tmpdir,
   `server/broker-spawn.js:97`, `:26`. `spawnBrokerProcess` starts it detached with the parent of
   the server folder as its current folder (Windows cannot rename a folder a process works in).
-- Worker dormancy: idle `AUTODOM_WORKER_IDLE_MS` (5 min) → `CLIENT_IDLE`, close link 50 ms
-  later; next call reattaches: `server/index.js:2792-2820`. `proxyClient` is cleared at once, so a
-  call in those 50 ms opens a new link instead of losing its answer on the closing one.
+- Worker dormancy: idle `AUTODOM_WORKER_IDLE_MS` (5 min) → `CLIENT_IDLE`, close link; next call
+  reattaches: `server/index.js:2792-2820`.
 - Broker exit: only when no worker is attached and no browser is linked
   (`extensionSockets.size === 0`) for `BROKER_ORPHAN_EXIT_MS` (2 min): `_brokerIdleCheck`,
   `server/index.js:1536`. A linked browser counts like an attached worker, so the 10-minute
   no-workers rule never fires while one is linked, and a broker never starts the inactivity timer
   (no `SESSION_TIMEOUT` / `INACTIVITY_WARNING` from it). Legacy mode (`AUTODOM_BROKER=0`) keeps
   that timer.
+- A dormant worker's link closes 50 ms after `CLIENT_IDLE`, but `proxyClient` is cleared at once: a
+  call in between opens a new link instead of losing its answer on the closing one.
 - Client gone: a stdio process exits when its starter dies. stdin `end`/`close` (`:355-368`), stdout
   `EPIPE` (`:372`) and the parent heartbeat (`:467`) all call `shutdown` (`:2036`). A
   `--bridge-only` broker outlives its starter: stdin and heartbeat skip it, and it writes nothing
