@@ -852,6 +852,47 @@ test("a tab in which nothing was named stays one when its only reply is taken ba
   assert.deepEqual(answered, [["Delete everything?", true]]);
 });
 
+// What the server is told besides the results: [call id, dialogState] and { closed: ids }.
+const dialogFrames = (sw) =>
+  sw.run("__ws").sent.flatMap((m) => (m.type === "DIALOG_CLOSED" ? [{ closed: m.ids }] : m.dialogState ? [[m.id, m.dialogState]] : []));
+
+test("the server is told when a dialog that a reply named has closed", async () => {
+  // By the page or the user, by an answer, with the tab, and with the tab after the session has ended.
+  for (const [how, end, last] of [
+    ["by the page", ({ replace }) => replace(null)],
+    ["answered", ({ handle }) => handle(), ["c3", "closed"]],
+    ["with its tab", ({ sw }) => sw.chrome.tabs.onRemoved.fire(1)],
+    ["with its tab, session gone", ({ sw }) => (sw.chrome.debugger.onDetach.fire({ tabId: 1 }, "target_closed"), sw.chrome.tabs.onRemoved.fire(1))],
+  ]) {
+    const env = await named();
+    await env.sw.tool("get_page_info", {}).catch(() => {});
+    const want = [["c2", "open"], ["c3", "open"], { closed: ["c2", "c3"] }];
+    if (last) last[0] = "c4";
+    await end(env);
+    assert.deepEqual(JSON.parse(JSON.stringify(dialogFrames(env.sw))), last ? [...want, last] : want, how);
+  }
+});
+
+test("the server is not told that a dialog closed when only its session ended, nor of one nobody named", async () => {
+  const { sw } = await named();
+  sw.chrome.debugger.onDetach.fire({ tabId: 1 }, "canceled_by_user"); // it may be open still
+  assert.deepEqual(JSON.parse(JSON.stringify(dialogFrames(sw))), [["c2", "open"]]);
+  const other = await named({ tell: false });
+  await other.sw.run("_armDialogWatch(1)");
+  other.replace("Delete everything?");
+  other.replace(null);
+  assert.deepEqual(dialogFrames(other.sw), []);
+});
+
+test("a dialog that closed before the reply with it left is told as closed", async () => {
+  const { sw, replace } = await named();
+  replace("Delete everything?");
+  sw.run("globalThis.__compact = _compactBridgeToolResult; _compactBridgeToolResult = (r) => (__between(), __compact(r))");
+  sw.run("globalThis").__between = () => replace(null);
+  assert.equal((await sw.tool("get_page_info", {})).result.dialog.message, "Delete everything?");
+  assert.deepEqual(JSON.parse(JSON.stringify(dialogFrames(sw).at(-1))), ["c3", "closed"]);
+});
+
 // ─── The chat agent in the browser ───────────────────────────────────
 
 // Each turn is what the model answers; asked[n] is what it was sent before that.

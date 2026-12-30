@@ -4830,6 +4830,7 @@ async function _runBridgeToolCall(message, entry) {
       type: "TOOL_RESULT",
       id: message.id,
       result,
+      dialogState: _dialogState(result),
       timing: _bridgeCallTiming(entry),
     }),
   );
@@ -7843,6 +7844,7 @@ if (AutoDOMBrowser.cdp?.onEvent) {
       if (params?.type === "prompt") _promptDefaults.set(_pendingDialogs.get(tabId), String(params.defaultPrompt ?? ""));
       for (const wake of [...(_dialogWaiters.get(tabId) || [])]) wake();
     } else if (method === "Page.javascriptDialogClosed") {
+      _dialogClosed(_openDialog(tabId));
       _pendingDialogs.delete(tabId);
     }
   });
@@ -7907,9 +7909,13 @@ const _namedDialogs = new Map(); // tabId → record of the last one named to th
 const _dialogRecords = new WeakMap(); // dialog, as replies carry it → its record
 const _namingReplies = new Map(); // call id → records, for the last calls whose reply named one
 const NAMING_REPLIES_KEPT = 100;
+const _toldOpen = new Set(); // records the server was told of as open
 let _dialogCount = 0;
 
-chrome.tabs.onRemoved.addListener((tabId) => _namedDialogs.delete(tabId));
+chrome.tabs.onRemoved.addListener((tabId) => {
+  _namedDialogs.delete(tabId);
+  for (const record of _toldOpen) if (record.tabId === tabId) _dialogClosed(record);
+});
 
 const _openDialog = (tabId) => _dialogRecords.get(_pendingDialogs.get(tabId));
 
@@ -7950,6 +7956,26 @@ function _nameDialogs(result, callId = null) {
   if (!records.length || callId == null) return;
   _namingReplies.set(callId, records);
   if (_namingReplies.size > NAMING_REPLIES_KEPT) _namingReplies.delete(_namingReplies.keys().next().value);
+}
+
+// For the server, which adds a note about a dialog to a reply that does not show it: a
+// dialog named by these calls is gone. When only the session ended nobody knows, and
+// nothing is said.
+function _dialogClosed(record) {
+  if (!record || record.closed) return;
+  record.closed = true;
+  if (!_toldOpen.delete(record) || ws?.readyState !== WebSocket.OPEN) return;
+  const ids = [...record.replies].filter((id) => _namingReplies.has(id));
+  if (ids.length) ws.send(JSON.stringify({ type: "DIALOG_CLOSED", ids }));
+}
+
+// The same for the dialog in a reply that leaves now: "open", "closed", or undefined without one.
+function _dialogState(result) {
+  if (result?.success && result.dialog) return "closed"; // handle_dialog has answered it
+  const records = _dialogsIn(result);
+  const open = records.filter((record) => !record.closed);
+  for (const record of open) _toldOpen.add(record);
+  return records.length ? (open.length ? "open" : "closed") : undefined;
 }
 
 // The agent never got the reply to that call. One that is no longer open stays: as long
@@ -11980,6 +12006,7 @@ async function toolHandleDialog(params, ctx) {
     );
     forget();
     if (asked) asked.answered = true;
+    if (!reply?.dialog) _dialogClosed(asked);
     // Firefox says which one it answered, also in a tab that was not watched.
     const answered = reply?.dialog ? _dialogForReply(reply.dialog) : dialog;
     return { success: true, action, ...(answered ? { dialog: answered } : {}) };

@@ -85,7 +85,9 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   been reported yet" after an answered one (`_nameNextDialog`). Only in a tab where none was ever named is one answered without
   that. A dialog counts as named where a reply with it leaves for the agent (`_nameDialogs`): when a
   bridge call is answered and was not cancelled, and in `runAgentLoop` when the model has answered a
-  request that shows it. `TOOL_CANCEL` for a finished call takes it back (`_takeBackReply`). The steps
+  request that shows it. `TOOL_CANCEL` for a finished call takes it back (`_takeBackReply`). For the
+  server's notes, a `TOOL_RESULT` that names a dialog says whether it is open (`dialogState`), and
+  `DIALOG_CLOSED { ids }` says when it has closed (`_dialogClosed`). The steps
   of the worker's own `batch_actions` may answer what an earlier step has named, and the calls of one
   model turn (or the steps of one vision plan) what an earlier one opened (`_isOfThisTurn`). Chromium's protocol has no ID for a dialog, so one that is
   replaced in the milliseconds after the check cannot be told apart. Firefox holds several dialogs at
