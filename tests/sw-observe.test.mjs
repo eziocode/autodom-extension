@@ -994,6 +994,26 @@ test("chat agent: a call may answer the dialog that an earlier call of the same 
   assert.deepEqual(answered, [["Delete everything?", true]]);
 });
 
+test("chat agent: a turn, plan or batch does not answer what came in place of its dialog, in a tab where nothing was named", async () => {
+  const steps = [ACT, ACCEPT].map(([tool, args]) => ({ tool, args }));
+  for (const [what, turns, options] of [
+    ["turn", [[ACT, ACCEPT], "done"]],
+    ["plan", [JSON.stringify({ steps }), new Error("offline")], { mode: "vision-plan" }],
+    ["batch", [[["batch_actions", { actions: steps }]], "done"]],
+  ]) {
+    const { sw, page, answered, replace, handle } = await named({ tell: false });
+    // The page asks "Save draft?", and by the time of the answer "Delete everything?".
+    const { asked } = await chat(sw, turns, {
+      ...options,
+      gate: (tool) => tool === "handle_dialog" && void replace("Delete everything?"),
+    }).catch(() => ({ asked: [] }));
+    assert.deepEqual(answered, [], what);
+    if (asked.length) assert.match(asked.at(-1), /not been reported yet: confirm .*Delete everything\?/, what);
+    assert.equal(page.message, "Delete everything?", what);
+    assert.equal((await handle()).success, true, what);
+  }
+});
+
 test("chat agent: a turn answers no dialog that another turn or something else opened", async () => {
   // Opened between two calls of the turn, by nobody's call.
   const byPage = await modelActs();

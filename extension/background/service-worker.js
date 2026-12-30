@@ -7990,8 +7990,13 @@ function _takeBackReply(callId) {
   _namingReplies.delete(callId);
 }
 
-// Whether an earlier step of the same batch, or call of the same turn, stands for the dialog.
-const _isOfThisTurn = (ctx, record) => Boolean(ctx?.batchDialogs?.has(record) || ctx?.turnDialogs?.has(record));
+// The dialog that a step of a batch, or a call of a turn, may answer because an earlier one
+// opened it. When that one was replaced, it is still the only one the turn knows of.
+// undefined: the turn has none in this tab, or the agent was told of one before.
+function _dialogOfThisTurn(ctx, tabId, asked) {
+  const known = [...(ctx?.batchDialogs || []), ...(ctx?.turnDialogs || [])].filter((record) => record.tabId === tabId);
+  return known.includes(asked) ? asked : _namedDialogs.has(tabId) ? undefined : known.at(-1);
+}
 
 // For handle_dialog, right before it sends the answer. `dialog`: the open one when the
 // call began. null: go on; else the error to return.
@@ -7999,7 +8004,7 @@ function _notThatDialog(tabId, dialog, ctx) {
   if (!AutoDOMBrowser.answersOpenDialog) return null;
   const asked = _dialogRecords.get(dialog);
   const named = _namedDialogs.get(tabId);
-  const known = _isOfThisTurn(ctx, asked) || !named ? asked : named;
+  const known = _dialogOfThisTurn(ctx, tabId, asked) ?? named ?? asked;
   if (known === asked && asked === _openDialog(tabId)) {
     if (asked) {
       asked.replies.add("answer"); // whatever becomes of the replies, the next one is another
@@ -11983,7 +11988,8 @@ async function toolHandleDialog(params, ctx) {
   const { action, promptText } = params; // action: accept | dismiss
   const dialog = _pendingDialogs.get(tab.id);
   const asked = _dialogRecords.get(dialog);
-  const dialogId = _isOfThisTurn(ctx, asked) ? asked.id : AutoDOMBrowser.dialogToAnswer(tab.id);
+  const ofThisTurn = _dialogOfThisTurn(ctx, tab.id, asked);
+  const dialogId = ofThisTurn ? ofThisTurn.id : AutoDOMBrowser.dialogToAnswer(tab.id);
   // Only this one: the page's next dialog may be open already.
   const forget = () => {
     if (_pendingDialogs.get(tab.id) === dialog) _pendingDialogs.delete(tab.id);

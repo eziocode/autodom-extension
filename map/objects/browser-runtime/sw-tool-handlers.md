@@ -89,7 +89,7 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   server's notes, a `TOOL_RESULT` that names a dialog says whether it is open (`dialogState`), and
   `DIALOG_CLOSED { ids }` says when it has closed (`_dialogClosed`). The steps
   of the worker's own `batch_actions` may answer what an earlier step has named, and the calls of one
-  model turn (or the steps of one vision plan) what an earlier one opened (`_isOfThisTurn`). Chromium's protocol has no ID for a dialog, so one that is
+  model turn (or the steps of one vision plan) what an earlier one opened (`_dialogOfThisTurn`). Chromium's protocol has no ID for a dialog, so one that is
   replaced in the milliseconds after the check cannot be told apart. Firefox holds several dialogs at
   once and binds the answer to an ID instead.
 - `snapshotAfter: true` (sent by the server for an action's `snapshot` parameter) makes
