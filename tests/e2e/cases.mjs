@@ -1915,6 +1915,34 @@ function imageSize({ data }) {
       ok(json.entries >= 1, JSON.stringify(json).slice(0, 200));
     },
   });
+  // What one session does for several tools at once. A viewport has always kept it.
+  for (const [tool, args, start] of [["get_console_logs", () => ({ stop: true }), "get_console_logs"], ["har_stop", (t) => ({ path: join(t.dir, "shared.har"), overwrite: true }), "har_start"]]) {
+    network(tool, "ends only the capture: emulation, throttling and rules go on until they are undone", {
+      browsers: ["chrome"], // Firefox has no session to share
+      setup: async (t) => {
+        await t.must("emulate", { timezone: "Asia/Tokyo", network: { latencyMs: 700 } });
+        await t.must("network_rules", { action: "add", rules: [{ urlPattern: "*mocked*", do: "mock", body: "MOCK" }] });
+        await t.must(start, {});
+      },
+      args,
+      check: async (_, page, t) => {
+        const look = () => page.eval(`(async () => {
+          const body = await (await fetch("/api/item?mocked")).text();
+          const start = performance.now();
+          await (await fetch("/api/item?plain")).text();
+          return [Intl.DateTimeFormat().resolvedOptions().timeZone === "Asia/Tokyo", body === "MOCK", performance.now() - start > 600];
+        })()`);
+        deepEqual(await look(), [true, true, true]);
+        await t.must("network_rules", { action: "clear" });
+        await t.must("emulate", { reset: true });
+        deepEqual(await look(), [false, false, false]);
+      },
+      cleanup: async (t) => {
+        await t.call("network_rules", { action: "clear" });
+        await t.call("emulate", { reset: true });
+      },
+    });
+  }
   har("har_status", "says when nothing is recorded", { check: (r) => equal(r.json.recording, false) });
   har("har_entries", "gives the bodies", {
     setup: async (t, page) => {

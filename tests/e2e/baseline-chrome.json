@@ -1512,6 +1512,22 @@
   "detail": ""
  },
  {
+  "tool": "get_console_logs",
+  "case": "ends only the capture: emulation, throttling and rules go on until they are undone",
+  "group": "network",
+  "status": "pass",
+  "ms": 818,
+  "detail": ""
+ },
+ {
+  "tool": "har_stop",
+  "case": "ends only the capture: emulation, throttling and rules go on until they are undone",
+  "group": "network",
+  "status": "pass",
+  "ms": 736,
+  "detail": ""
+ },
+ {
   "tool": "har_status",
   "case": "says when nothing is recorded",
   "group": "network",

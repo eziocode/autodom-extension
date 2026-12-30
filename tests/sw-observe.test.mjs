@@ -1369,3 +1369,39 @@ test("har_stop while a dialog is open: the recording comes back at once, and the
   assert.equal(sw.detached.length, 0, "only this session can answer the dialog");
   assert.equal((await sw.tool("handle_dialog", { action: "accept" })).result.success, true);
 });
+
+test("a capture that is stopped ends only itself: emulation, rules and a trace keep their session", async () => {
+  const uses = {
+    emulation: ["emulate", { timezone: "Asia/Tokyo" }],
+    network_rules: ["network_rules", { action: "add", rules: [{ urlPattern: "*x*", do: "block" }] }],
+    trace: ["performance_start_trace", {}],
+  };
+  for (const [owner, [tool, params]] of Object.entries(uses)) {
+    const sw = await ready();
+    await sw.tool(tool, params);
+    await sw.tool("get_console_logs", { stop: true });
+    assert.deepEqual([sw.detached.length, sw.run(`_debuggerHolds.get(1)?.has("${owner}")`)], [0, true], owner);
+    const off = sw.cdp.map((c) => c.method).filter((m) => m.endsWith(".disable"));
+    assert.ok(off.includes("Runtime.disable") && off.includes("Log.disable"), `${owner}: ${off}`);
+    // Network.disable would end the throttling and the like, too.
+    assert.equal(off.includes("Network.disable"), owner !== "emulation", owner);
+  }
+  // With nothing else on the tab the debugging bar goes, as before, also when only dialogs are watched.
+  const sw = await ready();
+  await sw.tool("get_console_logs", {});
+  sw.run('_dialogWatchTabs.add(1); _holdDebugger(1, "dialog"); _holdDebugger(1, "steps:x")');
+  await sw.tool("get_console_logs", { stop: true });
+  assert.deepEqual([sw.detached.length, sw.run("_dialogWatchTabs.has(1) || _debuggerHolds.has(1)")], [1, false]);
+});
+
+test("get_console_logs {stop} during a HAR recording leaves the recording alone", async () => {
+  const sw = await ready({ cdp: { "Page.getFrameTree": () => ({ frameTree: { frame: { id: "f", url: "https://crm.test/" } } }) } });
+  await sw.tool("get_console_logs", {});
+  await sw.tool("har_start", { actions: false });
+  const { result } = await sw.tool("get_console_logs", { stop: true });
+  assert.equal(result.captureStopped, true);
+  sw.chrome.debugger.onEvent.fire({ tabId: 1 }, "Network.requestWillBeSent", { requestId: "1", request: { url: "https://crm.test/api", method: "GET", headers: {} }, timestamp: 1, wallTime: Date.now() / 1000, type: "Fetch" });
+  assert.equal(sw.detached.length, 0);
+  assert.match(JSON.stringify((await sw.tool("har_stop", {})).result.har), /crm\.test\/api/);
+  assert.equal(sw.detached.length, 1, "har_stop then ends what the console capture had begun");
+});

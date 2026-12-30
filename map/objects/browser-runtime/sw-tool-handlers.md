@@ -72,6 +72,10 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   dialog only the user can answer (Firefox) the hint says so and why.
   `navigate` to an address and its reload name a dialog too, as soon as it opens: the page asks before it
   is left, or the next one opens one while it loads.
+- A tab has one debugger session for all tools; who needs it is in `_debuggerHolds`. A capture that is
+  stopped (`detachDebuggerSafe` with `force`) takes the session, and the debugging bar, off the tab only
+  when no emulation, size, rule, trace or drag needs it. `get_console_logs {stop}` during a HAR recording
+  leaves the capture to `har_stop`.
 - Back and forward (`navigate`, `browser_navigate_back`, `run_undo` with navigation) go through
   `_stepHistory`, never `tabs.goBack`, which skips pages no user has used. It uses the debugger session
   a tab already has (`Page.navigateToHistoryEntry`), else the page's own history, and opens no session:

@@ -11150,6 +11150,7 @@ function _debugCapture() {
       ensureDebugger,
       sendCommand: (tabId, method, commandParams) =>
         AutoDOMBrowser.cdp.sendCommand({ tabId }, method, commandParams || {}),
+      emulatesNetwork: (tabId) => !!_debuggerHolds.get(tabId)?.has("emulation"),
       detach: (tabId) => detachDebuggerSafe(tabId, { force: true }),
     });
     _debugCaptureReady = true;
@@ -11167,6 +11168,13 @@ async function _startDebugCapture(tab) {
   } catch (err) {
     return { fallback: err?.message || String(err) };
   }
+}
+
+// A HAR recording on the tab reads the same capture, so it goes on until har_stop, which ends it.
+async function _stopConsoleCapture(cap, tabId) {
+  const har = _harTabs.get(tabId);
+  if (har) har.captureStarted = true;
+  else await cap.stop(tabId);
 }
 
 const _CAPTURE_STARTED_NOTE =
@@ -11189,7 +11197,7 @@ async function toolGetNetworkRequests(params, ctx) {
   const artifactRe = /(\.(?:gz|zip|json|ndjson|html?|csv|txt|log)(?:[?#]|$)|artifact|report|sync[\s_-]*history|api\/)/i;
   const marked = requests.map((r) => ({ ...r, artifactCandidate: artifactRe.test(r.url) }));
   const out = params?.artifactOnly === true ? marked.filter((r) => r.artifactCandidate) : marked;
-  if (params?.stop === true) await capture.cap.stop(tab.id);
+  if (params?.stop === true) await _stopConsoleCapture(capture.cap, tab.id);
   return {
     source: "cdp",
     requests: out,
@@ -11215,7 +11223,7 @@ async function toolGetConsoleLogs(params, ctx) {
     limit: params?.limit || 100,
     clear: params?.clear === true,
   });
-  if (params?.stop === true) await capture.cap.stop(tab.id);
+  if (params?.stop === true) await _stopConsoleCapture(capture.cap, tab.id);
   return {
     source: "cdp",
     logs: messages,
@@ -16658,16 +16666,20 @@ globalThis.AutoDOMTabGroup?.onGiveBack?.(_giveTabBack);
 // (execute_code CSP fallback, file upload) so Chrome's permanent
 // "AutoDOM started debugging this browser" banner doesn't linger on
 // top of our session-border MCP overlay.
+//
+// force, for a capture that was stopped: watching for dialogs and step pictures alone do not
+// keep the session, and with it the bar. The next action opens another one for them.
 async function detachDebuggerSafe(tabId, { force = false } = {}) {
   if (!_debuggerAttached.has(tabId)) return;
+  const holds = () => [...(_debuggerHolds.get(tabId) || [])];
   // Console/network capture holds the session open between tool calls;
   // one-shot CDP users must not tear it down underneath it.
   const held = () =>
     // Only the session that saw the dialog open can answer it, so it stays, forced or not.
     _pendingDialogs.has(tabId) ||
     (force
-      ? _debuggerHolds.get(tabId)?.has("size")
-      : _debuggerHolds.get(tabId)?.size || globalThis.AutoDOMDebugCapture?.isActive(tabId));
+      ? holds().some((owner) => owner !== "dialog" && !owner.startsWith("steps:"))
+      : holds().length || globalThis.AutoDOMDebugCapture?.isActive(tabId));
   if (held()) return;
   await _tabSize?.beforeDetach(tabId);
   if (held()) return; // taken again while a capture ended
