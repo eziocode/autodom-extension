@@ -1577,6 +1577,30 @@
  },
  {
   "tool": "get_network_requests",
+  "case": "refused with cookies, then asked again without: the second is no failure",
+  "group": "network",
+  "status": "pass",
+  "ms": 1527,
+  "detail": ""
+ },
+ {
+  "tool": "har_stop",
+  "case": "no password is kept, however the page spells Content-Type",
+  "group": "network",
+  "status": "pass",
+  "ms": 336,
+  "detail": ""
+ },
+ {
+  "tool": "har_stop",
+  "case": "mocked: no password is kept, however the page spells Content-Type",
+  "group": "network",
+  "status": "pass",
+  "ms": 338,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
   "case": "an answer that may not be read with cookies is a failure",
   "group": "network",
   "status": "pass",
