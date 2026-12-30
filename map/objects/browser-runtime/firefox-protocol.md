@@ -76,16 +76,25 @@ answering those commands leaves the tools the same in both browsers.
     3G/4G presets are refused.
   - What a page asks its window (`navigator.userAgent`, `appVersion`, `onLine`, location) comes from
     `emulation-page.js`. An HTML answer's content is held with `filterResponseData` until
-    `webNavigation.onCommitted` has put it into the document (at most 1 s), so it is there before the
-    page's first script, whatever the page's policy. Frames with no request of their own (`about:blank`,
+    `webNavigation.onCommitted` has put it into the document, so it is there before the
+    page's first script, whatever the page's policy and the latency. A document that never begins is
+    held for 1 s from when its content comes; a page that does not answer, for as long as page calls may
+    take. Frames with no request of their own (`about:blank`,
     `srcdoc`) get it a moment late. Firefox itself makes `navigator.userAgent` follow the request's
     header, so after a reset the open page is told the browser's own.
   - Size: the tab moves to a popup window, which is resized until the page has exactly that size, and
     back to its window and group on reset. The user's window keeps its size and gets the focus back. A
     popup of the site that AutoDOM owns is resized itself; a popup of the user's is refused.
-  - It ends on reset, when the tab closes or when an adopted tab is given back, not on a detach. Kept
-    in `chrome.storage.session` (`__autodom_firefox_emulation`), so that a tab finds its way back
-    after Firefox suspended the background page.
+  - It ends on reset, when the tab closes or when the session ends, not on a detach. An adopted tab is
+    given back through `onTabReleased`; without tab isolation the last client that asked ends it
+    (`onRelease`, or 30 s without the server). Every page call has a limit of 2 s, tabs do not wait for
+    each other, and `finish_session` says what could not be put back.
+  - The background page is kept awake while something is emulated: listeners for one tab cannot wake
+    it. Kept in `chrome.storage.session` too (`__autodom_firefox_emulation`), in case it starts anew.
+  - `emulating` runs `emulate`, `set_viewport` and `set_geolocation`: after an error it puts back what
+    was set before the call, and the error names what it could not.
+  - Offline, Firefox stays on the page before; `leavePage` makes that an error when the call itself
+    lost the page. Closing never fails because of it.
   - Parts of an option have their own reason in `NOT_POSSIBLE`, as
     `Emulation.setDeviceMetricsOverride.mobile`; `_emulateParts` in the service worker asks for them.
 

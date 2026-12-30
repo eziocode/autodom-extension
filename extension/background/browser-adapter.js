@@ -36,6 +36,8 @@
  *     emulating(getTab, clientId, work) -> Promise   runs a tool that emulates something in the
  *                                     tab. Firefox undoes all of it when a part fails, and
  *                                     notes who asked, to end it with that session
+ *     emulationNote({ userAgent, network, geolocation }) -> string | undefined   how long these
+ *                                     last, and what they do not reach
  *     isViewportWindow(windowId)      AutoDOM made this window to give one tab its size, so it
  *                                     may close with that tab
  *     needsLinkProof: boolean         the bridge challenges this browser; the helper answers
@@ -121,6 +123,7 @@
     dialogToAnswer() {},
     leavePage: (_what, _tabId, leave) => leave(),
     emulating: (_getTab, _clientId, work) => work(),
+    emulationNote: ({ geolocation }) => (geolocation ? undefined : "Applied until emulate {reset:true}, the tab closes, or the debugger is detached."),
     isViewportWindow: () => false,
     needsLinkProof: false,
     setupHint: null,

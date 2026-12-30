@@ -35,7 +35,11 @@ Chromium's `importScripts` list has only the adapter.
   so in every tab AutoDOM acts on) is the reverse. `can.resizeWindow`: without tab isolation,
   `set_viewport` resizes the window the tab is in; false in Firefox, which gives the tab a window of
   its own either way.
-- `isViewportWindow(windowId)`: that window, which may close with its tab. Never on Chromium.
+- `isViewportWindow(windowId)`: that window, which may close with its tab and is no popup of the page
+  (`list_popups`, `wait_for_popup`, `switch_to_popup`, `close_popup`). Never on Chromium.
+- `emulating(getTab, clientId, work)`: runs a tool that emulates something; Firefox makes it all or
+  nothing and notes who asked. `emulationNote(options)`: the reply's `note`, with what the options in
+  use do not reach in Firefox.
 - `keepAwake(on)`: nothing on Chromium. In Firefox `runtime.getPlatformInfo()` every 20 s, because
   the event page is suspended after 30 s even while socket messages flow. Driven by
   `_syncOffscreenKeepalive`, so it follows `_bridgeLongIdle()`: after 10 minutes without a link or

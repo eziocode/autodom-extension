@@ -31,8 +31,9 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
   `AUTODOM_ISOLATION_IDLE_MS`, sent on every `TOOL_CALL` frame (`server/index.js:793-799`);
   chat-panel requests bypass isolation (`:800-802`).
 - `onTabTaken(fn)` / `onTabReleased(fn)`: a tab becomes AutoDOM's to work in (opened, adopted, claimed),
-  or an adopted one is given back. `restoreAdopted` waits for the release hooks: in Firefox the tab may
-  first have to leave its viewport window.
+  or an adopted one is given back. `restoreAdopted` waits for the hooks, at most `HOOK_MS`: in Firefox the tab may
+  first have to leave its viewport window. What a hook could not put back is in `problems` of
+  `release()`, and in the reply of `finish_session`.
 - `regroupTab(clientId, tabId)`: back into the client's group after such a window
   ([firefox-protocol](../browser-runtime/firefox-protocol.md)).
 - Tools `pin_tab` (`server/index.js:11575`), `finish_session` (`:11627`).

@@ -158,6 +158,7 @@ function makeFirefox({ tab = {}, more = [], biggest = 5000, unreachable = false,
         const t = get(tabId);
         const from = takeOut(t);
         windows.set(id, { id, type, width, height, state: "normal" });
+        api.windows.onCreated.fire({ ...windows.get(id) });
         Object.assign(t, { windowId: id, index: 0, active: true, pinned: false, groupId: -1 });
         windowGone(from);
         state.focused = id;
@@ -455,7 +456,8 @@ test("download speed: shared by the tab's requests, and nothing is lost", async 
 
 test("set_geolocation: the page reads it, also after a navigation, until clear", async () => {
   const fx = await firefox();
-  assert.deepEqual(await fx.call("set_geolocation", { latitude: 12.5, longitude: 77.5 }), { success: true, latitude: 12.5, longitude: 77.5, accuracy: 1 });
+  const { note, ...result } = await fx.call("set_geolocation", { latitude: 12.5, longitude: 77.5 });
+  assert.deepEqual(result, { success: true, latitude: 12.5, longitude: 77.5, accuracy: 1 });
   assert.deepEqual(await fx.where(), [12.5, 77.5]);
   await fx.open(1);
   assert.deepEqual(await fx.where(), [12.5, 77.5]);
@@ -729,6 +731,28 @@ test("without tab isolation: the end of the session ends the emulation too", asy
   assert.deepEqual(await fx.where(), [1, 2]);
 });
 
+test("without tab isolation: a server that stays away ends it too, a short break does not", async () => {
+  const long = new Set();
+  const fx = await firefox({
+    owned: false,
+    globals: {
+      setTimeout: (fn, ms, ...args) => (ms === 30000 ? (long.add(fn), fn) : setTimeout(fn, ms, ...args)),
+      clearTimeout: (id) => (long.delete(id), typeof id === "function" ? undefined : clearTimeout(id)),
+    },
+  });
+  await fx.call("finish_session", {});
+  fx.sw.run("AutoDOMTabGroup.isEnabled = async () => false");
+  await fx.call("emulate", { userAgent: "Fake/1" });
+  const before = new Set(long);
+  const { linkChanged } = fx.sw.ctx.AutoDOMFirefoxEmulation;
+  linkChanged(false);
+  linkChanged(true);
+  assert.deepEqual([...long].filter((fn) => !before.has(fn)), []);
+  linkChanged(false);
+  await [...long].find((fn) => !before.has(fn))();
+  assert.deepEqual([fx.page().run("navigator.userAgent"), fx.own()], ["OWN", 0]);
+});
+
 test("a tab that will not close at the end of the session is not emulated any more", async () => {
   const fx = await withGroup();
   await fx.call("emulate", { userAgent: "Fake/1", viewport: { width: 400, height: 500 } });
@@ -753,6 +777,27 @@ test("the user takes the tab out of its window: no blank tab stays, and it stays
     await fx.call("emulate", { reset: true });
     assert.deepEqual([[...fx.tabs.keys()], fx.tabs.get(1).windowId], [[1], 1], `again: ${again}`);
   }
+});
+
+test("the popup tools leave the window that gives the tab its size alone", async () => {
+  const fx = await firefox({ owned: false, more: [{ id: 2 }] });
+  const { getAll } = fx.api.windows;
+  Object.assign(fx.sw.chrome.windows, {
+    getAll: async ({ populate, ...q } = {}) => (await getAll(q)).map((w) => ({ ...w, ...(populate && { tabs: [...fx.tabs.values()].filter((t) => t.windowId === w.id) }) })),
+    remove: async () => assert.fail("a window was closed"),
+  });
+  const waiting = fx.sw.tool("wait_for_popup", { timeout: 400 }, "other");
+  await settle();
+  await fx.call("set_viewport", { width: 400, height: 500 });
+  const { windowId } = fx.tabs.get(1);
+  for (const tool of ["close_popup", "switch_to_popup"]) {
+    const { error } = await fx.call(tool, { windowId });
+    assert.match(error, /^Window \d+ is no popup of the page.*emulate \{reset:true\}/, tool);
+  }
+  const { popupCount, windows } = await fx.call("list_popups", {});
+  assert.deepEqual([popupCount, windows.map((w) => w.windowId)], [0, [1]]);
+  assert.equal((await waiting).result.success, false, "nor is it the popup somebody waits for");
+  assert.equal(fx.tabs.has(1), true);
 });
 
 test("another application has the focus: AutoDOM gives it to no window", async () => {
@@ -814,8 +859,8 @@ test("emulate: an option it cannot do is named, and none is applied", async () =
     [{ cpuThrottle: 4 }, "cpuThrottle", PER_TAB],
     [{ viewport: { ...viewport, deviceScaleFactor: 3 } }, "viewport.deviceScaleFactor", "add-ons cannot change a page's pixel ratio. Leave it out to keep the screen's own"],
     [{ viewport: { ...viewport, isMobile: true } }, "viewport.isMobile", "add-ons cannot make a page behave as in a mobile browser. Leave it out to set only the size"],
-    [{ network: { uploadKbps: 400 } }, "network.uploadKbps", "add-ons cannot slow down what a page sends. Use network {latencyMs, downloadKbps} without uploadKbps"],
-    [{ network: "slow-3g" }, 'network "slow-3g"', "add-ons cannot slow down what a page sends. Use network {latencyMs, downloadKbps} without uploadKbps"],
+    [{ network: { uploadKbps: 400 } }, "network.uploadKbps", "add-ons cannot slow down what a page sends. Leave it out"],
+    [{ network: "slow-3g" }, 'network "slow-3g"', "add-ons cannot slow down what a page sends. Use network {latencyMs: 2000, downloadKbps: 400}"],
   ]) {
     const fx = await firefox({ more: [{ id: 2 }] });
     const result = await fx.call("emulate", { userAgent: "Fake/1", ...(!params.network && { network: "offline" }), ...(!params.viewport && { viewport }), ...params });
@@ -823,6 +868,29 @@ test("emulate: an option it cannot do is named, and none is applied", async () =
     assert.equal(fx.page().run("navigator.userAgent"), "OWN", name);
     assert.deepEqual([fx.own(), fx.tabs.get(1).windowId, fx.windows.size], [0, 1, 1], name);
   }
+});
+
+test("the note says what the options in use do not reach, and nothing of the others", async () => {
+  const fx = await firefox();
+  const note = async (tool, params) => (await fx.call(tool, params)).note;
+  const ends = "Applied until emulate {reset:true}, the tab closes or the session ends.";
+  const frames = "about:blank and srcdoc frames may read the real values at first.";
+  const worker = "Requests of the site's service worker are not affected.";
+  assert.equal(await note("emulate", { userAgent: "Fake/1" }), `${ends} ${worker} ${frames}`);
+  assert.equal(await note("emulate", { network: "offline" }), `${ends} ${worker} ${frames}`);
+  assert.equal(await note("emulate", { network: { latencyMs: 1 } }), `${ends} ${worker}`);
+  assert.equal(await note("emulate", { network: { downloadKbps: 9000 } }), `${ends} ${worker} The speed counts unpacked bytes.`);
+  assert.equal(await note("emulate", { viewport: { width: 1200, height: 800 } }), ends);
+  assert.equal(
+    await note("set_geolocation", { latitude: 1, longitude: 2 }),
+    `Applied until set_geolocation {clear:true}, the tab closes or the session ends. ${frames} A location watch that was already running when the page got its first place keeps the real one.`,
+  );
+});
+
+test("Chromium: the notes are as before", async () => {
+  const sw = await ready({});
+  assert.equal((await sw.tool("emulate", { userAgent: "x" })).result.note, "Applied until emulate {reset:true}, the tab closes, or the debugger is detached.");
+  assert.equal("note" in (await sw.tool("set_geolocation", { latitude: 1, longitude: 2 })).result, false);
 });
 
 test("parts that ask for nothing are no reason to refuse", async () => {

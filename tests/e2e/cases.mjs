@@ -2178,6 +2178,22 @@ function imageSize({ data }) {
     })()`)),
     page: await page.eval("[navigator.userAgent, navigator.onLine, innerWidth, innerHeight].join()"),
   });
+  emulation("close_popup", "the window that gives a tab its size is not a popup of the page", {
+    ...reset,
+    browsers: ["firefox"],
+    setup: async (t) => {
+      const waits = t.call("wait_for_popup", { timeout: 2500 });
+      await t.must("set_viewport", { width: 420, height: 640 });
+      match(String((await waits).error), /No new popup/);
+      equal((await t.must("list_popups", {})).json.popupCount, 0);
+    },
+    args: async (t) => ({ windowId: await t.extension(`chrome.tabs.query({}).then((all) => all.find((x) => x.url?.includes(${JSON.stringify(t.key)})).windowId)`) }),
+    expectsError: true,
+    check: async (r, page) => {
+      match(String(r.error), /is no popup of the page.*emulate \{reset:true\}/);
+      deepEqual(await size(page), [420, 640]);
+    },
+  });
   emulation("finish_session", "a tab of the user's gets everything back: its place, size, user agent and network", {
     browsers: ["firefox"],
     alone: true,

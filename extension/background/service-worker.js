@@ -16930,15 +16930,19 @@ const EMULATE_COMMANDS = {
   touch: "Emulation.setTouchEmulationEnabled",
 };
 
-// Parts of an option that a browser may lack while it has the option: [name, what it needs].
+// Parts of an option that a browser may lack while it has the option: [name, what it needs,
+// what to do instead].
 function _emulateParts({ viewport, network }) {
   const metrics = EMULATE_COMMANDS.viewport;
   const upload = `${EMULATE_COMMANDS.network}.uploadThroughput`;
   const parts = [];
   if (viewport?.deviceScaleFactor) parts.push(["viewport.deviceScaleFactor", `${metrics}.deviceScaleFactor`]);
   if (viewport?.isMobile) parts.push(["viewport.isMobile", `${metrics}.mobile`]);
-  if (NETWORK_PRESETS[network]?.uploadThroughput > 0) parts.push([`network "${network}"`, upload]);
-  if (network?.uploadKbps > 0) parts.push(["network.uploadKbps", upload]);
+  const preset = NETWORK_PRESETS[network];
+  if (preset?.uploadThroughput > 0) {
+    parts.push([`network "${network}"`, upload, `Use network {latencyMs: ${preset.latency}, downloadKbps: ${(preset.downloadThroughput * 8) / 1000}}`]);
+  }
+  if (network?.uploadKbps > 0) parts.push(["network.uploadKbps", upload, "Leave it out"]);
   return parts;
 }
 
@@ -16946,9 +16950,9 @@ function _emulateParts({ viewport, network }) {
 function _emulateRefusal(params) {
   const asked = params?.reset ? [] : Object.keys(EMULATE_COMMANDS).filter((option) => params?.[option] != null);
   const parts = asked.length ? _emulateParts(params) : [];
-  for (const [option, method] of [...asked.map((name) => [name, EMULATE_COMMANDS[name]]), ...parts]) {
+  for (const [option, method, instead] of [...asked.map((name) => [name, EMULATE_COMMANDS[name]]), ...parts]) {
     const refused = _withoutDevTools(`emulate ${option}`, method);
-    if (refused) return refused;
+    if (refused) return instead ? { error: `${refused.error}. ${instead}` } : refused;
   }
   if (asked.length || Object.values(EMULATE_COMMANDS).some((method) => !_whyNot(method))) return null;
   return _withoutDevTools("emulate", EMULATE_COMMANDS.userAgent);
@@ -17023,7 +17027,7 @@ async function toolEmulate(params, ctx) {
   }
   // Overrides end when the debugger detaches; keep it until reset.
   if (applied.length) _holdDebugger(tabId, "emulation");
-  return { success: true, applied, note: "Applied until emulate {reset:true}, the tab closes, or the debugger is detached." };
+  return { success: true, applied, note: AutoDOMBrowser.emulationNote({ userAgent, network }) };
 }
 
 // The contents of the running upload_file call's files, from the bridge, which kept
@@ -18414,6 +18418,7 @@ async function toolListPopups(params, ctx) {
   const allWindows = await chrome.windows.getAll({ populate: true });
   const windows = [];
   for (const win of allWindows) {
+    if (AutoDOMBrowser.isViewportWindow(win.id)) continue;
     const tabs = (win.tabs || []).map((t) => ({
       id: t.id,
       title: t.title,
@@ -18441,10 +18446,18 @@ async function toolListPopups(params, ctx) {
   };
 }
 
+// The error for a window that AutoDOM made for the size of its tab, else null.
+const _notAPopup = (windowId) =>
+  AutoDOMBrowser.isViewportWindow(windowId)
+    ? { error: `Window ${windowId} is no popup of the page: it gives AutoDOM's tab its size. emulate {reset:true} puts the tab back.` }
+    : null;
+
 // Switch focus to a popup/window by windowId, optionally activate a specific tab
 async function toolSwitchToPopup(params, ctx) {
   const { windowId, tabId } = params;
   if (!windowId) return { error: "windowId is required" };
+  const other = _notAPopup(windowId);
+  if (other) return other;
   try {
     // Isolation: re-target only. The popup is not raised over the user's
     // window and no tab is activated.
@@ -18479,6 +18492,8 @@ async function toolSwitchToPopup(params, ctx) {
 async function toolClosePopup(params, ctx) {
   const { windowId } = params;
   if (!windowId) return { error: "windowId is required" };
+  const other = _notAPopup(windowId);
+  if (other) return other;
   try {
     const win = await chrome.windows.get(windowId);
     if (!win || win.type !== "popup") {
@@ -18523,7 +18538,7 @@ async function toolWaitForPopup(params, ctx) {
     });
 
     const listener = async (win) => {
-      if (!existingIds.has(win.id) && !resolved) {
+      if (!existingIds.has(win.id) && !resolved && !AutoDOMBrowser.isViewportWindow(win.id)) {
         resolved = true;
         clearTimeout(timer);
         detachCancel();
@@ -20115,7 +20130,8 @@ async function toolSetGeolocation(params, ctx) {
     "Emulation.setGeolocationOverride",
     { latitude, longitude, accuracy },
   );
-  return { success: true, latitude, longitude, accuracy };
+  const note = AutoDOMBrowser.emulationNote({ geolocation: true });
+  return { success: true, latitude, longitude, accuracy, ...(note && { note }) };
 }
 
 // 58. Delete a single cookie

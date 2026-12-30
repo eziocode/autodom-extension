@@ -49,6 +49,16 @@
     dialogToAnswer: (tabId) => AutoDOMFirefoxDialogs.dialogToAnswer(tabId),
     leavePage: (what, tabId, leave) => AutoDOMFirefoxEmulation.leavePage(what, tabId, () => AutoDOMFirefoxDialogs.leavePage(what, tabId, leave)),
     emulating: (getTab, clientId, work) => AutoDOMFirefoxEmulation.emulating(getTab, clientId, work),
+    emulationNote({ userAgent, network, geolocation }) {
+      const offline = network === "offline" || network?.offline;
+      return [
+        `Applied until ${geolocation ? "set_geolocation {clear:true}" : "emulate {reset:true}"}, the tab closes or the session ends.`,
+        (userAgent || network) && "Requests of the site's service worker are not affected.",
+        (userAgent || offline || geolocation) && "about:blank and srcdoc frames may read the real values at first.",
+        network?.downloadKbps > 0 && "The speed counts unpacked bytes.",
+        geolocation && "A location watch that was already running when the page got its first place keeps the real one.",
+      ].filter(Boolean).join(" ");
+    },
     isViewportWindow: (windowId) => AutoDOMFirefoxEmulation.isViewportWindow(windowId),
     needsLinkProof: true,
     setupHint: "Run `autodom setup`, then restart Firefox.",
