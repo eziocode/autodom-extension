@@ -494,6 +494,118 @@ test("page: a healed element is asked about in the same way", async () => {
   assert.deepEqual(tool.lib.page.questions, []);
 });
 
+// ─── a take-over in the middle of a step ─────────────────────
+
+// Starts the steps on tab 7, runs `during` after 60 ms, and returns the finished report.
+async function takenOver(env, steps, during, options = {}) {
+  const { runId } = await env.engine.handlers.workflow_run({ workflow: { name: "w", steps }, wait: false, ...options });
+  await sleep(60);
+  await during(async () => plain(await env.engine.handlers.run_get({ runId })));
+  for (let i = 0; i < 300; i++) {
+    const run = await env.engine.handlers.run_get({ runId });
+    if (run.status !== "running") return plain(run);
+    await sleep(20);
+  }
+  assert.fail("the run did not end");
+}
+const pause = (env, on) => plain(env.engine[on ? "pauseRuns" : "resumeRuns"](7)).length;
+
+test("taken over while a step waits for its element: it does not act, and is done again after the hand back", async () => {
+  let appear;
+  const acted = [];
+  const env = cancelEnv({
+    page: {
+      step: async (step, token, ask) => {
+        if (!appear) await new Promise((r) => (appear = r));
+        if (!ask(token)) return { ok: false, cancelled: true, error: "the run was cancelled" };
+        acted.push(step.locator.id);
+        return { ok: true };
+      },
+    },
+  });
+  const run = await takenOver(env, [{ action: "click", locator: btn("a") }, { action: "click", locator: btn("b") }], async (now) => {
+    assert.equal(pause(env, true), 1);
+    appear();
+    await sleep(400);
+    assert.deepEqual(acted, [], "acted on the user's page");
+    const during = await now();
+    assert.deepEqual([during.status, during.paused], ["running", true]);
+    pause(env, false);
+  });
+  assert.equal(run.status, "passed", JSON.stringify(run));
+  assert.deepEqual(acted, ["a", "b"], "each step once");
+  assert.deepEqual(run.steps.map((s) => [s.index, s.ok]), [[0, true], [1, true]]);
+});
+
+test("taken over: a step whose time runs out meanwhile has not failed, and heals nothing", async () => {
+  let tries = 0;
+  const env = cancelEnv({
+    candidates: [{ ref: "@e1", role: "button", accessibleName: "a", tag: "button", id: "a" }],
+    page: { step: async (_step, token, ask) => (++tries === 1 ? (await sleep(150), { ok: false, notFound: true, error: "element not found" }) : ask(token) ? { ok: true } : { ok: false, cancelled: true }) },
+  });
+  const run = await takenOver(env, [{ action: "click", locator: btn("a") }], async (now) => {
+    pause(env, true);
+    await sleep(400);
+    assert.equal((await now()).status, "running");
+    pause(env, false);
+  });
+  assert.equal(run.status, "passed", JSON.stringify(run));
+  assert.deepEqual(env.log.acted, [], "no healed click");
+});
+
+test("taken over and handed back before the page has answered: the step is still done", async () => {
+  const env = cancelEnv({
+    page: { step: async (_s, token, ask) => { await sleep(100); const go = ask(token); await sleep(150); return go ? { ok: true } : { ok: false, cancelled: true }; } },
+  });
+  const run = await takenOver(env, [{ action: "click", locator: btn("a") }], async () => {
+    pause(env, true);
+    await sleep(100);
+    pause(env, false);
+  });
+  assert.equal(run.status, "passed", JSON.stringify(run));
+});
+
+test("taken over right before a page load: the tab stays where it is", async () => {
+  const loads = [];
+  let digests = 0;
+  const env = cancelEnv({
+    page: { digest: async () => (++digests === 1 && (await sleep(150)), { url: "https://x.test/", title: "", textHash: 0, elementCount: 1, storageKeys: [], sessionKeys: [], cookieNames: [] }) },
+    update: async (id, props) => (loads.push(props.url), { id, ...props }),
+  });
+  const run = await takenOver(env, [{ action: "navigate", url: "https://x.test/next" }], async () => {
+    pause(env, true);
+    await sleep(400);
+    assert.deepEqual(loads, []);
+    pause(env, false);
+  });
+  assert.equal(run.status, "passed", JSON.stringify(run));
+  assert.deepEqual(loads, ["https://x.test/next"]);
+});
+
+test("taken over after the step acted, before the page has answered: it is not done twice", async () => {
+  let clicks = 0;
+  const env = cancelEnv({ page: { step: async (_s, token, ask) => { if (ask(token)) clicks++; await sleep(120); return null; } } });
+  await takenOver(env, [{ action: "click", locator: btn("a") }], async () => {
+    pause(env, true);
+    await sleep(200);
+    pause(env, false);
+  });
+  assert.equal(clicks, 1);
+});
+
+test("cancelled while the user has the tab: the run ends, and the step has not acted", async () => {
+  let ready;
+  const env = cancelEnv({ page: { step: async (_s, token, ask) => { await new Promise((r) => (ready = r)); return ask(token) ? { ok: true } : { ok: false, cancelled: true }; } } });
+  const run = await takenOver(env, [{ action: "click", locator: btn("a") }], async (now) => {
+    pause(env, true);
+    ready();
+    await sleep(300);
+    await env.engine.handlers.run_cancel({ runId: (await now()).runId });
+  });
+  assert.equal(run.status, "cancelled");
+  assert.deepEqual(run.steps, []);
+});
+
 test("a dry run and a batch are cancelled as fast", async () => {
   const dry = await cancelled(cancelEnv(), [{ action: "click", locator: btn("a") }], { mode: "dry", stepTimeoutMs: 15000 });
   assert.equal(dry.mode, "dry");

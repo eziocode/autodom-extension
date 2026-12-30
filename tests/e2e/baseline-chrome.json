@@ -2240,6 +2240,14 @@
   "detail": ""
  },
  {
+  "tool": "workflow_run",
+  "case": "a step waits while the user has taken the tab over, then acts once",
+  "group": "workflows",
+  "status": "pass",
+  "ms": 2712,
+  "detail": ""
+ },
+ {
   "tool": "run_cancel",
   "case": "a step that has acted counts as done and can be undone",
   "group": "workflows",

@@ -14086,8 +14086,9 @@ async function _setTakeover(tabId, on) {
   if (on) _takeoverTabs.add(tabId);
   else _takeoverTabs.delete(tabId);
   AutoDOMBrowser.takeoverChanged(tabId, on);
-  try { await chrome.storage.session?.set({ [TAKEOVER_KEY]: [..._takeoverTabs] }); } catch (_) {}
+  // First, so that no step acts while the rest is still being written.
   const affected = on ? workflowEngine?.pauseRuns(tabId) : workflowEngine?.resumeRuns(tabId);
+  try { await chrome.storage.session?.set({ [TAKEOVER_KEY]: [..._takeoverTabs] }); } catch (_) {}
   try {
     chrome.tabs.sendMessage(tabId, { type: "AUTODOM_TAKEOVER_STATE", on, pausedRuns: affected || [] }).catch(() => {});
   } catch (_) {}

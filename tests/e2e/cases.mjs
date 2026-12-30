@@ -2626,6 +2626,26 @@ function imageSize({ data }) {
       match(json.steps[0].error, /cancelled before/);
     },
   });
+  flows("workflow_run", "a step waits while the user has taken the tab over, then acts once", {
+    page: "/basic",
+    run: async (t, page) => {
+      await page.eval("void go.remove()");
+      await toFront(t);
+      const reply = await startAndCancel(() => [{ action: "click", locator: { css: "#go" } }], { stepTimeoutMs: 15000 })(t);
+      await t.driver.panel({ type: "CHAT_TOOL_CALL", tool: "takeover_set", params: { on: true }, requestId: "e2e" });
+      await page.eval(`void document.body.insertAdjacentHTML("afterbegin", '<button id="go">Go</button>')`);
+      await sleep(1500);
+      const during = await events(page);
+      await t.driver.panel({ type: "CHAT_TOOL_CALL", tool: "takeover_set", params: { on: false }, requestId: "e2e" });
+      return { ...reply, during };
+    },
+    check: async (r, page, t) => {
+      deepEqual(r.during, [], "the step acted on the user's page");
+      await eventually(async () => (await t.call("run_get", { runId: r.runId })).text, (text) => /"status":\s*"passed"/.test(text), "the run did not go on");
+      deepEqual((await events(page)).filter((e) => e === "click:go"), ["click:go"]);
+    },
+    cleanup: (t) => fromPanel(t, "takeover_set", { on: false }),
+  });
   // The field asks with a dialog when it changes, so the page cannot answer the run.
   flows("run_cancel", "a step that has acted counts as done and can be undone", {
     page: "/dialogs-late",

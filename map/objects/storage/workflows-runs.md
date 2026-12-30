@@ -42,6 +42,9 @@ with no bridge; the disk mirror exists so routines can be reviewed and checked i
   reported as done with its undo data even when a dialog keeps the page from answering. An element that
   the page took away during the question is looked for again, and asked about again (`askToAct`);
   from then on a hidden one is not used, and the step ends in `notFound`.
+- While the user has the tab (`pauseRuns`) that question is answered with no as well. A step that has not
+  acted by then, or whose time ran out meanwhile, is neither failed nor healed: it is done again from its
+  start once the tab is handed back (`heldBack`). One that had acted is not repeated.
 - Disk mirror (one-way, extension → server): SW sends `WORKFLOW_MIRROR`
   (`extension/background/service-worker.js:7316`) → `_handleWorkflowMirror`
   (`server/index.js:5371`, extension socket only) → `saveWorkflowFile` writes

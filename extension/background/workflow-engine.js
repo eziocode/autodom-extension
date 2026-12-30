@@ -2707,7 +2707,7 @@
     const ANSWER_MS = 500; // how long a cancelled run still waits for the page
 
     function newLive(report, wf) {
-      const live = { report, cancel: false, paused: false, wf, token: null, acted: null, healedVia: null };
+      const live = { report, cancel: false, paused: false, heldBack: false, wf, token: null, acted: null, healedVia: null };
       live.whenCancelled = new Promise((resolve) => { live.onCancel = resolve; });
       return live;
     }
@@ -2740,9 +2740,18 @@
       if (!live || !sender || !sender.tab || sender.tab.id !== live.report.tabId) return { go: false };
       if (gone) live.acted = null;
       if (live.cancel || live.report.status !== "running") return { go: false };
+      if (live.paused) {
+        live.heldBack = true;
+        return { go: false };
+      }
       if (!gone) live.acted = { strategy, after, ...(prev ? { prev, origin } : {}), ...(live.healedVia ? { healedVia: live.healedVia } : {}) };
       return { go: true };
     }
+
+    // The user took the tab over (or the run was paused) during a step that has not acted, by
+    // its result or before it began: once the tab is handed back, the step is done from its start.
+    const heldBack = (live, res) =>
+      !live.cancel && !live.acted && (live.paused || live.heldBack) && (!res || (!res.ok && (res.cancelled || res.notFound)));
 
     // ── live run bookkeeping ──
     function trackRun(live) {
@@ -3013,13 +3022,17 @@
             live.token = `${runId}:${i}`;
             live.acted = null;
             live.healedVia = null;
+            live.heldBack = false;
             let res;
+            let again = false;
             try {
               const refused = guard && (await guard(tab.id, step));
               if (refused) {
                 res = { ok: false, error: refused };
               } else if (live.cancel) {
                 res = { ok: false, error: "cancelled before it did anything" };
+              } else if (heldBack(live)) {
+                again = true;
               } else if (step.action === "navigate") {
                 // Once begun it is done: the browser goes there whatever becomes of the run.
                 await unlessCancelled(live, navigateAndWait(tab.id, step.url));
@@ -3031,8 +3044,10 @@
                 res = { ok: true, skipped: true, note: raw.note || "file upload steps are not replayed" };
               } else {
                 res = await stepResult(live, execLib(tab.id, _pageWfRunStep, [step, step.timeoutMs || stepTimeoutMs, live.token]));
-                if (!live.cancel && (!res || !res.ok) && res && res.notFound && mode === "heal" && step.locator) {
+                again = heldBack(live, res);
+                if (!again && !live.cancel && (!res || !res.ok) && res && res.notFound && mode === "heal" && step.locator) {
                   const healed = await stepResult(live, healStep(tab.id, step, { vision, showMarks: flags.overlayVisionMarks !== false }, live));
+                  again = heldBack(live, healed || res);
                   if (healed && !healed.ok) {
                     res = healed;
                   } else if (healed) {
@@ -3045,10 +3060,15 @@
                     }
                   }
                 }
-                await unlessCancelled(live, Number(step.waitMs) > 0 ? settle(tab.id, Number(step.waitMs)) : settle(tab.id, 250, { fast }));
+                if (!again) await unlessCancelled(live, Number(step.waitMs) > 0 ? settle(tab.id, Number(step.waitMs)) : settle(tab.id, 250, { fast }));
               }
             } catch (err) {
               res = { ok: false, error: String((err && err.message) || err) };
+            }
+            if (again) {
+              report.steps.pop();
+              i--;
+              continue;
             }
             entry.ok = !!(res && res.ok);
             entry.strategy = res && res.strategy;
