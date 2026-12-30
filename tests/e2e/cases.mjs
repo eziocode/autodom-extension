@@ -1213,7 +1213,8 @@ function imageSize({ data }) {
       const url = t.url("/dialogs?mine");
       await t.extension(`chrome.tabs.create({ url: ${JSON.stringify(url)}, active: false }).then(() => true)`);
       const page = t.page("/dialogs?mine");
-      await titled(page, "Dialogs");
+      // Not the title: that is there before the button.
+      await eventually(() => page.eval("document.readyState").catch(() => ""), (now) => now === "complete", "the page did not load");
       await page.userClick("confirm");
       deepEqual(await eventually(() => t.session.driver.nativeDialogs("/dialogs?mine"), (d) => d.length, "the browser shows no dialog"), [{ type: "confirm", text: "sure?" }]);
       const r = await t.call("handle_dialog", { action: "accept" });
