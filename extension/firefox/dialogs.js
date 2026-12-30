@@ -12,7 +12,7 @@
  * page sleeps, so the listener is always there.
  *
  *   AutoDOMFirefoxDialogs = { linkChanged, takeoverChanged, isDialogOpen, dialogReported,
- *                             dialogToAnswer, leavePage }
+ *                             dialogNotReported, dialogToAnswer, leavePage }
  *   (see background/browser-adapter.js)
  */
 (function () {
@@ -46,7 +46,8 @@
   //   onlyUser: why the agent cannot answer it }
   const open = new Map();
   const shown = new Map(); // tabId -> id of the dialog the service worker has as open
-  // tabId -> id of the last one named to the agent. Kept, also when it is gone, until the tab closes.
+  // tabId -> { id, before } of the last one named to the agent, and the ID of the one named
+  // before it. Kept, also when it is gone, until the tab closes.
   const reported = new Map();
   const asking = []; // tabIds of requests whose dialog is being read
   const answered = new Map(); // id -> function to call when the page has its answer
@@ -98,9 +99,10 @@
     const [dialog] = inTab(tabId);
     if (!dialog || !watched.has(tabId)) return;
     shown.set(tabId, dialog.id);
-    const { type, message, defaultPrompt, onlyUser } = dialog;
-    emit(tabId, "Page.javascriptDialogOpening", { type, message, defaultPrompt, ...(onlyUser && { onlyUser }) });
+    emit(tabId, "Page.javascriptDialogOpening", { ...toTell(dialog), ...(dialog.onlyUser && { onlyUser: dialog.onlyUser }) });
   }
+
+  const toTell = ({ id, type, message, defaultPrompt }) => ({ type, message, defaultPrompt, dialogId: id });
 
   function add(dialog) {
     const dialogs = inTab(dialog.tabId);
@@ -135,10 +137,18 @@
   // An answer is for the dialog the agent knows, whatever has opened or gone since.
   // As long as no dialog of the tab has been named or answered, it is for the one that
   // is open when the call starts.
-  function dialogReported(tabId) {
-    if (shown.has(tabId)) reported.set(tabId, shown.get(tabId));
+  function dialogReported(tabId, id) {
+    const last = reported.get(tabId)?.id;
+    if (id && id !== last) reported.set(tabId, { id, before: last });
   }
-  const dialogToAnswer = (tabId) => reported.get(tabId) ?? shown.get(tabId);
+  // One that is gone stays, so that the next one has to be named first.
+  function dialogNotReported(tabId, id) {
+    const last = reported.get(tabId);
+    if (last?.id !== id || !inTab(tabId).some((dialog) => dialog.id === id)) return;
+    if (last.before) reported.set(tabId, { id: last.before });
+    else reported.delete(tabId);
+  }
+  const dialogToAnswer = (tabId) => reported.get(tabId)?.id ?? shown.get(tabId);
 
   function letGo(dialog) {
     dialog.release?.();
@@ -380,13 +390,13 @@
   const asIs = (text) => Object.assign(new Error(text), { asIs: true });
   const notPossible = (what, why) => asIs(AutoDOMBrowser.notPossible(what, `${why}, and only the user can answer that`).error);
 
-  // For an answer whose dialog is gone. This names the next one, so that one is reported now.
+  // For an answer whose dialog is gone. It names the next one, for the reply to report.
   function noLongerOpen(tabId) {
     const [next] = inTab(tabId);
     show(tabId);
-    if (next) reported.set(tabId, next.id);
     const then = next ? `Another one is open: ${next.type} "${next.message.slice(0, 500)}"` : "No other dialog is open";
-    return asIs(`The dialog that was reported is no longer open. Nothing was answered. ${then}.`);
+    const error = asIs(`The dialog that was reported is no longer open. Nothing was answered. ${then}.`);
+    return next ? Object.assign(error, { dialog: toTell(next) }) : error;
   }
 
   registerDomain("Page", {
@@ -413,7 +423,7 @@
       // Out of the list first, so a second call cannot answer it too.
       take(dialog);
       const { id } = dialog;
-      reported.set(tabId, id); // it stays the one the agent knows: a second answer is not for the next
+      dialogReported(tabId, id); // it stays the one the agent knows: a second answer is not for the next
       const answer = { accept: accept === true, ...(promptText !== undefined && { text: String(promptText) }) };
       const goesOn = new Promise((resolve) => answered.set(id, resolve));
       try {
@@ -479,5 +489,5 @@
     }
   }
 
-  globalThis.AutoDOMFirefoxDialogs = { linkChanged, takeoverChanged, isDialogOpen, dialogReported, dialogToAnswer, leavePage };
+  globalThis.AutoDOMFirefoxDialogs = { linkChanged, takeoverChanged, isDialogOpen, dialogReported, dialogNotReported, dialogToAnswer, leavePage };
 })();

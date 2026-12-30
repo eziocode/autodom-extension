@@ -50,7 +50,8 @@ answering those commands leaves the tools the same in both browsers.
     Otherwise, and on pages whose policy blocks the request, the browser's own dialog opens. In a tab
     AutoDOM works in it is then reported with `onlyUser` (why the agent cannot answer), and
     answering it is the "not possible" error.
-  - An answer goes to the dialog a tool has named, by its ID. When that one is gone, `handle_dialog`
+  - An answer goes to the dialog the agent was told about, by its ID (`dialogId` in the opening event;
+    the worker says when a reply with it has left). When that one is gone, `handle_dialog`
     is an error that names the next one, and nothing is answered. This holds until the tab closes. Only
     in a tab where no dialog was named or answered yet is one answered without having been named.
   - With `dialogWatch: off` nothing is registered; a tab AutoDOM works in gets the scripts at each

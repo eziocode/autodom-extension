@@ -24,7 +24,8 @@
  *     takeoverChanged(tabId, on)      the user took a tab over, or gave it back
  *     isDialogOpen(tabId) -> Promise<boolean>   whether the dialog last reported for the
  *                                     tab is still there. Chromium reports the end itself
- *     dialogReported(tabId)           a tool has just named the tab's dialog to the agent
+ *     dialogReported(tabId, dialogId) a reply that names this dialog has left for the agent
+ *     dialogNotReported(tabId, dialogId)   it did not get there
  *     dialogToAnswer(tabId)           a dialogId for Page.handleJavaScriptDialog, so that the
  *                                     answer cannot go to another one. Chromium has none
  *     leavePage(what, tabId, leave) -> Promise   runs leave(), which navigates or closes the
@@ -109,6 +110,7 @@
     takeoverChanged() {},
     isDialogOpen: async () => true,
     dialogReported() {},
+    dialogNotReported() {},
     dialogToAnswer() {},
     leavePage: (_what, _tabId, leave) => leave(),
     needsLinkProof: false,

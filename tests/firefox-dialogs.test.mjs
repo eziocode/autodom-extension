@@ -117,6 +117,7 @@ function addPages(chrome) {
     d.waiting.set(id, entry);
     const state = request(`${SITE}/__autodom_dialog__?${id}`, d);
     state.requestId = String(ids);
+    state.id = id;
     state.over = state.over.then(() => {
       d.waiting.delete(id);
       state.answer = plain(entry.answer);
@@ -204,7 +205,7 @@ test("a dialog is held, reported and answered, and its request never leaves the 
   const { open, answer, events } = await dialogs();
   const page = await open(1, { type: "prompt", message: "name?", defaultPrompt: "nobody" });
   assert.equal(page.done, false);
-  assert.deepEqual(events, [[1, "Opening", { type: "prompt", message: "name?", defaultPrompt: "nobody" }]]);
+  assert.deepEqual(events, [[1, "Opening", { type: "prompt", message: "name?", defaultPrompt: "nobody", dialogId: page.id }]]);
   assert.deepEqual(await answer(true, "Ada"), { dialog: { type: "prompt", message: "name?", defaultPrompt: "nobody" } });
   await page.over;
   assert.deepEqual([page.reply, page.answer], [{ cancel: true }, { accept: true, text: "Ada" }]);
@@ -232,7 +233,7 @@ test("several dialogs of a tab are shown one after the other", async () => {
   // The tool drops the first dialog when its command returns; the next must not come before that.
   assert.deepEqual(events.map((e) => e[1]), ["Opening", "Closed"]);
   await time.pass(0);
-  assert.deepEqual(events.at(-1), [1, "Opening", { type: "confirm", message: "two", defaultPrompt: "" }]);
+  assert.deepEqual(events.at(-1), [1, "Opening", { type: "confirm", message: "two", defaultPrompt: "", dialogId: second.id }]);
   await answer(false);
   await second.over;
   assert.deepEqual([first.answer, second.answer], [{ accept: true }, { accept: false }]);
@@ -514,7 +515,7 @@ for (const [name, end, error] of [
     const env = await dialogs();
     const { open, browser, cdp, events } = env;
     env.save = await open(1, { message: "Save draft?" }, { frameId: 7 });
-    browser.dialogReported(1);
+    browser.dialogReported(1, env.save.id);
     if (name.startsWith("nobody")) await env.time.pass(1000); // the other one has time left
     const other = await open(1, { message: "Delete everything?" }, { frameId: 8 });
     // The worker names the dialog when the call starts; it may go before the command comes.
@@ -528,13 +529,14 @@ for (const [name, end, error] of [
       assert.equal(err.asIs, true);
       if (/no longer/.test(error)) {
         assert.match(err.message, /Nothing was answered\. .*Delete everything\?/, "it names the next one");
-        break; // and with that the next one is reported
+        assert.deepEqual([err.dialog.message, err.dialog.dialogId], ["Delete everything?", other.id]);
       }
     }
     assert.equal(other.answer?.accept, undefined);
     if (!/no longer/.test(error)) return;
     assert.equal(other.done, false);
     assert.equal(events.at(-1)[2].message, "Delete everything?");
+    browser.dialogReported(1, other.id);
     await cdp.sendCommand({ tabId: 1 }, "Page.handleJavaScriptDialog", { accept: false, dialogId: browser.dialogToAnswer(1) });
     await other.over;
     assert.deepEqual(other.answer, { accept: false });
@@ -546,32 +548,33 @@ test("once a dialog of a tab was named, none is answered without having been nam
   const answer = (accept = true) =>
     cdp.sendCommand({ tabId: 1 }, "Page.handleJavaScriptDialog", { accept, dialogId: browser.dialogToAnswer(1) }).then(() => "answered", (e) => e.message);
   const first = await open(1, { message: "Save draft?" });
-  browser.dialogReported(1);
+  browser.dialogReported(1, first.id);
   first.close();
   await settle();
   for (let i = 0; i < 2; i++) assert.match(await answer(), /is no longer open\. Nothing was answered\. No other dialog is open/);
   for (const message of ["Delete everything?", "Really?"]) {
     const page = await open(1, { message });
-    // Refused once, with its name, and then answered.
-    assert.match(await answer(), new RegExp(`Nothing was answered\\. .*${message.replace("?", "\\?")}`));
+    // Refused, with its name, until a reply with that name has left.
+    for (let i = 0; i < 2; i++) assert.match(await answer(), new RegExp(`Nothing was answered\\. .*${message.replace("?", "\\?")}`));
+    browser.dialogReported(1, page.id);
     assert.equal(page.done, false);
     assert.equal(await answer(false), "answered");
     await page.over;
     assert.deepEqual(page.answer, { accept: false });
   }
   // One that a tool has named needs no second call.
-  await open(1, { message: "Third?" });
-  browser.dialogReported(1);
+  browser.dialogReported(1, (await open(1, { message: "Third?" })).id);
   assert.equal(await answer(), "answered");
 });
 
 test("a tool that names a dialog which has just gone does not clear what was named before", async () => {
   const { open, browser, cdp } = await dialogs();
   const first = await open(1, { message: "Save draft?" });
-  browser.dialogReported(1);
+  browser.dialogReported(1, first.id);
   first.close();
   await settle();
-  browser.dialogReported(1);
+  browser.dialogReported(1, first.id);
+  browser.dialogNotReported(1, first.id); // whatever became of its reply
   const page = await open(1, { message: "Delete everything?" });
   await assert.rejects(cdp.sendCommand({ tabId: 1 }, "Page.handleJavaScriptDialog", { accept: true, dialogId: browser.dialogToAnswer(1) }), /Nothing was answered/);
   assert.equal(page.done, false);
@@ -580,7 +583,7 @@ test("a tool that names a dialog which has just gone does not clear what was nam
 test("what was named is forgotten with the tab, not when it is given back", async () => {
   const { open, browser, chrome, giveBack } = await dialogs({ mode: "always", owned: [], adopted: [1] });
   const page = await open(1, { message: "Save draft?" });
-  browser.dialogReported(1);
+  browser.dialogReported(1, page.id);
   const id = browser.dialogToAnswer(1);
   assert.ok(id);
   page.close();
@@ -1104,4 +1107,141 @@ test("the user's takeover hands an open dialog to the user", async () => {
   await sw.run("_setTakeover(1, true)");
   await settle();
   assert.deepEqual([page.done, page.answer], [true, null]);
+});
+
+// ─── A dialog is named when the agent gets the reply ─────────
+
+const send = (sw, message) => sw.run(`_onWsConn_${message.type}(${JSON.stringify(message)})`);
+const NEXT = 'The dialog that was reported is no longer open. Nothing was answered. Another one is open: confirm "Delete everything?".';
+// "Save draft?" was named and is gone. The click that runs now, call "late", asks next.
+async function namedThenClick({ tell = true } = {}) {
+  const env = await firefox();
+  const { sw, page, open } = env;
+  await sw.tool("click", { selector: "#go" });
+  if (tell) {
+    const old = await open(1, { message: "Save draft?" });
+    assert.equal((await sw.tool("get_page_info", {})).result.dialog.message, "Save draft?");
+    old.close();
+    await settle();
+  }
+  let ask;
+  const asked = new Promise((r) => (ask = r));
+  const clicked = new Promise((r) => (page.duringClick = () => (r(), asked.then(() => new Promise(() => {})))));
+  void send(sw, { type: "TOOL_CALL", id: "late", clientId: "codex", tool: "click", params: { selector: "#all" }, timeoutMs: 5000 });
+  await clicked;
+  const reply = async () => {
+    for (;;) {
+      const found = sw.ws.sent.find((m) => m.id === "late");
+      if (found) return found.result;
+      await settle();
+    }
+  };
+  return { ...env, reply, ask: async () => (ask(), (env.other = await open(1, { message: "Delete everything?" }))) };
+}
+
+test("a dialog that opens after its call was given up, or whose reply is taken back, is not named", async () => {
+  for (const when of ["before", "after"]) {
+    const { sw, ask, reply } = await namedThenClick();
+    if (when === "before") await send(sw, { type: "TOOL_CANCEL", id: "late", reason: "client_cancelled" });
+    const other = await ask();
+    await reply();
+    await settle();
+    if (when === "after") await send(sw, { type: "TOOL_CANCEL", id: "late", reason: "not_delivered" });
+    const { result } = await sw.tool("handle_dialog", { action: "accept" });
+    assert.deepEqual(plain(result), { error: NEXT, dialog: { type: "confirm", message: "Delete everything?" } }, when);
+    assert.equal(other.done, false, when);
+    assert.equal((await sw.tool("handle_dialog", { action: "dismiss" })).result.dialog.message, "Delete everything?", when);
+    await other.over;
+    assert.deepEqual(other.answer, { accept: false }, when);
+  }
+});
+
+test("a refusal nobody got names nothing either; in a tab where nothing was named the first is answered", async () => {
+  const { sw, ask, reply } = await namedThenClick();
+  await send(sw, { type: "TOOL_CANCEL", id: "late" });
+  const other = await ask();
+  await reply();
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await sw.tool("handle_dialog", { action: "accept" })).result.error, NEXT, `try ${i}`);
+    await send(sw, { type: "TOOL_CANCEL", id: sw.ws.sent.filter((m) => m.type === "TOOL_RESULT").at(-1).id });
+  }
+  assert.equal(other.done, false);
+  await sw.tool("handle_dialog", { action: "accept" });
+  await sw.tool("handle_dialog", { action: "accept" });
+
+  const fresh = await namedThenClick({ tell: false });
+  await fresh.ask();
+  await fresh.reply();
+  await settle();
+  await send(fresh.sw, { type: "TOOL_CANCEL", id: "late" });
+  assert.equal((await fresh.sw.tool("handle_dialog", { action: "accept" })).result.dialog.message, "Delete everything?");
+});
+
+test("the reply names the dialog it was made for, also when another one is shown by then", async () => {
+  const { sw, open, gone } = await firefox();
+  await sw.tool("click", { selector: "#go" });
+  await open(1, { message: "Save draft?" }, { frameId: 7 });
+  const other = await open(1, { message: "Delete everything?" }, { frameId: 8 });
+  // Between the result and its way out: the first dialog goes, the next one is shown.
+  sw.run("globalThis.__compact = _compactBridgeToolResult; _compactBridgeToolResult = (r) => (__between(), __compact(r))");
+  sw.ctx.__between = () => (gone.add("doc-1-7"), sw.chrome.webNavigation.onCommitted.fire({ tabId: 1, frameId: 7, documentId: "new" }));
+  assert.equal((await sw.tool("get_page_info", {})).result.dialog.message, "Save draft?");
+  sw.ctx.__between = () => {};
+  await settle();
+  assert.equal((await sw.tool("handle_dialog", { action: "accept" })).result.error, NEXT);
+  assert.equal(other.done, false);
+  await sw.tool("handle_dialog", { action: "dismiss" });
+});
+
+// Each turn is what the model answers; returns what it was sent before each.
+async function chat(sw, turns) {
+  const asked = [];
+  sw.run("AutoDOMProviders").callOpenAI = async ({ messagesOverride }) => {
+    asked.push(JSON.stringify(messagesOverride));
+    const turn = turns.shift();
+    if (turn instanceof Error) throw turn;
+    return { response: "done", toolCalls: turn.map(([name, args = {}], i) => ({ id: `t${asked.length}-${i}`, name, arguments: JSON.stringify(args) })) };
+  };
+  sw.run("AutoDOMActionGate.requestDecision = async () => ({ allowed: true })");
+  sw.ctx.__chat = { providerType: "openai", text: "go", context: {}, conversationHistory: [], initialTabId: 1, panelSurface: 1, attachments: [] };
+  await sw.run("runAgentLoop(__chat)").catch(() => {});
+  return asked;
+}
+
+test("the chat agent: a dialog in a failed take_screenshot is named once the model has it", async () => {
+  for (const [turns, isNamed] of [
+    [[[["take_screenshot"]], [["handle_dialog", { action: "dismiss" }]], []], true],
+    [[[["take_screenshot"]], new Error("offline")], false],
+  ]) {
+    const { sw, ask, reply } = await namedThenClick();
+    await send(sw, { type: "TOOL_CANCEL", id: "late" });
+    const other = await ask();
+    await reply();
+    const asked = await chat(sw, turns);
+    assert.match(asked[1], /DIALOG_OPEN.*Delete everything\?/);
+    if (isNamed) {
+      await other.over;
+      assert.deepEqual(other.answer, { accept: false });
+    } else {
+      assert.equal((await sw.tool("handle_dialog", { action: "accept" })).result.error, NEXT);
+      await sw.tool("handle_dialog", { action: "accept" });
+    }
+  }
+});
+
+test("a step of the chat agent's batch may answer what an earlier step opened, also after an earlier dialog", async () => {
+  const { sw, ask, reply, page, open } = await namedThenClick();
+  const first = await ask();
+  await reply();
+  await sw.tool("handle_dialog", { action: "accept" });
+  await first.over;
+  let second;
+  page.duringClick = async () => {
+    second = await open(1, { message: "And this?" });
+    await new Promise(() => {});
+  };
+  await chat(sw, [[["batch_actions", { actions: [{ tool: "click", args: { selector: "#x" } }, { tool: "handle_dialog", args: { action: "accept" } }] }]], []]);
+  while (!second) await settle();
+  await second.over;
+  assert.deepEqual(second.answer, { accept: true });
 });
