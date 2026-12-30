@@ -79,9 +79,9 @@ Some calls run only after you approve them:
 - **What runs is what you saw.** The held call runs once with the held parameters.
   It expires after 5 minutes. No answer, no browser and a rejection all mean it
   does not run.
-- **A standing yes.** An approval rule with `allow` that names the tool
-  (`tools: ["upload_file"]`) answers for you on the sites it matches. A rule that
-  names no tool does not.
+- **A standing yes.** An approval rule with `allow` that names the tool answers for
+  you on the sites it matches: `/rules add allow github.com any upload_file` in the
+  side panel's chat. A rule that names no tool does not.
 - A client that answers its own elicitation prompts approves in your place: that is
   up to the client.
 

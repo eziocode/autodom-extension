@@ -1715,7 +1715,7 @@
     { command: "/shortcut", insert: "/shortcut ", description: "Save a prompt as /<name>: /shortcut add <name> <prompt>" },
     { command: "/schedules", insert: "/schedules", description: "List scheduled runs" },
     { command: "/runs", insert: "/runs", description: "Recent workflow run reports" },
-    { command: "/rules", insert: "/rules ", description: "Per-site approval rules: /rules add deny|ask|allow <site> [write|destructive|any]" },
+    { command: "/rules", insert: "/rules ", description: "Per-site approval rules: /rules add deny|ask|allow <site> [write|destructive|any] [tool,tool]" },
   ];
   let _slashActiveIndex = 0;
 
@@ -7076,7 +7076,7 @@
       "  /shortcut add <name> <prompt> \u2014 Save a prompt as /<name> (list, rm <name>)\n" +
       "  /schedules \u2014 Scheduled runs (create them from your IDE agent: schedule_create)\n" +
       "  /runs \u2014 Recent workflow run reports\n" +
-      "  /rules \u2014 Approval rules for IDE agents (add deny|ask|allow <site> [write|destructive|any], rm <n>, clear)\n" +
+      "  /rules \u2014 Approval rules for IDE agents (add deny|ask|allow <site> [write|destructive|any] [tool,tool], rm <n>, clear)\n" +
       "  /extract \u2014 Extract page text\n\n" +
       "Shortcuts:\n" +
       "  Cmd/Ctrl+Shift+K \u2014 Toggle sidebar\n" +
@@ -7944,8 +7944,9 @@
     const current = await callTool("approval_rules_get", {});
     let rules = (current && current.rules) || [];
     if (command.op === "add") {
-      const [policy, match, tier] = command.args;
-      rules = [...rules, { policy, match, tier: tier || "write" }];
+      const [policy, match, tier, ...names] = command.args;
+      const tools = names.join(",").split(",").filter(Boolean);
+      rules = [...rules, { policy, match, tier: tier || "write", ...(tools.length ? { tools } : {}) }];
     } else if (command.op === "rm" || command.op === "remove") {
       const n = parseInt(command.args[0], 10);
       if (!(n >= 1 && n <= rules.length)) return say("Usage: `/rules rm <number>` (see `/rules`)");
@@ -7957,10 +7958,11 @@
         return say("No approval rules. IDE agents follow the default behaviour.\n\n" +
           "Examples:\n- `/rules add deny *.mybank.com any` — never let agents act on your bank\n" +
           "- `/rules add ask github.com destructive` — confirm before navigating/submitting on GitHub\n" +
-          "- `/rules add allow localhost` — no extra checks on localhost\n\nFirst matching rule wins.");
+          "- `/rules add allow localhost` — no extra checks on localhost\n" +
+          "- `/rules add allow github.com any upload_file` — a rule for named tools only; this one stops asking about uploads there\n\nFirst matching rule wins.");
       }
       return say("**Approval rules** (first match wins)\n\n" +
-        rules.map((r, i) => `${i + 1}. **${r.policy}** ${r.tier} actions on \`${r.match}\``).join("\n"));
+        rules.map((r, i) => `${i + 1}. **${r.policy}** ${r.tools?.length ? r.tools.join(", ") : `${r.tier} actions`} on \`${r.match}\``).join("\n"));
     }
     const saved = await callTool("approval_rules_set", { rules });
     if (!saved || !saved.ok) return say("Could not save rules: " + ((saved && saved.error) || "unknown"));

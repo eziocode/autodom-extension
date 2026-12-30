@@ -256,8 +256,13 @@ chat panel:
 /rules add deny *.mybank.com any
 /rules add ask github.com destructive
 /rules add allow localhost
+/rules add allow github.com any upload_file
 /rules
 ```
+
+A tool name at the end limits the rule to that tool (several with commas). An `allow` rule that
+names a tool is also your standing yes for the calls that always ask: `upload_file`, cookie
+values, and another site's logged-in data.
 
 How they work:
 

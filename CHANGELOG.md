@@ -40,8 +40,8 @@ All notable changes to AutoDOM are documented in this file.
 - **Only you can approve a held action.** `confirm_action` used to run it as soon as the agent
   asked. Now it waits for you: MCP clients that can prompt ask inline, for the others AutoDOM's
   toolbar icon shows how many actions wait and its side panel has Approve and Reject.
-- **Uploads always ask**, and name the file and the site. To allow them on a site for good, add an
-  approval rule with `allow` and `tools: ["upload_file"]`.
+- **Uploads always ask**, and name the file and the site. To allow them on a site for good, type
+  `/rules add allow <site> any upload_file` in the side panel's chat; rules can name tools now.
 - **Cookie values are hidden.** `get_cookies {values:true}` and `har_start {includeSensitive:true}`
   ask first. So do cookies and logged-in raw fetches of another site than the current page's, once
   per site and session; `credentials:"omit"` never asks. Block lists now cover those reads.
