@@ -361,7 +361,7 @@
     for (let m; (m = word.exec(text)); ) {
       const from = word.lastIndex;
       let i = from;
-      while (i < from + 16 && i < text.length && /[\s"'\\]/.test(text[i])) i++;
+      while (i < text.length && /[\s"'\\]/.test(text[i])) i++;
       if (text[i] === ":" && (!quotedOnly || /["']/.test(text.slice(from, i))) && _sensitiveKey(s, m[0])) return true;
     }
     return false;
@@ -385,10 +385,11 @@
     const out = [];
     const space = /\s*/y;
     const bare = /[^\s{}[\]:,"']+/y;
-    const loose = depth === 0 && (known || /^[[\s]*\{/.test(text.slice(start, start + 64)));
+    const object = /^[[\s]*\{/.test(text.slice(start, start + 64));
+    const loose = depth === 0 && (known || object);
     let kept = 0; // text before this index is in `out`
     let masked = 0;
-    let keyed = false; // an object with a key was seen: this is no ordinary text
+    let keyed = false; // an object with a key, or "key": "value", was seen: this is no ordinary text
     let secret = false; // the value that comes next has a secret name
     let hiddenAt = -1; // the list or object being masked: its depth and start
     let hiddenFrom = 0;
@@ -399,7 +400,8 @@
       kept = to;
       masked += count;
     };
-    const unread = () => ({ text: (known || keyed) && (masked || secret || hiddenAt >= 0 || _namesSecret(s, text)) ? null : text, masked: 0 });
+    const unsafe = () => ((known || keyed) && (masked || secret || hiddenAt >= 0 || _namesSecret(s, text))) || (object && _namesSecret(s, text, true));
+    const unread = () => ({ text: unsafe() ? null : text, masked: 0 });
     for (let i = start; ; ) {
       space.lastIndex = i;
       space.test(text);
@@ -441,16 +443,21 @@
         const raw = text.slice(i + 1, end < 0 ? to : end - 1);
         space.lastIndex = to;
         space.test(text);
+        // A stray ' makes a string of the "key": "value" pairs after it.
+        const stray = () => c === "'" && _namesSecret(s, raw, true);
         if (want === "key" || (!parent && value && text[space.lastIndex] === ":")) {
+          if (stray()) return { text: null, masked: 0 };
           keyed ||= !!parent;
           secret = _sensitiveKey(s, _jsonDecoded(raw));
           want = "colon";
         } else if (value) {
+          keyed ||= want === "named";
           if (hiddenAt < 0 && secret) {
             put(i, to, '"REDACTED"');
             open = end < 0;
           } else if (hiddenAt < 0) {
             const inner = _maskNested(s, raw, _jsonDecoded, depth);
+            if (!inner && stray()) return { text: null, masked: 0 };
             if (inner) put(i, to, end < 0 ? JSON.stringify(inner.text).slice(0, -1) : JSON.stringify(inner.text), inner.masked);
           }
           secret = false;

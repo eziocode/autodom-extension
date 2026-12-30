@@ -152,6 +152,8 @@ test("JSON that does not parse is masked, or not saved with a comment", async ()
   const dropped = [
     '{"a":"it"s","password":"hunter2"}', '{"password":"hun"ter2"}', '{"password":"x","hunter2"}', '{"a":1,"password:"hunter2"}',
     '{"a":1 /* c */,"password":"hunter2"}', '{"password"x:"hunter2"}', '{"a":1]"token":"hunter2"', '{"a" "pass\\u0077ord":"hunter2"}', '{"token":["a"b","hunter2"]}', "{password:'it's hunter2'}",
+    '{\\ "password": "hunter2" }', '"token":"hunter2"}', `{"a" ${JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify(JSON.stringify({ token: "hunter2" })))))}}`,
+    `{"a":1,' "b":"x","password":"hunter2"}`, `{"a":' "password":"hunter2","b":"it's"}`,
   ];
   for (const body of [...masked, ...dropped]) {
     for (const type of [JSON_TYPE, "text/plain"]) {
@@ -166,6 +168,7 @@ test("JSON that does not parse is masked, or not saved with a comment", async ()
       }
     }
   }
+  assert.equal((await sent(JSON_TYPE, JSON.stringify({ n: 1, data: '{{"password":"hunter2"}' }))).post.text, '{"n":1,"data":"REDACTED"}');
   assert.doesNotMatch((await received(JSON_TYPE, 'cb({"token":"hunter2"})')).text, /hunter2/);
 });
 
