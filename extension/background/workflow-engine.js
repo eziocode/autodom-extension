@@ -2593,7 +2593,10 @@
       if (!chosen || live.cancel) return null;
       live.acted = { strategy: "ref", healedVia: chosen.via };
       const acted = await execLib(tabId, _pageWfActOnRef, [chosen.candidate.ref, step]);
-      if (!acted || !acted.ok) return null;
+      if (!acted || !acted.ok) {
+        live.acted = null;
+        return null;
+      }
       return { ...acted, healedVia: chosen.via, score: chosen.score };
     }
 
@@ -2671,7 +2674,6 @@
       return next;
     }
 
-    // ── live run bookkeeping ──
     // ── cancelling ──
     // run_cancel ends a run within about a second, also in the middle of a step: every wait
     // of the run goes through unlessCancelled. Nothing can take back what a step has done, so
@@ -2696,8 +2698,9 @@
       const res = await unlessCancelled(live, work);
       if (res != null || !live.cancel) return res;
       if (!live.acted) return { ok: false, error: "cancelled before it did anything" };
-      return (await unlessCancelled(live, work, ANSWER_MS)) ||
-        { ok: true, ...live.acted, note: "The page had not answered yet when the run was cancelled." };
+      const late = await unlessCancelled(live, work, ANSWER_MS);
+      if (late || !live.acted) return late;
+      return { ok: true, ...live.acted, note: "The page had not answered yet when the run was cancelled." };
     }
 
     // A page asks right before a step acts in it: see runStep.
@@ -2709,6 +2712,7 @@
       return { go: true };
     }
 
+    // ── live run bookkeeping ──
     function trackRun(live) {
       runs.set(live.report.runId, live);
       currentRunId = live.report.runId;
@@ -3037,7 +3041,7 @@
                 continue;
               }
               if (typeof ctx.captureScreenshot === "function") {
-                try { entry.screenshot = await ctx.captureScreenshot(tab.id); } catch (_) {}
+                try { entry.screenshot = await unlessCancelled(live, ctx.captureScreenshot(tab.id)); } catch (_) {}
               }
               report.status = "failed";
               report.error = `Step ${i + 1} (${stepSentence(raw)}) failed: ${entry.error}`;

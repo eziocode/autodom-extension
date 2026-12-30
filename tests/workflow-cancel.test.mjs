@@ -175,7 +175,7 @@ function cancelEnv({ page = {}, candidates = [], llmPick, waitForTabComplete, up
           return { ok: true, candidates };
         case P._pageWfActOnRef:
           log.acted.push(args[0]);
-          return { ok: true, strategy: "ref" };
+          return page.act ? page.act() : { ok: true, strategy: "ref" };
         case P._pageWfResolveOnly:
           return { ok: true, found: false };
         case P._pageWfRestoreField:
@@ -296,6 +296,18 @@ test("cancelled while a model looks for the element: nothing is clicked", async 
   assert.equal(run.steps[0].ok, false);
   await sleep(400);
   assert.deepEqual(env.log.acted, []);
+});
+
+test("cancelled while the element the model found is clicked: done only if that worked", async () => {
+  for (const [answer, ok] of [[{ ok: true, strategy: "ref" }, true], [{ ok: false, error: "stale" }, false], [null, true]]) {
+    const env = cancelEnv({
+      page: { step: async () => ({ ok: false, notFound: true, error: "element not found" }), act: () => (answer ? sleep(200).then(() => answer) : never()) },
+      candidates: [{ ref: "e1", tag: "button", role: "button", accessibleName: "pay", id: "pay" }],
+    });
+    const run = await cancelled(env, [{ action: "click", locator: btn("pay") }]);
+    assert.equal(run.steps[0].ok, ok, JSON.stringify([answer, run.steps[0]]));
+    assert.equal(run.steps[0].healed, ok ? "heuristic" : undefined);
+  }
 });
 
 test("a dry run and a batch are cancelled as fast", async () => {
