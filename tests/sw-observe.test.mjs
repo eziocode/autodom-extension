@@ -289,7 +289,7 @@ test("an action in a frame arms the top document before it runs", async () => {
 test("a tool that does not act through the page library is armed first", async () => {
   const sw = await ready();
   await sw.tool("click_by_index", { index: 1 });
-  assert.equal(sw.calls[0], "_pageWfObserveArm", sw.calls.join());
+  assert.equal(sw.calls.filter((name) => !/Opens$/.test(name))[0], "_pageWfObserveArm", sw.calls.join());
 });
 
 test("fill_form arms once, with its first field", async () => {

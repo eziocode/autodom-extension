@@ -9,20 +9,30 @@ import { event, ready } from "./helpers/sw-harness.mjs";
 const source = readFileSync(new URL("../extension/background/blocked-popups.js", import.meta.url), "utf8");
 
 // A page with its own globals. opens: what the browser's window.open gives.
-function makePage({ opens = () => null, baseTarget } = {}) {
+function makePage({ opens = () => null, baseTarget, own = false } = {}) {
   const listeners = [];
+  const messages = event();
+  // What stands for the browser's own function has to look native.
+  const browsers = { open: (...args) => opens(...args) }.open.bind(null);
+  Object.defineProperty(browsers, "name", { value: "open" });
   const window = {
-    open: function open(...args) { return opens(...args); },
+    open: own ? function open(...args) { return opens(...args); } : browsers,
     addEventListener: (type, fn) => listeners.push([type, fn]),
     removeEventListener: (type, fn) => listeners.splice(listeners.findIndex((l) => l[0] === type && l[1] === fn), 1),
+    dispatchEvent: (e) => [...listeners].forEach(([type, fn]) => type === e.type && fn(e)),
+    CustomEvent: class { constructor(type, { detail = null } = {}) { Object.assign(this, { type, detail }); } },
+    chrome: { runtime: { sendMessage: async (message) => messages.fire(message) } },
     setTimeout: () => 1,
     clearTimeout() {},
     URL,
     document: { baseURI: "https://crm.test/lead/7", querySelector: () => (baseTarget ? { target: baseTarget } : null) },
   };
   window.window = window;
+  let gone = false; // the page went on to another address
   const page = vm.createContext(window);
-  const worker = vm.createContext({ chrome: { scripting: { executeScript: async ({ func, args }) => [{ result: vm.runInContext(`(${func})(...${JSON.stringify(args)})`, page) }] } }, crypto, setTimeout, clearTimeout });
+  // A function without a name in its source would print one; the browser's prints this.
+  vm.runInContext(`{ const print = Function.prototype.toString; Function.prototype.toString = function () { return this.name === "open" && print.call(this).includes("[native code]") ? "function open() { [native code] }" : print.call(this); }; }`, page);
+  const worker = vm.createContext({ chrome: { runtime: { onMessage: messages }, scripting: { executeScript: async ({ func, args }) => (gone ? [{ result: undefined }] : [{ result: vm.runInContext(`(${func})(...${JSON.stringify(args)})`, page) }]) } }, crypto, setTimeout, clearTimeout });
   vm.runInContext(source, worker);
   const element = (localName, attrs) => ({ localName, ...attrs, getAttribute: (name) => attrs[name] ?? null, hasAttribute: (name) => name in attrs });
   const happens = (type, on, { prevented = false, submitter } = {}) => {
@@ -30,7 +40,11 @@ function makePage({ opens = () => null, baseTarget } = {}) {
     for (const [t, fn] of [...listeners]) if (t === type) fn(e);
     e.defaultPrevented = prevented;
   };
-  return { window, listeners, element, happens, watch: () => worker.AutoDOMBlockedPopups.watch(1) };
+  const leaves = () => {
+    window.dispatchEvent({ type: "pagehide" });
+    gone = true;
+  };
+  return { window, listeners, element, happens, leaves, watch: () => worker.AutoDOMBlockedPopups.watch(1) };
 }
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
@@ -54,6 +68,22 @@ test("a window that opened is not reported; with noopener the page cannot know",
   assert.equal(page.window.open("/a"), opened);
   page.window.open("/b", "_blank", "noopener");
   assert.deepEqual(plain(await stop()), [{ url: "https://crm.test/b", sure: false }]);
+});
+
+test("a page's own window.open that gives null proves nothing", async () => {
+  const page = makePage({ own: true });
+  const stop = await page.watch();
+  page.window.open("/a");
+  assert.deepEqual(plain(await stop()), [{ url: "https://crm.test/a", sure: false }]);
+});
+
+test("what was blocked before the page went on to another address is known", async () => {
+  const page = makePage();
+  const stop = await page.watch();
+  page.window.open("/a");
+  page.happens("click", page.element("a", { href: "https://crm.test/b", target: "_blank" }));
+  page.leaves();
+  assert.deepEqual(plain(await stop()), [{ url: "https://crm.test/a", sure: true }, { url: "https://crm.test/b", sure: false }]);
 });
 
 test("an error of window.open reaches the page and is no blocked window", async () => {
@@ -100,7 +130,7 @@ const act = async ({ tried = [], opened = false, gecko = false, params = {} } = 
     gecko,
     setup: (chrome) => (chrome.webNavigation.onCreatedNavigationTarget = target),
     scripts: {
-      _pageStopWatchingOpens: () => tried,
+      _pageStopWatchingOpens: () => ({ doc: "1", tried }),
       _pageWfRunAction: () => {
         if (opened) {
           setTimeout(() => {
@@ -147,4 +177,46 @@ test("observe:false watches nothing", async () => {
   const { sw, result } = await act({ tried: [{ url: "https://crm.test/new", sure: true }], params: { observe: false } });
   assert.equal("page_changes" in result, false);
   assert.equal(sw.calls.some((c) => /Opens$/.test(c.name)), false);
+});
+
+const BLOCKED = [{ url: "https://crm.test/new", sure: true }];
+
+test("a hint of the tool itself stays, before that of the blocked window", async () => {
+  const { sw } = await act();
+  const { hint, page_changes } = plain(sw.run(`_withBlocked({ success: true, hint: "First this." }, { url: "https://crm.test/new" }, { waited_ms: 5 })`));
+  assert.match(hint, /^First this\. The browser blocked/);
+  assert.deepEqual(page_changes, { waited_ms: 5, popup_blocked: { url: "https://crm.test/new" } });
+});
+
+test("a page that is blocked before the action is not left with the watch", async () => {
+  const { sw } = await act();
+  sw.calls.length = 0;
+  sw.run("_beforeDeadline = async () => _BLOCKED");
+  assert.equal((await sw.tool("click", { selector: "#open" })).result.error, "PAGE_BLOCKED");
+  await new Promise((r) => setTimeout(r, 20));
+  const names = sw.calls.map((c) => c.name).filter((n) => /Opens$/.test(n));
+  assert.equal(names.at(-1), "_pageStopWatchingOpens", names.join());
+});
+
+test("a window that is blocked after a dialog is in the reply to handle_dialog, however many dialogs came first", async () => {
+  let tried = [];
+  const opening = (sw, message) => sw.chrome.debugger.onEvent.fire({ tabId: 1 }, "Page.javascriptDialogOpening", { type: "confirm", message });
+  const sw = await ready({
+    local: { "autodom.features": { dialogWatch: "always" } },
+    scripts: {
+      _pageStopWatchingOpens: () => ({ doc: "1", tried }),
+      _pageWfRunAction: () => (opening(sw, "Open it?"), new Promise(() => {})),
+    },
+  });
+  const { result } = await sw.tool("click", { selector: "#open" });
+  assert.equal(result.page_changes?.dialog?.message, "Open it?", JSON.stringify(result));
+  assert.equal(sw.calls.some((c) => c.name === "_pageStopWatchingOpens"), false);
+  const first = sw.tool("handle_dialog", { action: "accept" });
+  setTimeout(() => opening(sw, "Sure?"), 20);
+  assert.equal((await first).result.page_changes, undefined);
+  assert.equal((await sw.tool("get_page_info")).result.dialog.message, "Sure?");
+  tried = BLOCKED;
+  const last = (await sw.tool("handle_dialog", { action: "accept" })).result;
+  assert.deepEqual([last.success, last.page_changes.popup_blocked.url], [true, "https://crm.test/new"]);
+  assert.match(last.hint, /open_new_tab/);
 });

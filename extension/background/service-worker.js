@@ -7842,6 +7842,14 @@ function _forgetDialogTab(tabId) {
   _dragIntercepts.delete(tabId);
 }
 
+// tabId → what the action that a dialog interrupted was watching: _watchOpens(). The page goes
+// on once the dialog is answered, and may then open a window.
+const _opensAfterDialog = new Map();
+chrome.tabs.onRemoved.addListener((tabId) => {
+  _opensAfterDialog.get(tabId)?.stop();
+  _opensAfterDialog.delete(tabId);
+});
+
 if (AutoDOMBrowser.cdp?.onEvent) {
   AutoDOMBrowser.cdp.onEvent.addListener((source, method, params) => {
     const tabId = source?.tabId;
@@ -8497,10 +8505,9 @@ async function _observeAction(params, ctx, run, tool) {
     ? Math.max(0, Math.min(10000, params.observe))
     : OBSERVE_CAP_MS;
   const watch = _watchTabRequests(tab.id);
-  const created = [];
-  const onCreated = (t) => created.push(t);
-  chrome.tabs.onCreated.addListener(onCreated);
-  let stopWatchingOpens = null;
+  _opensAfterDialog.get(tab.id)?.stop();
+  _opensAfterDialog.delete(tab.id);
+  const opens = _watchOpens(tab.id);
   const fused = ctx && _FUSED_OBSERVE_TOOLS.has(tool) ? (ctx._observe = { tabId: tab.id, armed: false, ok: false }) : null;
   try {
     // Both wait for a page that is loading or busy, and for ever while a dialog
@@ -8508,7 +8515,7 @@ async function _observeAction(params, ctx, run, tool) {
     const ready = await _beforeDeadline(ctx, Promise.all([
       fused ? null : _callWfPage(tab.id, P._pageWfObserveArm, []).catch(() => null),
       _armDialogWatch(tab.id),
-      AutoDOMBlockedPopups.watch(tab.id).then((stop) => (stopWatchingOpens = stop)),
+      opens.ready,
     ]));
     if (ready === _BLOCKED) return _pageBlockedResult("before");
     const [armed] = ready;
@@ -8519,6 +8526,7 @@ async function _observeAction(params, ctx, run, tool) {
     const result = await guard(run());
     if (result === _DIALOG) {
       const dialog = _pendingDialogs.get(tab.id);
+      _opensAfterDialog.set(tab.id, opens);
       return { success: true, interrupted: "dialog", hint: _dialogHint(dialog), page_changes: { dialog } };
     }
     if (result === _BLOCKED) return _pageBlockedResult("during");
@@ -8530,24 +8538,24 @@ async function _observeAction(params, ctx, run, tool) {
     const settleStart = _swNow();
     let blocked = null;
     const settled = async () => {
-      const changes = await _settleAndCollect(tab, cap, watch, created);
-      blocked = await _blockedPopup(tab.id, stopWatchingOpens, created);
+      const changes = await _settleAndCollect(tab, cap, watch, opens.created);
+      blocked = await opens.blocked();
       return changes;
     };
     const changes = await guard(settled());
     _noteSwCost("settle", _swNow() - settleStart);
     if (changes === _DIALOG) {
       const dialog = _pendingDialogs.get(tab.id);
+      _opensAfterDialog.set(tab.id, opens);
       return { ...result, hint: _dialogHint(dialog), page_changes: { dialog } };
     }
     if (changes === _BLOCKED) return { ...result, page_changes: { blocked: true, settled: false } };
-    if (blocked) return { ...result, hint: _popupHint(blocked.url), page_changes: { ...changes, popup_blocked: blocked } };
+    if (blocked) return _withBlocked(result, blocked, changes);
     return changes ? { ...result, page_changes: changes } : result;
   } finally {
     if (fused) delete ctx._observe;
-    stopWatchingOpens?.();
+    if (_opensAfterDialog.get(tab.id) !== opens) opens.stop();
     watch.stop();
-    chrome.tabs.onCreated.removeListener(onCreated);
   }
 }
 
@@ -8577,17 +8585,50 @@ async function _wfAct(ctx, tabId, kind, args, frameId, documentId) {
 
 const POPUP_LATE_MS = 1000; // a tab that opens comes sooner than this
 
+// Watches what the tab's page opens, from `ready` until stop(). blocked() ends it too and gives
 // { url } of a window that the page tried to open and the browser blocked, else null.
-async function _blockedPopup(tabId, stopWatching, created) {
-  const [first] = await stopWatching();
-  if (!first) return null;
+function _watchOpens(tabId) {
+  const created = [];
+  const onCreated = (t) => created.push(t);
+  chrome.tabs.onCreated.addListener(onCreated);
+  const ready = AutoDOMBlockedPopups.watch(tabId);
   const opened = () => created.some((t) => _AutoDOMTabGroup().openedFrom(t) === tabId);
-  const until = Date.now() + POPUP_LATE_MS;
-  while (!first.sure && Date.now() < until) {
-    if (opened()) return null;
-    await _sleep(50);
-  }
-  return { url: first.url };
+  return {
+    created,
+    ready,
+    async blocked() {
+      const [first] = await (await ready)();
+      if (!first) return null;
+      const until = Date.now() + POPUP_LATE_MS;
+      while (!first.sure && Date.now() < until) {
+        if (opened()) return null;
+        await _sleep(50);
+      }
+      return { url: first.url };
+    },
+    stop() {
+      chrome.tabs.onCreated.removeListener(onCreated);
+      void ready.then((end) => end());
+    },
+  };
+}
+
+// What came of the window the page wanted to open after the dialog, as blocked() gives it.
+async function _blockedAfterDialog(tabId) {
+  const opens = _opensAfterDialog.get(tabId);
+  if (!opens) return null;
+  const settled = _sleep(OBSERVE_QUIET_MS).then(() => (_pendingDialogs.has(tabId) ? _DIALOG : opens.blocked()));
+  const blocked = await _orDialog(tabId, settled);
+  if (blocked === _DIALOG) return null; // the page asks once more, and goes on after that
+  opens.stop();
+  _opensAfterDialog.delete(tabId);
+  return blocked;
+}
+
+function _withBlocked(result, blocked, changes) {
+  if (!blocked) return result;
+  const hint = [result.hint, _popupHint(blocked.url)].filter(Boolean).join(" ");
+  return { ...result, hint, page_changes: { ...changes, popup_blocked: blocked } };
 }
 
 const _popupHint = (url) => {
@@ -12022,7 +12063,8 @@ async function toolHandleDialog(params, ctx) {
     forget();
     // Firefox says which one it answered, also in a tab that was not watched.
     const answered = reply?.dialog ? _dialogForReply(reply.dialog) : dialog;
-    return { success: true, action, ...(answered ? { dialog: answered } : {}) };
+    const blocked = await _blockedAfterDialog(tab.id);
+    return _withBlocked({ success: true, action, ...(answered ? { dialog: answered } : {}) }, blocked);
   } catch (err) {
     // The whole text, only in Firefox. It may name the dialog that is open instead.
     if (err.asIs) {

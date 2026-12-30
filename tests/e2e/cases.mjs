@@ -926,6 +926,44 @@ function imageSize({ data }) {
     },
   });
   const blockedAt = (reply, part) => ok(reply.json?.page_changes?.popup_blocked?.url.includes(part), reply.text);
+  tabs("click", "a window that was blocked before the page went on is reported", {
+    page: "/popups",
+    setup: (_, page) => page.eval(`void (document.getElementById("tab").onclick = () => { window.open("/second?gone"); location.href = "/basic?next"; })`),
+    args: { selector: "#tab" },
+    check: (r) => {
+      blockedAt(r, "/second?gone");
+      ok(r.json.page_changes.navigation.to.includes("/basic?next"), r.text);
+    },
+  });
+  tabs("click", "a link that was blocked before the page went on is reported", {
+    browsers: ["firefox"], // Chrome lets it through
+    page: "/popups",
+    setup: (_, page) => page.eval(`void document.body.insertAdjacentHTML("beforeend", '<a id="both" target="_blank" href="/second?gone" onclick="location.href = \\'/basic?next\\'">Both</a>')`),
+    args: { selector: "#both" },
+    check: (r) => blockedAt(r, "/second?gone"),
+  });
+  tabs("handle_dialog", "a window that is blocked once a dialog was answered is in the reply", {
+    page: "/popups",
+    setup: async (t, page) => {
+      await page.eval(`void (document.getElementById("tab").onclick = () => { if (confirm("Open it?") && confirm("Sure?")) window.open("/second?asked"); })`);
+      const clicked = await t.must("click", { selector: "#tab" });
+      equal(clicked.json.page_changes.dialog.message, "Open it?");
+      const first = await t.must("handle_dialog", { action: "accept" });
+      equal(first.json.page_changes?.popup_blocked, undefined);
+      const { json } = await t.call("get_page_info"); // names the second one
+      equal(json.dialog.message, "Sure?");
+    },
+    args: { action: "accept" },
+    check: (r) => blockedAt(r, "/second?asked"),
+  });
+  for (const alias of ["browser_click", "browser_press_key"]) {
+    tabs(alias, "a window that was blocked is reported", {
+      page: "/popups",
+      setup: (_, page) => page.eval(`void (document.getElementById("tab").onkeydown = () => window.open("/second?key"), document.getElementById("tab").focus())`),
+      args: alias === "browser_click" ? { target: "#tab" } : { key: "a" },
+      check: (r) => blockedAt(r, alias === "browser_click" ? "/second?opened" : "/second?key"),
+    });
+  }
   tabs("iframe_interact", "window.open in a frame that is blocked is reported", {
     page: "/frames",
     setup: (_, page) => page.eval(`void (document.getElementById("same").contentDocument.getElementById("inner").onclick = () => document.getElementById("same").contentWindow.open("/second?framed"))`),
