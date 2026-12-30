@@ -1785,6 +1785,14 @@
  },
  {
   "tool": "emulate",
+  "case": "reset: a tab that is not shown has its real size back at once",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 167,
+  "detail": ""
+ },
+ {
+  "tool": "emulate",
   "case": "reset undoes it",
   "group": "emulation",
   "status": "pass",

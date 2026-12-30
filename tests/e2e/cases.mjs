@@ -2223,6 +2223,19 @@ function imageSize({ data }) {
     },
     firefox: notInFirefox("emulate"),
   });
+  emulation("emulate", "reset: a tab that is not shown has its real size back at once", {
+    browsers: ["chrome"], // Firefox has its own case with the emulation it builds
+    setup: async (t, page) => {
+      t.session.state.size = await page.eval("[document.visibilityState, innerWidth, innerHeight]");
+      await t.must("set_viewport", { width: 420, height: 640 });
+      deepEqual(await page.eval("[innerWidth, innerHeight]"), [420, 640]);
+    },
+    args: { reset: true },
+    check: async (_, page, t) => {
+      equal(t.session.state.size[0], "hidden");
+      deepEqual(await page.eval("[document.visibilityState, innerWidth, innerHeight]"), t.session.state.size);
+    },
+  });
   emulation("emulate", "reset undoes it", {
     setup: async (t, page) => {
       await t.must("emulate", { viewport: { width: 400, height: 700 } });
