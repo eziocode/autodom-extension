@@ -16754,7 +16754,7 @@ async function _answerPaused(tabId, p) {
   // onlyMock (Firefox): the page asks before it makes the request, which is paused again.
   if (!rule || (p.onlyMock && rule.do !== "mock")) return send("Fetch.continueRequest");
   rule.hits += 1;
-  rule.lastUrl = p.request.url.slice(0, 300);
+  rule.lastUrl = AutoDOMDebugCapture.redactUrl(p.request.url).slice(0, 300);
   globalThis.AutoDOMHar?.noteIntercept?.(tabId, p.networkId, { rule: rule.id, do: rule.do });
   if (rule.do === "block") return send("Fetch.failRequest", { errorReason: "BlockedByClient" });
   if (rule.do === "delay") {
