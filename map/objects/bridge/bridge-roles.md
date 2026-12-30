@@ -43,6 +43,13 @@ never delays MCP `initialize`.
   no-workers rule never fires while one is linked, and a broker never starts the inactivity timer
   (no `SESSION_TIMEOUT` / `INACTIVITY_WARNING` from it). Legacy mode (`AUTODOM_BROKER=0`) keeps
   that timer.
+- Client gone: a stdio process exits when its starter dies. stdin `end`/`close` (`:383-396`), stdout
+  `EPIPE` (`:400`) and the parent heartbeat (`:495`) all call `shutdown` (`:1934`). A
+  `--bridge-only` broker outlives its starter: stdin and heartbeat skip it, and it writes nothing
+  to stdout. stderr is a closed pipe by then, so it has an `error` listener that drops the failure
+  (`:348`): unhandled, the keep-alive `uncaughtException` handler would log it to stderr again,
+  without end, and while every tick throws Node settles no promise. For that reason `shutdown`
+  arms its 3 s hard exit before its first `await`. Test: `server/test/test-parent-death.cjs`.
 - Retire on request: frame `BRIDGE_RETIRE` (`_handleBridgeRetire`, `server/index.js:5205`), sent
   by `retireBridge(port, timeoutMs = 1500)` in `server/bridge-client.js` (lock token) for
   `autodom setup` moving off an older install's broker. Accepted only from a socket whose
@@ -95,6 +102,7 @@ never delays MCP `initialize`.
   (`collectBridgeStatus`, `:1494`, which adds `browsers: browsers.list()` and
   `install: { kind, root, launcherUpdate }`, see [app-folder](app-folder.md)); tests `server/test/test-proxy-reconnect.cjs`, `test-broker-lifecycle.cjs`,
   `test-reconnect.cjs`, `test-concurrency.cjs`, `test-multi-browser.cjs`, `test-bridge-retire.cjs`,
+  `test-parent-death.cjs`,
   `tests/bridge-check.test.mjs`.
 - **Does not hit:** extension-side tab lanes or isolation; tool tiers and approvals.
 - **Outside the tree:** IDE MCP configs start `server/index.js` from a checkout by absolute path; moving or renaming it breaks every configured client. See [effects](../../effects/CONTEXT.md).
