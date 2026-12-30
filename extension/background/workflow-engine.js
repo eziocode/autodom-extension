@@ -33,7 +33,7 @@
   // globalThis.__autodomWfLib once per document (idempotent).
   function _pageWfLib() {
     // Keep in sync with WF_LIB_VERSION checks in the entry points below.
-    const VERSION = 10;
+    const VERSION = 11;
     if (globalThis.__autodomWfLib && globalThis.__autodomWfLib.v === VERSION) {
       return { ok: true, cached: true };
     }
@@ -712,9 +712,20 @@
       return { ok: true, removed };
     };
 
-    // Resolve the step's target (polling until timeout) and act on it.
-    const runStep = async (step, timeoutMs) => {
+    // Resolve the step's target (polling until timeout) and act on it. A run gives a token:
+    // the worker is asked right before the page is touched, so that a cancelled run never
+    // acts late, and a step that did act is known even when the page cannot answer any more.
+    const runStep = async (step, timeoutMs, token) => {
       const deadline = Date.now() + Math.max(200, timeoutMs || 5000);
+      const mayAct = async (about) => {
+        if (!token) return true;
+        try {
+          return (await chrome.runtime.sendMessage({ type: "AUTODOM_WF_ACT", token, ...about }))?.go === true;
+        } catch (_) {
+          return false; // the worker, and the run with it, is gone
+        }
+      };
+      const refused = { ok: false, cancelled: true, error: "the run was cancelled" };
       if (step.action === "assert") {
         let res;
         do {
@@ -725,21 +736,26 @@
         return res.ok ? { ok: true } : { ok: false, error: res.error || "assertion failed: " + JSON.stringify(step.assert) };
       }
       if (step.action === "scroll") {
+        if (!(await mayAct({}))) return refused;
         globalThis.scrollTo(step.x || 0, step.y || 0);
         return { ok: true };
       }
+      const target = () => {
+        if (!step.ref) return resolve(step.locator);
+        const el = byRef(step.ref);
+        return el ? { el, strategy: "ref", count: 1 } : null;
+      };
       let hit = null;
       do {
-        if (step.ref) {
-          const el = byRef(step.ref);
-          hit = el ? { el, strategy: "ref", count: 1 } : null;
-        } else {
-          hit = resolve(step.locator);
-        }
+        hit = target();
         if (hit && (visible(hit.el) || isField(hit.el))) break;
         await sleep(150);
       } while (Date.now() < deadline);
       if (!hit) return { ok: false, notFound: true, error: "element not found" };
+      const before = prevOf(hit.el, step);
+      const about = { strategy: hit.strategy, after: describe(hit.el), ...(before ? { prev: before, origin: location.origin } : {}) };
+      if (!(await mayAct(about))) return refused;
+      if (!hit.el.isConnected) hit = target() || hit; // replaced while the worker was asked
       const prev = prevOf(hit.el, step);
       const res = act(hit.el, step);
       return {
@@ -1323,65 +1339,65 @@
   // Thin entry points. They answer { needLib: true } when the library is
   // missing (new document) or from another build, and the engine injects
   // _pageWfLib and retries once — so the library is injected once per
-  // document instead of before every step. The literal 6 must match
+  // document instead of before every step. The literal 11 must match
   // VERSION in _pageWfLib (each function is serialized on its own).
   function _pageWfStartRecording(nonce, opts) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 10 ? L.startRecording(nonce, opts) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 11 ? L.startRecording(nonce, opts) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfStopRecording() {
     const L = globalThis.__autodomWfLib;
     return L ? L.stopRecording() : { ok: true, wasRecording: false };
   }
-  function _pageWfRunStep(step, timeoutMs) {
+  function _pageWfRunStep(step, timeoutMs, token) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 10 ? L.runStep(step, timeoutMs) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 11 ? L.runStep(step, timeoutMs, token) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfRestoreField(origin, locator, expectedHash, step) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 10 && L.restoreField
+    return L && L.v === 11 && L.restoreField
       ? L.restoreField(origin, locator, expectedHash, step)
       : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfActOnRef(ref, step) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 10 ? L.actOnRef(ref, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 11 ? L.actOnRef(ref, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfRunAction(target, step) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 10 ? L.runAction(target, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 11 ? L.runAction(target, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfRunActions(list) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 10 ? L.runActions(list) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 11 ? L.runActions(list) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfAdoptAx() {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 10 ? L.adoptAx() : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 11 ? L.adoptAx() : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfObserveArm() {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 10 ? L.observeArm() : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 11 ? L.observeArm() : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfObserveCollect(final, quietMs) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 10 ? L.observeCollect(final, quietMs) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 11 ? L.observeCollect(final, quietMs) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfObserveAct(kind, a, step) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 10 ? L.observeAct(kind, a, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 11 ? L.observeAct(kind, a, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfCandidates(limit) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 10 ? { ok: true, candidates: L.candidates(limit) } : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 11 ? { ok: true, candidates: L.candidates(limit) } : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfResolveOnly(step) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 10 ? L.resolveOnly(step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 11 ? L.resolveOnly(step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfMark(limit, nearBbox, opts) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 10 ? L.markCandidates(limit, nearBbox, opts) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 11 ? L.markCandidates(limit, nearBbox, opts) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfClearMarks() {
     const L = globalThis.__autodomWfLib;
@@ -1389,7 +1405,7 @@
   }
   function _pageWfRemoveStorage(origin, local, session) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 10 ? L.removeStorage(origin, local, session) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 11 ? L.removeStorage(origin, local, session) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   // Undo of a run_code set_storage call. Self-contained (no page library).
   function _pageWfRestoreStorageValue(origin, area, key, previous) {
@@ -1415,7 +1431,7 @@
   }
   function _pageWfDigest() {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 10 ? L.digest() : { needLib: true };
+    return L && L.v === 11 ? L.digest() : { needLib: true };
   }
   // Fast-mode settle: resolve once the DOM has been quiet for idleMs (no
   // mutations), or after capMs at the latest. Self-contained, no library.
@@ -2559,7 +2575,7 @@
       }
     }
 
-    async function healStep(tabId, step, opts) {
+    async function healStep(tabId, step, opts, live) {
       const res = await execLib(tabId, _pageWfCandidates, [300]);
       const list = (res && res.candidates) || [];
       if (!list.length) return null;
@@ -2574,7 +2590,8 @@
         const viaVision = await visionPickCandidate(tabId, step, { showMarks: opts.showMarks });
         if (viaVision) chosen = { candidate: viaVision, via: "vision" };
       }
-      if (!chosen) return null;
+      if (!chosen || live.cancel) return null;
+      live.acted = { strategy: "ref", healedVia: chosen.via };
       const acted = await execLib(tabId, _pageWfActOnRef, [chosen.candidate.ref, step]);
       if (!acted || !acted.ok) return null;
       return { ...acted, healedVia: chosen.via, score: chosen.score };
@@ -2655,6 +2672,43 @@
     }
 
     // ── live run bookkeeping ──
+    // ── cancelling ──
+    // run_cancel ends a run within about a second, also in the middle of a step: every wait
+    // of the run goes through unlessCancelled. Nothing can take back what a step has done, so
+    // one that acted is still reported as done, with what is needed to undo it.
+    const ANSWER_MS = 500; // how long a cancelled run still waits for the page
+
+    function newLive(report, wf) {
+      const live = { report, cancel: false, paused: false, wf, token: null, acted: null };
+      live.whenCancelled = new Promise((resolve) => { live.onCancel = resolve; });
+      return live;
+    }
+
+    // What the promise gives, or undefined once the run is cancelled and graceMs have passed.
+    function unlessCancelled(live, promise, graceMs) {
+      promise = Promise.resolve(promise);
+      promise.catch(() => {}); // nobody may be waiting for it any more
+      return Promise.race([promise, live.whenCancelled.then(() => (graceMs ? sleep(graceMs) : undefined))]);
+    }
+
+    // The result of a step's work in the page.
+    async function stepResult(live, work) {
+      const res = await unlessCancelled(live, work);
+      if (res != null || !live.cancel) return res;
+      if (!live.acted) return { ok: false, error: "cancelled before it did anything" };
+      return (await unlessCancelled(live, work, ANSWER_MS)) ||
+        { ok: true, ...live.acted, note: "The page had not answered yet when the run was cancelled." };
+    }
+
+    // A page asks right before a step acts in it: see runStep.
+    function mayAct(message, sender) {
+      const { token, prev, after, origin, strategy } = message || {};
+      const live = token ? [...runs.values()].find((l) => l.token === token) : null;
+      if (!live || live.cancel || live.report.status !== "running" || !sender || !sender.tab || sender.tab.id !== live.report.tabId) return { go: false };
+      live.acted = { strategy, after, ...(prev ? { prev, origin } : {}) };
+      return { go: true };
+    }
+
     function trackRun(live) {
       runs.set(live.report.runId, live);
       currentRunId = live.report.runId;
@@ -2717,7 +2771,7 @@
         error: null,
         note: "Dry run: nothing was clicked, typed or changed. Page loads at the start of the workflow are performed.",
       };
-      const live = { report, cancel: false, paused: false, wf };
+      const live = newLive(report, wf);
       trackRun(live);
       const visionLater = await visionAllowed(params, flags);
       const promise = (async () => {
@@ -2735,8 +2789,8 @@
             report.steps.push(entry);
             if (step.action === "navigate") {
               if (canCheck && leading && params.load !== false) {
-                await navigateAndWait(tab.id, step.url);
-                entry.note = "page loaded";
+                await unlessCancelled(live, navigateAndWait(tab.id, step.url));
+                entry.note = live.cancel ? "the page was still loading when the run was cancelled" : "page loaded";
               } else {
                 entry.unchecked = "navigates away; later steps depend on it";
                 canCheck = params.checkAll === true ? canCheck : false;
@@ -2749,10 +2803,11 @@
             let found = null;
             const deadline = Date.now() + timeout;
             do {
-              found = await execLib(tab.id, _pageWfResolveOnly, [step]);
-              if (found && found.found) break;
-              await sleep(250);
-            } while (Date.now() < deadline);
+              found = await unlessCancelled(live, execLib(tab.id, _pageWfResolveOnly, [step]));
+              if (live.cancel || (found && found.found)) break;
+              await unlessCancelled(live, sleep(250));
+            } while (Date.now() < deadline && !live.cancel);
+            if (live.cancel) { entry.unchecked = "the run was cancelled"; continue; }
             if (found && found.found) {
               entry.strategy = found.strategy;
               if (found.ambiguous) entry.ambiguous = true;
@@ -2762,7 +2817,7 @@
               entry.ok = false;
               entry.error = step.action === "assert" ? (found && found.note) || "assertion does not hold" : "element not found";
               if (step.action !== "assert" && step.locator) {
-                const cands = await execLib(tab.id, _pageWfCandidates, [300]);
+                const cands = await unlessCancelled(live, execLib(tab.id, _pageWfCandidates, [300]));
                 const pick = pickHeuristic(step.locator, (cands && cands.candidates) || []);
                 if (pick) {
                   entry.wouldHealTo = describeTarget(pick.candidate);
@@ -2785,6 +2840,7 @@
             missing: missing.length,
             healable: healable.length,
           };
+          if (report.status === "running" && live.cancel) report.status = "cancelled";
           if (report.status === "running") {
             report.status = !missing.length ? "dry_ok" : missing.length === healable.length ? "dry_needs_heal" : "dry_broken";
             if (missing.length) {
@@ -2876,7 +2932,7 @@
         error: null,
         note: "Stopping a run does not undo steps that already ran.",
       };
-      const live = { report, cancel: false, paused: false, wf };
+      const live = newLive(report, wf);
       trackRun(live);
       const undoSteps = [];
       const promise = (async () => {
@@ -2911,23 +2967,30 @@
             const entry = { index: i, action: step.action, target: step.action === "navigate" ? step.url : describeTarget(step.locator), ok: false };
             report.steps.push(entry);
             if (typeof params.onProgress === "function") params.onProgress(report);
-            const before = params.diffs === false ? null : carried || (await safeDigest(tab.id));
+            const before = params.diffs === false ? null : carried || (await unlessCancelled(live, safeDigest(tab.id)));
             carried = null;
+            live.token = `${runId}:${i}`;
+            live.acted = null;
             let res;
             try {
-              if (step.action === "navigate") {
-                await navigateAndWait(tab.id, step.url);
-                res = { ok: true };
+              if (live.cancel) {
+                res = { ok: false, error: "cancelled before it did anything" };
+              } else if (step.action === "navigate") {
+                // Once begun it is done: the browser goes there whatever becomes of the run.
+                await unlessCancelled(live, navigateAndWait(tab.id, step.url));
+                res = { ok: true, ...(live.cancel && { note: "The page was still loading when the run was cancelled." }) };
               } else if (step.action === "wait") {
-                await sleep(Math.min(60000, Number(step.ms) || 500));
-                res = { ok: true };
+                await unlessCancelled(live, sleep(Math.min(60000, Number(step.ms) || 500)));
+                res = live.cancel ? { ok: false, error: "cancelled before its time was up" } : { ok: true };
               } else if (step.action === "upload") {
                 res = { ok: true, skipped: true, note: raw.note || "file upload steps are not replayed" };
               } else {
-                res = await execLib(tab.id, _pageWfRunStep, [step, step.timeoutMs || stepTimeoutMs]);
-                if ((!res || !res.ok) && res && res.notFound && mode === "heal" && step.locator) {
-                  const healed = await healStep(tab.id, step, { vision, showMarks: flags.overlayVisionMarks !== false });
-                  if (healed) {
+                res = await stepResult(live, execLib(tab.id, _pageWfRunStep, [step, step.timeoutMs || stepTimeoutMs, live.token]));
+                if (!live.cancel && (!res || !res.ok) && res && res.notFound && mode === "heal" && step.locator) {
+                  const healed = await stepResult(live, healStep(tab.id, step, { vision, showMarks: flags.overlayVisionMarks !== false }, live));
+                  if (healed && !healed.ok) {
+                    res = healed;
+                  } else if (healed) {
                     res = healed;
                     entry.healed = healed.healedVia;
                     report.healed++;
@@ -2937,8 +3000,7 @@
                     }
                   }
                 }
-                if (Number(step.waitMs) > 0) await settle(tab.id, Number(step.waitMs));
-                else await settle(tab.id, 250, { fast });
+                await unlessCancelled(live, Number(step.waitMs) > 0 ? settle(tab.id, Number(step.waitMs)) : settle(tab.id, 250, { fast }));
               }
             } catch (err) {
               res = { ok: false, error: String((err && err.message) || err) };
@@ -2947,8 +3009,9 @@
             entry.strategy = res && res.strategy;
             if (res && res.ambiguous) entry.ambiguous = true;
             if (res && res.skipped) entry.skipped = true;
+            if (res && res.note && live.cancel) entry.note = res.note;
             entry.durationMs = Date.now() - started;
-            const after = params.diffs === false ? null : await safeDigest(tab.id);
+            const after = params.diffs === false ? null : (await unlessCancelled(live, safeDigest(tab.id), ANSWER_MS / 2)) || null;
             carried = after;
             const diff = diffDigest(before, after);
             if (diff) entry.diff = diff;
@@ -2965,6 +3028,10 @@
             }
             if (!entry.ok) {
               entry.error = (res && res.error) || "step failed";
+              if (live.cancel) {
+                report.status = "cancelled";
+                break;
+              }
               if (step.optional) {
                 entry.skipped = true;
                 continue;
@@ -2977,7 +3044,7 @@
               break;
             }
           }
-          if (report.status === "running") report.status = "passed";
+          if (report.status === "running") report.status = live.cancel ? "cancelled" : "passed";
         } catch (err) {
           report.status = "failed";
           report.error = String((err && err.message) || err);
@@ -3152,6 +3219,7 @@
           if (!started.ok) { item.status = "failed"; item.error = started.error; return; }
           item.runId = started.runId;
           item.status = "running";
+          if (batch.cancel) setRunState({ runId: item.runId }, { cancel: true, paused: false }); // it came while this one was being set up
           item.report = await started.promise;
           item.status = item.report.status;
         } catch (err) {
@@ -3187,6 +3255,9 @@
     }
 
     async function runUndo(params, callCtx) {
+      // A run that has just ended may still be saving its undo data.
+      const ended = runs.get(params && params.runId);
+      if (ended && ended.report.status !== "running") await ended.promise;
       const info = await getUndo(params && params.runId);
       if (!info) {
         return { ok: false, error: "No undo data for this run. It is kept in memory for the 20 most recent runs and is lost when the browser closes." };
@@ -3353,6 +3424,7 @@
         if (!live || live.report.status !== "running") continue;
         if (params && params.tabId != null && live.report.tabId !== params.tabId) continue;
         Object.assign(live, patch);
+        if (patch.cancel) live.onCancel();
         hit.push(id);
       }
       return hit;
@@ -3421,6 +3493,7 @@
       hydrate,
       ready,
       onRuntimeMessage,
+      mayAct,
       onTabRemoved,
       onNavigationCommitted,
       onNavigationCompleted,

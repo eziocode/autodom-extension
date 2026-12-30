@@ -2187,9 +2187,25 @@
   "tool": "run_cancel",
   "case": "stops a run that waits for an element",
   "group": "workflows",
-  "status": "fail",
-  "ms": 4450,
-  "detail": "the run was not cancelled; last seen: \"{\\\"ok\\\":true,\\\"runId\\\":\\\"run_my9p6wzp1oqm3y\\\",\\\"workflowName\\\":\\\"slow e2e=221\\\",\\\"trigger\\\":\\\"mcp\\\",\\\"mode\\\":\\\"heal\\\",\\\"status\\\":\\\"running\\\",\\\"tabId\\\":1566478591,\\\"startedAt\\\":1798608718213,\\\"finishedAt\\\":null,\\\"durationMs\\\":null,\\\"healed\\\":0,\\\"steps\\\":[{\\\"inde"
+  "status": "pass",
+  "ms": 422,
+  "detail": ""
+ },
+ {
+  "tool": "run_cancel",
+  "case": "an element that appears after that is not clicked",
+  "group": "workflows",
+  "status": "pass",
+  "ms": 2939,
+  "detail": ""
+ },
+ {
+  "tool": "run_cancel",
+  "case": "a step that has acted counts as done and can be undone",
+  "group": "workflows",
+  "status": "pass",
+  "ms": 1227,
+  "detail": ""
  },
  {
   "tool": "start_recording",

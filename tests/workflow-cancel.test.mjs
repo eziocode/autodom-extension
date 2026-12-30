@@ -134,3 +134,185 @@ test("handlers still work without a call context", async () => {
   assert.equal(run.status, "passed");
   assert.equal(run.tabId, 7);
 });
+
+// ─── run_cancel in the middle of a step ──────────────────────
+
+const never = () => new Promise(() => {});
+
+// page: what the page functions do. `ask(token, info)` is the question a step asks the
+// worker right before it acts.
+function cancelEnv({ page = {}, candidates = [], llmPick, waitForTabComplete, update } = {}) {
+  const tabs = { 7: { id: 7, url: "https://x.test/", status: "complete" } };
+  let nextTab = 100;
+  const listeners = new Set();
+  const chrome = {
+    tabs: {
+      get: async (id) => ({ ...tabs[id] }),
+      update: update || (async (id, props) => Object.assign(tabs[id], props)),
+      onUpdated: { addListener: (fn) => listeners.add(fn), removeListener: (fn) => listeners.delete(fn) },
+    },
+  };
+  const sandbox = { setTimeout, clearTimeout, console, chrome, URL };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(src, sandbox);
+  const W = sandbox.AutoDOMWorkflow;
+  const P = W._page;
+  const log = { acted: [], restored: [], tokens: [], llm: 0 };
+  let engine;
+  const ask = (token, info = {}, tabId = 7) => engine.mayAct({ token, ...info }, { tab: { id: tabId } }).go;
+  engine = W.makeEngine({
+    storage: { local: area(), session: area() },
+    executeInTab: async (tabId, fn, args) => {
+      switch (fn) {
+        case P._pageWfDigest:
+          if (page.digest) return page.digest();
+          return { url: tabs[tabId].url, title: "", textHash: 0, elementCount: 1, storageKeys: [], sessionKeys: [], cookieNames: [] };
+        case P._pageWfRunStep:
+          log.tokens.push(args[2]);
+          return page.step ? page.step(args[0], args[2], ask, tabId) : ask(args[2], {}, tabId) ? { ok: true } : { ok: false, cancelled: true };
+        case P._pageWfCandidates:
+          return { ok: true, candidates };
+        case P._pageWfActOnRef:
+          log.acted.push(args[0]);
+          return { ok: true, strategy: "ref" };
+        case P._pageWfResolveOnly:
+          return { ok: true, found: false };
+        case P._pageWfRestoreField:
+          log.restored.push(args[3].value);
+          return { ok: true };
+        default:
+          return { ok: true };
+      }
+    },
+    getActiveTab: async () => chrome.tabs.get(7),
+    waitForTabComplete: waitForTabComplete || (async (id) => chrome.tabs.get(id)),
+    llmPick: llmPick && ((prompt) => (log.llm++, llmPick(prompt))),
+    openRunTab: async () => {
+      const id = nextTab++;
+      tabs[id] = { id, url: "about:blank", status: "complete" };
+      return { ...tabs[id] };
+    },
+    closeRunTab: async () => {},
+  });
+  return { engine, log, tabs, ask };
+}
+
+// Starts the steps, cancels after `after` ms, and returns the finished report.
+async function cancelled(env, steps, { after = 80, ...options } = {}) {
+  const { runId } = await env.engine.handlers.workflow_run({ workflow: { name: "w", steps }, wait: false, ...options });
+  assert.ok(runId);
+  await sleep(after);
+  assert.deepEqual([...(await env.engine.handlers.run_cancel({ runId })).cancelled], [runId]);
+  const start = Date.now();
+  let run;
+  do {
+    await sleep(10);
+    run = await env.engine.handlers.run_get({ runId });
+  } while (run.status === "running" && Date.now() - start < 5000);
+  const ms = Date.now() - start;
+  assert.equal(run.status, "cancelled", `after ${ms} ms: ${JSON.stringify(run)}`);
+  assert.ok(ms < 1000, `it took ${ms} ms`);
+  return run;
+}
+const fill = { action: "fill", value: "new", locator: { tag: "input", id: "user" } };
+
+test("cancelled while a step waits for its element: at once, and the step can never act", async () => {
+  let token;
+  const env = cancelEnv({ page: { step: (_, t) => ((token = t), never()) } });
+  const run = await cancelled(env, [{ action: "click", locator: btn("later") }, { action: "click", locator: btn("next") }]);
+  assert.equal(run.steps.length, 1);
+  assert.equal(run.steps[0].ok, false);
+  assert.match(run.steps[0].error, /cancelled before/);
+  assert.equal(run.error, null);
+  assert.equal(env.ask(token), false, "the element has appeared: too late");
+});
+
+test("a step asks before it acts, and only its own run, step and tab get a yes", async () => {
+  const answers = [];
+  const env = cancelEnv({ page: { step: (_, token, ask) => {
+    answers.push([ask(token), ask(`${token}0`), ask(token, {}, 8), ask(undefined)]);
+    return { ok: true };
+  } } });
+  const id = await save(env.engine, 2);
+  assert.equal((await env.engine.handlers.workflow_run({ id })).status, "passed");
+  assert.deepEqual(answers, [[true, false, false, false], [true, false, false, false]]);
+  assert.notEqual(env.log.tokens[0], env.log.tokens[1]);
+  assert.equal(env.ask(env.log.tokens[1]), false, "the run is over");
+});
+
+test("cancelled after the step acted: it is reported as done, and can be undone", async () => {
+  // A dialog that the field opened keeps the page from answering.
+  const about = { prev: { kind: "value", value: "old" }, after: { tag: "input", id: "user" }, origin: "https://x.test", strategy: "id" };
+  const env = cancelEnv({ page: { step: (_, token, ask) => (ask(token, about), never()) } });
+  const run = await cancelled(env, [fill, fill]);
+  assert.equal(run.steps.length, 1);
+  assert.equal(run.steps[0].ok, true);
+  assert.equal(run.steps[0].strategy, "id");
+  assert.match(run.steps[0].note, /had not answered/);
+  assert.deepEqual([...run.steps[0].undoable], ["field"]);
+  const undone = await env.engine.handlers.run_undo({ runId: run.runId });
+  assert.equal(undone.undone, 1, JSON.stringify(undone));
+  assert.deepEqual(env.log.restored, ["old"]);
+});
+
+test("cancelled while a step that acted settles: done, with its own answer", async () => {
+  const answer = { ok: true, strategy: "id", prev: { kind: "value", value: "old" }, after: fill.locator };
+  for (const more of [{ step: { waitMs: 30000 } }, { load: never }]) {
+    const env = cancelEnv({ page: { step: (_, token, ask) => (ask(token), answer) }, waitForTabComplete: more.load });
+    if (more.load) env.tabs[7].status = "loading";
+    const run = await cancelled(env, [{ ...fill, ...more.step }], { after: 150 });
+    assert.equal(run.steps[0].ok, true);
+    assert.equal(run.steps[0].note, undefined);
+    assert.deepEqual([...run.steps[0].undoable], ["field"]);
+  }
+});
+
+test("cancelled during an optional step, a wait, or before the page has answered at all", async () => {
+  const optional = await cancelled(cancelEnv({ page: { step: never } }), [{ action: "click", locator: btn("a"), optional: true }]);
+  assert.equal(optional.steps[0].skipped, undefined);
+  const wait = await cancelled(cancelEnv(), [{ action: "wait", ms: 30000 }]);
+  assert.equal(wait.steps[0].ok, false);
+  const blocked = cancelEnv({ page: { digest: never } });
+  assert.equal((await cancelled(blocked, [fill])).steps[0].ok, false);
+  assert.equal(blocked.log.tokens.length, 0, "no step reached the page");
+});
+
+test("cancelled while a page loads: the navigation has begun and counts as done", async () => {
+  const run = await cancelled(cancelEnv({ update: never }), [{ action: "navigate", url: "https://x.test/slow" }, fill]);
+  assert.equal(run.steps.length, 1);
+  assert.equal(run.steps[0].ok, true);
+  assert.match(run.steps[0].note, /still loading/);
+});
+
+test("cancelled while a model looks for the element: nothing is clicked", async () => {
+  const env = cancelEnv({
+    page: { step: async () => ({ ok: false, notFound: true, error: "element not found" }) },
+    candidates: [{ ref: "e1", tag: "a", role: "link", accessibleName: "Help" }],
+    llmPick: () => sleep(300).then(() => "e1"),
+  });
+  const run = await cancelled(env, [{ action: "click", locator: btn("pay") }]);
+  assert.equal(env.log.llm, 1);
+  assert.equal(run.steps[0].ok, false);
+  await sleep(400);
+  assert.deepEqual(env.log.acted, []);
+});
+
+test("a dry run and a batch are cancelled as fast", async () => {
+  const dry = await cancelled(cancelEnv(), [{ action: "click", locator: btn("a") }], { mode: "dry", stepTimeoutMs: 15000 });
+  assert.equal(dry.mode, "dry");
+
+  const env = cancelEnv({ page: { step: never } });
+  const id = await save(env.engine, 1);
+  const { batchId } = await env.engine.handlers.workflow_run_many({ runs: [{ id }, { id }, { id }], concurrency: 1, wait: false });
+  // At once: the first run may not have begun.
+  await env.engine.handlers.run_cancel({ batchId });
+  const start = Date.now();
+  let batch;
+  do {
+    await sleep(10);
+    batch = await env.engine.handlers.run_get({ batchId });
+  } while (batch.status === "running" && Date.now() - start < 3000);
+  assert.equal(batch.status, "cancelled", JSON.stringify(batch));
+  assert.ok(Date.now() - start < 1000);
+});

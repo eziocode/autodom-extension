@@ -2511,6 +2511,41 @@ function imageSize({ data }) {
     args: startAndCancel(() => [{ action: "click", locator: { css: "#not-there" } }], { stepTimeoutMs: 15000 }),
     check: (_, __, t) => isCancelled(t),
   });
+  flows("run_cancel", "an element that appears after that is not clicked", {
+    page: "/basic",
+    run: async (t, page) => {
+      await page.eval(`void go.remove()`);
+      const args = await startAndCancel(() => [{ action: "click", locator: { css: "#go" } }], { stepTimeoutMs: 15000 })(t);
+      const start = Date.now();
+      const reply = await t.call("run_cancel", args);
+      await isCancelled(t);
+      return { ...reply, ms: Date.now() - start };
+    },
+    check: async (r, page, t) => {
+      ok(r.ms < 1500, `it took ${r.ms} ms`);
+      await page.eval(`void document.body.insertAdjacentHTML("afterbegin", '<button id="go">Go</button>')`);
+      await sleep(2500);
+      ok(!(await events(page)).includes("click:go"), "the step still acted");
+      const { json } = await t.must("run_get", { runId: t.session.state.run });
+      match(json.steps[0].error, /cancelled before/);
+    },
+  });
+  // The field asks with a dialog when it changes, so the page cannot answer the run.
+  flows("run_cancel", "a step that has acted counts as done and can be undone", {
+    page: "/dialogs-late",
+    args: startAndCancel(() => [{ action: "fill", value: "new", locator: { css: "#asks" } }, { action: "click", locator: { css: "#slow" } }], { stepTimeoutMs: 15000 }),
+    check: async (_, page, t) => {
+      await isCancelled(t);
+      const { json: run } = await t.must("run_get", { runId: t.session.state.run });
+      deepEqual([run.steps.length, run.steps[0].ok], [1, true], JSON.stringify(run.steps));
+      await t.call("handle_dialog", { action: "accept" });
+      await t.call("handle_dialog", { action: "accept" }); // the first reply may only name it
+      await eventually(() => valueOf(page, "asks").catch(() => ""), (value) => value === "new", "the field was not filled");
+      const { json: undone } = await t.must("run_undo", { runId: run.runId });
+      equal(undone.undone, 1, JSON.stringify(undone));
+      equal(await valueOf(page, "asks"), "before");
+    },
+  });
 
   flows("start_recording", "records the session", {
     check: async (_, __, t) => {

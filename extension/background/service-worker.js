@@ -5701,6 +5701,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
+  // A step of a workflow run is about to act in the page.
+  if (message.type === "AUTODOM_WF_ACT") {
+    sendResponse(workflowEngine?.mayAct(message, sender) || { go: false });
+    return false;
+  }
+
   // Recorder messages (tagged with __autodom_recorder) are handled by the
   // offscreen document — let them pass through to that listener.
   if (message && message.__autodom_recorder) return false;

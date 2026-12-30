@@ -36,6 +36,10 @@ with no bridge; the disk mirror exists so routines can be reviewed and checked i
   (`:42`, `:1458-1504`); exports print `<secret>` / env var names.
 - Engine: `recordStart` (`:2261`), `recordStop` (`:2309`), `healStep` (`:2562`),
   `runWorkflow` (`:2831`), `wfSave` (`:3022`), `hydrate` (`:2213`).
+- `run_cancel` ends a run within about a second, also in the middle of a step: every wait of a run goes
+  through `unlessCancelled`. A step asks the worker right before it acts in the page (`AUTODOM_WF_ACT`,
+  answered by `mayAct`), so a cancelled run never acts late, and a step that did act is reported as done
+  with its undo data even when a dialog keeps the page from answering.
 - Disk mirror (one-way, extension → server): SW sends `WORKFLOW_MIRROR`
   (`extension/background/service-worker.js:7342`) → `_handleWorkflowMirror`
   (`server/index.js:5417`, extension socket only) → `saveWorkflowFile` writes
