@@ -646,6 +646,24 @@ async function _hasOffscreenDocumentOpen() {
   }
 }
 
+// The extension's one offscreen document, for the keepalive and the tab recorder alike. Made
+// once, whoever needs it first: Chrome refuses a second one, also while the first still loads.
+// Resolves when it has loaded, unless a worker that is gone had begun it.
+let _offscreenOpening = null;
+function _openOffscreenDocument() {
+  const { USER_MEDIA, WORKERS } = chrome.offscreen.Reason || {};
+  return (_offscreenOpening ??= chrome.offscreen
+    .createDocument({
+      url: OFFSCREEN_DOCUMENT_PATH,
+      reasons: [WORKERS, USER_MEDIA].filter(Boolean),
+      justification: "Keep the MV3 service worker warm and host tab recording getUserMedia calls.",
+    })
+    .catch((err) => {
+      if (!/Only a single offscreen document|already exists/.test(String(err?.message || err))) throw err;
+    })
+    .finally(() => (_offscreenOpening = null)));
+}
+
 async function _ensureOffscreenKeepalive(reason = "unknown") {
   if (!_supportsOffscreenKeepalive()) return false;
   if (_offscreenEnsureInFlight) return _offscreenEnsureInFlight;
@@ -656,7 +674,6 @@ async function _ensureOffscreenKeepalive(reason = "unknown") {
     if (await _hasOffscreenDocumentOpen()) return true;
 
     const workerReason = chrome.offscreen?.Reason?.WORKERS;
-    const userMediaReason = chrome.offscreen?.Reason?.USER_MEDIA;
     if (!workerReason) {
       _debugWarn(
         "[AutoDOM SW] Offscreen keepalive unavailable: missing WORKERS reason enum",
@@ -665,25 +682,13 @@ async function _ensureOffscreenKeepalive(reason = "unknown") {
     }
 
     try {
-      await chrome.offscreen.createDocument({
-        url: OFFSCREEN_DOCUMENT_PATH,
-        reasons: [workerReason, userMediaReason].filter(Boolean),
-        justification:
-          "Keep the MV3 service worker warm and host tab recording getUserMedia calls.",
-      });
+      await _openOffscreenDocument();
       _debugLog("[AutoDOM SW] Offscreen keepalive document created:", reason);
       return true;
     } catch (err) {
-      const msg = String(err?.message || err || "");
-      if (
-        msg.includes("Only a single offscreen document") ||
-        msg.includes("already exists")
-      ) {
-        return true;
-      }
       _debugWarn(
         "[AutoDOM SW] Failed to create offscreen keepalive document:",
-        msg,
+        String(err?.message || err || ""),
       );
       return false;
     }
@@ -700,6 +705,7 @@ async function _closeOffscreenKeepalive(reason = "unknown") {
   if (!_supportsOffscreenKeepalive()) return false;
   try {
     if (!(await _hasOffscreenDocumentOpen())) return true;
+    _offscreenRecorderReady = false;
     await chrome.offscreen.closeDocument();
     _debugLog("[AutoDOM SW] Offscreen keepalive document closed:", reason);
     return true;
@@ -720,10 +726,10 @@ async function _syncOffscreenKeepalive(reason = "sync") {
       await _ensureOffscreenKeepalive(reason);
       return;
     }
-    // The same document hosts tab recording: never close it mid-recording.
+    // The same document hosts tab recording: never close it mid-recording, or under an order to it.
     if (await _hasOffscreenDocumentOpen()) {
       const rec = await _sendRawOffscreenRecorderMessage({ type: "AUTODOM_REC_STATUS" });
-      if (rec?.recording) return;
+      if (rec?.recording || _offscreenRecorderOrders) return;
     }
     await _closeOffscreenKeepalive(shouldRunMcp ? `${reason}:idle` : reason);
   } catch (_) {}
@@ -7658,6 +7664,8 @@ if (chrome.webNavigation?.onCommitted) {
 // waits for the response. Chrome requires the offscreen document to be
 // created with USER_MEDIA before it can call navigator.mediaDevices.getUserMedia.
 let _offscreenRecorderReady = false;
+let _offscreenRecorderOrders = 0; // on their way to it
+const OFFSCREEN_READY_MS = 5000;
 
 // A recording saved through DOWNLOAD_LAST_RECORDING is freed from the
 // offscreen document once the file is complete. (Lost on SW restart; the
@@ -7675,32 +7683,17 @@ async function _ensureOffscreenRecorder() {
   }
 
   const userMediaReason = chrome.offscreen.Reason?.USER_MEDIA;
-  const workerReason = chrome.offscreen.Reason?.WORKERS;
   if (!userMediaReason) {
     throw new Error("chrome.offscreen USER_MEDIA reason unavailable in this Chrome build");
   }
-  const createRecorderDocument = () =>
-    chrome.offscreen.createDocument({
-      url: OFFSCREEN_DOCUMENT_PATH,
-      reasons: [userMediaReason, workerReason].filter(Boolean),
-      justification: "Capture MediaStream from chrome.tabCapture for AutoDOM tab recording.",
-    });
-
-  try {
-    await createRecorderDocument();
-  } catch (err) {
-    const msg = String(err?.message || err || "");
-    if (!msg.includes("Only a single offscreen document") && !msg.includes("already exists")) {
-      throw err;
-    }
-    // A keepalive-only offscreen document from an older run cannot be upgraded
-    // in-place. Preserve an active recording if there is one; otherwise recreate
-    // the document with USER_MEDIA so tabCapture getUserMedia will succeed.
+  await _openOffscreenDocument();
+  // One that was there already may still be loading, and hears nothing until it has.
+  const deadline = Date.now() + OFFSCREEN_READY_MS;
+  for (;;) {
     const status = await _sendRawOffscreenRecorderMessage({ type: "AUTODOM_REC_STATUS" });
-    if (!status?.recording) {
-      await chrome.offscreen.closeDocument();
-      await createRecorderDocument();
-    }
+    if (status.ok) break;
+    if (Date.now() > deadline) throw new Error(`The recorder page did not start: ${status.error}`);
+    await _sleep(50);
   }
   _offscreenRecorderReady = true;
   return true;
@@ -7724,8 +7717,13 @@ async function _sendRawOffscreenRecorderMessage(message) {
 }
 
 async function _sendToOffscreenRecorder(message) {
-  await _ensureOffscreenRecorder();
-  return await _sendRawOffscreenRecorderMessage(message);
+  _offscreenRecorderOrders++;
+  try {
+    await _ensureOffscreenRecorder();
+    return await _sendRawOffscreenRecorderMessage(message);
+  } finally {
+    _offscreenRecorderOrders--;
+  }
 }
 
 async function handleToolCall(tool, params, id, ctx) {

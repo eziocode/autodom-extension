@@ -23,8 +23,10 @@ keeps long MCP sessions warm (optional heartbeat) and owns the tab-capture strea
 
 - Recorder protocol `AUTODOM_REC_START` / `STOP` / `STATUS` / `RELEASE`, messages tagged
   `__autodom_recorder: true`: `extension/offscreen.js:11-24`.
-- Created via `chrome.offscreen.createDocument` (`extension/background/service-worker.js:631`,
-  `:7556`); needs `offscreen` permission, `tabCapture` is optional.
+- Created in one place, `_openOffscreenDocument` (`extension/background/service-worker.js`), for the
+  keepalive and the recorder alike; it is never made anew while it is there. The first order to the
+  recorder waits until the page answers (`_ensureOffscreenRecorder`), and an idle page is not closed under
+  one. Needs `offscreen` permission, `tabCapture` is optional.
 - Closed after 10 minutes without a link or a tool call (`_bridgeLongIdle`). The time of the last
   activity is in session storage (`autodom.bridgeActivityAt`), so a worker that restarts meanwhile does not
   count as active again.
@@ -39,7 +41,7 @@ keeps long MCP sessions warm (optional heartbeat) and owns the tab-capture strea
 
 ## If you change this
 
-- **Hits:** recorder protocol; `tests/offscreen-recorder.test.mjs`.
+- **Hits:** recorder protocol; `tests/offscreen-recorder.test.mjs`, `tests/sw-offscreen.test.mjs`.
 - **Does not hit:** tool calls other than tab recording.
 
 ## Surfaces
