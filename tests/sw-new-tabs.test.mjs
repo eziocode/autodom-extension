@@ -281,4 +281,30 @@ test("a tab that a workflow step opens from the page in front is taken in", asyn
   assert.equal(sw.tabs.has(before), true);
 });
 
+test("the waits say DIALOG_OPEN, also for a dialog that opens meanwhile", async () => {
+  for (const tool of ["wait_for_new_tab", "wait_for_popup"]) {
+    const sw = await load();
+    const open = () => sw.chrome.debugger.onEvent.fire({ tabId: sw.own }, "Page.javascriptDialogOpening", { type: "confirm", message: "sure?" });
+    const waiting = sw.tool(tool, { timeout: 1500 });
+    await sleep(30);
+    open();
+    const during = await waiting;
+    assert.deepEqual([during.result.error, during.result.dialog?.message], ["DIALOG_OPEN", "sure?"], tool);
+    assert.ok(during.ms < 1000);
+    const after = await sw.tool(tool, { timeout: 1500 });
+    assert.equal(after.result.error, "DIALOG_OPEN");
+    assert.ok(after.ms < 1000);
+  }
+});
+
+test("a wait that ends does not take the target from a tab chosen meanwhile, and says so", async () => {
+  const sw = await load();
+  const waiting = sw.tool("wait_for_new_tab", { timeout: 1500 });
+  await sleep(20);
+  const chosen = (await sw.tool("open_new_tab", { url: "https://crm.test/other" })).result.tabId;
+  const { tabId } = sw.opens(sw.own);
+  const { result } = await waiting;
+  assert.equal(result.newTab.id, tabId);
+  assert.match(result.hint, new RegExp(`switch_tab \\{tabId: ${tabId}\\}`));
+  assert.equal((await sw.tool("__get_pinned_tab")).result.tabId, chosen);
 });

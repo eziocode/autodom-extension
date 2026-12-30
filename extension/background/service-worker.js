@@ -4965,6 +4965,7 @@ async function _runBridgeTool(message, entry, clientId, toolName, params) {
     }
 
     const callMeta = { bridge: true, confirmed: message.confirmed === true };
+    const pinBefore = _clientPins.get(clientId);
     if (isolated) Tab.beginCall(clientId);
     try {
       entry.state = "waiting";
@@ -4992,7 +4993,11 @@ async function _runBridgeTool(message, entry, clientId, toolName, params) {
       // this client's working tab.
       const nextTabId = _repinTargetFromResult(toolName, params, result);
       // Not to a popup that wait_for_popup saw and that is not the client's.
-      if (nextTabId != null && Tab.ownsTab(clientId, nextTabId)) {
+      const isTheirs = nextTabId != null && Tab.ownsTab(clientId, nextTabId);
+      if (isTheirs && _OPENED_WAITS.has(toolName) && _clientPins.get(clientId) !== pinBefore) {
+        // The client chose another tab while this call waited.
+        result.hint = `Later calls stay on the tab that was chosen meanwhile. To work in this one, call switch_tab {tabId: ${nextTabId}}.`;
+      } else if (isTheirs) {
         const nextTab = await chrome.tabs.get(nextTabId).catch(() => null);
         if (nextTab) _setClientPin(clientId, nextTab);
       }
@@ -7815,6 +7820,9 @@ const _dialogHint = (dialog) => {
   const why = _onlyUser.get(dialog);
   return why ? `A native dialog is open and blocks the page. Only the user can answer it (${why}): ask them to.` : _DIALOG_HINT;
 };
+const _dialogOpenReply = (dialog) => ({ error: "DIALOG_OPEN", dialog, hint: _dialogHint(dialog) });
+// These wait for what the page does next, which is nothing while a dialog is open.
+const _OPENED_WAITS = new Set(["wait_for_new_tab", "wait_for_popup"]);
 // Tools that still work, or must work, while a dialog is open.
 const _DIALOG_SAFE_TOOLS = new Set([
   "handle_dialog", "switch_tab", "open_new_tab", "close_tab", "pin_tab", "unpin_tab",
@@ -7879,27 +7887,24 @@ async function _armDialogWatch(tabId) {
   }
 }
 
+// Calls fn once, when a native dialog opens on the tab. Returns how to stop waiting for it.
+function _onNextDialog(tabId, fn) {
+  const waiters = _dialogWaiters.get(tabId) || new Set();
+  _dialogWaiters.set(tabId, waiters);
+  const wake = () => {
+    waiters.delete(wake);
+    fn();
+  };
+  waiters.add(wake);
+  return () => waiters.delete(wake);
+}
+
 // `promise`, or _DIALOG as soon as a native dialog opens on the tab.
 function _orDialog(tabId, promise) {
   if (_pendingDialogs.has(tabId)) return Promise.resolve(_DIALOG);
   return new Promise((resolve, reject) => {
-    const waiters = _dialogWaiters.get(tabId) || new Set();
-    _dialogWaiters.set(tabId, waiters);
-    const wake = () => {
-      waiters.delete(wake);
-      resolve(_DIALOG);
-    };
-    waiters.add(wake);
-    promise.then(
-      (value) => {
-        waiters.delete(wake);
-        resolve(value);
-      },
-      (err) => {
-        waiters.delete(wake);
-        reject(err);
-      },
-    );
+    const stop = _onNextDialog(tabId, () => resolve(_DIALOG));
+    promise.finally(stop).then(resolve, reject);
   });
 }
 
@@ -8064,10 +8069,10 @@ const _callHandler = async (handler, params, ctx) => (await handler(params || {}
 function _runToolHandler(tool, handler, params, ctx) {
   AutoDOMRequests.track(ctx?.tabId);
   const dialog = ctx?.tabId != null ? _pendingDialogs.get(ctx.tabId) : null;
-  if (dialog && !_DIALOG_SAFE_TOOLS.has(tool) && !_LANE_FREE_TOOLS.has(tool)) {
+  if (dialog && !_DIALOG_SAFE_TOOLS.has(tool) && (!_LANE_FREE_TOOLS.has(tool) || _OPENED_WAITS.has(tool))) {
     return AutoDOMBrowser.isDialogOpen(ctx.tabId).then((open) => {
       const now = _pendingDialogs.get(ctx.tabId);
-      if (open && now) return { error: "DIALOG_OPEN", dialog: now, hint: _dialogHint(now) };
+      if (open && now) return _dialogOpenReply(now);
       if (now === dialog) _pendingDialogs.delete(ctx.tabId);
       return _runToolHandler(tool, handler, params, ctx);
     });
@@ -11678,8 +11683,12 @@ function _waitForOpened(ctx, timeout, listen, late) {
       clearTimeout(timer);
       detachCancel();
       stopListening();
+      if (stopDialogs) stopDialogs();
       resolve(answer);
     };
+    const tabId = ctx?.tabId;
+    if (tabId != null) void _armDialogWatch(tabId);
+    const stopDialogs = tabId != null && _onNextDialog(tabId, () => end(_dialogOpenReply(_pendingDialogs.get(tabId))));
     const timer = setTimeout(async () => end(await late()), timeout);
     const detachCancel = _onCallCancel(ctx, (reason) => end(_cancelledResult(reason)));
     stopListening = listen(end);
@@ -18521,6 +18530,8 @@ async function toolListPopups(params, ctx) {
   };
 }
 
+const _adoptHint = (tabId) => `If the user wants AutoDOM to work there, adopt it with pin_tab {tabId: ${tabId}}.`;
+
 // Under isolation: the tab the client's later calls work in, if it is the client's.
 async function _targetWindow(clientId, windowId, tabId) {
   const { type, tabs = [] } = await chrome.windows.get(windowId, { populate: true });
@@ -18529,8 +18540,7 @@ async function _targetWindow(clientId, windowId, tabId) {
   if (!_AutoDOMTabGroup().ownsTab(clientId, tab.id)) {
     return {
       error:
-        `Window ${windowId} was not opened by AutoDOM's page, so it is protected. ` +
-        `If the user wants AutoDOM to work there, adopt it with pin_tab {tabId: ${tab.id}}.`,
+        `Window ${windowId} was not opened by AutoDOM's page, so it is protected. ${_adoptHint(tab.id)}`,
     };
   }
   return { success: true, windowId, type, activeTab: { id: tab.id, title: tab.title, url: tab.url } };
@@ -18648,7 +18658,7 @@ async function toolWaitForPopup(params, ctx) {
       if (!answer) continue;
       const tabId = answer.activeTab?.id;
       if (!isoClient || _AutoDOMTabGroup().ownsTab(isoClient, tabId)) return answer;
-      return { ...answer, hint: `This window was not opened by AutoDOM's page, so it was not switched to. If the user wants AutoDOM to work there, adopt it with pin_tab {tabId: ${tabId}}.` };
+      return { ...answer, hint: `This window was not opened by AutoDOM's page, so it was not switched to. ${_adoptHint(tabId)}` };
     }
     return { success: false, error: `No new popup/window opened within ${timeout}ms` };
   };
