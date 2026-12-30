@@ -698,6 +698,10 @@ replaced with `REDACTED`:
 
 A body that is broken JSON and names a secret is not saved; a comment says so.
 
+Most names count only as a whole: `token` and `access_token` do, `authToken`,
+`csrf_token`, `clientSecret`, `cvv` or `user[token]` do not. Add those of your site to
+`redact.bodyKeys`.
+
 **What it does not mask:** a secret in the text of a GraphQL query, in XML, HTML,
 a script (also JSONP), an event stream or an uploaded file; an address inside a body; `otp`,
 `pin` and your own keys as a parameter of an address; a secret that its key does not name (`{"name": "password", "value": "..."}`); a header or key
