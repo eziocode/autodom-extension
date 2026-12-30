@@ -16746,13 +16746,12 @@ async function ensureDebugger(tabId) {
   } catch (err) {
     // Already attached: ours, from before the worker restarted, unless the browser says at
     // once that it is not. An open dialog holds back every other answer (Chromium 159).
-    const inherited = /already attached/i.test(err?.message || "") && (await _debuggerIsOurs(tabId));
-    if (inherited) {
+    const taken = /already attached/i.test(err?.message || "");
+    if (taken && (await _debuggerIsOurs(tabId))) {
       trackDebuggerAttachment(tabId);
     } else {
-      throw new Error(
-        `Failed to attach debugger to tab ${tabId}: ${err.message}`,
-      );
+      const whose = taken ? " It belongs to another program (DevTools or another extension), not AutoDOM: close it there, then try again." : "";
+      throw new Error(`Failed to attach debugger to tab ${tabId}: ${err.message}${whose}`);
     }
   }
 }

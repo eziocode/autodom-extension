@@ -250,7 +250,9 @@ test("after a worker restart, emulate reset still brings the real size back", as
 test("a debugger that belongs to someone else is still an error", async () => {
   const sw = await ready({ attachError: INHERITED });
   const { result } = await sw.tool("set_viewport", { width: 800, height: 600 });
-  assert.match(result.error, /already attached/);
+  assert.match(result.error, /already attached.*another program.*not AutoDOM/);
+  assert.equal(sw.cdp.length, 0, "it is not used");
+  assert.equal(sw.detached.length, 0, "nor ended");
 });
 
 test("console capture that starts while a detach is waiting keeps the debugger", async () => {
