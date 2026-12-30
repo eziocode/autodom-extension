@@ -617,9 +617,9 @@ test("accepting a prompt without a text gives its default, as its OK button does
 
 // AutoDOM's tab with "Save draft?" open and named by the click's reply. replace()
 // ends it, and with a text opens the page's next one.
-async function named({ tell = true } = {}) {
+async function named({ tell = true, text = "Save draft?" } = {}) {
   const page = dialogBrowser();
-  page.duringAction = ({ chrome }) => page.ask(chrome, "Save draft?");
+  page.duringAction = ({ chrome }) => page.ask(chrome, text);
   const answer = page.cdp["Page.handleJavaScriptDialog"];
   const answered = [];
   page.cdp["Page.handleJavaScriptDialog"] = (params, chrome) => {
@@ -633,7 +633,7 @@ async function named({ tell = true } = {}) {
     return ask(chrome, message);
   };
   const sw = await ownTab(page);
-  if (tell) assert.equal((await sw.tool("click", { selector: "#save" })).result.page_changes.dialog.message, "Save draft?");
+  if (tell) assert.equal((await sw.tool("click", { selector: "#save" })).result.page_changes.dialog.message, text);
   const replace = (message) => {
     page.open = page.known = false;
     sw.chrome.debugger.onEvent.fire({ tabId: 1 }, "Page.javascriptDialogClosed", {});
@@ -655,6 +655,24 @@ test("another dialog is open instead: it is named, not answered, and the next ca
   assert.deepEqual([success, action, dialog.message], [true, "dismiss", "Delete everything?"]);
   assert.deepEqual(answered, [["Delete everything?", false]]);
 });
+
+// What a password field holds is taken out of results, also where a text says value="…".
+// The words of a dialog are no field, and its report must stay one.
+for (const text of ["Set value = 3 for all rows?", 'Keep value="old"?']) {
+  test(`a dialog that says ${text}: told word for word, and it counts as reported`, async () => {
+    const { sw, page, answered, replace, handle } = await named({ text });
+    assert.equal((await sw.tool("get_page_info", {})).result.dialog.message, text);
+    replace("Delete everything?");
+    assert.equal((await handle()).error, NEXT);
+    assert.deepEqual(answered, [], "the one nobody was told of is not answered");
+    replace(text);
+    const { error, dialog } = await handle();
+    assert.equal(error, `${GONE}Another one is open: confirm "${text}".`);
+    assert.equal(dialog.message, text);
+    assert.equal((await handle()).success, true, "and it can be answered once another one was named");
+    assert.deepEqual(answered, [[text, true]]);
+  });
+}
 
 test("the dialog is gone, closed by the page or the user: nothing is answered, then or later", async () => {
   const { answered, replace, handle, page, sw } = await named();

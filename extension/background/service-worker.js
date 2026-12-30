@@ -7945,7 +7945,13 @@ function _orDialog(tabId, promise) {
 // Chromium's protocol has no ID for a dialog, so a record made when it opened stands for it:
 // { tabId, id (Firefox), order, replies: calls that named it, before: the one named before it }.
 const _namedDialogs = new Map(); // tabId → record of the last one named to the agent, open or not
-const _dialogRecords = new WeakMap(); // dialog, as replies carry it → its record
+// dialog, as replies carry it → its record. Kept on the dialog itself, so that a copy has it too;
+// under a symbol, which no page can write and no message carries.
+const _DIALOG_RECORD = Symbol("dialog record");
+const _dialogRecords = {
+  get: (dialog) => dialog?.[_DIALOG_RECORD],
+  set: (dialog, record) => void (dialog[_DIALOG_RECORD] = record),
+};
 const _namingReplies = new Map(); // call id → records, for the last calls whose reply named one
 const NAMING_REPLIES_KEPT = 100;
 let _dialogCount = 0;
@@ -8106,20 +8112,22 @@ async function _runToolHandler(tool, handler, params, ctx) {
 const SECRET_LOOK_MS = 1000;
 async function _withoutSecrets(result, ctx) {
   const Secrets = globalThis.AutoDOMSecretFields;
-  if (!Secrets?.mayHoldValue(result)) return result;
+  // What a dialog says is the page's text, not a field's value.
+  const isDialog = (value) => Boolean(_dialogRecords.get(value));
+  if (!Secrets?.mayHoldValue(result, isDialog)) return result;
   // Without a tab of its own the call worked on the active one.
   const tabId = ctx?.tabId ?? (await getActiveTab(ctx).catch(() => null))?.id;
   if (tabId == null) return result;
   // With a dialog open the page answers nothing.
-  if (_pendingDialogs.has(tabId)) return Secrets.hideUnchecked(result);
+  if (_pendingDialogs.has(tabId)) return Secrets.hideUnchecked(result, isDialog);
   const look = chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: Secrets.collectSecrets });
   let timer;
   const late = new Promise((resolve) => (timer = setTimeout(resolve, SECRET_LOOK_MS, "late")));
   const frames = await Promise.race([look.catch(() => null), late]);
   clearTimeout(timer);
-  if (frames === "late") return Secrets.hideUnchecked(result);
+  if (frames === "late") return Secrets.hideUnchecked(result, isDialog);
   // null: a page scripts may not enter, so no tool read a field there either.
-  return Secrets.hideValues(result, (frames || []).flatMap((f) => f?.result || []));
+  return Secrets.hideValues(result, (frames || []).flatMap((f) => f?.result || []), isDialog);
 }
 
 function _runToolHandlerRaw(tool, handler, params, ctx) {

@@ -996,6 +996,26 @@ test("a dialog only the user can answer: said so by the other tools, and an erro
   assert.equal(result.success, undefined);
 });
 
+test("a dialog whose text says value = … is told word for word and counts as reported", async () => {
+  const text = "Set value = 3 for all rows?";
+  const { sw, open } = await firefox();
+  await sw.tool("click", { selector: "#go" });
+  const first = await open(1, { message: text }, { frameId: 7 });
+  assert.equal((await sw.tool("get_page_info", {})).result.dialog.message, text);
+  first.close();
+  await settle();
+  const other = await open(1, { message: "Delete everything?" }, { frameId: 8 });
+  assert.match((await sw.tool("handle_dialog", { action: "accept" })).result.error, /Nothing was answered\. .*Delete everything\?/);
+  assert.equal(other.done, false);
+  other.close();
+  await settle();
+  const again = await open(1, { message: text }, { frameId: 9 });
+  assert.ok((await sw.tool("handle_dialog", { action: "accept" })).result.error.endsWith(`"${text}".`));
+  assert.equal((await sw.tool("handle_dialog", { action: "accept" })).result.success, true);
+  await again.over;
+  assert.deepEqual(again.answer, { accept: true });
+});
+
 test("handle_dialog never answers a dialog in place of the reported one, and never says it did", async () => {
   for (const [name, end] of [
     ["frame removed", ({ gone }) => gone.add("doc-1-7")],
