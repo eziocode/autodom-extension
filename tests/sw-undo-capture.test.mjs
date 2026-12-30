@@ -111,24 +111,9 @@ function loadSw() {
     sendMessage: () => Promise.resolve(),
   });
   let digests = 0;
-  // page.ask(): a dialog opens; no script runs in the page, or goes on, until it is answered.
-  const page = { open: null, beforeScript: null, duringAction: null };
-  page.ask = () => {
-    page.open = new Promise((resolve) => (page.close = () => ((page.open = null), resolve())));
-    chrome.debugger.onEvent.fire({ tabId: 1 }, "Page.javascriptDialogOpening", { type: "confirm", message: "Discard?" });
-    return page.open;
-  };
-  chrome.debugger.sendCommand = async (_target, method) => {
-    if (method !== "Page.handleJavaScriptDialog") return {};
-    chrome.debugger.onEvent.fire({ tabId: 1 }, "Page.javascriptDialogClosed", {});
-    page.close();
-    return {};
-  };
   chrome.scripting = {
     async executeScript({ func, args }) {
       calls.push([func.name, structuredClone(args || [])]);
-      page.beforeScript?.(func.name);
-      await page.open;
       switch (func.name) {
         case "_pageWfDigest":
           digests++;
@@ -138,7 +123,6 @@ function loadSw() {
           // The fused entry is (kind, target, step): arm + act in one call.
           const fused = func.name === "_pageWfObserveAct";
           const step = args[fused ? 2 : 1] || {};
-          await page.duringAction?.(args[fused ? 1 : 0]);
           return [{ result: { ok: true, via: "document", tag: "INPUT", text: "", ...(fused ? { armed: true } : {}), ...(step.undo ? { prev: { kind: "value", value: "Ann" }, after: { tag: "input", id: "name" } } : {}) } }];
         }
         case "_pageWfObserveArm":
@@ -181,7 +165,7 @@ function loadSw() {
     }
     throw new Error(`no TOOL_RESULT for ${name}`);
   };
-  return { chrome, tabs, calls, store, tool, page, run: (code) => vm.runInContext(code, ctx), cookieReads: () => cookieReads };
+  return { chrome, tabs, calls, store, tool, cookieReads: () => cookieReads };
 }
 
 async function ready() {
@@ -244,68 +228,4 @@ test("captureUndo: a call held for approval reads nothing until it is approved",
   assert.equal(res.approvalRequired, true, JSON.stringify(res));
   assert.deepEqual(sw.calls.map(([n]) => n), []);
   assert.equal(sw.cookieReads(), 0);
-});
-
-// ─── A dialog opens during the call ──────────────────────────────────
-
-const stepsOf = (sw) => (sw.store.session["autodom.codeRunUndo"]?.[RUN]?.steps || []).map((s) => [s.index, s.ops.map((o) => [o.type, o.step?.value ?? o.previous?.value ?? o.previous])]);
-const until = async (get, want) => {
-  for (let i = 0; i < 100 && JSON.stringify(get()) !== JSON.stringify(want); i++) await new Promise((r) => setTimeout(r, 5));
-  assert.deepEqual(get(), want);
-};
-async function watched() {
-  const sw = await ready();
-  sw.run("_debuggerAttached.add(1)"); // so that its dialogs are known
-  return sw;
-}
-
-test("captureUndo: typing that opens a dialog keeps the field's previous text", async () => {
-  const sw = await watched();
-  sw.page.duringAction = sw.page.ask;
-  const res = await sw.tool("type_text", { selector: "#name", text: "Bob", clearFirst: true }, { captureUndo: { runId: RUN, seq: 2 } });
-  assert.equal(res.interrupted, "dialog", JSON.stringify(res));
-  assert.match(res.__undo.irreversible, /dialog/);
-  sw.page.duringAction = null;
-  // The page reports what the field held once the dialog is answered.
-  assert.equal((await sw.tool("handle_dialog", { action: "accept" })).success, true);
-  await until(() => stepsOf(sw), [[2, [["field", "Ann"]]]]);
-});
-
-test("captureUndo: of several fields, those before the dialog are kept at once, the others after it", async () => {
-  const sw = await watched();
-  sw.page.duringAction = (target) => (target.selector === "#b" ? sw.page.ask() : null);
-  const fields = ["#a", "#b", "#c"].map((selector) => ({ selector, value: "x" }));
-  const res = await sw.tool("fill_form", { fields }, { captureUndo: { runId: RUN, seq: 0 } });
-  assert.equal(res.interrupted, "dialog", JSON.stringify(res));
-  assert.deepEqual(res.__undo.undoable, ["field"]);
-  assert.deepEqual(stepsOf(sw), [[0, [["field", "Ann"]]]]);
-  await sw.tool("handle_dialog", { action: "accept" });
-  await until(() => stepsOf(sw), [[0, [["field", "Ann"], ["field", "Ann"], ["field", "Ann"]]]]);
-});
-
-test("captureUndo: a dialog that opens while the page is read holds nothing up", async () => {
-  for (const [when, first] of [["before the action", 1], ["after it", 2]]) {
-    const sw = await watched();
-    let reads = 0;
-    sw.page.beforeScript = (name) => name === "_pageWfDigest" && ++reads === first && void sw.page.ask();
-    const t0 = Date.now();
-    const res = await sw.tool("type_text", { selector: "#name", text: "Bob", clearFirst: true }, { captureUndo: { runId: RUN, seq: 1 } });
-    assert.ok(Date.now() - t0 < 1500, `${when}: ${Date.now() - t0} ms`);
-    if (first === 1) assert.equal(res.error, "DIALOG_OPEN");
-    else assert.deepEqual([res.success, stepsOf(sw)], [true, [[1, [["field", "Ann"]]]]]);
-    sw.page.close();
-  }
-});
-
-test("captureUndo: a storage value read before the call is kept", async () => {
-  const sw = await watched();
-  sw.run(`TOOL_HANDLERS.set("set_storage", async () => ({ success: true }))`);
-  let reads = 0;
-  sw.page.beforeScript = (name) => name === "_pageWfDigest" && ++reads === 2 && void sw.page.ask();
-  const { executeScript } = sw.chrome.scripting;
-  sw.chrome.scripting.executeScript = async (spec) => (spec.func.name === "_pageReadStorageValue" ? [{ result: { origin: "https://crm.test", previous: "dark" } }] : executeScript(spec));
-  const res = await sw.tool("set_storage", { type: "local", key: "theme", value: "light" }, { captureUndo: { runId: RUN, seq: 3 } });
-  assert.deepEqual(res.__undo.undoable, ["storage_value"], JSON.stringify(res));
-  assert.deepEqual(stepsOf(sw), [[3, [["storage_value", "dark"]]]]);
-  sw.page.close();
 });

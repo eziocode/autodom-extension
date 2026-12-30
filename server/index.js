@@ -103,7 +103,6 @@ import {
 } from "./atk/index.js";
 import { CODE_MODE_TOOL_NAMES, CODE_ONLY_LISTED, createCodeMode, stricterPageEval } from "./codemode/index.js";
 import { codeModeListing } from "./codemode/listing.js";
-import { createDialogNotes, dialogIn } from "./dialog-notes.js";
 import { checkScriptSyntax } from "./codemode/sandbox.js";
 import { createHmac, randomBytes, timingSafeEqual } from "crypto";
 import { writeArtifact, writeHarFiles } from "./har-export.js";
@@ -822,7 +821,6 @@ function frameClientId() {
 // A run_code script's tool call: { runId, seq } so the extension records
 // undo data for it, and { undo } is filled with what it reported.
 const codeUndoContext = new AsyncLocalStorage();
-const dialogNotes = createDialogNotes();
 
 function codeUndoFrameFields(store = codeUndoContext.getStore()) {
   return store?.runId ? { captureUndo: { runId: store.runId, seq: store.seq } } : {};
@@ -3336,8 +3334,6 @@ async function ensureProxyClientConnected() {
               clearTimeout(pending.timer);
               pendingCalls.delete(message.id);
               pending.resolve(message.result, message.timing);
-            } else if (dialogIn(message.result)) {
-              ws.send(JSON.stringify({ type: "INTERNAL_PROXY_CANCEL", id: message.id, reason: "late_reply" }));
             }
           } else if (message?.type === "PROXY_REFUSED" && message.reason === "retiring") {
             // The close (1013) that follows starts _waitForRetiredBridge.
@@ -3806,12 +3802,10 @@ function _handleAiChatRequest(socket, message) {
 
   // A retiring broker waits for this run (_brokerLocalRuns).
   _brokerLocalRuns++;
-  const notes = dialogNotes.start();
   void (async () => {
     try {
-      await dialogNotes.run(notes, () => _runAiChatRequestAsync(socket, message));
+      await _runAiChatRequestAsync(socket, message);
     } finally {
-      notes.end();
       _brokerLocalRuns--;
     }
   })();
@@ -4429,7 +4423,6 @@ function _runInternalProxyCall(socket, message, release) {
     pendingCalls.set(internalId, {
       resolve: (res, extTiming) => {
         forget();
-        if (dialogIn(res)) _keepNamingCall(socket, message.id, internalId, instanceId);
         sendResult(res, extTiming);
       },
       reject: () => {},
@@ -4510,26 +4503,12 @@ function _runInternalProxyCall(socket, message, release) {
   attempt();
 }
 
-// The last finished calls of a secondary whose replies name a dialog.
-const NAMING_CALLS_KEPT = 100;
-function _keepNamingCall(socket, secondaryId, internalId, instanceId) {
-  if (socket.readyState !== 1) return void sendToolCancel(internalId, "client_gone", instanceId);
-  const calls = (socket._namingCalls ??= new Map());
-  calls.set(secondaryId, { internalId, instanceId });
-  if (calls.size > NAMING_CALLS_KEPT) calls.delete(calls.keys().next().value);
-}
-
 // ── INTERNAL_PROXY_CANCEL ────────────────────────────────────
 // A secondary gave up on a call it proxied through us (its own timeout or
 // its MCP client cancelled): stop the extension from working on it.
 function _cancelProxiedCall(socket, secondaryId, reason) {
   const internalId = socket?._proxyCalls?.get(secondaryId);
-  if (internalId == null) {
-    // Finished, but its agent never heard of the dialog in the reply.
-    const named = socket?._namingCalls?.get(secondaryId);
-    if (named) sendToolCancel(named.internalId, reason, named.instanceId);
-    return false;
-  }
+  if (internalId == null) return false;
   socket._proxyCalls.delete(secondaryId);
   const pending = pendingCalls.get(internalId);
   if (pending) {
@@ -4556,9 +4535,6 @@ function _handleToolResult(socket, message) {
     clearTimeout(pending.timer);
     pendingCalls.delete(message.id);
     pending.resolve(message.result, message.timing);
-  } else if (dialogIn(message.result) && isExtensionSocket(socket)) {
-    // It crossed our cancel: nobody hears of that dialog.
-    sendToolCancel(message.id, "late_reply", socket._autodomInstanceId);
   }
 }
 
@@ -5634,7 +5610,6 @@ function callExtensionTool(tool, params, options = {}) {
   // Read now, in the caller's async context: the reply is resolved from the
   // socket's message handler, where codeUndoContext.getStore() is empty.
   const undoStore = codeUndoContext.getStore() || null;
-  const notes = dialogNotes.current();
   const confirmedExecution =
     options?.confirmed === true || confirmedToolContext.getStore()?.confirmed === true;
   // Aborted when the MCP client cancels the request it is waiting on.
@@ -5651,7 +5626,7 @@ function callExtensionTool(tool, params, options = {}) {
   const callStart = Date.now();
   // Per-hop timing marks (performance.now()); sentAt is set when the frame
   // leaves for the extension, or for the primary when proxied.
-  const marks = { startAt: performance.now(), sentAt: null, proxied: false, takeBack: () => {} };
+  const marks = { startAt: performance.now(), sentAt: null, proxied: false };
   diagLog(
     `toolCall START tool=${tool} isPrimary=${isPrimaryServer} active=${browsers.active() ?? "none"} extReady=${_isExtensionReady()} pendingCalls=${pendingCalls.size}`,
   );
@@ -5664,7 +5639,6 @@ function callExtensionTool(tool, params, options = {}) {
         if (undoStore && __undo && typeof __undo === "object") undoStore.undo = __undo;
         result = rest;
       }
-      notes?.heard(tool, result, () => marks.takeBack());
       let timingRec = null;
       if (marks.sentAt != null) {
         timingRec = buildTimingRecord({
@@ -5860,7 +5834,6 @@ function callExtensionTool(tool, params, options = {}) {
         });
         marks.sentAt = performance.now();
         marks.proxied = true;
-        marks.takeBack = () => cancelOnPrimary("not_delivered");
         try {
           proxyClient.send(
             JSON.stringify({
@@ -6038,7 +6011,6 @@ function callExtensionTool(tool, params, options = {}) {
     });
 
     marks.sentAt = performance.now();
-    marks.takeBack = () => sendToolCancel(id, "not_delivered", instanceId);
     try {
       sendToExtension(instanceId, {
         type: "TOOL_CALL",
@@ -7719,14 +7691,6 @@ async function callCliBrowserAgent({
   let lastCliMeta = {};
   let skipBootstrapDomState = false;
   const cliPerf = resolveCliAgentPerf(providerConfig?.cliKind);
-  // A plan's steps and long results do not reach the CLI in full: add the dialogs.
-  const notes = dialogNotes.current();
-  const askCli = async ({ prompt, ...options }) => {
-    const missing = notes?.missingFrom(prompt) || [];
-    const answer = await runCliPrompt({ prompt: [prompt, ...missing].join("\n"), ...options });
-    notes?.told();
-    return answer;
-  };
 
   // ── Vision-plan fast path: one snapshot → JSON plan → replay ──
   // CLI bridges are text-only, so we send the snapshot tree (not a
@@ -7800,7 +7764,7 @@ async function callCliBrowserAgent({
         if (_isAborted(requestId)) throw new AiAbortError(requestId);
         let cliResult;
         try {
-          cliResult = await askCli({
+          cliResult = await runCliPrompt({
             prompt: planPrompt,
             providerConfig: plannerProviderConfig,
             requestId,
@@ -7910,7 +7874,7 @@ async function callCliBrowserAgent({
           if (_isAborted(requestId)) throw new AiAbortError(requestId);
           let repairResult;
           try {
-            repairResult = await askCli({
+            repairResult = await runCliPrompt({
               prompt: repairPrompt,
               providerConfig: plannerProviderConfig,
               requestId,
@@ -7994,7 +7958,7 @@ async function callCliBrowserAgent({
       responseStyle: providerConfig?.responseStyle,
       historyCharLimit: cliPerf.historyCharLimit,
     });
-    const cliResult = await askCli({ prompt, providerConfig, requestId });
+    const cliResult = await runCliPrompt({ prompt, providerConfig, requestId });
     lastCliMeta = cliResult;
     const responseText = cliResult.response || "";
     const decision = parseCliAgentDecision(responseText);
@@ -9296,26 +9260,6 @@ function _withArgNotes(result, notes) {
   return { ...result, content: [...result.content, { type: "text", text: line }] };
 }
 
-// Runs one MCP call. A dialog that its tool calls named is in the reply, or not named.
-async function _namingDialogs(signal, call) {
-  const notes = dialogNotes.start();
-  try {
-    let result = await dialogNotes.run(notes, call);
-    if (signal?.aborted) return result;
-    if (!Array.isArray(result?.content)) {
-      // The user is asked for an approval first. A paused script goes on after that.
-      notes.reportsOn(null);
-      return result;
-    }
-    const missing = notes.missingFrom(result.content.map((block) => block.text || "").join("\n"));
-    if (missing.length) result = { ...result, content: [...result.content, { type: "text", text: missing.join("\n") }] };
-    notes.told();
-    return result;
-  } finally {
-    notes.end();
-  }
-}
-
 function createAutoDomMcpServer() {
   const mcpServer = new McpServer(
     { name: "autodom", version: SERVER_VERSION },
@@ -9356,8 +9300,7 @@ function createAutoDomMcpServer() {
         // Read now, before any await, so a concurrent request from another
         // client cannot change what this one reports.
         const clientInfo = _requestClientInfo(mcpServer, context);
-        const signal = context?.mcpReq?.signal || null;
-        return _namingDialogs(signal, () => mcpRequestContext.run({ signal, tool: name, params, execute, clientInfo }, async () => {
+        return mcpRequestContext.run({ signal: context?.mcpReq?.signal || null, tool: name, params, execute, clientInfo }, async () => {
           const resumed = await _resumeApprovedTool(name, params, context, execute);
           // A resumed run_code script can pause at its next held call.
           if (resumed !== undefined) {
@@ -9365,7 +9308,7 @@ function createAutoDomMcpServer() {
           }
           const value = await execute(params, context);
           return _askForApproval(name, value, context) || say(normalizeMcpToolResult(finalizeResult(name, value, params)));
-        }));
+        });
       },
     );
   }
@@ -10371,10 +10314,7 @@ const codeMode = createCodeMode({
   parseHeld: _parseHeld,
   hidden: PLAYWRIGHT_COMPAT_NAMES,
   onHoldDiscarded: (confirmId) => pendingConfirmations.delete(confirmId),
-  onRunUpdate: (record, replay) => {
-    if (!codeMode.isLive(record.runId)) dialogNotes.scriptEnded(record.runId);
-    _persistCodeRun(record, replay);
-  },
+  onRunUpdate: (record, replay) => _persistCodeRun(record, replay),
   invoke: (def, params, { signal, context, undo }) => {
     const call = () =>
       mcpRequestContext.run({ signal: signal || null, tool: def.name, params, execute: def.execute }, () =>
@@ -10384,7 +10324,7 @@ const codeMode = createCodeMode({
     const store = { runId: undo.runId, seq: undo.seq };
     return codeUndoContext.run(store, async () => {
       try {
-        return await dialogNotes.run(dialogNotes.script(undo.runId), call);
+        return await call();
       } finally {
         if (store.undo) undo.report?.(store.undo);
       }
@@ -10474,7 +10414,6 @@ function _codeRunSummaryText(r) {
 // run goes through ATK, or as MCP content when it emitted images.
 function _codeModeOutput(out) {
   if (!out) return JSON.stringify({ error: "That script is no longer paused (finished, expired or already resumed)." });
-  dialogNotes.report(out.report.runId);
   if (out.suspended) return JSON.stringify(out.report);
   if (out.meta?.scriptId) _recordScriptRun(out.meta.scriptId, _scriptRunSummary(out.report), "manual");
   if (out.images.length) {
@@ -10492,8 +10431,7 @@ async function _resumeCodeModeRun(confirmId, pending, context) {
   let value;
   let error;
   try {
-    const approved = () => codeUndoContext.run(store, () => _runApprovedCall(pending, context, null));
-    value = await (at ? dialogNotes.run(dialogNotes.script(at.runId), approved) : approved());
+    value = await codeUndoContext.run(store, () => _runApprovedCall(pending, context, null));
   } catch (err) {
     error = err;
   }

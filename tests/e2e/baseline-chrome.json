@@ -1032,38 +1032,6 @@
   "detail": ""
  },
  {
-  "tool": "run_undo",
-  "case": "puts back the text of a field that asked when it changed",
-  "group": "dialogs",
-  "status": "pass",
-  "ms": 185,
-  "detail": ""
- },
- {
-  "tool": "handle_dialog",
-  "case": "a question that opens after its click was given up is not answered blindly",
-  "group": "dialogs",
-  "status": "pass",
-  "ms": 2851,
-  "detail": ""
- },
- {
-  "tool": "handle_dialog",
-  "case": "a question in a script that was given up is not answered blindly",
-  "group": "dialogs",
-  "status": "pass",
-  "ms": 3768,
-  "detail": ""
- },
- {
-  "tool": "run_code",
-  "case": "a dialog that the script keeps to itself is named in the reply",
-  "group": "dialogs",
-  "status": "pass",
-  "ms": 268,
-  "detail": ""
- },
- {
   "tool": "handle_dialog",
   "case": "a dialog from before AutoDOM watched the tab: a clear error, no hang",
   "group": "dialogs",

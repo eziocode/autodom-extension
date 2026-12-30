@@ -147,13 +147,11 @@ const PAGES = {
     html(
       "Dialogs",
       `<button id="alert">Alert</button><button id="confirm">Confirm</button><button id="prompt">Prompt</button><button id="after">After</button>
-      <button id="chain">Chain</button><button id="soon">Soon</button><button id="slow">Slow</button><button id="forge">Forge</button><input id="asks" value="before">`,
+      <button id="chain">Chain</button><button id="soon">Soon</button><button id="forge">Forge</button>`,
       `window.answers = [];
       document.getElementById("chain").onclick = () => { for (const n of [1, 2, 3]) answers.push(n + " " + confirm("question " + n)); };
       // Not from a click, and not from a timer, which a hidden tab holds back.
       document.getElementById("soon").onclick = () => fetch("/api/item?wait=300").then(() => answers.push("soon " + confirm("soon?")));
-      document.getElementById("slow").onclick = () => fetch("/api/item?wait=1500").then(() => answers.push("slow " + confirm("slow?")));
-      document.getElementById("asks").onchange = (e) => { if (e.target.value === "new") answers.push("asks " + confirm("keep it?")); };
       // Starts a dialog and returns.
       window.later = (id) => { const c = new MessageChannel(); c.port1.onmessage = () => document.getElementById(id).click(); c.port2.postMessage(0); return true; };
       // What a page can send by itself.

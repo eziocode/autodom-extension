@@ -807,7 +807,7 @@ server/
   index.js       MCP server, WebSocket bridge, tool registry
   atk/           output compaction, recall store, snapshot diff, stats, rules
   self-restart.js, update-utils.js, bridge-reaper.js, native-host.js
-  automation-store.js, har-export.js, viewer-app.js, step-trail.js, dialog-notes.js
+  automation-store.js, har-export.js, viewer-app.js, step-trail.js
   test/          bridge integration tests (reconnect, proxy, self-update, ...)
 launcher/        the npm `autodom` command (autodom.mjs, bootstrap.mjs)
 enterprise/      managed-policy templates (macOS plist, Windows registry, Linux JSON)
