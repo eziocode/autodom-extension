@@ -1648,6 +1648,14 @@
   "detail": ""
  },
  {
+  "tool": "set_geolocation",
+  "case": "with a long latency the page's first script still does not get the real place",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 1738,
+  "detail": ""
+ },
+ {
   "tool": "emulate",
   "case": "network: latency",
   "group": "emulation",
