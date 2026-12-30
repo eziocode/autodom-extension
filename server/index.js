@@ -825,6 +825,15 @@ function frameClientId() {
 // undo data for it, and { undo } is filled with what it reported.
 const codeUndoContext = new AsyncLocalStorage();
 const dialogNotes = createDialogNotes();
+// The notes never decide whether a reply arrives: whatever goes wrong in them stays here.
+function _inNotes(work, otherwise) {
+  try {
+    return work();
+  } catch (err) {
+    diagLog(`dialog notes failed: ${err?.message || err}`);
+    return otherwise?.();
+  }
+}
 
 function codeUndoFrameFields(store = codeUndoContext.getStore()) {
   return store?.runId ? { captureUndo: { runId: store.runId, seq: store.seq } } : {};
@@ -3821,7 +3830,7 @@ function _handleAiChatRequest(socket, message) {
     try {
       await dialogNotes.run(notes, () => _runAiChatRequestAsync(socket, message));
     } finally {
-      notes.end();
+      _inNotes(() => notes.end());
       _brokerLocalRuns--;
     }
   })();
@@ -5661,7 +5670,7 @@ function callExtensionTool(tool, params, options = {}) {
   // socket's message handler, where codeUndoContext.getStore() is empty.
   const undoStore = codeUndoContext.getStore() || null;
   const notes = dialogNotes.current();
-  notes?.calls(frameClientId());
+  _inNotes(() => notes?.calls(frameClientId()));
   const confirmedExecution =
     options?.confirmed === true || confirmedToolContext.getStore()?.confirmed === true;
   // Aborted when the MCP client cancels the request it is waiting on.
@@ -5691,7 +5700,8 @@ function callExtensionTool(tool, params, options = {}) {
         if (undoStore && __undo && typeof __undo === "object") undoStore.undo = __undo;
         result = rest;
       }
-      notes?.heard(tool, result, () => marks.takeBack(), { dialogState });
+      // Not heard: then nobody knows whether the agent will hear of its dialog.
+      _inNotes(() => notes?.heard(tool, result, () => marks.takeBack(), { dialogState }), () => dialogIn(result) && marks.takeBack());
       let timingRec = null;
       if (marks.sentAt != null) {
         timingRec = buildTimingRecord({
@@ -7751,9 +7761,9 @@ async function callCliBrowserAgent({
   // A plan's steps and long results do not reach the CLI in full: add the dialogs.
   const notes = dialogNotes.current();
   const askCli = async ({ prompt, ...options }) => {
-    const missing = notes?.missingFrom(prompt) || [];
+    const missing = _inNotes(() => notes?.missingFrom(prompt)) || [];
     const answer = await runCliPrompt({ prompt: [prompt, ...missing].join("\n"), ...options });
-    notes?.told();
+    _inNotes(() => notes?.told());
     return answer;
   };
 
@@ -9329,22 +9339,24 @@ function _withArgNotes(result, notes) {
 async function _namingDialogs(signal, call) {
   const notes = dialogNotes.start();
   // At once: the client's next call may be on its way.
-  const detachAbort = _onClientAbort(signal, () => notes.end());
+  const end = () => _inNotes(() => notes.end());
+  const detachAbort = _onClientAbort(signal, end);
   try {
-    let result = await dialogNotes.run(notes, call);
+    const result = await dialogNotes.run(notes, call);
     if (signal?.aborted) return result;
     if (!Array.isArray(result?.content)) {
       // The user is asked for an approval first. A paused script goes on after that.
       notes.reportsOn(null);
       return result;
     }
-    const missing = notes.missingFrom(result.content.map((block) => block.text || ""));
-    if (missing.length) result = { ...result, content: [...result.content, { type: "text", text: missing.join("\n") }] };
-    notes.told();
-    return result;
+    const missing = _inNotes(() => notes.missingFrom(result.content.map((block) => block.text || ""))) || [];
+    // Whatever comes of this, the note goes along: its dialog may have been passed on.
+    _inNotes(() => notes.told());
+    if (!missing.length) return result;
+    return { ...result, content: [...result.content, { type: "text", text: missing.join("\n") }] };
   } finally {
     detachAbort();
-    notes.end();
+    end();
   }
 }
 

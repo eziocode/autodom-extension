@@ -34,37 +34,59 @@ const parsed = (text) => {
 };
 const literally = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+// The most values, and characters of text, that are looked through for one result or reply.
+const MOST_VALUES = 200_000;
+const MOST_TEXT = 8_000_000;
+
+// Whether something in the value, or in the JSON of its strings, is a match. A page can
+// decide how deep that goes, so this keeps a list and does not call itself. undefined: it
+// is too much, or cannot be read.
+function has(value, isMatch, isMatchingText = () => false) {
+  const list = [value];
+  let values = MOST_VALUES;
+  let text = MOST_TEXT;
+  try {
+    while (list.length) {
+      const one = list.pop();
+      if (typeof one === "string") {
+        if ((text -= one.length) < 0) return undefined;
+        const inner = parsed(one);
+        if (inner !== undefined) list.push(inner);
+        else if (isMatchingText(one)) return true;
+      } else if (one && typeof one === "object") {
+        if (isMatch(one)) return true;
+        const inside = Object.values(one);
+        if ((values -= inside.length) < 0) return undefined;
+        for (const next of inside) list.push(next);
+      }
+    }
+    return false;
+  } catch (_) {
+    return undefined;
+  }
+}
+
 // Whether one text of a reply shows the dialog: in page_changes, or beside an error such as
 // DIALOG_OPEN, also inside a string. Its words alone, or an answer to it, do not show it.
 function shows(text, { type, message }) {
   const same = (dialog) => dialog?.type === type && dialog.message === message;
-  const inValue = (value) => {
-    if (typeof value === "string") return inValue(parsed(value));
-    if (!value || typeof value !== "object") return false;
-    if (same(value.page_changes?.dialog) || (value.success !== true && same(value.dialog))) return true;
-    return Object.values(value).some(inValue);
-  };
   const reply = parsed(text);
-  if (reply !== undefined) return inValue(reply);
+  if (reply !== undefined) {
+    return has(reply, (value) => same(value.page_changes?.dialog) || (value.success !== true && same(value.dialog))) === true;
+  }
   // JSON among other text, or cut.
   const json = [type, message].map((value) => literally(JSON.stringify(value)));
   const before = String.raw`(?:"page_changes"\s*:\s*\{|"error"\s*:\s*"(?:[^"\\]|\\.)*"\s*,)\s*"dialog"\s*:\s*\{\s*`;
-  return new RegExp(String.raw`${before}"type"\s*:\s*${json[0]}\s*,\s*"message"\s*:\s*${json[1]}`).test(text);
+  const inText = new RegExp(String.raw`${before}"type"\s*:\s*${json[0]}\s*,\s*"message"\s*:\s*${json[1]}`);
+  return has([text], () => false, (one) => inText.test(one)) === true;
 }
 
 // Whether a result has a dialog anywhere but where the tool itself puts one. That comes
-// from the page, which could copy its own dialog there.
+// from the page, which could copy its own dialog there. Yes also when nobody can say.
 function hasCopy(result) {
-  const inValue = (value) => {
-    if (typeof value === "string") {
-      const inner = parsed(value);
-      return inner === undefined ? /"dialog\\*"\s*:/.test(value) : inValue(inner);
-    }
-    return Boolean(value) && typeof value === "object" && (dialogIn(value) !== null || Object.values(value).some(inValue));
-  };
-  if (!result || typeof result !== "object") return inValue(result);
-  const { dialog, page_changes: changes, ...rest } = result;
-  return inValue(Object.values(rest)) || inValue(Object.values({ ...changes, dialog: undefined }));
+  const { dialog, page_changes: changes, ...rest } = result && typeof result === "object" ? result : { result };
+  const elsewhere = [...Object.values(rest), ...Object.values({ ...changes, dialog: undefined })];
+  return has(elsewhere, (value) => dialogIn(value) !== null, (text) => /"dialog\\*"\s*:/.test(text)) !== false;
 }
 
 const line = ({ dialog }) => `This native dialog opened and was not answered: ${JSON.stringify(dialog)}`;

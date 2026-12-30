@@ -77,6 +77,8 @@ A dialog that opens by itself while a call or script of its client runs is noted
 closed is not: the extension reports both (`DIALOG_OPENED`, `DIALOG_CLOSED`; `_handleDialogEvent` passes
 them on to every worker). Each call of the client names to the extension the open dialogs that
 only a note has told (`toldDialogs`; filled by `Notes.told()` alone, from the notes of a text that has left). Two dialogs with the same text cannot be told apart in a reply; then the note is added.
+The notes never decide whether a reply arrives: every call into them goes through `_inNotes`, and page
+text is looked through with a limit.
 If nobody gets the text (the client gave up, the script ended alone), it sends `TOOL_CANCEL` for the
 finished call, and the extension takes the name back; `_keepNamingCall` lets a worker do that through
 the broker. A late `TOOL_RESULT` that names a dialog is answered the same way.

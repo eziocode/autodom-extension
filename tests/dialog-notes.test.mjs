@@ -7,7 +7,9 @@ import box from "./helpers/isolate.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import * as nodeModule from "node:module";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createDialogNotes } from "../server/dialog-notes.js";
 import { startBridge } from "./helpers/fake-bridge.mjs";
 
@@ -193,6 +195,38 @@ test("a copy of the dialog in what a page says does not stand for it", () => {
   assert.deepEqual(plain.missingFrom(JSON.stringify(copy)), []);
 });
 
+// What a page can say, 10,000 levels deep.
+const DEEP = [
+  ["an array", "[".repeat(10000) + "]".repeat(10000)],
+  ["an object", '{"a":'.repeat(10000) + "1" + "}".repeat(10000)],
+  ["a string in a string", JSON.stringify(JSON.stringify("[".repeat(10000) + "]".repeat(10000)))],
+];
+
+test("however deep the text of a page goes, it is looked through", () => {
+  for (const [what, text] of DEEP) {
+    for (const value of [text, JSON.parse(text)]) {
+      const notes = createDialogNotes().start();
+      notes.calls("me");
+      notes.heard("click", named(SAVE), () => {}, isOpen("a"));
+      notes.heard("extract_text", { success: true, text: value }, () => {});
+      assert.deepEqual(notes.missingFrom(JSON.stringify(named(SAVE))), [], `${what}: no copy in it`);
+      const reply = `[${typeof value === "string" ? JSON.stringify(value) : text},${JSON.stringify(named(SAVE))}]`;
+      assert.deepEqual(notes.missingFrom(reply), [], `${what}: beside it the dialog is shown`);
+      assert.deepEqual(notes.missingFrom(text), [LINE(SAVE)], `${what}: not shown`);
+    }
+  }
+});
+
+test("a text that is too much to look through gets the note", () => {
+  const many = JSON.stringify(Array.from({ length: 400000 }, () => 1));
+  const notes = createDialogNotes().start();
+  notes.heard("click", named(SAVE), () => {}, isOpen("a"));
+  assert.deepEqual(notes.missingFrom(`[${JSON.stringify(named(SAVE))},${many}]`), [LINE(SAVE)]);
+  assert.deepEqual(notes.missingFrom(JSON.stringify(named(SAVE))), []);
+  notes.heard("extract_text", { text: many }, () => {});
+  assert.deepEqual(notes.missingFrom(JSON.stringify(named(SAVE))), [LINE(SAVE)]);
+});
+
 test("a dialog that closed unseen is taken back, one that the reply showed is not", () => {
   for (const [text, want] of [["", ["a"]], [JSON.stringify(named(SAVE)), []]]) {
     const all = createDialogNotes();
@@ -241,12 +275,12 @@ test("a script that ends with nobody waiting for it takes its dialogs back", asy
 // ─── Through the server ──────────────────────────────────────
 
 // answers: tool → the result, or a function that makes it.
-async function bridge(t, answers, options) {
+async function bridge(t, answers, options, env = {}) {
   const cancelled = [];
   const b = await startBridge(async (msg) => {
     const answer = answers[msg.tool];
     return (typeof answer === "function" ? await answer(msg) : answer) ?? { success: true };
-  }, {}, options);
+  }, env, options);
   t.after(() => b.stop());
   b.ws.on("message", (data) => {
     const msg = JSON.parse(String(data));
@@ -369,6 +403,44 @@ test("server: the page's next question, open before the answer has its reply: na
     assert.equal(JSON.parse(refused[0]).error, "Nothing was answered.");
     b.page.close();
     b.cancelled.length = 0;
+  }
+});
+
+test("server: a call settles with its own result, however deep the page's text goes", async (t) => {
+  let n = 0;
+  const b = await pageBridge(t, { get_page_info: () => ({ title: DEEP[n][1] }) });
+  const second = await startBridge(null, {}, { join: b, timeoutMs: 60000 });
+  t.after(() => second.stop());
+  for (const client of [b, second]) {
+    for (n = 0; n < DEEP.length; n++) {
+      const { content } = await client.callRaw("get_page_info", {});
+      assert.equal(content[0].text.startsWith('{"title":"'), true, DEEP[n][0]); // a long one is cut
+      // With a dialog open the reply is looked through as well.
+      const texts = (await client.callRaw("run_code", { code: `await autodom.click({ selector: "#a" }); return (await autodom.get_page_info({})).title.length;` })).content.map((c) => c.text);
+      assert.deepEqual([JSON.parse(texts[0]).result, texts.slice(1)], [DEEP[n][1].length, [LINE(SAVE)]]);
+    }
+  }
+});
+
+test("server: whatever goes wrong in the notes, a call settles with its own result", { skip: !nodeModule.registerHooks }, async (t) => {
+  for (const method of ["calls(client)", "heard(tool, result, takeBack, { dialogState } = {})", "missingFrom(text)", "told()", "end()"]) {
+    const file = join(mkdtempSync(join(box.tmp, "broken-")), "broken.mjs");
+    writeFileSync(file, `import { registerHooks } from "node:module";
+registerHooks({ load(url, context, next) {
+  const loaded = next(url, context);
+  if (!url.endsWith("/server/dialog-notes.js")) return loaded;
+  const source = String(loaded.source), broken = source.replace(${JSON.stringify(`  ${method} {\n`)}, (head) => head + "throw new Error('broken'); ");
+  if (broken === source) throw new Error("nothing replaced");
+  return { ...loaded, source: broken };
+} });`);
+    const env = { NODE_OPTIONS: `--import=${pathToFileURL(file)}` };
+    const b = await bridge(t, { click: opens(SAVE), get_page_info: { title: "T" } }, undefined, env);
+    const second = await startBridge(null, env, { join: b, timeoutMs: 60000 });
+    t.after(() => second.stop());
+    for (const client of [b, second]) {
+      assert.equal(JSON.parse((await client.callRaw("click", { selector: "#a" })).content[0].text).page_changes.dialog.message, SAVE.message, method);
+      assert.equal(JSON.parse((await client.callRaw("get_page_info", {})).content[0].text).title, "T", method);
+    }
   }
 });
 
