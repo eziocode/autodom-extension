@@ -2669,6 +2669,7 @@ function imageSize({ data }) {
     expectsError: true,
     check: async (r, page, t) => {
       match(String(r.error), /^finish_session is not possible in Firefox: .*only the user can answer/);
+      await eventually(() => t.session.driver.nativeDialogs(t.key), (open) => open.length === 1, "the question did not open");
       await t.session.driver.nativeDialogs(t.key, "dismiss");
       await eventually(() => page.eval("navigator.userAgent").catch(() => ""), (now) => /^Mozilla/.test(now), "it is still emulated");
       const { windows } = await ofUser(t, page);
@@ -2698,7 +2699,7 @@ function imageSize({ data }) {
       return { ...read, elsewhere, after: await page.eval("document.cookie") };
     },
     check: (r) => {
-      deepEqual(r.json.cookies.map((c) => [c.name, c.value]), [["inside", "1"]]);
+      deepEqual(r.json.cookies.map((c) => c.name), ["inside"]); // its value is hidden; the page has shown it
       deepEqual([r.elsewhere, r.after], [0, ""]);
     },
   });
