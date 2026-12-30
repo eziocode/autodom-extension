@@ -31,7 +31,7 @@
     const doc = Math.random().toString(36).slice(2);
     const tried = [];
     const asked = []; // { e, url }: whether the page prevented it is known only later
-    const all = () => [...tried, ...asked.filter(({ e }) => !e.defaultPrevented).map(({ url }) => ({ url, sure: false }))];
+    const all = () => [...tried, ...asked.filter(({ e }) => !e.defaultPrevented).map(({ url }) => ({ url, sure: false }))].slice(0, 100); // MOST_TRIES
     const tell = () => window.dispatchEvent(new CustomEvent(key, { detail: JSON.stringify({ doc, tried: all() }) }));
     const absolute = (url) => new URL(url, document.baseURI).href;
     const watched = native && new Proxy(open, {
@@ -93,10 +93,21 @@
 
   const told = new Map(); // key -> Map(document -> what it tried), of the watches that go on
 
+  const MOST_TRIES = 100; // of one document, and documents of one watch
+  const LONGEST_URL = 8192;
+
+  // The page can find the key and send what it likes: only a proper list counts.
+  function note(byDocument, { doc, tried } = {}) {
+    const proper = (t) => typeof t?.url === "string" && t.url.length <= LONGEST_URL && typeof t.sure === "boolean";
+    if (typeof doc !== "string" || !Array.isArray(tried) || tried.length > MOST_TRIES || !tried.every(proper)) return;
+    if (byDocument.has(doc) || byDocument.size < MOST_TRIES) byDocument.set(doc, tried.map(({ url, sure }) => ({ url, sure })));
+  }
+
   chrome.runtime.onMessage.addListener((message) => {
     if (message?.type !== "AUTODOM_BLOCKED_OPENS" || !told.has(message.key)) return;
-    const { doc, tried } = JSON.parse(message.told);
-    told.get(message.key).set(doc, tried);
+    try {
+      note(told.get(message.key), JSON.parse(message.told) ?? undefined);
+    } catch (_) {} // not from us
   });
 
   const live = new Map(); // tabId -> the promise that its last watch() gave
@@ -110,11 +121,14 @@
     const before = live.get(tabId);
     const mine = begin(tabId, before);
     live.set(tabId, mine);
+    mine.catch(() => live.get(tabId) === mine && live.delete(tabId));
     return mine;
   }
 
   async function begin(tabId, before) {
-    if (before) await (await before)();
+    try {
+      if (before) await (await before)();
+    } catch (_) {} // the last one failed: nothing of it is left to end
     const key = crypto.randomUUID(); // a fixed name would let a page recognise AutoDOM
     const byDocument = new Map();
     told.set(key, byDocument);
@@ -129,7 +143,7 @@
     const stop = async () => {
       const frames = (await inPage(_pageStopWatchingOpens, [key])) || [];
       told.delete(key);
-      for (const { result } of frames) if (result?.tried) byDocument.set(result.doc, result.tried);
+      for (const { result } of frames) note(byDocument, result ?? undefined);
       const tried = [...byDocument.values()].flat();
       return [...tried.filter((t) => t.sure), ...tried.filter((t) => !t.sure)];
     };

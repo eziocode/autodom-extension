@@ -28,11 +28,12 @@ function makePage({ opens = () => null, baseTarget, own = false, slowStop = 0 } 
     document: { baseURI: "https://crm.test/lead/7", querySelector: () => (baseTarget ? { target: baseTarget } : null) },
   };
   window.window = window;
+  let failing = false;
   let gone = false; // the page went on to another address
   const page = vm.createContext(window);
   // A function without a name in its source would print one; the browser's prints this.
   vm.runInContext(`{ const print = Function.prototype.toString; Function.prototype.toString = function () { return this.name === "open" && print.call(this).includes("[native code]") ? "function open() { [native code] }" : print.call(this); }; }`, page);
-  const worker = vm.createContext({ chrome: { runtime: { onMessage: messages }, scripting: { executeScript: async ({ func, args }) => (func.name === "_pageStopWatchingOpens" && slowStop && (await new Promise((r) => setTimeout(r, slowStop))), gone ? [{ result: undefined }] : [{ result: vm.runInContext(`(${func})(...${JSON.stringify(args)})`, page) }]) } }, crypto, setTimeout, clearTimeout });
+  const worker = vm.createContext({ chrome: { runtime: { onMessage: messages }, scripting: { executeScript: async ({ func, args }) => (func.name === "_pageStopWatchingOpens" && slowStop && (await new Promise((r) => setTimeout(r, slowStop))), gone ? [{ result: undefined }] : [{ result: vm.runInContext(`(${func})(...${JSON.stringify(args)})`, page) }]) } }, crypto: { randomUUID: () => (failing ? assert.fail("no key") : crypto.randomUUID()) }, setTimeout, clearTimeout });
   vm.runInContext(source, worker);
   const element = (localName, attrs) => ({ localName, ...attrs, getAttribute: (name) => attrs[name] ?? null, hasAttribute: (name) => name in attrs });
   const happens = (type, on, { prevented = false, submitter } = {}) => {
@@ -44,7 +45,7 @@ function makePage({ opens = () => null, baseTarget, own = false, slowStop = 0 } 
     window.dispatchEvent({ type: "pagehide" });
     gone = true;
   };
-  return { window, listeners, element, happens, leaves, watch: () => worker.AutoDOMBlockedPopups.watch(1) };
+  return { window, listeners, element, happens, leaves, fail: (yes) => (failing = yes), watch: () => worker.AutoDOMBlockedPopups.watch(1) };
 }
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
@@ -110,6 +111,13 @@ test("what was blocked before the page went on to another address is known", asy
   page.happens("click", page.element("a", { href: "https://crm.test/b", target: "_blank" }));
   page.leaves();
   assert.deepEqual(plain(await stop()), [{ url: "https://crm.test/a", sure: true }, { url: "https://crm.test/b", sure: false }]);
+});
+
+test("a page that tries very often is still reported", async () => {
+  const page = makePage();
+  const stop = await page.watch();
+  for (let i = 0; i < 150; i++) page.window.open(`/${i}`);
+  assert.equal((await stop())[0].url, "https://crm.test/0");
 });
 
 test("an error of window.open reaches the page and is no blocked window", async () => {
@@ -293,4 +301,40 @@ test("an answer that fails while the dialog stays open keeps the watch for the n
   fails = false;
   const { result } = await sw.tool("handle_dialog", { action: "accept" });
   assert.equal(result.page_changes?.popup_blocked?.url, "https://crm.test/new", JSON.stringify(result));
+});
+
+test("what a page forges with the watch's key breaks neither this action nor the next ones", async () => {
+  const good = { url: "https://crm.test/a", sure: true };
+  const forged = ["null", "no JSON", ...[null, "x", {}, [null], [{ url: 5, sure: true }], [{ url: "https://crm.test/a", sure: "yes" }], Array(500).fill(good)].map((tried) => JSON.stringify({ doc: "x", tried }))];
+  for (const told of forged) {
+    let key;
+    const sw = await ready({
+      scripts: {
+        _pageWatchOpens: (args) => void (key = args[0]),
+        _pageWfRunAction: () => {
+          sw.chrome.runtime.onMessage.fire({ type: "AUTODOM_BLOCKED_OPENS", key, told }, { tab: { id: 1 } }, () => {});
+          return { ok: true, tag: "BUTTON" };
+        },
+      },
+    });
+    for (let n = 1; n <= 2; n++) {
+      const { result } = await sw.tool("click", { selector: "#open" });
+      assert.deepEqual([result.success, result.error, result.page_changes], [true, undefined, undefined], `${told.slice(0, 60)}, click ${n}`);
+    }
+  }
+});
+
+test("a page that changes the end of the watch breaks nothing either", async () => {
+  const sw = await ready({ scripts: { _pageStopWatchingOpens: () => ({ doc: {}, tried: [null] }) } });
+  for (let n = 1; n <= 2; n++) assert.equal((await sw.tool("click", { selector: "#open" })).result.success, true, `click ${n}`);
+});
+
+test("a watch that failed is not kept", async () => {
+  const page = makePage();
+  page.fail(true);
+  await assert.rejects(page.watch());
+  page.fail(false);
+  const stop = await page.watch();
+  page.window.open("/a");
+  assert.equal((await stop()).length, 1);
 });
