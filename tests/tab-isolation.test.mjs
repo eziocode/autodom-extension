@@ -188,6 +188,35 @@ test("the last normal window: never a popup, whatever the browser makes of the f
   assert.equal((await Tab.lastNormalWindow()).id, 2);
 });
 
+test("two tabs opened at the same time share one group", async () => {
+  for (const apart of [0, 8]) {
+    const { Tab, chrome, groups, tabs } = load();
+    for (const name of ["group", "update"]) {
+      const of = name === "group" ? chrome.tabs : chrome.tabGroups;
+      const own = of[name];
+      of[name] = async (...args) => (await new Promise((r) => setTimeout(r, 15)), own(...args));
+    }
+    const first = Tab.createOwnedTab("c1", {});
+    await new Promise((r) => setTimeout(r, apart));
+    await Promise.all([first, Tab.createOwnedTab("c1", {})]);
+    assert.equal(groups.size, 1, `${apart} ms apart`);
+    assert.equal(new Set([...tabs.values()].map((t) => t.groupId)).size, 1);
+  }
+});
+
+test("a group that is in a popup window takes no new tab", async () => {
+  const { Tab, chrome, groups, tabs, created } = load();
+  const first = await Tab.createOwnedTab("c1", {});
+  const types = { 1: "normal", 9: "popup" };
+  chrome.windows.get = async (id) => ({ id, type: types[id] });
+  groups.get(first.groupId).windowId = 9;
+  tabs.get(first.id).windowId = 9;
+  const second = await Tab.createOwnedTab("c1", {});
+  assert.equal(created.at(-1).windowId, 1);
+  assert.notEqual(second.groupId, first.groupId, "or it would go to the popup with it");
+  assert.equal(groups.get(second.groupId).windowId, 1);
+});
+
 test("release closes owned tabs and restores adopted tabs to their original spot", async () => {
   const { Tab, tabs, groups, addTab } = load();
   // The user's window: [u0, u1(in user group 50), u2]

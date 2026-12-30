@@ -264,12 +264,31 @@
     return groupId;
   }
 
+  // The window of the client's group. null: it has none, or one in a popup window, which
+  // would take the next tab there.
+  async function groupWindow(s) {
+    if (s.groupId == null) return null;
+    try {
+      const { windowId } = await api().tabGroups.get(s.groupId);
+      const win = await api().windows.get?.(windowId).catch(() => null);
+      return (win?.type ?? "normal") === "normal" ? windowId : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   // Put a tab into this client's group, creating the group on first use.
   // Grouping is best-effort: pinned tabs and popup windows can't be
   // grouped, but the tab stays tracked so release() still cleans it up.
-  async function groupTab(s, tabId) {
+  // One tab after the other, or two opened at the same time would each make a group.
+  function groupTab(s, tabId) {
+    const mine = (s.grouping ?? Promise.resolve()).then(() => intoGroup(s, tabId));
+    s.grouping = mine;
+    return mine;
+  }
+  async function intoGroup(s, tabId) {
     try {
-      if (!(await groupIsAlive(s.groupId))) s.groupId = null;
+      if ((await groupWindow(s)) == null) s.groupId = null;
       if (s.groupId == null) {
         s.groupId = await newGroup(tabId, { title: GROUP_TITLE, color: GROUP_COLOR, collapsed: false });
       } else {
@@ -282,12 +301,7 @@
   }
 
   async function pickWindowId(s) {
-    if (await groupIsAlive(s.groupId)) {
-      try {
-        return (await api().tabGroups.get(s.groupId)).windowId;
-      } catch (_) {}
-    }
-    return (await lastNormalWindow())?.id;
+    return (await groupWindow(s)) ?? (await lastNormalWindow())?.id;
   }
 
   // The normal window used last, or null when that is not known: Firefox ignores windowTypes
@@ -377,11 +391,6 @@
   async function regroupTab(clientId, tabId) {
     const s = clients.get(clientId);
     if (!s || !ownsTab(clientId, tabId)) return;
-    // A group in a popup window would take the tab there again.
-    try {
-      const { windowId } = await api().tabGroups.get(s.groupId);
-      if ((await api().windows.get(windowId)).type !== "normal") s.groupId = null;
-    } catch (_) {}
     await groupTab(s, tabId);
     await persist();
   }

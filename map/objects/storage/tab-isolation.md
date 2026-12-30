@@ -36,7 +36,8 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
   `release()`, and in the reply of `finish_session`.
 - `lastNormalWindow()`: the window for a new tab. Firefox ignores `windowTypes` in `getLastFocused` and
   may give a popup, so its `type` is checked; `null` when it is not known. `newGroup(tabId, look)`: a
-  group in the tab's own window, not in the one used last, which is the browser's default.
+  group in the tab's own window, not in the one used last, which is the browser's default. Tabs of a
+  client are grouped one after the other, and a group that is in a popup window takes no more.
 - `regroupTab(clientId, tabId)`: back into the client's group after such a window
   ([firefox-protocol](../browser-runtime/firefox-protocol.md)).
 - Tools `pin_tab` (`server/index.js:11575`), `finish_session` (`:11627`).
