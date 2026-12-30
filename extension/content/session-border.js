@@ -101,7 +101,7 @@
     const overlay = document.getElementById(OVERLAY_ID);
     const badge = document.getElementById(OVERLAY_ID + "_badge");
     if (!overlay || !badge) return;
-    badge.textContent = recording ? "MCP · REC" : "MCP";
+    badge.textContent = recording ? "REC" : "MCP";
     badge.style.background = recording ? "rgb(185, 28, 28)" : "rgba(24, 24, 27, 0.4)";
     badge.style.color = recording ? "#fff" : "rgba(232, 232, 236, 0.55)";
     overlay.style.borderColor = recording ? "rgb(220, 38, 38)" : "rgba(140, 140, 155, 0.35)";

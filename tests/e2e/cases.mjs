@@ -2598,7 +2598,7 @@ function imageSize({ data }) {
       // The user sees it outside the panel: on the toolbar icon and on the page.
       deepEqual(await toolbarIcon(t), ["REC", 'AutoDOM is recording the tab "Basic"']);
       const sign = () => page.eval(`document.getElementById("__bmcp_session_border_badge")?.textContent`);
-      equal(await sign(), "MCP · REC");
+      equal(await sign(), "REC");
       await sleep(600);
       await paint(page, "rgb(0, 0, 255)");
       await sleep(1200);
