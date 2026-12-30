@@ -986,7 +986,7 @@ function imageSize({ data }) {
     setup: async (t) => {
       await openWith("#alert")(t);
       await t.must("handle_dialog", { action: "accept" });
-      equal((await t.call("handle_dialog", { action: "accept" })).error, "The dialog that was reported is no longer open. Nothing was answered. No other dialog is open.");
+      equal((await t.call("handle_dialog", { action: "accept" })).error, "Nothing was answered. No other dialog is open.");
     },
     run: async (t) => {
       // Not observed, so its reply says nothing of the dialog and comes only after it.
@@ -998,9 +998,27 @@ function imageSize({ data }) {
       return { ...answered, refused };
     },
     check: async (r, page) => {
-      match(String(r.refused.error), /Nothing was answered\. Another one is open: confirm "sure\?"/);
+      match(String(r.refused.error), /^Nothing was answered\. A dialog is open that has not been reported yet: confirm "sure\?"\. Call handle_dialog again to answer it\.$/);
       equal(r.json.dialog.message, "sure?");
       deepEqual(await eventually(() => page.eval("answers.slice()"), (a) => a.length === 2, "the page got no answer"), ["alert done", "confirm false"]);
+    },
+  });
+  dialogs("handle_dialog", "a question that opens after its click has replied, and after an answered one: called not reported yet", {
+    page: "/dialogs-late",
+    setup: async (t) => {
+      await openWith("#alert")(t);
+      await t.must("handle_dialog", { action: "accept" });
+      const { json } = await t.must("click", { selector: "#after" });
+      equal(json.page_changes?.dialog, undefined);
+      await sleep(2000); // a hidden tab holds timers back for up to a second
+    },
+    run: async (t) => {
+      const refused = await t.call("handle_dialog", { action: "accept" });
+      return { ...(await t.must("handle_dialog", { action: "accept" })), refused };
+    },
+    check: async (r, page) => {
+      equal(r.refused.error, 'Nothing was answered. A dialog is open that has not been reported yet: confirm "after?". Call handle_dialog again to answer it.');
+      deepEqual(await eventually(() => page.eval("answers.slice()"), (a) => a.length === 2, "the page got no answer"), ["alert done", "after true"]);
     },
   });
   for (const [tool, args] of [
@@ -1044,7 +1062,7 @@ function imageSize({ data }) {
         return { ...(await t.must("handle_dialog", { action: "dismiss" })), refused };
       },
       check: async (r, page) => {
-        equal(r.refused.error, `The dialog that was reported is no longer open. Nothing was answered. Another one is open: confirm "${question}".`);
+        equal(r.refused.error, `Nothing was answered. A dialog is open that has not been reported yet: confirm "${question}". Call handle_dialog again to answer it.`);
         deepEqual(await eventually(() => page.eval("answers.slice()"), (a) => a.length === 2, "the page got no answer"), ["alert done", `${question.replace("?", "").replace("sure", "confirm")} false`]);
       },
     });

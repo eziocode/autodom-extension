@@ -1136,6 +1136,14 @@
   "detail": ""
  },
  {
+  "tool": "handle_dialog",
+  "case": "a question that opens after its click has replied, and after an answered one: called not reported yet",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 4668,
+  "detail": ""
+ },
+ {
   "tool": "batch_actions",
   "case": "a click that opens a dialog and its answer, also after an earlier one",
   "group": "dialogs",

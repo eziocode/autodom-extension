@@ -7902,7 +7902,7 @@ function _orDialog(tabId, promise) {
 // opened since. Once a dialog of a tab was named, none is answered that was not.
 // It counts as named when a reply with it leaves for the agent, not when that is made.
 // Chromium's protocol has no ID for a dialog, so a record made when it opened stands for it:
-// { tabId, id (Firefox), order, replies: calls that named it, before: the one named before it }.
+// { tabId, id (Firefox), order, answered, replies: calls that named it, before: the one named before it }.
 const _namedDialogs = new Map(); // tabId → record of the last one named to the agent, open or not
 const _dialogRecords = new WeakMap(); // dialog, as replies carry it → its record
 const _namingReplies = new Map(); // call id → records, for the last calls whose reply named one
@@ -7972,7 +7972,8 @@ const _isOfThisTurn = (ctx, record) => Boolean(ctx?.batchDialogs?.has(record) ||
 function _notThatDialog(tabId, dialog, ctx) {
   if (!AutoDOMBrowser.answersOpenDialog) return null;
   const asked = _dialogRecords.get(dialog);
-  const known = _isOfThisTurn(ctx, asked) || !_namedDialogs.has(tabId) ? asked : _namedDialogs.get(tabId);
+  const named = _namedDialogs.get(tabId);
+  const known = _isOfThisTurn(ctx, asked) || !named ? asked : named;
   if (known === asked && asked === _openDialog(tabId)) {
     if (asked) {
       asked.replies.add("answer"); // whatever becomes of the replies, the next one is another
@@ -7980,15 +7981,24 @@ function _notThatDialog(tabId, dialog, ctx) {
     }
     return null;
   }
-  return _nameNextDialog(tabId);
+  return _nameNextDialog(tabId, Boolean(named) && !named.answered && named !== _openDialog(tabId));
 }
 
-async function _nameNextDialog(tabId) {
+// wentAway: the last one named is gone, and not because it was answered.
+async function _nameNextDialog(tabId, wentAway) {
   const blocked = !_pendingDialogs.has(tabId) && (await _isPageBlocked(tabId, { injectImmediately: true }));
   const next = _pendingDialogs.get(tabId);
   if (blocked && !next) return { error: _UNKNOWN_DIALOG };
+  if (!wentAway) return _notReportedYet(next);
   const then = next ? `Another one is open: ${next.type} "${next.message}"` : "No other dialog is open";
   return { error: `The dialog that was reported is no longer open. Nothing was answered. ${then}.`, ...(next && { dialog: next }) };
+}
+
+function _notReportedYet(next) {
+  const then = next
+    ? `A dialog is open that has not been reported yet: ${next.type} "${next.message}". Call handle_dialog again to answer it`
+    : "No other dialog is open";
+  return { error: `Nothing was answered. ${then}.`, ...(next && { dialog: next }) };
 }
 
 // Whether nothing runs in the page. extra: more executeScript options.
@@ -11969,6 +11979,7 @@ async function toolHandleDialog(params, ctx) {
       handleParams,
     );
     forget();
+    if (asked) asked.answered = true;
     // Firefox says which one it answered, also in a tab that was not watched.
     const answered = reply?.dialog ? _dialogForReply(reply.dialog) : dialog;
     return { success: true, action, ...(answered ? { dialog: answered } : {}) };
@@ -11980,9 +11991,11 @@ async function toolHandleDialog(params, ctx) {
       return { error: err.message, ...(next && { dialog: next }) };
     }
     // A page still loading is not blocked: ask it at once.
-    if (await _isPageBlocked(tab.id, { injectImmediately: true })) {
-      return { error: _UNKNOWN_DIALOG };
-    }
+    const blocked = await _isPageBlocked(tab.id, { injectImmediately: true });
+    // One that opened since is known, and may be what blocks the page.
+    const next = _pendingDialogs.get(tab.id);
+    if (next && next !== dialog && /No dialog is showing/.test(err.message)) return _notReportedYet(next);
+    if (blocked) return { error: _UNKNOWN_DIALOG };
     forget();
     return { error: `Dialog handling failed: ${err.message}` };
   } finally {

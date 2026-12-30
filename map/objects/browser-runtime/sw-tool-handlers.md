@@ -81,7 +81,8 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   (`:9078`); a miss carries `hint` and `waited_ms`.
 - `handle_dialog` answers only a dialog the agent was told about (`_namedDialogs`, kept until the tab
   closes; a restart of the worker loses it, and the tab then counts as new). If another one is open it
-  names that one and answers nothing. Only in a tab where none was ever named is one answered without
+  names that one and answers nothing: "no longer open" when the named one went away unanswered, "not
+  been reported yet" after an answered one (`_nameNextDialog`). Only in a tab where none was ever named is one answered without
   that. A dialog counts as named where a reply with it leaves for the agent (`_nameDialogs`): when a
   bridge call is answered and was not cancelled, and in `runAgentLoop` when the model has answered a
   request that shows it. `TOOL_CANCEL` for a finished call takes it back (`_takeBackReply`). The steps

@@ -641,6 +641,9 @@ async function named({ tell = true } = {}) {
 }
 const GONE = "The dialog that was reported is no longer open. Nothing was answered. ";
 const NEXT = `${GONE}Another one is open: confirm "Delete everything?".`;
+// The last one has its answer, or none was ever reported: nothing went away.
+const UNREPORTED = 'Nothing was answered. A dialog is open that has not been reported yet: confirm "Delete everything?". Call handle_dialog again to answer it.';
+const NONE = "Nothing was answered. No other dialog is open.";
 
 test("another dialog is open instead: it is named, not answered, and the next call answers it", async () => {
   const { answered, replace, handle } = await named();
@@ -666,8 +669,9 @@ test("the dialog is gone, closed by the page or the user: nothing is answered, t
 test("after a correct answer, the page's next dialog has to be named first", async () => {
   const { answered, handle, page, sw } = await named();
   assert.equal((await handle()).dialog.message, "Save draft?");
+  assert.deepEqual({ ...(await handle()) }, { error: NONE }, "the call came before the dialog");
   page.ask(sw.chrome, "Delete everything?");
-  assert.equal((await handle()).error, NEXT);
+  assert.equal((await handle()).error, UNREPORTED);
   assert.deepEqual(answered, [["Save draft?", true]]);
   // Any reply that names it is enough.
   assert.equal((await sw.tool("get_page_info", {})).result.dialog.message, "Delete everything?");
@@ -692,7 +696,7 @@ test("a tab whose dialogs were never named: the first is answered, and named in 
   page.ask(sw.chrome, "early?");
   assert.equal((await handle()).dialog.message, "early?");
   page.ask(sw.chrome, "Delete everything?");
-  assert.equal((await handle()).error, NEXT);
+  assert.equal((await handle()).error, UNREPORTED);
   assert.deepEqual(answered, [["early?", true]]);
 });
 
@@ -710,7 +714,7 @@ test("a dialog that is replaced while the call gets ready is not mistaken for th
       replace("Delete everything?");
       return attach(...args);
     };
-    assert.equal((await handle()).error, NEXT, `named: ${tell}`);
+    assert.equal((await handle()).error, tell ? NEXT : UNREPORTED, `named: ${tell}`);
     assert.deepEqual(answered, []);
   }
 });
@@ -744,6 +748,23 @@ test("a dialog AutoDOM does not know blocks the page: said so, not that none is 
   replace(null);
   page.blocked = true;
   assert.match((await handle()).error, /not by a dialog AutoDOM can answer/);
+});
+
+test("a dialog that opens while a failed answer is looked into is named, not called unknown", async () => {
+  for (const blocked of [true, false]) {
+    const { sw, page, answered, handle } = await named({ tell: false });
+    await sw.run("_armDialogWatch(1)");
+    const { executeScript } = sw.chrome.scripting;
+    sw.chrome.scripting.executeScript = async (spec) => {
+      if (spec.func.toString() !== "() => 1") return executeScript(spec);
+      page.ask(sw.chrome, "Delete everything?");
+      return blocked ? never() : [{ result: 1 }];
+    };
+    const { error, dialog } = await handle();
+    assert.deepEqual([error, dialog?.message], [UNREPORTED, "Delete everything?"], `blocked: ${blocked}`);
+    assert.deepEqual(answered, []);
+    assert.equal((await handle()).success, true);
+  }
 });
 
 test("what was named is forgotten when the tab closes", async () => {
@@ -861,7 +882,7 @@ test("chat agent: a failed take_screenshot says so and names the dialog", async 
     assert.match(JSON.stringify(told), /DIALOG_OPEN.*Delete everything\?/, provider);
     assert.doesNotMatch(JSON.stringify(told), /Screenshot captured/, provider);
     assert.deepEqual(answered, [["Delete everything?", false]], provider);
-    assert.equal((await handle()).error, `${GONE}No other dialog is open.`);
+    assert.equal((await handle()).error, NONE);
   }
 });
 
