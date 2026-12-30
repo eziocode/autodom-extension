@@ -20,6 +20,8 @@
   const PAGE_FILE = "firefox/emulation-page.js";
   const STORAGE_KEY = "__autodom_firefox_emulation";
   const HOLD_MS = 1000; // for a document that never begins: a download, an empty answer
+  const PAGE_MS = 2000; // for any call into a page: it may be busy, or wait in a dialog
+  const LOST_MS = 500; // for the request of a navigation that nobody waits for
   const RESIZE_MS = 400;
   const RESIZE_TRIES = 5;
   const REDIRECTS = [301, 302, 303, 307, 308];
@@ -29,10 +31,19 @@
   // Kept, empty, after a reset: "back" can bring up a document that still has the old values.
   const tabs = new Map();
   const listening = new Map(); // tabId -> function that removes its listeners
-  const pagesLost = new Map(); // tabId -> how many of its pages did not load because it is offline
-  const begun = new Map(); // "tabId/frameId" -> function to call when the document has its values
+  const leaving = new Map(); // tabId -> functions to call when a page does not load because it is offline
+  const coming = new Map(); // "tabId/frameId" -> { begun, ready }, functions for its next document
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // A script in a page. After PAGE_MS an error with `late`: it may still run later.
+  function runInPage(target, more) {
+    let timer;
+    const late = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Object.assign(new Error("the page does not respond"), { late: true })), PAGE_MS);
+    });
+    return Promise.race([chrome.scripting.executeScript({ target, injectImmediately: true, ...more }), late]).finally(() => clearTimeout(timer));
+  }
 
   // Kept while Firefox suspends this page: a tab must find the way back to its window.
   const save = () => chrome.storage.session.set({ [STORAGE_KEY]: [...tabs] }).catch(() => {});
@@ -75,33 +86,39 @@
   // Tells the documents of `target` what holds now. Returns the frames reached.
   async function tellPage(target, values) {
     const json = JSON.stringify({ ...values, own: navigator.userAgent });
-    const inject = (more) => chrome.scripting.executeScript({ target, injectImmediately: true, ...more });
-    const told = await inject({ func: _emulateInPage, args: [json] });
+    const told = await runInPage(target, { func: _emulateInPage, args: [json] });
     const without = told.filter((frame) => frame.result === false).map((frame) => frame.documentId);
     if (!values || !without.length) return told;
     target = { tabId: target.tabId, documentIds: without };
-    await inject({ files: [PAGE_FILE], world: "MAIN" });
-    return inject({ func: _emulateInPage, args: [json] });
+    await runInPage(target, { files: [PAGE_FILE], world: "MAIN" });
+    return runInPage(target, { func: _emulateInPage, args: [json] });
   }
 
   chrome.webNavigation.onCommitted.addListener(async ({ tabId, frameId, documentId }) => {
     if (!tabs.has(tabId)) return;
+    const document = coming.get(`${tabId}/${frameId}`);
+    document?.begun();
     await tellPage({ tabId, documentIds: [documentId] }, pageValues(tabId)).catch(() => {}); // already gone, or a page no add-on reaches
-    begun.get(`${tabId}/${frameId}`)?.();
+    document?.ready();
   });
 
-  // Until the document that this answer brings has its values.
-  function documentReady({ tabId, frameId }) {
+  // The document that an answer brings. held: until it has its values. The wait for one that
+  // may never begin starts with its content, so what delays the answer does not count.
+  function nextDocument({ tabId, frameId }) {
     const key = `${tabId}/${frameId}`;
-    return new Promise((resolve) => {
-      const go = () => {
+    const next = {};
+    next.held = new Promise((resolve) => {
+      let timer;
+      next.begun = () => clearTimeout(timer);
+      next.ready = () => {
         clearTimeout(timer);
-        if (begun.get(key) === go) begun.delete(key);
+        if (coming.get(key) === next) coming.delete(key);
         resolve();
       };
-      const timer = setTimeout(go, HOLD_MS);
-      begun.set(key, go);
+      next.contentComes = () => (timer = setTimeout(next.ready, HOLD_MS));
     });
+    coming.set(key, next);
+    return next;
   }
 
   // ─── The tab's requests ─────────────────────────────────────
@@ -126,7 +143,7 @@
 
     function onBeforeRequest({ url, type }) {
       if (!now().network?.offline || url.includes(DIALOG_CALL)) return;
-      if (type === "main_frame") pagesLost.set(tabId, (pagesLost.get(tabId) ?? 0) + 1);
+      if (type === "main_frame") leaving.get(tabId)?.forEach((lost) => lost());
       return { cancel: true };
     }
     function onBeforeSendHeaders({ requestId, requestHeaders }) {
@@ -140,7 +157,7 @@
       const { latency, download } = now().network ?? {};
       if (!REDIRECTS.includes(statusCode)) {
         const holds = pageValues(tabId) && bringsScripts(answer);
-        if (holds || download) passOn(requestId, holds ? documentReady(answer) : Promise.resolve());
+        if (holds || download) passOn(requestId, holds ? nextDocument(answer) : null);
       }
       const left = latency && sentAt.has(requestId) ? sentAt.get(requestId) + latency - performance.now() : 0;
       sentAt.delete(requestId);
@@ -148,9 +165,14 @@
     }
     const onErrorOccurred = ({ requestId }) => sentAt.delete(requestId);
 
-    // Hands the content on when `turn` allows it, and no faster than the tab's line.
-    function passOn(requestId, turn) {
+    // Hands the content on when the document is ready, and no faster than the tab's line.
+    function passOn(requestId, document) {
       const filter = chrome.webRequest.filterResponseData(requestId);
+      let turn = document?.held ?? Promise.resolve();
+      if (document) {
+        filter.onstart = document.contentComes;
+        filter.onerror = document.ready;
+      }
       const next = (work) => (turn = turn.then(work).catch(() => {})); // the request was given up
       filter.ondata = ({ data }) =>
         next(async () => {
@@ -186,10 +208,21 @@
   // Chrome shows an error page when the tab is offline. Firefox stays on the page before,
   // which must not be taken for the new one.
   async function leavePage(what, tabId, leave) {
-    const before = pagesLost.get(tabId);
-    const reply = await leave();
-    if (pagesLost.get(tabId) === before) return reply;
-    return { error: `${what}: the tab is offline (emulate network), so the page did not load. The one before is still shown.` };
+    if (["close_tab", "finish_session"].includes(what) || !tabs.get(tabId)?.network?.offline) return leave();
+    let isLost = false;
+    let lost;
+    const losing = new Promise((resolve) => (lost = () => resolve((isLost = true))));
+    const mine = leaving.get(tabId) ?? new Set();
+    leaving.set(tabId, mine.add(lost));
+    try {
+      const reply = await leave();
+      if (reply?.error) return reply;
+      if (!isLost) await Promise.race([losing, sleep(LOST_MS)]);
+      return isLost ? { error: `${what}: the tab is offline (emulate network), so the page did not load. The one before is still shown.` } : reply;
+    } finally {
+      mine.delete(lost);
+      if (!mine.size) leaving.delete(tabId);
+    }
   }
 
   // Sets one value of the tab, for its requests and for the page it shows now.
@@ -397,7 +430,6 @@
   // ─── The end ────────────────────────────────────────────────
 
   function forget(tabId) {
-    pagesLost.delete(tabId);
     if (!tabs.delete(tabId)) return;
     listen(tabId);
     save();

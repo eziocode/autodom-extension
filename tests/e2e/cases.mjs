@@ -2034,15 +2034,47 @@ function imageSize({ data }) {
       equal(t.requests("/api/item").length, 0);
     },
   });
-  emulation("navigate", "offline: does not say that the page has loaded", {
-    browsers: ["firefox"], // Chrome shows a page of its own at the new address
-    expectsError: true,
-    setup: (t) => t.must("emulate", { network: "offline" }),
-    ...reset,
-    args: (t) => ({ url: t.url("/second?gone") }),
-    check: (r, _, t) => {
-      match(String(r.error), /^navigate: the tab is offline/);
-      equal(t.requests("/second").length, 0);
+  for (const waitUntil of ["load", "none"]) {
+    emulation("navigate", `offline, waitUntil ${waitUntil}: does not say that the page has loaded`, {
+      browsers: ["firefox"], // Chrome shows a page of its own at the new address
+      expectsError: true,
+      setup: (t) => t.must("emulate", { network: "offline" }),
+      ...reset,
+      args: (t) => ({ url: t.url("/second?gone"), ...(waitUntil === "none" && { waitUntil }) }),
+      check: (r, _, t) => {
+        match(String(r.error), /^navigate: the tab is offline/);
+        equal(t.requests("/second").length, 0);
+      },
+    });
+  }
+  emulation("close_tab", "a tab that is offline and has lost a page closes", {
+    browsers: ["firefox"],
+    alone: true,
+    setup: async (t) => {
+      await t.must("emulate", { network: "offline" });
+      ok((await t.call("navigate", { url: t.url("/second?gone") })).error);
+    },
+    args: async (t) => ({ tabId: (await t.must("list_tabs", { all: true })).json.tabs.find((x) => x.url.includes(t.key)).id }),
+    check: async (r, page) => {
+      equal(r.json.success, true);
+      equal(await page.exists(), false);
+    },
+  });
+  emulation("set_geolocation", "with a long latency the page's first script still does not get the real place", {
+    setup: async (t) => {
+      await toFront(t);
+      await t.must("emulate", { userAgent: "FixtureAgent/1.0", network: { latencyMs: 1600 } });
+    },
+    cleanup: async (t) => {
+      await t.call("emulate", { reset: true });
+      await t.call("set_geolocation", { clear: true });
+    },
+    args: { latitude: 12.5, longitude: 77.5 },
+    check: async (_, __, t) => {
+      await t.must("navigate", { url: t.url("/device?slow") });
+      const next = t.page("/device?slow");
+      equal(await next.eval("firstAgent"), "FixtureAgent/1.0");
+      deepEqual(await next.eval("firstPlace"), [12.5, 77.5]);
     },
   });
   emulation("emulate", "network: latency", {

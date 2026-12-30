@@ -178,6 +178,8 @@ function makeFirefox({ tab = {}, more = [], biggest = 5000, unreachable = false,
   async function executeScript({ target: { tabId, documentIds, frameIds, allFrames }, func, args = [], files, world }) {
     const t = get(tabId);
     if (unreachable) throw new Error("Missing host permission for the tab");
+    if (state.stuck?.has(tabId)) return new Promise(() => {});
+    if (state.slowScripts) await settle(state.slowScripts);
     const docs = state.documents.get(tabId).filter((d) => (documentIds ? documentIds.includes(d.documentId) : allFrames || (frameIds ?? [0]).includes(d.frameId)));
     if (!docs.length) throw new Error("Invalid documentId");
     const [w, h] = chromeOf(t.windowId);
@@ -238,6 +240,7 @@ function makeFirefox({ tab = {}, more = [], biggest = 5000, unreachable = false,
     const filter = filters.get(requestId);
     const done = filter && new Promise((resolve) => (filter.closed = resolve));
     if (filter) {
+      filter.onstart?.();
       filter.ondata({ data: new ArrayBuffer(size) });
       filter.onstop();
     }
@@ -259,6 +262,7 @@ function makeFirefox({ tab = {}, more = [], biggest = 5000, unreachable = false,
         webNavigation.onCommitted.fire({ tabId, frameId: 0, documentId: fresh.documentId, url });
         if (filter) await new Promise((resolve) => (filter.written.push = (item) => (resolve(), Array.prototype.push.call(filter.written, item))));
         fresh.first = fresh.run("navigator.userAgent");
+        fresh.place = await readPlace(fresh);
       },
     });
     return { ...answer, ...fresh };
@@ -386,12 +390,57 @@ test("offline: a page that did not load is an error, not the page before", async
   assert.equal((await go("main_frame")).success, true);
 });
 
+test("offline: navigate that does not wait for the page is an error too", async () => {
+  const fx = await firefox();
+  await fx.call("emulate", { network: "offline" });
+  const { leavePage } = fx.sw.ctx.AutoDOMFirefoxEmulation;
+  // The browser asks for the page a moment after the call has returned.
+  const reply = await leavePage("navigate", 1, async () => (setTimeout(() => fx.request(1, { type: "main_frame" }), 30), { success: true }));
+  assert.match(reply.error, /^navigate: the tab is offline/);
+  assert.equal((await leavePage("navigate", 1, async () => ({ success: true }))).success, true, "about:blank needs no network");
+});
+
+test("a page lost earlier, or by itself, never makes closing a tab a failure", async () => {
+  const fx = await withGroup();
+  await fx.call("emulate", { network: "offline" });
+  await fx.request(1, { type: "main_frame" });
+  const { leavePage } = fx.sw.ctx.AutoDOMBrowser;
+  for (const what of ["close_tab", "finish_session"]) {
+    const reply = await leavePage(what, 1, async () => void (await fx.request(1, { type: "main_frame" })));
+    assert.equal(reply, undefined, what);
+  }
+  assert.equal((await leavePage("navigate", 1, async () => ({ success: true }))).success, true, "the earlier one does not count");
+  assert.deepEqual(await fx.call("close_tab", { tabId: 1, force: true }), { success: true, closedTabId: 1 });
+  assert.equal(fx.tabs.has(1), false);
+});
+
 test("latency: an answer takes at least that long", async () => {
   const fx = await firefox();
   await fx.call("emulate", { network: { latencyMs: 150 } });
   const { ms, filtered } = await fx.request(1);
   assert.ok(ms >= 145 && ms < 600, `${ms} ms`);
   assert.equal(filtered, false, "the content is not touched");
+});
+
+test("with a long latency too, a page has its values before its first script", async () => {
+  const fx = await firefox();
+  await fx.call("set_geolocation", { latitude: 12.5, longitude: 77.5 });
+  await fx.call("emulate", { userAgent: "Fake/1", network: { latencyMs: 1300 } });
+  fx.state.slowScripts = 50;
+  const next = await fx.open(1);
+  fx.state.slowScripts = 0;
+  assert.ok(next.ms >= 1290);
+  assert.deepEqual([next.first, next.place], ["Fake/1", [12.5, 77.5]]);
+});
+
+test("a page whose values take long to arrive is held until it has them", async () => {
+  const fx = await firefox();
+  await fx.call("set_geolocation", { latitude: 12.5, longitude: 77.5 });
+  fx.state.slowScripts = 700; // two of them, more than the hold for a document that never begins
+  const next = await fx.open(1);
+  fx.state.slowScripts = 0;
+  assert.equal(next.agents[0], "OWN");
+  assert.deepEqual(next.place, [12.5, 77.5]);
 });
 
 test("download speed: shared by the tab's requests, and nothing is lost", async () => {
