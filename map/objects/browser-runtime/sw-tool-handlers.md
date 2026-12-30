@@ -47,6 +47,12 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   `_settleAndCollect` (`extension/background/service-worker.js:8339`) probes and collects in one
   injection once the DOM is quiet. The 50 ms quiet window (`OBSERVE_QUIET_MS`) is the floor of
   every observed action: `docs/action-bench.json`, `scripts/action-bench.mjs`.
+- Native dialogs: `_armDialogWatch` enables Page events on AutoDOM's own tabs (`dialogWatch`) before
+  an observed action and before `navigate`; a dialog then ends the action (`interrupted: "dialog"`)
+  and other tools answer `DIALOG_OPEN`. Chromium answers a dialog only through the session that was
+  listening when it opened, and holds back `Page.enable` until it is answered. So
+  `toolHandleDialog` enables nothing, and `detachDebuggerSafe` ends no session while a dialog is
+  open. Ending one also forgets its holds and its watch, so the next action watches again.
 - A selector or text target that is not on the page yet is retried on the worker's clock for
   `params.timeout` ms (default `ACT_AUTOWAIT_MS`, `:9076`; 0 fails at once) in `_actOnTarget`
   (`:9078`); a miss carries `hint` and `waited_ms`.

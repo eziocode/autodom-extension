@@ -802,6 +802,25 @@ function imageSize({ data }) {
     args: { accept: true },
     check: async (_, page) => deepEqual(await answers(page), ["confirm true"]),
   });
+  // Attached, but not listening for dialogs: Chromium then answers for no dialog at all.
+  dialogs("handle_dialog", "a dialog from before AutoDOM watched the tab: a clear error, no hang", {
+    browsers: ["chrome"],
+    page: undefined,
+    setup: async (t) => {
+      const tabId = await t.extension(`(async () => {
+        const { id: tabId } = await chrome.tabs.create({ url: ${JSON.stringify(t.url("/dialogs"))}, active: false });
+        while ((await chrome.tabs.get(tabId)).status !== "complete") await new Promise((r) => setTimeout(r, 50));
+        await chrome.debugger.attach({ tabId }, "1.3");
+        chrome.scripting.executeScript({ target: { tabId }, func: () => document.getElementById("confirm").click() }).catch(() => {});
+        await new Promise((r) => setTimeout(r, 500));
+        return tabId;
+      })()`);
+      await t.must("pin_tab", { tabId });
+    },
+    args: { action: "accept" },
+    expectsError: true,
+    check: (r) => match(String(r.error), /Only the user can answer/),
+  });
   dialogs("handle_dialog", "says so when no dialog is open", { args: { action: "accept" }, expectsError: true, check: (r) => match(String(r.error), /no dialog/i) });
 }
 

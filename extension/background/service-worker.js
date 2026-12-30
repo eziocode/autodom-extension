@@ -7821,6 +7821,13 @@ function _orDialog(tabId, promise) {
   });
 }
 
+// Whether nothing runs in the page. extra: more executeScript options.
+const _isPageBlocked = (tabId, extra) =>
+  Promise.race([
+    chrome.scripting.executeScript({ target: { tabId }, func: () => 1, ...extra }).then(() => false, () => false),
+    _sleep(PAGE_BLOCKED_PROBE_MS).then(() => true),
+  ]);
+
 // For tabs without a dialog watch: when `promise` is slow, inject a
 // trivial script. If that hangs too the page is blocked, and the caller
 // gets _BLOCKED after about 2.5 s in place of the tool timeout.
@@ -7828,11 +7835,7 @@ function _orBlocked(tabId, promise) {
   return new Promise((resolve, reject) => {
     let done = false;
     const timer = setTimeout(async () => {
-      const alive = await Promise.race([
-        chrome.scripting.executeScript({ target: { tabId }, func: () => 1 }).then(() => true, () => true),
-        _sleep(PAGE_BLOCKED_PROBE_MS).then(() => false),
-      ]);
-      if (!alive && !done) {
+      if ((await _isPageBlocked(tabId)) && !done) {
         done = true;
         resolve(_BLOCKED);
       }
@@ -8260,6 +8263,11 @@ function _watchTabRequests(tabId) {
 // is armed inside the action's own injection instead of one before it.
 const _FUSED_OBSERVE_TOOLS = new Set(["click", "type_text", "press_key", "select_option", "fill_form"]);
 
+const _pageBlockedResult = (when) => ({
+  error: "PAGE_BLOCKED",
+  hint: `The page stopped responding ${when} the action. A native alert/confirm dialog or a long-running script is blocking it; try handle_dialog, or ask the user to dismiss the dialog.`,
+});
+
 async function _observeAction(params, ctx, run, tool) {
   const P = globalThis.AutoDOMWorkflow?._page;
   let tab = null;
@@ -8277,10 +8285,13 @@ async function _observeAction(params, ctx, run, tool) {
   chrome.tabs.onCreated.addListener(onCreated);
   const fused = ctx && _FUSED_OBSERVE_TOOLS.has(tool) ? (ctx._observe = { tabId: tab.id, armed: false, ok: false }) : null;
   try {
-    const [armed] = await Promise.all([
+    // A dialog that is already open and not known here holds up both.
+    const ready = await _orBlocked(tab.id, Promise.all([
       fused ? null : _callWfPage(tab.id, P._pageWfObserveArm, []).catch(() => null),
       _armDialogWatch(tab.id),
-    ]);
+    ]));
+    if (ready === _BLOCKED) return _pageBlockedResult("before");
+    const [armed] = ready;
     // The action and the settle wait both inject scripts, which a native
     // dialog leaves hanging. Stop waiting on them as soon as one opens.
     const guard = (promise) =>
@@ -8289,12 +8300,7 @@ async function _observeAction(params, ctx, run, tool) {
     if (result === _DIALOG) {
       return { success: true, interrupted: "dialog", hint: _DIALOG_HINT, page_changes: { dialog: _pendingDialogs.get(tab.id) } };
     }
-    if (result === _BLOCKED) {
-      return {
-        error: "PAGE_BLOCKED",
-        hint: "The page stopped responding during the action. A native alert/confirm dialog or a long-running script is blocking it; try handle_dialog, or ask the user to dismiss the dialog.",
-      };
-    }
+    if (result === _BLOCKED) return _pageBlockedResult("during");
     if (!(fused ? fused.ok : armed?.ok)) return result;
     if (!result || result.error || result.confirmRequired) {
       _callWfPage(tab.id, P._pageWfObserveCollect, [true]).catch(() => {});
@@ -8880,6 +8886,8 @@ async function waitForTabComplete(tabId, timeout = 15000, signal = null) {
 async function toolNavigate(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { url, action } = params;
+  // The next page may open a dialog while it loads.
+  await _orBlocked(tab.id, _armDialogWatch(tab.id));
 
   if (action === "back") {
     await chrome.tabs.goBack(tab.id);
@@ -11554,7 +11562,8 @@ async function toolHandleDialog(params, ctx) {
   const dialog = _pendingDialogs.get(tab.id);
   try {
     await ensureDebugger(tab.id);
-    await AutoDOMBrowser.cdp.sendCommand({ tabId: tab.id }, "Page.enable");
+    // No Page.enable here: while a dialog is open it is answered only after the
+    // dialog (Chromium 159), and it does not bring back one that opened before it.
     const handleParams = { accept: action !== "dismiss" };
     if (promptText) handleParams.promptText = promptText;
     await AutoDOMBrowser.cdp.sendCommand(
@@ -11565,6 +11574,10 @@ async function toolHandleDialog(params, ctx) {
     _pendingDialogs.delete(tab.id);
     return { success: true, action, ...(dialog ? { dialog } : {}) };
   } catch (err) {
+    // A page still loading is not blocked: ask it at once.
+    if (await _isPageBlocked(tab.id, { injectImmediately: true })) {
+      return { error: "Dialog handling failed: the page is blocked, but not by a dialog AutoDOM can answer. It may have opened before AutoDOM watched this tab. Only the user can answer that one." };
+    }
     return { error: `Dialog handling failed: ${err.message}` };
   } finally {
     // One-shot CDP op: drop the attachment unless something else holds it.
@@ -16243,12 +16256,18 @@ async function detachDebuggerSafe(tabId, { force = false } = {}) {
   // one-shot CDP users must not tear it down underneath it.
   if (!force && globalThis.AutoDOMDebugCapture?.isActive(tabId)) return;
   if (!force && _debuggerHolds.get(tabId)?.size) return;
+  // Only the session that saw a dialog open can answer it. handle_dialog detaches
+  // afterwards when nothing else holds the session.
+  if (_pendingDialogs.has(tabId)) return;
   try {
     await AutoDOMBrowser.cdp.detach({ tabId });
   } catch (_) {
     // Already detached (manually closed, tab gone, etc.) — fine.
   } finally {
     _debuggerAttached.delete(tabId);
+    // What a forced detach ended for others too. Chrome's onDetach does not report our own.
+    _debuggerHolds.delete(tabId);
+    _dialogWatchTabs.delete(tabId);
   }
 }
 

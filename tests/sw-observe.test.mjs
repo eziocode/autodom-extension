@@ -437,6 +437,112 @@ test("a dialog that opens while the page settles is reported on the same result"
   assert.equal(result.page_changes.dialog.message, "Saved with warnings");
 });
 
+// chrome.debugger as Chromium 159 has it: Page.enable gets no answer while a dialog
+// is open, and only a session that enabled Page before knows the dialog.
+function dialogBrowser() {
+  const page = { open: false, known: false, enabled: false, log: [] };
+  page.cdp = {
+    "Page.enable": () => {
+      page.log.push("Page.enable");
+      if (page.open) return never();
+      page.enabled = true;
+      return {};
+    },
+    "Page.handleJavaScriptDialog": () => {
+      if (!page.known) throw new Error('{"code":-32602,"message":"No dialog is showing"}');
+      page.open = page.known = false;
+      return {};
+    },
+  };
+  page.ask = (chrome, message) => {
+    page.open = true;
+    page.known = page.enabled;
+    if (page.known) openDialog(chrome, "confirm", message);
+    return never();
+  };
+  page.duringAction = ({ chrome }) => page.ask(chrome, "sure?");
+  return page;
+}
+// The tab is AutoDOM's own, and a detach ends what the session had enabled.
+async function ownTab(page) {
+  const sw = await ready(page);
+  sw.run("AutoDOMTabGroup.isOwnedByAnyClient = (id) => id === 1");
+  const { detach } = sw.chrome.debugger;
+  sw.chrome.debugger.detach = async (target) => {
+    page.log.push("detach");
+    page.enabled = page.known = false;
+    return detach(target);
+  };
+  return sw;
+}
+
+test("handle_dialog enables nothing first: that would wait for the dialog itself", async () => {
+  const page = dialogBrowser();
+  const sw = await ownTab(page);
+  assert.equal((await sw.tool("click", { selector: "#delete" })).result.interrupted, "dialog");
+  const { result, ms } = await sw.tool("handle_dialog", { action: "accept" });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.ok(ms < 500, `${ms} ms`);
+  assert.deepEqual(page.log, ["Page.enable"]);
+});
+
+test("after a capture was stopped the tab is watched for dialogs again", async () => {
+  for (const tool of ["get_console_logs", "get_network_requests"]) {
+    const page = dialogBrowser();
+    const { duringAction } = page;
+    page.duringAction = null;
+    const sw = await ownTab(page);
+    await sw.tool("click", { selector: "#save" });
+    await sw.tool(tool, {});
+    await sw.tool(tool, { stop: true });
+    assert.deepEqual(page.log, ["Page.enable", "detach"], tool);
+    assert.deepEqual([sw.run("_dialogWatchTabs.size"), sw.run("_debuggerHolds.size")], [0, 0], tool);
+    page.duringAction = duringAction;
+    const { result } = await sw.tool("click", { selector: "#delete" });
+    assert.equal(result.page_changes?.dialog?.message, "sure?", `${tool}: ${JSON.stringify(result)}`);
+    assert.equal((await sw.tool("handle_dialog", { action: "accept" })).result.success, true, tool);
+  }
+});
+
+test("a session is not ended while a dialog is open: no other session could answer it", async () => {
+  const page = dialogBrowser();
+  const sw = await ownTab(page);
+  await sw.tool("click", { selector: "#delete" });
+  await sw.run("detachDebuggerSafe(1, { force: true })"); // as har_stop does, which runs while a dialog is open
+  assert.deepEqual(page.log, ["Page.enable"]);
+  assert.equal((await sw.tool("handle_dialog", { action: "accept" })).result.success, true);
+  assert.equal((await sw.tool("click", { selector: "#delete" })).result.interrupted, "dialog", "and it still watches the tab");
+});
+
+test("a dialog from before AutoDOM watched the tab: a clear error, not a hang", async () => {
+  const page = dialogBrowser();
+  page.blocked = true;
+  const sw = await ownTab(page);
+  page.ask(sw.chrome, "early");
+  const handled = await sw.tool("handle_dialog", { action: "accept" });
+  assert.match(handled.result.error, /opened before AutoDOM watched this tab.*Only the user can answer/);
+  assert.equal(handled.result.success, undefined);
+  // The next action does not run, and does not wait for the watch either.
+  const clicked = await sw.tool("click", { selector: "#save" });
+  assert.equal(clicked.result.error, "PAGE_BLOCKED");
+  assert.equal(sw.calls.includes("_pageWfObserveAct"), false);
+  for (const { ms } of [handled, clicked]) assert.ok(ms < 4000, `${ms} ms`);
+});
+
+test("handle_dialog on a page without a dialog says so", async () => {
+  const sw = await ownTab(dialogBrowser());
+  const { result } = await sw.tool("handle_dialog", { action: "accept" });
+  assert.match(result.error, /^Dialog handling failed: .*No dialog is showing/);
+});
+
+test("AutoDOM's tab is watched before it leaves for a page that may open a dialog at once", async () => {
+  const page = dialogBrowser();
+  const sw = await ownTab(page);
+  sw.chrome.tabs.update = async (id, { url }) => (page.log.push("navigate"), { id, url, status: "loading" });
+  await sw.tool("navigate", { url: "https://crm.test/new", waitUntil: "none" });
+  assert.deepEqual(page.log, ["Page.enable", "navigate"]);
+});
+
 test("without a debugger session the default setting leaves the user's tab unwatched", async () => {
   const sw = await ready();
   await sw.tool("click", { selector: "#save" });

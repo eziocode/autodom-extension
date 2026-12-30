@@ -899,81 +899,89 @@
   "tool": "handle_dialog",
   "case": "accepts alert",
   "group": "dialogs",
-  "status": "fail",
-  "ms": 8155,
-  "detail": "failed twice; the first: handle_dialog: no answer in 8000 ms; the second: handle_dialog: no answer in 8000 ms"
+  "status": "pass",
+  "ms": 247,
+  "detail": ""
  },
  {
   "tool": "handle_dialog",
   "case": "accepts confirm",
   "group": "dialogs",
-  "status": "fail",
-  "ms": 8117,
-  "detail": "failed twice; the first: handle_dialog: no answer in 8000 ms; the second: handle_dialog: no answer in 8000 ms"
+  "status": "pass",
+  "ms": 248,
+  "detail": ""
  },
  {
   "tool": "handle_dialog",
   "case": "dismisses confirm",
   "group": "dialogs",
-  "status": "fail",
-  "ms": 8121,
-  "detail": "failed twice; the first: handle_dialog: no answer in 8000 ms; the second: handle_dialog: no answer in 8000 ms"
+  "status": "pass",
+  "ms": 184,
+  "detail": ""
  },
  {
   "tool": "handle_dialog",
   "case": "answers prompt",
   "group": "dialogs",
-  "status": "fail",
-  "ms": 8251,
-  "detail": "failed twice; the first: handle_dialog: no answer in 8000 ms; the second: handle_dialog: no answer in 8000 ms"
+  "status": "pass",
+  "ms": 351,
+  "detail": ""
  },
  {
   "tool": "handle_dialog",
   "case": "dismisses prompt",
   "group": "dialogs",
-  "status": "fail",
-  "ms": 8186,
-  "detail": "failed twice; the first: handle_dialog: no answer in 8000 ms; the second: handle_dialog: no answer in 8000 ms"
+  "status": "pass",
+  "ms": 194,
+  "detail": ""
  },
  {
   "tool": "handle_dialog",
   "case": "other tools say a dialog is open",
   "group": "dialogs",
-  "status": "fail",
-  "ms": 20203,
-  "detail": "failed twice; the first: handle_dialog: no answer in 20000 ms; the second: handle_dialog: no answer in 20000 ms"
+  "status": "pass",
+  "ms": 176,
+  "detail": ""
  },
  {
   "tool": "handle_dialog",
   "case": "answers a dialog opened while the page loads",
   "group": "dialogs",
-  "status": "fail",
-  "ms": 8659,
-  "detail": "failed twice; the first: handle_dialog: no answer in 8000 ms; the second: handle_dialog: no answer in 8000 ms"
+  "status": "pass",
+  "ms": 1079,
+  "detail": ""
  },
  {
   "tool": "handle_dialog",
   "case": "on a strict-CSP page",
   "group": "dialogs",
-  "status": "fail",
-  "ms": 8114,
-  "detail": "failed twice; the first: handle_dialog: no answer in 8000 ms; the second: handle_dialog: no answer in 8000 ms"
+  "status": "pass",
+  "ms": 530,
+  "detail": ""
  },
  {
   "tool": "handle_dialog",
   "case": "after a console capture was stopped",
   "group": "dialogs",
-  "status": "fail",
-  "ms": 323,
-  "detail": "The input did not match the regular expression /\"dialog\"/. Input: '{\"success\":true,\"tag\":\"BUTTON\",\"text\":\"Confirm\",\"step\":3}'"
+  "status": "pass",
+  "ms": 265,
+  "detail": ""
  },
  {
   "tool": "browser_handle_dialog",
   "case": "does what the tool behind it does",
   "group": "dialogs",
-  "status": "fail",
-  "ms": 8427,
-  "detail": "failed twice; the first: browser_handle_dialog: no answer in 8000 ms; the second: browser_handle_dialog: no answer in 8000 ms"
+  "status": "pass",
+  "ms": 170,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
+  "case": "a dialog from before AutoDOM watched the tab: a clear error, no hang",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 3066,
+  "detail": ""
  },
  {
   "tool": "handle_dialog",
