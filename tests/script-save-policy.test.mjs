@@ -1,6 +1,7 @@
 // AUTODOM_SCRIPT_SAVE through the real server: a saved script reruns without
 // a model and can be scheduled, so a server can require approval for saves
 // (ask) or refuse them (deny). Scripts already on disk keep running.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -94,13 +95,16 @@ test("script_save: a bad id or a script that does not parse errors before anythi
 
 test("script_save: deny does not stop a script that is already on disk from running", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "autodom-seeded-"));
-  t.after(() => rm(home, { recursive: true, force: true }));
   await saveScriptFile({ id: "title", name: "Page title", code: CODE, allow: "destructive", timeoutMs: 60000 }, home);
   const bridge = await startBridge(
     (m) => (m.tool === "execute_code" ? { success: true, result: "T" } : { success: true }),
     { AUTODOM_SCRIPT_SAVE: "deny", AUTODOM_HOME: home },
   );
-  t.after(() => bridge.stop());
+  // In this order: the server writes in the folder until it has stopped.
+  t.after(async () => {
+    await bridge.stop();
+    await rm(home, { recursive: true, force: true });
+  });
   const refused = await save(bridge, { id: "another", name: "Another" });
   assert.equal(refused.blocked, true, "new saves are refused");
   const r = await bridge.call("run_code", { script: "title" });

@@ -1,34 +1,36 @@
-import test from "node:test";
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import net from "node:net";
+import { freePort, holdPort } from "./helpers/free-port.mjs";
 
 const execFileAsync = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SERVER = join(root, "server/index.js");
 const SELFTEST = join(root, "scripts/mcp-selftest.mjs");
 
-// Ports well away from the 9876 default so a developer's live AutoDOM
-// bridge is never disturbed by the suite.
-const FREE_PORT = 9931;
-const SQUATTED_PORT = 9932;
-const OTHER_PORT = 9933;
-// A throwaway data folder, so the bridge never reads or writes the developer's ~/.autodom.
-const AUTODOM_HOME = mkdtempSync(join(tmpdir(), "autodom-test-"));
-process.on("exit", () => rmSync(AUTODOM_HOME, { recursive: true, force: true }));
+// The server starts a broker that outlives it. Its lock file is in this run's own folder.
+after(() => {
+  for (const name of readdirSync(tmpdir())) {
+    if (!/^autodom-bridge-\d+\.json$/.test(name)) continue;
+    try {
+      process.kill(JSON.parse(readFileSync(join(tmpdir(), name), "utf8")).pid);
+    } catch { /* it has stopped by itself */ }
+  }
+});
 
 async function selftest(args, env = {}) {
   try {
     const { stdout } = await execFileAsync(
       process.execPath,
       [SELFTEST, SERVER, "--json", ...args],
-      { cwd: root, timeout: 60000, env: { ...process.env, AUTODOM_HOME, ...env } },
+      { cwd: root, timeout: 60000, env: { ...process.env, ...env } },
     );
     return JSON.parse(stdout);
   } catch (err) {
@@ -42,16 +44,8 @@ async function selftest(args, env = {}) {
   }
 }
 
-function squatPort(port) {
-  return new Promise((res, rej) => {
-    const server = net.createServer();
-    server.once("error", rej);
-    server.listen(port, "127.0.0.1", () => res(server));
-  });
-}
-
 test("initialize is answered fast on a free port and attaches to a broker", async () => {
-  const report = await selftest(["--port", String(FREE_PORT), "--timeout", "20000"]);
+  const report = await selftest(["--port", String(await freePort()), "--timeout", "20000"]);
   assert.equal(report.ok, true, JSON.stringify(report.checks, null, 2));
   // Broker mode: the stdio process spawns a detached --bridge-only broker
   // for the port and attaches to it as a worker (proxy). Legacy mode
@@ -67,22 +61,25 @@ test("initialize stays fast while the port is held by a foreign process", async 
   // This is the regression that broke IntelliJ AI Assistant and Copilot:
   // the election used to run *before* the stdio transport was attached, so
   // a contended port delayed the handshake past the client's deadline.
-  const squatter = await squatPort(SQUATTED_PORT);
+  const squatter = await holdPort();
+  const squattedPort = squatter.address().port;
   try {
     const report = await selftest([
       "--port",
-      String(SQUATTED_PORT),
+      String(squattedPort),
       "--timeout",
       "45000",
     ]);
+    // Settling a held port takes about 15 s, and that is how late the answer was. A busy
+    // machine alone makes it up to 4 s, so the limit lies between the two.
     assert.ok(
-      report.initializeMs < 1000,
-      `initialize took ${report.initializeMs}ms under port contention, expected <1000ms`,
+      report.initializeMs < 7000,
+      `initialize took ${report.initializeMs}ms under port contention, expected <7000ms`,
     );
     // A plain TCP squatter is not a primary bridge, so the election must
     // end in an honest degraded state rather than a misleading one.
     assert.equal(report.role, "degraded");
-    assert.match(report.roleDetail || "", new RegExp(String(SQUATTED_PORT)));
+    assert.match(report.roleDetail || "", new RegExp(String(squattedPort)));
   } finally {
     squatter.close();
   }
@@ -91,7 +88,7 @@ test("initialize stays fast while the port is held by a foreign process", async 
 test("tools/list is client-safe: no $schema, object roots, no -32601 probes", async () => {
   // The whole list (AUTODOM_TOOLS=full): every schema is checked, not only
   // the lean default's.
-  const report = await selftest(["--port", String(OTHER_PORT), "--timeout", "20000"], { AUTODOM_TOOLS: "full" });
+  const report = await selftest(["--port", String(await freePort()), "--timeout", "20000"], { AUTODOM_TOOLS: "full" });
   const byName = new Map(report.checks.map((c) => [c.name, c]));
   for (const name of [
     "tool schemas carry no $schema key",
@@ -146,10 +143,9 @@ test("hand-built tools/list stays equivalent to the SDK's shape", async () => {
 });
 
 test("SIGHUP does not kill the bridge", async () => {
-  const child = spawn(process.execPath, [SERVER, "--port", String(OTHER_PORT + 1)], {
+  const child = spawn(process.execPath, [SERVER, "--port", String(await freePort())], {
     stdio: ["pipe", "pipe", "pipe"],
     cwd: join(root, "server"),
-    env: { ...process.env, AUTODOM_HOME },
   });
   let stderr = "";
   child.stderr.on("data", (c) => { stderr += c.toString("utf8"); });

@@ -8,16 +8,16 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
+import { freePort } from "./free-port.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const serverRequire = createRequire(resolve(root, "server/package.json"));
 const WebSocket = serverRequire("ws");
-const nextPort = (() => { let p = 19000 + Math.floor(Math.random() * 400); return () => p++; })();
 const EXT_ORIGIN = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
 
 export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
   const home = await mkdtemp(join(tmpdir(), "autodom-undo-e2e-"));
-  const PORT = nextPort();
+  const PORT = await freePort();
   const child = spawn(process.execPath, [resolve(root, "server/index.js"), "--port", String(PORT)], {
     env: { ...process.env, AUTODOM_HOME: home, AUTODOM_BROKER: "0", AUTODOM_AUDIT: "0", AUTODOM_TOOL_ERROR_LOG: join(home, "tool-errors.log"), AUTODOM_ALLOWED_EXTENSION_ORIGINS: EXT_ORIGIN, ...extraEnv },
     stdio: ["pipe", "pipe", "pipe"],
