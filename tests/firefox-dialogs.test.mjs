@@ -1176,6 +1176,24 @@ test("after an answered dialog the refusal says that the next one was not report
   assert.match((await sw.tool("handle_dialog", { action: "accept" })).result.error, /^Nothing was answered\. A dialog is open that has not been reported yet: confirm "strict\?"\. Only the user can answer it \(.*security policy.*\)\.$/);
 });
 
+test("the server is told when a dialog that a reply named has closed, not when it goes to the user", async () => {
+  const frames = (sw) => plain(sw.ws.sent.flatMap((m) => (m.type === "DIALOG_CLOSED" ? [{ closed: m.ids }] : m.dialogState ? [m.dialogState] : [])));
+  for (const [how, end, want] of [
+    ["by the page", async ({ page }) => page.close(), [{ closed: ["c3"] }]],
+    ["answered", async ({ sw }) => sw.tool("handle_dialog", { action: "accept" }), [{ closed: ["c3"] }, "closed"]],
+    ["its tab closed", async ({ sw }) => sw.chrome.tabs.onRemoved.fire(1), [{ closed: ["c3"] }]],
+    ["the user takes over: the native dialog opens", async ({ sw }) => sw.run("_setTakeover(1, true)"), []],
+  ]) {
+    const { sw, open } = await firefox();
+    await sw.tool("click", { selector: "#go" });
+    const page = await open(1, { message: "Save draft?" });
+    assert.equal((await sw.tool("get_page_info", {})).result.error, "DIALOG_OPEN");
+    await end({ sw, page });
+    await settle();
+    assert.deepEqual(frames(sw), ["open", ...want], how);
+  }
+});
+
 test("a refusal nobody got names nothing either; in a tab where nothing was named the first is answered", async () => {
   const { sw, ask, reply } = await namedThenClick();
   await send(sw, { type: "TOOL_CANCEL", id: "late" });
