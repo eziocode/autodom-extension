@@ -192,13 +192,18 @@ test("only the signing step talks to Mozilla, and only when both secrets exist",
   }
   assert.match(check, /exit 1/);
 
-  const signing = steps.filter((s) => /web-ext@\d+\.\d+\.\d+ sign /.test(s));
+  const signing = steps.filter((s) => /web-ext" sign /.test(s));
   assert.equal(signing.length, 1);
   assert.match(signing[0], /--channel unlisted/);
   assert.doesNotMatch(signing[0], /listed(?<!unlisted)/);
   // The keys go in through the environment: arguments are visible to every process.
   assert.doesNotMatch(signing[0], /--api-(?:key|secret)/);
   assert.deepEqual(steps.filter((s) => s.includes("secrets.AMO_")), [check, signing[0]]);
+  // Nothing is downloaded, and no package script runs, while the keys are there.
+  assert.doesNotMatch(signing[0], /\bnp[mx]\b/);
+  const install = steps[at("npm install")];
+  assert.match(install, /--ignore-scripts .*web-ext@\d+\.\d+\.\d+$/m);
+  assert.ok(at("npm install") < steps.indexOf(signing[0]));
   // Mozilla takes a version once: a second run uses the add-on that was signed before.
   assert.match(signing[0], /if: steps\.earlier\.outputs\.signed != 'true'/);
 });
@@ -272,7 +277,7 @@ test("a version below the live Firefox one is refused before anything is signed"
   assert.equal(last, "Refuse a version older than the live one");
   assert.deepEqual(now, before);
   const firefox = job("firefox");
-  assert.ok(firefox.indexOf(last) < firefox.search(/web-ext@\S+ sign /));
+  assert.ok(firefox.indexOf(last) < firefox.indexOf('web-ext" sign '));
   // Asked again with the branch as it is at that moment: signing can take a quarter of an hour.
   assert.match(firefox.split("- name: Publish the Firefox update channel")[1], /git fetch [\s\S]*firefox-channel-guard\.mjs/);
 });

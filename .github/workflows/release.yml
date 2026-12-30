@@ -383,13 +383,19 @@ jobs:
             fs.writeFileSync("dist/amo-metadata.json", JSON.stringify({ version: { approval_notes } }));
           '
 
+      # Before the keys are there: this downloads several hundred packages.
+      - name: Install the signing tool
+        if: steps.earlier.outputs.signed != 'true'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/web-ext" --no-save --ignore-scripts --no-audit --no-fund web-ext@10.10.0
+
       - name: Sign the add-on (unlisted)
         if: steps.earlier.outputs.signed != 'true'
         env:
           WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
           WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
-          npx --yes web-ext@10.10.0 sign --channel unlisted \
+          "$RUNNER_TEMP/web-ext/node_modules/.bin/web-ext" sign --channel unlisted \
             --source-dir dist/firefox --artifacts-dir dist/signed --amo-metadata dist/amo-metadata.json
           mv dist/signed/*.xpi "dist/autodom-firefox-${V}.xpi"
 
