@@ -66,6 +66,7 @@ import { checkCall as checkDomainLimits, limitTarget, limitsActive, limitsCover,
 import { TOOL_TIERS, getToolTier } from "./tool-tiers.js";
 import { createApprovals } from "./approvals.js";
 import { readableFile } from "./file-access.js";
+import { chatToolArguments, cliArguments, ownToolRules } from "./cli-args.js";
 import { homedir, tmpdir, cpus as osCpus, loadavg as osLoadavg } from "os";
 import { join, isAbsolute, resolve as resolvePath } from "path";
 import { promisify } from "util";
@@ -3470,7 +3471,6 @@ async function _handleTestCli(socket, message) {
     cliExtraArgs: String(cfg.cliExtraArgs || ""),
     cliModel: String(cfg.cliModel || "").trim(),
     cliTimeoutMs: 60000,
-    cliPlannerOnly: true,
   };
   if (!providerConfig.cliBinary) {
     providerConfig.cliBinary = CLI_CATALOG[providerConfig.cliKind]?.binary || "";
@@ -3637,17 +3637,10 @@ function _handleAiChatRequest(socket, message) {
     message;
   touchActivity();
 
-  // Debug: log what provider info we received from the extension
+  // Sizes and names only: this log is kept, and the question and the page are the user's.
   process.stderr.write(
-    `[AutoDOM] ━━━ AI_CHAT_REQUEST ━━━\n` +
-      `[AutoDOM]   text: "${(text || "").substring(0, 60)}"\n` +
-      `[AutoDOM]   provider (raw): ${JSON.stringify(provider)}\n` +
-      `[AutoDOM]   providerConfig.provider: ${providerConfig?.provider || "(none)"}\n` +
-      `[AutoDOM]   providerConfig.openaiApiKey: ${providerConfig?.openaiApiKey ? "SET (" + providerConfig.openaiApiKey.length + " chars)" : "EMPTY"}\n` +
-      `[AutoDOM]   providerConfig.anthropicApiKey: ${providerConfig?.anthropicApiKey ? "SET (" + providerConfig.anthropicApiKey.length + " chars)" : "EMPTY"}\n` +
-      `[AutoDOM]   providerConfig.ollamaBaseUrl: ${providerConfig?.ollamaBaseUrl || "EMPTY"}\n` +
-      `[AutoDOM]   providerConfig.ollamaModel: ${providerConfig?.ollamaModel || "EMPTY"}\n` +
-      `[AutoDOM]   providerConfig.openaiBaseUrl: ${providerConfig?.openaiBaseUrl || "EMPTY"}\n`,
+    `[AutoDOM] Chat request: ${String(text || "").length} characters, provider ${providerConfig?.provider || provider?.provider || "none"}` +
+      `${providerConfig?.cliKind ? ` (${providerConfig.cliKind})` : ""}\n`,
   );
 
   // A request from a browser's chat panel needs that browser, not the
@@ -7412,8 +7405,7 @@ function shouldUseCliBrowserAgent(text, context, conversationHistory) {
   // Single-action browser intents (e.g. "open settings", "click Save",
   // "navigate to leads", "scroll to bottom"). Routing these through
   // vision-plan is dramatically faster than letting CLI bridges spin up
-  // their own agent loop (`--allow-all-tools` on copilot, full session
-  // for codex/claude). One snapshot + one planner call handles the
+  // their own agent loop (a full session for copilot, codex and claude). One snapshot + one planner call handles the
   // common cases; the chatty loop still exists as a fallback if the
   // planner returns no/invalid steps.
   const singleAction =
@@ -7621,12 +7613,8 @@ async function callCliBrowserAgent({
     ]);
     const MAX_PASSES = cliPerf.visionPlanMaxPasses;
     const MAX_REPAIRS_PER_PASS = cliPerf.visionPlanMaxRepairsPerPass;
-    // Planner-only flag tells runCliPrompt to skip CLI agent loops
-    // (copilot's --allow-all-tools etc.) — we want a single LLM reply.
-    const plannerProviderConfig = {
-      ...providerConfig,
-      cliPlannerOnly: true,
-    };
+    // Without mcpTools the CLI has no tools: one LLM reply.
+    const plannerProviderConfig = providerConfig;
     let visionPlanFell = false;
     let totalExecuted = 0;
     let totalRepairs = 0;
@@ -8258,9 +8246,9 @@ function extractCliFinalResponse(stdout) {
 // `claude` or `codex` daily.
 //
 // Supported kinds:
-//   claude  → spawn `<binary> -p` and write prompt to stdin
-//   codex   → spawn `<binary> exec -` and write prompt to stdin
-//   custom  → spawn `<binary> <extraArgs...>` and write prompt to stdin
+//   claude, copilot, codex, gemini → cliArguments (cli-args.js)
+//   custom  → `<binary> <extraArgs...>`
+// The prompt always goes to stdin.
 // Streaming text extractor for CLI stdout. Parses NDJSON / JSON-array
 // stream-json events as they arrive on stdout and emits incremental
 // assistant text via onText(chunk). Handles the same shapes as
@@ -8502,7 +8490,7 @@ async function _codexEnabledMcpServers(binary) {
 }
 
 // ─── AutoDOM tools for the chat's own CLI ────────────────────
-// A chat request answered by the local Claude CLI gets the same tools as
+// A chat request answered by the local Claude or Copilot CLI gets the same tools as
 // any MCP client: the CLI is pointed at a loopback MCP endpoint of this
 // process, as its only MCP server and with its built-in tools off. Calls
 // arriving there run as the chat (client id <id>:chat, the user's tab),
@@ -8513,9 +8501,11 @@ let _chatMcpPort = null;
 
 function _cliMcpToolsEnabled(providerConfig) {
   if (process.env.AUTODOM_CLI_MCP_TOOLS === "0") return false;
-  if ((providerConfig?.cliKind || "claude").trim().toLowerCase() !== "claude") return false;
-  // The user's own MCP flags win.
-  return !/(^|\s)--(strict-)?mcp-config(\s|=|$)/.test(providerConfig?.cliExtraArgs || "");
+  const kind = (providerConfig?.cliKind || "claude").trim().toLowerCase();
+  if (kind !== "claude" && kind !== "copilot") return false;
+  const extra = splitArgs(providerConfig?.cliExtraArgs || "");
+  // The user's own MCP flags win, and for Copilot any flag about tools.
+  return kind === "claude" ? !extra.some((a) => /^--(strict-)?mcp-config(=|$)/.test(a)) : !ownToolRules(kind, extra);
 }
 
 async function _ensureChatMcpEndpoint() {
@@ -8551,7 +8541,7 @@ async function _ensureChatMcpEndpoint() {
 // CLI arguments that attach the endpoint for one chat request, and a
 // release() that revokes its token. The token goes in a 0600 file, not on
 // the command line, so it is not visible in the process list.
-async function _attachChatMcp() {
+async function _attachChatMcp(kind) {
   const port = await _ensureChatMcpEndpoint();
   const token = randomBytes(32).toString("hex");
   _chatMcpTokens.add(token);
@@ -8561,14 +8551,18 @@ async function _attachChatMcp() {
     file,
     JSON.stringify({
       mcpServers: {
-        autodom: { type: "http", url: `http://127.0.0.1:${port}/mcp`, headers: { Authorization: `Bearer ${token}` } },
+        autodom: {
+          type: "http",
+          url: `http://127.0.0.1:${port}/mcp`,
+          headers: { Authorization: `Bearer ${token}` },
+          ...(kind === "copilot" && { tools: ["*"] }),
+        },
       },
     }),
     { mode: 0o600 },
   );
   return {
-    // Each of these flags takes a list; the next flag ends it.
-    args: ["--mcp-config", file, "--strict-mcp-config", "--tools", "", "--allowedTools", "mcp__autodom"],
+    args: chatToolArguments(kind, { file, tools: toolListPayload().map((t) => t.name) }),
     release() {
       _chatMcpTokens.delete(token);
       rmSync(dir, { recursive: true, force: true });
@@ -8628,53 +8622,31 @@ async function runCliPrompt({ prompt, providerConfig, requestId, onTextDelta, mc
     );
   }
 
-  // Vision-plan/planner-only callers ask for a single-shot LLM reply with
-  // no tool/agent loop. CLI-bridges otherwise drag in their own
-  // copilot-style agent (slow, multi-turn) which defeats the point.
-  const plannerOnly = !!providerConfig.cliPlannerOnly;
   const userPickedJsonCodex =
     /\s--json(\s|$)/.test(userArgsJoined) ||
     /\s--output-format(\s|=)/.test(userArgsJoined);
   const wantCodexJson = kind === "codex" && !userPickedJsonCodex;
   const codexJsonArgs = wantCodexJson ? ["--json"] : [];
 
-  const chatMcp = mcpTools && _cliMcpToolsEnabled(providerConfig) ? await _attachChatMcp() : null;
-  const mcpIsolationArgs = chatMcp ? chatMcp.args : await _cliMcpIsolationArgs(kind, binary, userArgsJoined);
+  const chatMcp = mcpTools && _cliMcpToolsEnabled(providerConfig) ? await _attachChatMcp(kind) : null;
+  const mcpIsolationArgs = chatMcp ? [] : await _cliMcpIsolationArgs(kind, binary, userArgsJoined);
   if (_isAborted(requestId)) {
     chatMcp?.release();
     throw new AiAbortError(requestId);
   }
 
-  let args;
-  let writePromptToStdin = true;
-  if (kind === "claude") {
-    args = ["-p", ...mcpIsolationArgs, ...claudeJsonArgs, ...modelArgs, ...extraArgs];
-  } else if (kind === "codex") {
-    // Newer codex CLI accepts the prompt as a positional arg. Stdin mode
-    // (`-`) silently truncated long prompts on 0.125+, so prefer arg form.
-    args = [
-      "exec",
-      "--skip-git-repo-check",
-      ...mcpIsolationArgs,
-      ...codexJsonArgs,
-      ...modelArgs,
-      ...extraArgs,
-      prompt,
-    ];
-    writePromptToStdin = false;
-  } else if (kind === "copilot") {
-    const copilotToolArgs = plannerOnly ? [] : ["--allow-all-tools"];
-    args = [...copilotToolArgs, ...modelArgs, "-p", prompt, ...extraArgs];
-    writePromptToStdin = false;
-  } else if (kind === "gemini") {
-    args = [...modelArgs, ...extraArgs, "-p", prompt];
-    writePromptToStdin = false;
-  } else {
-    args = [...modelArgs, ...extraArgs];
-  }
+  const args = cliArguments({
+    kind,
+    extraArgs,
+    modelArgs,
+    jsonArgs: [...claudeJsonArgs, ...codexJsonArgs],
+    isolationArgs: mcpIsolationArgs,
+    chat: chatMcp?.args ?? null,
+  });
 
+  // Never the prompt or the arguments: this log is kept.
   process.stderr.write(
-    `[AutoDOM] CLI provider: spawning '${binary}' kind=${kind} args=${JSON.stringify(args)} timeout=${timeoutMs ? timeoutMs + "ms" : "disabled"}\n`,
+    `[AutoDOM] CLI provider: starting ${kind} (${prompt.length} characters, timeout ${timeoutMs ? timeoutMs + "ms" : "off"})\n`,
   );
 
   return await new Promise((resolve, reject) => {
@@ -8818,11 +8790,9 @@ async function runCliPrompt({ prompt, providerConfig, requestId, onTextDelta, mc
     });
 
     try {
-      if (writePromptToStdin) {
-        proc.stdin.end(prompt);
-      } else {
-        proc.stdin.end();
-      }
+      // A CLI that quits early closes the pipe; its exit says what went wrong.
+      proc.stdin.on("error", () => {});
+      proc.stdin.end(prompt);
     } catch (writeErr) {
       finish(
         reject,
@@ -8855,7 +8825,7 @@ async function callCliProvider({
   const systemPreamble = buildProviderSystemPrompt(context, { responseStyle: providerConfig?.responseStyle });
   const historyText = conversationToProviderText(conversationHistory);
   const toolNote = mcpTools
-    ? "You have the AutoDOM browser tools (mcp__autodom__*) and they act on the user's current tab. " +
+    ? "You have the AutoDOM browser tools and they act on the user's current tab. " +
       "Use them to read the page and to do what is asked; take_screenshot shows you the page. " +
       "After each action read page_changes in the result and deal with any dialog it reports before going on.\n\n"
     : "";
