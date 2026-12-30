@@ -258,6 +258,17 @@ const PAGES = {
       // One that begins with the page.
       if (location.search.includes("auto")) slow.click();`,
     ),
+  // Everything its first script does to the console, and a picture the policy forbids.
+  "/console": () => `<!doctype html><html lang="en"><head><script>
+      console.log("first line", 1, null, undefined, [1, 2], { a: 1 }, new TypeError("told")); console.table([1]);
+      Promise.reject(new Error("first rejection"));
+      addEventListener("error", (e) => { if (e.message?.includes("handled")) e.preventDefault(); });
+      setTimeout(() => { throw new Error("handled here"); });
+      throw new RangeError("first exception");
+    </script><title>Console</title></head><body><img src="/picture.png" alt=""><button id="go">Go</button>
+    <script>window.printed = [String(console.log), console.log.name, console.log.length]; console.warn("last line");</script></body></html>`,
+  "/csp-network": () => `<!doctype html><html lang="en"><head><title>Strict network</title><script src="/calls.js"></script></head><body>
+    <button id="fetch">Fetch</button><button id="xhr">XHR</button><button id="sync">Synchronous</button><button id="image">Image</button><button id="stream">Stream</button><button id="login">Login</button></body></html>`,
   "/device": () =>
     html(
       "Device",
@@ -303,6 +314,38 @@ const PAGES = {
 const STRICT_SCRIPT = `${RECORDER}
 addEventListener("DOMContentLoaded", () => { document.getElementById("ask").onclick = () => (window.answer = confirm("strict?")); });`;
 
+// How a page sees its requests: `calls` is what came of each button.
+const CALLS_SCRIPT = `${RECORDER}
+window.calls = [];
+const call = (id, work) => (document.getElementById(id).onclick = async () => {
+  const at = performance.now();
+  let r;
+  try { r = await work(); } catch (e) { r = { error: String(e) }; }
+  calls.push({ id, ms: performance.now() - at, ...r });
+});
+const item = "/api/item?" + location.search.slice(1);
+addEventListener("DOMContentLoaded", () => {
+  call("fetch", async () => {
+    const r = await fetch(new URL(item, location.href), { headers: { "x-mine": "1" } });
+    return { status: r.status, statusText: r.statusText, header: r.headers.get("x-fixture"), type: r.headers.get("content-type"), body: await r.json(), sameUrl: r.url === new URL(item, location.href).href };
+  });
+  call("xhr", () => new Promise((done) => {
+    const x = new XMLHttpRequest(), seen = [];
+    for (const type of ["readystatechange", "loadstart", "progress", "load", "loadend", "error"]) x.addEventListener(type, () => seen.push(type + x.readyState));
+    x.open("GET", item);
+    x.responseType = "json";
+    x.onloadend = () => done({ status: x.status, statusText: x.statusText, header: x.getResponseHeader("X-Fixture"), body: x.response, seen: seen.join(), headers: x.getAllResponseHeaders().includes("x-fixture: ") });
+    x.send();
+  }));
+  call("sync", async () => { const x = new XMLHttpRequest(); x.open("GET", item, false); x.send(); return { status: x.status }; });
+  call("image", () => new Promise((done) => { const i = new Image(); i.onload = () => done({ loaded: true }); i.onerror = () => done({ loaded: false }); i.src = "/picture.png?" + location.search.slice(1); }));
+  call("stream", async () => {
+    const reader = (await fetch("/api/stream")).body.getReader(), times = [], start = performance.now();
+    for (;;) { const { done } = await reader.read(); if (done) return { times }; times.push(Math.round(performance.now() - start)); }
+  });
+  call("login", async () => ({ status: (await fetch("/api/save", { method: "POST", body: new URLSearchParams({ user: "ada", password: "hunter2" }) })).status }));
+});`;
+
 const TYPES = { json: "application/json", js: "text/javascript", csv: "text/csv", vtt: "text/vtt", webm: "video/webm", png: "image/png" };
 
 export async function startFixtureServer() {
@@ -324,7 +367,7 @@ export async function startFixtureServer() {
       if (page) {
         await new Promise((r) => setTimeout(r, Number(url.searchParams.get("wait"))));
         if (url.searchParams.has("hold")) await new Promise((r) => held.push(r));
-        const policy = { "/csp": "default-src 'self'", "/dialogs-none": "default-src 'self' 'unsafe-inline'; connect-src 'none'" }[url.pathname];
+        const policy = { "/csp": "default-src 'self'", "/dialogs-none": "default-src 'self' 'unsafe-inline'; connect-src 'none'", "/csp-network": "default-src 'self'", "/console": "default-src 'self' 'unsafe-inline'; img-src 'none'" }[url.pathname];
         const csp = policy ? { "content-security-policy": policy } : {};
         return send(200, "text/html; charset=utf-8", page({ port }), csp);
       }
@@ -339,6 +382,26 @@ export async function startFixtureServer() {
           return send(201, TYPES.json, '{"saved":true}', api);
         case "/api/slow":
           return void setTimeout(() => send(200, TYPES.json, '{"slow":true}', api), 600);
+        // Four pieces, 250 ms apart.
+        case "/api/stream": {
+          res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+          let n = 0;
+          const timer = setInterval(() => {
+            res.write(`data: ${++n}\n\n`);
+            if (n < 4) return;
+            clearInterval(timer);
+            res.end();
+          }, 250);
+          return;
+        }
+        case "/api/redirect":
+          return send(302, "text/plain", "", { location: "/api/item?redirected" });
+        case "/api/cached":
+          return send(200, TYPES.json, '{"cached":true}', { "cache-control": "max-age=600" });
+        case "/api/big":
+          return send(200, "text/plain", "x".repeat(1536 * 1024), api);
+        case "/calls.js":
+          return send(200, TYPES.js, CALLS_SCRIPT);
         // An event stream: open until the page goes away.
         case "/api/events":
           res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });

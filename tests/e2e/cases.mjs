@@ -17,6 +17,7 @@ import { existsSync, readFileSync, readdirSync, truncateSync, writeFileSync } fr
 import { join } from "node:path";
 import { FIREFOX_ID } from "../../scripts/firefox-manifest.mjs";
 import { RESTRICTED_HOST } from "./firefox.mjs";
+import { freePort } from "./mcp-client.mjs";
 
 export const GROUPS = [
   "core", "frames", "shadow", "editable", "files", "tabs", "dialogs", "csp", "restricted",
@@ -1714,7 +1715,7 @@ function imageSize({ data }) {
     setup: async (t) => {
       await t.must("get_console_logs");
       for (const id of ["log", "throw", "violate"]) await press(t, id);
-      await sleep(200);
+      await sleep(1200); // a hidden tab's timers run once a second in Firefox
     },
     args: { verbose: true },
     check: (r) => {
@@ -1871,6 +1872,251 @@ function imageSize({ data }) {
       await press(t, "get");
       equal((await reply(page, "get")).header, "real");
     },
+  });
+
+  // ── the console, from the page's first script on
+  network("get_console_logs", "what the first script of a page writes and throws, after a reload", {
+    page: "/console",
+    setup: async (t, page) => {
+      await t.must("get_console_logs");
+      await t.must("navigate", { action: "reload" });
+      await eventually(() => page.eval("window.printed?.length"), Boolean, "the page did not load again");
+      await sleep(1200);
+    },
+    args: { limit: 100, verbose: true },
+    check: async (r, page) => {
+      const find = (text) => r.json.logs.filter((x) => x.text.includes(text));
+      const [first] = find("first line");
+      match(first?.text, /^first line 1 null undefined Array\(2\) Object TypeError: told/);
+      ok(first.line === 2 && first.url.includes("/console"), JSON.stringify(first));
+      equal(find("first exception")[0]?.level, "exception");
+      match(find("first exception")[0].text, /^RangeError: first exception/);
+      equal(find("first rejection")[0]?.level, "exception");
+      equal(find("last line")[0]?.level, "warn");
+      equal(find("handled here").length, 0);
+      equal(find("Content Security Policy")[0]?.level, "error");
+      match(find("Content Security Policy")[0].text, /picture\.png/);
+      deepEqual(await page.eval("[printed[1], printed[2]]"), ["log", 0]);
+    },
+    cleanup: (t) => t.call("get_console_logs", { stop: true }),
+  });
+  network("get_console_logs", "stop: nothing more is captured, and the page has the browser's own console again", {
+    browsers: ["firefox"], // Chromium repeats a page's earlier messages to each new session
+    // Started and read through the other name of the tool, so that only `stop` is under test.
+    run: async (t, page) => {
+      const look = () => page.eval("String((window.wrappedJSObject || window).console.log)");
+      const own = await look();
+      await t.must("browser_console_messages");
+      await press(t, "log");
+      match((await t.must("browser_console_messages")).text, /fixture log/);
+      const result = await t.call("get_console_logs", { stop: true, clear: true });
+      await eventually(look, (now) => now === own, `not ${own}`);
+      return result;
+    },
+    check: async (_, __, t) => {
+      await press(t, "log");
+      ok(!(await t.must("browser_console_messages")).text.includes("fixture log"), "still captured");
+    },
+    cleanup: (t) => t.call("browser_console_messages", { stop: true }).then(() => t.call("get_console_logs", { stop: true })),
+  });
+
+  // ── how requests end
+  network("get_network_requests", "redirects, the cache, and why requests failed", {
+    setup: async (t, page) => {
+      await t.must("network_rules", { action: "add", rules: [{ urlPattern: "/api/blocked", do: "block" }] });
+      await t.must("get_network_requests", { clear: true }); // the tab may have rows of earlier cases
+      const other = t.url("/api/item?cors", "localhost");
+      await page.eval(`(async () => {
+        const get = (url, init) => fetch(url, init).then((r) => r.text(), () => {});
+        await get("/api/redirect");
+        await get("/api/cached"); await get("/api/cached");
+        await get("/api/blocked");
+        await get(${JSON.stringify(other)});
+        await get("http://127.0.0.1:${await freePort()}/refused");
+        const stop = new AbortController();
+        const slow = get("/api/item?wait=3000", { signal: stop.signal });
+        await get("/api/item?id=2");
+        stop.abort();
+        await slow;
+      })()`);
+      await sleep(200);
+    },
+    args: { verbose: true },
+    check: (r) => {
+      const rows = r.json.requests.map((x) => [new URL(x.url).pathname + (new URL(x.url).search.match(/cors|wait/)?.[0] ?? ""), x.status, x.error ?? null, Boolean(x.fromCache), Boolean(x.canceled)].join(" "));
+      deepEqual(rows, [
+        "/api/redirect 302  false false",
+        "/api/item 200  false false",
+        "/api/cached 200  false false",
+        "/api/cached 200  true false",
+        "/api/blocked failed inspector false false",
+        "/api/itemcors failed MissingAllowOriginHeader false false",
+        "/refused failed net::ERR_CONNECTION_REFUSED false false",
+        "/api/itemwait failed net::ERR_ABORTED false true",
+        "/api/item 200  false false",
+      ]);
+      match(r.json.requests[0].redirectedTo, /\/api\/item\?redirected/);
+    },
+    cleanup: async (t) => {
+      await t.call("get_network_requests", { stop: true });
+      await t.call("network_rules", { action: "clear" });
+    },
+  });
+  network("get_network_requests", "a service worker answers", {
+    page: "/dialog-worker",
+    setup: async (t, page) => {
+      await eventually(() => page.eval("window.controlled === true || Boolean(navigator.serviceWorker.controller)"), Boolean, "no worker");
+      t.undo(() => page.eval("navigator.serviceWorker.getRegistrations().then((all) => Promise.all(all.map((r) => r.unregister()))).then(() => true)"));
+      await t.must("get_network_requests");
+      await page.eval(`fetch("/api/from-worker").then((r) => r.text())`);
+      await sleep(600);
+    },
+    args: { verbose: true, urlPattern: "/api/from-worker" },
+    check: (r) => {
+      const [row] = r.json.requests;
+      deepEqual([row.status, row.fromCache], [200, true]);
+      ok(row.durationMs >= 0);
+    },
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+
+  // ── recordings
+  const pressed = async (t, page, id) => {
+    await press(t, id);
+    return eventually(() => page.eval(`calls.find((c) => c.id === "${id}") || null`), Boolean, `nothing came of "${id}"`);
+  };
+  har("har_entries", "an event stream reaches the page piece by piece, and is recorded", {
+    page: "/csp-network",
+    setup: async (t, page) => {
+      await recording(t);
+      const { times } = await pressed(t, page, "stream");
+      ok(times.at(-1) - times[0] >= 250, `the pieces came at ${times}`);
+      await t.must("wait_for_request", { urlPattern: "/api/stream", since: "segment", timeout: 4000 });
+    },
+    args: async (t) => ({ seq: (await t.must("har_entries", { urlPattern: "/api/stream" })).json.rows[0].seq }),
+    check: (r) => equal(r.json.rows[0].responseBody, "data: 1\n\ndata: 2\n\ndata: 3\n\ndata: 4\n\n"),
+  });
+  har("har_stop", "a large body is cut and marked, and a password is not kept", {
+    page: "/csp-network",
+    setup: async (t, page) => {
+      await recording(t, { maxBodyBytes: 1024 * 1024 });
+      await page.eval(`fetch("/api/big").then((r) => r.text()).then((text) => text.length)`);
+      await pressed(t, page, "login");
+      await t.must("wait_for_request", { urlPattern: "/api/big", since: "segment", timeout: 6000 });
+    },
+    args: (t) => ({ path: join(t.dir, "big.har"), split: "none", overwrite: true }),
+    check: (_, __, t) => {
+      const text = readFileSync(join(t.dir, "big.har"), "utf8");
+      const { entries } = JSON.parse(text).log;
+      const { content } = entries.find((e) => e.request.url.includes("/api/big")).response;
+      equal(content.text.length, 1024 * 1024);
+      match(content.comment, /^Body truncated to 1048576/);
+      match(entries.find((e) => e.request.url.includes("/api/save")).request.postData.text, /user=ada&password=REDACTED/);
+      ok(!text.includes("hunter2"));
+    },
+  });
+
+  // ── rules
+  const strictMock = { ...item, do: "mock", status: 418, headers: { "x-fixture": "mocked" }, json: { mock: [1, 2] } };
+  for (const via of ["fetch", "xhr"]) {
+    rules(`mock: ${via} on a page with default-src 'self', also after a reload`, {
+      page: "/csp-network",
+      args: { action: "add", rules: [strictMock] },
+      check: async (_, page, t) => {
+        const look = async () => {
+          const { status, header, body, seen } = await pressed(t, page, via);
+          deepEqual({ status, header, body }, { status: 418, header: "mocked", body: { mock: [1, 2] } });
+          if (via === "xhr") equal(seen, "readystatechange1,loadstart1,readystatechange2,readystatechange3,progress3,readystatechange4,load4,loadend4");
+        };
+        await look();
+        await t.must("navigate", { action: "reload" });
+        await look();
+        equal(t.requests("/api/item").length, 0);
+      },
+    });
+  }
+  rules("mock: a recording shows it like a request, with the rule", {
+    page: "/csp-network",
+    setup: (t) => recording(t),
+    args: { action: "add", rules: [strictMock] },
+    check: async (_, page, t) => {
+      await pressed(t, page, "fetch");
+      const { json } = await t.must("har_entries", { urlPattern: "/api/item" });
+      equal(json.rows.length, 1);
+      equal(json.rows[0].status, 418);
+      deepEqual((await t.must("har_entries", { seq: json.rows[0].seq })).json.rows[0].responseBody, '{"mock":[1,2]}');
+      await stopHar(t);
+      const { log } = JSON.parse(readFileSync(join(t.dir, "cleanup.har"), "utf8"));
+      deepEqual(log.entries.find((e) => e.request.url.includes("/api/item"))._autodom.intercept, { rule: "r1", do: "mock" });
+    },
+  });
+  const inFirefox = { browsers: ["firefox"], page: "/csp-network" };
+  for (const [what, id, urlPattern, path, type] of [
+    ["a picture", "image", "/picture.png", "/picture.png", "Image"],
+    ["a synchronous XMLHttpRequest", "sync", "/api/item", "/api/item", "XHR"],
+  ]) {
+    rules(`mock: ${what} is cancelled, and the rule says so`, {
+      ...inFirefox,
+      args: { action: "add", rules: [{ urlPattern, do: "mock", body: "x" }] },
+      check: async (_, page, t) => {
+        const { loaded, error } = await pressed(t, page, id);
+        ok(loaded === false || error, "the page got an answer");
+        equal(t.requests(path).length, 0);
+        const [rule] = (await t.must("network_rules", { action: "list" })).json.rules;
+        equal(rule.hits, 1);
+        match(rule.notDelivered, new RegExp(`^network_rules mock of ${type} is not possible in Firefox: \\S`));
+      },
+    });
+  }
+  for (const [name, rule, what] of [
+    ["resourceType Fetch", { ...item, resourceType: "Fetch", do: "block" }, "network_rules resourceType Fetch"],
+    ["mock with Set-Cookie", { ...item, do: "mock", headers: { "Set-Cookie": "a=1" } }, "network_rules mock with Set-Cookie"],
+    ["mock of a type", { ...item, resourceType: "Image", do: "mock" }, "network_rules mock of Image"],
+  ]) rules(name, { ...inFirefox, args: { action: "add", rules: [rule] }, firefox: notInFirefox(what) });
+  rules("times: only so many requests", {
+    page: "/csp-network",
+    args: { action: "add", rules: [{ ...strictMock, times: 1 }] },
+    check: async (_, page, t) => {
+      equal((await pressed(t, page, "fetch")).status, 418);
+      await page.eval("void ((window.wrappedJSObject || window).calls.length = 0)");
+      equal((await pressed(t, page, "fetch")).status, 200);
+      equal(t.requests("/api/item").length, 1);
+    },
+  });
+  rules("remove: only the rule that is named goes", {
+    page: "/csp-network",
+    setup: (t) => t.must("network_rules", { action: "add", rules: [{ ...strictMock, id: "gone" }, { ...item, id: "stays", do: "modify", setRequestHeaders: { "x-added": "yes" }, removeRequestHeaders: ["X-Mine"] }] }),
+    args: { action: "remove", ids: ["gone"] },
+    check: async (r, page, t) => {
+      deepEqual(r.json.rules.map((rule) => rule.id), ["stays"]);
+      equal((await pressed(t, page, "fetch")).status, 200);
+      const [{ headers }] = t.requests("/api/item");
+      deepEqual([headers["x-added"], headers["x-mine"]], ["yes", undefined]);
+    },
+  });
+  network("finish_session", "ends the rules of a tab the user keeps", {
+    page: undefined,
+    run: async (t) => {
+      const url = t.url("/csp-network");
+      const tabId = await t.extension(`chrome.tabs.create({ url: ${JSON.stringify(url)}, active: false }).then((tab) => tab.id)`);
+      t.undo(() => t.extension(`chrome.tabs.remove(${tabId}).then(() => true)`));
+      const page = t.page(t.key);
+      await eventually(() => page.eval("Boolean(document.getElementById('login')) && document.readyState === 'complete'").catch(() => false), Boolean, "the page did not load");
+      await t.must("pin_tab", { tabId });
+      await t.must("network_rules", { action: "add", rules: [strictMock] });
+      equal((await pressed(t, page, "fetch")).status, 418);
+      return t.call("finish_session", {});
+    },
+    check: async (_, page, t) => {
+      await page.eval("void ((window.wrappedJSObject || window).calls.length = 0, document.getElementById('fetch').click())");
+      equal((await eventually(() => page.eval("calls[0] || null"), Boolean, "no reply")).status, 200);
+      equal(t.requests("/api/item").length, 1);
+    },
+  });
+  network("wait_for_request", "resourceType Fetch", {
+    ...inFirefox,
+    args: { urlPattern: "/api/item", resourceType: "Fetch", timeout: 500 },
+    firefox: notInFirefox("wait_for_request resourceType Fetch"),
   });
 
   for (const tool of ["browser_fetch_raw", "fetch_page_source"]) {

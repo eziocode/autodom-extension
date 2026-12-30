@@ -1496,6 +1496,94 @@
   "detail": ""
  },
  {
+  "tool": "get_console_logs",
+  "case": "what the first script of a page writes and throws, after a reload",
+  "group": "network",
+  "status": "pass",
+  "ms": 1346,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "redirects, the cache, and why requests failed",
+  "group": "network",
+  "status": "pass",
+  "ms": 247,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "a service worker answers",
+  "group": "network",
+  "status": "pass",
+  "ms": 685,
+  "detail": ""
+ },
+ {
+  "tool": "har_entries",
+  "case": "an event stream reaches the page piece by piece, and is recorded",
+  "group": "network",
+  "status": "pass",
+  "ms": 1094,
+  "detail": ""
+ },
+ {
+  "tool": "har_stop",
+  "case": "a large body is cut and marked, and a password is not kept",
+  "group": "network",
+  "status": "pass",
+  "ms": 110,
+  "detail": ""
+ },
+ {
+  "tool": "network_rules",
+  "case": "mock: fetch on a page with default-src 'self', also after a reload",
+  "group": "network",
+  "status": "pass",
+  "ms": 154,
+  "detail": ""
+ },
+ {
+  "tool": "network_rules",
+  "case": "mock: xhr on a page with default-src 'self', also after a reload",
+  "group": "network",
+  "status": "pass",
+  "ms": 150,
+  "detail": ""
+ },
+ {
+  "tool": "network_rules",
+  "case": "mock: a recording shows it like a request, with the rule",
+  "group": "network",
+  "status": "pass",
+  "ms": 85,
+  "detail": ""
+ },
+ {
+  "tool": "network_rules",
+  "case": "times: only so many requests",
+  "group": "network",
+  "status": "pass",
+  "ms": 145,
+  "detail": ""
+ },
+ {
+  "tool": "network_rules",
+  "case": "remove: only the rule that is named goes",
+  "group": "network",
+  "status": "pass",
+  "ms": 78,
+  "detail": ""
+ },
+ {
+  "tool": "finish_session",
+  "case": "ends the rules of a tab the user keeps",
+  "group": "network",
+  "status": "pass",
+  "ms": 293,
+  "detail": ""
+ },
+ {
   "tool": "browser_fetch_raw",
   "case": "fetches with the browser's cookies",
   "group": "network",
