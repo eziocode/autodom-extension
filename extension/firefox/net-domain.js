@@ -35,10 +35,6 @@
   const RETRIES = 20; // of a page that is not ready to say, or cannot be asked
   const RETRY_MS = 250;
   const PAGE_ANSWER_MS = 1000;
-  // Between a request here and its record in the page. Measured: the record begins 1 to 31 ms
-  // earlier. Requests for one address that are closer than this cannot be told apart.
-  const NEAR_MS = 200;
-  const MAX_ASKED = 500;
   const TEXT_MIME = /^text\/|json|xml|javascript|ecmascript|graphql|x-www-form-urlencoded/i; // no other body is asked for
 
   const TYPES = {
@@ -65,8 +61,7 @@
 
   // tabId -> { open: Map(requestId -> request), maxPost, startingHar, loaderId, stop,
   //            arrivals: Map(frameId -> { request, resolve }) of pages a service worker answers,
-  //            arrived: Map(frameId -> { documentId, timeStamp }),
-  //            asked: the last requests as they began, redirects left out }
+  //            arrived: Map(frameId -> { documentId, timeStamp }) }
   const tabs = new Map();
   const bodies = new Map(); // requestId -> { tabId, chunks, bytes, seen, charset, done, finish, drop }
   let bodiesBytes = 0;
@@ -153,6 +148,9 @@
     };
   }
 
+  // The browser's own question before a call; the page never sees it.
+  const isPreflight = ({ details, headers }) => details.method === "OPTIONS" && Boolean(headerOf(headers, "access-control-request-method"));
+
   function isCrossSiteCall({ headers }, { url }) {
     const origin = headerOf(headers, "origin");
     return headerOf(headers, "sec-fetch-mode") === "cors" && Boolean(origin) && new URL(url).origin !== origin;
@@ -174,57 +172,7 @@
     if (!error.canceled) logFailure(tabId, details.url, error.errorText);
   }
 
-  // ─── What only the page knows ───────────────────────────────
-
-  // Runs in the page: its own records of requests to `url` that began near `at`, as soon as
-  // there are `wanted` of them. An observer is told also of what no longer fits into the
-  // page's list. With isPage: that of the page itself.
-  function _pageRecords(url, at, near, wanted, isPage, ms) {
-    const told = (e) => ({ at: performance.timeOrigin + e.startTime, status: e.responseStatus, mimeType: e.contentType || "", bytes: e.decodedBodySize, ms: e.duration });
-    if (isPage) {
-      const [own] = performance.getEntriesByType("navigation");
-      return own?.responseEnd > 0 ? [told(own)] : []; // not all of it is known before
-    }
-    const fits = (e) => e.name === url && Math.abs(performance.timeOrigin + e.startTime - at) <= near;
-    const found = performance.getEntriesByType("resource").filter(fits).map(told);
-    if (found.length >= wanted) return found;
-    return new Promise((resolve) => {
-      const end = () => {
-        clearTimeout(timer);
-        observer.disconnect();
-        resolve(found);
-      };
-      const timer = setTimeout(end, ms); // only tidies up: the page may have timers of its own
-      const observer = new PerformanceObserver((list) => {
-        found.push(...list.getEntries().filter(fits).map(told));
-        if (found.length >= wanted) end();
-      });
-      observer.observe({ type: "resource" });
-    });
-  }
-
-  // What the page knows of a request: its record; null when it has none, or several that
-  // differ; undefined when it could not be asked. world: the add-on's sees also what the page
-  // may not; in the page's ("MAIN") an answer the page was refused has the status 0.
-  async function askPage(tabId, documentId, { url, timeStamp, frameId, documentId: from }, { isPage = false, ms, world = "ISOLATED" }) {
-    const id = documentId ?? from; // not the frame: it may show another page by now
-    const isSame = (other) => other.url === url && other.documentId === from && Math.abs(other.timeStamp - timeStamp) <= NEAR_MS;
-    const count = () => (!isPage && tabs.get(tabId)?.asked.filter(isSame).length) || 1;
-    const target = { tabId, ...(id ? { documentIds: [id] } : { frameIds: [frameId] }) };
-    let wanted;
-    let found;
-    do {
-      wanted = count();
-      const args = [url.split("#")[0], timeStamp, NEAR_MS, wanted, isPage, ms];
-      const answer = chrome.scripting.executeScript({ target, func: _pageRecords, args, world, injectImmediately: true }).catch(() => []);
-      const [frame] = await Promise.race([answer, wait(ms).then(() => [{ result: [] }])]);
-      found = frame?.result;
-      if (!Array.isArray(found)) return undefined;
-    } while (count() > wanted); // another one began meanwhile, and this may be its record
-    if (found.length < wanted || found.some(({ status }) => status !== found[0].status)) return null;
-    const distance = (record) => Math.abs(record.at - timeStamp);
-    return found.reduce((best, record) => (distance(record) < distance(best) ? record : best));
-  }
+  // ─── What only the page knows (page-records.js) ─────────────
 
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -235,6 +183,7 @@
     const isPage = type === "main_frame" || type === "sub_frame";
     const isOpen = () => tabs.get(tabId) === tab && tab.open.get(requestId) === request;
     request.viaWorker = true;
+    AutoDOMFirefoxRecords.mark(tabId, request.first, "worker");
     setTimeout(() => isOpen() && tellStart(tabId, tab, request), WORKER_ASKED_MS);
     // A page's own record is in the new document.
     const arrival = new Promise((resolve) => isPage && tab.arrivals.set(frameId, { request, resolve }));
@@ -242,7 +191,7 @@
     const documentId = isPage && (await Promise.race([arrival, wait(WORKER_MS)]));
     let answer = null;
     for (let i = 0; i < RETRIES && isOpen() && (documentId || !isPage); i++) {
-      answer = await askPage(tabId, documentId || undefined, request.details, { isPage, ms: WORKER_MS });
+      answer = await AutoDOMFirefoxRecords.find(tabId, request.details, { ms: WORKER_MS, ...(isPage && { isPage, documentId }) });
       if (answer || (answer === null && !isPage)) break;
       await wait(RETRY_MS);
     }
@@ -250,8 +199,11 @@
     tab.open.delete(requestId);
     tellStart(tabId, tab, request);
     const { status, mimeType, bytes, ms } = answer ?? { status: 0, mimeType: "", bytes: tab.maxPost > 0 ? -1 : undefined, ms: 0 };
-    const statusText = answer ? "" : "unknown: the page's service worker answered, and Firefox does not say how";
-    emit(tabId, "Network.responseReceived", { requestId, type: request.type, response: { url, status, statusText, headers: {}, mimeType, fromServiceWorker: true } });
+    const response = { url, status, statusText: "", headers: {}, mimeType, fromServiceWorker: true };
+    const why = !answer
+      ? "the page's service worker answered, and Firefox does not say how"
+      : status === 0 && "the page has no status for what its service worker answered, so the call may have failed";
+    emit(tabId, "Network.responseReceived", { requestId, type: request.type, response: why ? uncertain(response, why) : response });
     emit(tabId, "Network.loadingFinished", { requestId, timestamp: seconds(request.details.timeStamp + ms), encodedDataLength: bytes });
   }
 
@@ -274,10 +226,14 @@
     arrive(tabId, frameId);
   });
 
+  // Neither a success nor a failure for certain. The recorder keeps only the text of the
+  // status, so that says it too (captureSource.uncertain).
+  const uncertain = (response, why) => ({ ...response, uncertain: why, statusText: `${response.statusText} (uncertain: ${why})`.trim() });
+
   // Whether the page may read an answer of another site also depends on whether it asked with
   // its cookies, which is not known here: null when the answer allows both.
   function needsPage(request, d) {
-    if (!isCrossSiteCall(request, d)) return null;
+    if (!isCrossSiteCall(request, d) || isPreflight(request)) return null;
     const allowed = headerOf(d.responseHeaders, "access-control-allow-origin");
     if (allowed === "*") return "WildcardOriginNotAllowed";
     return headerOf(d.responseHeaders, "access-control-allow-credentials") === "true" ? null : "InvalidAllowCredentials";
@@ -374,12 +330,15 @@
       if (NOT_TOLD.has(details.type) || isOwnRequest(details.url)) return;
       const before = open.get(details.requestId);
       const redirectResponse = before?.redirectResponse;
-      if (!before) tab.asked.push(details);
-      if (tab.asked.length > MAX_ASKED) tab.asked.shift();
+      if (!before) {
+        AutoDOMFirefoxRecords.began(tabId, details);
+        // Until its headers tell the page's own call from a preflight.
+        if (details.method === "OPTIONS") AutoDOMFirefoxRecords.mark(tabId, details, "preflight");
+      } else if (before.viaWorker) AutoDOMFirefoxRecords.mark(tabId, before.first, null);
       if (open.size >= MAX_REQUESTS) open.delete(open.keys().next().value);
       open.set(details.requestId, {
         details, type: typeOf(details),
-        first: redirectResponse ? before.first : details, // what the page asked for
+        first: before?.first ?? details, // what the page asked for
         ...(redirectResponse && { redirectResponse }),
         ...(before?.viaWorker && { told: before.told }), // the service worker has passed it on
       });
@@ -397,6 +356,7 @@
       onBeforeSendHeaders: [known((request, d) => {
         request.headers = d.requestHeaders;
         request.type = typeOf(d);
+        if (d.method === "OPTIONS" && !isPreflight(request)) AutoDOMFirefoxRecords.mark(tabId, request.first, null);
         if (request.told) emit(tabId, "Network.requestWillBeSentExtraInfo", { requestId: d.requestId, headers: toObject(d.requestHeaders) });
         tellStart(tabId, tab, request);
       }), ["requestHeaders"]],
@@ -424,17 +384,17 @@
       }), ["responseHeaders"]],
       onCompleted: [known(async (request, d) => {
         const body = end(d);
+        if (!isPreflight(request)) AutoDOMFirefoxRecords.mark(tabId, request.first, "ended");
         if (request.corsError) return fail(tabId, request, d, { errorText: "net::ERR_FAILED", corsErrorStatus: { corsError: request.corsError } });
         // Often not told; then the server's own number, or what was copied. HAR writes -1 for unknown.
         const known = d.responseSize || Number(headerOf(d.responseHeaders, "content-length") ?? NaN);
         const error = needsPage(request, d);
         if (error) {
-          const answer = await askPage(tabId, undefined, request.first, { ms: PAGE_ANSWER_MS, world: "MAIN" });
+          const answer = await AutoDOMFirefoxRecords.find(tabId, request.first, { ms: PAGE_ANSWER_MS, world: "MAIN" });
           if (answer?.status === 0) return fail(tabId, request, d, { errorText: "net::ERR_FAILED", corsErrorStatus: { corsError: error } });
           if (!answer) {
-            const response = responseOf(request, d);
-            const statusText = `${response.statusText} (the page may have got an error instead, if it asked with its cookies)`;
-            emit(tabId, "Network.responseReceived", { requestId: d.requestId, type: request.type, response: { ...response, statusText } });
+            const response = uncertain(responseOf(request, d), "the page may have got an error instead, if it asked with its cookies");
+            emit(tabId, "Network.responseReceived", { requestId: d.requestId, type: request.type, response });
           }
         }
         const encodedDataLength = d.fromCache ? 0 : Number.isNaN(known) ? body?.seen ?? (tab.maxPost > 0 ? -1 : undefined) : known;
@@ -443,6 +403,7 @@
       }), ["responseHeaders"]],
       onErrorOccurred: [known((request, d) => {
         const blockedReason = byRule.get(d.requestId);
+        if (!isPreflight(request)) AutoDOMFirefoxRecords.mark(tabId, request.first, "failed");
         end(d);
         tellStart(tabId, tab, request);
         if (blockedReason) return fail(tabId, request, d, { errorText: "net::ERR_BLOCKED_BY_CLIENT", blockedReason });
@@ -485,6 +446,7 @@
     const tab = tabs.get(tabId);
     if (!tabs.delete(tabId)) return;
     tab.stop();
+    AutoDOMFirefoxRecords.forget(tabId);
     for (const body of [...bodies.values()]) if (body.tabId === tabId) body.drop();
   }
 
@@ -492,7 +454,7 @@
   async function enable(tabId, { maxPostDataSize }) {
     const before = tabs.get(tabId);
     before?.stop();
-    const tab = before || { open: new Map(), arrivals: new Map(), arrived: new Map(), asked: [], loaderId: "" };
+    const tab = before || { open: new Map(), arrivals: new Map(), arrived: new Map(), loaderId: "" };
     tab.maxPost = maxPostDataSize ?? before?.maxPost ?? 0;
     if (maxPostDataSize > 0) tab.startingHar = true;
     tabs.set(tabId, tab);

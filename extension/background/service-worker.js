@@ -11154,6 +11154,7 @@ async function toolGetNetworkRequests(params, ctx) {
   });
   const artifactRe = /(\.(?:gz|zip|json|ndjson|html?|csv|txt|log)(?:[?#]|$)|artifact|report|sync[\s_-]*history|api\/)/i;
   const marked = requests.map((r) => ({ ...r, artifactCandidate: artifactRe.test(r.url) }));
+  marked.forEach(_takeUncertain);
   const out = params?.artifactOnly === true ? marked.filter((r) => r.artifactCandidate) : marked;
   if (params?.stop === true) await capture.cap.stop(tab.id);
   const note = _requestsNote(out, capture.started ? _CAPTURE_STARTED_NOTE : "");
@@ -11182,13 +11183,14 @@ async function toolGetConsoleLogs(params, ctx) {
     limit: params?.limit || 100,
     clear: params?.clear === true,
   });
+  const note = [capture.started && _CAPTURE_STARTED_NOTE, AutoDOMBrowser.consoleNote(tab.id)].filter(Boolean).join(" ");
   if (params?.stop === true) await capture.cap.stop(tab.id);
   return {
     source: AutoDOMBrowser.captureSource.console,
     logs: messages,
     total,
     truncated,
-    ...(capture.started && { note: _CAPTURE_STARTED_NOTE }),
+    ...(note && { note }),
     ...(params?.stop === true && { captureStopped: true }),
   };
 }
@@ -11305,6 +11307,10 @@ async function toolHarStop(params, ctx) {
     creator: { name: "AutoDOM", version: manifest.version || "" },
     ...(browserMatch && { browser: { name: browserMatch[1] === "Edg" ? "Edge" : browserMatch[1], version: browserMatch[2] } }),
   });
+  for (const entry of result.har.log.entries) {
+    const uncertain = _takeUncertain(entry.response);
+    if (uncertain) entry.comment = `Uncertain: ${uncertain}.`;
+  }
   result.har.log.comment = result.har.log.comment.replace("over the DevTools protocol", AutoDOMBrowser.captureSource.recorded);
   if (meta.captureStarted) await globalThis.AutoDOMDebugCapture?.stop(tab.id).catch(() => {});
   let host = "page";
@@ -11318,6 +11324,13 @@ async function toolHarStop(params, ctx) {
       workflowDraft: "The user actions are also kept as a workflow draft: workflow_save keeps it as a replayable workflow.",
     }),
   };
+}
+
+// Takes the reason why a request may have failed out of its status text (Firefox).
+function _takeUncertain(response) {
+  const found = AutoDOMBrowser.captureSource.uncertain?.exec(response?.statusText || "");
+  if (found) response.statusText = response.statusText.slice(0, found.index);
+  return found?.[1];
 }
 
 // What to know about the listed requests. first: said whatever is listed.
@@ -11341,6 +11354,11 @@ async function toolHarEntries(params, ctx) {
   const res = tabId != null ? har.query(tabId, params || {}) : null;
   if (!res) return { error: _NO_HAR };
   const note = _requestsNote(res.rows);
+  for (const row of res.rows) {
+    const entry = har._sessions.get(tabId).entries.find((e) => e._autodom.seq === row.seq);
+    const uncertain = _takeUncertain({ ...entry?.response });
+    if (uncertain) row.uncertain = uncertain;
+  }
   return { ok: true, tabId, total: res.total, shown: res.rows.length, rows: res.rows, ...(note && { note }) };
 }
 
@@ -11369,7 +11387,10 @@ async function toolWaitForRequest(params, ctx) {
     jsonPath: params?.jsonPath,
   };
   const rows = [];
-  for (const e of res?.entries || []) rows.push(har.row(await har.bodyOf(e), opts));
+  for (const e of res?.entries || []) {
+    const uncertain = _takeUncertain({ ...e.response });
+    rows.push({ ...har.row(await har.bodyOf(e), opts), ...(uncertain && { uncertain }) });
+  }
   const note = _requestsNote(rows);
   if (res?.matched) return { ok: true, matched: true, elapsedMs: Date.now() - started, ...(rows.length === 1 ? { request: rows[0] } : { requests: rows }), ...(note && { note }) };
   return {

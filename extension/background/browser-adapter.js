@@ -32,8 +32,10 @@
  *                                     tab. { error } when the page asks the user first and
  *                                     this browser lets nobody else answer
  *     captureSource: { console, network,   where captured output comes from, for `source`
- *                      recorded, note }     the same for a recording's comment; what else to
+ *                      recorded, note,      the same for a recording's comment; what else to
  *                                     know about captured requests, or ""
+ *                      uncertain }     finds in a status text why the request may have failed
+ *     consoleNote(tabId)              what to say with the captured console messages, or ""
  *     networkRules(tabId, rules) -> { error } | { note } | null   the rules network_rules is
  *                                     about to apply to the tab, or, when that failed, those
  *                                     that stay. error: this browser cannot do one
@@ -121,6 +123,7 @@
     dialogToAnswer() {},
     leavePage: (_what, _tabId, leave) => leave(),
     captureSource: { console: "cdp", network: "cdp", recorded: "over the DevTools protocol", note: "" },
+    consoleNote: () => "",
     networkRules: () => null,
     whyNotType: () => null,
     needsLinkProof: false,

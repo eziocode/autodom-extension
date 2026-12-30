@@ -32,6 +32,7 @@ export const FIREFOX_SCRIPTS = [
   "page-domain.js",
   "dialogs.js",
   "page-hooks.js",
+  "page-records.js",
   "net-domain.js",
   "fetch-domain.js",
 ].map((name) => `firefox/${name}`);

@@ -13,7 +13,8 @@
  *   AutoDOMFirefoxHooks = {
  *     install(tabId, name, config) -> Promise   into the pages of the tab, now and later;
  *                                               again: with the new config
- *     remove(tabId, name) -> Promise
+ *     remove(tabId, name) -> Promise            ends within a second, also when the page is stuck
+ *     noteFor(tabId)                            what to say with the console messages, or ""
  *   }
  */
 (function () {
@@ -26,11 +27,15 @@
     console: ["firefox/console-hook.js", "firefox/console-page.js"],
     mock: ["firefox/mock-hook.js", "firefox/mock-page.js"],
   };
+  const INSTALL_MS = 5000; // a page in an endless loop runs no script
+  const REMOVE_MS = 1000; // the script then runs when the page can again
   const HOLD_MS = 3000; // the page goes on without the scripts then
 
   // tabId -> { hooks: Map(name -> config), waiting: Map(frameId -> let go), stop,
   //            host: of the tab's page, documents: IDs of those with hooks since that host,
-  //            isBlind: a script's result did not name its document }
+  //            isBlind: a script's result did not name its document,
+  //            hasMoved: from one host to another, mayMix: since then a message came that may
+  //            be from the page before }
   const tabs = new Map();
 
   // Both run in the hooks' world.
@@ -41,12 +46,18 @@
     window.__autodomHooks?.[name]?.stop();
   }
 
+  function within(ms, promise) {
+    let timer;
+    const late = new Promise((_, reject) => (timer = setTimeout(reject, ms, new Error("the page does not answer"))));
+    return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+  }
+
   const hostOf = (url) => (URL.canParse(url) ? new URL(url).host : "");
 
   // One name at a time, because only the result of the last file is told.
   async function injectOne(tabId, target, name, config) {
     const run = async (more) => {
-      const frames = await chrome.scripting.executeScript({ target: { tabId, ...target }, injectImmediately: true, ...more });
+      const frames = await within(INSTALL_MS, chrome.scripting.executeScript({ target: { tabId, ...target }, injectImmediately: true, ...more }));
       return { frames, top: frames.find((frame) => !frame.frameId) ?? {} };
     };
     const [hookFile, pageFile] = FILES[name];
@@ -87,7 +98,7 @@
       // As it was before, also in the page.
       if (before) {
         tab.hooks.set(...before);
-        await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: _startHook, args: before, injectImmediately: true }).catch(() => {});
+        await within(REMOVE_MS, chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: _startHook, args: before, injectImmediately: true })).catch(() => {});
       } else await remove(tabId, name);
       throw err;
     }
@@ -97,7 +108,7 @@
     const tab = tabs.get(tabId);
     if (!tab?.hooks.delete(name)) return;
     if (!tab.hooks.size) forget(tabId);
-    await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: _stopHook, args: [name], injectImmediately: true }).catch(() => {});
+    await within(REMOVE_MS, chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: _stopHook, args: [name], injectImmediately: true })).catch(() => {});
   }
 
   function forget(tabId) {
@@ -161,6 +172,8 @@
       tab.host = host;
       tab.documents.clear();
       tab.isBlind = false;
+      tab.hasMoved = true;
+      tab.mayMix = false;
     }
     tab.documents.add(documentId);
     const letGo = tab.waiting.get(frameId);
@@ -185,8 +198,10 @@
     if (!tab?.hooks.has("console")) return Promise.resolve(false); // from before a restart
     // debug-capture.js empties its lists for a new site. A frame of the page before, in
     // another process, can still be talking then.
-    // Where Firefox does not say which document it is, the message counts.
-    if (sender.documentId && !tab.isBlind && !tab.documents.has(sender.documentId)) return;
+    // Where Firefox does not say which document it is, the message counts, and noteFor() says so.
+    const isNamed = sender.documentId && !tab.isBlind;
+    if (isNamed && !tab.documents.has(sender.documentId)) return;
+    if (!isNamed && tab.hasMoved) tab.mayMix = true;
     for (const [method, params] of message.entries) if (EVENTS.includes(method)) emit(tabId, method, params);
   });
 
@@ -202,5 +217,8 @@
   // Its messages come with those of the console and of the network.
   registerDomain("Log", { enable: async () => {}, disable: async () => {} });
 
-  globalThis.AutoDOMFirefoxHooks = { install, remove };
+  const noteFor = (tabId) =>
+    tabs.get(tabId)?.mayMix ? "This Firefox does not say which page a message is from, so a few may be from the page before, also of another site." : "";
+
+  globalThis.AutoDOMFirefoxHooks = { install, remove, noteFor };
 })();

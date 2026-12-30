@@ -75,18 +75,21 @@ answering those commands leaves the tools the same in both browsers.
   - Bodies are copied with `filterResponseData`, only for a recording (`maxPostDataSize` above 0),
     each piece after the page has it; at most 1 MB each, 64 MB in all, for 10 s after the end.
   - A request the page's service worker answers gets its status from the page's performance entries;
-    without one in 60 s it is told with status 0 and "unknown" in `statusText`.
+    without one in 60 s it is told with status 0 and as uncertain.
   - Firefox reports a cross-site answer the page may not read as a success. A missing or wrong
     `Access-Control-Allow-Origin` is seen here; whether cookies were allowed is asked of the page.
-    Its record is found by address and start. Requests for one address within 200 ms that ended
-    differently cannot be told apart: such a one is marked as uncertain, not as failed.
+  - `extension/firefox/page-records.js` matches the page's records (no IDs) by address, start and
+    document. Preflights have none. The page's clock is compared with the add-on's each time, because
+    it can stand still while the computer sleeps. Where it stays open whose record it is, the request is
+    uncertain: `uncertain` in the lists, also with `failedOnly`, and the entry's `comment` in a HAR.
   - Not known: DNS, connect and TLS times, the initiator, fetch or XMLHttpRequest (both "XHR"), the
     parts of a multipart form.
 - `extension/firefox/page-hooks.js` (`AutoDOMFirefoxHooks`): scripts in captured or mocked tabs only.
   The text of a new page is held back with a stream filter until they are in it (at most 3 s, and
   not past the background page's `unload`: what is not written by then the page never gets), so they run before its first script; an `about:blank` or `srcdoc` frame has no such text and can
   miss that. Also `Runtime.enable` and `Log.enable`. A
-  hook the background page no longer knows, after a restart, gets `false` and leaves. Console messages
+  page in an endless loop runs no script, so installing ends after 5 s and removing after 1 s. A hook
+  the background page no longer knows, after a restart, gets `false` and leaves. Console messages
   of documents from before the tab's host changed are dropped: a frame in another process can send
   some after `debug-capture.js` has emptied its lists.
   - `console-hook.js` hears errors, rejections and policy violations and describes values;
@@ -125,6 +128,6 @@ answering those commands leaves the tools the same in both browsers.
 
 - Source: `extension/firefox/cdp-shim.js`, `extension/firefox/page-domain.js`,
   `extension/firefox/dialogs.js`, `extension/firefox/dialog-hook.js`, `extension/firefox/dialog-page.js`,
-  `extension/firefox/net-domain.js`, `extension/firefox/fetch-domain.js`, `extension/firefox/page-hooks.js`,
+  `extension/firefox/net-domain.js`, `extension/firefox/page-records.js`, `extension/firefox/fetch-domain.js`, `extension/firefox/page-hooks.js`,
   `extension/firefox/console-hook.js`, `extension/firefox/console-page.js`,
   `extension/firefox/mock-hook.js`, `extension/firefox/mock-page.js`

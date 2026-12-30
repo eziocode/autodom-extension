@@ -134,10 +134,10 @@
   async function disable(tabId) {
     const tab = tabs.get(tabId);
     mocks.delete(tabId);
-    await AutoDOMFirefoxHooks.remove(tabId, "mock");
-    if (!tabs.delete(tabId)) return;
-    tab.stop();
+    // First, so that the tab can go on and be left also when its page is stuck.
+    if (tabs.delete(tabId)) tab.stop();
     for (const entry of [...paused.values()]) if (entry.tabId === tabId) entry.settle(null);
+    await AutoDOMFirefoxHooks.remove(tabId, "mock");
   }
 
   registerDomain("Fetch", {
