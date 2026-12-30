@@ -6,6 +6,7 @@
 //   exports/<file>          default target of workflow_export { save: true }
 //   audit/YYYY-MM-DD.jsonl  append-only log of tool calls and approval
 //                           decisions (one JSON object per line)
+//   logs/tool-errors.log    failed tool calls (what the popup's Logs tab shows)
 //   scripts/<id>.json       saved Code Mode scripts (run_code {script}); the
 //                           server is their only copy
 //   runs/<runId>.json       run records of run_code scripts (call log,
@@ -18,6 +19,9 @@ import { promises as fs, createReadStream } from "fs";
 import { createInterface } from "node:readline";
 import { homedir } from "os";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "path";
+import { redactParams, redactToolCall } from "./redact.js";
+
+export { redactParams };
 
 export function autodomHome(env = process.env) {
   return env.AUTODOM_HOME ? resolve(env.AUTODOM_HOME) : join(homedir(), ".autodom");
@@ -258,27 +262,50 @@ export function auditFileFor(date, home = autodomHome()) {
   return join(home, "audit", `${d.toISOString().slice(0, 10)}.jsonl`);
 }
 
-const SECRET_KEY = /pass|pwd|secret|token|otp|cvv|cvc|ssn|card|cookie|authorization|apikey|api_key/i;
-
-export function redactParams(value, depth = 0) {
-  if (depth > 4) return "[…]";
-  if (Array.isArray(value)) return value.slice(0, 20).map((v) => redactParams(v, depth + 1));
-  if (!value || typeof value !== "object") {
-    return typeof value === "string" && value.length > 300 ? value.slice(0, 300) + "…" : value;
-  }
-  const out = {};
-  for (const [k, v] of Object.entries(value)) {
-    out[k] = SECRET_KEY.test(k) ? "[REDACTED]" : redactParams(v, depth + 1);
-  }
-  return out;
+// Logs say what was done on which site: readable by this user only.
+async function appendPrivate(file, text) {
+  await fs.mkdir(dirname(file), { recursive: true, mode: 0o700 });
+  await fs.appendFile(file, text, { encoding: "utf8", mode: 0o600 });
 }
 
 export async function appendAudit(entry, home = autodomHome()) {
   const now = new Date();
-  const file = auditFileFor(now, home);
-  await fs.mkdir(dirname(file), { recursive: true });
-  const line = JSON.stringify({ ts: now.toISOString(), ...entry, params: redactParams(entry.params) });
-  await fs.appendFile(file, line + "\n", "utf8");
+  const safe = redactToolCall(entry.tool, entry.params, entry.error);
+  const line = JSON.stringify({ ts: now.toISOString(), ...entry, ...safe });
+  await appendPrivate(auditFileFor(now, home), line + "\n");
+}
+
+// Files written before the logs were private: close them to other users. What
+// they hold is not changed. Missing files are fine; Windows has no such modes.
+export async function secureAudit(home = autodomHome()) {
+  const dir = join(home, "audit");
+  await fs.chmod(dir, 0o700).catch(() => {});
+  for (const name of await fs.readdir(dir).catch(() => [])) {
+    if (AUDIT_FILE.test(name)) await fs.chmod(join(dir, name), 0o600).catch(() => {});
+  }
+}
+
+// ─── Tool error log (<home>/logs/tool-errors.log) ────────────
+// Callers pass text that is already redacted. At 1 MiB the file becomes
+// tool-errors.log.1, replacing the one before it.
+const TOOL_ERROR_LOG_MAX_BYTES = 1024 * 1024;
+
+export function toolErrorLogFile(home = autodomHome()) {
+  return join(home, "logs", "tool-errors.log");
+}
+
+/** The current log and the rotated one. */
+export function toolErrorLogFiles(home = autodomHome()) {
+  const file = toolErrorLogFile(home);
+  return [file, `${file}.1`];
+}
+
+export async function appendToolError(text, home = autodomHome()) {
+  const [file, old] = toolErrorLogFiles(home);
+  const size = await fs.stat(file).then((s) => s.size, () => 0);
+  // Another bridge may rotate at the same moment; the loser just appends.
+  if (size >= TOOL_ERROR_LOG_MAX_BYTES) await fs.rename(file, old).catch(() => {});
+  await appendPrivate(file, text);
 }
 
 // Daily audit files older than the retention window are deleted.

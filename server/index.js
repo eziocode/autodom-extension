@@ -59,6 +59,9 @@ import { z } from "zod";
 import { fileURLToPath } from "url";
 import { execFile, spawn, spawnSync } from "child_process";
 import { promises as fs, readFileSync, rmSync, createWriteStream, mkdtempSync, mkdirSync, writeFileSync } from "fs";
+import { createHttpGuard, readJsonBody, sendJson } from "./http-guard.js";
+import { redactToolCall } from "./redact.js";
+import { checkCall as checkDomainLimits, limitTarget, limitsActive, limitsFromText, normalizeLimits } from "./domain-policy.js";
 import { homedir, tmpdir, cpus as osCpus, loadavg as osLoadavg } from "os";
 import { join, isAbsolute, resolve as resolvePath } from "path";
 import { promisify } from "util";
@@ -70,6 +73,10 @@ import {
   readRoutineFile,
   writeExport,
   appendAudit,
+  appendToolError,
+  secureAudit,
+  toolErrorLogFile,
+  toolErrorLogFiles,
   queryAudit,
   pruneAudit,
   autodomHome,
@@ -294,21 +301,39 @@ if (_wireLog) {
 // ─── Tool Error Logger ───────────────────────────────────────
 // Captures tool errors to a file and in-memory ring buffer.
 // View from the extension popup via the Logs tab.
-const TOOL_ERROR_LOG_PATH = "/tmp/autodom-tool-errors.log";
+const TOOL_ERROR_LOG_PATH = toolErrorLogFile();
+// Where this log was until 8.6, readable by every user of the machine. A bridge
+// with its own AUTODOM_HOME leaves it alone: it belongs to the normal install.
+const LEGACY_TOOL_ERROR_LOG = process.env.AUTODOM_HOME ? null : "/tmp/autodom-tool-errors.log";
+if (LEGACY_TOOL_ERROR_LOG) fs.chmod(LEGACY_TOOL_ERROR_LOG, 0o600).catch(() => {});
 const TOOL_ERROR_LOG_MAX = 200;
 const _toolErrorBuf = [];
 
 function _logToolError(tool, error, params) {
+  const text = typeof error === "string" ? error : (error?.message || String(error));
+  const safe = redactToolCall(tool, params, text);
   const entry = {
     ts: new Date().toISOString(),
     tool,
-    error: typeof error === "string" ? error : (error?.message || String(error)),
-    params: params ? JSON.stringify(params).slice(0, 300) : undefined,
+    error: safe.error,
+    params: safe.params ? JSON.stringify(safe.params).slice(0, 300) : undefined,
   };
   if (_toolErrorBuf.length >= TOOL_ERROR_LOG_MAX) _toolErrorBuf.shift();
   _toolErrorBuf.push(entry);
   const line = `[${entry.ts}] [${tool}] ${entry.error}${entry.params ? " | params=" + entry.params : ""}\n`;
-  fs.appendFile(TOOL_ERROR_LOG_PATH, line).catch(() => {});
+  appendToolError(line).catch(() => {});
+}
+
+async function _clearToolErrorLog() {
+  const [file, old] = toolErrorLogFiles();
+  let freed = 0;
+  for (const f of [file, LEGACY_TOOL_ERROR_LOG]) {
+    const size = f ? await _fileSize(f) : 0;
+    if (size > 0) await fs.writeFile(f, "").then(() => (freed += size), () => {});
+  }
+  const rotated = await _fileSize(old);
+  await fs.rm(old, { force: true });
+  return freed + rotated;
 }
 
 // ─── Crash Protection ────────────────────────────────────────
@@ -582,29 +607,22 @@ const HTTP_PORT = parseInt(
   getArgValue("--http-port") || process.env.AUTODOM_HTTP_PORT || "0",
   10,
 );
+// Both HTTP ports accept calls only with this bearer token (http-guard.js).
+const HTTP_TOKEN = String(process.env.AUTODOM_HTTP_TOKEN || "").trim();
 
 // ─── Domain Guardrails ───────────────────────────────────────
-// Controls which domains agents can perform write/destructive actions on.
-// Set via environment variables (comma-separated) or CLI args.
-// If ALLOWED_DOMAINS is set, ONLY those domains permit write/destructive ops.
-// If BLOCKED_DOMAINS is set, those domains block write/destructive ops.
-// Read-only tools are always permitted on any domain.
-const ALLOWED_DOMAINS = (
-  process.env.AUTODOM_ALLOWED_DOMAINS ||
-  getArgValue("--allowed-domains") ||
-  ""
-)
-  .split(",")
-  .map((d) => d.trim().toLowerCase())
-  .filter(Boolean);
-const BLOCKED_DOMAINS = (
-  process.env.AUTODOM_BLOCKED_DOMAINS ||
-  getArgValue("--blocked-domains") ||
-  ""
-)
-  .split(",")
-  .map((d) => d.trim().toLowerCase())
-  .filter(Boolean);
+// Which domains agents may change things on, comma-separated, from the
+// environment or the command line. With an allowlist ONLY those domains permit
+// write/destructive tools; a blocklist wins over it. Read-only tools always run.
+// The rules are in domain-policy.js. They are this process's own limits: a worker
+// sends them with each call, so they apply whichever process owns the port.
+const { limits: DOMAIN_LIMITS, ignored: _badDomains } = limitsFromText(
+  process.env.AUTODOM_ALLOWED_DOMAINS || getArgValue("--allowed-domains"),
+  process.env.AUTODOM_BLOCKED_DOMAINS || getArgValue("--blocked-domains"),
+);
+if (_badDomains.length) {
+  process.stderr.write(`[AutoDOM] Domain limits: not a domain, ignored: ${_badDomains.join(", ")}\n`);
+}
 
 // ─── WebSocket Auth ──────────────────────────────────────────
 // Two layers of defence:
@@ -707,6 +725,20 @@ function safeTokenEqual(a, b) {
   const bb = Buffer.from(b);
   if (ab.length !== bb.length) return false;
   return timingSafeEqual(ab, bb);
+}
+
+// The checks in front of the optional HTTP ports; see http-guard.js.
+function newHttpGuard() {
+  return createHttpGuard({
+    token: HTTP_TOKEN,
+    isAllowedOrigin,
+    validateHost: localhostHostValidation(),
+    tokenEquals: safeTokenEqual,
+  });
+}
+
+function noHttpTokenNote(flag) {
+  return HTTP_TOKEN ? "" : `[AutoDOM] ${flag}: AUTODOM_HTTP_TOKEN is not set, so every call is refused. Set it and restart.\n`;
 }
 
 // Confirm mode: when enabled, destructive tools return a confirmation
@@ -853,6 +885,7 @@ const _pruneAuditQuietly = () =>
     (removed) => removed.length && diagLog(`audit: pruned ${removed.length} old file(s)`),
     (err) => diagLog(`audit prune failed: ${err?.message || err}`),
   );
+void secureAudit();
 void _pruneAuditQuietly();
 setInterval(_pruneAuditQuietly, 24 * 60 * 60 * 1000).unref();
 // ─── Site memory (site-memory.js) ────────────────────────────
@@ -928,41 +961,28 @@ function _auditToolCall({ tool, params, tier, result, confirmed }) {
   }).catch(() => {});
 }
 
-function isDomainAllowed(domain, tier) {
-  // Read-only tools are always allowed
-  if (tier === "read") return { allowed: true };
-
-  if (!domain) return { allowed: true }; // No domain context, allow
-
-  const normalizedDomain = domain.toLowerCase();
-
-  // Check blocklist first
-  if (BLOCKED_DOMAINS.length > 0) {
-    const blocked = BLOCKED_DOMAINS.some(
-      (d) => normalizedDomain === d || normalizedDomain.endsWith("." + d),
-    );
-    if (blocked) {
-      return {
-        allowed: false,
-        error: `Domain "${domain}" is blocked for ${tier} operations. Blocked domains: ${BLOCKED_DOMAINS.join(", ")}`,
-      };
-    }
+// Why this call may not go to a browser under `limits`, or null. The server judges
+// targets a tool names; the page in the tab is for the extension, so a browser that
+// cannot check it (instanceId given, "domains" not in its features) is refused.
+function _domainRefusal(limits, tool, params, tier, instanceId) {
+  if ((tool === "fetch_page_source" || tool === "browser_fetch_raw") && tier !== "read" && !/^https?:\/\/[^/]/i.test(String(params?.url || "").trim())) {
+    return { error: `${tool} requires a valid URL for ${tier} requests`, blocked: true, domain: null, tier };
   }
+  const refused = checkDomainLimits(limits, { tool, params, tier });
+  if (refused || !instanceId || !limitsActive(limits) || tier === "read") return refused;
+  const { kind } = limitTarget(tool, params);
+  if ((kind !== "tab" && kind !== "steps") || extensionSocketFor(instanceId)?._autodomFeatures?.includes("domains")) return null;
+  return {
+    error: "Domain limits are set, but the AutoDOM extension in this browser is too old to check which page a call acts on. Update the extension (popup, Update), then try again.",
+    blocked: true,
+    domain: null,
+    tier,
+  };
+}
 
-  // Check allowlist (if set, only allowed domains pass)
-  if (ALLOWED_DOMAINS.length > 0) {
-    const allowed = ALLOWED_DOMAINS.some(
-      (d) => normalizedDomain === d || normalizedDomain.endsWith("." + d),
-    );
-    if (!allowed) {
-      return {
-        allowed: false,
-        error: `Domain "${domain}" is not in the allowed list for ${tier} operations. Allowed domains: ${ALLOWED_DOMAINS.join(", ")}`,
-      };
-    }
-  }
-
-  return { allowed: true };
+// The limits on a TOOL_CALL frame, with the tier they were judged by.
+function _domainFrameFields(limits, tier) {
+  return limitsActive(limits) ? { domains: limits, tier } : {};
 }
 
 const execFileAsync = promisify(execFile);
@@ -4246,7 +4266,6 @@ function _runInternalProxyCall(socket, message, release) {
   const dispatch = (instanceId) => {
     const params = message.params || {};
     const tier = getToolTier(message.tool, params);
-    const isRawFetchTool = message.tool === "fetch_page_source" || message.tool === "browser_fetch_raw";
     // The worker holds destructive calls for confirm_action and sends the
     // approved one marked `confirmed`; anything else is refused here.
     if (CONFIRM_MODE && tier === "destructive" && message.confirmed !== true) {
@@ -4257,33 +4276,13 @@ function _runInternalProxyCall(socket, message, release) {
       });
       return;
     }
-    if (isRawFetchTool && tier !== "read") {
-      let checkDomain = null;
-      try {
-        const targetUrl = new URL(params.url);
-        if (targetUrl.protocol === "http:" || targetUrl.protocol === "https:") {
-          checkDomain = targetUrl.hostname;
-        }
-      } catch {}
-      if (!checkDomain) {
-        sendResult({
-          error: `${message.tool} requires a valid URL for ${tier} requests`,
-          blocked: true,
-          domain: null,
-          tier,
-        });
-        return;
-      }
-      const domainCheck = isDomainAllowed(checkDomain, tier);
-      if (!domainCheck.allowed) {
-        sendResult({
-          error: domainCheck.error,
-          blocked: true,
-          domain: checkDomain,
-          tier,
-        });
-        return;
-      }
+    // The calling client's limits, even when it has none. A worker from before
+    // it sent them is held to this process's.
+    const limits = normalizeLimits(message.domains) || DOMAIN_LIMITS;
+    const refused = _domainRefusal(limits, message.tool, params, tier, instanceId);
+    if (refused) {
+      sendResult(refused);
+      return;
     }
 
     // We hijack the ID to map it back
@@ -4331,6 +4330,7 @@ function _runInternalProxyCall(socket, message, release) {
       params,
       timeoutMs,
       ...(message.confirmed === true ? { confirmed: true } : {}),
+      ..._domainFrameFields(limits, tier),
       ...(message.isolation === false ? { isolation: false } : {}),
       ...(Number.isFinite(message.isolationIdleMs)
         ? { isolationIdleMs: message.isolationIdleMs }
@@ -4541,6 +4541,10 @@ function _handleBrowserUse(socket) {
 function _handleKeepaliveOrPong(socket, message) {
   // Reset inactivity timer on keepalive — the extension is still alive
   touchActivity();
+  // What this extension can do; older ones send nothing.
+  if (message.type === "KEEPALIVE") {
+    socket._autodomFeatures = Array.isArray(message.features) ? message.features.filter((f) => typeof f === "string").slice(0, 20) : [];
+  }
   // Only identify as a browser (extension) on its first KEEPALIVE. Several
   // browsers may link at once; the registry decides which one is active.
   // A socket registered as a worker (PROXY_HELLO) never links as a browser.
@@ -4577,7 +4581,7 @@ function _handleGetToolLogs(socket) {
 
 function _handleClearToolLogs(socket) {
   _toolErrorBuf.length = 0;
-  fs.writeFile(TOOL_ERROR_LOG_PATH, "").catch(() => {});
+  _clearToolErrorLog().catch(() => {});
   try {
     socket.send(
       JSON.stringify({
@@ -4592,7 +4596,7 @@ function _handleClearToolLogs(socket) {
 // Backs the popup's Storage & cache section. Only fixed, known locations
 // are touched — nothing here takes a path from the message:
 //   ~/.autodom/{workflows,exports,audit}   (AUTODOM_HOME)
-//   /tmp/autodom-tool-errors.log, TMPDIR autodom-bridge-<port>.json locks
+//   ~/.autodom/logs/tool-errors.log, TMPDIR autodom-bridge-<port>.json locks
 //   and autodom-bridge-only-<port>.log daemon logs.
 // Flush never deletes saved workflow mirrors, never kills a process (pid
 // liveness is checked with signal 0) and never drops an in-flight chat
@@ -4678,7 +4682,7 @@ async function _collectServerUsage() {
     _dirSize(join(home, "workflows")),
     _dirSize(join(home, "exports")),
     _dirSize(join(home, "audit")),
-    _fileSize(TOOL_ERROR_LOG_PATH),
+    Promise.all([...toolErrorLogFiles(), LEGACY_TOOL_ERROR_LOG].filter(Boolean).map(_fileSize)).then((n) => n.reduce((a, b) => a + b, 0)),
     _tmpBridgeFiles(),
   ]);
   let tmpLogs = 0;
@@ -4748,9 +4752,8 @@ async function _flushServerStorage(scopes, { now = Date.now() } = {}) {
   });
 
   await run("logs", async () => {
-    const size = await _fileSize(TOOL_ERROR_LOG_PATH);
-    if (size > 0) await fs.writeFile(TOOL_ERROR_LOG_PATH, "");
-    return { freedBytes: size, files: size > 0 ? 1 : 0 };
+    const freed = await _clearToolErrorLog();
+    return { freedBytes: freed, files: freed > 0 ? 1 : 0 };
   });
 
   await run("exports", async () => {
@@ -5623,6 +5626,12 @@ function callExtensionTool(tool, params, options = {}) {
       // the approved call on marked `confirmed`. The primary refuses
       // unconfirmed destructive calls from secondaries in confirm mode.
       const proxyTier = getToolTier(tool, params);
+      const refused = _domainRefusal(DOMAIN_LIMITS, tool, params, proxyTier);
+      if (refused) {
+        diagLog(`toolCall BLOCKED (worker) tool=${tool} domain=${refused.domain} tier=${proxyTier}`);
+        wrappedResolve(refused);
+        return;
+      }
       if (CONFIRM_MODE && proxyTier === "destructive" && !confirmedExecution) {
         const held = _holdForConfirmation({
           mcpCall,
@@ -5721,6 +5730,7 @@ function callExtensionTool(tool, params, options = {}) {
               params,
               timeoutMs,
               ...(confirmedExecution ? { confirmed: true } : {}),
+              domains: DOMAIN_LIMITS,
               ...isolationFrameFields(),
               ...codeUndoFrameFields(undoStore),
             }),
@@ -5792,52 +5802,12 @@ function callExtensionTool(tool, params, options = {}) {
     }
 
     // ─── Domain Guardrails Check ─────────────────────────────
-    // For write/destructive tools, verify the current domain is allowed.
-    // We check against the last-known URL from the extension state.
     const tier = getToolTier(tool, params);
     if (tier !== "read") {
-      // Extract domain from params when the tool targets an explicit URL.
-      let checkDomain = null;
-      const isRawFetchTool = tool === "fetch_page_source" || tool === "browser_fetch_raw";
-      if (isRawFetchTool && params.url) {
-        try {
-          const targetUrl = new URL(params.url);
-          if (targetUrl.protocol === "http:" || targetUrl.protocol === "https:") {
-            checkDomain = targetUrl.hostname;
-          }
-        } catch {}
-      } else if (tool === "navigate" && params.url) {
-        try {
-          checkDomain = new URL(
-            params.url.startsWith("http")
-              ? params.url
-              : "https://" + params.url,
-          ).hostname;
-        } catch {}
-      }
-      if (isRawFetchTool && !checkDomain) {
-        wrappedResolve({
-          error: `${tool} requires a valid URL for ${tier} requests`,
-          blocked: true,
-          domain: null,
-          tier,
-        });
-        return;
-      }
-      // For other tools, we rely on the extension reporting the current tab URL
-      // which comes through in tool results. Domain check uses what we have.
-
-      const domainCheck = isDomainAllowed(checkDomain, tier);
-      if (!domainCheck.allowed) {
-        diagLog(
-          `toolCall BLOCKED tool=${tool} domain=${checkDomain} tier=${tier}`,
-        );
-        wrappedResolve({
-          error: domainCheck.error,
-          blocked: true,
-          domain: checkDomain,
-          tier,
-        });
+      const refused = _domainRefusal(DOMAIN_LIMITS, tool, params, tier, instanceId);
+      if (refused) {
+        diagLog(`toolCall BLOCKED tool=${tool} domain=${refused.domain} tier=${tier}`);
+        wrappedResolve(refused);
         return;
       }
 
@@ -5845,7 +5815,7 @@ function callExtensionTool(tool, params, options = {}) {
       // For destructive tools in confirm mode, return a confirmation request
       if (CONFIRM_MODE && tier === "destructive" && !confirmedExecution) {
         // Auto-expires after 5 minutes.
-        const held = _holdForConfirmation({ mcpCall, tool, params, domain: checkDomain, tier });
+        const held = _holdForConfirmation({ mcpCall, tool, params, domain: _toolTargetDomain(tool, params), tier });
         diagLog(
           `toolCall CONFIRM_REQUIRED tool=${tool} confirmId=${held.confirmId}`,
         );
@@ -5896,6 +5866,7 @@ function callExtensionTool(tool, params, options = {}) {
         params,
         timeoutMs,
         ...(confirmedExecution ? { confirmed: true } : {}),
+        ..._domainFrameFields(DOMAIN_LIMITS, tier),
         ...isolationFrameFields(),
         ...codeUndoFrameFields(undoStore),
       });
@@ -13608,33 +13579,15 @@ server.addTool({
 //   GET  /tools/<name>       — describe one tool
 //   POST /tools/<name>       — call a tool; body = JSON params object
 //
-// Optional auth: set AUTODOM_HTTP_TOKEN to a secret string and pass it
-// as  Authorization: Bearer <token>  on every non-health request.
+// Every request but /health needs  Authorization: Bearer <AUTODOM_HTTP_TOKEN>;
+// the port refuses all calls until that variable is set. See http-guard.js.
 async function startHttpApiServer(port) {
   const { createServer } = await import("http");
+  const guard = newHttpGuard();
 
-  const httpServer = createServer((req, res) => {
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader(
-      "Access-Control-Allow-Headers",
-      "Content-Type, Authorization",
-    );
-
-    if (req.method === "OPTIONS") {
-      res.writeHead(204);
-      res.end();
-      return;
-    }
-
-    function sendJson(status, body) {
-      const text = JSON.stringify(body, null, 2);
-      res.writeHead(status, {
-        "Content-Type": "application/json",
-        "Content-Length": Buffer.byteLength(text),
-      });
-      res.end(text);
-    }
+  const httpServer = createServer(async (req, res) => {
+    if (!guard.admit(req, res)) return;
+    const reply = (status, body) => sendJson(res, status, body);
 
     let pathname;
     try {
@@ -13644,25 +13597,15 @@ async function startHttpApiServer(port) {
           "",
         ) || "/";
     } catch {
-      pathname = (req.url || "").split("?")[0].replace(/\/+$/, "") || "/";
+      return reply(400, { error: "Bad request path" });
     }
 
-    // Health endpoint is always public (used by monitoring probes).
-    // Every other endpoint honours AUTODOM_HTTP_TOKEN when it is set.
-    const httpToken = process.env.AUTODOM_HTTP_TOKEN;
-    if (httpToken && pathname !== "/health") {
-      const reqToken = tokenFromRequest(req);
-      if (!reqToken || !safeTokenEqual(reqToken, httpToken)) {
-        return sendJson(401, {
-          error:
-            "Unauthorized — provide: Authorization: Bearer <AUTODOM_HTTP_TOKEN>",
-        });
-      }
-    }
+    // Health is open to monitoring probes; everything else needs the token.
+    if (pathname !== "/health" && !guard.authorize(req, res)) return;
 
     // GET /health
     if (req.method === "GET" && pathname === "/health") {
-      return sendJson(200, {
+      return reply(200, {
         status: "ok",
         role: bridgeRole,
         pid: process.pid,
@@ -13683,7 +13626,7 @@ async function startHttpApiServer(port) {
         name: t.name,
         description: t.description,
       }));
-      return sendJson(200, { tools });
+      return reply(200, { tools });
     }
 
     // GET /tools/:name — describe one tool
@@ -13691,42 +13634,40 @@ async function startHttpApiServer(port) {
       const toolName = pathname.slice("/tools/".length);
       const tool = (server.tools || []).find((t) => t.name === toolName);
       if (!tool)
-        return sendJson(404, { error: `Tool "${toolName}" not found` });
-      return sendJson(200, { name: tool.name, description: tool.description });
+        return reply(404, { error: `Tool "${toolName}" not found` });
+      return reply(200, { name: tool.name, description: tool.description });
     }
 
     // POST /tools/:name — invoke a tool
     if (req.method === "POST" && pathname.startsWith("/tools/")) {
       const toolName = pathname.slice("/tools/".length);
-      if (!toolName) {
-        return sendJson(400, {
-          error: "Tool name required in path: POST /tools/<name>",
-        });
-      }
-
-      let body = "";
-      req.on("data", (chunk) => (body += chunk));
-      req.on("end", async () => {
-        let params = {};
-        try {
-          if (body.trim()) params = JSON.parse(body);
-        } catch {
-          return sendJson(400, { error: "Invalid JSON body" });
-        }
-        try {
-          const raw = await callExtensionTool(toolName, params);
-          if (raw && typeof raw === "object" && "error" in raw) {
-            return sendJson(502, { error: raw.error });
+      const def = toolDefinitions.find((t) => t.name === toolName);
+      if (!def) return reply(404, { error: `Tool "${toolName}" not found` });
+      try {
+        // The same argument rules as use_tool: common variations are accepted,
+        // anything else is refused here instead of reaching the browser.
+        let params = await readJsonBody(req);
+        const schema = _useToolSchema(def);
+        if (schema && typeof schema.safeParseAsync === "function") {
+          const parsed = await schema.safeParseAsync(params);
+          if (!parsed.success) {
+            const issues = parsed.error.issues.slice(0, 6).map((i) => `${i.path.join(".") || "(args)"}: ${i.message}`);
+            return reply(400, { error: `Invalid arguments for ${toolName}: ${issues.join("; ")}` });
           }
-          return sendJson(200, { result: raw });
-        } catch (err) {
-          return sendJson(500, { error: err?.message || String(err) });
+          const { _argNotes, ...rest } = parsed.data || {};
+          params = rest;
         }
-      });
-      return;
+        const raw = await callExtensionTool(toolName, params);
+        if (raw && typeof raw === "object" && "error" in raw) return reply(502, { error: raw.error });
+        return reply(200, { result: raw });
+      } catch (err) {
+        // After a refused upload the rest of the body is not read.
+        if (err?.status === 413) res.setHeader("Connection", "close");
+        return reply(err?.status || 500, { error: err?.message || String(err) });
+      }
     }
 
-    sendJson(404, {
+    reply(404, {
       error: `${req.method} ${pathname} — endpoint not found`,
     });
   });
@@ -13735,7 +13676,7 @@ async function startHttpApiServer(port) {
     httpServer.on("error", reject);
     httpServer.listen(port, "127.0.0.1", () => {
       process.stderr.write(
-        `[AutoDOM] HTTP REST API on http://127.0.0.1:${port}\n`,
+        `[AutoDOM] HTTP REST API on http://127.0.0.1:${port}\n` + noHttpTokenNote("--http-port"),
       );
       process.stderr.write(`[AutoDOM]   GET  /health\n`);
       process.stderr.write(`[AutoDOM]   GET  /tools\n`);
@@ -13825,7 +13766,7 @@ if (STOP_ONLY) {
     if (MCP_HTTP_PORT > 0) {
       try {
         const { createServer } = await import("http");
-        const validateHost = localhostHostValidation();
+        const guard = newHttpGuard();
         mcpHttpHandler = createMcpHandler(createAutoDomMcpServer, {
           onerror: (err) =>
             process.stderr.write(`[AutoDOM] MCP HTTP error: ${err.message}\n`),
@@ -13836,36 +13777,7 @@ if (STOP_ONLY) {
         });
 
         mcpHttpServer = createServer(async (req, res) => {
-          if (!validateHost(req, res)) return;
-
-          const origin = req.headers.origin;
-          if (origin) {
-            let originAllowed = isAllowedOrigin(origin);
-            try {
-              const hostname = new URL(origin).hostname;
-              originAllowed ||= ["localhost", "127.0.0.1", "[::1]", "::1"].includes(
-                hostname,
-              );
-            } catch (_) {}
-            if (!originAllowed) {
-              res.writeHead(403, { "Content-Type": "application/json" });
-              res.end(JSON.stringify({ error: "Origin is not allowed" }));
-              return;
-            }
-            res.setHeader("Access-Control-Allow-Origin", origin);
-            res.setHeader("Vary", "Origin");
-          }
-          res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-          res.setHeader(
-            "Access-Control-Allow-Headers",
-            "Content-Type, Accept, Authorization, MCP-Protocol-Version, Mcp-Method, Mcp-Name, traceparent, tracestate, baggage",
-          );
-
-          if (req.method === "OPTIONS") {
-            res.writeHead(204);
-            res.end();
-            return;
-          }
+          if (!guard.admit(req, res)) return;
 
           const pathname = (req.url || "").split("?")[0].replace(/\/+$/, "") || "/";
           if (req.method === "GET" && pathname === "/health") {
@@ -13883,6 +13795,7 @@ if (STOP_ONLY) {
             );
             return;
           }
+          if (!guard.authorize(req, res)) return;
           if (pathname === "/mcp") {
             await handleMcpRequest(req, res);
             return;
@@ -13902,7 +13815,7 @@ if (STOP_ONLY) {
 
         mcpHttpServer.listen(MCP_HTTP_PORT, "127.0.0.1", () => {
           process.stderr.write(
-            `[AutoDOM] Stateless MCP 2026-07-28 on http://127.0.0.1:${MCP_HTTP_PORT}/mcp\n`,
+            `[AutoDOM] Stateless MCP 2026-07-28 on http://127.0.0.1:${MCP_HTTP_PORT}/mcp\n` + noHttpTokenNote("--mcp-http-port"),
           );
         });
       } catch (mcpHttpErr) {

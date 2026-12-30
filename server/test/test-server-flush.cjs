@@ -11,8 +11,7 @@
 //          primary's lock is kept
 //   3. Unknown scopes are ignored (nothing outside the known set runs).
 //
-// The "logs" scope truncates the machine-wide /tmp/autodom-tool-errors.log,
-// so this test leaves it out.
+//        - the tool error log under AUTODOM_HOME is emptied, its rotated copy removed
 //
 // Usage:  node server/test/test-server-flush.cjs
 require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
@@ -49,6 +48,9 @@ function seed() {
   fs.mkdirSync(path.join(HOME, "workflows"), { recursive: true });
   fs.mkdirSync(path.join(HOME, "exports"), { recursive: true });
   fs.mkdirSync(path.join(HOME, "audit"), { recursive: true });
+  fs.mkdirSync(path.join(HOME, "logs"), { recursive: true });
+  fs.writeFileSync(path.join(HOME, "logs", "tool-errors.log"), "e".repeat(300));
+  fs.writeFileSync(path.join(HOME, "logs", "tool-errors.log.1"), "e".repeat(200));
   fs.writeFileSync(path.join(HOME, "workflows", "keep_me.json"), JSON.stringify({ id: "keep_me", steps: [] }));
   fs.writeFileSync(path.join(HOME, "exports", "a.md"), "x".repeat(1000));
   fs.writeFileSync(path.join(HOME, "exports", "b.ts"), "y".repeat(500));
@@ -126,6 +128,7 @@ async function main() {
   const usage = await request(ext, { type: "SERVER_USAGE", id: "u1" }, "SERVER_USAGE_RESULT");
   check("SERVER_USAGE answers with the request id", usage && usage.id === "u1" && usage.ok === true, JSON.stringify(usage));
   check("usage counts exports", usage && usage.breakdown.exports === 1500, JSON.stringify(usage?.breakdown));
+  check("usage counts both tool error logs", usage && usage.breakdown.logs >= 500, JSON.stringify(usage?.breakdown));
   check("usage counts audit files", usage && usage.breakdown.audit >= 2000, JSON.stringify(usage?.breakdown));
   check("usage counts workflow mirrors", usage && usage.breakdown.workflows > 0, JSON.stringify(usage?.breakdown));
   check(
@@ -161,6 +164,13 @@ async function main() {
     String(flush?.freedBytes),
   );
   check("memory scope reports what it dropped", flush && flush.details.memory?.ok === true, JSON.stringify(flush?.details?.memory));
+
+  const logs = await request(ext, { type: "SERVER_FLUSH", id: "f3", scopes: ["logs"] }, "SERVER_FLUSH_RESULT");
+  check(
+    "the logs scope empties the tool error log and removes the rotated one",
+    logs?.freedBytes === 500 && fs.readFileSync(path.join(HOME, "logs", "tool-errors.log"), "utf8") === "" && !fs.existsSync(path.join(HOME, "logs", "tool-errors.log.1")),
+    JSON.stringify(logs),
+  );
 
   // ── 3. flush again is a no-op ─────────────────────────────
   const again = await request(ext, { type: "SERVER_FLUSH", id: "f2", scopes: ["exports", "audit"] }, "SERVER_FLUSH_RESULT");

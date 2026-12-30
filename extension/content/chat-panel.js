@@ -8939,13 +8939,13 @@
       try {
         _renderPlanApprovalCard(message);
       } catch (err) {
-        // On render failure, auto-approve so the run doesn't hang.
+        // The user never saw the plan: answer no, so the run stops.
         try {
           chrome.runtime.sendMessage(
             {
               type: "PLAN_APPROVAL_RESPONSE",
               requestId: message.requestId,
-              approved: true,
+              approved: false,
             },
             _swallowRuntimeLastError,
           );

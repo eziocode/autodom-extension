@@ -215,8 +215,13 @@ Optional transports, both off by default:
 - `--mcp-http-port N` (or `AUTODOM_MCP_HTTP_PORT`): stateless Streamable HTTP
   at `/mcp`.
 - `--http-port N` (or `AUTODOM_HTTP_PORT`): a plain REST API,
-  `POST /tools/<name>` with a JSON body. Set `AUTODOM_HTTP_TOKEN` to require a
-  bearer token. Useful for scripts and CI without an MCP client.
+  `POST /tools/<name>` with a JSON body. Useful for scripts and CI without an
+  MCP client.
+
+Both need `AUTODOM_HTTP_TOKEN`: set it to a long random value (for example
+`openssl rand -hex 32`) and send `Authorization: Bearer <value>` on every
+request except `/health`. Without it the ports answer 401 to everything. Web
+pages are refused, except pages served from this machine that have the token.
 
 ### Clients and models
 
@@ -719,7 +724,7 @@ Bridge and runtime:
 | `AUTODOM_SERVER_SELF_UPDATE` | `1` | `0`: do not download and install server updates |
 | `AUTODOM_ISOLATION` | `1` | `0`: disable tab-group isolation |
 | `AUTODOM_ISOLATION_IDLE_MS` | `300000` | Idle time before an unfinished session's tabs are closed; `0` disables |
-| `AUTODOM_HOME` | `~/.autodom` | Workflow mirrors, exports, audit log |
+| `AUTODOM_HOME` | `~/.autodom` | Workflow mirrors, exports, audit log, tool error log |
 | `AUTODOM_SITE_MEMORY` | on | `off`: keep nothing about sites and add no `site_notes` hints. Files live in `<AUTODOM_HOME>/sites/`; see SECURITY.md. |
 | `AUTODOM_PROVIDER_EFFORT` | default | Chat providers the bridge calls itself: `low` (temperature 0.2, 2,048 reply tokens, Ollama context 4,096) or `high`. Claude models get `output_config.effort` and never a temperature; OpenAI reasoning models get `reasoning_effort`. |
 | `AUTODOM_PROVIDER_TEMPERATURE` | model default | 0-2, for OpenAI-compatible and Ollama models. |
@@ -730,7 +735,7 @@ Bridge and runtime:
 | `AUTODOM_LISTING_BUDGET` | unset | How many tools `tools/list` shows: a number (22 or more) or `full`. Wins over `AUTODOM_TOOLS` and the per-client cut. |
 | `AUTODOM_CLIENT_PROFILE` | on | `off`: do not cut the list for clients with a tool limit (the order stays). |
 | `AUTODOM_CLIENT` | from the handshake | Treat the client as `cursor`, `copilot`, `windsurf`, `codex`, `gemini`, ... when it does not identify itself. |
-| `AUTODOM_AUDIT` | on | `0` disables the audit log; `all` also records read-only calls |
+| `AUTODOM_AUDIT` | on | `0` disables the audit log; `all` also records read-only calls. Typed text, form and cookie values are never written |
 | `AUTODOM_AUDIT_RETENTION_DAYS` | `90` | daily audit files older than this are deleted; `0` keeps them forever |
 | `AUTODOM_DEBUG` | `0` | `1`: verbose stderr logging |
 | `AUTODOM_WIRE_LOG` | `0` | `1`: log every wire frame |
@@ -750,9 +755,17 @@ Tool gating:
 
 | Variable | Purpose |
 |---|---|
-| `AUTODOM_ALLOWED_DOMAINS` | Comma-separated allowlist |
+| `AUTODOM_ALLOWED_DOMAINS` | Comma-separated allowlist: only these sites, and their subdomains, may be changed |
 | `AUTODOM_BLOCKED_DOMAINS` | Comma-separated denylist; wins over the allowlist |
-| `AUTODOM_CONFIRM_MODE` | `auto`, `always` or `never` for destructive tools |
+| `AUTODOM_CONFIRM_MODE` | `true`: hold destructive tools until `confirm_action` (default off) |
+| `AUTODOM_HTTP_TOKEN` | Bearer token for `--http-port` and `--mcp-http-port`; without it both refuse every call |
+
+The domain lists cover every tool that is not read-only: opening a page, and
+clicking, typing or running a script on the page the tab shows, including each
+batch and workflow step. Reading stays possible everywhere, and an agent can
+always leave a blocked page. They belong to the client they are set for, so set
+them in each client's `env`. They do not cover frames embedded in an allowed
+page, or workflows the browser runs on a schedule by itself.
 
 In-browser chat panel providers (not used by IDE agents):
 

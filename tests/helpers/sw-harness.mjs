@@ -241,10 +241,12 @@ export function loadSw(page = {}) {
   const ws = new FakeWebSocket();
   if (!page.noSocket) vm.runInContext("ws = __ws; isConnected = true;", Object.assign(ctx, { __ws: ws }));
   let seq = 0;
-  const tool = async (name, params, clientId = "codex") => {
+  // The third argument is a client id, or extra fields of the TOOL_CALL frame.
+  const tool = async (name, params, extra = "codex") => {
     const id = `c${++seq}`;
+    const frame = typeof extra === "object" && extra ? { clientId: "codex", ...extra } : { clientId: extra };
     const t0 = Date.now();
-    vm.runInContext("_onWsConn_TOOL_CALL(__msg)", Object.assign(ctx, { __msg: { type: "TOOL_CALL", id, clientId, tool: name, params } }));
+    vm.runInContext("_onWsConn_TOOL_CALL(__msg)", Object.assign(ctx, { __msg: { type: "TOOL_CALL", id, tool: name, params, ...frame } }));
     const end = Date.now() + 8000;
     while (Date.now() < end) {
       const r = ws.sent.find((m) => m.type === "TOOL_RESULT" && m.id === id);

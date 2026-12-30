@@ -2697,7 +2697,7 @@
     // Dry run: resolve every step against the page without acting. Stops
     // checking once a step could change the page (click / key press) because
     // later targets may not exist yet; checkAll:true keeps going best-effort.
-    async function runDry(wf, params, tab, values, closeIfOwned, flags) {
+    async function runDry(wf, params, tab, values, closeIfOwned, flags, guard) {
       const runId = newId("run");
       const report = {
         runId,
@@ -2735,6 +2735,8 @@
             report.steps.push(entry);
             if (step.action === "navigate") {
               if (canCheck && leading && params.load !== false) {
+                const refused = guard && (await guard(tab.id, step));
+                if (refused) throw new Error(refused);
                 await navigateAndWait(tab.id, step.url);
                 entry.note = "page loaded";
               } else {
@@ -2854,7 +2856,9 @@
           try { await ctx.closeRunTab(tab.id); } catch (_) {}
         }
       };
-      if (mode === "dry") return runDry(wf, params, tab, values, closeIfOwned, flags);
+      // Domain limits of the caller, checked before each step (null: none).
+      const guard = typeof ctx.stepGuard === "function" ? ctx.stepGuard(callCtx) : null;
+      if (mode === "dry") return runDry(wf, params, tab, values, closeIfOwned, flags, guard);
       const fast = flags.perfMode !== "balanced";
       const vision = mode === "heal" && (await visionAllowed(params, flags));
       const undoTracking = flags.undoTracking !== false;
@@ -2915,7 +2919,10 @@
             carried = null;
             let res;
             try {
-              if (step.action === "navigate") {
+              const refused = guard && (await guard(tab.id, step));
+              if (refused) {
+                res = { ok: false, error: refused };
+              } else if (step.action === "navigate") {
                 await navigateAndWait(tab.id, step.url);
                 res = { ok: true };
               } else if (step.action === "wait") {
@@ -3148,7 +3155,7 @@
             keepTab: params.keepTabs === true,
             trigger: "parallel",
             batchId: batch.batchId,
-          });
+          }, callCtx);
           if (!started.ok) { item.status = "failed"; item.error = started.error; return; }
           item.runId = started.runId;
           item.status = "running";
