@@ -255,6 +255,15 @@
     }
   }
 
+  // A new group for the tab, in the tab's own window: the default is the window used last,
+  // and the tab would move there.
+  async function newGroup(tabId, look) {
+    const { windowId } = await api().tabs.get(tabId);
+    const groupId = await api().tabs.group({ tabIds: [tabId], createProperties: { windowId } });
+    await api().tabGroups.update(groupId, look).catch(() => {}); // it is there all the same
+    return groupId;
+  }
+
   // Put a tab into this client's group, creating the group on first use.
   // Grouping is best-effort: pinned tabs and popup windows can't be
   // grouped, but the tab stays tracked so release() still cleans it up.
@@ -262,12 +271,7 @@
     try {
       if (!(await groupIsAlive(s.groupId))) s.groupId = null;
       if (s.groupId == null) {
-        s.groupId = await api().tabs.group({ tabIds: [tabId] });
-        await api().tabGroups.update(s.groupId, {
-          title: GROUP_TITLE,
-          color: GROUP_COLOR,
-          collapsed: false,
-        });
+        s.groupId = await newGroup(tabId, { title: GROUP_TITLE, color: GROUP_COLOR, collapsed: false });
       } else {
         await api().tabs.group({ groupId: s.groupId, tabIds: [tabId] });
       }
@@ -437,8 +441,7 @@
           await api().tabs.group({ groupId: origin.groupId, tabIds: [tabId] });
         } else if (origin.group) {
           // The user's group vanished when this tab left it — rebuild it.
-          const gid = await api().tabs.group({ tabIds: [tabId] });
-          await api().tabGroups.update(gid, origin.group);
+          await newGroup(tabId, origin.group);
         }
         await api()
           .tabs.move(tabId, { windowId: origin.windowId, index: origin.index })
@@ -665,6 +668,7 @@
     claimTab,
     regroupTab,
     lastNormalWindow,
+    newGroup,
     ownsTab,
     isOwnedByAnyClient,
     clientOwning,

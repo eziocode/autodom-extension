@@ -2170,6 +2170,71 @@ function imageSize({ data }) {
     check: async (_, page) => notEqual(String(await page.eval("where()")), "12.5,77.5"),
   });
 
+  // The page's process does nothing else for `ms`, from a moment after this returns.
+  const busy = (page, ms) => page.eval(`(() => { const c = new MessageChannel(); c.port1.onmessage = () => { const end = Date.now() + ${ms}; while (Date.now() < end); }; c.port2.postMessage(0); return true; })()`);
+  const somewhere = { latitude: 12.5, longitude: 77.5 };
+  emulation("set_geolocation", "a busy page: the next page's first script still does not get the real place", {
+    browsers: ["firefox"],
+    setup: toFront,
+    cleanup: (t) => t.call("set_geolocation", { clear: true }),
+    args: somewhere,
+    check: async (_, page, t) => {
+      await busy(page, 4500);
+      const r = await t.must("navigate", { url: t.url("/device?slow") });
+      deepEqual(await t.page("/device?slow").eval("firstPlace"), [12.5, 77.5]);
+      equal(/may have read/.test(r.text), false);
+    },
+  });
+  // What ends the wait for a page that is held: [what is done, whether the tab is still there].
+  const pid = (t) => t.session.driver.privileged(`for (const win of Services.wm.getEnumerator("navigator:browser")) for (const { linkedBrowser } of win.gBrowser.tabs)
+    if (linkedBrowser.currentURI.spec.includes(${JSON.stringify(t.key)})) return linkedBrowser.browsingContext.currentWindowGlobal.osPid;`);
+  for (const [how, end] of [
+    ["the tab goes somewhere else", async (t) => void (await t.call("navigate", { url: t.url("/device?slow&else"), waitUntil: "none" }))],
+    ["reload", async (t) => void (await t.call("navigate", { action: "reload", waitUntil: "none" }))],
+    ["its process crashes", async (t) => process.kill(t.session.state.pid, "SIGKILL")],
+    ["its tab is discarded", (t) => t.extension(`chrome.tabs.query({}).then((all) => chrome.tabs.discard(all.find((x) => x.url?.includes(${JSON.stringify(t.key)})).id)).then(() => true)`)],
+    ["the add-on is turned off", (t) => t.session.driver.disable()],
+  ]) {
+    emulation("set_geolocation", `a page is not held for ever: ${how}`, {
+      browsers: ["firefox"],
+      alone: true,
+      args: somewhere,
+      check: async (_, page, t) => {
+        t.session.state.pid = await pid(t);
+        await busy(page, 3000);
+        await t.call("navigate", { url: t.url("/device?slow&held"), waitUntil: "none" });
+        await end(t);
+        if (how.includes("crashes")) {
+          await sleep(1000);
+          await t.must("navigate", { url: t.url("/device?slow&after") });
+          notEqual(await pid(t), t.session.state.pid);
+        }
+        if (how.includes("discarded")) await t.must("navigate", { url: t.url("/device?slow&after") });
+        // "reload" may bring back the page before.
+        await eventually(() => page.eval("document.readyState + location.search").catch(() => ""), (now) => (how === "reload" ? /^complete/ : /^complete.*slow/).test(now), "no page came", 12000);
+        if (!how.includes("add-on")) await eventually(() => page.eval("where()").catch(String), (now) => String(now) === "12.5,77.5", "not the emulated place", 10000);
+      },
+    });
+  }
+  emulation("open_new_tab", "goes to the user's window, not into the one that gives a tab its size", {
+    browsers: ["firefox"],
+    alone: true,
+    setup: async (t) => {
+      await t.must("set_viewport", { width: 420, height: 640 });
+      // As when another application is in front: the popup is the window used last.
+      const tab = `(await chrome.tabs.query({})).find((x) => x.url?.includes(${JSON.stringify(t.key)}))`;
+      t.session.state.first = await t.extension(`(async () => { const tab = ${tab}; await chrome.windows.update(tab.windowId, { focused: true }); return { id: tab.id, windowId: tab.windowId }; })()`);
+    },
+    args: (t) => ({ url: t.url("/second?new") }),
+    check: async (r, _, t) => {
+      const { first } = t.session.state;
+      notEqual(r.json.windowId, first.windowId);
+      await t.must("pin_tab", { tabId: first.id });
+      await t.must("emulate", { reset: true });
+      const at = await t.extension(`chrome.windows.getAll({ populate: true }).then((all) => all.map((w) => [w.type, w.tabs.some((x) => x.id === ${first.id})]))`);
+      deepEqual(at, [["normal", true]]);
+    },
+  });
   // Where a tab of the user's is, and what its page says.
   const ofUser = async (t, page) => ({
     ...(await t.extension(`(async () => {

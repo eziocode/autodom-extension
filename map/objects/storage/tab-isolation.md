@@ -34,6 +34,9 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
   or an adopted one is given back. `restoreAdopted` waits for the hooks, at most `HOOK_MS`: in Firefox the tab may
   first have to leave its viewport window. What a hook could not put back is in `problems` of
   `release()`, and in the reply of `finish_session`.
+- `lastNormalWindow()`: the window for a new tab. Firefox ignores `windowTypes` in `getLastFocused` and
+  may give a popup, so its `type` is checked; `null` when it is not known. `newGroup(tabId, look)`: a
+  group in the tab's own window, not in the one used last, which is the browser's default.
 - `regroupTab(clientId, tabId)`: back into the client's group after such a window
   ([firefox-protocol](../browser-runtime/firefox-protocol.md)).
 - Tools `pin_tab` (`server/index.js:11575`), `finish_session` (`:11627`).

@@ -123,16 +123,17 @@ function makeFirefox({ tab = {}, more = [], biggest = 5000, unreachable = false,
           windowGone(from);
         } else putIn(Object.assign(t, { windowId: null }), windowId, index);
       },
-      group: async ({ tabIds, groupId = ++state.ids }) => {
+      // A new group is in the window used last unless told otherwise.
+      group: async ({ tabIds, groupId = ++state.ids, createProperties }) => {
         for (const id of tabIds) {
           const t = get(id);
+          if (!groupsById.has(groupId)) groupsById.set(groupId, { id: groupId, windowId: createProperties?.windowId ?? state.focused, title: "", color: "grey", collapsed: false });
           const known = groupsById.get(groupId);
           // As Firefox does: a tab that comes from another window is shown.
-          if (known && known.windowId !== t.windowId) {
+          if (known.windowId !== t.windowId) {
             await api.tabs.move(id, { windowId: known.windowId, index: -1 });
             await api.tabs.update(id, { active: true });
           }
-          if (!known) groupsById.set(groupId, { id: groupId, windowId: t.windowId, title: "", color: "grey", collapsed: false });
           t.groupId = groupId;
         }
         return groupId;
@@ -955,6 +956,17 @@ test("the tab comes back also when its group has gone to the popup window", asyn
   await fx.call("pin_tab", { tabId: 1 });
   const reply = await fx.call("emulate", { reset: true });
   assert.deepEqual([reply, fx.tabs.get(1).windowId], [{ success: true, reset: true }, 1]);
+});
+
+test("the user's own group is made again in their window, wherever the focus is", async () => {
+  const fx = await firefox({ owned: false, tab: { groupId: 40 }, more: [{ id: 2 }], groups: [{ id: 40, windowId: 1, title: "Reading", color: "red" }] });
+  await fx.call("set_viewport", { width: 400, height: 500 });
+  fx.windows.set(8, { id: 8, type: "normal", width: 900, height: 700, state: "normal" });
+  fx.add({ id: 3, windowId: 8, active: true });
+  fx.state.focused = 8;
+  await fx.call("finish_session", {});
+  const tab = fx.tabs.get(1);
+  assert.deepEqual([tab.windowId, fx.groups.get(tab.groupId)?.title], [1, "Reading"]);
 });
 
 test("a reset that leaves the tab where it was is no success", async () => {

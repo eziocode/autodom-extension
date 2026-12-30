@@ -574,7 +574,7 @@
       if (home.pinned) await chrome.tabs.update(tabId, { pinned: true });
       else if (client) await AutoDOMTabGroup.regroupTab(client, tabId);
       else if (group) await chrome.tabs.group({ groupId: group.id, tabIds: [tabId] });
-      else if (home.group) await chrome.tabGroups.update(await chrome.tabs.group({ tabIds: [tabId] }), home.group);
+      else if (home.group) await AutoDOMTabGroup.newGroup(tabId, home.group);
       if (home.pinned || !client) await move(); // pinning and grouping change its place
       if (comesToFront) await chrome.tabs.update(tabId, { active: true });
       if ((await chrome.tabs.get(tabId)).windowId !== place) throw new Error("Firefox did not put the tab back into its window");
