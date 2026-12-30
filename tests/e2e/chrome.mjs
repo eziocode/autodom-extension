@@ -73,7 +73,9 @@ export async function launch({ extensionDir, headed = false, binary = process.en
     if (existsSync(join(dir, `${NATIVE_HELPER}.json`))) throw new Error(`${NATIVE_HELPER} is registered in ${dir}; a test browser would reach it`);
   }
   const profile = tempDir("autodom-e2e-chrome-");
+  const home = join(profile, "home");
   const downloads = join(profile, "downloads");
+  mkdirSync(home);
   mkdirSync(join(profile, "Default"), { recursive: true });
   mkdirSync(downloads);
   writeFileSync(
@@ -110,7 +112,12 @@ export async function launch({ extensionDir, headed = false, binary = process.en
           ...(headed ? [] : ["--headless=new"]),
           "about:blank",
         ],
-        { detached: true, stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] },
+        {
+          detached: true,
+          stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
+          // CFFIXED_USER_HOME: macOS ignores HOME when it looks for ~/Library.
+          env: { ...process.env, HOME: home, CFFIXED_USER_HOME: home },
+        },
       ),
     );
     pipe = new Pipe(child);

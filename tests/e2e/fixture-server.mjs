@@ -66,7 +66,7 @@ const PAGES = {
       <canvas id="canvas" width="100" height="50"></canvas>
       <div id="tall"></div><p id="bottom">Bottom</p>`,
       `next.href += location.search; blank.href += "&" + location.search.slice(1);
-      later.onclick = () => setTimeout(() => (late.hidden = false), 300);
+      later.onclick = () => setTimeout(() => (late.hidden = false), 1500);
       drop.ondragover = (e) => e.preventDefault();
       drop.ondrop = (e) => { e.preventDefault(); drop.textContent = "dropped"; };
       drag.ondragstart = (e) => e.dataTransfer.setData("text/plain", "x");
@@ -84,7 +84,9 @@ const PAGES = {
       `<form id="form"><input id="user" name="user" aria-label="User"><input id="secret" name="secret" type="password" aria-label="Password">
       <select id="plan" name="plan" aria-label="Plan"><option value="free">Free</option><option value="pro">Pro</option></select>
       <input id="terms" name="terms" type="checkbox" aria-label="Terms"><button id="send">Send</button></form><output id="sent"></output>`,
-      `form.onsubmit = (e) => { e.preventDefault(); sent.textContent = "sent " + user.value + " " + plan.value; };`,
+      `form.onsubmit = (e) => { e.preventDefault(); sent.textContent = "sent " + user.value + " " + plan.value;
+        // Also tells the server, for a tab that closes right after.
+        fetch("/api/save?form", { method: "POST", body: sent.textContent, keepalive: true }); };`,
     ),
   // Children tell the top page what happened in them, so one page can be read for all.
   "/frames": ({ port }) =>

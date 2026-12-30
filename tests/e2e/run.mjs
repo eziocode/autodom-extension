@@ -3,11 +3,14 @@
 //
 //   node tests/e2e/run.mjs --browser chrome|firefox [--group a,b] [--case text]
 //     [--headed] [--extension-dir <built extension>] [--jobs <sessions at once>]
-//     [--idle <seconds>] [--compare <results.json>] [--list] [--verbose]
+//     [--idle <seconds>] [--compare <results.json>] [--list] [--verbose] [--noop]
 //
 // Writes dist/e2e/<browser>.json, or <browser>-<group>.json for a part of the suite.
-// Exits 1 when a case fails or, with --compare, when a case that is not "fail"
-// in that file fails here. CHROME_BIN and FIREFOX_BIN choose the browsers.
+// Exits 1 when a case fails or, with --compare, when a case is worse than in that
+// file or did not run. CHROME_BIN and FIREFOX_BIN choose the browsers.
+//
+// --noop checks the checks: it replaces the tool under test by one that does
+// nothing and says it worked. A case that still passes proves nothing.
 //
 // On an overloaded machine calls run into their timeout: two suites at once need
 // a lower --jobs.
@@ -23,6 +26,7 @@ import * as firefox from "./firefox.mjs";
 import { startFixtureServer } from "./fixture-server.mjs";
 import { freePort, McpClient, readResult, ToolTimeout } from "./mcp-client.mjs";
 import { removeDir, tempDir, track } from "./processes.mjs";
+import { compareRuns, isUnstable, keyOf, runWithSecondTry } from "./results.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const DRIVERS = { chrome, firefox };
@@ -39,6 +43,7 @@ const { values: options } = parseArgs({
     compare: { type: "string" },
     list: { type: "boolean", default: false },
     verbose: { type: "boolean", default: false },
+    noop: { type: "boolean", default: false },
   },
 });
 
@@ -88,22 +93,25 @@ async function openSession(browser, extensionSource) {
   return session;
 }
 
-// What a case's functions receive as `t`.
-function testContext(session, id) {
+// What a case's functions receive as `t`. `stub` stands in for one tool: { tool, reply }.
+function testContext(session, id, stub) {
   const key = `e2e=${String(id).padStart(3, "0")}`; // one length, so no key is part of another
   const undone = [];
+  const call = async (tool, args, opts) =>
+    stub?.tool === tool ? readResult({ content: [{ type: "text", text: JSON.stringify(stub.reply) }] }) : session.mcp.call(tool, args, opts);
   return {
     ...session,
     session,
+    stub,
     key,
     // This case's own copy of a fixture page.
     url: (path, host) => session.site.url(path + (path.includes("?") ? "&" : "?") + key, host),
     page: (urlPart) => session.driver.page(urlPart),
     extension: (js) => session.driver.extension(js),
-    call: (tool, args, opts) => session.mcp.call(tool, args, opts),
+    call,
     // The same, for steps that must work before the case can mean anything.
     must: async (tool, args, opts) => {
-      const result = await session.mcp.call(tool, args, opts);
+      const result = await call(tool, args, opts);
       if (result.error !== undefined) throw new Error(`setup: ${tool}: ${String(result.error).slice(0, 200)}`);
       return result;
     },
@@ -125,9 +133,9 @@ async function loaded(page) {
 
 const oneLine = (text) => String(text).replace(/\s+/g, " ").trim().slice(0, 300);
 
-async function runCase(test, session, id) {
+async function runCase(test, session, id, stub) {
   const started = Date.now();
-  const t = testContext(session, id);
+  const t = testContext(session, id, stub);
   const done = (status, detail = "") => ({
     tool: test.tool, case: test.name, group: test.group, status, ms: Date.now() - started, detail: oneLine(detail),
   });
@@ -135,7 +143,8 @@ async function runCase(test, session, id) {
   try {
     const page = t.page(t.key);
     if (test.page) {
-      await t.must("navigate", { url: t.url(test.page) });
+      const { error } = await session.mcp.call("navigate", { url: t.url(test.page) });
+      if (error !== undefined) throw new Error(`setup: navigate: ${error}`);
       await loaded(page);
     }
     await test.setup?.(t, page);
@@ -162,9 +171,7 @@ async function runCase(test, session, id) {
 }
 
 // A lane is a list of cases that share a session. A hung call can leave the page
-// or the bridge stuck, so what comes after it gets a new session. The case itself
-// gets one more try there: Chrome now and then stalls on a tab that is not shown.
-// Its row then says so, whatever the second try gives.
+// or the bridge stuck, so what comes after it gets a new session.
 async function runLane(lane, extensionSource, report, failedBefore) {
   let session;
   let broken = 0; // sessions in a row that did not start
@@ -180,7 +187,7 @@ async function runLane(lane, extensionSource, report, failedBefore) {
       return { tool: test.tool, case: test.name, group: test.group, status: "fail", ms: Date.now() - started, detail: oneLine(`no session: ${error.message}`) };
     }
     report.version ??= session.driver.version;
-    const row = await runCase(test, session, cases.indexOf(test));
+    const row = options.noop ? await runNoop(test, session) : await runCase(test, session, cases.indexOf(test));
     if (row.hung) {
       if (options.verbose) console.log(`--- server log: ${session.serverLog(25)}`);
       await session.close();
@@ -191,18 +198,24 @@ async function runLane(lane, extensionSource, report, failedBefore) {
 
   try {
     for (const test of lane) {
-      let row = await attempt(test);
-      if (row.hung && !failedBefore.has(keyOf(row))) {
-        const first = row.detail;
-        row = await attempt(test);
-        row.detail = oneLine(`second try; the first: ${first}${row.detail && `; now: ${row.detail}`}`);
-      }
-      delete row.hung;
-      report(row);
+      const failed = failedBefore.has(keyOf({ tool: test.tool, case: test.name }));
+      report(await runWithSecondTry(() => attempt(test), { failedBefore: failed || options.noop }));
     }
   } finally {
     await session?.close();
   }
+}
+
+// The case with replies of a tool that did nothing. For a case that wants an
+// error, one is an unrelated error. "pass" here means the check is worthless.
+async function runNoop(test, session) {
+  const replies = [{ ok: true, success: true }, ...(test.expectsError ? [{ error: "Something else went wrong" }] : [])];
+  let row;
+  for (const reply of replies) {
+    row = await runCase(test, session, cases.indexOf(test), { tool: test.tool, reply });
+    if (row.status !== "fail") break;
+  }
+  return row;
 }
 
 // The names the server itself offers: tools/list, plus what only use_tool lists.
@@ -226,15 +239,14 @@ async function toolNames() {
   return [...new Set(names.flat())];
 }
 
+// Works on cases and on the rows of an earlier run.
+const isSelected = ({ tool, name, group, case: title = name }) =>
+  (!options.group || options.group.split(",").includes(group)) && (!options.case || `${tool} ${title}`.includes(options.case));
+
 function select() {
   const groups = options.group?.split(",");
   for (const group of groups || []) if (!GROUPS.includes(group)) usage(`no group "${group}" (${GROUPS.join(", ")})`);
-  return cases.filter(
-    (test) =>
-      (!groups || groups.includes(test.group)) &&
-      (!options.case || `${test.tool} ${test.name}`.includes(options.case)) &&
-      (!test.browsers || test.browsers.includes(options.browser)),
-  );
+  return cases.filter((test) => isSelected(test) && (!test.browsers || test.browsers.includes(options.browser)));
 }
 
 function toLanes(selected) {
@@ -245,24 +257,6 @@ function toLanes(selected) {
   }
   // Longest first, so no slow lane is left to run by itself at the end.
   return [...lanes.values()].sort((a, b) => Number(b[0].alone || 0) - Number(a[0].alone || 0) || b.length - a.length);
-}
-
-const keyOf = (row) => `${row.tool} | ${row.case}`;
-
-const readStatuses = (file) => new Map(JSON.parse(readFileSync(file, "utf8")).map((row) => [keyOf(row), row.status]));
-
-function compare(rows, before, file) {
-  let regressions = 0;
-  for (const row of rows) {
-    const key = keyOf(row);
-    const was = before.get(key) ?? "not there";
-    if (was === row.status) continue;
-    const worse = row.status === "fail";
-    regressions += worse;
-    console.log(`${worse ? "WORSE" : "changed"}: ${key}: ${was} → ${row.status}`);
-  }
-  console.log(`Compared with ${file}: ${regressions} worse`);
-  return regressions === 0;
 }
 
 async function main() {
@@ -281,8 +275,8 @@ async function main() {
     process.exitCode = 1;
   }
 
-  const before = options.compare ? readStatuses(options.compare) : new Map();
-  const failedBefore = new Set([...before].filter(([, status]) => status === "fail").map(([key]) => key));
+  const before = options.compare ? JSON.parse(readFileSync(options.compare, "utf8")) : [];
+  const failedBefore = new Set(before.filter((row) => row.status === "fail").map(keyOf));
 
   const work = tempDir("autodom-e2e-build-");
   const extensionSource = options["extension-dir"] ? resolve(options["extension-dir"]) : buildExtensions(work)[options.browser];
@@ -301,6 +295,13 @@ async function main() {
   );
   removeDir(work);
 
+  if (options.noop) {
+    const worthless = rows.filter((row) => row.status !== "fail");
+    console.log(`\n${worthless.length} of ${rows.length} cases pass with a tool that does nothing${worthless.map((row) => `\n  ${keyOf(row)}`).join("")}`);
+    if (worthless.length) process.exitCode = 1;
+    return;
+  }
+
   // The order of the cases, not of the lanes, so two runs can be diffed.
   const order = new Map(cases.map((test, i) => [`${test.tool} | ${test.name}`, i]));
   rows.sort((a, b) => order.get(keyOf(a)) - order.get(keyOf(b)));
@@ -311,10 +312,16 @@ async function main() {
 
   const count = (status) => rows.filter((row) => row.status === status).length;
   console.log(`\n${report.version}: ${count("pass")} pass, ${count("limitation")} limitation, ${count("fail")} fail, of ${rows.length}. ${out}`);
-  const again = rows.filter((row) => row.detail.startsWith("second try"));
-  if (again.length) console.log(`${again.length} hung and ran twice: ${again.map(keyOf).join("; ")}`);
-  const ok = options.compare ? compare(rows, before, options.compare) : !count("fail");
-  if (!ok) process.exitCode = 1;
+  const unstable = rows.filter(isUnstable);
+  if (unstable.length) console.log(`Unstable (hung, then passed; counted as fail): ${unstable.length}: ${unstable.map(keyOf).join("; ")}`);
+  let bad = count("fail");
+  if (options.compare) {
+    const { worse, lines } = compareRuns(before, rows, isSelected);
+    for (const line of lines) console.log(line);
+    console.log(`Compared with ${options.compare}: ${worse} worse`);
+    bad = worse;
+  }
+  if (bad) process.exitCode = 1;
 }
 
 await main();
