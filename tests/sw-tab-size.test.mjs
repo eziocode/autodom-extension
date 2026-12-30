@@ -16,7 +16,7 @@ const naming = (pattern) => others.filter(([, source]) => pattern.test(source)).
 test("only tab-size.js captures over CDP", () => {
   assert.deepEqual(naming(/"Page\.captureScreenshot"/), []);
 });
-test("only tab-size.js sets or clears device metrics", { todo: "Task 3" }, () => {
+test("only tab-size.js sets or clears device metrics", () => {
   assert.deepEqual(naming(/"Emulation\.(set|clear)DeviceMetricsOverride"/), []);
 });
 
@@ -60,4 +60,101 @@ test("only a full-page screenshot is clipped, and the size is restored after it"
   assert.deepEqual([shot.clip.x, shot.clip.y, shot.clip.width, shot.clip.height], [0, 0, 970, 1940]);
   assert.ok(Math.abs(shot.clip.scale - 1 / 3) < 0.001, `one image pixel per CSS pixel (${shot.clip.scale})`);
   assert.equal(sw.cdp.at(-1).method, "Emulation.clearDeviceMetricsOverride");
+});
+
+const SET = "Emulation.setDeviceMetricsOverride";
+const CLEAR = "Emulation.clearDeviceMetricsOverride";
+const metrics = (sw) => sw.cdp.filter((c) => c.method === SET || c.method === CLEAR).map((c) => (c.method === SET ? plain(c.params) : "clear"));
+// Tab 1 is the user's own, adopted by "codex", at an explicit 800x600.
+async function sized(page = {}) {
+  const sw = await ready(page);
+  sw.windows = [];
+  sw.chrome.windows.update = async (id, change) => void sw.windows.push(change);
+  sw.chrome.debugger.detach = async () => void sw.order.push("detach");
+  const { result } = await sw.tool("set_viewport", { width: 800, height: 600 });
+  assert.equal(result.success, true, JSON.stringify(result));
+  return sw;
+}
+const S800 = { width: 800, height: 600, deviceScaleFactor: 0, mobile: false };
+
+for (const [name, end] of [
+  ["finish_session", (sw) => sw.tool("finish_session", {})],
+  ["unpin_tab", (sw) => sw.tool("unpin_tab", {})],
+  ["close_tab", (sw) => sw.tool("close_tab", { tabId: 1 })],
+  ["the idle sweep", (sw) => sw.run("AutoDOMTabGroup.sweepIdle(Date.now() + 1e9)")],
+  ["CLIENT_GONE", (sw) => sw.run('_onWsConn_CLIENT_GONE({ clientId: "codex" })')],
+  ["a lost bridge", (sw) => sw.run('AutoDOMTabGroup.releaseAll("bridge_disconnected")')],
+]) {
+  test(`${name} gives an adopted tab back at its real size, then lets go of the debugger`, async () => {
+    const sw = await sized();
+    await end(sw);
+    assert.deepEqual(metrics(sw), [S800, "clear"]);
+    assert.ok(sw.order.lastIndexOf("detach") > sw.order.indexOf(`cdp:${CLEAR}`), sw.order.join(","));
+    assert.equal(sw.run("_debuggerHolds.has(1)"), false);
+  });
+}
+
+test("with isolation off, set_viewport sizes the page, not the window, and ends with the session", async () => {
+  const sw = await sized({ local: { isolationEnabled: false } });
+  assert.deepEqual(sw.windows, []);
+  await sw.tool("finish_session", {});
+  assert.deepEqual(metrics(sw), [S800, "clear"]);
+});
+
+test("another session's end leaves this session's size alone", async () => {
+  const sw = await sized();
+  await sw.run('_onWsConn_CLIENT_GONE({ clientId: "cursor" })');
+  assert.deepEqual(metrics(sw), [S800]);
+});
+
+test("a one-shot debugger tool on a sized tab does not drop the size", async () => {
+  const sw = await sized();
+  await sw.tool("print_to_pdf", {});
+  await sw.run("detachDebuggerSafe(1, { force: true })");
+  assert.equal(sw.order.includes("detach"), false);
+  assert.deepEqual(metrics(sw), [S800]);
+});
+
+test("a detach during a full-page capture that hangs restores the tab first", async () => {
+  const sw = await ready({ cdp: { "Page.captureScreenshot": () => new Promise(() => {}) } });
+  sw.chrome.debugger.detach = async () => void sw.order.push("detach");
+  sw.run('ensureDebugger(1).then(() => { _tabSize.capture(1, { format: "jpeg", timeoutMs: 10, fullPage: { width: 970, height: 1940, scale: 1 } }).catch(() => {}); })');
+  await new Promise((r) => setTimeout(r, 30));
+  await sw.run("detachDebuggerSafe(1)");
+  assert.deepEqual(sw.order.filter((o) => /detach|Metrics/.test(o)), [`cdp:${CLEAR}`, "detach"]);
+});
+
+test("emulate keeps the screen's density unless told otherwise, and reset brings the real size back", async () => {
+  const sw = await ready({});
+  await sw.tool("emulate", { viewport: { width: 390, height: 844, isMobile: true } });
+  await sw.tool("emulate", { viewport: { width: 390, height: 844, deviceScaleFactor: 3 } });
+  await sw.tool("emulate", { reset: true });
+  assert.deepEqual(metrics(sw), [
+    { width: 390, height: 844, deviceScaleFactor: 0, mobile: true },
+    { width: 390, height: 844, deviceScaleFactor: 3, mobile: false },
+    "clear",
+  ]);
+});
+
+test("console capture and dialog watching end with the session too, so Chrome's bar leaves the user's tab", async () => {
+  const sw = await ready({});
+  sw.chrome.debugger.detach = async () => void sw.order.push("detach");
+  await sw.tool("get_console_logs", {});
+  assert.equal(sw.run("AutoDOMDebugCapture.isActive(1)"), true);
+  await sw.run("_armDialogWatch(1)");
+  assert.equal(sw.run("_dialogWatchTabs.has(1)"), true);
+  await sw.tool("finish_session", {});
+  assert.ok(sw.order.includes("detach"), sw.order.join(","));
+  assert.equal(sw.run("AutoDOMDebugCapture.isActive(1)"), false);
+  assert.equal(sw.run("_dialogWatchTabs.has(1)"), false, "the next session on this tab watches for dialogs again");
+});
+
+test("a HAR recording still running on the tab keeps its debugger", async () => {
+  const sw = await ready({});
+  sw.chrome.debugger.detach = async () => void sw.order.push("detach");
+  await sw.tool("get_console_logs", {});
+  assert.equal(sw.run("AutoDOMDebugCapture.isActive(1)"), true);
+  sw.run("_harTabs.set(1, {})");
+  await sw.tool("finish_session", {});
+  assert.equal(sw.order.includes("detach"), false);
 });

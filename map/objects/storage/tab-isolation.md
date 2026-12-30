@@ -32,10 +32,14 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
   chat-panel requests bypass isolation (`:730-732`).
 - Tools `pin_tab` (`server/index.js:11486`), `finish_session` (`:11538`).
 
+- `onGiveBack(fn)`: awaited with the tab id before an adopted tab returns to the user, on every path
+  (`finish_session`, `unpin_tab`, `close_tab`, idle, disconnect, client gone). The service worker's
+  `_giveTabBack` resets the tab's size there and takes the debugger off it.
+
 ## Connected to
 
 - **owns:** the AutoDOM tab group, owned/adopted tab sets per client.
-- **joins:** [tool-lanes](../bridge/tool-lanes.md) (exclusive gate only without isolation);
+- **joins:** [tab-size](../browser-runtime/tab-size.md) (`onGiveBack`); [tool-lanes](../bridge/tool-lanes.md) (exclusive gate only without isolation);
   [schedules](schedules.md) (runner tabs); [step-trail](step-trail.md) (`owned` capture);
   [active-browser](../bridge/active-browser.md): `onRelease(clientId, reason)` now drives the
   service worker's `SESSION_RELEASED` frame, which releases that client's binding in the bridge's

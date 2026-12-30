@@ -19,7 +19,7 @@ const SHOT = { format: "jpeg", quality: 40, timeoutMs: 1000 };
 const FULL = { ...SHOT, fullPage: { width: 1000, height: 3000, scale: 0.5 } };
 
 // Captures stay pending until the test ends them; everything else answers at once.
-function setup() {
+function setup(saved = {}, refuse = () => null) {
   const ctx = { setTimeout, clearTimeout, console };
   ctx.globalThis = ctx;
   vm.runInNewContext(src, ctx);
@@ -27,11 +27,17 @@ function setup() {
   const pending = [];
   const send = (tabId, method, params) => {
     sent.push([tabId, method, plain(params ?? null)]);
+    if (refuse(method)) return Promise.reject(new Error(refuse(method)));
     if (method !== CAPTURE) return Promise.resolve({});
     return new Promise((ok, fail) => pending.push({ ok: () => ok({ data: "IMG" }), fail: (m) => fail(new Error(m)) }));
   };
-  const size = ctx.AutoDOMTabSize.make({ send });
-  return { size, sent, pending, captures: () => sent.filter((s) => s[1] === CAPTURE), methods: () => sent.map((s) => s[1]) };
+  const holds = [];
+  const store = {
+    get: async (key) => (key in saved ? { [key]: plain(saved[key]) } : {}),
+    set: async (o) => void Object.assign(saved, plain(o)),
+  };
+  const size = ctx.AutoDOMTabSize.make({ send, store, hold: (id) => holds.push(["hold", id]), release: (id) => holds.push(["release", id]) });
+  return { size, sent, saved, holds, pending, captures: () => sent.filter((s) => s[1] === CAPTURE), methods: () => sent.map((s) => s[1]) };
 }
 const code = (c) => (err) => err.code === c;
 
@@ -146,4 +152,96 @@ test("settled() is true when the tab is idle, false when Chrome is still busy af
   const later = t.size.settled(1, 1000);
   t.pending[0].ok();
   assert.equal(await later, true);
+});
+
+const SET = "Emulation.setDeviceMetricsOverride";
+const S800 = { width: 800, height: 600 };
+const SENT_800 = { width: 800, height: 600, deviceScaleFactor: 0, mobile: false };
+
+test("an explicit size keeps the screen's own density and holds the debugger until it is reset", async () => {
+  const t = setup();
+  await t.size.setSize(1, "a", S800);
+  assert.deepEqual(t.sent, [[1, SET, SENT_800]]);
+  assert.deepEqual(t.holds, [["hold", 1]]);
+  await t.size.resetSize(1);
+  assert.equal(t.sent.at(-1)[1], CLEAR);
+  assert.deepEqual(t.holds, [["hold", 1], ["release", 1]]);
+});
+
+test("resetting a tab that was never sized sends nothing", async () => {
+  const t = setup();
+  await t.size.resetSize(1);
+  assert.deepEqual(t.sent, []);
+});
+
+test("a size Chrome refused is not remembered", async () => {
+  const t = setup({}, (method) => method === SET && "Width and height values must be positive");
+  await assert.rejects(t.size.setSize(1, "a", { width: -1, height: 600 }), /must be positive/);
+  assert.deepEqual(plain(await t.size.releaseClient("a")), []);
+  assert.deepEqual(t.holds, [["hold", 1], ["release", 1]]);
+});
+
+test("a full-page capture puts an explicit 800x600 back, not the real size", async () => {
+  const t = setup();
+  await t.size.setSize(1, "a", S800);
+  const shot = t.size.capture(1, FULL);
+  await tick();
+  t.pending[0].ok();
+  await shot;
+  assert.deepEqual(t.sent.at(-1), [1, SET, SENT_800]);
+});
+
+test("releaseClient resets that client's tabs only", async () => {
+  const t = setup();
+  await t.size.setSize(1, "a", S800);
+  await t.size.setSize(2, "b", S800);
+  assert.deepEqual(plain(await t.size.releaseClient("a")), [1]);
+  assert.deepEqual(t.sent.filter((s) => s[1] === CLEAR).map((s) => s[0]), [1]);
+  assert.deepEqual(plain(await t.size.releaseClient("b")), [2]);
+});
+
+test("after a worker restart, releaseClient still resets the recorded tab", async () => {
+  const before = setup();
+  await before.size.setSize(1, "a", S800);
+  const after = setup(before.saved);
+  assert.deepEqual(plain(await after.size.releaseClient("a")), [1]);
+  assert.deepEqual(after.methods(), [CLEAR]);
+  assert.deepEqual(plain(await setup(before.saved).size.releaseClient("a")), [], "and the record is gone");
+});
+
+test("a size asked for during a full-page capture is the one that stays", async () => {
+  const t = setup();
+  const shot = t.size.capture(1, FULL);
+  await tick();
+  const sized = t.size.setSize(1, "a", S800);
+  t.pending[0].ok();
+  await Promise.all([shot, sized]);
+  assert.deepEqual(t.sent.at(-1), [1, SET, SENT_800]);
+});
+
+test("a tab that lost its debugger has lost its size: nothing is left to reset", async () => {
+  const t = setup();
+  await t.size.setSize(1, "a", S800);
+  t.size.forget(1);
+  assert.deepEqual(plain(await t.size.releaseClient("a")), []);
+});
+
+test("beforeDetach waits for a running capture, and restores one that does not end", async () => {
+  const t = setup();
+  t.size.capture(1, FULL).catch(() => {});
+  await tick();
+  const ready = t.size.beforeDetach(1, 1000);
+  t.pending[0].ok();
+  await ready;
+  assert.deepEqual(t.methods(), [CAPTURE, CLEAR]);
+
+  const stuck = setup();
+  stuck.size.capture(1, FULL).catch(() => {});
+  await tick();
+  await stuck.size.beforeDetach(1, 20);
+  assert.deepEqual(stuck.methods(), [CAPTURE, CLEAR]);
+
+  const idle = setup();
+  await idle.size.beforeDetach(1, 20);
+  assert.deepEqual(idle.methods(), []);
 });

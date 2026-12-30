@@ -17,12 +17,23 @@
  *   - One capture per tab at a time. A timeout ends the caller's wait, never
  *     the tab's turn: the next capture starts when Chrome has ended the last.
  *
- * Loaded by the service worker via importScripts(); it has no chrome.* of its
- * own, `send(tabId, method, params)` is given to make().
+ * An explicit size (setSize) belongs to the session that asked for it. It is
+ * remembered across a worker restart, put back after a full-page picture, and
+ * must be reset before the debugger detaches: afterwards Chrome no longer
+ * takes the reset.
+ *
+ * Loaded by the service worker via importScripts(). It has no chrome.* of its
+ * own; make() is given
+ *   send(tabId, method, params)  one CDP command
+ *   store                        chrome.storage.session, or anything like it
+ *   hold(tabId), release(tabId)  keep the debugger attached while a size is set
  */
 (function () {
   const CAPTURE = "Page.captureScreenshot";
+  const SET = "Emulation.setDeviceMetricsOverride";
   const CLEAR = "Emulation.clearDeviceMetricsOverride";
+  const STORAGE_KEY = "autodom.tabSize";
+  const SETTLE_MS = 2000; // longest wait for a running capture before a size change or a detach
 
   function sizeError(code, message) {
     const err = new Error(message);
@@ -30,7 +41,7 @@
     return err;
   }
 
-  function make({ send, log = () => {} }) {
+  function make({ send, store = null, hold = () => {}, release = () => {}, log = () => {} }) {
     const lanes = new Map(); // tabId -> { tail, busy, gone, callers: Set<reject> }
 
     function laneFor(tabId) {
@@ -42,8 +53,59 @@
       return lane;
     }
 
+    const sizes = new Map(); // tabId -> { clientId, metrics }, the explicit sizes in force
+    const loaded = (async () => {
+      const saved = (await store?.get(STORAGE_KEY))?.[STORAGE_KEY];
+      for (const [tabId, size] of Array.isArray(saved) ? saved : []) if (!sizes.has(tabId)) sizes.set(tabId, size);
+    })().catch(() => {});
+    const save = () => Promise.resolve(store?.set({ [STORAGE_KEY]: [...sizes] })).catch(() => {});
+
+    // The size the tab should have: the explicit one, else its real one.
     async function restore(tabId) {
-      await send(tabId, CLEAR, {}).catch((err) => log(`[AutoDOM size] restore failed on tab ${tabId}: ${err?.message || err}`));
+      const size = sizes.get(tabId);
+      await send(tabId, size ? SET : CLEAR, size ? size.metrics : {}).catch((err) =>
+        log(`[AutoDOM size] restore failed on tab ${tabId}: ${err?.message || err}`),
+      );
+    }
+
+    /** Give the tab an explicit size for a session. Rejects with Chrome's error. */
+    async function setSize(tabId, clientId, { width, height, deviceScaleFactor = 0, mobile = false }) {
+      await loaded;
+      await settled(tabId, SETTLE_MS);
+      const metrics = { width, height, deviceScaleFactor, mobile };
+      hold(tabId);
+      try {
+        await send(tabId, SET, metrics);
+      } catch (err) {
+        if (!sizes.has(tabId)) release(tabId);
+        throw err;
+      }
+      sizes.set(tabId, { clientId, metrics });
+      await save();
+    }
+
+    /** Back to the real size. Does nothing on a tab without an explicit one. */
+    async function resetSize(tabId) {
+      await loaded;
+      if (!sizes.delete(tabId)) return false;
+      await settled(tabId, SETTLE_MS);
+      await restore(tabId);
+      release(tabId);
+      await save();
+      return true;
+    }
+
+    /** A session ended: reset every tab it sized. Resolves to their ids. */
+    async function releaseClient(clientId) {
+      await loaded;
+      const mine = [...sizes].filter(([, size]) => size.clientId === clientId).map(([tabId]) => tabId);
+      await Promise.all(mine.map(resetSize));
+      return mine;
+    }
+
+    /** Call before detaching the debugger: a full-page picture must not be cut off. */
+    async function beforeDetach(tabId, maxMs = SETTLE_MS) {
+      if (!(await settled(tabId, maxMs))) await restore(tabId);
     }
 
     /**
@@ -110,6 +172,7 @@
 
     /** The tab closed or its debugger detached: nothing will answer any more. */
     function forget(tabId) {
+      if (sizes.delete(tabId)) save(); // Chrome dropped the override with the debugger
       const lane = lanes.get(tabId);
       if (!lane) return;
       lanes.delete(tabId);
@@ -117,7 +180,7 @@
       for (const fail of [...lane.callers]) fail(sizeError("CAPTURE_DETACHED", "CAPTURE_DETACHED: the debugger left the tab during the capture"));
     }
 
-    return { capture, isBusy, settled, forget };
+    return { capture, isBusy, settled, setSize, resetSize, releaseClient, beforeDetach, forget };
   }
 
   globalThis.AutoDOMTabSize = { make };

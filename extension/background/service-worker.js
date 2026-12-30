@@ -2138,6 +2138,7 @@ async function _handleFinishSessionTool(clientId) {
   const pinnedTab = _clientPins.get(clientId)?.tabId;
   if (pinnedTab != null) await _clearNetworkRules(pinnedTab);
   _clientPins.delete(clientId);
+  await _releaseTabSizes(clientId).catch(_logPlaybackCleanupError);
   // Free a finished tab recording still held in memory; a running one is
   // left alone (the chat panel's record toggle may own it).
   if (_offscreenRecorderReady) _sendRawOffscreenRecorderMessage({ type: "AUTODOM_REC_RELEASE" });
@@ -13107,37 +13108,15 @@ async function toolExecuteAsyncScript(params, ctx) {
   );
 }
 
-// 35. Set viewport / window size
+// 35. Give the page a fixed size. Never by resizing the browser window: that
+// is the user's, and resizing a maximised one un-maximises it.
 async function toolSetViewport(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { width, height } = params;
-  if (_isolatedClientId(ctx)) {
-    // Resizing the browser window would resize the user's window. Emulate
-    // the viewport on the agent's tab instead.
-    try {
-      await ensureDebugger(tab.id);
-      await chrome.debugger.sendCommand(
-        { tabId: tab.id },
-        "Emulation.setDeviceMetricsOverride",
-        { width, height, deviceScaleFactor: 0, mobile: false },
-      );
-      return { success: true, width, height, method: "emulation" };
-    } catch (err) {
-      return { error: `Set viewport failed: ${err.message}` };
-    }
-  }
   try {
-    const win = await chrome.windows.get(tab.windowId);
-    await chrome.windows.update(tab.windowId, {
-      width:
-        width +
-        (win.width - (await executeInTab(tab.id, () => window.innerWidth, []))),
-      height:
-        height +
-        (win.height -
-          (await executeInTab(tab.id, () => window.innerHeight, []))),
-    });
-    return { success: true, width, height };
+    await ensureDebugger(tab.id);
+    await _tabSize.setSize(tab.id, ctx?.clientId ?? null, { width, height });
+    return { success: true, width, height, method: "emulation" };
   } catch (err) {
     return { error: `Set viewport failed: ${err.message}` };
   }
@@ -16142,9 +16121,35 @@ if (chrome.debugger?.onDetach) {
 // See tab-size.js: the only way to capture a tab over CDP or to size it.
 const _tabSize = globalThis.AutoDOMTabSize?.make({
   send: (tabId, method, params) => chrome.debugger.sendCommand({ tabId }, method, params),
+  store: chrome.storage?.session,
+  hold: (tabId) => _holdDebugger(tabId, "size"),
+  release: (tabId) => _releaseDebugger(tabId, "size"),
   log: _debugWarn,
 });
 chrome.tabs.onRemoved.addListener((tabId) => _tabSize?.forget(tabId));
+
+// A session ended: the tabs it sized get their real size back. Adopted tabs
+// went through _giveTabBack already; this also covers isolation turned off.
+async function _releaseTabSizes(clientId) {
+  for (const tabId of (await _tabSize?.releaseClient(clientId)) || []) await detachDebuggerSafe(tabId);
+}
+globalThis.AutoDOMTabGroup?.onRelease?.(_releaseTabSizes);
+
+// The user's own tab goes back as it was: real size, and no debugger left on
+// it, whose bar would keep taking height from every tab in the window.
+async function _giveTabBack(tabId) {
+  await _tabSize?.resetSize(tabId);
+  _debuggerHolds.delete(tabId);
+  // Chrome sends no onDetach for a detach of our own: forget by hand.
+  _forgetDialogTab(tabId);
+  _networkRules.delete(tabId);
+  // A HAR recording outlives the session until someone stops it.
+  if (!_harTabs.has(tabId)) await globalThis.AutoDOMDebugCapture?.stop(tabId);
+  // A restarted worker does not know of an attachment it inherited.
+  if (_debuggerAttached.has(tabId)) await detachDebuggerSafe(tabId);
+  else await chrome.debugger?.detach?.({ tabId }).catch(() => {});
+}
+globalThis.AutoDOMTabGroup?.onGiveBack?.(_giveTabBack);
 
 // Detach the debugger from a tab if we are the ones holding it. Best
 // effort — never throws. Called after one-shot CDP operations
@@ -16157,7 +16162,10 @@ async function detachDebuggerSafe(tabId, { force = false } = {}) {
   // Console/network capture holds the session open between tool calls;
   // one-shot CDP users must not tear it down underneath it.
   if (!force && globalThis.AutoDOMDebugCapture?.isActive(tabId)) return;
-  if (!force && _debuggerHolds.get(tabId)?.size) return;
+  const held = () => (force ? _debuggerHolds.get(tabId)?.has("size") : _debuggerHolds.get(tabId)?.size);
+  if (held()) return;
+  await _tabSize?.beforeDetach(tabId);
+  if (held()) return; // taken again while a capture ended
   try {
     await chrome.debugger.detach({ tabId });
   } catch (_) {
@@ -16429,7 +16437,7 @@ async function toolEmulate(params, ctx) {
   const send = (method, p) => chrome.debugger.sendCommand({ tabId }, method, p || {});
   if (reset) {
     await send("Emulation.setUserAgentOverride", { userAgent: "" }).catch(() => {});
-    await send("Emulation.clearDeviceMetricsOverride").catch(() => {});
+    await _tabSize.resetSize(tabId);
     await send("Emulation.setEmulatedMedia", { features: [] }).catch(() => {});
     await send("Network.emulateNetworkConditions", NO_THROTTLE).catch(() => {});
     await send("Emulation.setCPUThrottlingRate", { rate: 1 }).catch(() => {});
@@ -16446,10 +16454,10 @@ async function toolEmulate(params, ctx) {
     applied.push("userAgent");
   }
   if (viewport) {
-    await send("Emulation.setDeviceMetricsOverride", {
+    await _tabSize.setSize(tabId, ctx?.clientId ?? null, {
       width: viewport.width,
       height: viewport.height,
-      deviceScaleFactor: viewport.deviceScaleFactor || 1,
+      deviceScaleFactor: viewport.deviceScaleFactor || 0,
       mobile: viewport.isMobile || false,
     });
     applied.push("viewport");
@@ -16486,7 +16494,8 @@ async function toolEmulate(params, ctx) {
     applied.push(enabled ? "touch" : "touch off");
   }
   // Overrides end when the debugger detaches; keep it until reset.
-  if (applied.length) _holdDebugger(tabId, "emulation");
+  // (A viewport has a hold of its own, see tab-size.js.)
+  if (applied.some((a) => a !== "viewport")) _holdDebugger(tabId, "emulation");
   return { success: true, applied, note: "Applied until emulate {reset:true}, the tab closes, or the debugger is detached." };
 }
 
