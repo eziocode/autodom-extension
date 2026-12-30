@@ -154,7 +154,7 @@ async function startOrphanable(c) {
 }
 
 function linkBrowser(c, token, seen) {
-  const ws = new WebSocket(`ws://127.0.0.1:${c.port}/?token=${encodeURIComponent(token)}`);
+  const ws = new WebSocket(`ws://127.0.0.1:${c.port}`, { headers: { Authorization: `Bearer ${token}` } });
   ws.on("message", (data) => {
     const parsed = JSON.parse(data.toString());
     for (const m of Array.isArray(parsed) ? parsed : [parsed]) {

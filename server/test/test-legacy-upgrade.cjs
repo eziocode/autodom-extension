@@ -29,7 +29,7 @@ const DISK_VERSION = JSON.parse(fs.readFileSync(path.join(REAL, "package.json"),
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "autodom-legacy-"));
 const DIR = path.join(ROOT, "autodom", "server");
 fs.mkdirSync(DIR, { recursive: true });
-for (const f of ["index.js", "self-restart.js", "update-utils.js", "bridge-reaper.js", "broker-spawn.js", "native-host.js", "bridge-client.js", "http-guard.js", "redact.js", "domain-policy.js", "tool-tiers.js", "approvals.js", "file-access.js", "automation-store.js", "har-export.js", "viewer-app.js", "timing-stats.js", "browser-registry.js", "step-trail.js", "tool-args.js", "client-profile.js", "guide.js", "site-memory.js", "provider-tuning.js", "cli-resolver.js", "cli-detector.js", "app-home.js", "browser-name.js", "package.json"]) {
+for (const f of ["index.js", "self-restart.js", "update-utils.js", "bridge-reaper.js", "broker-spawn.js", "native-host.js", "bridge-client.js", "link-auth.js", "http-guard.js", "redact.js", "domain-policy.js", "tool-tiers.js", "approvals.js", "file-access.js", "automation-store.js", "har-export.js", "viewer-app.js", "timing-stats.js", "browser-registry.js", "step-trail.js", "tool-args.js", "client-profile.js", "guide.js", "site-memory.js", "provider-tuning.js", "cli-resolver.js", "cli-detector.js", "app-home.js", "browser-name.js", "package.json"]) {
   fs.copyFileSync(path.join(REAL, f), path.join(DIR, f));
 }
 fs.cpSync(path.join(REAL, "atk"), path.join(DIR, "atk"), { recursive: true });
@@ -64,7 +64,7 @@ function nativeHost(...args) {
 }
 function status(token) {
   return new Promise((resolve) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(token)}`);
+    const ws = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${token}` } });
     const t = setTimeout(() => { ws.terminate(); resolve(null); }, 3000);
     ws.on("open", () => ws.send(JSON.stringify({ type: "BRIDGE_STATUS", id: "t" })));
     ws.on("message", (m) => {

@@ -15,6 +15,9 @@
  *
  * Requests:  { cmd: "version" | "browser" | "status" | "flush" | "restart", port?, upgrade? }
  *            browser: the name of the browser that launched the helper, or null.
+ *            link-token (+ port, challenge, mine): the proofs for a link between the extension that
+ *            started the helper and the server on that port (link-auth.js): `proof` answers the
+ *            server's challenge, `expect` is what the server has to answer to `mine`.
  *            upgrade:true also restarts bridges that run older code than the
  *            installed server and cannot restart themselves (pre-5.4.0).
  *
@@ -29,7 +32,6 @@ import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { promisify } from "util";
-import { WebSocket } from "ws";
 import {
   DEFAULT_PORT,
   decideLegacyRestart,
@@ -38,10 +40,12 @@ import {
   portFromCommand,
 } from "./bridge-reaper.js";
 import { appDir, ownedInstall, readInstallRecord } from "./app-home.js";
+import { linkProof, readBridgeSecret } from "./link-auth.js";
 import { detectBrowserName } from "./browser-name.js";
 import {
   bridgeLockPath as lockPath,
   readBridgeLock as readLock,
+  openBridge,
   queryBridgeStatus,
 } from "./bridge-client.js";
 
@@ -327,9 +331,7 @@ async function upgradeLegacy(port) {
 // Fire-and-forget RESTART_STALE to a primary that supports it.
 function sendRestartStale(port, token) {
   try {
-    const ws = new WebSocket(
-      `ws://127.0.0.1:${port}/?token=${encodeURIComponent(token)}`,
-    );
+    const ws = openBridge(port, token);
     const done = () => {
       try {
         ws.terminate();
@@ -483,7 +485,19 @@ function installInfo() {
   return { install: { kind, root }, launcherVersion };
 }
 
-async function handle(req) {
+// Challenges and proofs go into no log and no error text.
+async function linkProofs(port, { challenge, mine }, origin) {
+  if (!origin) return { ok: false, error: "link-token is only for AutoDOM's extension" };
+  const secret = await readBridgeSecret(port);
+  if (!secret) return { ok: false, error: `No AutoDOM server of this user on port ${port}` };
+  const proof = linkProof(secret.token, "browser", { port, origin, challenge });
+  const expect = linkProof(secret.token, "server", { port, origin, challenge: mine });
+  if (!proof || !expect) return { ok: false, error: "link-token needs both challenges" };
+  return { ok: true, proof, expect };
+}
+
+// origin: the extension that started the helper, as the browser names it; null on the command line.
+async function handle(req, origin = null) {
   const cmd = req?.cmd;
   const port = Number.parseInt(req?.port, 10) || undefined;
   try {
@@ -498,6 +512,8 @@ async function handle(req) {
           version: VERSION,
           browser: await detectBrowserName({ listProcesses: listProcessesPosix }),
         };
+      case "link-token":
+        return { version: VERSION, ...(await linkProofs(port || DEFAULT_PORT, req, origin)) };
       case "status":
         return { ok: true, version: VERSION, ...(await status()) };
       case "flush":
@@ -533,7 +549,7 @@ function writeMessage(obj) {
   });
 }
 
-function serveNativeMessaging() {
+function serveNativeMessaging(origin) {
   let buf = Buffer.alloc(0);
   let pending = 0;
   let ended = false;
@@ -552,8 +568,8 @@ function serveNativeMessaging() {
         req = JSON.parse(body);
       } catch {}
       pending++;
-      log(`request ${body.slice(0, 200)}`);
-      handle(req)
+      log(`request ${body.slice(0, 200).replace(/[0-9a-f]{32,}/gi, "…")}`);
+      handle(req, origin)
         .then((res) => writeMessage({ ...res, requestId: req?.requestId }))
         .finally(() => {
           pending--;
@@ -576,5 +592,7 @@ if (argv[0] === "--cli") {
     process.exit(res.ok ? 0 : 1);
   });
 } else {
-  serveNativeMessaging();
+  // The browser puts the extension's origin first; on Windows more arguments follow.
+  const caller = argv.find((a) => /^chrome-extension:\/\/[a-p]{32}\/?$/.test(a));
+  serveNativeMessaging(caller ? caller.replace(/\/$/, "") : null);
 }

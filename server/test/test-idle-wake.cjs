@@ -91,7 +91,7 @@ const answer = (id) => out.split("\n").find((line) => line.includes(`"id":${id}`
 
 const seen = [];
 function linkBrowser(token) {
-  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(token)}`);
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${token}` } });
   ws.on("message", (data) => {
     for (const m of [JSON.parse(data.toString())].flat()) {
       seen.push(m.type);

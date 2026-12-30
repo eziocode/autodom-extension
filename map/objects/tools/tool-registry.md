@@ -25,26 +25,26 @@ lean by default and planned per client when the whole list is asked for.
 
 ## Shape
 
-- `toolDefinitions` + shim `server.addTool`: `server/index.js:8772-8783`; 135 `server.addTool(`
+- `toolDefinitions` + shim `server.addTool`: `server/index.js:8889-8900`; 135 `server.addTool(`
   sites.
 - `createAutoDomMcpServer`: per tool `registerTool` with lenient input schema; handler runs in
   `mcpRequestContext`, resumes approvals, calls `execute`, then `finalizeResult` (ATK) and
-  `normalizeMcpToolResult`: `server/index.js:9053-9104`.
-- `tools/list` overridden to `toolListFor(clientInfo)` after registration: `:9150-9152`.
-- Listing: `listingFor` / `toolListFor` (`:8990-9024`); `_listedToolDefinitions` hides Playwright
-  aliases unless `AUTODOM_PLAYWRIGHT_COMPAT=1` and applies `AUTODOM_CODE_MODE` (`:8936-8944`).
+  `normalizeMcpToolResult`: `server/index.js:9170-9221`.
+- `tools/list` overridden to `toolListFor(clientInfo)` after registration: `:9267-9269`.
+- Listing: `listingFor` / `toolListFor` (`:9107-9141`); `_listedToolDefinitions` hides Playwright
+  aliases unless `AUTODOM_PLAYWRIGHT_COMPAT=1` and applies `AUTODOM_CODE_MODE` (`:9053-9061`).
 - Listing plan: `server/client-profile.js` — `CORE_ORDER` (`:37`), `LEAN_BUDGET` (`:101`),
   `resolveBudget` (`:159`), `CLIENT_PROFILES` (`:120`), `detectClient` (`:145`), `planListing`
   (`:182`). Default is the lean list: the first `LEAN_BUDGET` (22) names of `CORE_ORDER`, for
   every client. `AUTODOM_TOOLS=full` lists everything, cut per client as before. Env, in order of
   precedence: `AUTODOM_LISTING_BUDGET`, `AUTODOM_CLIENT_PROFILE=off`, `AUTODOM_TOOLS`,
   the client's own budget; `AUTODOM_CLIENT` names the client.
-- `use_tool` (`server/index.js:10554`): lists, describes and calls any tool the list leaves out,
+- `use_tool` (`server/index.js:10671`): lists, describes and calls any tool the list leaves out,
   through that tool's own `execute` in the same request context, so holds and audit name the
   inner tool. `normalizeMcpToolResult` sets `isError` on a failed result.
-- Server instructions text sent at `initialize`: `_serverInstructions`, `server/index.js:8946`.
+- Server instructions text sent at `initialize`: `_serverInstructions`, `server/index.js:9063`.
 - Agent guide: topics in `server/guide.js`, served as resources `autodom://guide[/<topic>]`
-  (`server/index.js:9107`), the `autodom_task` prompt (`:9116`) and `code_api {guide}` (`:10508`).
+  (`server/index.js:9224`), the `autodom_task` prompt (`:9233`) and `code_api {guide}` (`:10625`).
   `skills/autodom/SKILL.md` is generated from it by `scripts/build-skill.mjs`;
   `tests/guide.test.mjs` fails when the file is stale or a topic names a tool that does not exist.
 
@@ -66,8 +66,8 @@ lean by default and planned per client when the whole list is asked for.
   2. `TOOLS` in `server/tool-tiers.js` → defaults to `write`; `tests/tool-tiers.test.mjs` fails.
   3. The same line in `TOOLS` of `extension/background/action-gate.js` → defaults to `mutating`,
      so users get asked before a read; the same test fails.
-  4. `TOOL_HANDLERS` entry if it calls the extension (`extension/background/service-worker.js:7004`)
-     → every call returns `Unknown tool: <name>` (`extension/background/service-worker.js:7602`).
+  4. `TOOL_HANDLERS` entry if it calls the extension (`extension/background/service-worker.js:7083`)
+     → every call returns `Unknown tool: <name>` (`extension/background/service-worker.js:7681`).
   5. `CORE_ORDER` (`server/client-profile.js:37`), optional → listed last under
      `AUTODOM_TOOLS=full` and cut from capped clients' lists (Cursor ~40). A tool is in the
      default (lean) list only if it sits in the first `LEAN_BUDGET` names; everything else is
@@ -93,4 +93,4 @@ lean by default and planned per client when the whole list is asked for.
 
 ## See
 
-- Source: `server/index.js:9053`
+- Source: `server/index.js:9170`

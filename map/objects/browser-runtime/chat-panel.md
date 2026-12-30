@@ -31,7 +31,7 @@ The panel is also where ActionGate prompts appear and where the user changes app
 - Talks to SW; SW routes to the chat agent ([agent-tools](agent-tools.md)) or to the IDE agent
   over the bridge (`get_pending_chat_requests` / `respond_to_chat`).
 - Chat-panel requests act on the user's tab (bypass isolation) under client id
-  `<MY_CLIENT_ID>:chat`: `server/index.js:764-771`.
+  `<MY_CLIENT_ID>:chat`: `server/index.js:852-859`.
 
 ## Connected to
 

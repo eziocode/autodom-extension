@@ -59,7 +59,8 @@ import { z } from "zod";
 import { fileURLToPath } from "url";
 import { execFile, spawn, spawnSync } from "child_process";
 import { promises as fs, readFileSync, rmSync, createWriteStream, mkdtempSync, mkdirSync, writeFileSync } from "fs";
-import { createHttpGuard, readJsonBody, sendJson } from "./http-guard.js";
+import { createHttpGuard, isLoopbackHost, readJsonBody, sendJson } from "./http-guard.js";
+import { TOKEN_LIFE_MS, createToken, linkFilePath, linkProof, newChallenge, readBridgeSecret, readOwnFile, removeLinkFile, writeLinkFile, writeOwnFile } from "./link-auth.js";
 import { redactParams, redactToolCall } from "./redact.js";
 import { checkCall as checkDomainLimits, limitTarget, limitsActive, limitsCover, limitsFromText, normalizeLimits } from "./domain-policy.js";
 import { TOOL_TIERS, getToolTier } from "./tool-tiers.js";
@@ -628,14 +629,16 @@ if (_badDomains.length) {
 }
 
 // ─── WebSocket Auth ──────────────────────────────────────────
-// Two layers of defence:
-//   1. Origin allowlist — the packaged Chrome extension has a stable ID from
-//      manifest.json "key"; dev/Firefox IDs must be explicitly configured.
-//   2. Bearer token — for non-browser local clients (proxy mode, CLI, tests).
-//      The token is written to the mode-0600 lockfile so only the current
-//      user can read it. Clients send it via `?token=` query string.
-const AUTH_TOKEN =
-  process.env.AUTODOM_TOKEN || randomBytes(32).toString("hex");
+// Two ways in, both for programs of this user only (link-auth.js):
+//   1. A browser: an allowed extension origin, then a proof. Any program can claim an
+//      origin, so the server sends a one-time challenge, and only our extension gets
+//      its native helper to answer it. The server proves itself in the same step.
+//   2. A program (worker, helper, setup): the token in the Authorization header.
+const linkToken = createToken({ fixed: process.env.AUTODOM_TOKEN || "" });
+// It ends after a while: a new one is made and written, and open links stay.
+setInterval(() => {
+  if (bridgeRole === BRIDGE_ROLE.PRIMARY && !shutdownStarted && linkToken.rotate()) void publishToken();
+}, Number(process.env.AUTODOM_LINK_TOKEN_MS) || TOKEN_LIFE_MS).unref();
 // An in-place restart (see restartInPlace) hands this id to its successor so
 // the extension keeps the same pins and AutoDOM tab group across the swap.
 const MY_CLIENT_ID = /^mcp_[a-f0-9]{16}$/.test(process.env.AUTODOM_CLIENT_ID || "")
@@ -710,16 +713,101 @@ function readWsJsonPayload(data) {
   return wsDataToString(data);
 }
 
+// The token in `Authorization: Bearer <t>`. One in the URL is not read: URLs end up in logs.
 function tokenFromRequest(req) {
-  // Accept token via `?token=` query string or `Authorization: Bearer <t>`.
-  try {
-    const url = new URL(req.url, "http://localhost");
-    const q = url.searchParams.get("token");
-    if (q) return q;
-  } catch (_) {}
-  const auth = req.headers["authorization"];
-  if (auth && auth.startsWith("Bearer ")) return auth.slice(7);
-  return null;
+  return /^Bearer (\S+)$/.exec(req.headers.authorization || "")?.[1] ?? null;
+}
+
+// Browsers that have not proven themselves yet: few, for a short time, with one small message.
+const PENDING_LINK_MAX = 8;
+const PENDING_LINK_TIMEOUT_MS = Number(process.env.AUTODOM_LINK_PROOF_MS) || 10_000;
+const PENDING_LINK_MAX_BYTES = 1024; // the answer is about 200
+const _pendingLinks = new Set();
+// Browsers with an extension from before the proof that were told to reload.
+const _reloadAsked = new Set();
+
+function _logRejectedLink(origin, why) {
+  process.stderr.write(`[AutoDOM] Rejected WS connection (origin=${origin || "(none)"}, ${why})\n`);
+}
+
+// Sends the challenge, and calls accept() once the socket's first message is the right
+// proof. Anything else, or nothing in time, closes the socket. Challenge, proof and
+// token stay out of every log, parse errors included.
+function challengeBrowser(socket, req, accept) {
+  const origin = normalizeExtensionOrigin(req.headers.origin);
+  const challenge = newChallenge();
+  let waiting = true;
+  const refuse = (why) => {
+    if (!waiting) return;
+    waiting = false;
+    clearTimeout(timer);
+    _logRejectedLink(origin, `proof=${why}`);
+    socket.close(1008, "Unauthorized");
+    // Do not wait long for the other side to close too.
+    setTimeout(() => socket.terminate(), 250).unref();
+  };
+  const onMessage = (data) => {
+    if (!waiting) return;
+    let message = null;
+    try {
+      if (getWsDataSize(data) <= PENDING_LINK_MAX_BYTES) message = JSON.parse(wsDataToString(data));
+    } catch (_) {}
+    if (message?.type === "KEEPALIVE") {
+      _askOldExtensionToReload(socket, message);
+      return refuse("missing, the extension is older than the server");
+    }
+    const facts = { port: WS_PORT, origin };
+    if (message?.type !== "LINK_PROOF" || !linkToken.proves("browser", { ...facts, challenge }, message.proof)) {
+      return refuse(message?.proof ? "invalid" : "missing");
+    }
+    const proof = linkProof(linkToken.current(), "server", { ...facts, challenge: message.challenge });
+    if (!proof) return refuse("without a challenge for the server");
+    waiting = false;
+    clearTimeout(timer);
+    socket.off("message", onMessage);
+    req.socket.off("data", onData);
+    _pendingLinks.delete(socket);
+    accept();
+    socket.send(JSON.stringify({ type: "LINK_OK", proof }));
+  };
+  // Counts raw bytes, so a large message is dropped before it is buffered.
+  let bytes = 0;
+  const onData = (chunk) => {
+    bytes += chunk.length;
+    if (bytes <= PENDING_LINK_MAX_BYTES) return;
+    refuse("too large");
+    socket.terminate();
+  };
+  const timer = setTimeout(() => refuse("missing"), PENDING_LINK_TIMEOUT_MS);
+  timer.unref();
+  _pendingLinks.add(socket);
+  socket.on("error", () => {});
+  socket.on("close", () => {
+    clearTimeout(timer);
+    _pendingLinks.delete(socket);
+  });
+  socket.on("message", onMessage);
+  req.socket.on("data", onData);
+  // Only once the helper can find the token this server goes by.
+  void _tokenPublished.then(() => {
+    if (waiting && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "LINK_CHALLENGE", challenge }));
+  });
+}
+
+// An extension from before the proof cannot link. The files beside this server are often
+// new already and only not loaded, so it is told once to reload. If that changed nothing, it hears
+// what makes it stop for five minutes and show its user that an update is needed.
+function _askOldExtensionToReload(socket, message) {
+  const id = String(message.instanceId || "legacy").slice(0, 80);
+  const first = !_reloadAsked.has(id);
+  if (_reloadAsked.size < 100) _reloadAsked.add(id);
+  socket.send(
+    JSON.stringify(
+      first
+        ? { type: "SELF_UPDATE_RESULT", ok: true, version: SERVER_VERSION, method: "reload", extensionUpdated: true, alreadyCurrent: false }
+        : { type: "PORT_BUSY_OTHER_BROWSER", port: WS_PORT },
+    ),
+  );
 }
 
 function safeTokenEqual(a, b) {
@@ -1482,7 +1570,7 @@ setInterval(async () => {
   if (++_lockReassertTick % 6 !== 0 && isIdleProfile()) return;
   try {
     const lock = await readLockFile();
-    if (lock?.pid === process.pid && lock?.token === AUTH_TOKEN) return;
+    if (lock?.pid === process.pid && lock?.token === linkToken.current()) return;
     await writeLockFile();
     process.stderr.write(
       `[AutoDOM] Lock file ${lock ? "owned by PID " + lock.pid : "missing"} — re-asserted for primary PID ${process.pid}\n`,
@@ -1622,25 +1710,28 @@ function delay(ms) {
 }
 
 async function readLockFile() {
-  try {
-    const raw = await fs.readFile(lockFilePath, "utf8");
-    return JSON.parse(raw);
-  } catch (err) {
-    if (err.code === "ENOENT") {
-      return null;
-    }
-    throw err;
-  }
+  // null also for a file that another user left in the shared temp folder.
+  const raw = readOwnFile(lockFilePath);
+  return raw === null ? null : JSON.parse(raw);
 }
 
+// Writes the token to where AutoDOM's other parts read it. Never rejects.
+let _tokenPublished = Promise.resolve();
+function publishToken() {
+  _tokenPublished = writeLockFile().catch((err) => {
+    process.stderr.write(`[AutoDOM] Failed to persist lock file: ${err.message}\n`);
+  });
+  return _tokenPublished;
+}
+
+// Both files the token is read from (link-auth.js).
 async function writeLockFile() {
-  // Write a temp file and rename it over the lock so readers (workers, the
-  // native host, readLockFile) never see a half-written file — a plain
-  // writeFile truncates first, and a reader landing in that window got
-  // "Unexpected end of JSON input".
-  const tmpPath = `${lockFilePath}.${process.pid}.tmp`;
-  await fs.writeFile(
-    tmpPath,
+  const token = linkToken.current();
+  await writeLinkFile(WS_PORT, { pid: process.pid, token }).catch((err) => {
+    process.stderr.write(`[AutoDOM] Could not write ${linkFilePath(WS_PORT)}: ${err.message}\n`);
+  });
+  await writeOwnFile(
+    lockFilePath,
     JSON.stringify(
       {
         pid: process.pid,
@@ -1649,26 +1740,16 @@ async function writeLockFile() {
         ...(MCP_HTTP_PORT > 0 ? { mcpHttpPort: MCP_HTTP_PORT } : {}),
         serverPath,
         startedAt: new Date().toISOString(),
-        token: AUTH_TOKEN,
+        token,
       },
       null,
       2,
     ),
-    { mode: 0o600 },
   );
-  try {
-    await fs.rename(tmpPath, lockFilePath);
-  } catch (err) {
-    await fs.rm(tmpPath, { force: true }).catch(() => {});
-    throw err;
-  }
-  // Defensive: ensure perms are 0600 even if the file already existed.
-  try {
-    await fs.chmod(lockFilePath, 0o600);
-  } catch (_) {}
 }
 
 async function removeLockFileIfOwned() {
+  removeLinkFile(WS_PORT, process.pid);
   const lock = await readLockFile();
   if (lock?.pid === process.pid && lock?.serverPath === serverPath) {
     await fs.rm(lockFilePath, { force: true });
@@ -1677,6 +1758,7 @@ async function removeLockFileIfOwned() {
 
 function removeLockFileIfOwnedSync() {
   try {
+    removeLinkFile(WS_PORT, process.pid);
     const raw = readFileSync(lockFilePath, "utf8");
     const lock = JSON.parse(raw);
     if (lock?.pid === process.pid && lock?.serverPath === serverPath) {
@@ -2577,20 +2659,24 @@ function bindWebSocketServer() {
       maxPayload: WS_MAX_MESSAGE_BYTES,
       verifyClient: (info, cb) => {
         const origin = info.origin || info.req.headers.origin || "";
+        // A domain name that somebody pointed at this machine gets nothing.
+        if (!isLoopbackHost(info.req.headers.host)) {
+          _logRejectedLink(origin, "host is not this machine");
+          return cb(false, 403, "Forbidden");
+        }
         // Which gate let the socket in becomes socket._authBy (see the
         // connection handler); BRIDGE_RETIRE needs "token".
-        if (isAllowedOrigin(origin)) {
-          info.req._autodomAuthBy = "origin";
-          return cb(true);
-        }
         const token = tokenFromRequest(info.req);
-        if (token && safeTokenEqual(token, AUTH_TOKEN)) {
+        if (linkToken.matches(token)) {
           info.req._autodomAuthBy = "token";
           return cb(true);
         }
-        process.stderr.write(
-          `[AutoDOM] Rejected WS connection (origin=${origin || "(none)"}, token=${token ? "invalid" : "missing"})\n`,
-        );
+        const known = isAllowedOrigin(origin);
+        if (known && _pendingLinks.size < PENDING_LINK_MAX) {
+          info.req._autodomAuthBy = "pending";
+          return cb(true);
+        }
+        _logRejectedLink(origin, known ? "too many waiting for a proof" : `token=${token ? "invalid" : "missing"}`);
         cb(false, 401, "Unauthorized");
       },
     });
@@ -2640,11 +2726,7 @@ async function tryBecomePrimary() {
       }
       webSocketServer = wss;
       setBridgeRole(BRIDGE_ROLE.PRIMARY);
-      writeLockFile().catch((err) => {
-        process.stderr.write(
-          `[AutoDOM] Failed to persist lock file: ${err.message}\n`,
-        );
-      });
+      void publishToken();
       const inactivityMins =
         INACTIVITY_TIMEOUT_MS > 0
           ? `${INACTIVITY_TIMEOUT_MS / 60000} min`
@@ -2949,10 +3031,9 @@ async function bootstrapBridge() {
 async function readProxyAuthToken() {
   const deadline = Date.now() + PROXY_LOCK_WAIT_MS;
   while (Date.now() <= deadline) {
+    const secret = await readBridgeSecret(WS_PORT);
+    if (secret) return secret.token;
     const lock = await readLockFile().catch(() => null);
-    if (lock?.port === WS_PORT && lock?.token) {
-      return lock.token;
-    }
     if (lock?.pid && !(await isProcessRunning(lock.pid))) {
       await fs.rm(lockFilePath, { force: true }).catch(() => {});
       break;
@@ -2963,7 +3044,7 @@ async function readProxyAuthToken() {
 
   // If the user intentionally configured a shared token, it is valid for all
   // concurrent server instances even before the lockfile exists.
-  return process.env.AUTODOM_TOKEN ? AUTH_TOKEN : null;
+  return linkToken.fixed ? linkToken.current() : null;
 }
 
 function rejectPendingProxyCalls(error) {
@@ -3006,8 +3087,8 @@ async function ensureProxyClientConnected() {
       let opened = false;
       let timer = null;
       const ws = new WebSocket(
-        `ws://127.0.0.1:${WS_PORT}/?token=${encodeURIComponent(token)}`,
-        { maxPayload: WS_MAX_MESSAGE_BYTES },
+        `ws://127.0.0.1:${WS_PORT}`,
+        { maxPayload: WS_MAX_MESSAGE_BYTES, headers: { Authorization: `Bearer ${token}` } },
       );
       proxyClient = ws;
 
@@ -3165,9 +3246,9 @@ async function ensureBridgeReadyForDiagnostics() {
 }
 
 function setupWssConnection(wss) {
-  wss.on("connection", (socket, req) => {
-    // "origin" (extension) or "token" (lockfile holder), set by verifyClient.
-    socket._authBy = req?._autodomAuthBy === "token" ? "token" : "origin";
+  // authBy: "origin" (a browser that has proven itself) or "token" (a program).
+  const serve = (socket, authBy) => {
+    socket._authBy = authBy;
     // Use WebSocket-level pings for faster keepalive detection.
     // Binary pings are ~50 bytes vs ~80+ bytes for JSON keepalive messages,
     // and they're handled at the protocol level without parsing overhead.
@@ -3275,6 +3356,11 @@ function setupWssConnection(wss) {
         process.stderr.write(`[AutoDOM] Parse error: ${err.message}\n`);
       }
     });
+  };
+  wss.on("connection", (socket, req) => {
+    // Set by verifyClient.
+    if (req._autodomAuthBy === "pending") challengeBrowser(socket, req, () => serve(socket, "origin"));
+    else serve(socket, "token");
   });
 }
 
@@ -5229,6 +5315,36 @@ function _handleBridgeRetire(socket, message) {
   );
 }
 
+// ── BRIDGE_REVOKE ────────────────────────────────────────────
+// `autodom revoke`: a new token now, the old one dead at once, and every link closed. AutoDOM's
+// own parts read the new one and link again by themselves. Only a program that holds the
+// token may ask, not a browser.
+async function _handleBridgeRevoke(socket, message) {
+  const reply = (frame) => socket.send(JSON.stringify({ type: "BRIDGE_REVOKE_RESULT", id: message.id, ...frame }), () => {});
+  if (socket._authBy !== "token" || isExtensionSocket(socket)) {
+    return reply({ ok: false, error: "BRIDGE_REVOKE needs the lockfile token" });
+  }
+  if (!linkToken.rotate({ grace: false })) {
+    return reply({ ok: false, error: "its token is set with AUTODOM_TOKEN: change it there and restart the server" });
+  }
+  const counts = { browsers: extensionSockets.size, programs: proxyPeers.size };
+  await publishToken();
+  // Nobody is left to answer these.
+  for (const [id, pending] of [...pendingCalls]) {
+    clearTimeout(pending.timer);
+    pendingCalls.delete(id);
+    pending.resolve({ error: "The link was revoked (autodom revoke) while this call was running. Try again." });
+  }
+  for (const other of webSocketServer?.clients ?? []) {
+    if (other === socket) continue;
+    other._autodomCloseReason = "revoked";
+    other.close(1008, "revoked");
+    setTimeout(() => other.terminate(), 250).unref();
+  }
+  process.stderr.write(`[AutoDOM] Links revoked: ${counts.browsers} browser(s), ${counts.programs} program(s)\n`);
+  reply({ ok: true, ...counts });
+}
+
 // ── RESTART_STALE ────────────────────────────────────────────
 // The extension's "Fix" (and the post-update flow) asks the primary to move
 // every stale bridge onto the version on disk. Proxies are told over their
@@ -5313,6 +5429,7 @@ const _WS_MESSAGE_HANDLERS = Object.freeze({
   SESSION_RELEASED: _handleSessionReleased,
   BRIDGE_STATUS: _handleBridgeStatus,
   BRIDGE_RETIRE: _handleBridgeRetire,
+  BRIDGE_REVOKE: _handleBridgeRevoke,
   SELF_UPDATE: _handleSelfUpdate,
   AI_CHAT_ABORT: _handleAiChatAbort,
   CHECK_CLI_BINARY: _handleCheckCliBinary,

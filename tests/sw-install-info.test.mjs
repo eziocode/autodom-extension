@@ -5,7 +5,7 @@
 // scripted native helper.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { autoStub, event, loadSw, panelSender, plain } from "./helpers/sw-harness.mjs";
+import { autoStub, event, loadSw, panelSender, plain, provenServer } from "./helpers/sw-harness.mjs";
 
 const realSetTimeout = setTimeout;
 const tick = (ms = 2) => new Promise((r) => realSetTimeout(r, ms));
@@ -82,7 +82,8 @@ function infoEnv({ helperReply = { ok: true } } = {}) {
       sockets.push(this);
     }
     send(data) {
-      this.sent.push(JSON.parse(data));
+      const message = JSON.parse(data);
+      if (!provenServer.took(this, message)) this.sent.push(message);
     }
     close(code = 1000, reason = "") {
       if (this.readyState === 3) return;
@@ -92,6 +93,7 @@ function infoEnv({ helperReply = { ok: true } } = {}) {
     open() {
       this.readyState = 1;
       this.onopen?.();
+      provenServer.opened(this);
     }
     deliver(msg) {
       return this.onmessage?.({ data: JSON.stringify(msg) });
@@ -113,7 +115,7 @@ function infoEnv({ helperReply = { ok: true } } = {}) {
       chrome.runtime.id = "kpjdffgogiajnkajnjneiboaincnaokf";
       chrome.runtime.sendNativeMessage = (host, msg, cb) => {
         native.push(plain({ host, msg }));
-        realSetTimeout(() => cb(structuredClone(helperReply)), 0);
+        realSetTimeout(() => cb(provenServer.helper(msg) ?? structuredClone(helperReply)), 0);
       };
       chrome.management = { getSelf: (cb) => cb({ installType: "development" }) };
       chrome.windows = autoStub();

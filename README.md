@@ -38,7 +38,7 @@ MCP client            AutoDOM server                    Extension (service worke
     |                        |                                  |
     |--- stdio, JSON-RPC --->|                                  |
     |                        |--- ws://127.0.0.1:9876 --------->|
-    |                        |    origin pin + bearer token     |
+    |                        |     mutual proof, or a token     |
     |                        |                                  |-- chrome.scripting  (DOM)
     |                        |                                  |-- chrome.tabs       (tabs)
     |<-- result (compacted) -|<-------------------------------- |-- chrome.debugger   (CDP)
@@ -120,7 +120,7 @@ folder current itself, both halves together, so new versions arrive without npm;
 git clone https://github.com/eziocode/autodom-extension.git
 cd autodom-extension
 
-./setup.sh                                               # macOS / Linux / WSL / Git Bash
+./setup.sh                                               # macOS / Linux / Git Bash; WSL only with a browser inside WSL
 powershell -ExecutionPolicy Bypass -File .\setup.ps1     # Windows
 ```
 
@@ -715,7 +715,7 @@ Bridge and runtime:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `AUTODOM_TOKEN` | random | Override the generated bridge token |
+| `AUTODOM_TOKEN` | random | A token of your own instead of the generated one. It does not expire and `autodom revoke` cannot change it |
 | `AUTODOM_ALLOWED_EXTENSION_IDS`, `AUTODOM_ALLOWED_EXTENSION_ORIGINS` | canonical AutoDOM ID | Extra extension IDs or origins, comma separated, for fork or dev builds |
 | `AUTODOM_TOOL_TIMEOUT` | `30000` | Per tool call, ms |
 | `AUTODOM_RECONNECT_GRACE` | `8000` | How long a call waits for the extension to reconnect before failing, ms |
@@ -786,10 +786,9 @@ Cmd/Ctrl+Shift+L opens it with the cursor in the prompt. The chat is never part 
 ## Security model
 
 - Loopback only. The bridge binds `127.0.0.1`.
-- Two checks on every WebSocket connection: an origin allowlist (the packaged
-  extension's ID; other extension origins are rejected unless configured) and,
-  for non-browser local clients, a 256-bit bearer token from the `0600` lock
-  file, compared in constant time.
+- The browser and the server prove themselves to each other before anything passes between them, through
+  the native helper; AutoDOM's own programs use a 256-bit token that only you can read. The token
+  changes every 12 hours, and `autodom revoke` cuts off everything that is linked at once.
 - Frame size is limited during receipt; messages are type- and id-checked
   before routing.
 - The chat lives in the side panel, never in a web page. No website can frame AutoDOM's pages, and a

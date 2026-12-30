@@ -93,7 +93,7 @@ async function startServer(port, env) {
   });
   for (let i = 0; i < 50 && !fs.existsSync(lockFile); i++) await sleep(100);
   const lock = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
-  const ext = new WebSocket(`ws://127.0.0.1:${port}/?token=${encodeURIComponent(lock.token)}`);
+  const ext = new WebSocket(`ws://127.0.0.1:${port}`, { headers: { Authorization: `Bearer ${lock.token}` } });
   await new Promise((r, j) => {
     ext.once('open', r);
     ext.once('error', j);
@@ -206,7 +206,7 @@ async function confirmModeRun() {
 // confirm_action first. An unconfirmed one is refused by the primary.
 async function proxyConfirmGuard() {
   const s = await startServer(19927, { AUTODOM_CONFIRM_MODE: 'true' });
-  const peer = new WebSocket(`ws://127.0.0.1:${s.port}/?token=${encodeURIComponent(s.lock.token)}`);
+  const peer = new WebSocket(`ws://127.0.0.1:${s.port}`, { headers: { Authorization: `Bearer ${s.lock.token}` } });
   try {
     await new Promise((r, j) => {
       peer.once('open', r);

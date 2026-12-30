@@ -13,10 +13,9 @@ const cp = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const WebSocket = require("ws");
 
 const SERVER_DIR = path.resolve(__dirname, "..");
-const EXTENSION_ORIGIN = "chrome-extension://kpjdffgogiajnkajnjneiboaincnaokf";
+const { linkBrowser, ORIGIN: EXTENSION_ORIGIN } = require("../../tests/helpers/link.cjs");
 const META = {
   "io.modelcontextprotocol/protocolVersion": "2026-07-28",
   "io.modelcontextprotocol/clientInfo": { name: "harness", version: "1" },
@@ -50,26 +49,9 @@ function baseEnv(root, extra) {
 }
 
 async function linkExtension(port, { features, instanceId = "inst_harness" } = {}) {
-  for (let i = 0; i < 75; i++) {
-    const ws = await new Promise((resolve) => {
-      const w = new WebSocket(`ws://127.0.0.1:${port}`, { headers: { Origin: EXTENSION_ORIGIN } });
-      w.once("open", () => resolve(w));
-      w.once("error", () => resolve(null));
-    });
-    if (ws) {
-      ws.send(
-        JSON.stringify({
-          type: "KEEPALIVE",
-          instanceId,
-          browser: { name: "Fake", hasWindow: true },
-          ...(features ? { features } : {}),
-        }),
-      );
-      return ws;
-    }
-    await sleep(200);
-  }
-  throw new Error(`no bridge on port ${port}`);
+  const ws = await linkBrowser(port);
+  ws.send(JSON.stringify({ type: "KEEPALIVE", instanceId, browser: { name: "Fake", hasWindow: true }, ...(features ? { features } : {}) }));
+  return ws;
 }
 
 async function startBridge({ port, env = {}, args = [], features = ["domains", "approvals"], root = makeRoot(), link = true, meta = META }) {

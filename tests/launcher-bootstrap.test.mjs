@@ -40,6 +40,7 @@ test("resolveCommand", () => {
   assert.deepEqual(resolveCommand([]), { kind: "server", args: [] });
   assert.deepEqual(resolveCommand(["--port", "9877"]), { kind: "server", args: ["--port", "9877"] });
   assert.deepEqual(resolveCommand(["setup", "--no-wait"]), { kind: "setup", args: ["--no-wait"] });
+  assert.deepEqual(resolveCommand(["revoke", "--port", "9877"]), { kind: "setup", args: ["--revoke", "--port", "9877"] });
   assert.equal(resolveCommand(["--postinstall"]).kind, "postinstall");
   assert.equal(resolveCommand(["-v"]).kind, "version");
   assert.equal(resolveCommand(["--help"]).kind, "help");

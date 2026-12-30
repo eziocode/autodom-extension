@@ -27,17 +27,17 @@ server holds.
 ## Steps
 
 1. Server-side gate (confirm mode): `callExtensionTool` holds destructive calls
-   (`server/index.js:5759-5767`).
+   (`server/index.js:5876-5884`).
 2. Extension gate: `_bridgePolicyCheck` — admin policy, takeover, first matching rule
-   (`extension/background/service-worker.js:13508-13558`); applied in
-   `handleToolCallWithRecording` unless `meta.confirmed` (`:13681-13687`).
-3. `approvalRequired` result → `_holdForConfirmation` (`server/index.js:5479-5490`, `:853`).
-4. Answer: inline `_askForApproval` → `_resumeApprovedTool` (`:9222`, `:9278`); or the side panel
+   (`extension/background/service-worker.js:13587-13637`); applied in
+   `handleToolCallWithRecording` unless `meta.confirmed` (`:13760-13766`).
+3. `approvalRequired` result → `_holdForConfirmation` (`server/index.js:5596-5607`, `:941`).
+4. Answer: inline `_askForApproval` → `_resumeApprovedTool` (`:9339`, `:9395`); or the side panel
    (`_showApproval` → `APPROVAL_REQUEST` … `APPROVAL_DECISION` → `approvals.decide`), which
    `confirm_action` waits for.
-5. Re-run: `_runApprovedCall` under `confirmedToolContext` (`:9255-9261`); Code Mode resumes
+5. Re-run: `_runApprovedCall` under `confirmedToolContext` (`:9372-9378`); Code Mode resumes
    its paused script instead.
-6. Audit: hold, confirm, decline recorded via `_auditToolCall` (`:1019`).
+6. Audit: hold, confirm, decline recorded via `_auditToolCall` (`:1107`).
 
 ## If you change this
 
@@ -55,4 +55,4 @@ server holds.
 ## See
 
 - Objects: [confirmation-hold](../objects/permissions/confirmation-hold.md), [action-gate](../objects/permissions/action-gate.md)
-- Source: `server/index.js:853`
+- Source: `server/index.js:941`

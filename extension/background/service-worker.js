@@ -52,6 +52,10 @@ try {
   if (typeof importScripts === "function" && !globalThis.AutoDOMSecretFields) {
     importScripts("secret-fields.js");
   }
+  // Is the server on the port ours? (pure)
+  if (typeof importScripts === "function" && !globalThis.AutoDOMLinkProof) {
+    importScripts("link-proof.js");
+  }
   // Which part of the extension may send which message.
   if (typeof importScripts === "function" && !globalThis.AutoDOMSenders) {
     importScripts("senders.js");
@@ -83,7 +87,12 @@ try {
   // Already loaded (Firefox path) — ignore.
 }
 
+// The link: a socket to a server that has proven to be this user's AutoDOM (link-proof.js),
+// or null. Whatever is sent to the server goes through it. `_linking` is a socket that has not come
+// so far; `_oldServer` one to a server that is too old to prove itself, used only to update it.
 let ws = null;
+let _linking = null;
+let _oldServer = null;
 let wsPort = 9876;
 let _requestedPort = 9876; // Port the user/startup explicitly asked for — never mutated by fallback logic
 let isConnected = false;
@@ -152,7 +161,7 @@ function _bridgeLongIdle() {
 function _bridgeWatchdogTick() {
   _syncBridgeWatchdog();
   if (!shouldRunMcp || isConnected) return;
-  if (ws && ws.readyState === WebSocket.CONNECTING) return;
+  if (_linking) return;
   const port = _requestedPort || getCurrentPort();
   // An older bridge on this port refused us (PORT_BUSY_OTHER_BROWSER): honour
   // the same back-off as startAutoConnect instead of re-knocking every tick.
@@ -4137,6 +4146,8 @@ async function _onWsConn_SELF_UPDATE_PROGRESS(message) {
 }
 
 async function _onWsConn_SELF_UPDATE_RESULT(message) {
+  // A server that has not proven itself does not get this extension to reload.
+  if (_oldServer) message = { ...message, extensionUpdated: false };
   if (message.ok) {
     await _writeUpdateStorage(
       {
@@ -5238,24 +5249,96 @@ function _socketPort(sock) {
   }
 }
 
+// The server on the port, or the helper, could not take part in the proof.
+const LINK_REFUSALS_SHOWN = 3; // one or two can be a server that is just starting
+let _linkRefusals = 0;
+function _noteLinkRefused(port, why, helper) {
+  _linkRefusals += 1;
+  _debugWarn(`[AutoDOM] No link on port ${port}: ${why}`);
+  if (helper === "missing") _linkProblem = null; // the status says "Set up AutoDOM"
+  else if (helper === "old") _linkProblem = `AutoDOM's helper is older than this extension. ${_setupHintNow() || ""}`.trim();
+  else if (_linkRefusals >= LINK_REFUSALS_SHOWN) {
+    _linkProblem = `The program on port ${port} is not your AutoDOM server. Stop it, or choose another port in Config, Advanced.`;
+  }
+  broadcastStatus(false);
+}
+
+// A server from before the proof. It is never linked: it is asked for its version and, under the
+// same settings as always, told to update itself. It then restarts and proves itself.
+async function _updateOldServer() {
+  const older = (version) => `The AutoDOM server${version ? ` (${version})` : ""} is older than this extension. Update AutoDOM to link again.`;
+  _linkProblem = older();
+  broadcastStatus(false);
+  const info = await _requestBridgeStatus();
+  if (!_oldServer) return;
+  if (info?.version) {
+    _serverVersion = String(info.version);
+    _linkProblem = older(_serverVersion);
+    broadcastStatus(false);
+    // Its files are new already: it restarts by itself.
+    if (!info.staleOnDisk) await _maybeSyncServerToExtension(_serverVersion).catch(() => {});
+  }
+}
+
+// Where a request to update goes: the link, or a server that is too old for one.
+function _updatableSocket() {
+  const socket = ws || _oldServer;
+  return socket?.readyState === WebSocket.OPEN ? socket : null;
+}
+
+// Leave the server, or the one being asked, without the reconnect that a lost link starts.
+function _dropSocket() {
+  for (const socket of [ws, _linking, _oldServer]) {
+    if (!socket) continue;
+    try {
+      socket.onclose = null;
+      socket.onmessage = null;
+      socket.close();
+    } catch (_) {}
+  }
+  ws = _linking = _oldServer = null;
+  isConnected = false;
+  stopKeepAlive();
+}
+
 function connectWebSocket(port) {
   wsPort = port || getCurrentPort();
-  if (
-    ws &&
-    (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)
-  ) {
-    return;
-  }
+  if (_linking || _oldServer || (ws && ws.readyState === WebSocket.OPEN)) return;
 
   try {
-    ws = new WebSocket(`ws://127.0.0.1:${getCurrentPort()}`);
-    const socket = ws;
+    const socket = new WebSocket(`ws://127.0.0.1:${getCurrentPort()}`);
+    const port = getCurrentPort();
+    _linking = socket;
 
-    // Whether THIS socket ever opened. A close after a successful open is a
+    // Whether THIS socket ever became the link. A close after that is a
     // bridge restart/blip on a port that works, not a bad port choice.
     let socketOpened = false;
-    ws.onopen = () => {
+    let link = null;
+    // A socket that was dropped meanwhile (_dropSocket) has no say any more.
+    const ifCurrent = (fn) => (...args) => void (_linking === socket && fn(...args));
+    socket.onopen = () => {
+      link = globalThis.AutoDOMLinkProof.openLink({
+        port,
+        send: (message) => socket.send(JSON.stringify(message)),
+        askHelper: _nativeHostRequest,
+        onLinked: ifCurrent(linked),
+        onOldServer: ifCurrent(() => {
+          _linking = null;
+          _oldServer = socket;
+          void _updateOldServer();
+        }),
+        onRefused: ifCurrent((why, { helper }) => {
+          _noteLinkRefused(port, why, helper);
+          socket.close(4003, "not proven");
+        }),
+      });
+    };
+
+    const linked = () => {
+      _linking = null;
+      ws = socket;
       isConnected = true;
+      _linkRefusals = 0;
       _connectFailureStreak = 0;
       // A relink after a drop shorter than the blip grace is not news: the
       // popup never showed the drop, so it gets no "Connected" line either.
@@ -5307,9 +5390,10 @@ function connectWebSocket(port) {
       broadcastToAllTabs([{ type: "SHOW_SESSION_BORDER" }]);
     };
 
-    ws.onmessage = async (event) => {
+    socket.onmessage = async (event) => {
       try {
         const message = JSON.parse(_readWsTextPayload(event.data));
+        if (!link?.receive(message)) return;
         if (!_isValidWsConnMessage(message)) return;
         _lastPongTime = Date.now();
         const _handler = _WS_CONN_MESSAGE_HANDLERS[message.type];
@@ -5319,8 +5403,11 @@ function connectWebSocket(port) {
       }
     };
 
-    ws.onclose = (event) => {
-      ws = null;
+    socket.onclose = (event) => {
+      link?.end();
+      if (_linking === socket) _linking = null;
+      if (_oldServer === socket) _oldServer = null;
+      if (ws === socket) ws = null;
       if (socketOpened) _linkLostAt = Date.now();
       isConnected = false;
       stopKeepAlive();
@@ -5379,7 +5466,7 @@ function connectWebSocket(port) {
       }
     };
 
-    ws.onerror = (err) => {
+    socket.onerror = (err) => {
       _debugWarn(
         "[AutoDOM] WebSocket error:",
         err?.message || err?.type || "connection refused",
@@ -5759,19 +5846,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     // A socket open or opening on another port (the user changed the port
     // under Advanced): drop it first, as Bridge Fix does, or connectWebSocket
     // returns early and the worker stays on the old port.
-    if (
-      ws &&
-      (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) &&
-      _socketPort(ws) !== port
-    ) {
+    const current = ws || _linking || _oldServer;
+    if (current && _socketPort(current) !== port) {
       stopAutoConnect();
-      try {
-        ws.onclose = null;
-        ws.close();
-      } catch (_) {}
-      ws = null;
-      isConnected = false;
-      stopKeepAlive();
+      _dropSocket();
+      _linkProblem = null;
     }
 
     // Connect to the WebSocket server (started by IDE or manually)
@@ -14512,12 +14591,14 @@ async function _maybeAutoApplyPendingUpdate(pending, source) {
 // popup button and the automatic path below funnel through here so the
 // "downloading" marker is always written before the frame is sent.
 async function _startBridgeSelfUpdate(source, { scope = "all" } = {}) {
-  if (!ws || ws.readyState !== WebSocket.OPEN) {
+  const socket = _updatableSocket();
+  if (!socket) {
     return { ok: false, error: "Bridge not connected. AutoDOM links by itself; wait for the popup to show Ready, then try again." };
   }
   // This copy was not loaded from the owned folder of the bridge: the bridge
   // may update its own server/, never the extension/ beside it.
-  if (_installPlace.extension === "elsewhere") scope = "server";
+  // Nor may one that is older than this copy.
+  if (_installPlace.extension === "elsewhere" || socket === _oldServer) scope = "server";
   const id = ++selfUpdateIdCounter;
   // Write the downloading state to storage BEFORE sending so the popup never
   // reads a stale terminal entry when it checks storage right after the OK.
@@ -14534,7 +14615,7 @@ async function _startBridgeSelfUpdate(source, { scope = "all" } = {}) {
     "self-update init",
   );
   try {
-    ws.send(JSON.stringify({ type: "SELF_UPDATE", id, scope }));
+    socket.send(JSON.stringify({ type: "SELF_UPDATE", id, scope }));
   } catch (err) {
     await _writeUpdateStorage(
       { [UPDATE_STORAGE_KEYS.selfUpdate]: { state: "failed", error: err.message } },
@@ -14619,7 +14700,7 @@ async function _maybeSyncServerToExtension(serverVersion, { force = false } = {}
   const extVersion = chrome.runtime.getManifest()?.version || "";
   if (!serverVersion || !extVersion) return false;
   if (_compareExtensionVersions(serverVersion, extVersion) >= 0) return false;
-  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  if (!_updatableSocket()) return false;
   if (!force && _activeAgentRun) {
     _debugLog(`[AutoDOM SW] Deferring server update ${serverVersion} → ${extVersion}; agent run is active`);
     return false;
@@ -15116,7 +15197,8 @@ function _getInstallInfo() {
 }
 
 function _requestBridgeStatus(timeoutMs = 2000) {
-  if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.resolve(null);
+  const socket = _updatableSocket();
+  if (!socket) return Promise.resolve(null);
   return new Promise((resolve) => {
     const waiter = (info) => {
       clearTimeout(timer);
@@ -15128,7 +15210,7 @@ function _requestBridgeStatus(timeoutMs = 2000) {
     }, timeoutMs);
     _bridgeStatusWaiters.add(waiter);
     try {
-      ws.send(JSON.stringify({ type: "BRIDGE_STATUS", id: `ext-${Date.now()}` }));
+      socket.send(JSON.stringify({ type: "BRIDGE_STATUS", id: `ext-${Date.now()}` }));
     } catch (_) {
       _bridgeStatusWaiters.delete(waiter);
       clearTimeout(timer);
@@ -15477,22 +15559,10 @@ async function _runBridgeFix() {
   if (isConnected && ws && connectedPort !== port) {
     // Connected, but to another port's bridge (an earlier fallback): Fix
     // means "use the configured port", so move back to it.
-    try {
-      ws.onclose = null;
-      ws.close();
-    } catch (_) {}
-    ws = null;
-    isConnected = false;
-    stopKeepAlive();
+    _dropSocket();
     step("Switch port", true, `Leaving port ${connectedPort} for the configured port ${port}`);
   }
-  if (ws && ws.readyState !== WebSocket.OPEN) {
-    try {
-      ws.onclose = null;
-      ws.close();
-    } catch (_) {}
-    ws = null;
-  }
+  if (!isConnected || ws?.readyState !== WebSocket.OPEN) _dropSocket();
   void _syncOffscreenKeepalive("bridge_fix");
   if (!isConnected) {
     connectWebSocket(port);

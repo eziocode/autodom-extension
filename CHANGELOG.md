@@ -71,6 +71,18 @@ All notable changes to AutoDOM are documented in this file.
 - **Passwords stay out of results.** What a password, card number or one-time code field holds is
   shown as `[hidden, N characters]` in every tool result. A script that read a password back from a
   page gets the hidden text too.
+- **The browser and the server prove themselves to each other.** Any program could pose as the
+  browser or as the server, and with two users on one machine a browser could link to the other
+  user's server. Now the browser's native helper answers a one-time challenge, the server answers one
+  too, and without that nothing passes between them. **The helper is therefore required:** if the
+  side panel says "Set up AutoDOM", run `autodom setup`. A server inside WSL or a container can no longer
+  drive a browser outside of it: run both on the same system.
+- **Updates heal themselves.** An older extension reloads once to load the new files, and an older
+  server is told to update. If yours does neither, reload the extension or run `autodom setup`.
+- **The server's token expires** after 12 hours, and `autodom revoke` ends it at once and cuts off
+  everything that is linked. Your browsers and AI tools link again by themselves.
+- **No token in URLs.** A script of yours that connects to `ws://127.0.0.1:9876/?token=...` must send
+  `Authorization: Bearer <token>` instead.
 
 ## 8.6.2
 
