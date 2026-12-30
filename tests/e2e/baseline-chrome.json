@@ -937,6 +937,14 @@
  },
  {
   "tool": "finish_session",
+  "case": "leaves a tab the user may have opened from the page in front",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 774,
+  "detail": ""
+ },
+ {
+  "tool": "finish_session",
   "case": "leaves the tabs the user opened from AutoDOM's page, or beside it",
   "group": "tabs",
   "status": "pass",
@@ -965,6 +973,38 @@
   "group": "tabs",
   "status": "pass",
   "ms": 375,
+  "detail": ""
+ },
+ {
+  "tool": "click",
+  "case": "a window that was blocked before the page went on is reported",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 168,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
+  "case": "a window that is blocked once a dialog was answered is in the reply",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 248,
+  "detail": ""
+ },
+ {
+  "tool": "browser_click",
+  "case": "a window that was blocked is reported",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 253,
+  "detail": ""
+ },
+ {
+  "tool": "browser_press_key",
+  "case": "a window that was blocked is reported",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 304,
   "detail": ""
  },
  {
@@ -1101,6 +1141,14 @@
   "group": "tabs",
   "status": "pass",
   "ms": 143,
+  "detail": ""
+ },
+ {
+  "tool": "close_tab",
+  "case": "closes AutoDOM's popup with its window, and leaves no blank tab",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 343,
   "detail": ""
  },
  {

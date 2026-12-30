@@ -89,9 +89,9 @@ function addPages(chrome) {
   chrome.runtime.onMessage = event();
   chrome.tabs.onRemoved = event();
 
-  const fire = (d, message) => {
+  const fire = (d, message, tab) => {
     for (const fn of chrome.runtime.onMessage.listeners) {
-      const reply = fn(plain(message), { tab: { id: d.tabId }, frameId: d.frameId, documentId: d.documentId }, () => {});
+      const reply = fn(plain(message), { tab: { id: d.tabId, ...tab }, frameId: d.frameId, documentId: d.documentId }, () => {});
       if (reply?.then) return reply;
     }
   };
@@ -686,6 +686,13 @@ test("the hook stays only in AutoDOM's tabs and in tabs it watches", async () =>
   await cdp.attach({ tabId: 2 });
   await cdp.sendCommand({ tabId: 2 }, "Page.enable");
   assert.equal(await asks(2), true);
+});
+
+test("a tab that AutoDOM's page opened is hooked at once, one the user may have opened only with always", async () => {
+  for (const [mode, asIs, hooked] of [["owned", false, true], ["owned", true, false], ["always", true, true]]) {
+    const { fire, documentOf } = await dialogs({ mode });
+    assert.equal(await fire(documentOf(7), { type: "AUTODOM_DIALOG_HOOK" }, { openerTabId: 1, asIs }), hooked, `${mode} ${asIs}`);
+  }
 });
 
 // A page and the add-on's own world, apart as in Firefox: exportFunction returns a
