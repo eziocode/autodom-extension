@@ -1602,6 +1602,38 @@ function _makeCallContext(init = {}) {
   };
 }
 
+// ─── The page a question is about ────────────────────────────
+// The user approves a call for the page they were told of: that site, in that tab.
+// The call may run much later, so it is looked at again just before it does.
+function _pageOfTab(tab) {
+  return { site: _hostOf(tab?.url), tabId: tab?.id ?? null };
+}
+
+// The tab a call acts on: the one it names, else the one of its context. `seen` is that one
+// as it was already read, so that two checks never judge two different moments.
+const _namesTab = (params) => params?.tabId != null && Number.isInteger(Number(params.tabId));
+async function _pageOfCall(params, ctx, seen) {
+  if (seen && !_namesTab(params)) return _pageOfTab(seen);
+  return _pageOfTab(await (_namesTab(params) ? chrome.tabs.get(Number(params.tabId)) : getActiveTab(ctx)).catch(() => null));
+}
+
+const _samePage = (a, b) => typeof a?.site === "string" && a.site === b.site && a.tabId === b.tabId;
+
+function _pageChangedMessage(asked, now) {
+  const where = asked?.site === now.site ? `another tab of ${now.site || "no site"}` : now.site || "no site";
+  return `The page changed after the question, so nothing was done: it was asked for ${asked?.site || "no known site"}, and this is ${where}.`;
+}
+
+// For the server, which asks before a call reaches us: the page it would act on, or null
+// when it names its address or acts on none. Never the page the user looks at under isolation.
+async function _approvalPage(clientId, { tool, params } = {}) {
+  if (!globalThis.AutoDOMActionGate?.domainLimits.actsOnPage(tool, params)) return { page: null };
+  const isolated = await _isolationOn(clientId);
+  const pinned = (await _resolveClientPin(clientId))?.tab;
+  const usable = pinned && (!isolated || _AutoDOMTabGroup().ownsTab(clientId, pinned.id));
+  return { page: await _pageOfCall(params, _makeCallContext({ origin: "bridge", clientId, isolated, tabId: usable ? pinned.id : null })) };
+}
+
 // ─── Cancellation ────────────────────────────────────────────
 // A call is cancelled when its deadline passes, the bridge sends
 // TOOL_CANCEL (server timeout / MCP client gave up), or the agent run is
@@ -1728,6 +1760,7 @@ async function executeAgentTool(toolName, params, ctx) {
   // follow that caller's own policy instead of prompting.
   const Gate = globalThis.AutoDOMActionGate;
   const inBatch = ctx?.batchDepth > 0;
+  let allowedFor = null; // { tabId, origin } the answer below is about
   if (Gate) {
     try {
       const ownPage = _ownPageBlock(toolName, params, _gateTab) || (await _addressBlock(toolName, params, _gateTab));
@@ -1753,6 +1786,9 @@ async function executeAgentTool(toolName, params, ctx) {
             ...(decision?.policyBlocked && { blocked: true }),
             error: decision?.reason || `Action '${toolName}' denied by user`,
           };
+        }
+        if ((decision.asked || Gate.tierOf(toolName, params) !== "read") && Gate.domainLimits.actsOnPage(toolName, params)) {
+          allowedFor = { tabId: _gateTab?.id ?? null, origin: gateOrigin };
         }
       }
     } catch (err) {
@@ -1780,7 +1816,16 @@ async function executeAgentTool(toolName, params, ctx) {
       toolName,
       params,
       ctx,
-      () => _runToolHandler(toolName, handler, params, ctx),
+      async () => {
+        if (allowedFor) {
+          const tab = await getActiveTab(ctx).catch(() => null);
+          const origin = Gate.normalizeOrigin(tab?.url || "");
+          if ((tab?.id ?? null) !== allowedFor.tabId || origin !== allowedFor.origin) {
+            return { error: `The page changed after ${toolName} was allowed, so nothing was done: it was allowed on ${allowedFor.origin || "no site"}, and this is ${origin || "no site"}. Look at the page, then call it again if it is still right.`, pageChanged: true };
+          }
+        }
+        return _runToolHandler(toolName, handler, params, ctx);
+      },
       {
         tabHint: _gateTab?.id,
         acquireTimeoutMs: ctx?.batchDepth > 0 ? BATCH_LANE_ACQUIRE_TIMEOUT_MS : undefined,
@@ -4520,6 +4565,7 @@ const _LANE_FREE_TOOLS = new Set([
   "get_pinned_tab",
   "__get_pinned_tab",
   "__diagnostics",
+  "__approval_page",
   "workflow_list",
   "workflow_get",
   "workflow_save",
@@ -4745,6 +4791,8 @@ async function _runBridgeToolCall(message, entry) {
       toolName === "get_pinned_tab"
     ) {
       result = _handleGetPinnedTabTool(clientId);
+    } else if (toolName === "__approval_page") {
+      result = await _approvalPage(clientId, params);
     } else if (toolName === "__diagnostics") {
       result = await _bridgeDiagnostics(clientId);
     } else {
@@ -4906,7 +4954,12 @@ async function _runBridgeTool(message, entry, clientId, toolName, params) {
       releaseAdmission();
     }
 
-    const callMeta = { bridge: true, confirmed: message.confirmed === true };
+    const callMeta = {
+      bridge: true,
+      confirmed: message.confirmed === true,
+      approvedFor: message.approvedFor, // { site, tabId }: the page the user was asked about
+      asked: message.asked === true, // the server asked (confirm mode), whatever our rules say
+    };
     if (isolated) Tab.beginCall(clientId);
     try {
       entry.state = "waiting";
@@ -5654,10 +5707,7 @@ async function _drawBadge(waiting) {
 // this client works on, which only we know.
 async function _onWsConn_APPROVAL_REQUEST(message) {
   let domain = message.domain;
-  if (!domain) {
-    const ctx = _makeCallContext({ origin: "bridge", clientId: message.clientId });
-    domain = _hostOf((await getActiveTab(ctx).catch(() => null))?.url);
-  }
+  if (!domain) domain = (await _approvalPage(message.clientId, { tool: message.tool })).page?.site || null;
   await _approvals?.add({ ...message, domain });
 }
 
@@ -6282,9 +6332,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           origin: "confirm",
         });
         const result = await _withCallContext(confirmCtx, () =>
-          _runInToolLanes(pending.tool, pending.params, confirmCtx, () =>
-            _runToolHandler(pending.tool, handler, pending.params, confirmCtx),
-          ),
+          _runInToolLanes(pending.tool, pending.params, confirmCtx, async () => {
+            const now = pending.page && (await _pageOfCall(pending.params, confirmCtx));
+            if (now && !_samePage(pending.page, now)) throw new Error(_pageChangedMessage(pending.page, now));
+            return _runToolHandler(pending.tool, handler, pending.params, confirmCtx);
+          }),
         );
         sendResponse({ confirmed: true, tool: pending.tool, result });
       } catch (err) {
@@ -7630,6 +7682,7 @@ async function handleToolCall(tool, params, id, ctx) {
       tool,
       params,
       id,
+      page: globalThis.AutoDOMActionGate?.domainLimits.actsOnPage(tool, params) ? await _pageOfCall(params, ctx) : null,
       // The confirmed call later runs on the same tab/client as this one.
       ctx: ctx
         ? {
@@ -13691,8 +13744,26 @@ async function _batchStepPolicyCheck(tool, params, ctx, tab) {
 
 async function handleToolCallWithRecording(tool, params, id, meta = {}, ctx) {
   if (meta.bridge) {
+    if (ctx) ctx._preTab = null;
     const blocked = await _bridgePolicyCheck(tool, params, ctx);
-    if (blocked && !(blocked.approvalRequired && meta.confirmed)) return blocked;
+    if (blocked && !blocked.approvalRequired) return blocked;
+    if (blocked || (meta.confirmed && meta.asked)) {
+      const page = globalThis.AutoDOMActionGate.domainLimits.actsOnPage(tool, params) ? await _pageOfCall(params, ctx, ctx?._preTab?.tab) : null;
+      if (page && blocked && _namesTab(params)) blocked.domain = page.site;
+      if (!meta.confirmed) return { ...blocked, ...(page && { shown: page }) };
+      if (page && !_samePage(meta.approvedFor, page)) {
+        return {
+          approvalRequired: true,
+          tool,
+          tier: ctx?.serverTier || globalThis.AutoDOMActionGate.tierOf(tool, params),
+          domain: page.site,
+          ...blocked,
+          pageChanged: true,
+          shown: page,
+          message: [_pageChangedMessage(meta.approvedFor, page), blocked?.message].filter(Boolean).join(" "),
+        };
+      }
+    }
     if (blocked?.grant) _rememberGrant(ctx, blocked.grant);
     if (ctx && meta.confirmed) ctx.batchConfirmed = true;
   }

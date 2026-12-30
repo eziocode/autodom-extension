@@ -76,6 +76,11 @@ export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
     const msg = JSON.parse(String(data));
     if (msg.type === "APPROVAL_REQUEST") asked.set(msg.confirmId, msg);
     if (msg.type !== "TOOL_CALL") return;
+    // Which page a call would act on: asked before it is held, and does nothing.
+    if (msg.tool === "__approval_page") {
+      ws.send(JSON.stringify({ type: "TOOL_RESULT", id: msg.id, result: { page: { site: "page.test", tabId: 1 } } }));
+      return;
+    }
     frames.push(msg);
     const result = await onToolCall(msg);
     ws.send(JSON.stringify({ type: "TOOL_RESULT", id: msg.id, result }));

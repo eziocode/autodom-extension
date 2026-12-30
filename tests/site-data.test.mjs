@@ -50,7 +50,7 @@ test("cookie values are hidden unless the user approves", async () => {
   const held = await call("get_cookies", { values: true });
   assert.ok(asks(held), JSON.stringify(held));
   assert.equal(held.domain, "crm.test");
-  const shown = await call("get_cookies", { values: true }, { confirmed: true });
+  const shown = await call("get_cookies", { values: true }, { confirmed: true, approvedFor: held.shown });
   assert.equal(shown.cookies[0].value, "s3cr3t-session-value");
 });
 

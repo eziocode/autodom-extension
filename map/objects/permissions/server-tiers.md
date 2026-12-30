@@ -32,11 +32,11 @@ tools default to `write`, so a new tool is never silently treated as read-only.
   `none`) and `checkCall`. Read tier passes, except reads that can reach a site no tab shows
   (`limitsCover`: cookies, raw fetches); blocklist before allowlist; subdomains match;
   an allowlist with no usable entry allows nothing.
-- The server judges explicit targets, `_domainRefusal` (`server/index.js:1148`), on the
+- The server judges explicit targets, `_domainRefusal` (`server/index.js:1183`), on the
   worker, on the broker (`_runInternalProxyCall`) and on the primary. The page in the tab is
   judged by the extension: the limits travel on the frame (`domains`, `tier`) and
-  `_domainLimitBlock` checks them (`extension/background/service-worker.js:13566`), batch steps
-  included; `_workflowStepGuard` (`:13577`) checks workflow steps.
+  `_domainLimitBlock` checks them (`extension/background/service-worker.js:13619`), batch steps
+  included; `_workflowStepGuard` (`:13630`) checks workflow steps.
 - Each client is held to its own limits: a worker always sends its `domains`, even empty; only a
   frame without the field (an older worker) gets the broker's. A browser whose `KEEPALIVE`
   does not list the feature `domains` is refused calls that need the tab check.
@@ -56,7 +56,7 @@ tools default to `write`, so a new tool is never silently treated as read-only.
 
 - **Hits:** adding a tool: add it to `TOOLS` here AND in `extension/background/action-gate.js`;
   `tests/tool-tiers.test.mjs` fails otherwise. Confirm-mode behaviour for any tool moved to or from `destructive`.
-  Audit entries (read tools are skipped unless `AUTODOM_AUDIT=all`, `server/index.js:1120`).
+  Audit entries (read tools are skipped unless `AUTODOM_AUDIT=all`, `server/index.js:1155`).
   A tool that does not act on the page in the tab: add it to `NO_CHECK_TOOLS` or `URL_TOOLS` in
   `server/domain-policy.js` AND in `extension/background/action-gate.js` (kept identical).
   Tests: `tests/tool-contract.test.mjs`, `tests/permission-gating.test.mjs`,

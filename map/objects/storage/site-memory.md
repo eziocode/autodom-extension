@@ -33,16 +33,16 @@ can be read, diffed or deleted by hand.
   quotes a `value` is dropped).
 - `createSiteMemory` (`:118`): `observe` (`:185`) learns visits, settle time, misses and fixes;
   `hintFor` (`:234`) picks the one line; `read`, `addNote`, `forget`, `flush`.
-- Server wiring: every extension result passes `_siteAfter` (`server/index.js:1081`, called at
-  `:5639`). The site a client is on comes from results that carry a URL (navigate,
+- Server wiring: every extension result passes `_siteAfter` (`server/index.js:1116`, called at
+  `:5678`). The site a client is on comes from results that carry a URL (navigate,
   take_snapshot, get_page_info, get_dom_state, open_new_tab, switch_tab) and from
   `page_changes.navigation`. A hint is added on a failed call, and once per session on the
   first navigate to a site.
 - Private windows: the extension marks results `__private`
-  (`extension/background/service-worker.js:13500`, `:13724`); the server strips the marker, learns
+  (`extension/background/service-worker.js:13553`, `:13795`); the server strips the marker, learns
   nothing and forgets which site the client was on.
 - `AUTODOM_SITE_MEMORY=off` (`siteMemoryEnabled`, `server/site-memory.js:34`) turns it all off.
-- Tool `site_notes`: `server/index.js:10704`; not in the lean list, reached through `use_tool`.
+- Tool `site_notes`: `server/index.js:10742`; not in the lean list, reached through `use_tool`.
 
 ## Connected to
 

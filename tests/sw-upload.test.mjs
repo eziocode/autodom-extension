@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { loadSw, plain } from "./helpers/sw-harness.mjs";
 
+const HERE = { site: "crm.test", tabId: 1 }; // the page a held call was approved for
+
 const CV = "/u/me/Documents/cv.pdf";
 async function start(rules) {
   const sw = loadSw({
@@ -24,7 +26,7 @@ test("every upload asks, names the file and the site, and an approval is for one
   assert.equal(held.domain, "crm.test");
   assert.ok(held.message.includes(CV) && held.message.includes("crm.test"), held.message);
   assert.equal(sent().length, 0);
-  assert.equal((await call({ files: [CV] }, { confirmed: true })).success, true);
+  assert.equal((await call({ files: [CV] }, { confirmed: true, approvedFor: HERE })).success, true);
   assert.equal((await call({ files: [CV] })).approvalRequired, true, "again for the next one");
   assert.equal((await call({ filePath: CV })).approvalRequired, true);
   assert.equal(sent().length, 1, "only the approved one reached the page");
@@ -33,7 +35,7 @@ test("every upload asks, names the file and the site, and an approval is for one
 test("a hidden or key file is not uploaded, approved or not", async () => {
   const { call, sent } = await start();
   for (const files of [["/u/me/.ssh/id_rsa"], [CV, "/u/me/Documents/server.pem"], ["/u/me/Documents/.env"]]) {
-    const r = await call({ files }, { confirmed: true });
+    const r = await call({ files }, { confirmed: true, approvedFor: HERE });
     assert.match(r.error, /private file/, files.join());
   }
   assert.equal(sent().length, 0);
@@ -69,7 +71,7 @@ test("/rules can name tools, so a user can write that rule", async () => {
 
 test("a batch in the browser cannot hold an upload", async () => {
   const { sw } = await start();
-  const r = plain((await sw.tool("batch_actions", { actions: [{ tool: "upload_file", params: { selector: "#f", files: [CV] } }] }, { confirmed: true })).result);
+  const r = plain((await sw.tool("batch_actions", { actions: [{ tool: "upload_file", params: { selector: "#f", files: [CV] } }] }, { confirmed: true, approvedFor: HERE })).result);
   assert.equal(r.ok, false);
   assert.match(JSON.stringify(r), /cannot run tool: upload_file/);
 });
