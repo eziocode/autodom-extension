@@ -32,7 +32,7 @@ server holds.
    (`extension/background/service-worker.js:13693-13739`); applied in
    `handleToolCallWithRecording` unless `meta.confirmed` (`:13783-13787`).
 3. `approvalRequired` result → `_holdForConfirmation` (`server/index.js:5622-5632`, `:883`).
-4. Answer: inline `_askForApproval` → `_resumeApprovedTool` (`:9373`, `:9396`); or
+4. Answer: inline `_askForApproval` → `_resumeApprovedTool` (`:9396`, `:9396`); or
    `confirm_action` (`:10798`) / `cancel_action` (`:10848`).
 5. Re-run: `_runApprovedCall` under `confirmedToolContext` (`:9429-9435`); Code Mode resumes
    its paused script instead.

@@ -24,9 +24,9 @@ as destructive and goes through the normal gates. Listing has a timeout so a pag
 
 - Server tools: `server/index.js:12761`, `:12768`; both forward via `callExtensionTool`.
 - SW handlers: `toolWebMcpListTools` (5 s timeout, `extension/background/service-worker.js:9541`),
-  `toolWebMcpCallTool` (`:9546`); page functions `_pageWebMcpList` (`:9472`),
-  `_pageWebMcpCall` (`:9496`); registered at `:7203`.
-- Off when feature flag `webmcp === false` (`WEBMCP_DISABLED_RESULT`, `:9525`).
+  `toolWebMcpCallTool` (`:9559`); page functions `_pageWebMcpList` (`:9485`),
+  `_pageWebMcpCall` (`:9509`); registered at `:7203`.
+- Off when feature flag `webmcp === false` (`WEBMCP_DISABLED_RESULT`, `:9538`).
 - Tiers: `webmcp_call_tool` destructive on server (`server/index.js:1453`) and in ActionGate
   (`extension/background/action-gate.js:161`); `webmcp_list_tools` read on server
   (`server/index.js:1357`) and `SAFE_READ` in ActionGate (`extension/background/action-gate.js:96`).

@@ -26,10 +26,10 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
 
 1. Alarm `autodom-periodic-update-check` every 30 min
    (`extension/background/service-worker.js:488-491`, created `:15102`).
-2. `_runExtensionUpdateCheckNow` (`:14917`) → `_requestPublishedUpdateManifest` fetches
+2. `_runExtensionUpdateCheckNow` (`:14930`) → `_requestPublishedUpdateManifest` fetches
    `update_url` (`:14564-14566`).
 3. Newer → `requestUpdateCheck` (`:14294-14304`) / `onUpdateAvailable` sets pending (`:15138`);
-   unpacked → `_maybeAutoSelfUpdateViaBridge` (`:14688`, deferred while an agent run is active).
+   unpacked → `_maybeAutoSelfUpdateViaBridge` (`:14701`, deferred while an agent run is active).
    Gate: when the extension knows it was loaded from somewhere other than the bridge's owned
    folder (`_installPlace.extension === "elsewhere"`, see
    [app-folder](../objects/bridge/app-folder.md)), `_maybeAutoSelfUpdateViaBridge` returns false

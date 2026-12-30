@@ -47,9 +47,9 @@ adds one relay hop so no client owns the port.
    (`_runSavedScriptUnattended`, `:10546`) first pin their client id to the asking browser with
    `browsers.bindTo`.
 5. Extension: `_onWsConn_TOOL_CALL` (`extension/background/service-worker.js:4671`) →
-   `_runBridgeToolCall` (`:4698`, per-tab lanes) → `_runBridgeTool` (`:4792`) →
-   `handleToolCallWithRecording` (`:13783`, `_bridgePolicyCheck`) → `handleToolCall` (`:7617`,
-   rate limit) → `TOOL_HANDLERS.get(tool)` (`:7693`) → `executeInTab` (`:8714`).
+   `_runBridgeToolCall` (`:4711`, per-tab lanes) → `_runBridgeTool` (`:4805`) →
+   `handleToolCallWithRecording` (`:13796`, `_bridgePolicyCheck`) → `handleToolCall` (`:7630`,
+   rate limit) → `TOOL_HANDLERS.get(tool)` (`:7693`) → `executeInTab` (`:8727`).
    An action tool called with `snapshot` (`_actionWithSnapshot`, `server/index.js:9007`) sends
    `snapshotAfter: true`; the extension returns the snapshot on the same result
    (`__snapshot`, removed before the client sees it). An extension that does not return one is

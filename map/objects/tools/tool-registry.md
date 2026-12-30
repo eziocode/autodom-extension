@@ -31,7 +31,7 @@ lean by default and planned per client when the whole list is asked for.
   `mcpRequestContext`, resumes approvals, calls `execute`, then `finalizeResult` (ATK) and
   `normalizeMcpToolResult`: `server/index.js:9228-9279`.
 - `tools/list` overridden to `toolListFor(clientInfo)` after registration: `:9325-9327`.
-- Listing: `listingFor` / `toolListFor` (`:9165-9199`); `_listedToolDefinitions` hides Playwright
+- Listing: `listingFor` / `toolListFor` (`:9187-9221`); `_listedToolDefinitions` hides Playwright
   aliases unless `AUTODOM_PLAYWRIGHT_COMPAT=1` and applies `AUTODOM_CODE_MODE` (`:9111-9119`).
 - Listing plan: `server/client-profile.js` — `CORE_ORDER` (`:37`), `LEAN_BUDGET` (`:101`),
   `resolveBudget` (`:159`), `CLIENT_PROFILES` (`:120`), `detectClient` (`:145`), `planListing`

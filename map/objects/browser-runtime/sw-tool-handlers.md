@@ -31,10 +31,10 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
 - `TOOL_HANDLERS = new Map([...])`, 105 literal entries: `:7097-7246`. Added later:
   media handlers (`:7262`, `:7268`), workflow engine handlers (`:7314`), scheduler handlers
   (`:7514`).
-- Bridge calls enter at `_onWsConn_TOOL_CALL` (`:4658`) and reach `handleToolCall` (`:7617`);
+- Bridge calls enter at `_onWsConn_TOOL_CALL` (`:4671`) and reach `handleToolCall` (`:7630`);
   full hop list in [tool-call](../../processes/tool-call.md). `handleToolCall` applies a
   per-domain rate limit (off by default, `rateLimitConfig` `:3596`), then looks up the handler;
-  a missing one returns `Unknown tool` (`:1696-1697`).
+  a missing one returns `Unknown tool` (`:7707`).
 - Chat-agent entry: `executeAgentTool` (`:1693`) — rate limit, takeover, ActionGate, then handler.
 - Page work: `executeInTab(tabId, func, args, world)` via `chrome.scripting.executeScript`
   (`:8727`); target tab `getActiveTab(ctx)` (`:8403`).

@@ -29,8 +29,8 @@ scheduled script needs an IDE-started bridge and is skipped otherwise.
    `reconcile` re-arms and fires missed runs once (`:297`).
 2. Wiring `makeScheduler({...runWorkflow: _scheduledWorkflowRun...})`
    (`extension/background/service-worker.js:7500-7506`).
-3. Workflow: `_scheduledWorkflowRun` (`:7392`) → `runWorkflow`; tab closed after unless `keepTab`.
-4. Script: `_scheduledScriptRun` (`:7439`) → `RUN_SCRIPT` → `_handleRunScript`
+3. Workflow: `_scheduledWorkflowRun` (`:7405`) → `runWorkflow`; tab closed after unless `keepTab`.
+4. Script: `_scheduledScriptRun` (`:7452`) → `RUN_SCRIPT` → `_handleRunScript`
    (`server/index.js:5427`) → `_runSavedScriptUnattended` (`:10546`; the run's client id is bound to
    the browser that sent `RUN_SCRIPT`, released when the run ends) → `RUN_SCRIPT_RESULT`.
 
