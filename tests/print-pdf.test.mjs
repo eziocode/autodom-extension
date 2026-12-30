@@ -20,7 +20,7 @@ before(async () => {
   bridge = await startBridge((msg) => {
     if (msg.tool !== "print_to_pdf") return { ok: true };
     return made instanceof Buffer ? { success: true, data: made.toString("base64"), note: NOTE } : made;
-  });
+  }, { HOME: box.home, USERPROFILE: box.home });
 });
 after(() => bridge?.stop());
 

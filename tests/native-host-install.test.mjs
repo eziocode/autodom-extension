@@ -443,7 +443,7 @@ test("a browser folder has to be there when it is named, and may be gone later",
 test("the test guard holds for a named browser folder too", opts, (t) => {
   const { root, env } = sandbox(t);
   const outside = "/usr/share";
-  assert.throws(() => installNativeHost({ serverDir: makeServerDir(root, "server"), env, browserDirs: [outside] }), /outside the test's own folder/);
+  assert.throws(() => installNativeHost({ serverDir: makeServerDir(root, "server"), env, browserDirs: [outside] }), /outside the test folder/);
 });
 
 test("Windows finds the helper by the registry: a browser folder is refused with that reason", (t) => {

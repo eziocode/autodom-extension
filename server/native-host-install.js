@@ -22,7 +22,7 @@
 // Tests of Firefox pass a temporary `home` instead.
 //
 // A third one arms a guard: with AUTODOM_TEST_ROOT set, or inside `node --test`,
-// nothing is written or removed outside that folder (assertInsideTest).
+// nothing is written or removed outside that folder (guardTest).
 
 import { execFileSync } from "node:child_process";
 import {
@@ -126,14 +126,15 @@ function realTarget(path) {
   }
 }
 
-// A test must never reach the user's real browsers. Called with every folder before the
-// first write or removal. Does nothing outside tests.
-function assertInsideTest(paths, env, { usesRegistry }) {
+// Under test nothing outside the test's own folder is touched. Called before the first write or removal,
+// with every path that could be touched; also by link-auth.js for the tokens. Does nothing outside tests.
+// `what`: what a test without a folder of its own must not do. registry: whether the real one would be used.
+export function guardTest(paths, env = process.env, registry = false, what = "register the native helper on this machine") {
   // Both apply: an `env` handed in cannot widen the limit of the process.
   const roots = [process.env.AUTODOM_TEST_ROOT, env.AUTODOM_TEST_ROOT].filter(Boolean);
   if (!roots.length) {
     if (!env.NODE_TEST_CONTEXT && !process.env.NODE_TEST_CONTEXT) return;
-    throw new Error("A test may not register the native helper without AUTODOM_TEST_ROOT (tests/helpers/isolate.cjs sets it)");
+    throw new Error(`A test must not ${what}: load tests/helpers/isolate.cjs, which sets AUTODOM_TEST_ROOT. Nothing was changed.`);
   }
   for (const root of roots) {
     const realRoot = realpathSync(root);
@@ -141,11 +142,11 @@ function assertInsideTest(paths, env, { usesRegistry }) {
       const target = realTarget(path);
       const way = target && relative(realRoot, target);
       if (!target || way === ".." || way.startsWith(`..${sep}`) || isAbsolute(way)) {
-        throw new Error(`Refused: ${path} is outside the test's own folder ${root}`);
+        throw new Error(`A test must not touch ${path}: it is outside the test folder ${root}. Nothing was changed.`);
       }
     }
   }
-  if (usesRegistry) throw new Error("Refused: a test may not change the real registry");
+  if (registry) throw new Error("A test must not touch the registry. Nothing was changed.");
 }
 
 const FIREFOX_REGISTRY_KEY = `HKCU\\Software\\Mozilla\\NativeMessagingHosts\\${HOST_NAME}`;
@@ -347,9 +348,7 @@ export function installNativeHost({
   const place = { platform, home: userHome };
   const extraDirs = named.map((dir) => namedBrowserDir(dir, place));
   const targets = nativeHostTargets({ env, ...place, extraDirs });
-  assertInsideTest([targets.helperDir, ...targets.manifests.map(dirname)], env, {
-    usesRegistry: platform === "win32" && !skipsRegistry(env) && reg === runReg,
-  });
+  guardTest([targets.helperDir, ...targets.manifests.map(dirname)], env, platform === "win32" && !skipsRegistry(env) && reg === runReg);
   const home = targets.helperDir;
   const kept = keptExtensionIds(targets.manifests, join(home, wrapperName(platform)));
   const ids = [...new Set([DEFAULT_EXTENSION_ID, ...kept, ...extensionIds])];
@@ -411,9 +410,8 @@ export function uninstallNativeHost({
   const place = { platform, home };
   const foldersOnly = browserFoldersOnly(env);
   const targets = nativeHostTargets({ env, ...place });
-  assertInsideTest([...(foldersOnly ? [] : [targets.helperDir]), ...(platform === "win32" ? [] : targets.manifests.map(dirname))], env, {
-    usesRegistry: platform === "win32" && !foldersOnly && !skipsRegistry(env) && reg === runReg,
-  });
+  guardTest([...(foldersOnly ? [] : [targets.helperDir]), ...(platform === "win32" ? [] : targets.manifests.map(dirname))], env,
+    platform === "win32" && !foldersOnly && !skipsRegistry(env) && reg === runReg);
   if (platform === "win32") {
     if (foldersOnly) {
       // Windows registers through the registry and the helper home, never

@@ -83,7 +83,7 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
   manifests that name our own wrapper (`keptExtensionIds`), and browser folders given with
   `--browser-dir` (`browser-dirs.json` beside the wrapper, `keptBrowserDirs`). `autodom setup` and
   `scripts/native-host-install.mjs` take `--extension-id` and `--browser-dir`.
-- Guard for tests (`assertInsideTest`): with `AUTODOM_TEST_ROOT` set, or inside `node --test`, install
+- Guard for tests (`guardTest`): with `AUTODOM_TEST_ROOT` set, or inside `node --test`, install
   and uninstall check every target first (`nativeHostTargets`; links and `~` resolved) and refuse the
   whole call when one is outside that folder, or when the real registry would be used.
   `tests/helpers/isolate.cjs` sets the variable, a temporary home and a temporary folder for the test
