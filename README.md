@@ -685,6 +685,25 @@ is truncated at character boundaries, base64 at complete encoding groups.
 payload limits, not a total heap ceiling: headers, request bodies and temporary
 CDP responses also consume memory.
 
+**What a HAR masks.** Unless you approve `includeSensitive`, these values are
+replaced with `REDACTED`:
+
+- `Authorization`, cookie and similar headers, and all cookie values;
+- secret parameters (`token`, `code`, `api_key`, ...) in every address: of the
+  request, the page, a step, and in headers such as `Referer` and `Location`;
+- the values of secret keys (`password`, `token`, `otp`, ... and your
+  `redact.bodyKeys`) in JSON, form and multipart bodies. What the body looks like
+  decides, not its type. A list or an object under such a key is masked whole. JSON
+  inside a JSON string or a form field is masked too.
+
+A body that is broken JSON and names a secret is not saved; a comment says so.
+
+**What it does not mask:** a secret in the text of a GraphQL query, in XML, HTML,
+a script (also JSONP), an event stream or an uploaded file; an address inside a body; `otp`,
+`pin` and your own keys as a parameter of an address; a secret that its key does not name (`{"name": "password", "value": "..."}`); a header or key
+with a name of your own, until you add it to `redact`. Look through a HAR before
+you share it.
+
 ## Tab isolation
 
 On by default. Automation runs in its own tab group named AutoDOM, in
