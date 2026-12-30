@@ -1112,6 +1112,7 @@ test("the user's takeover hands an open dialog to the user", async () => {
 // ─── A dialog is named when the agent gets the reply ─────────
 
 const send = (sw, message) => sw.run(`_onWsConn_${message.type}(${JSON.stringify(message)})`);
+const UNREPORTED = 'Nothing was answered. A dialog is open that has not been reported yet: confirm "Delete everything?". Call handle_dialog again to answer it.';
 const NEXT = 'The dialog that was reported is no longer open. Nothing was answered. Another one is open: confirm "Delete everything?".';
 // "Save draft?" was named and is gone. The click that runs now, call "late", asks next.
 async function namedThenClick({ tell = true } = {}) {
@@ -1154,6 +1155,25 @@ test("a dialog that opens after its call was given up, or whose reply is taken b
     await other.over;
     assert.deepEqual(other.answer, { accept: false }, when);
   }
+});
+
+test("after an answered dialog the refusal says that the next one was not reported yet, not that one is gone", async () => {
+  const { sw, open, openBlocked } = await firefox();
+  await sw.tool("click", { selector: "#go" });
+  await open(1, { message: "Save draft?" });
+  assert.equal((await sw.tool("handle_dialog", { action: "accept" })).result.success, true);
+  await settle();
+  const early = (await sw.tool("handle_dialog", { action: "accept" })).result;
+  assert.deepEqual(plain(early), { error: "Nothing was answered. No other dialog is open." });
+  const page = await open(1, { message: "Delete everything?" });
+  const { result } = await sw.tool("handle_dialog", { action: "accept" });
+  assert.deepEqual(plain(result), { error: UNREPORTED, dialog: { type: "confirm", message: "Delete everything?" } });
+  assert.equal(page.done, false);
+  assert.equal((await sw.tool("handle_dialog", { action: "dismiss" })).result.success, true);
+  // One that only the user can answer: no call helps.
+  await openBlocked(1, { message: "strict?" });
+  await new Promise((r) => setTimeout(r, 150));
+  assert.match((await sw.tool("handle_dialog", { action: "accept" })).result.error, /^Nothing was answered\. A dialog is open that has not been reported yet: confirm "strict\?"\. Only the user can answer it \(.*security policy.*\)\.$/);
 });
 
 test("a refusal nobody got names nothing either; in a tab where nothing was named the first is answered", async () => {
