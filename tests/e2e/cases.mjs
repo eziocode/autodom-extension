@@ -178,6 +178,7 @@ function imageSize({ data }) {
     page: "/basic?wait=1200",
     run: async (t, page) => {
       await t.must("navigate", { url: t.url("/second") });
+      await titled(page, "Second");
       await page.eval(`void (document.cookie = "changed=" + Date.now())`); // Chrome then loads the page anew
       return timed("navigate", () => ({ action: "back" }))(t);
     },
