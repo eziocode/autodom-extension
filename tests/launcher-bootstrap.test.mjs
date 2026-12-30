@@ -1,4 +1,5 @@
 // tests/launcher-bootstrap.test.mjs
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, rmSync, realpathSync } from "node:fs";

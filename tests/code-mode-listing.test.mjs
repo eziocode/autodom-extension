@@ -1,5 +1,6 @@
 // Which Code Mode tools tools/list shows. Hybrid (listed next to every tool)
 // is the default; AUTODOM_CODE_MODE=0 hides them, =only lists just them.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { codeModeListing } from "../server/codemode/listing.js";

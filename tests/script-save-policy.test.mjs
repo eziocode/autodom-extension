@@ -1,6 +1,7 @@
 // AUTODOM_SCRIPT_SAVE through the real server: a saved script reruns without
 // a model and can be scheduled, so a server can require approval for saves
 // (ask) or refuse them (deny). Scripts already on disk keep running.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";

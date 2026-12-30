@@ -15,6 +15,7 @@
 //     real run result (failed / held)
 //
 // Usage: node server/test/test-automation-e2e.cjs
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
 const fs = require("fs");
 const os = require("os");

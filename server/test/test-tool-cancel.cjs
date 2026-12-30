@@ -16,6 +16,7 @@
 // The fake extension never answers a TOOL_CALL.
 //
 // Usage:  node server/test/test-tool-cancel.cjs
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
 const fs = require("fs");
 const os = require("os");

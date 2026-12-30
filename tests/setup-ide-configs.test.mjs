@@ -2,6 +2,7 @@
 // config, which entries still start a clone's `node <clone>/server/index.js`, and the rewrite to
 // the `autodom` command (backup first, temp file then rename, symlinks written through). Every
 // file lives under a temporary folder; nothing here reads or writes the real home folder.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
