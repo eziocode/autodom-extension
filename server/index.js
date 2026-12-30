@@ -314,15 +314,15 @@ function _logToolError(tool, error, params) {
 // ─── Crash Protection ────────────────────────────────────────
 // Prevent the server from dying on unhandled errors — the IDE
 // expects this process to stay alive for the entire session.
+// Once our starter is gone, stderr is a closed pipe. Its EPIPE needs a listener:
+// uncaught, it would be logged to stderr below, fail again, and never stop.
+// Nobody is left to read the message, so there is nothing else to do with it.
+process.stderr.on("error", () => {});
 process.on("uncaughtException", (err) => {
-  process.stderr.write(
-    `[AutoDOM] Uncaught exception (kept alive): ${err.stack || err.message}\n`,
-  );
+  process.stderr.write(`[AutoDOM] Uncaught exception (kept alive): ${err.stack || err.message}\n`);
 });
 process.on("unhandledRejection", (reason) => {
-  process.stderr.write(
-    `[AutoDOM] Unhandled rejection (kept alive): ${reason instanceof Error ? reason.stack : reason}\n`,
-  );
+  process.stderr.write(`[AutoDOM] Unhandled rejection (kept alive): ${reason instanceof Error ? reason.stack : reason}\n`);
 });
 
 // ─── Diagnostic: Process Lifecycle ───────────────────────────
@@ -2034,8 +2034,6 @@ async function closeBridgeResources({ closeStdio }) {
 }
 
 async function shutdown(code = 0) {
-  // Anything learned about a site in the last moment is written before exit.
-  try { await siteMemory.flush(); } catch (_) {}
   // After an in-place restart this process is only a relay; shutting down
   // means stopping the process that does the real work.
   if (supervisedChild) {
@@ -2052,13 +2050,15 @@ async function shutdown(code = 0) {
 
   // Hard exit safety net — if graceful cleanup hangs for any reason
   // (e.g. a WebSocket connection keeps the event loop alive), force-kill
-  // ourselves so the IDE can restart a fresh process.
+  // ourselves so the IDE can restart a fresh process. Set before the first
+  // await: while every tick throws, no promise settles, but timers still fire.
   setTimeout(() => {
-    process.stderr.write(
-      `[AutoDOM] Graceful shutdown timed out, forcing exit\n`,
-    );
+    process.stderr.write(`[AutoDOM] Graceful shutdown timed out, forcing exit\n`);
     process.exit(code);
   }, 3000).unref();
+
+  // Anything learned about a site in the last moment is written before exit.
+  try { await siteMemory.flush(); } catch (_) {}
 
   // Release this bridge's AutoDOM tab group before the sockets are torn
   // down, and give the frame a moment to flush.
