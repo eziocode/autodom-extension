@@ -2034,7 +2034,11 @@ function imageSize({ data }) {
     browsers: ["firefox"],
     page: "/busy",
     alone: true,
-    setup: (t) => t.must("network_rules", { action: "add", rules: [{ urlPattern: "/api/", do: "mock" }, { urlPattern: "/second", do: "modify", setRequestHeaders: { "x-rule": "1" } }] }),
+    setup: async (t, page) => {
+      await t.must("network_rules", { action: "add", rules: [{ urlPattern: "/api/", do: "mock" }, { urlPattern: "/second", do: "modify", setRequestHeaders: { "x-rule": "1" } }] });
+      await page.eval(`fetch("/api/item").then(() => true, () => true)`);
+      equal(t.requests("/api/item").length, 0, "the rules do not work");
+    },
     run: async (t) => {
       const [tabId] = await t.extension(`chrome.tabs.query({}).then((tabs) => tabs.filter((x) => x.url.includes(${JSON.stringify(t.key)})).map((x) => x.id))`);
       // Started by a script of the add-on: one of Marionette's does not hold up the next.
