@@ -4373,6 +4373,7 @@ async function _onWsConn_CLIENT_GONE(message) {
     const clientId = message?.clientId;
     if (!clientId) return;
     _clientPins.delete(clientId);
+    _siteGrants.delete(clientId);
     void _approvals?.dropClient(clientId);
     _stepTrailRelease(clientId, "client_gone");
     await globalThis.AutoDOMTabGroup?.release(clientId, "client_gone");
@@ -11534,10 +11535,12 @@ async function toolGetCookies(params, ctx) {
   const tab = await getActiveTab(ctx);
   const url = params?.url || tab.url;
   const cookies = await chrome.cookies.getAll({ url });
+  const show = params?.values === true; // approved before we got here (_standingAsk)
   return {
+    ...(show || !cookies.length ? {} : { note: "Values are hidden. get_cookies {values:true} asks the user to show them." }),
     cookies: cookies.map((c) => ({
       name: c.name,
-      value: c.value,
+      value: show ? c.value : `[hidden, ${c.value.length} characters]`,
       domain: c.domain,
       path: c.path,
       secure: c.secure,
@@ -12063,6 +12066,18 @@ function _extractLinksFromHtml(html, url) {
   return [...new Set(links)];
 }
 
+// A fetch follows redirects. When it ends on a blocked site nothing of it is returned.
+async function _fetchLandingBlock(url, finalUrl, ctx) {
+  const Gate = globalThis.AutoDOMActionGate;
+  if (!Gate || _hostOf(finalUrl) === _hostOf(url)) return null;
+  const tool = "fetch_page_source";
+  const limited = ctx?.domainLimits && Gate.domainLimits.checkCall(ctx.domainLimits, { tool, params: { url: finalUrl }, tier: "read" });
+  const pattern = await Gate.policyBlockFor(finalUrl);
+  if (!limited && !pattern) return null;
+  const why = pattern ? `administrator policy (${pattern})` : limited.error;
+  return { ok: false, blocked: true, error: `The request was redirected to ${_hostOf(finalUrl)}, which is blocked: ${why}` };
+}
+
 // Fetch the raw response of any URL directly via HTTP without navigating a tab.
 // Useful as a fallback when artifact/report pages, including .gz payloads,
 // do not render cleanly through tab-based DOM tools.
@@ -12108,6 +12123,11 @@ async function toolFetchPageSource(params, ctx) {
       signal: ac ? ac.signal : undefined,
     });
     const finalUrl = response.url || url;
+    const landed = await _fetchLandingBlock(url, finalUrl, ctx);
+    if (landed) {
+      ac?.abort();
+      return landed;
+    }
     const responseHeaders = {};
     response.headers.forEach((value, key) => {
       responseHeaders[key] = value;
@@ -13660,11 +13680,13 @@ async function _bridgePolicyCheck(tool, params, ctx) {
   }
   if (!Gate?.matchApprovalRule) return null;
   const rules = await Gate.getApprovalRules();
-  if (!rules.length) return null;
-  const target = Gate.navigationTarget?.(tool, params) || tab?.url;
+  const target = Gate.callUrl(tool, params) || Gate.navigationTarget?.(tool, params) || tab?.url;
   const host = _hostOf(target);
-  const rule = Gate.matchApprovalRule(rules, { host, tier, tool });
-  if (!rule || rule.policy === "allow") return null;
+  const rule = rules.length ? Gate.matchApprovalRule(rules, { host, tier, tool }) : null;
+  if (!rule || rule.policy === "allow") {
+    // A rule that names the tool is the user's standing yes.
+    return rule?.tools?.includes(tool) ? null : _standingAsk(tool, params, ctx, tab, tier);
+  }
   if (rule.policy === "deny") {
     return {
       error: `Blocked by your approval rule (${rule.policy} ${rule.tier} on ${rule.match}): ${tool} on ${host || "this page"}.`,
@@ -13683,6 +13705,23 @@ async function _bridgePolicyCheck(tool, params, ctx) {
     message: `Your approval rule asks before ${tier} actions on ${rule.match} (${tool} on ${host || "this page"}).`,
   };
 }
+
+// Calls that ask even without a rule. `standalone`: the approval of a batch does
+// not cover them. An approved one is remembered under `grant` until the session ends.
+const _siteGrants = new Map(); // clientId -> Set of siteDataNeed keys
+
+function _standingAsk(tool, params, ctx, tab, tier) {
+  const need = globalThis.AutoDOMActionGate.siteDataNeed(tool, params, tab?.url);
+  if (!need || _siteGrants.get(ctx?.clientId ?? null)?.has(need.key)) return null;
+  return { approvalRequired: true, standalone: true, grant: need.key, tool, tier, domain: need.host, message: need.why, hint: need.hint };
+}
+
+function _rememberGrant(ctx, key) {
+  const client = ctx?.clientId ?? null;
+  if (!_siteGrants.has(client)) _siteGrants.set(client, new Set());
+  _siteGrants.get(client).add(key);
+}
+globalThis.AutoDOMTabGroup?.onRelease?.((clientId) => _siteGrants.delete(clientId));
 
 // The MCP server's domain limits for this call, judged on the page the tab shows
 // now. The server's tier decides what is a read; a batch step has only its name.
@@ -13746,7 +13785,7 @@ async function _adminPolicyBlock(tool, params, tab) {
   const ownPage = _ownPageBlock(tool, params, tab);
   if (ownPage) return ownPage;
   if (!Gate?.policyBlockFor) return null;
-  const pattern = await Gate.policyBlockFor(tab?.url, Gate.navigationTarget(tool, params));
+  const pattern = await Gate.policyBlockFor(tab?.url, Gate.navigationTarget(tool, params), Gate.callUrl(tool, params));
   if (!pattern) return null;
   return {
     error: `Blocked by administrator policy (${pattern}): ${tool} is not allowed on this site.`,
@@ -13769,7 +13808,7 @@ async function _batchStepPolicyCheck(tool, params, ctx, tab) {
     const Gate = globalThis.AutoDOMActionGate;
     const stepOrigin = Gate?.normalizeOrigin(tab?.url || "");
     const crossing = Gate?.transitionOf(tab?.url || "", Gate.navigationTarget(tool, params));
-    const confirmed = ctx?.batchConfirmed || ctx?.origin === "confirm";
+    const confirmed = !blocked.standalone && (ctx?.batchConfirmed || ctx?.origin === "confirm");
     if (confirmed && !crossing && stepOrigin && stepOrigin === ctx.batchOrigin) return null;
     return {
       error: `${blocked.message} Call ${tool} on its own (not inside batch_actions) so it can be confirmed.`,
@@ -13785,6 +13824,7 @@ async function handleToolCallWithRecording(tool, params, id, meta = {}, ctx) {
   if (meta.bridge) {
     const blocked = await _bridgePolicyCheck(tool, params, ctx);
     if (blocked && !(blocked.approvalRequired && meta.confirmed)) return blocked;
+    if (blocked?.grant) _rememberGrant(ctx, blocked.grant);
     if (ctx && meta.confirmed) ctx.batchConfirmed = true;
   }
   // Record the tool call (filter sensitive params). recordAction is a

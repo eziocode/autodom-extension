@@ -61,7 +61,7 @@ import { execFile, spawn, spawnSync } from "child_process";
 import { promises as fs, readFileSync, rmSync, createWriteStream, mkdtempSync, mkdirSync, writeFileSync } from "fs";
 import { createHttpGuard, readJsonBody, sendJson } from "./http-guard.js";
 import { redactParams, redactToolCall } from "./redact.js";
-import { checkCall as checkDomainLimits, limitTarget, limitsActive, limitsFromText, normalizeLimits } from "./domain-policy.js";
+import { checkCall as checkDomainLimits, limitTarget, limitsActive, limitsCover, limitsFromText, normalizeLimits } from "./domain-policy.js";
 import { TOOL_TIERS, getToolTier } from "./tool-tiers.js";
 import { createApprovals } from "./approvals.js";
 import { homedir, tmpdir, cpus as osCpus, loadavg as osLoadavg } from "os";
@@ -849,7 +849,7 @@ const PROXY_RELAY_GRACE_MS = 1000;
 // Hold a call until the user approves it. A client that can prompt (elicitation)
 // asks inline when it gets this result (_askForApproval); for the others the
 // side panel of the linked browser asks, and confirm_action waits for the answer.
-function _holdForConfirmation({ tool, params, domain, tier, rule, reason, mcpCall: callerMcp }) {
+function _holdForConfirmation({ tool, params, domain, tier, rule, reason, hint, mcpCall: callerMcp }) {
   // Captured by callExtensionTool at entry: the hold itself is often
   // created from the TOOL_RESULT socket callback, outside the MCP call's
   // async context.
@@ -861,7 +861,8 @@ function _holdForConfirmation({ tool, params, domain, tier, rule, reason, mcpCal
     domain,
     tier,
     rule: rule || null,
-    reason: reason || null,
+    reason: reason || null, // for the user
+    hint: hint || null, // for the agent
     client: mcpCall?.clientInfo?.name || null,
     // The MCP tool whose execute made the held extension call.
     mcpTool: runs ? mcpCall.tool : null,
@@ -880,7 +881,7 @@ function _holdForConfirmation({ tool, params, domain, tier, rule, reason, mcpCal
 }
 
 function _heldResult(confirmId) {
-  const { tool, params, domain, tier, rule, reason } = approvals.get(confirmId);
+  const { tool, params, domain, tier, rule, reason, hint } = approvals.get(confirmId);
   return {
     confirmRequired: true,
     confirmId,
@@ -890,7 +891,7 @@ function _heldResult(confirmId) {
     ...(rule ? { rule } : {}),
     message:
       `${reason || `This is a destructive action (${tool}).`} It runs only when the user approves it, in AutoDOM's side panel (they click its icon in the browser toolbar). ` +
-      `Tell them, then call confirm_action with confirmId=${confirmId}: it waits for their answer and runs the action. cancel_action drops it.`,
+      `Tell them, then call confirm_action with confirmId=${confirmId}: it waits for their answer and runs the action. cancel_action drops it.${hint ? ` ${hint}` : ""}`,
     params,
   };
 }
@@ -1048,7 +1049,7 @@ function _domainRefusal(limits, tool, params, tier, instanceId) {
     return { error: `${tool} requires a valid URL for ${tier} requests`, blocked: true, domain: null, tier };
   }
   const refused = checkDomainLimits(limits, { tool, params, tier });
-  if (refused || !instanceId || !limitsActive(limits) || tier === "read") return refused;
+  if (refused || !instanceId || !limitsActive(limits) || !limitsCover(tool, tier)) return refused;
   const { kind } = limitTarget(tool, params);
   if ((kind !== "tab" && kind !== "steps") || extensionSocketFor(instanceId)?._autodomFeatures?.includes("domains")) return null;
   return {
@@ -5460,6 +5461,7 @@ function callExtensionTool(tool, params, options = {}) {
           tier: result.tier || auditTier,
           rule: result.rule,
           reason: result.message,
+          hint: result.hint,
         });
       }
       _auditToolCall({ tool, params, tier: auditTier, result, confirmed: confirmedExecution });
@@ -5721,14 +5723,13 @@ function callExtensionTool(tool, params, options = {}) {
 
     // ─── Domain Guardrails Check ─────────────────────────────
     const tier = getToolTier(tool, params);
+    const refused = _domainRefusal(DOMAIN_LIMITS, tool, params, tier, instanceId);
+    if (refused) {
+      diagLog(`toolCall BLOCKED tool=${tool} domain=${refused.domain} tier=${tier}`);
+      wrappedResolve(refused);
+      return;
+    }
     if (tier !== "read") {
-      const refused = _domainRefusal(DOMAIN_LIMITS, tool, params, tier, instanceId);
-      if (refused) {
-        diagLog(`toolCall BLOCKED tool=${tool} domain=${refused.domain} tier=${tier}`);
-        wrappedResolve(refused);
-        return;
-      }
-
       // ─── Confirm Mode ───────────────────────────────────────
       // For destructive tools in confirm mode, return a confirmation request
       if (CONFIRM_MODE && tier === "destructive" && !confirmedExecution) {
@@ -9180,6 +9181,7 @@ function _askForApproval(tool, value, context) {
       approve: inputRequired.elicit({
         message:
           `AutoDOM wants to run ${held.tool} (${held.tier})${where}.` +
+          (approvals.get(held.confirmId)?.reason ? ` ${approvals.get(held.confirmId).reason}` : "") +
           (held.rule ? ` Your approval rule "${held.rule.match}" asks first.` : "") +
           " Allow it? Steps that run cannot be undone by cancelling later.",
         requestedSchema: {
@@ -9400,7 +9402,7 @@ const PLAYWRIGHT_COMPAT_TOOLS = [
       credentials: z
         .enum(["include", "omit", "same-origin"])
         .optional()
-        .describe("Fetch credentials mode, default include"),
+        .describe("include (default) sends the user's login and asks them first when the URL is on another site than the current tab; omit never asks"),
       responseType: z
         .enum(["auto", "text", "json", "base64"])
         .optional()
@@ -9442,7 +9444,7 @@ const PLAYWRIGHT_COMPAT_TOOLS = [
       credentials: z
         .enum(["include", "omit", "same-origin"])
         .optional()
-        .describe("Fetch credentials mode, default include"),
+        .describe("include (default) sends the user's login and asks them first when the URL is on another site than the current tab; omit never asks"),
       responseType: z
         .enum(["auto", "text", "json", "base64"])
         .optional()
@@ -9482,7 +9484,7 @@ const PLAYWRIGHT_COMPAT_TOOLS = [
       credentials: z
         .enum(["include", "omit", "same-origin"])
         .optional()
-        .describe("Fetch credentials mode, default include"),
+        .describe("include (default) sends the user's login and asks them first when the URL is on another site than the current tab; omit never asks"),
       countMode: z
         .enum(["generic", "sync_history", "both"])
         .optional()
@@ -11258,7 +11260,7 @@ const HAR_TAB_PARAM = z.number().optional().describe("Tab of the recording (defa
 server.addTool({
   name: "har_start",
   description:
-    "Record a HAR of the active tab over CDP, for API testing or a flow the user performs by hand. Each entry says which AutoDOM tool call (or user action) triggered it. Call again with a new label to start the next test case in the same recording. Credentials, cookies and sensitive body keys are redacted unless includeSensitive. Asks the user once per site.",
+    "Record a HAR of the active tab over CDP, for API testing or a flow the user performs by hand. Each entry says which AutoDOM tool call (or user action) triggered it. Call again with a new label to start the next test case in the same recording. Credentials, cookies and sensitive body keys are redacted; includeSensitive keeps them and asks the user first.",
   parameters: z.object({
     url: z.string().optional().describe("Open this URL first (its load is recorded)"),
     label: z.string().optional().describe("Test-case name; while recording, starts the next segment"),
@@ -11273,7 +11275,7 @@ server.addTool({
       .optional(),
     includeBodies: z.boolean().optional().describe("Save text response bodies (default true)"),
     maxBodyBytes: z.number().optional().describe("Stored response body byte limit (default 262144, capped at 1048576); longer bodies are truncated"),
-    includeSensitive: z.boolean().optional().describe("Keep Authorization/Cookie headers, tokens and password fields unredacted (default false)"),
+    includeSensitive: z.boolean().optional().describe("Keep Authorization/Cookie headers, tokens and password fields unredacted (default false). Needs the user's approval"),
     redact: z
       .object({
         headers: z.array(z.string()).optional().describe("More header names to redact"),
@@ -11745,12 +11747,14 @@ server.addTool({
 // 25. Get cookies
 server.addTool({
   name: "get_cookies",
-  description: "Get all cookies for the current page URL or a specific URL.",
+  description:
+    "List the cookies of the current page or a URL: names, flags and expiry. Values are hidden; values:true asks the user to show them. Another site than the current one also asks.",
   parameters: z.object({
     url: z
       .string()
       .optional()
       .describe("URL to get cookies for (uses current page if omitted)"),
+    values: z.boolean().optional().describe("Include the values. Needs the user's approval"),
   }),
   execute: async (params) => {
     const result = await callExtensionTool("get_cookies", params);

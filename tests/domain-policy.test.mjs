@@ -83,6 +83,15 @@ for (const [name, impl] of [["server", server], ["extension", extension]]) {
     }
   });
 
+  test(`${name}: reads that reach a site no tab shows are covered`, () => {
+    const check = (tool, params, tabUrl) => plain(impl.checkCall(BLOCK, { tool, params, tier: "read", tabUrl }));
+    for (const tool of ["get_cookies", "fetch_page_source", "browser_fetch_raw", "verify_artifact_counts"]) {
+      assert.equal(check(tool, { url: "https://blocked.test/x" }, "https://ok.test/").blocked, true, tool);
+      assert.equal(check(tool, { url: "https://ok.test/x" }, "https://blocked.test/"), null, tool);
+    }
+    assert.equal(check("get_cookies", {}, "https://blocked.test/").blocked, true, "the page's own cookies");
+  });
+
   test(`${name}: reads are allowed everywhere, and no limits means no check`, () => {
     assert.equal(plain(impl.checkCall(BLOCK, { tool: "extract_text", params: {}, tier: "read", tabUrl: "https://blocked.test/" })), null);
     for (const none of [null, undefined, { allow: [], block: [] }]) {
@@ -101,7 +110,7 @@ test("the two copies are the same code", () => {
   const block = (file) => {
     const src = readFileSync(new URL(file, import.meta.url), "utf8");
     const from = src.indexOf("const NO_CHECK_TOOLS");
-    const to = src.indexOf("\n", src.lastIndexOf("return null;", src.indexOf(file.includes("server") ? "A comma-separated list" : "globalThis.AutoDOMActionGate = {")));
+    const to = src.indexOf("\n", src.lastIndexOf("return null;", src.indexOf(file.includes("server") ? "A comma-separated list" : "// ── Calls that reach a site")));
     return src.slice(from, to).replace(/^export /gm, "").replace(/^ +/gm, "");
   };
   assert.equal(block("../extension/background/action-gate.js"), block("../server/domain-policy.js"));

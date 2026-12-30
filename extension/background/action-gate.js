@@ -97,6 +97,8 @@
       const method = String(p.method || "GET").toUpperCase();
       return (method === "GET" || method === "HEAD") && p.body === undefined ? "read" : "destructive";
     }
+    if (tool === "get_cookies") return p.values === true ? "destructive" : "read";
+    if (tool === "har_start" && p.includeSensitive === true) return "destructive";
     if (tool === "network_rules" && (action || "list") === "list") return "read";
     if (tool === "iframe_interact" || tool === "shadow_interact") {
       return INTERACT_READS.has(String(p.action || "query")) ? "read" : "write";
@@ -465,12 +467,13 @@
     category,
     batchOrigin,
   }) {
-    const cat = category || classify(toolName, params);
+    // Cookie values and other sites' logged-in data: always asked, never remembered.
+    const cat = category || (siteDataNeed(toolName, params, pageUrl || origin) ? "destructive" : classify(toolName, params));
     const target = targetUrl === undefined ? navigationTarget(toolName, params) : targetUrl;
 
     // 1. Administrator policy beats every user setting, including the
     //    master toggle.
-    const blockedBy = await policyBlockFor(pageUrl || origin, target);
+    const blockedBy = await policyBlockFor(pageUrl || origin, target, callUrl(toolName, params));
     if (blockedBy) {
       await appendAudit({ origin, toolName, category: cat, decision: "deny-policy", reason: blockedBy });
       return {
@@ -705,9 +708,11 @@
   const STEP_TOOLS = new Set(["batch_actions", "workflow_run", "workflow_run_many"]);
   // Tools that act on the URL they are given, or on the page when they get none.
   const URL_TOOLS = new Set([
-    "set_cookie", "delete_cookie", "clear_cookies", "har_start", "workflow_record_start",
-    "fetch_page_source", "browser_fetch_raw",
+    "get_cookies", "set_cookie", "delete_cookie", "clear_cookies", "har_start", "workflow_record_start",
+    "fetch_page_source", "browser_fetch_raw", "verify_artifact_counts",
   ]);
+  // Reads that can reach a site no tab shows, with the user's login. Limits cover them too.
+  const SITE_DATA_READS = new Set(["get_cookies", "fetch_page_source", "browser_fetch_raw", "verify_artifact_counts"]);
 
   /** What a call must be checked against: { kind: "url"|"tab"|"steps"|"none", url? }. */
   function limitTarget(tool, params) {
@@ -756,12 +761,17 @@
     return !!limits && (limits.allow.length > 0 || limits.block.length > 0);
   }
 
+  /** False for a plain read, which runs everywhere. */
+  function limitsCover(tool, tier) {
+    return tier !== "read" || SITE_DATA_READS.has(tool);
+  }
+
   /**
    * null when the call may run, else { error, blocked, domain, tier }. Without a
    * tabUrl a call that needs one passes: the caller cannot judge it.
    */
   function checkCall(limits, { tool, params, tier, tabUrl }) {
-    if (!limitsActive(limits) || tier === "read") return null;
+    if (!limitsActive(limits) || !limitsCover(tool, tier)) return null;
     const target = limitTarget(tool, params);
     if (target.kind === "none" || target.kind === "steps") return null;
     const url = target.kind === "url" ? target.url : tabUrl;
@@ -780,8 +790,61 @@
     return null;
   }
 
+  // ── Calls that reach a site through the user's login ────────
+  const COOKIE_TOOLS = new Set(["get_cookies", "set_cookie", "delete_cookie", "clear_cookies"]);
+
+  /** The URL a call acts on when it names one, else null (it acts on the page). */
+  function callUrl(tool, params) {
+    const t = limitTarget(tool, params);
+    return t.kind === "url" ? t.url : null;
+  }
+
+  /**
+   * null when the call may run without asking, else { key, host, why, hint }: it
+   * shows cookie values or unmasked traffic, or uses the user's login on a site other than the page's.
+   * `key` names what an approval covers.
+   */
+  function siteDataNeed(tool, params, pageUrl) {
+    if (tool === "har_start" && params?.includeSensitive === true) {
+      const host = limitHost(callUrl(tool, params) || pageUrl) || "";
+      return {
+        key: `har:${host}`,
+        host,
+        why: "This records what the tab sends and receives with nothing masked: login cookies, tokens and passwords.",
+        hint: "Leave out includeSensitive to record with secrets masked.",
+      };
+    }
+    const fetches = FETCH_TOOLS.has(tool);
+    if (!fetches && !COOKIE_TOOLS.has(tool)) return null;
+    // Without credentials a fetch sees what anybody sees.
+    if (fetches && params?.credentials && params.credentials !== "include") return null;
+    const page = limitHost(pageUrl) || "";
+    const url = callUrl(tool, params);
+    const host = (url ? limitHost(url) : page) || "";
+    if (tool === "get_cookies" && params?.values === true) {
+      return {
+        key: `values:${host}`,
+        host,
+        why: `This shows the values of your cookies for ${host || "this page"}, login cookies included.`,
+        hint: "Leave out values:true to see the cookies' names only.",
+      };
+    }
+    const own = page && host && (host === page || host.endsWith(`.${page}`) || page.endsWith(`.${host}`));
+    if (!url || own) return null;
+    return {
+      key: `site:${host}`,
+      host,
+      why: `${tool} uses your login on ${host || url}, which is not the site this session is on (${page || "no page is open"}).`,
+      hint: fetches
+        ? 'To avoid asking: navigate to that site first, or pass credentials:"omit" to fetch without the login.'
+        : "To avoid asking: navigate to that site first.",
+    };
+  }
+
   globalThis.AutoDOMActionGate = {
-    domainLimits: { limitTarget, normalizeLimits, limitsActive, checkCall },
+    domainLimits: { limitTarget, normalizeLimits, limitsActive, limitsCover, checkCall },
+    siteDataNeed,
+    callUrl,
     toolRisk: { TOOLS, toolRisk },
     classify,
     tierOf,

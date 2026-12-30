@@ -59,6 +59,8 @@ export function toolRisk(tool, params) {
     const method = String(p.method || "GET").toUpperCase();
     return (method === "GET" || method === "HEAD") && p.body === undefined ? "read" : "destructive";
   }
+  if (tool === "get_cookies") return p.values === true ? "destructive" : "read";
+  if (tool === "har_start" && p.includeSensitive === true) return "destructive";
   if (tool === "network_rules" && (action || "list") === "list") return "read";
   if (tool === "iframe_interact" || tool === "shadow_interact") {
     return INTERACT_READS.has(String(p.action || "query")) ? "read" : "write";

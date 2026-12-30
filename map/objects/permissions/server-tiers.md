@@ -29,7 +29,8 @@ tools default to `write`, so a new tool is never silently treated as read-only.
 - Domain limits: `DOMAIN_LIMITS` (`server/index.js:619`) from `AUTODOM_ALLOWED_DOMAINS` /
   `--allowed-domains` and `AUTODOM_BLOCKED_DOMAINS` / `--blocked-domains`. Rules in
   `server/domain-policy.js`: `limitTarget` (what a tool is judged by: `url`, `tab`, `steps`,
-  `none`) and `checkCall`. Read tier always passes; blocklist before allowlist; subdomains match;
+  `none`) and `checkCall`. Read tier passes, except reads that can reach a site no tab shows
+  (`limitsCover`: cookies, raw fetches); blocklist before allowlist; subdomains match;
   an allowlist with no usable entry allows nothing.
 - The server judges explicit targets, `_domainRefusal` (`server/index.js:967`), on the
   worker, on the broker (`_runInternalProxyCall`) and on the primary. The page in the tab is

@@ -38,6 +38,10 @@ the server to hold. All state is local `chrome.storage`; there is no server enfo
   `normalizeRules` / `matchApprovalRule`: `:711-757`. Applied by `_bridgePolicyCheck`,
   `extension/background/service-worker.js:13558-13606`: admin policy → user takeover →
   rule (`deny` → blocked, `ask` → `approvalRequired`).
+- Calls that ask without a rule: `_standingAsk` in the service worker, from `siteDataNeed` here:
+  cookie values, and cookies or logged-in fetches of another site than the page's. A rule that
+  names the tool with `allow` answers for the user; an approval is kept in `_siteGrants` per
+  client and site until the session ends.
 - Bridge agents cannot change rules: `approval_rules_set` / `takeover_set` are refused at
   `extension/background/service-worker.js:13560-13562`.
 
