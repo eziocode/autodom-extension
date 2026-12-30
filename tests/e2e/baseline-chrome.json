@@ -32,6 +32,30 @@
   "detail": ""
  },
  {
+  "tool": "double_click",
+  "case": "on a page that is still loading: waits for it",
+  "group": "core",
+  "status": "pass",
+  "ms": 5139,
+  "detail": ""
+ },
+ {
+  "tool": "double_click",
+  "case": "on a page that is busy for some seconds: waits for it",
+  "group": "core",
+  "status": "pass",
+  "ms": 4137,
+  "detail": ""
+ },
+ {
+  "tool": "double_click",
+  "case": "on a page blocked by a dialog AutoDOM does not know: says so in time",
+  "group": "core",
+  "status": "pass",
+  "ms": 30633,
+  "detail": ""
+ },
+ {
   "tool": "get_page_info",
   "case": "reads title and URL",
   "group": "core",

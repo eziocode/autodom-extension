@@ -94,7 +94,7 @@ function loadSw(page = {}) {
     },
     sendCommand: async (_target, method, params) => {
       cdp.push({ method, params });
-      if (method === "Page.handleJavaScriptDialog") chrome.debugger.onEvent.fire({ tabId: 1 }, "Page.javascriptDialogClosed", {});
+      if (method === "Page.handleJavaScriptDialog" && !page.cdp?.[method]) chrome.debugger.onEvent.fire({ tabId: 1 }, "Page.javascriptDialogClosed", {});
       if (page.cdp?.[method]) return page.cdp[method](params, chrome);
       return {};
     },
@@ -120,6 +120,7 @@ function loadSw(page = {}) {
       calls.push(func.name);
       switch (func.name) {
         case "_pageWfObserveArm":
+          if (page.arming) await page.arming();
           armedAt.t = Date.now();
           return [{ result: { ok: true } }];
         case "_pageWfRunAction":
@@ -138,7 +139,7 @@ function loadSw(page = {}) {
           return [{ result: { ok: true, idleMs: 1000, mutations: 0, changes: structuredClone(page.changes || {}) } }];
         }
         default:
-          if (page.blocked) await new Promise(() => {});
+          if (page.blocked === true || page.blocked?.()) await new Promise(() => {});
           return [{ result: { ok: true } }];
       }
     },
@@ -175,10 +176,10 @@ function loadSw(page = {}) {
   const ws = new FakeWebSocket();
   vm.runInContext("ws = __ws; isConnected = true;", Object.assign(ctx, { __ws: ws }));
   let seq = 0;
-  const tool = async (name, params) => {
+  const tool = async (name, params, timeoutMs) => {
     const id = `c${++seq}`;
     const t0 = Date.now();
-    vm.runInContext("_onWsConn_TOOL_CALL(__msg)", Object.assign(ctx, { __msg: { type: "TOOL_CALL", id, clientId: "codex", tool: name, params } }));
+    vm.runInContext("_onWsConn_TOOL_CALL(__msg)", Object.assign(ctx, { __msg: { type: "TOOL_CALL", id, clientId: "codex", tool: name, params, timeoutMs } }));
     const end = Date.now() + 8000;
     while (Date.now() < end) {
       const r = ws.sent.find((m) => m.type === "TOOL_RESULT" && m.id === id);
@@ -448,9 +449,10 @@ function dialogBrowser() {
       page.enabled = true;
       return {};
     },
-    "Page.handleJavaScriptDialog": () => {
+    "Page.handleJavaScriptDialog": (_params, chrome) => {
       if (!page.known) throw new Error('{"code":-32602,"message":"No dialog is showing"}');
       page.open = page.known = false;
+      chrome.debugger.onEvent.fire({ tabId: 1 }, "Page.javascriptDialogClosed", {});
       return {};
     },
   };
@@ -522,11 +524,62 @@ test("a dialog from before AutoDOM watched the tab: a clear error, not a hang", 
   const handled = await sw.tool("handle_dialog", { action: "accept" });
   assert.match(handled.result.error, /opened before AutoDOM watched this tab.*Only the user can answer/);
   assert.equal(handled.result.success, undefined);
-  // The next action does not run, and does not wait for the watch either.
-  const clicked = await sw.tool("click", { selector: "#save" });
+  assert.ok(handled.ms < 2000, `${handled.ms} ms`);
+  // The next action does not run, and says so before its own time is over.
+  const clicked = await sw.tool("click", { selector: "#save" }, 3500);
   assert.equal(clicked.result.error, "PAGE_BLOCKED");
   assert.equal(sw.calls.includes("_pageWfObserveAct"), false);
-  for (const { ms } of [handled, clicked]) assert.ok(ms < 4000, `${ms} ms`);
+  assert.ok(clicked.ms > 2000 && clicked.ms < 3500, `${clicked.ms} ms`);
+});
+
+test("a page that is loading or busy for some seconds is waited for, not called blocked", async () => {
+  for (const blocked of [true, false]) {
+    const page = dialogBrowser();
+    page.duringAction = null;
+    // The page takes no script for 3.5 s; a busy one not even the probe.
+    const free = Date.now() + 3500;
+    page.arming = () => new Promise((r) => setTimeout(r, free - Date.now()));
+    page.blocked = () => blocked && Date.now() < free;
+    const sw = await ownTab(page);
+    const { result } = await sw.tool("double_click", { selector: "#save" });
+    assert.notEqual(result.error, "PAGE_BLOCKED", `busy: ${blocked}`);
+    assert.equal(sw.calls.includes("_pageWfRunAction") || result.success === true, true, JSON.stringify(result));
+  }
+});
+
+test("a dialog that is no longer there does not stay in the way", async () => {
+  const page = dialogBrowser();
+  const sw = await ownTab(page);
+  openDialog(sw.chrome, "confirm", "gone"); // and its end was never reported
+  assert.equal((await sw.tool("get_page_info", {})).result.error, "DIALOG_OPEN");
+  assert.match((await sw.tool("handle_dialog", { action: "accept" })).result.error, /No dialog is showing/);
+  assert.notEqual((await sw.tool("get_page_info", {})).result.error, "DIALOG_OPEN");
+});
+
+test("the next dialog, open before the answer to the first is confirmed, stays reported", async () => {
+  const page = dialogBrowser();
+  const answer = page.cdp["Page.handleJavaScriptDialog"];
+  let sw;
+  page.cdp["Page.handleJavaScriptDialog"] = (...args) => {
+    const reply = answer(...args);
+    openDialog(sw.chrome, "confirm", "second");
+    return reply;
+  };
+  sw = await ownTab(page);
+  await sw.tool("click", { selector: "#delete" });
+  await sw.tool("handle_dialog", { action: "accept" });
+  assert.equal((await sw.tool("get_page_info", {})).result.dialog?.message, "second");
+});
+
+test("navigate does not bring back the debugging bar the user has closed", async () => {
+  const page = dialogBrowser();
+  page.duringAction = null;
+  const sw = await ownTab(page);
+  sw.chrome.tabs.update = async (id, { url }) => ({ id, url, status: "loading" });
+  await sw.tool("click", { selector: "#save", observe: false });
+  sw.chrome.debugger.onDetach.fire({ tabId: 1 }, "canceled_by_user");
+  await sw.tool("navigate", { url: "https://crm.test/new", waitUntil: "none" });
+  assert.deepEqual(page.log, []);
 });
 
 test("accepting a prompt without a text gives its default, as its OK button does", async () => {

@@ -77,6 +77,9 @@ const PAGES = {
       canvas.onclick = (e) => (window.canvasClick = [Math.round(e.offsetX), Math.round(e.offsetY)]);`,
     ),
   "/second": () => html("Second", `<h1 id="heading">Second page</h1><a id="back" href="/basic">Back</a>`),
+  "/slow-load": () => html("Slow load", `<button id="go">Go</button><script src="/slow.js"></script>`),
+  "/busy": () =>
+    html("Busy", `<button id="go">Go</button>`, `window.spin = (ms) => { const c = new MessageChannel(); c.port1.onmessage = () => { const end = Date.now() + ms; while (Date.now() < end); }; c.port2.postMessage(0); return true; };`),
   "/form": () =>
     html(
       "Form",
@@ -306,6 +309,8 @@ export async function startFixtureServer() {
           return send(201, TYPES.json, '{"saved":true}', api);
         case "/api/slow":
           return void setTimeout(() => send(200, TYPES.json, '{"slow":true}', api), 600);
+        case "/slow.js":
+          return void setTimeout(() => send(200, TYPES.js, ""), 5000);
         case "/strict.js":
           return send(200, TYPES.js, STRICT_SCRIPT);
         case "/worker.js":

@@ -49,7 +49,8 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   every observed action: `docs/action-bench.json`, `scripts/action-bench.mjs`.
 - Native dialogs: `_armDialogWatch` enables Page events on AutoDOM's own tabs (`dialogWatch`) before
   an observed action and before `navigate`; a dialog then ends the action (`interrupted: "dialog"`)
-  and other tools answer `DIALOG_OPEN`. Chromium answers a dialog only through the session that was
+  and other tools answer `DIALOG_OPEN`. Arming waits for a page that is loading or busy, up to a second
+  before the call's own limit; only then is the page called `PAGE_BLOCKED`. Chromium answers a dialog only through the session that was
   listening when it opened, and holds back `Page.enable` until it is answered. So
   `toolHandleDialog` enables nothing, and `detachDebuggerSafe` ends no session while a dialog is
   open. Ending one also forgets its holds and its watch, so the next action watches again. A dialog

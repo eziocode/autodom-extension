@@ -146,6 +146,45 @@ function imageSize({ data }) {
     args: { action: "reload" },
     check: async (_, page) => equal(await page.eval("typeof window.old"), "undefined"),
   });
+  // Not blocked by a dialog, only slow to take a script.
+  core("double_click", "on a page that is still loading: waits for it", {
+    page: undefined,
+    alone: true,
+    run: async (t) => {
+      await t.must("navigate", { url: t.url("/slow-load"), waitUntil: "none" });
+      return t.call("double_click", { selector: "#go" });
+    },
+    check: (_, page) => sawEvent(page, "dblclick:go"),
+  });
+  core("double_click", "on a page that is busy for some seconds: waits for it", {
+    page: "/busy",
+    alone: true,
+    setup: async (_, page) => {
+      await page.eval("spin(4000)");
+      await sleep(200);
+    },
+    args: { selector: "#go" },
+    check: (_, page) => sawEvent(page, "dblclick:go"),
+  });
+  core("double_click", "on a page blocked by a dialog AutoDOM does not know: says so in time", {
+    browsers: ["chrome"], // Firefox still runs scripts there, and the click works
+    page: undefined,
+    alone: true,
+    setup: async (t) => {
+      const tabId = await t.extension(`(async () => {
+        const { id } = await chrome.tabs.create({ url: ${JSON.stringify(t.url("/dialogs"))}, active: false });
+        while ((await chrome.tabs.get(id)).status !== "complete" || !(await chrome.tabs.get(id)).url.startsWith("http")) await new Promise((r) => setTimeout(r, 50));
+        return id;
+      })()`);
+      await t.must("pin_tab", { tabId });
+      await t.must("get_console_logs", {}); // headless Chrome closes the dialogs of a tab nobody is attached to
+      await t.extension(`(chrome.scripting.executeScript({ target: { tabId: ${tabId} }, func: () => document.getElementById("confirm").click() }).catch(() => {}), new Promise((r) => setTimeout(r, 500, true)))`);
+    },
+    args: { selector: "#after" },
+    timeout: 32000, // the call's own limit is 30 s
+    expectsError: true,
+    check: (r) => equal(r.error, "PAGE_BLOCKED"),
+  });
   core("get_page_info", "reads title and URL", {
     check: (r, _, t) => {
       equal(r.json.title, "Basic");
@@ -803,7 +842,7 @@ function imageSize({ data }) {
     args: { accept: true },
     check: async (_, page) => deepEqual(await answers(page), ["confirm true"]),
   });
-  // Attached, but not listening for dialogs: Chromium then answers for no dialog at all.
+  // Attached for the console, but not listening for dialogs: Chromium then answers for no dialog at all.
   dialogs("handle_dialog", "a dialog from before AutoDOM watched the tab: a clear error, no hang", {
     browsers: ["chrome"],
     page: undefined,
@@ -811,16 +850,15 @@ function imageSize({ data }) {
       const tabId = await t.extension(`(async () => {
         const { id: tabId } = await chrome.tabs.create({ url: ${JSON.stringify(t.url("/dialogs"))}, active: false });
         while ((await chrome.tabs.get(tabId)).status !== "complete") await new Promise((r) => setTimeout(r, 50));
-        await chrome.debugger.attach({ tabId }, "1.3");
-        chrome.scripting.executeScript({ target: { tabId }, func: () => document.getElementById("confirm").click() }).catch(() => {});
-        await new Promise((r) => setTimeout(r, 500));
         return tabId;
       })()`);
       await t.must("pin_tab", { tabId });
+      match((await t.must("get_console_logs", {})).text, /via cdp/);
+      await t.extension(`(chrome.scripting.executeScript({ target: { tabId: ${tabId} }, func: () => document.getElementById("confirm").click() }).catch(() => {}), new Promise((r) => setTimeout(r, 500, true)))`);
     },
     args: { action: "accept" },
     expectsError: true,
-    check: (r) => match(String(r.error), /Only the user can answer/),
+    check: (r) => match(String(r.error), /not by a dialog AutoDOM can answer.*Only the user can answer/),
   });
   dialogs("handle_dialog", "says so when no dialog is open", { args: { action: "accept" }, expectsError: true, check: (r) => match(String(r.error), /no dialog/i) });
   dialogs("handle_dialog", "accepts prompt with its default", {

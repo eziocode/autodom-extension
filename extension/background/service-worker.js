@@ -7837,6 +7837,14 @@ const _isPageBlocked = (tabId, extra) =>
     _sleep(PAGE_BLOCKED_PROBE_MS).then(() => true),
   ]);
 
+// `promise`, or _BLOCKED a second before the call itself times out.
+function _beforeDeadline(ctx, promise) {
+  let timer;
+  const left = (ctx?.deadline ?? Date.now() + 30000) - Date.now() - 1000;
+  const late = new Promise((resolve) => (timer = setTimeout(resolve, Math.max(0, left), _BLOCKED)));
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
 // For tabs without a dialog watch: when `promise` is slow, inject a
 // trivial script. If that hangs too the page is blocked, and the caller
 // gets _BLOCKED after about 2.5 s in place of the tool timeout.
@@ -8294,8 +8302,9 @@ async function _observeAction(params, ctx, run, tool) {
   chrome.tabs.onCreated.addListener(onCreated);
   const fused = ctx && _FUSED_OBSERVE_TOOLS.has(tool) ? (ctx._observe = { tabId: tab.id, armed: false, ok: false }) : null;
   try {
-    // A dialog that is already open and not known here holds up both.
-    const ready = await _orBlocked(tab.id, Promise.all([
+    // Both wait for a page that is loading or busy, and for ever while a dialog
+    // unknown here is open. Those look the same, so only the call's own time ends this.
+    const ready = await _beforeDeadline(ctx, Promise.all([
       fused ? null : _callWfPage(tab.id, P._pageWfObserveArm, []).catch(() => null),
       _armDialogWatch(tab.id),
     ]));
@@ -8905,8 +8914,9 @@ async function toolNavigate(params, ctx) {
 
 async function _navigateTab(tab, params, ctx) {
   const { url, action } = params;
-  // The next page may open a dialog while it loads.
-  await _orBlocked(tab.id, _armDialogWatch(tab.id));
+  // The next page may open a dialog while it loads. Not where the user has closed
+  // the debugging bar: this would bring it back.
+  if (!_stepDisabledTabs.has(tab.id)) await _orBlocked(tab.id, _armDialogWatch(tab.id));
 
   if (action === "back") {
     await chrome.tabs.goBack(tab.id);
@@ -11583,6 +11593,10 @@ async function toolHandleDialog(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { action, promptText } = params; // action: accept | dismiss
   const dialog = _pendingDialogs.get(tab.id);
+  // Only this one: the page's next dialog may be open already.
+  const forget = () => {
+    if (_pendingDialogs.get(tab.id) === dialog) _pendingDialogs.delete(tab.id);
+  };
   try {
     await ensureDebugger(tab.id);
     // No Page.enable here: while a dialog is open it is answered only after the
@@ -11596,7 +11610,7 @@ async function toolHandleDialog(params, ctx) {
       "Page.handleJavaScriptDialog",
       handleParams,
     );
-    _pendingDialogs.delete(tab.id);
+    forget();
     return { success: true, action, ...(dialog ? { dialog } : {}) };
   } catch (err) {
     if (err.notPossible) return { error: err.message }; // the exact text, only in Firefox
@@ -11604,6 +11618,7 @@ async function toolHandleDialog(params, ctx) {
     if (await _isPageBlocked(tab.id, { injectImmediately: true })) {
       return { error: "Dialog handling failed: the page is blocked, but not by a dialog AutoDOM can answer. It may have opened before AutoDOM watched this tab. Only the user can answer that one." };
     }
+    forget();
     return { error: `Dialog handling failed: ${err.message}` };
   } finally {
     // One-shot CDP op: drop the attachment unless something else holds it.
@@ -16286,8 +16301,7 @@ async function detachDebuggerSafe(tabId, { force = false } = {}) {
   // one-shot CDP users must not tear it down underneath it.
   if (!force && globalThis.AutoDOMDebugCapture?.isActive(tabId)) return;
   if (!force && _debuggerHolds.get(tabId)?.size) return;
-  // Only the session that saw a dialog open can answer it. handle_dialog detaches
-  // afterwards when nothing else holds the session.
+  // Only the session that saw the dialog open can answer it, so it stays, forced or not.
   if (_pendingDialogs.has(tabId)) return;
   try {
     await AutoDOMBrowser.cdp.detach({ tabId });
