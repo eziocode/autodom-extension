@@ -23,6 +23,9 @@ the WebSocket port, quitting that client would drop every other client's tools. 
 that relays over the proxy protocol. Role is elected after stdio is serving, so a slow election
 never delays MCP `initialize`.
 
+A dormant worker's link closes 50 ms after `CLIENT_IDLE`, but `proxyClient` is cleared at once: a call
+in between opens a new link instead of losing its answer on the closing one.
+
 ## Shape
 
 - `BRIDGE_ROLE` + `setBridgeRole`; `isPrimaryServer` is a derived mirror, never assigned
@@ -50,8 +53,6 @@ never delays MCP `initialize`.
   (`:320`): unhandled, the keep-alive `uncaughtException` handler would log it to stderr again,
   without end, and while every tick throws Node settles no promise. For that reason `shutdown`
   arms its 3 s hard exit before its first `await`. Test: `server/test/test-parent-death.cjs`.
-- A dormant worker's link closes 50 ms after `CLIENT_IDLE`, but `proxyClient` is cleared at once: a
-  call in between opens a new link instead of losing its answer on the closing one.
 - Retire on request: frame `BRIDGE_RETIRE` (`_handleBridgeRetire`, `server/index.js:5278`), sent
   by `retireBridge(port, timeoutMs = 1500)` in `server/bridge-client.js` (lock token) for
   `autodom setup` moving off an older install's broker. Accepted only from a socket whose
