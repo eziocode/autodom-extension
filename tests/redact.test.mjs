@@ -83,7 +83,8 @@ test("a masked value is removed from the error text of the same call", () => {
 });
 
 test("free text: bearer tokens, JWTs, key=value secrets and card numbers", () => {
-  const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
+  // Built here, not written out: secret scanners report a literal token, even a made-up one.
+  const jwt = ['{"alg":"HS256"}', '{"sub":"1"}', "signature"].map((s) => Buffer.from(s).toString("base64url")).join(".");
   const out = redactText(`Bearer abc.def-1 ${jwt} api_key=zzz9 "password": "hunter2" 4111 1111 1111 1111 https://x.test/?sig=q1w2&ok=1`);
   for (const bad of ["abc.def-1", jwt, "zzz9", "hunter2", "4111", "q1w2"]) assert.ok(!out.includes(bad), `${bad} in ${out}`);
   assert.match(out, /ok=1/);
