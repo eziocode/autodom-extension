@@ -394,10 +394,10 @@
     let hiddenFrom = 0;
     let open = false;
     let want = "value"; // key, colon, named (the value of a key), value, next (a comma or the end)
-    const put = (from, to, value) => {
+    const put = (from, to, value, count = 1) => {
       out.push(text.slice(kept, from), value);
       kept = to;
-      masked += 1;
+      masked += count;
     };
     const unread = () => ({ text: (known || keyed) && (masked || secret || hiddenAt >= 0 || _namesSecret(s, text)) ? null : text, masked: 0 });
     for (let i = start; ; ) {
@@ -451,7 +451,7 @@
             open = end < 0;
           } else if (hiddenAt < 0) {
             const inner = _maskNested(s, raw, _jsonDecoded, depth);
-            if (inner) put(i, to, end < 0 ? JSON.stringify(inner.text).slice(0, -1) : JSON.stringify(inner.text));
+            if (inner) put(i, to, end < 0 ? JSON.stringify(inner.text).slice(0, -1) : JSON.stringify(inner.text), inner.masked);
           }
           secret = false;
           want = "next";
@@ -480,15 +480,15 @@
     return { text: masked ? out.join("") + text.slice(kept) : text, masked, open };
   }
 
-  // JSON inside a string of JSON or a form field: { text, open } when something in it was masked.
+  // JSON inside a string of JSON or a form field: { text, masked, open } when something in it was masked.
   function _maskNested(s, raw, decode, depth) {
     const head = decode(raw.slice(0, 64)).trimStart();
     if (head ? !/^[[{"]/.test(head) : raw.length <= 64) return null;
     const text = decode(raw);
     const start = text.length - text.trimStart().length;
-    if (depth >= MAX_NESTED) return _namesSecret(s, text) ? { text: "REDACTED" } : null;
+    if (depth >= MAX_NESTED) return _namesSecret(s, text) ? { text: "REDACTED", masked: 1 } : null;
     const inner = _maskJson(s, text, start, { depth: depth + 1 });
-    if (inner.text === null) return { text: "REDACTED" };
+    if (inner.text === null) return { text: "REDACTED", masked: 1 };
     return inner.masked ? inner : null;
   }
 
@@ -517,7 +517,7 @@
       const inner = _maskNested(s, value, _formDecoded, 0);
       if (inner) {
         out.push(pair.slice(0, eq + 1), /[%+]/.test(value) ? encodeURIComponent(inner.text) : inner.text);
-        masked += 1;
+        masked += inner.masked;
         if (inner.open) break; // see below
       } else if (pair.includes('"') && _namesSecret(s, pair, true)) {
         // Unencoded JSON with an "&" in it: nothing tells where its secret ends, so the rest goes too.
@@ -557,9 +557,9 @@
       }
       const from = gap.index + gap[0].length;
       const value = part.slice(from);
-      const inner = secret ? { text: "REDACTED" } : _maskNested(s, value, String, 0);
+      const inner = secret ? { text: "REDACTED", masked: 1 } : _maskNested(s, value, String, 0);
       if (!inner) return part;
-      masked += 1;
+      masked += inner.masked;
       return part.slice(0, from) + inner.text + (value.endsWith("\r") && i < all.length - 1 && !inner.text.endsWith("\r") ? "\r" : "");
     });
     if (unsafe) return { text: null, masked: 0 };

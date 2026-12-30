@@ -175,6 +175,9 @@ test("JSON lines, JSON in a JSON string and JSON in a form field are masked", as
   for (const part of await both(JSON_TYPE, JSON.stringify({ data: inner, n: 1 }))) {
     assert.deepEqual(JSON.parse(JSON.parse(part.text).data), { password: "REDACTED", a: "é\n" });
   }
+  const two = JSON.stringify({ password: "hunter2", list: [{ token: "hunter2" }] });
+  assert.equal((await sent(JSON_TYPE, JSON.stringify({ data: two }))).summary.redactions, 2);
+  assert.equal((await sent(FORM, `data=${encodeURIComponent(two)}`)).summary.redactions, 2);
   let deep = inner;
   for (let i = 0; i < 9; i++) deep = JSON.stringify({ data: deep });
   assert.doesNotMatch((await sent(JSON_TYPE, deep)).text, /hunter2/);
