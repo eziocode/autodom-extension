@@ -62,7 +62,7 @@ itself in place (`AUTODOM_AUTO_RESTART=0` disables this).
 | Item | Requirement |
 |---|---|
 | Node.js | 20.19+, 22.12+ or 23+ (`node -v`) |
-| Browser | Chrome or Edge for managed install; Brave best effort; Arc, Ulaa, and other browsers use the unpacked/manual path |
+| Browser | Chrome or Edge for managed install; Brave best effort; Arc, Ulaa, and other browsers use the unpacked/manual path. Firefox 153+: see [INSTALL.md](INSTALL.md#firefox) |
 | Client | Any MCP client; the installer configures IntelliJ-family IDEs, VS Code, Cursor, Claude Desktop and Gemini CLI |
 | Port | `9876` on `127.0.0.1`, changeable with `--port` |
 | Privileges | None for the npm install; one-time admin prompt for managed browser policy from a clone (skippable) |
@@ -318,6 +318,9 @@ name) and `AUTODOM_CODE_MODE=only` lists just them.
 | Control and audit | `approval_rules`, `audit_query`, `get_tool_tiers`, `confirm_action`, `cancel_action`, `autodom_diagnostics`, `get_session_summary` |
 | Output | `recall`, `token_stats` |
 | Page-provided | `webmcp_list_tools`, `webmcp_call_tool` (tools a page registers through WebMCP) |
+
+In Firefox, `upload_file` takes at most 20 MB per call, all files together; Chromium browsers have
+no such limit. See [INSTALL.md](INSTALL.md#limits-in-firefox).
 
 To analyse a video, go cheapest first and stop when you have the answer:
 `media_list` finds every video (frames, shadow roots, YouTube/Vimeo iframes)
@@ -863,6 +866,11 @@ builds the CRX, the Chrome zip and the share bundle and attaches them to a
 GitHub release. `scripts/bump-version.sh` updates every committed version
 string; the Prepare Release workflow can do the bump, commit and tag for you.
 Signing is described in [docs/RELEASE-SIGNING.md](docs/RELEASE-SIGNING.md).
+The Firefox add-on is signed by Mozilla only when the workflow is started by hand
+with `sign_firefox` turned on.
+
+`node scripts/dev-firefox.mjs` builds the Firefox add-on and starts Firefox with it
+in a throwaway profile, for that session only.
 
 ## Documentation
 

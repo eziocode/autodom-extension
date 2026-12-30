@@ -5,26 +5,32 @@ universe: live
 status: verified
 verified: 2026-12-19 @ 2f1ae7b
 title: "Update manifest"
-description: "gh-pages updates.xml (Chrome) + updates.json (checksummed, for unpacked/server self-update)"
+description: "gh-pages updates.xml (Chrome) + updates.json (checksummed, for unpacked/server self-update) + firefox-updates.json"
 entity: ../../../scripts/build-update-manifests.mjs
 ---
 
 # Update manifest
 
 The auto-update channel on gh-pages: `updates.xml` (Chromium Omaha format) and `updates.json`
-(checksummed metadata), plus the verify-and-replace helpers in `server/update-utils.js`.
+(checksummed metadata), for Firefox `firefox-updates.json`, plus the verify-and-replace helpers in `server/update-utils.js`.
 
 ## Why this shape
 
 Packed installs update through Chrome's own `update_url`. Unpacked installs and the server cannot,
 so they read `updates.json`, accept only artifacts at the canonical GitHub release URL with a
 matching sha256, and swap directories atomically. The channel always names only the newest
-version.
+version. Firefox reads another format and takes only Mozilla-signed add-ons; signing is optional per
+release, so its file is written on its own and can name an older version.
 
 ## Shape
 
-- Generator: `scripts/build-update-manifests.mjs:1-25` (writes `dist/update-manifests`;
-  replaces `updates.xml` with a single version).
+- Generator: `scripts/build-update-manifests.mjs:1-32` (writes `dist/update-manifests`;
+  replaces `updates.xml` with a single version). `firefox-updates.json` only with `--xpi-url`;
+  without any Chromium artifact it is the only file written.
+- `firefox-updates.json`: `{ addons: { <add-on ID>: { updates: [{ version, update_link,
+  update_hash }] } } }`. The add-on's `update_url` names it (`scripts/firefox-manifest.mjs`). Beside
+  it `autodom-firefox.xpi`, the newest signed add-on: the link for a first install
+  (`FIREFOX_ADDON_URL`, `server/setup/platform.js`).
 - Extension `update_url`: `extension/manifest.json:7`; SW polls it
   (`extension/background/service-worker.js:489`, reads at `:14566`).
 - Server helpers: `compareExtensionVersions` (`server/update-utils.js:9`),
@@ -52,7 +58,8 @@ version.
 ## If you change this
 
 - **Hits:** every installed client's update path (outside the repo: gh-pages); canonical URL
-  pattern in `validateUpdateMetadata`; `scripts/verify-update-channel.mjs`; tests
+  pattern in `validateUpdateMetadata`; `scripts/verify-update-channel.mjs`
+  (`--firefox` for the Firefox files); tests `tests/firefox-updates.test.mjs`,
   `tests/update-manifest.test.mjs`, `tests/update-flow.test.mjs`,
   `tests/update-unpacked-bundle.test.mjs`, `server/test/test-update-utils.mjs`,
   `server/test/test-server-self-update.cjs`, `server/test/test-owned-folder-update.cjs`.
@@ -65,6 +72,7 @@ version.
 |---|---|
 | Chrome (packed install) | reads `updates.xml` |
 | unpacked updater, server self-update | read `updates.json` |
+| Firefox (signed add-on) | reads `firefox-updates.json` |
 | release CI | writes |
 
 ## See

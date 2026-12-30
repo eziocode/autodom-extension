@@ -53,12 +53,17 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
    process that runs the owned server (the launcher's child, the broker from `spawnBrokerProcess`,
    the helper's `startBridgeOnly`, `server/cli.js`) works in `<app>`, not `<app>/server`
    (`server/test/test-npm-launcher.cjs` check 3b).
+   Firefox: an add-on cannot ask for a check, so `_runExtensionUpdateCheckNow` answers
+   `{ status: "browser_updates", note }` with the text of `AutoDOMBrowser.updateNote`, and the popup
+   shows it (`showUpdateNote`). An update that Firefox has downloaded still arrives through
+   `onUpdateAvailable` and is applied like a pending one. `SELF_UPDATE` always goes out with
+   `scope: "server"` there.
 5. New server code on disk → `maybeRestartForUpdate` (`server/index.js:2293`) → relay restart.
 6. Manual unpacked path: `update.sh` → `scripts/update-unpacked.mjs`.
 
 ## If you change this
 
-- **Hits:** every installed client; `tests/update-flow.test.mjs`, `tests/update-unpacked-bundle.test.mjs`,
+- **Hits:** every installed client; `updateNote` in both browser adapters; `tests/update-flow.test.mjs`, `tests/update-unpacked-bundle.test.mjs`,
   `tests/sw-install-place.test.mjs` (the `elsewhere` gate), `server/test/test-server-self-update.cjs`,
   `server/test/test-owned-folder-update.cjs` (owned folder: both halves, marker, record,
   `launcherUpdate`).

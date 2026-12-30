@@ -14,6 +14,11 @@ on:
         description: "Version to release (e.g. 2.2.0). Defaults to the tag."
         required: false
         type: string
+      sign_firefox:
+        description: "Also send the Firefox add-on to Mozilla for signing (unlisted). Needs the AMO_JWT_* secrets."
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write   # create the GitHub Release + push to gh-pages
@@ -286,6 +291,124 @@ jobs:
             echo
             echo "Existing installs will pick up this version on their next scheduled update check."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Off unless a person starts this workflow with sign_firefox turned on: the one job that sends
+  # anything to Mozilla (docs/RELEASE-SIGNING.md). It publishes the signed add-on and
+  # firefox-updates.json, and changes nothing that Chromium browsers read.
+  firefox:
+    needs: release
+    if: inputs.sign_firefox == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # attach the add-on to the GitHub Release + push to gh-pages
+    env:
+      V: ${{ needs.release.outputs.version }}
+    steps:
+      - name: Check the signing secrets
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          missing=()
+          [[ -z "$AMO_JWT_ISSUER" ]] && missing+=("secret AMO_JWT_ISSUER")
+          [[ -z "$AMO_JWT_SECRET" ]] && missing+=("secret AMO_JWT_SECRET")
+          if (( ${#missing[@]} )); then
+            printf '✘ the Firefox add-on was not signed; missing:\n' >&2
+            printf '  - %s\n' "${missing[@]}" >&2
+            echo 'See docs/RELEASE-SIGNING.md for how to get them.' >&2
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22.x
+
+      # Mozilla signs a version number once, so a second run takes the add-on of the first.
+      - name: Look for an add-on that was signed earlier
+        id: earlier
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dist
+          if gh release download "v${V}" --pattern "autodom-firefox-${V}.xpi" --dir dist; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build the Firefox add-on
+        if: steps.earlier.outputs.signed != 'true'
+        run: node scripts/build-extensions.mjs
+
+      - name: Sign the add-on (unlisted)
+        if: steps.earlier.outputs.signed != 'true'
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const approval_notes = fs.readFileSync("docs/FIREFOX-REVIEW-NOTES.md", "utf8");
+            fs.writeFileSync("dist/amo-metadata.json", JSON.stringify({ version: { approval_notes } }));
+          '
+          npx --yes web-ext@10.10.0 sign --channel unlisted \
+            --source-dir dist/firefox --artifacts-dir dist/signed --amo-metadata dist/amo-metadata.json
+          mv dist/signed/*.xpi "dist/autodom-firefox-${V}.xpi"
+
+      - name: Check the signed add-on
+        run: |
+          XPI="dist/autodom-firefox-${V}.xpi"
+          unzip -Z1 "$XPI" | grep -qi '^META-INF/mozilla\.rsa$' || { echo "✘ $XPI carries no Mozilla signature" >&2; exit 1; }
+          unzip -p "$XPI" manifest.json | node -e '
+            const m = JSON.parse(require("fs").readFileSync(0, "utf8"));
+            const id = m.browser_specific_settings?.gecko?.id;
+            if (m.version !== process.env.V || id !== "autodom@eziocode.github.io") {
+              console.error(`✘ signed add-on is ${id} v${m.version}, expected v${process.env.V}`);
+              process.exit(1);
+            }
+          '
+
+      - name: Attach the add-on to the GitHub Release
+        if: steps.earlier.outputs.signed != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "v${V}" "dist/autodom-firefox-${V}.xpi"
+
+      - name: Publish the Firefox update channel
+        run: |
+          node scripts/build-update-manifests.mjs \
+            --version "$V" \
+            --xpi-url "https://github.com/${AUTODOM_REPO_SLUG}/releases/download/v${V}/autodom-firefox-${V}.xpi" \
+            --xpi-sha256 "$(sha256sum "dist/autodom-firefox-${V}.xpi" | awk '{print $1}')" \
+            --out-dir dist/update-manifests
+          git fetch origin gh-pages
+          git worktree add --detach gh-pages-publish origin/gh-pages
+          cp dist/update-manifests/firefox-updates.json gh-pages-publish/firefox-updates.json
+          cp "dist/autodom-firefox-${V}.xpi" gh-pages-publish/autodom-firefox.xpi
+          cd gh-pages-publish
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git add firefox-updates.json autodom-firefox.xpi
+          if git diff --cached --quiet; then
+            echo "The Firefox channel is already current."
+          else
+            git commit -m "Deploy the Firefox add-on v${V}"
+            git push origin HEAD:gh-pages
+          fi
+
+      - name: Verify the live Firefox channel
+        run: |
+          for attempt in {1..12}; do
+            if node scripts/verify-update-channel.mjs "https://eziocode.github.io/autodom-extension" "$V" --firefox; then
+              echo "- Firefox: signed add-on v${V} and firefox-updates.json published to \`gh-pages\`." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "GitHub Pages not current yet (attempt ${attempt}/12); retrying in 10s…"
+            sleep 10
+          done
+          exit 1
 
   # Publishes the npm package @aswincodes/autodom with npm trusted publishing (OIDC): no token
   # and no 2FA prompt. Needs a one-time setting on npmjs.com: the package's Settings → Trusted

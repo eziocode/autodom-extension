@@ -15,6 +15,8 @@ incoming connection:
    accepted. Other `chrome-extension://` or `moz-extension://` origins are
    rejected unless explicitly configured, so another installed extension
    cannot borrow AutoDOM's browser permissions through the local bridge.
+   The one exception is the AutoDOM add-on in Firefox, see
+   [Firefox](#firefox) below.
 
 2. **Bearer token.** Non-browser local clients (the proxy-client mode,
    server regression tests, and any future CLI) must
@@ -33,6 +35,32 @@ ID, add exact IDs/origins with `AUTODOM_ALLOWED_EXTENSION_IDS` or
 
 Connections that satisfy neither layer receive **HTTP 401 Unauthorized**
 and the rejection is logged to stderr.
+
+### Firefox
+
+Firefox gives every installed add-on a random `moz-extension://<uuid>` origin,
+so an origin says nothing about which add-on it is. The AutoDOM add-on signs in
+with a challenge and a proof instead:
+
+1. The add-on opens the socket without a token. The bridge keeps it apart from
+   the linked browsers and sends it one random challenge (32 bytes).
+2. The add-on passes the challenge and its own origin to the native helper
+   (`com.autodom.bridge`). Firefox starts the helper only for the add-on ID in
+   its host manifest, `autodom@eziocode.github.io`, and tells the helper which
+   add-on is calling; the helper answers no other.
+3. The helper reads the bridge's token from the lockfile and returns an
+   HMAC-SHA256 of a fixed label, the origin and the challenge, keyed with that
+   token. The token itself is never given to the browser.
+4. The bridge computes the same from the `Origin` header of the connection and
+   compares in constant time. Only then is the socket linked.
+
+A challenge works once. Until the proof is accepted the socket receives no tool
+call and no broadcast, and its first message must be the proof. At most 8
+connections wait at a time, for 10 seconds and 1024 bytes each. A missing or
+wrong proof closes the socket with code 1008 and is logged like any other
+rejection; challenge and proof go into no log. A `moz-extension://` origin
+that you allowed yourself with `AUTODOM_ALLOWED_EXTENSION_ORIGINS` is linked
+without a challenge.
 
 WebSocket messages are capped at 32 MiB by the transport on primary and
 proxy connections, before the complete payload is buffered or parsed.
@@ -74,6 +102,20 @@ with the feature that needs it.
 | `offscreen`       | Keeps MV3 service-worker state alive during active sessions. |
 | `nativeMessaging` | Required. Starts and repairs the local bridge through the `com.autodom.bridge` helper. |
 | `host_permissions: ["<all_urls>"]` | Tools must operate on any page the user opens. |
+
+The Firefox add-on has no `debugger`, `sidePanel`, `offscreen` or `tabCapture`
+permission; Firefox does not have them. It has two of its own:
+
+| Permission                 | Why it's needed |
+|----------------------------|-----------------|
+| `webRequestBlocking`       | Holds a page's `alert`, `confirm` or `prompt` until it is answered. |
+| `webRequestFilterResponse` | Reads response bodies for the network tools. |
+
+Firefox shows the data types the add-on declares when it is installed: website
+content, website activity, browsing activity and authentication information
+(cookies). They cover what the tools send to the bridge on your computer and to
+the AI provider you choose. For `upload_file` in Firefox the bridge reads the
+files and sends their contents to the add-on, at most 20 MB per call.
 
 ## Tools that execute arbitrary JavaScript
 

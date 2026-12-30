@@ -127,7 +127,52 @@ The first tagged release will overwrite the file with the real entry.
 
 ---
 
-## 4. Sanity checklist before tagging the first release
+## 4. Firefox add-on signing (optional, off by default)
+
+Release versions of Firefox install only add-ons signed by Mozilla. A normal release does not sign
+and sends nothing to Mozilla: the `firefox` job of `release.yml` runs only when a person starts the
+workflow with **sign_firefox** turned on, and stops before anything is sent when a secret is
+missing.
+
+### Once
+
+1. Sign in at <https://addons.mozilla.org/developers/> with the Mozilla account that will own the
+   add-on, with two-step authentication on. Accept the Firefox Add-on Distribution Agreement and the
+   policies. The add-on belongs to this account for good.
+2. On <https://addons.mozilla.org/developers/addon/api/key/> generate API credentials.
+3. Store them as repository secrets (each command asks for the value):
+
+   ```bash
+   gh secret set AMO_JWT_ISSUER    # "JWT issuer"
+   gh secret set AMO_JWT_SECRET    # "JWT secret"
+   ```
+
+The add-on ID `autodom@eziocode.github.io` is fixed with the first signed version. The first run
+creates the add-on under your account as **unlisted**: signed for our own distribution, not shown
+in Mozilla's catalogue.
+
+### Each time you want a signed Firefox version
+
+1. Read [`FIREFOX-REVIEW-NOTES.md`](FIREFOX-REVIEW-NOTES.md): it is sent along for the reviewers.
+   Keep it true and under 3000 characters.
+2. Release as usual (Prepare Release), then **Actions → Release → Run workflow**, choose the tag
+   `vX.Y.Z` under *Use workflow from*, and turn **sign_firefox** on.
+
+   This runs the whole Release workflow again for that tag: the Chromium files are built and
+   uploaded again, npm is skipped because the version is there, and then the add-on is signed.
+3. The job attaches `autodom-firefox-X.Y.Z.xpi` to the GitHub Release and publishes
+   `firefox-updates.json` and `autodom-firefox.xpi` (the link `autodom setup` prints) to `gh-pages`.
+
+Mozilla signs a version number once. A second run finds the add-on on the GitHub Release and uses
+it. If Mozilla holds a version for a manual review, the signing step runs into its time limit and
+fails. When it is approved, download the .xpi from the developer pages, attach it to the GitHub
+Release as `autodom-firefox-X.Y.Z.xpi` and start the workflow the same way again.
+
+Mozilla may refuse the tools that run code in a page, see the audit in `docs/superpowers/specs/`.
+
+---
+
+## 5. Sanity checklist before tagging the first release
 
 - [ ] `CHROME_CRX_PRIVATE_KEY`, `CHROME_EXTENSION_KEY` set in repo secrets.
 - [ ] `CHROME_EXTENSION_ID` set in repo variables.

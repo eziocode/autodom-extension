@@ -7,6 +7,7 @@
 | **Node.js** | v20.19+, v22.12+, or v23+ | `node -v` |
 | **npm** | (bundled with Node.js) | `npm -v` |
 | **Chromium-based browser** | Chrome/Edge for managed installs; Brave best-effort; other MV3 browsers use unpacked/manual installation | Browser-specific policy support varies |
+| **Firefox** (instead of a Chromium browser) | 153 | See [Firefox](#firefox) |
 | **IDE with MCP support** | See supported IDEs below | — |
 
 ### Supported IDEs
@@ -146,7 +147,7 @@ the launcher and installed app versions.
 ## From a clone (development, fleets)
 
 Run AutoDOM from a git checkout or a share bundle instead: Quick Setup and Manual Setup
-below, up to [Status words](#status-words), are that path.
+below, up to [Firefox](#firefox), are that path.
 
 ### Quick Setup
 
@@ -362,6 +363,53 @@ copy `skills/autodom/` into the agent's skills folder (Claude Code:
 3. The popup should show **Ready** (green dot). The extension links to the bridge by itself; there is no Connect button
 4. If it shows **Set up AutoDOM** or **Problem**, read the line under the word (see [Status words](#status-words))
 5. In your IDE, AutoDOM should appear as an available MCP server with its browser tools
+
+## Firefox
+
+Needs Firefox 153 or newer. Start Firefox at least once before `autodom setup`, so that setup
+finds its folder and can register the native helper there.
+
+### Install the signed add-on
+
+1. Run `autodom setup` and choose Firefox (or `autodom setup --browser firefox`). It prints the
+   link of the add-on:
+   <https://eziocode.github.io/autodom-extension/autodom-firefox.xpi>
+2. Open the link in Firefox and confirm the install.
+3. Restart Firefox. The popup should say **Ready** (see [Status words](#status-words)).
+
+Release versions of Firefox install only add-ons signed by Mozilla. The link works from the first
+AutoDOM release whose add-on was signed; until then it answers "page not found", and the temporary
+install below is the only way.
+
+Firefox updates the installed add-on by itself ([UPDATES.md](UPDATES.md#firefox)).
+
+### Temporary install (development)
+
+From a clone:
+
+```bash
+node scripts/dev-firefox.mjs
+```
+
+This builds the add-on and starts Firefox with it, in a new profile that is removed when Firefox
+closes. `FIREFOX_BIN` names another Firefox.
+
+To load it into your own profile instead, run `node scripts/build-extensions.mjs`, open
+`about:debugging#/runtime/this-firefox`, press **Load Temporary Add-on…** and pick
+`dist/firefox/manifest.json`.
+
+**A temporary add-on is gone after a restart of Firefox.** Load it again each time. Firefox does
+not update it.
+
+### Limits in Firefox
+
+- **`upload_file` takes at most 20 MB per call**, all files together. Firefox does not let an
+  add-on open a file by its path, so the bridge reads the files and sends their contents. A larger
+  upload fails with an error that names the limit. Chromium browsers have no such limit.
+- Some tools and options do not exist in Firefox. They return
+  `<tool or option> is not possible in Firefox: <reason>`.
+
+---
 
 ## Status words
 
@@ -602,7 +650,7 @@ pkill -f "autodom.*index.js"
 ## Uninstalling
 
 1. Remove the MCP server entry from your IDE config
-2. Remove the extension from `chrome://extensions`
+2. Remove the extension from `chrome://extensions` (Firefox: `about:addons`)
 3. Delete the `autodom-extension/` folder (from a clone). For the npm install, first stop the
    bridge (`node ~/AutoDOM/server/index.js --stop`; PowerShell `node $HOME\AutoDOM\server\index.js --stop`,
    cmd `node %USERPROFILE%\AutoDOM\server\index.js --stop`), then run `npm uninstall -g @aswincodes/autodom`

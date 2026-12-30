@@ -105,6 +105,11 @@ can share one definition of "where" and "what kind".
 `server/setup/platform.js`. Flags `--port <n>` (default 9876), `--browser <id|none>`,
 `--no-wait`. Prints to stdout, two-space indent, `~` for the home folder when a path is inside it.
 
+Firefox has no extensions page for this folder: a browser with an `addonUrl` in the table gets the
+link of the signed add-on and its own steps (`printAddonSteps`), and nothing is revealed, copied or
+opened. The browser is chosen before the folder is shown. Without a terminal Firefox is only named
+(`autodom setup --browser firefox`) when another browser is installed.
+
 - `<app>/extension/manifest.json` missing: `  ✗ AutoDOM is not installed in <app>. Run: npm install
   -g autodom`, exit 1. Otherwise `ensureInstallMarker(app)`, `  ✓ Installed to <app>`.
 - Claims the helper: `installNativeHost({ serverDir: <app>/server, env })`; `✓ Helper registered

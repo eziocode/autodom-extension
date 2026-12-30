@@ -28,22 +28,22 @@ assets and verified live afterwards.
 1. `.github/workflows/prepare-release.yml` (`workflow_dispatch`, `:8`): resolve version (`:49`),
    audit deps (`:98`), `bump-version.sh --commit --tag` (`:102`), push (`:118`).
 2. `.github/workflows/release.yml` on tag (`:9`) or manual (`:11`): versions match tag
-   (`:56-90`), secrets check (`:93`), stamp version (`:124`), inject Chrome `key` (`:139`).
+   (`:63`), secrets check (`:100`), stamp version (`:131`), inject Chrome `key` (`:146`).
 3. Build (lines in `.github/workflows/release.yml`): `build-chrome.sh`
-   (`.github/workflows/release.yml:162-163`), pack signed CRX (`.github/workflows/release.yml:165`),
-   share bundle `pack-release.sh` (`.github/workflows/release.yml:182-183`), checksums
-   (`.github/workflows/release.yml:185`).
-4. Publish: GitHub Release (`.github/workflows/release.yml:199`), verify assets
-   (`.github/workflows/release.yml:214`), generate update manifests with
-   `build-update-manifests.mjs` (`.github/workflows/release.yml:224`), push to gh-pages
-   (`.github/workflows/release.yml:242`), verify live channel with `verify-update-channel.mjs`
-   (`.github/workflows/release.yml:261`).
-5. npm: the `npm` job (`.github/workflows/release.yml:295`, `needs: release`, `id-token: write`)
+   (`.github/workflows/release.yml:169`), pack signed CRX (`.github/workflows/release.yml:172`),
+   share bundle `pack-release.sh` (`.github/workflows/release.yml:189`), checksums
+   (`.github/workflows/release.yml:192`).
+4. Publish: GitHub Release (`.github/workflows/release.yml:206`), verify assets
+   (`.github/workflows/release.yml:221`), generate update manifests with
+   `build-update-manifests.mjs` (`.github/workflows/release.yml:231`), push to gh-pages
+   (`.github/workflows/release.yml:249`), verify live channel with `verify-update-channel.mjs`
+   (`.github/workflows/release.yml:268`).
+5. npm: the `npm` job (`.github/workflows/release.yml:418`, `needs: release`, `id-token: write`)
    checks out the tag clean (no Chrome `key`), builds `@aswincodes/autodom` with
    `build-npm-package.mjs` and checks the version matches the tag
-   (`.github/workflows/release.yml:321`). It then runs `npm publish ./dist/npm --access public` by
+   (`.github/workflows/release.yml:444`). It then runs `npm publish ./dist/npm --access public` by
    npm trusted publishing (OIDC, no token or 2FA prompt), skipping a version already on npm
-   (`.github/workflows/release.yml:337`). npm refuses the plain name `autodom` as too similar to
+   (`.github/workflows/release.yml:460`). npm refuses the plain name `autodom` as too similar to
    `autod`. This needs the one-time Trusted Publisher setting on npmjs.com; the manual fallback is in
    `docs/NPM-PUBLISH.md`. The package version is `server/package.json`'s, so it needs no fifth
    home in `scripts/bump-version.sh`. Existing installs do not need it: the updater keeps
@@ -53,10 +53,18 @@ assets and verified live afterwards.
    cannot run), whose launcher version must be on npm before users are told to
    `npm update -g @aswincodes/autodom`.
 
+6. Firefox (optional): the `firefox` job (`.github/workflows/release.yml:298`) runs only when a person starts
+   the workflow with `sign_firefox` on, and fails before anything is sent when `AMO_JWT_ISSUER` or
+   `AMO_JWT_SECRET` is missing. It is the only step that contacts Mozilla: `web-ext sign --channel
+   unlisted` with `docs/FIREFOX-REVIEW-NOTES.md` as reviewer notes (`.github/workflows/release.yml:345`),
+   skipped when the GitHub Release already has `autodom-firefox-<v>.xpi`. It then publishes
+   `firefox-updates.json` and `autodom-firefox.xpi` to gh-pages and checks them live with
+   `verify-update-channel.mjs --firefox`. The Chromium files are not touched.
+
 ## If you change this
 
 - **Hits:** asset names (`validateUpdateMetadata` pins the canonical URL); signing key runbook
-  `docs/RELEASE-SIGNING.md`; `tests/release-workflow.test.mjs`; the npm publishing guide
+  `docs/RELEASE-SIGNING.md`; `tests/release-workflow.test.mjs`, `tests/firefox-updates.test.mjs`; the npm publishing guide
   `docs/NPM-PUBLISH.md` and the package builder `scripts/build-npm-package.mjs`.
 - **Does not hit:** runtime code.
 
