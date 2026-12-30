@@ -12290,7 +12290,7 @@ server.addTool({
 server.addTool({
   name: "wait_for_network_idle",
   description:
-    "Wait until network activity settles (no new requests). Useful for SPAs and dynamic pages.",
+    "Wait until no request of the page is running and none began or ended for idleTime. Useful for SPAs and dynamic pages. Not waited for, and named in `note`: event streams, video, audio, and requests open for over 5 s (or half the timeout, if more). With a timeout under 6.7 s also a GET that has had no answer for 3/4 of it, as in long polling.",
   parameters: z.object({
     timeout: z
       .coerce.number()

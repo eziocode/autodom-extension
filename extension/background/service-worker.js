@@ -13733,6 +13733,7 @@ async function toolOpenNewTab(params, ctx) {
 const ENDLESS_AFTER_MS = 5000; // or half the time the caller allows, if that is more
 const _requestText = ({ url, method, ms }) => `${method} ${url.split(/[?#]/)[0].slice(0, 120)} (${(ms / 1000).toFixed(1)} s)`;
 const _requestList = (list) => list.slice(0, 5).map(_requestText).join(", ") + (list.length > 5 ? ` and ${list.length - 5} more` : "");
+const _requestCount = (list) => `${list.length} request${list.length === 1 ? "" : "s"}`;
 
 // Idle = no request is running, and none began or ended within the last idleTime ms.
 // Requests that never end are not waited for: request-watch.js says which those are.
@@ -13740,34 +13741,45 @@ async function toolWaitForNetworkIdle(params, ctx) {
   const tab = await getActiveTab(ctx);
   const timeout = params?.timeout || 10000;
   const idleTime = params?.idleTime || 500;
-  const endlessAfter = Math.max(ENDLESS_AFTER_MS, timeout / 2);
+  const endlessAfterMs = Math.max(ENDLESS_AFTER_MS, timeout / 2);
+  // With less time a long poll would always use it up, so it is given most of it.
+  const unansweredAfterMs = Math.min(endlessAfterMs, timeout * 0.75);
+  const seconds = (ms) => `${Number((ms / 1000).toFixed(1))} s`;
   const start = Date.now();
   const left = () => timeout - (Date.now() - start);
 
-  AutoDOMRequests.track(tab.id);
-  for (;;) {
-    // The page knows of finished requests that were not watched, such as those of its
-    // service worker.
-    const page = await _waitInPage(tab.id, _pageNetworkQuiet, [idleTime], left(), ctx?.signal);
-    const { running, endless, quietMs } = AutoDOMRequests.look(tab.id, endlessAfter);
-    if (page.met && !running.length && quietMs >= idleTime) {
-      return {
-        success: true,
-        elapsed: Date.now() - start,
-        ...(endless.length && {
-          note: `${endless.length} request${endless.length > 1 ? "s" : ""} still open and not waited for: ${_requestList(endless)}. Event streams, video and audio, and requests open for longer than ${endlessAfter / 1000} s (long polling) count as connections that do not end.`,
-        }),
-      };
+  const release = AutoDOMRequests.hold(tab.id);
+  try {
+    for (;;) {
+      // The page knows of finished requests that were not watched, such as those of its
+      // service worker.
+      const page = await _waitInPage(tab.id, _pageNetworkQuiet, [idleTime], left(), ctx?.signal);
+      const { watched, running, endless, quietMs, nextMs } = AutoDOMRequests.look(tab.id, { endlessAfterMs, unansweredAfterMs });
+      if (!watched) {
+        return { success: false, error: "AutoDOM no longer watches this tab: it was closed or given back to the user. Whether its network is idle is not known." };
+      }
+      if (page.met && !running.length && quietMs >= idleTime) {
+        return {
+          success: true,
+          elapsed: Date.now() - start,
+          ...(endless.length && {
+            note: `${_requestCount(endless)} still open and not waited for: ${_requestList(endless)}. Event streams, video and audio, and requests open for longer than ${seconds(endlessAfterMs)} count as connections that do not end` +
+              `${unansweredAfterMs < endlessAfterMs ? `, and with this timeout also a GET with no answer for longer than ${seconds(unansweredAfterMs)}` : ""} (long polling).`,
+          }),
+        };
+      }
+      if (left() <= 0) {
+        return {
+          success: false,
+          error: `Network did not become idle within ${timeout}ms${running.length ? `: ${_requestCount(running)} still running: ${_requestList(running)}` : ""}`,
+        };
+      }
+      // Until something changes, or a request is old enough not to count, or it was quiet long enough.
+      const next = running.length ? nextMs : idleTime - quietMs;
+      await _raceSlice(AutoDOMRequests.change(tab.id, Math.max(10, Math.min(next, left()))), ctx?.signal, timeout);
     }
-    if (left() <= 0) {
-      return {
-        success: false,
-        error: `Network did not become idle within ${timeout}ms${running.length ? `: ${running.length} request${running.length > 1 ? "s" : ""} still running: ${_requestList(running)}` : ""}`,
-      };
-    }
-    // Until something changes, or a request is old enough not to count, or it was quiet long enough.
-    const next = running.length ? Math.min(...running.map((r) => endlessAfter - r.ms)) : idleTime - quietMs;
-    await _raceSlice(AutoDOMRequests.change(tab.id, Math.max(10, Math.min(next, left()))), ctx?.signal, timeout);
+  } finally {
+    release();
   }
 }
 
