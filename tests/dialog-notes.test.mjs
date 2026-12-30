@@ -119,25 +119,48 @@ test("an earlier dialog with the same text does not stand for the open one", () 
 test("a dialog that opens by itself is noted for the calls of its client that run, and its key is told on", () => {
   const all = createDialogNotes();
   const [mine, other, idle] = [all.start(), all.start(), all.start()];
-  mine.calls("me", "click");
-  other.calls("you", "click");
+  mine.calls("me");
+  other.calls("you");
   all.opened("k", SAVE, ["me"]);
   assert.deepEqual([mine, other, idle].map((n) => n.missingFrom("").length), [1, 0, 0]);
   assert.deepEqual(all.toldKeys("me"), [], "not before the reply has gone");
   mine.told();
-  assert.deepEqual([all.toldKeys("you"), all.toldKeys("me"), all.toldKeys("me")], [[], ["k"], []]);
+  // Until it has closed: a call may go to another browser, or not go at all.
+  assert.deepEqual([all.toldKeys("you"), all.toldKeys("me"), all.toldKeys("me")], [[], ["k"], ["k"]]);
+  all.closed("k");
+  assert.deepEqual(all.toldKeys("me"), []);
   // The call's own result names it a moment later: one dialog.
   const click = all.start();
-  click.calls("me", "click");
+  click.calls("me");
   all.opened("m", SAVE, ["me"]);
   click.heard("click", named(SAVE), () => {}, isOpen("m"));
   assert.deepEqual(click.missingFrom(JSON.stringify(named(SAVE))), []);
   click.end();
-  // handle_dialog alone: the page's next question belongs to the next reply.
-  const answer = all.start();
-  answer.calls("me", "handle_dialog");
-  all.opened("n", SAVE, ["me"]);
-  assert.deepEqual(answer.missingFrom(""), []);
+});
+
+test("only a dialog whose note was in the text counts as told", () => {
+  // One opens after the text was looked at: while a CLI reads its prompt, for example.
+  const all = createDialogNotes();
+  const notes = all.start();
+  const back = [];
+  notes.calls("me");
+  all.opened("a", SAVE, ["me"]);
+  assert.deepEqual(notes.missingFrom("text"), [LINE(SAVE)]);
+  all.opened("b", DELETE, ["me"]);
+  notes.heard("click", named({ ...SAVE, message: "third" }), () => back.push("c"), isOpen("c"));
+  notes.told();
+  assert.deepEqual(all.toldKeys("me"), ["a"]);
+  // The next text has them.
+  assert.deepEqual(notes.missingFrom("text"), [LINE(DELETE), LINE({ ...SAVE, message: "third" })]);
+  notes.end();
+  assert.deepEqual([all.toldKeys("me"), back], [["a"], ["c"]]);
+  // No text was looked at: nothing is told.
+  const blind = all.start();
+  blind.calls("you");
+  all.opened("d", SAVE, ["you"]);
+  blind.told();
+  blind.end();
+  assert.deepEqual(all.toldKeys("you"), []);
 });
 
 test("a dialog that closed unseen is taken back, one that the reply showed is not", () => {
@@ -222,15 +245,21 @@ async function pageBridge(t, answers = {}) {
   let n = 0;
   let open = null;
   const told = [];
+  const known = new Set(); // keys that a reply or a note has named
   const close = () => void (open && b.send({ type: "DIALOG_CLOSED", key: open.key }), (open = null));
   const ask = (dialog, clients) => (close(), (open = { key: `k${++n}`, dialog }), b.send({ type: "DIALOG_OPENED", ...open, clients }));
-  const page = { ask, close, get open() { return open; } };
+  const page = { ask, close, next: null, reply: null, get open() { return open; } };
   const b = await bridge(t, {
-    click: (msg) => (ask(SAVE, [msg.clientId]), (msg.frame.dialogState = { key: open.key, open: true }), opens(SAVE)),
-    handle_dialog: (msg) => {
+    click: (msg) => (ask(SAVE, [msg.clientId]), known.add(open.key), (msg.frame.dialogState = { key: open.key, open: true }), opens(SAVE)),
+    handle_dialog: async (msg) => {
       told.push(msg.toldDialogs);
+      for (const key of msg.toldDialogs || []) known.add(key);
       const { key, dialog } = open;
+      if (!known.has(key)) return (msg.frame.dialogState = { key, open: true }), { error: "Nothing was answered.", dialog };
       close();
+      if (page.next) ask(page.next, [msg.clientId]);
+      page.next = null;
+      await page.reply;
       msg.frame.dialogState = { key, open: false };
       return { success: true, action: "accept", dialog };
     },
@@ -275,6 +304,41 @@ test("server: a dialog that the page opens after another has closed gets its not
       await callRaw("list_tabs", {});
       assert.equal(b.frames.at(-1).toldDialogs, undefined, "once");
     }
+  }
+});
+
+test("server: the page's next question, open before the answer has its reply: named there, and answered only then", async (t) => {
+  const b = await pageBridge(t);
+  const second = await startBridge(null, {}, { join: b, timeoutMs: 60000 });
+  t.after(() => second.stop());
+  const accept = { name: "handle_dialog", arguments: { action: "accept" } };
+  for (const client of [b, second]) {
+    const answer = async () => (await client.callRaw(accept.name, accept.arguments)).content.map((c) => c.text);
+    const first = await client.callRaw("click", { selector: "#a" });
+    assert.equal(first.content.length, 1);
+    b.page.next = DELETE;
+    const [text, note] = await answer();
+    assert.equal(JSON.parse(text).dialog.message, SAVE.message);
+    assert.equal(note, LINE(DELETE));
+    const again = await answer();
+    assert.deepEqual([again.length, JSON.parse(again[0]).success], [1, true]);
+
+    // The reply with the note does not leave: the client has given up.
+    await client.callRaw("click", { selector: "#a" });
+    b.page.next = DELETE;
+    let go;
+    b.page.reply = new Promise((r) => (go = r));
+    void client.rpc("tools/call", accept).catch(() => {});
+    await until(() => b.page.open?.dialog === DELETE);
+    await client.rpc.cancelLast();
+    await until(() => b.cancelled.length);
+    b.page.reply = null;
+    go();
+    const refused = await answer();
+    assert.equal(b.told.at(-1), undefined);
+    assert.equal(JSON.parse(refused[0]).error, "Nothing was answered.");
+    b.page.close();
+    b.cancelled.length = 0;
   }
 });
 

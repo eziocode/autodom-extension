@@ -1173,6 +1173,28 @@ function imageSize({ data }) {
       deepEqual(await eventually(() => page.eval("answers.slice()"), (a) => a.length === 3, "the page is still waiting"), ["1 true", "2 false", "3 true"]);
     },
   });
+  dialogs("handle_dialog", "one dialog after the other, answered at once: each is named before it is answered", {
+    run: async (t) => {
+      const said = [(await t.must("click", { selector: "#chain" }, { timeout: 8000 })).text];
+      const unnamed = [];
+      let last;
+      for (let calls = 0, done = 0; done < 3 && calls < 12; calls++) {
+        last = await t.call("handle_dialog", { action: done === 1 ? "dismiss" : "accept" });
+        const reply = JSON.parse(last.raw.content[0].text);
+        // The next question may open just after the reply: then this call is refused, and names it.
+        if (reply.success) {
+          done++;
+          if (!said.join().includes(reply.dialog.message)) unnamed.push(reply.dialog.message);
+        } else await sleep(50);
+        said.push(last.text);
+      }
+      return { ...last, unnamed };
+    },
+    check: async (r, page) => {
+      deepEqual(r.unnamed, []);
+      deepEqual(await eventually(() => page.eval("answers.slice()"), (a) => a.length === 3, "the page is still waiting"), ["1 true", "2 false", "3 true"]);
+    },
+  });
   dialogs("handle_dialog", "opened by the page while another tool runs", {
     setup: (t) => t.must("click", { selector: "#soon", observe: false }),
     run: async (t) => {

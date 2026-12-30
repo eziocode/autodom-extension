@@ -1281,6 +1281,14 @@
  },
  {
   "tool": "handle_dialog",
+  "case": "one dialog after the other, answered at once: each is named before it is answered",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 588,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
   "case": "opened by the page while another tool runs",
   "group": "dialogs",
   "status": "pass",

@@ -75,8 +75,8 @@ that was named ([sw-tool-handlers](../objects/browser-runtime/sw-tool-handlers.m
 named and not answered. `_namingDialogs` adds those the final text does not show as a last text block.
 A dialog that opens by itself while a call or script of its client runs is noted too, and one that has
 closed is not: the extension reports both (`DIALOG_OPENED`, `DIALOG_CLOSED`; `_handleDialogEvent` passes
-them on to every worker). The client's next call names to the extension what only a note has told
-(`toldDialogs`). Two dialogs with the same text cannot be told apart in a reply; then the note is added.
+them on to every worker). Each call of the client names to the extension the open dialogs that
+only a note has told (`toldDialogs`; filled by `Notes.told()` alone, from the notes of a text that has left). Two dialogs with the same text cannot be told apart in a reply; then the note is added.
 If nobody gets the text (the client gave up, the script ended alone), it sends `TOOL_CANCEL` for the
 finished call, and the extension takes the name back; `_keepNamingCall` lets a worker do that through
 the broker. A late `TOOL_RESULT` that names a dialog is answered the same way.

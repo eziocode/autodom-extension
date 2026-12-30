@@ -830,7 +830,7 @@ function codeUndoFrameFields(store = codeUndoContext.getStore()) {
   return store?.runId ? { captureUndo: { runId: store.runId, seq: store.seq } } : {};
 }
 
-// Dialogs that a note has named to this client since its last call: they may be answered.
+// Open dialogs that a note has named to this client: they may be answered.
 function toldDialogsFrameField() {
   const keys = dialogNotes.toldKeys(frameClientId());
   return keys.length ? { toldDialogs: keys } : {};
@@ -5661,7 +5661,7 @@ function callExtensionTool(tool, params, options = {}) {
   // socket's message handler, where codeUndoContext.getStore() is empty.
   const undoStore = codeUndoContext.getStore() || null;
   const notes = dialogNotes.current();
-  notes?.calls(frameClientId(), tool);
+  notes?.calls(frameClientId());
   const confirmedExecution =
     options?.confirmed === true || confirmedToolContext.getStore()?.confirmed === true;
   // Aborted when the MCP client cancels the request it is waiting on.

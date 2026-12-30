@@ -15,6 +15,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 // Longest time between the end of a script and the reply about it.
 const COLLECT_MS = 1000;
+// For a browser that went away without saying that its dialogs have closed.
+const KEYS_KEPT = 20;
 
 /** The native dialog a tool result names, or null. */
 export function dialogIn(result) {
@@ -59,19 +61,17 @@ class Notes {
   #answers = 0;
   #script = null; // the notes of the run_code script this call reports on
   #over = false;
-  #texts = []; // the agent's, as last asked about
-  #shared; // { live, told } of all notes
+  #inText = null; // as last asked about: { noted, shown }, sets of #dialogs
+  #shared; // { live, tell } of all notes
   client = null;
-  tools = new Set(); // called so far
 
   constructor(shared) {
     this.#shared = shared;
   }
 
   /** A tool call begins. */
-  calls(client, tool) {
+  calls(client) {
     this.client = client;
-    this.tools.add(tool);
     if (!this.#over) this.#shared.live.add(this);
   }
 
@@ -111,21 +111,28 @@ class Notes {
 
   /** What the agent's text, or its texts, have to say in addition. */
   missingFrom(text) {
-    this.#texts = [text].flat();
-    // The page's next question often opens before the answer to the last one has its reply.
-    if (this.tools.size === 1 && this.tools.has("handle_dialog")) return [];
-    return this.#all().filter((known) => !known.closed && !this.#isShown(known)).map(line);
+    const texts = [text].flat();
+    const all = this.#all();
+    const shown = new Set(all.filter((known) => this.#isShown(known, texts)));
+    const noted = new Set(all.filter((known) => !known.closed && !shown.has(known)));
+    this.#inText = { shown, noted };
+    return [...noted].map(line);
   }
 
-  /** The agent has the text, with what was missing. */
+  /** The agent has the text of the last missingFrom(), with what that returned. It knows of
+   *  those dialogs and no others: one that has opened since is for the next text. */
   told() {
-    const all = this.#all();
-    for (const { takeBack } of all.filter((known) => known.closed && !this.#isShown(known))) takeBack.forEach((fn) => fn());
-    // The extension does not know that the agent has these from a note.
-    const byNote = all.filter((known) => !known.closed && !known.takeBack.length).map(({ key }) => key);
+    const { shown = new Set(), noted = new Set() } = this.#inText || {};
+    this.#inText = null;
     const client = this.client ?? this.#script?.client;
-    if (byNote.length) this.#shared.told.set(client, [...(this.#shared.told.get(client) || []), ...byNote]);
-    this.#clear();
+    // The extension knows what it has named in a result, but not what a note has.
+    for (const known of noted) if (!known.closed && !known.takeBack.length) this.#shared.tell(client, known.key);
+    const isLeft = (known) => {
+      if (shown.has(known) || noted.has(known)) return false;
+      if (known.closed) known.takeBack.forEach((fn) => fn());
+      return !known.closed;
+    };
+    for (const notes of [this, this.#script]) if (notes) notes.#dialogs = notes.#dialogs.filter(isLeft);
   }
 
   /** Nothing more goes to the agent from here. */
@@ -133,7 +140,7 @@ class Notes {
     this.close();
     this.#shared.live.delete(this);
     for (const { takeBack } of this.#all()) takeBack.forEach((fn) => fn());
-    this.#clear();
+    for (const notes of [this, this.#script]) if (notes) notes.#dialogs = [];
   }
 
   /** No call of it runs any more: a late result does not count. */
@@ -152,20 +159,17 @@ class Notes {
     this.#keys.set(text, (this.#keys.get(text) || new Set()).add(key));
   }
 
-  // The text says nothing of which dialog it shows. With two of the same words it is not
-  // clear, and one note too many does no harm.
-  #isShown({ dialog }) {
-    const keys = [this, this.#script].flatMap((notes) => [...(notes?.#keys.get(textOf(dialog)) || [])]);
-    return new Set(keys).size <= 1 && this.#texts.some((text) => shows(text, dialog));
+  // Only a result can have put it there, and the text does not say which dialog it shows.
+  // With two of the same words it is not clear, and one note too
+  // many does no harm.
+  #isShown({ dialog, takeBack }, texts) {
+    const both = [this, this.#script].filter(Boolean);
+    const keys = new Set(both.flatMap((notes) => [...(notes.#keys.get(textOf(dialog)) || [])]));
+    return takeBack.length > 0 && keys.size === 1 && texts.some((text) => shows(text, dialog));
   }
 
   #all() {
     return [...this.#dialogs, ...(this.#script ? this.#script.#dialogs : [])];
-  }
-
-  #clear() {
-    this.#dialogs = [];
-    if (this.#script) this.#script.#dialogs = [];
   }
 }
 
@@ -173,7 +177,16 @@ export function createDialogNotes({ collectMs = COLLECT_MS } = {}) {
   const context = new AsyncLocalStorage();
   const scripts = new Map(); // runId -> Notes
   const ended = new Map(); // the same, for those that ended a moment ago
-  const shared = { live: new Set(), told: new Map() }; // told: client -> keys
+  // client -> keys of open dialogs that only a note has named. Filled by told() alone.
+  const byNote = new Map();
+  const shared = {
+    live: new Set(),
+    tell(client, key) {
+      if (!byNote.has(client)) byNote.set(client, new Set());
+      const keys = byNote.get(client).add(key);
+      if (keys.size > KEYS_KEPT) keys.delete(keys.values().next().value);
+    },
+  };
 
   return {
     start: () => new Notes(shared),
@@ -186,13 +199,11 @@ export function createDialogNotes({ collectMs = COLLECT_MS } = {}) {
     },
     closed(key) {
       for (const notes of shared.live) notes.closed(key);
+      for (const [client, keys] of byNote) if (keys.delete(key) && !keys.size) byNote.delete(client);
     },
-    /** Dialogs that only a note has named to this client's agent, for its next call. */
-    toldKeys(client) {
-      const keys = shared.told.get(client) || [];
-      shared.told.delete(client);
-      return keys;
-    },
+    /** Dialogs that only a note has named to this client's agent. They go with each of its
+     *  calls until they close: a call may go to another browser, or not go at all. */
+    toldKeys: (client) => [...(byNote.get(client) || [])],
 
     /** The notes of a run_code script. */
     script(runId) {
