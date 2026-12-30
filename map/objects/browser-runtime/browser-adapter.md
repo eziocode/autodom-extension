@@ -56,8 +56,13 @@ Chromium's `importScripts` list has only the adapter.
 - `siteAccess()`, `toolRefusal(tool, address)`, `pageRefusal(message, tabId)`: may AutoDOM work on
   websites, why a tool cannot run on that page, and what the browser's own refusal means. The last
   two are null on Chromium ([firefox-protocol](firefox-protocol.md)).
+- `captureVisible(tab, options)`: `captureVisibleTab`, in Firefox the guarded `captureTab`.
 - `recorder(message)`: takes the `AUTODOM_REC_*` messages in Firefox. Null on Chromium, where the
   [offscreen](offscreen.md) document does.
+- `onRecording(fn)`: told when a recording begins or ends, in Firefox only, which marks no recorded
+  tab itself. The worker then shows "REC" on the toolbar icon (a waiting approval's number comes
+  first, the title names both) and on the session border (`AUTODOM_RECORDING`), and `finish_session`
+  names a recording that goes on.
 - `setupHint`: every browser links with a proof from the helper
   ([ws-auth](../permissions/ws-auth.md)); without the helper the status in Firefox is exactly
   ``Run `autodom setup`.``

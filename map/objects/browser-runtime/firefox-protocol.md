@@ -75,11 +75,14 @@ answering those commands leaves the tools the same in both browsers.
   Firefox's text for both cases, into "no access" or "restricted page". `RESTRICTED_HOSTS` copies a
   Firefox preference that an add-on cannot read. The button is in the side panel
   (`extension/sidepanel/site-access.js`, message `SITE_ACCESS`).
+  - Three states: all websites, some, none. `tabs.captureTab` needs all of them, whatever the tab
+    shows, so with some a picture or a recording is refused in its own words. Tools that run steps
+    are not asked about, their steps are.
   - Pictures go through its `captureTab` only: `chrome.tabs.captureTab` read without access stays
     undefined until the background page restarts.
 - `extension/firefox/recorder.js` (`AutoDOMFirefoxRecorder`): tab recording with the messages and
   replies of [offscreen](offscreen.md), in the background page: 10 pictures a second on a canvas, into
-  `MediaRecorder`. Works on a hidden tab, has no sound, keeps the background page awake while it
+  `extension/common/tab-recorder.js`. Works on a hidden tab, has no sound, keeps the background page awake while it
   records or holds a video.
 
 ## Connected to

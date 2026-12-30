@@ -412,10 +412,11 @@ not update it.
   close it. Alt+Shift+L opens it too, but Firefox leaves the keyboard with the page: click the prompt
   before you type. A click on an AutoDOM notification cannot open the sidebar; it tells you to use the icon.
 - **You can take away AutoDOM's access to websites**, in `about:addons`. Page tools then answer that
-  it is missing, and the sidebar shows **Allow access to websites**. Nothing has to be restarted
-  after you allow it.
+  it is missing, and the sidebar shows **Allow access to websites**. With access to some websites
+  only, AutoDOM works on those, but cannot take screenshots or record a tab. Nothing has to be
+  restarted after you allow it.
 - **A tab recording has no sound** and takes about 10 pictures a second. It needs no permission, and
-  goes on while the tab is in the background.
+  goes on while the tab is in the background. Meanwhile AutoDOM's icon and the page show **REC**.
 - Some tools and options do not exist in Firefox. They return
   `<tool or option> is not possible in Firefox: <reason>`.
 

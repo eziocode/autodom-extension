@@ -34,7 +34,7 @@ release, so its file is written on its own and can name an older version.
   it `autodom-firefox.xpi`, the newest signed add-on: the link for a first install
   (`FIREFOX_ADDON_URL`, `server/setup/platform.js`).
 - Extension `update_url`: `extension/manifest.json:7`; SW polls it
-  (`extension/background/service-worker.js:503`, reads at `:14557`).
+  (`extension/background/service-worker.js:503`, reads at `:14600`).
 - Signature: Ed25519 over the text of `updates.json` plus `commit`; `verifyUpdate`
   (`server/update-utils.js:41`), `loadUpdate` (`:80`, also names a version that is not signed yet),
   `readUpdateKeys`. All in `update-utils.js`, since `scripts/update-unpacked.mjs` loads only that file.
