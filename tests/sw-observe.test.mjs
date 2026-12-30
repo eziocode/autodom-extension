@@ -607,6 +607,16 @@ const paused = (chrome, requestId, url, extra = {}) =>
   });
 const answers = (sw) => sw.cdp.filter((c) => /^Fetch\.(continue|fail|fulfill)/.test(c.method)).map((c) => [c.method, c.params.requestId]);
 
+test("network_rules list shows no secret of the last address", async () => {
+  const sw = await ready();
+  await sw.tool("network_rules", { action: "add", rules: [{ urlPattern: "/api", do: "block" }] });
+  paused(sw.chrome, "1", "https://ada:pw@crm.test/api?access_token=t0p&page=2");
+  await new Promise((r) => setTimeout(r, 20));
+  const [{ lastUrl }] = (await sw.tool("network_rules", {})).result.rules;
+  assert.match(lastUrl, /access_token=REDACTED&page=2/);
+  assert.doesNotMatch(lastUrl, /t0p|pw@/);
+});
+
 test("network_rules answers every paused request: block, mock, modify, pass through", async () => {
   const sw = await ready();
   const added = await sw.tool("network_rules", {
