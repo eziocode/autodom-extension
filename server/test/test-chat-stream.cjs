@@ -15,6 +15,7 @@
 // Providers are local fake HTTP servers.
 //
 // Usage:  node server/test/test-chat-stream.cjs
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
 const fs = require("fs");
 const http = require("http");

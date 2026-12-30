@@ -8,6 +8,7 @@
 //   h.decide(req, yes)  the user's answer to one of them, as the side panel sends it
 //   await h.call(tool, args)  an MCP tools/call over stdio, parsed
 //   await h.stop()
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
 const fs = require("fs");
 const os = require("os");

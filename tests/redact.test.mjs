@@ -1,5 +1,6 @@
 // What reaches the logs on disk: the audit log and the tool error log keep what
 // was done and where, never what was typed or what a site stores.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import test from "node:test";
 import assert from "node:assert/strict";
 import { appendFile, chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";

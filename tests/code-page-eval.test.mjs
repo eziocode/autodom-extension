@@ -1,6 +1,7 @@
 // page.eval / execute_code policy through the real server (a fake extension
 // answers tool calls): AUTODOM_CODE_PAGE_EVAL, the run_code pageEval option
 // and saved scripts. A run or script can only tighten the server's policy.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { startBridge } from "./helpers/fake-bridge.mjs";

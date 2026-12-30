@@ -3,6 +3,7 @@
 //      bridge's clientId, and isolation flags ride on TOOL_CALL frames.
 //   2. When the IDE goes away (stdin closes) the bridge tells the extension
 //      with CLIENT_GONE {clientId} before it exits.
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require('child_process');
 const fs = require('fs');
 const os = require('os');

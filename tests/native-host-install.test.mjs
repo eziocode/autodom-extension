@@ -2,6 +2,7 @@
 // Every test points AUTODOM_NATIVE_HOST_HOME and AUTODOM_BROWSER_DIRS at fresh
 // temporary folders, so nothing here touches the real home folder, a real
 // browser's NativeMessagingHosts folder or the Windows registry.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
