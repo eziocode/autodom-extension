@@ -78,6 +78,7 @@ import { promisify } from "util";
 import { AsyncLocalStorage } from "async_hooks";
 import { VIEWER_URI, VIEWER_MIME, VIEWER_HTML } from "./viewer-app.js";
 import { readUploadFiles, uploadPaths } from "./upload-bytes.js";
+import { createCallOrder } from "./call-order.js";
 import {
   saveWorkflowFile,
   deleteWorkflowFile,
@@ -5631,46 +5632,59 @@ function _toolTargetDomain(tool, params) {
 
 // Uploads name files on this machine. Every path is checked (file-access.js) and
 // replaced by where it really leads, so what the user approves is what is sent.
-// The next calls wait behind that check, so an upload keeps its place among them. Not for ever:
-// a network folder may never answer.
-const UPLOAD_CHECK_MS = 5000;
-let _uploadCheck = null;
-function _callUpload(params, options) {
-  let checked;
-  const before = _uploadCheck;
-  const mine = Promise.race([new Promise((resolve) => (checked = resolve)), new Promise((resolve) => setTimeout(resolve, UPLOAD_CHECK_MS).unref())]);
-  _uploadCheck = mine;
-  void mine.then(() => {
-    if (_uploadCheck === mine) _uploadCheck = null;
-  });
-  return _checkAndUpload(params, options, before, checked).finally(checked);
-}
+// The calls after an upload wait behind that check (call-order.js), but not for ever: a network folder may
+// never answer. Then the upload has lost its place and is not sent, as a click on Submit may be next.
+const UPLOAD_CHECK_MS = Number(process.env.AUTODOM_UPLOAD_CHECK_MS) || 5000;
+const _callOrder = createCallOrder();
 
-async function _checkAndUpload(params, options, before, checked) {
+// { files } or { error }, in UPLOAD_CHECK_MS at most.
+async function _checkUpload(params, options) {
   const named = Array.isArray(params?.files) && params.files.length ? params.files : params?.filePath ? [params.filePath] : [];
-  const { filePath: _one, ...rest } = params || {};
   const approved = options?.confirmed === true || confirmedToolContext.getStore()?.confirmed === true;
-  try {
+  let over = false;
+  const check = async () => {
     const files = [];
     for (const path of named) {
+      if (over) return null;
       const real = await readableFile(path);
       if (approved && real !== path) throw new Error(`${path} changed after it was approved.`);
       files.push(real);
     }
-    await before;
-    const sent = callExtensionTool("upload_file", { ...rest, files }, { ...options, filesChecked: true });
-    checked();
-    return await sent;
+    return { files };
+  };
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(resolve, UPLOAD_CHECK_MS, { error: "its files could not be checked in time, and the calls after it went first." });
+  });
+  try {
+    return await Promise.race([check(), late]);
   } catch (err) {
-    const result = { error: `Not uploaded: ${err.message}`, blocked: true };
-    _auditToolCall({ tool: "upload_file", params, tier: getToolTier("upload_file", params), result });
-    return result;
+    return { error: err.message };
+  } finally {
+    over = true;
+    clearTimeout(timer);
   }
 }
 
+// An upload, or a call that came while one of its client waits.
+function _callInTurn(tool, params, options) {
+  const signal = options.signal || mcpRequestContext.getStore()?.signal || null;
+  const send = (upload) => {
+    if (signal?.aborted) return _cancelledToolResult(tool);
+    if (!upload) return callExtensionTool(tool, params, { ...options, inTurn: true });
+    if (upload.error) {
+      const result = { error: `Not uploaded: ${upload.error}`, blocked: true };
+      _auditToolCall({ tool, params, tier: getToolTier(tool, params), result });
+      return result;
+    }
+    const { filePath: _one, ...rest } = params || {};
+    return callExtensionTool(tool, { ...rest, files: upload.files }, { ...options, inTurn: true });
+  };
+  return _callOrder.take(frameClientId(), send, tool === "upload_file" ? _checkUpload(params, options) : undefined);
+}
+
 function callExtensionTool(tool, params, options = {}) {
-  if (tool === "upload_file" && !options.filesChecked) return _callUpload(params, options);
-  if (_uploadCheck && !options.filesChecked) return _uploadCheck.then(() => callExtensionTool(tool, params, options));
+  if (!options.inTurn && (tool === "upload_file" || _callOrder.isWaiting(frameClientId()))) return _callInTurn(tool, params, options);
   // Read now, in the caller's async context: the reply is resolved from the
   // socket's message handler, where codeUndoContext.getStore() is empty.
   const undoStore = codeUndoContext.getStore() || null;
