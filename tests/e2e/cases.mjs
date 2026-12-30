@@ -817,6 +817,17 @@ function imageSize({ data }) {
       equal((await tabNow(t, `/second?blank&${t.key}`)).active, false, "it took the place of the user's tab");
     },
   });
+  tabs("wait_for_new_tab", "opened by AutoDOM's own click while it waits", {
+    page: "/basic",
+    run: async (t) => {
+      const waiting = t.call("wait_for_new_tab", { timeout: 4000 });
+      await sleep(300);
+      if (t.browser === "chrome") await t.must("click", { selector: "#blank" });
+      else await t.page(t.key).userClick("blank"); // Firefox blocks what AutoDOM's click opens
+      return waiting;
+    },
+    check: isTheSecondPage,
+  });
   // Tabs of the user's: from their own page, with the browser's own means, and from
   // AutoDOM's page while they look at it.
   const theirs = async (t, urlPart) => {

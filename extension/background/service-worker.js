@@ -4590,6 +4590,9 @@ const _LANE_FREE_TOOLS = new Set([
   "stop_recording",
   "list_downloads",
   "wait_for_download",
+  // The click they wait for needs the tab's lane.
+  "wait_for_new_tab",
+  "wait_for_popup",
   "tab_recording_status",
   // A native dialog blocks the page; the call it interrupted may still
   // hold the tab's lane.
@@ -4653,15 +4656,15 @@ function _needsExclusiveLane(toolName, params, ctx) {
 }
 
 // Calls that move the calling client's pin keep the client's admission
-// until they finish, so the client's next call sees the new pin.
+// until they finish, so the client's next call sees the new pin. Not
+// wait_for_new_tab and wait_for_popup: a call that comes while they wait is
+// what makes the page open the tab.
 const _PIN_MOVING_TOOLS = new Set([
   "switch_tab",
   "open_new_tab",
   "close_tab",
   "close_popup",
-  "wait_for_new_tab",
   "switch_to_popup",
-  "wait_for_popup",
   "browser_close",
 ]);
 

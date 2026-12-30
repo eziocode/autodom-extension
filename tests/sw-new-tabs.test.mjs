@@ -130,3 +130,12 @@ test("page_changes.new_tabs names what the page opened in the background, and no
   const { result } = await sw.tool("click", { selector: "#open" });
   assert.deepEqual(result.page_changes?.new_tabs?.map((t) => t.tabId), [opened], JSON.stringify(result));
 });
+
+test("a click sent while wait_for_new_tab waits runs at once, and its tab is the answer", async () => {
+  const sw = await load({ scripts: { _pageWfRunAction: () => (sw.opens(sw.own), { ok: true }) } });
+  const waiting = sw.tool("wait_for_new_tab", { timeout: 1000 });
+  await sleep(20);
+  const click = await sw.tool("click", { selector: "#open" });
+  assert.ok(click.ms < 500, `the click took ${click.ms} ms`);
+  assert.equal((await waiting).result.newTab?.id, click.result.page_changes.new_tabs[0].tabId);
+});
