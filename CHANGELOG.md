@@ -6,13 +6,13 @@ All notable changes to AutoDOM are documented in this file.
 
 ## Unreleased
 
-- **HAR recordings mask more.** Passwords and tokens in JSON, form and multipart bodies are now
-  masked whatever type the page or the server gave the body, also when the JSON is cut off, sits in a
+- **HAR recordings mask more.** Values with a secret name (`password`, `token`, `otp`, ...) in JSON,
+  form and multipart bodies are now masked whatever type the page or the server gave the body, also when the JSON is cut off, sits in a
   string or a form field, or holds a list or an object under the secret key. JSON that is broken and
   names a secret is not saved, and a comment says so. Secret parameters are masked in the title of a page,
   in headers that hold an address (`Referer`, `Location`, ...), and in the addresses of steps and user actions. A step
   no longer holds the text that was typed. Not masked: secrets in GraphQL text, XML, HTML and
-  scripts. The README lists both.
+  scripts, and names AutoDOM does not know. The README lists both.
 
 ## 9.0.0
 
