@@ -2702,15 +2702,15 @@ function maybeGoDormant() {
   const ws = proxyClient;
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
   workerDormant = true;
+  // Give the link up now, not when it has closed: a call that arrives in between
+  // must open a new one. On this one its answer would be lost.
+  ws._autodomDormant = true;
+  proxyClient = null;
   try {
     ws.send(JSON.stringify({ type: "CLIENT_IDLE", clientId: MY_CLIENT_ID }));
   } catch (_) {}
   // Let the CLIENT_IDLE frame flush before closing.
-  setTimeout(() => {
-    try {
-      ws.close(1000, "worker_dormant");
-    } catch (_) {}
-  }, 50).unref?.();
+  setTimeout(() => ws.close(1000, "worker_dormant"), 50).unref?.();
   diagLog(`worker idle ${Math.round((Date.now() - lastToolCallAt) / 1000)}s — going dormant`);
 }
 if (BROKER_MODE) {
@@ -3074,7 +3074,7 @@ async function ensureProxyClientConnected() {
           finish(false);
           return;
         }
-        if (workerDormant) {
+        if (ws._autodomDormant) {
           diagLog("worker dormant: detached from broker (reattaches on next tool call)");
           return;
         }
