@@ -164,6 +164,12 @@ export function loadSw(page = {}) {
   if (page.gecko) {
     for (const api of ["offscreen", "sidePanel", "tabCapture"]) chrome[api] = undefined;
     chrome.runtime.getPlatformInfo = async () => ({ os: "mac" });
+    // page.siteAccess: false, or the origins the user has left it with
+    chrome.permissions = {
+      contains: async ({ origins }) => page.siteAccess === undefined || (page.siteAccess || []).some((origin) => origin === "<all_urls>" || origin === origins[0]),
+      onAdded: event(),
+      onRemoved: event(),
+    };
   }
   const cdp = [];
   const detached = [];

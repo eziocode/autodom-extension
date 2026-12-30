@@ -55,6 +55,9 @@
     leavePage: (what, tabId, leave) => AutoDOMFirefoxDialogs.leavePage(what, tabId, leave),
     setupHint: "Run `autodom setup`.",
     setupTakesId: false,
+    siteAccess: () => AutoDOMFirefoxAccess.siteAccess(),
+    toolRefusal: (tool, address) => AutoDOMFirefoxAccess.toolRefusal(tool, address),
+    pageRefusal: (message, tabId) => AutoDOMFirefoxAccess.pageRefusal(message, tabId),
     updateNote: (installType) =>
       installType === "development"
         ? "This AutoDOM is loaded for this session only. Firefox does not update it, and removes it when Firefox closes."

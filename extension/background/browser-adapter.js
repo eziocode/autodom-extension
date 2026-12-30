@@ -39,6 +39,11 @@
  *                                     this browser lets nobody else answer
  *     setupHint: string | null        what to do when the helper is missing
  *     setupTakesId: boolean           setup can add this extension's ID to the helper's callers
+ *     siteAccess() -> Promise<boolean>   may AutoDOM work on every website?
+ *     toolRefusal(tool, address) -> Promise<string | null>   why the tool cannot run on that
+ *                                     page. null: this browser says it by itself (Chromium)
+ *     pageRefusal(message, tabId) -> Promise<string | null>   what the browser's error about a
+ *                                     page means, in words for the agent. null: it is clear
  *     updateNote(installType) -> string   only where the browser alone updates AutoDOM and
  *                                     cannot be asked to look: what to tell the user.
  *                                     Chromium has none
@@ -137,6 +142,9 @@
     leavePage: (_what, _tabId, leave) => leave(),
     setupHint: null,
     setupTakesId: true,
+    siteAccess: () => chrome.permissions.contains({ origins: ["<all_urls>"] }),
+    toolRefusal: null,
+    pageRefusal: null,
     updateNote: null,
     notPossible: (what, reason) => ({ error: `${what} is not possible in ${name()}: ${reason}` }),
   };

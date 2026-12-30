@@ -10,7 +10,7 @@ import vm from "node:vm";
 import { jpeg, event, plain, ready } from "./helpers/sw-harness.mjs";
 
 const EXT = join(dirname(fileURLToPath(import.meta.url)), "..", "extension");
-const FILES = ["background/browser-adapter.js", "firefox/adapter.js", "firefox/cdp-shim.js", "firefox/page-domain.js"];
+const FILES = ["background/browser-adapter.js", "firefox/adapter.js", "firefox/site-access.js", "firefox/cdp-shim.js", "firefox/page-domain.js"];
 const b64 = (text) => Buffer.from(text).toString("base64");
 const PNG = "data:image/png;base64,UE5H"; // "PNG"
 
@@ -57,6 +57,7 @@ function addFirefoxApis(chrome, page, { zoom = 1, captureTab } = {}) {
     return captureTab ? captureTab(options) : options.format === "png" ? PNG : `data:image/jpeg;base64,${b64("JPG")}`;
   };
   chrome.tabs.getZoom = async () => zoom;
+  chrome.permissions = { contains: async () => true };
   for (const name of ["update", "captureVisibleTab", "highlight"]) chrome.tabs[name] = async (...args) => void moved.push([name, ...args]);
   const before = chrome.scripting?.executeScript;
   chrome.scripting ??= {};

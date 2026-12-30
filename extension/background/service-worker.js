@@ -5147,6 +5147,7 @@ async function _bridgeDiagnostics(clientId) {
     },
     tabCount,
     activeTab,
+    ...(AutoDOMBrowser.toolRefusal && { siteAccess: await AutoDOMBrowser.siteAccess() }),
     callingClientId: clientId,
     activeAgentRun: _activeAgentRun
       ? {
@@ -6272,6 +6273,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       extensionVersion: _extensionVersion(),
     });
     return false;
+  }
+
+  // Does the panel have to offer the button that asks for site access?
+  if (message.type === "SITE_ACCESS") {
+    if (!AutoDOMBrowser.toolRefusal) {
+      sendResponse({ missing: false });
+      return false;
+    }
+    AutoDOMBrowser.siteAccess().then((has) => sendResponse({ missing: !has }));
+    return true;
   }
 
   if (message.type === "GET_INSTALL_INFO") {
@@ -8107,7 +8118,22 @@ const _callHandler = async (handler, params, ctx) => (await handler(params || {}
 // Runs a tool for any caller. What the page's password fields hold is taken out of the
 // result (secret-fields.js).
 async function _runToolHandler(tool, handler, params, ctx) {
-  return _withoutSecrets(await _runToolHandlerRaw(tool, handler, params, ctx), ctx);
+  if (!AutoDOMBrowser.toolRefusal) return _withoutSecrets(await _runToolHandlerRaw(tool, handler, params, ctx), ctx);
+  // Firefox: the user can take the access to websites away, and its own errors do not say so.
+  const tab = ctx?.tabId != null ? await chrome.tabs.get(ctx.tabId).catch(() => null) : await getActiveTab(ctx).catch(() => null);
+  const named = globalThis.AutoDOMActionGate?.domainLimits.limitTarget(tool, params).url;
+  const refusal = await AutoDOMBrowser.toolRefusal(tool, named ?? tab?.url);
+  if (refusal) return { error: refusal };
+  const inWords = async (message) => (await AutoDOMBrowser.pageRefusal(String(message), tab?.id)) ?? message;
+  let result;
+  try {
+    result = await _runToolHandlerRaw(tool, handler, params, ctx);
+  } catch (err) {
+    if (!err?.cancelled) err.message = await inWords(err.message);
+    throw err;
+  }
+  if (typeof result?.error === "string") result.error = await inWords(result.error);
+  return _withoutSecrets(result, ctx);
 }
 
 const SECRET_LOOK_MS = 1000;
@@ -9018,6 +9044,8 @@ async function executeInTab(tabId, func, args = [], world = "MAIN", frameId, doc
   } catch (err) {
     // Firefox: what the page function threw cannot be handed over, a DOMException for one.
     if (err.message?.includes("non-structured-clonable")) throw new Error(_NO_PAGE_ANSWER);
+    const refusal = await AutoDOMBrowser.pageRefusal?.(err.message || "", tabId);
+    if (refusal) throw new Error(refusal);
     // Provide a clearer error for common injection failures
     if (err.message && err.message.includes("Cannot access")) {
       throw new Error(

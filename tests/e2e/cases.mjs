@@ -1719,6 +1719,59 @@ function imageSize({ data }) {
     },
     check: refusesPage,
   });
+  const NO_ACCESS = 'AutoDOM has no access to websites in Firefox. Open the AutoDOM panel and choose "Allow access to websites".';
+  restricted("click", "the user took the access to websites away: says so, and works once they give it back", {
+    browsers: ["firefox"],
+    alone: true,
+    expectsError: false,
+    timeout: 30000,
+    run: async (t) => {
+      const act = async (tool, args) => (await t.call(tool, args)).error;
+      await t.must("navigate", { url: t.url("/basic") });
+      await t.driver.revokeSiteAccess();
+      equal(await act("click", { selector: "#go" }), NO_ACCESS);
+      equal(await act("take_snapshot", {}), NO_ACCESS);
+      equal(await act("take_screenshot", {}), NO_ACCESS);
+      equal(await act("get_cookies", {}), NO_ACCESS);
+      match((await t.must("autodom_diagnostics")).text, /"siteAccess":\s*false/);
+      // Not this error where no add-on may act anyway.
+      await t.call("navigate", { url: "https://addons.mozilla.org/" });
+      await eventually(() => t.must("list_tabs").then((r) => r.text), (text) => text.includes("addons.mozilla.org"), "the tab did not go there");
+      match(String(await act("click", { selector: "body" })), /it is restricted/);
+      await t.must("navigate", { url: t.url("/basic") });
+
+      const { sidebar } = t.driver;
+      const button = `document.querySelector("#siteAccessArea:not([hidden]) button")`;
+      await t.driver.clickBrowser("#autodom_eziocode_github_io-BAP");
+      await eventually(sidebar.isOpen, Boolean, "the sidebar did not open");
+      await sidebar.click(button);
+      await t.driver.answerPermissionPrompt(false);
+      await eventually(() => sidebar.eval(`document.getElementById("siteAccessArea").textContent`), (text) => text.includes("Access was not given"), "the panel does not say that it was refused");
+      equal(await act("click", { selector: "#go" }), NO_ACCESS);
+      await sidebar.click(button);
+      await t.driver.answerPermissionPrompt(true);
+      await eventually(() => sidebar.eval(`document.getElementById("siteAccessArea").hidden`), Boolean, "the button is still there");
+      return t.call("click", { selector: "#go" });
+    },
+    check: async (_, page, t) => {
+      await sawEvent(page, "click:go");
+      equal((await t.must("take_screenshot", {})).images.length, 1);
+      // The dialog watch of a page opened from now on is back too.
+      await t.must("navigate", { url: t.url("/dialogs") });
+      match((await t.must("click", { selector: "#confirm" })).text, /sure\?/);
+      await t.must("handle_dialog", { action: "accept" });
+    },
+  });
+  restricted("click", "AutoDOM knows the sites this Firefox closes to add-ons", {
+    browsers: ["firefox"],
+    expectsError: false,
+    run: async (t) => {
+      const theirs = await t.driver.privileged(`return Services.prefs.getDefaultBranch("").getStringPref("extensions.webextensions.restrictedDomains").split(",").sort()`);
+      const ours = [...new Function("globalThis", "chrome", readFileSync(new URL("../../extension/firefox/site-access.js", import.meta.url), "utf8") + ";return globalThis.AutoDOMFirefoxAccess.RESTRICTED_HOSTS")({}, {})].sort();
+      return { json: { theirs, ours }, text: "" };
+    },
+    check: ({ json }) => deepEqual(json.ours, json.theirs),
+  });
   restricted("click", "works again on the next normal page", {
     page: undefined,
     expectsError: false,

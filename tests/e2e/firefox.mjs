@@ -331,6 +331,27 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
     nativeDialogs,
     clickBrowser,
     pressKeys,
+    // The user's answer to Firefox's own question about the add-on. It is a window of its own,
+    // which Marionette cannot click in, and takes no answer in its first half second.
+    answerPermissionPrompt: (allow) =>
+      privileged(`const win = Services.wm.getMostRecentWindow("navigator:browser");
+        const panel = win.document.getElementById("notification-popup");
+        for (let i = 0; i < 80; i++) {
+          const button = panel.state === "open" && panel.querySelector("#addon-webext-permissions-notification .popup-notification-${allow ? "primary" : "secondary"}-button");
+          if (button) {
+            await new Promise((r) => win.setTimeout(r, 700));
+            button.click();
+            return;
+          }
+          await new Promise((r) => win.setTimeout(r, 50));
+        }
+        throw new Error("Firefox did not ask the user");`),
+    // What the switch "Access your data for all websites" in about:addons does.
+    revokeSiteAccess: () =>
+      privileged(`const { ExtensionPermissions } = ChromeUtils.importESModule("resource://gre/modules/ExtensionPermissions.sys.mjs");
+        const { ExtensionParent } = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
+        const extension = ExtensionParent.GlobalManager.getExtension(${JSON.stringify(addonId)});
+        await ExtensionPermissions.remove(extension.id, { permissions: [], origins: ["<all_urls>"] }, extension);`),
     // AutoDOM's sidebar as the user has it: `eval` reads it, `click` is a real click in it.
     sidebar: {
       isOpen: () =>
