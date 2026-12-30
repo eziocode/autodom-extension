@@ -1032,6 +1032,14 @@
   "detail": ""
  },
  {
+  "tool": "run_undo",
+  "case": "puts back the text of a field that asked when it changed",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 185,
+  "detail": ""
+ },
+ {
   "tool": "handle_dialog",
   "case": "a dialog from before AutoDOM watched the tab: a clear error, no hang",
   "group": "dialogs",
