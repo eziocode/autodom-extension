@@ -12,6 +12,7 @@ import { delimiter, join } from "node:path";
 
 import { installNativeHost } from "../server/native-host-install.js";
 import { runSetup } from "../server/setup/cli.js";
+import { FIREFOX_ADDON_URL } from "../server/setup/platform.js";
 
 // On Windows the helper is registered in one manifest file whatever the browser folders say.
 const opts = { skip: process.platform === "win32" };
@@ -850,4 +851,56 @@ test("a fresh install prints exactly today's lines", opts, async (t) => {
     `     (or press Load unpacked and paste: ${sb.ext})`,
     "",
   ]);
+});
+
+// ─── Firefox ─────────────────────────────────────────────────
+
+const FIREFOX_STEPS = [
+  `  1. Open this link in Firefox and confirm the install: ${FIREFOX_ADDON_URL}`,
+  '     ("Page not found" means that no signed add-on has been published yet.)',
+  "  2. Restart Firefox",
+];
+
+test("Firefox is listed, and choosing it prints the signed add-on's link", opts, async (t) => {
+  const sb = sandbox(t, { apps: ["Google Chrome", "Firefox"] });
+  const { code, lines, calls } = await setup(sb, { answer: "2", statuses: [[], [{ instanceId: "f1", label: "Firefox" }]] });
+  assert.equal(code, 0);
+  assert.deepEqual(calls.ask, ["  Which browser? [1] Google Chrome  [2] Firefox "]);
+  assertInOrder(lines, [...FIREFOX_STEPS, "  Waiting for the extension…", "  ✓ Linked: Firefox. You're done."]);
+  // The extension folder and the extensions page are for Chromium.
+  assert.deepEqual(calls.run, []);
+  assert.ok(!lines.some((l) => /Developer mode|chrome:|Load unpacked|Folder opened/.test(l)), lines.join("\n"));
+});
+
+test("setup tells developers how to load Firefox's add-on for one session", opts, async (t) => {
+  const sb = sandbox(t, { apps: ["Firefox"] });
+  const { lines } = await setup(sb, { argv: ["--no-wait"] });
+  const text = lines.join("\n");
+  assert.match(text, /node scripts\/dev-firefox\.mjs/);
+  assert.match(text, /gone after a restart of Firefox/);
+});
+
+test("--browser firefox works before Firefox is found", opts, async (t) => {
+  const { lines, calls } = await setup(sandbox(t), { argv: ["--browser", "firefox", "--no-wait"] });
+  assertInOrder(lines, FIREFOX_STEPS);
+  assert.deepEqual(calls.run, []);
+});
+
+test("Firefox beside one Chromium browser changes nothing without a terminal, but is named", opts, async (t) => {
+  const alone = await setup(sandbox(t, { apps: ["Google Chrome"] }), { argv: ["--no-wait"], isTTY: false });
+  const both = await setup(sandbox(t, { apps: ["Google Chrome", "Firefox"] }), { argv: ["--no-wait"], isTTY: false });
+  assert.equal(pageOpened(both.calls).length, 1);
+  const hint = "  For Firefox, run: autodom setup --browser firefox";
+  assert.ok(both.lines.includes(hint), both.lines.join("\n"));
+  assert.ok(!alone.lines.includes(hint));
+  assert.equal(both.lines.length, alone.lines.length + 1);
+});
+
+test("when Firefox does not link, the checklist is about Firefox", opts, async (t) => {
+  const { code, lines } = await setup(sandbox(t, { apps: ["Firefox"] }), { statuses: [[]] });
+  assert.equal(code, 2);
+  const text = lines.join("\n");
+  assert.match(text, /about:addons/);
+  assert.match(text, /Firefox had been started once before this setup/);
+  assert.doesNotMatch(text, /Developer mode/);
 });

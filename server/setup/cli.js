@@ -4,6 +4,7 @@
 // offers to point old IDE entries (from a clone's setup.sh) at `autodom` and asks an old bridge to
 // retire, shows the extension folder in the file manager (selected) and copies its path, opens the
 // browser's extensions page, prints the steps, then waits for the extension to link to the bridge.
+// Firefox gets the link of the signed add-on instead of the folder and the page.
 //
 //   node <app>/server/setup/cli.js [--port <n>] [--browser <id|none>] [--no-wait]
 //
@@ -191,6 +192,18 @@ function browsersOf(status) {
   );
 }
 
+// The steps for a browser that installs AutoDOM from a link (Firefox).
+function printAddonSteps(log, url) {
+  log("");
+  log(`  1. Open this link in Firefox and confirm the install: ${url}`);
+  log('     ("Page not found" means that no signed add-on has been published yet.)');
+  log("  2. Restart Firefox");
+  log("");
+  log("  To develop AutoDOM, load it from a clone for one session: node scripts/dev-firefox.mjs");
+  log("  An add-on loaded that way is gone after a restart of Firefox.");
+  log("");
+}
+
 /**
  * @param {object} o
  * @param {string[]} o.argv
@@ -376,24 +389,17 @@ export async function runSetup({
     }
   };
 
-  const reveal = revealCommand(platform, ext);
-  // explorer.exe exits 1 even when it opened the window: starting it is the success.
-  const revealOptions = {
-    ...(platform === "win32" ? { detached: true } : {}),
-    ...(reveal && reveal.verbatim ? { verbatim: true } : {}),
-  };
-  const opened = reveal ? await safeRun(reveal, revealOptions) : false;
-  const clip = clipboardCommand(platform, has);
-  const copied = clip ? await safeRun(clip, { input: clipboardInput(platform, ext) }) : false;
-  if (opened && copied) log("  ✓ Folder opened, path copied");
-  else if (opened) log("  ✓ Folder opened");
-  else if (copied) log("  ✓ Path copied");
-
   let browser = null;
+  let firefoxToo = false;
   if (opts.browser && opts.browser !== "none") {
     browser = BROWSERS.find((b) => b.id === opts.browser) || null;
   } else if (!opts.browser) {
-    const found = detectBrowsers({ platform, exists, has, env });
+    let found = detectBrowsers({ platform, exists, has, env });
+    if (!io.isTTY && found.length > 1) {
+      // Nobody to ask: Firefox is only named, so one Chromium browser is still picked.
+      firefoxToo = found.some((b) => b.id === "firefox");
+      found = found.filter((b) => b.id !== "firefox");
+    }
     if (found.length === 1) {
       browser = found[0];
     } else if (found.length >= 2 && io.isTTY) {
@@ -403,25 +409,46 @@ export async function runSetup({
       browser = found[n - 1] || null;
     }
   }
-  let pageOpened = false;
-  if (browser) {
-    const entry = BROWSERS.find((b) => b.id === browser.id);
-    const page = extensionsPageCommand(platform, entry, has, { env, exists });
-    // A browser binary keeps running as the browser; `open` returns at once.
-    if (page) pageOpened = await safeRun(page, page.cmd === "open" ? {} : { detached: true });
-  }
-  log(pageOpened ? `  ✓ ${browser.name} extensions page opened` : `  Open this page in your browser: ${EXTENSIONS_PAGE}`);
+  const entry = browser && BROWSERS.find((b) => b.id === browser.id);
+  // The Chromium steps: the folder in the file manager, the extensions page, what to do there.
+  const openExtensionFolder = async () => {
+    const reveal = revealCommand(platform, ext);
+    // explorer.exe exits 1 even when it opened the window: starting it is the success.
+    const revealOptions = {
+      ...(platform === "win32" ? { detached: true } : {}),
+      ...(reveal && reveal.verbatim ? { verbatim: true } : {}),
+    };
+    const opened = reveal ? await safeRun(reveal, revealOptions) : false;
+    const clip = clipboardCommand(platform, has);
+    const copied = clip ? await safeRun(clip, { input: clipboardInput(platform, ext) }) : false;
+    if (opened && copied) log("  ✓ Folder opened, path copied");
+    else if (opened) log("  ✓ Folder opened");
+    else if (copied) log("  ✓ Path copied");
 
-  log("");
-  log("  1. Turn on Developer mode (top right)");
-  log(
-    moved
-      ? '  2. Remove the AutoDOM you loaded from the old folder, then drag the highlighted "extension" folder onto the page'
-      : '  2. Drag the highlighted "extension" folder onto the page',
-  );
-  log(`     (or press Load unpacked and paste: ${ext})`);
-  if (moved) log("     (An AutoDOM installed by your company stays as it is.)");
-  log("");
+    let pageOpened = false;
+    if (browser) {
+      const page = extensionsPageCommand(platform, entry, has, { env, exists });
+      // A browser binary keeps running as the browser; `open` returns at once.
+      if (page) pageOpened = await safeRun(page, page.cmd === "open" ? {} : { detached: true });
+    }
+    log(pageOpened ? `  ✓ ${browser.name} extensions page opened` : `  Open this page in your browser: ${EXTENSIONS_PAGE}`);
+
+    log("");
+    log("  1. Turn on Developer mode (top right)");
+    log(
+      moved
+        ? '  2. Remove the AutoDOM you loaded from the old folder, then drag the highlighted "extension" folder onto the page'
+        : '  2. Drag the highlighted "extension" folder onto the page',
+    );
+    log(`     (or press Load unpacked and paste: ${ext})`);
+    if (moved) log("     (An AutoDOM installed by your company stays as it is.)");
+    log("");
+  };
+
+  const addonUrl = entry ? entry.addonUrl : null;
+  if (addonUrl) printAddonSteps(log, addonUrl);
+  else await openExtensionFolder();
+  if (firefoxToo) log("  For Firefox, run: autodom setup --browser firefox");
   if (!opts.wait) return 0;
 
   log("  Waiting for the extension…");
@@ -468,11 +495,16 @@ export async function runSetup({
       return 0;
     }
   }
-  log("  The extension has not linked yet. Check:");
+  log(`  The ${addonUrl ? "add-on" : "extension"} has not linked yet. Check:`);
   if (bridge && bridge.ok === false) {
     log(`   - AutoDOM could not start its bridge on port ${opts.port}; another program may be using it`);
   }
-  log(`   - Developer mode is on, and the "extension" folder from ${show(app)} is the one you added`);
+  if (addonUrl) {
+    log("   - AutoDOM is listed and turned on in about:addons");
+    log("   - Firefox had been started once before this setup; if not, run setup again");
+  } else {
+    log(`   - Developer mode is on, and the "extension" folder from ${show(app)} is the one you added`);
+  }
   log('   - the AutoDOM popup: "Set up AutoDOM" means the browser needs a restart to see the helper');
   log('  Run "autodom setup" again at any time.');
   return 2;

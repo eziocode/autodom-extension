@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import vm from "node:vm";
+import { loadSw, plain } from "./helpers/sw-harness.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const popupSrc = readFileSync(
@@ -703,4 +704,92 @@ test("unpacked install starts the bridge update on the first click", async () =>
     "one click should check and then hand straight to the bridge",
   );
   assert.equal(btn.disabled, true, "button stays disabled while downloading");
+});
+
+// ── Firefox updates the add-on itself ──────────────────────────
+
+function firefoxWorker({ installType = "normal", local = {} } = {}) {
+  const removed = [];
+  const sw = loadSw({
+    gecko: true,
+    local,
+    setup: (chrome) => {
+      chrome.management = { getSelf: (cb) => cb({ installType }) };
+      chrome.storage.local.remove = (keys, cb) => {
+        removed.push(...[keys].flat());
+        cb?.();
+        return Promise.resolve();
+      };
+    },
+  });
+  return { sw, removed, check: () => sw.run('_runExtensionUpdateCheck({ force: true, source: "test" })').then(plain) };
+}
+
+test("on Firefox an update check says that Firefox does the updating", async () => {
+  // A leftover "found" state would offer the update that only unpacked Chromium copies can take.
+  const { check, removed } = firefoxWorker({ local: { availableUpdate: { version: "99.0.0" } } });
+  const result = await check();
+  assert.equal(result.status, "browser_updates");
+  assert.match(result.note, /^Firefox updates AutoDOM by itself\..*about:addons/);
+  assert.equal("availableUpdate" in result, false);
+  assert.ok(removed.includes("availableUpdate"));
+
+  const temporary = await firefoxWorker({ installType: "development" }).check();
+  assert.match(temporary.note, /this session only.*does not update it.*removes it when Firefox closes/);
+});
+
+test("on Firefox an update that Firefox has downloaded can still be applied", async () => {
+  const { check } = firefoxWorker({ local: { pendingUpdate: { version: "99.0.0" } } });
+  const result = await check();
+  assert.equal(result.status, "update_available");
+  assert.equal(result.pendingUpdate.version, "99.0.0");
+  assert.match(result.note, /^Firefox updates AutoDOM/);
+});
+
+test("on Firefox the bridge is only ever asked to update its own server", async () => {
+  const { sw } = firefoxWorker({ installType: "development" });
+  await sw.run('_startBridgeSelfUpdate("popup")');
+  assert.equal(sw.ws.sent.find((m) => m.type === "SELF_UPDATE").scope, "server");
+  const chromium = loadSw();
+  await chromium.run('_startBridgeSelfUpdate("popup")');
+  assert.equal(chromium.ws.sent.find((m) => m.type === "SELF_UPDATE").scope, "all");
+});
+
+test("on Firefox the update diagnostics name Firefox and no Chromium policy", async () => {
+  const { sw } = firefoxWorker();
+  const d = plain(await sw.run("_getUpdateDiagnostics()"));
+  assert.equal(d.browserFamily, "firefox");
+  assert.match(d.policyGuidance, /^Firefox updates AutoDOM/);
+});
+
+test("the update button shows the browser's note and offers nothing else", async () => {
+  const note = "Firefox updates AutoDOM by itself.";
+  const calls = [];
+  const { sandbox, elements } = loadPopup({
+    installType: "development",
+    sendMessage: async (message) => {
+      calls.push(message.type);
+      return { ok: true, status: "browser_updates", note };
+    },
+  });
+  await sandbox.isUnpackedInstall();
+  await sandbox.runUpdateCheck();
+
+  const btn = elements.get("#checkUpdateBtn");
+  assert.deepEqual(calls, ["AUTODOM_CHECK_FOR_UPDATE"]);
+  assert.equal(elements.get("#popupToast").textContent, note);
+  assert.equal(elements.get("#updateHint").textContent, note);
+  assert.equal(elements.get("#periodicUpdateCheckRow").style.display, "none");
+  assert.equal(elements.get("#updatePolicyNotice").style.display, "none");
+  assert.equal(elements.get("#appVersion").textContent, `v${manifest.version}`);
+  assert.equal(btn.dataset.updateState, undefined);
+  assert.equal(btn.disabled, false);
+});
+
+test("opening the popup shows the note without a click", async () => {
+  const note = "Firefox updates AutoDOM by itself.";
+  const { sandbox, elements } = loadPopup({ sendMessage: async () => ({ ok: true, status: "browser_updates", note }) });
+  await sandbox.requestDueUpdateCheck("popup_open");
+  assert.equal(elements.get("#updateHint").textContent, note);
+  assert.equal(elements.get("#popupToast").textContent, "");
 });

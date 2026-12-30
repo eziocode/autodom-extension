@@ -34,6 +34,9 @@
  *     needsLinkProof: boolean         the bridge challenges this browser; the helper answers
  *     setupHint: string | null        what to do when the helper is missing
  *     setupTakesId: boolean           setup can add this extension's ID to the helper's callers
+ *     updateNote(installType) -> string   only where the browser alone updates AutoDOM and
+ *                                     cannot be asked to look: what to tell the user.
+ *                                     Chromium has none
  *     notPossible(what, reason) -> { error }
  *   }
  */
@@ -116,6 +119,7 @@
     needsLinkProof: false,
     setupHint: null,
     setupTakesId: true,
+    updateNote: null,
     notPossible: (what, reason) => ({ error: `${what} is not possible in ${name()}: ${reason}` }),
   };
 })();

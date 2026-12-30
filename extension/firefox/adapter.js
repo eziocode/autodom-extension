@@ -48,6 +48,10 @@
     needsLinkProof: true,
     setupHint: "Run `autodom setup`, then restart Firefox.",
     setupTakesId: false,
+    updateNote: (installType) =>
+      installType === "development"
+        ? "This AutoDOM is loaded for this session only. Firefox does not update it, and removes it when Firefox closes."
+        : "Firefox updates AutoDOM by itself. To look for an update now, open about:addons, press the gear button and choose Check for Updates.",
     notPossible: (what, reason) => ({ error: `${what} is not possible in Firefox: ${reason}` }),
   };
 })();
