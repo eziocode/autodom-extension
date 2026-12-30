@@ -1192,6 +1192,38 @@
   "detail": ""
  },
  {
+  "tool": "run_code",
+  "case": "no note about a dialog when the tab was closed",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 1937,
+  "detail": ""
+ },
+ {
+  "tool": "run_code",
+  "case": "no note about a dialog when the page was left",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 2187,
+  "detail": ""
+ },
+ {
+  "tool": "run_code",
+  "case": "no note about a dialog when the script returns the click's result as text",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 169,
+  "detail": ""
+ },
+ {
+  "tool": "run_code",
+  "case": "no note about a dialog when the script returns the question",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 572,
+  "detail": ""
+ },
+ {
   "tool": "handle_dialog",
   "case": "a dialog from before AutoDOM watched the tab: a clear error, no hang",
   "group": "dialogs",

@@ -73,6 +73,8 @@ A reply that names a native dialog must reach the agent, since `handle_dialog` a
 that was named ([sw-tool-handlers](../objects/browser-runtime/sw-tool-handlers.md)).
 `server/dialog-notes.js` keeps, per MCP call, `run_code` script and chat request, the dialogs that were
 named and not answered. `_namingDialogs` adds those the final text does not show as a last text block.
+A dialog that has closed gets no note: the extension says so with the reply (`dialogState`) or later
+(`DIALOG_CLOSED`, passed on to a worker by `_handleDialogClosed`).
 If nobody gets the text (the client gave up, the script ended alone), it sends `TOOL_CANCEL` for the
 finished call, and the extension takes the name back; `_keepNamingCall` lets a worker do that through
 the broker. A late `TOOL_RESULT` that names a dialog is answered the same way.

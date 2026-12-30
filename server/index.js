@@ -3337,10 +3337,12 @@ async function ensureProxyClientConnected() {
             if (pending) {
               clearTimeout(pending.timer);
               pendingCalls.delete(message.id);
-              pending.resolve(message.result, message.timing);
+              pending.resolve(message.result, message.timing, message.dialogState);
             } else if (dialogIn(message.result)) {
               ws.send(JSON.stringify({ type: "INTERNAL_PROXY_CANCEL", id: message.id, reason: "late_reply" }));
             }
+          } else if (message?.type === "DIALOG_CLOSED" && Array.isArray(message.ids)) {
+            dialogNotes.closed(message.ids);
           } else if (message?.type === "PROXY_REFUSED" && message.reason === "retiring") {
             // The close (1013) that follows starts _waitForRetiredBridge.
             _retiringBridgePid = Number.parseInt(message.pid, 10) > 0 ? Number.parseInt(message.pid, 10) : 0;
@@ -4354,7 +4356,7 @@ function _runInternalProxyCall(socket, message, release) {
   // Send a TOOL_RESULT back to the secondary, but only if its socket is
   // still open — it may have closed while we were waiting on the extension.
   let relaySentAt = null;
-  const sendResult = (result, extTiming) => {
+  const sendResult = (result, extTiming, dialogState) => {
     release();
     if (!socket || socket.readyState !== 1) return;
     const timing =
@@ -4366,7 +4368,7 @@ function _runInternalProxyCall(socket, message, release) {
         : undefined;
     try {
       socket.send(
-        JSON.stringify({ type: "TOOL_RESULT", id: message.id, result, ...(timing ? { timing } : {}) }),
+        JSON.stringify({ type: "TOOL_RESULT", id: message.id, result, dialogState, ...(timing ? { timing } : {}) }),
       );
     } catch (_) {}
   };
@@ -4429,10 +4431,10 @@ function _runInternalProxyCall(socket, message, release) {
       release();
     };
     pendingCalls.set(internalId, {
-      resolve: (res, extTiming) => {
+      resolve: (res, extTiming, dialogState) => {
         forget();
         if (dialogIn(res)) _keepNamingCall(socket, message.id, internalId, instanceId);
-        sendResult(res, extTiming);
+        sendResult(res, extTiming, dialogState);
       },
       reject: () => {},
       // Backstop only: the secondary times out first and sends
@@ -4557,10 +4559,21 @@ function _handleToolResult(socket, message) {
     if (extensionSocketFor(pending.instanceId) !== socket) return;
     clearTimeout(pending.timer);
     pendingCalls.delete(message.id);
-    pending.resolve(message.result, message.timing);
+    pending.resolve(message.result, message.timing, message.dialogState);
   } else if (dialogIn(message.result) && isExtensionSocket(socket)) {
     // It crossed our cancel: nobody hears of that dialog.
     sendToolCancel(message.id, "late_reply", socket._autodomInstanceId);
+  }
+}
+
+// ── DIALOG_CLOSED ────────────────────────────────────────────
+// The dialog named by the replies to these calls is gone. Calls of a secondary go to it.
+function _handleDialogClosed(socket, message) {
+  if (!isExtensionSocket(socket) || !Array.isArray(message.ids)) return;
+  dialogNotes.closed(message.ids);
+  for (const peer of proxyPeers.keys()) {
+    const ids = [...(peer._namingCalls || [])].filter(([, call]) => message.ids.includes(call.internalId)).map(([id]) => id);
+    if (ids.length && peer.readyState === 1) peer.send(JSON.stringify({ type: "DIALOG_CLOSED", ids }));
   }
 }
 
@@ -5548,6 +5561,7 @@ const _WS_MESSAGE_HANDLERS = Object.freeze({
   INTERNAL_PROXY_CALL: _handleInternalProxyCall,
   INTERNAL_PROXY_CANCEL: _handleInternalProxyCancel,
   TOOL_RESULT: _handleToolResult,
+  DIALOG_CLOSED: _handleDialogClosed,
   GET_UPLOAD_CONTENTS: _handleGetUploadContents,
   KEEPALIVE: _handleKeepaliveOrPong,
   PONG: _handleKeepaliveOrPong,
@@ -5658,7 +5672,7 @@ function callExtensionTool(tool, params, options = {}) {
     `toolCall START tool=${tool} isPrimary=${isPrimaryServer} active=${browsers.active() ?? "none"} extReady=${_isExtensionReady()} pendingCalls=${pendingCalls.size}`,
   );
   return new Promise((resolve, reject) => {
-    const wrappedResolve = (rawResult, hopTiming) => {
+    const wrappedResolve = (rawResult, hopTiming, dialogState) => {
       let result = rawResult;
       // Undo summary for a run_code call: into its context, never to callers.
       if (result && typeof result === "object" && !Array.isArray(result) && "__undo" in result) {
@@ -5666,7 +5680,7 @@ function callExtensionTool(tool, params, options = {}) {
         if (undoStore && __undo && typeof __undo === "object") undoStore.undo = __undo;
         result = rest;
       }
-      notes?.heard(tool, result, () => marks.takeBack());
+      notes?.heard(tool, result, () => marks.takeBack(), { callId: marks.callId, dialogState });
       let timingRec = null;
       if (marks.sentAt != null) {
         timingRec = buildTimingRecord({
@@ -5853,15 +5867,16 @@ function callExtensionTool(tool, params, options = {}) {
         });
 
         pendingCalls.set(id, {
-          resolve: (res, hopTiming) => {
+          resolve: (res, hopTiming, dialogState) => {
             detachAbort();
-            wrappedResolve(res, hopTiming);
+            wrappedResolve(res, hopTiming, dialogState);
           },
           reject,
           timer,
         });
         marks.sentAt = performance.now();
         marks.proxied = true;
+        marks.callId = id;
         marks.takeBack = () => cancelOnPrimary("not_delivered");
         try {
           proxyClient.send(
@@ -6028,9 +6043,9 @@ function callExtensionTool(tool, params, options = {}) {
     });
 
     pendingCalls.set(id, {
-      resolve: (res, hopTiming) => {
+      resolve: (res, hopTiming, dialogState) => {
         detachAbort();
-        wrappedResolve(res, hopTiming);
+        wrappedResolve(res, hopTiming, dialogState);
       },
       reject,
       timer,
@@ -6040,6 +6055,7 @@ function callExtensionTool(tool, params, options = {}) {
     });
 
     marks.sentAt = performance.now();
+    marks.callId = id;
     marks.takeBack = () => sendToolCancel(id, "not_delivered", instanceId);
     try {
       sendToExtension(instanceId, {
@@ -9311,7 +9327,7 @@ async function _namingDialogs(signal, call) {
       notes.reportsOn(null);
       return result;
     }
-    const missing = notes.missingFrom(result.content.map((block) => block.text || "").join("\n"));
+    const missing = notes.missingFrom(result.content.map((block) => block.text || ""));
     if (missing.length) result = { ...result, content: [...result.content, { type: "text", text: missing.join("\n") }] };
     notes.told();
     return result;

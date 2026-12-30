@@ -1082,6 +1082,26 @@ function imageSize({ data }) {
       deepEqual(await eventually(() => page.eval("answers.slice()"), (a) => a.length === 2, "the page got no answer"), ["alert done", "confirm true"]);
     },
   });
+  const ownTab = async (t) => (await t.must("list_tabs", {})).json.tabs.find((x) => x.url.includes(t.key)).id;
+  for (const [name, rest, meanwhile] of [
+    ["the tab was closed", (id) => `await autodom.close_tab({ tabId: ${id} }); return "done";`],
+    ["the page was left", () => `await sleep(2000); return "done";`, (t, id) => t.extension(`chrome.tabs.update(${id}, { url: ${JSON.stringify(t.url("/basic?left"))} }).then(() => true)`)],
+    ["the script returns the click's result as text", () => `return JSON.stringify(r);`],
+    ["the script returns the question", () => `return r.page_changes.dialog.message;`],
+  ]) {
+    dialogs("run_code", `no note about a dialog when ${name}`, {
+      run: async (t) => {
+        const id = await ownTab(t);
+        const running = t.call("run_code", { code: `const r = await autodom.click({ selector: "#confirm" }); if (r.interrupted !== "dialog") throw new Error("no dialog"); ${rest(id)}` });
+        if (meanwhile) await sleep(1000).then(() => meanwhile(t, id));
+        return running;
+      },
+      check: (r) => {
+        match(r.raw.content[0].text, /^\{"ok":true.*"calls":\["click/);
+        deepEqual(r.raw.content.slice(1), []);
+      },
+    });
+  }
   // Attached for the console, but not listening for dialogs: Chromium then answers for no dialog at all.
   dialogs("handle_dialog", "a dialog from before AutoDOM watched the tab: a clear error, no hang", {
     browsers: ["chrome"],
