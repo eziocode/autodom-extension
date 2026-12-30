@@ -1147,6 +1147,20 @@ test("network_rules answers every paused request: block, mock, modify, pass thro
   assert.ok(sw.cdp.some((c) => c.method === "Fetch.disable"));
 });
 
+test("network_rules: an add that fails leaves the rules as they were", async () => {
+  let fail = true;
+  const sw = await ready({ cdp: { "Fetch.enable": () => (fail ? Promise.reject(new Error("no session")) : {}) } });
+  const add = (id) => sw.tool("network_rules", { action: "add", rules: [{ id, urlPattern: `/${id}`, do: "block" }] });
+  const ids = async () => (await sw.tool("network_rules", {})).result.rules.map((r) => r.id);
+  assert.match(String((await add("a")).result.error), /no session/);
+  assert.equal(String(await ids()), "");
+  fail = false;
+  await add("b");
+  fail = true;
+  assert.match(String((await add("c")).result.error), /no session/);
+  assert.equal(String(await ids()), "b");
+});
+
 test("network_rules: times limits a rule and bad rules are refused", async () => {
   const sw = await ready({ cdp: { "Fetch.fulfillRequest": () => new Promise(() => {}) } });
   const bad = await sw.tool("network_rules", { action: "add", rules: [{ urlPattern: "/x", do: "explode" }] });
