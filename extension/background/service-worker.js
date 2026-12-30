@@ -1730,7 +1730,7 @@ async function executeAgentTool(toolName, params, ctx) {
   const inBatch = ctx?.batchDepth > 0;
   if (Gate) {
     try {
-      const ownPage = _ownPageBlock(toolName, params, _gateTab);
+      const ownPage = _ownPageBlock(toolName, params, _gateTab) || (await _addressBlock(toolName, params, _gateTab));
       if (ownPage) return { ok: false, denied: true, ...ownPage };
       const gateOrigin = Gate.normalizeOrigin(_gateTab?.url || "");
       if (inBatch && ctx?.origin !== "agent") {
@@ -13657,10 +13657,13 @@ function _domainLimitBlock(tool, params, ctx, tab) {
 // only, not the call, because a run outlives the call that started it.
 function _workflowStepGuard(callCtx) {
   const limits = callCtx?.domainLimits;
-  if (!globalThis.AutoDOMActionGate?.domainLimits.limitsActive(limits)) return null;
+  const limited = globalThis.AutoDOMActionGate?.domainLimits.limitsActive(limits);
   return async (tabId, step) => {
     if (["wait", "upload", "assert"].includes(step.action)) return null;
     const navigates = step.action === "navigate";
+    const address = navigates ? await _addressBlock("navigate", { url: step.url }) : null;
+    if (address) return address.error;
+    if (!limited) return null;
     const tab = navigates ? null : await chrome.tabs.get(tabId).catch(() => null);
     const r = globalThis.AutoDOMActionGate.domainLimits.checkCall(limits, {
       tool: navigates ? "navigate" : `workflow step ${step.action}`,
@@ -13697,11 +13700,39 @@ function _ownPageBlock(tool, params, tab) {
   return { error: `${tool} is not allowed on AutoDOM's own pages. Navigate to a website first.`, blocked: true };
 }
 
+// An address that a call names has to be a website, or an empty page. A script, a page made up in the address, or a page of
+// the browser is no website. A local file opens when the user allowed files for the extension in Chrome;
+// hidden files and keys never do.
+async function _addressBlock(tool, params, tab) {
+  const Gate = globalThis.AutoDOMActionGate;
+  const wanted = Gate?.callUrl(tool, params);
+  if (!wanted) return null;
+  const refuse = (why) => ({ error: `${tool} takes http:// and https:// addresses. ${why}`, blocked: true });
+  let url;
+  try {
+    url = new URL(wanted, /^https?:/.test(tab?.url || "") ? tab.url : undefined);
+  } catch (_) {
+    return refuse("Give a full address, such as https://example.com.");
+  }
+  if (url.protocol === "http:" || url.protocol === "https:" || url.href === "about:blank") return null;
+  if (url.protocol !== "file:") return refuse(`${url.protocol} is not allowed.`);
+  const allowed = await new Promise((resolve) => {
+    if (typeof chrome.extension?.isAllowedFileSchemeAccess !== "function") return resolve(false);
+    chrome.extension.isAllowedFileSchemeAccess(resolve);
+  });
+  if (!allowed) return refuse('For local files, switch on "Allow access to file URLs" for AutoDOM on chrome://extensions.');
+  let path = url.pathname;
+  try {
+    path = decodeURIComponent(path);
+  } catch (_) {}
+  return Gate.privateFile(path) ? refuse("That file is hidden or looks private (a key or a login).") : null;
+}
+
 // Administrator blockedUrlPatterns (chrome.storage.managed) for the page
 // and, for navigating tools, the destination. Applies to every caller.
 async function _adminPolicyBlock(tool, params, tab) {
   const Gate = globalThis.AutoDOMActionGate;
-  const ownPage = _ownPageBlock(tool, params, tab);
+  const ownPage = _ownPageBlock(tool, params, tab) || (await _addressBlock(tool, params, tab));
   if (ownPage) return ownPage;
   if (!Gate?.policyBlockFor) return null;
   const pattern = await Gate.policyBlockFor(tab?.url, Gate.navigationTarget(tool, params), Gate.callUrl(tool, params));

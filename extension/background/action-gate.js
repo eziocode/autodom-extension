@@ -849,11 +849,16 @@
     return Array.isArray(params?.files) && params.files.length ? params.files.map(String) : params?.filePath ? [String(params.filePath)] : [];
   }
 
+  /** A hidden file or folder in the path, or a name that a key or a login has. */
+  function privateFile(path) {
+    const parts = String(path).split(/[\\/]+/).filter(Boolean);
+    return parts.some((p) => /^\.[^.]/.test(p)) || PRIVATE_NAME.test(parts.at(-1) || "");
+  }
+
   /** Why these files may not be uploaded, or null. */
   function uploadRefusal(params) {
     for (const file of uploadFiles(params)) {
-      const parts = file.split(/[\\/]+/).filter(Boolean);
-      if (parts.some((p) => /^\.[^.]/.test(p)) || PRIVATE_NAME.test(parts.at(-1) || "")) {
+      if (privateFile(file)) {
         return `${file} is hidden or looks like a private file (a key or a login), so AutoDOM does not upload it.`;
       }
     }
@@ -861,6 +866,7 @@
   }
 
   globalThis.AutoDOMActionGate = {
+    privateFile,
     uploadFiles,
     uploadRefusal,
     domainLimits: { limitTarget, normalizeLimits, limitsActive, limitsCover, checkCall },
