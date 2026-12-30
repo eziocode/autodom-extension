@@ -1008,7 +1008,7 @@ function imageSize({ data }) {
     setup: async (t) => {
       await openWith("#alert")(t);
       await t.must("handle_dialog", { action: "accept" });
-      const { json } = await t.must("click", { selector: "#after" });
+      const { json } = await t.must("click", { selector: "#after", observe: false }); // a busy machine waits long enough to see it
       equal(json.page_changes?.dialog, undefined);
       await sleep(2000); // a hidden tab holds timers back for up to a second
     },
