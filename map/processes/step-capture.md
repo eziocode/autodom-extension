@@ -25,12 +25,12 @@ failed calls so numbering matches what really happened.
 ## Steps
 
 1. `_stepWanted` → `_withStepCapture` around the handler
-   (`extension/background/service-worker.js:7883`, `:7994`).
-2. `_stepAfter` skips `confirmRequired`, cancelled, dialog-open results (`:8008`), numbers
+   (`extension/background/service-worker.js:7865`, `:7976`).
+2. `_stepAfter` skips `confirmRequired`, cancelled, dialog-open results (`:7990`), numbers
    the step, starts capture; rules in `extension/background/step-trail.js`.
-3. `STEP_FRAME` → `_handleStepFrame` (`server/index.js:5409`) → `createStepTrail` store
+3. `STEP_FRAME` → `_handleStepFrame` (`server/index.js:5414`) → `createStepTrail` store
    (`server/step-trail.js:100`).
-4. Read via `step_trail` (`server/index.js:12704`); removed on `finish_session` / client gone /
+4. Read via `step_trail` (`server/index.js:12691`); removed on `finish_session` / client gone /
    exit / idle TTL.
 
 ## If you change this
@@ -48,4 +48,4 @@ failed calls so numbering matches what really happened.
 ## See
 
 - Objects: [step-trail](../objects/storage/step-trail.md)
-- Source: `extension/background/service-worker.js:7994`
+- Source: `extension/background/service-worker.js:7976`

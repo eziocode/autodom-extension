@@ -25,6 +25,30 @@
       .replace(/\/v1\/chat\/completions$/i, "");
   }
 
+  // The same function as in server/provider-url.js.
+  /** Why this address is not used, or null. `key`: the provider gets an API key. Empty: the default one. */
+  function providerUrlProblem(raw, { key = true } = {}) {
+    const text = String(raw || "").trim();
+    if (!text) return null;
+    let url = null;
+    try {
+      url = new URL(text);
+    } catch (_) {}
+    if (url?.protocol === "https:") return null;
+    const host = (url?.hostname || "").replace(/^\[|\]$/g, "").toLowerCase();
+    const here = /^(localhost|.+\.localhost|127(\.\d+){3}|0\.0\.0\.0|::1)$/.test(host);
+    const near = /^(10(\.\d+){3}|192\.168(\.\d+){2}|172\.(1[6-9]|2\d|3[01])(\.\d+){2}|f[cd][0-9a-f:]+|[^.:]+|[^.]+\.local)$/.test(host);
+    if (url?.protocol === "http:" && (here || (!key && near))) return null;
+    return `${text} is not used: ${key ? "your API key and " : ""}the text of your pages would travel unencrypted. Use an https:// address, or one on this machine.`;
+  }
+
+  // The address to call, or an error that says what to change.
+  function providerBase(raw, fallback, options) {
+    const problem = providerUrlProblem(raw, options);
+    if (problem) throw new Error(problem);
+    return (String(raw || "").trim() || fallback).replace(/\/+$/, "");
+  }
+
   const ACCOUNT_CONTEXT_ID_RE =
     /\b(?:IC|CB)(?=[A-Z0-9_.-])(?:[A-Za-z0-9_.-]{1,})\b/g;
 
@@ -528,10 +552,7 @@
   }) {
     if (!apiKey) throw new Error("No OpenAI API key configured");
     const tune = currentTuning(tuning);
-    const cleanBase = (baseUrl || "https://api.openai.com/v1").replace(
-      /\/+$/,
-      "",
-    );
+    const cleanBase = providerBase(baseUrl, "https://api.openai.com/v1");
     const m = model || "gpt-4.1-mini";
     const messages =
       messagesOverride ||
@@ -612,10 +633,7 @@
     if (!apiKey) throw new Error("No Anthropic API key configured");
     const tune = currentTuning(tuning);
     const m = model || "claude-3-5-sonnet-latest";
-    const cleanBase = (baseUrl || "https://api.anthropic.com").replace(
-      /\/+$/,
-      "",
-    );
+    const cleanBase = providerBase(baseUrl, "https://api.anthropic.com");
     const systemPrompt =
       systemPromptOverride ||
       buildSystemPrompt(context, providerInfo || { model: m, provider: "anthropic" }, { responseStyle });
@@ -719,7 +737,7 @@
     tuning, // resolveTuning() result; defaults to the user's settings
   }) {
     const tune = currentTuning(tuning);
-    const cleanBase = normalizeOllamaBaseUrl(baseUrl || "http://localhost:11434");
+    const cleanBase = normalizeOllamaBaseUrl(providerBase(baseUrl, "http://localhost:11434", { key: false }));
     const m = model || "llama3.2";
     const messages =
       messagesOverride ||
@@ -829,6 +847,8 @@
   }
 
   globalThis.AutoDOMProviders = {
+    providerUrlProblem,
+    providerBase,
     callDirectProvider,
     callOpenAI,
     callAnthropic,

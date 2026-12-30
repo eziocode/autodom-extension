@@ -3,10 +3,10 @@
 import box from "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createToken, linkFilePath, linkProof, readBridgeSecret, readOwnFile, removeLinkFile, writeLinkFile } from "../server/link-auth.js";
+import { createToken, linkFilePath, linkProof, openOwnLog, readBridgeSecret, readOwnFile, removeLinkFile, writeLinkFile } from "../server/link-auth.js";
 import { bridgeLockPath } from "../server/bridge-client.js";
 
 const posix = { skip: process.platform === "win32" };
@@ -127,4 +127,25 @@ test("a file in the way is not written into", posix, async () => {
   await writeLinkFile(9882, { pid: process.pid, port: 9882, token: "t" });
   assert.equal(readFileSync(theirs, "utf8"), "before");
   assert.equal((await readBridgeSecret(9882)).token, "t");
+});
+
+test("a log in the shared temp folder is for its user only, also one from before", posix, () => {
+  const path = join(tmpdir(), "own.log");
+  const write = (text) => {
+    const fd = openOwnLog(path);
+    writeSync(fd, text);
+    closeSync(fd);
+  };
+  write("one\n");
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  chmodSync(path, 0o644);
+  write("two\n");
+  assert.equal(statSync(path).mode & 0o777, 0o600, "narrowed");
+  assert.equal(readFileSync(path, "utf8"), "one\ntwo\n");
+  const theirs = join(tmpdir(), "victim");
+  writeFileSync(theirs, "before");
+  symlinkSync(theirs, join(tmpdir(), "led.log"));
+  assert.equal(openOwnLog(join(tmpdir(), "led.log")), null, "never through a link");
+  assert.equal(readFileSync(theirs, "utf8"), "before");
+  assert.equal(openOwnLog(join(tmpdir(), "no", "such", "folder.log")), null);
 });

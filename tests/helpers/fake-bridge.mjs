@@ -3,6 +3,7 @@
 // stdio. Returns { call(tool, args), approve(confirmId), tools(), instructions, frames, stop() }.
 import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,12 +11,20 @@ import assert from "node:assert/strict";
 import { linkBrowser } from "./link.cjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const nextPort = (() => { let p = 19000 + Math.floor(Math.random() * 400); return () => p++; })();
+// A port nobody has: test files run at the same time, and other checkouts may too.
+const freePort = () =>
+  new Promise((resolvePort, reject) => {
+    const probe = createServer().once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const { port } = probe.address();
+      probe.close(() => resolvePort(port));
+    });
+  });
 const EXT_ORIGIN = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
 
 export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
   const home = await mkdtemp(join(tmpdir(), "autodom-undo-e2e-"));
-  const PORT = nextPort();
+  const PORT = await freePort();
   const child = spawn(process.execPath, [resolve(root, "server/index.js"), "--port", String(PORT)], {
     env: { ...process.env, AUTODOM_HOME: home, AUTODOM_BROKER: "0", AUTODOM_AUDIT: "0", AUTODOM_ALLOWED_EXTENSION_ORIGINS: EXT_ORIGIN, ...extraEnv },
     stdio: ["pipe", "pipe", "pipe"],
@@ -58,15 +67,11 @@ export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
   // The fake extension.
   const frames = [];
   const asked = new Map(); // confirmId -> APPROVAL_REQUEST
-  let ws;
-  for (let i = 0; i < 100 && !ws; i++) {
-    try {
-      ws = await linkBrowser(PORT, { origin: EXT_ORIGIN });
-    } catch {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-  }
-  assert.ok(ws, "connected to the bridge");
+  // Waits for the server's token, so for the server; a failure ends the test instead of the server living on.
+  const ws = await linkBrowser(PORT, { origin: EXT_ORIGIN }).catch((err) => {
+    child.kill("SIGKILL");
+    throw err;
+  });
   ws.on("message", async (data) => {
     const msg = JSON.parse(String(data));
     if (msg.type === "APPROVAL_REQUEST") asked.set(msg.confirmId, msg);
