@@ -13,7 +13,7 @@ const DEFAULT_BINARY = {
 }[process.platform];
 
 // Firefox gives each install a random origin; fixed here so a test can open the
-// extension's pages. The bridge is not told: the link needs the helper's token.
+// extension's pages. The bridge is not told: the link needs the helper's proof.
 const EXTENSION_UUID = "11111111-2222-4333-8444-555555555555";
 const EXTENSION_ORIGIN = `moz-extension://${EXTENSION_UUID}`;
 

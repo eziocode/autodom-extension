@@ -28,37 +28,37 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   protocol starts with `_withoutDevTools("<tool>")`.
 - Module load order (adapter first, then flags, `media-tools` before `agent-tools`):
   `extension/background/service-worker.js:14-69`.
-- `TOOL_HANDLERS = new Map([...])`, 105 literal entries: `:7034-7183`. Added later:
-  media handlers (`:7199`, `:7205`), workflow engine handlers (`:7251`), scheduler handlers
-  (`:7451`).
-- Bridge calls enter at `_onWsConn_TOOL_CALL` (`:4653`) and reach `handleToolCall` (`:7554`);
+- `TOOL_HANDLERS = new Map([...])`, 105 literal entries: `:7097-7246`. Added later:
+  media handlers (`:7262`, `:7268`), workflow engine handlers (`:7314`), scheduler handlers
+  (`:7514`).
+- Bridge calls enter at `_onWsConn_TOOL_CALL` (`:4658`) and reach `handleToolCall` (`:7617`);
   full hop list in [tool-call](../../processes/tool-call.md). `handleToolCall` applies a
-  per-domain rate limit (off by default, `rateLimitConfig` `:3578`), then looks up the handler;
-  a missing one returns `Unknown tool` (`:7630-7631`).
-- Chat-agent entry: `executeAgentTool` (`:1675`) — rate limit, takeover, ActionGate, then handler.
+  per-domain rate limit (off by default, `rateLimitConfig` `:3596`), then looks up the handler;
+  a missing one returns `Unknown tool` (`:1696-1697`).
+- Chat-agent entry: `executeAgentTool` (`:1693`) — rate limit, takeover, ActionGate, then handler.
 - Page work: `executeInTab(tabId, func, args, world)` via `chrome.scripting.executeScript`
-  (`:8651`); target tab `getActiveTab(ctx)` (`:8327`).
-- Observed actions (`OBSERVED_TOOLS` `:7778`) report `page_changes` through `_observeAction`
-  (`:8186`). For click, type_text, press_key, select_option and fill_form the page observer is
-  armed inside the action's own injection (`_wfAct` `:8242`, page entry `_pageWfObserveAct`
+  (`:8727`); target tab `getActiveTab(ctx)` (`:8403`).
+- Observed actions (`OBSERVED_TOOLS` `:7854`) report `page_changes` through `_observeAction`
+  (`:8262`). For click, type_text, press_key, select_option and fill_form the page observer is
+  armed inside the action's own injection (`_wfAct` `:8318`, page entry `_pageWfObserveAct`
   `extension/background/workflow-engine.js:1370`); other tools arm with a call of their own.
-  `_settleAndCollect` (`extension/background/service-worker.js:8276`) probes and collects in one
+  `_settleAndCollect` (`extension/background/service-worker.js:8339`) probes and collects in one
   injection once the DOM is quiet. The 50 ms quiet window (`OBSERVE_QUIET_MS`) is the floor of
   every observed action: `docs/action-bench.json`, `scripts/action-bench.mjs`.
 - A selector or text target that is not on the page yet is retried on the worker's clock for
-  `params.timeout` ms (default `ACT_AUTOWAIT_MS`, `:8956`; 0 fails at once) in `_actOnTarget`
-  (`:8958`); a miss carries `hint` and `waited_ms`.
+  `params.timeout` ms (default `ACT_AUTOWAIT_MS`, `:9076`; 0 fails at once) in `_actOnTarget`
+  (`:9078`); a miss carries `hint` and `waited_ms`.
 - `snapshotAfter: true` (sent by the server for an action's `snapshot` parameter) makes
-  `_withSnapshotAfter` (`:7785`) attach the interactive snapshot as `result.__snapshot`.
-- The action cursor is drawn in the background (`_consumeActionPointer` `:8574`); it never
+  `_withSnapshotAfter` (`:7892`) attach the interactive snapshot as `result.__snapshot`.
+- The action cursor is drawn in the background (`_consumeActionPointer` `:8681`); it never
   delays the action's result.
-- `hover` bounds each CDP command (`HOVER_CMD_TIMEOUT_MS` `:10358`), emulates focus on a tab
+- `hover` bounds each CDP command (`HOVER_CMD_TIMEOUT_MS` `:10478`), emulates focus on a tab
   that is not the visible one, and falls back to synthetic events when a move stalls
-  (`toolHover` `:10359`).
-- The policy check hands the tab it read to the rate limit (`ctx._preTab`, `:13579`), and a
+  (`toolHover` `:10479`).
+- The policy check hands the tab it read to the rate limit (`ctx._preTab`, `:13703`), and a
   page loaded in AutoDOM's own tab group gets the page library at once (`tabs.onUpdated`
   listener above `_contextHighlights`). Time spent settling and waiting on the step barrier is
-  counted in `_swCostTotals` (`:4369`) and shown by `autodom_diagnostics`.
+  counted in `_swCostTotals` (`:4382`) and shown by `autodom_diagnostics`.
 
 ## Connected to
 
@@ -86,4 +86,4 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
 
 ## See
 
-- Source: `extension/background/service-worker.js:7047`
+- Source: `extension/background/service-worker.js:7110`

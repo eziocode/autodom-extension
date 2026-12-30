@@ -33,13 +33,13 @@ the server to hold. All state is local `chrome.storage`; there is no server enfo
 - **Chat-agent path** `requestDecision`: admin policy → gate off → cross-host transition grant →
   approved-batch origin → per-origin category policy (`resolveDecision`, destructive always asks)
   → prompt in chat panel: `:522-598`, `:293-307`. Called from `executeAgentTool`,
-  `extension/background/service-worker.js:1730`.
+  `extension/background/service-worker.js:1735`.
 - **Bridge path** approval rules `{match, tier, policy, tools?}`, first match wins:
-  `normalizeRules` / `matchApprovalRule`: `:715-761`. Applied by `_bridgePolicyCheck`,
-  `extension/background/service-worker.js:13630-13676`: admin policy → user takeover →
+  `normalizeRules` / `matchApprovalRule`: `:720-766`. Applied by `_bridgePolicyCheck`,
+  `extension/background/service-worker.js:13693-13739`: admin policy → user takeover →
   rule (`deny` → blocked, `ask` → `approvalRequired`).
 - Bridge agents cannot change rules: `approval_rules_set` / `takeover_set` are refused at
-  `extension/background/service-worker.js:13632-13634`.
+  `extension/background/service-worker.js:13695-13697`.
 
 ## Connected to
 
@@ -56,8 +56,8 @@ the server to hold. All state is local `chrome.storage`; there is no server enfo
 
 - **Hits:** new tool → add to `SAFE_READ` / `DEBUG_READ` / `DESTRUCTIVE` sets and to server
   `TOOL_TIERS`. Rule schema → `approval_rules` MCP tool, chat `/rules`, popup.
-  `approvalRequired` result shape → `server/index.js:5548-5558`. Batch handling →
-  `_batchStepPolicyCheck`, `extension/background/service-worker.js:13711`.
+  `approvalRequired` result shape → `server/index.js:5622-5632`. Batch handling →
+  `_batchStepPolicyCheck`, `extension/background/service-worker.js:13774`.
   Tests: `tests/action-gate.test.mjs`, `tests/approvals-audit.test.mjs`,
   `tests/sw-permission-gating.test.mjs`.
 - **Does not hit:** server domain lists or confirm mode; WebSocket auth.

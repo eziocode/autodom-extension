@@ -89,7 +89,7 @@ import {
 import { decideReap } from "./bridge-reaper.js";
 import { createBrowserRegistry, loadState, saveStateTo, TAKEOVER_GRACE_MS, BINDING_IDLE_MS } from "./browser-registry.js";
 import { ensureBroker, isPortListening } from "./broker-spawn.js";
-import { firefoxToken } from "./bridge-client.js";
+import { firefoxProof, isFirefoxOrigin } from "./bridge-client.js";
 import {
   AtkOutput,
   atkStats,
@@ -614,9 +614,10 @@ const BLOCKED_DOMAINS = (
 //   2. Bearer token — for non-browser local clients (proxy mode, CLI, tests).
 //      The token is written to the mode-0600 lockfile so only the current
 //      user can read it. Clients send it via `?token=` query string.
-//   3. Firefox token — Firefox gives every install a random origin, so an
-//      origin alone proves nothing there. The add-on sends a token derived
-//      from the bearer token, which only it can get from the native helper.
+//   3. Challenge and proof — Firefox gives every install a random origin, so
+//      an origin alone proves nothing there. The bridge sends the add-on a
+//      one-time challenge; only our add-on can get the native helper to make
+//      the proof for it (firefoxProof), and no reusable secret is sent.
 const AUTH_TOKEN =
   process.env.AUTODOM_TOKEN || randomBytes(32).toString("hex");
 // An in-place restart (see restartInPlace) hands this id to its successor so
@@ -671,11 +672,69 @@ function isAllowedOrigin(origin) {
   return !!normalized && ALLOWED_EXTENSION_ORIGINS.has(normalized);
 }
 
-const FIREFOX_ORIGIN = /^moz-extension:\/\/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const FIREFOX_TOKEN = firefoxToken(AUTH_TOKEN);
+// Sockets that have not answered their challenge yet. They are in none of the
+// bridge's lists, so nothing is sent to them and nothing waits for them.
+const PENDING_LINK_MAX = 8;
+const PENDING_LINK_TIMEOUT_MS = 10_000;
+const PENDING_LINK_MAX_BYTES = 1024; // a proof message is about 100
+const _pendingLinks = new Set();
 
-function isFirefoxAddon(origin, token) {
-  return FIREFOX_ORIGIN.test(origin) && safeTokenEqual(token, FIREFOX_TOKEN);
+function _logRejectedLink(origin, why) {
+  process.stderr.write(`[AutoDOM] Rejected WS connection (origin=${origin || "(none)"}, ${why})\n`);
+}
+
+// Sends the challenge and calls accept() once the socket's first message is the
+// right proof. Any other message, or none in time, closes the socket.
+// Challenge and proof must stay out of every log, parse errors included.
+function challengeFirefoxAddon(socket, req, accept) {
+  const { origin } = req.headers;
+  const challenge = randomBytes(32).toString("hex");
+  let waiting = true;
+  const refuse = (why) => {
+    if (!waiting) return;
+    waiting = false;
+    clearTimeout(timer);
+    _logRejectedLink(origin, `proof=${why}`);
+    socket.close(1008, "Unauthorized");
+    // Do not wait long for the other side to close too.
+    setTimeout(() => socket.terminate(), 250).unref();
+  };
+  const onMessage = (data) => {
+    if (!waiting) return;
+    let proof = null;
+    try {
+      const message = getWsDataSize(data) <= PENDING_LINK_MAX_BYTES ? JSON.parse(wsDataToString(data)) : null;
+      if (message?.type === "LINK_PROOF") proof = message.proof;
+    } catch (_) {}
+    if (!safeTokenEqual(proof, firefoxProof(AUTH_TOKEN, origin, challenge))) {
+      return refuse(proof ? "invalid" : "missing");
+    }
+    waiting = false;
+    clearTimeout(timer);
+    socket.off("message", onMessage);
+    req.socket.off("data", onData);
+    _pendingLinks.delete(socket);
+    accept();
+  };
+  // Counts raw bytes, so a large message is dropped before it is buffered.
+  let bytes = 0;
+  const onData = (chunk) => {
+    bytes += chunk.length;
+    if (bytes <= PENDING_LINK_MAX_BYTES) return;
+    refuse("too large");
+    socket.terminate();
+  };
+  const timer = setTimeout(() => refuse("missing"), PENDING_LINK_TIMEOUT_MS);
+  timer.unref();
+  _pendingLinks.add(socket);
+  socket.on("error", () => {});
+  socket.on("close", () => {
+    clearTimeout(timer);
+    _pendingLinks.delete(socket);
+  });
+  socket.on("message", onMessage);
+  req.socket.on("data", onData);
+  socket.send(JSON.stringify({ type: "LINK_CHALLENGE", challenge }));
 }
 
 function getWsDataSize(data) {
@@ -2701,12 +2760,14 @@ function bindWebSocketServer() {
           info.req._autodomAuthBy = "token";
           return cb(true);
         }
-        if (token && isFirefoxAddon(origin, token)) {
-          info.req._autodomAuthBy = "origin";
+        const challenged = !token && isFirefoxOrigin(origin);
+        if (challenged && _pendingLinks.size < PENDING_LINK_MAX) {
+          info.req._autodomAuthBy = "pending";
           return cb(true);
         }
-        process.stderr.write(
-          `[AutoDOM] Rejected WS connection (origin=${origin || "(none)"}, token=${token ? "invalid" : "missing"})\n`,
+        _logRejectedLink(
+          origin,
+          challenged ? "too many waiting for a proof" : `token=${token ? "invalid" : "missing"}`,
         );
         cb(false, 401, "Unauthorized");
       },
@@ -3278,9 +3339,9 @@ async function ensureBridgeReadyForDiagnostics() {
 }
 
 function setupWssConnection(wss) {
-  wss.on("connection", (socket, req) => {
-    // "origin" (extension) or "token" (lockfile holder), set by verifyClient.
-    socket._authBy = req?._autodomAuthBy === "token" ? "token" : "origin";
+  // authBy: "origin" (extension) or "token" (lockfile holder).
+  const serve = (socket, authBy) => {
+    socket._authBy = authBy;
     // Use WebSocket-level pings for faster keepalive detection.
     // Binary pings are ~50 bytes vs ~80+ bytes for JSON keepalive messages,
     // and they're handled at the protocol level without parsing overhead.
@@ -3388,6 +3449,19 @@ function setupWssConnection(wss) {
         process.stderr.write(`[AutoDOM] Parse error: ${err.message}\n`);
       }
     });
+  };
+
+  wss.on("connection", (socket, req) => {
+    const authBy = req._autodomAuthBy; // set by verifyClient
+    const accept = () => {
+      serve(socket, authBy === "token" ? "token" : "origin");
+      // The add-on in Firefox waits for this; Chromium links on open.
+      if (authBy !== "token" && isFirefoxOrigin(req.headers.origin)) {
+        socket.send(JSON.stringify({ type: "LINK_ACCEPTED" }));
+      }
+    };
+    if (authBy === "pending") challengeFirefoxAddon(socket, req, accept);
+    else accept();
   });
 }
 

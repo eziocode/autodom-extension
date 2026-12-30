@@ -108,19 +108,20 @@ Built before any behaviour change, so it records today's Chrome results as the b
   - `can: { trustedInput, axTree, cspEval, tabSound }` (booleans)
   - `keepAwake(on: boolean): void`, `panel.toggle(windowId): Promise<boolean>`
   - `notPossible(what: string, reason: string): { error: string }`
-- Produces on the server: `firefoxToken(authToken: string): string` = hex HMAC-SHA256 of `"autodom-firefox-extension"`. Native command `{ cmd: "link-token", port }` → `{ ok, token }`.
+- Produces on the server: `firefoxProof(authToken, origin, challenge): string | null` = hex HMAC-SHA256, keyed with the auth token, of `JSON.stringify(["autodom-firefox-extension", origin, challenge])`. Native command `{ cmd: "link-token", port, origin, challenge }` → `{ ok, proof }`.
+- Socket messages for a Firefox origin: bridge `LINK_CHALLENGE { challenge }`, add-on `LINK_PROOF { proof }`, bridge `LINK_ACCEPTED`. (First built with a token in the socket address; replaced because the address is not private inside a browser and the token could be used again.)
 
 - [ ] **Step 1: Write the failing tests**
   - `chromium adapter is a pass-through`: `AutoDOMBrowser.cdp === chrome.debugger`, `engine === "chromium"`, every `can` flag is `true`, `keepAwake(true)` starts no timer.
   - `no browser checks outside the adapter`: no match for `IS_FIREFOX|isFirefox\(` in `extension/background/*.js`.
   - `keepAwake on gecko calls getPlatformInfo every 20 s and stops when off`.
   - `gecko name is Firefox`.
-  - Socket auth, all with a `moz-extension://` origin: valid Firefox token accepted with `_authBy === "origin"`; no token refused; wrong token refused. The Firefox token with any other origin is refused. Every existing case is unchanged.
+  - Socket auth, all with a `moz-extension://` origin: the right proof for the bridge's challenge is accepted with `_authBy === "origin"`; no proof, a wrong proof, a proof for another origin and a used proof are refused. A socket that has not proven itself can do nothing, and closes after 10 s. Every existing case is unchanged.
   - `link-token` answers only when the helper's caller argument is `autodom@eziocode.github.io`.
   - The Firefox host manifest has `allowed_extensions: ["autodom@eziocode.github.io"]` and no `allowed_origins`, in `Mozilla/NativeMessagingHosts` (macOS), `.mozilla/native-messaging-hosts` (Linux) and `HKCU\Software\Mozilla` (Windows). Chromium manifests are unchanged.
   - Two fake browsers, "Chrome" and "Firefox", linked together: client A bound to Chrome and client B bound to Firefox each get replies only from their own browser. When Firefox closes, B gets the existing `BROWSER_CLOSED_RESULT` once.
 - [ ] **Step 2: Run them.** Expected: FAIL.
-- [ ] **Step 3: Implement.** Replace each `chrome.debugger` use with `AutoDOMBrowser.cdp` and each `IS_FIREFOX` branch with a `can` flag. On Firefox, `connectWebSocket` asks the helper for the token first and adds `?token=`. `keepAwake` follows the existing `_bridgeLongIdle()` rule, so an idle Firefox can still sleep. With no helper, the status text is exactly ``Run `autodom setup`, then restart Firefox.``
+- [ ] **Step 3: Implement.** Replace each `chrome.debugger` use with `AutoDOMBrowser.cdp` and each `IS_FIREFOX` branch with a `can` flag. On Firefox, the socket opens without a token; the helper makes the proof for the bridge's challenge, and the link counts from `LINK_ACCEPTED`. `keepAwake` follows the existing `_bridgeLongIdle()` rule, so an idle Firefox can still sleep. With no helper, the status text is exactly ``Run `autodom setup`, then restart Firefox.``
 - [ ] **Step 4: Run** the unit tests, the process tests in `server/test/`, and `run.mjs --group lifecycle` on both browsers. Expected: the link survives 90 s idle, a server restart and a browser restart.
 - [ ] **Step 5: Commit** `feat: link Firefox to the bridge through one browser adapter`
 

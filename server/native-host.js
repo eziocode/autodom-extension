@@ -15,8 +15,8 @@
  *
  * Requests:  { cmd: "version" | "browser" | "status" | "flush" | "restart" | "link-token", port?, upgrade? }
  *            browser: the name of the browser that launched the helper, or null.
- *            link-token: what the AutoDOM add-on in Firefox signs in to the bridge
- *            with; refused for every other caller.
+ *            link-token (+ origin, challenge): the proof with which the AutoDOM add-on in
+ *            Firefox answers the bridge's challenge; refused for every other caller.
  *            upgrade:true also restarts bridges that run older code than the
  *            installed server and cannot restart themselves (pre-5.4.0).
  *
@@ -43,7 +43,7 @@ import { appDir, ownedInstall, readInstallRecord } from "./app-home.js";
 import { detectBrowserName } from "./browser-name.js";
 import {
   bridgeLockPath as lockPath,
-  firefoxToken,
+  firefoxProof,
   readBridgeLock as readLock,
   queryBridgeStatus,
 } from "./bridge-client.js";
@@ -487,15 +487,17 @@ function installInfo() {
   return { install: { kind, root }, launcherVersion };
 }
 
-// The token itself is a secret: it goes into the reply and nowhere else.
-async function linkToken(port, caller) {
+// Challenge and proof go into no log and no error text.
+async function linkProof(port, { origin, challenge }, caller) {
   if (caller !== FIREFOX_EXTENSION_ID) {
     return { ok: false, error: "link-token is only for the AutoDOM add-on in Firefox" };
   }
   const lock = await readLock(port);
   // A lock whose bridge has died may leave the port to somebody else's program.
   if (!lock?.token || !isAlive(lock.pid)) return { ok: false, error: `No AutoDOM bridge on port ${port}` };
-  return { ok: true, token: firefoxToken(lock.token) };
+  const proof = firefoxProof(lock.token, origin, challenge);
+  if (!proof) return { ok: false, error: "link-token needs the add-on's origin and the bridge's challenge" };
+  return { ok: true, proof };
 }
 
 // caller: who started the helper, as the browser names it (null on the command line).
@@ -515,7 +517,7 @@ async function handle(req, caller = null) {
           browser: await detectBrowserName({ listProcesses: listProcessesPosix }),
         };
       case "link-token":
-        return { version: VERSION, ...(await linkToken(port || DEFAULT_PORT, caller)) };
+        return { version: VERSION, ...(await linkProof(port || DEFAULT_PORT, req, caller)) };
       case "status":
         return { ok: true, version: VERSION, ...(await status()) };
       case "flush":
@@ -570,7 +572,8 @@ function serveNativeMessaging(caller) {
         req = JSON.parse(body);
       } catch {}
       pending++;
-      log(`request ${body.slice(0, 200)}`);
+      const { challenge: _secret, ...shown } = req || {};
+      log(`request ${JSON.stringify(shown).slice(0, 200)}`);
       handle(req, caller)
         .then((res) => writeMessage({ ...res, requestId: req?.requestId }))
         .finally(() => {

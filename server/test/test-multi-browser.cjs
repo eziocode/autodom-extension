@@ -25,7 +25,7 @@
 //   9. The same browser relinks on a second socket; calls go to the new one.
 //  10. A KEEPALIVE sent before the extension knows its id is re-registered
 //      under the real id when it arrives.
-//  11. Chrome and Firefox (its own origin, with the Firefox token) linked
+//  11. Chrome and Firefox (its own origin, signed in with a proof) linked
 //      together: a client bound to each gets replies only from its own. When
 //      Firefox closes, only its client is told, once.
 const cp = require("child_process");
@@ -123,8 +123,9 @@ function codeOf(resp) {
 
 // A fake browser: records every frame, answers TOOL_CALL with its name.
 // Setting holdNext delays the answer to the next TOOL_CALL by that many ms.
-function fakeBrowser(name, keepalive, { query = "", origin = ORIGIN } = {}) {
-  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/${query}`, { headers: { Origin: origin } });
+// prove(challenge): for a browser the bridge challenges first; it links once accepted.
+function fakeBrowser(name, keepalive, { prove = null, origin = ORIGIN } = {}) {
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/`, { headers: { Origin: origin } });
   sockets.push(ws);
   const fb = { name, ws, seen: [], holdNext: 0 };
   ws.on("message", (data) => {
@@ -138,6 +139,8 @@ function fakeBrowser(name, keepalive, { query = "", origin = ORIGIN } = {}) {
     for (const m of frames) {
       if (!m) continue;
       fb.seen.push(m);
+      if (m.type === "LINK_CHALLENGE") ws.send(JSON.stringify({ type: "LINK_PROOF", proof: prove(m.challenge) }));
+      if (m.type === "LINK_ACCEPTED") fb.link();
       if (m.type === "TOOL_CALL") {
         const answer = () => ws.send(JSON.stringify({ type: "TOOL_RESULT", id: m.id, result: { from: name } }));
         const hold = fb.holdNext;
@@ -148,10 +151,11 @@ function fakeBrowser(name, keepalive, { query = "", origin = ORIGIN } = {}) {
     }
   });
   return new Promise((resolve, reject) => {
-    ws.on("open", () => {
+    fb.link = () => {
       ws.send(JSON.stringify({ type: "KEEPALIVE", ...keepalive }));
       resolve(fb);
-    });
+    };
+    ws.on("open", () => prove || fb.link());
     ws.on("error", reject);
   });
 }
@@ -377,13 +381,14 @@ async function main() {
   ok(10, "early keepalive without an id is re-registered (D shows as Edge, both sockets open)");
 
   // 11 ── Chrome and Firefox together
-  const { firefoxToken } = await import("../bridge-client.js");
-  const token = firefoxToken(JSON.parse(fs.readFileSync(LOCK, "utf8")).token);
+  const { firefoxProof } = await import("../bridge-client.js");
+  const { token } = JSON.parse(fs.readFileSync(LOCK, "utf8"));
+  const fxOrigin = "moz-extension://22222222-2222-4222-8222-222222222222";
   const chrome = await fakeBrowser("chrome", { instanceId: "inst-chrome", browser: { name: "Chrome", hasWindow: true } });
   const firefox = await fakeBrowser(
     "firefox",
     { instanceId: "inst-firefox", browser: { name: "Firefox", hasWindow: true } },
-    { query: `?token=${token}`, origin: "moz-extension://22222222-2222-4222-8222-222222222222" },
+    { prove: (challenge) => firefoxProof(token, fxOrigin, challenge), origin: fxOrigin },
   );
   const bindTo = async (fb, worker) => {
     await waitState(fb, 0, () => true, 3000, "linked");

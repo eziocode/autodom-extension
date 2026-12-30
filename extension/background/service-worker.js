@@ -170,6 +170,7 @@ let _browserState = null; // { state, activeLabel } from the bridge's BROWSER_ST
 let _linkBrowsers = []; // [{ label, state }] from BROWSER_STATE
 let _linkInUse = false; // BROWSER_STATE.clients > 0
 let _linkProblem = null; // explicit problem text (an older bridge refused us)
+let _signInProblem = null; // why the last sign-in failed (_signIn)
 let _linkLostNoticeTimer = null;
 let _linkLostNoticeText = null;
 let _linkLostNoticeShown = false;
@@ -279,14 +280,17 @@ function _setupHintNow() {
 // What the Bridge check shows under "Run once, then restart the browser".
 function _helperCommandNow() {
   const command = _setupCommandNow();
-  // Only a Chromium extension ID can be added to the helper's callers.
-  return _setupIsScriptNow() && AutoDOMBrowser.engine === "chromium" ? `${command} --extension-id ${chrome.runtime.id}` : command;
+  return _setupIsScriptNow() && AutoDOMBrowser.setupTakesId ? `${command} --extension-id ${chrome.runtime.id}` : command;
 }
 
-// A status line for a link that is down: in a browser that cannot link without
-// the helper, a missing helper is the reason, whatever the socket said.
+// A status line for a link that is down. In a browser that cannot link without
+// the helper, a missing helper or a failed sign-in is the reason, whatever the
+// socket said. Before the helper has answered: no line yet (_nativeHostRequest
+// shows the hint when it turns out to be missing).
 function _linkDownText(text) {
-  return (_helperState === "missing" && AutoDOMBrowser.setupHint) || text;
+  if (!AutoDOMBrowser.needsLinkProof) return text;
+  if (_helperState === "missing") return AutoDOMBrowser.setupHint;
+  return _signInProblem || (_helperState === "unknown" ? undefined : text);
 }
 
 async function _readInstallMarker() {
@@ -325,7 +329,7 @@ function _linkStatusNow() {
     helper: _helperState,
     browserState: _browserState,
     inUse: _linkInUse,
-    problem: _linkProblem,
+    problem: _linkProblem || _signInProblem,
     setupHint: _setupHintNow(),
   });
 }
@@ -333,6 +337,7 @@ function _linkStatusNow() {
 function _noteLinkUp() {
   _everLinked = true;
   _linkProblem = null; // a new link clears an old bridge's refusal
+  _signInProblem = null;
   if (_linkLostNoticeTimer) {
     clearTimeout(_linkLostNoticeTimer);
     _linkLostNoticeTimer = null;
@@ -5229,56 +5234,92 @@ function _socketPort(sock) {
 function connectWebSocket(port) {
   wsPort = port || getCurrentPort();
   if (
-    ws &&
-    (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)
+    _signInSocket ||
+    (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING))
   ) {
     return;
   }
-  if (AutoDOMBrowser.needsLinkToken) void _connectWithToken();
-  else _openBridgeSocket();
+  _openBridgeSocket();
 }
 
+// ─── Sign-in with a challenge ────────────────────────────────
 // Where the extension's origin proves nothing (Firefox makes a new one for each
-// install), the bridge wants a token that only the native helper gives out. It
-// changes with every bridge, so each connect asks again. Without one the socket is
-// tried all the same: the refusal starts the bridge, and an origin the user allowed
-// by hand (AUTODOM_ALLOWED_EXTENSION_ORIGINS) needs no token.
-const LINK_TOKEN_TIMEOUT_MS = 10000;
-let _linkTokenPending = false;
-async function _connectWithToken() {
-  if (_linkTokenPending) return;
-  _linkTokenPending = true;
-  try {
-    let port;
-    let res;
-    do {
-      port = getCurrentPort();
-      let timer;
-      res = await Promise.race([
-        _nativeHostRequest("link-token", { port }),
-        new Promise((resolve) => {
-          timer = setTimeout(() => resolve(null), LINK_TOKEN_TIMEOUT_MS);
-        }),
-      ]);
+// install), the bridge sends a one-time challenge and the native helper makes the
+// proof for it. An origin the user allowed by hand is accepted without one.
+// Until LINK_ACCEPTED the socket is not the link: `ws` stays null, so nothing else
+// is sent on it (the bridge closes it on any other message).
+// Challenge and proof go into no log and no status.
+const SIGN_IN_TIMEOUT_MS = 8000; // the bridge waits 10 s
+let _signInSocket = null;
+
+function _signIn(socket, onAccepted) {
+  ws = null;
+  _signInSocket = socket;
+  const port = _socketPort(socket);
+  let challenged = false;
+  // problem: null when the helper is missing; the status then says that.
+  const fail = (problem) => {
+    clearTimeout(timer);
+    if (_signInSocket !== socket) return;
+    _signInProblem = problem;
+    broadcastStatus(false);
+    socket.close();
+  };
+  const timer = setTimeout(
+    () =>
+      fail(
+        challenged
+          ? "The AutoDOM helper did not answer in time."
+          : `The AutoDOM bridge on port ${port} did not start the sign-in. It may be an older version: run \`${_setupCommandNow()}\`.`,
+      ),
+    SIGN_IN_TIMEOUT_MS,
+  );
+  socket.onmessage = async (event) => {
+    let message = null;
+    try {
+      message = JSON.parse(_readWsTextPayload(event.data));
+    } catch (_) {}
+    if (_signInSocket !== socket) return;
+    if (message?.type === "LINK_ACCEPTED") {
       clearTimeout(timer);
-    } while (port !== getCurrentPort()); // the user changed the port meanwhile
-    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
-    _openBridgeSocket(res?.ok === true && typeof res.token === "string" ? res.token : null);
-  } finally {
-    _linkTokenPending = false;
-  }
+      _signInSocket = null;
+      ws = socket;
+      onAccepted();
+    } else if (message?.type === "LINK_CHALLENGE" && !challenged) {
+      challenged = true;
+      const { challenge } = message;
+      const res = await _nativeHostRequest("link-token", { port, origin: location.origin, challenge });
+      if (_signInSocket !== socket || socket.readyState !== WebSocket.OPEN) return;
+      if (res?.ok === true && typeof res.proof === "string") {
+        socket.send(JSON.stringify({ type: "LINK_PROOF", proof: res.proof }));
+      } else {
+        fail(res?.unavailable ? null : res?.error || "The AutoDOM helper gave no proof.");
+      }
+    }
+  };
 }
 
-// token: a secret. It goes into the address and into no log or status.
-function _openBridgeSocket(token = null) {
+// Give up a sign-in in progress (the port changed, or Fix starts over).
+function _dropSignIn() {
+  const socket = _signInSocket;
+  _signInSocket = null;
+  _signInProblem = null;
+  if (!socket) return;
   try {
-    ws = new WebSocket(`ws://127.0.0.1:${getCurrentPort()}${token ? `/?token=${encodeURIComponent(token)}` : ""}`);
+    socket.onclose = null;
+    socket.close();
+  } catch (_) {}
+}
+
+function _openBridgeSocket() {
+  try {
+    ws = new WebSocket(`ws://127.0.0.1:${getCurrentPort()}`);
     const socket = ws;
 
     // Whether THIS socket ever opened. A close after a successful open is a
     // bridge restart/blip on a port that works, not a bad port choice.
     let socketOpened = false;
-    ws.onopen = () => {
+    const onLinked = () => {
       isConnected = true;
       _connectFailureStreak = 0;
       // A relink after a drop shorter than the blip grace is not news: the
@@ -5335,7 +5376,7 @@ function _openBridgeSocket(token = null) {
       ]);
     };
 
-    ws.onmessage = async (event) => {
+    const onMessage = async (event) => {
       try {
         const message = JSON.parse(_readWsTextPayload(event.data));
         if (!_isValidWsConnMessage(message)) return;
@@ -5347,8 +5388,24 @@ function _openBridgeSocket(token = null) {
       }
     };
 
+    if (AutoDOMBrowser.needsLinkProof) {
+      ws.onopen = () =>
+        _signIn(socket, () => {
+          socket.onmessage = onMessage;
+          onLinked();
+        });
+    } else {
+      ws.onopen = onLinked;
+      ws.onmessage = onMessage;
+    }
+
     ws.onclose = (event) => {
       ws = null;
+      if (_signInSocket === socket) {
+        _signInSocket = null;
+        // 1008: the bridge refused the proof.
+        if (event.code === 1008) _signInProblem = "The AutoDOM bridge refused the sign-in.";
+      }
       if (socketOpened) _linkLostAt = Date.now();
       isConnected = false;
       stopKeepAlive();
@@ -5408,6 +5465,8 @@ function _openBridgeSocket(token = null) {
     };
 
     ws.onerror = (err) => {
+      // No bridge to sign in to: an earlier failure is no longer the reason.
+      if (_signInSocket !== socket) _signInProblem = null;
       _debugWarn(
         "[AutoDOM] WebSocket error:",
         err?.message || err?.type || "connection refused",
@@ -5744,6 +5803,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       ws = null;
       isConnected = false;
       stopKeepAlive();
+    }
+    if (_signInSocket && _socketPort(_signInSocket) !== port) {
+      stopAutoConnect();
+      _dropSignIn();
     }
 
     // Connect to the WebSocket server (started by IDE or manually)
@@ -15157,7 +15220,12 @@ function _nativeHostRequest(cmd, extra = {}) {
     // `unavailable` means Chrome could not reach the helper: it is missing
     // (the popup then says "Set up AutoDOM"). Any other reply means it is there.
     const resolve = (res) => {
-      _helperState = res?.unavailable ? "missing" : "ok";
+      const found = res?.unavailable ? "missing" : "ok";
+      const newlyMissing = found === "missing" && _helperState !== "missing";
+      _helperState = found;
+      if (newlyMissing && !isConnected && AutoDOMBrowser.needsLinkProof) {
+        broadcastStatus(false, AutoDOMBrowser.setupHint, "warn");
+      }
       _resolve(res);
     };
     if (typeof chrome.runtime?.sendNativeMessage !== "function") {
@@ -15592,6 +15660,7 @@ async function _runBridgeFix() {
     } catch (_) {}
     ws = null;
   }
+  _dropSignIn();
   void _syncOffscreenKeepalive("bridge_fix");
   if (!isConnected) {
     connectWebSocket(port);

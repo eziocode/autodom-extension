@@ -22,12 +22,22 @@ export async function readBridgeLock(port) {
   }
 }
 
+const FIREFOX_ORIGIN = /^moz-extension:\/\/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const LINK_CHALLENGE = /^[0-9a-f]{64}$/;
+
+export function isFirefoxOrigin(origin) {
+  return typeof origin === "string" && FIREFOX_ORIGIN.test(origin);
+}
+
 /**
- * What the AutoDOM add-on in Firefox signs in with, made from the bridge's own token. The bridge
- * accepts it only from a moz-extension:// origin, and as an extension, never as a lock file holder.
+ * How the AutoDOM add-on in Firefox answers the bridge's challenge: made by the native helper,
+ * checked by the bridge. Good for this origin and this challenge only. null when either is malformed.
  */
-export function firefoxToken(authToken) {
-  return createHmac("sha256", authToken).update("autodom-firefox-extension").digest("hex");
+export function firefoxProof(authToken, origin, challenge) {
+  if (!isFirefoxOrigin(origin) || typeof challenge !== "string" || !LINK_CHALLENGE.test(challenge)) return null;
+  // A JSON list, so no two inputs give the same text.
+  const text = JSON.stringify(["autodom-firefox-extension", origin, challenge]);
+  return createHmac("sha256", authToken).update(text).digest("hex");
 }
 
 /** Ask a primary for BRIDGE_STATUS using the token from its lock file; null on any failure. */

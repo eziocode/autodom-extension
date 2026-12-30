@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-30 @ 5f13b3b
+verified: 2026-12-30 @ 7d7164f
 title: "Native messaging host"
 description: "com.autodom.bridge helper: lets the extension inspect, reap and (re)start the local bridge without a terminal"
 entity: ../../../server/native-host.js
@@ -22,23 +22,24 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 
 ## Shape
 
-- Requests `{cmd: "version" | "browser" | "link-token" | "status" | "flush" | "ensure" | "restart", port?, upgrade?}`:
-  `handle`, `server/native-host.js:502-541` (header at `:16` omits `ensure`). `browser` answers
+- Requests `{cmd: "version" | "browser" | "link-token" | "status" | "flush" | "ensure" | "restart", port?, upgrade?, origin?, challenge?}`:
+  `handle`, `server/native-host.js:504-543` (header at `:16` omits `ensure`). `browser` answers
   `{ ok, version, browser }`: the name of the browser that launched the helper, or null (macOS and
   Linux; Windows is null). `server/browser-name.js` walks the parent processes from `process.ppid`
   up to the first `<Name>.app/Contents/MacOS/` (macOS) or executable that is not a shell or runtime
   wrapper (Linux). The extension asks once, only when its own brand list says just "Chromium"
   (Ulaa does), and uses the answer as its label; see [popup](../browser-runtime/popup.md) and
-  `_askHelperForBrowserName` in the service worker. `link-token` answers `{ ok, token }`, the
-  Firefox token for the bridge on `port` ([ws-auth](../permissions/ws-auth.md)), and only when the
-  caller argument is `FIREFOX_EXTENSION_ID` and the lock file's bridge is alive. Firefox starts the
+  `_askHelperForBrowserName` in the service worker. `link-token` (with `origin` and `challenge`)
+  answers `{ ok, proof }`, the answer to the challenge of the bridge on `port`
+  ([ws-auth](../permissions/ws-auth.md)), only when the caller argument is `FIREFOX_EXTENSION_ID`,
+  both values are well-formed and the lock file's bridge is alive. Firefox starts the
   helper with `[manifest path, add-on ID]`, Chrome with its extension's origin; both wrappers pass
-  arguments through. The request is logged, the token is not. `version` also
+  arguments through. Requests are logged without the challenge; the proof is not logged. `version` also
   answers `install: { kind, root }` and `launcherVersion` (`installInfo`: `ownedInstall` of its
   own folder, and `install.json`'s `launcherVersion` or null; reads only), see
   [app-folder](app-folder.md).
-- `scan` (`:180`), `flush` (`:346`, uses `decideReap`), `startBridgeOnly` (`:393`),
-  `restart` (`:429`), `ensure` (`:461`); framing 4-byte LE length + JSON (`:527`, `:536`).
+- `scan` (`:184`), `flush` (`:350`, uses `decideReap`), `startBridgeOnly` (`:397`),
+  `restart` (`:433`), `ensure` (`:465`); framing 4-byte LE length + JSON (`:547`, `:556`).
   `startBridgeOnly` starts the broker with the parent of the server folder as its current folder
   (`cwd`, or WMI's `CurrentDirectory` on Windows), never `server/` itself, so the updater can
   rename `server/` on Windows.
@@ -81,10 +82,10 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
   helper (the npm postinstall and `autodom setup` call `installNativeHost` for `<app>/server`); an
   ordinary start never takes it from a checkout that still exists.
 - Extension side: `NATIVE_HOST_NAME`, `sendNativeMessage`:
-  `extension/background/service-worker.js:15144-15176`; required permission `nativeMessaging`
+  `extension/background/service-worker.js:15207-15245`; required permission `nativeMessaging`
   (`extension/manifest.json:24`). Each reply sets the helper state behind the popup's status
   word: `unavailable` → "missing" ("Set up AutoDOM"), anything else → "ok". A refused connect
-  sends `ensure` (`_maybeEnsureBroker`, `:13984`; from the first refusal, at most every 30 s).
+  sends `ensure` (`_maybeEnsureBroker`, `:14056`; from the first refusal, at most every 30 s).
 
 ## Connected to
 
@@ -119,4 +120,4 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 
 ## See
 
-- Source: `server/native-host.js:502`, `server/native-host-install.js`, `server/bridge-client.js`
+- Source: `server/native-host.js:504`, `server/native-host-install.js`, `server/bridge-client.js`

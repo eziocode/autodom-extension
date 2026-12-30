@@ -200,6 +200,7 @@ export function loadSw(page = {}) {
     // Overrides for the sandbox globals, e.g. a fake clock's timers and Date.
     ...(page.globals || {}),
   };
+  if (page.gecko) ctx.location = { origin: "moz-extension://22222222-2222-4222-8222-222222222222" };
   ctx.globalThis = ctx;
   ctx.self = ctx;
   ctx.importScripts = (...files) => {

@@ -96,22 +96,30 @@ const ADDON = "autodom@eziocode.github.io";
 const MANIFEST = "/x/com.autodom.bridge.json";
 const PORT = 19955;
 
-function bridgeLock(t, { pid = process.pid, token = "a".repeat(64) } = {}) {
+const ORIGIN = "moz-extension://22222222-2222-4222-8222-222222222222";
+const CHALLENGE = "c".repeat(64);
+
+function bridgeLock(t, { pid = process.pid, token = "a".repeat(64), lock = true } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "autodom-link-"));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  writeFileSync(join(tmp, `autodom-bridge-${PORT}.json`), JSON.stringify({ pid, port: PORT, token }));
+  if (lock) writeFileSync(join(tmp, `autodom-bridge-${PORT}.json`), JSON.stringify({ pid, port: PORT, token }));
   const env = { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp };
-  const ask = (args, more) => exchange({ cmd: "link-token", port: PORT }, { args, env, ...more });
+  const ask = (args, { request, ...more } = {}) =>
+    exchange({ cmd: "link-token", port: PORT, origin: ORIGIN, challenge: CHALLENGE, ...request }, { args, env, ...more });
   return { tmp, token, env, ask };
 }
 
-test("link-token gives the Firefox add-on a token made from the bridge's own", async (t) => {
+test("link-token proves to the bridge that the add-on may link, and gives no reusable secret", async (t) => {
   const { tmp, token, ask } = bridgeLock(t);
   const res = await ask([MANIFEST, ADDON]);
   assert.equal(res.ok, true, JSON.stringify(res));
-  assert.equal(res.token, createHmac("sha256", token).update("autodom-firefox-extension").digest("hex"));
+  const text = JSON.stringify(["autodom-firefox-extension", ORIGIN, CHALLENGE]);
+  assert.equal(res.proof, createHmac("sha256", token).update(text).digest("hex"));
+  assert.equal(JSON.stringify(res).includes(token), false);
+  assert.equal("token" in res, false);
   const log = readFileSync(join(tmp, "autodom-native-host.log"), "utf8");
-  for (const secret of [token, res.token]) assert.equal(log.includes(secret), false, "no token in the log");
+  assert.match(log, /link-token/);
+  for (const secret of [token, res.proof, CHALLENGE]) assert.equal(log.includes(secret), false, "no secret in the log");
 });
 
 test("link-token answers no other caller", async (t) => {
@@ -127,16 +135,42 @@ test("link-token answers no other caller", async (t) => {
   for (const args of callers) {
     const res = await ask(args);
     assert.equal(res.ok, false, args.join(" "));
-    assert.equal("token" in res, false);
+    assert.match(res.error, /only for the AutoDOM add-on/);
+    assert.equal("proof" in res, false);
     assert.equal(JSON.stringify(res).includes(token), false);
   }
   const cli = await execFileAsync(process.execPath, [HOST, "--cli", "link-token", "--port", String(PORT)], { env }).catch((e) => e);
   assert.equal(JSON.parse(cli.stdout).ok, false);
 });
 
+test("link-token refuses a missing or malformed origin or challenge", async (t) => {
+  const { tmp, ask } = bridgeLock(t);
+  const bad = [
+    { origin: undefined },
+    { origin: "https://evil.example" },
+    { origin: `${ORIGIN}/` },
+    { origin: "moz-extension://not-a-uuid" },
+    { origin: [ORIGIN] },
+    { challenge: undefined },
+    { challenge: "" },
+    { challenge: "c".repeat(63) },
+    { challenge: `${CHALLENGE}\n` },
+    { challenge: "Z".repeat(64) },
+    { challenge: [CHALLENGE] },
+  ];
+  for (const request of bad) {
+    const res = await ask([MANIFEST, ADDON], { request });
+    assert.equal(res.ok, false, JSON.stringify(request));
+    assert.match(res.error, /origin.*challenge/);
+    assert.equal("proof" in res, false);
+    assert.equal(JSON.stringify(res).includes("ccc"), false);
+  }
+  assert.equal(readFileSync(join(tmp, "autodom-native-host.log"), "utf8").includes("ccc"), false);
+});
+
 test("link-token gives nothing when no live bridge holds the port", async (t) => {
   const dead = execFileSync(process.execPath, ["-p", "process.pid"], { encoding: "utf8" });
-  for (const lock of [{ pid: Number(dead) }, { token: "" }]) {
+  for (const lock of [{ pid: Number(dead) }, { token: "" }, { lock: false }]) {
     const res = await bridgeLock(t, lock).ask([MANIFEST, ADDON]);
     assert.equal(res.ok, false);
     assert.match(res.error, /no AutoDOM bridge/i);

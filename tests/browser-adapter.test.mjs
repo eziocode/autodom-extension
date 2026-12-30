@@ -62,7 +62,7 @@ test("no browser checks outside the adapter", () => {
   for (const f of readdirSync(join(EXT, "background")).filter((n) => n.endsWith(".js"))) {
     const src = readFileSync(join(EXT, "background", f), "utf8");
     assert.doesNotMatch(src, /IS_FIREFOX|isFirefox\(/, f);
-    if (f !== "browser-adapter.js") assert.doesNotMatch(src, /chrome\??\.debugger/, f);
+    if (f !== "browser-adapter.js") assert.doesNotMatch(src, /chrome\??\.debugger|\bengine\s*[!=]==?/, f);
   }
 });
 
@@ -158,7 +158,8 @@ test("tools that need the DevTools protocol say so on Firefox, at once", async (
 });
 
 // A Firefox (or, with gecko: false, a Chromium) worker with scripted sockets and helper.
-function linkEnv({ gecko = true, helper, helperMs = 0 } = {}) {
+// delay(ms) may shorten the worker's own timers.
+function linkEnv({ gecko = true, helper, helperMs = 0, delay = (ms) => ms } = {}) {
   const sockets = [];
   const native = [];
   class Socket {
@@ -172,12 +173,20 @@ function linkEnv({ gecko = true, helper, helperMs = 0 } = {}) {
     send(data) {
       this.sent.push(JSON.parse(data));
     }
-    close() {
-      this.readyState = 3;
+    close(code = 1005) {
+      this.readyState = 2;
+      setTimeout(() => this.end(code), 0);
     }
     open() {
       this.readyState = 1;
       this.onopen?.();
+    }
+    receive(message) {
+      return this.onmessage?.({ data: JSON.stringify(message) });
+    }
+    end(code) {
+      this.readyState = 3;
+      this.onclose?.({ code, reason: "", wasClean: true });
     }
     refuse() {
       this.onerror?.({ type: "error" });
@@ -194,7 +203,7 @@ function linkEnv({ gecko = true, helper, helperMs = 0 } = {}) {
     WebSocket: Socket,
     local: { autodomInstanceId: "inst", mcpPort: 23456 },
     // The worker retries for ever; that must not keep the test process alive.
-    globals: { setTimeout: (...args) => setTimeout(...args).unref(), console: { log, warn: log, error: log, info: log, debug: log } },
+    globals: { setTimeout: (fn, ms, ...args) => setTimeout(fn, delay(ms), ...args).unref(), console: { log, warn: log, error: log, info: log, debug: log } },
     setup(chrome) {
       chrome.runtime.onInstalled = event();
       chrome.permissions = { contains: async () => true };
@@ -214,74 +223,183 @@ function linkEnv({ gecko = true, helper, helperMs = 0 } = {}) {
   return { sw, sockets, native, messages, logged, status };
 }
 
-test("on Firefox the link asks the helper for the token and adds it to the address", async () => {
-  const env = linkEnv({ helper: (m) => (m.cmd === "link-token" ? { ok: true, token: "secret-token" } : { ok: true }) });
-  const socket = await until(() => env.sockets[0], "a socket");
-  assert.equal(socket.url, "ws://127.0.0.1:23456/?token=secret-token");
-  assert.deepEqual(env.native[0], { cmd: "link-token", port: 23456 });
+const CHALLENGE = "c".repeat(64);
+const PROOF = "d".repeat(64);
+const FX_ORIGIN = "moz-extension://22222222-2222-4222-8222-222222222222";
+const proves = (m) => (m.cmd === "link-token" ? { ok: true, proof: PROOF } : { ok: true });
+const asked = (env, cmd) => env.native.filter((m) => m.cmd === cmd);
+const firstSocket = (env) => until(() => env.sockets[0], "a socket");
+const logLines = (env) => env.messages.filter((m) => m.type === "STATUS_UPDATE" && m.log).map((m) => m.log);
+
+test("on Firefox the link answers the bridge's challenge, and counts only once accepted", async () => {
+  const env = linkEnv({ helper: proves });
+  const socket = await firstSocket(env);
+  assert.equal(socket.url, "ws://127.0.0.1:23456", "nothing secret in the address");
+  assert.equal(asked(env, "link-token").length, 0, "the helper is not started before the challenge");
   socket.open();
+  await tick(30);
+  assert.equal(await env.sw.run("_requestBridgeStatus(50)"), null);
+  assert.deepEqual(socket.sent, [], "the bridge closes on anything but the proof");
+  assert.equal((await env.status()).connected, false);
+
+  socket.receive({ type: "LINK_CHALLENGE", challenge: CHALLENGE });
+  await until(() => socket.sent.length, "the proof");
+  assert.deepEqual(asked(env, "link-token"), [{ cmd: "link-token", port: 23456, origin: FX_ORIGIN, challenge: CHALLENGE }]);
+  assert.deepEqual(plain(socket.sent), [{ type: "LINK_PROOF", proof: PROOF }]);
+  await tick(30);
+  assert.equal(socket.sent.length, 1);
+  assert.equal((await env.status()).connected, false);
+
+  socket.receive({ type: "LINK_ACCEPTED" });
   const hello = await until(() => socket.sent.find((m) => m.type === "KEEPALIVE"), "a KEEPALIVE");
   assert.equal(hello.browser.name, "Firefox");
-  assert.equal(env.native.some((m) => m.cmd === "browser"), false, "the helper is not asked for the name");
+  assert.equal((await env.status()).connected, true);
+  assert.equal(asked(env, "browser").length, 0, "the helper is not asked for the name");
+  socket.receive({ type: "PING" });
+  await until(() => socket.sent.some((m) => m.type === "PONG"), "an answer to a normal message");
   const shown = JSON.stringify([await env.status(), env.messages, env.logged]);
-  assert.equal(shown.includes("secret-token"), false, "the token is not shown or logged");
+  for (const secret of [CHALLENGE, PROOF]) assert.equal(shown.includes(secret), false, "not shown or logged");
 });
 
-test("on Firefox several connect requests at once open one socket", async () => {
-  const env = linkEnv({ helperMs: 50, helper: () => ({ ok: true, token: "t" }) });
-  await until(() => env.native.length, "the token request");
-  env.sw.run("connectWebSocket(23456); connectWebSocket(23456)");
-  await until(() => env.sockets[0], "a socket");
-  await tick(80);
+test("on Firefox an origin allowed by hand links without a challenge or a helper", async () => {
+  const env = linkEnv({});
+  const socket = await firstSocket(env);
+  socket.open();
+  socket.receive({ type: "LINK_ACCEPTED" });
+  await until(() => socket.sent.some((m) => m.type === "KEEPALIVE"), "a KEEPALIVE");
+  assert.equal(env.native.length, 0);
+});
+
+test("on Firefox several connect requests during the sign-in open one socket", async () => {
+  const env = linkEnv({ helperMs: 50, helper: proves });
+  const socket = await firstSocket(env);
+  env.sw.run("connectWebSocket(23456)");
+  socket.open();
+  env.sw.run("connectWebSocket(23456); _bridgeWatchdogTick()");
+  socket.receive({ type: "LINK_CHALLENGE", challenge: CHALLENGE });
+  env.sw.run("connectWebSocket(23456)");
+  await until(() => socket.sent.length, "the proof");
   assert.equal(env.sockets.length, 1);
 });
 
-test("a port changed while the token is on its way gets that port's token", async () => {
-  const env = linkEnv({ helperMs: 50, helper: (m) => ({ ok: true, token: `t${m.port}` }) });
-  await until(() => env.native.length, "the token request");
-  env.sw.run("connectWebSocket(23457)");
-  const socket = await until(() => env.sockets[0], "a socket");
-  assert.equal(socket.url, "ws://127.0.0.1:23457/?token=t23457");
+test("a port changed during the sign-in drops the old socket, and no proof goes to it", async () => {
+  const env = linkEnv({ helperMs: 50, helper: proves });
+  const socket = await firstSocket(env);
+  socket.open();
+  socket.receive({ type: "LINK_CHALLENGE", challenge: CHALLENGE });
+  env.sw.chrome.runtime.onMessage.fire({ type: "START_MCP", port: 23457 }, {}, () => {});
+  const second = await until(() => env.sockets[1], "a socket on the new port");
+  assert.equal(second.url, "ws://127.0.0.1:23457");
+  await tick(80);
+  assert.ok(socket.readyState > 1);
+  assert.deepEqual(socket.sent, []);
+  assert.equal(env.sockets.length, 2);
 });
 
-test("with no bridge yet Firefox still tries, and asks the helper to start one", async () => {
-  const env = linkEnv({ helper: (m) => (m.cmd === "link-token" ? { ok: false, error: "no bridge" } : { ok: true }) });
-  const socket = await until(() => env.sockets[0], "a socket");
-  assert.equal(socket.url, "ws://127.0.0.1:23456");
-  socket.refuse();
-  await until(() => env.native.some((m) => m.cmd === "ensure"), "the helper to be asked to start a bridge");
+test("while the bridge is down Firefox asks the helper to start one, not for a proof on each retry", async () => {
+  const env = linkEnv({ helper: proves, delay: (ms) => Math.min(ms, 20) });
+  for (let i = 0; i < 4; i++) (await until(() => env.sockets[i], `try ${i}`)).refuse();
+  await tick(30);
+  assert.deepEqual(env.native, [{ cmd: "ensure", port: 23456 }]);
 });
 
 test("with no helper the status on Firefox names the command to run", async () => {
-  const env = linkEnv({});
-  const socket = await until(() => env.sockets[0], "a socket"); // an origin allowed by hand needs no token
-  assert.equal(socket.url, "ws://127.0.0.1:23456");
-  socket.refuse();
-  const { link } = await env.status();
-  assert.deepEqual(plain(link), { word: "Set up AutoDOM", detail: NO_HELPER, button: null });
-  const lines = env.messages.filter((m) => m.type === "STATUS_UPDATE" && m.log).map((m) => m.log);
-  assert.deepEqual([...new Set(lines)], [NO_HELPER], "no generic connection error either");
+  for (const bridgeUp of [false, true]) {
+    const env = linkEnv({});
+    const socket = await firstSocket(env);
+    if (bridgeUp) {
+      socket.open();
+      socket.receive({ type: "LINK_CHALLENGE", challenge: CHALLENGE });
+    } else socket.refuse();
+    await until(() => env.native.length, "the helper request");
+    await tick(20);
+    const { link } = await env.status();
+    assert.deepEqual(plain(link), { word: "Set up AutoDOM", detail: NO_HELPER, button: null });
+    assert.deepEqual([...new Set(logLines(env))], [NO_HELPER], "no generic connection error either");
+    const pushed = env.messages.filter((m) => m.type === "STATUS_UPDATE").at(-1);
+    assert.equal(pushed.link.detail, NO_HELPER, "an open popup is told");
+  }
 });
 
-test("Chromium links as before: no token request, and at once", async () => {
+test("a helper that finds no lock file: its reason is the status, until the link is up", async () => {
+  const reason = "No AutoDOM bridge on port 23456";
+  let found = false;
+  const env = linkEnv({ delay: (ms) => Math.min(ms, 50), helper: (m) => (found || m.cmd !== "link-token" ? proves(m) : { ok: false, error: reason }) });
+  const socket = await firstSocket(env);
+  socket.open();
+  socket.receive({ type: "LINK_CHALLENGE", challenge: CHALLENGE });
+  await until(() => socket.readyState > 1, "the socket to be closed");
+  assert.deepEqual(plain((await env.status()).link), { word: "Problem", detail: reason, button: null });
+  found = true;
+  const second = await until(() => env.sockets[1], "a retry");
+  second.open();
+  second.receive({ type: "LINK_CHALLENGE", challenge: CHALLENGE });
+  await until(() => second.sent.length, "the proof");
+  second.receive({ type: "LINK_ACCEPTED" });
+  assert.equal((await env.status()).link.word, "Ready");
+});
+
+test("a bridge that sends no challenge: the sign-in times out and says why", async () => {
+  const env = linkEnv({ helper: proves, delay: (ms) => (ms === 8000 ? 40 : ms) });
+  const socket = await firstSocket(env);
+  socket.open();
+  await until(() => socket.readyState > 1, "the socket to be closed");
+  const { link, connected } = await env.status();
+  assert.equal(connected, false);
+  assert.equal(link.word, "Problem");
+  assert.match(link.detail, /port 23456.*older version.*`autodom setup`/);
+  assert.equal(asked(env, "link-token").length, 0);
+});
+
+test("a helper that does not answer in time is named as the reason", async () => {
+  const env = linkEnv({ helper: proves, helperMs: 200, delay: (ms) => (ms === 8000 ? 40 : ms) });
+  const socket = await firstSocket(env);
+  socket.open();
+  socket.receive({ type: "LINK_CHALLENGE", challenge: CHALLENGE });
+  await until(() => socket.readyState > 1, "the socket to be closed");
+  assert.match((await env.status()).link.detail, /helper did not answer/);
+  await tick(220);
+  assert.deepEqual(socket.sent, [], "a late proof is not sent");
+});
+
+test("a refused proof is shown, and the next try answers a new challenge", async () => {
+  const env = linkEnv({ helper: proves, delay: (ms) => Math.min(ms, 50) });
+  const socket = await firstSocket(env);
+  socket.open();
+  socket.receive({ type: "LINK_CHALLENGE", challenge: CHALLENGE });
+  await until(() => socket.sent.length, "the proof");
+  socket.end(1008);
+  assert.match((await env.status()).link.detail, /refused/);
+  const second = await until(() => env.sockets[1], "a retry");
+  second.open();
+  second.receive({ type: "LINK_CHALLENGE", challenge: "e".repeat(64) });
+  await until(() => second.sent.length, "the proof");
+  assert.equal(asked(env, "link-token")[1].challenge, "e".repeat(64));
+  // The bridge goes away: the old reason no longer applies.
+  second.end(1001);
+  (await until(() => env.sockets[2], "another retry")).refuse();
+  assert.doesNotMatch((await env.status()).link.detail, /refused/);
+});
+
+test("Chromium links as before: no challenge, and at once", async () => {
   const env = linkEnv({ gecko: false, helper: () => ({ ok: true }) });
   const socket = await until(() => env.sockets[0], "a socket");
   assert.equal(socket.url, "ws://127.0.0.1:23456");
   assert.equal(env.native.some((m) => m.cmd === "link-token"), false);
-  socket.close();
+  socket.onclose = null;
   env.sockets.length = 0;
   env.sw.run("ws = null; connectWebSocket(23456)");
   assert.equal(env.sockets.length, 1, "in the same turn");
 });
 
 test("Firefox stays awake while the bridge is in use, and may sleep after a long idle", async () => {
-  const env = linkEnv({ helper: () => ({ ok: true, token: "t" }) });
-  const asked = [];
-  env.sw.ctx.AutoDOMBrowser.keepAwake = (on) => asked.push(on);
+  const env = linkEnv({ helper: proves });
+  const awake = [];
+  env.sw.ctx.AutoDOMBrowser.keepAwake = (on) => awake.push(on);
   await env.sw.run(`_syncOffscreenKeepalive("test")`);
   env.sw.run("_lastBridgeActivityAt = Date.now() - OFFSCREEN_IDLE_CLOSE_MS - 1");
   await env.sw.run(`_syncOffscreenKeepalive("test")`);
-  assert.deepEqual(asked, [true, false]);
+  assert.deepEqual(awake, [true, false]);
 });
 
 // ─── navigate and a new tab's own blank load ─────────────────
@@ -314,19 +432,20 @@ for (const gecko of [true, false]) {
     assert.equal(result.loaded, true);
     assert.equal(onBeforeNavigate.listeners.length, 0, "no listener is left behind");
   });
-
-  test(`navigate to something that opens no page still returns (${gecko ? "Firefox" : "Chromium"})`, async () => {
-    const sw = await ready({ gecko, tab: { url: "about:blank" }, setup: (chrome) => (chrome.webNavigation = { onBeforeNavigate: event() }) });
-    const url = "https://crm.test/file.zip";
-    sw.chrome.tabs.update = async () => {
-      setTimeout(() => {
-        sw.chrome.webNavigation.onBeforeNavigate.fire({ tabId: 1, frameId: 0, url });
-        for (const status of ["loading", "complete"]) sw.chrome.tabs.onUpdated.fire(1, { status }, { id: 1, status, url: "about:blank" });
-      }, 0);
-      return { id: 1, url: "about:blank" };
-    };
-    const { result, ms } = await sw.tool("navigate", { url });
-    assert.equal(result.loaded, true);
-    assert.ok(ms < 2000, `${ms} ms`);
-  });
 }
+
+// Firefox reports such a load on the tab. Chrome does not, so there navigate waits for its timeout.
+test("on Firefox navigate to something that opens no page still returns", async () => {
+  const sw = await ready({ gecko: true, tab: { url: "about:blank" }, setup: (chrome) => (chrome.webNavigation = { onBeforeNavigate: event() }) });
+  const url = "https://crm.test/file.zip";
+  sw.chrome.tabs.update = async () => {
+    setTimeout(() => {
+      sw.chrome.webNavigation.onBeforeNavigate.fire({ tabId: 1, frameId: 0, url });
+      for (const status of ["loading", "complete"]) sw.chrome.tabs.onUpdated.fire(1, { status }, { id: 1, status, url: "about:blank" });
+    }, 0);
+    return { id: 1, url: "about:blank" };
+  };
+  const { result, ms } = await sw.tool("navigate", { url });
+  assert.equal(result.loaded, true);
+  assert.ok(ms < 2000, `${ms} ms`);
+});

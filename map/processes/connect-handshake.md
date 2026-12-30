@@ -1,7 +1,7 @@
 ---
 type: process
 status: verified
-verified: 2026-12-19 @ 2f1ae7b
+verified: 2026-12-30 @ 7d7164f
 description: "Bridge election, then extension WebSocket connect, keepalive, SERVER_INFO and BROWSER_STATE"
 consumes: [../objects/bridge/bridge-roles.md, ../objects/bridge/lockfile.md, ../objects/permissions/ws-auth.md, ../objects/bridge/active-browser.md]
 produces: [../objects/bridge/bridge-roles.md]
@@ -16,7 +16,7 @@ How a bridge comes up and how the extension attaches to it.
 An MCP client starts `server/index.js` over stdio. The process serves MCP at once, then elects a
 role (spawn/attach to a broker, or own the port). The extension always connects to 127.0.0.1:9876
 by itself (no Connect click), asks the native helper to start a bridge when nothing listens,
-passes origin auth (in Firefox: origin and a token from the helper), and is recognised on its first `KEEPALIVE`, which registers the browser and
+passes origin auth (in Firefox: origin and a proof from the helper), and is recognised on its first `KEEPALIVE`, which registers the browser and
 earns a `SERVER_INFO` and a `BROWSER_STATE`. Several browsers can be linked at once; one is active.
 
 ## Why this shape
@@ -28,28 +28,30 @@ socket traffic: there `AutoDOMBrowser.keepAwake` does it
 
 ## Steps
 
-1. `bootstrapBridge` (`server/index.js:3042`) → `establishBridgeRole` (`:2852`):
+1. `bootstrapBridge` (`server/index.js:3103`) → `establishBridgeRole` (`:2913`):
    `tryAcquireBridge` → `ensureBroker` (`server/broker-spawn.js:97`) → worker connects with
-   `ensureProxyClientConnected` (`server/index.js:3095`) using the lockfile token.
-2. Port owner listens: `bindWebSocketServer` with `verifyClient` origin, token or both
-   (`server/index.js:2685-2712`); `wss.on("connection")` (`:3281`).
+   `ensureProxyClientConnected` (`server/index.js:3156`) using the lockfile token.
+2. Port owner listens: `bindWebSocketServer` with `verifyClient` origin, token or a Firefox
+   origin to challenge (`server/index.js:2744-2773`); `wss.on("connection")` (`:3454`).
 3. Extension: the run flag is always on (`shouldRunMcp` / `autoConnectEnabled` start true; startup
    restore calls `_setShouldRunMcp(true)` whatever `autoConnect` holds,
-   `extension/background/service-worker.js:14015`); `SET_AUTO_CONNECT` / `STOP_MCP` answer
-   `{ ok: true }` and change nothing. `startAutoConnect` (`:13930`) and the 30 s watchdog
-   (`_bridgeWatchdogTick`, `:141`) call `connectWebSocket(port)` (`:5216`); both skip a port in
-   its `PORT_BUSY_OTHER_BROWSER` back-off. It opens the socket at once (`_openBridgeSocket`), or in
-   Firefox after `_connectWithToken` has asked the helper for `link-token` (one request at a time,
-   at most 10 s; without a token the socket is tried anyway). A refused connect (`ws.onerror` on a socket that never
-   opened) calls `_maybeEnsureBroker` (`:13980`): helper `ensure` from the first refusal, at most
-   every 30 s. On open, `_sendFirstKeepalive` (`:5506`) waits for the per-profile `instanceId`
-   storage read and the window count, then sends `KEEPALIVE` (`_keepaliveMsg`, `:5494`:
+   `extension/background/service-worker.js:14100`); `SET_AUTO_CONNECT` / `STOP_MCP` answer
+   `{ ok: true }` and change nothing. `startAutoConnect` (`:14006`) and the 30 s watchdog
+   (`_bridgeWatchdogTick`, `:141`) call `connectWebSocket(port)` (`:5234`); both skip a port in
+   its `PORT_BUSY_OTHER_BROWSER` back-off. It opens the socket at once (`_openBridgeSocket`). In
+   Firefox `_signIn` (`:5255`) comes first: the bridge's `LINK_CHALLENGE` → helper `link-token` →
+   `LINK_PROOF` → `LINK_ACCEPTED`, at most 8 s. Until then the socket is `_signInSocket`, not `ws`,
+   so nothing else is sent on it, and the browser counts as not linked. A failure sets
+   `_signInProblem` (the helper's reason, no challenge, or refused), shown as "Problem".
+   A refused connect (`ws.onerror` on a socket that never opened) calls `_maybeEnsureBroker` (`:14056`): helper `ensure` from the first refusal, at most
+   every 30 s. Once linked, `_sendFirstKeepalive` (`:5578`) waits for the per-profile `instanceId`
+   storage read and the window count, then sends `KEEPALIVE` (`_keepaliveMsg`, `:5566`:
    `instanceId`, `browser: { name, hasWindow }`), then `BRIDGE_STATUS`, then starts the keepalive
-   timer: every 20 s, 10 s pong timeout (`:5466-5468`). Later: `BROWSER_WINDOWS` on a window
+   timer: every 20 s, 10 s pong timeout (`:5538-5540`). Later: `BROWSER_WINDOWS` on a window
    count change, `SESSION_RELEASED` from `AutoDOMTabGroup.onRelease`, `BROWSER_USE` on the
    popup's `USE_THIS_BROWSER` (link-status block, `:160`).
-4. Broker: `_handleKeepaliveOrPong` (`server/index.js:4556`) → on the first `KEEPALIVE`,
-   `_linkExtensionSocket` (`:4437`): no refusal; id = `instanceId` or `"legacy"`; marks the socket,
+4. Broker: `_handleKeepaliveOrPong` (`server/index.js:4630`) → on the first `KEEPALIVE`,
+   `_linkExtensionSocket` (`:4511`): no refusal; id = `instanceId` or `"legacy"`; marks the socket,
    stores it in `extensionSockets` (a relink with the same id replaces and terminates the older
    socket), `browsers.link(id, { label: browser?.name, hasWindow })`, sends `SERVER_INFO`
    {serverPath, port, version, install: {kind, root, marker, launcherUpdate}} (`install` from
@@ -60,7 +62,7 @@ socket traffic: there `AutoDOMBrowser.keepAwake` does it
    still the stored socket for its id.
    Re-registration: an older extension omits `instanceId` until its async storage lookup finishes,
    so its early `KEEPALIVE` links as `"legacy"` (this one waits for the id, step 3). A later `KEEPALIVE` on that socket with a real id →
-   `_reregisterLegacySocket` (`:4502`): moves the socket in `extensionSockets`; no other socket on
+   `_reregisterLegacySocket` (`:4576`): moves the socket in `extensionSockets`; no other socket on
    the real id → `browsers.rename("legacy", id)`; else the older socket is terminated and replaced
    as in a relink and the `"legacy"` link is dropped (`unlink`). Its `browser` field updates label
    and window state.
@@ -72,14 +74,14 @@ socket traffic: there `AutoDOMBrowser.keepAwake` does it
    with the stored kind as `bridge`, or no `bridge` when none is stored), with `linked` (= `connected`),
    `serverVersion` (`_serverVersionNow`: kept through a blip, null once the link has been down
    for `LINK_BLIP_GRACE_MS`) and `extensionVersion` (the manifest's)) and
-   `BROWSER_STATE` (`:5144`: stored in memory and `chrome.storage.session.browserState`, then a
+   `BROWSER_STATE` (`:5142`: stored in memory and `chrome.storage.session.browserState`, then a
    `STATUS_UPDATE`). The popup's status word comes from `AutoDOMLinkStatus.linkStatus`
    (`extension/background/link-status.js`), sent as `link` and `browsers` in `GET_STATUS` and
    `STATUS_UPDATE`. A socket close shows nothing (no "Disconnected", no border or chat teardown)
-   until `LINK_BLIP_GRACE_MS` (10 s) passes without a new link (`_deferLinkLostNotice`, `:320`).
-   Older bridges: `PORT_BUSY_OTHER_BROWSER` (`:4313`) sets a problem and a 5-minute back-off;
-   `SESSION_TIMEOUT` (`:4323`) closes the socket and reconnects. Ports 9876–9880 are probed only
-   for diagnostics (`PORT_PROBE_RANGE`, `:4044`).
+   until `LINK_BLIP_GRACE_MS` (10 s) passes without a new link (`_deferLinkLostNotice`, `:352`).
+   Older bridges: `PORT_BUSY_OTHER_BROWSER` (`:4326`) sets a problem and a 5-minute back-off;
+   `SESSION_TIMEOUT` (`:4336`) closes the socket and reconnects. Ports 9876–9880 are probed only
+   for diagnostics (`PORT_PROBE_RANGE`, `:4057`).
 
 ## If you change this
 
@@ -102,4 +104,4 @@ socket traffic: there `AutoDOMBrowser.keepAwake` does it
 ## See
 
 - Objects: [bridge-roles](../objects/bridge/bridge-roles.md), [ws-auth](../objects/permissions/ws-auth.md), [active-browser](../objects/bridge/active-browser.md)
-- Source: `server/index.js:3042`
+- Source: `server/index.js:3103`

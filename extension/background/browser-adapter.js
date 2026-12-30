@@ -13,8 +13,9 @@
  *     can: { trustedInput, axTree, cspEval, tabSound }
  *     keepAwake(on)                   keep the background page from being suspended
  *     panel.toggle(windowId) -> Promise<boolean>   false: no panel of its own
- *     needsLinkToken: boolean         the bridge asks for a token from the helper
+ *     needsLinkProof: boolean         the bridge challenges this browser; the helper answers
  *     setupHint: string | null        what to do when the helper is missing
+ *     setupTakesId: boolean           setup can add this extension's ID to the helper's callers
  *     notPossible(what, reason) -> { error }
  *   }
  */
@@ -86,8 +87,9 @@
     can: { trustedInput: true, axTree: true, cspEval: true, tabSound: true },
     keepAwake() {}, // the socket and the offscreen page do it
     panel: { toggle: togglePanel },
-    needsLinkToken: false,
+    needsLinkProof: false,
     setupHint: null,
+    setupTakesId: true,
     notPossible: (what, reason) => ({ error: `${what} is not possible in ${name()}: ${reason}` }),
   };
 })();

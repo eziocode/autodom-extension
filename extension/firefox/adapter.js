@@ -38,8 +38,9 @@
         return true;
       },
     },
-    needsLinkToken: true,
+    needsLinkProof: true,
     setupHint: "Run `autodom setup`, then restart Firefox.",
+    setupTakesId: false,
     notPossible: (what, reason) => ({ error: `${what} is not possible in Firefox: ${reason}` }),
   };
 })();

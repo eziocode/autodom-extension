@@ -3,7 +3,7 @@ type: object
 cluster: browser-runtime
 universe: live
 status: verified
-verified: 2026-12-30 @ 5f13b3b
+verified: 2026-12-30 @ 7d7164f
 title: "Browser adapter"
 description: "AutoDOMBrowser: the one place for what differs between Chromium and Firefox"
 entity: ../../../extension/background/browser-adapter.js
@@ -37,9 +37,11 @@ Chromium's `importScripts` list has only the adapter.
 - `panel.toggle(windowId)`: `sidePanel.open`, or a close message over the panel page's
   `autodom-sidepanel` port; `sidebarAction.toggle()` in Firefox, which refuses it outside the
   user's own click.
-- `needsLinkToken`, `setupHint`: Firefox links with a token from the helper
+- `needsLinkProof`, `setupHint`: Firefox links with a proof from the helper
   ([ws-auth](../permissions/ws-auth.md)); without the helper the status is exactly
   ``Run `autodom setup`, then restart Firefox.``
+- `setupTakesId`: whether setup can add this extension's ID to the helper's callers
+  (`--extension-id`); false in Firefox.
 - `notPossible(what, reason)`: `{ error: "<what> is not possible in Firefox: <reason>" }`.
 
 ## Connected to

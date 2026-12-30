@@ -23,7 +23,7 @@ test("the port probe no longer opens a WebSocket (refused ones land in the Error
   assert.match(sw, /PORT_PROBE_THROTTLE_MS = 5 \* 60 \* 1000/);
   // The background probe waits for repeated failures and the counter resets on connect.
   assert.match(fn("probeBridgePortMismatch"), /_connectFailureStreak < PORT_PROBE_MIN_FAILURES/);
-  assert.match(sw, /ws\.onopen = \(\) => \{\s+isConnected = true;\s+_connectFailureStreak = 0;/);
+  assert.match(sw, /const onLinked = \(\) => \{\s+isConnected = true;\s+_connectFailureStreak = 0;/);
 });
 
 test("server sync follows the extension, and never touches unpacked installs without the switch", () => {
