@@ -50,7 +50,8 @@ AutoDOM can read, so it can also link, as a program or as a browser.
 
 For a build with another extension ID, add the ID with `AUTODOM_ALLOWED_EXTENSION_IDS` or
 `AUTODOM_ALLOWED_EXTENSION_ORIGINS`, and register the helper for it
-(`node scripts/native-host-install.mjs --extension-id <id>`).
+(`autodom setup --extension-id <id>`, or from a clone
+`node scripts/native-host-install.mjs --extension-id <id>`). Later setups and updates keep it.
 
 ### Firefox
 

@@ -59,7 +59,15 @@ same work (it copies AutoDOM to `~/AutoDOM` and registers the native helper). Yo
    and prints `Linked: <browser>`. If it times out it prints what to check; run
    `autodom setup` again at any time (for example for a second browser). Flags:
    `--port <n>`, `--browser <id|none>` (pick the browser to open, or `none` to open no page),
-   `--no-wait`.
+   `--no-wait`, and two that stay in force for later runs and updates:
+   - `--browser-dir <folder>`: a Chromium browser or profile folder that setup does not know (for example
+     one started with `--user-data-dir`, or Ulaa on Linux). `chrome://version` shows it as "Profile
+     Path"; leave out the last name (`Default`). macOS and Linux only.
+   - `--extension-id <id>`: a build of AutoDOM with an ID of its own. The server needs that ID too, see
+     [SECURITY.md](SECURITY.md).
+
+   To forget both, run `node scripts/native-host-install.mjs --uninstall` from a clone or a share bundle, then
+   setup again.
 3. **Point your AI tool at AutoDOM.** The MCP server is the command `autodom` with no
    arguments. Put this in your IDE's MCP config (locations in the table above):
 

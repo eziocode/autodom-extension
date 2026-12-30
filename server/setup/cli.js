@@ -75,7 +75,7 @@ function registeredElsewhere(env, home) {
 }
 
 function parseArgs(argv) {
-  const out = { port: DEFAULT_PORT, portGiven: false, browser: null, wait: true, revoke: false };
+  const out = { port: DEFAULT_PORT, portGiven: false, browser: null, wait: true, revoke: false, extensionIds: [], browserDirs: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const [flag, inline] = a.startsWith("--") && a.includes("=") ? [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)] : [a, undefined];
@@ -85,6 +85,10 @@ function parseArgs(argv) {
       if (n > 0 && n < 65536) Object.assign(out, { port: n, portGiven: true });
     } else if (flag === "--browser") {
       out.browser = String(value() ?? "").toLowerCase() || null;
+    } else if (flag === "--extension-id") {
+      out.extensionIds.push(String(value() ?? ""));
+    } else if (flag === "--browser-dir") {
+      out.browserDirs.push(String(value() ?? ""));
     } else if (flag === "--no-wait") {
       out.wait = false;
     } else if (flag === "--revoke") {
@@ -291,10 +295,16 @@ export async function runSetup({
   const registeredBefore = registeredElsewhere(env, home);
   // Installing claims the helper, even from another checkout that registered it.
   try {
-    const n = installNativeHost({ serverDir: join(app, "server"), env }).registered.length;
+    const { extensionIds, browserDirs } = opts;
+    const n = installNativeHost({ serverDir: join(app, "server"), env, extensionIds, browserDirs }).registered.length;
     log(n > 0 ? `  ✓ Helper registered for ${n} browser${n === 1 ? "" : "s"}` : "  ! No browser found to register the helper for");
+    if (extensionIds.length) {
+      log(`  ! The AutoDOM server lets ${extensionIds.join(", ")} in only when AUTODOM_ALLOWED_EXTENSION_IDS names it (SECURITY.md)`);
+    }
   } catch (err) {
-    log(`  ! Could not register the helper: ${err && err.message ? err.message : err}`);
+    const asked = opts.extensionIds.length + opts.browserDirs.length > 0;
+    log(`  ${asked ? "✗" : "!"} Could not register the helper: ${err && err.message ? err.message : err}`);
+    if (asked) return 1; // what the user asked for is not done, and nothing else has begun
   }
 
   // The move from a clone or share bundle set up by setup.sh: its entries in IDE settings, asked

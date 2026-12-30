@@ -6,7 +6,7 @@
 import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -961,4 +961,35 @@ test("whether the add-on is published is read from the link itself", async () =>
     await new Promise((r) => server.close(r));
   }
   assert.equal(await addonPublished(`${base}/there`), null, "no connection");
+});
+
+// ─── An extension ID and a browser folder of one's own ───────
+
+test("--extension-id and --browser-dir are registered, and the next plain setup keeps them", opts, async (t) => {
+  const sb = sandbox(t);
+  const own = join(sb.root, "my browser");
+  mkdirSync(own);
+  const id = "abcdefghijklmnopabcdefghijklmnop";
+  const manifest = join(own, "NativeMessagingHosts", "com.autodom.bridge.json");
+  const first = await setup(sb, { argv: ["--no-wait", "--extension-id", id, `--browser-dir=${own}`] });
+  assert.equal(first.code, 0, first.lines.join("\n"));
+  assert.ok(first.lines.some((l) => l.includes(id) && l.includes("AUTODOM_ALLOWED_EXTENSION_IDS")), first.lines.join("\n"));
+  for (const again of [null, await setup(sb, { argv: ["--no-wait"] })]) {
+    const { allowed_origins } = JSON.parse(readFileSync(manifest, "utf8"));
+    assert.ok(allowed_origins.includes(`chrome-extension://${id}/`), String(again?.code));
+  }
+});
+
+test("a wrong ID or folder stops setup before it changes anything, and says why", opts, async (t) => {
+  for (const [argv, why] of [
+    [["--extension-id", "nope"], /Invalid extension ID 'nope'/],
+    [["--extension-id"], /Invalid extension ID/],
+    [["--browser-dir", "/nowhere/at/all"], /'\/nowhere\/at\/all' is no browser folder/],
+    [["--browser-dir"], /is no browser folder/],
+  ]) {
+    const { code, lines, calls } = await setup(sandbox(t), { argv: ["--no-wait", ...argv] });
+    assert.equal(code, 1, argv.join(" "));
+    assert.match(lines.at(-1), why);
+    assert.deepEqual([calls.run, calls.ask, calls.retire], [[], [], []]);
+  }
 });
