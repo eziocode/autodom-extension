@@ -154,6 +154,11 @@ function imageSize({ data }) {
     expectsError: true,
     check: (r) => match(String(r.error), /no next page/),
   });
+  // A page that goes on before it has loaded replaces its entry in the history.
+  const hasLoaded = async (page, title) => {
+    await titled(page, title);
+    await eventually(() => page.eval("performance.getEntriesByType('navigation')[0].loadEventEnd > 0"), Boolean, `"${title}" has not loaded`);
+  };
   // Tabs of the user's, with everything off that opens a debugger session there.
   const usersPage = (t, path) => t.extension(`chrome.tabs.create({ url: ${JSON.stringify(t.url(path))}, active: false }).then((tab) => tab.id)`);
   const notDebugged = async (t, tabId) => {
@@ -163,7 +168,7 @@ function imageSize({ data }) {
     page: undefined,
     run: async (t, page) => {
       const tabId = await usersPage(t, "/basic");
-      await titled(page, "Basic");
+      await hasLoaded(page, "Basic");
       await page.eval(`void setTimeout(() => (location.href = ${JSON.stringify(t.url("/second"))}))`);
       await titled(page, "Second");
       await t.must("pin_tab", { tabId });
@@ -191,7 +196,7 @@ function imageSize({ data }) {
     page: undefined,
     run: async (t, page) => {
       const tabId = await usersPage(t, "/basic");
-      await titled(page, "Basic");
+      await hasLoaded(page, "Basic");
       await page.eval(`void (location.hash = "a", location.hash = "b")`); // a history the page cannot see the end of
       await t.must("pin_tab", { tabId });
       await page.eval(`void fetch("/api/item?wait=500").then(() => (location.href = ${JSON.stringify(t.url("/second"))}))`);
