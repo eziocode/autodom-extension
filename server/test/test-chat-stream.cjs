@@ -147,7 +147,7 @@ async function main() {
   await new Promise((r) => setTimeout(r, 1800));
 
   const lock = JSON.parse(fs.readFileSync(LOCK, "utf8"));
-  const ext = new WebSocket(`ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(lock.token)}`);
+  const ext = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${lock.token}` } });
   await new Promise((r) => ext.on("open", r));
   const frames = [];
   ext.on("message", (data) => {

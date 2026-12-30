@@ -31,11 +31,11 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const WebSocket = require("ws");
+const { linkBrowser } = require("../../tests/helpers/link.cjs");
 
 const PORT = 19911;
 const LOCK = path.join(os.tmpdir(), `autodom-bridge-${PORT}.json`);
 const SERVER_CWD = path.resolve(__dirname, "..");
-const ORIGIN = "chrome-extension://kpjdffgogiajnkajnjneiboaincnaokf";
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "autodom-multi-browser-"));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -121,8 +121,8 @@ function codeOf(resp) {
 
 // A fake browser: records every frame, answers TOOL_CALL with its name.
 // Setting holdNext delays the answer to the next TOOL_CALL by that many ms.
-function fakeBrowser(name, keepalive) {
-  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/`, { headers: { Origin: ORIGIN } });
+async function fakeBrowser(name, keepalive) {
+  const ws = await linkBrowser(PORT);
   sockets.push(ws);
   const fb = { name, ws, seen: [], holdNext: 0 };
   ws.on("message", (data) => {
@@ -145,13 +145,8 @@ function fakeBrowser(name, keepalive) {
       }
     }
   });
-  return new Promise((resolve, reject) => {
-    ws.on("open", () => {
-      ws.send(JSON.stringify({ type: "KEEPALIVE", ...keepalive }));
-      resolve(fb);
-    });
-    ws.on("error", reject);
-  });
+  ws.send(JSON.stringify({ type: "KEEPALIVE", ...keepalive }));
+  return fb;
 }
 
 const toolCalls = (fb) => fb.seen.filter((m) => m.type === "TOOL_CALL");

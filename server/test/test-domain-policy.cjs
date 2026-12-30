@@ -68,7 +68,7 @@ async function brokered() {
 
     // A worker from before this change: a token holder whose frame has no `domains`.
     const lock = JSON.parse(fs.readFileSync(path.join(root, "tmp", `autodom-bridge-${PORT}.json`), "utf8"));
-    const old = new WebSocket(`ws://127.0.0.1:${PORT}/?token=${lock.token}`);
+    const old = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${lock.token}` } });
     await new Promise((res, rej) => old.once("open", res).once("error", rej));
     const ask = (tool, params) =>
       new Promise((res) => {

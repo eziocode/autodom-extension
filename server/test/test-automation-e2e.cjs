@@ -144,7 +144,7 @@ function assert(cond, message) {
 async function main() {
   for (let i = 0; i < 50 && !fs.existsSync(LOCK); i++) await sleep(100);
   const lock = JSON.parse(fs.readFileSync(LOCK, "utf8"));
-  const ext = new WebSocket(`ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(lock.token)}`);
+  const ext = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${lock.token}` } });
   await new Promise((r, j) => {
     ext.once("open", r);
     ext.once("error", j);

@@ -56,7 +56,7 @@ const starting = setInterval(() => {
   }
   clearInterval(starting);
   const extension = new ws(
-    `ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(lock.token)}`,
+    `ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${lock.token}` } },
   );
   extension.on('open', () => extension.send(JSON.stringify({ type: 'KEEPALIVE' })));
   extension.on('message', (m) => {

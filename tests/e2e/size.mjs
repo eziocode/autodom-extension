@@ -73,7 +73,8 @@ async function open({ servers = 1 } = {}) {
     return mcp;
   };
   await connect();
-  const driver = await chrome.launch({ extensionDir, headed: options.headed, args: [`--force-device-scale-factor=${DENSITY}`] });
+  const helper = { serverDir: join(ROOT, "server"), home, tmp: join(home, "tmp") };
+  const driver = await chrome.launch({ extensionDir, helper, headed: options.headed, args: [`--force-device-scale-factor=${DENSITY}`] });
   await clients[0].waitForExtension();
   while (clients.length < servers) await (await connect()).waitForExtension();
   const x = (js) => driver.extension(js);

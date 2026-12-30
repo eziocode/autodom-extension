@@ -53,8 +53,10 @@ results.push(await tryConnect({ headers: { Origin: PACKAGED_CHROME_ORIGIN } }, "
 results.push(await tryConnect({ headers: { Origin: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" } }, "unknown-chrome-origin"));
 results.push(await tryConnect({ headers: { Origin: CONFIGURED_MOZ_ORIGIN } }, "configured-moz-origin"));
 results.push(await tryConnect({ headers: { Origin: "moz-extension://22222222-2222-2222-2222-222222222222" } }, "unknown-moz-origin"));
-results.push(await tryConnect({ path: `/?token=${lock.token}` }, "valid-token"));
-results.push(await tryConnect({ path: `/?token=wrongtoken` }, "wrong-token"));
+const bearer = (token) => ({ headers: { Authorization: `Bearer ${token}` } });
+results.push(await tryConnect(bearer(lock.token), "valid-token"));
+results.push(await tryConnect(bearer("wrongtoken"), "wrong-token"));
+results.push(await tryConnect({ path: `/?token=${lock.token}` }, "token-in-url"));
 
 console.log("lockfile mode:", mode, "token len:", lock.token?.length);
 for (const r of results) console.log(JSON.stringify(r));
@@ -62,15 +64,16 @@ for (const r of results) console.log(JSON.stringify(r));
 // Reject at the transport layer, before allocating/parsing the entire JSON
 // message. An invalid frame must close only that connection, not the bridge.
 const oversizedCode = await new Promise((resolve) => {
-  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/?token=${lock.token}`);
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${lock.token}` } });
   const timer = setTimeout(() => { ws.terminate(); resolve(0); }, 5000);
   ws.on("open", () => ws.send(Buffer.alloc(32 * 1024 * 1024 + 1, 32)));
   ws.on("error", () => {});
   ws.on("close", (code) => { clearTimeout(timer); resolve(code); });
 });
-results.push(await tryConnect({ path: `/?token=${lock.token}` }, "valid-after-oversized"));
+results.push(await tryConnect(bearer(lock.token), "valid-after-oversized"));
 console.log("oversized frame close code:", oversizedCode);
 
+// An allowed origin is only let in to prove itself: test-link-proof.cjs.
 const expected = {
   "no-origin-no-token": false,
   "evil-origin": false,
@@ -80,6 +83,7 @@ const expected = {
   "unknown-moz-origin": false,
   "valid-token": true,
   "wrong-token": false,
+  "token-in-url": false,
   "valid-after-oversized": true,
 };
 let pass = mode === "600" && lock.token?.length === 64 && oversizedCode === 1009;

@@ -2,16 +2,14 @@
 // extension on its WebSocket that answers TOOL_CALL frames, driven over MCP
 // stdio. Returns { call(tool, args), approve(confirmId), tools(), instructions, frames, stop() }.
 import { spawn } from "node:child_process";
-import { createRequire } from "node:module";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
+import { linkBrowser } from "./link.cjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const serverRequire = createRequire(resolve(root, "server/package.json"));
-const WebSocket = serverRequire("ws");
 const nextPort = (() => { let p = 19000 + Math.floor(Math.random() * 400); return () => p++; })();
 const EXT_ORIGIN = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
 
@@ -63,11 +61,7 @@ export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
   let ws;
   for (let i = 0; i < 100 && !ws; i++) {
     try {
-      ws = await new Promise((res, rej) => {
-        const s = new WebSocket(`ws://127.0.0.1:${PORT}`, { origin: EXT_ORIGIN });
-        s.once("open", () => res(s));
-        s.once("error", rej);
-      });
+      ws = await linkBrowser(PORT, { origin: EXT_ORIGIN });
     } catch {
       await new Promise((r) => setTimeout(r, 100));
     }

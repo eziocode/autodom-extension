@@ -104,6 +104,19 @@ function imageApi(images) {
 
 // The side panel, as chrome.runtime.onMessage reports it: the sender that may use the chat
 // and the settings (extension/background/senders.js).
+// For a scripted socket: a server that proves itself as the real one does. Call opened() at the end
+// of open(), took() first in send() (true: it was our proof, not a message to record), and let
+// the native helper answer with helper(msg) ?? its usual reply.
+export const provenServer = {
+  opened: (socket) => socket.deliver({ type: "LINK_CHALLENGE", challenge: "c".repeat(64) }),
+  took(socket, message) {
+    if (message.type !== "LINK_PROOF") return false;
+    queueMicrotask(() => socket.deliver({ type: "LINK_OK", proof: "E" }));
+    return true;
+  },
+  helper: (msg) => (msg?.cmd === "link-token" ? { ok: true, proof: "P", expect: "E" } : undefined),
+};
+
 export const panelSender = (chrome) => ({ id: chrome.runtime.id, url: chrome.runtime.getURL("sidepanel/index.html") });
 
 export function loadSw(page = {}) {

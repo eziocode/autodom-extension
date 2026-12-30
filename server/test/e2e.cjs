@@ -26,7 +26,7 @@ setTimeout(() => {
   // Read the auth token written to the lockfile by the server.
   const lock = JSON.parse(fs.readFileSync(LOCK, 'utf8'));
   const extension = new ws(
-    `ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(lock.token)}`,
+    `ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${lock.token}` } },
   );
   extension.on('open', () => {
     console.log('Ext connected');

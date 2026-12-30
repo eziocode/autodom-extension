@@ -44,10 +44,10 @@ export class McpClient {
   #id = 0;
   #exited;
 
-  constructor({ port, home, log, env = {}, onSpawn }) {
+  constructor({ port, home, log, env = {}, onSpawn, server = SERVER }) {
     if (LIVE_PORTS.includes(port)) throw new Error(`port ${port} belongs to real AutoDOM bridges`);
     this.port = port;
-    this.#child = spawn(process.execPath, [SERVER, "--port", String(port)], {
+    this.#child = spawn(process.execPath, [server, "--port", String(port)], {
       cwd: home,
       stdio: ["pipe", "pipe", "pipe"],
       env: {

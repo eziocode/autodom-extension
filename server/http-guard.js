@@ -9,6 +9,16 @@
 //              is not accepted: URLs end up in logs and shell history.
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+/** Whether a Host header names this machine. A missing or unreadable one does not. */
+export function isLoopbackHost(host) {
+  try {
+    return LOOPBACK_HOSTS.has(new URL(`http://${host}`).hostname);
+  } catch {
+    return false;
+  }
+}
+
 const ALLOW_HEADERS =
   "Content-Type, Accept, Authorization, MCP-Protocol-Version, Mcp-Method, Mcp-Name, traceparent, tracestate, baggage";
 

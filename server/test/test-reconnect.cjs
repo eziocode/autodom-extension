@@ -32,7 +32,7 @@ async function main() {
   const lock = JSON.parse(fs.readFileSync(LOCK, 'utf8'));
 
   // Extension connects
-  let ext = new WebSocket(`ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(lock.token)}`);
+  let ext = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${lock.token}` } });
   await new Promise(r => ext.on('open', r));
   ext.send(JSON.stringify({type:'KEEPALIVE'}));
   ext.on('message', (data) => {
@@ -68,7 +68,7 @@ async function main() {
   // Reconnect after 1.5s (within RECONNECT_GRACE_MS=4s)
   await new Promise(r => setTimeout(r, 1500));
   console.log('Reconnecting extension WS...');
-  ext = new WebSocket(`ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(lock.token)}`);
+  ext = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${lock.token}` } });
   await new Promise(r => ext.on('open', r));
   ext.send(JSON.stringify({type:'KEEPALIVE'}));
   ext.on('message', (data) => {

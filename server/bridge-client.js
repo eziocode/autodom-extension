@@ -3,22 +3,19 @@
 // with the lock file's token, or ask it to retire (BRIDGE_RETIRE). Shared by the native helper
 // (native-host.js) and `autodom setup` (setup/cli.js). Never throws: a missing lock or an
 // unreachable bridge is null (status) or { ok: false } (retire).
-import { promises as fs } from "fs";
-import { tmpdir } from "os";
-import { join } from "path";
 import { WebSocket } from "ws";
+import { bridgeLockPath, readOwnJson } from "./link-auth.js";
 
-export function bridgeLockPath(port) {
-  return join(tmpdir(), `autodom-bridge-${port}.json`);
-}
+export { bridgeLockPath };
 
 /** The lock file of the bridge on `port` ({ pid, port, token, serverPath, … }), or null. */
 export async function readBridgeLock(port) {
-  try {
-    return JSON.parse(await fs.readFile(bridgeLockPath(port), "utf8"));
-  } catch {
-    return null;
-  }
+  return readOwnJson(bridgeLockPath(port));
+}
+
+/** A socket to the bridge on `port` for a program that holds its token. */
+export function openBridge(port, token) {
+  return new WebSocket(`ws://127.0.0.1:${port}`, { headers: { Authorization: `Bearer ${token}` } });
 }
 
 /** Ask a primary for BRIDGE_STATUS using the token from its lock file; null on any failure. */
@@ -34,9 +31,7 @@ export function queryBridgeStatus(port, token, timeoutMs = 1500) {
       } catch {}
       resolve(value);
     };
-    const ws = new WebSocket(
-      `ws://127.0.0.1:${port}/?token=${encodeURIComponent(token)}`,
-    );
+    const ws = openBridge(port, token);
     const timer = setTimeout(() => finish(null), timeoutMs);
     ws.on("open", () => {
       ws.send(JSON.stringify({ type: "BRIDGE_STATUS", id: "native-host" }));
@@ -71,9 +66,7 @@ export async function retireBridge(port, timeoutMs = 1500) {
       } catch {}
       resolve(value);
     };
-    const ws = new WebSocket(
-      `ws://127.0.0.1:${port}/?token=${encodeURIComponent(lock.token)}`,
-    );
+    const ws = openBridge(port, lock.token);
     const timer = setTimeout(() => finish({ ok: false, error: "no answer" }), timeoutMs);
     ws.on("open", () => {
       ws.send(JSON.stringify({ type: "BRIDGE_RETIRE", id: "autodom-setup" }));

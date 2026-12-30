@@ -6,7 +6,7 @@
 // scripted socket, a fake clock and a scripted fetch.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { autoStub, event, loadSw, panelSender, plain } from "./helpers/sw-harness.mjs";
+import { autoStub, event, loadSw, panelSender, plain, provenServer } from "./helpers/sw-harness.mjs";
 
 const realSetTimeout = setTimeout;
 const tick = (ms = 2) => new Promise((r) => realSetTimeout(r, ms));
@@ -74,7 +74,8 @@ function placeEnv({ markerFile = null, helperMissing = false, store = null, navi
       sockets.push(this);
     }
     send(data) {
-      this.sent.push(JSON.parse(data));
+      const message = JSON.parse(data);
+      if (!provenServer.took(this, message)) this.sent.push(message);
     }
     close(code = 1000, reason = "") {
       if (this.readyState === 3) return;
@@ -84,6 +85,7 @@ function placeEnv({ markerFile = null, helperMissing = false, store = null, navi
     open() {
       this.readyState = 1;
       this.onopen?.();
+      provenServer.opened(this);
     }
     deliver(msg) {
       return this.onmessage?.({ data: JSON.stringify(msg) });
@@ -137,11 +139,14 @@ function placeEnv({ markerFile = null, helperMissing = false, store = null, navi
               ? { ok: false, error: "unknown cmd: browser" }
               : { ok: true, browser: helperBrowser }
             : { ok: true };
-        realSetTimeout(() => cb(reply), 0);
+        realSetTimeout(() => cb(provenServer.helper(msg) ?? reply), 0);
       };
       if (helperMissing) {
         chrome.permissions = { contains: async () => true };
-        chrome.runtime.sendNativeMessage = (_host, _msg, cb) => {
+        chrome.runtime.sendNativeMessage = (_host, msg, cb) => {
+          // It was there for the link and is gone afterwards: without it there is no link.
+          const proof = provenServer.helper(msg);
+          if (proof) return void realSetTimeout(() => cb(proof), 0);
           chrome.runtime.lastError = { message: "Specified native messaging host not found." };
           realSetTimeout(() => {
             cb(undefined);
