@@ -1148,7 +1148,7 @@
     <div class="autodom-chat-header" role="banner">
       <div class="autodom-chat-header-left">
         <div class="autodom-chat-header-logo" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><polygon points="12 2 14 9 22 12 14 15 12 22 10 15 2 12 10 9" fill="white" stroke="none"/></svg>
+          <svg viewBox="0 0 24 24"><polygon points="12 2 14 9 22 12 14 15 12 22 10 15 2 12 10 9" stroke="none"/></svg>
         </div>
         <div class="autodom-chat-header-titlebox">
           <span class="autodom-chat-header-title">AutoDOM AI</span>
