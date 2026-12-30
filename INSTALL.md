@@ -177,7 +177,9 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1
 .\setup.ps1 -Name autodom-edge -Port 9877
 ```
 
-> **Windows alternative:** if you have **Git Bash** or **WSL**, you can run the same `./setup.sh` script — it works identically there.
+> **Windows alternative:** in **Git Bash** you can run the same `./setup.sh` script. **WSL** counts as another system: a server
+> in WSL links only with a browser that also runs inside WSL, because the helper of a browser on Windows cannot
+> read that server's token. The same holds for a container.
 
 Both scripts will:
 

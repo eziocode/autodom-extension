@@ -371,7 +371,7 @@ test("a server the helper does not know: named after a few tries, until the link
   }
   const { link } = await env.status();
   assert.equal(link.word, "Problem");
-  assert.match(link.detail, /port 23456 is not your AutoDOM server/);
+  assert.match(link.detail, /port 23456 is not your AutoDOM server, or it runs in another system \(WSL, a container\)/);
   found = true;
   const last = await until(() => env.sockets[3], "a retry");
   last.open();
@@ -402,9 +402,12 @@ test("a refused proof counts as one, and no longer once nothing listens there", 
     assert.equal(asked(env, "link-token")[i].challenge, String(i).repeat(64), "each try answers its own challenge");
     socket.end(1008);
   }
-  assert.match((await env.status()).link.detail, /not your AutoDOM server/);
+  // It may well be the user's own: one with a newer token, or in another system.
+  const { detail } = (await env.status()).link;
+  assert.match(detail, /port 23456 did not accept this browser's proof.*newer token.*another system \(WSL, a container\)/);
+  assert.doesNotMatch(detail, /not your AutoDOM server/);
   (await until(() => env.sockets[3], "another retry")).refuse();
-  assert.doesNotMatch((await env.status()).link.detail, /not your AutoDOM server/);
+  assert.doesNotMatch((await env.status()).link.detail, /did not accept/);
 });
 
 test("Chromium proves itself the same way", async () => {

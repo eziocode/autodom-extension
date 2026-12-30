@@ -5345,13 +5345,14 @@ function _socketPort(sock) {
 const LINK_REFUSALS_SHOWN = 3; // one or two can be a server that is just starting
 let _linkRefusals = 0;
 let _refusalShown = null; // what _linkProblem says about them
-function _noteLinkRefused(port, why, helper) {
+function _noteLinkRefused(port, why, helper, problem) {
   _linkRefusals += 1;
   _debugWarn(`[AutoDOM] No link on port ${port}: ${why}`);
   if (helper === "missing") _linkProblem = null; // the status says "Set up AutoDOM"
   else if (helper === "old") _linkProblem = `AutoDOM's helper is older than this extension. ${_setupHintNow() || ""}`.trim();
   else if (_linkRefusals >= LINK_REFUSALS_SHOWN) {
-    _linkProblem = _refusalShown = `The program on port ${port} is not your AutoDOM server. Stop it, or choose another port in Config, Advanced.`;
+    _linkProblem = _refusalShown =
+      problem || `The program on port ${port} is not your AutoDOM server, or it runs in another system (WSL, a container). Stop it, or choose another port in Config, Advanced.`;
   }
   broadcastStatus(false);
 }
@@ -5525,8 +5526,11 @@ function connectWebSocket(port) {
     };
 
     socket.onclose = (event) => {
-      // 1008: it did not take our proof.
-      if (link && _linking === socket && event.code === 1008) _noteLinkRefused(port, "the server refused the proof", "ok");
+      // 1008: it did not take our proof. It may be the user's own server all the same.
+      if (link && _linking === socket && event.code === 1008) {
+        const text = `The server on port ${port} did not accept this browser's proof. It may have a newer token, or run in another system (WSL, a container). Restart it, or choose another port in Config, Advanced.`;
+        _noteLinkRefused(port, "the server refused the proof", "ok", text);
+      }
       link?.end();
       if (_linking === socket) _linking = null;
       if (_oldServer === socket) _oldServer = null;
