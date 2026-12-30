@@ -703,7 +703,8 @@ Most names count only as a whole: `token` and `access_token` do, `authToken`,
 `redact.bodyKeys`.
 
 **What it does not mask:** a secret in the text of a GraphQL query, in XML, HTML,
-a script (also JSONP), an event stream or an uploaded file; an address inside a body; `otp`,
+a script (also JSONP), an event stream or an uploaded file; JSON that follows other text, as in a line
+of a log; an address or a form inside a string of JSON; `otp`,
 `pin` and your own keys as a parameter of an address; a secret that its key does not name (`{"name": "password", "value": "..."}`); a header or key
 with a name of your own, until you add it to `redact`. Look through a HAR before
 you share it.

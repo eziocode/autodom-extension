@@ -27,7 +27,7 @@ not saved. Bodies come from the page: keep every pass linear. Not masked: GraphQ
 
 - Limits: 5000 entries, 256 KB/body default (1 MB max), 20 MB total default (64 MB max),
   8 sessions, trigger window 3 s: `extension/background/har-recorder.js:26-39`.
-- Lives in SW memory until stopped; exported as `globalThis.AutoDOMHar` at `:1333`.
+- Lives in SW memory until stopped; exported as `globalThis.AutoDOMHar` at `:1340`.
 - Disk: `writeHarFiles` (one file or one per segment, optional curl script,
   `server/har-export.js:97`), `toCurl` (`:47`), `writeArtifact` (`:82`, also perf traces).
   Where they may write: `server/file-access.js` (allowed folders, `0600`, no overwrite unasked).
