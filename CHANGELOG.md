@@ -21,6 +21,11 @@ All notable changes to AutoDOM are documented in this file.
   cursor that did not move.
 - When a session ends, AutoDOM's debugger leaves your tab too, so Chrome's "started debugging" bar
   goes away.
+- **No server is left behind when your AI tool dies.** If the IDE or CLI that started an AutoDOM
+  server crashed or was killed, the server stayed behind and used most of a CPU core: it tried to
+  log to the closed error output of the dead program, then logged that failure, without end. It now
+  exits within seconds and its tabs are released. The shared bridge still outlives the tool that
+  started it.
 
 ## 8.6.2
 
