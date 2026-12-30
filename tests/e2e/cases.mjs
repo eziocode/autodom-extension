@@ -2200,6 +2200,7 @@ function imageSize({ data }) {
       alone: true,
       args: somewhere,
       check: async (_, page, t) => {
+        deepEqual(await page.eval("where()"), [12.5, 77.5]);
         t.session.state.pid = await pid(t);
         await busy(page, 3000);
         await t.call("navigate", { url: t.url("/device?slow&held"), waitUntil: "none" });
@@ -2228,7 +2229,7 @@ function imageSize({ data }) {
     args: (t) => ({ url: t.url("/second?new") }),
     check: async (r, _, t) => {
       const { first } = t.session.state;
-      notEqual(r.json.windowId, first.windowId);
+      notEqual(await t.extension(`chrome.tabs.get(${r.json.tabId}).then((tab) => tab.windowId)`), first.windowId);
       await t.must("pin_tab", { tabId: first.id });
       await t.must("emulate", { reset: true });
       const at = await t.extension(`chrome.windows.getAll({ populate: true }).then((all) => all.map((w) => [w.type, w.tabs.some((x) => x.id === ${first.id})]))`);
