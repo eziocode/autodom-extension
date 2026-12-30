@@ -12,7 +12,7 @@ covers:
 
 Everything here works from both places:
 
-- **the in-page chat panel**, using slash commands
+- **the chat in AutoDOM's side panel**, using slash commands
 - **your IDE agent**, using MCP tools
 
 ## 1. Teach a task

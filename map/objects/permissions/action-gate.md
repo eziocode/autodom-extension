@@ -5,7 +5,7 @@ universe: live
 status: verified
 verified: 2026-12-19 @ 2f1ae7b
 title: "ActionGate (Ask before act)"
-description: "Extension-side risk classes, per-site permissions, approval rules and in-page prompts"
+description: "Extension-side risk classes, per-site permissions, approval rules and side-panel prompts"
 entity: ../../../extension/background/action-gate.js
 ---
 
@@ -17,7 +17,8 @@ entity: ../../../extension/background/action-gate.js
 ## Why this shape
 
 Two different actors need two different gates. The in-extension chat agent can prompt the user
-in the page, so it gets a per-origin decision with a chat-panel prompt. The IDE agent arrives over
+in the side panel, so it gets a per-origin decision with a prompt there (`_askChatUser`; with no
+panel open the question waits in `approvals.js`). The IDE agent arrives over
 the bridge with no page UI, so it gets declarative first-match rules whose "ask" is handed back to
 the server to hold. All state is local `chrome.storage`; there is no server enforcement
 (`extension/background/action-gate.js:7`).

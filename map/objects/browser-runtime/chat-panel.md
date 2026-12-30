@@ -5,31 +5,29 @@ universe: live
 status: verified
 verified: 2026-12-19 @ 2f1ae7b
 title: "Chat panel"
-description: "One chat-panel.js in two hosts: Chrome side panel and in-page overlay (Ctrl/Cmd+Shift+K)"
+description: "The chat, in the browser's side panel only (Ctrl/Cmd+Shift+K)"
 entity: ../../../extension/content/chat-panel.js
 ---
 
 # Chat panel
 
-`extension/content/chat-panel.js`, rendered in two hosts: the Chrome side panel
-(`sidepanel/index.html`) and an in-page overlay injected into the tab.
+`extension/content/chat-panel.js`, loaded by the side panel (`extension/sidepanel/index.html`).
 
 ## Why this shape
 
-One UI, two places: the side panel stays open across tabs; the overlay sits on the page. A flag set
-before load (`window.__AUTODOM_SIDE_PANEL_MODE__`) tells the shared script to render full-window
-instead of injecting into a host page (`extension/sidepanel/bootstrap.js:1-4`). The panel is
-also where ActionGate prompts appear and where the user changes approval rules (`/rules`) —
-agents cannot.
+A page can read and click everything in its own document, so the chat, its prompts and its history
+live in the extension's page only (`sidepanel/index.html`). `sidepanel/bootstrap.js` sets
+`window.__AUTODOM_SIDE_PANEL_MODE__` before the script loads; without it `chat-panel.js` does nothing.
+The panel is also where ActionGate prompts appear and where the user changes approval rules
+(`/rules`): agents cannot.
 
 ## Shape
 
-- Side panel: `extension/sidepanel/index.html:22-24` loads `bootstrap.js`,
-  `common/webext-api.js`, `content/chat-panel.js`; toolbar icon opens it
-  (`setPanelBehavior`, `extension/background/service-worker.js:14075-14078`;
-  `side_panel` in manifest).
-- Overlay: injected by `ensureChatPanelInjected` (`:13909`); command `toggle-chat-panel`
-  Ctrl/Cmd+Shift+K (manifest `commands`).
+- `extension/sidepanel/index.html` loads `approvals.js`, `bootstrap.js`, `common/webext-api.js`,
+  `content/chat-panel.js`; the toolbar icon opens it (`setPanelBehavior`; `side_panel` in manifest).
+- Ctrl/Cmd+Shift+K toggles it (`_toggleNativeSidePanelForWindow`); Ctrl/Cmd+Shift+L opens it with the
+  cursor in the prompt (`_openSidePanelPrompt` → `AUTODOM_SIDEPANEL_FOCUS`).
+- Prompts: `_askChatUser` in the service worker; with no panel open they wait in `approvals.js`.
 - Talks to SW; SW routes to the chat agent ([agent-tools](agent-tools.md)) or to the IDE agent
   over the bridge (`get_pending_chat_requests` / `respond_to_chat`).
 - Chat-panel requests act on the user's tab (bypass isolation) under client id
@@ -45,8 +43,8 @@ agents cannot.
 
 ## If you change this
 
-- **Hits:** both hosts at once; prompt protocol `ACTION_GATE_REQUEST` / `ACTION_GATE_DECISION`;
-  `tests/chat-panel-reload.test.mjs`, `server/test/test-chat-stream.cjs`.
+- **Hits:** prompt protocol `ACTION_GATE_REQUEST` / `ACTION_GATE_DECISION`;
+  `tests/sw-chat-surface.test.mjs`, `server/test/test-chat-stream.cjs`.
 - **Does not hit:** MCP tool list.
 
 ## Surfaces

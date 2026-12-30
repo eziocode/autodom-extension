@@ -9,7 +9,7 @@ import { loadSw, plain } from "./helpers/sw-harness.mjs";
 const PLAN = `{ domains: ["a.test"], approach: "do it", title: "T" }`;
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 
-// The worker with a panel in tab 1 that records what it is asked. Long timers are
+// The worker with a side panel that records what it is asked. Long timers are
 // collected instead of started, so a test decides when two minutes have passed.
 function worker(panel) {
   const asked = [];
@@ -17,7 +17,7 @@ function worker(panel) {
   const sw = loadSw({
     globals: { setTimeout: (fn, ms, ...a) => (ms >= 30000 ? (long.push({ fn, ms }), -1) : setTimeout(fn, ms, ...a)) },
     setup: (chrome) => {
-      chrome.tabs.sendMessage = async (_id, m) => {
+      chrome.runtime.sendMessage = async (m) => {
         if (m.type !== "PLAN_APPROVAL_REQUEST") return;
         asked.push(m);
         return panel?.(m);
@@ -33,7 +33,7 @@ function worker(panel) {
 test("approve and reject do what they say", { timeout: 5000 }, async () => {
   for (const approved of [true, false]) {
     const w = worker();
-    const p = w.sw.run(`_requestPlanApproval(1, ${PLAN})`);
+    const p = w.sw.run(`_requestPlanApproval("sidepanel:1", ${PLAN})`);
     await tick();
     w.answer(approved);
     assert.equal((await p).approved, approved);
@@ -42,14 +42,14 @@ test("approve and reject do what they say", { timeout: 5000 }, async () => {
 
 test("no panel to ask: not approved, and it says so", { timeout: 5000 }, async () => {
   const w = worker(() => Promise.reject(new Error("Receiving end does not exist")));
-  const r = plain(await w.sw.run(`_requestPlanApproval(1, ${PLAN})`));
+  const r = plain(await w.sw.run(`_requestPlanApproval("sidepanel:1", ${PLAN})`));
   assert.equal(r.approved, false);
   assert.match(r.message, /panel/i);
 });
 
 test("no answer in two minutes: not approved, and a late yes changes nothing", { timeout: 5000 }, async () => {
   const w = worker();
-  const p = w.sw.run(`_requestPlanApproval(1, ${PLAN})`);
+  const p = w.sw.run(`_requestPlanApproval("sidepanel:1", ${PLAN})`);
   await tick();
   const timer = w.long.find((t) => t.ms === 120000);
   assert.ok(timer, `a two-minute limit, got ${w.long.map((t) => t.ms)}`);
@@ -63,7 +63,7 @@ test("no answer in two minutes: not approved, and a late yes changes nothing", {
 
 test("Stop while the plan waits ends the wait", { timeout: 5000 }, async () => {
   const w = worker();
-  const p = w.sw.run(`globalThis.__stop = new AbortController(); _requestPlanApproval(1, ${PLAN}, __stop.signal)`);
+  const p = w.sw.run(`globalThis.__stop = new AbortController(); _requestPlanApproval("sidepanel:1", ${PLAN}, __stop.signal)`);
   await tick();
   w.sw.run("__stop.abort()");
   assert.equal((await p).approved, false);

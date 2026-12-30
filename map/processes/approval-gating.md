@@ -43,7 +43,7 @@ server holds.
 
 - **Hits:** `confirmRequired` shape; `meta.confirmed` honoured on the SW side; Code Mode
   suspend/resume; `tests/permission-gating.test.mjs`, `tests/sw-permission-gating.test.mjs`.
-- **Does not hit:** chat-agent prompts (in-page, `requestDecision`).
+- **Does not hit:** chat-agent prompts (side panel, `requestDecision`).
 
 ## Surfaces
 

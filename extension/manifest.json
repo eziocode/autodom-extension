@@ -57,14 +57,14 @@
         "default": "Ctrl+Shift+K",
         "mac": "Command+Shift+K"
       },
-      "description": "Toggle AutoDOM AI Chat sidebar"
+      "description": "Toggle AutoDOM's side panel"
     },
     "toggle-inline-ai": {
       "suggested_key": {
         "default": "Ctrl+Shift+L",
         "mac": "Command+Shift+L"
       },
-      "description": "Toggle AutoDOM inline AI overlay"
+      "description": "Open AutoDOM's side panel at the prompt"
     }
   },
   "content_scripts": [

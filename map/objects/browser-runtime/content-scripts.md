@@ -5,7 +5,7 @@ universe: live
 status: verified
 verified: 2026-12-19 @ 2f1ae7b
 title: "Content scripts"
-description: "Only session-border.js is declared (all URLs); chat-panel.js is injected on demand"
+description: "Only session-border.js is declared (all URLs); run-indicator.js is injected during a chat run"
 entity: ../../../extension/content/session-border.js
 ---
 
@@ -18,22 +18,26 @@ needed.
 ## Why this shape
 
 A script on every page costs every page. So only the tiny session border (blue frame +
-"take over" pill on tabs in an AutoDOM session) is declared; the 9k-line chat panel is
-lazy-injected, and tool code runs through `chrome.scripting.executeScript` per call.
+"take over" pill on tabs in an AutoDOM session) is declared, and tool code runs through
+`chrome.scripting.executeScript` per call. A page can read and click whatever is in its document, so
+the chat is not a content script: a page gets an indicator in a closed shadow root and no more.
 
 ## Shape
 
 - Manifest block: `extension/manifest.json:70-81`.
 - `session-border.js`: overlay id `__bmcp_session_border`, reads `autodom.features`
   (`overlaySessionBorder`, `overlayTakeoverPill`) directly: `extension/content/session-border.js:1-25`.
-- On-demand chat panel: `ensureChatPanelInjected(tabId)`,
-  `extension/background/service-worker.js:13909`.
+- `run-indicator.js`: "Automation running" with Stop, injected by `_showRunIndicator` in the
+  service worker into the tab the user looks at while a chat run is active; follows
+  `AGENT_RUN_STATE_CHANGED` and the flag `overlayAutomationRunning`; Stop needs a trusted click.
+- `session-border.js` also removes the chat history that versions up to 8.6.2 left in a page's
+  `sessionStorage`.
 - Tool page functions: `executeInTab(..., world = "MAIN")` (`:8731`); workflow recorder runs in
   the ISOLATED world (`extension/background/workflow-engine.js:23-28`).
 
 ## Connected to
 
-- **joins:** [chat-panel](chat-panel.md); [feature-flags](../storage/feature-flags.md) (copies
+- **joins:** [chat-panel](chat-panel.md) (the run the indicator shows); [feature-flags](../storage/feature-flags.md) (copies
   defaults); [sw-tool-handlers](sw-tool-handlers.md).
 - **looks-like-but-is-not:** tool page functions (injected per call, not content scripts).
 
@@ -48,7 +52,7 @@ lazy-injected, and tool code runs through `chrome.scripting.executeScript` per c
 
 | Surface | Role |
 |---|---|
-| every web page | hosts border |
+| every web page | hosts border, and the indicator during a run |
 | user | sees border, clicks take over |
 
 ## See

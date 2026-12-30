@@ -446,7 +446,7 @@ test("no valid scopes is an error, nothing is touched", async () => {
 // ── Screenshot fast path ───────────────────────────────────
 
 function isHideCall(opts) {
-  return Array.isArray(opts.args?.[0]) && opts.args[0].includes("__autodom_chat_panel");
+  return Array.isArray(opts.args?.[0]) && opts.args[0].includes("__autodom_run_indicator");
 }
 
 test("screenshot skips the paint wait and the restore when none of our UI is on the page", async () => {
@@ -459,7 +459,7 @@ test("screenshot skips the paint wait and the restore when none of our UI is on 
   assert.ok(Date.now() - t0 < 80, `no fixed sleep (${Date.now() - t0}ms)`);
   const hides = sw.execCalls.filter(isHideCall);
   assert.equal(hides.length, 1, "no restore injection");
-  assert.equal(hides[0].args[4], true);
+  assert.equal(hides[0].args[2], true);
 });
 
 test("screenshot restores our UI when it hid something", async () => {
@@ -470,7 +470,7 @@ test("screenshot restores our UI when it hid something", async () => {
   assert.equal(r.success, true);
   assert.ok(Date.now() - t0 < 100, "paint wait happens in the page, no 120 ms SW sleep");
   const hides = sw.execCalls.filter(isHideCall);
-  assert.deepEqual(hides.map((c) => c.args[4]), [true, false]);
+  assert.deepEqual(hides.map((c) => c.args[2]), [true, false]);
 });
 
 // ── In-page wait tools ─────────────────────────────────────

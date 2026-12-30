@@ -3,7 +3,7 @@
  *
  * Middleware between the agent's tool-call planner and the DOM executor.
  * Classifies every tool call into a risk tier, consults per-site permissions,
- * and — when unresolved — asks the in-page chat panel to confirm before the
+ * and — when unresolved — asks in the side panel to confirm before the
  * action fires. All storage is local; there is no cloud/server enforcement.
  *
  * Exposed as globalThis.AutoDOMActionGate via importScripts() in the SW.
@@ -12,7 +12,7 @@
  *   classify(tool, params?) → one of "safe-read" | "debug-read" |
  *                             "mutating" | "destructive"
  *   resolveDecision(origin, category, settings) → "allow" | "ask" | "deny"
- *   requestDecision({ tabId, notify, origin, pageUrl, targetUrl, toolName, params, batchOrigin }):
+ *   requestDecision({ notify, origin, pageUrl, targetUrl, toolName, params, batchOrigin }):
  *     1. administrator policy (managed blockedUrlPatterns) on the page or
  *        navigation target → deny, even with the gate switched off
  *     2. gate disabled → allow
@@ -20,7 +20,7 @@
  *        (from → to), else ask
  *     4. batch step on the origin the batch was approved for → allow
  *     5. per-origin category policy; ask → send ACTION_GATE_REQUEST to
- *        the tab's chat panel, await an ACTION_GATE_DECISION reply,
+ *        the side panel, await an ACTION_GATE_DECISION reply,
  *        persist if the user opted to, and append to the audit log.
  */
 (function () {
@@ -457,7 +457,6 @@
   }
 
   async function requestDecision({
-    tabId,
     notify,
     origin,
     pageUrl,
@@ -510,7 +509,7 @@
         await appendAudit({ origin, toolName, category: cat, decision: "allow-transition", transition });
         return { allowed: true, reason: "pre-approved transition" };
       }
-      return _promptAndRecord({ tabId, notify, origin, toolName, params, category: cat, transition });
+      return _promptAndRecord({ notify, origin, toolName, params, category: cat, transition });
     }
 
     // 3. Steps of an approved batch run on that batch's origin. A step on
@@ -532,13 +531,13 @@
       return { allowed: false, reason: `Blocked by site rule on ${origin}` };
     }
 
-    return _promptAndRecord({ tabId, notify, origin, toolName, params, category: cat });
+    return _promptAndRecord({ notify, origin, toolName, params, category: cat });
   }
 
-  // policy === "ask" → prompt in the tab's chat panel, persist what the
+  // policy === "ask" → prompt in the side panel, persist what the
   // user chose, audit, and return the decision.
-  async function _promptAndRecord({ tabId, notify, origin, toolName, params, category: cat, transition }) {
-    if (tabId == null && !notify) {
+  async function _promptAndRecord({ notify, origin, toolName, params, category: cat, transition }) {
+    if (!notify) {
       // No UI available — fail closed.
       await appendAudit({ origin, toolName, category: cat, decision: "deny-no-ui", transition });
       return { allowed: false, reason: "No chat panel available to confirm action" };
@@ -565,12 +564,11 @@
       }, 120_000);
       _pending.set(requestId, { resolve, timer });
       try {
-        // `notify` delivers to a chat panel that is not in the page (the
-        // side panel); otherwise the panel lives in the tab being acted on.
-        (notify ? notify(request) : chrome.tabs.sendMessage(tabId, request)).catch?.(() => {
+        // Never into the page: a page could answer for the user.
+        notify(request).catch?.(() => {
           deliverDecision(requestId, {
             allowed: false,
-            reason: "Chat panel not reachable in this tab",
+            reason: "AutoDOM's side panel could not be reached to ask you",
           });
         });
       } catch (err) {

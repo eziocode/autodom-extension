@@ -12,7 +12,7 @@ const gateSrc = readFileSync(
 );
 
 // Like action-gate.test.mjs, plus chrome.storage.managed (admin policy) and
-// a tabs.sendMessage that answers prompts with a scripted decision.
+// a side panel (notify) that answers prompts with a scripted decision.
 function loadGate({ managed = {}, answer } = {}) {
   const storage = new Map();
   const prompts = [];
@@ -33,14 +33,6 @@ function loadGate({ managed = {}, answer } = {}) {
           },
         },
       },
-      tabs: {
-        async sendMessage(_tabId, request) {
-          prompts.push(request);
-          if (answer) {
-            queueMicrotask(() => ctx.AutoDOMActionGate.deliverDecision(request.requestId, answer(request)));
-          }
-        },
-      },
     },
     setTimeout,
     clearTimeout,
@@ -50,7 +42,11 @@ function loadGate({ managed = {}, answer } = {}) {
   ctx.globalThis = ctx;
   vm.createContext(ctx);
   vm.runInContext(gateSrc, ctx);
-  return { Gate: ctx.AutoDOMActionGate, storage, prompts };
+  const notify = async (request) => {
+    prompts.push(request);
+    if (answer) queueMicrotask(() => ctx.AutoDOMActionGate.deliverDecision(request.requestId, answer(request)));
+  };
+  return { Gate: ctx.AutoDOMActionGate, storage, prompts, notify };
 }
 
 test("console/network reads are debug-read: read tier, not silenced by silentReads", () => {
@@ -66,9 +62,9 @@ test("console/network reads are debug-read: read tier, not silenced by silentRea
 });
 
 test("debug-read 'Allow on origin' persists for that origin only", async () => {
-  const { Gate, prompts } = loadGate({ answer: () => ({ allowed: true, persist: "origin" }) });
+  const { Gate, prompts, notify } = loadGate({ answer: () => ({ allowed: true, persist: "origin" }) });
   const first = await Gate.requestDecision({
-    tabId: 1,
+    notify,
     origin: "https://app.example.com",
     pageUrl: "https://app.example.com/x",
     toolName: "get_network_requests",
@@ -78,7 +74,7 @@ test("debug-read 'Allow on origin' persists for that origin only", async () => {
   assert.equal(prompts[0].category, "debug-read");
 
   const again = await Gate.requestDecision({
-    tabId: 1,
+    notify,
     origin: "https://app.example.com",
     pageUrl: "https://app.example.com/y",
     toolName: "get_console_logs",
@@ -102,11 +98,11 @@ test("matchBlockedPattern: host/path, wildcards, bare domains, scheme and www ig
 });
 
 test("admin policy denies on the page and on the navigation target, even with the gate off", async () => {
-  const { Gate, storage, prompts } = loadGate({ managed: { blockedUrlPatterns: ["bank.com"] } });
+  const { Gate, storage, prompts, notify } = loadGate({ managed: { blockedUrlPatterns: ["bank.com"] } });
   await Gate.setSettings({ enabled: false });
 
   const onPage = await Gate.requestDecision({
-    tabId: 1,
+    notify,
     origin: "https://bank.com",
     pageUrl: "https://bank.com/accounts",
     toolName: "extract_text",
@@ -115,7 +111,7 @@ test("admin policy denies on the page and on the navigation target, even with th
   assert.equal(onPage.policyBlocked, true);
 
   const toTarget = await Gate.requestDecision({
-    tabId: 1,
+    notify,
     origin: "https://news.example",
     pageUrl: "https://news.example/",
     toolName: "navigate",
@@ -145,10 +141,10 @@ test("transitionOf: only web-host to different web-host counts", () => {
 });
 
 test("cross-site navigation asks with transition info and can be persisted per pair", async () => {
-  const { Gate, prompts } = loadGate({ answer: () => ({ allowed: true, persist: "transition" }) });
+  const { Gate, prompts, notify } = loadGate({ answer: () => ({ allowed: true, persist: "transition" }) });
   const call = (to) =>
     Gate.requestDecision({
-      tabId: 7,
+      notify,
       origin: "https://a.example",
       pageUrl: "https://a.example/start",
       toolName: "navigate",
@@ -171,10 +167,10 @@ test("cross-site navigation asks with transition info and can be persisted per p
 });
 
 test("a denied transition grant blocks without prompting", async () => {
-  const { Gate, prompts } = loadGate();
+  const { Gate, prompts, notify } = loadGate();
   await Gate.setTransition("a.example", "b.example", "deny");
   const d = await Gate.requestDecision({
-    tabId: 7,
+    notify,
     origin: "https://a.example",
     pageUrl: "https://a.example/",
     toolName: "browser_navigate",
@@ -187,7 +183,6 @@ test("a denied transition grant blocks without prompting", async () => {
 test("transition with no chat panel fails closed", async () => {
   const { Gate } = loadGate();
   const d = await Gate.requestDecision({
-    tabId: null,
     origin: "https://a.example",
     pageUrl: "https://a.example/",
     toolName: "navigate",
@@ -197,10 +192,10 @@ test("transition with no chat panel fails closed", async () => {
 });
 
 test("batch steps: allowed on the batch origin, gated again once they leave it", async () => {
-  const { Gate, prompts } = loadGate({ answer: () => ({ allowed: false, reason: "User denied" }) });
+  const { Gate, prompts, notify } = loadGate({ answer: () => ({ allowed: false, reason: "User denied" }) });
   const step = (pageUrl, toolName, params) =>
     Gate.requestDecision({
-      tabId: 3,
+      notify,
       origin: Gate.normalizeOrigin(pageUrl),
       pageUrl,
       toolName,
