@@ -9430,7 +9430,7 @@ async function _withUndoCapture(info, tool, params, ctx, run) {
   if (!executed) return result;
   try {
     const after = await read(digest);
-    const missed = _pendingDialogs.has(tab.id) ? "a dialog opened: what the page did after that is not recorded" : "";
+    const missed = result.interrupted === "dialog" || _pendingDialogs.has(tab.id) ? "a dialog opened: what the page did after that is not recorded" : "";
     save = async () => {
       const { ops, irreversible } = WF.undoOpsForToolCall({ tool, params, fields, pre: prior.pre, before: prior.before, after });
       if (ops.length) {

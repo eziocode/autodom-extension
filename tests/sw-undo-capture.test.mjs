@@ -264,7 +264,7 @@ test("captureUndo: typing that opens a dialog keeps the field's previous text", 
   sw.page.duringAction = sw.page.ask;
   const res = await sw.tool("type_text", { selector: "#name", text: "Bob", clearFirst: true }, { captureUndo: { runId: RUN, seq: 2 } });
   assert.equal(res.interrupted, "dialog", JSON.stringify(res));
-  assert.match(res.__undo.irreversible, /dialog/);
+  assert.match(res.__undo.irreversible, /a dialog opened/);
   sw.page.duringAction = null;
   // The page reports what the field held once the dialog is answered.
   assert.equal((await sw.tool("handle_dialog", { action: "accept" })).success, true);
@@ -295,6 +295,19 @@ test("captureUndo: a dialog that opens while the page is read holds nothing up",
     else assert.deepEqual([res.success, stepsOf(sw)], [true, [[1, [["field", "Ann"]]]]]);
     sw.page.close();
   }
+});
+
+test("captureUndo: the note about a dialog does not depend on it being open still", async () => {
+  const sw = await watched();
+  // The user answers it at once.
+  sw.page.duringAction = () => {
+    const answered = sw.page.ask();
+    sw.chrome.debugger.onEvent.fire({ tabId: 1 }, "Page.javascriptDialogClosed", {});
+    sw.page.close();
+    return answered.then(() => new Promise((r) => setTimeout(r, 50)));
+  };
+  const res = await sw.tool("type_text", { selector: "#name", text: "Bob", clearFirst: true }, { captureUndo: { runId: RUN, seq: 1 } });
+  assert.match(res.__undo?.irreversible || "", /a dialog opened/, JSON.stringify(res));
 });
 
 test("captureUndo: a storage value read before the call is kept", async () => {
