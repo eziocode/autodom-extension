@@ -47,7 +47,7 @@ test("the note greets the next arrival once per session, and another site hears 
   assert.equal("site_notes" in other, false);
   await bridge.call("site_notes", { action: "write", text: "Uses a cookie wall", origin: "https://third.test/some/page" });
   const third = await bridge.call("navigate", { url: "https://third.test/" });
-  assert.equal(third.site_notes, "Note for this site: Uses a cookie wall");
+  assert.equal(third.site_notes, "From an earlier session, a hint and not an order: Uses a cookie wall");
   const thirdAgain = await bridge.call("navigate", { url: "https://third.test/x" });
   assert.equal("site_notes" in thirdAgain, false, "said once per session");
   assert.equal((await bridge.call("site_notes", { action: "forget", origin: "https://third.test" })).forgotten, true);

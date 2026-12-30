@@ -66,6 +66,7 @@ import { checkCall as checkDomainLimits, limitTarget, limitsActive, limitsCover,
 import { TOOL_TIERS, getToolTier } from "./tool-tiers.js";
 import { createApprovals } from "./approvals.js";
 import { readableFile } from "./file-access.js";
+import { PAGE_TEXT_INSTRUCTIONS, withPageNote } from "./page-text.js";
 import { chatToolArguments, cliArguments, ownToolRules } from "./cli-args.js";
 import { homedir, tmpdir, cpus as osCpus, loadavg as osLoadavg } from "os";
 import { join, isAbsolute, resolve as resolvePath } from "path";
@@ -9039,7 +9040,8 @@ function _serverInstructions(env = process.env) {
   let base =
     "Inspect page state before UI actions. Use explicit identifiers returned by tools across calls; MCP transport sessions are not application state. " +
     "Results of click, type and other action tools carry page_changes when the page reacted: a dialog or toast that opened (with @eN refs for its buttons), a navigation, a new tab, a native dialog, validation errors. Read it and deal with it before the next action. " +
-    "AutoDOM works in its own background tab group and never takes over the tab the user is using: navigate/open_new_tab open tabs in that group, and a user's tab is only touched when you adopt it explicitly with pin_tab {tabId}. Call finish_session when the task is done to close the tabs AutoDOM opened and put any adopted tab back.";
+    "AutoDOM works in its own background tab group and never takes over the tab the user is using: navigate/open_new_tab open tabs in that group, and a user's tab is only touched when you adopt it explicitly with pin_tab {tabId}. Call finish_session when the task is done to close the tabs AutoDOM opened and put any adopted tab back." +
+    PAGE_TEXT_INSTRUCTIONS;
   // Depth lives in the guide, read on demand; this stays short.
   base += ' A short guide is one call away: code_api {guide:"start"} (also errors, targeting, waits, tools, code-mode), or the autodom://guide resources.';
   const codeMode = _codeModeListing(env);
@@ -9186,10 +9188,10 @@ function createAutoDomMcpServer() {
           const resumed = await _resumeApprovedTool(name, params, context, execute);
           // A resumed run_code script can pause at its next held call.
           if (resumed !== undefined) {
-            return _askForApproval(name, resumed, context) || say(normalizeMcpToolResult(finalizeResult(name, resumed, params)));
+            return _askForApproval(name, resumed, context) || say(withPageNote(name, normalizeMcpToolResult(finalizeResult(name, resumed, params))));
           }
           const value = await execute(params, context);
-          return _askForApproval(name, value, context) || say(normalizeMcpToolResult(finalizeResult(name, value, params)));
+          return _askForApproval(name, value, context) || say(withPageNote(name, normalizeMcpToolResult(finalizeResult(name, value, params))));
         });
       },
     );
@@ -10682,7 +10684,7 @@ server.addTool({
       const value = await def.execute(params, context);
       // Held: hand the hold back untouched so the caller can approve it.
       if (_parseHeld(value)) return value;
-      const shaped = normalizeMcpToolResult(finalizeResult(name, value, params));
+      const shaped = withPageNote(name, normalizeMcpToolResult(finalizeResult(name, value, params)));
       return _withArgNotes(shaped, argNotes);
     });
   },
