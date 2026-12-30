@@ -32,6 +32,15 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
   chat-panel requests bypass isolation (`:800-802`).
 - `onTabTaken(fn)` / `onTabReleased(fn)`: a tab becomes AutoDOM's to work in (opened, adopted, claimed),
   or an adopted one is given back.
+- **Tabs that pages open.** `childOf(tab)` is the one place that decides whose a new tab is; tools never
+  check it themselves. The tab of a session's page is the session's when that page is in the background.
+  When it is in front, or lent by the user, only while a call acts there or waits for it (`actsOn`,
+  `_TAB_OPENING_TOOLS` in the service worker) and for `ACTED_MS` after. Else the user may have opened it.
+  - Who opened it comes from `webNavigation.onCreatedNavigationTarget`, not from `openerTabId`: Chromium
+    names the tab in front there, for a Cmd+T tab too, and Firefox names none for a popup.
+  - The browser shows a tab that a background page opens; the user's tab is put back in front.
+  - `onChildTab(fn)` tells the tools (`wait_for_new_tab`), `openedFrom(tab)` gives the page it came from
+    (`page_changes.new_tabs`).
 - Tools `pin_tab` (`server/index.js:11575`), `finish_session` (`:11627`).
 
 ## Connected to
@@ -48,7 +57,7 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
 
 - **Hits:** every tool's choice of target tab; `finish_session` cleanup; when a client's session
   ends, the bridge's binding of that client (through `onRelease` → `SESSION_RELEASED`); tests
-  `tests/tab-isolation.test.mjs`, `server/test/test-isolation-lifecycle.cjs`.
+  `tests/tab-isolation.test.mjs`, `tests/sw-new-tabs.test.mjs`, `server/test/test-isolation-lifecycle.cjs`.
 - **Does not hit:** permissions or tiers.
 
 ## Surfaces

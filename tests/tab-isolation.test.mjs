@@ -18,8 +18,8 @@ const swSrc = readFileSync(
 const plain = (x) => JSON.parse(JSON.stringify(x));
 
 // Minimal in-memory chrome.tabs / tabGroups / windows / storage.
-function makeChrome({ withGroups = true, sessionSeed } = {}) {
-  let nextTab = 100;
+function makeChrome({ withGroups = true, sessionSeed, firstTab = 100 } = {}) {
+  let nextTab = firstTab;
   let nextGroup = 1;
   const tabs = new Map();
   const groups = new Map();
@@ -27,7 +27,9 @@ function makeChrome({ withGroups = true, sessionSeed } = {}) {
   const session = new Map(Object.entries(sessionSeed || {}));
   const created = [];
   const removed = [];
-  const listeners = { tabRemoved: [], tabCreated: [], groupRemoved: [] };
+  const listeners = { tabRemoved: [], tabCreated: [], groupRemoved: [], activated: [], target: [] };
+  const windows = new Map(); // id -> { type }, for windows that are not normal ones
+  const hears = (name) => ({ addListener: (fn) => listeners[name].push(fn) });
 
   const store = (m) => ({
     async get(key) {
@@ -58,9 +60,41 @@ function makeChrome({ withGroups = true, sessionSeed } = {}) {
     return tab;
   };
 
+  const show = (id) => {
+    const tab = tabs.get(id);
+    for (const t of tabs.values()) if (t.windowId === tab.windowId) t.active = t === tab;
+    listeners.activated.forEach((fn) => fn({ tabId: id, windowId: tab.windowId }));
+  };
+  // A page opens a tab, as both browsers tell it. Chromium names the tab in front as its
+  // opener, whichever page it was, and shows the new tab at once.
+  const pageOpens = (source, { windowId = tabs.get(source).windowId, url = "https://child.test/" } = {}) => {
+    const inFront = [...tabs.values()].find((t) => t.windowId === windowId && t.active);
+    const tab = addTab({ windowId, openerTabId: inFront?.id ?? source });
+    listeners.tabCreated.forEach((fn) => fn({ ...tab }));
+    show(tab.id);
+    listeners.target.forEach((fn) => fn({ tabId: tab.id, sourceTabId: source, sourceFrameId: 0, url }));
+    return tab.id;
+  };
+  // Cmd+T: the tab in front is named as its opener, and no page opened it.
+  const userOpens = () => {
+    const inFront = [...tabs.values()].find((t) => t.windowId === 1 && t.active);
+    const tab = addTab({ openerTabId: inFront?.id, url: "chrome://newtab/" });
+    listeners.tabCreated.forEach((fn) => fn({ ...tab }));
+    show(tab.id);
+    return tab.id;
+  };
+
   const chrome = {
     storage: { local: store(local), session: store(session) },
-    windows: { async getLastFocused() { return { id: 1 }; } },
+    windows: {
+      async getLastFocused() { return { id: 1 }; },
+      async get(id) { return { id, type: "normal", ...windows.get(id) }; },
+      async getAll({ windowTypes }) {
+        const ids = new Set([...tabs.values()].map((t) => t.windowId));
+        return [...ids].map((id) => ({ id, type: "normal", ...windows.get(id) })).filter((w) => windowTypes.includes(w.type));
+      },
+    },
+    webNavigation: { onCreatedNavigationTarget: hears("target") },
     tabs: {
       async get(id) {
         if (!tabs.has(id)) throw new Error(`No tab with id: ${id}`);
@@ -79,8 +113,11 @@ function makeChrome({ withGroups = true, sessionSeed } = {}) {
       },
       async query(q = {}) {
         return [...tabs.values()]
-          .filter((t) => q.windowId == null || t.windowId === q.windowId)
+          .filter((t) => (q.windowId == null || t.windowId === q.windowId) && (q.active == null || t.active === q.active))
           .map((t) => ({ ...t }));
+      },
+      async update(id, { active }) {
+        if (active) show(id);
       },
       async group({ tabIds, groupId }) {
         let gid = groupId;
@@ -109,6 +146,7 @@ function makeChrome({ withGroups = true, sessionSeed } = {}) {
       },
       onRemoved: { addListener: (fn) => listeners.tabRemoved.push(fn) },
       onCreated: { addListener: (fn) => listeners.tabCreated.push(fn) },
+      onActivated: hears("activated"),
     },
   };
   if (withGroups) {
@@ -123,7 +161,7 @@ function makeChrome({ withGroups = true, sessionSeed } = {}) {
       onRemoved: { addListener: (fn) => listeners.groupRemoved.push(fn) },
     };
   }
-  return { chrome, tabs, groups, local, session, created, removed, listeners, addTab };
+  return { chrome, tabs, groups, local, session, created, removed, listeners, addTab, windows, show, pageOpens, userOpens };
 }
 
 function load(opts) {
@@ -284,19 +322,116 @@ test("user ungrouping the group by hand → next tab recreates it", async () => 
   assert.deepEqual(plain(Tab.list("c1").owned), [a.id, b.id], "still owned");
 });
 
-test("tabs opened by an owned tab join the session; user-opened tabs do not", async () => {
-  const { Tab, tabs, addTab, listeners } = load();
-  const owner = await Tab.createOwnedTab("c1", {});
-  const child = addTab({ openerTabId: owner.id });
-  const userTab = addTab({});
-  listeners.tabCreated.forEach((fn) => fn({ ...tabs.get(child.id) }));
-  listeners.tabCreated.forEach((fn) => fn({ ...tabs.get(userTab.id) }));
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal(Tab.ownsTab("c1", child.id), true);
-  assert.equal(Tab.ownsTab("c1", userTab.id), false);
+// ── Tabs that pages open ────────────────────────────────────
+
+// The user's tab 1 is in front, AutoDOM's own one in the background.
+async function withPages() {
+  const env = load();
+  env.addTab({ id: 1, url: "https://user.test/" });
+  env.show(1);
+  env.own = (await env.Tab.createOwnedTab("c1", {})).id;
+  env.isActive = (id) => env.tabs.get(id).active;
+  return env;
+}
+const settle = () => new Promise((r) => setTimeout(r, 10));
+
+test("a tab that AutoDOM's page opens in the background joins the session, and the user's tab stays in front", async () => {
+  const { Tab, tabs, own, pageOpens, isActive } = await withPages();
+  const told = [];
+  Tab.onChildTab((...args) => told.push(args));
+  const child = pageOpens(own, { url: "https://child.test/a" });
+  await settle();
+  assert.equal(Tab.ownsTab("c1", child), true);
+  assert.equal(tabs.get(child).groupId, tabs.get(own).groupId);
+  assert.deepEqual(plain(told), [["c1", { tabId: child, url: "https://child.test/a" }]]);
+  assert.equal(isActive(1), true, "the user's tab is no longer in front");
   await Tab.release("c1");
-  assert.equal(tabs.has(child.id), false);
-  assert.equal(tabs.has(userTab.id), true);
+  assert.equal(tabs.has(child), false);
+  assert.equal(tabs.has(1), true);
+});
+
+test("a tab the user opens is never AutoDOM's, whatever the browser names as its opener", async () => {
+  const { Tab, own, show, pageOpens, userOpens, isActive } = await withPages();
+  const theirs = [pageOpens(1), userOpens()]; // from their page, and with Cmd+T from there
+  show(own); // now they look at AutoDOM's tab
+  theirs.push(userOpens());
+  show(own);
+  const done = Tab.actsOn(own); // also while AutoDOM is busy there
+  theirs.push(userOpens());
+  await settle();
+  done();
+  assert.deepEqual(theirs.map((id) => Tab.clientOwning(id)), [null, null, null, null]);
+  assert.equal(isActive(theirs[3]), true, "it stays in front");
+});
+
+test("a tab opened from AutoDOM's page while it is in front is the user's, unless AutoDOM is acting there", async () => {
+  const { Tab, own, show, pageOpens, isActive } = await withPages();
+  show(own);
+  const byUser = pageOpens(own);
+  await settle();
+  assert.equal(Tab.clientOwning(byUser), null);
+  assert.equal(isActive(byUser), true);
+  show(own);
+  const done = Tab.actsOn(own);
+  const byClick = pageOpens(own);
+  done();
+  show(own);
+  const justAfter = pageOpens(own);
+  await settle();
+  assert.deepEqual([Tab.clientOwning(byClick), Tab.clientOwning(justAfter)], ["c1", "c1"]);
+  assert.equal(isActive(justAfter), true, "the user was looking at that page");
+});
+
+test("so long after the action a tab in front is the user's again", async () => {
+  const { ctx, Tab, own, show, pageOpens } = await withPages();
+  let now = 1000;
+  ctx.Date = { now: () => now };
+  show(own);
+  Tab.actsOn(own)();
+  now += Tab.ACTED_MS + 1;
+  const late = pageOpens(own);
+  await settle();
+  assert.equal(Tab.clientOwning(late), null);
+});
+
+test("a page the user lent opens tabs for the session only when it acts there", async () => {
+  const { Tab, addTab, pageOpens } = await withPages();
+  addTab({ id: 2 });
+  await Tab.adoptTab("c1", 2);
+  const byPage = pageOpens(2);
+  const done = Tab.actsOn(2);
+  const byClick = pageOpens(2);
+  done();
+  await settle();
+  assert.deepEqual([Tab.clientOwning(byPage), Tab.clientOwning(byClick)], [null, "c1"]);
+});
+
+test("a worker that has just started does not know who was in front, and takes nothing", async () => {
+  const first = await withPages();
+  const second = makeChrome({ firstTab: 500, sessionSeed: { __autodom_tab_groups: first.session.get("__autodom_tab_groups") } });
+  for (const t of first.tabs.values()) second.addTab({ ...t });
+  const ctx = { chrome: second.chrome, Date, Promise, JSON, Math, Number, Map, Set, Array, Object };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(src, ctx);
+  const early = second.pageOpens(first.own); // the event that woke it
+  await settle();
+  second.show(1);
+  const later = second.pageOpens(first.own);
+  await settle();
+  assert.deepEqual([early, later].map((id) => ctx.AutoDOMTabGroup.clientOwning(id)), [null, "c1"]);
+});
+
+test("without onCreatedNavigationTarget the opener decides", async () => {
+  const env = makeChrome();
+  delete env.chrome.webNavigation;
+  const ctx = { chrome: env.chrome, Date, Promise, JSON, Math, Number, Map, Set, Array, Object };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(src, ctx);
+  const own = await ctx.AutoDOMTabGroup.createOwnedTab("c1", {});
+  const child = env.addTab({ openerTabId: own.id });
+  env.listeners.tabCreated.forEach((fn) => fn({ ...child }));
+  await settle();
+  assert.equal(ctx.AutoDOMTabGroup.ownsTab("c1", child.id), true);
 });
 
 test("idle sweep releases idle sessions but not ones mid-call", async () => {

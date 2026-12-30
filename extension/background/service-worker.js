@@ -8064,7 +8064,8 @@ function _runToolHandler(tool, handler, params, ctx) {
   }
   const exec = () => {
     const run = () => _callHandler(handler, params, ctx);
-    const res = _isObservedCall(tool, params) ? _observeAction(params, ctx, run, tool) : run();
+    const observed = () => (_isObservedCall(tool, params) ? _observeAction(params, ctx, run, tool) : run());
+    const res = _TAB_OPENING_TOOLS.has(tool) ? _whileActing(ctx?.tabId, observed) : observed();
     return _HAR_ACTION_TOOLS.has(tool) ? _withHarStep(tool, params, ctx, res) : res;
   };
   const stepped = _stepWanted(tool, ctx) ? _withStepCapture(tool, params, ctx, exec) : exec();
@@ -8391,6 +8392,25 @@ const _HAR_ACTION_TOOLS = new Set([
   "execute_async_script", "webmcp_call_tool", "browser_fetch_raw", "workflow_run",
 ]);
 
+// Tools that make a page open tabs, or wait for one it opens. A workflow run is not here: it
+// can take long, and while it does the user may open a tab from the page they look at.
+const _TAB_OPENING_TOOLS = new Set([
+  ...OBSERVED_TOOLS, "browser_click", "browser_type", "browser_press_key", "browser_hover", "browser_evaluate",
+  "navigate", "browser_navigate", "evaluate_script", "execute_code", "execute_async_script",
+  "canvas_interact", "webmcp_call_tool", "handle_dialog", "upload_file",
+  "wait_for_new_tab", "wait_for_popup",
+]);
+
+// What the page opens meanwhile is this call's doing (childOf in tab-isolation.js).
+async function _whileActing(tabId, work) {
+  const ended = _AutoDOMTabGroup()?.actsOn(tabId);
+  try {
+    return await work();
+  } finally {
+    ended?.();
+  }
+}
+
 async function _withHarStep(tool, params, ctx, pending) {
   const har = globalThis.AutoDOMHar;
   const tabId = ctx?.tabId;
@@ -8581,7 +8601,7 @@ async function _settleAndCollect(tab, cap, watch, created) {
   const opened = [];
   for (const id of created) {
     const t = await chrome.tabs.get(id).catch(() => null);
-    if (t && t.openerTabId === tab.id) opened.push({ tabId: t.id, url: t.pendingUrl || t.url || "", title: t.title || "" });
+    if (t && _AutoDOMTabGroup().openedFrom(t) === tab.id) opened.push({ tabId: t.id, url: t.pendingUrl || t.url || "", title: t.title || "" });
   }
   if (opened.length) changes.new_tabs = opened;
   const pending = watch.inflight();
@@ -11605,72 +11625,65 @@ async function toolSwitchTab(params, ctx) {
   };
 }
 
+// Waits for the answer that listen(found) hands to found(), for at most `timeout` ms; then
+// late() gives it. listen returns how to stop listening.
+function _waitForOpened(ctx, timeout, listen, late) {
+  return new Promise((resolve) => {
+    let over = false;
+    let stopListening = () => {};
+    const end = (answer) => {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      detachCancel();
+      stopListening();
+      resolve(answer);
+    };
+    const timer = setTimeout(async () => end(await late()), timeout);
+    const detachCancel = _onCallCancel(ctx, (reason) => end(_cancelledResult(reason)));
+    stopListening = listen(end);
+  });
+}
+
 // 18. Wait for a new tab to open (e.g. after clicking a link with target=_blank)
 async function toolWaitForNewTab(params, ctx) {
   const timeout = params?.timeout || 10000;
   const isoClient = _isolatedClientId(ctx);
-  const existingTabs = await chrome.tabs.query({});
-  const existingIds = new Set(existingTabs.map((t) => t.id));
+  const existingIds = new Set((await chrome.tabs.query({})).map((t) => t.id));
+  const describe = (tab, url) => ({
+    success: true,
+    newTab: {
+      id: tab.id,
+      title: tab.title,
+      url: tab.pendingUrl || (tab.url === "about:blank" && url) || tab.url || url,
+      status: tab.status,
+      windowId: tab.windowId,
+    },
+  });
 
-  return new Promise((resolve) => {
-    let resolved = false;
-    const timer = setTimeout(() => {
-      if (!resolved) {
-        resolved = true;
-        detachCancel();
-        chrome.tabs.onCreated.removeListener(listener);
-        resolve({
-          success: false,
-          error: `No new tab opened within ${timeout}ms`,
-        });
-      }
-    }, timeout);
-    const detachCancel = _onCallCancel(ctx, (reason) => {
-      if (resolved) return;
-      resolved = true;
-      clearTimeout(timer);
-      chrome.tabs.onCreated.removeListener(listener);
-      resolve(_cancelledResult(reason));
-    });
-
-    const listener = async (tab) => {
-      if (!existingIds.has(tab.id) && !resolved) {
-        // Isolation: only tabs opened by one of this client's tabs count.
-        // A tab the user opens meanwhile must not be picked up (and later
-        // closed) by the agent.
-        if (isoClient) {
-          const Tab = _AutoDOMTabGroup();
-          if (tab.openerTabId == null || !Tab.ownsTab(isoClient, tab.openerTabId)) {
-            return;
-          }
-        }
-        resolved = true;
-        clearTimeout(timer);
-        detachCancel();
-        chrome.tabs.onCreated.removeListener(listener);
-        if (isoClient) {
-          // Belongs to the session now; the caller re-targets to it. No
-          // activation, no window focus.
-          await _AutoDOMTabGroup().claimTab(isoClient, tab.id).catch(() => {});
-        } else if (params?.switchTo !== false) {
-          // Optionally switch to the new tab
+  const listen = (found) => {
+    // Isolation: only tabs that this client's pages open. They belong to the session by
+    // now (tab-isolation.js); the caller re-targets, and nothing is brought to the front.
+    if (isoClient) {
+      return _AutoDOMTabGroup().onChildTab(async (clientId, { tabId, url }) => {
+        const tab = clientId === isoClient && (await chrome.tabs.get(tabId).catch(() => null));
+        if (tab) found(describe(tab, url));
+      });
+    }
+    const onCreated = async (tab) => {
+      if (existingIds.has(tab.id)) return;
+      try {
+        if (params?.switchTo !== false) {
           await chrome.tabs.update(tab.id, { active: true });
           await chrome.windows.update(tab.windowId, { focused: true });
         }
-        resolve({
-          success: true,
-          newTab: {
-            id: tab.id,
-            title: tab.title,
-            url: tab.pendingUrl || tab.url,
-            status: tab.status,
-            windowId: tab.windowId,
-          },
-        });
-      }
+        found(describe(tab));
+      } catch (_) {} // it has closed again
     };
-    chrome.tabs.onCreated.addListener(listener);
-  });
+    chrome.tabs.onCreated.addListener(onCreated);
+    return () => chrome.tabs.onCreated.removeListener(onCreated);
+  };
+  return _waitForOpened(ctx, timeout, listen, () => ({ success: false, error: `No new tab opened within ${timeout}ms` }));
 }
 
 // 19. Close a tab

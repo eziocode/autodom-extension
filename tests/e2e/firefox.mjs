@@ -309,6 +309,10 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
           );
         }),
     }),
+    // A tab the user opens with the browser's own means, in front.
+    openTab: (url) =>
+      privileged(`const win = Services.wm.getMostRecentWindow("navigator:browser");
+        win.openTrustedLinkIn(${JSON.stringify(url)}, "tab", { inBackground: false, relatedToCurrent: true });`),
     // Runs an expression in a page of the extension, where browser.* works.
     async extension(js) {
       const url = `${EXTENSION_ORIGIN}/${EXTENSION_PAGE}`;

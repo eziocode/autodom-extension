@@ -804,7 +804,60 @@ function imageSize({ data }) {
     await eventually(() => titleNow(t), (title) => title === "Second", "the new tab is not the target");
   };
   tabs("wait_for_new_tab", "opened from AutoDOM's tab while it is in front", { setup: toFront, run: newTabFromUserClick, check: isTheSecondPage });
-  tabs("wait_for_new_tab", "opened from AutoDOM's tab in the background", { run: newTabFromUserClick, check: isTheSecondPage });
+  // What the browser says of a tab: { active, windowId, type of its window }.
+  const tabNow = (t, urlPart) =>
+    t.extension(`chrome.tabs.query({}).then(async (all) => {
+      const tab = all.find((x) => x.url.includes(${JSON.stringify(urlPart)}));
+      return tab && { active: tab.active, windowId: tab.windowId, type: (await chrome.windows.get(tab.windowId)).type };
+    })`);
+  tabs("wait_for_new_tab", "opened from AutoDOM's tab in the background", {
+    run: newTabFromUserClick,
+    check: async (r, page, t) => {
+      await isTheSecondPage(r, page, t);
+      equal((await tabNow(t, `/second?blank&${t.key}`)).active, false, "it took the place of the user's tab");
+    },
+  });
+  // Tabs of the user's: from their own page, with the browser's own means, and from
+  // AutoDOM's page while they look at it.
+  const theirs = async (t, urlPart) => {
+    await eventually(() => t.page(urlPart).exists(), Boolean, `no page ${urlPart}`);
+    t.undo(() => t.extension(`chrome.tabs.query({}).then((all) => chrome.tabs.remove(all.filter((x) => x.url.includes(${JSON.stringify(urlPart)})).map((x) => x.id)))`));
+  };
+  tabs("wait_for_new_tab", "tabs the user opens meanwhile are not taken for it", {
+    run: async (t) => {
+      await t.extension(`chrome.tabs.create({ url: ${JSON.stringify(t.url("/popups?user"))}, active: true }).then(() => 1)`);
+      await theirs(t, `/popups?user&${t.key}`);
+      await titled(t.page(`/popups?user&${t.key}`), "Popups");
+      const waiting = t.call("wait_for_new_tab", { timeout: 3000 });
+      await sleep(300);
+      await t.page(`/popups?user&${t.key}`).userClick("tab");
+      await theirs(t, `/second?opened&user&${t.key}`);
+      await t.driver.openTab(t.url("/second?typed"));
+      await theirs(t, `/second?typed&${t.key}`);
+      return waiting;
+    },
+    expectsError: true,
+    check: async (r, _, t) => {
+      equal(r.json.error, "No new tab opened within 3000ms");
+      await t.must("finish_session");
+      for (const page of [`/popups?user&${t.key}`, `/second?opened&user&${t.key}`, `/second?typed&${t.key}`]) equal(await t.page(page).exists(), true, `${page} was closed`);
+    },
+  });
+  tabs("finish_session", "leaves the tabs the user opened from AutoDOM's page, or beside it", {
+    setup: async (t, page) => {
+      await toFront(t);
+      await sleep(1200); // AutoDOM is done with that page
+      await page.userClick("blank");
+      await theirs(t, `/second?blank&${t.key}`);
+      await toFront(t);
+      await t.driver.openTab(t.url("/second?typed"));
+      await theirs(t, `/second?typed&${t.key}`);
+    },
+    check: async (_, __, t) => {
+      equal(await t.page(`/basic?${t.key}`).exists(), false);
+      for (const page of [`/second?blank&${t.key}`, `/second?typed&${t.key}`]) equal(await t.page(page).exists(), true, `${page} was closed`);
+    },
+  });
   // The popup blocker stops a page that opens a window without a user's click,
   // and AutoDOM's click is not one. The click must either open it or say so.
   const opensOrSaysBlocked = async (r, page, urlPart) => {
@@ -850,7 +903,7 @@ function imageSize({ data }) {
   tabs("finish_session", "closes AutoDOM's tabs and no other", {
     setup: (t) => t.must("open_new_tab", { url: second(t) }),
     check: async (_, __, t) => {
-      equal(await t.page(t.key).exists(), false);
+      await eventually(() => t.page(t.key).exists(), (there) => !there, "AutoDOM's tabs are still open");
       equal(await t.page("about:blank").exists(), true);
     },
   });

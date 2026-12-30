@@ -163,6 +163,8 @@ export async function launch({ extensionDir, headed = false, binary = process.en
         await evaluate(target.targetId, `document.getElementById(${JSON.stringify(id)}).click()`, 8000, true);
       },
     }),
+    // A tab the user opens with the browser's own means, in front.
+    openTab: async (url) => void (await pipe.send("Target.createTarget", { url })),
     // Runs an expression in a page of the extension, where chrome.* works.
     async extension(js) {
       const url = `chrome-extension://${extensionId}/${EXTENSION_PAGE}`;
