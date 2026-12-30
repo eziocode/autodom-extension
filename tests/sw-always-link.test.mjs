@@ -4,7 +4,7 @@
 // worker (tests/helpers/sw-harness.mjs) with scripted sockets and a fake clock.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loadSw, autoStub, event, plain } from "./helpers/sw-harness.mjs";
+import { autoStub, event, loadSw, panelSender, plain, provenServer } from "./helpers/sw-harness.mjs";
 
 const realSetTimeout = setTimeout;
 const tick = (ms = 2) => new Promise((r) => realSetTimeout(r, ms));
@@ -80,7 +80,8 @@ function linkEnv({ local = { autodomInstanceId: "inst-stored" }, holdInstanceId 
       sockets.push(this);
     }
     send(data) {
-      this.sent.push(JSON.parse(data));
+      const message = JSON.parse(data);
+      if (!provenServer.took(this, message)) this.sent.push(message);
     }
     close(code = 1000, reason = "") {
       if (this.readyState === 3) return;
@@ -90,6 +91,7 @@ function linkEnv({ local = { autodomInstanceId: "inst-stored" }, holdInstanceId 
     open() {
       this.readyState = 1;
       this.onopen?.();
+      provenServer.opened(this);
     }
     refuse() {
       this.onerror?.({ type: "error" });
@@ -118,7 +120,7 @@ function linkEnv({ local = { autodomInstanceId: "inst-stored" }, holdInstanceId 
       chrome.runtime.onInstalled = event();
       chrome.runtime.sendNativeMessage = (host, msg, cb) => {
         native.push(plain({ host, msg }));
-        realSetTimeout(() => cb({ ok: true }), 0);
+        realSetTimeout(() => cb(provenServer.helper(msg) ?? { ok: true }), 0);
       };
       chrome.tabs.sendMessage = (_id, m) => {
         tabMsgs.push(plain(m));
@@ -156,7 +158,7 @@ function linkEnv({ local = { autodomInstanceId: "inst-stored" }, holdInstanceId 
           resolve(plain(r));
         }
       };
-      for (const fn of sw.chrome.runtime.onMessage.listeners) fn(msg, { id: "test" }, respond);
+      for (const fn of sw.chrome.runtime.onMessage.listeners) fn(msg, panelSender(sw.chrome), respond);
     });
   const firstSocket = () => until(() => sockets[0], "the first WebSocket");
   // Open the worker's socket and wait for its first keepalive.
@@ -256,6 +258,7 @@ test("the first keepalive goes without the id after 2 s", async () => {
   const env = linkEnv({ holdInstanceId: true });
   const s = await env.firstSocket();
   s.open();
+  await until(() => env.sw.run("isConnected"), "the link"); // the wait starts there
   await env.clock.advance(1999);
   assert.equal(s.sent.length, 0);
   await env.clock.advance(1);

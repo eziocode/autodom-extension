@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey, sign, verify } from "node:crypto";
 import { access, cp, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve as resolvePath } from "node:path";
 import { inflateRawSync } from "node:zlib";
@@ -15,6 +15,86 @@ export function compareExtensionVersions(left, right) {
     if (difference !== 0) return Math.sign(difference);
   }
   return 0;
+}
+
+// ── Signed updates ────────────────────────────────────────────
+// The checksums in updates.json come from the same place as the download, so they only show that it
+// arrived whole. Who may change what installs run is decided by a signature: the maintainer signs
+// each release with a key that is not on GitHub (scripts/sign-release.mjs), and an install takes only
+// what a key in its own server/update-keys.json signed.
+//
+//   updates-signed.json  { payload: "<updates.json plus commit, as text>", signatures: [{ key, sig }] }
+//
+// Everything lives in this file because scripts/update-unpacked.mjs loads only this one.
+
+const SIGNED_AS = "autodom-update-v1\n"; // so a signature is good for nothing else
+const updateKeyId = (key) => createHash("sha256").update(Buffer.from(key, "base64")).digest("hex").slice(0, 16);
+
+/** `update`: updates.json's content plus `commit`. `privateKey`: an Ed25519 KeyObject. */
+export function signUpdate(update, privateKey) {
+  const payload = JSON.stringify(update);
+  const key = createPublicKey(privateKey).export({ type: "spki", format: "der" }).toString("base64");
+  return { payload, signatures: [{ key: updateKeyId(key), sig: sign(null, Buffer.from(SIGNED_AS + payload), privateKey).toString("base64") }] };
+}
+
+/** The signed update. Throws unless one of `keys` (base64 SPKI) signed exactly this text. */
+export function verifyUpdate(doc, keys) {
+  const payload = doc?.payload;
+  const signatures = Array.isArray(doc?.signatures) ? doc.signatures : [];
+  if (typeof payload === "string") {
+    const text = Buffer.from(SIGNED_AS + payload);
+    for (const key of keys) {
+      const sig = signatures.find((s) => s?.key === updateKeyId(key))?.sig;
+      if (typeof sig !== "string") continue;
+      try {
+        const publicKey = createPublicKey({ key: Buffer.from(key, "base64"), format: "der", type: "spki" });
+        if (publicKey.asymmetricKeyType === "ed25519" && verify(null, text, publicKey, Buffer.from(sig, "base64"))) return JSON.parse(payload);
+      } catch {}
+    }
+  }
+  throw new Error("This update is not signed with a key that this install knows. Nothing was changed.");
+}
+
+/** The keys an install accepts, from its server folder. A file that cannot be read is an error, not "no keys". */
+export async function readUpdateKeys(serverDir) {
+  const path = join(serverDir, "update-keys.json");
+  let text;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (err) {
+    if (err?.code === "ENOENT") return [];
+    throw err;
+  }
+  let keys = null;
+  try {
+    keys = JSON.parse(text).keys;
+  } catch {}
+  if (!Array.isArray(keys) || keys.some((k) => typeof k !== "string")) throw new Error(`${path} is damaged. Reinstall AutoDOM.`);
+  return keys;
+}
+
+/**
+ * The update to install: { metadata, waiting }. With keys, only a signed one; `waiting` is a newer version
+ * that is published and not signed yet. fetchJson(url) gives the parsed file, or null when there is none.
+ */
+export async function loadUpdate({ metadataUrl, keys, fetchJson }) {
+  if (!keys.length) {
+    const metadata = await fetchJson(metadataUrl);
+    if (!metadata) throw new Error("updates.json was not found");
+    return { metadata, waiting: null };
+  }
+  const [doc, published] = await Promise.all([
+    fetchJson(metadataUrl.replace(/updates\.json$/, "updates-signed.json")),
+    fetchJson(metadataUrl).catch(() => null),
+  ]);
+  const newest = /^\d+(\.\d+){2,3}$/.test(String(published?.version)) ? String(published.version) : null;
+  if (!doc) throw new Error(notSignedYet(newest));
+  const metadata = verifyUpdate(doc, keys);
+  return { metadata, waiting: newest && compareExtensionVersions(newest, metadata.version) > 0 ? newest : null };
+}
+
+export function notSignedYet(version) {
+  return `${version ? `v${version}` : "The update"} is published, but not signed yet. Try again later.`;
 }
 
 export function validateUpdateMetadata(metadata, expectedExtensionId) {
@@ -385,6 +465,7 @@ export async function gitUpdateToTag(
   installRoot,
   version,
   runGit = defaultRunGit,
+  { commit: signed = null } = {},
 ) {
   if (!/^\d+\.\d+\.\d+(\.\d+)?$/.test(String(version || ""))) {
     throw new Error(`Refusing to check out malformed version "${version}"`);
@@ -393,12 +474,15 @@ export async function gitUpdateToTag(
   await runGit(["fetch", "--tags", "--force", "origin"], installRoot);
   // Fail before touching the worktree if the release tag was never pushed.
   const commit = (await runGit(["rev-parse", `${tag}^{commit}`], installRoot)).trim();
+  if (signed && commit !== signed) {
+    throw new Error(`The commit that ${tag} points at is not the signed one. Nothing was changed.`);
+  }
   // Deliberately not --force: after the tracked-clean check above, the only
   // thing left that a checkout could clobber is an untracked file colliding
   // with a release path. Plain checkout makes Git refuse that instead of
   // silently overwriting it.
   await runGit(
-    ["-c", "advice.detachedHead=false", "checkout", tag],
+    ["-c", "advice.detachedHead=false", "checkout", signed || tag],
     installRoot,
   );
   return { tag, commit };

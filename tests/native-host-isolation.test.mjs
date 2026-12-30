@@ -27,7 +27,7 @@ function places() {
   return { outside, inside, serverDir, before: tree(outside) };
 }
 const tree = (dir) => readdirSync(dir, { recursive: true }).sort();
-const REFUSED = /outside the test's own folder/;
+const REFUSED = /outside the test folder/;
 
 test("under test, a registration in a home outside the test's folder is refused before anything is written", opts, () => {
   const { outside, inside, serverDir, before } = places();

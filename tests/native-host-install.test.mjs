@@ -372,3 +372,83 @@ test("Windows registers Firefox under HKCU\\Software\\Mozilla, with a manifest o
   assert.ok(calls.some((a) => a[0] === "delete" && a[1] === key));
   assert.equal(existsSync(join(home, "AutoDOM", "native-host")), false);
 });
+
+// ─── Kept from one registration to the next ──────────────────
+// `autodom setup`, each npm install and a repair all register anew.
+
+const FORK_ID = "abcdefghijklmnopabcdefghijklmnop";
+const idsIn = (path) => JSON.parse(readFileSync(path, "utf8")).allowed_origins.map((o) => o.slice("chrome-extension://".length, -1));
+const manifestAt = (dir) => join(dir, "NativeMessagingHosts", `${HOST_NAME}.json`);
+
+test("an extension ID given once is still there after the next registration", opts, (t) => {
+  const { root, env } = sandbox(t, { browsers: ["Chrome", "Edge"] });
+  const serverDir = makeServerDir(root, "server");
+  installNativeHost({ serverDir, env, extensionIds: [FORK_ID] });
+  // Another server folder, as after a move; the helper's own folder is the same.
+  const again = installNativeHost({ serverDir: makeServerDir(root, "app", "server"), env });
+  assert.deepEqual(again.extensionIds, [DEFAULT_ID, FORK_ID]);
+  for (const browser of ["Chrome", "Edge"]) assert.deepEqual(idsIn(manifestAt(join(root, browser))), [DEFAULT_ID, FORK_ID], browser);
+  uninstallNativeHost({ env });
+  assert.deepEqual(installNativeHost({ serverDir, env }).extensionIds, [DEFAULT_ID], "gone with an uninstall");
+});
+
+test("only valid IDs are kept, and only from a registration of our own", opts, (t) => {
+  const { root, env } = sandbox(t, { browsers: ["Chrome"] });
+  const serverDir = makeServerDir(root, "server");
+  installNativeHost({ serverDir, env });
+  const path = manifestAt(join(root, "Chrome"));
+  const written = JSON.parse(readFileSync(path, "utf8"));
+  const put = (over) => writeFileSync(path, typeof over === "string" ? over : JSON.stringify({ ...written, ...over }));
+  const origins = [`chrome-extension://${FORK_ID}/`, "chrome-extension://*/", "https://evil.test/", `chrome-extension://${"z".repeat(32)}/`, 7];
+  put({ allowed_origins: origins });
+  assert.deepEqual(installNativeHost({ serverDir, env }).extensionIds, [DEFAULT_ID, FORK_ID]);
+  for (const over of [{ path: "/elsewhere/native-host.sh", allowed_origins: origins }, { name: "com.other", allowed_origins: origins }, { allowed_origins: "x" }, "not JSON"]) {
+    put(over);
+    assert.deepEqual(installNativeHost({ serverDir, env }).extensionIds, [DEFAULT_ID], JSON.stringify(over).slice(0, 80));
+  }
+});
+
+test("a browser folder given once is registered then and later, and cleaned up", opts, (t) => {
+  const { root, env } = sandbox(t, { browsers: ["Chrome"] });
+  const serverDir = makeServerDir(root, "server");
+  const own = join(root, "my browser");
+  mkdirSync(own);
+  const first = installNativeHost({ serverDir, env, browserDirs: [own], extensionIds: [FORK_ID] });
+  assert.deepEqual(first.registered, [manifestAt(join(root, "Chrome")), manifestAt(own)]);
+  rmSync(manifestAt(own));
+  assert.ok(installNativeHost({ serverDir, env }).registered.includes(manifestAt(own)), "without naming it again");
+  assert.deepEqual(idsIn(manifestAt(own)), [DEFAULT_ID, FORK_ID]);
+  assert.equal(installNativeHost({ serverDir, env, browserDirs: [own] }).registered.length, 2, "once, also when named twice");
+  assert.ok(uninstallNativeHost({ env }).removed.includes(manifestAt(own)));
+  assert.deepEqual(installNativeHost({ serverDir, env }).registered, [manifestAt(join(root, "Chrome"))], "forgotten with an uninstall");
+});
+
+test("a browser folder has to be there when it is named, and may be gone later", opts, (t) => {
+  const { root, env } = sandbox(t);
+  const serverDir = makeServerDir(root, "server");
+  const file = join(root, "file");
+  writeFileSync(file, "");
+  for (const dir of [join(root, "nowhere"), file, "", "relative/dir"]) {
+    assert.throws(() => installNativeHost({ serverDir, env, browserDirs: [dir] }), /browser folder/, dir);
+    assert.equal(existsSync(join(root, "host")), false, "nothing was written");
+  }
+  const own = join(root, "own");
+  mkdirSync(own);
+  installNativeHost({ serverDir, env, browserDirs: [own] });
+  rmSync(own, { recursive: true });
+  assert.deepEqual(installNativeHost({ serverDir, env }).registered, []);
+  assert.equal(existsSync(own), false, "and is not made again");
+});
+
+test("the test guard holds for a named browser folder too", opts, (t) => {
+  const { root, env } = sandbox(t);
+  const outside = "/usr/share";
+  assert.throws(() => installNativeHost({ serverDir: makeServerDir(root, "server"), env, browserDirs: [outside] }), /outside the test folder/);
+});
+
+test("Windows finds the helper by the registry: a browser folder is refused with that reason", (t) => {
+  const { root } = sandbox(t);
+  const reg = () => {};
+  const env = { ...process.env, AUTODOM_NATIVE_HOST_HOME: join(root, "host") };
+  assert.throws(() => installNativeHost({ serverDir: makeServerDir(root, "server"), env, platform: "win32", reg, browserDirs: [root] }), /registry/);
+});

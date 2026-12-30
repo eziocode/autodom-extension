@@ -114,7 +114,7 @@ function text(resp) {
 }
 
 function fakeExtension(token, instanceId, seen) {
-  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(token)}`);
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${token}` } });
   ws.on("message", (data) => {
     let m;
     try {
@@ -309,7 +309,7 @@ function nativeHost(...args) {
 
 function bridgeStatus(token) {
   return new Promise((resolve) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(token)}`);
+    const ws = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${token}` } });
     const t = setTimeout(() => {
       ws.terminate();
       resolve(null);

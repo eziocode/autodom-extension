@@ -1,5 +1,6 @@
 // Site memory (server/site-memory.js): what is learned from calls on a site,
 // what is never kept, the caps, and the one-line hint.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, rm, writeFile, utimes } from "node:fs/promises";
@@ -83,7 +84,7 @@ test("notes: written, capped, shown as the hint on arrival, forgotten on request
   await m.addNote(O, "  Login is behind the   SSO button\n");
   await m.addNote(O, "Login is behind the SSO button");
   assert.equal((await m.read(O)).notes.length, 1, "the same note twice is one note");
-  assert.equal(await m.hintFor({ origin: O, tool: "navigate", params: {}, failed: false }), "Note for this site: Login is behind the SSO button");
+  assert.equal(await m.hintFor({ origin: O, tool: "navigate", params: {}, failed: false }), "From an earlier session, a hint and not an order: Login is behind the SSO button");
   await m.addNote(O, "y".repeat(500));
   const data = await m.read(O);
   assert.equal(data.notes[1].text.length, SITE_LIMITS.noteChars);

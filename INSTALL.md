@@ -7,6 +7,7 @@
 | **Node.js** | v20.19+, v22.12+, or v23+ | `node -v` |
 | **npm** | (bundled with Node.js) | `npm -v` |
 | **Chromium-based browser** | Chrome/Edge for managed installs; Brave best-effort; other MV3 browsers use unpacked/manual installation | Browser-specific policy support varies |
+| **Firefox** (instead of a Chromium browser) | 153 | See [Firefox](#firefox) |
 | **IDE with MCP support** | See supported IDEs below | — |
 
 ### Supported IDEs
@@ -58,7 +59,15 @@ same work (it copies AutoDOM to `~/AutoDOM` and registers the native helper). Yo
    and prints `Linked: <browser>`. If it times out it prints what to check; run
    `autodom setup` again at any time (for example for a second browser). Flags:
    `--port <n>`, `--browser <id|none>` (pick the browser to open, or `none` to open no page),
-   `--no-wait`.
+   `--no-wait`, and two that stay in force for later runs and updates:
+   - `--browser-dir <folder>`: a Chromium browser or profile folder that setup does not know (for example
+     one started with `--user-data-dir`, or Ulaa on Linux). `chrome://version` shows it as "Profile
+     Path"; leave out the last name (`Default`). macOS and Linux only.
+   - `--extension-id <id>`: a build of AutoDOM with an ID of its own. The server needs that ID too, see
+     [SECURITY.md](SECURITY.md).
+
+   To forget both, run `node scripts/native-host-install.mjs --uninstall` from a clone or a share bundle, then
+   setup again.
 3. **Point your AI tool at AutoDOM.** The MCP server is the command `autodom` with no
    arguments. Put this in your IDE's MCP config (locations in the table above):
 
@@ -146,7 +155,7 @@ the launcher and installed app versions.
 ## From a clone (development, fleets)
 
 Run AutoDOM from a git checkout or a share bundle instead: Quick Setup and Manual Setup
-below, up to [Status words](#status-words), are that path.
+below, up to [Firefox](#firefox), are that path.
 
 ### Quick Setup
 
@@ -176,7 +185,9 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1
 .\setup.ps1 -Name autodom-edge -Port 9877
 ```
 
-> **Windows alternative:** if you have **Git Bash** or **WSL**, you can run the same `./setup.sh` script — it works identically there.
+> **Windows alternative:** in **Git Bash** you can run the same `./setup.sh` script. **WSL** counts as another system: a server
+> in WSL links only with a browser that also runs inside WSL, because the helper of a browser on Windows cannot
+> read that server's token. The same holds for a container.
 
 Both scripts will:
 
@@ -363,6 +374,55 @@ copy `skills/autodom/` into the agent's skills folder (Claude Code:
 4. If it shows **Set up AutoDOM** or **Problem**, read the line under the word (see [Status words](#status-words))
 5. In your IDE, AutoDOM should appear as an available MCP server with its browser tools
 
+## Firefox
+
+Needs Firefox 153 or newer. Start Firefox at least once before `autodom setup`, so that setup
+finds its folder and can register the native helper there.
+
+### Install the signed add-on
+
+1. Run `autodom setup` and choose Firefox (or `autodom setup --browser firefox`). It prints the
+   link of the add-on:
+   <https://eziocode.github.io/autodom-extension/autodom-firefox.xpi>
+2. Open the link in Firefox and confirm the install. The popup should say **Ready** (see
+   [Status words](#status-words)).
+
+Release versions of Firefox install only add-ons signed by Mozilla, so the link works from the first
+AutoDOM version whose add-on was signed. Until then it answers "page not found". When you choose
+Firefox, setup looks whether the link works, and says so when nothing is published yet. The
+temporary install below is then the only way.
+
+Firefox updates the installed add-on by itself ([UPDATES.md](UPDATES.md#firefox)).
+
+### Temporary install (development)
+
+From a clone:
+
+```bash
+node scripts/dev-firefox.mjs
+```
+
+This builds the add-on and starts Firefox with it, in a new profile that is removed when Firefox
+closes. `FIREFOX_BIN` names another Firefox. Both scripts in this section need `bash`, `rsync` and
+`zip`.
+
+To load it into your own profile instead, run `node scripts/build-extensions.mjs`, open
+`about:debugging#/runtime/this-firefox`, press **Load Temporary Add-on…** and pick
+`dist/firefox/manifest.json`.
+
+**A temporary add-on is gone after a restart of Firefox.** Load it again each time. Firefox does
+not update it.
+
+### Limits in Firefox
+
+- **`upload_file` takes at most 20 MB per call**, all files together. Firefox does not let an
+  add-on open a file by its path, so the bridge reads the files and sends their contents. A larger
+  upload fails with an error that names the limit. Chromium browsers have no such limit.
+- Some tools and options do not exist in Firefox. They return
+  `<tool or option> is not possible in Firefox: <reason>`.
+
+---
+
 ## Status words
 
 | Word | Dot | Meaning |
@@ -546,7 +606,7 @@ If AutoDOM causes noticeable CPU usage even without zombie processes, tune these
 | `AUTODOM_BOOTSTRAP_WAIT` | `12000` | How long a tool call waits for the primary/proxy election to settle (ms). |
 | `AUTODOM_INACTIVITY_TIMEOUT` | `600000` | Session idle timeout (ms). `300000` = 5 min, `0` = never. |
 | `AUTODOM_TOOL_TIMEOUT` | `30000` | Max time per tool call (ms). |
-| `AUTODOM_WIRE_LOG` | `0` | Set to `1` only for debugging — writes every message to disk. |
+| `AUTODOM_WIRE_LOG` | `0` | Set to `1` only for debugging: writes every message, typed text included, to `~/.autodom/logs/wire.log`. |
 | `AUTODOM_DEBUG` | `0` | Set to `1` for verbose stderr diagnostics. |
 
 Also check browser tabs — the extension's content scripts (chat panel, session border) are injected into **every open tab**. Close tabs you're not actively automating.
@@ -602,7 +662,7 @@ pkill -f "autodom.*index.js"
 ## Uninstalling
 
 1. Remove the MCP server entry from your IDE config
-2. Remove the extension from `chrome://extensions`
+2. Remove the extension from `chrome://extensions` (Firefox: `about:addons`)
 3. Delete the `autodom-extension/` folder (from a clone). For the npm install, first stop the
    bridge (`node ~/AutoDOM/server/index.js --stop`; PowerShell `node $HOME\AutoDOM\server\index.js --stop`,
    cmd `node %USERPROFILE%\AutoDOM\server\index.js --stop`), then run `npm uninstall -g @aswincodes/autodom`

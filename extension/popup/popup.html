@@ -119,7 +119,8 @@
                             hidden
                         >
                             Fix can only reconnect until the bridge helper is
-                            installed. Run once, then restart the browser:
+                            installed.
+                            <span id="bridgeHelperText">Run once, then restart the browser:</span>
                             <code id="bridgeHelperCommand"></code>
                             <button
                                 type="button"
@@ -144,11 +145,11 @@
                                 <input type="checkbox" id="autoUpdateToggle" />
                                 <span>Auto-apply updates</span>
                             </label>
-                            <label class="checkbox-row" for="periodicUpdateCheckToggle">
+                            <label class="checkbox-row" id="periodicUpdateCheckRow" for="periodicUpdateCheckToggle">
                                 <input type="checkbox" id="periodicUpdateCheckToggle" />
                                 <span>Periodic update checks</span>
                             </label>
-                            <p class="field-hint">
+                            <p class="field-hint" id="updateHint">
                                 AutoDOM checks every 5 hours; opening the side panel
                                 also checks when the last check is stale. Keep this
                                 off to review and click Update manually.
@@ -892,7 +893,7 @@
                             <label class="chat-toggle-row" for="featOverlayAutomationRunning">
                                 <span class="chat-toggle-info">
                                     <span class="chat-toggle-title">Automation running</span>
-                                    <span class="chat-toggle-desc">Page overlay, floating Stop and the &ldquo;Automation running&rdquo; pill during chat runs.</span>
+                                    <span class="chat-toggle-desc">A thin frame and the &ldquo;Automation running&rdquo; pill with Stop on the page during chat runs.</span>
                                 </span>
                                 <input type="checkbox" id="featOverlayAutomationRunning" class="chat-toggle-input" />
                                 <span class="chat-toggle-switch" aria-hidden="true"><span class="chat-toggle-knob"></span></span>

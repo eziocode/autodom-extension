@@ -64,7 +64,7 @@ test("extensions page", () => {
 test("detectBrowsers returns only what exists, in table order", () => {
   assert.deepEqual(
     BROWSERS.map((b) => b.id),
-    ["chrome", "edge", "brave", "ulaa", "vivaldi", "chromium", "arc"],
+    ["chrome", "edge", "brave", "ulaa", "vivaldi", "chromium", "arc", "firefox"],
   );
   const apps = new Set(["/Applications/Ulaa.app", "/Applications/Google Chrome.app"]);
   assert.deepEqual(detectBrowsers({ platform: "darwin", exists: (p) => apps.has(p), has: () => false }), [
@@ -78,6 +78,19 @@ test("detectBrowsers returns only what exists, in table order", () => {
     ["brave", "vivaldi"],
   );
   assert.deepEqual(detectBrowsers({ platform: "aix", exists: () => true, has: () => true }), []);
+});
+
+test("Firefox is found, and chrome://extensions is never opened in it", () => {
+  const firefox = [{ id: "firefox", name: "Firefox" }];
+  const none = () => false;
+  assert.deepEqual(detectBrowsers({ platform: "darwin", exists: (p) => p === "/Applications/Firefox.app", has: none }), firefox);
+  assert.deepEqual(detectBrowsers({ platform: "linux", exists: none, has: (b) => b === "firefox" }), firefox);
+  const env = { ProgramFiles: "C:\\Program Files" };
+  const exists = (p) => p === "C:\\Program Files\\Mozilla Firefox\\firefox.exe";
+  assert.deepEqual(detectBrowsers({ platform: "win32", exists, has: none, env }), firefox);
+  for (const platform of ["darwin", "linux", "win32"]) {
+    assert.equal(extensionsPageCommand(platform, browser("firefox"), () => true, { env, exists }), null);
+  }
 });
 
 test("Windows finds browsers in their usual install folders", () => {

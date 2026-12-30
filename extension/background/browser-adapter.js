@@ -16,12 +16,15 @@
  *     can: { trustedInput, axTree, cspEval, tabSound,
  *            localFiles               open a file by its path; if not, the bridge sends contents
  *            showToCapture,           bring a hidden tab forward for a moment to photograph it
- *            resizeWindow,            without tab isolation: set the page's size by resizing the
- *                                     window it is in
+ *            sizeInCssPx,             a page's size is asked for in CSS px, not in those of the screen
+ *            sizeOutlivesDebugger,    and stays when the protocol lets go of the tab
  *            watchQuietly }           learn of dialogs without a debugging bar, so in every tab
  *                                     AutoDOM acts on, whatever dialogWatch says
  *     keepAwake(on)                   keep the background page from being suspended
  *     panel.toggle(windowId) -> Promise<boolean>   false: no panel of its own
+ *     panel.open(windowId) -> Promise              needs the user's click or key press
+ *     panel.openPrompt(windowId) -> Promise        the same, with the cursor in the prompt
+ *     panel.isOpen() -> boolean                    is one open in any window?
  *     linkChanged(on)                 the link to the bridge began or ended
  *     takeoverChanged(tabId, on)      the user took a tab over, or gave it back
  *     isDialogOpen(tabId) -> Promise<boolean>   whether the dialog last reported for the
@@ -33,7 +36,9 @@
  *     leavePage(what, tabId, leave) -> Promise   runs leave(), which navigates or closes the
  *                                     tab. { error } when the page asks the user first and
  *                                     this browser lets nobody else answer
- *     emulating(getTab, clientId, work) -> Promise   runs a tool that emulates something in the
+ *     giveBack(tabId) -> Promise<string | undefined>   ends all emulation in a tab that is the
+ *                                     user's again; what could not be put back
+ *     emulating(getTab, clientId, work, size) -> Promise   runs a tool that emulates something in the
  *                                     tab. Firefox undoes all of it when a part fails, and
  *                                     notes who asked, to end it with that session
  *     noteOnReply(tabId) -> string | undefined   what the next reply about the tab must say
@@ -41,9 +46,12 @@
  *                                     last, and what they do not reach
  *     isViewportWindow(windowId)      AutoDOM made this window to give one tab its size, so it
  *                                     may close with that tab
- *     needsLinkProof: boolean         the bridge challenges this browser; the helper answers
  *     setupHint: string | null        what to do when the helper is missing
+ *     restartAfterSetup: boolean      the browser sees a newly installed helper only after a restart
  *     setupTakesId: boolean           setup can add this extension's ID to the helper's callers
+ *     updateNote(installType) -> string   only where the browser alone updates AutoDOM and
+ *                                     cannot be asked to look: what to tell the user.
+ *                                     Chromium has none
  *     notPossible(what, reason) -> { error }
  *   }
  */
@@ -69,6 +77,7 @@
   // the panel is open; on a second shortcut press we ask the panel to
   // `window.close()` itself over that port.
   const sidePanelPorts = new Map(); // windowId -> Port
+  const focusPrompt = new Set(); // windows whose panel should focus the prompt once it is there
 
   async function togglePanel(windowId) {
     if (typeof chrome.sidePanel?.open !== "function") return false;
@@ -86,6 +95,18 @@
     return true;
   }
 
+  const openPanel = async (windowId) => {
+    if (typeof chrome.sidePanel?.open === "function") await chrome.sidePanel.open({ windowId });
+  };
+
+  // One that is open only gets the cursor. `open` opens this browser's panel.
+  async function openPrompt(windowId, open = openPanel) {
+    const port = sidePanelPorts.get(windowId);
+    if (port) return port.postMessage({ type: "AUTODOM_SIDEPANEL_FOCUS" });
+    focusPrompt.add(windowId);
+    await open(windowId);
+  }
+
   // Listens in every browser: a panel page nobody answers reconnects for ever.
   chrome.runtime?.onConnect?.addListener((port) => {
     if (port.name !== "autodom-sidepanel") return;
@@ -99,6 +120,7 @@
         sidePanelPorts.delete(key);
         key = msg.windowId;
         sidePanelPorts.set(key, port);
+        if (focusPrompt.delete(key)) port.postMessage({ type: "AUTODOM_SIDEPANEL_FOCUS" });
       }
     });
     port.onDisconnect.addListener(() => {
@@ -113,9 +135,9 @@
     get cdp() {
       return chrome.debugger;
     },
-    can: { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true, watchQuietly: false, resizeWindow: true },
+    can: { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true, watchQuietly: false, sizeInCssPx: false, sizeOutlivesDebugger: false },
     keepAwake() {}, // the socket and the offscreen page do it
-    panel: { toggle: togglePanel },
+    panel: { toggle: togglePanel, open: openPanel, openPrompt, isOpen: () => sidePanelPorts.size > 0 },
     linkChanged() {},
     takeoverChanged() {},
     isDialogOpen: async () => true,
@@ -124,12 +146,14 @@
     dialogToAnswer() {},
     leavePage: (_what, _tabId, leave) => leave(),
     noteOnReply() {},
+    giveBack: async () => {}, // it ended with the debugger
     emulating: (_getTab, _clientId, work) => work(),
     emulationNote: ({ geolocation }) => (geolocation ? undefined : "Applied until emulate {reset:true}, the tab closes, or the debugger is detached."),
     isViewportWindow: () => false,
-    needsLinkProof: false,
     setupHint: null,
+    restartAfterSetup: true,
     setupTakesId: true,
+    updateNote: null,
     notPossible: (what, reason) => ({ error: `${what} is not possible in ${name()}: ${reason}` }),
   };
 })();

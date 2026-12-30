@@ -23,6 +23,7 @@ export function resolveCommand(argv) {
   const args = Array.isArray(argv) ? argv : [];
   const first = args[0];
   if (first === "setup") return { kind: "setup", args: args.slice(1) };
+  if (first === "revoke") return { kind: "setup", args: ["--revoke", ...args.slice(1)] };
   if (first === "--postinstall") return { kind: "postinstall", args: args.slice(1) };
   if (first === "--version" || first === "-v") return { kind: "version", args: args.slice(1) };
   if (first === "--help" || first === "-h") return { kind: "help", args: args.slice(1) };

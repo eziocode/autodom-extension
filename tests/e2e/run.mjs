@@ -30,6 +30,7 @@ import { removeDir, tempDir, track } from "./processes.mjs";
 import { compareRuns, isUnstable, keyOf, runWithSecondTry } from "./results.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const SERVER_DIR = join(ROOT, "server");
 const DRIVERS = { chrome, firefox };
 
 const { values: options } = parseArgs({
@@ -65,7 +66,7 @@ async function openSession(browser, extensionSource, { unlinked = false } = {}) 
   const session = { browser, dir, home, port, idleMs: Number(options.idle) * 1000, state: {} };
 
   const startServer = async () => {
-    session.mcp = new McpClient({ port, home, log, onSpawn: track });
+    session.mcp = new McpClient({ port, home, log, onSpawn: track, env: { AUTODOM_FILE_DIRS: dir } }) /* the cases keep their files there */;
     await session.mcp.init();
   };
   session.startServer = startServer;
@@ -94,7 +95,9 @@ async function openSession(browser, extensionSource, { unlinked = false } = {}) 
   try {
     session.site = await startFixtureServer();
     await startServer();
-    session.driver = await DRIVERS[browser].launch({ extensionDir, addonId: settings?.gecko?.id, home, helper: !unlinked, headed: options.headed });
+    // No browser links without the native helper. Firefox finds it in `home`, Chrome in its profile.
+    const helper = !unlinked && (browser === "chrome" ? { serverDir: SERVER_DIR, home, tmp: join(home, "tmp") } : true);
+    session.driver = await DRIVERS[browser].launch({ extensionDir, addonId: settings?.gecko?.id, home, helper, headed: options.headed });
     if (!unlinked) await session.mcp.waitForExtension();
   } catch (error) {
     const tail = session.serverLog(6);

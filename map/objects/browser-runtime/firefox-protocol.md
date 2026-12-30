@@ -52,7 +52,7 @@ answering those commands leaves the tools the same in both browsers.
     answering it is the "not possible" error.
   - An answer goes to the dialog the agent was told about, by its ID (`dialogId` in the opening event;
     the worker says when a reply with it has left). When that one is gone, `handle_dialog`
-    is an error that names the next one, and nothing is answered. This holds until the tab closes. Only
+    is an error that names the next one, with the texts of the worker, and nothing is answered. This holds until the tab closes. Only
     in a tab where no dialog was named or answered yet is one answered without having been named.
   - With `dialogWatch: off` nothing is registered; a tab AutoDOM works in gets the scripts at each
     navigation instead, so that its native dialogs are still reported.
@@ -88,9 +88,11 @@ answering those commands leaves the tools the same in both browsers.
     header, so after a reset the open page is told the browser's own.
   - Size: the tab moves to a popup window, which is resized until the page has exactly that size, and
     back to its window and group on reset. The user's window keeps its size and gets the focus back. A
-    popup of the site that AutoDOM owns is resized itself; a popup of the user's is refused.
+    popup of the site that AutoDOM owns is resized itself; a popup of the user's is refused, and so is a tab
+    the user may have opened (`staysPut`), which AutoDOM never moves. Asked for by
+    `extension/background/tab-size.js` in both browsers; an error with `stuck` keeps the size on its record.
   - It ends on reset, when the tab closes or when the session ends, not on a detach. An adopted tab is
-    given back through `onTabReleased`; without tab isolation the last client that asked ends it
+    given back through `onGiveBack`; without tab isolation the last client that asked ends it
     (`onRelease`, or 30 s without the server). Every page call has a limit of 2 s, tabs do not wait for
     each other, and `finish_session` says what could not be put back.
   - What a chat or the panel set (`kept`, by name) stays when the clients' sessions end. Reset, closing

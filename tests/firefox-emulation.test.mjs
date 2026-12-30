@@ -705,7 +705,7 @@ test("the way back is kept while Firefox suspends the background page", async ()
   // The next start of the background page, with the tab still in that window.
   const again = await firefox({
     more: [{ id: 2 }],
-    session: { __autodom_firefox_emulation: [[1, { userAgent: "Fake/1", viewport: { windowId: 9, width: 400, height: 500, home: { windowId: 1, index: 0, pinned: false, groupId: -1 } } }], [77, {}]] },
+    session: { __autodom_firefox_emulation: [[1, { userAgent: "Fake/1", viewport: { windowId: 9, width: 400, height: 500, home: { windowId: 1, index: 0, pinned: false, groupId: -1 } } }], [77, {}]], "autodom.tabSize": [[1, { clientId: "codex", metrics: { width: 400, height: 500 } }]] },
     prepare: ({ windows, tabs }) => {
       windows.set(9, { id: 9, type: "popup", width: 400, height: 501, state: "normal" });
       Object.assign(tabs.get(1), { windowId: 9, index: 0 });
@@ -1098,6 +1098,31 @@ test("a chat has no session, so the note does not speak of one", async () => {
 
 // ─── A size that fails twice ─────────────────────────────────
 
+test("a tab the user may have opened is not moved for a size: an error, and it stays where it is", async () => {
+  const fx = await firefox({ more: [{ id: 2 }] });
+  await fx.sw.run("AutoDOMTabGroup.releaseAdopted('codex', 1).then(() => AutoDOMTabGroup.claimTab('codex', 1, { asIs: true }))");
+  for (const [tool, params] of [["set_viewport", { width: 400, height: 500 }], ["emulate", { userAgent: "Fake/1", viewport: { width: 400, height: 500 } }]]) {
+    assert.match((await fx.call(tool, params)).error, /the user may have opened this tab, so AutoDOM does not move it/, tool);
+    assert.deepEqual([fx.tabs.get(1).windowId, fx.windows.size, fx.page().run("navigator.userAgent")], [1, 1, "OWN"]);
+  }
+  assert.equal((await fx.call("emulate", { userAgent: "Fake/1" })).success, true, "what moves nothing works");
+  const end = await fx.call("finish_session", {});
+  assert.deepEqual([end.leftOpen, fx.tabs.has(1), fx.page().run("navigator.userAgent")], [[1], true, "OWN"]);
+});
+
+test("after an undone size, nothing brings that size back later", async () => {
+  const fx = await withGroup();
+  await fx.call("set_viewport", { width: 400, height: 500 });
+  const { executeScript } = fx.sw.chrome.scripting;
+  fx.sw.chrome.scripting.executeScript = (spec) => (spec.func?.name === "_emulateInPage" ? Promise.reject(new Error("no access")) : executeScript(spec));
+  assert.match((await fx.call("emulate", { viewport: { width: 600, height: 500 }, network: "offline" })).error, /cannot be reached/);
+  assert.deepEqual(size(fx), [400, 500]);
+  fx.sw.chrome.scripting.executeScript = executeScript;
+  assert.deepEqual(fx.sw.run("_tabSize.sizeOf(1).metrics.width"), 400, "as tab-size.js would set it again after a picture of the whole page");
+  assert.deepEqual(await fx.call("emulate", { reset: true }), { success: true, reset: true });
+  assert.equal(fx.tabs.get(1).windowId, 1);
+});
+
 test("set_viewport: a tab that cannot come back is named, also by the next call, and reset tries again", async () => {
   for (const tool of ["set_viewport", "browser_resize"]) {
     const fx = await withGroup({ biggest: 900 });
@@ -1352,7 +1377,8 @@ test("in a container tab the cookie tools use that container, and leave the othe
   assert.equal((await fx.call("get_cookies", {})).count, 0);
   for (const name of ["a", "b", "c"]) assert.equal((await fx.call("set_cookie", { name, value: "1" })).success, true);
   assert.deepEqual(mine(), ["a", "b", "c"]);
-  assert.deepEqual((await fx.call("get_cookies", {})).cookies.map((c) => [c.name, c.value]), [["a", "1"], ["b", "1"], ["c", "1"]]);
+  assert.deepEqual((await fx.call("get_cookies", {})).cookies.map((c) => c.name), ["a", "b", "c"]);
+  assert.deepEqual(cookies.all.filter((c) => c.storeId === "firefox-container-1").map((c) => c.value), ["1", "1", "1"]);
   await fx.call("delete_cookie", { name: "a" });
   assert.deepEqual(mine(), ["b", "c"]);
   assert.equal((await fx.call("clear_cookies", {})).cleared, 2);

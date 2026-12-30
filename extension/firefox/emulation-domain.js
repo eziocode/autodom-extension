@@ -11,7 +11,7 @@
  * All of it lasts until it is reset, the tab closes or the session ends; a detach does
  * not end it.
  *
- *   AutoDOMFirefoxEmulation = { emulating, isViewportWindow, leavePage, linkChanged, noteOnReply,
+ *   AutoDOMFirefoxEmulation = { emulating, giveBack, isViewportWindow, leavePage, linkChanged, noteOnReply,
  *                               hasSession }
  *   (see background/browser-adapter.js)
  */
@@ -80,7 +80,6 @@
   let readyPromise = null;
   const ready = () => (readyPromise ??= start());
   async function start() {
-    AutoDOMTabGroup.onTabReleased(giveBack);
     AutoDOMTabGroup.onRelease(sessionEnded);
     const saved = (await chrome.storage.session.get(STORAGE_KEY).catch(() => null))?.[STORAGE_KEY] ?? [];
     for (const [tabId, state] of saved) {
@@ -391,12 +390,13 @@
   // Runs a tool that emulates something: all of it or, after an error, nothing. `clientId`
   // asked for it.
   const leftovers = new Map(); // tabId -> what its running reset could not end
-  async function emulating(getTab, clientId, work) {
+  async function emulating(getTab, clientId, work, size) {
     const tab = await getTab().catch(() => null);
     if (!tab) return work(); // it says so
     const { id: tabId } = tab;
     await ready();
     const before = tabs.get(tabId) ?? {};
+    const sizeBefore = size?.sizeOf(tabId);
     const left = [];
     leftovers.set(tabId, left);
     try {
@@ -406,6 +406,8 @@
     } catch (err) {
       if (err.left && onlyEnds(before, tabs.get(tabId) ?? {})) throw err;
       const problems = await rollBack(tabId, before);
+      // tab-size.js has asked for the size, and must know which one is there now.
+      if (sizeOf(tabs.get(tabId) ?? {}) === sizeOf(before)) size?.remember(tabId, sizeBefore);
       throw problems.length ? new Error(`${err.message}. Not undone: ${problems.join("; ")}`) : err;
     } finally {
       leftovers.delete(tabId);
@@ -557,6 +559,7 @@
   // Into a popup window of its own. Returns the new state.viewport.
   async function moveOut(tab, width, height) {
     const windowId = tab.windowId;
+    if (AutoDOMTabGroup.staysPut(tab.id)) throw new Error("the user may have opened this tab, so AutoDOM does not move it, and Firefox can give a page its size only in a window of its own");
     const win = await chrome.windows.get(windowId);
     if (win.type === "popup") {
       if (!AutoDOMTabGroup.isOwnedByAnyClient(tab.id)) throw new Error("the tab is a popup window of the user's, and AutoDOM does not resize the user's windows");
@@ -626,6 +629,9 @@
     if ((await chrome.tabs.query({ windowId })).length > 1) await chrome.tabs.remove(blankId).catch(() => {});
   }
 
+  // For tab-size.js: the size is still there, and a reset can try again.
+  const asStuck = (err) => Object.assign(err, { stuck: true });
+
   const setViewport = (tabId, width, height) =>
     inTurn(tabId, async () => {
       const tab = await chrome.tabs.get(tabId);
@@ -645,7 +651,7 @@
       } catch (err) {
         if (!hadSize) {
           const stuck = await moveBack(tabId, viewport).then(() => null, (reason) => reason);
-          if (stuck) throw new Error(`${err.message}. The tab is still in a popup window: ${stuck.message}. emulate {reset:true} tries again`);
+          if (stuck) throw asStuck(new Error(`${err.message}. The tab is still in a popup window: ${stuck.message}. emulate {reset:true} tries again`));
           await keep(null);
           throw err;
         }
@@ -660,7 +666,9 @@
     inTurn(tabId, async () => {
       const { viewport } = tabs.get(tabId) ?? {};
       if (!viewport) return;
-      await moveBack(tabId, viewport);
+      await moveBack(tabId, viewport).catch((err) => {
+        throw asStuck(err);
+      });
       const { viewport: _, ...state } = tabs.get(tabId) ?? {};
       if (tabs.has(tabId)) tabs.set(tabId, state);
       await save();
@@ -684,8 +692,9 @@
     await removeBlank(viewport?.home).catch(() => {});
   });
 
-  // A tab the user opened is theirs again. tab-isolation.js waits for this, then puts it
-  // where it was before AutoDOM took it. Returns what could not be put back, if anything.
+  // A tab the user opened is theirs again. The service worker calls this when a tab is given
+  // back (onGiveBack), and tab-isolation.js then puts it where it was before AutoDOM took it.
+  // Returns what could not be put back, if anything.
   async function giveBack(tabId) {
     await ready();
     if (!tabs.has(tabId) || AutoDOMTabGroup.clientOwning(tabId) != null) return;
@@ -781,5 +790,5 @@
     },
   });
 
-  globalThis.AutoDOMFirefoxEmulation = { emulating, isViewportWindow, leavePage, linkChanged, noteOnReply, hasSession };
+  globalThis.AutoDOMFirefoxEmulation = { emulating, giveBack, isViewportWindow, leavePage, linkChanged, noteOnReply, hasSession };
 })();

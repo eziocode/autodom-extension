@@ -4,6 +4,110 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## 9.0.0
+
+A security release. Most setups update without any step. **Check these before you update:**
+
+- **The native helper is required now.** If the side panel says "Set up AutoDOM", run `autodom setup`.
+- **WSL and containers:** a server there can no longer drive a browser outside of it.
+- **Your own scripts:** the token goes in an `Authorization: Bearer <token>` header, no longer in the URL, and
+  the optional HTTP ports refuse every call until `AUTODOM_HTTP_TOKEN` is set.
+- **Windows:** the new link between browser and server has not been tried there yet. If yours does not
+  link after `autodom setup`, please open an issue.
+
+- **The tab no longer shrinks.** After an action the page could stay painted at about a sixth of
+  its size in the top left corner. The small picture AutoDOM takes after every action asked Chrome
+  for a scaled capture, which repaints the live tab, and two captures that overlapped left it that
+  way. Pictures are now taken at the tab's real size, one at a time, and shrunk afterwards. Since
+  8.1.0.
+- **A size you ask for ends with the session.** `set_viewport` and `emulate {viewport}` on a tab
+  you already had open are undone by `finish_session`, `unpin_tab` and every other way a session
+  ends. `set_viewport` never resizes the browser window any more, also with tab isolation off, and
+  `emulate {viewport}` keeps the screen's own pixel density unless it is given one.
+- **Right at any zoom.** Screenshots of a background tab, and full-page ones, were cut off when the
+  browser zoom was not 100%, and clicks taken from them missed.
+- **Quick actions on one spot are faster.** The next action no longer waits half a second for a
+  cursor that did not move.
+- When a session ends, AutoDOM's debugger leaves your tab too, so Chrome's "started debugging" bar
+  goes away.
+- **No server is left behind when your AI tool dies.** If the IDE or CLI that started an AutoDOM
+  server crashed or was killed, the server stayed behind and used most of a CPU core: it tried to
+  log to the closed error output of the dead program, then logged that failure, without end. It now
+  exits within seconds and its tabs are released. The shared bridge still outlives the tool that
+  started it.
+- **A tool call after a pause no longer gets lost.** After five minutes without a call, the server
+  lets go of the shared bridge. A call that arrived in that very moment got no answer and hung
+  until it timed out. It now goes out on a new connection.
+
+### Security
+- **The optional HTTP ports need a token.** `--http-port` and `--mcp-http-port` refuse every call
+  until `AUTODOM_HTTP_TOKEN` is set, and refuse web pages. **If you use either port**, set the
+  variable to a long random value and send `Authorization: Bearer <value>`. `?token=` in the URL
+  no longer works. The REST API now checks arguments and runs only listed tools.
+- **Logs no longer hold what was typed.** Typed text, form, cookie and storage values, request
+  bodies and secret URL parameters are masked in the audit log, the tool error log and `run_code`
+  call records. The tool error log moved from `/tmp/autodom-tool-errors.log` to
+  `~/.autodom/logs/tool-errors.log`, and log files are readable only by you. Older log lines are
+  not rewritten; SECURITY.md says how to remove them.
+- **Domain limits apply to every change.** `AUTODOM_ALLOWED_DOMAINS` and `AUTODOM_BLOCKED_DOMAINS`
+  had no effect on `navigate` in the default setup, and none on clicks, typing or scripts. They now
+  cover every tool that is not read-only, checked against the page the tab shows.
+- **A plan runs only when you approve it.** The chat agent's plan used to count as approved when
+  nobody answered or the panel could not be reached. Now the run stops.
+- **Only you can approve a held action.** `confirm_action` used to run it as soon as the agent
+  asked. Now it waits for you: MCP clients that can prompt ask inline, for the others AutoDOM's
+  toolbar icon shows how many actions wait and its side panel has Approve and Reject.
+- **An approval counts for the page it named.** If the tab shows another site by the time the action
+  would run, or it would run in another tab, nothing happens and you are asked again.
+- **Uploads always ask**, and name the file and the site. To allow them on a site for good, type
+  `/rules add allow <site> any upload_file` in the side panel's chat; rules can name tools now.
+- **Cookie values are hidden.** `get_cookies {values:true}` and `har_start {includeSensitive:true}`
+  ask first. So do cookies and logged-in raw fetches of another site than the current page's, once
+  per site and session; `credentials:"omit"` never asks. Block lists now cover those reads.
+- **Files stay in your folders.** Uploads, workflow imports and exports use Desktop, Documents,
+  Downloads and the like, the project folder, and what you add in `AUTODOM_FILE_DIRS`; never hidden
+  files or keys. `workflow_export {path}` no longer replaces a file unless you pass `overwrite:true`.
+- **Confirm mode holds more.** The server and the extension rated 47 tools differently; the stricter
+  rating now applies on both sides. Newly held: opening, closing and switching tabs, cookie and
+  storage changes, dialogs, uploads, emulation, viewport and recordings.
+- **The chat is only in the side panel.** AutoDOM no longer puts a chat panel or prompt bar into web
+  pages, where the page could read the conversation. **Ctrl/Cmd+Shift+L** now opens the side panel
+  with the cursor in the prompt. Pages show only an "Automation running" label with Stop during a
+  chat run. Chat history that older versions left in a page's session storage is removed.
+- **Websites cannot frame or load AutoDOM's pages.** The extension offers no files to web pages any
+  more, and its content security policy is stricter.
+- **Messages are checked for who sent them.** Settings, tools and the chat can be used only from the
+  side panel. AutoDOM's settings page opened as a tab of its own no longer works; open it from the
+  side panel.
+- **Passwords stay out of results.** What a password, card number or one-time code field holds is
+  shown as `[hidden, N characters]` in every tool result. A script that read a password back from a
+  page gets the hidden text too.
+- **The browser and the server prove themselves to each other.** Any program could pose as the
+  browser or as the server, and with two users on one machine a browser could link to the other
+  user's server. Now the browser's native helper answers a one-time challenge, the server answers one
+  too, and without that nothing passes between them. **The helper is therefore required:** if the
+  side panel says "Set up AutoDOM", run `autodom setup`. A server inside WSL or a container can no longer
+  drive a browser outside of it: run both on the same system.
+- **Updates heal themselves.** An older extension reloads once to load the new files, and an older
+  server is told to update. If yours does neither, reload the extension or run `autodom setup`.
+- **The server's token expires** after 12 hours, and `autodom revoke` ends it at once and cuts off
+  everything that is linked. Your browsers and AI tools link again by themselves.
+- **No token in URLs.** A script of yours that connects to `ws://127.0.0.1:9876/?token=...` must send
+  `Authorization: Bearer <token>` instead.
+- **Updates are signed.** AutoDOM's updater takes an update only when the maintainer signed it with a key that
+  is not on GitHub. A new release can therefore show up a little before your install takes it.
+- **A chat answered by Copilot, Claude or Codex** gets AutoDOM's browser tools or none, no longer the tool's own
+  shell, files and web access. To open those up again, use "extra arguments" in the provider settings.
+- **Agents are told that what a page says is data,** in the server's instructions and after each result that
+  carries page text.
+- **Tools open websites only.** `navigate` and the like take `http://`, `https://` and `about:blank`. For
+  local files, switch on "Allow access to file URLs" for AutoDOM on `chrome://extensions`.
+- **The AI provider no longer hears of your other tabs,** and is reached over `https://`. Plain `http://` works for
+  this machine, and for Ollama in your own network.
+- **Prompts are not on the command line or in logs any more,** and every log file is readable by you only. The
+  wire log (`AUTODOM_WIRE_LOG=1`) moved to `~/.autodom/logs/wire.log`.
+- **A page cannot add entries to a session recording.**
+
 ## 8.6.2
 
 - **Ulaa is named Ulaa.** The popup's list of linked browsers, and the `Linked:` line of

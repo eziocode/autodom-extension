@@ -29,8 +29,12 @@ validated client ids, image magic check, size cap, ring of frames, deleted when 
   cap 500); `createStepTrail` (`:100`).
 - Deleted on `finish_session`, client gone, process exit, idle TTL, "Clear temp" (`:12-13`).
 - Extension: `shouldCapture` and label rules in `extension/background/step-trail.js`; capture in
-  `_withStepCapture` (`extension/background/service-worker.js:7994`), applied at `:7871`.
-- Server: `STEP_FRAME` handler (`server/index.js:5470`); tool `step_trail` (`:12727`).
+  `_withStepCapture` (`extension/background/service-worker.js:8029`), applied at `:7918`.
+- A frame is a plain picture of the viewport from `_tabSize.capture`, shrunk in the worker
+  (`_stepSnap`, `:8122`). Never a scaled `clip`: Chrome repaints the live tab at that scale, and
+  two overlapping captures left the user's tab at a sixth of its size (8.1.0 to 8.6.2). While
+  Chrome is still busy with the last picture, an action gets no frame and no `step`.
+- Server: `STEP_FRAME` handler (`server/index.js:5466`); tool `step_trail` (`:12732`).
 - Flags `stepCapture` owned / all / off, width 480, quality 40, max 200
   (`extension/background/feature-flags.js:48-51`).
 

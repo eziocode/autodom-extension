@@ -22,6 +22,9 @@
     }
   }
 
+  const { openPrompt, isOpen } = AutoDOMBrowser.panel; // the panel pages connect there in every browser
+  const openSidebar = () => chrome.sidebarAction.open();
+
   globalThis.AutoDOMBrowser = {
     engine: "gecko",
     name: () => "Firefox",
@@ -29,7 +32,7 @@
     get cdp() {
       return globalThis.AutoDOMFirefoxCdp;
     },
-    can: { trustedInput: false, axTree: false, cspEval: false, tabSound: false, localFiles: false, showToCapture: false, watchQuietly: true, resizeWindow: false },
+    can: { trustedInput: false, axTree: false, cspEval: false, tabSound: false, localFiles: false, showToCapture: false, watchQuietly: true, sizeInCssPx: true, sizeOutlivesDebugger: true },
     keepAwake,
     panel: {
       // Firefox refuses this unless it runs directly in the user's click or key press.
@@ -37,6 +40,9 @@
         await chrome.sidebarAction.toggle();
         return true;
       },
+      open: openSidebar,
+      openPrompt: (windowId) => openPrompt(windowId, openSidebar),
+      isOpen,
     },
     linkChanged(on) {
       AutoDOMFirefoxEmulation.linkChanged(on);
@@ -49,7 +55,8 @@
     dialogToAnswer: (tabId) => AutoDOMFirefoxDialogs.dialogToAnswer(tabId),
     leavePage: (what, tabId, leave) => AutoDOMFirefoxEmulation.leavePage(what, tabId, () => AutoDOMFirefoxDialogs.leavePage(what, tabId, leave)),
     noteOnReply: (tabId) => AutoDOMFirefoxEmulation.noteOnReply(tabId),
-    emulating: (getTab, clientId, work) => AutoDOMFirefoxEmulation.emulating(getTab, clientId, work),
+    giveBack: (tabId) => AutoDOMFirefoxEmulation.giveBack(tabId),
+    emulating: (getTab, clientId, work, size) => AutoDOMFirefoxEmulation.emulating(getTab, clientId, work, size),
     emulationNote({ userAgent, network, geolocation, clientId }) {
       const offline = network === "offline" || network?.offline;
       return [
@@ -62,9 +69,13 @@
       ].filter(Boolean).join(" ");
     },
     isViewportWindow: (windowId) => AutoDOMFirefoxEmulation.isViewportWindow(windowId),
-    needsLinkProof: true,
-    setupHint: "Run `autodom setup`, then restart Firefox.",
+    setupHint: "Run `autodom setup`.",
+    restartAfterSetup: false,
     setupTakesId: false,
+    updateNote: (installType) =>
+      installType === "development"
+        ? "This AutoDOM is loaded for this session only. Firefox does not update it, and removes it when Firefox closes."
+        : "Firefox updates AutoDOM by itself. To look for an update now, open about:addons, press the gear button and choose Check for Updates.",
     notPossible: (what, reason) => ({ error: `${what} is not possible in Firefox: ${reason}` }),
   };
 })();

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { plain, ready } from "./helpers/sw-harness.mjs";
+import { plain, ready, panelSender } from "./helpers/sw-harness.mjs";
 
 const FRAME = { frameId: 7, selector: "#field" };
 const SHADOW = { piercingSelector: "#host >>> #field" };
@@ -116,28 +116,47 @@ test("a tool whose page function gave nothing back is an error, however it is ca
   }
   const { result } = await sw.tool("batch_actions", { actions: [{ tool: "check_element_state", params: { selector: "[[" } }] });
   assert.match(JSON.stringify(result), /page gave no answer/);
-  const fromPanel = await new Promise((resolve) => sw.chrome.runtime.onMessage.fire({ type: "CHAT_TOOL_CALL", tool: "right_click", params: { selector: "[[" }, requestId: 1 }, { tab: { id: 1, windowId: 1 } }, resolve));
+  const fromPanel = await new Promise((resolve) => sw.chrome.runtime.onMessage.fire({ type: "CHAT_TOOL_CALL", tool: "right_click", params: { selector: "[[" }, requestId: 1 }, panelSender(sw.chrome), resolve));
   assert.match(String(fromPanel?.error), /page gave no answer/);
 });
 
-test("a wait whose page function fails at once ends, one that a navigation cut short goes on", async () => {
-  let calls = 0;
-  const answers = (list) => async (page) => (page.func.name === "" ? [{ result: calls < list.length ? list[calls++] : (calls++, list.at(-1)) }] : [{ result: { ok: true } }]);
-  const sw = await ready({});
-  sw.chrome.scripting.executeScript = answers([null]);
-  const broken = await sw.tool("wait_for_element", { selector: "[[", timeout: 5000 });
-  assert.match(String(broken.result.error), /page gave no answer/);
-  assert.ok(calls < 6 && broken.ms < 2000, `${calls} calls, ${broken.ms} ms`);
-  calls = 0;
-  sw.chrome.scripting.executeScript = answers([null, null, true]);
-  assert.equal((await sw.tool("wait_for_element", { selector: "#a", timeout: 5000 })).result.success, true);
-  // Firefox gives the exception, or rejects when it cannot hand it over.
-  const cannot = "Script '<anonymous code>' result is non-structured-clonable data";
-  for (const [answer, told] of [[async () => [{ error: { message: "boom" } }], /^boom$/], [async () => { throw new Error(cannot); }, /page gave no answer/]]) {
-    calls = 0;
-    sw.chrome.scripting.executeScript = () => (calls++, answer());
+// The page's half of a wait tool, on a document that knows only "[[" to be wrong.
+function pageWait(tool) {
+  const source = new RegExp(`^async function ${tool}[\\s\\S]*?^}`, "m").exec(swSrc)[0];
+  const start = source.indexOf("sliceMs) => {");
+  const text = source.slice(source.lastIndexOf("(", start), source.indexOf("\n    },", start) + 6);
+  const document = {
+    querySelector(selector) { if (selector === "[[") throw new SyntaxError("'[[' is not a valid selector."); return { checkVisibility: () => true }; },
+    get body() { return { innerText: "some text" }; },
+  };
+  return vm.runInNewContext(`(${text})`, { document });
+}
+
+test("the page says itself what went wrong in a wait", () => {
+  assert.deepEqual(plain(pageWait("toolWaitForElement")("[[", "visible", 1000)), { threw: "'[[' is not a valid selector." });
+  assert.equal(pageWait("toolWaitForElement")("#a", "visible", 1000), true);
+  assert.equal(pageWait("toolWaitForText")("some", false, 1000), true);
+});
+
+test("a broken selector ends the wait at the first answer, however long that takes", async () => {
+  for (const delay of [0, 400]) {
+    let calls = 0;
+    const sw = await ready({});
+    sw.chrome.scripting.executeScript = async () => (calls++, await new Promise((r) => setTimeout(r, delay)), [{ result: { threw: "'[[' is not a valid selector." } }]);
     const { result } = await sw.tool("wait_for_element", { selector: "[[", timeout: 5000 });
-    assert.match(String(result.error), told);
-    assert.equal(calls, 3);
+    assert.equal(result.error, "'[[' is not a valid selector.");
+    assert.equal(calls, 1);
+  }
+});
+
+test("navigations never end a wait, however many and however fast", async () => {
+  // Chromium answers null when one cuts a wait short, Firefox rejects.
+  for (const cut of [() => [{ result: null }], () => { throw new Error("The frame was removed."); }]) {
+    let calls = 0;
+    const sw = await ready({});
+    sw.chrome.scripting.executeScript = async () => (++calls < 8 ? cut() : [{ result: true }]);
+    const { result } = await sw.tool("wait_for_element", { selector: "#a", timeout: 5000 });
+    assert.equal(result.success, true, JSON.stringify(result));
+    assert.equal(calls, 8);
   }
 });

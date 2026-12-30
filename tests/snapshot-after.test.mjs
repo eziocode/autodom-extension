@@ -1,6 +1,7 @@
 // `snapshot` on an action tool: the interactive snapshot that follows the
 // action comes back on the action's own result (one extension round trip),
 // and an extension that does not know snapshotAfter is still asked for it.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { startBridge } from "./helpers/fake-bridge.mjs";

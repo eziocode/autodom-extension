@@ -46,8 +46,8 @@
   //   onlyUser: why the agent cannot answer it }
   const open = new Map();
   const shown = new Map(); // tabId -> id of the dialog the service worker has as open
-  // tabId -> { id, before } of the last one named to the agent, and the ID of the one named
-  // before it. Kept, also when it is gone, until the tab closes.
+  // tabId -> { id, answered, unheard, before } of the last one named to the agent, and the same of the
+  // one named before it. unheard: no reply that named it got there. Kept, also when it is gone, until the tab closes.
   const reported = new Map();
   const asking = []; // tabIds of requests whose dialog is being read
   const answered = new Map(); // id -> function to call when the page has its answer
@@ -138,14 +138,17 @@
   // As long as no dialog of the tab has been named or answered, it is for the one that
   // is open when the call starts.
   function dialogReported(tabId, id) {
-    const last = reported.get(tabId)?.id;
-    if (id && id !== last) reported.set(tabId, { id, before: last });
+    const last = reported.get(tabId);
+    if (last?.id === id) last.unheard = false;
+    else if (id) reported.set(tabId, { id, before: last && { ...last, before: undefined } });
   }
   // One that is gone stays, so that the next one has to be named first.
   function dialogNotReported(tabId, id) {
     const last = reported.get(tabId);
-    if (last?.id !== id || !inTab(tabId).some((dialog) => dialog.id === id)) return;
-    if (last.before) reported.set(tabId, { id: last.before });
+    if (last?.id !== id) return;
+    last.unheard = true;
+    if (!inTab(tabId).some((dialog) => dialog.id === id)) return;
+    if (last.before) reported.set(tabId, last.before);
     else reported.delete(tabId);
   }
   const dialogToAnswer = (tabId) => reported.get(tabId)?.id ?? shown.get(tabId);
@@ -277,19 +280,23 @@
     const tabId = sender.tab?.id; // none: the tab is already closed
     await ready();
     if (tabId == null) return;
-    if (message.type === "AUTODOM_DIALOG_HOOK") return isOurs(tabId) || watched.has(tabId) || openedByOurs(sender.tab);
+    // A tab that a page of ours opened becomes AutoDOM's in a moment.
+    if (message.type === "AUTODOM_DIALOG_HOOK") {
+      const child = AutoDOMTabGroup.childOf(sender.tab);
+      return isOurs(tabId) || watched.has(tabId) || (child !== null && (!child.asIs || mode === "always"));
+    }
     if (message.type === "AUTODOM_DIALOG_NATIVE") return void nativeOpened(tabId, sender, message);
     answered.get(message.id)?.(true);
     const closed = inTab(tabId).find((dialog) => dialog.id === message.id);
     if (closed) remove(closed);
   }
 
-  // A page of ours opened it: it becomes AutoDOM's in a moment (tab-isolation.js).
-  const openedByOurs = (tab) => tab.openerTabId != null && AutoDOMTabGroup.isOwnedByAnyClient(tab.openerTabId);
-
+  // Only from a script of ours in a web page (background/senders.js, which loads after this file).
+  const isFromPage = (sender) => AutoDOMSenders.senderKind(sender, { extensionId: chrome.runtime.id, root: chrome.runtime.getURL("") }) === "page";
   chrome.runtime.onMessage.addListener((message, sender) => {
-    if (message?.type === "AUTODOM_LEAVING") leaving.get(message.id)?.told(message.asks);
-    else if (/^AUTODOM_DIALOG_(HOOK|NATIVE|CLOSED)$/.test(message?.type)) return onHookMessage(message, sender);
+    if (!AutoDOMSenders.DIALOGS.includes(message?.type) || !isFromPage(sender)) return;
+    if (message.type === "AUTODOM_LEAVING") leaving.get(message.id)?.told(message.asks);
+    else return onHookMessage(message, sender);
   });
 
   chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, documentId }) => {
@@ -390,12 +397,18 @@
   const asIs = (text) => Object.assign(new Error(text), { asIs: true });
   const notPossible = (what, why) => asIs(AutoDOMBrowser.notPossible(what, `${why}, and only the user can answer that`).error);
 
-  // For an answer whose dialog is gone. It names the next one, for the reply to report.
-  function noLongerOpen(tabId) {
+  // For an answer whose dialog, dialogId, is not there. It names the next one, for the reply
+  // to report. The texts are those of the worker's _nameNextDialog.
+  function noLongerOpen(tabId, dialogId) {
     const [next] = inTab(tabId);
     show(tabId);
-    const then = next ? `Another one is open: ${next.type} "${next.message.slice(0, 500)}"` : "No other dialog is open";
-    const error = asIs(`The dialog that was reported is no longer open. Nothing was answered. ${then}.`);
+    const last = reported.get(tabId);
+    const wentAway = last?.id === dialogId && !last.answered && !last.unheard;
+    const name = next && `${next.type} "${next.message.slice(0, 500)}"`;
+    const how = next?.onlyUser ? `Only the user can answer it (${next.onlyUser})` : "Call handle_dialog again to answer it";
+    let then = "No other dialog is open";
+    if (next) then = wentAway ? `Another one is open: ${name}` : `A dialog is open that has not been reported yet: ${name}. ${how}`;
+    const error = asIs(`${wentAway ? "The dialog that was reported is no longer open. " : ""}Nothing was answered. ${then}.`);
     return next ? Object.assign(error, { dialog: toTell(next) }) : error;
   }
 
@@ -417,19 +430,21 @@
     async handleJavaScriptDialog(tabId, { accept, promptText, dialogId }) {
       await dropGone(tabId);
       const dialog = dialogId ? inTab(tabId).find((other) => other.id === dialogId) : inTab(tabId)[0];
-      if (!dialog && dialogId) throw noLongerOpen(tabId);
+      if (!dialog && dialogId) throw noLongerOpen(tabId, dialogId);
       if (!dialog) throw new Error("No dialog is showing");
       if (!isHeld(dialog)) throw notPossible("handle_dialog", dialog.onlyUser);
       // Out of the list first, so a second call cannot answer it too.
       take(dialog);
       const { id } = dialog;
       dialogReported(tabId, id); // it stays the one the agent knows: a second answer is not for the next
+      const report = reported.get(tabId);
       const answer = { accept: accept === true, ...(promptText !== undefined && { text: String(promptText) }) };
       const goesOn = new Promise((resolve) => answered.set(id, resolve));
       try {
         const given = await inDocument(tabId, dialog.documentId, _answerDialog, [id, answer]).catch(() => false);
         letGo(dialog);
         if (!given) throw new Error("the page went away before it got the answer");
+        report.answered = true;
         // Two pages of a site can wait at once, and only the last one can go on.
         if (!(await within(ANSWER_MS, goesOn, false))) {
           throw new Error("the page has the answer but is still waiting, probably for another open dialog of the same site, in this tab or another; answer that one next");
@@ -440,7 +455,7 @@
         showNext(tabId);
       }
       // For the reply, which names it also when the tab was not watched.
-      return { dialog: { type: dialog.type, message: dialog.message, defaultPrompt: dialog.defaultPrompt } };
+      return { dialog: toTell(dialog) };
     },
   });
 

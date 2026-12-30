@@ -28,24 +28,46 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
   "AutoDOM", color blue, idle 300 s: `extension/background/tab-isolation.js:25-30`.
 - Per-client state `{groupId, owned, adopted, lastActivity, inflight}` (`:33-34`).
 - Server opt-out: `AUTODOM_ISOLATION=0` / `--no-isolation`, idle override
-  `AUTODOM_ISOLATION_IDLE_MS`, sent on every `TOOL_CALL` frame (`server/index.js:793-799`);
-  chat-panel requests bypass isolation (`:800-802`).
+  `AUTODOM_ISOLATION_IDLE_MS`, sent on every `TOOL_CALL` frame (`server/index.js:845-851`);
+  chat-panel requests bypass isolation (`:852-854`).
+- Tools `pin_tab` (`server/index.js:11549`), `finish_session` (`:11601`).
 - `onTabTaken(fn)` / `onTabReleased(fn)`: a tab becomes AutoDOM's to work in (opened, adopted, claimed),
-  or an adopted one is given back. `restoreAdopted` waits for the hooks, at most `HOOK_MS`: in Firefox the tab may
-  first have to leave its viewport window. What a hook could not put back is in `problems` of
-  `release()`, and in the reply of `finish_session`.
-- `lastNormalWindow()`: the window for a new tab. Firefox ignores `windowTypes` in `getLastFocused` and
-  may give a popup, so its `type` is checked; `null` when it is not known. `newGroup(tabId, look)`: a
-  group in the tab's own window, not in the one used last, which is the browser's default. Tabs of a
-  client are grouped one after the other, and a group that is in a popup window takes no more.
-- `regroupTab(clientId, tabId)`: back into the client's group after such a window
+  or an adopted one is given back.
+- `lastNormalWindow()`: the window for a new tab, and the one that gets the focus back. Firefox ignores
+  `windowTypes` in `getLastFocused` and may give a popup, so its `type` is checked; `null` when it is not
+  known. `newGroup(tabId, look)`: a group in the tab's own window, not in the one used last, which is the
+  browser's default. Tabs of a client are grouped one after the other (`intoGroup`), and a group that is
+  in a popup window takes no more (`groupWindow`).
+- `regroupTab(clientId, tabId)`: back into the client's group after a window of its own for its size
   ([firefox-protocol](../browser-runtime/firefox-protocol.md)).
-- Tools `pin_tab` (`server/index.js:11575`), `finish_session` (`:11627`).
+- `onGiveBack(fn)`: awaited with the tab id before an adopted tab returns to the user, on every path
+  (`finish_session`, `unpin_tab`, `close_tab`, idle, disconnect, client gone). The service worker's
+  `_giveTabBack` resets the tab's size there and takes the debugger off it, and `AutoDOMBrowser.giveBack`
+  ends all other emulation: one path for both browsers. Waited for at most `HOOK_MS`. What a hook could
+  not put back is in `problems` of `release()`, and in the reply of `finish_session`.
+- **Tabs that pages open.** `childOf(tab)` is the one place that decides whose a new tab is; tools never
+  check it themselves. It gives `{ clientId, asIs }`, or null for the user's.
+  - A session's own page in the background: the tab is the session's (`owned`), closed when it ends.
+  - A page in front, or lent by the user: only while a call acts there or waits for it (`actsOn`,
+    `_TAB_OPENING_TOOLS` in the service worker, each step of a workflow run) and for `ACTED_MS` after.
+  - `asIs`: the user was at that page when the tab came, or up to `USER_CLICK_MS` before, or it is not
+    known. They may have opened it, so it is adopted: AutoDOM works in it but never moves, groups or
+    closes it (`staysPut`; in Firefox `set_viewport` is an error there). `finish_session` names it in `leftOpen`.
+  - Who opened it comes from `webNavigation.onCreatedNavigationTarget`, not from `openerTabId`: Chromium
+    names the tab in front there, for a Cmd+T tab too, and Firefox names none for a popup.
+  - The browser shows a tab that a background page opens; the user's tab is put back in front.
+  - A popup window stays one: its tab is tracked but never grouped, because grouping would move it out and
+    close the window. `finish_session` and `close_tab` close it, with no blank tab in its place.
+    `keepWindow` is the one guard that keeps a window from closing with its last tab. `switch_to_popup` refuses
+    a window whose tab is not the client's; `wait_for_popup` names such a one only when its time is up, with
+    a `hint`, and does not switch to it.
+  - `onChildTab(fn)` tells the tools (`wait_for_new_tab`, `wait_for_popup`), `openedFrom(tab)` gives the page it came from
+    (`page_changes.new_tabs`).
 
 ## Connected to
 
 - **owns:** the AutoDOM tab group, owned/adopted tab sets per client.
-- **joins:** [tool-lanes](../bridge/tool-lanes.md) (exclusive gate only without isolation);
+- **joins:** [tab-size](../browser-runtime/tab-size.md) (`onGiveBack`); [tool-lanes](../bridge/tool-lanes.md) (exclusive gate only without isolation);
   [schedules](schedules.md) (runner tabs); [step-trail](step-trail.md) (`owned` capture);
   [active-browser](../bridge/active-browser.md): `onRelease(clientId, reason)` now drives the
   service worker's `SESSION_RELEASED` frame, which releases that client's binding in the bridge's
@@ -56,7 +78,7 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
 
 - **Hits:** every tool's choice of target tab; `finish_session` cleanup; when a client's session
   ends, the bridge's binding of that client (through `onRelease` → `SESSION_RELEASED`); tests
-  `tests/tab-isolation.test.mjs`, `server/test/test-isolation-lifecycle.cjs`.
+  `tests/tab-isolation.test.mjs`, `tests/sw-new-tabs.test.mjs`, `server/test/test-isolation-lifecycle.cjs`.
 - **Does not hit:** permissions or tiers.
 
 ## Surfaces

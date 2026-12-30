@@ -15,8 +15,10 @@
  *
  * Requests:  { cmd: "version" | "browser" | "status" | "flush" | "restart" | "link-token", port?, upgrade? }
  *            browser: the name of the browser that launched the helper, or null.
- *            link-token (+ origin, challenge): the proof with which the AutoDOM add-on in
- *            Firefox answers the bridge's challenge; refused for every other caller.
+ *            link-token (+ port, challenge, mine): the proofs for a link between the extension that
+ *            started the helper and the server on that port (link-auth.js): `proof` answers the
+ *            server's challenge, `expect` is what the server has to answer to `mine`. Firefox does
+ *            not tell the helper the extension's origin, only its ID: there it comes along (+ origin).
  *            upgrade:true also restarts bridges that run older code than the
  *            installed server and cannot restart themselves (pre-5.4.0).
  *
@@ -25,13 +27,12 @@
  */
 
 import { execFile, spawn } from "child_process";
-import { promises as fs, openSync, readFileSync } from "fs";
+import { closeSync, promises as fs, readFileSync, writeSync } from "fs";
 import net from "net";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { promisify } from "util";
-import { WebSocket } from "ws";
 import {
   DEFAULT_PORT,
   decideLegacyRestart,
@@ -40,11 +41,12 @@ import {
   portFromCommand,
 } from "./bridge-reaper.js";
 import { appDir, ownedInstall, readInstallRecord } from "./app-home.js";
+import { isFirefoxOrigin, linkProof, openOwnLog, readBridgeSecret } from "./link-auth.js";
 import { detectBrowserName } from "./browser-name.js";
 import {
   bridgeLockPath as lockPath,
-  firefoxProof,
   readBridgeLock as readLock,
+  openBridge,
   queryBridgeStatus,
 } from "./bridge-client.js";
 import { FIREFOX_EXTENSION_ID } from "./native-host-install.js";
@@ -63,9 +65,12 @@ const LOG_PATH = join(tmpdir(), "autodom-native-host.log");
 const IS_WIN = process.platform === "win32";
 
 function log(msg) {
-  fs.appendFile(LOG_PATH, `[${new Date().toISOString()}] ${msg}\n`).catch(
-    () => {},
-  );
+  const fd = openOwnLog(LOG_PATH);
+  if (fd === null) return;
+  try {
+    writeSync(fd, `[${new Date().toISOString()}] ${msg}\n`);
+  } catch {}
+  closeSync(fd);
 }
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -331,9 +336,7 @@ async function upgradeLegacy(port) {
 // Fire-and-forget RESTART_STALE to a primary that supports it.
 function sendRestartStale(port, token) {
   try {
-    const ws = new WebSocket(
-      `ws://127.0.0.1:${port}/?token=${encodeURIComponent(token)}`,
-    );
+    const ws = openBridge(port, token);
     const done = () => {
       try {
         ws.terminate();
@@ -419,7 +422,7 @@ async function startBridgeOnly(port) {
     return Number.parseInt(stdout.trim(), 10) || null;
   }
   // stdout MUST NOT be inherited: it is Chrome's native-messaging pipe.
-  const fd = openSync(logFile, "a");
+  const fd = openOwnLog(logFile) ?? "ignore";
   const child = spawn(process.execPath, args, {
     cwd: workDir,
     detached: true,
@@ -463,7 +466,16 @@ async function restart(port = DEFAULT_PORT, options = {}) {
 }
 
 async function ensure(port = DEFAULT_PORT) {
-  if (await isPortListening(port)) return { started: null, note: "port already served" };
+  if (await isPortListening(port)) {
+    const secret = await readBridgeSecret(port);
+    const server = secret && (await queryBridgeStatus(port, secret.token));
+    return {
+      started: null,
+      note: "port already served",
+      // Only a server of this user answers here. From before Firefox support it lets that add-on in nowhere.
+      ...(server && { server: { version: server.version ?? null, linksFirefox: server.linksFirefox === true } }),
+    };
+  }
   const pid = await startBridgeOnly(port);
   log(`ensure: started --bridge-only pid=${pid} port=${port}`);
   return { started: { pid, port } };
@@ -487,21 +499,34 @@ function installInfo() {
   return { install: { kind, root }, launcherVersion };
 }
 
-// Challenge and proof go into no log and no error text.
-async function linkProof(port, { origin, challenge }, caller) {
-  if (caller !== FIREFOX_EXTENSION_ID) {
-    return { ok: false, error: "link-token is only for the AutoDOM add-on in Firefox" };
-  }
-  const lock = await readLock(port);
-  // A lock whose bridge has died may leave the port to somebody else's program.
-  if (!lock?.token || !isAlive(lock.pid)) return { ok: false, error: `No AutoDOM bridge on port ${port}` };
-  const proof = firefoxProof(lock.token, origin, challenge);
-  if (!proof) return { ok: false, error: "link-token needs the add-on's origin and the bridge's challenge" };
-  return { ok: true, proof };
+// Challenges and proofs go into no log and no error text.
+async function linkProofs(port, { challenge, mine }, origin) {
+  if (!origin) return { ok: false, error: "link-token is only for AutoDOM's extension" };
+  const secret = await readBridgeSecret(port);
+  if (!secret) return { ok: false, error: `No AutoDOM server of this user on port ${port}` };
+  const proof = linkProof(secret.token, "browser", { port, origin, challenge });
+  const expect = linkProof(secret.token, "server", { port, origin, challenge: mine });
+  if (!proof || !expect) return { ok: false, error: "link-token needs both challenges" };
+  return { ok: true, proof, expect };
 }
 
-// caller: who started the helper, as the browser names it (null on the command line).
-async function handle(req, caller = null) {
+// Who started the helper: { origin } in Chrome, { firefox: true } for our add-on in Firefox,
+// {} for anybody else. Chrome puts the extension's origin first (on Windows more arguments
+// follow); Firefox passes the host manifest's path and the add-on's ID.
+function callerOf(args) {
+  const origin = args.find((a) => /^chrome-extension:\/\/[a-p]{32}\/?$/.test(a));
+  if (origin) return { origin: origin.replace(/\/$/, "") };
+  return args[1] === FIREFOX_EXTENSION_ID ? { firefox: true } : {};
+}
+
+// The origin to sign for, or null. Only our Firefox add-on may name it, and only one of
+// Firefox's: each install has its own. A Chrome caller's request is never asked.
+function originToSign(caller, req) {
+  if (caller.origin) return caller.origin;
+  return caller.firefox && isFirefoxOrigin(req?.origin) ? req.origin : null;
+}
+
+async function handle(req, caller = {}) {
   const cmd = req?.cmd;
   const port = Number.parseInt(req?.port, 10) || undefined;
   try {
@@ -517,7 +542,7 @@ async function handle(req, caller = null) {
           browser: await detectBrowserName({ listProcesses: listProcessesPosix }),
         };
       case "link-token":
-        return { version: VERSION, ...(await linkProof(port || DEFAULT_PORT, req, caller)) };
+        return { version: VERSION, ...(await linkProofs(port || DEFAULT_PORT, req, originToSign(caller, req))) };
       case "status":
         return { ok: true, version: VERSION, ...(await status()) };
       case "flush":
@@ -572,8 +597,8 @@ function serveNativeMessaging(caller) {
         req = JSON.parse(body);
       } catch {}
       pending++;
-      const { challenge: _secret, ...shown } = req || {};
-      log(`request ${JSON.stringify(shown).slice(0, 200)}`);
+      // Masked before it is cut, or part of a challenge would be too short to be seen.
+      log(`request ${body.replace(/[0-9a-f]{32,}/gi, "…").slice(0, 200)}`);
       handle(req, caller)
         .then((res) => writeMessage({ ...res, requestId: req?.requestId }))
         .finally(() => {
@@ -597,6 +622,5 @@ if (argv[0] === "--cli") {
     process.exit(res.ok ? 0 : 1);
   });
 } else {
-  // Firefox passes [host manifest path, add-on ID]; Chrome its extension's origin.
-  serveNativeMessaging(argv[1]);
+  serveNativeMessaging(callerOf(argv));
 }

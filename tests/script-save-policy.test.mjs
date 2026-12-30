@@ -59,6 +59,8 @@ test("script_save: ask holds the save with the code in it; confirm_action saves,
   assert.match(held.message, /pageEval:deny/);
   assert.equal((await bridge.call("script_list", {})).count, 0, "nothing is saved before approval");
 
+  await bridge.approve(held.confirmId);
+
   const done = await bridge.call("confirm_action", { confirmId: held.confirmId });
   assert.equal(done.confirmed, true, JSON.stringify(done));
   assert.equal(done.result.ok, true, JSON.stringify(done));
@@ -76,6 +78,7 @@ test("script_save: ask says when it replaces a saved script", async (t) => {
   const bridge = await startBridge(noExtension, { AUTODOM_SCRIPT_SAVE: "ask" });
   t.after(() => bridge.stop());
   const first = await save(bridge);
+  await bridge.approve(first.confirmId);
   await bridge.call("confirm_action", { confirmId: first.confirmId });
   const again = await save(bridge, { code: `return 1;` });
   assert.equal(again.confirmRequired, true);

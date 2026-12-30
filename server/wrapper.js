@@ -10,20 +10,28 @@
  *   "command": "node",
  *   "args": ["/path/to/autodom-extension/server/wrapper.js"]
  *
- * Logs are written to /tmp/autodom-wire-<pid>.log
+ * Logs are written to ~/.autodom/logs/wire-<pid>.log, readable by you only.
  */
 
 import { spawn } from "child_process";
-import { createWriteStream } from "fs";
+import { createWriteStream, mkdirSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
+import { autodomHome } from "./automation-store.js";
+import { openOwnLog } from "./link-auth.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const serverScript = join(__dirname, "index.js");
 
-const logPath = `/tmp/autodom-wire-${process.pid}.log`;
-const log = createWriteStream(logPath, { flags: "a" });
+const logDir = join(autodomHome(), "logs");
+mkdirSync(logDir, { recursive: true, mode: 0o700 });
+const logFd = openOwnLog(join(logDir, `wire-${process.pid}.log`));
+if (logFd === null) {
+  process.stderr.write(`Cannot write to ${logDir}\n`);
+  process.exit(1);
+}
+const log = createWriteStream(null, { fd: logFd });
 
 function ts() {
   return new Date().toISOString();

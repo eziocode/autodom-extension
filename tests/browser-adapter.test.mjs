@@ -7,10 +7,10 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
-import { loadSw, ready, event, plain } from "./helpers/sw-harness.mjs";
+import { loadSw, ready, event, plain, panelSender } from "./helpers/sw-harness.mjs";
 
 const EXT = join(dirname(fileURLToPath(import.meta.url)), "..", "extension");
-const NO_HELPER = "Run `autodom setup`, then restart Firefox.";
+const NO_HELPER = "Run `autodom setup`.";
 
 const tick = (ms = 2) => new Promise((r) => setTimeout(r, ms));
 async function until(fn, what, ms = 3000) {
@@ -46,7 +46,7 @@ test("chromium adapter is a pass-through", () => {
   const { browser, timers } = adapter(CHROMIUM, chrome);
   assert.equal(browser.cdp, chrome.debugger);
   assert.equal(browser.engine, "chromium");
-  assert.deepEqual(plain(browser.can), { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true, watchQuietly: false, resizeWindow: true });
+  assert.deepEqual(plain(browser.can), { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true, watchQuietly: false, sizeInCssPx: false, sizeOutlivesDebugger: false });
   browser.keepAwake(true);
   assert.equal(timers.size, 0);
 });
@@ -85,7 +85,7 @@ test("gecko name is Firefox, and it cannot do what only DevTools can", () => {
   const { browser, ctx } = adapter(GECKO);
   assert.equal(browser.name(), "Firefox");
   assert.equal(browser.engine, "gecko");
-  assert.deepEqual(plain(browser.can), { trustedInput: false, axTree: false, cspEval: false, tabSound: false, localFiles: false, showToCapture: false, watchQuietly: true, resizeWindow: false });
+  assert.deepEqual(plain(browser.can), { trustedInput: false, axTree: false, cspEval: false, tabSound: false, localFiles: false, showToCapture: false, watchQuietly: true, sizeInCssPx: true, sizeOutlivesDebugger: true });
   assert.deepEqual(plain(browser.notPossible("print_to_pdf", "no API")), { error: "print_to_pdf is not possible in Firefox: no API" });
   // The debugger's stand-in loads after the adapter, so it is looked up each time.
   assert.equal(browser.cdp, undefined);
@@ -127,6 +127,30 @@ test("the chromium panel toggle opens the panel, then asks the open one to close
   await browser.panel.toggle(7);
   assert.equal(opened.length, 2);
   assert.equal(await adapter(CHROMIUM).browser.panel.toggle(7), false, "a Chromium without side panels");
+});
+
+test("the prompt shortcut opens the panel once, with the cursor in the prompt", async () => {
+  for (const files of [CHROMIUM, GECKO]) {
+    const onConnect = event();
+    let opened = 0;
+    const open = async () => void opened++;
+    const { browser } = adapter(files, { runtime: { onConnect }, sidePanel: { open }, sidebarAction: { open } });
+    assert.equal(browser.panel.isOpen(), false);
+    const done = browser.panel.openPrompt(7);
+    assert.equal(opened, 1, "before any await: Firefox opens it only in the key press itself");
+    await done;
+    const sent = [];
+    const port = { name: "autodom-sidepanel", onMessage: event(), onDisconnect: event(), postMessage: (m) => sent.push(plain(m)) };
+    onConnect.fire(port);
+    port.onMessage.fire({ type: "AUTODOM_SIDEPANEL_HELLO", windowId: 7 });
+    assert.deepEqual(sent, [{ type: "AUTODOM_SIDEPANEL_FOCUS" }]);
+    assert.equal(browser.panel.isOpen(), true);
+    await browser.panel.openPrompt(7);
+    assert.equal(sent.length, 2);
+    assert.equal(opened, 1, "one that is open only gets the cursor");
+    port.onDisconnect.fire();
+    assert.equal(browser.panel.isOpen(), false);
+  }
 });
 
 // ─── The worker on Firefox ───────────────────────────────────
@@ -215,19 +239,20 @@ function linkEnv({ gecko = true, helper, helperMs = 0, delay = (ms) => ms } = {}
       };
     },
   });
-  const status = () => new Promise((resolve) => sw.chrome.runtime.onMessage.fire({ type: "GET_STATUS" }, {}, resolve));
+  const status = () => new Promise((resolve) => sw.chrome.runtime.onMessage.fire({ type: "GET_STATUS" }, panelSender(sw.chrome), resolve));
   return { sw, sockets, native, messages, logged, status };
 }
 
 const CHALLENGE = "c".repeat(64);
 const PROOF = "d".repeat(64);
+const EXPECT = "f".repeat(64);
 const FX_ORIGIN = "moz-extension://22222222-2222-4222-8222-222222222222";
-const proves = (m) => (m.cmd === "link-token" ? { ok: true, proof: PROOF } : { ok: true });
+const proves = (m) => (m.cmd === "link-token" ? { ok: true, proof: PROOF, expect: EXPECT } : { ok: true });
 const asked = (env, cmd) => env.native.filter((m) => m.cmd === cmd);
 const firstSocket = (env) => until(() => env.sockets[0], "a socket");
 const logLines = (env) => env.messages.filter((m) => m.type === "STATUS_UPDATE" && m.log).map((m) => m.log);
 
-test("on Firefox the link answers the bridge's challenge, and counts only once accepted", async () => {
+test("on Firefox the link answers the bridge's challenge, and counts only once the bridge has answered ours", async () => {
   const env = linkEnv({ helper: proves });
   const socket = await firstSocket(env);
   assert.equal(socket.url, "ws://127.0.0.1:23456", "nothing secret in the address");
@@ -240,13 +265,15 @@ test("on Firefox the link answers the bridge's challenge, and counts only once a
 
   socket.receive({ type: "LINK_CHALLENGE", challenge: CHALLENGE });
   await until(() => socket.sent.length, "the proof");
-  assert.deepEqual(asked(env, "link-token"), [{ cmd: "link-token", port: 23456, origin: FX_ORIGIN, challenge: CHALLENGE }]);
-  assert.deepEqual(plain(socket.sent), [{ type: "LINK_PROOF", proof: PROOF }]);
+  const [{ mine, ...question }] = asked(env, "link-token");
+  assert.deepEqual(question, { cmd: "link-token", port: 23456, origin: FX_ORIGIN, challenge: CHALLENGE });
+  assert.match(mine, /^[0-9a-f]{64}$/);
+  assert.deepEqual(plain(socket.sent), [{ type: "LINK_PROOF", proof: PROOF, challenge: mine }]);
   await tick(30);
   assert.equal(socket.sent.length, 1);
   assert.equal((await env.status()).connected, false);
 
-  socket.receive({ type: "LINK_ACCEPTED" });
+  socket.receive({ type: "LINK_OK", proof: EXPECT });
   const hello = await until(() => socket.sent.find((m) => m.type === "KEEPALIVE"), "a KEEPALIVE");
   assert.equal(hello.browser.name, "Firefox");
   assert.equal((await env.status()).connected, true);
@@ -254,16 +281,7 @@ test("on Firefox the link answers the bridge's challenge, and counts only once a
   socket.receive({ type: "PING" });
   await until(() => socket.sent.some((m) => m.type === "PONG"), "an answer to a normal message");
   const shown = JSON.stringify([await env.status(), env.messages, env.logged]);
-  for (const secret of [CHALLENGE, PROOF]) assert.equal(shown.includes(secret), false, "not shown or logged");
-});
-
-test("on Firefox an origin allowed by hand links without a challenge or a helper", async () => {
-  const env = linkEnv({});
-  const socket = await firstSocket(env);
-  socket.open();
-  socket.receive({ type: "LINK_ACCEPTED" });
-  await until(() => socket.sent.some((m) => m.type === "KEEPALIVE"), "a KEEPALIVE");
-  assert.equal(env.native.length, 0);
+  for (const secret of [CHALLENGE, PROOF, EXPECT, mine]) assert.equal(shown.includes(secret), false, "not shown or logged");
 });
 
 test("on Firefox several connect requests during the sign-in open one socket", async () => {
@@ -283,7 +301,7 @@ test("a port changed during the sign-in drops the old socket, and no proof goes 
   const socket = await firstSocket(env);
   socket.open();
   socket.receive({ type: "LINK_CHALLENGE", challenge: CHALLENGE });
-  env.sw.chrome.runtime.onMessage.fire({ type: "START_MCP", port: 23457 }, {}, () => {});
+  env.sw.chrome.runtime.onMessage.fire({ type: "START_MCP", port: 23457 }, panelSender(env.sw.chrome), () => {});
   const second = await until(() => env.sockets[1], "a socket on the new port");
   assert.equal(second.url, "ws://127.0.0.1:23457");
   await tick(80);
@@ -298,7 +316,7 @@ for (const [name, disturb] of [["the watchdog", "_bridgeWatchdogTick()"], ["anot
     const env = linkEnv({ helperMs: 30, helper: proves, delay: (ms) => Math.min(ms, 1000) });
     const socket = await firstSocket(env);
     socket.onclose = null;
-    env.sw.run("stopAutoConnect(); ws = null; _requestedPort = 23456; wsPort = 23999");
+    env.sw.run("stopAutoConnect(); _dropSocket(); _requestedPort = 23456; wsPort = 23999");
     env.sw.run("connectWebSocket(23999)");
     const fallback = env.sockets[1];
     assert.equal(fallback.url, "ws://127.0.0.1:23999");
@@ -307,7 +325,7 @@ for (const [name, disturb] of [["the watchdog", "_bridgeWatchdogTick()"], ["anot
     env.sw.run(disturb);
     assert.equal(env.sw.run("wsPort"), 23999, "also while the sign-in runs");
     await until(() => fallback.sent.length, "the proof");
-    fallback.receive({ type: "LINK_ACCEPTED" });
+    fallback.receive({ type: "LINK_OK", proof: EXPECT });
     assert.equal(env.sw.run("getCurrentPort()"), 23999);
     assert.equal(env.sw.run("lastConnectedPort"), 23999, "remembered as the port that works");
     assert.equal(env.sockets.length, 2);
@@ -339,75 +357,112 @@ test("with no helper the status on Firefox names the command to run", async () =
   }
 });
 
-test("a helper that finds no lock file: its reason is the status, until the link is up", async () => {
-  const reason = "No AutoDOM bridge on port 23456";
+test("a server the helper does not know: named after a few tries, until the link is up", async () => {
   let found = false;
-  const env = linkEnv({ delay: (ms) => Math.min(ms, 50), helper: (m) => (found || m.cmd !== "link-token" ? proves(m) : { ok: false, error: reason }) });
-  const socket = await firstSocket(env);
-  socket.open();
-  socket.receive({ type: "LINK_CHALLENGE", challenge: CHALLENGE });
-  await until(() => socket.readyState > 1, "the socket to be closed");
-  assert.deepEqual(plain((await env.status()).link), { word: "Problem", detail: reason, button: null });
+  const env = linkEnv({ delay: (ms) => Math.min(ms, 50), helper: (m) => (found || m.cmd !== "link-token" ? proves(m) : { ok: false, error: "No AutoDOM server of this user on port 23456" }) });
+  for (let i = 0; i < 3; i++) {
+    const socket = await until(() => env.sockets[i], `try ${i}`);
+    socket.open();
+    socket.receive({ type: "LINK_CHALLENGE", challenge: CHALLENGE });
+    await until(() => socket.readyState > 2, "the socket to be closed");
+    assert.deepEqual(socket.sent, []);
+  }
+  const { link } = await env.status();
+  assert.equal(link.word, "Problem");
+  assert.match(link.detail, /port 23456 is not your AutoDOM server, or it runs in another system \(WSL, a container\)/);
   found = true;
-  const second = await until(() => env.sockets[1], "a retry");
-  second.open();
-  second.receive({ type: "LINK_CHALLENGE", challenge: CHALLENGE });
-  await until(() => second.sent.length, "the proof");
-  second.receive({ type: "LINK_ACCEPTED" });
+  const last = await until(() => env.sockets[3], "a retry");
+  last.open();
+  last.receive({ type: "LINK_CHALLENGE", challenge: CHALLENGE });
+  await until(() => last.sent.length, "the proof");
+  last.receive({ type: "LINK_OK", proof: EXPECT });
   assert.equal((await env.status()).link.word, "Ready");
 });
 
-test("a bridge that sends no challenge: the sign-in times out and says why", async () => {
-  const env = linkEnv({ helper: proves, delay: (ms) => (ms === 8000 ? 40 : ms) });
-  const socket = await firstSocket(env);
-  socket.open();
-  await until(() => socket.readyState > 1, "the socket to be closed");
-  const { link, connected } = await env.status();
-  assert.equal(connected, false);
-  assert.equal(link.word, "Problem");
-  assert.match(link.detail, /port 23456.*older version.*`autodom setup`/);
-  assert.equal(asked(env, "link-token").length, 0);
-});
-
-test("a helper that does not answer in time is named as the reason", async () => {
-  const env = linkEnv({ helper: proves, helperMs: 200, delay: (ms) => (ms === 8000 ? 40 : ms) });
+test("a helper that does not answer in time: no link, and a late proof is not sent", async () => {
+  const env = linkEnv({ helper: proves, helperMs: 200, delay: (ms) => (ms === 10000 ? 40 : ms) });
   const socket = await firstSocket(env);
   socket.open();
   socket.receive({ type: "LINK_CHALLENGE", challenge: CHALLENGE });
   await until(() => socket.readyState > 1, "the socket to be closed");
-  assert.match((await env.status()).link.detail, /helper did not answer/);
   await tick(220);
-  assert.deepEqual(socket.sent, [], "a late proof is not sent");
+  assert.deepEqual(socket.sent, []);
+  assert.equal((await env.status()).connected, false);
 });
 
-test("a refused proof is shown, and the next try answers a new challenge", async () => {
+test("a refused proof counts as one, and no longer once nothing listens there", async () => {
   const env = linkEnv({ helper: proves, delay: (ms) => Math.min(ms, 50) });
+  for (let i = 0; i < 3; i++) {
+    const socket = await until(() => env.sockets[i], `try ${i}`);
+    socket.open();
+    socket.receive({ type: "LINK_CHALLENGE", challenge: String(i).repeat(64) });
+    await until(() => socket.sent.length, "the proof");
+    assert.equal(asked(env, "link-token")[i].challenge, String(i).repeat(64), "each try answers its own challenge");
+    socket.end(1008);
+  }
+  // It may well be the user's own: one with a newer token, or in another system.
+  const { detail } = (await env.status()).link;
+  assert.match(detail, /port 23456 did not accept this browser's proof.*newer token.*another system \(WSL, a container\)/);
+  assert.doesNotMatch(detail, /not your AutoDOM server/);
+  (await until(() => env.sockets[3], "another retry")).refuse();
+  assert.doesNotMatch((await env.status()).link.detail, /did not accept/);
+});
+
+test("Chromium proves itself the same way", async () => {
+  const env = linkEnv({ gecko: false, helper: proves });
   const socket = await firstSocket(env);
+  socket.open();
+  await tick(30);
+  assert.deepEqual(socket.sent, []);
+  socket.receive({ type: "LINK_CHALLENGE", challenge: CHALLENGE });
+  await until(() => socket.sent.length, "the proof");
+  assert.equal((await env.status()).connected, false);
+  socket.receive({ type: "LINK_OK", proof: EXPECT });
+  assert.equal((await env.status()).connected, true);
+});
+
+test("the Bridge check asks for a restart of the browser only where one is needed", async () => {
+  for (const [gecko, next] of [[true, "."], [false, ", then restart the browser."]]) {
+    const env = linkEnv({ gecko });
+    (await firstSocket(env)).refuse();
+    const check = await new Promise((resolve) => env.sw.chrome.runtime.onMessage.fire({ type: "AUTODOM_BRIDGE_CHECK" }, panelSender(env.sw.chrome), resolve));
+    const { detail } = check.rows.find((r) => r.id === "helper");
+    assert.ok(detail.endsWith(`Run autodom setup once${next}`), detail);
+    assert.equal(check.helperHint, gecko ? "Run once:" : "Run once, then restart the browser:");
+  }
+});
+
+// A server from before Firefox support answers this add-on's origin with 401: nothing can
+// be asked of it, and the socket tells no more than "no connection".
+test("on Firefox a server older than the add-on is named, until it is gone or links", async () => {
+  let server = { version: "8.6.2", linksFirefox: false };
+  const env = linkEnv({ helper: (m) => (m.cmd === "ensure" ? { ok: true, started: null, ...(server && { server }) } : proves(m)), delay: (ms) => Math.min(ms, 20) });
+  const detail = async () => (await env.status()).link.detail;
+  const askAgain = async (i) => {
+    env.sw.run("_lastEnsureByPort.clear()");
+    (await until(() => env.sockets[i], `try ${i}`)).refuse();
+    await tick(10);
+  };
+  await askAgain(0);
+  assert.equal(await detail(), "The AutoDOM server on port 23456 (8.6.2) is older than this add-on. Run `autodom setup`.");
+  assert.equal((await env.status()).link.word, "Problem");
+  (await until(() => env.sockets[1], "a retry")).refuse();
+  assert.match(await detail(), /older than this add-on/, "still there on the next try");
+  server = null; // gone, or another program
+  await askAgain(2);
+  assert.doesNotMatch(await detail(), /older/);
+  server = { version: "8.7.0", linksFirefox: true }; // refused for another reason
+  await askAgain(3);
+  assert.doesNotMatch(await detail(), /older/);
+  server = { version: "8.6.2", linksFirefox: false };
+  await askAgain(4);
+  assert.match(await detail(), /older/);
+  const socket = await until(() => env.sockets[5], "a retry");
   socket.open();
   socket.receive({ type: "LINK_CHALLENGE", challenge: CHALLENGE });
   await until(() => socket.sent.length, "the proof");
-  socket.end(1008);
-  assert.match((await env.status()).link.detail, /refused/);
-  const second = await until(() => env.sockets[1], "a retry");
-  second.open();
-  second.receive({ type: "LINK_CHALLENGE", challenge: "e".repeat(64) });
-  await until(() => second.sent.length, "the proof");
-  assert.equal(asked(env, "link-token")[1].challenge, "e".repeat(64));
-  // The bridge goes away: the old reason no longer applies.
-  second.end(1001);
-  (await until(() => env.sockets[2], "another retry")).refuse();
-  assert.doesNotMatch((await env.status()).link.detail, /refused/);
-});
-
-test("Chromium links as before: no challenge, and at once", async () => {
-  const env = linkEnv({ gecko: false, helper: () => ({ ok: true }) });
-  const socket = await until(() => env.sockets[0], "a socket");
-  assert.equal(socket.url, "ws://127.0.0.1:23456");
-  assert.equal(env.native.some((m) => m.cmd === "link-token"), false);
-  socket.onclose = null;
-  env.sockets.length = 0;
-  env.sw.run("ws = null; connectWebSocket(23456)");
-  assert.equal(env.sockets.length, 1, "in the same turn");
+  socket.receive({ type: "LINK_OK", proof: EXPECT });
+  assert.equal((await env.status()).link.word, "Ready");
 });
 
 test("Firefox stays awake while the bridge is in use, and may sleep after a long idle", async () => {
@@ -430,6 +485,7 @@ for (const gecko of [true, false]) {
     const sw = await ready({ gecko, tab: blank, setup: (chrome) => (chrome.webNavigation = { onBeforeNavigate: event(), onCommitted: event(), onCompleted: event() }) });
     const { onUpdated } = sw.chrome.tabs;
     const { onBeforeNavigate } = sw.chrome.webNavigation;
+    const before = onBeforeNavigate.listeners.length;
     const url = "https://crm.test/next";
     const fire = (status, at) => onUpdated.fire(1, { status }, { id: 1, status, url: at, title: at });
     sw.chrome.tabs.update = async () => {
@@ -448,7 +504,7 @@ for (const gecko of [true, false]) {
     const { result } = await sw.tool("navigate", { url });
     assert.equal(result.url, url);
     assert.equal(result.loaded, true);
-    assert.equal(onBeforeNavigate.listeners.length, 0, "no listener is left behind");
+    assert.equal(onBeforeNavigate.listeners.length, before, "no listener is left behind");
   });
 }
 

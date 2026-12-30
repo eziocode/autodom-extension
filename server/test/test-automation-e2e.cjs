@@ -8,7 +8,7 @@
 //   - workflow_save mirrors to $AUTODOM_HOME/workflows, workflow_export
 //     writes to $AUTODOM_HOME/exports
 //   - the audit log records holds and confirmed executions
-//   - confirm_action re-runs the held MCP tool in full (its server-side
+//   - after the user's yes, confirm_action re-runs the held MCP tool in full (its server-side
 //     post-processing too); an inline approval runs the held params
 //   - only saved workflows are mirrored; WORKFLOW_MIRROR from the
 //     extension writes the mirror; schedule_update runNow reports the
@@ -144,14 +144,18 @@ function assert(cond, message) {
 async function main() {
   for (let i = 0; i < 50 && !fs.existsSync(LOCK); i++) await sleep(100);
   const lock = JSON.parse(fs.readFileSync(LOCK, "utf8"));
-  const ext = new WebSocket(`ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(lock.token)}`);
+  const ext = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${lock.token}` } });
   await new Promise((r, j) => {
     ext.once("open", r);
     ext.once("error", j);
   });
-  ext.send(JSON.stringify({ type: "KEEPALIVE" }));
+  ext.send(JSON.stringify({ type: "KEEPALIVE", features: ["domains", "approvals"] }));
   ext.on("message", (m) => {
     const msg = JSON.parse(m.toString());
+    // The user says yes in the side panel to everything it is asked.
+    if (msg.type === "APPROVAL_REQUEST") {
+      ext.send(JSON.stringify({ type: "APPROVAL_DECISION", clientId: msg.clientId, confirmId: msg.confirmId, approved: true }));
+    }
     if (msg.type === "TOOL_CALL") {
       ext.send(JSON.stringify({ type: "TOOL_RESULT", id: msg.id, result: fakeExtension(msg) }));
     }

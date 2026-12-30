@@ -32,12 +32,13 @@ Chromium's `importScripts` list has only the adapter.
 - `can.trustedInput`, `can.axTree`, `can.cspEval`, `can.tabSound`, `can.localFiles` (open a file by
   its path), `can.showToCapture` (bring a hidden tab forward for a moment to photograph it): all
   true on Chromium, false in Firefox. `can.watchQuietly` (learn of dialogs without a debugging bar,
-  so in every tab AutoDOM acts on) is the reverse. `can.resizeWindow`: without tab isolation,
-  `set_viewport` resizes the window the tab is in; false in Firefox, which gives the tab a window of
-  its own either way.
+  so in every tab AutoDOM acts on) is the reverse. `can.sizeInCssPx`,
+  `can.sizeOutlivesDebugger`: how `tab-size.js` asks for a size, and whether a detach ends it; true only
+  in Firefox.
 - `isViewportWindow(windowId)`: that window, which may close with its tab and is no popup of the page
   (`list_popups`, `wait_for_popup`, `switch_to_popup`, `close_popup`). Never on Chromium.
-- `emulating(getTab, clientId, work)`: runs a tool that emulates something; Firefox makes it all or
+- `giveBack(tabId)`: ends all emulation in a tab that is the user's again.
+- `emulating(getTab, clientId, work, size)`: runs a tool that emulates something; Firefox makes it all or
   nothing and notes who asked. `noteOnReply(tabId)`: what `_callHandler` adds
   to the `note` of the next reply about the tab that an agent reads. For the server it is in `__tell` too:
   `server/dialog-notes.js` adds it to the reply if the tool, or a script, left it out. `emulationNote(options)`: the reply's `note`, with what the options in
@@ -58,9 +59,12 @@ Chromium's `importScripts` list has only the adapter.
   keeps an answer from going to another one. Firefox only; Chromium answers the dialog that is open.
 - `leavePage(what, tabId, leave)`: runs `leave()`. In Firefox it gives the "not possible" error when
   the page asks the user before it is left, and an error when the tab is emulated offline.
-- `needsLinkProof`, `setupHint`: Firefox links with a proof from the helper
-  ([ws-auth](../permissions/ws-auth.md)); without the helper the status is exactly
-  ``Run `autodom setup`, then restart Firefox.``
+- `panel.open`, `panel.openPrompt`, `panel.isOpen`: the same for opening it, with the cursor in the
+  prompt, and whether one is open in any window.
+- `setupHint`: every browser links with a proof from the helper
+  ([ws-auth](../permissions/ws-auth.md)); without the helper the status in Firefox is exactly
+  ``Run `autodom setup`.``
+- `restartAfterSetup`: whether the Bridge check adds "then restart the browser"; false in Firefox.
 - `setupTakesId`: whether setup can add this extension's ID to the helper's callers
   (`--extension-id`); false in Firefox.
 - `notPossible(what, reason)`: `{ error: "<what> is not possible in Firefox: <reason>" }`.
