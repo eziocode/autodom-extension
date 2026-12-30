@@ -7739,6 +7739,11 @@ const PAGE_BLOCKED_AFTER_MS = 1500;
 const PAGE_BLOCKED_PROBE_MS = 1000;
 const _DIALOG_HINT = 'A native dialog is open and blocks the page. Call handle_dialog {action:"accept"|"dismiss"} first.';
 const _onlyUser = new WeakMap(); // pending dialog → why only the user can answer it (Firefox)
+const _dialogForReply = (params) => ({
+  type: params?.type || "alert",
+  message: String(params?.message || "").slice(0, 500),
+  ...(params?.defaultPrompt ? { default_prompt: String(params.defaultPrompt).slice(0, 200) } : {}),
+});
 // For a tool's reply that names the tab's dialog. Tells the browser that it did.
 function _reportDialog(tabId) {
   const dialog = _pendingDialogs.get(tabId);
@@ -7775,11 +7780,7 @@ if (AutoDOMBrowser.cdp?.onEvent) {
     if (method === "Input.dragIntercepted") {
       _dragIntercepts.set(tabId, params?.data || null);
     } else if (method === "Page.javascriptDialogOpening") {
-      _pendingDialogs.set(tabId, {
-        type: params?.type || "alert",
-        message: String(params?.message || "").slice(0, 500),
-        ...(params?.defaultPrompt ? { default_prompt: String(params.defaultPrompt).slice(0, 200) } : {}),
-      });
+      _pendingDialogs.set(tabId, _dialogForReply(params));
       if (params?.onlyUser) _onlyUser.set(_pendingDialogs.get(tabId), params.onlyUser);
       if (params?.type === "prompt") _promptDefaults.set(_pendingDialogs.get(tabId), String(params.defaultPrompt ?? ""));
       for (const wake of [...(_dialogWaiters.get(tabId) || [])]) wake();
@@ -11625,13 +11626,15 @@ async function toolHandleDialog(params, ctx) {
     // Without a text Chromium would answer "", not the default that OK gives.
     const text = promptText ?? (handleParams.accept ? _promptDefaults.get(dialog) : undefined);
     if (text !== undefined) handleParams.promptText = text;
-    await AutoDOMBrowser.cdp.sendCommand(
+    const reply = await AutoDOMBrowser.cdp.sendCommand(
       { tabId: tab.id },
       "Page.handleJavaScriptDialog",
       handleParams,
     );
     forget();
-    return { success: true, action, ...(dialog ? { dialog } : {}) };
+    // Firefox says which one it answered, also in a tab that was not watched.
+    const answered = reply?.dialog ? _dialogForReply(reply.dialog) : dialog;
+    return { success: true, action, ...(answered ? { dialog: answered } : {}) };
   } catch (err) {
     if (err.asIs) return { error: err.message }; // the whole text, only in Firefox
     // A page still loading is not blocked: ask it at once.

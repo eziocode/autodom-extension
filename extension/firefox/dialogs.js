@@ -46,7 +46,8 @@
   //   onlyUser: why the agent cannot answer it }
   const open = new Map();
   const shown = new Map(); // tabId -> id of the dialog the service worker has as open
-  const reported = new Map(); // tabId -> id of the one a tool has named to the agent
+  // tabId -> id of the last one named to the agent. Kept, also when it is gone, until the tab closes.
+  const reported = new Map();
   const asking = []; // tabIds of requests whose dialog is being read
   const answered = new Map(); // id -> function to call when the page has its answer
 
@@ -134,7 +135,9 @@
   // An answer is for the dialog the agent knows, whatever has opened or gone since.
   // As long as no dialog of the tab has been named or answered, it is for the one that
   // is open when the call starts.
-  const dialogReported = (tabId) => void reported.set(tabId, shown.get(tabId));
+  function dialogReported(tabId) {
+    if (shown.has(tabId)) reported.set(tabId, shown.get(tabId));
+  }
   const dialogToAnswer = (tabId) => reported.get(tabId) ?? shown.get(tabId);
 
   function letGo(dialog) {
@@ -321,7 +324,6 @@
   function leaveTab(tabId) {
     if (AutoDOMTabGroup.clientOwning(tabId) != null) return; // another client has it too
     giveToUser(tabId, "the session has ended");
-    reported.delete(tabId);
     AutoDOMFirefoxCdp.detach({ tabId }).catch(() => {});
     chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: _removeHook, injectImmediately: true }).catch(() => {});
   }
@@ -381,7 +383,6 @@
   // For an answer whose dialog is gone. This names the next one, so that one is reported now.
   function noLongerOpen(tabId) {
     const [next] = inTab(tabId);
-    reported.delete(tabId);
     show(tabId);
     if (next) reported.set(tabId, next.id);
     const then = next ? `Another one is open: ${next.type} "${next.message.slice(0, 500)}"` : "No other dialog is open";
@@ -428,6 +429,8 @@
         letGo(dialog);
         showNext(tabId);
       }
+      // For the reply, which names it also when the tab was not watched.
+      return { dialog: { type: dialog.type, message: dialog.message, defaultPrompt: dialog.defaultPrompt } };
     },
   });
 

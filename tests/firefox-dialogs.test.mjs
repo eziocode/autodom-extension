@@ -43,6 +43,7 @@ function addPages(chrome) {
   const unhooked = []; // tabIds
   const stuck = new Set(); // tabs that run no script
   const hooked = []; // what the next hook files return, if not true
+  const now = new Map(); // "tabId-frameId" -> documentId after a navigation
   const gone = new Set(); // tabs whose pages have been left
   let ids = 0;
   const documentOf = (tabId, frameId = 0, documentId = `doc-${tabId}-${frameId}`) => {
@@ -84,7 +85,7 @@ function addPages(chrome) {
   chrome.webRequest = { onBeforeRequest: event(), onCompleted: event(), onErrorOccurred: event() };
   const ended = chrome.webRequest.onErrorOccurred.addListener;
   chrome.webRequest.onErrorOccurred.addListener = (fn) => ended(fn);
-  chrome.webNavigation = { onCommitted: event(), onCompleted: event(), onBeforeNavigate: event(), getFrame: async ({ tabId, frameId }) => (gone.has(tabId) || gone.has(`doc-${tabId}-${frameId}`) ? null : { documentId: `doc-${tabId}-${frameId}` }) };
+  chrome.webNavigation = { onCommitted: event(), onCompleted: event(), onBeforeNavigate: event(), getFrame: async ({ tabId, frameId }) => (gone.has(tabId) || gone.has(`doc-${tabId}-${frameId}`) ? null : { documentId: now.get(`${tabId}-${frameId}`) ?? `doc-${tabId}-${frameId}` }) };
   chrome.runtime.onMessage = event();
   chrome.tabs.onRemoved = event();
 
@@ -140,7 +141,7 @@ function addPages(chrome) {
     await settle();
     return { close: () => fire(d, { type: "AUTODOM_DIALOG_CLOSED", id }) };
   };
-  return { documentOf, open, openBlocked, request, registered, injected, hooked, unhooked, stuck, gone, fire };
+  return { documentOf, open, openBlocked, request, registered, injected, hooked, unhooked, stuck, now, gone, fire };
 }
 
 // Only the Firefox files. Tab 1 is AutoDOM's own, tab 2 the user's.
@@ -204,7 +205,7 @@ test("a dialog is held, reported and answered, and its request never leaves the 
   const page = await open(1, { type: "prompt", message: "name?", defaultPrompt: "nobody" });
   assert.equal(page.done, false);
   assert.deepEqual(events, [[1, "Opening", { type: "prompt", message: "name?", defaultPrompt: "nobody" }]]);
-  assert.deepEqual(await answer(true, "Ada"), {});
+  assert.deepEqual(await answer(true, "Ada"), { dialog: { type: "prompt", message: "name?", defaultPrompt: "nobody" } });
   await page.over;
   assert.deepEqual([page.reply, page.answer], [{ cancel: true }, { accept: true, text: "Ada" }]);
   assert.deepEqual(events.slice(1), [[1, "Closed", {}]]);
@@ -540,15 +541,54 @@ for (const [name, end, error] of [
   });
 }
 
-test("the reported dialog is gone and no other is open: an error once, then the plain one", async () => {
+test("once a dialog of a tab was named, none is answered without having been named", async () => {
   const { open, browser, cdp } = await dialogs();
+  const answer = (accept = true) =>
+    cdp.sendCommand({ tabId: 1 }, "Page.handleJavaScriptDialog", { accept, dialogId: browser.dialogToAnswer(1) }).then(() => "answered", (e) => e.message);
+  const first = await open(1, { message: "Save draft?" });
+  browser.dialogReported(1);
+  first.close();
+  await settle();
+  for (let i = 0; i < 2; i++) assert.match(await answer(), /is no longer open\. Nothing was answered\. No other dialog is open/);
+  for (const message of ["Delete everything?", "Really?"]) {
+    const page = await open(1, { message });
+    // Refused once, with its name, and then answered.
+    assert.match(await answer(), new RegExp(`Nothing was answered\\. .*${message.replace("?", "\\?")}`));
+    assert.equal(page.done, false);
+    assert.equal(await answer(false), "answered");
+    await page.over;
+    assert.deepEqual(page.answer, { accept: false });
+  }
+  // One that a tool has named needs no second call.
+  await open(1, { message: "Third?" });
+  browser.dialogReported(1);
+  assert.equal(await answer(), "answered");
+});
+
+test("a tool that names a dialog which has just gone does not clear what was named before", async () => {
+  const { open, browser, cdp } = await dialogs();
+  const first = await open(1, { message: "Save draft?" });
+  browser.dialogReported(1);
+  first.close();
+  await settle();
+  browser.dialogReported(1);
+  const page = await open(1, { message: "Delete everything?" });
+  await assert.rejects(cdp.sendCommand({ tabId: 1 }, "Page.handleJavaScriptDialog", { accept: true, dialogId: browser.dialogToAnswer(1) }), /Nothing was answered/);
+  assert.equal(page.done, false);
+});
+
+test("what was named is forgotten with the tab, not when it is given back", async () => {
+  const { open, browser, chrome, giveBack } = await dialogs({ mode: "always", owned: [], adopted: [1] });
   const page = await open(1, { message: "Save draft?" });
   browser.dialogReported(1);
+  const id = browser.dialogToAnswer(1);
+  assert.ok(id);
   page.close();
   await settle();
-  const answer = () => cdp.sendCommand({ tabId: 1 }, "Page.handleJavaScriptDialog", { accept: true, dialogId: browser.dialogToAnswer(1) }).then(() => "success", (e) => e.message);
-  assert.match(await answer(), /is no longer open\. Nothing was answered\. No other dialog is open/);
-  assert.match(await answer(), /^No dialog is showing/);
+  await giveBack(1);
+  assert.equal(browser.dialogToAnswer(1), id);
+  chrome.tabs.onRemoved.fire(1);
+  assert.equal(browser.dialogToAnswer(1), undefined);
 });
 
 test("with dialogWatch off, a watched tab keeps its hook on the next page", async () => {
@@ -956,6 +996,57 @@ test("handle_dialog never answers a dialog in place of the reported one, and nev
     await other.over;
     assert.deepEqual(other.answer, { accept: false }, name);
   }
+});
+
+test("the whole tab goes to another page: its dialog is not answered in place of the reported one", async () => {
+  for (const frameId of [0, 7]) {
+    const { sw, open, now, gone } = await firefox();
+    await sw.tool("click", { selector: "#go" });
+    const old = await open(1, { message: "Save draft?" }, { frameId });
+    assert.equal((await sw.tool("get_page_info", {})).result.dialog.message, "Save draft?");
+    now.set("1-0", "next");
+    gone.add("doc-1-7"); // its frames go with it
+    sw.chrome.webNavigation.onCommitted.fire({ tabId: 1, frameId: 0, documentId: "next" });
+    await settle();
+    assert.equal(old.done, true);
+    const page = await open(1, { message: "Delete everything?" }, { documentId: "next" });
+    const { result } = await sw.tool("handle_dialog", { action: "accept" });
+    assert.match(result.error, /^The dialog that was reported is no longer open\. Nothing was answered\. .*Delete everything\?/, `frame ${frameId}`);
+    assert.equal(page.done, false);
+    assert.equal((await sw.tool("handle_dialog", { action: "dismiss" })).result.dialog.message, "Delete everything?");
+    await page.over;
+    assert.deepEqual(page.answer, { accept: false });
+  }
+});
+
+test("an extra answer in between does not open the way to an unreported dialog", async () => {
+  for (const first of ["gone", "answered"]) {
+    const { sw, open } = await firefox();
+    await sw.tool("click", { selector: "#go" });
+    const page = await open(1, { message: "Save draft?" });
+    assert.equal((await sw.tool("get_page_info", {})).result.dialog.message, "Save draft?");
+    if (first === "gone") page.close();
+    else assert.equal((await sw.tool("handle_dialog", { action: "accept" })).result.success, true);
+    await settle();
+    assert.match((await sw.tool("handle_dialog", { action: "accept" })).result.error, /No other dialog is open/);
+    const other = await open(1, { message: "Delete everything?" });
+    assert.match((await sw.tool("handle_dialog", { action: "accept" })).result.error, /Nothing was answered\. .*Delete everything\?/, first);
+    assert.equal(other.done, false);
+    assert.equal((await sw.tool("handle_dialog", { action: "accept" })).result.dialog.message, "Delete everything?");
+  }
+});
+
+test("in a tab that was not watched, the reply names the dialog it answered, as for a watched one", async () => {
+  const replies = [];
+  for (const watched of [true, false]) {
+    const { sw, open } = await firefox();
+    if (watched) await sw.tool("click", { selector: "#go" });
+    await open(1, { type: "prompt", message: "m".repeat(600), defaultPrompt: "d".repeat(300) });
+    const { result } = await sw.tool("handle_dialog", { action: "accept" });
+    replies.push(plain(result));
+  }
+  assert.deepEqual([replies[0].success, replies[0].dialog.message.length, replies[0].dialog.default_prompt.length], [true, 500, 200]);
+  assert.deepEqual(replies[1], replies[0]);
 });
 
 test("a second answer does not go to a dialog the agent has not heard of", async () => {

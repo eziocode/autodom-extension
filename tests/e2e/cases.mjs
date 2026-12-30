@@ -943,6 +943,26 @@ function imageSize({ data }) {
 
   // Firefox only: Chromium has no hook in the page and asks no requests.
   const inFirefox = (tool, name, test) => dialogs(tool, name, { browsers: ["firefox"], ...test });
+  inFirefox("handle_dialog", "an extra answer does not open the way to a dialog nobody has named", {
+    setup: async (t) => {
+      await openWith("#alert")(t);
+      await t.must("handle_dialog", { action: "accept" });
+      match(String((await t.call("handle_dialog", { action: "accept" })).error), /Nothing was answered\. No other dialog is open/);
+      await t.must("click", { selector: "#soon", observe: false });
+      await sleep(700);
+    },
+    run: async (t, page) => {
+      const refused = await t.call("handle_dialog", { action: "accept" });
+      const soFar = await page.eval("answers.slice()");
+      return { ...(await t.must("handle_dialog", { action: "dismiss" })), refused, soFar };
+    },
+    check: async (r, page) => {
+      match(String(r.refused.error), /Nothing was answered\. .*soon\?/);
+      deepEqual(r.soFar, ["alert done"]);
+      equal(r.json.dialog.message, "soon?");
+      deepEqual(await eventually(() => page.eval("answers.slice()"), (a) => a.length === 2, "the page got no answer"), ["alert done", "soon false"]);
+    },
+  });
   const hookRequests = (t) => t.session.site.requests.filter((r) => r.path.includes("__autodom")).map((r) => r.url);
   const native = (t, answer) => t.session.driver.nativeDialogs(t.key, answer);
   const nativeOpen = (t) => eventually(() => native(t), (d) => d.length, "the browser shows no dialog");
