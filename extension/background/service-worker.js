@@ -10828,10 +10828,13 @@ async function toolHover(params, ctx) {
   // A tab Chrome is not showing can hold real input back until it is shown
   // again. Once a hover has stalled there, synthetic events are the default
   // for that tab while it stays hidden (as drag_and_drop does).
-  const hiddenTab = tab.active === false;
-  if (!hiddenTab) _hiddenInputStall.delete(tab.id);
-  const trusted = params?.trusted ?? (AutoDOMBrowser.can.trustedInput && _debuggerAttached.has(tab.id) && !_hiddenInputStall.has(tab.id));
-  if (!trusted && !hasPoint) return _hoverSynthetic(params, ctx);
+  if (tab.active !== false) _hiddenInputStall.delete(tab.id);
+  const stalled = _hiddenInputStall.has(tab.id);
+  const trusted = params?.trusted ?? (AutoDOMBrowser.can.trustedInput && _debuggerAttached.has(tab.id) && !stalled);
+  if (!trusted && !hasPoint) {
+    const res = await _hoverSynthetic(params, ctx);
+    return stalled && params?.trusted == null && !res.error ? { ...res, warnings: ["page_hidden"] } : res;
+  }
   if (!trusted && hasPoint) return { error: "Hovering at x/y needs a real pointer: use trusted:true, or pass a selector or ref." };
 
   const scope = AutoDOMContext.scopeOf(params);
@@ -10881,7 +10884,9 @@ async function toolHover(params, ctx) {
   let report = null;
   let injection = null;
   let attempts = 0;
-  let focusOn = false;
+  // The tab in front of a minimised or covered window is hidden too.
+  const hiddenPage = res.pageVisible === false;
+  const warnings = hiddenPage ? ["page_hidden"] : [];
   // Every command is bounded: a stalled move must not hold the call until
   // the bridge deadline.
   const cmd = (method, p) => {
@@ -10893,11 +10898,7 @@ async function toolHover(params, ctx) {
       }),
     ]);
   };
-  try {
-    // A hidden page does not see itself as focused and may drop pointer input.
-    if (hiddenTab) {
-      focusOn = await cmd("Emulation.setFocusEmulationEnabled", { enabled: true }).then(() => true, () => false);
-    }
+  const movePointer = async () => {
     const send = (pt) =>
       cmd("Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y, button: "none", buttons: 0 });
     // A second try only when the page says the element is not hovered and
@@ -10930,19 +10931,20 @@ async function toolHover(params, ctx) {
       report = injection?.result;
       if (hasPoint || report?.hovered !== false || report.covered) break;
     }
+  };
+  try {
+    await _withPageFocus(tab.id, tab.active === false || hiddenPage, movePointer, HOVER_CMD_TIMEOUT_MS);
   } catch (err) {
-    if (err?.code === "HOVER_STUCK") {
+    if (err?.code === "HOVER_STUCK" || err?.code === "DRAG_STUCK") {
       _hiddenInputStall.add(tab.id);
-      if (!forced && !hasPoint) return { ...(await _hoverSynthetic(params, ctx)), warnings: ["trusted_input_stalled"] };
+      if (!forced && !hasPoint) return { ...(await _hoverSynthetic(params, ctx)), warnings: [...warnings, "trusted_input_stalled"] };
       return { error: `HOVER_STUCK: ${err.message}. Chrome is holding real input back on this tab (it is not the visible one). Show the tab with switch_tab {focus:true}, or use trusted:false with a selector.` };
     }
     return { error: `Trusted hover failed: ${err.message}. Retry with trusted:false for synthetic events.` };
   } finally {
-    if (focusOn) AutoDOMBrowser.cdp.sendCommand({ tabId: tab.id }, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => {});
     detachDebuggerSafe(tab.id).catch(() => {});
   }
   if (injection) await _consumeActionPointer(tab.id, injection);
-  const warnings = [];
   if (res.ambiguous) warnings.push(`matched_${res.ambiguous}_visible_elements`);
   if (res.hit?.ok === false) warnings.push("target_covered");
   return {
@@ -13337,6 +13339,8 @@ const DRAG_CURSOR_SETTLE_MS = 150;
 // Tabs whose hidden window held a real press back. Forgotten when the tab is
 // seen visible again or closed.
 const _hiddenInputStall = new Set();
+// For hover, drag_and_drop and click_at_coordinates: see makeFocusEmulation in pointer-input.js.
+const _withPageFocus = globalThis.AutoDOMPointer?.makeFocusEmulation((tabId, method, params) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, params));
 chrome.tabs.onRemoved.addListener((tabId) => _hiddenInputStall.delete(tabId));
 
 const _DRAG_USER_SELECT_CSS = "*,*::before,*::after{user-select:none!important;-webkit-user-select:none!important}";
@@ -13433,9 +13437,6 @@ async function toolDragAndDrop(params, ctx) {
     stepDelayMs: num(params?.stepDelayMs, 0, 200, 8),
     dropDelayMs: num(params?.dropDelayMs, 0, 2000, 100),
     modifiers: params?.modifiers,
-    // A page that does not have focus (another app in front, a hidden window)
-    // does not start a native drag, so it is told it is focused for the gesture.
-    emulateFocus: tab.active === false || hidden || a.pageFocused === false,
     // A source the browser can drag natively (draggable="true", links, images),
     // the lists around one and sortable-looking containers need their drag
     // intercepted. For anything else interception only gets in the way: a
@@ -13482,7 +13483,7 @@ async function toolDragAndDrop(params, ctx) {
       _dragIntercepts.delete(tab.id);
       path = "cdp-mouse";
       try {
-        gesture = await AutoDOMPointer.runGesture(
+        const drag = () => AutoDOMPointer.runGesture(
           {
             send: (method, p) => AutoDOMBrowser.cdp.sendCommand({ tabId: tab.id }, method, p),
             sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -13490,6 +13491,9 @@ async function toolDragAndDrop(params, ctx) {
           },
           spec,
         );
+        // A page that does not have focus (another app in front, a hidden window)
+        // does not start a native drag, so it is told it is focused for the gesture.
+        gesture = await _withPageFocus(tab.id, tab.active === false || hidden || a.pageFocused === false, drag, spec.commandTimeoutMs);
         if (gesture.intercepted) path = "cdp-html5";
       } catch (err) {
         gestureError = err;
@@ -19524,23 +19528,29 @@ async function toolClickAtCoordinates(params, ctx) {
           if (double) target.dispatchEvent(new MouseEvent("dblclick", opts));
         }
       }
-      return { x: Math.round(x), y: Math.round(y), tag: el?.tagName, id: el?.id || null };
+      return { x: Math.round(x), y: Math.round(y), tag: el?.tagName, id: el?.id || null, hidden: document.visibilityState === "hidden" };
     },
     [Number(params.x), Number(params.y), docPoint, button, double, !trusted],
     "MAIN", undefined, undefined, (_tabId, entry) => entry,
   );
   const hit = injection?.result;
   if (!hit) return { error: "Could not reach the page" };
+  const hidden = tab.active === false || hit.hidden;
+  delete hit.hidden;
   if (trusted) {
     try {
       await ensureDebugger(tab.id);
       const send = (type, extra) =>
         AutoDOMBrowser.cdp.sendCommand({ tabId: tab.id }, "Input.dispatchMouseEvent", { type, x: hit.x, y: hit.y, ...extra });
-      await send("mouseMoved", { button: "none" });
-      for (let n = 1; n <= (double ? 2 : 1); n++) {
-        await send("mousePressed", { button, clickCount: n });
-        await send("mouseReleased", { button, clickCount: n });
-      }
+      const press = async () => {
+        await send("mouseMoved", { button: "none" });
+        for (let n = 1; n <= (double ? 2 : 1); n++) {
+          await send("mousePressed", { button, clickCount: n });
+          await send("mouseReleased", { button, clickCount: n });
+        }
+      };
+      // A busy page answers late, as it does for the click itself.
+      await _withPageFocus(tab.id, hidden, press, 10000);
     } catch (err) {
       return { error: `Trusted click failed: ${err.message}. Retry with trusted:false for synthetic events.` };
     } finally {

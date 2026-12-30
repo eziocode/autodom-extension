@@ -100,9 +100,11 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   `_withSnapshotAfter` (`:7891`) attach the interactive snapshot as `result.__snapshot`.
 - The action cursor is drawn in the background (`_consumeActionPointer` `:8681`); it never
   delays the action's result.
-- `hover` bounds each CDP command (`HOVER_CMD_TIMEOUT_MS` `:10393`), emulates focus on a tab
-  that is not the visible one, and falls back to synthetic events when a move stalls
-  (`toolHover` `:10394`).
+- `hover` bounds each CDP command (`HOVER_CMD_TIMEOUT_MS`) and falls back to synthetic events when a
+  move stalls (`toolHover`). Chromium holds real input back for seconds in a hidden page, also in the
+  tab in front of a minimised window, unless the page is told that it has focus: `hover`,
+  `drag_and_drop` and `click_at_coordinates` do that for the length of the call through
+  `_withPageFocus` (`makeFocusEmulation`, `extension/background/pointer-input.js`).
 - The policy check hands the tab it read to the rate limit (`ctx._preTab`, `:13518`), and a
   page loaded in AutoDOM's own tab group gets the page library at once (`tabs.onUpdated`
   listener above `_contextHighlights`). Time spent settling and waiting on the step barrier is

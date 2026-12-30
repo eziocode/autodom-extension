@@ -325,6 +325,39 @@ function imageSize({ data }) {
     firefox: notInFirefox("hover"),
   });
 
+  // Chrome holds real input back for 5 s and more in a page it does not show.
+  const inTime = (tool, args) => async (t, page) => {
+    equal(await page.eval("document.visibilityState"), "hidden");
+    const started = Date.now();
+    const reply = await t.call(tool, await args(t, page));
+    return { ...reply, took: Date.now() - started };
+  };
+  const minimized = async (t) => {
+    await toFront(t);
+    const setState = (state) => t.extension(`chrome.windows.getLastFocused().then((w) => chrome.windows.update(w.id, { state: "${state}" })).then(() => true)`);
+    t.undo(() => setState("normal"));
+    await setState("minimized");
+    await eventually(() => t.page(t.key).eval("document.visibilityState"), (state) => state === "hidden", "the page still shows");
+  };
+  core("click_at_coordinates", "trusted: is not held back on a hidden tab", {
+    browsers: ["chrome"],
+    run: inTime("click_at_coordinates", async (t, page) => ({ ...(await centre("go")(t, page)), trusted: true })),
+    check: async (r, page) => {
+      equal(await page.eval("trusted.click"), true);
+      ok(r.took < 4000, `it took ${r.took} ms`);
+    },
+  });
+  core("hover", "trusted: is not held back in a minimized window", {
+    browsers: ["chrome"],
+    setup: minimized,
+    run: inTime("hover", () => ({ selector: "#go", trusted: true })),
+    check: async (r, page) => {
+      equal(await page.eval(`document.getElementById("go").matches(":hover")`), true);
+      deepEqual(r.json.warnings, ["page_hidden"]);
+      ok(r.took < 4000, `it took ${r.took} ms`);
+    },
+  });
+
   core("type_text", "replaces a field's text", {
     setup: (_, page) => page.eval(`void (document.getElementById("name").value = "old")`),
     args: { selector: "#name", text: "Ada", clearFirst: true },

@@ -232,6 +232,22 @@
   "detail": ""
  },
  {
+  "tool": "click_at_coordinates",
+  "case": "trusted: is not held back on a hidden tab",
+  "group": "core",
+  "status": "pass",
+  "ms": 422,
+  "detail": ""
+ },
+ {
+  "tool": "hover",
+  "case": "trusted: is not held back in a minimized window",
+  "group": "core",
+  "status": "pass",
+  "ms": 518,
+  "detail": ""
+ },
+ {
   "tool": "type_text",
   "case": "replaces a field's text",
   "group": "core",
