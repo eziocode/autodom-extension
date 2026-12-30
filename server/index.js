@@ -60,6 +60,7 @@ import { fileURLToPath } from "url";
 import { execFile, spawn, spawnSync } from "child_process";
 import { promises as fs, readFileSync, rmSync, createWriteStream, mkdtempSync, mkdirSync, writeFileSync } from "fs";
 import { createHttpGuard, readJsonBody, sendJson } from "./http-guard.js";
+import { redactToolCall } from "./redact.js";
 import { homedir, tmpdir, cpus as osCpus, loadavg as osLoadavg } from "os";
 import { join, isAbsolute, resolve as resolvePath } from "path";
 import { promisify } from "util";
@@ -71,6 +72,10 @@ import {
   readRoutineFile,
   writeExport,
   appendAudit,
+  appendToolError,
+  secureAudit,
+  toolErrorLogFile,
+  toolErrorLogFiles,
   queryAudit,
   pruneAudit,
   autodomHome,
@@ -295,21 +300,39 @@ if (_wireLog) {
 // ─── Tool Error Logger ───────────────────────────────────────
 // Captures tool errors to a file and in-memory ring buffer.
 // View from the extension popup via the Logs tab.
-const TOOL_ERROR_LOG_PATH = "/tmp/autodom-tool-errors.log";
+const TOOL_ERROR_LOG_PATH = toolErrorLogFile();
+// Where this log was until 8.6, readable by every user of the machine. A bridge
+// with its own AUTODOM_HOME leaves it alone: it belongs to the normal install.
+const LEGACY_TOOL_ERROR_LOG = process.env.AUTODOM_HOME ? null : "/tmp/autodom-tool-errors.log";
+if (LEGACY_TOOL_ERROR_LOG) fs.chmod(LEGACY_TOOL_ERROR_LOG, 0o600).catch(() => {});
 const TOOL_ERROR_LOG_MAX = 200;
 const _toolErrorBuf = [];
 
 function _logToolError(tool, error, params) {
+  const text = typeof error === "string" ? error : (error?.message || String(error));
+  const safe = redactToolCall(tool, params, text);
   const entry = {
     ts: new Date().toISOString(),
     tool,
-    error: typeof error === "string" ? error : (error?.message || String(error)),
-    params: params ? JSON.stringify(params).slice(0, 300) : undefined,
+    error: safe.error,
+    params: safe.params ? JSON.stringify(safe.params).slice(0, 300) : undefined,
   };
   if (_toolErrorBuf.length >= TOOL_ERROR_LOG_MAX) _toolErrorBuf.shift();
   _toolErrorBuf.push(entry);
   const line = `[${entry.ts}] [${tool}] ${entry.error}${entry.params ? " | params=" + entry.params : ""}\n`;
-  fs.appendFile(TOOL_ERROR_LOG_PATH, line).catch(() => {});
+  appendToolError(line).catch(() => {});
+}
+
+async function _clearToolErrorLog() {
+  const [file, old] = toolErrorLogFiles();
+  let freed = 0;
+  for (const f of [file, LEGACY_TOOL_ERROR_LOG]) {
+    const size = f ? await _fileSize(f) : 0;
+    if (size > 0) await fs.writeFile(f, "").then(() => (freed += size), () => {});
+  }
+  const rotated = await _fileSize(old);
+  await fs.rm(old, { force: true });
+  return freed + rotated;
 }
 
 // ─── Crash Protection ────────────────────────────────────────
@@ -870,6 +893,7 @@ const _pruneAuditQuietly = () =>
     (removed) => removed.length && diagLog(`audit: pruned ${removed.length} old file(s)`),
     (err) => diagLog(`audit prune failed: ${err?.message || err}`),
   );
+void secureAudit();
 void _pruneAuditQuietly();
 setInterval(_pruneAuditQuietly, 24 * 60 * 60 * 1000).unref();
 // ─── Site memory (site-memory.js) ────────────────────────────
@@ -4594,7 +4618,7 @@ function _handleGetToolLogs(socket) {
 
 function _handleClearToolLogs(socket) {
   _toolErrorBuf.length = 0;
-  fs.writeFile(TOOL_ERROR_LOG_PATH, "").catch(() => {});
+  _clearToolErrorLog().catch(() => {});
   try {
     socket.send(
       JSON.stringify({
@@ -4609,7 +4633,7 @@ function _handleClearToolLogs(socket) {
 // Backs the popup's Storage & cache section. Only fixed, known locations
 // are touched — nothing here takes a path from the message:
 //   ~/.autodom/{workflows,exports,audit}   (AUTODOM_HOME)
-//   /tmp/autodom-tool-errors.log, TMPDIR autodom-bridge-<port>.json locks
+//   ~/.autodom/logs/tool-errors.log, TMPDIR autodom-bridge-<port>.json locks
 //   and autodom-bridge-only-<port>.log daemon logs.
 // Flush never deletes saved workflow mirrors, never kills a process (pid
 // liveness is checked with signal 0) and never drops an in-flight chat
@@ -4695,7 +4719,7 @@ async function _collectServerUsage() {
     _dirSize(join(home, "workflows")),
     _dirSize(join(home, "exports")),
     _dirSize(join(home, "audit")),
-    _fileSize(TOOL_ERROR_LOG_PATH),
+    Promise.all([...toolErrorLogFiles(), LEGACY_TOOL_ERROR_LOG].filter(Boolean).map(_fileSize)).then((n) => n.reduce((a, b) => a + b, 0)),
     _tmpBridgeFiles(),
   ]);
   let tmpLogs = 0;
@@ -4765,9 +4789,8 @@ async function _flushServerStorage(scopes, { now = Date.now() } = {}) {
   });
 
   await run("logs", async () => {
-    const size = await _fileSize(TOOL_ERROR_LOG_PATH);
-    if (size > 0) await fs.writeFile(TOOL_ERROR_LOG_PATH, "");
-    return { freedBytes: size, files: size > 0 ? 1 : 0 };
+    const freed = await _clearToolErrorLog();
+    return { freedBytes: freed, files: freed > 0 ? 1 : 0 };
   });
 
   await run("exports", async () => {

@@ -72,6 +72,7 @@ jobs:
           node test/test-chat-stream.cjs
           node test/test-codemode-e2e.cjs
           node test/test-http-guard.cjs
+          node test/test-log-privacy.cjs
 
       - name: Code Mode benchmark
         run: node scripts/codemode-bench/bench.mjs --check

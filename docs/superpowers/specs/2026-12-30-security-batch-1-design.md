@@ -24,7 +24,8 @@ Close five gaps without changing how a normal IDE setup works.
 2. **Logs.** `server/redact.js` masks typed text, form values, cookie, storage and attribute values,
    request bodies and headers, workflow variables, dialog text, and secret URL parameters. A masked
    value is also removed from the error text of the same call. The tool error log moves from `/tmp`
-   to `<AUTODOM_HOME>/logs/tool-errors.log`, `0600`, rotated at 1 MiB; the old file is removed.
+   to `<AUTODOM_HOME>/logs/tool-errors.log`, `0600`, rotated at 1 MiB. The old `/tmp` file is made
+   private and is emptied by the popup's Clear button, not deleted.
    Audit files are `0600` in a `0700` folder. Lines already written are not rewritten.
 3. **Domain limits.** Read tools stay allowed everywhere, as documented. For every other call the
    page in the tab is checked, or the target when the tool names one (`navigate`, `open_new_tab`,
