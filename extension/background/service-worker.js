@@ -34,6 +34,10 @@ try {
   if (typeof importScripts === "function" && !globalThis.AutoDOMPointer) {
     importScripts("pointer-input.js");
   }
+  // Every CDP capture and every size override of a tab (pure).
+  if (typeof importScripts === "function" && !globalThis.AutoDOMTabSize) {
+    importScripts("tab-size.js");
+  }
   // Step snapshots: which calls are captured and what a frame may say (pure).
   if (typeof importScripts === "function" && !globalThis.AutoDOMStepTrail) {
     importScripts("step-trail.js");
@@ -16153,9 +16157,18 @@ function _releaseDebugger(tabId, owner) {
 }
 if (chrome.debugger?.onDetach) {
   chrome.debugger.onDetach.addListener((source) => {
-    if (source?.tabId != null) _debuggerHolds.delete(source.tabId);
+    if (source?.tabId == null) return;
+    _debuggerHolds.delete(source.tabId);
+    _tabSize?.forget(source.tabId);
   });
 }
+
+// See tab-size.js: the only way to capture a tab over CDP or to size it.
+const _tabSize = globalThis.AutoDOMTabSize?.make({
+  send: (tabId, method, params) => chrome.debugger.sendCommand({ tabId }, method, params),
+  log: _debugWarn,
+});
+chrome.tabs.onRemoved.addListener((tabId) => _tabSize?.forget(tabId));
 
 // Detach the debugger from a tab if we are the ones holding it. Best
 // effort — never throws. Called after one-shot CDP operations
