@@ -61,6 +61,18 @@ test("back and forward go by the session a tab already has", async () => {
   assert.deepEqual(sw.asked, { go: [], attach: 0, goBack: 0, goForward: 0 });
 });
 
+test("a tab whose debugging bar the user closed gets no new session", async () => {
+  const always = { local: { "autodom.features": { dialogWatch: "always" } } };
+  const closed = await load({ goes: begins, ...always });
+  closed.run("_stepDisabledTabs.add(1)");
+  assert.equal((await closed.tool("navigate", back)).result.success, true);
+  assert.deepEqual([closed.asked.attach, closed.asked.go], [0, [-1]]);
+  // The same tab without that: the setting opens one, as for every navigation.
+  const open = await load({ goes: begins, ...always });
+  assert.equal((await open.tool("navigate", back)).result.success, true);
+  assert.deepEqual([open.asked.attach, open.asked.go], [1, []]);
+});
+
 test("entries of the same document count, and other tabs' navigations do not", async () => {
   for (const name of ["onHistoryStateUpdated", "onReferenceFragmentUpdated"]) {
     const sw = await load({ goes: (c) => c.webNavigation[name].fire({ tabId: 1, frameId: 0, transitionQualifiers: ["forward_back"] }) });
