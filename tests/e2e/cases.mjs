@@ -2802,6 +2802,23 @@ function imageSize({ data }) {
       match(json.steps[0].error, /cancelled before/);
     },
   });
+  // The browser may keep the page that is left, with the step that waits in it, for "back".
+  flows("workflow_run", "the page changes while a step waits: the step goes on in the new page", {
+    page: "/basic",
+    run: async (t, page) => {
+      const { json } = await t.must("list_tabs", {});
+      const tabId = json.tabs.find((x) => x.url.includes(t.key)).id;
+      const workflow = { name: `leaves ${t.key}`, steps: [{ action: "fill", value: "Ada", locator: { css: "#user" } }] };
+      const running = t.call("workflow_run", { workflow, stepTimeoutMs: 6000 });
+      await sleep(700);
+      await t.extension(`chrome.tabs.update(${tabId}, { url: ${JSON.stringify(t.url("/form"))} }).then(() => true)`);
+      return running;
+    },
+    check: async (r, page) => {
+      equal(r.json.status, "passed", r.text);
+      equal(await valueOf(page, "user"), "Ada");
+    },
+  });
   flows("workflow_run", "a step waits while the user has taken the tab over, then acts once", {
     page: "/basic",
     run: async (t, page) => {

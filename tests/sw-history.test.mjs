@@ -335,3 +335,27 @@ test("a page that is blocked before it is asked is not asked", async () => {
   assert.equal(result.error, "PAGE_BLOCKED");
   assert.deepEqual(sw.asked.go, []);
 });
+
+// ─── A page that is left ─────────────────────────────────────
+
+test("a page function that is still running when its page is left for the back/forward cache ends the call", async () => {
+  // The browser keeps the page as it stood, so that function never answers.
+  const sw = await load();
+  sw.chrome.scripting.executeScript = () => new Promise(() => {});
+  const call = () => sw.run("executeInTab(1, () => 1, [])");
+  const commit = (more) => fire(sw.chrome, "onCommitted", more);
+  const settles = (promise, ms) => Promise.race([promise, new Promise((r) => setTimeout(r, ms, "waits"))]);
+
+  // A new tab has no page yet: Chromium runs the function in the one that comes.
+  const early = call();
+  commit();
+  assert.equal(await settles(early, 900), "waits", "it belongs to the new page");
+  const pending = call();
+  commit({ frameId: 3 });
+  commit({ tabId: 2 });
+  assert.equal(await settles(pending, 900), "waits", "frames and other tabs do not count");
+  commit();
+  assert.equal(await settles(pending, 1500), null, "null, as from a page that was thrown away");
+  assert.equal(await settles(early, 100), null);
+  assert.equal(sw.run("_runningInPage.size"), 0, "nothing is kept");
+});

@@ -40,6 +40,9 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
 - Chat-agent entry: `executeAgentTool` (`:1703`) — rate limit, takeover, ActionGate, then handler.
 - Page work: `executeInTab(tabId, func, args, world)` via `chrome.scripting.executeScript`
   (`:8727`); target tab `getActiveTab(ctx)` (`:8403`).
+- A page function that still runs when its page is left gives `null`. Chromium does that by itself only for a
+  page it throws away; one kept for back and forward would never answer, so `_orPageLeft` ends the call half
+  a second after the next page has come.
 - Chromium refuses an injection with an `undefined` argument: pass `null` for an optional one that was
   left out. The test harness refuses it too.
 - A page function that throws: Chromium gives `null` and no word about it, Firefox the exception, or a

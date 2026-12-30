@@ -8998,16 +8998,44 @@ function executePointerInTab(tabId, func, args, world = "MAIN", frameId, documen
 }
 
 // Inject and execute a function in the active tab's content script context
+// `promise` (a function that runs in a page), or null once its page was left. A page that goes
+// into the back/forward cache is kept as it stood, so what was still running in it would never
+// answer; for one that is thrown away Chromium gives null by itself.
+const PAGE_LEFT_GRACE_MS = 500; // for an answer that is on its way
+const _runningInPage = new Map(); // tabId → Set<{ inPage, end }>
+const _tabsWithPage = new Set();
+function _orPageLeft(tabId, promise) {
+  return new Promise((resolve, reject) => {
+    // Before a new tab has its first page Chromium runs the function in the one that comes.
+    const call = { inPage: _tabsWithPage.has(tabId), end: () => setTimeout(finish, PAGE_LEFT_GRACE_MS, resolve, null) };
+    const calls = _runningInPage.get(tabId) || new Set();
+    _runningInPage.set(tabId, calls.add(call));
+    const finish = (settle, value) => {
+      calls.delete(call);
+      if (!calls.size && _runningInPage.get(tabId) === calls) _runningInPage.delete(tabId);
+      settle(value);
+    };
+    promise.then((value) => finish(resolve, value), (err) => finish(reject, err));
+  });
+}
+try {
+  chrome.webNavigation?.onCommitted?.addListener(({ tabId, frameId }) => {
+    if (frameId !== 0) return;
+    _tabsWithPage.add(tabId);
+    for (const call of _runningInPage.get(tabId) || []) {
+      if (call.inPage) call.end();
+      call.inPage = true;
+    }
+  });
+  chrome.tabs.onRemoved.addListener((tabId) => _tabsWithPage.delete(tabId));
+} catch (_) {}
+
 async function executeInTab(tabId, func, args = [], world = "MAIN", frameId, documentId, onResult) {
   const injectStart = _swNow();
   try {
-    const results = await chrome.scripting.executeScript({
-      target: documentId !== undefined || frameId !== undefined
-        ? await AutoDOMContext.injectionTarget(tabId, { frameId, documentId }) : { tabId },
-      func,
-      args,
-      world,
-    });
+    const target = documentId !== undefined || frameId !== undefined
+      ? await AutoDOMContext.injectionTarget(tabId, { frameId, documentId }) : { tabId };
+    const results = await _orPageLeft(tabId, chrome.scripting.executeScript({ target, func, args, world }));
     _noteSwCost("inject", _swNow() - injectStart);
     if (results && results[0]) {
       if (results[0].error) {

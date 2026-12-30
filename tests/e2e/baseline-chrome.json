@@ -2369,6 +2369,14 @@
  },
  {
   "tool": "workflow_run",
+  "case": "the page changes while a step waits: the step goes on in the new page",
+  "group": "workflows",
+  "status": "pass",
+  "ms": 5098,
+  "detail": ""
+ },
+ {
+  "tool": "workflow_run",
   "case": "a step waits while the user has taken the tab over, then acts once",
   "group": "workflows",
   "status": "pass",
