@@ -261,8 +261,8 @@ How they work:
 
 - The first matching rule wins.
 - `deny` blocks the call.
-- `ask` holds the call. Older MCP clients approve it with `confirm_action`.
-  Clients on MCP 2026-07-28 that support elicitation instead get an inline
+- `ask` holds the call until you approve it in AutoDOM's side panel (click its icon in the
+  browser toolbar). Clients on MCP 2026-07-28 that support elicitation instead get an inline
   "Allow this action?" prompt (`inputRequired`), and the retry carries a
   signed, single-use approval.
 - Agents can read the rules with the `approval_rules` tool but cannot change

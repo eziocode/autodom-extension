@@ -15,7 +15,7 @@ How an IDE agent's risky call gets blocked, held or allowed.
 
 A bridge call meets server confirm mode (destructive only) or an extension approval rule. "deny"
 returns `blocked`; "ask" becomes a server hold with a `confirmId`. The user answers through inline
-elicitation or the agent calls `confirm_action` / `cancel_action`; an approved hold re-runs the
+elicitation or in the browser's side panel; the agent's `confirm_action` waits for that, then re-runs the
 exact held params with `confirmed: true`, which every check honours.
 
 ## Why this shape
@@ -32,8 +32,9 @@ server holds.
    (`extension/background/service-worker.js:13558-13606`); applied in
    `handleToolCallWithRecording` unless `meta.confirmed` (`:13680-13684`).
 3. `approvalRequired` result → `_holdForConfirmation` (`server/index.js:5536-5546`, `:845`).
-4. Answer: inline `_askForApproval` → `_resumeApprovedTool` (`:9255`, `:9278`); or
-   `confirm_action` (`:10680`) / `cancel_action` (`:10730`).
+4. Answer: inline `_askForApproval` → `_resumeApprovedTool` (`:9255`, `:9278`); or the side panel
+   (`_showApproval` → `APPROVAL_REQUEST` … `APPROVAL_DECISION` → `approvals.decide`), which
+   `confirm_action` waits for.
 5. Re-run: `_runApprovedCall` under `confirmedToolContext` (`:9311-9317`); Code Mode resumes
    its paused script instead.
 6. Audit: hold, confirm, decline recorded via `_auditToolCall` (`:937`).
@@ -49,7 +50,7 @@ server holds.
 | Surface | Role |
 |---|---|
 | user | approves / declines |
-| IDE agent | `confirm_action` / `cancel_action` |
+| IDE agent | waits with `confirm_action`, drops with `cancel_action` |
 
 ## See
 

@@ -94,6 +94,7 @@ test("a call held for approval through use_tool is confirmed like any other and 
   const held = JSON.parse(text(raw));
   assert.equal(held.confirmRequired, true, JSON.stringify(held));
   assert.equal(held.tool, "delete_cookie", "the hold names the tool that will run");
+  await bridge.approve(held.confirmId);
   const done = await bridge.call("confirm_action", { confirmId: held.confirmId });
   assert.doesNotMatch(JSON.stringify(done), /"error"/, JSON.stringify(done));
   const calls = seen.filter((m) => m.tool === "delete_cookie");

@@ -1,9 +1,11 @@
 // Starts the real server with a fake extension linked to it, for process tests.
 // Everything it writes (lock files, logs, ~/.autodom) goes to one throwaway folder.
 //
-//   const h = await startBridge({ port, env, args, features });
+//   const h = await startBridge({ port, env, args, features, meta });
 //   h.frames            every TOOL_CALL frame the fake extension received
 //   h.reply = (m) => r  the result for a TOOL_CALL (default { success: true })
+//   h.approvals         every APPROVAL_REQUEST it received; h.withdrawn: the APPROVAL_DONE ones
+//   h.decide(req, yes)  the user's answer to one of them, as the side panel sends it
 //   await h.call(tool, args)  an MCP tools/call over stdio, parsed
 //   await h.stop()
 const cp = require("child_process");
@@ -69,14 +71,16 @@ async function linkExtension(port, { features, instanceId = "inst_harness" } = {
   throw new Error(`no bridge on port ${port}`);
 }
 
-async function startBridge({ port, env = {}, args = [], features = ["domains"], root = makeRoot(), link = true }) {
+async function startBridge({ port, env = {}, args = [], features = ["domains", "approvals"], root = makeRoot(), link = true, meta = META }) {
   const proc = cp.spawn(process.execPath, ["index.js", "--port", String(port), ...args], {
     cwd: SERVER_DIR,
     env: baseEnv(root, env),
     stdio: ["pipe", "pipe", "pipe"],
   });
+  // A test that crashes must not leave its server, and so its port, behind.
+  process.on("exit", () => proc.kill("SIGKILL"));
   let out = "";
-  const h = { root, proc, frames: [], err: "", reply: () => ({ success: true }), ws: null };
+  const h = { root, proc, frames: [], approvals: [], withdrawn: [], err: "", reply: () => ({ success: true }), ws: null };
   proc.stdout.on("data", (d) => (out += d));
   proc.stderr.on("data", (d) => (h.err += d));
 
@@ -84,6 +88,8 @@ async function startBridge({ port, env = {}, args = [], features = ["domains"], 
     h.ws = await linkExtension(port, { features });
     h.ws.on("message", (data) => {
       const m = JSON.parse(data);
+      if (m.type === "APPROVAL_REQUEST") h.approvals.push(m);
+      if (m.type === "APPROVAL_DONE") h.withdrawn.push(m);
       if (m.type !== "TOOL_CALL") return;
       h.frames.push(m);
       h.ws.send(JSON.stringify({ type: "TOOL_RESULT", id: m.id, result: h.reply(m) }));
@@ -91,11 +97,14 @@ async function startBridge({ port, env = {}, args = [], features = ["domains"], 
     await sleep(200);
   }
 
+  h.decide = ({ clientId, confirmId }, approved) =>
+    h.ws.send(JSON.stringify({ type: "APPROVAL_DECISION", clientId, confirmId, approved }));
+
   let id = 0;
   h.call = async (name, args = {}) => {
     const mine = ++id;
     proc.stdin.write(
-      JSON.stringify({ jsonrpc: "2.0", id: mine, method: "tools/call", params: { name, arguments: args, _meta: META } }) + "\n",
+      JSON.stringify({ jsonrpc: "2.0", id: mine, method: "tools/call", params: { name, arguments: args, _meta: meta } }) + "\n",
     );
     for (let i = 0; i < 400; i++) {
       for (const line of out.split("\n")) {

@@ -14,9 +14,9 @@ prompts only for file uploads, cookie values and another site's logged-in data.
 
 | Question | Picked | Not picked, and why |
 |---|---|---|
-| Where the user approves when the MCP client cannot ask | The toolbar popup of the linked browser, with a badge and a notification | The in-page panel: the agent can click in the page. The chat in the IDE: the server only sees the agent's word for it. |
+| Where the user approves when the MCP client cannot ask | The side panel of the linked browser (toolbar icon), with a badge and a notification | The in-page panel: the agent can click in the page. The chat in the IDE: the server only sees the agent's word for it. |
 | What `confirm_action` does now | Waits for the user's answer, then runs the held call | Remove it: every client's guide and Code Mode's pause use it. |
-| One risk table | The same block in `server/tool-tiers.js` and `extension/background/tool-tiers.js`, compared by a test | A generated file: one more build step, and both sides must work from a plain folder. |
+| One risk table | The same block in `server/tool-tiers.js` and `extension/background/action-gate.js`, compared by a test | A generated file: one more build step, and both sides must work from a plain folder. |
 | Where tools disagreed on risk | The stricter tier | Judging each again: lowering one would weaken rules users already set. |
 | Cookie values | Hidden unless asked for with `values:true`, which needs approval | Hide only HttpOnly cookies: session cookies without the flag are as valuable. |
 | Files | A list of folders, resolved through symlinks, no hidden or key files | Ask only: a long path in a prompt is easy to approve by habit. |
@@ -30,10 +30,10 @@ prompts only for file uploads, cookie values and another site's logged-in data.
    extension did not know (waits, reads) are reads there too.
 2. **Approvals.** `confirm_action` runs a held call only after the user approved it. A client that
    can ask (elicitation) asks inline as before. Otherwise the server sends the request to the
-   browser: the popup lists it with the tool, site, client and parameters, and the toolbar badge
-   shows the count. `confirm_action` waits up to 25 s for the answer and can be called again. The
-   popup's answer counts only when it comes from the real popup, not from a tab or a content
-   script. IDs are random and expire after 5 minutes. Rejecting, expiring or having no browser
+   browser: the side panel lists it above the chat with the tool, site, client and parameters, and
+   the toolbar badge shows the count. `confirm_action` waits up to 25 s for the answer and can be called again. The
+   answer counts only when it comes from the browser's side panel, not from a tab or a content
+   script, and no tool may open or act on AutoDOM's own pages. IDs are random and expire after 5 minutes. Rejecting, expiring or having no browser
    that can ask all mean not run.
 3. **Other sites' data.** `get_cookies`, `set_cookie`, `delete_cookie`, `clear_cookies` and
    logged-in raw fetches ask when their URL is not on the site of the tab in use. An approval holds

@@ -48,6 +48,10 @@ try {
   if (typeof importScripts === "function" && !globalThis.AutoDOMActionGate) {
     importScripts("action-gate.js");
   }
+  // Actions an MCP client may run only after the user approved them in the side panel.
+  if (typeof importScripts === "function" && !globalThis.AutoDOMApprovals) {
+    importScripts("approvals.js");
+  }
   if (typeof importScripts === "function" && !globalThis.AutoDOMTabGroup) {
     importScripts("tab-isolation.js");
   }
@@ -1736,6 +1740,8 @@ async function executeAgentTool(toolName, params, ctx) {
   const inBatch = ctx?.batchDepth > 0;
   if (Gate) {
     try {
+      const ownPage = _ownPageBlock(toolName, params, _gateTab);
+      if (ownPage) return { ok: false, denied: true, ...ownPage };
       const gateOrigin = Gate.normalizeOrigin(_gateTab?.url || "");
       if (inBatch && ctx?.origin !== "agent") {
         const blocked = await _batchStepPolicyCheck(toolName, params, ctx, _gateTab);
@@ -4367,6 +4373,7 @@ async function _onWsConn_CLIENT_GONE(message) {
     const clientId = message?.clientId;
     if (!clientId) return;
     _clientPins.delete(clientId);
+    void _approvals?.dropClient(clientId);
     _stepTrailRelease(clientId, "client_gone");
     await globalThis.AutoDOMTabGroup?.release(clientId, "client_gone");
 }
@@ -5205,6 +5212,8 @@ const _WS_CONN_MESSAGE_HANDLERS = Object.freeze({
   TOOL_CALL: _onWsConn_TOOL_CALL,
   TOOL_CANCEL: _onWsConn_TOOL_CANCEL,
   CLIENT_GONE: _onWsConn_CLIENT_GONE,
+  APPROVAL_REQUEST: _onWsConn_APPROVAL_REQUEST,
+  APPROVAL_DONE: (message) => _approvals?.remove(message),
   SERVER_INFO: _onWsConn_SERVER_INFO,
   BRIDGE_STATUS_RESPONSE: _onWsConn_BRIDGE_STATUS_RESPONSE,
   RESTART_STALE_RESULT: _onWsConn_RESTART_STALE_RESULT,
@@ -5496,7 +5505,7 @@ const _autodomInstanceIdLoaded = new Promise((resolve) => {
 });
 function _keepaliveMsg() {
   // features: what the bridge may rely on this extension to do.
-  const msg = { type: "KEEPALIVE", features: ["domains"] };
+  const msg = { type: "KEEPALIVE", features: ["domains", "approvals"] };
   if (_autodomInstanceId) msg.instanceId = _autodomInstanceId;
   msg.browser = { name: _browserName(), hasWindow: _hasNormalWindow };
   return JSON.stringify(msg);
@@ -5553,6 +5562,61 @@ function stopKeepAlive() {
     keepAliveInterval = null;
   }
   _lastPongTime = 0;
+}
+
+// ─── Actions waiting for the user's approval (approvals.js) ──
+const APPROVAL_NOTE_ID = "autodom.approval";
+const _approvals = globalThis.AutoDOMApprovals?.make({
+  storage: chrome.storage?.session,
+  extensionId: chrome.runtime.id,
+  panelUrl: chrome.runtime.getURL?.("sidepanel/index.html"),
+  send(frame) {
+    if (!isConnected || !ws || ws.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify(frame));
+    return true;
+  },
+  changed(list, added) {
+    void _drawBadge(list.length);
+    if (added) {
+      chrome.notifications?.create?.(APPROVAL_NOTE_ID, {
+        type: "basic",
+        iconUrl: chrome.runtime.getURL("icons/icon128.png"),
+        title: "AutoDOM needs your approval",
+        message: `${added.client || "An AI tool"} wants to run ${added.via || added.tool}${added.domain ? ` on ${added.domain}` : ""}. Click the AutoDOM icon in the toolbar to answer.`,
+      });
+    } else if (!list.length) {
+      chrome.notifications?.clear?.(APPROVAL_NOTE_ID);
+    }
+  },
+});
+chrome.notifications?.onClicked?.addListener((id) => {
+  if (id !== APPROVAL_NOTE_ID) return;
+  // Needs a user gesture; where a notification click is not one, the icon works.
+  chrome.windows.getLastFocused((win) => void chrome.sidePanel?.open?.({ windowId: win?.id })?.catch?.(() => {}));
+});
+
+// The toolbar badge: how many actions wait for the user, else a dot for an update.
+async function _drawBadge(waiting) {
+  if (!chrome.action?.setBadgeText) return;
+  const count = waiting ?? (await _approvals?.count()) ?? 0;
+  let text = count ? String(count) : "";
+  if (!count) {
+    const got = await chrome.storage.local.get([UPDATE_STORAGE_KEYS.pending, UPDATE_STORAGE_KEYS.available]).catch(() => null);
+    if (got?.[UPDATE_STORAGE_KEYS.pending] || got?.[UPDATE_STORAGE_KEYS.available]) text = "•";
+  }
+  chrome.action.setBadgeText({ text });
+  if (text) chrome.action.setBadgeBackgroundColor?.({ color: "#f97316" }); // --accent in popup.css
+}
+
+// The server names the site when the call names a URL; otherwise it is the page
+// this client works on, which only we know.
+async function _onWsConn_APPROVAL_REQUEST(message) {
+  let domain = message.domain;
+  if (!domain) {
+    const ctx = _makeCallContext({ origin: "bridge", clientId: message.clientId });
+    domain = _hostOf((await getActiveTab(ctx).catch(() => null))?.url);
+  }
+  await _approvals?.add({ ...message, domain });
 }
 
 // ─── Message Handler from Popup ──────────────────────────────
@@ -5868,6 +5932,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       (err) => sendResponse({ ok: false, error: err?.message || String(err) }),
     );
     return true; // Keep port open for the async sendResponse
+  }
+
+  // ── Approvals: approvals.js answers the side panel only ─────
+  if (message.type === "APPROVALS_LIST" || message.type === "APPROVAL_DECIDE") {
+    if (!_approvals) return false;
+    (message.type === "APPROVALS_LIST" ? _approvals.list(sender) : _approvals.decide(message, sender)).then(sendResponse, (err) =>
+      sendResponse({ ok: false, error: String(err?.message || err) }),
+    );
+    return true;
   }
 
   // ── ActionGate messages ─────────────────────────────────────
@@ -13655,10 +13728,23 @@ async function _checkUndoTarget(tabId, callCtx, { ownedOnly = false } = {}) {
   return r.error || "blocked by policy";
 }
 
+// AutoDOM's own pages (settings, side panel) hold its settings and the user's
+// approvals. No caller may open one in a tab or act in it.
+function _ownPageBlock(tool, params, tab) {
+  const own = chrome.runtime.getURL?.("");
+  const target = globalThis.AutoDOMActionGate?.domainLimits?.limitTarget(tool, params);
+  if (typeof own !== "string" || !own || !target) return null;
+  const url = target.kind === "url" ? target.url : target.kind === "tab" ? tab?.url : "";
+  if (!String(url || "").trim().toLowerCase().replace(/^view-source:/, "").startsWith(own.toLowerCase())) return null;
+  return { error: `${tool} is not allowed on AutoDOM's own pages. Navigate to a website first.`, blocked: true };
+}
+
 // Administrator blockedUrlPatterns (chrome.storage.managed) for the page
 // and, for navigating tools, the destination. Applies to every caller.
 async function _adminPolicyBlock(tool, params, tab) {
   const Gate = globalThis.AutoDOMActionGate;
+  const ownPage = _ownPageBlock(tool, params, tab);
+  if (ownPage) return ownPage;
   if (!Gate?.policyBlockFor) return null;
   const pattern = await Gate.policyBlockFor(tab?.url, Gate.navigationTarget(tool, params));
   if (!pattern) return null;
@@ -14162,9 +14248,7 @@ chrome.runtime.onInstalled.addListener((details) => {
         },
         `onInstalled:${details?.reason || "unknown"}`,
       );
-      if (chrome.action && chrome.action.setBadgeText) {
-        chrome.action.setBadgeText({ text: "" });
-      }
+      void _drawBadge();
       if (chrome.action && chrome.action.setTitle) {
         const actionTitle =
           chrome.runtime.getManifest()?.action?.default_title || "AutoDOM";
@@ -14795,12 +14879,7 @@ async function _setAvailableUpdate(details, runtimeStatus, source) {
       },
       source,
     );
-    if (chrome.action && chrome.action.setBadgeText) {
-      chrome.action.setBadgeText({ text: "•" });
-    }
-    if (chrome.action && chrome.action.setBadgeBackgroundColor) {
-      chrome.action.setBadgeBackgroundColor({ color: "#f97316" });
-    }
+    void _drawBadge();
     if (chrome.action && chrome.action.setTitle) {
       chrome.action.setTitle({
         title:
@@ -14850,13 +14929,7 @@ async function _setPendingUpdate(version, source) {
         resolve();
       }
     });
-    if (chrome.action && chrome.action.setBadgeText) {
-      chrome.action.setBadgeText({ text: "•" });
-    }
-    if (chrome.action && chrome.action.setBadgeBackgroundColor) {
-      // Match the accent (--accent: #f97316 in popup.css).
-      chrome.action.setBadgeBackgroundColor({ color: "#f97316" });
-    }
+    void _drawBadge();
     if (chrome.action && chrome.action.setTitle) {
       chrome.action.setTitle({
         title: version && version !== "?"
@@ -14952,9 +15025,7 @@ async function _runExtensionUpdateCheckNow(opts = {}) {
         },
         source,
       );
-      if (chrome.action && chrome.action.setBadgeText) {
-        chrome.action.setBadgeText({ text: "" });
-      }
+      void _drawBadge();
       if (chrome.action && chrome.action.setTitle) {
         const actionTitle =
           chrome.runtime.getManifest()?.action?.default_title || "AutoDOM";

@@ -61,6 +61,7 @@ test("page.eval: ask holds the call; confirm_action runs it and resumes, cancel_
   assert.equal(held.tool, "execute_code");
   assert.match(held.message, /JavaScript in the page/);
   assert.deepEqual(seen, [], "nothing ran before approval");
+  await bridge.approve(held.confirmId);
   const done = await bridge.call("confirm_action", { confirmId: held.confirmId });
   assert.equal(done.result, "Example Title", JSON.stringify(done));
   assert.deepEqual(seen, ["execute_code"]);

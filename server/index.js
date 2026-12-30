@@ -60,9 +60,10 @@ import { fileURLToPath } from "url";
 import { execFile, spawn, spawnSync } from "child_process";
 import { promises as fs, readFileSync, rmSync, createWriteStream, mkdtempSync, mkdirSync, writeFileSync } from "fs";
 import { createHttpGuard, readJsonBody, sendJson } from "./http-guard.js";
-import { redactToolCall } from "./redact.js";
+import { redactParams, redactToolCall } from "./redact.js";
 import { checkCall as checkDomainLimits, limitTarget, limitsActive, limitsFromText, normalizeLimits } from "./domain-policy.js";
 import { TOOL_TIERS, getToolTier } from "./tool-tiers.js";
+import { createApprovals } from "./approvals.js";
 import { homedir, tmpdir, cpus as osCpus, loadavg as osLoadavg } from "os";
 import { join, isAbsolute, resolve as resolvePath } from "path";
 import { promisify } from "util";
@@ -742,9 +743,8 @@ function noHttpTokenNote(flag) {
   return HTTP_TOKEN ? "" : `[AutoDOM] ${flag}: AUTODOM_HTTP_TOKEN is not set, so every call is refused. Set it and restart.\n`;
 }
 
-// Confirm mode: when enabled, destructive tools return a confirmation
-// request instead of executing directly. The agent must call
-// confirm_action to proceed.
+// Confirm mode: when enabled, destructive tools are held until the user
+// approves them (see _holdForConfirmation).
 const CONFIRM_MODE =
   hasArg("--confirm-mode") || process.env.AUTODOM_CONFIRM_MODE === "true";
 
@@ -797,12 +797,15 @@ function isolationFrameFields() {
   };
 }
 
-let pendingConfirmations = new Map(); // id → { tool, params, domain, tier, timestamp }
-let confirmIdCounter = 0;
+// Held calls waiting for the user (approvals.js). One that ends any other way
+// than by the user's answer is taken out of the browser's list.
+const approvals = createApprovals({ onEnd: (confirmId) => void _sendApproval({ type: "APPROVAL_DONE", confirmId }) });
+// How long confirm_action waits for the user before it reports back.
+const CONFIRM_WAIT_MS = Number(process.env.AUTODOM_CONFIRM_WAIT_MS) || 25_000;
 
-// Set while re-running a tool the user already approved (confirm_action or
-// an MCP inputRequired answer), so every extension call it makes skips the
-// confirmation hold.
+// Set while re-running a tool the user already approved (confirm_action after
+// the user's yes, or an MCP inputRequired answer), so every extension call it
+// makes skips the confirmation hold.
 const confirmedToolContext = new AsyncLocalStorage();
 
 // The MCP request a tool is running for, so callExtensionTool can pick up
@@ -843,25 +846,41 @@ const CANCELLED_RESULT_ERROR = "CANCELLED";
 // own timeout before giving up on it itself.
 const PROXY_RELAY_GRACE_MS = 1000;
 
+// Hold a call until the user approves it. A client that can prompt (elicitation)
+// asks inline when it gets this result (_askForApproval); for the others the
+// side panel of the linked browser asks, and confirm_action waits for the answer.
 function _holdForConfirmation({ tool, params, domain, tier, rule, reason, mcpCall: callerMcp }) {
-  const confirmId = ++confirmIdCounter;
   // Captured by callExtensionTool at entry: the hold itself is often
   // created from the TOOL_RESULT socket callback, outside the MCP call's
   // async context.
   const mcpCall = callerMcp || mcpRequestContext.getStore();
-  pendingConfirmations.set(confirmId, {
+  const runs = typeof mcpCall?.execute === "function";
+  const confirmId = approvals.hold({
     tool,
     params,
     domain,
     tier,
     rule: rule || null,
-    timestamp: Date.now(),
+    reason: reason || null,
+    client: mcpCall?.clientInfo?.name || null,
     // The MCP tool whose execute made the held extension call.
-    mcpTool: typeof mcpCall?.execute === "function" ? mcpCall.tool : null,
-    mcpParams: typeof mcpCall?.execute === "function" ? _cloneParams(mcpCall.params) : undefined,
-    execute: typeof mcpCall?.execute === "function" ? mcpCall.execute : null,
+    mcpTool: runs ? mcpCall.tool : null,
+    mcpParams: runs ? _cloneParams(mcpCall.params) : undefined,
+    execute: runs ? mcpCall.execute : null,
   });
-  setTimeout(() => pendingConfirmations.delete(confirmId), 300000);
+  if (confirmId === null) {
+    return {
+      error: "Too many actions are waiting for the user's approval, so this one was refused. Wait for their answers (confirm_action), or drop some with cancel_action.",
+      blocked: true,
+      tier,
+    };
+  }
+  if (!mcpCall?.asksInline) void _showApproval(confirmId);
+  return _heldResult(confirmId);
+}
+
+function _heldResult(confirmId) {
+  const { tool, params, domain, tier, rule, reason } = approvals.get(confirmId);
   return {
     confirmRequired: true,
     confirmId,
@@ -870,10 +889,69 @@ function _holdForConfirmation({ tool, params, domain, tier, rule, reason, mcpCal
     domain,
     ...(rule ? { rule } : {}),
     message:
-      `${reason || `This is a destructive action (${tool}).`} ` +
-      `Call confirm_action with confirmId=${confirmId} to proceed, or cancel_action to abort.`,
+      `${reason || `This is a destructive action (${tool}).`} It runs only when the user approves it, in AutoDOM's side panel (they click its icon in the browser toolbar). ` +
+      `Tell them, then call confirm_action with confirmId=${confirmId}: it waits for their answer and runs the action. cancel_action drops it.`,
     params,
   };
+}
+
+const APPROVAL_PARAMS_MAX = 4000;
+const _shownApprovals = new Map(); // confirmId -> resolve, while a broker answers APPROVAL_SHOWN
+
+/** Ask in the browser's side panel. { ok } or { ok: false, why } when nobody can be asked there. */
+async function _showApproval(confirmId) {
+  const hold = approvals.get(confirmId);
+  if (hold?.state !== "waiting") return { ok: true };
+  const params = JSON.stringify(redactParams(hold.params ?? {}), null, 1);
+  return _sendApproval({
+    type: "APPROVAL_REQUEST",
+    confirmId,
+    tool: hold.tool,
+    via: hold.mcpTool && hold.mcpTool !== hold.tool ? hold.mcpTool : null,
+    tier: hold.tier,
+    domain: hold.domain || null,
+    reason: hold.reason,
+    client: hold.client,
+    params: params.length > APPROVAL_PARAMS_MAX ? `${params.slice(0, APPROVAL_PARAMS_MAX)}\n… (${params.length} characters in all)` : params,
+    expiresAt: hold.expiresAt,
+  });
+}
+
+// The frame goes to this client's browser: directly when this process owns the
+// port, else through the broker, which stamps our client id on it.
+async function _sendApproval(frame) {
+  if (isPrimaryServer) return _deliverApproval(MY_CLIENT_ID, frame);
+  if (frame.type === "APPROVAL_DONE") {
+    if (_isProxyReady()) proxyClient.send(JSON.stringify({ type: "INTERNAL_APPROVAL", frame }));
+    return { ok: true };
+  }
+  if (!(await ensureProxyClientConnected()) && !(await recoverBridge())) {
+    return { ok: false, why: "AutoDOM's bridge is not running, so nobody could be asked." };
+  }
+  if (isPrimaryServer) return _deliverApproval(MY_CLIENT_ID, frame);
+  return new Promise((resolve) => {
+    const finish = (answer) => {
+      clearTimeout(timer);
+      _shownApprovals.delete(frame.confirmId);
+      resolve(answer);
+    };
+    const timer = setTimeout(
+      () => finish({ ok: false, why: "The AutoDOM bridge did not pass the question on; it may be from an older version. Close every AI tool that uses AutoDOM, then try again." }),
+      3000,
+    );
+    _shownApprovals.set(frame.confirmId, finish);
+    proxyClient.send(JSON.stringify({ type: "INTERNAL_APPROVAL", frame }));
+  });
+}
+
+function _deliverApproval(clientId, frame) {
+  const socket = extensionSocketFor(browsers.boundTo(clientId) ?? browsers.active());
+  if (!socket) return { ok: false, why: "No browser is linked, so nobody could be asked. Open the browser that has AutoDOM." };
+  if (!socket._autodomFeatures?.includes("approvals")) {
+    return { ok: false, why: "The AutoDOM extension in this browser is too old to ask for approval. Update it (settings, Updates)." };
+  }
+  socket.send(JSON.stringify({ ...frame, clientId }));
+  return { ok: true };
 }
 
 // ─── Audit log (~/.autodom/audit/YYYY-MM-DD.jsonl) ───────────
@@ -3044,6 +3122,10 @@ async function ensureProxyClientConnected() {
               pendingCalls.delete(message.id);
               pending.resolve(message.result, message.timing);
             }
+          } else if (message?.type === "APPROVAL_DECISION") {
+            approvals.decide(message.confirmId, message.approved === true);
+          } else if (message?.type === "APPROVAL_SHOWN") {
+            _shownApprovals.get(message.confirmId)?.({ ok: message.ok === true, why: String(message.why || "") });
           } else if (message?.type === "PROXY_REFUSED" && message.reason === "retiring") {
             // The close (1013) that follows starts _waitForRetiredBridge.
             _retiringBridgePid = Number.parseInt(message.pid, 10) > 0 ? Number.parseInt(message.pid, 10) : 0;
@@ -4178,6 +4260,48 @@ function _runInternalProxyCall(socket, message, release) {
   attempt();
 }
 
+// ── Approvals between a worker, this broker and the browser ──
+// A worker asks through us. Its own client id goes on the frame, so one session
+// can neither ask nor withdraw in another's name.
+function _handleInternalApproval(socket, message) {
+  const clientId = proxyPeers.get(socket)?.clientId;
+  const f = message.frame;
+  if (!clientId || !f || !Number.isSafeInteger(f.confirmId)) return;
+  if (f.type === "APPROVAL_DONE") {
+    _deliverApproval(clientId, { type: f.type, confirmId: f.confirmId });
+    return;
+  }
+  if (f.type !== "APPROVAL_REQUEST") return;
+  const text = (v, max) => (typeof v === "string" ? v.slice(0, max) : null);
+  const shown = _deliverApproval(clientId, {
+    type: f.type,
+    confirmId: f.confirmId,
+    tool: text(f.tool, 100),
+    via: text(f.via, 100),
+    tier: text(f.tier, 20),
+    domain: text(f.domain, 300),
+    reason: text(f.reason, 2000),
+    client: text(f.client, 100),
+    params: text(f.params, APPROVAL_PARAMS_MAX + 100),
+    expiresAt: Number(f.expiresAt) || Date.now(),
+  });
+  socket.send(JSON.stringify({ type: "APPROVAL_SHOWN", confirmId: f.confirmId, ...shown }));
+}
+
+// The user answered in the side panel. Only a linked browser may say so.
+function _handleApprovalDecision(socket, message) {
+  if (!isExtensionSocket(socket) || !Number.isSafeInteger(message.confirmId)) return;
+  const approved = message.approved === true;
+  if (message.clientId === MY_CLIENT_ID) {
+    approvals.decide(message.confirmId, approved);
+    return;
+  }
+  for (const [peer, info] of proxyPeers) {
+    if (info.clientId !== message.clientId || peer.readyState !== 1) continue;
+    peer.send(JSON.stringify({ type: "APPROVAL_DECISION", confirmId: message.confirmId, approved }));
+  }
+}
+
 // ── INTERNAL_PROXY_CANCEL ────────────────────────────────────
 // A secondary gave up on a call it proxied through us (its own timeout or
 // its MCP client cancelled): stop the extension from working on it.
@@ -5199,6 +5323,8 @@ const _WS_MESSAGE_HANDLERS = Object.freeze({
     ),
   INTERNAL_PROXY_CALL: _handleInternalProxyCall,
   INTERNAL_PROXY_CANCEL: _handleInternalProxyCancel,
+  INTERNAL_APPROVAL: _handleInternalApproval,
+  APPROVAL_DECISION: _handleApprovalDecision,
   TOOL_RESULT: _handleToolResult,
   KEEPALIVE: _handleKeepaliveOrPong,
   PONG: _handleKeepaliveOrPong,
@@ -5269,18 +5395,13 @@ function _cancelledToolResult(tool) {
 
 // Hostname a tool explicitly targets (navigate / raw fetch URLs), or null.
 function _toolTargetDomain(tool, params) {
-  const url = params && typeof params.url === "string" ? params.url : "";
-  if (!url) return null;
+  const { kind, url } = limitTarget(tool, params);
+  if (kind !== "url") return null;
   try {
-    if (tool === "fetch_page_source" || tool === "browser_fetch_raw") {
-      const u = new URL(url);
-      return u.protocol === "http:" || u.protocol === "https:" ? u.hostname : null;
-    }
-    if (tool === "navigate") {
-      return new URL(url.startsWith("http") ? url : "https://" + url).hostname;
-    }
-  } catch (_) {}
-  return null;
+    return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `https://${url}`).hostname || null;
+  } catch (_) {
+    return null;
+  }
 }
 
 function callExtensionTool(tool, params, options = {}) {
@@ -8944,7 +9065,7 @@ function createAutoDomMcpServer() {
         // Read now, before any await, so a concurrent request from another
         // client cannot change what this one reports.
         const clientInfo = _requestClientInfo(mcpServer, context);
-        return mcpRequestContext.run({ signal: context?.mcpReq?.signal || null, tool: name, params, execute, clientInfo }, async () => {
+        return mcpRequestContext.run({ signal: context?.mcpReq?.signal || null, tool: name, params, execute, clientInfo, asksInline: _clientSupportsInlineApproval(context) }, async () => {
           const resumed = await _resumeApprovedTool(name, params, context, execute);
           // A resumed run_code script can pause at its next held call.
           if (resumed !== undefined) {
@@ -9009,10 +9130,10 @@ function createAutoDomMcpServer() {
 }
 
 // ─── Approvals over MCP (protocol 2026-07-28 multi-round-trip) ──
-// A held destructive call is normally approved with confirm_action. Clients
-// on the 2026-07-28 revision that support elicitation get the question
-// inline instead: the tool returns inputRequired, the host asks the user,
-// and the retried call carries the answer plus our signed requestState.
+// Clients on the 2026-07-28 revision that support elicitation get the question
+// about a held call inline: the tool returns inputRequired, the host asks the
+// user, and the retried call carries the answer plus our signed requestState.
+// For other clients the browser's side panel asks (_showApproval).
 const APPROVAL_STATE_KEY = randomBytes(32);
 
 function _signApprovalState(confirmId, tool) {
@@ -9083,8 +9204,8 @@ async function _resumeApprovedTool(tool, params, context, execute) {
   }
   const confirmId = _verifyApprovalState(state, tool);
   if (confirmId == null) return undefined;
-  const pending = pendingConfirmations.get(confirmId);
-  pendingConfirmations.delete(confirmId);
+  // The client's prompt answered: that is the user's word.
+  const pending = approvals.drop(confirmId);
   if (!pending) {
     return { error: "This approval expired (5 min) or was already used. Call the tool again." };
   }
@@ -9935,9 +10056,15 @@ const _pageEvalPolicy = () => _envPolicy("AUTODOM_CODE_PAGE_EVAL");
 // to review what a model persists. Scripts already on disk still run.
 const _scriptSavePolicy = () => _envPolicy("AUTODOM_SCRIPT_SAVE");
 
+// Who asked for a script, for the holds its calls make.
+const _callerOf = (context) => ({
+  clientInfo: mcpRequestContext.getStore()?.clientInfo,
+  asksInline: _clientSupportsInlineApproval(context),
+});
+
 const codeMode = createCodeMode({
   pageEvalPolicy: _pageEvalPolicy,
-  holdPageEval: (def, params) =>
+  holdPageEval: (def, params, context) =>
     _holdForConfirmation({
       tool: def.name,
       params,
@@ -9946,7 +10073,7 @@ const codeMode = createCodeMode({
       rule: null,
       reason:
         "A run_code script wants to run JavaScript in the page (page.eval). That code gets the page's full network and cookie access, which the script sandbox itself does not have.",
-      mcpCall: { tool: def.name, params, execute: def.execute },
+      mcpCall: { ..._callerOf(context), tool: def.name, params, execute: def.execute },
     }),
   onPageEvalDenied: ({ tool, params, tier, why }) =>
     _auditToolCall({ tool, params, tier, result: { blocked: true, error: `page.eval refused by ${why}` } }),
@@ -9955,11 +10082,11 @@ const codeMode = createCodeMode({
   tierOf: getToolTier,
   parseHeld: _parseHeld,
   hidden: PLAYWRIGHT_COMPAT_NAMES,
-  onHoldDiscarded: (confirmId) => pendingConfirmations.delete(confirmId),
+  onHoldDiscarded: (confirmId) => approvals.drop(confirmId),
   onRunUpdate: (record, replay) => _persistCodeRun(record, replay),
   invoke: (def, params, { signal, context, undo }) => {
     const call = () =>
-      mcpRequestContext.run({ signal: signal || null, tool: def.name, params, execute: def.execute }, () =>
+      mcpRequestContext.run({ ..._callerOf(context), signal: signal || null, tool: def.name, params, execute: def.execute }, () =>
         def.execute(params, context),
       );
     if (!undo?.runId) return call();
@@ -10129,7 +10256,7 @@ server.addTool({
         const live = await _readCodeRunNow(resume);
         return JSON.stringify({
           error: "That run is still paused in this bridge; answer its hold instead.",
-          ...(live?.pending?.confirmId ? { confirmId: live.pending.confirmId, hint: "confirm_action or cancel_action with this confirmId" } : {}),
+          ...(live?.pending?.confirmId ? { confirmId: live.pending.confirmId, hint: "confirm_action waits for the user's approval; cancel_action drops it" } : {}),
         });
       }
       await _codeRunWrites.get(resume);
@@ -10470,35 +10597,62 @@ server.addTool({
   },
 });
 
-// Confirm a destructive action that was held for confirmation
+// Wait for the user's answer to a held action and run it if they said yes.
 server.addTool({
   name: "confirm_action",
   description:
-    "Confirm and execute a destructive action that was held for confirmation. " +
-    "When confirm mode is enabled, destructive tools (navigate, fill_form) return a " +
-    "confirmId instead of executing. Call this with that confirmId to proceed.",
+    "Wait for the user's answer to an action that was held for approval, then run it if they approved. " +
+    "It cannot approve for them: they answer in AutoDOM's side panel in their browser. " +
+    "If they have not answered yet it says so; call it again to keep waiting.",
   parameters: z.object({
     confirmId: z
       .number()
-      .describe("The confirmId from the confirmation request"),
+      .describe("The confirmId from the held result"),
   }),
   execute: async ({ confirmId }, context) => {
-    const pending = pendingConfirmations.get(confirmId);
-    if (!pending) {
+    let hold = approvals.get(confirmId);
+    if (!hold) {
       return JSON.stringify({
         error: `No pending confirmation with id ${confirmId}. It may have expired (5 min timeout) or already been confirmed/cancelled.`,
         hint: "A run_code script paused at an approval can be resumed after that with run_code {resume: runId} (run_list kind:code lists resumable runs).",
       });
     }
-    pendingConfirmations.delete(confirmId);
-    if (codeMode.isSuspended(confirmId)) {
-      _auditToolCall({ tool: "confirm_action", params: { confirmId, tool: pending.tool }, tier: pending.tier, result: { confirmed: true } });
-      return _resumeCodeModeRun(confirmId, pending, context);
+    if (hold.state === "waiting") {
+      // This client can prompt: hand the hold back, and the wrapper asks inline.
+      if (_clientSupportsInlineApproval(context)) return JSON.stringify(_heldResult(confirmId));
+      const shown = await _showApproval(confirmId);
+      if (!shown.ok) return JSON.stringify({ error: `${hold.tool} was not approved and did not run. ${shown.why}`, confirmId, tier: hold.tier });
+      const state = await approvals.wait(confirmId, { ms: CONFIRM_WAIT_MS, signal: context?.mcpReq?.signal });
+      if (state === "waiting") {
+        return JSON.stringify({
+          waitingForUser: true,
+          confirmId,
+          tool: hold.tool,
+          message: `The user has not answered yet, so ${hold.tool} did not run. They approve or reject it in AutoDOM's side panel (its icon in the browser toolbar). Tell them, then call confirm_action again.`,
+        });
+      }
+      if (state === "gone") return JSON.stringify({ error: `The approval of ${hold.tool} expired or was cancelled; it did not run.`, confirmId });
+      hold = approvals.get(confirmId);
     }
 
+    const audit = (result) =>
+      _auditToolCall({ tool: "confirm_action", params: { confirmId, tool: hold.tool }, tier: hold.tier, result });
+    const paused = codeMode.isSuspended(confirmId);
+    if (hold.state === "rejected") {
+      approvals.drop(confirmId);
+      audit({ blocked: true, domain: hold.domain });
+      const message = `The user rejected ${hold.tool}; it did not run.`;
+      return paused
+        ? _codeModeOutput(await codeMode.deny(confirmId, { signal: context?.mcpReq?.signal, reason: message }))
+        : JSON.stringify({ cancelled: true, tool: hold.tool, message });
+    }
+
+    const pending = approvals.take(confirmId);
+    if (!pending) return JSON.stringify({ error: `${hold.tool} was already run or cancelled.`, confirmId });
+    audit({ confirmed: true });
+    if (paused) return _resumeCodeModeRun(confirmId, pending, context);
     try {
       const result = _parseToolValue(await _runApprovedCall(pending, context, null));
-      _auditToolCall({ tool: "confirm_action", params: { confirmId, tool: pending.tool }, tier: pending.tier, result: { confirmed: true } });
       return JSON.stringify(
         {
           confirmed: true,
@@ -10524,22 +10678,22 @@ server.addTool({
 server.addTool({
   name: "cancel_action",
   description:
-    "Cancel a destructive action that was held for confirmation. " +
-    "This discards the pending action without executing it.",
+    "Cancel an action that is held for the user's approval. " +
+    "This discards it without executing it.",
   parameters: z.object({
     confirmId: z.number().describe("The confirmId to cancel"),
   }),
   execute: async ({ confirmId }, context) => {
-    const pending = pendingConfirmations.get(confirmId);
+    const paused = codeMode.isSuspended(confirmId);
+    const pending = approvals.drop(confirmId);
     if (!pending) {
       return JSON.stringify({
         error: `No pending confirmation with id ${confirmId}.`,
       });
     }
-    pendingConfirmations.delete(confirmId);
     // A paused run_code script: the call throws ApprovalDenied inside it and
     // the script carries on; return what it does next.
-    if (codeMode.isSuspended(confirmId)) {
+    if (paused) {
       return _codeModeOutput(await codeMode.deny(confirmId, { signal: context?.mcpReq?.signal }));
     }
     return JSON.stringify({
@@ -12525,7 +12679,7 @@ async function _scheduleRunNow(id) {
     return {
       started: false,
       runNow: { held: true, confirmId: settled.confirmId, tier: settled.tier, message: settled.message },
-      hint: `The run is held for confirmation. Call confirm_action { confirmId: ${settled.confirmId} } to start it.`,
+      hint: `The run is held for confirmation. The user approves it in AutoDOM's side panel; confirm_action { confirmId: ${settled.confirmId} } waits for that and starts it.`,
     };
   }
   if (settled.skipped) {
