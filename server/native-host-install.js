@@ -128,17 +128,20 @@ function realTarget(path) {
 // A test must never reach the user's real browsers. Called with every folder before the
 // first write or removal. Does nothing outside tests.
 function assertInsideTest(paths, env, { usesRegistry }) {
-  const root = env.AUTODOM_TEST_ROOT || process.env.AUTODOM_TEST_ROOT;
-  if (!root) {
+  // Both apply: an `env` handed in cannot widen the limit of the process.
+  const roots = [process.env.AUTODOM_TEST_ROOT, env.AUTODOM_TEST_ROOT].filter(Boolean);
+  if (!roots.length) {
     if (!env.NODE_TEST_CONTEXT && !process.env.NODE_TEST_CONTEXT) return;
     throw new Error("A test may not register the native helper without AUTODOM_TEST_ROOT (tests/helpers/isolate.cjs sets it)");
   }
-  const realRoot = realpathSync(root);
-  for (const path of paths) {
-    const target = realTarget(path);
-    const way = target && relative(realRoot, target);
-    if (!target || way === ".." || way.startsWith(`..${sep}`) || isAbsolute(way)) {
-      throw new Error(`Refused: ${path} is outside the test's own folder ${root}`);
+  for (const root of roots) {
+    const realRoot = realpathSync(root);
+    for (const path of paths) {
+      const target = realTarget(path);
+      const way = target && relative(realRoot, target);
+      if (!target || way === ".." || way.startsWith(`..${sep}`) || isAbsolute(way)) {
+        throw new Error(`Refused: ${path} is outside the test's own folder ${root}`);
+      }
     }
   }
   if (usesRegistry) throw new Error("Refused: a test may not change the real registry");

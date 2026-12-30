@@ -1,8 +1,8 @@
 // Gives a test process folders of its own, and removes them when it ends. Load it
 // first, before anything that asks for the home or temp folder:
 //
-//   const box = require("../../tests/helpers/isolate.cjs");   // server/test/*.cjs
-//   import box from "./helpers/isolate.cjs";                  // tests/*.test.mjs
+//   require("../../tests/helpers/isolate.cjs");   // server/test/*.cjs
+//   import "./helpers/isolate.cjs";               // tests/*.test.mjs
 //
 // From then on the process and everything it starts see a home, a temp folder, an app
 // data folder, AutoDOM's folders and a browser folder under box.root, a new folder each
@@ -26,7 +26,14 @@ const box = {
 };
 for (const dir of [box.home, box.tmp, box.data, box.browser]) fs.mkdirSync(dir);
 
-for (const key of Object.keys(process.env)) if (key.startsWith("AUTODOM_")) delete process.env[key];
+// Playwright looks for its browsers in the home folder: keep pointing at the ones installed.
+const caches = { darwin: path.join(os.homedir(), "Library", "Caches"), win32: process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local") };
+process.env.PLAYWRIGHT_BROWSERS_PATH ||= path.join(caches[process.platform] || process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "ms-playwright");
+
+// AUTODOM_TEST_* are switches a person sets for a test; the rest would lead to their own AutoDOM.
+for (const key of Object.keys(process.env)) {
+  if ((key.startsWith("AUTODOM_") && !key.startsWith("AUTODOM_TEST_")) || key === "JETBRAINS_CONFIG_DIR") delete process.env[key];
+}
 Object.assign(process.env, {
   HOME: box.home,
   USERPROFILE: box.home,
@@ -45,7 +52,12 @@ Object.assign(process.env, {
 });
 
 // `root` is this file's own constant: nothing a test changes can redirect the removal.
-process.on("exit", () => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+const remove = () => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+process.on("exit", remove);
+// Last of all: a test's own clean-up may still read files here, such as the lock that names its server.
+process.on("newListener", (event, listener) => {
+  if (event === "exit" && listener !== remove) queueMicrotask(() => process.off("exit", remove).on("exit", remove));
+});
 // A signal ends a process without "exit": turn it into one.
 for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) process.on(signal, () => process.exit(code));
 

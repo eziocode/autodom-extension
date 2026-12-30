@@ -46,6 +46,14 @@ test("one folder outside is enough: nothing is written to the others either", op
   assert.deepEqual(tree(outside), before);
 });
 
+test("an env handed in cannot widen the limit of the process", opts, () => {
+  const { serverDir } = places();
+  const never = join(testRoot, "..", "autodom-never-made");
+  const env = { ...process.env, AUTODOM_TEST_ROOT: "/", AUTODOM_NATIVE_HOST_HOME: never, AUTODOM_BROWSER_DIRS: "" };
+  assert.throws(() => installNativeHost({ serverDir, env }), REFUSED);
+  assert.equal(existsSync(never), false);
+});
+
 test("the guard follows links and ~", opts, () => {
   const { outside, inside, serverDir, before } = places();
   symlinkSync(outside, join(inside, "linked"));
