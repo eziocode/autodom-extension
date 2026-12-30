@@ -44,6 +44,8 @@
  *                                     page. null: this browser says it by itself (Chromium)
  *     pageRefusal(message, tabId) -> Promise<string | null>   what the browser's error about a
  *                                     page means, in words for the agent. null: it is clear
+ *     recorder(message) -> Promise   takes the AUTODOM_REC_* messages, with a tabId in place of a
+ *                                     stream. null: the offscreen page does (Chromium)
  *     updateNote(installType) -> string   only where the browser alone updates AutoDOM and
  *                                     cannot be asked to look: what to tell the user.
  *                                     Chromium has none
@@ -145,6 +147,7 @@
     siteAccess: () => chrome.permissions.contains({ origins: ["<all_urls>"] }),
     toolRefusal: null,
     pageRefusal: null,
+    recorder: null,
     updateNote: null,
     notPossible: (what, reason) => ({ error: `${what} is not possible in ${name()}: ${reason}` }),
   };

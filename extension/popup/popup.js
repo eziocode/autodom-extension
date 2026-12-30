@@ -1564,7 +1564,10 @@ const _secretAreaName =
     });
   }
 
-  if (DOM.enableTabRecordingBtn) {
+  // Without it to ask for (Firefox), recording needs nothing from the user.
+  const asksForTabCapture = chrome.runtime.getManifest().optional_permissions?.includes("tabCapture") === true;
+  if (DOM.enableTabRecordingBtn && !asksForTabCapture) DOM.enableTabRecordingBtn.closest("section").hidden = true;
+  if (DOM.enableTabRecordingBtn && asksForTabCapture) {
     const recBtnDefaultText =
       DOM.enableTabRecordingBtn.textContent.trim() || "Enable tab recording";
     const refreshTabRecordingPermStatus = () => {

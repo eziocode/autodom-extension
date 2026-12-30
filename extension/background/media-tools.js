@@ -18,6 +18,7 @@
  *     - macro_replay          replay a previously recorded macro
  *   Tab recorder (video of the tab):
  *     - tab_recording_start   begin tabCapture+MediaRecorder via offscreen doc
+ *                             (Firefox: pictures of the tab, firefox/recorder.js)
  *     - tab_recording_stop    finalize blob, return objectURL + size
  *     - tab_recording_status  query current recording state
  *
@@ -864,7 +865,7 @@
   }
 
   function makeHandlers(ctx) {
-    const { getActiveTab, executeInTab, executeInFrames, captureRegion, onCallCancel, sendToOffscreen } = ctx;
+    const { getActiveTab, executeInTab, executeInFrames, captureRegion, onCallCancel, sendToOffscreen, recordsByTab } = ctx;
 
     globalThis.AutoDOMPlayback?.configure(executeInTab);
 
@@ -1018,6 +1019,14 @@
       },
       tab_recording_start: async (params, callCtx) => {
         const tab = await getActiveTab(callCtx);
+        const options = {
+          mimeType: params?.mimeType || "video/webm;codecs=vp9,opus",
+          videoBitsPerSecond: params?.videoBitsPerSecond || 2_500_000,
+          maxDurationSec: params?.maxDurationSec,
+          maxBytes: params?.maxBytes,
+        };
+        // Firefox has no tabCapture, so no such permission either.
+        if (recordsByTab) return sendToOffscreen({ type: "AUTODOM_REC_START", tabId: tab.id, ...options });
         // `tabCapture` is an optional permission (declared in
         // optional_permissions) so that adding it never forces a
         // disable-on-update re-authorization prompt for existing installs.
@@ -1062,10 +1071,7 @@
         return sendToOffscreen({
           type: "AUTODOM_REC_START",
           streamId,
-          mimeType: params?.mimeType || "video/webm;codecs=vp9,opus",
-          videoBitsPerSecond: params?.videoBitsPerSecond || 2_500_000,
-          maxDurationSec: params?.maxDurationSec,
-          maxBytes: params?.maxBytes,
+          ...options,
         });
       },
       tab_recording_stop: async () => sendToOffscreen({ type: "AUTODOM_REC_STOP" }),
@@ -1219,7 +1225,7 @@
     },
     {
       name: "tab_recording_start",
-      description: "Start recording the active tab to a WebM video via tabCapture + MediaRecorder (runs in the offscreen document). Needs the optional tabCapture permission (popup → \"Enable tab recording\"). Stops itself at maxDurationSec (default 600) or maxBytes (default 200 MB).",
+      description: "Start recording the active tab to a WebM video via tabCapture + MediaRecorder (runs in the offscreen document). Needs the optional tabCapture permission (popup → \"Enable tab recording\"). In Firefox it needs no permission and has no sound. Stops itself at maxDurationSec (default 600) or maxBytes (default 200 MB).",
       parameters: {
         type: "object",
         properties: {

@@ -7392,6 +7392,7 @@ try {
       captureRegion: _captureMediaRegion,
       onCallCancel: _onCallCancel,
       sendToOffscreen: (msg) => _sendToOffscreenRecorder(msg),
+      recordsByTab: !!AutoDOMBrowser.recorder,
     });
     for (const [name, fn] of Object.entries(mediaHandlers)) {
       TOOL_HANDLERS.set(name, fn);
@@ -7693,6 +7694,7 @@ chrome.downloads?.onChanged?.addListener((delta) => {
 });
 async function _ensureOffscreenRecorder() {
   if (_offscreenRecorderReady) return true;
+  if (AutoDOMBrowser.recorder) return (_offscreenRecorderReady = true);
   if (!chrome.offscreen?.createDocument) {
     throw new Error("chrome.offscreen unavailable in this build");
   }
@@ -7730,6 +7732,7 @@ async function _ensureOffscreenRecorder() {
 }
 
 async function _sendRawOffscreenRecorderMessage(message) {
+  if (AutoDOMBrowser.recorder) return AutoDOMBrowser.recorder(message);
   const tagged = { ...message, __autodom_recorder: true };
   return await new Promise((resolve) => {
     try {

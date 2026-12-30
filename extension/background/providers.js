@@ -774,7 +774,7 @@
       if (resp.status === 403) {
         const originHint =
           "Ollama blocked this browser-extension request origin. " +
-          "Start Ollama with: OLLAMA_ORIGINS=\"chrome-extension://*,http://localhost,http://127.0.0.1\" ollama serve";
+          "Start Ollama with: OLLAMA_ORIGINS=\"chrome-extension://*,moz-extension://*,http://localhost,http://127.0.0.1\" ollama serve";
         throw new Error(
           `Ollama 403: Forbidden. ${originHint}` +
             (reqPreview ? ` | request: ${reqPreview}` : ""),

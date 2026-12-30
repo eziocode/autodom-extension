@@ -2483,12 +2483,100 @@ function imageSize({ data }) {
     call: (t) => fromPanel(t, "tab_recording_start"),
     check: (r) => equal(r.json.permissionRequired, "tabCapture"),
   });
-  chat("tab_recording_start", "records video", {
+  // Firefox needs no permission. The page turns red, then blue: the video has to show both.
+  const paint = (page, color) => page.eval(`void (document.body.replaceChildren(), document.documentElement.style.background = document.body.style.background = "${color}")`);
+  const record = {
     browsers: ["firefox"],
+    timeout: 40000,
+    setup: (_, page) => paint(page, "rgb(255, 0, 0)"),
+    cleanup: (t) => t.driver.panel({ type: "CHAT_TOOL_CALL", tool: "tab_recording_stop", params: {}, requestId: "e2e" }),
+  };
+  const stopped = async (t) => {
+    const reply = await t.driver.panel({ type: "CHAT_TOOL_CALL", tool: "tab_recording_stop", params: {}, requestId: "e2e" });
+    equal(reply.ok, true, JSON.stringify(reply));
+    ok(reply.sizeBytes > 0 && reply.durationMs > 0, JSON.stringify(reply));
+    match(reply.mimeType, /^video\/webm/);
+    return reply;
+  };
+  // Saved as the panel saves it, then played in the page.
+  async function played(t, page, { objectUrl, sizeBytes }) {
+    const filename = `recording-${t.key.replace("=", "")}.webm`;
+    const saved = await t.driver.panel({ type: "DOWNLOAD_LAST_RECORDING", objectUrl, filename });
+    equal(saved.ok, true, JSON.stringify(saved));
+    const file = join(t.driver.downloads, filename);
+    await eventually(() => existsSync(file) && readFileSync(file).length, (size) => size === sizeBytes, "the video was not saved whole", 8000);
+    return page.eval(`(async () => {
+      const video = document.createElement("video");
+      video.muted = true;
+      const on = (name) => new Promise((r, no) => (video.addEventListener(name, r, { once: true }), video.addEventListener("error", () => no(new Error("the video does not play: " + video.error?.message)), { once: true })));
+      const ready = on("loadeddata");
+      video.src = URL.createObjectURL(new Blob([Uint8Array.fromBase64("${readFileSync(file).toString("base64")}")], { type: "video/webm" }));
+      await ready;
+      const canvas = Object.assign(document.createElement("canvas"), { width: 8, height: 8 });
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      const colors = [];
+      const look = () => {
+        context.drawImage(video, 0, 0, 8, 8);
+        const [r, g, b] = context.getImageData(4, 4, 1, 1).data;
+        const color = r > 180 && b < 80 ? "red" : b > 180 && r < 80 ? "blue" : [r, g, b].join();
+        if (colors.at(-1) !== color) colors.push(color);
+      };
+      look();
+      const ended = on("ended");
+      const timer = setInterval(look, 30);
+      await video.play();
+      await ended;
+      look();
+      clearInterval(timer);
+      return { colors, width: video.videoWidth, height: video.videoHeight, seconds: video.currentTime, sound: video.mozHasAudio };
+    })()`, { timeout: 8000 });
+  }
+  chat("tab_recording_start", "records video", {
+    ...record,
     call: (t) => fromPanel(t, "tab_recording_start"),
-    check: async (_, __, t) => {
+    check: async (r, page, t) => {
+      match(r.json.note, /has no sound/);
       equal((await fromPanel(t, "tab_recording_status")).recording, true);
-      equal((await fromPanel(t, "tab_recording_stop")).ok, true);
+      await sleep(1200);
+      await paint(page, "rgb(0, 0, 255)");
+      await sleep(1200);
+      const reply = await stopped(t);
+      const video = await played(t, page, reply);
+      deepEqual(video.colors, ["red", "blue"]);
+      equal(video.sound, false);
+      ok(video.seconds > 1.8 && video.seconds < 6, `it lasts ${video.seconds} s`);
+      const [width, height] = await page.eval("[innerWidth, innerHeight]");
+      ok(Math.abs(video.width - width) <= 1 && Math.abs(video.height - height) <= 1, `the video is ${video.width}×${video.height}, the page ${width}×${height}`);
+      // Freed once it is saved.
+      await eventually(() => fromPanel(t, "tab_recording_status"), (now) => now.heldBytes === 0, "the recording is still in memory");
+    },
+  });
+  chat("tab_recording_start", "goes on while the tab is in the background", {
+    ...record,
+    call: (t) => fromPanel(t, "tab_recording_start"),
+    check: async (_, page, t) => {
+      const { json } = await t.must("list_tabs", { all: true });
+      const other = json.tabs.find((tab) => !tab.url.includes(t.key));
+      await t.extension(`chrome.tabs.update(${other.id}, { active: true }).then(() => true)`);
+      equal(await page.eval("document.visibilityState"), "hidden");
+      await sleep(600);
+      await paint(page, "rgb(0, 0, 255)");
+      await sleep(1200);
+      deepEqual((await played(t, page, await stopped(t))).colors, ["red", "blue"]);
+    },
+  });
+  chat("tab_recording_start", "stops by itself at the time and the size it was given", {
+    ...record,
+    call: (t) => fromPanel(t, "tab_recording_start", { maxDurationSec: 1 }),
+    check: async (_, page, t) => {
+      const over = () => eventually(() => t.driver.panel({ type: "CHAT_TOOL_CALL", tool: "tab_recording_status", params: {}, requestId: "e2e" }), (now) => now.recording === false, "it still records", 8000);
+      await over();
+      equal((await stopped(t)).stopReason, "duration cap");
+      await fromPanel(t, "tab_recording_start", { maxBytes: 1000 });
+      await over();
+      const reply = await stopped(t);
+      equal(reply.stopReason, "size cap");
+      ok((await played(t, page, reply)).seconds >= 0);
     },
   });
   chat("tab_recording_stop", "when nothing is recorded: says so", {

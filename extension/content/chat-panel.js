@@ -6771,7 +6771,7 @@
         const r = await callTool("tab_recording_start", {});
         if (r && r.ok) {
           _setToolbarState({ tabRecording: true });
-          _showChatToast("🔴 Recording this tab… click again to stop");
+          _showChatToast("🔴 Recording this tab… click again to stop" + (r.note ? `. ${r.note}` : ""));
         } else {
           _showChatToast("Could not start recording: " + (r && (r.error || r.reason) || "unknown"));
         }
