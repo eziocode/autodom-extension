@@ -278,7 +278,10 @@
     await ready();
     if (tabId == null) return;
     // A tab that a page of ours opened becomes AutoDOM's in a moment.
-    if (message.type === "AUTODOM_DIALOG_HOOK") return isOurs(tabId) || watched.has(tabId) || AutoDOMTabGroup.childOf(sender.tab) !== null;
+    if (message.type === "AUTODOM_DIALOG_HOOK") {
+      const child = AutoDOMTabGroup.childOf(sender.tab);
+      return isOurs(tabId) || watched.has(tabId) || (child !== null && (!child.asIs || mode === "always"));
+    }
     if (message.type === "AUTODOM_DIALOG_NATIVE") return void nativeOpened(tabId, sender, message);
     answered.get(message.id)?.(true);
     const closed = inTab(tabId).find((dialog) => dialog.id === message.id);

@@ -859,6 +859,19 @@ function imageSize({ data }) {
       for (const page of [`/popups?user&${t.key}`, `/second?opened&user&${t.key}`, `/second?typed&${t.key}`]) equal(await t.page(page).exists(), true, `${page} was closed`);
     },
   });
+  tabs("finish_session", "leaves a tab the user may have opened from the page in front", {
+    setup: async (t, page) => {
+      await toFront(t);
+      await newTabFromUserClick(t, page);
+      await theirs(t, `/second?blank&${t.key}`);
+      equal((await t.must("get_page_info")).json.title, "Second");
+    },
+    check: async (r, _, t) => {
+      equal(r.json.leftOpen?.length, 1, r.text);
+      equal(await t.page(`/basic?${t.key}`).exists(), false);
+      equal(await t.page(`/second?blank&${t.key}`).exists(), true, "it was closed");
+    },
+  });
   tabs("finish_session", "leaves the tabs the user opened from AutoDOM's page, or beside it", {
     setup: async (t, page) => {
       await toFront(t);

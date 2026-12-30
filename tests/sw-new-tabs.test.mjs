@@ -253,4 +253,32 @@ test("close_tab on the last tab of a normal window still leaves a blank one", as
   assert.deepEqual([...sw.tabs.values()].map((t) => t.url), ["about:blank"]);
 });
 
+test("finish_session leaves a tab open that the user may have opened, and says so", async () => {
+  const sw = await load();
+  sw.show(sw.own);
+  const waiting = sw.tool("wait_for_new_tab", { timeout: 1000 });
+  await sleep(20);
+  const { tabId } = sw.opens(sw.own);
+  assert.equal((await waiting).result.newTab?.id, tabId);
+  assert.equal((await sw.tool("__get_pinned_tab")).result.tabId, tabId);
+  const { result } = await sw.tool("finish_session");
+  assert.deepEqual([plain(result.closed), plain(result.leftOpen)], [[sw.own], [tabId]]);
+  assert.match(result.note, new RegExp(`Left open.*${tabId}`));
+  assert.equal(sw.tabs.has(tabId), true);
+});
+
+test("a tab that a workflow step opens from the page in front is taken in", async () => {
+  const sw = await load();
+  sw.show(sw.own);
+  const before = sw.opens(sw.own).tabId;
+  sw.show(sw.own);
+  sw.ctx.__tab = sw.own;
+  sw.run(`workflowEngine.mayAct = () => ({ go: true })`);
+  sw.chrome.runtime.onMessage.fire({ type: "AUTODOM_WF_ACT", token: "r:1" }, { tab: { id: sw.own } }, () => {});
+  const { tabId } = sw.opens(sw.own);
+  await sleep(20);
+  assert.deepEqual(plain((await sw.tool("finish_session")).result.leftOpen), [tabId]);
+  assert.equal(sw.tabs.has(before), true);
+});
+
 });

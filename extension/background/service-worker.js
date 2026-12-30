@@ -2161,9 +2161,10 @@ async function _handleFinishSessionTool(clientId) {
   if (!Tab || !Tab.supported()) {
     return { finished: true, isolated: false, closed: [], restored: [] };
   }
-  const { closed, restored, refused } = await Tab.release(clientId, "finish_session");
-  if (refused) return { ...refused, closed, restored };
-  return { finished: true, isolated: true, closed, restored };
+  const { closed, restored, leftOpen, refused } = await Tab.release(clientId, "finish_session");
+  const left = leftOpen && { leftOpen, note: `Left open, because the user may have opened it: tab ${leftOpen.join(", ")}.` };
+  if (refused) return { ...refused, closed, restored, ...left };
+  return { finished: true, isolated: true, closed, restored, ...left };
 }
 
 function _handleGetPinnedTabTool(clientId) {
@@ -5710,7 +5711,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // A step of a workflow run is about to act in the page.
   if (message.type === "AUTODOM_WF_ACT") {
-    sendResponse(workflowEngine?.mayAct(message, sender) || { go: false });
+    const answer = workflowEngine?.mayAct(message, sender) || { go: false };
+    if (answer.go && !message.gone) _AutoDOMTabGroup()?.actsOn(sender?.tab?.id)();
+    sendResponse(answer);
     return false;
   }
 
@@ -8400,7 +8403,7 @@ const _HAR_ACTION_TOOLS = new Set([
 ]);
 
 // Tools that make a page open tabs, or wait for one it opens. A workflow run is not here: it
-// can take long, and while it does the user may open a tab from the page they look at.
+// can take long, so each of its steps counts by itself, when it acts (AUTODOM_WF_ACT).
 const _TAB_OPENING_TOOLS = new Set([
   ...OBSERVED_TOOLS, "browser_click", "browser_type", "browser_press_key", "browser_hover", "browser_evaluate",
   "navigate", "browser_navigate", "evaluate_script", "execute_code", "execute_async_script",

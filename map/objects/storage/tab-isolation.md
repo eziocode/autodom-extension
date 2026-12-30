@@ -33,14 +33,19 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
 - `onTabTaken(fn)` / `onTabReleased(fn)`: a tab becomes AutoDOM's to work in (opened, adopted, claimed),
   or an adopted one is given back.
 - **Tabs that pages open.** `childOf(tab)` is the one place that decides whose a new tab is; tools never
-  check it themselves. The tab of a session's page is the session's when that page is in the background.
-  When it is in front, or lent by the user, only while a call acts there or waits for it (`actsOn`,
-  `_TAB_OPENING_TOOLS` in the service worker) and for `ACTED_MS` after. Else the user may have opened it.
+  check it themselves. It gives `{ clientId, asIs }`, or null for the user's.
+  - A session's own page in the background: the tab is the session's (`owned`), closed when it ends.
+  - A page in front, or lent by the user: only while a call acts there or waits for it (`actsOn`,
+    `_TAB_OPENING_TOOLS` in the service worker, each step of a workflow run) and for `ACTED_MS` after.
+  - `asIs`: the user was at that page when the tab came, or up to `USER_CLICK_MS` before, or it is not
+    known. They may have opened it, so it is adopted: AutoDOM works in it but never moves, groups or
+    closes it. `finish_session` names it in `leftOpen`.
   - Who opened it comes from `webNavigation.onCreatedNavigationTarget`, not from `openerTabId`: Chromium
     names the tab in front there, for a Cmd+T tab too, and Firefox names none for a popup.
   - The browser shows a tab that a background page opens; the user's tab is put back in front.
   - A popup window stays one: its tab is tracked but never grouped, because grouping would move it out and
-    close the window. `finish_session` closes it, with no blank tab in its place. `switch_to_popup` refuses
+    close the window. `finish_session` and `close_tab` close it, with no blank tab in its place.
+    `keepWindow` is the one guard that keeps a window from closing with its last tab. `switch_to_popup` refuses
     a window whose tab is not the client's; `wait_for_popup` names such a one only when its time is up, with
     a `hint`, and does not switch to it.
   - `onChildTab(fn)` tells the tools (`wait_for_new_tab`, `wait_for_popup`), `openedFrom(tab)` gives the page it came from

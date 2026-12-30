@@ -288,7 +288,7 @@
   }
 
   async function pickWindowId(s) {
-    if (await groupIsAlive(s.groupId)) {
+    if (await groupIsAlive(s?.groupId)) {
       try {
         return (await api().tabGroups.get(s.groupId)).windowId;
       } catch (_) {}
@@ -313,11 +313,11 @@
 
   async function createOwnedTab(clientId, { url } = {}) {
     await ready();
-    const s = stateFor(clientId);
     const props = { url: url || "about:blank", active: false };
-    const windowId = await pickWindowId(s);
+    const windowId = await pickWindowId(clients.get(clientId));
     if (windowId != null) props.windowId = windowId;
     const tab = await api().tabs.create(props);
+    const s = stateFor(clientId); // only now: the session may have ended meanwhile
     s.owned.add(tab.id);
     taken(tab.id);
     s.lastActivity = Date.now();
@@ -332,10 +332,7 @@
    */
   async function adoptTab(clientId, tabId) {
     await ready();
-    const s = stateFor(clientId);
-    if (s.owned.has(tabId) || s.adopted.has(tabId)) {
-      return { adopted: false, already: true };
-    }
+    if (ownsTab(clientId, tabId)) return { adopted: false, already: true };
     const tab = await api().tabs.get(tabId);
     const origin = {
       windowId: tab.windowId,
@@ -351,6 +348,7 @@
         origin.group = { title: g.title, color: g.color, collapsed: !!g.collapsed };
       } catch (_) {}
     }
+    const s = stateFor(clientId);
     s.adopted.set(tabId, origin);
     taken(tabId);
     s.lastActivity = Date.now();
@@ -359,15 +357,19 @@
     return { adopted: true };
   }
 
-  /** Treat a tab opened by one of our tabs as ours. */
-  async function claimTab(clientId, tabId) {
+  /**
+   * Take in a tab that one of our pages opened. asIs: the user may have opened it, so it is
+   * adopted, but it stays where it is, also when the session ends.
+   */
+  async function claimTab(clientId, tabId, { asIs = false } = {}) {
     await ready();
+    if (ownsTab(clientId, tabId)) return;
     const s = stateFor(clientId);
-    if (s.owned.has(tabId) || s.adopted.has(tabId)) return;
-    s.owned.add(tabId);
+    if (asIs) s.adopted.set(tabId, { asIs });
+    else s.owned.add(tabId);
     taken(tabId);
     s.lastActivity = Date.now();
-    await groupTab(s, tabId);
+    if (!asIs) await groupTab(s, tabId);
     await persist();
   }
 
@@ -389,6 +391,7 @@
     } catch (_) {
       return false; // user closed it — nothing to restore
     }
+    if (origin.asIs) return true;
     try {
       if ((tab.groupId ?? NO_GROUP) !== NO_GROUP) {
         await api().tabs.ungroup([tabId]);
@@ -504,12 +507,13 @@
     clients.delete(clientId); // first, so re-entrant onRemoved is a no-op
     clientIdleMs.delete(clientId);
     const restored = [];
+    const leftOpen = []; // tabs of our pages that the user may have opened
     for (const [tabId, origin] of s.adopted) {
-      if (await restoreAdopted(tabId, origin)) restored.push(tabId);
+      if (await restoreAdopted(tabId, origin)) (origin.asIs ? leftOpen : restored).push(tabId);
     }
     const { closed, refused } = await closeTabs([...s.owned]);
     await persist();
-    return { closed, restored, ...(refused && { refused }) };
+    return { closed, restored, ...(leftOpen.length && { leftOpen }), ...(refused && { refused }) };
   }
 
   async function releaseAll(reason) {
@@ -529,6 +533,7 @@
     const origin = s?.adopted.get(tabId);
     if (!s || !origin) return false;
     s.adopted.delete(tabId);
+    if (!s.owned.size && !s.adopted.size) clients.delete(clientId);
     const ok = await restoreAdopted(tabId, origin);
     await persist();
     return ok;
@@ -577,10 +582,12 @@
   function onTabRemoved(tabId) {
     let changed = false;
     for (const [clientId, s] of clients) {
-      // One without a tab may be about to get its first.
-      if (!s.owned.delete(tabId) && !s.adopted.delete(tabId)) continue;
-      changed = true;
-      if (!s.owned.size && !s.adopted.size) clients.delete(clientId);
+      if (s.owned.delete(tabId)) changed = true;
+      if (s.adopted.delete(tabId)) changed = true;
+      if (!s.owned.size && !s.adopted.size) {
+        clients.delete(clientId);
+        changed = true;
+      }
     }
     if (changed) persist();
   }
@@ -595,12 +602,17 @@
 
   // So long after a call that acted on a page, a tab it opens is still that call's doing.
   const ACTED_MS = 1000;
+  // A page may open a window for so long after the user's click (transient activation).
+  const USER_CLICK_MS = 5000;
   const acting = new Map(); // tabId -> { calls, endedAt }
-  const openedTabs = new Map(); // tabId -> { source, clientId } of the last tabs that pages opened
-  const OPENED_KEPT = 100; // also when they have closed: a tab made for a download closes at once
-  // windowId -> { tabId, before }: the tab in front, and the one it took the place of.
-  // before is undefined when it is not known, null when there was none.
-  const front = new Map();
+  const front = new Map(); // windowId -> tabId of the tab in front
+  const leftAt = new Map(); // tabId -> when it was last in front, for those that no longer are
+  // tabId -> { at, inFront, replaced, source, child } of the last new tabs, also when they have
+  // closed: one made for a download closes at once. at, inFront and replaced are from when it
+  // came, and missing when this worker did not see that; source and child from when a page's
+  // opening of it was told, which can be later.
+  const newTabs = new Map();
+  const NEW_TABS_KEPT = 100;
   let frontKnown = null; // once settled, `front` has every window
   let started = false;
 
@@ -621,41 +633,51 @@
     return !!entry && (entry.calls > 0 || Date.now() - entry.endedAt <= ACTED_MS);
   }
 
-  function onTabActivated({ tabId, windowId, previousTabId }) {
+  function onTabActivated({ tabId, windowId }) {
     const was = front.get(windowId);
-    if (was?.tabId === tabId) return;
-    front.set(windowId, { tabId, before: was?.tabId ?? previousTabId ?? (started ? null : undefined) });
+    if (was !== undefined && was !== tabId) leftAt.set(was, Date.now());
+    front.set(windowId, tabId);
   }
 
-  // Was that page in front when it opened newTabId, which may have taken its place since?
-  function wasInFront(tabId, newTabId) {
-    for (const now of front.values()) {
-      if (now.tabId === tabId) return true;
-      if (now.tabId === newTabId && (now.before === tabId || now.before === undefined)) return true;
-    }
-    return false;
+  function noteNewTab(tabId, what) {
+    newTabs.set(tabId, { ...newTabs.get(tabId), ...what });
+    if (newTabs.size > NEW_TABS_KEPT) newTabs.delete(newTabs.keys().next().value);
+  }
+
+  // Before its onActivated, so what is in front is still what the user looked at.
+  function onNewTab({ id, windowId }) {
+    if (started) noteNewTab(id, { at: Date.now(), inFront: new Set(front.values()), replaced: front.get(windowId) });
+  }
+
+  // Could the user have clicked in that page for this new tab? Also when it is not known.
+  function userWasThere(source, tabId) {
+    const { at, inFront } = newTabs.get(tabId) || {};
+    return !inFront || inFront.has(source) || at - (leftAt.get(source) ?? -Infinity) <= USER_CLICK_MS;
   }
 
   /**
-   * Whose is this new tab? The one place that decides it: the clientId of the session it
-   * belongs to, or null for the user's. `openerTabId` is the tab whose page opened it.
+   * Whose is this new tab? The one place that decides it: { clientId, asIs } for a session's,
+   * null for the user's. `openerTabId` is the tab whose page opened it.
    *
-   * A page in the background opens tabs only by itself or because AutoDOM acted on it. One in
-   * front the user can use as well, and a tab they lent is theirs: there it counts only
-   * while a call acts on that page or waits for what it opens, and shortly after.
+   * A page in the background opens tabs only by itself or because AutoDOM acted on it: those
+   * are AutoDOM's own. One in front the user can use as well, and a tab they lent is theirs.
+   * There it counts only while a call acts on that page or waits for what it opens, and shortly
+   * after. If the user was there, they may still be who opened it: asIs, so AutoDOM works in
+   * the tab but never moves or closes it.
    */
   function childOf({ id, openerTabId }) {
-    const opened = openedTabs.get(id);
-    if (opened) return opened.clientId;
+    const known = newTabs.get(id);
+    if (known?.child !== undefined) return known.child;
     const clientId = openerTabId == null ? null : clientOwning(openerTabId);
     if (!clientId) return null;
-    const mayBeTheirs = !isOwnedByAnyClient(openerTabId) || wasInFront(openerTabId, id);
-    return mayBeTheirs && !hasActed(openerTabId) ? null : clientId;
+    const asIs = userWasThere(openerTabId, id);
+    const mayBeTheirs = asIs || !isOwnedByAnyClient(openerTabId);
+    return mayBeTheirs && !hasActed(openerTabId) ? null : { clientId, asIs };
   }
 
   /** The tab whose page opened this one, null when none did. */
   function openedFrom(tab) {
-    return openedTabs.get(tab.id)?.source ?? (tellsOpener() ? null : (tab.openerTabId ?? null));
+    return newTabs.get(tab.id)?.source ?? (tellsOpener() ? null : (tab.openerTabId ?? null));
   }
 
   // Called with (clientId, { tabId, url }) when a tab that a session's page opened is the session's.
@@ -669,9 +691,8 @@
   // replaced, and the user's window that a popup came in front of.
   async function backToFront(newTabId) {
     const { tabs, windows } = api();
-    for (const now of front.values()) {
-      if (now.tabId === newTabId && now.before != null) await tabs.update(now.before, { active: true }).catch(() => {});
-    }
+    const { replaced } = newTabs.get(newTabId);
+    if (replaced !== undefined && [...front.values()].includes(newTabId)) await tabs.update(replaced, { active: true }).catch(() => {});
     try {
       const { type, focused } = await windows.get((await tabs.get(newTabId)).windowId);
       if (type !== "popup" || !focused) return;
@@ -685,15 +706,14 @@
   async function onTabCreated(tab) {
     if (tab?.openerTabId == null) return;
     if (!started) await Promise.all([ready(), frontKnown]);
-    const clientId = childOf(tab);
-    openedTabs.set(tab.id, { source: tab.openerTabId, clientId });
-    if (openedTabs.size > OPENED_KEPT) openedTabs.delete(openedTabs.keys().next().value);
-    if (!clientId || ownsTab(clientId, tab.id)) return;
-    const inFront = wasInFront(tab.openerTabId, tab.id);
+    const child = childOf(tab);
+    noteNewTab(tab.id, { source: tab.openerTabId, child });
+    if (!child || ownsTab(child.clientId, tab.id)) return;
+    const { inFront } = newTabs.get(tab.id);
     if (!(await tabExists(tab.id))) return; // closed again at once
-    if (!inFront) await backToFront(tab.id);
-    await claimTab(clientId, tab.id);
-    for (const fn of [...childHooks]) fn(clientId, { tabId: tab.id, url: tab.url });
+    if (inFront && !inFront.has(tab.openerTabId)) await backToFront(tab.id);
+    await claimTab(child.clientId, tab.id, child);
+    for (const fn of [...childHooks]) fn(child.clientId, { tabId: tab.id, url: tab.url });
   }
 
   const tellsOpener = () => !!api()?.webNavigation?.onCreatedNavigationTarget;
@@ -701,27 +721,29 @@
   function install() {
     const c = api();
     if (!c?.tabs) return;
-    const onNewTab = (tab) => void onTabCreated(tab).catch(() => {});
+    const onOpened = (tab) => void onTabCreated(tab).catch(() => {});
     try {
       c.tabs.onRemoved?.addListener((tabId) => {
         onTabRemoved(tabId);
         acting.delete(tabId);
+        leftAt.delete(tabId);
       });
+      c.tabs.onCreated?.addListener(onNewTab);
       c.tabs.onActivated?.addListener(onTabActivated);
       c.windows?.onRemoved?.addListener((windowId) => front.delete(windowId));
       // tabs.onCreated is no proof of who opened a tab. Chromium names the tab in front as the
       // opener, also of one the user opens with Cmd+T, and of one a page in the background
       // opens; Firefox names none for a popup. This event comes only when a page opened it.
       if (tellsOpener()) {
-        c.webNavigation.onCreatedNavigationTarget.addListener((d) => onNewTab({ id: d.tabId, openerTabId: d.sourceTabId, url: d.url }));
+        c.webNavigation.onCreatedNavigationTarget.addListener((d) => onOpened({ id: d.tabId, openerTabId: d.sourceTabId, url: d.url }));
       } else {
-        c.tabs.onCreated?.addListener(onNewTab);
+        c.tabs.onCreated?.addListener(onOpened);
       }
       c.tabGroups?.onRemoved?.addListener((g) => onGroupRemoved(g.id));
     } catch (_) {}
     frontKnown = Promise.resolve(c.tabs.query?.({ active: true }))
       .then((tabs) => {
-        for (const t of tabs || []) if (!front.has(t.windowId)) front.set(t.windowId, { tabId: t.id, before: undefined });
+        for (const t of tabs || []) if (!front.has(t.windowId)) front.set(t.windowId, t.id);
       })
       .catch(() => {})
       .then(() => ready())
@@ -764,6 +786,7 @@
     onTabCreated,
     keepWindow,
     ACTED_MS,
+    USER_CLICK_MS,
     actsOn,
     childOf,
     openedFrom,

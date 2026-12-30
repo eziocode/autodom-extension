@@ -382,8 +382,84 @@ test("a tab opened from AutoDOM's page while it is in front is the user's, unles
   assert.equal(isActive(justAfter), true, "the user was looking at that page");
 });
 
+test("a tab the user may have opened is worked in, but never moved, grouped or closed", async () => {
+  for (const lent of [false, true]) {
+    const { Tab, tabs, own, addTab, show, pageOpens } = await withPages();
+    let source = own;
+    if (lent) {
+      addTab({ id: 2 });
+      await Tab.adoptTab("c1", 2);
+      source = 2;
+    }
+    const told = [];
+    Tab.onChildTab((clientId, tab) => told.push(tab.tabId));
+    show(source);
+    const done = Tab.actsOn(source);
+    const child = pageOpens(source);
+    await settle();
+    done();
+    const { index, windowId } = tabs.get(child);
+    assert.deepEqual(told, [child], "it is still the answer");
+    assert.equal(Tab.ownsTab("c1", child), true);
+    assert.equal(Tab.isOwnedByAnyClient(child), false);
+    assert.equal(tabs.get(child).groupId, -1);
+    assert.deepEqual(plain(await Tab.release("c1")), { closed: [own], restored: lent ? [2] : [], leftOpen: [child] });
+    assert.deepEqual([tabs.get(child).index, tabs.get(child).windowId, tabs.get(child).groupId], [index, windowId, -1]);
+  }
 });
 
+test("a late word of who opened a tab: the user has moved on since", async () => {
+  for (const late of ["a new tab in front", "a new tab behind"]) {
+    const { Tab, own, addTab, tabs, show, listeners, isActive } = await withPages();
+    addTab({ id: 3 });
+    show(own);
+    const { id } = addTab({ openerTabId: own });
+    listeners.tabCreated.forEach((fn) => fn({ ...tabs.get(id) }));
+    if (late === "a new tab in front") show(id);
+    show(3);
+    const done = Tab.actsOn(own);
+    listeners.target.forEach((fn) => fn({ tabId: id, sourceTabId: own, url: "https://child.test/" }));
+    await settle();
+    done();
+    assert.equal(Tab.isOwnedByAnyClient(id), false, late);
+    assert.equal(isActive(3), true, late);
+  }
+});
+
+test("a page the user left a moment ago may still open what they clicked", async () => {
+  const { ctx, Tab, own, show, pageOpens } = await withPages();
+  let now = 100000;
+  ctx.Date = { now: () => now };
+  show(own);
+  show(1);
+  now += Tab.USER_CLICK_MS - 1;
+  const theirs = pageOpens(own);
+  await settle();
+  now += 2;
+  const ours = pageOpens(own);
+  await settle();
+  assert.deepEqual([theirs, ours].map((id) => Tab.clientOwning(id)), [null, "c1"]);
+});
+
+test("a session whose only tab closes while the next one opens keeps the next one", async () => {
+  const { Tab, chrome } = load();
+  const first = await Tab.createOwnedTab("c1", {});
+  const { create } = chrome.tabs;
+  chrome.tabs.create = async (props) => (await chrome.tabs.remove(first.id), create(props));
+  const { id } = await Tab.createOwnedTab("c1", {});
+  assert.equal(Tab.ownsTab("c1", id), true);
+});
+
+test("no empty session stays behind: after close_tab on the last tab, or when no tab could be opened", async () => {
+  const { Tab, chrome } = load();
+  Tab.configure({ idleMs: 0 });
+  const { id } = await Tab.createOwnedTab("c1", {});
+  await Tab.closeManagedTab("c1", id, {});
+  await chrome.tabs.remove(id);
+  assert.deepEqual(plain(Tab.snapshot()), []);
+  chrome.tabs.create = async () => { throw new Error("no window"); };
+  await assert.rejects(Tab.createOwnedTab("c1", {}));
+  assert.deepEqual(plain(Tab.snapshot()), []);
 });
 
 test("keepWindow opens a blank tab only for a window that would close and must stay", async () => {
@@ -423,6 +499,7 @@ test("a page the user lent opens tabs for the session only when it acts there", 
   done();
   await settle();
   assert.deepEqual([Tab.clientOwning(byPage), Tab.clientOwning(byClick)], [null, "c1"]);
+  assert.equal(Tab.isOwnedByAnyClient(byClick), true, "nobody but AutoDOM can have clicked there");
 });
 
 test("a worker that has just started does not know who was in front, and takes nothing", async () => {
