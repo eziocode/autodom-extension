@@ -5,6 +5,7 @@
 //   h.frames            every TOOL_CALL frame the fake extension received
 //   h.reply = (m) => r  the result for a TOOL_CALL (default { success: true })
 //   h.approvals         every APPROVAL_REQUEST it received; h.withdrawn: the APPROVAL_DONE ones
+//   h.page              { site, tabId }: what the browser says a held call would act on
 //   h.decide(req, yes)  the user's answer to one of them, as the side panel sends it
 //   await h.call(tool, args)  an MCP tools/call over stdio, parsed
 //   await h.stop()
@@ -63,7 +64,7 @@ async function startBridge({ port, env = {}, args = [], features = ["domains", "
   // A test that crashes must not leave its server, and so its port, behind.
   process.on("exit", () => proc.kill("SIGKILL"));
   let out = "";
-  const h = { root, proc, frames: [], approvals: [], withdrawn: [], err: "", reply: () => ({ success: true }), ws: null };
+  const h = { root, proc, frames: [], approvals: [], withdrawn: [], err: "", reply: () => ({ success: true }), page: null, ws: null };
   proc.stdout.on("data", (d) => (out += d));
   proc.stderr.on("data", (d) => (h.err += d));
 
@@ -74,6 +75,7 @@ async function startBridge({ port, env = {}, args = [], features = ["domains", "
       if (m.type === "APPROVAL_REQUEST") h.approvals.push(m);
       if (m.type === "APPROVAL_DONE") h.withdrawn.push(m);
       if (m.type !== "TOOL_CALL") return;
+      if (m.tool === "__approval_page") return h.ws.send(JSON.stringify({ type: "TOOL_RESULT", id: m.id, result: { page: h.page } }));
       h.frames.push(m);
       h.ws.send(JSON.stringify({ type: "TOOL_RESULT", id: m.id, result: h.reply(m) }));
     });

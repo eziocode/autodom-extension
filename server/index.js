@@ -905,7 +905,8 @@ const CONFIRM_WAIT_MS = Number(process.env.AUTODOM_CONFIRM_WAIT_MS) || 25_000;
 
 // Set while re-running a tool the user already approved (confirm_action after
 // the user's yes, or an MCP inputRequired answer), so every extension call it
-// makes skips the confirmation hold.
+// makes skips the confirmation hold. { confirmed, tool, approvedFor }: approvedFor is the
+// page the user was asked about, { site, tabId }. The extension checks it before it acts.
 const confirmedToolContext = new AsyncLocalStorage();
 
 // The MCP request a tool is running for, so callExtensionTool can pick up
@@ -946,10 +947,43 @@ const CANCELLED_RESULT_ERROR = "CANCELLED";
 // own timeout before giving up on it itself.
 const PROXY_RELAY_GRACE_MS = 1000;
 
+// The page a call would act on now: { site, tabId }, or null when it names its address, acts
+// on none, or the browser did not say in time. The user's yes then counts for no page, so the
+// extension answers the approved call with the page and the user is asked again.
+async function _approvalPage(tool, params) {
+  if (limitTarget(tool, params).kind === "url" || (isPrimaryServer && !_isExtensionReady())) return null;
+  const { url, action, tabId } = params || {};
+  let timer;
+  const late = new Promise((resolve) => (timer = setTimeout(resolve, 3000, null)));
+  const answer = confirmedToolContext.run(undefined, () =>
+    codeUndoContext.run(undefined, () => callExtensionTool("__approval_page", { tool, params: { url, action, tabId } })),
+  );
+  const got = await Promise.race([answer.catch(() => null), late]);
+  clearTimeout(timer);
+  return _page(got?.page);
+}
+const _page = (p) => (typeof p?.site === "string" ? { site: p.site.slice(0, 300), tabId: Number.isInteger(p.tabId) ? p.tabId : null } : null);
+
+// For a hold the extension did not ask for, so that the question names the page.
+async function _holdOnPage(call) {
+  const shown = await _approvalPage(call.tool, call.params);
+  return _holdForConfirmation({ ...call, domain: call.domain || shown?.site || null, shown });
+}
+
+// What tells the extension that the user approved a call, and for which page.
+function _approvalFields(approval, tool, tier) {
+  if (approval?.confirmed !== true) return {};
+  return {
+    confirmed: true,
+    approvedFor: approval.approvedFor ?? null,
+    ...(tier === "destructive" || tool === approval.tool ? { asked: true } : {}),
+  };
+}
+
 // Hold a call until the user approves it. A client that can prompt (elicitation)
 // asks inline when it gets this result (_askForApproval); for the others the
 // side panel of the linked browser asks, and confirm_action waits for the answer.
-function _holdForConfirmation({ tool, params, domain, tier, rule, reason, hint, mcpCall: callerMcp }) {
+function _holdForConfirmation({ tool, params, domain, tier, rule, reason, hint, shown, mcpCall: callerMcp }) {
   // Captured by callExtensionTool at entry: the hold itself is often
   // created from the TOOL_RESULT socket callback, outside the MCP call's
   // async context.
@@ -963,6 +997,7 @@ function _holdForConfirmation({ tool, params, domain, tier, rule, reason, hint, 
     rule: rule || null,
     reason: reason || null, // for the user
     hint: hint || null, // for the agent
+    shown: _page(shown), // the page the question is about
     client: mcpCall?.clientInfo?.name || null,
     // The MCP tool whose execute made the held extension call.
     mcpTool: runs ? mcpCall.tool : null,
@@ -1116,7 +1151,7 @@ async function _siteAfter(tool, params, result, mcpCall) {
 }
 
 function _auditToolCall({ tool, params, tier, result, confirmed }) {
-  if (/^(0|off|false|no)$/.test(AUDIT_MODE)) return;
+  if (/^(0|off|false|no)$/.test(AUDIT_MODE) || tool === "__approval_page") return;
   if (tier === "read" && AUDIT_MODE !== "all") return;
   let decision = "executed";
   if (result?.blocked) decision = "blocked";
@@ -4300,7 +4335,9 @@ function _runInternalProxyCall(socket, message, release) {
       tool: message.tool,
       params,
       timeoutMs,
-      ...(message.confirmed === true ? { confirmed: true } : {}),
+      ...(message.confirmed === true
+        ? { confirmed: true, approvedFor: _page(message.approvedFor), ...(message.asked === true || tier === "destructive" ? { asked: true } : {}) }
+        : {}),
       ..._domainFrameFields(limits, tier),
       ...(message.isolation === false ? { isolation: false } : {}),
       ...(Number.isFinite(message.isolationIdleMs)
@@ -5555,8 +5592,8 @@ function callExtensionTool(tool, params, options = {}) {
   // Read now, in the caller's async context: the reply is resolved from the
   // socket's message handler, where codeUndoContext.getStore() is empty.
   const undoStore = codeUndoContext.getStore() || null;
-  const confirmedExecution =
-    options?.confirmed === true || confirmedToolContext.getStore()?.confirmed === true;
+  const approval = confirmedToolContext.getStore() || (options?.confirmed === true ? { confirmed: true, tool } : null);
+  const confirmedExecution = approval?.confirmed === true;
   // Aborted when the MCP client cancels the request it is waiting on.
   const mcpCall = mcpRequestContext.getStore() || null;
   const clientSignal = options?.signal || mcpCall?.signal || null;
@@ -5597,8 +5634,9 @@ function callExtensionTool(tool, params, options = {}) {
         timingStats.record(timingRec);
       }
       // The extension's approval rules said "ask" for this tool on this
-      // site: hold it exactly like confirm mode does.
-      if (result?.approvalRequired && !confirmedExecution) {
+      // site: hold it exactly like confirm mode does. Also when the page changed
+      // after the user's yes: that was for another page, so they are asked again.
+      if (result?.approvalRequired && (!confirmedExecution || result.pageChanged)) {
         result = _holdForConfirmation({
           mcpCall,
           tool,
@@ -5608,6 +5646,7 @@ function callExtensionTool(tool, params, options = {}) {
           rule: result.rule,
           reason: result.message,
           hint: result.hint,
+          shown: result.shown,
         });
       }
       _auditToolCall({ tool, params, tier: auditTier, result, confirmed: confirmedExecution });
@@ -5699,15 +5738,10 @@ function callExtensionTool(tool, params, options = {}) {
         return;
       }
       if (CONFIRM_MODE && proxyTier === "destructive" && !confirmedExecution) {
-        const held = _holdForConfirmation({
-          mcpCall,
-          tool,
-          params,
-          domain: _toolTargetDomain(tool, params),
-          tier: proxyTier,
-        });
-        diagLog(`toolCall CONFIRM_REQUIRED (worker) tool=${tool} confirmId=${held.confirmId}`);
-        wrappedResolve(held);
+        void _holdOnPage({ mcpCall, tool, params, domain: _toolTargetDomain(tool, params), tier: proxyTier }).then((held) => {
+          diagLog(`toolCall CONFIRM_REQUIRED (worker) tool=${tool} confirmId=${held.confirmId}`);
+          wrappedResolve(held);
+        }, reject);
         return;
       }
       (async () => {
@@ -5795,7 +5829,7 @@ function callExtensionTool(tool, params, options = {}) {
               tool,
               params,
               timeoutMs,
-              ...(confirmedExecution ? { confirmed: true } : {}),
+              ..._approvalFields(approval, tool, auditTier),
               domains: DOMAIN_LIMITS,
               ...isolationFrameFields(),
               ...codeUndoFrameFields(undoStore),
@@ -5880,11 +5914,10 @@ function callExtensionTool(tool, params, options = {}) {
       // For destructive tools in confirm mode, return a confirmation request
       if (CONFIRM_MODE && tier === "destructive" && !confirmedExecution) {
         // Auto-expires after 5 minutes.
-        const held = _holdForConfirmation({ mcpCall, tool, params, domain: _toolTargetDomain(tool, params), tier });
-        diagLog(
-          `toolCall CONFIRM_REQUIRED tool=${tool} confirmId=${held.confirmId}`,
-        );
-        wrappedResolve(held);
+        void _holdOnPage({ mcpCall, tool, params, domain: _toolTargetDomain(tool, params), tier }).then((held) => {
+          diagLog(`toolCall CONFIRM_REQUIRED tool=${tool} confirmId=${held.confirmId}`);
+          wrappedResolve(held);
+        }, reject);
         return;
       }
     }
@@ -5930,7 +5963,7 @@ function callExtensionTool(tool, params, options = {}) {
         tool,
         params,
         timeoutMs,
-        ...(confirmedExecution ? { confirmed: true } : {}),
+        ..._approvalFields(approval, tool, tier),
         ..._domainFrameFields(DOMAIN_LIMITS, tier),
         ...isolationFrameFields(),
         ...codeUndoFrameFields(undoStore),
@@ -9290,6 +9323,7 @@ function _clientSupportsInlineApproval(context) {
 }
 
 function _parseHeld(value) {
+  if (value instanceof AtkOutput) value = value.text;
   if (value && typeof value === "object" && value.confirmRequired) return value;
   if (typeof value === "string" && value.startsWith('{"confirmRequired":true')) {
     try {
@@ -9358,10 +9392,14 @@ async function _resumeApprovedTool(tool, params, context, execute) {
 // the raw extension call that was held.
 function _runApprovedCall(pending, context, execute) {
   const run = typeof execute === "function" ? execute : pending.execute;
-  return confirmedToolContext.run({ confirmed: true }, () =>
-    typeof run === "function" && pending.mcpParams !== undefined
-      ? run(_cloneParams(pending.mcpParams), context)
-      : callExtensionTool(pending.tool, pending.params, { confirmed: true }),
+  // Its own tool, not confirm_action: a call that is held again must re-run this one.
+  const mcpCall = { ...mcpRequestContext.getStore(), tool: pending.mcpTool, params: pending.mcpParams, execute: run };
+  return mcpRequestContext.run(mcpCall, () =>
+    confirmedToolContext.run({ confirmed: true, tool: pending.tool, approvedFor: pending.shown || null }, () =>
+      typeof run === "function" && pending.mcpParams !== undefined
+        ? run(_cloneParams(pending.mcpParams), context)
+        : callExtensionTool(pending.tool, pending.params),
+    ),
   );
 }
 
@@ -10195,7 +10233,7 @@ const _callerOf = (context) => ({
 const codeMode = createCodeMode({
   pageEvalPolicy: _pageEvalPolicy,
   holdPageEval: (def, params, context) =>
-    _holdForConfirmation({
+    _holdOnPage({
       tool: def.name,
       params,
       domain: null,
@@ -10782,7 +10820,10 @@ server.addTool({
     audit({ confirmed: true });
     if (paused) return _resumeCodeModeRun(confirmId, pending, context);
     try {
-      const result = _parseToolValue(await _runApprovedCall(pending, context, null));
+      const value = await _runApprovedCall(pending, context, null);
+      const again = _parseHeld(value);
+      if (again) return JSON.stringify(again); // the page changed: the user is asked again
+      const result = _parseToolValue(value);
       return JSON.stringify(
         {
           confirmed: true,

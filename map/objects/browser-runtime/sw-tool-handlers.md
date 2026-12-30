@@ -25,21 +25,21 @@ in its manifest instead (`extension/background/service-worker.js:10-12`).
 
 - Module load order (flags first, `media-tools` before `agent-tools`):
   `extension/background/service-worker.js:13-84`.
-- `TOOL_HANDLERS = new Map([...])`, 105 literal entries: `:7065-7214`. Added later:
-  media handlers (`:7230`, `:7236`), workflow engine handlers (`:7283`), scheduler handlers
-  (`:7483`).
-- Bridge calls enter at `_onWsConn_TOOL_CALL` (`:4667`) and reach `handleToolCall` (`:7586`);
+- `TOOL_HANDLERS = new Map([...])`, 105 literal entries: `:7117-7266`. Added later:
+  media handlers (`:7282`, `:7288`), workflow engine handlers (`:7335`), scheduler handlers
+  (`:7535`).
+- Bridge calls enter at `_onWsConn_TOOL_CALL` (`:4713`) and reach `handleToolCall` (`:7638`);
   full hop list in [tool-call](../../processes/tool-call.md). `handleToolCall` applies a
-  per-domain rate limit (off by default, `rateLimitConfig` `:3603`), then looks up the handler;
-  a missing one returns `Unknown tool` (`:7663`).
-- Chat-agent entry: `executeAgentTool` (`:1697`) — rate limit, takeover, ActionGate, then handler.
+  per-domain rate limit (off by default, `rateLimitConfig` `:3648`), then looks up the handler;
+  a missing one returns `Unknown tool` (`:7716`).
+- Chat-agent entry: `executeAgentTool` (`:1729`) — rate limit, takeover, ActionGate, then handler.
 - Page work: `executeInTab(tabId, func, args, world)` via `chrome.scripting.executeScript`
-  (`:8709`); target tab `getActiveTab(ctx)` (`:8385`).
-- Observed actions (`OBSERVED_TOOLS` `:7810`) report `page_changes` through `_observeAction`
-  (`:8244`). For click, type_text, press_key, select_option and fill_form the page observer is
-  armed inside the action's own injection (`_wfAct` `:8300`, page entry `_pageWfObserveAct`
+  (`:8762`); target tab `getActiveTab(ctx)` (`:8438`).
+- Observed actions (`OBSERVED_TOOLS` `:7863`) report `page_changes` through `_observeAction`
+  (`:8297`). For click, type_text, press_key, select_option and fill_form the page observer is
+  armed inside the action's own injection (`_wfAct` `:8353`, page entry `_pageWfObserveAct`
   `extension/background/workflow-engine.js:1370`); other tools arm with a call of their own.
-  `_settleAndCollect` (`extension/background/service-worker.js:8321`) probes and collects in one
+  `_settleAndCollect` (`extension/background/service-worker.js:8374`) probes and collects in one
   injection once the DOM is quiet. The 50 ms quiet window (`OBSERVE_QUIET_MS`) is the floor of
   every observed action: `docs/action-bench.json`, `scripts/action-bench.mjs`.
 - Every caller runs a handler through `_runToolHandler`, which takes what the page's password
@@ -88,4 +88,4 @@ in its manifest instead (`extension/background/service-worker.js:10-12`).
 
 ## See
 
-- Source: `extension/background/service-worker.js:7065`
+- Source: `extension/background/service-worker.js:7117`
