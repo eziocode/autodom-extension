@@ -34,7 +34,7 @@ It cites source; source wins when they disagree.
 | Need | Go to |
 |---|---|
 | tests | `tests/*.test.mjs` (`node --test tests/*.test.mjs`), process tests in `server/test/` (list in `.github/workflows/build.yml`) |
-| build / release | `scripts/build-chrome.sh`, `scripts/bump-version.sh`, `.github/workflows/release.yml` |
+| build / release | `scripts/build-extensions.mjs` (Chrome + Firefox packages), `scripts/build-chrome.sh`, `scripts/bump-version.sh`, `.github/workflows/release.yml` |
 | user docs | `README.md`, `INSTALL.md`, `UPDATES.md`, `SECURITY.md`, `docs/WORKFLOWS.md` |
 
 ## The one rule

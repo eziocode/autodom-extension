@@ -75,5 +75,5 @@ jobs:
       - name: Code Mode benchmark
         run: node scripts/codemode-bench/bench.mjs --check
 
-      - name: Build Chrome zip
-        run: bash scripts/build-chrome.sh
+      - name: Build Chrome and Firefox packages
+        run: node scripts/build-extensions.mjs

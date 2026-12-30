@@ -1,0 +1,74 @@
+// Derives the Firefox manifest from extension/manifest.json, which stays the Chromium one.
+
+export const FIREFOX_ID = "autodom@eziocode.github.io";
+export const FIREFOX_MIN_VERSION = "153.0";
+
+// The service worker's importScripts() files, in order.
+const IMPORTED_SCRIPTS = [
+  "feature-flags.js",
+  "providers.js",
+  "playback.js",
+  "media-tools.js",
+  "context-targets.js",
+  "workflow-engine.js",
+  "pointer-input.js",
+  "step-trail.js",
+  "agent-tools.js",
+  "action-gate.js",
+  "tab-isolation.js",
+  "tool-lanes.js",
+  "link-status.js",
+  "scheduler.js",
+  "debug-capture.js",
+  "har-recorder.js",
+].map((name) => `background/${name}`);
+
+// Firefox-only background files (extension/firefox/), loaded right after the browser adapter.
+export const FIREFOX_SCRIPTS = [];
+
+const CHROMIUM_ONLY_KEYS = ["key", "update_url", "side_panel", "storage"];
+const CHROMIUM_ONLY_PERMISSIONS = ["debugger", "sidePanel", "offscreen", "tabCapture"];
+
+function backgroundScripts() {
+  const scripts = [...IMPORTED_SCRIPTS, "background/service-worker.js"];
+  if (FIREFOX_SCRIPTS.length) {
+    const adapter = scripts.indexOf("background/browser-adapter.js");
+    if (adapter < 0) throw new Error("FIREFOX_SCRIPTS needs background/browser-adapter.js in the script list");
+    scripts.splice(adapter + 1, 0, ...FIREFOX_SCRIPTS);
+  }
+  return scripts;
+}
+
+export function toFirefoxManifest(chromeManifest) {
+  const m = structuredClone(chromeManifest);
+  for (const key of CHROMIUM_ONLY_KEYS) delete m[key];
+
+  const supported = (p) => !CHROMIUM_ONLY_PERMISSIONS.includes(p);
+  m.permissions = [...m.permissions.filter(supported), "webRequestBlocking", "webRequestFilterResponse"];
+  m.optional_permissions = (m.optional_permissions ?? []).filter(supported);
+  if (!m.optional_permissions.length) delete m.optional_permissions;
+
+  m.background = { scripts: backgroundScripts() };
+  // Firefox's default policy upgrades ws:// to wss://, which would cut off the local bridge.
+  m.content_security_policy = { extension_pages: "script-src 'self'" };
+  m.sidebar_action = {
+    default_panel: chromeManifest.side_panel.default_path,
+    default_title: "AutoDOM",
+    default_icon: m.icons,
+    open_at_install: false,
+  };
+  // Ctrl+Shift+K belongs to Firefox's Web Console, and it cannot be overridden.
+  m.commands["toggle-chat-panel"].suggested_key = { default: "Alt+Shift+K" };
+  m.commands["toggle-inline-ai"].suggested_key = { default: "Alt+Shift+L" };
+  m.browser_specific_settings = {
+    gecko: {
+      id: FIREFOX_ID,
+      strict_min_version: FIREFOX_MIN_VERSION,
+      update_url: "https://eziocode.github.io/autodom-extension/firefox-updates.json",
+      data_collection_permissions: {
+        required: ["websiteContent", "websiteActivity", "browsingActivity", "authenticationInfo"],
+      },
+    },
+  };
+  return m;
+}
