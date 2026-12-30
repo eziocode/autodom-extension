@@ -10,6 +10,7 @@ import vm from "node:vm";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(resolve(here, "../extension/background/workflow-engine.js"), "utf8");
+const plain = (v) => JSON.parse(JSON.stringify(v));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function area() {
@@ -174,8 +175,9 @@ function cancelEnv({ page = {}, candidates = [], llmPick, waitForTabComplete, up
         case P._pageWfCandidates:
           return { ok: true, candidates };
         case P._pageWfActOnRef:
+          if (page.act) return page.act(args[2], ask, () => log.acted.push(args[0]));
           log.acted.push(args[0]);
-          return page.act ? page.act() : { ok: true, strategy: "ref" };
+          return { ok: true, strategy: "ref" };
         case P._pageWfResolveOnly:
           return { ok: true, found: false };
         case P._pageWfRestoreField:
@@ -298,16 +300,177 @@ test("cancelled while a model looks for the element: nothing is clicked", async 
   assert.deepEqual(env.log.acted, []);
 });
 
-test("cancelled while the element the model found is clicked: done only if that worked", async () => {
+const healing = (act) => cancelEnv({
+  page: { step: async () => ({ ok: false, notFound: true, error: "element not found" }), act },
+  candidates: [{ ref: "e1", tag: "button", role: "button", accessibleName: "pay", id: "pay" }],
+});
+const pay = [{ action: "click", locator: btn("pay") }];
+
+test("cancelled while a healed element is clicked: done only if that worked", async () => {
   for (const [answer, ok] of [[{ ok: true, strategy: "ref" }, true], [{ ok: false, error: "stale" }, false], [null, true]]) {
-    const env = cancelEnv({
-      page: { step: async () => ({ ok: false, notFound: true, error: "element not found" }), act: () => (answer ? sleep(200).then(() => answer) : never()) },
-      candidates: [{ ref: "e1", tag: "button", role: "button", accessibleName: "pay", id: "pay" }],
-    });
-    const run = await cancelled(env, [{ action: "click", locator: btn("pay") }]);
+    const env = healing((token, ask, click) => (ask(token) && click(), answer ? sleep(200).then(() => answer) : never()));
+    const run = await cancelled(env, pay);
     assert.equal(run.steps[0].ok, ok, JSON.stringify([answer, run.steps[0]]));
     assert.equal(run.steps[0].healed, ok ? "heuristic" : undefined);
   }
+});
+
+test("a healed click asks first: one that reaches the page after the cancel does nothing", async () => {
+  // The page takes its time to run the script.
+  const env = healing(async (token, ask, click) => {
+    await sleep(300);
+    if (!ask(token)) return { ok: false, cancelled: true };
+    click();
+    return { ok: true, strategy: "ref" };
+  });
+  const run = await cancelled(env, pay);
+  assert.equal(run.steps[0].ok, false, JSON.stringify(run.steps[0]));
+  assert.match(run.steps[0].error, /cancelled before/);
+  await sleep(400);
+  assert.deepEqual(env.log.acted, []);
+});
+
+test("an element that went away after the yes: the step has not acted", async () => {
+  // The page says so and looks for it again, when the run is cancelled.
+  const env = cancelEnv({ page: { step: (_, token, ask) => (ask(token), ask(token, { gone: true }), never()) } });
+  const run = await cancelled(env, [fill]);
+  assert.equal(run.steps[0].ok, false, JSON.stringify(run.steps[0]));
+  assert.equal(run.steps[0].undoable, undefined);
+  // The same, but the page tells after the cancel.
+  const late = cancelEnv({ page: { step: (_, token, ask) => (ask(token), setTimeout(() => ask(token, { gone: true }), 200), never()) } });
+  assert.equal((await cancelled(late, [fill])).steps[0].ok, false);
+  // Not found in the end, then cancelled while a model looks for it.
+  const model = cancelEnv({
+    page: { step: async (_, token, ask) => (ask(token), { ok: false, notFound: true, error: "element not found" }) },
+    candidates: [{ ref: "e1", tag: "a", role: "link", accessibleName: "Help" }],
+    llmPick: never,
+  });
+  assert.equal((await cancelled(model, pay)).steps[0].ok, false);
+});
+
+// ─── The page's half, on a small document ────────────────────
+
+// asked(message, page): what happens in the page while the worker is asked.
+function pageLib(asked = () => {}) {
+  const page = { elements: [], questions: [] };
+  const button = (more = {}) => {
+    const el = {
+      tagName: "BUTTON", id: "go", hidden: false, clicks: 0, isConnected: true, children: [], childNodes: [], parentElement: null, innerText: "Go", textContent: "Go",
+      getAttribute: () => null, hasAttribute: () => false, matches: (sel) => sel.split(",").includes("button"), closest: () => null, focus() {}, scrollIntoView() {}, dispatchEvent: () => true,
+      getRootNode: () => document, querySelectorAll: () => [], getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, right: 10, bottom: 10, width: el.hidden ? 0 : 10, height: 10 }),
+      click: () => void el.clicks++, ...more,
+    };
+    page.elements.push(el);
+    return el;
+  };
+  const remove = (el) => {
+    el.isConnected = false;
+    page.elements.splice(page.elements.indexOf(el), 1);
+  };
+  const document = {
+    title: "", nodeType: 9, documentElement: {}, body: { innerText: "" }, activeElement: null, addEventListener() {},
+    querySelector: (sel) => document.querySelectorAll(sel)[0] || null,
+    querySelectorAll: (sel) => (sel === "#go" || sel.split(",").includes("button") ? [...page.elements] : []),
+    getElementById: () => null, getElementsByTagName: () => [...page.elements],
+    evaluate: () => ({ snapshotLength: 0 }),
+  };
+  class Event { constructor(type) { this.type = type; } }
+  const sandbox = {
+    document, Event, MouseEvent: Event, PointerEvent: Event, KeyboardEvent: Event, setTimeout, clearTimeout, console, URL,
+    location: { origin: "https://x.test", href: "https://x.test/" }, innerWidth: 100, innerHeight: 100, getComputedStyle: () => ({ visibility: "visible", display: "block" }),
+    Node: { ELEMENT_NODE: 1 }, NodeFilter: { SHOW_TEXT: 4 }, CSS: { escape: String }, XPathResult: {},
+    chrome: { runtime: { sendMessage: async (message) => {
+      page.questions.push(message.gone ? "gone" : "may I");
+      return { go: asked(message, page, page.questions.length) !== false };
+    } } },
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(src, sandbox);
+  const P = sandbox.AutoDOMWorkflow._page;
+  assert.equal(P._pageWfLib().ok, true);
+  const click = { action: "click", locator: { css: "#go" } };
+  return { page, button, remove, P, run: async (ms = 700) => plain(await P._pageWfRunStep(click, ms, "run:0")), click };
+}
+
+test("page: a step clicks the element it asked about", async () => {
+  const lib = pageLib();
+  const el = lib.button();
+  const res = await lib.run();
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual([el.clicks, lib.page.questions], [1, ["may I"]]);
+});
+
+test("page: an element that goes away during the question and stays away is not found", async () => {
+  let el;
+  const lib = pageLib((message) => message.gone || lib.remove(el));
+  el = lib.button();
+  const res = await lib.run();
+  assert.deepEqual([res.ok, res.notFound, el.clicks], [false, true, 0], JSON.stringify(res));
+  assert.deepEqual(lib.page.questions, ["may I", "gone"]);
+});
+
+test("page: an element that is drawn again is asked about again, and clicked", async () => {
+  let first, second;
+  const lib = pageLib((message, page, n) => {
+    if (n !== 1) return;
+    lib.remove(first);
+    setTimeout(() => (second = lib.button()), 200);
+  });
+  first = lib.button();
+  const res = await lib.run(2000);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.deepEqual([first.clicks, second.clicks, lib.page.questions], [0, 1, ["may I", "gone", "may I"]]);
+});
+
+test("page: one that is replaced by a hidden one is waited for until it shows", async () => {
+  for (const hide of [(lib, el) => (lib.remove(el), lib.button({ hidden: true })), (_, el) => ((el.hidden = true), el)]) {
+    let first, now;
+    let shown = 0;
+    const lib = pageLib((message, page, n) => {
+      if (n !== 1) return;
+      now = hide(lib, first);
+      now.click = () => (shown = now.hidden ? "hidden" : "shown");
+      setTimeout(() => (now.hidden = false), 300);
+    });
+    first = lib.button();
+    assert.equal((await lib.run(2000)).ok, true);
+    assert.equal(shown, "shown");
+  }
+});
+
+test("page: cancelled while it looks again: refused, and nothing is clicked", async () => {
+  let first;
+  const lib = pageLib((message, page, n) => {
+    if (n === 1) return void (lib.remove(first), lib.button());
+    return false;
+  });
+  first = lib.button();
+  const res = await lib.run();
+  assert.deepEqual([res.ok, res.cancelled], [false, true]);
+  assert.equal(lib.page.elements[0].clicks, 0);
+});
+
+test("page: a healed element is asked about in the same way", async () => {
+  const start = (asked) => {
+    const lib = pageLib(asked);
+    const el = lib.button();
+    const [{ ref }] = lib.P._pageWfCandidates(10).candidates;
+    return { lib, el, act: async (token = "run:0") => plain(await lib.P._pageWfActOnRef(ref, lib.click, token)) };
+  };
+  const ok = start();
+  assert.equal((await ok.act()).ok, true);
+  assert.deepEqual([ok.el.clicks, ok.lib.page.questions], [1, ["may I"]]);
+  const refused = start(() => false);
+  assert.deepEqual([(await refused.act()).ok, refused.el.clicks], [false, 0]);
+  const gone = start((message) => message.gone || gone.lib.remove(gone.el));
+  const res = await gone.act();
+  assert.deepEqual([res.ok, res.notFound, gone.el.clicks, gone.lib.page.questions], [false, true, 0, ["may I", "gone"]]);
+  // The tools that act on a ref belong to no run and ask nobody.
+  const tool = start(() => false);
+  assert.equal((await tool.act(null)).ok, true);
+  assert.deepEqual(tool.lib.page.questions, []);
 });
 
 test("a dry run and a batch are cancelled as fast", async () => {
