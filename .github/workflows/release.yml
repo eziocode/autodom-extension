@@ -15,7 +15,7 @@ on:
         required: false
         type: string
       sign_firefox:
-        description: "Also send the Firefox add-on to Mozilla for signing (unlisted). Needs the AMO_JWT_* secrets."
+        description: "Only sign the Firefox add-on of a version that is already released: sends it to Mozilla (unlisted), releases nothing else. Needs the AMO_JWT_* secrets."
         required: false
         type: boolean
         default: false
@@ -33,7 +33,9 @@ env:
   CHROME_EXTENSION_ID: ${{ vars.CHROME_EXTENSION_ID }}
 
 jobs:
+  # Not in a signing run (sign_firefox): the released Chromium files stay as they are.
   release:
+    if: inputs.sign_firefox != true
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.ver.outputs.version }}
@@ -293,16 +295,17 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   # Off unless a person starts this workflow with sign_firefox turned on: the one job that sends
-  # anything to Mozilla (docs/RELEASE-SIGNING.md). It publishes the signed add-on and
-  # firefox-updates.json, and changes nothing that Chromium browsers read.
+  # anything to Mozilla (docs/RELEASE-SIGNING.md). In such a run it is the only job: `release` is
+  # skipped, and `npm` with it. It signs a version that is already released, adds the .xpi to that
+  # GitHub Release and publishes the two Firefox files, never an older version than the live one.
   firefox:
-    needs: release
     if: inputs.sign_firefox == true
+    concurrency:
+      group: firefox-signing
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write   # attach the add-on to the GitHub Release + push to gh-pages
-    env:
-      V: ${{ needs.release.outputs.version }}
     steps:
       - name: Check the signing secrets
         env:
@@ -319,13 +322,40 @@ jobs:
             exit 1
           fi
 
-      - name: Checkout
+      - name: Find the released version
+        id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          VERSION="${INPUT_VERSION:-${GITHUB_REF_NAME#v}}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "✘ '$VERSION' is no version; choose a release tag or fill in the version" >&2
+            exit 1
+          fi
+          if ! gh release view "v${VERSION}" >/dev/null; then
+            echo "✘ v${VERSION} is not released yet; release it first, then sign it" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "V=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Checkout the release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/v${{ steps.ver.outputs.version }}
 
       - name: Use Node.js 22
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 22.x
+
+      - name: Refuse a version older than the live one
+        run: |
+          git fetch origin +gh-pages:refs/remotes/origin/gh-pages
+          git worktree add --detach gh-pages-publish origin/gh-pages
+          node scripts/firefox-channel-guard.mjs gh-pages-publish/firefox-updates.json "$V"
 
       # Mozilla signs a version number once, so a second run takes the add-on of the first.
       - name: Look for an add-on that was signed earlier
@@ -340,7 +370,18 @@ jobs:
 
       - name: Build the Firefox add-on
         if: steps.earlier.outputs.signed != 'true'
-        run: node scripts/build-extensions.mjs
+        run: |
+          node scripts/build-extensions.mjs
+          node -e '
+            const fs = require("fs");
+            const { version } = JSON.parse(fs.readFileSync("dist/firefox/manifest.json", "utf8"));
+            if (version !== process.env.V) {
+              console.error(`✘ the tag builds v${version}, not v${process.env.V}`);
+              process.exit(1);
+            }
+            const approval_notes = fs.readFileSync("docs/FIREFOX-REVIEW-NOTES.md", "utf8");
+            fs.writeFileSync("dist/amo-metadata.json", JSON.stringify({ version: { approval_notes } }));
+          '
 
       - name: Sign the add-on (unlisted)
         if: steps.earlier.outputs.signed != 'true'
@@ -348,11 +389,6 @@ jobs:
           WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
           WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
-          node -e '
-            const fs = require("fs");
-            const approval_notes = fs.readFileSync("docs/FIREFOX-REVIEW-NOTES.md", "utf8");
-            fs.writeFileSync("dist/amo-metadata.json", JSON.stringify({ version: { approval_notes } }));
-          '
           npx --yes web-ext@10.10.0 sign --channel unlisted \
             --source-dir dist/firefox --artifacts-dir dist/signed --amo-metadata dist/amo-metadata.json
           mv dist/signed/*.xpi "dist/autodom-firefox-${V}.xpi"
@@ -383,8 +419,10 @@ jobs:
             --xpi-url "https://github.com/${AUTODOM_REPO_SLUG}/releases/download/v${V}/autodom-firefox-${V}.xpi" \
             --xpi-sha256 "$(sha256sum "dist/autodom-firefox-${V}.xpi" | awk '{print $1}')" \
             --out-dir dist/update-manifests
-          git fetch origin gh-pages
-          git worktree add --detach gh-pages-publish origin/gh-pages
+          # Signing takes a while: look at the branch as it is now.
+          git fetch origin +gh-pages:refs/remotes/origin/gh-pages
+          git -C gh-pages-publish checkout --quiet --detach origin/gh-pages
+          node scripts/firefox-channel-guard.mjs gh-pages-publish/firefox-updates.json "$V"
           cp dist/update-manifests/firefox-updates.json gh-pages-publish/firefox-updates.json
           cp "dist/autodom-firefox-${V}.xpi" gh-pages-publish/autodom-firefox.xpi
           cd gh-pages-publish

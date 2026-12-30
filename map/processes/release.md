@@ -28,22 +28,22 @@ assets and verified live afterwards.
 1. `.github/workflows/prepare-release.yml` (`workflow_dispatch`, `:8`): resolve version (`:49`),
    audit deps (`:98`), `bump-version.sh --commit --tag` (`:102`), push (`:118`).
 2. `.github/workflows/release.yml` on tag (`:9`) or manual (`:11`): versions match tag
-   (`:63`), secrets check (`:100`), stamp version (`:131`), inject Chrome `key` (`:146`).
+   (`:65`), secrets check (`:102`), stamp version (`:133`), inject Chrome `key` (`:148`).
 3. Build (lines in `.github/workflows/release.yml`): `build-chrome.sh`
-   (`.github/workflows/release.yml:169`), pack signed CRX (`.github/workflows/release.yml:172`),
-   share bundle `pack-release.sh` (`.github/workflows/release.yml:189`), checksums
-   (`.github/workflows/release.yml:192`).
-4. Publish: GitHub Release (`.github/workflows/release.yml:206`), verify assets
-   (`.github/workflows/release.yml:221`), generate update manifests with
-   `build-update-manifests.mjs` (`.github/workflows/release.yml:231`), push to gh-pages
-   (`.github/workflows/release.yml:249`), verify live channel with `verify-update-channel.mjs`
-   (`.github/workflows/release.yml:268`).
-5. npm: the `npm` job (`.github/workflows/release.yml:418`, `needs: release`, `id-token: write`)
+   (`.github/workflows/release.yml:171`), pack signed CRX (`.github/workflows/release.yml:174`),
+   share bundle `pack-release.sh` (`.github/workflows/release.yml:191`), checksums
+   (`.github/workflows/release.yml:194`).
+4. Publish: GitHub Release (`.github/workflows/release.yml:208`), verify assets
+   (`.github/workflows/release.yml:223`), generate update manifests with
+   `build-update-manifests.mjs` (`.github/workflows/release.yml:233`), push to gh-pages
+   (`.github/workflows/release.yml:251`), verify live channel with `verify-update-channel.mjs`
+   (`.github/workflows/release.yml:270`).
+5. npm: the `npm` job (`.github/workflows/release.yml:462`, `needs: release`, `id-token: write`)
    checks out the tag clean (no Chrome `key`), builds `@aswincodes/autodom` with
    `build-npm-package.mjs` and checks the version matches the tag
-   (`.github/workflows/release.yml:444`). It then runs `npm publish ./dist/npm --access public` by
+   (`.github/workflows/release.yml:488`). It then runs `npm publish ./dist/npm --access public` by
    npm trusted publishing (OIDC, no token or 2FA prompt), skipping a version already on npm
-   (`.github/workflows/release.yml:460`). npm refuses the plain name `autodom` as too similar to
+   (`.github/workflows/release.yml:504`). npm refuses the plain name `autodom` as too similar to
    `autod`. This needs the one-time Trusted Publisher setting on npmjs.com; the manual fallback is in
    `docs/NPM-PUBLISH.md`. The package version is `server/package.json`'s, so it needs no fifth
    home in `scripts/bump-version.sh`. Existing installs do not need it: the updater keeps
@@ -53,13 +53,15 @@ assets and verified live afterwards.
    cannot run), whose launcher version must be on npm before users are told to
    `npm update -g @aswincodes/autodom`.
 
-6. Firefox (optional): the `firefox` job (`.github/workflows/release.yml:298`) runs only when a person starts
-   the workflow with `sign_firefox` on, and fails before anything is sent when `AMO_JWT_ISSUER` or
-   `AMO_JWT_SECRET` is missing. It is the only step that contacts Mozilla: `web-ext sign --channel
-   unlisted` with `docs/FIREFOX-REVIEW-NOTES.md` as reviewer notes (`.github/workflows/release.yml:345`),
+6. Firefox (optional, a run of its own): when a person starts the workflow with `sign_firefox` on,
+   `release` is skipped by its condition and `npm` with it, and only the `firefox` job
+   (`.github/workflows/release.yml:301`) runs, for a version that is already released. It fails before
+   anything is sent when `AMO_JWT_ISSUER` or `AMO_JWT_SECRET` is missing, or when the version is older
+   than the live Firefox one (`scripts/firefox-channel-guard.mjs`, asked again before publishing). It is the only step that contacts Mozilla: `web-ext sign --channel
+   unlisted` with `docs/FIREFOX-REVIEW-NOTES.md` as reviewer notes (`.github/workflows/release.yml:392`),
    skipped when the GitHub Release already has `autodom-firefox-<v>.xpi`. It then publishes
    `firefox-updates.json` and `autodom-firefox.xpi` to gh-pages and checks them live with
-   `verify-update-channel.mjs --firefox`. The Chromium files are not touched.
+   `verify-update-channel.mjs --firefox`. No Chromium file changes in such a run.
 
 ## If you change this
 

@@ -4,9 +4,9 @@
 import box from "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -155,10 +155,26 @@ function job(name) {
   return body.split(/\n  [a-z]+:\n/)[0];
 }
 
+const jobNames = [...release.slice(release.indexOf("\njobs:")).matchAll(/^  ([a-z]+):$/gm)].map((m) => m[1]);
+const head = (name) => job(name).split("\n    steps:")[0];
+
 test("signing is off unless the person who starts the workflow turns it on", () => {
   assert.match(release, /\n      sign_firefox:\n(?: {8}.*\n)*? {8}type: boolean\n/);
   assert.match(release, /\n      sign_firefox:\n(?: {8}.*\n)*? {8}default: false\n/);
-  assert.match(job("firefox"), /^    needs: release\n    if: inputs\.sign_firefox == true\n/m);
+  assert.match(head("firefox"), /^    if: inputs\.sign_firefox == true$/m);
+});
+
+test("a signing run is only the signing job: nothing of the Chromium release runs", () => {
+  assert.deepEqual(jobNames, ["release", "firefox", "npm"]);
+  assert.match(head("release"), /^    if: inputs\.sign_firefox != true$/m);
+  // A job whose `needs` was skipped is skipped too, as long as it has no condition of its own.
+  assert.match(head("npm"), /^    needs: release$/m);
+  assert.doesNotMatch(head("npm"), /^    if:/m);
+  assert.doesNotMatch(head("firefox"), /^    needs:/m);
+  // It signs what was released: the release must exist, and its tag is what gets built.
+  const firefox = job("firefox");
+  assert.match(firefox, /gh release view "v\$\{VERSION\}"/);
+  assert.match(firefox, /ref: refs\/tags\/v\$\{\{ steps\.ver\.outputs\.version \}\}/);
 });
 
 test("only the signing step talks to Mozilla, and only when both secrets exist", () => {
@@ -176,14 +192,13 @@ test("only the signing step talks to Mozilla, and only when both secrets exist",
   }
   assert.match(check, /exit 1/);
 
-  const signing = steps.filter((s) => /web-ext@/.test(s));
+  const signing = steps.filter((s) => /web-ext@\d+\.\d+\.\d+ sign /.test(s));
   assert.equal(signing.length, 1);
-  assert.match(signing[0], /web-ext@\d+\.\d+\.\d+ sign /);
   assert.match(signing[0], /--channel unlisted/);
   assert.doesNotMatch(signing[0], /listed(?<!unlisted)/);
   // The keys go in through the environment: arguments are visible to every process.
   assert.doesNotMatch(signing[0], /--api-(?:key|secret)/);
-  assert.deepEqual(steps.filter((s) => s.includes("secrets.AMO_")).length, 2);
+  assert.deepEqual(steps.filter((s) => s.includes("secrets.AMO_")), [check, signing[0]]);
   // Mozilla takes a version once: a second run uses the add-on that was signed before.
   assert.match(signing[0], /if: steps\.earlier\.outputs\.signed != 'true'/);
 });
@@ -195,6 +210,71 @@ test("the signing job publishes the Firefox files and leaves the Chromium ones a
   assert.match(firefox, /git add firefox-updates\.json autodom-firefox\.xpi/);
   assert.match(firefox, /verify-update-channel\.mjs .*"\$V" --firefox/);
   assert.doesNotMatch(firefox, /updates\.xml|[^-]updates\.json|--crx|--zip/);
+});
+
+// Runs the job's own shell steps against a gh-pages branch in a temporary repository.
+function publish(version, live) {
+  const root = mkdtempSync(join(tmpdir(), "pages-"));
+  const work = join(root, "work");
+  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.test", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  mkdirSync(join(work, "server"), { recursive: true });
+  cpSync(join(REPO, "scripts"), join(work, "scripts"), { recursive: true });
+  cpSync(join(REPO, "server", "update-utils.js"), join(work, "server", "update-utils.js"));
+  cpSync(join(REPO, "server", "package.json"), join(work, "server", "package.json"));
+  mkdirSync(join(work, "extension"));
+  cpSync(join(REPO, "extension", "manifest.json"), join(work, "extension", "manifest.json"));
+  const pages = { "updates.xml": "<live/>", "updates.json": "{}", ...(live ? { "firefox-updates.json": live, "autodom-firefox.xpi": "live" } : {}) };
+  git(root, "init", "-q", "--bare", "origin.git");
+  git(root, "init", "-q", "-b", "gh-pages", "pages");
+  for (const [name, text] of Object.entries(pages)) writeFileSync(join(root, "pages", name), text);
+  git(join(root, "pages"), "add", ".");
+  git(join(root, "pages"), "commit", "-qm", "live");
+  git(join(root, "pages"), "push", "-q", join(root, "origin.git"), "gh-pages");
+  git(work, "init", "-q", "-b", "main");
+  git(work, "commit", "-qm", "main", "--allow-empty");
+  git(work, "remote", "add", "origin", join(root, "origin.git"));
+  mkdirSync(join(work, "dist"));
+  writeFileSync(join(work, "dist", `autodom-firefox-${version}.xpi`), "signed");
+
+  const steps = job("firefox").split(/\n      - name: /);
+  const names = ["Refuse a version older than the live one", "Publish the Firefox update channel"];
+  let result = { status: 0 };
+  let last = "";
+  for (const name of names) {
+    const step = steps.find((s) => s.startsWith(name));
+    assert.ok(step, name);
+    const script = step.split("run: |\n")[1].replace(/^ {10}/gm, "");
+    last = name;
+    result = spawnSync("bash", ["-e", "-c", script], { cwd: work, encoding: "utf8", env: { ...process.env, V: version, AUTODOM_REPO_SLUG: "eziocode/autodom-extension" } });
+    if (result.status !== 0) break;
+  }
+  const show = (name) => git(join(root, "origin.git"), "show", `gh-pages:${name}`);
+  const now = Object.fromEntries(git(join(root, "origin.git"), "ls-tree", "--name-only", "gh-pages").split("\n").filter(Boolean).map((n) => [n, show(n)]));
+  return { ...result, last, before: pages, now };
+}
+const channelFile = (version) => JSON.stringify({ addons: { [FIREFOX_ID]: { updates: [{ version, update_link: "https://x.test/a.xpi", update_hash: "sha256:00" }] } } });
+
+test("publishing changes the two Firefox files and nothing else on gh-pages", { skip: process.platform === "win32" }, () => {
+  for (const live of [undefined, channelFile("9.8.6"), channelFile(V)]) {
+    const { status, stderr, before, now } = publish(V, live);
+    assert.equal(status, 0, stderr);
+    assert.deepEqual(Object.keys(now).sort(), ["autodom-firefox.xpi", "firefox-updates.json", "updates.json", "updates.xml"]);
+    for (const name of ["updates.xml", "updates.json"]) assert.equal(now[name], before[name], name);
+    assert.equal(now["autodom-firefox.xpi"], "signed");
+    assert.equal(JSON.parse(now["firefox-updates.json"]).addons[FIREFOX_ID].updates[0].version, V);
+  }
+});
+
+test("a version below the live Firefox one is refused before anything is signed", { skip: process.platform === "win32" }, () => {
+  const { status, stderr, last, before, now } = publish("9.8.7", channelFile("9.8.10"));
+  assert.equal(status, 1);
+  assert.match(stderr, /9\.8\.7 is older than the live Firefox version 9\.8\.10/);
+  assert.equal(last, "Refuse a version older than the live one");
+  assert.deepEqual(now, before);
+  const firefox = job("firefox");
+  assert.ok(firefox.indexOf(last) < firefox.search(/web-ext@\S+ sign /));
+  // Asked again with the branch as it is at that moment: signing can take a quarter of an hour.
+  assert.match(firefox.split("- name: Publish the Firefox update channel")[1], /git fetch [\s\S]*firefox-channel-guard\.mjs/);
 });
 
 // ─── Notes for Mozilla's reviewers ───────────────────────────

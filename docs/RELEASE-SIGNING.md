@@ -155,12 +155,14 @@ in Mozilla's catalogue.
 
 1. Read [`FIREFOX-REVIEW-NOTES.md`](FIREFOX-REVIEW-NOTES.md): it is sent along for the reviewers.
    Keep it true and under 3000 characters.
-2. Release as usual (Prepare Release), then **Actions → Release → Run workflow**, choose the tag
-   `vX.Y.Z` under *Use workflow from*, and turn **sign_firefox** on.
+2. Release as usual (Prepare Release) and let that finish.
+3. **Actions → Release → Run workflow**, choose the tag `vX.Y.Z` under *Use workflow from*, and turn
+   **sign_firefox** on.
 
-   This runs the whole Release workflow again for that tag: the Chromium files are built and
-   uploaded again, npm is skipped because the version is there, and then the add-on is signed.
-3. The job attaches `autodom-firefox-X.Y.Z.xpi` to the GitHub Release and publishes
+   This run only signs. The jobs that release the Chromium files and the npm package are skipped, so
+   nothing that Chromium browsers read changes. It builds the add-on from the tag, and stops before
+   signing when `vX.Y.Z` is not released or is older than the live Firefox version.
+4. The job attaches `autodom-firefox-X.Y.Z.xpi` to the GitHub Release and publishes
    `firefox-updates.json` and `autodom-firefox.xpi` (the link `autodom setup` prints) to `gh-pages`.
 
 Mozilla signs a version number once. A second run finds the add-on on the GitHub Release and uses
