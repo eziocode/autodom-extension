@@ -4140,6 +4140,8 @@ function initBridgeCheck() {
     fixBtn.disabled = !res.rows.some((r) => r.status !== "ok" && r.fixable);
     if (helperHint && helperCmd) {
       helperCmd.textContent = res.helperCommand || "autodom setup";
+      const helperText = $("#bridgeHelperText");
+      if (helperText && res.helperHint) helperText.textContent = res.helperHint;
       helperHint.hidden = res.helper;
     }
     if (meta) {

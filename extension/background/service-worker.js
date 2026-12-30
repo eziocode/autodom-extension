@@ -304,7 +304,10 @@ function _setupHintNow() {
   return `Run ${_setupCommandNow()} in your AutoDOM folder, then reopen this popup.`;
 }
 
-// What the Bridge check shows under "Run once, then restart the browser".
+// The words after "Run <command> once": nothing where the browser finds a new helper by itself.
+const _afterSetupText = () => (AutoDOMBrowser.restartAfterSetup ? ", then restart the browser" : "");
+
+// What the Bridge check shows under "Run once…" (helperHint).
 function _helperCommandNow() {
   const command = _setupCommandNow();
   return _setupIsScriptNow() && AutoDOMBrowser.setupTakesId ? `${command} --extension-id ${chrome.runtime.id}` : command;
@@ -15819,7 +15822,7 @@ async function _runBridgeCheck() {
       "helper",
       "Bridge helper",
       "warn",
-      `Not installed (${helperVersion?.error || "no reply"}). Run ${_setupCommandNow()} once, then restart the browser.`,
+      `Not installed (${helperVersion?.error || "no reply"}). Run ${_setupCommandNow()} once${_afterSetupText()}.`,
     );
   }
 
@@ -15996,6 +15999,7 @@ async function _runBridgeCheck() {
     extensionId: chrome.runtime.id,
     setupCommand: _setupCommandNow(),
     helperCommand: _helperCommandNow(),
+    helperHint: `Run once${_afterSetupText()}:`,
     checkedAt: Date.now(),
     rows,
   };

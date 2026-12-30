@@ -35,6 +35,7 @@
  *                                     tab. { error } when the page asks the user first and
  *                                     this browser lets nobody else answer
  *     setupHint: string | null        what to do when the helper is missing
+ *     restartAfterSetup: boolean      the browser sees a newly installed helper only after a restart
  *     setupTakesId: boolean           setup can add this extension's ID to the helper's callers
  *     updateNote(installType) -> string   only where the browser alone updates AutoDOM and
  *                                     cannot be asked to look: what to tell the user.
@@ -133,6 +134,7 @@
     dialogToAnswer() {},
     leavePage: (_what, _tabId, leave) => leave(),
     setupHint: null,
+    restartAfterSetup: true,
     setupTakesId: true,
     updateNote: null,
     notPossible: (what, reason) => ({ error: `${what} is not possible in ${name()}: ${reason}` }),

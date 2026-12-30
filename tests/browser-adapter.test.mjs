@@ -423,6 +423,17 @@ test("Chromium proves itself the same way", async () => {
   assert.equal((await env.status()).connected, true);
 });
 
+test("the Bridge check asks for a restart of the browser only where one is needed", async () => {
+  for (const [gecko, next] of [[true, "."], [false, ", then restart the browser."]]) {
+    const env = linkEnv({ gecko });
+    (await firstSocket(env)).refuse();
+    const check = await new Promise((resolve) => env.sw.chrome.runtime.onMessage.fire({ type: "AUTODOM_BRIDGE_CHECK" }, panelSender(env.sw.chrome), resolve));
+    const { detail } = check.rows.find((r) => r.id === "helper");
+    assert.ok(detail.endsWith(`Run autodom setup once${next}`), detail);
+    assert.equal(check.helperHint, gecko ? "Run once:" : "Run once, then restart the browser:");
+  }
+});
+
 // A server from before Firefox support answers this add-on's origin with 401: nothing can
 // be asked of it, and the socket tells no more than "no connection".
 test("on Firefox a server older than the add-on is named, until it is gone or links", async () => {

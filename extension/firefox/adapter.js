@@ -52,6 +52,7 @@
     dialogToAnswer: (tabId) => AutoDOMFirefoxDialogs.dialogToAnswer(tabId),
     leavePage: (what, tabId, leave) => AutoDOMFirefoxDialogs.leavePage(what, tabId, leave),
     setupHint: "Run `autodom setup`.",
+    restartAfterSetup: false,
     setupTakesId: false,
     updateNote: (installType) =>
       installType === "development"
