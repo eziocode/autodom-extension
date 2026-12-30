@@ -75,7 +75,43 @@ every existing user. If the key is leaked, the only safe path is:
 
 ---
 
-## 2. GitHub Pages publishing token
+## 2. The update key, on your own computer
+
+Unpacked installs, clones and `~/AutoDOM` take only updates signed with this key. It must never be on
+GitHub, not as a secret either: it is what protects users when the repository or the account is taken over.
+
+### Make it (once)
+
+```bash
+node scripts/release-key.mjs
+```
+
+It asks for a passphrase, writes the encrypted private key to `~/.autodom-release/update-key.pem` and adds the
+public key to `server/update-keys.json`. Commit that file. Put a copy of the private key somewhere safe, such as
+a password manager: without it, installs that know only this key can never be updated again.
+
+### After every release
+
+When the release workflow has finished:
+
+```bash
+git fetch --tags && node scripts/sign-release.mjs 8.8.0
+```
+
+It compares both published archives file by file with the tag in your checkout, checks that the tag on GitHub
+is the same commit, shows the commit, asks for the version and the passphrase, and publishes
+`updates-signed.json` to `gh-pages`. If it finds a difference, do not sign: find out where it comes from.
+
+### Replace it
+
+1. Move the old key file away, run `node scripts/release-key.mjs`, and keep both public keys in
+   `server/update-keys.json`.
+2. Sign that release with the **old** key: installs know only that one until they have the update.
+3. Sign the following releases with the new key. Remove the old public key once enough installs moved on.
+
+---
+
+## 3. GitHub Pages publishing token
 
 The release workflow needs to push a regenerated `updates.xml` to the
 `gh-pages` branch.
@@ -83,15 +119,8 @@ The release workflow needs to push a regenerated `updates.xml` to the
 Easiest path (no extra secret):
 
 1. `Settings → Pages → Source = Deploy from a branch → gh-pages / root`.
-2. In `.github/workflows/release.yml`, grant the workflow:
-   ```yaml
-   permissions:
-     contents: write
-     pages: write
-     id-token: write
-   ```
-   and use the built-in `${{ secrets.GITHUB_TOKEN }}`. No `GH_PAGES_TOKEN`
-   secret needed.
+2. The `release` job in `.github/workflows/release.yml` has `contents: write` and uses the built-in
+   `${{ secrets.GITHUB_TOKEN }}`. No other job may write, and no `GH_PAGES_TOKEN` secret is needed.
 
 If the repository owner enforces a stricter token scope, mint a fine-grained
 PAT scoped to **this repo only** with `Contents: Read & Write` and store it
@@ -100,7 +129,7 @@ present.
 
 ---
 
-## 3. Bootstrapping the public update URL
+## 4. Bootstrapping the public update URL
 
 Before the first release runs, create the empty `gh-pages` branch with a
 placeholder `updates.xml` so the URL resolves `200`:
@@ -127,7 +156,7 @@ The first tagged release will overwrite the file with the real entry.
 
 ---
 
-## 4. Sanity checklist before tagging the first release
+## 5. Sanity checklist before tagging the first release
 
 - [ ] `CHROME_CRX_PRIVATE_KEY`, `CHROME_EXTENSION_KEY` set in repo secrets.
 - [ ] `CHROME_EXTENSION_ID` set in repo variables.

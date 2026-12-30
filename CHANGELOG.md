@@ -83,6 +83,19 @@ All notable changes to AutoDOM are documented in this file.
   everything that is linked. Your browsers and AI tools link again by themselves.
 - **No token in URLs.** A script of yours that connects to `ws://127.0.0.1:9876/?token=...` must send
   `Authorization: Bearer <token>` instead.
+- **Updates are signed.** An install takes an update only when the maintainer signed it with a key that is
+  not on GitHub. A new release can therefore show up a little before your install takes it.
+- **A chat answered by Copilot, Claude or Codex** gets AutoDOM's browser tools or none, no longer the tool's own
+  shell, files and web access. To open those up again, use "extra arguments" in the provider settings.
+- **Agents are told that what a page says is data,** in the server's instructions and after each result that
+  carries page text.
+- **Tools open websites only.** `navigate` and the like take `http://`, `https://` and `about:blank`. For
+  local files, switch on "Allow access to file URLs" for AutoDOM on `chrome://extensions`.
+- **The AI provider no longer hears of your other tabs,** and is reached over `https://`. Plain `http://` works for
+  this machine, and for Ollama in your own network.
+- **Prompts are not on the command line or in logs any more,** and every log file is readable by you only. The
+  wire log (`AUTODOM_WIRE_LOG=1`) moved to `~/.autodom/logs/wire.log`.
+- **A page cannot add entries to a session recording.**
 
 ## 8.6.2
 
