@@ -2908,9 +2908,9 @@ function imageSize({ data }) {
         for (let i = 0; i < 100 && !read("statusDetail").includes("setup"); i++) await new Promise((r) => setTimeout(r, 50));
         return [read("statusLabel"), read("statusDetail")];
       })()`);
-      deepEqual(shown, ["Set up AutoDOM", "Run `autodom setup`, then restart Firefox."]);
+      deepEqual(shown, ["Set up AutoDOM", "Run `autodom setup`."]);
+      // The add-on finds the helper by itself: Firefox needs no restart.
       t.driver.registerHelper();
-      await t.driver.restart();
       await t.session.mcp.waitForExtension(40000);
       return t.call("autodom_diagnostics");
     },

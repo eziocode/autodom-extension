@@ -914,7 +914,7 @@ test("Firefox as the only browser found is asked about, never chosen silently", 
   assert.ok(yes.lines.includes(FIREFOX_LINK));
   for (const answer of ["2", "", null]) {
     const other = await setup(sb, { argv: ["--no-wait"], answer });
-    assertInOrder(other.lines, CHROMIUM_STEPS);
+    assertInOrder(other.lines, [...CHROMIUM_STEPS, FIREFOX_HINT]);
     assert.ok(!other.lines.includes(FIREFOX_LINK));
     assert.deepEqual(other.calls.run.map((c) => c.cmd), ["open", "pbcopy"]);
   }

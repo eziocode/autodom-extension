@@ -10,7 +10,7 @@ import vm from "node:vm";
 import { loadSw, ready, event, plain, panelSender } from "./helpers/sw-harness.mjs";
 
 const EXT = join(dirname(fileURLToPath(import.meta.url)), "..", "extension");
-const NO_HELPER = "Run `autodom setup`, then restart Firefox.";
+const NO_HELPER = "Run `autodom setup`.";
 
 const tick = (ms = 2) => new Promise((r) => setTimeout(r, ms));
 async function until(fn, what, ms = 3000) {

@@ -5,8 +5,8 @@ AutoDOM lets the user's own AI tool (an IDE agent or a command-line client) work
 ## Local bridge
 
 - The add-on opens one WebSocket to `ws://127.0.0.1:9876` (the port can be changed), where the AutoDOM bridge runs on the same computer. The user installs it with `npm install -g @aswincodes/autodom && autodom setup`.
-- The bridge accepts the add-on only after a one-time challenge. The proof comes from the helper `com.autodom.bridge` over native messaging, and its host manifest allows only this add-on's ID.
-- `extension_pages` CSP is `script-src 'self'`. It is declared because the default one upgrades `ws://127.0.0.1` to TLS.
+- Bridge and add-on prove themselves to each other before anything else passes, with one-time challenges. The helper `com.autodom.bridge` makes the proofs over native messaging; its host manifest allows only this add-on's ID.
+- `extension_pages` CSP is stricter than the default (`script-src 'self'`, `object-src 'none'`, `base-uri 'none'`, `form-action 'none'`, frames only of and by the add-on). It is declared also because the default one upgrades `ws://127.0.0.1` to TLS.
 
 ## Tools that run code in a page
 
@@ -20,7 +20,7 @@ AutoDOM lets the user's own AI tool (an IDE agent or a command-line client) work
 - `webRequest`, `webRequestBlocking`: page dialogs are held until they are answered; network inspection and rules for a tab the tool works in.
 - `webRequestFilterResponse`: reads response bodies when network capture is asked for.
 - `cookies`: the cookie tools.
-- `nativeMessaging`: starts the bridge and answers its challenge.
+- `nativeMessaging`: starts the bridge and makes the proofs.
 
 ## Declared data types
 

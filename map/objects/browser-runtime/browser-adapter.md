@@ -53,7 +53,7 @@ Chromium's `importScripts` list has only the adapter.
   prompt, and whether one is open in any window.
 - `setupHint`: every browser links with a proof from the helper
   ([ws-auth](../permissions/ws-auth.md)); without the helper the status in Firefox is exactly
-  ``Run `autodom setup`, then restart Firefox.``
+  ``Run `autodom setup`.``
 - `setupTakesId`: whether setup can add this extension's ID to the helper's callers
   (`--extension-id`); false in Firefox.
 - `notPossible(what, reason)`: `{ error: "<what> is not possible in Firefox: <reason>" }`.

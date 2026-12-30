@@ -433,6 +433,7 @@ export async function runSetup({
       const answer = String((await io.ask(question)) ?? "").trim();
       const n = /^\d+$/.test(answer) ? Number(answer) : 0;
       browser = found[n - 1]?.id ? found[n - 1] : null;
+      firefoxToo = !browser && found[0].id === "firefox"; // asked about Firefox alone, and it was not taken
     }
   }
   const entry = browser && BROWSERS.find((b) => b.id === browser.id);

@@ -51,7 +51,7 @@
     dialogNotReported: (tabId, dialogId) => AutoDOMFirefoxDialogs.dialogNotReported(tabId, dialogId),
     dialogToAnswer: (tabId) => AutoDOMFirefoxDialogs.dialogToAnswer(tabId),
     leavePage: (what, tabId, leave) => AutoDOMFirefoxDialogs.leavePage(what, tabId, leave),
-    setupHint: "Run `autodom setup`, then restart Firefox.",
+    setupHint: "Run `autodom setup`.",
     setupTakesId: false,
     updateNote: (installType) =>
       installType === "development"
