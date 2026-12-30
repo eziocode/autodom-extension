@@ -82,12 +82,13 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
 - `handle_dialog` answers only a dialog the agent was told about (`_namedDialogs`, kept until the tab
   closes; a restart of the worker loses it, and the tab then counts as new). If another one is open it
   names that one and answers nothing: "no longer open" when the named one went away unanswered, "not
-  been reported yet" after an answered one (`_nameNextDialog`). Only in a tab where none was ever named is one answered without
+  been reported yet" after an answered one or one that the agent never heard of (`_nameNextDialog`). Only in a tab where none was ever named is one answered without
   that. A dialog counts as named where a reply with it leaves for the agent (`_nameDialogs`): when a
   bridge call is answered and was not cancelled, and in `runAgentLoop` when the model has answered a
   request that shows it. `TOOL_CANCEL` for a finished call takes it back (`_takeBackReply`). For the
-  server's notes, a `TOOL_RESULT` that names a dialog says whether it is open (`dialogState`), and
-  `DIALOG_CLOSED { ids }` says when it has closed (`_dialogClosed`). The steps
+  server's notes, `DIALOG_OPENED` and `DIALOG_CLOSED` report the dialogs in a client's tab by a key
+  (`_tellOpened`, `_dialogClosed`), and a `TOOL_RESULT` that names one says which and whether it is open
+  (`dialogState`). `toldDialogs` in a `TOOL_CALL` are those that only a note has named to the agent. The steps
   of the worker's own `batch_actions` may answer what an earlier step has named, and the calls of one
   model turn (or the steps of one vision plan) what an earlier one opened (`_dialogOfThisTurn`). Chromium's protocol has no ID for a dialog, so one that is
   replaced in the milliseconds after the check cannot be told apart. Firefox holds several dialogs at

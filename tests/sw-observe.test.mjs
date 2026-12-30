@@ -852,36 +852,42 @@ test("a tab in which nothing was named stays one when its only reply is taken ba
   assert.deepEqual(answered, [["Delete everything?", true]]);
 });
 
-// What the server is told besides the results: [call id, dialogState] and { closed: ids }.
-const dialogFrames = (sw) =>
-  sw.run("__ws").sent.flatMap((m) => (m.type === "DIALOG_CLOSED" ? [{ closed: m.ids }] : m.dialogState ? [[m.id, m.dialogState]] : []));
+// What the server is told besides the results. Keys are unknown: the nth dialog is "Dn".
+function dialogFrames(sw) {
+  const keys = [];
+  const name = (key) => `D${(keys.includes(key) ? keys.indexOf(key) : keys.push(key) - 1) + 1}`;
+  return sw.run("__ws").sent.flatMap((m) => {
+    if (m.type === "DIALOG_OPENED") return [`${name(m.key)} opened "${m.dialog.message}" for ${[...m.clients]}`];
+    if (m.type === "DIALOG_CLOSED") return [`${name(m.key)} closed`];
+    return m.dialogState ? [`${m.id} says ${name(m.dialogState.key)} is ${m.dialogState.open ? "open" : "closed"}`] : [];
+  });
+}
+const TOLD = ['D1 opened "Save draft?" for codex', "c2 says D1 is open"];
 
-test("the server is told when a dialog that a reply named has closed", async () => {
+test("the server is told of a dialog in a client's tab: opened, named, closed", async () => {
   // By the page or the user, by an answer, with the tab, and with the tab after the session has ended.
-  for (const [how, end, last] of [
-    ["by the page", ({ replace }) => replace(null)],
-    ["answered", ({ handle }) => handle(), ["c3", "closed"]],
-    ["with its tab", ({ sw }) => sw.chrome.tabs.onRemoved.fire(1)],
-    ["with its tab, session gone", ({ sw }) => (sw.chrome.debugger.onDetach.fire({ tabId: 1 }, "target_closed"), sw.chrome.tabs.onRemoved.fire(1))],
+  for (const [how, end, ...last] of [
+    ["by the page", ({ replace }) => replace(null), "D1 closed"],
+    ["the page asks again", ({ replace }) => replace("Delete everything?"), "D1 closed", 'D2 opened "Delete everything?" for codex'],
+    ["answered", ({ handle }) => handle(), "D1 closed", "c4 says D1 is closed"],
+    ["with its tab", ({ sw }) => sw.chrome.tabs.onRemoved.fire(1), "D1 closed"],
+    ["with its tab, session gone", ({ sw }) => (sw.chrome.debugger.onDetach.fire({ tabId: 1 }, "target_closed"), sw.chrome.tabs.onRemoved.fire(1)), "D1 closed"],
+    ["only its session ended: it may be open still", ({ sw }) => sw.chrome.debugger.onDetach.fire({ tabId: 1 }, "canceled_by_user")],
   ]) {
     const env = await named();
-    await env.sw.tool("get_page_info", {}).catch(() => {});
-    const want = [["c2", "open"], ["c3", "open"], { closed: ["c2", "c3"] }];
-    if (last) last[0] = "c4";
+    await env.sw.tool("get_page_info", {});
     await end(env);
-    assert.deepEqual(JSON.parse(JSON.stringify(dialogFrames(env.sw))), last ? [...want, last] : want, how);
+    assert.deepEqual(dialogFrames(env.sw), [...TOLD, "c3 says D1 is open", ...last], how);
   }
 });
 
-test("the server is not told that a dialog closed when only its session ended, nor of one nobody named", async () => {
-  const { sw } = await named();
-  sw.chrome.debugger.onDetach.fire({ tabId: 1 }, "canceled_by_user"); // it may be open still
-  assert.deepEqual(JSON.parse(JSON.stringify(dialogFrames(sw))), [["c2", "open"]]);
-  const other = await named({ tell: false });
-  await other.sw.run("_armDialogWatch(1)");
-  other.replace("Delete everything?");
-  other.replace(null);
-  assert.deepEqual(dialogFrames(other.sw), []);
+test("the server is not told of a dialog in a tab that no client works in", async () => {
+  const { sw, page } = await named();
+  sw.run("_clientPins.clear(); AutoDOMTabGroup.clientOwning = () => null");
+  page.open = page.known = false;
+  sw.chrome.debugger.onEvent.fire({ tabId: 1 }, "Page.javascriptDialogClosed", {});
+  page.ask(sw.chrome, "Delete everything?");
+  assert.deepEqual(dialogFrames(sw), [...TOLD, "D1 closed"]);
 });
 
 test("a dialog that closed before the reply with it left is told as closed", async () => {
@@ -890,7 +896,29 @@ test("a dialog that closed before the reply with it left is told as closed", asy
   sw.run("globalThis.__compact = _compactBridgeToolResult; _compactBridgeToolResult = (r) => (__between(), __compact(r))");
   sw.run("globalThis").__between = () => replace(null);
   assert.equal((await sw.tool("get_page_info", {})).result.dialog.message, "Delete everything?");
-  assert.deepEqual(JSON.parse(JSON.stringify(dialogFrames(sw).at(-1))), ["c3", "closed"]);
+  assert.deepEqual(dialogFrames(sw).slice(-2), ["D2 closed", "c3 says D2 is closed"]);
+});
+
+test("a dialog that a note of the server has named may be answered; a key that is not of the open one names nothing", async () => {
+  const keyOf = (sw) => sw.run("__ws").sent.filter((m) => m.type === "DIALOG_OPENED").at(-1).key;
+  for (const told of [true, false]) {
+    const { sw, answered, replace } = await named();
+    const old = keyOf(sw);
+    replace("Delete everything?");
+    await send(sw, { type: "TOOL_CALL", id: "n", clientId: "codex", tool: "handle_dialog", params: { action: "accept" }, toldDialogs: [told ? keyOf(sw) : old, "x"] });
+    const result = await replyTo(sw, "n");
+    assert.deepEqual([result.error, answered.length], told ? [undefined, 1] : [NEXT, 0]);
+  }
+});
+
+test("a dialog that the agent never heard of is not called one that was reported", async () => {
+  // Its reply was taken back after it had closed: a script kept it to itself.
+  const { sw, handle, replace } = await named();
+  replace(null);
+  await send(sw, { type: "TOOL_CANCEL", id: "c2", reason: "not_delivered" });
+  assert.deepEqual({ ...(await handle()) }, { error: NONE });
+  replace("Delete everything?");
+  assert.equal((await handle()).error, UNREPORTED);
 });
 
 // ─── The chat agent in the browser ───────────────────────────────────
@@ -1014,21 +1042,36 @@ test("chat agent: a turn, plan or batch does not answer what came in place of it
   }
 });
 
-test("chat agent: a turn answers no dialog that another turn or something else opened", async () => {
-  // Opened between two calls of the turn, by nobody's call.
-  const byPage = await modelActs();
-  byPage.page.duringAction = null;
-  await chat(byPage.sw, [[ACT, ACCEPT], "done"], { gate: (tool) => tool === "handle_dialog" && void byPage.page.ask(byPage.sw.chrome, "Delete everything?") });
-  assert.deepEqual(byPage.answered, []);
-  assert.equal((await byPage.handle()).success, true, "the turn's results named it");
+test("chat agent: a turn does not answer a dialog that no call of it opened", async () => {
+  const { sw, page, answered, handle } = await modelActs();
+  page.duringAction = null;
+  // The page asks between the two calls.
+  await chat(sw, [[ACT, ACCEPT], "done"], { gate: (tool) => tool === "handle_dialog" && void page.ask(sw.chrome, "Delete everything?") });
+  assert.deepEqual(answered, []);
+  assert.equal((await handle()).success, true, "the turn's results named it");
+});
 
-  // A plan whose step finds it open already.
-  const before = await modelActs();
-  before.replace("Delete everything?");
-  const steps = [["get_page_info", {}], ACCEPT].map(([tool, args]) => ({ tool, args }));
-  await chat(before.sw, [JSON.stringify({ steps: steps.slice(1) }), new Error("offline")], { mode: "vision-plan" }).catch(() => {});
-  // The plan was made from a snapshot that says DIALOG_OPEN: that named it.
-  assert.deepEqual(before.answered, [["Delete everything?", true]]);
+test("chat agent: a turn's dialog in one tab does not stand for one in another tab", async () => {
+  const { sw, answered } = await modelActs();
+  const inTab2 = (method, message) => sw.chrome.debugger.onEvent.fire({ tabId: 2 }, `Page.javascriptDialog${method}`, { type: "confirm", message });
+  sw.tabs.set(2, { ...sw.tabs.get(1), id: 2 });
+  inTab2("Opening", "Old?");
+  sw.run("_nameDialogs({ dialog: _pendingDialogs.get(2) })");
+  inTab2("Closed");
+  inTab2("Opening", "Delete everything?");
+  const { asked } = await chat(sw, [[ACT, ACCEPT], "done"], {
+    gate: (tool) => tool === "handle_dialog" && sw.run("for (const ctx of _inflightCallContexts) ctx.tabId = 2"),
+  });
+  assert.deepEqual(answered, []);
+  assert.equal(sw.cdp.some((c) => c.method === "Page.handleJavaScriptDialog"), false);
+  assert.match(JSON.parse(asked[1]).at(-1).content, /Nothing was answered/);
+});
+
+test("chat agent: a plan may answer the dialog that its snapshot showed", async () => {
+  const { sw, answered, replace } = await modelActs();
+  replace("Delete everything?");
+  await chat(sw, [JSON.stringify({ steps: [{ tool: ACCEPT[0], args: ACCEPT[1] }] })], { mode: "vision-plan" });
+  assert.deepEqual(answered, [["Delete everything?", true]]);
 });
 
 test("chat agent: a turn that is stopped or fails names nothing, also what it opened itself", async () => {
