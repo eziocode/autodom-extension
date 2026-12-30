@@ -159,7 +159,9 @@ Where files go:
 - Every saved workflow is mirrored to
   `~/.autodom/workflows/<id>.json`, so you can review and version it.
 - `workflow_export { save: true }` writes to `~/.autodom/exports/`, or to an
-  explicit `path` you give it.
+  explicit `path` in your own folders (Desktop, Documents, Downloads, ...), the project or a
+  folder in `AUTODOM_FILE_DIRS`. An existing file is kept unless you pass `overwrite: true`.
+  `workflow_save { path }` reads from the same folders.
 - `workflow_save { path: "flow.md" }` imports a routine, either JSON or the
   Markdown export, so you can edit a routine in a pull request and load it
   back.

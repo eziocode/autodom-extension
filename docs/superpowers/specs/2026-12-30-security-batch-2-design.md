@@ -35,7 +35,8 @@ prompts only for file uploads, cookie values and another site's logged-in data.
    answer counts only when it comes from the browser's side panel, not from a tab or a content
    script, and no tool may open or act on AutoDOM's own pages. IDs are random and expire after 5 minutes. Rejecting, expiring or having no browser
    that can ask all mean not run.
-3. **Other sites' data.** `get_cookies`, `set_cookie`, `delete_cookie`, `clear_cookies` and
+3. **Other sites' data.** Cookie values (`values:true`) and unmasked recordings
+   (`har_start {includeSensitive:true}`) ask. `get_cookies`, `set_cookie`, `delete_cookie`, `clear_cookies` and
    logged-in raw fetches ask when their URL is not on the site of the tab in use. An approval holds
    for that site until the session ends. A raw fetch with `credentials:"omit"` does not ask.
    The administrator's blocklist, the approval rules and the server's domain limits look at the URL
@@ -46,8 +47,8 @@ prompts only for file uploads, cookie values and another site's logged-in data.
    and an existing file is replaced only with `overwrite:true`.
 
 Allowed folders: Desktop, Documents, Downloads, Pictures, Movies, Music, the system temporary
-folder, AutoDOM's own folder, the folder the MCP server was started in (unless that is `/` or the
-home folder), and those in `AUTODOM_FILE_DIRS`.
+folder, AutoDOM's exports and workflows folders, the folder the MCP server was started in (unless
+that is the home folder or above it), and those in `AUTODOM_FILE_DIRS`.
 
 ## Limits that remain
 

@@ -1,9 +1,9 @@
 // Writes recorded artifacts to disk: HARs for har_stop (one file, or one
 // per test-case segment, plus an optional curl script) and other large
 // tool outputs such as performance traces.
-import { promises as fs } from "fs";
 import { homedir } from "os";
 import { basename, dirname, extname, isAbsolute, join } from "path";
+import { allowedFolders, writableFile, writeUserFile } from "./file-access.js";
 
 const API_TYPES = new Set(["XHR", "Fetch", "EventSource"]);
 // Set by the client or the network stack; replaying them breaks requests.
@@ -15,15 +15,6 @@ const slug = (s, max = 40) =>
     .replace(/[^a-z0-9.-]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, max);
-
-async function exists(file) {
-  try {
-    await fs.access(file);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 // The HAR for one segment: its entries, the pages they reference, and the
 // steps (tool calls) that ran in it.
@@ -86,9 +77,9 @@ export function toCurl(har) {
 }
 
 // One artifact file: an absolute path ending in `ext`, or
-// ~/Downloads/autodom-<kind>/<time><ext>. Never replaces a file unless
-// overwrite. Returns the path written.
-export async function writeArtifact(kind, text, { path, ext, overwrite = false } = {}) {
+// ~/Downloads/autodom-<kind>/<time><ext>. Only in an allowed folder
+// (file-access.js), and never replaces a file unless overwrite. Returns the path written.
+export async function writeArtifact(kind, text, { path, ext, overwrite = false, folders = allowedFolders() } = {}) {
   let file;
   if (path) {
     if (!isAbsolute(path)) throw new Error(`path must be absolute: ${path}`);
@@ -97,16 +88,13 @@ export async function writeArtifact(kind, text, { path, ext, overwrite = false }
   } else {
     file = join(homedir(), "Downloads", `autodom-${kind}`, `${new Date().toISOString().replace(/[:.]/g, "-")}${ext}`);
   }
-  if (!overwrite && (await exists(file))) throw new Error(`${file} exists; pass overwrite:true to replace it`);
-  await fs.mkdir(dirname(file), { recursive: true });
-  await fs.writeFile(file, text, "utf8");
-  return file;
+  return writeUserFile(file, text, folders, { overwrite });
 }
 
 // Where the files go: an absolute .har path (one file), an absolute
 // directory (split), or ~/Downloads/autodom-har/. Existing files are kept
-// unless overwrite.
-export async function writeHarFiles(har, { host, path, split, curl = false, overwrite = false } = {}) {
+// unless overwrite, and all are in an allowed folder (file-access.js).
+export async function writeHarFiles(har, { host, path, split, curl = false, overwrite = false, folders = allowedFolders() } = {}) {
   const segments = har.log._autodom?.segments || [];
   const splitting = (split || (segments.length > 1 ? "segment" : "none")) === "segment" && segments.length > 1;
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -131,16 +119,12 @@ export async function writeHarFiles(har, { host, path, split, curl = false, over
       }))
     : [{ seg: null, file: join(dir, `${base}.har`), har }];
   const curlFile = curl ? join(dir, `${base}.curl.sh`) : null;
-  if (!overwrite) {
-    for (const f of [...plan.map((p) => p.file), ...(curlFile ? [curlFile] : [])]) {
-      if (await exists(f)) throw new Error(`${f} exists; pass overwrite:true to replace it`);
-    }
-  }
-  await fs.mkdir(dir, { recursive: true });
+  // All or nothing: no file is written unless every one may be.
+  for (const f of [...plan.map((p) => p.file), ...(curlFile ? [curlFile] : [])]) await writableFile(f, folders, { overwrite });
   const files = [];
   for (const p of plan) {
     const text = JSON.stringify(p.har, null, 2);
-    await fs.writeFile(p.file, text, "utf8");
+    await writeUserFile(p.file, text, folders, { overwrite });
     files.push({
       ...(p.seg && { segment: p.seg.index, label: p.seg.label }),
       path: p.file,
@@ -151,7 +135,7 @@ export async function writeHarFiles(har, { host, path, split, curl = false, over
   const out = files.length === 1 ? { path: files[0].path, bytes: files[0].bytes } : { files };
   if (curlFile) {
     const { text, count } = toCurl(har);
-    await fs.writeFile(curlFile, text, { encoding: "utf8", mode: 0o700 });
+    await writeUserFile(curlFile, text, folders, { overwrite, mode: 0o700 });
     out.curl = { path: curlFile, requests: count };
   }
   return out;

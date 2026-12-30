@@ -19,6 +19,7 @@ import { promises as fs, createReadStream } from "fs";
 import { createInterface } from "node:readline";
 import { homedir } from "os";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "path";
+import { allowedFolders, readableFile, writeUserFile } from "./file-access.js";
 import { redactParams, redactToolCall } from "./redact.js";
 
 export { redactParams };
@@ -227,33 +228,33 @@ export async function pruneCodeRuns(keep = CODE_RUNS_KEEP, { isLive = () => fals
   return removed;
 }
 
-export async function readRoutineFile(path) {
-  const file = resolve(String(path || ""));
-  const ext = extname(file).toLowerCase();
+const ROUTINE_MAX_BYTES = 5 * 1024 * 1024;
+
+export async function readRoutineFile(path, folders = allowedFolders()) {
+  const ext = extname(String(path || "")).toLowerCase();
   if (ext !== ".json" && ext !== ".md") {
     throw new Error("Workflow files must be .json or .md (Markdown routine)");
   }
+  const file = await readableFile(resolve(String(path)), folders);
+  if ((await fs.stat(file)).size > ROUTINE_MAX_BYTES) throw new Error("Workflow files can be 5 MB at most");
   return fs.readFile(file, "utf8");
 }
 
-// Writes an export. Without `path` it goes to ~/.autodom/exports/<filename>.
-// An explicit path must end in an export extension, and the parent folder
-// must already exist (we never create arbitrary directory trees).
-export async function writeExport({ filename, content, path }, home = autodomHome()) {
-  let target;
+// Writes an export. Without `path` it goes to ~/.autodom/exports/<filename>, where
+// the latest one wins. An explicit path must end in an export extension, be in an
+// allowed folder (file-access.js) that exists, and is replaced only with overwrite.
+export async function writeExport({ filename, content, path, overwrite = false }, home = autodomHome(), folders = allowedFolders()) {
   if (path) {
-    target = isAbsolute(path) ? path : resolve(path);
+    const target = resolve(path);
     if (!EXPORT_EXTENSIONS.has(extname(target).toLowerCase())) {
       throw new Error(`Export path must end in one of: ${[...EXPORT_EXTENSIONS].join(", ")}`);
     }
     await fs.access(dirname(target));
-  } else {
-    const dir = join(home, "exports");
-    await fs.mkdir(dir, { recursive: true });
-    target = join(dir, basename(String(filename || "workflow.md")));
+    return writeUserFile(target, String(content), folders, { overwrite });
   }
-  await fs.writeFile(target, String(content), "utf8");
-  return target;
+  const dir = join(home, "exports");
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  return writeUserFile(join(dir, basename(String(filename || "workflow.md"))), String(content), [dir], { overwrite: true });
 }
 
 // ─── Audit log ───────────────────────────────────────────────

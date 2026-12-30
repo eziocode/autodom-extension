@@ -38,7 +38,8 @@ with no bridge; the disk mirror exists so routines can be reviewed and checked i
   `~/.autodom/workflows/<id>.json` without `lastRun` (`server/automation-store.js:33-43`).
   MCP saves mirror via `_mirrorWorkflow` (`server/index.js:12144`).
 - Back from disk only on explicit import: `workflow_save {path}` → `readRoutineFile`
-  (`server/index.js:12197`, `server/automation-store.js:230`).
+  (`server/index.js:12197`, `server/automation-store.js:230`), only from the folders in
+  `server/file-access.js`.
 
 ## Connected to
 

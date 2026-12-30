@@ -42,6 +42,9 @@ the server to hold. All state is local `chrome.storage`; there is no server enfo
   cookie values, and cookies or logged-in fetches of another site than the page's. A rule that
   names the tool with `allow` answers for the user; an approval is kept in `_siteGrants` per
   client and site until the session ends.
+- Uploads: `_standingAsk` holds every `upload_file`; `uploadRefusal` refuses hidden and key files
+  for every caller. The server checks folders and links first (`server/file-access.js`,
+  `_callUpload` in `server/index.js`).
 - Bridge agents cannot change rules: `approval_rules_set` / `takeover_set` are refused at
   `extension/background/service-worker.js:13560-13562`.
 

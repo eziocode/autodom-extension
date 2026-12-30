@@ -759,6 +759,7 @@ Tool gating:
 |---|---|
 | `AUTODOM_ALLOWED_DOMAINS` | Comma-separated allowlist: only these sites, and their subdomains, may be changed |
 | `AUTODOM_BLOCKED_DOMAINS` | Comma-separated denylist; wins over the allowlist |
+| `AUTODOM_FILE_DIRS` | More folders AutoDOM may upload from, import workflows from and export to, separated like `PATH` |
 | `AUTODOM_CONFIRM_MODE` | `true`: hold destructive tools until you approve them (default off) |
 | `AUTODOM_HTTP_TOKEN` | Bearer token for `--http-port` and `--mcp-http-port`; without it both refuse every call |
 

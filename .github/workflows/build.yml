@@ -75,6 +75,7 @@ jobs:
           node test/test-log-privacy.cjs
           node test/test-domain-policy.cjs
           node test/test-approvals.cjs
+          node test/test-uploads.cjs
 
       - name: Code Mode benchmark
         run: node scripts/codemode-bench/bench.mjs --check

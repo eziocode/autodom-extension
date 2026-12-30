@@ -13711,6 +13711,12 @@ async function _bridgePolicyCheck(tool, params, ctx) {
 const _siteGrants = new Map(); // clientId -> Set of siteDataNeed keys
 
 function _standingAsk(tool, params, ctx, tab, tier) {
+  if (tool === "upload_file") {
+    const files = globalThis.AutoDOMActionGate.uploadFiles(params);
+    const host = _hostOf(tab?.url);
+    // Never remembered: each upload is another file leaving this machine.
+    return { approvalRequired: true, standalone: true, tool, tier, domain: host, message: `This gives ${host || "the page"} ${files.length === 1 ? "a file" : `${files.length} files`} from your computer: ${files.join(", ")}.` };
+  }
   const need = globalThis.AutoDOMActionGate.siteDataNeed(tool, params, tab?.url);
   if (!need || _siteGrants.get(ctx?.clientId ?? null)?.has(need.key)) return null;
   return { approvalRequired: true, standalone: true, grant: need.key, tool, tier, domain: need.host, message: need.why, hint: need.hint };
@@ -16700,8 +16706,10 @@ async function toolEmulate(params, ctx) {
 async function toolUploadFile(params, ctx) {
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
-  const files = Array.isArray(params?.files) && params.files.length ? params.files.map(String) : params?.filePath ? [String(params.filePath)] : [];
+  const files = globalThis.AutoDOMActionGate.uploadFiles(params);
   if (!files.length) return { error: "Pass files (absolute paths) or filePath" };
+  const refused = globalThis.AutoDOMActionGate?.uploadRefusal(params);
+  if (refused) return { error: refused, blocked: true };
   const target = String(params?.ref || params?.uid || params?.selector || "");
   if (!target) return { error: "Pass ref, selector or uid of the file input" };
   const ref = /^@?(e\d+)$/.exec(target)?.[1];

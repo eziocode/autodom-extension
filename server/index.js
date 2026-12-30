@@ -64,6 +64,7 @@ import { redactParams, redactToolCall } from "./redact.js";
 import { checkCall as checkDomainLimits, limitTarget, limitsActive, limitsCover, limitsFromText, normalizeLimits } from "./domain-policy.js";
 import { TOOL_TIERS, getToolTier } from "./tool-tiers.js";
 import { createApprovals } from "./approvals.js";
+import { readableFile } from "./file-access.js";
 import { homedir, tmpdir, cpus as osCpus, loadavg as osLoadavg } from "os";
 import { join, isAbsolute, resolve as resolvePath } from "path";
 import { promisify } from "util";
@@ -866,7 +867,8 @@ function _holdForConfirmation({ tool, params, domain, tier, rule, reason, hint, 
     client: mcpCall?.clientInfo?.name || null,
     // The MCP tool whose execute made the held extension call.
     mcpTool: runs ? mcpCall.tool : null,
-    mcpParams: runs ? _cloneParams(mcpCall.params) : undefined,
+    // An upload re-runs with the checked paths the user saw.
+    mcpParams: runs ? _cloneParams(tool === "upload_file" && mcpCall.tool === tool ? params : mcpCall.params) : undefined,
     execute: runs ? mcpCall.execute : null,
   });
   if (confirmId === null) {
@@ -5405,7 +5407,29 @@ function _toolTargetDomain(tool, params) {
   }
 }
 
+// Uploads name files on this machine. Every path is checked (file-access.js) and
+// replaced by where it really leads, so what the user approves is what is sent.
+async function _callUpload(params, options) {
+  const named = Array.isArray(params?.files) && params.files.length ? params.files : params?.filePath ? [params.filePath] : [];
+  const { filePath: _one, ...rest } = params || {};
+  const approved = options?.confirmed === true || confirmedToolContext.getStore()?.confirmed === true;
+  try {
+    const files = [];
+    for (const path of named) {
+      const real = await readableFile(path);
+      if (approved && real !== path) throw new Error(`${path} changed after it was approved.`);
+      files.push(real);
+    }
+    return callExtensionTool("upload_file", { ...rest, files }, { ...options, filesChecked: true });
+  } catch (err) {
+    const result = { error: `Not uploaded: ${err.message}`, blocked: true };
+    _auditToolCall({ tool: "upload_file", params, tier: getToolTier("upload_file", params), result });
+    return result;
+  }
+}
+
 function callExtensionTool(tool, params, options = {}) {
+  if (tool === "upload_file" && !options.filesChecked) return _callUpload(params, options);
   // Read now, in the caller's async context: the reply is resolved from the
   // socket's message handler, where codeUndoContext.getStore() is empty.
   const undoStore = codeUndoContext.getStore() || null;
@@ -12295,13 +12319,14 @@ server.addTool({
     id: z.string().describe("Workflow id or exact name"),
     format: z.enum(["playwright", "markdown", "json"]).optional().default("markdown"),
     save: z.boolean().optional().default(false),
-    path: z.string().optional().describe("Write to this file (.ts, .js, .md or .json; parent folder must exist)"),
+    path: z.string().optional().describe("Write to this file (.ts, .js, .md or .json; in the user's own folders, the project or AUTODOM_FILE_DIRS; the folder must exist)"),
+    overwrite: z.boolean().optional().describe("Replace an existing file at path"),
   }),
   execute: async (params) => {
     const result = await callExtensionTool("workflow_export", { id: params.id, format: params.format });
     if (result?.ok && (params.save || params.path)) {
       try {
-        result.file = await writeExport({ filename: result.filename, content: result.content, path: params.path });
+        result.file = await writeExport({ filename: result.filename, content: result.content, path: params.path, overwrite: params.overwrite === true });
       } catch (err) {
         result.fileError = err.message;
       }
@@ -12812,7 +12837,7 @@ server.addTool({
 // 43. Upload File
 server.addTool({
   name: "upload_file",
-  description: 'Set the files of an input[type="file"], chosen by @eN ref or CSS selector. Paths are absolute paths on the machine running the browser.',
+  description: 'Set the files of an input[type="file"], chosen by @eN ref or CSS selector. Paths are absolute, on the machine running the browser, in the user\'s own folders, the project or AUTODOM_FILE_DIRS; no hidden or key files. Each upload asks the user first.',
   parameters: z.object({
     ref: z.string().optional().describe('Snapshot ref, e.g. "@e12"'),
     selector: z.string().optional().describe("CSS selector of the file input"),

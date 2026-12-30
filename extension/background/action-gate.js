@@ -841,7 +841,30 @@
     };
   }
 
+  // ── Uploads ─────────────────────────────────────────────────
+  // The server resolves the path and checks the folder (server/file-access.js).
+  // This holds for every caller, the chat agent included: nothing hidden, no keys.
+  const PRIVATE_NAME =
+    /^\.|\.(pem|key|p12|pfx|p8|ppk|jks|keystore|kdbx?|ovpn)$|^id_(rsa|dsa|ecdsa|ed25519)|^(credentials?|secrets?|passwords?|tokens?)(\.[a-z0-9]+)?$|service[-_]?account.*\.json$|^autodom-bridge-|^(login data|cookies|web data|logins\.json|key[34]\.db|cookies\.sqlite|wallet\.dat|known_hosts|authorized_keys)$/i;
+
+  function uploadFiles(params) {
+    return Array.isArray(params?.files) && params.files.length ? params.files.map(String) : params?.filePath ? [String(params.filePath)] : [];
+  }
+
+  /** Why these files may not be uploaded, or null. */
+  function uploadRefusal(params) {
+    for (const file of uploadFiles(params)) {
+      const parts = file.split(/[\\/]+/).filter(Boolean);
+      if (parts.some((p) => /^\.[^.]/.test(p)) || PRIVATE_NAME.test(parts.at(-1) || "")) {
+        return `${file} is hidden or looks like a private file (a key or a login), so AutoDOM does not upload it.`;
+      }
+    }
+    return null;
+  }
+
   globalThis.AutoDOMActionGate = {
+    uploadFiles,
+    uploadRefusal,
     domainLimits: { limitTarget, normalizeLimits, limitsActive, limitsCover, checkCall },
     siteDataNeed,
     callUrl,
