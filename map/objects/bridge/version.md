@@ -45,6 +45,11 @@ disagree.
   `--allow-dirty` is given. The package also carries `npm-shrinkwrap.json` (listed in `files`):
   `server/package-lock.json` with the root `name` and `version`, top level and `packages[""]`,
   set to the package's, so the version homes there are copied, not a new one to bump.
+  npm honours it for installs from the registry; an install of a local `.tgz` ignores it.
+- Dependencies: `server/package-lock.json` decides what every install gets. `overrides` in
+  `server/package.json` holds `@hono/node-server` (pulled in by the MCP SDK) on 2.1.x, because
+  2.2.0 needs Node.js 22.12. `tests/tool-contract.test.mjs` names the reviewed SDK versions and
+  fails when a locked package does not run on the oldest supported Node.js.
   Release CI does not publish to npm.
 
 ## Connected to

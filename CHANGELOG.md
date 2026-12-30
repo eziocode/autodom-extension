@@ -96,6 +96,10 @@ All notable changes to AutoDOM are documented in this file.
 - **Prompts are not on the command line or in logs any more,** and every log file is readable by you only. The
   wire log (`AUTODOM_WIRE_LOG=1`) moved to `~/.autodom/logs/wire.log`.
 - **A page cannot add entries to a session recording.**
+- **Dependencies:** the MCP SDK (`@modelcontextprotocol/client` and `/server` 2.3.1 to 2.6.0, `/node` 2.1.1 to
+  2.1.3) and `@hono/node-server` 1.19.20 to 2.1.13, which closes the last open advisory; `npm audit` reports
+  nothing. AutoDOM never used the affected part. The tool list and the tools' answers are the same. A malformed
+  request such as `resources/read` without a `uri` is now answered with error code `-32602` instead of `-32603`.
 
 ## 8.6.2
 

@@ -86,12 +86,36 @@ test("official MCP SDK v2 remains pinned to reviewed compatible range", async ()
     assert.equal(lock.packages[""].dependencies[dependency], "^2.0.0");
     // client >= 2.3.1: 2.0.0-2.1.0 has GHSA-6qxp-vccf-f47h (high severity).
     const reviewed = {
-      "@modelcontextprotocol/server": "2.3.1",
-      "@modelcontextprotocol/client": "2.3.1",
-      "@modelcontextprotocol/node": "2.1.1",
+      "@modelcontextprotocol/server": "2.6.0",
+      "@modelcontextprotocol/client": "2.6.0",
+      "@modelcontextprotocol/node": "2.1.3",
     }[dependency];
     assert.equal(lock.packages[`node_modules/${dependency}`].version, reviewed);
   }
+});
+
+test("locked server dependencies run on the oldest Node.js that AutoDOM supports", async () => {
+  // @hono/node-server is held on 2.1.x by "overrides": 1.x and 2.0-2.1.5 have advisories,
+  // 2.2.0 dropped Node.js 20.
+  const packageJson = JSON.parse(await source("server/package.json"));
+  const lock = JSON.parse(await source("server/package-lock.json"));
+  const numbers = (version) => [0, 1, 2].map((i) => Number(version.split(".")[i]) || 0);
+  const atMost = (a, b) => {
+    const i = a.findIndex((n, at) => n !== b[at]);
+    return i < 0 || a[i] < b[i];
+  };
+  const oldest = numbers(packageJson.engines.node.match(/^\^(\d+\.\d+\.\d+)/)[1]);
+  const accepts = (range) =>
+    range.split("||").some((part) => {
+      const [, operator, version] = /^\s*(>=|\^)?\s*v?([\d.]+)\s*$/.exec(part) || [];
+      if (!version) return false;
+      const from = numbers(version);
+      return atMost(from, oldest) && (operator === ">=" || from[0] === oldest[0]);
+    });
+  const tooNew = Object.entries(lock.packages)
+    .filter(([, entry]) => entry.engines?.node && !accepts(entry.engines.node))
+    .map(([path, entry]) => `${path}@${entry.version} needs Node.js ${entry.engines.node}`);
+  assert.deepEqual(tooNew, []);
 });
 
 test("release version files stay aligned", async () => {
