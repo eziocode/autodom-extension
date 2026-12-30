@@ -7,11 +7,12 @@ import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
 import { installNativeHost } from "../server/native-host-install.js";
-import { runSetup } from "../server/setup/cli.js";
+import { addonPublished, runSetup } from "../server/setup/cli.js";
 import { FIREFOX_ADDON_URL } from "../server/setup/platform.js";
 
 // On Windows the helper is registered in one manifest file whatever the browser folders say.
@@ -122,10 +123,11 @@ async function setup(
     ide = fakeIde(),
     retired = { ok: true, pid: 1 },
     lock = null,
+    published = true,
   } = {},
 ) {
   let clock = 0;
-  const calls = { run: [], ask: [], ensure: [], status: [], probe: [], retire: [], readLock: [], sleep: 0 };
+  const calls = { run: [], ask: [], ensure: [], status: [], probe: [], retire: [], readLock: [], published: [], sleep: 0 };
   const lines = [];
   const io = {
     isTTY,
@@ -140,6 +142,10 @@ async function setup(
   const probedPorts = new Set();
   const code = await runSetup({
     ideConfigs: ide,
+    isPublished: async (url) => {
+      calls.published.push(url);
+      return published;
+    },
     retire: async (port) => {
       calls.retire.push(port);
       return typeof retired === "function" ? retired(port) : retired;
@@ -855,10 +861,12 @@ test("a fresh install prints exactly today's lines", opts, async (t) => {
 
 // ─── Firefox ─────────────────────────────────────────────────
 
-const FIREFOX_STEPS = [
-  `  1. Open this link in Firefox and confirm the install: ${FIREFOX_ADDON_URL}`,
-  '     ("Page not found" means that no signed add-on has been published yet.)',
-  "  2. Restart Firefox",
+const FIREFOX_LINK = `  1. Open this link in Firefox and confirm the install: ${FIREFOX_ADDON_URL}`;
+const FIREFOX_HINT = "  For Firefox, run: autodom setup --browser firefox";
+const CHROMIUM_STEPS = [`  Open this page in your browser: ${PAGE}`, "  1. Turn on Developer mode (top right)"];
+const DEV_LINES = [
+  "  To develop AutoDOM, load it from a clone for one session: node scripts/dev-firefox.mjs",
+  "  An add-on loaded that way is gone after a restart of Firefox.",
 ];
 
 test("Firefox is listed, and choosing it prints the signed add-on's link", opts, async (t) => {
@@ -866,41 +874,91 @@ test("Firefox is listed, and choosing it prints the signed add-on's link", opts,
   const { code, lines, calls } = await setup(sb, { answer: "2", statuses: [[], [{ instanceId: "f1", label: "Firefox" }]] });
   assert.equal(code, 0);
   assert.deepEqual(calls.ask, ["  Which browser? [1] Google Chrome  [2] Firefox "]);
-  assertInOrder(lines, [...FIREFOX_STEPS, "  Waiting for the extension…", "  ✓ Linked: Firefox. You're done."]);
+  assert.deepEqual(calls.published, [FIREFOX_ADDON_URL]);
+  assertInOrder(lines, [FIREFOX_LINK, ...DEV_LINES, "  Waiting for the extension…", "  ✓ Linked: Firefox. You're done."]);
   // The extension folder and the extensions page are for Chromium.
   assert.deepEqual(calls.run, []);
-  assert.ok(!lines.some((l) => /Developer mode|chrome:|Load unpacked|Folder opened/.test(l)), lines.join("\n"));
+  // Firefox finds a helper that is registered while it runs: no restart.
+  assert.ok(!lines.some((l) => /Developer mode|chrome:|Load unpacked|Folder opened|^  \d\. Restart/.test(l)), lines.join("\n"));
 });
 
-test("setup tells developers how to load Firefox's add-on for one session", opts, async (t) => {
-  const sb = sandbox(t, { apps: ["Firefox"] });
-  const { lines } = await setup(sb, { argv: ["--no-wait"] });
-  const text = lines.join("\n");
-  assert.match(text, /node scripts\/dev-firefox\.mjs/);
-  assert.match(text, /gone after a restart of Firefox/);
-});
-
-test("--browser firefox works before Firefox is found", opts, async (t) => {
-  const { lines, calls } = await setup(sandbox(t), { argv: ["--browser", "firefox", "--no-wait"] });
-  assertInOrder(lines, FIREFOX_STEPS);
+test("while no signed add-on is published, setup says so and does not wait", opts, async (t) => {
+  const { code, lines, calls } = await setup(sandbox(t), { argv: ["--browser", "firefox"], published: false });
+  assert.equal(code, 2);
+  assertInOrder(lines, ["  AutoDOM for Firefox is not published yet, so there is nothing to install in Firefox today.", ...DEV_LINES]);
+  assert.ok(!lines.some((l) => /Waiting|Open this link|has not linked/.test(l)), lines.join("\n"));
+  assert.ok(!lines.some((l) => l.includes(FIREFOX_ADDON_URL)));
+  assert.equal(calls.sleep, 0);
+  assert.deepEqual(calls.ensure, []);
   assert.deepEqual(calls.run, []);
 });
 
-test("Firefox beside one Chromium browser changes nothing without a terminal, but is named", opts, async (t) => {
-  const alone = await setup(sandbox(t, { apps: ["Google Chrome"] }), { argv: ["--no-wait"], isTTY: false });
-  const both = await setup(sandbox(t, { apps: ["Google Chrome", "Firefox"] }), { argv: ["--no-wait"], isTTY: false });
-  assert.equal(pageOpened(both.calls).length, 1);
-  const hint = "  For Firefox, run: autodom setup --browser firefox";
-  assert.ok(both.lines.includes(hint), both.lines.join("\n"));
-  assert.ok(!alone.lines.includes(hint));
-  assert.equal(both.lines.length, alone.lines.length + 1);
+test("when it cannot be told whether the add-on is published, the link comes with a warning", opts, async (t) => {
+  const { lines } = await setup(sandbox(t), { argv: ["--browser", "firefox", "--no-wait"], published: null });
+  assertInOrder(lines, [FIREFOX_LINK, '     ("Page not found" means that no signed add-on has been published yet.)']);
+  const known = await setup(sandbox(t), { argv: ["--browser", "firefox", "--no-wait"] });
+  assert.ok(!known.lines.some((l) => l.includes("Page not found")));
+});
+
+test("nothing is asked over the network unless Firefox is chosen", opts, async (t) => {
+  const sb = sandbox(t, { apps: ["Google Chrome", "Firefox"] });
+  for (const o of [{ answer: "1" }, { answer: "" }, { isTTY: false }]) {
+    assert.deepEqual((await setup(sb, { argv: ["--no-wait"], ...o })).calls.published, []);
+  }
+});
+
+test("Firefox as the only browser found is asked about, never chosen silently", opts, async (t) => {
+  const sb = sandbox(t, { apps: ["Firefox"] });
+  const yes = await setup(sb, { argv: ["--no-wait"], answer: "1" });
+  assert.deepEqual(yes.calls.ask, ["  Which browser? [1] Firefox  [2] Another one (Chromium-based) "]);
+  assert.ok(yes.lines.includes(FIREFOX_LINK));
+  for (const answer of ["2", "", null]) {
+    const other = await setup(sb, { argv: ["--no-wait"], answer });
+    assertInOrder(other.lines, CHROMIUM_STEPS);
+    assert.ok(!other.lines.includes(FIREFOX_LINK));
+    assert.deepEqual(other.calls.run.map((c) => c.cmd), ["open", "pbcopy"]);
+  }
+});
+
+test("without a terminal Firefox is only named, alone or beside a Chromium browser", opts, async (t) => {
+  for (const apps of [[], ["Google Chrome"]]) {
+    const without = await setup(sandbox(t, { apps }), { argv: ["--no-wait"], isTTY: false });
+    const withIt = await setup(sandbox(t, { apps: [...apps, "Firefox"] }), { argv: ["--no-wait"], isTTY: false });
+    assert.deepEqual(withIt.calls.ask, []);
+    assert.equal(pageOpened(withIt.calls).length, apps.length);
+    const generic = (r) => r.lines.map((l) => l.replace(/autodom-setup-\w+/g, "ROOT"));
+    assert.deepEqual(generic(withIt), [...generic(without), FIREFOX_HINT]);
+  }
 });
 
 test("when Firefox does not link, the checklist is about Firefox", opts, async (t) => {
-  const { code, lines } = await setup(sandbox(t, { apps: ["Firefox"] }), { statuses: [[]] });
+  const { code, lines } = await setup(sandbox(t), { argv: ["--browser", "firefox"], statuses: [[]] });
   assert.equal(code, 2);
   const text = lines.join("\n");
   assert.match(text, /about:addons/);
   assert.match(text, /Firefox had been started once before this setup/);
-  assert.doesNotMatch(text, /Developer mode/);
+  assert.doesNotMatch(text, /Developer mode|needs a restart/);
+});
+
+test("whether the add-on is published is read from the link itself", async () => {
+  const answers = { "/there": 200, "/gone": 404, "/broken": 503 };
+  const asked = [];
+  const server = createServer((req, res) => {
+    asked.push(req.method);
+    if (req.url === "/slow") return;
+    res.writeHead(answers[req.url]).end();
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    assert.equal(await addonPublished(`${base}/there`), true);
+    assert.equal(await addonPublished(`${base}/gone`), false);
+    assert.equal(await addonPublished(`${base}/broken`), null);
+    assert.equal(await addonPublished(`${base}/slow`, 100), null);
+    assert.ok(asked.every((m) => m === "HEAD"), asked.join());
+  } finally {
+    server.closeAllConnections();
+    await new Promise((r) => server.close(r));
+  }
+  assert.equal(await addonPublished(`${base}/there`), null, "no connection");
 });
