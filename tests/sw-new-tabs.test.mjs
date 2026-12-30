@@ -274,7 +274,7 @@ test("a tab that a workflow step opens from the page in front is taken in", asyn
   sw.show(sw.own);
   sw.ctx.__tab = sw.own;
   sw.run(`workflowEngine.mayAct = () => ({ go: true })`);
-  sw.chrome.runtime.onMessage.fire({ type: "AUTODOM_WF_ACT", token: "r:1" }, { tab: { id: sw.own } }, () => {});
+  sw.chrome.runtime.onMessage.fire({ type: "AUTODOM_WF_ACT", token: "r:1" }, { id: sw.chrome.runtime.id, url: "https://crm.test/", tab: { id: sw.own } }, () => {});
   const { tabId } = sw.opens(sw.own);
   await sleep(20);
   assert.deepEqual(plain((await sw.tool("finish_session")).result.leftOpen), [tabId]);
