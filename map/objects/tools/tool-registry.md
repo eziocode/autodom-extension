@@ -68,8 +68,8 @@ lean by default and planned per client when the whole list is asked for.
   3. ActionGate set `SAFE_READ` / `DEBUG_READ` / `DESTRUCTIVE`
      (`extension/background/action-gate.js:46` onward) → defaults to `mutating`, so users get
      asked before a read.
-  4. `TOOL_HANDLERS` entry if it calls the extension (`extension/background/service-worker.js:7026`)
-     → every call returns `Unknown tool: <name>` (`extension/background/service-worker.js:7624`).
+  4. `TOOL_HANDLERS` entry if it calls the extension (`extension/background/service-worker.js:7033`)
+     → every call returns `Unknown tool: <name>` (`extension/background/service-worker.js:7631`).
   5. `CORE_ORDER` (`server/client-profile.js:37`), optional → listed last under
      `AUTODOM_TOOLS=full` and cut from capped clients' lists (Cursor ~40). A tool is in the
      default (lean) list only if it sits in the first `LEAN_BUDGET` names; everything else is

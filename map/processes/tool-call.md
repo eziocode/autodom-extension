@@ -46,16 +46,16 @@ adds one relay hop so no client owns the port.
    A chat-panel request (`_handleAiChatRequest`, `:3667`) and a scheduled script
    (`_runSavedScriptUnattended`, `:10428`) first pin their client id to the asking browser with
    `browsers.bindTo`.
-5. Extension: `_onWsConn_TOOL_CALL` (`extension/background/service-worker.js:4678`) →
-   `_runBridgeToolCall` (`:4705`, per-tab lanes) → `_runBridgeTool` (`:4799`) →
-   `handleToolCallWithRecording` (`:13715`, `_bridgePolicyCheck`) → `handleToolCall` (`:7534`,
-   rate limit) → `TOOL_HANDLERS.get(tool)` (`:7610`) → `executeInTab` (`:8631`).
+5. Extension: `_onWsConn_TOOL_CALL` (`extension/background/service-worker.js:4685`) →
+   `_runBridgeToolCall` (`:4712`, per-tab lanes) → `_runBridgeTool` (`:4806`) →
+   `handleToolCallWithRecording` (`:13680`, `_bridgePolicyCheck`) → `handleToolCall` (`:7541`,
+   rate limit) → `TOOL_HANDLERS.get(tool)` (`:7617`) → `executeInTab` (`:8639`).
    An action tool called with `snapshot` (`_actionWithSnapshot`, `server/index.js:8889`) sends
    `snapshotAfter: true`; the extension returns the snapshot on the same result
    (`__snapshot`, removed before the client sees it). An extension that does not return one is
    asked with a second `take_snapshot` call. Diff baselines are kept per tab and URL
    (`_snapshotView`, `:8879`).
-6. Extension replies `TOOL_RESULT` (`extension/background/service-worker.js:4783`).
+6. Extension replies `TOOL_RESULT` (`extension/background/service-worker.js:4790`).
 7. Broker: `_handleToolResult` (`server/index.js:4408`) resolves the pending call only when the
    result arrived on the socket stored for that call's `instanceId` (another browser's
    `TOOL_RESULT` for the same id is ignored); for a proxied call `sendResult` forwards

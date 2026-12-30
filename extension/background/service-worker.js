@@ -34,6 +34,10 @@ try {
   if (typeof importScripts === "function" && !globalThis.AutoDOMPointer) {
     importScripts("pointer-input.js");
   }
+  // Every CDP capture and every size override of a tab (pure).
+  if (typeof importScripts === "function" && !globalThis.AutoDOMTabSize) {
+    importScripts("tab-size.js");
+  }
   // Step snapshots: which calls are captured and what a frame may say (pure).
   if (typeof importScripts === "function" && !globalThis.AutoDOMStepTrail) {
     importScripts("step-trail.js");
@@ -452,12 +456,14 @@ function _cancelIsolationDisconnectRelease() {
 function _scheduleIsolationDisconnectRelease() {
   _cancelIsolationDisconnectRelease();
   // Step snapshots are session state too: schedule even with no tab group.
-  if (!globalThis.AutoDOMTabGroup?.snapshot().length && !_stepHasState()) return;
+  // So is an explicit tab size, which with isolation off no tab group knows of.
+  if (!globalThis.AutoDOMTabGroup?.snapshot().length && !_stepHasState() && !_tabSize?.clients().length) return;
   _isolationDisconnectTimer = setTimeout(() => {
     _isolationDisconnectTimer = null;
     if (isConnected) return;
     _stepTrailDropAll("bridge_disconnected");
     globalThis.AutoDOMTabGroup?.releaseAll("bridge_disconnected").catch(() => {});
+    for (const clientId of _tabSize?.clients() || []) _releaseTabSizes(clientId).catch(() => {});
   }, ISOLATION_DISCONNECT_GRACE_MS);
 }
 
@@ -2138,6 +2144,7 @@ async function _handleFinishSessionTool(clientId) {
   const pinnedTab = _clientPins.get(clientId)?.tabId;
   if (pinnedTab != null) await _clearNetworkRules(pinnedTab);
   _clientPins.delete(clientId);
+  await _releaseTabSizes(clientId).catch(_logPlaybackCleanupError);
   // Free a finished tab recording still held in memory; a running one is
   // left alone (the chat panel's record toggle may own it).
   if (_offscreenRecorderReady) _sendRawOffscreenRecorderMessage({ type: "AUTODOM_REC_RELEASE" });
@@ -7847,6 +7854,7 @@ async function _withActionChip(tool, ctx, pending) {
 // baseline diff:true compares against, and its fallback activates the tab.
 const STEP_BARRIER_MS = 500;
 const STEP_GLIDE_MAX_MS = 500; // the longest glide a frame waits for (the cursor's is 420 ms)
+const STEP_GLIDE_POLL_MS = 25;
 const STEP_CDP_TIMEOUT_MS = 1500;
 const STEP_BUFFER_LIMIT = 2 * 1024 * 1024; // do not pile frames onto a slow socket
 const STEP_SEQ_KEY = "autodom.steps.seq";
@@ -7926,6 +7934,7 @@ function _stepAfter(tool, params, ctx, result) {
   const tabId = tool === "open_new_tab" && Number.isInteger(result.tabId) ? result.tabId : ctx.tabId;
   if (tabId == null || _pendingDialogs.has(tabId) || _stepDisabledTabs.has(tabId)) return;
   if ((_stepBad.get(tabId)?.until || 0) > Date.now()) return;
+  if (_tabSize?.isBusy(tabId)) return; // Chrome has not ended the last picture: do not queue behind it
   if (_featureFlags.stepCapture === "owned" && !_AutoDOMTabGroup()?.isOwnedByAnyClient?.(tabId)) return;
   const n = _stepSeq.next(ctx.clientId);
   result.step = n;
@@ -7976,9 +7985,11 @@ async function _stepCapture(tabId, clientId, tool, params, result, n) {
   }
   // The cursor glides to its target for a few hundred ms after the action;
   // a frame taken now would show the arrow somewhere along the way.
-  const glide = _cursorGlideLeft(tab.id);
-  if (glide > 0) {
-    await new Promise((resolve) => setTimeout(resolve, glide));
+  // Looked at again while waiting: until the draw reports the real glide, the
+  // longest one is assumed, and most often the arrow is there already.
+  const waitUntil = Date.now() + STEP_GLIDE_MAX_MS;
+  for (let glide; (glide = Math.min(_cursorGlideLeft(tab.id), waitUntil - Date.now())) > 0; ) {
+    await new Promise((resolve) => setTimeout(resolve, Math.min(glide, STEP_GLIDE_POLL_MS)));
     if (!alive()) return;
   }
   const snap = await _stepSnap(tab.id, { width: flags.stepCaptureWidth, quality: flags.stepCaptureQuality });
@@ -7993,39 +8004,36 @@ async function _stepCapture(tabId, clientId, tool, params, result, n) {
   );
 }
 
-// The visible viewport as a small JPEG, rendered at the target size by CDP
-// (clip.scale), so no resize step and no OffscreenCanvas. CDP only: never the
-// captureVisibleTab fallback, which activates the tab and is rate limited.
+// The visible viewport as a small JPEG. Taken plain and shrunk here: a scaled
+// clip would make Chrome repaint the live tab at that scale (tab-size.js). CDP
+// only: never the captureVisibleTab fallback, which activates the tab and is
+// rate limited.
+const STEP_SOURCE_QUALITY = 60; // of the full-size picture the frame is made from
 async function _stepSnap(tabId, { width, quality }) {
-  const send = (method, p) => {
+  try {
     let timer;
-    return Promise.race([
-      chrome.debugger.sendCommand({ tabId }, method, p),
+    const probe = await Promise.race([
+      chrome.debugger.sendCommand({ tabId }, "Runtime.evaluate", { expression: "[innerWidth, innerHeight]", returnByValue: true }),
       new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${method} timed out`)), STEP_CDP_TIMEOUT_MS);
+        timer = setTimeout(() => reject(new Error("the page did not answer")), STEP_CDP_TIMEOUT_MS);
       }),
     ]).finally(() => clearTimeout(timer));
-  };
-  try {
-    const probe = await send("Runtime.evaluate", {
-      expression: "[innerWidth, innerHeight, devicePixelRatio, scrollX, scrollY]",
-      returnByValue: true,
-    });
     const v = probe?.result?.value;
     if (!Array.isArray(v)) return null;
-    const [iw, ih, dpr, sx, sy] = v.map(Number);
-    if (!(iw > 0 && ih > 0 && dpr > 0)) return null;
+    const [iw, ih] = v.map(Number);
+    if (!(iw > 0 && ih > 0)) return null;
     const k = Math.min(1, width / Math.max(iw, ih));
     const w = Math.max(1, Math.round(iw * k));
     const h = Math.max(1, Math.round(ih * k));
-    const shot = await send("Page.captureScreenshot", {
+    const shot = await _tabSize.capture(tabId, {
       format: "jpeg",
-      quality: Math.round(quality),
-      fromSurface: true,
-      captureBeyondViewport: false,
-      clip: { x: sx || 0, y: sy || 0, width: iw, height: ih, scale: w / (iw * dpr) },
+      quality: STEP_SOURCE_QUALITY,
+      timeoutMs: STEP_CDP_TIMEOUT_MS,
+      skipIfBusy: true,
     });
-    return shot?.data ? { data: shot.data, w, h } : null;
+    if (!shot?.data) return null;
+    const small = await _resizeDataUrl(`data:image/jpeg;base64,${shot.data}`, { width: w, height: h }, { format: "jpeg", quality });
+    return small ? { data: small.slice(small.indexOf(",") + 1), w, h } : null;
   } catch (_) {
     return null;
   }
@@ -9592,46 +9600,27 @@ async function _resizeDataUrl(dataUrl, target, params, crop) {
   }
 }
 
-// clip (optional): { x, y, width, height, scale } in CSS px for
-// Page.captureScreenshot, so CDP renders the image at the target size.
-// beyondViewport: render outside the viewport (full page), CDP only.
-// Resolves to the data URL; with detail, to { dataUrl, clipped } where
-// clipped is false when the CDP capture failed and the brief-activation
-// fallback photographed the whole viewport.
-async function _captureBackgroundTab(tab, params, clip, { beyondViewport = false, detail = false } = {}) {
+// A picture of the whole viewport in device pixels; callers crop and shrink it
+// (_resizeDataUrl). fullPage: { width, height, scale } in screen units renders the
+// whole page instead, CDP only. Resolves to the data URL, or null when a
+// full-page capture failed.
+async function _captureBackgroundTab(tab, params, fullPage = null) {
   const format = _shotFormat(params);
   const jpeg = format === "jpeg";
   try {
     await ensureDebugger(tab.id);
-    let timer;
-    const res = await Promise.race([
-      chrome.debugger.sendCommand(
-        { tabId: tab.id },
-        "Page.captureScreenshot",
-        {
-          format,
-          ...(format !== "png" && { quality: _shotQuality(params) }),
-          fromSurface: true,
-          captureBeyondViewport: beyondViewport,
-          ...(clip && { clip }),
-        },
-      ),
-      new Promise((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error("CDP capture timed out")),
-          BACKGROUND_CAPTURE_CDP_TIMEOUT_MS,
-        );
-      }),
-    ]).finally(() => clearTimeout(timer));
-    if (res?.data) {
-      const dataUrl = `data:image/${format};base64,${res.data}`;
-      return detail ? { dataUrl, clipped: !!clip } : dataUrl;
-    }
+    const res = await _tabSize.capture(tab.id, {
+      format,
+      ...(format !== "png" && { quality: _shotQuality(params) }),
+      timeoutMs: BACKGROUND_CAPTURE_CDP_TIMEOUT_MS,
+      fullPage,
+    });
+    if (res?.data) return `data:image/${format};base64,${res.data}`;
   } catch (_) {
     // fall through to the brief-activation capture
   }
-  if (beyondViewport) return null;
-  const viewportShot = _withWindowCapture(tab.windowId, async () => {
+  if (fullPage) return null;
+  return _withWindowCapture(tab.windowId, async () => {
     const [previous] = await chrome.tabs.query({
       active: true,
       windowId: tab.windowId,
@@ -9649,7 +9638,6 @@ async function _captureBackgroundTab(tab, params, clip, { beyondViewport = false
       }
     }
   });
-  return detail ? { dataUrl: await viewportShot, clipped: false } : viewportShot;
 }
 
 let actionCursorCaptureId = 0;
@@ -9911,26 +9899,25 @@ async function _takeScreenshot(tab, params, ctx) {
         : spec.fullPage
           ? _screenshotTargetSize(area, params, FULL_PAGE_MAX_PIXELS, FULL_PAGE_MAX_EDGE)
           : _screenshotTargetSize(area, params);
-    const cdpClip = area && {
-      ...area,
-      scale: target ? target.width / (area.width * vp.dpr) : 1,
-    };
 
     let dataUrl = null;
-    let cdpClipped = false;
     if (spec.fullPage) {
-      dataUrl = await _captureBackgroundTab(tab, params, cdpClip, { beyondViewport: true });
+      const zoom = await _tabZoom(tab.id);
+      const fullPage = area && {
+        width: area.width * zoom,
+        height: area.height * zoom,
+        scale: target ? target.width / (area.width * vp.dpr) : 1,
+      };
+      dataUrl = fullPage && (await _captureBackgroundTab(tab, params, fullPage));
       if (!dataUrl) {
         return { error: "Full-page screenshots need the Chrome DevTools protocol, which could not attach to this tab (DevTools open, or not Chrome/Edge)." };
       }
     } else if (_isolatedClientId(ctx) && !tab.active) {
       // The agent's tab sits in the background (we never activate it), so
       // captureVisibleTab would photograph whatever the user is viewing.
-      const shot = await _captureBackgroundTab(tab, params, target || clipping ? cdpClip : null, { detail: true });
-      dataUrl = shot.dataUrl;
-      cdpClipped = shot.clipped;
+      dataUrl = await _captureBackgroundTab(tab, params);
     }
-    let cropped = clipping && cdpClipped;
+    let cropped = false;
     if (!dataUrl) {
       const format = _shotFormat(params);
       dataUrl = await _withWindowCapture(tab.windowId, () =>
@@ -9942,7 +9929,7 @@ async function _takeScreenshot(tab, params, ctx) {
       );
     }
     let size = _imageSize(dataUrl);
-    if (clipping && !cropped && size && vp) {
+    if (clipping && size && vp) {
       // A viewport capture: cut the element out (device px), then size it.
       const k = size.width / vp.width;
       const crop = {
@@ -13138,37 +13125,15 @@ async function toolExecuteAsyncScript(params, ctx) {
   );
 }
 
-// 35. Set viewport / window size
+// 35. Give the page a fixed size. Never by resizing the browser window: that
+// is the user's, and resizing a maximised one un-maximises it.
 async function toolSetViewport(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { width, height } = params;
-  if (_isolatedClientId(ctx)) {
-    // Resizing the browser window would resize the user's window. Emulate
-    // the viewport on the agent's tab instead.
-    try {
-      await ensureDebugger(tab.id);
-      await chrome.debugger.sendCommand(
-        { tabId: tab.id },
-        "Emulation.setDeviceMetricsOverride",
-        { width, height, deviceScaleFactor: 0, mobile: false },
-      );
-      return { success: true, width, height, method: "emulation" };
-    } catch (err) {
-      return { error: `Set viewport failed: ${err.message}` };
-    }
-  }
   try {
-    const win = await chrome.windows.get(tab.windowId);
-    await chrome.windows.update(tab.windowId, {
-      width:
-        width +
-        (win.width - (await executeInTab(tab.id, () => window.innerWidth, []))),
-      height:
-        height +
-        (win.height -
-          (await executeInTab(tab.id, () => window.innerHeight, []))),
-    });
-    return { success: true, width, height };
+    await ensureDebugger(tab.id);
+    await _setTabSize(tab.id, ctx, { width, height });
+    return { success: true, width, height, method: "emulation" };
   } catch (err) {
     return { error: `Set viewport failed: ${err.message}` };
   }
@@ -16196,9 +16161,68 @@ function _releaseDebugger(tabId, owner) {
 }
 if (chrome.debugger?.onDetach) {
   chrome.debugger.onDetach.addListener((source) => {
-    if (source?.tabId != null) _debuggerHolds.delete(source.tabId);
+    if (source?.tabId == null) return;
+    _debuggerHolds.delete(source.tabId);
+    _tabSize?.forget(source.tabId);
   });
 }
+
+// See tab-size.js: the only way to capture a tab over CDP or to size it.
+const _tabSize = globalThis.AutoDOMTabSize?.make({
+  send: (tabId, method, params) => chrome.debugger.sendCommand({ tabId }, method, params),
+  store: chrome.storage?.session,
+  hold: (tabId) => _holdDebugger(tabId, "size"),
+  release: (tabId) => _releaseDebugger(tabId, "size"),
+  log: _debugWarn,
+});
+chrome.tabs.onRemoved.addListener((tabId) => _tabSize?.forget(tabId));
+
+// Explicit sizes and full-page clips go to Chrome in screen units, while tools
+// speak CSS px: at 150% browser zoom one CSS px is 1.5 of them.
+async function _tabZoom(tabId) {
+  return Number(await chrome.tabs.getZoom?.(tabId).catch(() => 1)) || 1;
+}
+async function _setTabSize(tabId, ctx, { width, height, deviceScaleFactor, mobile }) {
+  const zoom = await _tabZoom(tabId);
+  await _tabSize.setSize(tabId, ctx?.clientId ?? null, {
+    width: Math.round(width * zoom),
+    height: Math.round(height * zoom),
+    deviceScaleFactor,
+    mobile,
+  });
+}
+
+// A session ended: the tabs it sized get their real size back. Adopted tabs
+// also go through _giveTabBack by themselves; with isolation off nothing else
+// takes the debugger off them, unless another session still works there.
+async function _releaseTabSizes(clientId) {
+  for (const tabId of (await _tabSize?.releaseClient(clientId)) || []) {
+    const shared = [..._clientPins].some(([id, pin]) => id !== clientId && pin.tabId === tabId);
+    await (shared ? detachDebuggerSafe(tabId) : _giveTabBack(tabId));
+  }
+}
+// A worker that starts with sizes on record and finds no bridge: nobody would
+// end those sessions. The timer is cancelled when the bridge links.
+void _tabSize?.ready.then(() => {
+  if (!isConnected && _tabSize.clients().length) _scheduleIsolationDisconnectRelease();
+});
+globalThis.AutoDOMTabGroup?.onRelease?.(_releaseTabSizes);
+
+// The user's own tab goes back as it was: real size, and no debugger left on
+// it, whose bar would keep taking height from every tab in the window.
+async function _giveTabBack(tabId) {
+  await _tabSize?.resetSize(tabId);
+  _debuggerHolds.delete(tabId);
+  // Chrome sends no onDetach for a detach of our own: forget by hand.
+  _forgetDialogTab(tabId);
+  _networkRules.delete(tabId);
+  // A HAR recording outlives the session until someone stops it.
+  if (!_harTabs.has(tabId)) await globalThis.AutoDOMDebugCapture?.stop(tabId);
+  // A restarted worker does not know of an attachment it inherited.
+  if (_debuggerAttached.has(tabId)) await detachDebuggerSafe(tabId);
+  else await chrome.debugger?.detach?.({ tabId }).catch(() => {});
+}
+globalThis.AutoDOMTabGroup?.onGiveBack?.(_giveTabBack);
 
 // Detach the debugger from a tab if we are the ones holding it. Best
 // effort — never throws. Called after one-shot CDP operations
@@ -16210,8 +16234,13 @@ async function detachDebuggerSafe(tabId, { force = false } = {}) {
   if (!_debuggerAttached.has(tabId)) return;
   // Console/network capture holds the session open between tool calls;
   // one-shot CDP users must not tear it down underneath it.
-  if (!force && globalThis.AutoDOMDebugCapture?.isActive(tabId)) return;
-  if (!force && _debuggerHolds.get(tabId)?.size) return;
+  const held = () =>
+    force
+      ? _debuggerHolds.get(tabId)?.has("size")
+      : _debuggerHolds.get(tabId)?.size || globalThis.AutoDOMDebugCapture?.isActive(tabId);
+  if (held()) return;
+  await _tabSize?.beforeDetach(tabId);
+  if (held()) return; // taken again while a capture ended
   try {
     await chrome.debugger.detach({ tabId });
   } catch (_) {
@@ -16252,8 +16281,12 @@ async function ensureDebugger(tabId) {
       throw trackErr;
     }
   } catch (err) {
-    // If already attached, just track it
-    if (err.message && err.message.includes("Already attached")) {
+    // Already attached: ours, from before the worker restarted, if it answers
+    // us; otherwise another extension's.
+    const inherited =
+      /already attached/i.test(err?.message || "") &&
+      (await chrome.debugger.sendCommand({ tabId }, "Page.enable").then(() => true, () => false));
+    if (inherited) {
       trackDebuggerAttachment(tabId);
     } else {
       throw new Error(
@@ -16483,7 +16516,7 @@ async function toolEmulate(params, ctx) {
   const send = (method, p) => chrome.debugger.sendCommand({ tabId }, method, p || {});
   if (reset) {
     await send("Emulation.setUserAgentOverride", { userAgent: "" }).catch(() => {});
-    await send("Emulation.clearDeviceMetricsOverride").catch(() => {});
+    await _tabSize.resetSize(tabId);
     await send("Emulation.setEmulatedMedia", { features: [] }).catch(() => {});
     await send("Network.emulateNetworkConditions", NO_THROTTLE).catch(() => {});
     await send("Emulation.setCPUThrottlingRate", { rate: 1 }).catch(() => {});
@@ -16500,10 +16533,10 @@ async function toolEmulate(params, ctx) {
     applied.push("userAgent");
   }
   if (viewport) {
-    await send("Emulation.setDeviceMetricsOverride", {
+    await _setTabSize(tabId, ctx, {
       width: viewport.width,
       height: viewport.height,
-      deviceScaleFactor: viewport.deviceScaleFactor || 1,
+      deviceScaleFactor: viewport.deviceScaleFactor || 0,
       mobile: viewport.isMobile || false,
     });
     applied.push("viewport");
@@ -16540,7 +16573,8 @@ async function toolEmulate(params, ctx) {
     applied.push(enabled ? "touch" : "touch off");
   }
   // Overrides end when the debugger detaches; keep it until reset.
-  if (applied.length) _holdDebugger(tabId, "emulation");
+  // (A viewport has a hold of its own, see tab-size.js.)
+  if (applied.some((a) => a !== "viewport")) _holdDebugger(tabId, "emulation");
   return { success: true, applied, note: "Applied until emulate {reset:true}, the tab closes, or the debugger is detached." };
 }
 

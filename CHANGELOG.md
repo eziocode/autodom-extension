@@ -6,6 +6,22 @@ All notable changes to AutoDOM are documented in this file.
 
 ## Unreleased
 
+- **The tab no longer shrinks.** After an action the page could stay painted at about a sixth of
+  its size in the top left corner. The small picture AutoDOM takes after every action asked Chrome
+  for a scaled capture, which repaints the live tab, and two captures that overlapped left it that
+  way. Pictures are now taken at the tab's real size, one at a time, and shrunk afterwards. Since
+  8.1.0.
+- **A size you ask for ends with the session.** `set_viewport` and `emulate {viewport}` on a tab
+  you already had open are undone by `finish_session`, `unpin_tab` and every other way a session
+  ends. `set_viewport` never resizes the browser window any more, also with tab isolation off, and
+  `emulate {viewport}` keeps the screen's own pixel density unless it is given one.
+- **Right at any zoom.** Screenshots of a background tab, and full-page ones, were cut off when the
+  browser zoom was not 100%, and clicks taken from them missed.
+- **Quick actions on one spot are faster.** The next action no longer waits half a second for a
+  cursor that did not move.
+- When a session ends, AutoDOM's debugger leaves your tab too, so Chrome's "started debugging" bar
+  goes away.
+
 ### Security
 - **The optional HTTP ports need a token.** `--http-port` and `--mcp-http-port` refuse every call
   until `AUTODOM_HTTP_TOKEN` is set, and refuse web pages. **If you use either port**, set the

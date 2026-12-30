@@ -11,6 +11,7 @@
 //   sw.cdp      -> every chrome.debugger.sendCommand
 //   sw.calls    -> every executeScript { name, args, target, world }
 //   sw.css      -> insertCSS / removeCSS calls
+//   sw.images   -> every image cropped or shrunk in the worker { crop, width, height, quality }
 //
 // Link tests pass { noSocket, WebSocket, globals, setup(chrome) } to let the
 // worker open its own sockets, with their own timers and chrome.* stubs.
@@ -69,7 +70,40 @@ export class FakeWebSocket {
   close() {}
 }
 
+// The smallest JPEG that says its size (a start-of-frame header), and back.
+export function jpeg(width, height) {
+  return Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, height >> 8, height & 255, width >> 8, width & 255, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xd9]).toString("base64");
+}
+export function jpegSize(base64) {
+  const b = Buffer.from(base64, "base64");
+  return { width: b.readUInt16BE(9), height: b.readUInt16BE(7) };
+}
+
+// Enough of the worker's image API to crop and shrink: the result is a JPEG
+// of the canvas's size.
+function imageApi(images) {
+  return {
+    createImageBitmap: async (_blob, ...rest) => {
+      const opts = rest.at(-1);
+      return { crop: rest.length > 1 ? rest.slice(0, 4) : null, width: opts?.resizeWidth, height: opts?.resizeHeight, close() {} };
+    },
+    OffscreenCanvas: class {
+      constructor(width, height) {
+        Object.assign(this, { width, height });
+      }
+      getContext() {
+        return { drawImage: (bitmap) => (this.crop = bitmap.crop), getImageData: () => ({ data: new Uint8ClampedArray(this.width * this.height * 4) }) };
+      }
+      async convertToBlob({ type, quality }) {
+        images.push({ crop: this.crop, width: this.width, height: this.height, quality });
+        return new Blob([Buffer.from(jpeg(this.width, this.height), "base64")], { type });
+      }
+    },
+  };
+}
+
 export function loadSw(page = {}) {
+  const images = [];
   const tabs = new Map([
     [1, { id: 1, windowId: 1, active: true, url: "https://crm.test/lead/7", title: "Lead", status: "complete", ...(page.tab || {}) }],
   ]);
@@ -115,6 +149,9 @@ export function loadSw(page = {}) {
       detached.push(Date.now());
     },
     sendCommand: async (_target, method, params) => {
+      // Another extension's debugger refuses our commands too. With `inherited`
+      // the attachment is our own, from before the worker restarted.
+      if (page.attachError && !page.inherited) throw new Error("Debugger is not attached to the tab with id: 1.");
       cdp.push({ method, params });
       order.push(`cdp:${method}${params?.type ? ":" + params.type : ""}`);
       if (page.cdp?.[method]) return page.cdp[method](params, chrome, cdp);
@@ -181,7 +218,8 @@ export function loadSw(page = {}) {
     TextDecoder,
     structuredClone,
     crypto: globalThis.crypto,
-    fetch: () => Promise.reject(new Error("no network in tests")),
+    fetch: (url) => (String(url).startsWith("data:") ? fetch(url) : Promise.reject(new Error("no network in tests"))),
+    ...imageApi(images),
     navigator: { userAgent: "node", ...(page.navigator || {}) },
     WebSocket: page.WebSocket || FakeWebSocket,
     Blob,
@@ -218,7 +256,7 @@ export function loadSw(page = {}) {
     throw new Error(`no TOOL_RESULT for ${name}`);
   };
   const run = (code) => vm.runInContext(code, ctx);
-  return { chrome, tabs, calls, cdp, css, order, detached, ws, tool, run, ctx };
+  return { chrome, tabs, calls, cdp, css, order, detached, images, ws, tool, run, ctx };
 }
 
 // Load, pin tab 1 to the client, and clear the call logs.
@@ -231,6 +269,7 @@ export async function ready(page) {
   sw.cdp.length = 0;
   sw.css.length = 0;
   sw.order.length = 0;
+  sw.images.length = 0;
   return sw;
 }
 

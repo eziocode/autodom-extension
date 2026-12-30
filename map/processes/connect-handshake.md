@@ -33,19 +33,19 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
    (`server/index.js:2694-2717`); `wss.on("connection")` (`:3286`).
 3. Extension: the run flag is always on (`shouldRunMcp` / `autoConnectEnabled` start true; startup
    restore calls `_setShouldRunMcp(true)` whatever `autoConnect` holds,
-   `extension/background/service-worker.js:14062`); `SET_AUTO_CONNECT` / `STOP_MCP` answer
-   `{ ok: true }` and change nothing. `startAutoConnect` (`:13977`) and the 30 s watchdog
-   (`_bridgeWatchdogTick`, `:136`) call `connectWebSocket(port)` (`:5230`); both skip a port in
+   `extension/background/service-worker.js:14027`); `SET_AUTO_CONNECT` / `STOP_MCP` answer
+   `{ ok: true }` and change nothing. `startAutoConnect` (`:13942`) and the 30 s watchdog
+   (`_bridgeWatchdogTick`, `:140`) call `connectWebSocket(port)` (`:5237`); both skip a port in
    its `PORT_BUSY_OTHER_BROWSER` back-off. A refused connect (`ws.onerror` on a socket that never
-   opened) calls `_maybeEnsureBroker` (`:14027`): helper `ensure` from the first refusal, at most
-   every 30 s. On open, `_sendFirstKeepalive` (`:5484`) waits for the per-profile `instanceId`
-   storage read and the window count, then sends `KEEPALIVE` (`_keepaliveMsg`, `:5472`:
+   opened) calls `_maybeEnsureBroker` (`:13992`): helper `ensure` from the first refusal, at most
+   every 30 s. On open, `_sendFirstKeepalive` (`:5491`) waits for the per-profile `instanceId`
+   storage read and the window count, then sends `KEEPALIVE` (`_keepaliveMsg`, `:5479`:
    `instanceId`, `browser: { name, hasWindow }`, `features: ["domains"]`: what the bridge may
    rely on this extension to check, see [server-tiers](../objects/permissions/server-tiers.md)),
    then `BRIDGE_STATUS`, then starts the keepalive
-   timer: every 20 s, 10 s pong timeout (`:5444-5446`). Later: `BROWSER_WINDOWS` on a window
+   timer: every 20 s, 10 s pong timeout (`:5451-5453`). Later: `BROWSER_WINDOWS` on a window
    count change, `SESSION_RELEASED` from `AutoDOMTabGroup.onRelease`, `BROWSER_USE` on the
-   popup's `USE_THIS_BROWSER` (link-status block, `:155`).
+   popup's `USE_THIS_BROWSER` (link-status block, `:159`).
 4. Broker: `_handleKeepaliveOrPong` (`server/index.js:4541`) → on the first `KEEPALIVE`,
    `_linkExtensionSocket` (`:4422`): no refusal; id = `instanceId` or `"legacy"`; marks the socket,
    stores it in `extensionSockets` (a relink with the same id replaces and terminates the older
