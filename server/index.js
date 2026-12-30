@@ -9299,6 +9299,8 @@ function _withArgNotes(result, notes) {
 // Runs one MCP call. A dialog that its tool calls named is in the reply, or not named.
 async function _namingDialogs(signal, call) {
   const notes = dialogNotes.start();
+  // At once: the client's next call may be on its way.
+  const detachAbort = _onClientAbort(signal, () => notes.end());
   try {
     let result = await dialogNotes.run(notes, call);
     if (signal?.aborted) return result;
@@ -9312,6 +9314,7 @@ async function _namingDialogs(signal, call) {
     notes.told();
     return result;
   } finally {
+    detachAbort();
     notes.end();
   }
 }
@@ -10382,9 +10385,11 @@ const codeMode = createCodeMode({
       );
     if (!undo?.runId) return call();
     const store = { runId: undo.runId, seq: undo.seq };
+    const notes = dialogNotes.script(undo.runId);
+    dialogNotes.report(undo.runId);
     return codeUndoContext.run(store, async () => {
       try {
-        return await dialogNotes.run(dialogNotes.script(undo.runId), call);
+        return await dialogNotes.run(notes, call);
       } finally {
         if (store.undo) undo.report?.(store.undo);
       }

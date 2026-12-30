@@ -87,7 +87,7 @@ export function createDialogNotes({ collectMs = COLLECT_MS } = {}) {
       if (!scripts.has(runId)) scripts.set(runId, new Notes());
       return scripts.get(runId);
     },
-    /** The current call returns what the script has come to. */
+    /** The current call waits for that script, or returns what it has come to. */
     report(runId) {
       const notes = scripts.get(runId) ?? ended.get(runId);
       if (notes) context.getStore()?.reportsOn(notes);

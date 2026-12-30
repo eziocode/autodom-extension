@@ -116,6 +116,25 @@ test("server: a script or batch the client gives up on: what it was told is take
   assert.equal((await textOf("click", { selector: "#a" })).length, 1);
 });
 
+test("server: an answer sent right after a script was given up comes after the take-back", async (t) => {
+  const order = [];
+  const { rpc, ws, frames } = await bridge(t, { click: opens(SAVE), get_page_info: () => new Promise(() => {}), handle_dialog: { success: true, dialog: SAVE } });
+  ws.on("message", (data) => {
+    const msg = JSON.parse(String(data));
+    if (msg.type === "TOOL_CANCEL") order.push(`cancel ${frames.find((f) => f.id === msg.id)?.tool}`);
+    if (msg.type === "TOOL_CALL") order.push(msg.tool);
+  });
+  for (const [next, running] of [["await autodom.get_page_info({})", "get_page_info"], ["await sleep(5000)", "click"], ["await sleep(5000)", "click"]]) {
+    order.length = 0;
+    void rpc("tools/call", { name: "run_code", arguments: { code: `await autodom.click({ selector: "#a" }); ${next};` } }).catch(() => {});
+    while (!order.includes(running)) await later(5);
+    await later(50);
+    void rpc.cancelLast();
+    await rpc("tools/call", { name: "handle_dialog", arguments: { action: "accept" } });
+    assert.ok(order.indexOf("cancel click") > 0 && order.indexOf("cancel click") < order.indexOf("handle_dialog"), order.join());
+  }
+});
+
 test("server: a call still running when its script has ended names nothing any more", async (t) => {
   let answer;
   const { textOf, cancelled } = await bridge(t, { click: () => new Promise((r) => (answer = r)) });
