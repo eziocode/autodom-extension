@@ -780,8 +780,8 @@ In-browser chat panel providers (not used by IDE agents):
 
 Keys entered in the popup are held in `chrome.storage.session` (memory only).
 
-Keyboard shortcuts: Cmd/Ctrl+Shift+K toggles the chat sidebar,
-Cmd/Ctrl+Shift+L the inline overlay.
+Keyboard shortcuts: Cmd/Ctrl+Shift+K toggles the side panel with the chat,
+Cmd/Ctrl+Shift+L opens it with the cursor in the prompt. The chat is never part of a web page.
 
 ## Security model
 
@@ -792,6 +792,9 @@ Cmd/Ctrl+Shift+L the inline overlay.
   file, compared in constant time.
 - Frame size is limited during receipt; messages are type- and id-checked
   before routing.
+- The chat lives in the side panel, never in a web page. No website can frame AutoDOM's pages, and a
+  script in a page can send the extension only a few harmless messages.
+- What password fields hold is hidden in every tool result.
 - Page content sent to direct AI providers is wrapped as untrusted data.
 - Tools that run arbitrary code are in the destructive tier.
 - Recall entries hold page content and live only in bridge memory. Nothing is
@@ -825,7 +828,7 @@ extension/
   background/    service worker, tool handlers, workflow engine, action gate,
                  tab isolation, tool lanes, debug capture, HAR recorder, scheduler,
                  pointer gestures (pointer-input.js), step snapshots (step-trail.js)
-  content/       chat panel, session border overlay
+  content/       session border and run indicator on pages; the chat panel the side panel loads
   popup/         connection and settings UI
   sidepanel/     side panel
   common/        shared helpers

@@ -20,6 +20,8 @@
 
   function make({ storage, send, changed = () => {}, now = Date.now, extensionId, panelUrl }) {
     const items = new Map(); // "client|id" -> request
+    const local = new Map(); // the same key -> who asked, for questions of this worker's own
+    let seq = 0;
     const keyOf = (r) => `${r.clientId}|${r.confirmId}`;
     // The worker sleeps between messages: what is waiting lives in session storage.
     const ready = Promise.resolve(storage?.get(KEY))
@@ -52,6 +54,19 @@
         items.set(keyOf(request), rest);
         await save(known ? null : rest);
       },
+      /** A question of the extension itself: onAnswer(true|false) instead of a frame. */
+      async ask(request, ms, onAnswer) {
+        const mine = { ...request, clientId: "chat", confirmId: now() * 100 + (seq++ % 100), expiresAt: now() + ms };
+        const timer = setTimeout(() => {
+          local.delete(keyOf(mine));
+          void this.remove(mine);
+        }, ms);
+        local.set(keyOf(mine), (approved) => {
+          clearTimeout(timer);
+          onAnswer(approved);
+        });
+        await this.add(mine);
+      },
       async remove(request) {
         await ready;
         if (items.delete(keyOf(request || {}))) await save();
@@ -78,6 +93,15 @@
         prune();
         const request = items.get(keyOf(message || {}));
         if (!request) return { ok: false, error: "This request is over: it expired or was cancelled." };
+        const onAnswer = local.get(keyOf(request));
+        if (onAnswer || request.clientId === "chat") {
+          local.delete(keyOf(request));
+          items.delete(keyOf(request));
+          await save();
+          if (!onAnswer) return { ok: false, error: "This request is over: the run that asked has ended." };
+          onAnswer(message.approved === true);
+          return { ok: true };
+        }
         const sent = send({
           type: "APPROVAL_DECISION",
           clientId: request.clientId,

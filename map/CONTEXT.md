@@ -30,7 +30,7 @@ One job: say how to read the map, which names collide, and what in the tree is n
 | Code Mode | `run_code`, `server/codemode/`; saved scripts are `script_*` |
 | Shortcut | `SHORTCUT_KEY` (`extension/background/scheduler.js:26`); a schedule "prompt run" |
 | Hand back / takeover | `_takeoverTabs`, `takeover_set` |
-| Chat side panel vs inline AI overlay | the same `extension/content/chat-panel.js` in two hosts |
+| Chat side panel, "chat sidebar" | `extension/content/chat-panel.js`, loaded by `sidepanel/index.html` only |
 | bridge / primary / proxy / broker | roles of one `server/index.js` process |
 | lanes | extension per-tab mutex (`AutoDOMToolLanes`) vs server per-client fairness (`_scheduleOnLane`) |
 | native host | `com.autodom.bridge` repair helper (`server/native-host.js`), not the MCP server |

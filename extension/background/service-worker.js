@@ -48,6 +48,14 @@ try {
   if (typeof importScripts === "function" && !globalThis.AutoDOMActionGate) {
     importScripts("action-gate.js");
   }
+  // Keeps what password fields hold out of tool results.
+  if (typeof importScripts === "function" && !globalThis.AutoDOMSecretFields) {
+    importScripts("secret-fields.js");
+  }
+  // Which part of the extension may send which message.
+  if (typeof importScripts === "function" && !globalThis.AutoDOMSenders) {
+    importScripts("senders.js");
+  }
   // Actions an MCP client may run only after the user approved them in the side panel.
   if (typeof importScripts === "function" && !globalThis.AutoDOMApprovals) {
     importScripts("approvals.js");
@@ -1472,8 +1480,7 @@ const _agentRunLocks = new Set();
 // Only one run can be active at a time (the lock above enforces this).
 let _activeAgentRun = null; // { runId, aborter: AbortController, aborted: boolean, panelTabId }
 let _agentRunIdCounter = 0;
-const _chatPanelReadyTabs = new Set();
-const _chatPanelInjectingTabs = new Map();
+const _indicatorTabs = new Set(); // tabs that were told about the active run
 
 function _getActiveRunStatePayload() {
   if (!_activeAgentRun) return { active: false };
@@ -1519,56 +1526,36 @@ function _stopActiveAgentRun(reason) {
   return true;
 }
 
-// Notify the currently-focused tab in every window that the run state
-// changed, so its chat panel can re-mount or tear down the overlay.
-// We target the active tab per window (cheap, predictable) instead of
-// every tab; the user's overlay only needs to be visible where they
-// are looking. Other tabs catch up via tabs.onActivated when they're
-// switched to.
+// Tell the side panels and the page the user looks at in every window that a run
+// started or ended. A page gets the small indicator (content/run-indicator.js),
+// never the chat. Other tabs catch up via tabs.onActivated.
 function _broadcastAgentRunState() {
+  _sendToPanel("sidepanel", _getAgentRunStateMessage()).catch(() => {});
+  if (!_activeAgentRun) {
+    for (const tabId of _indicatorTabs) chrome.tabs.sendMessage(tabId, _getAgentRunStateMessage()).catch(() => {});
+    _indicatorTabs.clear();
+    return;
+  }
+  Promise.resolve(chrome.tabs.query({ active: true }))
+    .then((tabs) => Promise.all((tabs || []).map(_showRunIndicator)))
+    .catch(() => {});
+}
+
+// While a chat run is active: the indicator in this tab, with Stop.
+async function _showRunIndicator(tab) {
+  if (!_activeAgentRun || tab?.id == null || !isInjectableTab(tab)) return;
   try {
-    const stateMessage = _getAgentRunStateMessage();
-    // Side panels are extension pages; tabs.sendMessage does not reach them.
-    _sendToPanel("sidepanel", stateMessage).catch(() => {});
-    chrome.tabs.query({ active: true }, (tabs) => {
-      try { void chrome.runtime.lastError; } catch (_) {}
-      if (!tabs) return;
-      for (const t of tabs) {
-        if (!t || t.id == null) continue;
-        try {
-          chrome.tabs.sendMessage(t.id, stateMessage).catch(() => {});
-        } catch (_) {}
-      }
-    });
-  } catch (_) {}
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content/run-indicator.js"] });
+    _indicatorTabs.add(tab.id);
+    // Read now: the run may have ended meanwhile.
+    await chrome.tabs.sendMessage(tab.id, _getAgentRunStateMessage());
+  } catch (_) {} // a restricted page, or the tab is gone
 }
 
 // Chat-toolbar toggle state ({ wfRecording?, tabRecording?, activeRunId? })
-// for every chat panel: the side panel (an extension page) gets it via
-// runtime.sendMessage, in-page panels via tabs.sendMessage to each tab
-// whose panel announced itself plus the active tab of every window.
+// for every side panel.
 function _broadcastToolbarState(patch) {
-  const message = { type: "AUTODOM_TOOLBAR_STATE", ...(patch || {}) };
-  try {
-    const p = chrome.runtime.sendMessage(message);
-    if (p && typeof p.catch === "function") p.catch(() => {});
-  } catch (_) {}
-  try {
-    const targets = new Set(_chatPanelReadyTabs);
-    const send = () => {
-      for (const id of targets) {
-        try {
-          const p = chrome.tabs.sendMessage(id, message);
-          if (p && typeof p.catch === "function") p.catch(() => {});
-        } catch (_) {}
-      }
-    };
-    Promise.resolve(chrome.tabs.query({ active: true }))
-      .then((tabs) => {
-        for (const t of tabs || []) if (t && t.id != null) targets.add(t.id);
-      }, () => {})
-      .then(send);
-  } catch (_) {}
+  _sendToPanel("sidepanel", { type: "AUTODOM_TOOLBAR_STATE", ...(patch || {}) }).catch(() => {});
 }
 
 // ─── Call context ────────────────────────────────────────────
@@ -1749,9 +1736,7 @@ async function executeAgentTool(toolName, params, ctx) {
       } else {
         const surface = ctx?.run?.surface;
         const decision = await Gate.requestDecision({
-          // A side-panel run has no panel in the page: prompt in the panel.
-          ...(typeof surface === "string" ? { notify: (request) => _sendToPanel(surface, request) } : {}),
-          tabId: _gateTab?.id,
+          notify: (request) => _askChatUser(surface ?? "sidepanel", request),
           origin: gateOrigin,
           pageUrl: _gateTab?.url || "",
           toolName,
@@ -1808,31 +1793,37 @@ async function executeAgentTool(toolName, params, ctx) {
   }
 }
 
-// Where a chat panel lives. An in-page panel is reached through its tab
-// (a number). The side panel is an extension page with no tab, reached
-// through runtime messaging: "sidepanel:<windowId>", so that side panels
-// in other windows can ignore the message.
-function _panelSurface(sender, message) {
-  if (sender?.tab?.id != null) return sender.tab.id;
+// The side panel a message came from: "sidepanel:<windowId>", so that side panels in
+// other windows can ignore the answer. It is an extension page with no tab.
+function _panelSurface(message) {
   return message?.panelWindowId != null ? `sidepanel:${message.panelWindowId}` : "sidepanel";
 }
 
-// Deliver a message to the chat panel on `surface`. Rejects when there is
-// no panel to reach, so callers can fall back.
+// Deliver a message to the side panel on `surface`. Rejects when it cannot.
 function _sendToPanel(surface, message) {
+  if (typeof surface !== "string") return Promise.reject(new Error("No chat panel to reach"));
+  const windowId = Number(surface.split(":")[1]);
   try {
-    if (typeof surface === "number") return Promise.resolve(chrome.tabs.sendMessage(surface, message));
-    if (typeof surface === "string") {
-      const windowId = Number(surface.split(":")[1]);
-      return Promise.resolve(
-        chrome.runtime.sendMessage(Number.isFinite(windowId) ? { ...message, panelWindowId: windowId } : message),
-      );
-    }
+    return Promise.resolve(
+      chrome.runtime.sendMessage(Number.isFinite(windowId) ? { ...message, panelWindowId: windowId } : message),
+    );
   } catch (err) {
     return Promise.reject(err);
   }
-  return Promise.reject(new Error("No chat panel to reach"));
 }
+
+// Ask the user about an action of the chat agent: a card in the side panel or, with
+// none open (a scheduled prompt), like an approval for an MCP client (approvals.js).
+async function _askChatUser(surface, request) {
+  if (sidePanelPorts.size) return _sendToPanel(surface, request);
+  if (!_approvals) throw new Error("No chat panel to reach");
+  await _approvals.ask(
+    { tool: request.toolName, domain: _hostOf(request.origin), client: "AutoDOM's chat", params: request.params, tier: request.category },
+    CHAT_APPROVAL_MS,
+    (allowed) => globalThis.AutoDOMActionGate.deliverDecision(request.requestId, { allowed, ...(allowed ? {} : { reason: "Rejected by the user" }) }),
+  );
+}
+const CHAT_APPROVAL_MS = 120000; // as long as an ActionGate prompt waits
 
 // Stream a "tool was called" event to the chat panel so it can render an
 // inline chip in the in-flight assistant message.
@@ -2632,9 +2623,9 @@ async function runAgentLoop({
   // Pin the tab where the chat originated so user focus changes don't hijack the run
   const startTab = await _resolveAgentTab(initialTabId);
   const panelTabId = startTab?.id ?? null;
-  // The panel that asked: its own tab, or the side panel. Events and
-  // approval prompts go there, wherever the run's tab is.
-  const surface = panelSurface ?? panelTabId;
+  // The side panel that asked. Events and approval prompts go there, wherever the
+  // run's tab is.
+  const surface = panelSurface ?? "sidepanel";
   // The run's own call context: every tool it executes targets this tab
   // (re-pinned by switch_tab / open_new_tab), whatever the bridge or the
   // user does meanwhile.
@@ -3966,10 +3957,6 @@ function recordAction(
 // ─── Tab Activity Listeners (for session recording) ─────────
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.status === "loading") {
-    _chatPanelReadyTabs.delete(tabId);
-    _chatPanelInjectingTabs.delete(tabId);
-  }
   if (changeInfo.status === "complete" && tab.url) {
     recordAction(
       "navigation",
@@ -3997,18 +3984,8 @@ chrome.tabs.onActivated.addListener(async (activeInfo) => {
       activeInfo.tabId,
       tab.url,
     );
-    // If an agent run is active, make sure the chat panel content
-    // script is mounted on the tab the user just switched to so the
-    // automation overlay + floating Stop appear there too. The panel's
-    // own init restores busy state from the current run-state payload.
-    if (_activeAgentRun && isInjectableTab(tab)) {
-      try {
-        await ensureChatPanelInjected(activeInfo.tabId);
-        chrome.tabs
-          .sendMessage(activeInfo.tabId, _getAgentRunStateMessage())
-          .catch(() => {});
-      } catch (_) {}
-    }
+    // A chat run is active: the indicator follows the user to this tab.
+    await _showRunIndicator(tab);
   } catch {}
 });
 
@@ -4024,7 +4001,7 @@ chrome.tabs.onCreated.addListener((tab) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   globalThis.AutoDOMPlayback?.clearTab(tabId).catch(_logPlaybackCleanupError);
   recordAction("tab_closed", `Tab closed`, {}, tabId);
-  _chatPanelReadyTabs.delete(tabId);
+  _indicatorTabs.delete(tabId);
   // Recording tab closed → keep the steps as an unsaved draft; runs on the
   // tab stop with "tab closed" (also when paused by a take-over).
   try { workflowEngine?.onTabRemoved?.(tabId)?.catch?.(() => {}); } catch (_) {}
@@ -4033,7 +4010,6 @@ chrome.tabs.onRemoved.addListener((tabId) => {
       chrome.storage.session?.set({ [TAKEOVER_KEY]: [..._takeoverTabs] })?.catch?.(() => {});
     }
   } catch (_) {}
-  _chatPanelInjectingTabs.delete(tabId);
   _pageCtxCache.delete(tabId);
   // Don't kill the agent run when its panel tab is closed — the user
   // may want automation to keep running on whichever tab they switch
@@ -5328,11 +5304,7 @@ function connectWebSocket(port) {
           }
         }
       }).catch(() => {});
-      // Show session border and chat panel on all tabs
-      broadcastToAllTabs([
-        { type: "SHOW_SESSION_BORDER" },
-        { type: "SHOW_CHAT_PANEL" },
-      ]);
+      broadcastToAllTabs([{ type: "SHOW_SESSION_BORDER" }]);
     };
 
     ws.onmessage = async (event) => {
@@ -5622,7 +5594,23 @@ async function _onWsConn_APPROVAL_REQUEST(message) {
 
 // ─── Message Handler from Popup ──────────────────────────────
 
+// The kind of sender when it may send this message ("panel", "offscreen" or "page"),
+// else null. Both listeners ask first; only the first one answers a refusal.
+function _admitMessage(message, sender) {
+  const Senders = globalThis.AutoDOMSenders;
+  const kind = Senders?.senderKind(sender, { extensionId: chrome.runtime.id, root: chrome.runtime.getURL("") });
+  return Senders?.mayHandle(message?.type, kind) ? kind : null;
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  // Not for us: the offscreen document's own messages, or a type nobody listed.
+  if (!globalThis.AutoDOMSenders?.isKnown(message?.type)) return false;
+  const from = _admitMessage(message, sender);
+  if (!from) {
+    _debugWarn("[AutoDOM] Refused message:", message.type, "from", sender?.tab ? `tab ${sender.tab.id}` : sender?.url || "unknown");
+    sendResponse({ ok: false, error: `${message.type} is not accepted from here. Use AutoDOM's side panel.` });
+    return false;
+  }
   if (message.type === "SW_KEEPALIVE") {
     sendResponse({ ok: true });
     return false;
@@ -5645,10 +5633,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     try { workflowEngine?.onRuntimeMessage(message, sender); } catch (_) {}
     return false;
   }
-
-  // Recorder messages (tagged with __autodom_recorder) are handled by the
-  // offscreen document — let them pass through to that listener.
-  if (message && message.__autodom_recorder) return false;
 
   // Trigger a chrome.downloads save of the last recorded blob (objectUrl
   // generated inside the offscreen document and returned via tab_recording_stop).
@@ -5680,6 +5664,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     );
   }
   if (message.type === "STOP_AGENT_RUN") {
+    // A page may stop the run its indicator shows, no other.
+    if (from === "page" && (!_activeAgentRun || message.runId !== _activeAgentRun.runId)) {
+      sendResponse({ ok: false });
+      return false;
+    }
     let stopped = _stopActiveAgentRun(message.reason || "stopped_by_user");
     if (!stopped && typeof message.runId === "string" && message.runId.startsWith("bridge_")) {
       const id = Number.parseInt(message.runId.slice("bridge_".length), 10);
@@ -5706,27 +5695,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
-  // Fresh content-script load (post-refresh, new tab, or first inject).
-  // We NEVER abort an active run here — the user wants the overlay to
-  // persist across refresh / new tab / tab close. Just rebind
-  // panelTabId so future tool stream events reach the freshly mounted
-  // panel, then return the current run state so the panel can restore
-  // its UI without an extra round-trip.
+  // A side panel opened: the current run state, so that it can show a run that is
+  // still going. Opening one never stops a run.
   if (message.type === "PANEL_LOADED_RESET_RUN") {
-    const tid = sender?.tab?.id ?? null;
-    let wasActive = false;
-    let kept = false;
-    try {
-      if (tid != null) {
-        _chatPanelReadyTabs.add(tid);
-      }
-      if (_activeAgentRun) {
-        wasActive = true;
-        kept = true;
-        if (tid != null) _activeAgentRun.panelTabId = tid;
-      }
-    } catch (_) {}
-    sendResponse({ ok: true, wasActive, kept, ..._getActiveRunStatePayload() });
+    sendResponse({ ok: true, wasActive: !!_activeAgentRun, kept: !!_activeAgentRun, ..._getActiveRunStatePayload() });
     return false;
   }
 
@@ -6250,7 +6222,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         });
         const result = await _withCallContext(confirmCtx, () =>
           _runInToolLanes(pending.tool, pending.params, confirmCtx, () =>
-            handler(pending.params, confirmCtx),
+            _runToolHandler(pending.tool, handler, pending.params, confirmCtx),
           ),
         );
         sendResponse({ confirmed: true, tool: pending.tool, result });
@@ -6359,10 +6331,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     (async () => {
       try {
         _debugLog("[AutoDOM SW] Executing tool:", tool);
-        const panelCtx = await _panelCallContext(sender);
+        const panelCtx = await _panelCallContext();
         const result = await _withCallContext(panelCtx, () =>
           _runInToolLanes(tool, params || {}, panelCtx, () =>
-            handler(params || {}, panelCtx),
+            _runToolHandler(tool, handler, params, panelCtx),
           ),
         ).catch((err) => {
           const laneResult = _laneErrorResult(err);
@@ -6490,7 +6462,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       _debugLog("[AutoDOM SW] Using DIRECT provider path for:", providerType);
 
       // Per-tab run lock — block overlapping agent runs on the same panel
-      const lockKey = _panelSurface(sender, message);
+      const lockKey = _panelSurface(message);
       if (_agentRunLocks.has(lockKey)) {
         sendResponse({
           type: "AI_CHAT_RESPONSE",
@@ -6537,7 +6509,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             text,
             context: context || {},
             conversationHistory: conversationHistory || [],
-            initialTabId: sender?.tab?.id,
             panelSurface: lockKey,
             modelOverride: effectiveModel,
             attachments: Array.isArray(attachments) ? attachments : [],
@@ -6610,7 +6581,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     const aiRequestId = ++aiCallIdCounter;
     const bridgeRunId = `bridge_${aiRequestId}`;
-    const panelTabId = _panelSurface(sender, message);
+    const panelTabId = _panelSurface(message);
 
     // Sanitize the outbound history: bound size, truncate older user
     // turns, and STRIP attachment binaries from prior turns so we don't
@@ -6706,60 +6677,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true; // Keep message channel open for async response
   }
 
-  // ─── Toggle Chat Panel ────────────────────────────────────
-  // Allow the popup or keyboard command to toggle the chat panel.
-  // If MCP is connected, send the toggle to the content script.
-  // If the content script is not injected yet, inject it first.
+  // ─── Toggle the chat ─────────────────────────────────────
   if (message.type === "TOGGLE_CHAT_PANEL") {
-    _debugLog(
-      "[AutoDOM SW] TOGGLE_CHAT_PANEL received, isConnected:",
-      isConnected,
-    );
     (async () => {
-      try {
-        const tabs = await chrome.tabs.query({
-          active: true,
-          currentWindow: true,
-        });
-        const tab = tabs[0];
-        _debugLog(
-          "[AutoDOM SW] Active tab:",
-          tab ? tab.id + " - " + (tab.url || "").substring(0, 60) : "none",
-        );
-        if (tab) {
-          // Prefer native side panel whenever available; only fall back to
-          // the injected in-page panel on non-sidepanel environments.
-          try {
-            if (await _toggleNativeSidePanelForWindow(tab.windowId)) {
-              sendResponse({ success: true, mcpActive: isConnected });
-              return;
-            }
-          } catch (e) {
-            _debugWarn?.("[AutoDOM] sidePanel.open failed, falling back:", e);
-          }
-        }
-        if (tab && isInjectableTab(tab)) {
-          if (await ensureChatPanelInjected(tab.id)) {
-            await chrome.tabs.sendMessage(tab.id, {
-              type: "TOGGLE_CHAT_PANEL",
-              mcpActive: isConnected,
-            });
-          }
-          // Also send MCP status so the chat panel knows the current state
-          if (isConnected) {
-            chrome.tabs
-              .sendMessage(tab.id, {
-                type: "MCP_STATUS_CHANGED",
-                mcpActive: true,
-              })
-              .catch(() => {});
-          }
-        }
-        sendResponse({ success: true, mcpActive: isConnected });
-      } catch (err) {
-        sendResponse({ error: err.message });
-      }
-    })();
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const shown = !!tab && (await _toggleNativeSidePanelForWindow(tab.windowId));
+      sendResponse(shown ? { success: true, mcpActive: isConnected } : { error: "This browser cannot open AutoDOM's side panel." });
+    })().catch((err) => sendResponse({ error: err.message }));
     return true;
   }
 
@@ -6936,7 +6860,6 @@ function resolvePendingAiRequests(error) {
   }
 }
 
-let _lastBroadcastMcpActive = null;
 
 function broadcastStatus(connected, log, logLevel) {
   chrome.runtime
@@ -6956,42 +6879,11 @@ function broadcastStatus(connected, log, logLevel) {
       extensionVersion: _extensionVersion(),
     })
     .catch(() => {}); // popup may not be open
-
-  // Also broadcast MCP status to all content scripts so chat panel
-  // can show/hide itself based on MCP connection state.
-  // Dedup: reconnect loops can emit repeated identical status updates.
-  if (_lastBroadcastMcpActive !== connected) {
-    _lastBroadcastMcpActive = connected;
-    broadcastMcpStatusToTabs(connected);
-  }
 }
 
-async function broadcastMcpStatusToTabs(connected) {
-  try {
-    const tabs = await chrome.tabs.query({});
-    for (const tab of tabs) {
-      if (isInjectableTab(tab)) {
-        chrome.tabs
-          .sendMessage(tab.id, {
-            type: "MCP_STATUS_CHANGED",
-            mcpActive: connected,
-          })
-          .catch(() => {});
-      }
-    }
-  } catch {}
-}
-
-// Send an explicit "MCP has fully stopped" message to all tabs.
-// Unlike MCP_STATUS_CHANGED (which only demotes connection status),
-// this forces chat-panel to call setMcpActive(false) and session-border
-// to hide, even on non-active/background tabs.
+// MCP has stopped for good: the session border goes on every tab.
 async function broadcastMcpStopToAllTabs() {
-  await broadcastToAllTabs([
-    { type: "HIDE_SESSION_BORDER" },
-    { type: "HIDE_CHAT_PANEL" },
-    { type: "MCP_STATUS_CHANGED", mcpActive: false, mcpStopped: true },
-  ]);
+  await broadcastToAllTabs([{ type: "HIDE_SESSION_BORDER" }]);
 }
 
 // ─── Tool Call Router ────────────────────────────────────────
@@ -7874,7 +7766,32 @@ function _isObservedCall(tool, params) {
   return true;
 }
 
-function _runToolHandler(tool, handler, params, ctx) {
+// Runs a tool for any caller. What the page's password fields hold is taken out of the
+// result (secret-fields.js).
+async function _runToolHandler(tool, handler, params, ctx) {
+  return _withoutSecrets(await _runToolHandlerRaw(tool, handler, params, ctx), ctx);
+}
+
+const SECRET_LOOK_MS = 1000;
+async function _withoutSecrets(result, ctx) {
+  const Secrets = globalThis.AutoDOMSecretFields;
+  if (!Secrets?.mayHoldValue(result)) return result;
+  // Without a tab of its own the call worked on the active one.
+  const tabId = ctx?.tabId ?? (await getActiveTab(ctx).catch(() => null))?.id;
+  if (tabId == null) return result;
+  // With a dialog open the page answers nothing.
+  if (_pendingDialogs.has(tabId)) return Secrets.hideUnchecked(result);
+  const look = chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: Secrets.collectSecrets });
+  let timer;
+  const late = new Promise((resolve) => (timer = setTimeout(resolve, SECRET_LOOK_MS, "late")));
+  const frames = await Promise.race([look.catch(() => null), late]);
+  clearTimeout(timer);
+  if (frames === "late") return Secrets.hideUnchecked(result);
+  // null: a page scripts may not enter, so no tool read a field there either.
+  return Secrets.hideValues(result, (frames || []).flatMap((f) => f?.result || []));
+}
+
+function _runToolHandlerRaw(tool, handler, params, ctx) {
   const dialog = ctx?.tabId != null ? _pendingDialogs.get(ctx.tabId) : null;
   if (dialog && !_DIALOG_SAFE_TOOLS.has(tool) && !_LANE_FREE_TOOLS.has(tool)) {
     return { error: "DIALOG_OPEN", dialog, hint: _DIALOG_HINT };
@@ -9745,25 +9662,15 @@ async function toolScreenshot(params, ctx) {
 
 async function _takeScreenshot(tab, params, ctx) {
 
-  // Temporarily hide AutoDOM's own injected UI (chat panel, overlays,
-  // stop button, run indicator) so the screenshot reflects what the
-  // user is automating — not our own widgets. We also need to drop the
-  // page-push class on <html> so the host page reflows to the full
-  // viewport width; otherwise hiding the panel leaves a blank band on
-  // the right where the panel's margin was reserving space.
+  // Temporarily hide what AutoDOM draws on the page, so the screenshot shows
+  // what the user is automating.
   const HIDE_IDS = [
-    "__autodom_chat_panel",
-    "__autodom_inline_overlay",
-    "__autodom_automation_overlay",
-    "__autodom_automation_stop",
     "__autodom_run_indicator",
     "__bmcp_session_border",
     "__bmcp_session_border_badge",
     "__autodom_action_cursor",
   ];
   const HIDE_MARK = "data-autodom-screenshot-hidden";
-  const PUSH_CLASS = "__autodom_panel_open";
-  const PUSH_MARK = "data-autodom-screenshot-unpushed";
 
   // Returns { changed, viewport }: how many things it hid/restored (0 when
   // none of our UI is on the page, or scripting is not allowed there — then
@@ -9777,8 +9684,8 @@ async function _takeScreenshot(tab, params, ctx) {
       const res = await chrome.scripting.executeScript({
         target: { tabId: tab.id, allFrames: false },
         world: "MAIN",
-        args: [HIDE_IDS, HIDE_MARK, PUSH_CLASS, PUSH_MARK, hidden, spec],
-        func: async (ids, mark, pushClass, pushMark, on, spec) => {
+        args: [HIDE_IDS, HIDE_MARK, hidden, spec],
+        func: async (ids, mark, on, spec) => {
           // Two animation frames (60 ms fallback for throttled background
           // tabs): captures snapshot the current paint.
           const painted = () =>
@@ -9829,47 +9736,6 @@ async function _takeScreenshot(tab, params, ctx) {
               if (prev.d) el.style.setProperty("display", prev.d, prev.dp);
               if (prev.v) el.style.setProperty("visibility", prev.v, prev.vp);
               el.removeAttribute(mark);
-            }
-          }
-          // Drop / restore the html.__autodom_panel_open class so the
-          // host page reflows to the full viewport width during the
-          // capture and snaps back afterwards. Marker attribute remembers
-          // whether the class was originally present so we don't add it
-          // back on pages where the panel was closed.
-          const html = document.documentElement;
-          if (html) {
-            if (on) {
-              if (html.classList.contains(pushClass)) {
-                html.setAttribute(pushMark, "1");
-                html.classList.remove(pushClass);
-                changed += 1;
-              }
-              // Also clear the panel-width CSS variable so any host-page
-              // CSS that depends on it reflows for the capture.
-              const root = document.documentElement;
-              if (root && root.style.getPropertyValue("--autodom-panel-w")) {
-                root.setAttribute(
-                  "data-autodom-prev-pw",
-                  root.style.getPropertyValue("--autodom-panel-w"),
-                );
-                root.style.removeProperty("--autodom-panel-w");
-                changed += 1;
-              }
-            } else {
-              if (html.hasAttribute(pushMark)) {
-                html.classList.add(pushClass);
-                html.removeAttribute(pushMark);
-                changed += 1;
-              }
-              const root = document.documentElement;
-              if (root && root.hasAttribute("data-autodom-prev-pw")) {
-                root.style.setProperty(
-                  "--autodom-panel-w",
-                  root.getAttribute("data-autodom-prev-pw"),
-                );
-                root.removeAttribute("data-autodom-prev-pw");
-                changed += 1;
-              }
             }
           }
           if (on && changed > 0) await painted();
@@ -13599,25 +13465,11 @@ async function injectInteractionTracker(tabId) {
 // (USER_ACTION listener merged into the main onMessage handler above)
 
 // ─── Record tool calls into session ──────────────────────────
-// Call context for a tool call typed into the in-page chat panel (or sent
-// by the popup): it targets the tab the panel lives in, else the active tab.
-async function _panelCallContext(sender) {
-  const senderTab = sender?.tab || null;
-  let tabId = senderTab?.id ?? null;
-  let windowId = senderTab?.windowId ?? null;
-  if (tabId == null) {
-    // Popup / extension page: the sticky tab if one is set, else the
-    // user's active tab.
-    const tab = await getActiveTab(_makeCallContext({ origin: "panel" })).catch(() => null);
-    tabId = tab?.id ?? null;
-    windowId = tab?.windowId ?? null;
-  }
-  return _makeCallContext({
-    origin: "panel",
-    clientId: `panel:${senderTab?.id ?? "popup"}`,
-    tabId,
-    windowId,
-  });
+// Call context for a tool call typed into the side panel: the sticky tab if one is
+// set, else the tab the user looks at.
+async function _panelCallContext() {
+  const tab = await getActiveTab(_makeCallContext({ origin: "panel" })).catch(() => null);
+  return _makeCallContext({ origin: "panel", clientId: "panel:popup", tabId: tab?.id ?? null, windowId: tab?.windowId ?? null });
 }
 
 // Wrap handleToolCall to also record agent actions
@@ -13881,10 +13733,8 @@ function isInjectableTab(tab) {
 async function broadcastToAllTabs(messages) {
   try {
     const tabs = await chrome.tabs.query({});
-    const needsPanel = messages.some(_messageNeedsChatPanel);
     for (const tab of tabs) {
       if (isInjectableTab(tab)) {
-        if (needsPanel) await ensureChatPanelInjected(tab.id);
         for (const msg of messages) {
           chrome.tabs.sendMessage(tab.id, msg).catch(() => {});
         }
@@ -13893,80 +13743,12 @@ async function broadcastToAllTabs(messages) {
   } catch {}
 }
 
-// Messages that target the chat-panel content script. When any of these
-// are sent we make sure chat-panel.js is loaded into the target tab —
-// it's lazy-loaded (not in `content_scripts`) to avoid paying the 2.8k
-// LOC parse cost on every page load.
-const _CHAT_PANEL_MESSAGE_TYPES = new Set([
-  "SHOW_CHAT_PANEL",
-  "TOGGLE_CHAT_PANEL",
-  "TOGGLE_INLINE_AI",
-]);
-function _messageNeedsChatPanel(msg) {
-  return msg && _CHAT_PANEL_MESSAGE_TYPES.has(msg.type);
-}
-
-async function ensureChatPanelInjected(tabId) {
-  if (_chatPanelReadyTabs.has(tabId)) return true;
-  if (_chatPanelInjectingTabs.has(tabId)) {
-    return _chatPanelInjectingTabs.get(tabId);
-  }
-  const injectionPromise = Promise.resolve().then(async () => {
-    try {
-      // Pin both operations to one document. Navigation between inserting
-      // CSS and mounting the panel must not leave the new document unstyled.
-      const [doc] = await chrome.scripting.executeScript({
-        target: { tabId },
-        func: () => window.__autodomChatPanelLoaded?.isConnected === true,
-      });
-      if (doc?.result) {
-        if (_chatPanelInjectingTabs.get(tabId) === injectionPromise) _chatPanelReadyTabs.add(tabId);
-        return true;
-      }
-      const target = doc?.documentId ? { tabId, documentIds: [doc.documentId] } : { tabId };
-      // Browser-owned injection also works on pages that block extension
-      // stylesheet URLs or inline styles with their Content Security Policy.
-      await chrome.scripting.insertCSS({
-        target,
-        files: ["content/chat-panel.css"],
-      });
-      await chrome.scripting.executeScript({
-        target,
-        files: ["common/webext-api.js", "content/chat-panel.js"],
-      });
-      return true;
-    } catch (_) {
-      // Restricted page (chrome://, file://, etc.) or tab gone — silent skip.
-      return false;
-    } finally {
-      if (_chatPanelInjectingTabs.get(tabId) === injectionPromise) _chatPanelInjectingTabs.delete(tabId);
-    }
-  });
-  _chatPanelInjectingTabs.set(tabId, injectionPromise);
-  return injectionPromise;
-}
-
-// Show border / chat state on refreshed tabs when MCP is connected, and
-// always remount the chat panel when an agent run is active so the
-// automation overlay + stop affordances survive reloads.
+// A page finished loading: the session border when MCP is connected, and the
+// indicator while a chat run is active.
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   if (changeInfo.status !== "complete" || !isInjectableTab(tab)) return;
-  if (!isConnected && !_activeAgentRun) return;
-  if (isConnected) {
-    chrome.tabs
-      .sendMessage(tabId, { type: "SHOW_SESSION_BORDER" })
-      .catch(() => {});
-  }
-  const injected = await ensureChatPanelInjected(tabId);
-  if (!injected) return;
-  if (isConnected) {
-    chrome.tabs.sendMessage(tabId, { type: "SHOW_CHAT_PANEL" }).catch(() => {});
-  }
-  if (_activeAgentRun) {
-    chrome.tabs
-      .sendMessage(tabId, _getAgentRunStateMessage())
-      .catch(() => {});
-  }
+  if (isConnected) chrome.tabs.sendMessage(tabId, { type: "SHOW_SESSION_BORDER" }).catch(() => {});
+  await _showRunIndicator(tab);
 });
 
 // ─── Side Panel Liveness Registry ────────────────────────────
@@ -13976,6 +13758,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 // the panel is open; on a second shortcut press we ask the panel to
 // `window.close()` itself over that port.
 const sidePanelPorts = new Map(); // windowId -> Port
+const _focusPrompt = new Set(); // windows whose panel should focus the prompt once it is there
 
 function _canUseNativeSidePanel() {
   try {
@@ -14001,6 +13784,18 @@ async function _toggleNativeSidePanelForWindow(windowId) {
   return true;
 }
 
+// Open the panel with the cursor in the prompt; one that is open only gets the cursor.
+async function _openSidePanelPrompt(windowId) {
+  const open = sidePanelPorts.get(windowId);
+  if (open) {
+    open.postMessage({ type: "AUTODOM_SIDEPANEL_FOCUS" });
+    return;
+  }
+  if (!_canUseNativeSidePanel()) return;
+  _focusPrompt.add(windowId);
+  await chrome.sidePanel.open({ windowId });
+}
+
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== "autodom-sidepanel") return;
   // The side panel page has no associated tab in port.sender, so the
@@ -14013,6 +13808,7 @@ chrome.runtime.onConnect.addListener((port) => {
       sidePanelPorts.delete(key);
       key = msg.windowId;
       sidePanelPorts.set(key, port);
+      if (_focusPrompt.delete(key)) port.postMessage({ type: "AUTODOM_SIDEPANEL_FOCUS" });
     }
   });
   port.onDisconnect.addListener(() => {
@@ -14029,38 +13825,9 @@ chrome.commands.onCommand.addListener(async (command) => {
     const tab = tabs[0];
     if (!tab) return;
 
-    if (command === "toggle-chat-panel") {
-      // Open Chrome's native side panel — this is the primary chat
-      // surface (Claude-extension style). Falls back to the in-page
-      // injected panel only when sidePanel API is unavailable (older
-      // Chrome, Firefox via manifest.firefox.json, restricted pages
-      // where the side panel can't be opened).
-      try {
-        if (await _toggleNativeSidePanelForWindow(tab.windowId)) return;
-      } catch (e) {
-        _debugWarn?.("[AutoDOM] sidePanel.open failed, falling back:", e);
-      }
-      if (!tab.url || !isInjectableTab(tab)) return;
-      await ensureChatPanelInjected(tab.id);
-      chrome.tabs
-        .sendMessage(tab.id, {
-          type: "TOGGLE_CHAT_PANEL",
-          mcpActive: isConnected,
-        })
-        .catch(() => {});
-      return;
-    }
-
-    if (command === "toggle-inline-ai") {
-      if (!tab.url || !isInjectableTab(tab)) return;
-      await ensureChatPanelInjected(tab.id);
-      chrome.tabs
-        .sendMessage(tab.id, {
-          type: "TOGGLE_INLINE_AI",
-          mcpActive: isConnected,
-        })
-        .catch(() => {});
-    }
+    // The side panel is the only place the chat lives.
+    if (command === "toggle-chat-panel") await _toggleNativeSidePanelForWindow(tab.windowId);
+    if (command === "toggle-inline-ai") await _openSidePanelPrompt(tab.windowId);
   } catch (err) {
     _debugError("[AutoDOM] Command handler error:", err);
   }
@@ -16068,7 +15835,8 @@ async function _clearStorage(scopes) {
 // Popup → service worker: forward a manual `update_available` result so the
 // badge appears even when the user triggered the check rather than the
 // browser's own scheduler.
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!_admitMessage(msg, sender)) return false;
   if (msg && msg.type === "AUTODOM_UPDATE_AVAILABLE") {
     _setPendingUpdate(msg.version, msg.source || "manual_forward");
     sendResponse({ ok: true });
@@ -17140,10 +16908,7 @@ async function toolGetDomStateMain(params, ctx) {
         "textbox",
       ]);
       const EXTENSION_UI_SELECTOR = [
-        "#__autodom_chat_panel",
-        "#__autodom_inline_overlay",
-        "#__autodom_automation_overlay",
-        "#__autodom_automation_stop",
+        "[data-autodom-ui]",
         "#__bmcp_session_border",
         "#__bmcp_session_border_badge",
         "#__autodom_action_cursor",

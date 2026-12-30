@@ -79,6 +79,7 @@ function makeEnv() {
   chrome.storage = { local: area(local, "local"), session: area(new Map(), "session"), onChanged };
   chrome.runtime = autoStub();
   chrome.runtime.getManifest = () => ({ version: "6.1.0", manifest_version: 3 });
+  chrome.runtime.id = "test";
   chrome.runtime.getURL = (p) => `chrome-extension://test/${p}`;
   chrome.runtime.lastError = undefined;
   chrome.runtime.onMessage = event();
@@ -296,28 +297,30 @@ test("a closed tab is dropped from in-flight call contexts", async () => {
   assert.equal(ctx.windowId, 1, "legacy call falls back to its window's active tab");
 });
 
-function panelCall(sw, tool, params, senderTabId) {
+// From the side panel, while the user looks at tab `activeId`.
+function panelCall(sw, tool, params, activeId) {
+  for (const tab of sw.tabs.values()) if (tab.windowId === sw.tabs.get(activeId).windowId) tab.active = tab.id === activeId;
   return new Promise((resolveCall) => {
     const message = { type: "CHAT_TOOL_CALL", tool, params, requestId: `r-${tool}` };
-    const sender = senderTabId == null ? {} : { tab: { ...sw.tabs.get(senderTabId) } };
+    const sender = { id: "test", url: "chrome-extension://test/sidepanel/index.html" };
     for (const fn of sw.chrome.runtime.onMessage.listeners) {
       fn(message, sender, (resp) => resolveCall({ ...resp, at: Date.now() }));
     }
   });
 }
 
-test("chat-panel calls target the panel's tab and only queue behind that tab", async () => {
+test("side-panel calls target the tab the user looks at and only queue behind that tab", async () => {
   const sw = await settle(loadSw());
   await pin(sw, "codex", 1, "p1");
   const t0 = Date.now();
   sw.call({ type: "TOOL_CALL", id: "codex-wait", clientId: "codex", tool: "browser_wait_for", params: { time: 0.3 } });
   await new Promise((r) => setTimeout(r, 10));
-  // Panel on tab 2: not blocked by Codex waiting on tab 1.
+  // The user on tab 2: not blocked by Codex waiting on tab 1.
   const other = await panelCall(sw, "navigate", { url: "https://b.test/panel" }, 2);
   assert.equal(other.success, true, JSON.stringify(other));
   assert.ok(other.at - t0 < 200, `panel on another tab answered at once (${other.at - t0}ms)`);
   assert.equal(sw.tabs.get(2).url, "https://b.test/panel");
-  // Panel on tab 1: waits its turn behind the Codex call on that tab.
+  // The user on tab 1: waits its turn behind the Codex call on that tab.
   const same = await panelCall(sw, "navigate", { url: "https://a.test/panel" }, 1);
   assert.ok(same.at - t0 >= 280, `panel on the same tab queued (${same.at - t0}ms)`);
   assert.equal(sw.tabs.get(1).url, "https://a.test/panel");

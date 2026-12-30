@@ -2,8 +2,8 @@
 # Browser-runtime
 
 - [Agent tool catalog](agent-tools.md) - Curated subset of TOOL_HANDLERS offered to the in-extension chat AI, formatted per provider (verified)
-- [Chat panel](chat-panel.md) - One chat-panel.js in two hosts: Chrome side panel and in-page overlay (Ctrl/Cmd+Shift+K) (verified)
-- [Content scripts](content-scripts.md) - Only session-border.js is declared (all URLs); chat-panel.js is injected on demand (verified)
+- [Chat panel](chat-panel.md) - The chat, in the browser's side panel only (Ctrl/Cmd+Shift+K) (verified)
+- [Content scripts](content-scripts.md) - Only session-border.js is declared (all URLs); run-indicator.js is injected during a chat run (verified)
 - [Offscreen document](offscreen.md) - Keepalive heartbeat for the SW and host for the tab video recorder (MediaRecorder) (verified)
 - [Popup](popup.md) - Settings UI: Status, Security, Config, Chat, Features, Logs tabs (verified)
 - [Service worker TOOL_HANDLERS](sw-tool-handlers.md) - Map of tool name → handler in the 19k-line service worker; extended by media, workflow and scheduler modules (verified)

@@ -58,6 +58,11 @@ window.__AUTODOM_SIDE_PANEL_MODE__ = true;
       /* getCurrent unavailable — port still works as liveness */
     }
     port.onMessage.addListener((msg) => {
+      if (msg && msg.type === "AUTODOM_SIDEPANEL_FOCUS") {
+        window.focus();
+        document.getElementById("__autodom_chat_input")?.focus();
+        return;
+      }
       if (msg && msg.type === "AUTODOM_SIDEPANEL_CLOSE") {
         try {
           window.close();

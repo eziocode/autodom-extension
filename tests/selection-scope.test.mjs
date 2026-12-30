@@ -14,21 +14,19 @@ const popupHtml = read("extension/popup/popup.html");
 
 // Select-all inside the chat surface used to sweep up every piece of UI
 // chrome — header, context bar, welcome copy, suggestion chips, quick
-// actions, keyboard hints, and the whole visually-hidden quick-prompt
-// overlay — so a pasted "conversation" was mostly button text. The panel
-// roots opt out of selection and only real content opts back in.
+// actions, keyboard hints — so a pasted "conversation" was mostly button
+// text. The panel root opts out of selection and only real content opts back in.
 test("chat surfaces only expose real content to selection", () => {
   assert.match(
     panelCss,
-    /#__autodom_chat_panel,\s*\n#__autodom_inline_overlay \{\s*\n\s*-webkit-user-select: none;\s*\n\s*user-select: none;/,
-    "panel and inline overlay roots opt out of selection",
+    /#__autodom_chat_panel \{\s*\n\s*-webkit-user-select: none;\s*\n\s*user-select: none;/,
+    "the panel root opts out of selection",
   );
 
   // Everything a user would actually want on the clipboard must opt back
   // in, or the fix would silently make transcripts uncopyable.
   for (const selector of [
     "#__autodom_chat_panel .autodom-chat-msg",
-    "#__autodom_inline_overlay .autodom-chat-msg",
     "#__autodom_chat_panel .autodom-chat-context-text",
     "#__autodom_chat_panel .autodom-chat-input",
     "#__autodom_chat_panel .autodom-chat-msg.tool-result pre",
@@ -55,38 +53,12 @@ test("chat surfaces only expose real content to selection", () => {
   }
 });
 
-// opacity/transform-only hiding leaves an element laid out: selectable,
-// focusable via Tab, and exposed to assistive tech. Both the closed panel
-// and the dismissed quick-prompt overlay have to leave the flow properly.
-test("dismissed chat surfaces leave the selection and focus order", () => {
-  assert.match(
-    panelCss,
-    /#__autodom_inline_overlay:not\(\.visible\),\s*\n\.autodom-inline-backdrop:not\(\.visible\) \{\s*\n\s*visibility: hidden;/,
-    "hidden quick-prompt overlay and backdrop are visibility: hidden",
-  );
-  assert.match(
-    panelCss,
-    /#__autodom_chat_panel:not\(\.open\) \{\s*\n\s*visibility: hidden;/,
-    "closed in-page panel is visibility: hidden",
-  );
-  // The fade/slide has to survive the change, so visibility is delayed
-  // out and immediate in rather than being flipped bare.
-  assert.match(
-    panelCss,
-    /visibility 0s linear 0\.32s/,
-    "closed panel delays the visibility flip until the slide finishes",
-  );
-
-  // The side panel IS the window — it must never hide itself there.
+// The side panel IS the window: it must never hide itself.
+test("the panel stays visible in the side panel", () => {
   assert.match(
     panelJs,
     /transition: none !important;\s*\n(?:\s*\/\*[\s\S]*?\*\/\s*\n)?\s*visibility: visible !important;/,
     "side-panel overrides pin the panel visible",
-  );
-  assert.match(
-    panelJs,
-    /function closePanel\(\) \{[\s\S]{0,600}?if \(SIDE_PANEL_MODE\) return;/,
-    "closePanel is a no-op in side-panel mode",
   );
 });
 

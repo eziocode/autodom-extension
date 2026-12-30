@@ -6,7 +6,7 @@
 // scripted socket, a fake clock and a scripted fetch.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loadSw, autoStub, event, plain } from "./helpers/sw-harness.mjs";
+import { autoStub, event, loadSw, panelSender, plain } from "./helpers/sw-harness.mjs";
 
 const realSetTimeout = setTimeout;
 const tick = (ms = 2) => new Promise((r) => realSetTimeout(r, ms));
@@ -49,7 +49,7 @@ function fakeClock() {
   };
 }
 
-const MARKER_URL = "chrome-extension://test/install-marker.json";
+const MARKER_URL = "chrome-extension://kpjdffgogiajnkajnjneiboaincnaokf/install-marker.json";
 
 // markerFile: the body served at install-marker.json, or null for a 404.
 // helperMissing: the browser reports the native helper as not registered.
@@ -169,7 +169,7 @@ function placeEnv({ markerFile = null, helperMissing = false, store = null, navi
           resolve(plain(r));
         }
       };
-      for (const fn of sw.chrome.runtime.onMessage.listeners) fn(msg, { id: "test" }, respond);
+      for (const fn of sw.chrome.runtime.onMessage.listeners) fn(msg, panelSender(sw.chrome), respond);
     });
   const link = async () => {
     const s = await until(() => sockets[0], "the first WebSocket");

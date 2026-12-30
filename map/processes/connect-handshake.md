@@ -33,19 +33,19 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
    (`server/index.js:2572-2595`); `wss.on("connection")` (`:3168`).
 3. Extension: the run flag is always on (`shouldRunMcp` / `autoConnectEnabled` start true; startup
    restore calls `_setShouldRunMcp(true)` whatever `autoConnect` holds,
-   `extension/background/service-worker.js:14164`); `SET_AUTO_CONNECT` / `STOP_MCP` answer
-   `{ ok: true }` and change nothing. `startAutoConnect` (`:14092`) and the 30 s watchdog
-   (`_bridgeWatchdogTick`, `:144`) call `connectWebSocket(port)` (`:5265`); both skip a port in
+   `extension/background/service-worker.js:13953`); `SET_AUTO_CONNECT` / `STOP_MCP` answer
+   `{ ok: true }` and change nothing. `startAutoConnect` (`:13859`) and the 30 s watchdog
+   (`_bridgeWatchdogTick`, `:152`) call `connectWebSocket(port)` (`:5241`); both skip a port in
    its `PORT_BUSY_OTHER_BROWSER` back-off. A refused connect (`ws.onerror` on a socket that never
-   opened) calls `_maybeEnsureBroker` (`:14142`): helper `ensure` from the first refusal, at most
-   every 30 s. On open, `_sendFirstKeepalive` (`:5520`) waits for the per-profile `instanceId`
-   storage read and the window count, then sends `KEEPALIVE` (`_keepaliveMsg`, `:5494`:
+   opened) calls `_maybeEnsureBroker` (`:13909`): helper `ensure` from the first refusal, at most
+   every 30 s. On open, `_sendFirstKeepalive` (`:5492`) waits for the per-profile `instanceId`
+   storage read and the window count, then sends `KEEPALIVE` (`_keepaliveMsg`, `:5479`:
    `instanceId`, `browser: { name, hasWindow }`, `features: ["domains"]`: what the bridge may
    rely on this extension to check, see [server-tiers](../objects/permissions/server-tiers.md)),
    then `BRIDGE_STATUS`, then starts the keepalive
-   timer: every 20 s, 10 s pong timeout (`:5466-5468`). Later: `BROWSER_WINDOWS` on a window
+   timer: every 20 s, 10 s pong timeout (`:5451-5453`). Later: `BROWSER_WINDOWS` on a window
    count change, `SESSION_RELEASED` from `AutoDOMTabGroup.onRelease`, `BROWSER_USE` on the
-   popup's `USE_THIS_BROWSER` (link-status block, `:163`).
+   popup's `USE_THIS_BROWSER` (link-status block, `:171`).
 4. Broker: `_handleKeepaliveOrPong` (`server/index.js:4465`) → on the first `KEEPALIVE`,
    `_linkExtensionSocket` (`:4346`): no refusal; id = `instanceId` or `"legacy"`; marks the socket,
    stores it in `extensionSockets` (a relink with the same id replaces and terminates the older
@@ -74,10 +74,10 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
    `STATUS_UPDATE`). The popup's status word comes from `AutoDOMLinkStatus.linkStatus`
    (`extension/background/link-status.js`), sent as `link` and `browsers` in `GET_STATUS` and
    `STATUS_UPDATE`. A socket close shows nothing (no "Disconnected", no border or chat teardown)
-   until `LINK_BLIP_GRACE_MS` (10 s) passes without a new link (`_deferLinkLostNotice`, `:320`).
+   until `LINK_BLIP_GRACE_MS` (10 s) passes without a new link (`_deferLinkLostNotice`, `:349`).
    Older bridges: `PORT_BUSY_OTHER_BROWSER` (`:4313`) sets a problem and a 5-minute back-off;
    `SESSION_TIMEOUT` (`:4323`) closes the socket and reconnects. Ports 9876–9880 are probed only
-   for diagnostics (`PORT_PROBE_RANGE`, `:4044`).
+   for diagnostics (`PORT_PROBE_RANGE`, `:4058`).
 
 ## If you change this
 

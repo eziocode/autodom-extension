@@ -102,6 +102,10 @@ function imageApi(images) {
   };
 }
 
+// The side panel, as chrome.runtime.onMessage reports it: the sender that may use the chat
+// and the settings (extension/background/senders.js).
+export const panelSender = (chrome) => ({ id: chrome.runtime.id, url: chrome.runtime.getURL("sidepanel/index.html") });
+
 export function loadSw(page = {}) {
   const images = [];
   const tabs = new Map([
@@ -130,7 +134,8 @@ export function loadSw(page = {}) {
   chrome.storage = { local: area(page.local), session: area(page.session), onChanged: event() };
   chrome.runtime = autoStub();
   chrome.runtime.getManifest = () => ({ version: "8.0.1", manifest_version: 3 });
-  chrome.runtime.getURL = (p) => `chrome-extension://test/${p}`;
+  chrome.runtime.id = "test";
+  chrome.runtime.getURL = (p) => `chrome-extension://${chrome.runtime.id}/${p}`;
   chrome.runtime.lastError = undefined;
   chrome.runtime.onMessage = event();
   chrome.webRequest = { onBeforeRequest: event(), onCompleted: event(), onErrorOccurred: event() };

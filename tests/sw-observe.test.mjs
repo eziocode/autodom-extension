@@ -814,49 +814,6 @@ test("a finished download reports its saved path, size and type", async () => {
   });
 });
 
-test("lazy panel mount inserts packaged CSS before JS in the same document", async () => {
-  const sw = await ready();
-  const calls = [];
-  let mounted = false;
-  const target = { tabId: 1, documentIds: ["panel-doc"] };
-  sw.chrome.scripting.executeScript = async (spec) => {
-    if (spec.func) return [{ documentId: "panel-doc", result: mounted }];
-    calls.push(["script", spec]);
-    mounted = true;
-    return [{}];
-  };
-  sw.chrome.scripting.insertCSS = async (spec) => calls.push(["style", spec]);
-  const mountedTwice = await sw.run("Promise.all([ensureChatPanelInjected(1), ensureChatPanelInjected(1)])");
-  assert.deepEqual(Array.from(mountedTwice), [true, true]);
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
-    ["style", { target, files: ["content/chat-panel.css"] }],
-    ["script", { target, files: ["common/webext-api.js", "content/chat-panel.js"] }],
-  ]);
-  assert.equal(await sw.run("ensureChatPanelInjected(1)"), true);
-  assert.equal(calls.length, 2);
-  const chat = readFileSync(resolve(bgDir, "../content/chat-panel.js"), "utf8");
-  assert.doesNotMatch(chat, /getURL\(["']content\/chat-panel\.css/);
-});
-
-test("panel retries both CSS and JS on the new document after navigation during injection", async () => {
-  const sw = await ready();
-  const calls = [];
-  let documentId = "before";
-  sw.chrome.scripting.executeScript = async (spec) => {
-    if (spec.func) return [{ documentId, result: false }];
-    calls.push(["script", spec.target.documentIds[0]]);
-    if (!spec.target.documentIds.includes(documentId)) throw new Error("Document no longer exists");
-    return [{}];
-  };
-  sw.chrome.scripting.insertCSS = async (spec) => {
-    calls.push(["style", spec.target.documentIds[0]]);
-    documentId = "after";
-  };
-  assert.equal(await sw.run("ensureChatPanelInjected(1)"), false);
-  assert.equal(await sw.run("ensureChatPanelInjected(1)"), true);
-  assert.deepEqual(calls, [["style", "before"], ["script", "before"], ["style", "after"], ["script", "after"]]);
-});
-
 test("cursor follows the dispatch document and stays off during disconnect", async () => {
   const sw = await ready();
   const draws = [];

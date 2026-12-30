@@ -1,57 +1,28 @@
 /**
- * AutoDOM — In-Browser AI Chat Panel (MCP-Aware)
+ * AutoDOM: the chat, in the browser's side panel (sidepanel/index.html).
  *
- * Injects a floating sidebar chat panel into web pages that communicates
- * with MCP agents through the extension's service worker. The chat panel
- * is ONLY visible when MCP is actively connected — it hides completely
- * when there is no active MCP session.
+ *   Side panel ←→ service worker ←→ MCP bridge or a direct AI provider
  *
- * AI-Powered: Messages are routed through the MCP AI agent for context-aware
- * responses. The AI has full knowledge of the page DOM, can invoke tools,
- * and provides intelligent answers — like an inline GPT tool built into
- * the browser.
+ * It sends the user's requests to the AI, shows replies and tool calls, asks the user
+ * before the chat agent acts, and offers slash commands that work offline.
  *
- * Architecture:
- *   Chat Panel (content script)
- *     ←→ Service Worker
- *       ←→ MCP Bridge Server
- *         ←→ AI Agent (Claude, GPT, etc.)
- *
- * The panel can:
- *   - Send natural language requests routed to the MCP AI agent
- *   - Display AI responses with tool call results inline
- *   - Show page context (DOM state, URL, title) automatically
- *   - Provide quick actions for common tasks
- *   - Auto-hide when MCP disconnects
- *   - Be invoked via Ctrl/Cmd+Shift+K like an inline AI tool
+ * It never runs in a web page: a page could read the conversation and click for the
+ * user. A page only gets content/run-indicator.js, while a run is active.
  */
 
 (function () {
-  // Idempotency guard — chat-panel.js is now lazy-injected via
-  // chrome.scripting.executeScript; the SW may inject it more than once
-  // per tab (e.g. on toggle after navigation). Bail out if we've already
-  // installed our DOM + listeners for this realm.
-  if (window.__autodomChatPanelLoaded?.isConnected) return;
+  // Set by sidepanel/bootstrap.js. Anywhere else there is nothing to do here.
+  if (!window.__AUTODOM_SIDE_PANEL_MODE__) return;
 
-  // True when chat-panel.js is loaded by sidepanel/index.html — the
-  // panel renders into the side-panel page's <body> directly, never
-  // pushes a host page (there isn't one), and the resize/close UI
-  // hands off to Chrome's native side panel chrome.
-  const SIDE_PANEL_MODE = !!window.__AUTODOM_SIDE_PANEL_MODE__;
   // The side panel has no tab; the service worker addresses it by window.
   let _sidePanelWindowId = null;
-  if (SIDE_PANEL_MODE) {
-    try {
-      chrome.windows.getCurrent((w) => {
-        if (!chrome.runtime.lastError && w) _sidePanelWindowId = w.id;
-      });
-    } catch (_) {}
-  }
+  try {
+    chrome.windows.getCurrent((w) => {
+      if (!chrome.runtime.lastError && w) _sidePanelWindowId = w.id;
+    });
+  } catch (_) {}
 
   const PANEL_ID = "__autodom_chat_panel";
-  const INLINE_OVERLAY_ID = "__autodom_inline_overlay";
-  const AUTOMATION_OVERLAY_ID = "__autodom_automation_overlay";
-  const FLOATING_STOP_ID = "__autodom_automation_stop";
 
   // Declared early so _log/_err closures can reference it without TDZ issues
   let _contextInvalidated = false;
@@ -118,22 +89,9 @@
 
   _log("Content script loading...");
 
-  // Extension reload creates a fresh isolated world in the existing page.
-  // The previous world's UI can survive its runtime listeners.
-  const previousPanel = document.getElementById(PANEL_ID);
-  const upgradingLegacyPanel = previousPanel && !previousPanel.hasAttribute("data-autodom-ui");
-  const staleRoots = [
-    "#" + PANEL_ID, "#" + INLINE_OVERLAY_ID, "#" + AUTOMATION_OVERLAY_ID, "#" + FLOATING_STOP_ID,
-    "#__autodom_run_indicator", ":root > .autodom-inline-backdrop", "#__autodom_sidepanel_overrides",
-    "#__autodom_chat_style", "#__autodom_chat_style_link", "#__autodom_chat_style_inline", "#__autodom_chat_style_critical",
-  ];
-  for (const stale of document.querySelectorAll(staleRoots.join(","))) stale.remove();
-  document.documentElement.classList.remove("__autodom_panel_open", "__autodom_panel_resizing");
-
   const panel = document.createElement("div");
   panel.id = PANEL_ID;
   panel.setAttribute("data-autodom-ui", "");
-  let automationOverlay, floatingStop, runIndicator, sideStyle;
 
   // ─── State ───────────────────────────────────────────────────
   let isOpen = false;
@@ -154,7 +112,6 @@
     conversationHistory[conversationHistory.length] = entry;
     try { persistChatState(); } catch (_) {}
   }
-  let pendingRequests = new Map();
   let requestIdCounter = 0;
   let isProcessing = false;
   // Feature flags this panel reads (popup Features tab → chrome.storage.local
@@ -179,7 +136,6 @@
   // check this and silently drop late results so the UI doesn't show
   // stale assistant text after the user pressed Stop.
   let _userAborted = false;
-  let inlineMode = false; // inline overlay mode (like browser atlas)
   let _statusPollInterval = null;
   let _composerResizeObserver = null;
   let _composerResizeFallback = null;
@@ -275,7 +231,7 @@
               <span><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd></span>
             </div>
             <div class="welcome-tips-row">
-              <span class="tip-label">Quick prompt</span>
+              <span class="tip-label">Go to the prompt</span>
               <span><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd></span>
             </div>
             <div class="welcome-tips-row">
@@ -794,16 +750,13 @@
     _applyVerboseAttr();
     _applyPanelWidth();
   }
-  // Reflect the verbose preference onto the panel + inline overlay as a
+  // Reflect the verbose preference onto the panel as a
   // data attribute so a single CSS rule can hide every per-step tool card
   // and tool-result <details> instantly when the user toggles it off —
   // without rebuilding the message list or losing persisted history.
   function _applyVerboseAttr() {
     const value = _chatSettings.verboseLogs ? "true" : "false";
-    [PANEL_ID, INLINE_OVERLAY_ID].forEach((id) => {
-      const el = document.getElementById(id);
-      if (el) el.setAttribute("data-verbose", value);
-    });
+    document.getElementById(PANEL_ID)?.setAttribute("data-verbose", value);
   }
   // Push the panel width onto :root so both the panel itself (which reads
   // width from the variable) and the html `margin-right` rule stay in sync.
@@ -884,7 +837,6 @@
   let _pendingLongLivedSnapshot = null;
   let _chatClearGeneration = 0;
   let _blockLongLivedRestore = false;
-  let _mcpInactiveCloseTimer = null;
   let _activeThreadId = "";
 
   function _buildChatStateSnapshot() {
@@ -1159,12 +1111,6 @@
     });
   }
 
-  // The worker inserts chat-panel.css before injecting this script. The
-  // native side panel loads the same packaged stylesheet in its own HTML.
-
-  // Toggle button removed — it was obscuring the page.
-  // Panel is opened via popup button, Ctrl+Shift+K, or service worker message.
-
   // ─── Chat Panel ────────────────────────────────────────────
   panel.setAttribute("role", "complementary");
   panel.setAttribute("aria-label", "AutoDOM AI Chat");
@@ -1236,9 +1182,6 @@
         </button>
         <button class="autodom-chat-header-btn" id="__autodom_clear_btn" title="Clear conversation" aria-label="Clear conversation">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-        </button>
-        <button class="autodom-chat-close-btn" id="__autodom_close_btn" title="Close panel (Esc)" aria-label="Close chat panel">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
         </button>
         <div class="autodom-past-chat-menu" id="__autodom_past_chats_menu" role="menu" aria-label="Past chats" hidden></div>
       </div>
@@ -1389,281 +1332,195 @@
   `;
   document.documentElement.appendChild(panel);
 
-  // Side-panel mode tweaks: the panel needs to fill the side-panel
-  // page's viewport (no host page to push, no need for `position:
-  // fixed` semantics, no native close/resize affordance — the browser
-  // owns those). One scoped style block flips the panel to
-  // `inset: 0` and hides the in-panel resize handle / close button so
-  // the side-panel chrome is the single source of truth.
-  if (SIDE_PANEL_MODE) {
-    sideStyle = document.createElement("style");
-    sideStyle.id = "__autodom_sidepanel_overrides";
-    sideStyle.textContent = `
-      html, body {
-        height: 100% !important;
-        width: 100% !important;
-        margin: 0 !important;
-        padding: 0 !important;
-        overflow: hidden !important;
-      }
-      /* Page-push rules become no-ops in the side panel: there is no
-         host page to push, and the panel must always fill its window. */
-      html.__autodom_panel_open,
-      html.__autodom_panel_resizing,
-      html.__autodom_panel_resizing.__autodom_panel_open {
-        margin-right: 0 !important;
-        overflow-x: hidden !important;
-        cursor: auto !important;
-      }
-      /* Prevent horizontal swipe from shifting panel content. */
-      html, body {
-        overscroll-behavior-x: none !important;
-        touch-action: pan-y !important;
-      }
-      #${PANEL_ID}, .autodom-chat-settings-overlay {
-        overscroll-behavior: none !important;
-        touch-action: pan-y !important;
-      }
-      #${PANEL_ID} {
-        position: absolute !important;
-        inset: 0 !important;
-        width: 100% !important;
-        max-width: 100% !important;
-        height: 100% !important;
-        max-height: 100% !important;
-        border-left: none !important;
-        box-shadow: none !important;
-        border-radius: 0 !important;
-        transform: none !important;
-        transition: none !important;
-        /* The in-page panel hides itself when it loses the "open"
-           class (see the closed-panel rule in chat-panel.css). In the
-           side panel the panel *is* the window, and paths like Esc /
-           MCP-idle can drop that class with no intent to blank the
-           surface — the transform-based hide was already a no-op here
-           for the same reason. Pin it visible.
-           NOTE: this block is a JS template literal. No backticks in
-           these comments — a stray pair turns the rest of the string
-           into a tagged template call and the whole side-panel
-           stylesheet silently fails to apply. */
-        visibility: visible !important;
-      }
-      /* Hide the in-panel resize handle and the close button — the
-         browser's native side-panel chrome already provides both. */
-      #${PANEL_ID} .autodom-chat-resize-handle,
-      #${PANEL_ID} #__autodom_close_btn,
-      #${PANEL_ID} #__autodom_collapse_btn {
-        display: none !important;
-      }
-
-      /* ─── Modern / minimal scale-down for the side panel ──────
-         Side panels are typically 320–400 px wide, so the in-page
-         panel's 14 px / generous-padding scale feels oversized. Drop
-         the base font, tighten paddings, and shrink ornamental
-         affordances to match the JetBrains AI / Claude side-panel
-         aesthetic. Targeted at concrete selectors rather than
-         html/body to avoid re-layout surprises in components that
-         already use fixed px sizing. */
-      #${PANEL_ID} {
-        font-size: 13px !important;
-        line-height: 1.5 !important;
-      }
-      #${PANEL_ID} .autodom-chat-header {
-        padding: 8px 10px !important;
-        gap: 8px !important;
-      }
-      #${PANEL_ID} .autodom-chat-header-title {
-        font-size: 12.5px !important;
-        font-weight: 600 !important;
-      }
-      #${PANEL_ID} .autodom-chat-header-status {
-        font-size: 10.5px !important;
-      }
-      #${PANEL_ID} .autodom-chat-header-logo {
-        width: 22px !important;
-        height: 22px !important;
-      }
-      #${PANEL_ID} .autodom-chat-header-btn,
-      #${PANEL_ID} .autodom-chat-close-btn {
-        width: 26px !important;
-        height: 26px !important;
-        min-width: 26px !important;
-      }
-      #${PANEL_ID} .autodom-chat-context {
-        padding: 4px 10px !important;
-        font-size: 10.5px !important;
-      }
-      #${PANEL_ID} .autodom-chat-messages {
-        padding: 8px 10px 10px !important;
-        gap: 10px !important;
-      }
-      #${PANEL_ID} .autodom-chat-message {
-        font-size: 13px !important;
-        line-height: 1.55 !important;
-        padding: 8px 11px !important;
-        border-radius: 12px !important;
-        max-width: 92% !important;
-      }
-      #${PANEL_ID} .autodom-chat-quick-prompts {
-        padding: 4px 8px !important;
-        gap: 6px !important;
-      }
-      #${PANEL_ID} .autodom-chat-quick-btn {
-        font-size: 11.5px !important;
-        padding: 4px 9px !important;
-        border-radius: 999px !important;
-      }
-      #${PANEL_ID} .autodom-chat-input-area {
-        padding: 6px 8px 8px !important;
-        gap: 6px !important;
-      }
-      #${PANEL_ID} .autodom-chat-input-shell {
-        padding: 4px 6px !important;
-        align-items: center !important;
-        gap: 4px !important;
-        border-radius: 12px !important;
-      }
-      /* Anchor attach / send / expand to the bottom of the shell in
-         BOTH compact and expanded states so toggling the expand
-         button never shifts the send key. In single-line mode the
-         shell is roughly button-height so flex-end reads the same as
-         center; in expanded mode the controls sit cleanly along the
-         bottom edge instead of floating in the middle. */
-      #${PANEL_ID} .autodom-chat-attach-btn {
-        width: 26px !important;
-        height: 26px !important;
-        min-width: 26px !important;
-        align-self: flex-end !important;
-        margin-right: 0 !important;
-      }
-      #${PANEL_ID} .autodom-chat-attach-btn svg {
-        width: 15px !important;
-        height: 15px !important;
-      }
-      #${PANEL_ID} .autodom-chat-input {
-        font-size: 13px !important;
-        line-height: 1.45 !important;
-        padding: 6px 4px !important;
-      }
-      #${PANEL_ID} .autodom-chat-send-btn {
-        width: 30px !important;
-        height: 30px !important;
-        min-width: 30px !important;
-        align-self: flex-end !important;
-      }
-      #${PANEL_ID} .autodom-chat-expand-btn {
-        align-self: flex-end !important;
-      }
-      /* Attachment chips: smaller previews so the composer stays
-         compact when an image is queued. */
-      #${PANEL_ID} .autodom-chat-attachment-chip {
-        width: 44px !important;
-        height: 44px !important;
-        border-radius: 6px !important;
-      }
-      #${PANEL_ID} .autodom-chat-attachments {
-        gap: 6px !important;
-      }
-      /* Model picker / footer hints: shrink the secondary chrome too. */
-      #${PANEL_ID} .autodom-model-row {
-        font-size: 10.5px !important;
-      }
-      #${PANEL_ID} .autodom-model-picker {
-        font-size: 11px !important;
-        padding: 3px 7px !important;
-      }
-    `;
-    // Append AFTER the panel's main <style> (which lives on
-    // document.documentElement) so our `!important` overrides win
-    // the cascade tie on source order. Appending to <head> lost
-    // because <head> precedes the late-appended panel style.
-    document.documentElement.appendChild(sideStyle);
-    // Make sure the panel is in <body> (cleaner for side panel page DOM
-    // and matches Chrome's side panel expectations), and force-open it
-    // so the user immediately sees the chat — there is no toggle in
-    // side-panel mode (the browser handles open/close).
-    if (panel.parentNode !== document.body) {
-      document.body.appendChild(panel);
+  // The panel fills the side panel's page. One scoped style block flips it to
+  // `inset: 0` and hides the resize handle: the browser owns that.
+  const sideStyle = document.createElement("style");
+  sideStyle.id = "__autodom_sidepanel_overrides";
+  sideStyle.textContent = `
+    html, body {
+      height: 100% !important;
+      width: 100% !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      overflow: hidden !important;
     }
-    document.documentElement.classList.add("__autodom_panel_open");
-  }
+    /* Page-push rules become no-ops in the side panel: there is no
+       host page to push, and the panel must always fill its window. */
+    html.__autodom_panel_open,
+    html.__autodom_panel_resizing,
+    html.__autodom_panel_resizing.__autodom_panel_open {
+      margin-right: 0 !important;
+      overflow-x: hidden !important;
+      cursor: auto !important;
+    }
+    /* Prevent horizontal swipe from shifting panel content. */
+    html, body {
+      overscroll-behavior-x: none !important;
+      touch-action: pan-y !important;
+    }
+    #${PANEL_ID}, .autodom-chat-settings-overlay {
+      overscroll-behavior: none !important;
+      touch-action: pan-y !important;
+    }
+    #${PANEL_ID} {
+      position: absolute !important;
+      inset: 0 !important;
+      width: 100% !important;
+      max-width: 100% !important;
+      height: 100% !important;
+      max-height: 100% !important;
+      border-left: none !important;
+      box-shadow: none !important;
+      border-radius: 0 !important;
+      transform: none !important;
+      transition: none !important;
+      /* The panel *is* the window here: always visible.
+         NOTE: this block is a JS template literal. No backticks in
+         these comments — a stray pair turns the rest of the string
+         into a tagged template call and the whole side-panel
+         stylesheet silently fails to apply. */
+      visibility: visible !important;
+    }
+    /* The browser owns resizing and closing. */
+    #${PANEL_ID} .autodom-chat-resize-handle,
+    #${PANEL_ID} #__autodom_collapse_btn {
+      display: none !important;
+    }
 
-  // ─── Inline Overlay (Browser Atlas-style) ──────────────────
-  const inlineBackdrop = document.createElement("div");
-  inlineBackdrop.className = "autodom-inline-backdrop";
-  document.documentElement.appendChild(inlineBackdrop);
-
-  const inlineOverlay = document.createElement("div");
-  inlineOverlay.id = INLINE_OVERLAY_ID;
-  inlineOverlay.setAttribute("role", "dialog");
-  inlineOverlay.setAttribute("aria-label", "AutoDOM AI Quick Prompt");
-  inlineOverlay.setAttribute("aria-modal", "true");
-  // Same --autodom-avatar wiring as the main panel — see comment above.
-  try { inlineOverlay.style.setProperty("--autodom-avatar", AUTODOM_AVATAR_URL); } catch (_) {}
-  inlineOverlay.innerHTML = `
-    <div class="autodom-inline-header">
-      <div class="logo" aria-hidden="true">
-        <svg viewBox="0 0 24 24"><path d="M12 4v4M12 16v4M4 12h4M16 12h4M6.3 6.3l2.8 2.8M14.9 14.9l2.8 2.8M17.7 6.3l-2.8 2.8M9.1 14.9l-2.8 2.8"/></svg>
-      </div>
-      <span class="title">Quick prompt</span>
-      <span class="autodom-chat-beta-badge" aria-label="Beta">BETA</span>
-      <span class="mcp-status" id="__autodom_inline_status" role="status" aria-live="polite">
-        <span class="dot" aria-hidden="true"></span>
-        MCP ready
-      </span>
-    </div>
-    <div class="autodom-inline-input-row">
-      <input
-        type="text"
-        class="autodom-inline-input"
-        id="__autodom_inline_input"
-        placeholder="Ask AutoDOM about this page..."
-        autocomplete="off"
-        aria-label="Quick AI prompt"
-      />
-      <button class="autodom-inline-send" id="__autodom_inline_send" title="Send" aria-label="Send prompt">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
-      </button>
-    </div>
-    <div class="autodom-inline-hints" id="__autodom_inline_hints" role="toolbar" aria-label="Suggested prompts">
-      <button class="autodom-inline-hint" data-text="What's on this page?">Explain</button>
-      <button class="autodom-inline-hint" data-text="Take a screenshot">Screenshot</button>
-      <button class="autodom-inline-hint" data-text="Show interactive elements">DOM</button>
-      <button class="autodom-inline-hint" data-text="Summarize this page">Summarize</button>
-      <button class="autodom-inline-hint" data-text="Check accessibility">A11y</button>
-    </div>
-    <div class="autodom-inline-response" id="__autodom_inline_response" aria-live="polite">
-      <div class="autodom-inline-response-content" id="__autodom_inline_response_content"></div>
-    </div>
-    <div class="autodom-inline-footer">
-      <span><kbd>Esc</kbd> close</span>
-      <span><kbd>Enter</kbd> send</span>
-      <span><kbd>Cmd/Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd></span>
-    </div>
+    /* ─── Modern / minimal scale-down for the side panel ──────
+       Side panels are typically 320–400 px wide, so the in-page
+       panel's 14 px / generous-padding scale feels oversized. Drop
+       the base font, tighten paddings, and shrink ornamental
+       affordances to match the JetBrains AI / Claude side-panel
+       aesthetic. Targeted at concrete selectors rather than
+       html/body to avoid re-layout surprises in components that
+       already use fixed px sizing. */
+    #${PANEL_ID} {
+      font-size: 13px !important;
+      line-height: 1.5 !important;
+    }
+    #${PANEL_ID} .autodom-chat-header {
+      padding: 8px 10px !important;
+      gap: 8px !important;
+    }
+    #${PANEL_ID} .autodom-chat-header-title {
+      font-size: 12.5px !important;
+      font-weight: 600 !important;
+    }
+    #${PANEL_ID} .autodom-chat-header-status {
+      font-size: 10.5px !important;
+    }
+    #${PANEL_ID} .autodom-chat-header-logo {
+      width: 22px !important;
+      height: 22px !important;
+    }
+    #${PANEL_ID} .autodom-chat-header-btn {
+      width: 26px !important;
+      height: 26px !important;
+      min-width: 26px !important;
+    }
+    #${PANEL_ID} .autodom-chat-context {
+      padding: 4px 10px !important;
+      font-size: 10.5px !important;
+    }
+    #${PANEL_ID} .autodom-chat-messages {
+      padding: 8px 10px 10px !important;
+      gap: 10px !important;
+    }
+    #${PANEL_ID} .autodom-chat-message {
+      font-size: 13px !important;
+      line-height: 1.55 !important;
+      padding: 8px 11px !important;
+      border-radius: 12px !important;
+      max-width: 92% !important;
+    }
+    #${PANEL_ID} .autodom-chat-quick-prompts {
+      padding: 4px 8px !important;
+      gap: 6px !important;
+    }
+    #${PANEL_ID} .autodom-chat-quick-btn {
+      font-size: 11.5px !important;
+      padding: 4px 9px !important;
+      border-radius: 999px !important;
+    }
+    #${PANEL_ID} .autodom-chat-input-area {
+      padding: 6px 8px 8px !important;
+      gap: 6px !important;
+    }
+    #${PANEL_ID} .autodom-chat-input-shell {
+      padding: 4px 6px !important;
+      align-items: center !important;
+      gap: 4px !important;
+      border-radius: 12px !important;
+    }
+    /* Anchor attach / send / expand to the bottom of the shell in
+       BOTH compact and expanded states so toggling the expand
+       button never shifts the send key. In single-line mode the
+       shell is roughly button-height so flex-end reads the same as
+       center; in expanded mode the controls sit cleanly along the
+       bottom edge instead of floating in the middle. */
+    #${PANEL_ID} .autodom-chat-attach-btn {
+      width: 26px !important;
+      height: 26px !important;
+      min-width: 26px !important;
+      align-self: flex-end !important;
+      margin-right: 0 !important;
+    }
+    #${PANEL_ID} .autodom-chat-attach-btn svg {
+      width: 15px !important;
+      height: 15px !important;
+    }
+    #${PANEL_ID} .autodom-chat-input {
+      font-size: 13px !important;
+      line-height: 1.45 !important;
+      padding: 6px 4px !important;
+    }
+    #${PANEL_ID} .autodom-chat-send-btn {
+      width: 30px !important;
+      height: 30px !important;
+      min-width: 30px !important;
+      align-self: flex-end !important;
+    }
+    #${PANEL_ID} .autodom-chat-expand-btn {
+      align-self: flex-end !important;
+    }
+    /* Attachment chips: smaller previews so the composer stays
+       compact when an image is queued. */
+    #${PANEL_ID} .autodom-chat-attachment-chip {
+      width: 44px !important;
+      height: 44px !important;
+      border-radius: 6px !important;
+    }
+    #${PANEL_ID} .autodom-chat-attachments {
+      gap: 6px !important;
+    }
+    /* Model picker / footer hints: shrink the secondary chrome too. */
+    #${PANEL_ID} .autodom-model-row {
+      font-size: 10.5px !important;
+    }
+    #${PANEL_ID} .autodom-model-picker {
+      font-size: 11px !important;
+      padding: 3px 7px !important;
+    }
   `;
-  document.documentElement.appendChild(inlineOverlay);
-
-  // Versions with ID-based teardown can still run a delayed status poll
-  // after an upgrade and remove the new UI. Preserve the bound nodes and
-  // restore them once if that legacy cleanup runs in this document.
-  if (upgradingLegacyPanel) {
-    const observer = new MutationObserver((records) => {
-      if (!records.some(rec => Array.from(rec.removedNodes).includes(panel))) return;
-      observer.disconnect();
-      if (panel.isConnected || !chrome.runtime?.id || _contextInvalidated || document.getElementById(PANEL_ID)) return;
-      for (const root of [panel, inlineBackdrop, inlineOverlay]) {
-        if (!root.isConnected) document.documentElement.appendChild(root);
-      }
-      persistChatState(true);
-    });
-    observer.observe(document.documentElement, { childList: true });
+  // Append AFTER the panel's main <style> (which lives on
+  // document.documentElement) so our `!important` overrides win
+  // the cascade tie on source order. Appending to <head> lost
+  // because <head> precedes the late-appended panel style.
+  document.documentElement.appendChild(sideStyle);
+  // Make sure the panel is in <body> (cleaner for side panel page DOM
+  // and matches Chrome's side panel expectations), and force-open it
+  // so the user immediately sees the chat — there is no toggle in
+  // side-panel mode (the browser handles open/close).
+  if (panel.parentNode !== document.body) {
+    document.body.appendChild(panel);
   }
+  document.documentElement.classList.add("__autodom_panel_open");
 
   // ─── DOM References ────────────────────────────────────────
   const messagesContainer = document.getElementById("__autodom_messages");
   const chatInput = document.getElementById("__autodom_chat_input");
   const sendBtn = document.getElementById("__autodom_send_btn");
-  const closeBtn = document.getElementById("__autodom_close_btn");
   const clearBtn = document.getElementById("__autodom_clear_btn");
   const newChatBtn = document.getElementById("__autodom_new_chat_btn");
   const pastChatsBtn = document.getElementById("__autodom_past_chats_btn");
@@ -1673,22 +1530,11 @@
   const contextText = document.getElementById("__autodom_context_text");
   const quickActions = document.getElementById("__autodom_quick_actions");
 
-  // Inline overlay refs
-  const inlineInput = document.getElementById("__autodom_inline_input");
-  const inlineSendBtn = document.getElementById("__autodom_inline_send");
-  const inlineResponse = document.getElementById("__autodom_inline_response");
-  const inlineResponseContent = document.getElementById(
-    "__autodom_inline_response_content",
-  );
-  const inlineHints = document.getElementById("__autodom_inline_hints");
-
-  // Pick a random placeholder for the textarea (and the inline quick
-  // input) on each chat reset / first paint. Surfaces the same hints
+  // Pick a random placeholder for the textarea on each chat reset / first paint. Surfaces the same hints
   // that used to clutter the welcome panel, one at a time.
   function rotateChatPlaceholder() {
     const text = pickChatPlaceholder();
     if (chatInput) chatInput.setAttribute("placeholder", text);
-    if (inlineInput) inlineInput.setAttribute("placeholder", text);
   }
   rotateChatPlaceholder();
 
@@ -2094,18 +1940,16 @@
   function applyChatTheme(theme) {
     const nextTheme = THEME_VALUES.has(theme) ? theme : "system";
     panel.classList.remove("theme-system", "theme-dark", "theme-light");
-    inlineOverlay.classList.remove("theme-system", "theme-dark", "theme-light");
     panel.classList.add(`theme-${nextTheme}`);
-    inlineOverlay.classList.add(`theme-${nextTheme}`);
   }
 
   // Apply (or clear) a user-picked accent colour. Sets --c-accent on
-  // the panel + inline overlay; the secondary tone (--c-accent-2)
+  // the panel; the secondary tone (--c-accent-2)
   // and the soft / ring variants are derived via color-mix so a
   // single colour choice produces a consistent dual-tone palette
   // (the brand-matching hover/gradient highlight comes "for free").
   function applyChatAccent(color) {
-    const els = [panel, inlineOverlay];
+    const els = [panel];
     if (!color) {
       // Reset to theme defaults — let the cascaded variables show through.
       els.forEach((el) => {
@@ -2276,49 +2120,6 @@
     });
     _updateAutomationUi();
     if (wasBusy && !busy) _playCompletionBeep();
-  }
-
-  // ─── Automation Activity UI ───────────────────────────────
-  // While a request is in flight we surface two on-page affordances:
-  //   1. A subtle full-viewport overlay (border pulse + "running" pill)
-  //      so the user always knows the agent is acting on this tab.
-  //   2. A floating Stop button, shown only when the chat panel is
-  //      closed, so the user can abort without re-opening chat.
-  // Both elements live on document.documentElement and are mounted
-  // lazily so they survive in-page DOM churn from the agent.
-  function _ensureAutomationOverlay() {
-    let overlay = automationOverlay;
-    if (!overlay?.isConnected) {
-      overlay = document.createElement("div");
-      automationOverlay = overlay;
-      overlay.id = AUTOMATION_OVERLAY_ID;
-      overlay.setAttribute("aria-hidden", "true");
-      document.documentElement.appendChild(overlay);
-    }
-    return overlay;
-  }
-
-  function _ensureFloatingStop() {
-    let btn = floatingStop;
-    if (!btn?.isConnected) {
-      btn = document.createElement("button");
-      floatingStop = btn;
-      btn.id = FLOATING_STOP_ID;
-      btn.type = "button";
-      btn.setAttribute("aria-label", "Stop automation");
-      btn.title = "Stop automation";
-      btn.innerHTML =
-        '<svg viewBox="0 0 24 24" aria-hidden="true">' +
-        '<rect x="6" y="6" width="12" height="12" rx="2"/>' +
-        "</svg>";
-      btn.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        abortChat();
-      });
-      document.documentElement.appendChild(btn);
-    }
-    return btn;
   }
 
   // Tiny in-panel toast for ephemeral feedback (e.g. "No automation
@@ -2502,24 +2303,8 @@
   }
 
   function _updateAutomationUi() {
-    if (!panel.isConnected || _contextInvalidated) return;
-    // Keep the in-bar force-stop visually armed while a run is active,
-    // so the user has an obvious "kill switch" affordance.
-    try {
-      const fs = document.querySelector(".autodom-chat-force-stop");
-      if (fs) fs.classList.toggle("is-armed", !!isProcessing);
-    } catch (_) {}
-    if (isProcessing && _features.overlayAutomationRunning) {
-      _ensureAutomationOverlay();
-      if (!isOpen) {
-        _ensureFloatingStop();
-      } else {
-        floatingStop?.remove();
-      }
-    } else {
-      automationOverlay?.remove();
-      floatingStop?.remove();
-    }
+    // The force-stop in the bar is armed while a run is active.
+    document.querySelector(".autodom-chat-force-stop")?.classList.toggle("is-armed", !!isProcessing);
   }
 
   function _applyAgentRunState(state) {
@@ -2527,14 +2312,10 @@
       _activeRunId = state.runId || null;
       if (!isProcessing) _setBusy(true);
       showTyping();
-      _showRunIndicator(
-        state.toolRunning ? "Automation running" : "Automation finishing",
-      );
       return;
     }
     _activeRunId = null;
     hideTyping();
-    _hideRunIndicator();
     if (isProcessing) _setBusy(false);
   }
 
@@ -2562,67 +2343,17 @@
     _setBusy(false);
   }
 
-  // ─── MCP Visibility Control ────────────────────────────────
-  // The chat button and panel are ONLY visible when MCP is active.
-  // The toggle button is not even in the DOM until MCP activates.
+  // ─── MCP state ─────────────────────────────────────────────
   function setMcpActive(active) {
-    _log("setMcpActive:", active, "was:", isMcpActive);
     isMcpActive = active;
-    if (active) {
-      if (_mcpInactiveCloseTimer) {
-        clearTimeout(_mcpInactiveCloseTimer);
-        _mcpInactiveCloseTimer = null;
-      }
-      return;
-    }
-    // MCP indicator in context bar is hidden via CSS — connection status
-    // is shown solely through the header status badge (setConnectionStatus).
-    // Auto-close panel when MCP disconnects.
-    // Guard with a cancellable timer: refresh/startup can briefly report
-    // inactive before the live status arrives, and we must not close in
-    // that reconnect window.
-    if (isOpen && !SIDE_PANEL_MODE && !_mcpInactiveCloseTimer) {
-      addMessage("system", "MCP session ended. Chat panel will close.");
-      _mcpInactiveCloseTimer = setTimeout(() => {
-        _mcpInactiveCloseTimer = null;
-        if (!isMcpActive && isOpen) closePanel();
-      }, 2000);
-    }
-    // Close inline overlay too
-    if (inlineMode) {
-      closeInlineOverlay();
-    }
   }
 
-  // ─── Panel Toggle ──────────────────────────────────────────
-  // Pushing the page over via an `html` class keeps the panel from
-  // obscuring the host page (Claude/ChatGPT-style). The class is only
-  // applied to the regular fixed sidebar — the inline overlay variant
-  // already lives inside another popup container and shouldn't reflow
-  // the host document.
-  function _setHtmlPushed(pushed) {
-    if (!panel.isConnected || inlineMode) return;
-    try {
-      document.documentElement.classList.toggle(
-        "__autodom_panel_open",
-        !!pushed,
-      );
-    } catch (_) {}
-  }
-
+  // ─── Start-up ──────────────────────────────────────────────
   function openPanel() {
-    _log("openPanel called, isOpen was:", isOpen);
-    // Allow opening even without MCP — slash commands work offline.
-    // The panel will show connection status to the user.
     isOpen = true;
     _applyPanelWidth();
-    _setHtmlPushed(true);
     panel.classList.add("open");
-    // Skip focus when opening into collapsed (rail) state — focusing an
-    // invisible textarea steals focus from the host page for no benefit.
-    if (chatInput && !_isCollapsedForHost()) {
-      chatInput.focus();
-    }
+    if (chatInput && !_isCollapsedForHost()) chatInput.focus();
     updateContext();
     checkConnectionStatus();
     _startStatusPolling();
@@ -2630,31 +2361,6 @@
     _updateAutomationUi();
     try { _syncToolbarToggles(); } catch (_) {}
   }
-
-  function closePanel() {
-    _log("closePanel called");
-    // In the side panel the panel IS the window: there is nothing to
-    // close, and the browser owns the real close affordance. Closing
-    // here used to leave the surface fully on screen (the side-panel
-    // override pins transform/visibility) while the state machine
-    // believed it was shut — status polling stopped, and the next
-    // toggle re-"opened" an already-visible panel. No-op instead.
-    if (SIDE_PANEL_MODE) return;
-    if (_mcpInactiveCloseTimer) {
-      clearTimeout(_mcpInactiveCloseTimer);
-      _mcpInactiveCloseTimer = null;
-    }
-    isOpen = false;
-    panel.classList.remove("open");
-    _setHtmlPushed(false);
-    if (!inlineMode) _stopStatusPolling();
-    persistChatState(true);
-    _updateAutomationUi();
-    // Closing the panel should not kill automation; _updateAutomationUi()
-    // swaps to the floating Stop button so the run can continue safely.
-  }
-
-  closeBtn.addEventListener("click", closePanel);
 
   // ─── Resize handle ─────────────────────────────────────────
   // Drag the left edge of the panel to set its width. The width is
@@ -3322,54 +3028,28 @@
     _closePastChatsMenu();
   });
 
-  // ─── Inline Overlay Toggle ─────────────────────────────────
-  function openInlineOverlay() {
-    // Allow opening even without MCP — local commands still work
-    inlineMode = true;
-    inlineBackdrop.classList.add("visible");
-    inlineOverlay.classList.add("visible");
-    inlineInput.value = "";
-    inlineResponse.classList.remove("visible");
-    inlineResponseContent.textContent = "";
-    inlineHints.style.display = "flex";
-    _startStatusPolling();
-    setTimeout(() => inlineInput.focus(), 100);
-  }
-
-  function closeInlineOverlay() {
-    inlineMode = false;
-    inlineBackdrop.classList.remove("visible");
-    inlineOverlay.classList.remove("visible");
-    if (!isOpen && !SIDE_PANEL_MODE) _stopStatusPolling();
-  }
-
-  inlineBackdrop.addEventListener("click", closeInlineOverlay);
-
   // ─── Context Update ────────────────────────────────────────
   function updateContext() {
-    if (SIDE_PANEL_MODE && chrome?.tabs?.query) {
-      // In side-panel mode `document` is the panel itself — show the
-      // active tab the user is actually looking at.
-      try {
-        chrome.tabs.query(
-          { active: true, lastFocusedWindow: true },
-          (tabs) => {
-            if (chrome.runtime.lastError) {
-              _renderContextLine(document.title || "(untitled)", location.href);
-              return;
-            }
-            const tab = (tabs && tabs[0]) || null;
-            if (!tab) {
-              _renderContextLine("(no active tab)", "");
-              return;
-            }
-            _renderContextLine(tab.title || "(untitled)", tab.url || "");
-          },
-        );
-        return;
-      } catch (_) {}
-    }
-    _renderContextLine(document.title || "(untitled)", location.href);
+    // In side-panel mode `document` is the panel itself — show the
+    // active tab the user is actually looking at.
+    try {
+      chrome.tabs.query(
+        { active: true, lastFocusedWindow: true },
+        (tabs) => {
+          if (chrome.runtime.lastError) {
+            _renderContextLine(document.title || "(untitled)", location.href);
+            return;
+          }
+          const tab = (tabs && tabs[0]) || null;
+          if (!tab) {
+            _renderContextLine("(no active tab)", "");
+            return;
+          }
+          _renderContextLine(tab.title || "(untitled)", tab.url || "");
+        },
+      );
+      return;
+    } catch (_) {}
   }
   function _renderContextLine(title, url) {
     if (!contextText) return;
@@ -3380,7 +3060,7 @@
   // Refresh the context line whenever the active tab changes / URL
   // updates / focus moves to another window — keeps the side panel
   // in sync with whatever tab the user is currently looking at.
-  if (SIDE_PANEL_MODE && chrome?.tabs && !window.__autodom_panel_tab_bound) {
+  if (chrome?.tabs && !window.__autodom_panel_tab_bound) {
     window.__autodom_panel_tab_bound = true;
     try {
       chrome.tabs.onActivated?.addListener(() => {
@@ -3431,75 +3111,52 @@
       return _cachedPageContext;
     }
 
-    if (SIDE_PANEL_MODE) {
-      const pageInfo = await getActivePageInfo(1500);
-      if (pageInfo && !pageInfo.blocked) {
-        let parsedUrl = null;
-        try {
-          parsedUrl = new URL(pageInfo.url || "");
-        } catch (_) {}
-        const context = {
-          url: _scrubContextIdentifiers(pageInfo.url || ""),
-          title: _scrubContextIdentifiers(pageInfo.title || "(untitled)"),
-          domain: parsedUrl ? parsedUrl.hostname : "",
-          pathname: parsedUrl ? parsedUrl.pathname : "",
-          readyState: "complete",
-          visibleTextPreview: _scrubContextIdentifiers(
-            String(pageInfo.text || ""),
-          ).substring(0, 1500),
-          interactiveElements: pageInfo.counts || {
-            links: 0,
-            buttons: 0,
-            inputs: 0,
-            forms: 0,
-          },
-        };
-        if (pageInfo.headings && pageInfo.headings.length) {
-          context.outline = pageInfo.headings
-            .map((h) => `heading: ${h}`)
-            .join("\n");
-        }
-        _cachedPageContext = context;
-        _pageContextCacheTime = now;
-        const dt = ((typeof performance !== "undefined" && performance.now)
-          ? performance.now()
-          : Date.now()) - t0;
-        _maybePerfLogSlowPath("getPageContext(sidepanel)", dt);
-        return context;
-      }
-      if (pageInfo && pageInfo.blocked) {
-        const context = {
-          url: _scrubContextIdentifiers(pageInfo.url || ""),
-          title: _scrubContextIdentifiers(
-            pageInfo.title || "(restricted page)",
-          ),
-          domain: "",
-          pathname: "",
-          readyState: "blocked",
-          visibleTextPreview: "",
-          interactiveElements: pageInfo.counts || {
-            links: 0,
-            buttons: 0,
-            inputs: 0,
-            forms: 0,
-          },
-        };
-        _cachedPageContext = context;
-        _pageContextCacheTime = now;
-        const dt = ((typeof performance !== "undefined" && performance.now)
-          ? performance.now()
-          : Date.now()) - t0;
-        _maybePerfLogSlowPath("getPageContext(sidepanel-blocked)", dt);
-        return context;
-      }
+    const pageInfo = await getActivePageInfo(1500);
+    if (pageInfo && !pageInfo.blocked) {
+      let parsedUrl = null;
+      try {
+        parsedUrl = new URL(pageInfo.url || "");
+      } catch (_) {}
       const context = {
-        url: "",
-        title: "(active page unavailable)",
+        url: _scrubContextIdentifiers(pageInfo.url || ""),
+        title: _scrubContextIdentifiers(pageInfo.title || "(untitled)"),
+        domain: parsedUrl ? parsedUrl.hostname : "",
+        pathname: parsedUrl ? parsedUrl.pathname : "",
+        readyState: "complete",
+        visibleTextPreview: _scrubContextIdentifiers(
+          String(pageInfo.text || ""),
+        ).substring(0, 1500),
+        interactiveElements: pageInfo.counts || {
+          links: 0,
+          buttons: 0,
+          inputs: 0,
+          forms: 0,
+        },
+      };
+      if (pageInfo.headings && pageInfo.headings.length) {
+        context.outline = pageInfo.headings
+          .map((h) => `heading: ${h}`)
+          .join("\n");
+      }
+      _cachedPageContext = context;
+      _pageContextCacheTime = now;
+      const dt = ((typeof performance !== "undefined" && performance.now)
+        ? performance.now()
+        : Date.now()) - t0;
+      _maybePerfLogSlowPath("getPageContext(sidepanel)", dt);
+      return context;
+    }
+    if (pageInfo && pageInfo.blocked) {
+      const context = {
+        url: _scrubContextIdentifiers(pageInfo.url || ""),
+        title: _scrubContextIdentifiers(
+          pageInfo.title || "(restricted page)",
+        ),
         domain: "",
         pathname: "",
-        readyState: "unavailable",
+        readyState: "blocked",
         visibleTextPreview: "",
-        interactiveElements: {
+        interactiveElements: pageInfo.counts || {
           links: 0,
           buttons: 0,
           inputs: 0,
@@ -3511,61 +3168,31 @@
       const dt = ((typeof performance !== "undefined" && performance.now)
         ? performance.now()
         : Date.now()) - t0;
-      _maybePerfLogSlowPath("getPageContext(sidepanel-unavailable)", dt);
+      _maybePerfLogSlowPath("getPageContext(sidepanel-blocked)", dt);
       return context;
     }
-
     const context = {
-      url: _scrubContextIdentifiers(location.href),
-      title: _scrubContextIdentifiers(document.title || "(untitled)"),
-      domain: location.hostname,
-      pathname: location.pathname,
-      readyState: document.readyState,
+      url: "",
+      title: "(active page unavailable)",
+      domain: "",
+      pathname: "",
+      readyState: "unavailable",
+      visibleTextPreview: "",
+      interactiveElements: {
+        links: 0,
+        buttons: 0,
+        inputs: 0,
+        forms: 0,
+      },
     };
-
-    // Get visible text summary, including modal/popup and open shadow DOM text.
-    // Wire-payload cap is intentionally tighter than the SW's prompt cap:
-    // SW truncates page text to 1200 chars, so sending more is pure waste.
-    try {
-      const pageText = extractMainPageText();
-      context.visibleTextPreview = pageText.substring(0, 1500);
-      const overlayText = getVisibleOverlayText(800);
-      if (overlayText) context.visibleOverlayText = overlayText;
-    } catch (_) {
-      context.visibleTextPreview = "";
-    }
-
-    // Page outline — jcodemunch's "signatures over bodies" idea applied
-    // to the DOM. A structured H1/H2/H3 + landmark + form summary is
-    // ~100-200 tokens but conveys what the page IS far more reliably
-    // than 1200 chars of raw visible text (which often starts with a
-    // cookie banner). The model sees both; on long pages the outline
-    // is what it actually uses for navigation reasoning.
-    try {
-      context.outline = buildPageOutline();
-    } catch (_) {}
-
-    // Note: meta tags previously collected here weren't read by any
-    // server-side prompt builder — pure wire waste, removed. Re-add only
-    // if a future feature reads context.meta on the SW side.
-
-    // Count interactive elements
-    try {
-      context.interactiveElements = {
-        links: document.querySelectorAll("a[href]").length,
-        buttons: document.querySelectorAll('button, [role="button"]').length,
-        inputs: document.querySelectorAll("input, textarea, select").length,
-        forms: document.querySelectorAll("form").length,
-      };
-    } catch (_) {}
-
     _cachedPageContext = context;
     _pageContextCacheTime = now;
     const dt = ((typeof performance !== "undefined" && performance.now)
       ? performance.now()
       : Date.now()) - t0;
-    _maybePerfLogSlowPath("getPageContext(page)", dt);
+    _maybePerfLogSlowPath("getPageContext(sidepanel-unavailable)", dt);
     return context;
+
   }
 
   // ─── Connection Status ─────────────────────────────────────
@@ -3602,16 +3229,10 @@
 
   function _handleContextInvalidated() {
     if (_contextInvalidated) return;
-    const wasOpen = isOpen;
-    const wasInline = inlineMode;
     if (panel.isConnected) {
       try { persistChatState(true, true); } catch (_) {}
     }
     _contextInvalidated = true;
-    if (_mcpInactiveCloseTimer) {
-      clearTimeout(_mcpInactiveCloseTimer);
-      _mcpInactiveCloseTimer = null;
-    }
     _stopStatusPolling();
     if (_composerResizeObserver) {
       try { _composerResizeObserver.disconnect(); } catch (_) {}
@@ -3621,21 +3242,8 @@
       try { window.removeEventListener("resize", _composerResizeFallback); } catch (_) {}
       _composerResizeFallback = null;
     }
-    // Close panel/overlay gracefully without invoking logging paths after invalidation
-    if (wasOpen) {
-      isOpen = false;
-      panel.classList.remove("open");
-    }
-    if (wasInline) {
-      inlineMode = false;
-      inlineBackdrop.classList.remove("visible");
-      inlineOverlay.classList.remove("visible");
-    }
-    // A replacement realm may already own the page's IDs.
-    if (panel.isConnected) document.documentElement.classList.remove("__autodom_panel_open", "__autodom_panel_resizing");
-    for (const el of [panel, inlineOverlay, inlineBackdrop, automationOverlay, floatingStop, runIndicator, sideStyle]) {
-      el?.remove();
-    }
+    isOpen = false;
+    panel.remove();
   }
 
   function checkConnectionStatus(_unused) {
@@ -3721,7 +3329,7 @@
   }
 
   function _shouldPollConnectionStatus() {
-    return !_contextInvalidated && (isOpen || inlineMode || SIDE_PANEL_MODE);
+    return !_contextInvalidated && isOpen;
   }
 
   function _startStatusPolling() {
@@ -3746,17 +3354,15 @@
   // a visible chat surface is active.
   checkConnectionStatus();
 
-  // Side-panel mode: auto-open the panel and force-show MCP-active
+  // Open the panel at once and force-show MCP-active
   // affordances. The browser already opened our window — there's no
   // user gesture left to wait for, and hiding the UI behind a
   // "connect MCP first" gate would just show a blank panel.
-  if (SIDE_PANEL_MODE) {
-    try {
-      setMcpActive(true);
-      openPanel();
-    } catch (e) {
-      _err?.("[side-panel] auto-open failed", e);
-    }
+  try {
+    setMcpActive(true);
+    openPanel();
+  } catch (e) {
+    _err?.("[side-panel] auto-open failed", e);
   }
 
   // ─── Message Rendering ─────────────────────────────────────
@@ -4644,74 +4250,6 @@
   // "run-end" or when the final assistant reply arrives.
   let _activeRunId = null;
 
-  // ─── Floating "automation running" indicator ──────────────
-  // Independent of the chat panel: a pill pinned to the page corner
-  // whenever any agent run is active so the user can stop it even with
-  // the panel closed, scrolled away, or freshly re-injected after a
-  // page refresh. Attached to documentElement so host CSS can't nest it.
-  const RUN_INDICATOR_ID = "__autodom_run_indicator";
-  function _ensureRunIndicator() {
-    if (runIndicator?.isConnected) return runIndicator;
-    const el = document.createElement("div");
-    runIndicator = el;
-    el.id = RUN_INDICATOR_ID;
-    el.className = "autodom-run-indicator";
-    el.setAttribute("role", "status");
-    el.setAttribute("aria-live", "polite");
-    el.setAttribute("aria-label", "Automation running");
-    const spin = document.createElement("span");
-    spin.className = "ari-spinner";
-    spin.setAttribute("aria-hidden", "true");
-    const text = document.createElement("span");
-    text.className = "ari-text";
-    text.textContent = "Automation running";
-    const stop = document.createElement("button");
-    stop.type = "button";
-    stop.className = "ari-stop";
-    stop.textContent = "Stop";
-    stop.setAttribute("aria-label", "Stop automation");
-    stop.addEventListener("click", () => {
-      if (el.getAttribute("data-stopping") === "1") return;
-      el.setAttribute("data-stopping", "1");
-      stop.textContent = "Stopping…";
-      try {
-        chrome.runtime.sendMessage(
-          { type: "STOP_AGENT_RUN", runId: _activeRunId, reason: "stopped_by_user" },
-          _swallowRuntimeLastError,
-        );
-      } catch (_) {}
-      // Also flag any in-chat tool cards as cancelled for immediate feedback
-      try {
-        document.querySelectorAll(".ai-tool-card.running").forEach((c) => {
-          c.classList.remove("running");
-          c.classList.add("fail");
-        });
-      } catch (_) {}
-    });
-    el.append(spin, text, stop);
-    (document.documentElement || document.body || document).appendChild(el);
-    return el;
-  }
-  function _showRunIndicator(labelText) {
-    if (!panel.isConnected || _contextInvalidated) return;
-    // Features → Overlays → "Automation running" off: no on-page pill.
-    // The in-panel force-stop stays armed, so a run is still stoppable.
-    if (!_features.overlayAutomationRunning) {
-      _hideRunIndicator();
-      return;
-    }
-    const el = _ensureRunIndicator();
-    el.removeAttribute("data-stopping");
-    const text = el.querySelector(".ari-text");
-    const stop = el.querySelector(".ari-stop");
-    if (text) text.textContent = labelText || "Automation running";
-    if (stop) stop.textContent = "Stop";
-    el.classList.add("visible");
-  }
-  function _hideRunIndicator() {
-    runIndicator?.classList.remove("visible");
-  }
-
   function showTyping() {
     clearWelcome();
     // Never stack two turn cards concurrently.
@@ -4946,10 +4484,6 @@
     return entry;
   }
 
-  // Set while the inline overlay waits for a reply; deltas are mirrored
-  // into it.
-  let _inlineStreamNode = null;
-
   function _appendStreamingDelta(runId, chunk) {
     if (!runId || typeof chunk !== "string" || !chunk) return;
     const entry = _ensureStreamingBubble(runId);
@@ -4971,16 +4505,6 @@
     // O(n) — critical for long replies.
     entry.textNode.appendChild(document.createTextNode(safe));
     if (list) _scheduleScrollToBottom(list, "stickIfNearBottom", { wasNearBottom });
-    // The quick-prompt overlay shows the same stream while it waits.
-    if (_inlineStreamNode) {
-      const inlineNearBottom = _isNearBottom(inlineResponse);
-      if (_inlineStreamNode.dataset.pending) {
-        delete _inlineStreamNode.dataset.pending;
-        _inlineStreamNode.textContent = "";
-      }
-      _inlineStreamNode.appendChild(document.createTextNode(safe));
-      _scheduleScrollToBottom(inlineResponse, "stickIfNearBottom", { wasNearBottom: inlineNearBottom });
-    }
   }
 
   function _resetStreamingBubble(runId) {
@@ -5009,12 +4533,10 @@
       _activeRunId = evt.runId || null;
       showTyping();
       _promoteTypingToAutomation();
-      _showRunIndicator();
       return;
     }
     if (evt.phase === "run-end") {
       _activeRunId = null;
-      _hideRunIndicator();
       const stopBtn = document.getElementById("__autodom_stop_btn");
       if (stopBtn) stopBtn.remove();
       // If aborted, stamp any still-running cards as cancelled.
@@ -5346,9 +4868,7 @@
   function buildA11yAuditScript() {
     return `
       const IGNORED_ROOTS =
-        '#__autodom_chat_panel,#__autodom_inline_overlay,' +
-        '#__autodom_automation_overlay,#__autodom_automation_stop,' +
-        '#__bmcp_session_border,#__bmcp_session_border_badge';
+        '[data-autodom-ui],#__bmcp_session_border,#__bmcp_session_border_badge';
       const isIgnored = (node) => !!node.closest(IGNORED_ROOTS);
       const isVisible = (el) => {
         const style = window.getComputedStyle(el);
@@ -6055,202 +5575,9 @@
   // offline. The full prompt is NEVER pushed into conversation
   // history — only a short label — to avoid bloating later turns.
   const _MAX_PAGE_TEXT = 12000;
-  const _SHADOW_TEXT_MAX_ROOTS = 20;
-  const _SHADOW_TEXT_MAX_HOST_SCAN_PER_ROOT = 800;
   const _SLOW_PAGE_CONTEXT_MS = 160;
-  const _SLOW_PAGE_TEXT_MS = 120;
   const _PERF_LOG_MIN_GAP_MS = 10000;
   let _lastPerfLogTs = 0;
-
-  function normalizeReadableText(text) {
-    return _scrubContextIdentifiers(text)
-      .replace(/\u00a0/g, " ")
-      .replace(/[ \t]{2,}/g, " ")
-      .replace(/\n[ \t]+/g, "\n")
-      .replace(/\n{3,}/g, "\n\n")
-      .trim();
-  }
-
-  function isAutodomElement(el) {
-    return !!(
-      el &&
-      el.closest &&
-      el.closest(
-        "#__autodom_chat_panel,#__autodom_inline_overlay,#__autodom_automation_overlay,#__autodom_automation_stop,#__autodom_run_indicator,#__bmcp_session_border,#__bmcp_session_border_badge",
-      )
-    );
-  }
-
-  function isReadableVisible(el) {
-    if (!el || isAutodomElement(el)) return false;
-    try {
-      const style = window.getComputedStyle(el);
-      if (
-        style.display === "none" ||
-        style.visibility === "hidden" ||
-        style.opacity === "0"
-      ) {
-        return false;
-      }
-      const rect = el.getBoundingClientRect();
-      return rect.width > 0 && rect.height > 0;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  function collectShadowText(root, limit) {
-    const maxLen = Math.max(0, Number(limit) || 0);
-    if (!maxLen) return "";
-    const chunks = [];
-    const queue = [root || document];
-    const seen = new Set();
-    let totalLen = 0;
-    // Bound traversal on huge pages: enough depth for useful context, without
-    // worst-case full-tree walks through every shadow host.
-    const MAX_SHADOW_ROOTS = _SHADOW_TEXT_MAX_ROOTS;
-    const MAX_HOST_SCAN_PER_ROOT = _SHADOW_TEXT_MAX_HOST_SCAN_PER_ROOT;
-    while (
-      queue.length &&
-      totalLen < maxLen &&
-      seen.size < MAX_SHADOW_ROOTS
-    ) {
-      const current = queue.shift();
-      if (!current || seen.has(current)) continue;
-      seen.add(current);
-      try {
-        if (current.querySelectorAll) {
-          const owner = current.ownerDocument || document;
-          if (owner && owner.createTreeWalker) {
-            const walker = owner.createTreeWalker(current, 1);
-            let scanned = 0;
-            while (scanned < MAX_HOST_SCAN_PER_ROOT) {
-              const el = walker.nextNode();
-              if (!el) break;
-              scanned++;
-              if (isAutodomElement(el)) continue;
-              if (el.shadowRoot && !seen.has(el.shadowRoot)) {
-                queue.push(el.shadowRoot);
-              }
-            }
-          } else {
-            const hosts = current.querySelectorAll("*");
-            let scanned = 0;
-            for (const el of hosts) {
-              if (scanned++ >= MAX_HOST_SCAN_PER_ROOT) break;
-              if (isAutodomElement(el)) continue;
-              if (el.shadowRoot && !seen.has(el.shadowRoot)) {
-                queue.push(el.shadowRoot);
-              }
-            }
-          }
-        }
-        const text = current.innerText || current.textContent || "";
-        const clean = normalizeReadableText(text);
-        if (clean && clean.length > 40) {
-          chunks.push(clean);
-          totalLen += clean.length + 2;
-        }
-      } catch (_) {}
-    }
-    return normalizeReadableText(chunks.join("\n\n")).substring(0, maxLen);
-  }
-
-  function getVisibleOverlayText(limit = 4000) {
-    const selectors = [
-      '[role="dialog"]',
-      '[aria-modal="true"]',
-      ".modal",
-      ".popup",
-      ".popover",
-      ".dialog",
-      ".dropdown-menu",
-      "[data-popup]",
-      "[data-modal]",
-    ];
-    const overlays = Array.from(document.querySelectorAll(selectors.join(",")))
-      .filter(isReadableVisible)
-      .map((el) => {
-        const rect = el.getBoundingClientRect();
-        return {
-          el,
-          area: Math.max(1, rect.width) * Math.max(1, rect.height),
-          text: normalizeReadableText(el.innerText || el.textContent || ""),
-        };
-      })
-      .filter((item) => item.text.length > 0)
-      .sort((a, b) => b.area - a.area)
-      .slice(0, 4)
-      .map((item) => item.text);
-
-    return normalizeReadableText(overlays.join("\n\n")).substring(0, limit);
-  }
-
-  // Compact structured outline of the page — h1/h2/h3, landmarks, and
-  // form labels. Designed to be ~100-200 tokens regardless of page
-  // size so it's cheap to send every turn. Skips AutoDOM's own UI.
-  function buildPageOutline() {
-    const trim = (s, n) => {
-      const t = _scrubContextIdentifiers(s).replace(/\s+/g, " ").trim();
-      return t.length > n ? t.slice(0, n) + "…" : t;
-    };
-    const headings = [];
-    try {
-      const nodes = document.querySelectorAll("h1, h2, h3");
-      for (const el of nodes) {
-        if (isAutodomElement(el)) continue;
-        const text = trim(el.innerText || el.textContent || "", 80);
-        if (!text) continue;
-        headings.push(`${el.tagName.toLowerCase()}: ${text}`);
-        if (headings.length >= 12) break;
-      }
-    } catch (_) {}
-
-    const forms = [];
-    try {
-      const fs = document.querySelectorAll("form");
-      for (const f of fs) {
-        if (isAutodomElement(f)) continue;
-        const name =
-          f.getAttribute("name") ||
-          f.getAttribute("id") ||
-          f.getAttribute("aria-label") ||
-          (f.querySelector("legend, h1, h2, h3, button[type=submit]")?.innerText || "form");
-        const inputs = f.querySelectorAll("input, textarea, select").length;
-        forms.push(`${trim(name, 40)} (${inputs} fields)`);
-        if (forms.length >= 5) break;
-      }
-    } catch (_) {}
-
-    const landmarks = [];
-    try {
-      const ls = document.querySelectorAll(
-        'nav, main, aside, header, footer, [role="navigation"], [role="main"], [role="complementary"]',
-      );
-      const seen = new Set();
-      for (const el of ls) {
-        if (isAutodomElement(el)) continue;
-        const role =
-          el.getAttribute("role") ||
-          el.tagName.toLowerCase();
-        const label =
-          el.getAttribute("aria-label") ||
-          el.getAttribute("aria-labelledby") ||
-          "";
-        const key = role + ":" + label;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        landmarks.push(label ? `${role}[${trim(label, 30)}]` : role);
-        if (landmarks.length >= 6) break;
-      }
-    } catch (_) {}
-
-    const parts = [];
-    if (headings.length) parts.push("headings: " + headings.join(" | "));
-    if (forms.length) parts.push("forms: " + forms.join(" | "));
-    if (landmarks.length) parts.push("landmarks: " + landmarks.join(", "));
-    return parts.length ? parts.join("\n") : "";
-  }
 
   // ── Active-tab bridge (side-panel mode) ─────────────────
   // When this script runs inside the side panel, `document`/`location`
@@ -6384,43 +5711,8 @@
   }
 
   // Public async helper — returns { title, url, text, headings,
-  // paragraphs, counts } for the active tab when in side-panel mode,
-  // or null when the active tab is privileged / the side panel itself.
-  // In normal (content-script) mode this just reads from `document`.
+  // paragraphs, counts } for the active tab, or null when it is privileged.
   async function getActivePageInfo(maxText) {
-    if (!SIDE_PANEL_MODE) {
-      // Content-script path: local document IS the page.
-      return {
-        title: _scrubContextIdentifiers(
-          (document.title || "(untitled)").trim(),
-        ),
-        url: _scrubContextIdentifiers(location.href),
-        text: extractMainPageText().substring(0, maxText || _MAX_PAGE_TEXT),
-        headings: Array.from(document.querySelectorAll("h1, h2, h3"))
-          .map((h) =>
-            _scrubContextIdentifiers(h.textContent || "")
-              .trim()
-              .replace(/\s+/g, " "),
-          )
-          .filter((t) => t && t.length > 2 && t.length < 140)
-          .slice(0, 12),
-        paragraphs: Array.from(document.querySelectorAll("p"))
-          .map((p) =>
-            _scrubContextIdentifiers(p.textContent || "")
-              .trim()
-              .replace(/\s+/g, " "),
-          )
-          .filter((t) => t.length > 60)
-          .slice(0, 4),
-        counts: {
-          links: document.querySelectorAll("a[href]").length,
-          buttons: document.querySelectorAll('button, [role="button"]').length,
-          inputs: document.querySelectorAll("input, textarea, select").length,
-          forms: document.querySelectorAll("form").length,
-        },
-        local: true,
-      };
-    }
     const found = await _queryActiveTabForSummary();
     if (!found || !found.tab) return null;
     if (found.blocked) {
@@ -6454,53 +5746,6 @@
         blocked: true,
       };
     }
-  }
-
-  function extractMainPageText() {
-    const t0 = (typeof performance !== "undefined" && performance.now)
-      ? performance.now()
-      : Date.now();
-    const overlayText = getVisibleOverlayText();
-    const candidates = [
-      document.querySelector("main"),
-      document.querySelector("article"),
-      document.querySelector('[role="main"]'),
-      document.querySelector("#main, #content, #main-content, .main, .content"),
-    ].filter((el) => el && !isAutodomElement(el));
-    let root = candidates[0] || document.body;
-    let text = "";
-    try {
-      text = normalizeReadableText(root.innerText || root.textContent || "");
-    } catch (_) {
-      text = "";
-    }
-    if (text.length < 200 && document.body) {
-      try {
-        text = normalizeReadableText(
-          document.body.innerText || document.body.textContent || "",
-        );
-      } catch (_) {}
-    }
-    const shadowText = collectShadowText(document, 2500);
-    const parts = [];
-    if (overlayText) parts.push(`Visible popup/dialog content:\n${overlayText}`);
-    if (text) parts.push(`Page content:\n${text}`);
-    if (shadowText && !text.includes(shadowText.substring(0, 200))) {
-      parts.push(`Shadow DOM content:\n${shadowText}`);
-    }
-    const result = normalizeReadableText(parts.join("\n\n")).substring(0, _MAX_PAGE_TEXT);
-    const dt = ((typeof performance !== "undefined" && performance.now)
-      ? performance.now()
-      : Date.now()) - t0;
-    if (dt >= _SLOW_PAGE_TEXT_MS) {
-      _maybePerfLogSlowPath(
-        "extractMainPageText",
-        dt,
-        `(len=${result.length}, roots<=${_SHADOW_TEXT_MAX_ROOTS}, scan<=${_SHADOW_TEXT_MAX_HOST_SCAN_PER_ROOT})`,
-        _SLOW_PAGE_TEXT_MS,
-      );
-    }
-    return result;
   }
 
   function buildLocalSummaryFromInfo(info) {
@@ -7080,7 +6325,7 @@
       "  /extract \u2014 Extract page text\n\n" +
       "Shortcuts:\n" +
       "  Cmd/Ctrl+Shift+K \u2014 Toggle sidebar\n" +
-      "  Cmd/Ctrl+Shift+L \u2014 Quick prompt";
+      "  Cmd/Ctrl+Shift+L \u2014 Go to the prompt";
     addMessage("assistant", helpText);
     _pushHistory({ role: "assistant", content: helpText });
   }
@@ -7669,9 +6914,6 @@
     }
     try { _applyToolbarVisibility(); } catch (_) {}
     try { _updateAutomationUi(); } catch (_) {}
-    if (!_features.overlayAutomationRunning) {
-      try { _hideRunIndicator(); } catch (_) {}
-    }
   }
 
   // One-shot buttons (screenshot, describe images): busy spinner while
@@ -8467,16 +7709,14 @@
       if (area !== "local" || !changes.pendingUpdate) return;
       _syncUpdateUI(changes.pendingUpdate.newValue);
     });
-    if (SIDE_PANEL_MODE) {
-      chrome.runtime.sendMessage(
-        {
-          type: "AUTODOM_CHECK_FOR_UPDATE",
-          force: false,
-          source: "sidepanel_open",
-        },
-        _swallowRuntimeLastError,
-      );
-    }
+    chrome.runtime.sendMessage(
+      {
+        type: "AUTODOM_CHECK_FOR_UPDATE",
+        force: false,
+        source: "sidepanel_open",
+      },
+      _swallowRuntimeLastError,
+    );
   } catch (_) {}
 
   chatInput.addEventListener("input", autoResizeInput);
@@ -8783,121 +8023,6 @@
     await executeToolCommand(command);
   });
 
-  // ─── Inline Overlay Send ───────────────────────────────────
-  // Mirrors every turn into the main chat panel's `messages` array via
-  // addMessage so that, when the user later opens the full sidebar,
-  // they see the conversation continue from where the quick-prompt
-  // overlay left off (same conversationHistory the AI already saw).
-  async function sendInlineMessage() {
-    const text = inlineInput.value.trim();
-    if (!text || isProcessing) return;
-
-    isProcessing = true;
-    inlineSendBtn.disabled = true;
-    inlineHints.style.display = "none";
-    inlineResponse.classList.add("visible");
-    inlineResponseContent.innerHTML =
-      '<span class="ai-sparkle">\u2728</span> <span data-pending="1">AI thinking...</span>';
-    _inlineStreamNode = inlineResponseContent.lastElementChild;
-
-    // Mirror into the panel BEFORE sending so the panel can show the
-    // user's question even if the AI call fails or is cancelled. The
-    // panel may not currently be in the DOM-visible state, but addMessage
-    // populates `messages` and the messagesContainer regardless.
-    try { addMessage("user", text); } catch (_) {}
-    _pushHistory({ role: "user", content: text });
-
-    try {
-      // Try AI routing first
-      const aiResult = await sendAiMessage(text);
-
-      if (aiResult && !aiResult.fallback && !aiResult.error) {
-        const responseText = aiResult.response || "Done.";
-        inlineResponseContent.textContent = "";
-        const sparkle = document.createElement("span");
-        sparkle.className = "ai-sparkle";
-        sparkle.textContent = "\u2728 ";
-        inlineResponseContent.appendChild(sparkle);
-        const md = document.createElement("span");
-        md.className = "md";
-        renderMarkdownInto(md, responseText);
-        inlineResponseContent.appendChild(md);
-        // The finished answer is read from its start.
-        inlineResponse.scrollTop = 0;
-        try { addMessage("assistant", responseText); } catch (_) {}
-        _pushHistory({ role: "assistant", content: responseText });
-      } else {
-        // Fallback: try local command parsing
-        const command = parseCommand(text) || parseNaturalLanguage(text);
-        if (command && command.tool) {
-          const result = await callTool(command.tool, command.params);
-          if (result && result.error) {
-            const msg = `Error: ${result.error}`;
-            inlineResponseContent.textContent = msg;
-            try { addMessage("assistant", msg); } catch (_) {}
-            _pushHistory({ role: "assistant", content: msg });
-          } else if (result && result.screenshot) {
-            const note =
-              "Screenshot captured! Open the sidebar to view it.";
-            inlineResponseContent.innerHTML =
-              '<span class="ai-sparkle">\u{1F4F8}</span> ' + escapeHtml(note);
-            try { addMessage("assistant", "\u{1F4F8} " + note); } catch (_) {}
-            _pushHistory({ role: "assistant", content: note });
-          } else {
-            const formatted = formatToolResult(result, command.tool);
-            const truncated = formatted.substring(0, 1000);
-            inlineResponseContent.textContent = truncated;
-            try { addMessage("assistant", truncated); } catch (_) {}
-            _pushHistory({ role: "assistant", content: truncated });
-          }
-        } else {
-          // AI unreachable — surface a clear, compact alert in the inline
-          // overlay. The full sidebar also shows its own alert if opened.
-          const reason =
-            aiResult?.error ||
-            "No AI provider is connected. Open the popup to configure one.";
-          inlineResponseContent.innerHTML =
-            '<span class="ai-sparkle" aria-hidden="true">\u26a0\ufe0f</span> ' +
-            '<strong>AI unavailable.</strong> ' +
-            escapeHtml(String(reason));
-          const note = `AI unavailable. ${reason}`;
-          try { addMessage("system", note); } catch (_) {}
-        }
-      }
-    } catch (err) {
-      const msg = `Error: ${err.message}`;
-      inlineResponseContent.textContent = msg;
-      try { addMessage("system", msg); } catch (_) {}
-    } finally {
-      _inlineStreamNode = null;
-      isProcessing = false;
-      inlineSendBtn.disabled = false;
-      inlineInput.value = "";
-      inlineInput.focus();
-    }
-  }
-
-  inlineInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      sendInlineMessage();
-    }
-    if (e.key === "Escape") {
-      e.preventDefault();
-      closeInlineOverlay();
-    }
-  });
-
-  inlineSendBtn.addEventListener("click", sendInlineMessage);
-
-  // Inline hints
-  inlineHints.addEventListener("click", (e) => {
-    const hint = e.target.closest(".autodom-inline-hint");
-    if (!hint) return;
-    inlineInput.value = hint.dataset.text;
-    inlineInput.focus();
-  });
-
   function escapeHtml(text) {
     return String(text ?? "")
       .replace(/&/g, "&amp;")
@@ -8992,83 +8117,10 @@
       message.type,
       message.mcpActive !== undefined ? "mcpActive=" + message.mcpActive : "",
     );
-    // MCP status changed — show/hide chat panel toggle
-    if (message.type === "MCP_STATUS_CHANGED") {
-      const active = !!message.mcpActive;
-      setConnectionStatus(active);
-      // When mcpStopped is set, the session has truly ended (inactivity
-      // timeout or explicit stop) — tear down the panel and border on
-      // every tab, including non-active / background ones.
-      if (message.mcpStopped && !active) {
-        setMcpActive(false);
-      } else if (active && !isMcpActive) {
-        // Only promote to active — demoting tears down the panel and is
-        // handled explicitly by HIDE_CHAT_PANEL when MCP truly stops.
-        setMcpActive(true);
-      }
-    }
-
-    // Explicit show/hide commands from service worker
-    if (message.type === "SHOW_CHAT_PANEL") {
-      setMcpActive(true);
-      setConnectionStatus(true);
-    }
-    if (message.type === "HIDE_CHAT_PANEL") {
-      setMcpActive(false);
-      setConnectionStatus(false);
-    }
-
-    // Toggle chat panel (from popup or keyboard command)
-    if (message.type === "TOGGLE_CHAT_PANEL") {
-      _log(
-        "TOGGLE_CHAT_PANEL: mcpActive=",
-        message.mcpActive,
-        "isOpen=",
-        isOpen,
-        "isMcpActive=",
-        isMcpActive,
-      );
-      // Always toggle the panel regardless of mcpActive — slash commands
-      // work offline. Refresh MCP state in the background after opening.
-      if (message.mcpActive) {
-        setMcpActive(true);
-        setConnectionStatus(true);
-      }
-      isMcpActive = true;
-      if (inlineMode) closeInlineOverlay();
-      if (isOpen) {
-        _log("Panel is open, closing...");
-        closePanel();
-      } else {
-        _log("Panel is closed, opening...");
-        openPanel();
-        // Refresh MCP status in background after panel opens
-        checkConnectionStatus();
-      }
-    }
-
-    // Toggle inline AI overlay (from keyboard command Cmd/Ctrl+Shift+L)
-    if (message.type === "TOGGLE_INLINE_AI") {
-      if (message.mcpActive) {
-        setMcpActive(true);
-        setConnectionStatus(true);
-      }
-      isMcpActive = true;
-      if (isOpen) closePanel();
-      if (inlineMode) {
-        closeInlineOverlay();
-      } else {
-        openInlineOverlay();
-        checkConnectionStatus();
-      }
-    }
-
     // Status updates from service worker
     if (message.type === "STATUS_UPDATE") {
       const connected = !!message.connected;
       setConnectionStatus(connected);
-      // Only promote to active here. Explicit HIDE_CHAT_PANEL handles teardown
-      // when the MCP session actually stops.
       if (connected && !isMcpActive) {
         setMcpActive(true);
       }
@@ -9086,82 +8138,13 @@
       }
     }
 
-    if (message.type === "TOOL_CALLED" && isOpen) {
-      // Show external tool calls in chat for transparency
-      // (tools called by the IDE agent, not by our chat)
-    }
   });
 
-  // ─── Keyboard Shortcuts ────────────────────────────────────
-  // Ctrl/Cmd + Shift + K and Ctrl/Cmd + Shift + L are owned by the
-  // manifest `commands` entries and dispatched by the service worker
-  // (see service-worker.js → chrome.commands.onCommand). Registering
-  // them here too caused the in-page injected panel to open alongside
-  // Chrome's native side panel (duplicate surfaces). Only Escape
-  // remains as a page-local shortcut.
-  //
-  // Firefox fallback: if manifest command bindings are absent, restore
-  // in-page shortcuts for the injected panel surface. Do NOT use
-  // `chrome.commands` presence as the signal here: content scripts don't
-  // expose that API even when manifest commands are active, which causes
-  // duplicate handling (native side panel + injected panel) on Cmd/Ctrl+
-  // Shift+K.
-  const _hasManifestCommands = (() => {
-    try {
-      const manifest = chrome?.runtime?.getManifest?.();
-      const commands = manifest && manifest.commands;
-      return !!(
-        commands &&
-        (commands["toggle-chat-panel"] || commands["toggle-inline-ai"])
-      );
-    } catch (_) {
-      return false;
-    }
-  })();
-
+  // ─── Keyboard ──────────────────────────────────────────────
+  // The shortcuts that open the panel are manifest commands (service worker).
+  // Escape closes the open ▷ picker, also with the focus still on its button.
   document.addEventListener("keydown", (e) => {
-    if (!panel.isConnected || _contextInvalidated) return;
-    if (!_hasManifestCommands) {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === "K") {
-        e.preventDefault();
-        isMcpActive = true;
-        if (inlineMode) closeInlineOverlay();
-        if (isOpen) {
-          closePanel();
-        } else {
-          openPanel();
-          checkConnectionStatus();
-        }
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === "L") {
-        e.preventDefault();
-        isMcpActive = true;
-        if (isOpen) closePanel();
-        if (inlineMode) {
-          closeInlineOverlay();
-        } else {
-          openInlineOverlay();
-          checkConnectionStatus();
-        }
-        return;
-      }
-    }
-
-    // Escape to close whatever is open
-    if (e.key === "Escape") {
-      // An open ▷ picker swallows the first Escape (focus may still be on
-      // the ▷ button rather than inside the menu).
-      if (wfPicker && !wfPicker.hidden) {
-        _closeWorkflowPicker(true);
-        return;
-      }
-      if (inlineMode) {
-        closeInlineOverlay();
-      } else if (isOpen) {
-        closePanel();
-      }
-    }
+    if (e.key === "Escape" && wfPicker && !wfPicker.hidden) _closeWorkflowPicker(true);
   });
 
   // ─── Initial Setup ─────────────────────────────────────────
@@ -9198,22 +8181,6 @@
     // Scroll to bottom
     _scheduleScrollToBottom(messagesContainer, "force");
   }
-  if (restored.wasOpen) {
-    // Re-open panel instantly without the slide-in transition.
-    panel.style.setProperty("transition", "none", "important");
-    document.documentElement.style.setProperty("transition", "none", "important");
-    isMcpActive = true;
-    openPanel();
-    // Re-enable transitions after the browser has painted the
-    // settled state so future open/close actions animate normally.
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        panel.style.removeProperty("transition");
-        document.documentElement.style.removeProperty("transition");
-      });
-    });
-  }
-
   updateContext();
   _deferAfterFirstPaint(() => {
     Promise.resolve(getPageContext()).catch(() => {});
@@ -9243,38 +8210,7 @@
     if (isOpen) _syncToolbarToggles();
   });
 
-  // SPA navigation detection — uses History API interception instead of
-  // a MutationObserver on the entire DOM tree. This eliminates thousands
-  // of unnecessary callback invocations per second on dynamic pages.
-  let _lastUrl = location.href;
-  function _onUrlChange() {
-    if (location.href !== _lastUrl) {
-      _lastUrl = location.href;
-      _cachedPageContext = null;
-      updateContext();
-    }
-  }
-
-  // Intercept pushState/replaceState for SPA routers
-  const _origPushState = history.pushState;
-  const _origReplaceState = history.replaceState;
-  history.pushState = function (...args) {
-    _origPushState.apply(this, args);
-    _onUrlChange();
-  };
-  history.replaceState = function (...args) {
-    _origReplaceState.apply(this, args);
-    _onUrlChange();
-  };
-  // Back/forward navigation
-  window.addEventListener("popstate", _onUrlChange);
-  // hashchange for hash-based routers
-  window.addEventListener("hashchange", _onUrlChange);
-
-  window.__autodomChatPanelLoaded = panel;
-  // Fresh content-script load (hard refresh, SPA route change, first
-  // inject). Ask the SW whether any agent run is still active so this
-  // page can restore the overlay / stop affordances immediately.
+  // The panel was opened: is a run still active? Then show it, with Stop.
   try {
     chrome.runtime.sendMessage(
       { type: "PANEL_LOADED_RESET_RUN" },
