@@ -94,6 +94,11 @@
       });
     }
 
+    /** Is Chrome still taking (or about to take) a picture of this tab? */
+    function isBusy(tabId) {
+      return !!lanes.get(tabId)?.busy;
+    }
+
     /** Has Chrome ended every capture of this tab? Waits up to maxMs. */
     async function settled(tabId, maxMs) {
       const lane = lanes.get(tabId);
@@ -112,7 +117,7 @@
       for (const fail of [...lane.callers]) fail(sizeError("CAPTURE_DETACHED", "CAPTURE_DETACHED: the debugger left the tab during the capture"));
     }
 
-    return { capture, settled, forget };
+    return { capture, isBusy, settled, forget };
   }
 
   globalThis.AutoDOMTabSize = { make };

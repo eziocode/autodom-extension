@@ -7919,6 +7919,7 @@ function _stepAfter(tool, params, ctx, result) {
   const tabId = tool === "open_new_tab" && Number.isInteger(result.tabId) ? result.tabId : ctx.tabId;
   if (tabId == null || _pendingDialogs.has(tabId) || _stepDisabledTabs.has(tabId)) return;
   if ((_stepBad.get(tabId)?.until || 0) > Date.now()) return;
+  if (_tabSize?.isBusy(tabId)) return; // Chrome has not ended the last picture: do not queue behind it
   if (_featureFlags.stepCapture === "owned" && !_AutoDOMTabGroup()?.isOwnedByAnyClient?.(tabId)) return;
   const n = _stepSeq.next(ctx.clientId);
   result.step = n;
@@ -7986,39 +7987,36 @@ async function _stepCapture(tabId, clientId, tool, params, result, n) {
   );
 }
 
-// The visible viewport as a small JPEG, rendered at the target size by CDP
-// (clip.scale), so no resize step and no OffscreenCanvas. CDP only: never the
-// captureVisibleTab fallback, which activates the tab and is rate limited.
+// The visible viewport as a small JPEG. Taken plain and shrunk here: a scaled
+// clip would make Chrome repaint the live tab at that scale (tab-size.js). CDP
+// only: never the captureVisibleTab fallback, which activates the tab and is
+// rate limited.
+const STEP_SOURCE_QUALITY = 60; // of the full-size picture the frame is made from
 async function _stepSnap(tabId, { width, quality }) {
-  const send = (method, p) => {
+  try {
     let timer;
-    return Promise.race([
-      chrome.debugger.sendCommand({ tabId }, method, p),
+    const probe = await Promise.race([
+      chrome.debugger.sendCommand({ tabId }, "Runtime.evaluate", { expression: "[innerWidth, innerHeight]", returnByValue: true }),
       new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${method} timed out`)), STEP_CDP_TIMEOUT_MS);
+        timer = setTimeout(() => reject(new Error("the page did not answer")), STEP_CDP_TIMEOUT_MS);
       }),
     ]).finally(() => clearTimeout(timer));
-  };
-  try {
-    const probe = await send("Runtime.evaluate", {
-      expression: "[innerWidth, innerHeight, devicePixelRatio, scrollX, scrollY]",
-      returnByValue: true,
-    });
     const v = probe?.result?.value;
     if (!Array.isArray(v)) return null;
-    const [iw, ih, dpr, sx, sy] = v.map(Number);
-    if (!(iw > 0 && ih > 0 && dpr > 0)) return null;
+    const [iw, ih] = v.map(Number);
+    if (!(iw > 0 && ih > 0)) return null;
     const k = Math.min(1, width / Math.max(iw, ih));
     const w = Math.max(1, Math.round(iw * k));
     const h = Math.max(1, Math.round(ih * k));
-    const shot = await send("Page.captureScreenshot", {
+    const shot = await _tabSize.capture(tabId, {
       format: "jpeg",
-      quality: Math.round(quality),
-      fromSurface: true,
-      captureBeyondViewport: false,
-      clip: { x: sx || 0, y: sy || 0, width: iw, height: ih, scale: w / (iw * dpr) },
+      quality: STEP_SOURCE_QUALITY,
+      timeoutMs: STEP_CDP_TIMEOUT_MS,
+      skipIfBusy: true,
     });
-    return shot?.data ? { data: shot.data, w, h } : null;
+    if (!shot?.data) return null;
+    const small = await _resizeDataUrl(`data:image/jpeg;base64,${shot.data}`, { width: w, height: h }, { format: "jpeg", quality });
+    return small ? { data: small.slice(small.indexOf(",") + 1), w, h } : null;
   } catch (_) {
     return null;
   }
@@ -9585,46 +9583,27 @@ async function _resizeDataUrl(dataUrl, target, params, crop) {
   }
 }
 
-// clip (optional): { x, y, width, height, scale } in CSS px for
-// Page.captureScreenshot, so CDP renders the image at the target size.
-// beyondViewport: render outside the viewport (full page), CDP only.
-// Resolves to the data URL; with detail, to { dataUrl, clipped } where
-// clipped is false when the CDP capture failed and the brief-activation
-// fallback photographed the whole viewport.
-async function _captureBackgroundTab(tab, params, clip, { beyondViewport = false, detail = false } = {}) {
+// A picture of the whole viewport in device pixels; callers crop and shrink it
+// (_resizeDataUrl). fullPage: { width, height, scale } in CSS px renders the
+// whole page instead, CDP only. Resolves to the data URL, or null when a
+// full-page capture failed.
+async function _captureBackgroundTab(tab, params, fullPage = null) {
   const format = _shotFormat(params);
   const jpeg = format === "jpeg";
   try {
     await ensureDebugger(tab.id);
-    let timer;
-    const res = await Promise.race([
-      chrome.debugger.sendCommand(
-        { tabId: tab.id },
-        "Page.captureScreenshot",
-        {
-          format,
-          ...(format !== "png" && { quality: _shotQuality(params) }),
-          fromSurface: true,
-          captureBeyondViewport: beyondViewport,
-          ...(clip && { clip }),
-        },
-      ),
-      new Promise((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error("CDP capture timed out")),
-          BACKGROUND_CAPTURE_CDP_TIMEOUT_MS,
-        );
-      }),
-    ]).finally(() => clearTimeout(timer));
-    if (res?.data) {
-      const dataUrl = `data:image/${format};base64,${res.data}`;
-      return detail ? { dataUrl, clipped: !!clip } : dataUrl;
-    }
+    const res = await _tabSize.capture(tab.id, {
+      format,
+      ...(format !== "png" && { quality: _shotQuality(params) }),
+      timeoutMs: BACKGROUND_CAPTURE_CDP_TIMEOUT_MS,
+      fullPage,
+    });
+    if (res?.data) return `data:image/${format};base64,${res.data}`;
   } catch (_) {
     // fall through to the brief-activation capture
   }
-  if (beyondViewport) return null;
-  const viewportShot = _withWindowCapture(tab.windowId, async () => {
+  if (fullPage) return null;
+  return _withWindowCapture(tab.windowId, async () => {
     const [previous] = await chrome.tabs.query({
       active: true,
       windowId: tab.windowId,
@@ -9642,7 +9621,6 @@ async function _captureBackgroundTab(tab, params, clip, { beyondViewport = false
       }
     }
   });
-  return detail ? { dataUrl: await viewportShot, clipped: false } : viewportShot;
 }
 
 let actionCursorCaptureId = 0;
@@ -9904,26 +9882,24 @@ async function _takeScreenshot(tab, params, ctx) {
         : spec.fullPage
           ? _screenshotTargetSize(area, params, FULL_PAGE_MAX_PIXELS, FULL_PAGE_MAX_EDGE)
           : _screenshotTargetSize(area, params);
-    const cdpClip = area && {
-      ...area,
-      scale: target ? target.width / (area.width * vp.dpr) : 1,
-    };
 
     let dataUrl = null;
-    let cdpClipped = false;
     if (spec.fullPage) {
-      dataUrl = await _captureBackgroundTab(tab, params, cdpClip, { beyondViewport: true });
+      const fullPage = area && {
+        width: area.width,
+        height: area.height,
+        scale: target ? target.width / (area.width * vp.dpr) : 1,
+      };
+      dataUrl = fullPage && (await _captureBackgroundTab(tab, params, fullPage));
       if (!dataUrl) {
         return { error: "Full-page screenshots need the Chrome DevTools protocol, which could not attach to this tab (DevTools open, or not Chrome/Edge)." };
       }
     } else if (_isolatedClientId(ctx) && !tab.active) {
       // The agent's tab sits in the background (we never activate it), so
       // captureVisibleTab would photograph whatever the user is viewing.
-      const shot = await _captureBackgroundTab(tab, params, target || clipping ? cdpClip : null, { detail: true });
-      dataUrl = shot.dataUrl;
-      cdpClipped = shot.clipped;
+      dataUrl = await _captureBackgroundTab(tab, params);
     }
-    let cropped = clipping && cdpClipped;
+    let cropped = false;
     if (!dataUrl) {
       const format = _shotFormat(params);
       dataUrl = await _withWindowCapture(tab.windowId, () =>
@@ -9935,7 +9911,7 @@ async function _takeScreenshot(tab, params, ctx) {
       );
     }
     let size = _imageSize(dataUrl);
-    if (clipping && !cropped && size && vp) {
+    if (clipping && size && vp) {
       // A viewport capture: cut the element out (device px), then size it.
       const k = size.width / vp.width;
       const crop = {
