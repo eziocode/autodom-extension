@@ -14,6 +14,9 @@ import { startBridge } from "./helpers/fake-bridge.mjs";
 const SAVE = { type: "confirm", message: "Save draft?" };
 const DELETE = { type: "confirm", message: 'Delete  "everything"?' };
 const later = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (ready) => {
+  for (let i = 0; i < 1000 && !ready(); i++) await later(10);
+};
 
 test("what the text shows is not repeated, in whatever form the JSON is printed", () => {
   const notes = createDialogNotes().start();
@@ -108,7 +111,7 @@ test("server: a script or batch the client gives up on: what it was told is take
     const abandoned = rpc("tools/call", { name, arguments: args }).catch(() => {});
     while (!frames.some((f) => f.tool === "get_page_info")) await later(5);
     await rpc.cancelLast();
-    await later(150);
+    await until(() => cancelled.length === 2);
     assert.deepEqual(cancelled.toSorted(), [["click", "not_delivered"], ["get_page_info", "client_cancelled"]], name);
     going({});
     void abandoned;
@@ -140,10 +143,11 @@ test("server: a call still running when its script has ended names nothing any m
   const { textOf, cancelled } = await bridge(t, { click: () => new Promise((r) => (answer = r)) });
   const [text] = await textOf("run_code", { code: `autodom.click({ selector: "#a" }).catch(() => {}); await sleep(100); return 1;` });
   assert.equal(JSON.parse(text).result, 1);
+  const before = cancelled.length;
   answer(opens(SAVE));
-  await later(100);
-  assert.equal(cancelled.length > 0, true, JSON.stringify(cancelled));
-  assert.equal(cancelled.at(-1)[0], "click");
+  await until(() => cancelled.length > before);
+  assert.equal(cancelled.at(-1)?.[0], "click", JSON.stringify(cancelled));
+  assert.ok(cancelled.length > before);
 });
 
 test("server: a reply that comes after the call was given up is taken back", async (t) => {
@@ -152,9 +156,9 @@ test("server: a reply that comes after the call was given up is taken back", asy
   void rpc("tools/call", { name: "click", arguments: { selector: "#a" } }).catch(() => {});
   while (!frames.length) await later(5);
   await rpc.cancelLast();
-  await later(50);
-  answer(opens(SAVE)); // it left before the cancel came
-  await later(100);
+  await until(() => cancelled.length === 1);
+  answer(opens(SAVE)); // as if it had left before the cancel came
+  await until(() => cancelled.length === 2);
   assert.deepEqual(cancelled, [["click", "client_cancelled"], ["click", "late_reply"]]);
 });
 
@@ -176,14 +180,14 @@ test("server: a script paused for approval keeps what it knows, and tells it whe
 test("server: the same for a client that shares the bridge of another", async (t) => {
   let answer;
   const first = await bridge(t, { click: opens(SAVE), get_page_info: () => new Promise((r) => (answer = r)) });
-  const second = await startBridge(null, {}, { join: first });
+  const second = await startBridge(null, {}, { join: first, timeoutMs: 60000 }); // joining takes seconds
   t.after(() => second.stop());
   assert.match((await second.callRaw("run_code", { code: `await autodom.click({ selector: "#a" }); return 1;` })).content[1].text, NOTE);
   assert.deepEqual(first.cancelled, []);
   void second.rpc("tools/call", { name: "run_code", arguments: { code: `await autodom.click({ selector: "#a" }); await autodom.get_page_info({});` } }).catch(() => {});
   while (!answer) await later(5);
   await second.rpc.cancelLast();
-  await later(150);
+  await until(() => first.cancelled.length === 2);
   assert.deepEqual(first.cancelled.toSorted(), [["click", "not_delivered"], ["get_page_info", "client_cancelled"]]);
 });
 
@@ -239,6 +243,6 @@ console.log(${JSON.stringify(answers)}[n]);`, { mode: 0o755 });
 test("server: a chat command that no model hears the result of names nothing", async (t) => {
   const b = await bridge(t, { click: opens(SAVE) });
   await chat(b, 1, { text: "click Save", provider: "ide" });
-  await later(50);
+  await until(() => b.cancelled.length);
   assert.deepEqual([b.frames.map((f) => f.tool), b.cancelled], [["click"], [["click", "not_delivered"]]]);
 });

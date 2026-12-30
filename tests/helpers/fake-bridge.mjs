@@ -2,7 +2,7 @@
 // extension on its WebSocket that answers TOOL_CALL frames, driven over MCP
 // stdio. Returns { call(tool, args), tools(), instructions, frames, stop() }.
 // opts.join: a bridge from here; this one is a second client of the same port, without
-// an extension of its own.
+// an extension of its own. opts.timeoutMs: the longest wait for a reply (20 s).
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -47,12 +47,16 @@ export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
   const rpc = (method, params) =>
     new Promise((res, rej) => {
       const id = ++rpcId;
-      const t = setTimeout(() => rej(new Error(`timeout ${method}`)), 20000);
+      const t = setTimeout(() => rej(new Error(`timeout ${method}`)), opts.timeoutMs ?? 20000);
       waiting.set(id, (m) => (clearTimeout(t), res(m)));
       child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
     });
-  // The client gives up on its last request.
-  rpc.cancelLast = async () => void child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: rpcId, reason: "test" } }) + "\n");
+  // The client gives up on its last request, and waits for it no longer.
+  rpc.cancelLast = async () => {
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: rpcId, reason: "test" } }) + "\n");
+    waiting.get(rpcId)?.({ cancelled: true });
+    waiting.delete(rpcId);
+  };
   // initialize:false skips the handshake, for 2026-07-28 requests that carry
   // their own client identity in _meta (send those with `rpc`).
   let init = { result: {} };
