@@ -274,7 +274,7 @@ A web page can write orders to the agent that reads it. No wording makes a model
 the limits above and your approvals are the boundary. On top of them:
 
 - **MCP clients** are told in the server's instructions that text, titles, HTML, console and network output
-  of a page are data. A result that carries page text ends with one line that says so again.
+  of a page are data. A result that carries page text says so again, in one more field or a last line.
 - **The chat** wraps page text in `UNTRUSTED_PAGE_DATA` blocks with a random mark, and its system prompt
   says that they are observations.
 - **An AI command-line tool that answers the chat** gets AutoDOM's browser tools or none. Copilot, Claude

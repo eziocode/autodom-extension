@@ -63,7 +63,7 @@ adds one relay hop so no client owns the port.
    `TOOL_RESULT` to the worker.
 8. Worker: `wrappedResolve` turns `approvalRequired` into a hold and audits
    (`server/index.js:5601-5613`); SDK wrapper applies `finalizeResult` (ATK) (`:9204`), and
-   `withPageNote` (`server/page-text.js`) adds a line to results that carry page text.
+   `withPageNote` (`server/page-text.js`) marks results that carry page text: a field in a JSON object, else a last line.
 
 A tool that is not in the client's list is reached with `use_tool` (`server/index.js:10658`): it runs
 the named tool's `execute` inside the same request context, with that tool's name, so steps 2-8
