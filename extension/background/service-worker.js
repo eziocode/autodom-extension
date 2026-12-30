@@ -6286,7 +6286,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         });
         const result = await _withCallContext(confirmCtx, () =>
           _runInToolLanes(pending.tool, pending.params, confirmCtx, () =>
-            handler(pending.params, confirmCtx),
+            _callHandler(handler, pending.params, confirmCtx),
           ),
         );
         sendResponse({ confirmed: true, tool: pending.tool, result });
@@ -6398,7 +6398,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const panelCtx = await _panelCallContext(sender);
         const result = await _withCallContext(panelCtx, () =>
           _runInToolLanes(tool, params || {}, panelCtx, () =>
-            handler(params || {}, panelCtx),
+            _callHandler(handler, params, panelCtx),
           ),
         ).catch((err) => {
           const laneResult = _laneErrorResult(err);
@@ -8025,6 +8025,11 @@ function _isObservedCall(tool, params) {
   return true;
 }
 
+// Every tool answers with an object. Chromium gives null for a page function that threw, or
+// whose page went away, and says nothing about it.
+const _NO_PAGE_ANSWER = "The page gave no answer: the tool's script failed in it, or the page went away. The browser does not say why; most often a selector is not valid CSS.";
+const _callHandler = async (handler, params, ctx) => (await handler(params || {}, ctx)) ?? { error: _NO_PAGE_ANSWER };
+
 function _runToolHandler(tool, handler, params, ctx) {
   const dialog = ctx?.tabId != null ? _pendingDialogs.get(ctx.tabId) : null;
   if (dialog && !_DIALOG_SAFE_TOOLS.has(tool) && !_LANE_FREE_TOOLS.has(tool)) {
@@ -8036,7 +8041,7 @@ function _runToolHandler(tool, handler, params, ctx) {
     });
   }
   const exec = () => {
-    const run = () => handler(params || {}, ctx);
+    const run = () => _callHandler(handler, params, ctx);
     const res = _isObservedCall(tool, params) ? _observeAction(params, ctx, run, tool) : run();
     return _HAR_ACTION_TOOLS.has(tool) ? _withHarStep(tool, params, ctx, res) : res;
   };
@@ -8904,12 +8909,14 @@ async function executeInTab(tabId, func, args = [], world = "MAIN", frameId, doc
     _noteSwCost("inject", _swNow() - injectStart);
     if (results && results[0]) {
       if (results[0].error) {
-        throw new Error(results[0].error.message || "Script execution error");
+        throw Object.assign(new Error(results[0].error.message || _NO_PAGE_ANSWER), { fromPage: true });
       }
       return onResult ? onResult(tabId, results[0]) : results[0].result;
     }
     return null;
   } catch (err) {
+    // Firefox: what the page function threw cannot be handed over, a DOMException for one.
+    if (err.message?.includes("non-structured-clonable")) throw Object.assign(new Error(_NO_PAGE_ANSWER), { fromPage: true });
     // Provide a clearer error for common injection failures
     if (err.message && err.message.includes("Cannot access")) {
       throw new Error(
@@ -8959,12 +8966,15 @@ function _raceSlice(promise, signal, ms) {
 // Resolves { met: true, elapsed } or { met: false } after maxWait ms.
 async function _waitInPage(tabId, pageFn, args, maxWait, signal) {
   const start = Date.now();
+  let failedAtOnce = 0;
   for (;;) {
     if (signal?.aborted) throw new _CallCancelledError(_abortReason(signal));
     const remaining = maxWait - (Date.now() - start);
     if (remaining <= 0) return { met: false };
     const slice = Math.max(1, Math.min(WAIT_SLICE_MS, remaining));
+    const sliceStart = Date.now();
     let met = false;
+    let failure = null;
     try {
       met = await _raceSlice(
         executeInTab(tabId, pageFn, [...args, slice]),
@@ -8977,11 +8987,18 @@ async function _waitInPage(tabId, pageFn, args, maxWait, signal) {
       // Restricted page, tab gone or a bad argument (invalid selector):
       // fail the same way the polling version did.
       if (/Cannot inject|No tab with id|Cannot access|not a valid selector|SyntaxError/i.test(msg)) throw err;
-      // Document replaced mid-slice (navigation): retry on the new one.
-      await _sleep(100, signal);
-      continue;
+      failure = err; // document replaced mid-slice (navigation), or the function threw
     }
     if (met) return { met: true, elapsed: Date.now() - start };
+    if (!failure && met !== null) {
+      failedAtOnce = 0;
+      continue;
+    }
+    // A navigation: retry on the new document. An exception comes back at once, every time;
+    // Chromium has only null for both.
+    const threw = (!failure || failure.fromPage) && Date.now() - sliceStart < 100;
+    if (threw && ++failedAtOnce === 3) throw failure || new Error(_NO_PAGE_ANSWER);
+    await _sleep(100, signal);
   }
 }
 
@@ -18521,240 +18538,260 @@ async function toolListIframes(params, ctx) {
 // Execute an action inside a specific iframe
 
 function _runIframeInteractInPage(action, selector, text, value, fields, clearFirst, direction, pixels, hostPath = []) {
-  let root = document;
-  if (!Array.isArray(hostPath)) return { error: "Invalid hostPath" };
-  for (const host of hostPath) {
-    const matches = root.querySelectorAll(host);
-    if (matches.length !== 1) return { error: "Missing or ambiguous shadow host: " + host };
-    root = matches[0].shadowRoot;
-    if (!root) return { error: "Shadow root inaccessible or closed: " + host };
+  // Chromium drops what a page function throws, so it is caught here.
+  try {
+    return act();
+  } catch (err) {
+    return { error: `iframe interaction failed: ${err.message}` };
   }
-  const one = sel => {
-    const hits = root.querySelectorAll(sel);
-    if (hits.length > 1) throw new Error("Ambiguous selector in frame: " + sel);
-    return hits[0];
-  };
 
-  // click
-  if (action === "click") {
-    let el;
-    if (selector) {
-      el = one(selector);
-    } else if (text) {
-      const walker = document.createTreeWalker(
-        root.body || root,
-        NodeFilter.SHOW_TEXT,
-      );
-      while (walker.nextNode()) {
-        if (walker.currentNode.textContent.trim().includes(text)) {
-          const parent = walker.currentNode.parentElement;
-          if (!parent || parent.closest("script,style,noscript,[data-autodom-ui]")) continue;
-          if (el && el !== parent) return { error: "Ambiguous text in frame: " + text };
-          el = parent;
+  function act() {
+    let root = document;
+    if (!Array.isArray(hostPath)) return { error: "Invalid hostPath" };
+    for (const host of hostPath) {
+      const matches = root.querySelectorAll(host);
+      if (matches.length !== 1) return { error: "Missing or ambiguous shadow host: " + host };
+      root = matches[0].shadowRoot;
+      if (!root) return { error: "Shadow root inaccessible or closed: " + host };
+    }
+    const one = sel => {
+      const hits = root.querySelectorAll(sel);
+      if (hits.length > 1) throw new Error("Ambiguous selector in frame: " + sel);
+      return hits[0];
+    };
+
+    // click
+    if (action === "click") {
+      let el;
+      if (selector) {
+        el = one(selector);
+      } else if (text) {
+        const walker = document.createTreeWalker(
+          root.body || root,
+          NodeFilter.SHOW_TEXT,
+        );
+        while (walker.nextNode()) {
+          if (walker.currentNode.textContent.trim().includes(text)) {
+            const parent = walker.currentNode.parentElement;
+            if (!parent || parent.closest("script,style,noscript,[data-autodom-ui]")) continue;
+            if (el && el !== parent) return { error: "Ambiguous text in frame: " + text };
+            el = parent;
+          }
         }
       }
+      if (!el)
+        return { error: `Element not found in iframe: ${selector || text}` };
+      el.scrollIntoView({ behavior: "auto", block: "center" });
+      const pointer = el.getBoundingClientRect().toJSON();
+      el.click();
+      return {
+        success: true,
+        _autodomPointer: { ...pointer, action: "click" },
+        tag: el.tagName,
+        text: el.textContent?.substring(0, 100),
+      };
     }
-    if (!el)
-      return { error: `Element not found in iframe: ${selector || text}` };
-    el.scrollIntoView({ behavior: "auto", block: "center" });
-    const pointer = el.getBoundingClientRect().toJSON();
-    el.click();
-    return {
-      success: true,
-      _autodomPointer: { ...pointer, action: "click" },
-      tag: el.tagName,
-      text: el.textContent?.substring(0, 100),
-    };
-  }
 
-  // type
-  if (action === "type") {
-    const el = one(selector);
-    if (!el)
-      return { error: `Element not found in iframe: ${selector}` };
-    el.focus();
-    if (clearFirst) {
-      el.value = "";
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-    const nativeSetter =
-      Object.getOwnPropertyDescriptor(
-        el.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype,
-        "value",
-      )?.set;
-    const newVal = (clearFirst ? "" : el.value || "") + value;
-    if (nativeSetter) {
-      nativeSetter.call(el, newVal);
-    } else {
-      el.value = newVal;
-    }
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-    el.dispatchEvent(new Event("change", { bubbles: true }));
-    return { success: true, value: el.value };
-  }
-
-  // query — find elements
-  if (action === "query") {
-    const els = root.querySelectorAll(selector);
-    const limit = 20;
-    const items = [];
-    for (let i = 0; i < Math.min(limit, els.length); i++) {
-      const el = els[i];
-      items.push({
-        tag: el.tagName.toLowerCase(),
-        text: el.textContent?.trim().substring(0, 200),
-        id: el.id || undefined,
-        className: el.className || undefined,
-        href: el.getAttribute("href") || undefined,
-        value: el.value || undefined,
-        visible: el.offsetParent !== null,
-      });
-    }
-    return { count: els.length, items };
-  }
-
-  // extract_text
-  if (action === "extract_text") {
-    if (selector) {
+    // type
+    if (action === "type") {
       const el = one(selector);
       if (!el)
         return { error: `Element not found in iframe: ${selector}` };
-      return { text: el.innerText };
-    }
-    return { text: (root.body || root).innerText ?? root.textContent };
-  }
-
-  // fill_form
-  if (action === "fill_form" && fields) {
-    const results = [];
-    for (const field of fields) {
-      const el = one(field.selector);
-      if (!el) {
-        results.push({ selector: field.selector, error: "Not found" });
-        continue;
-      }
+      const isField = el.tagName === "INPUT" || el.tagName === "TEXTAREA";
+      const isCustom = el.tagName.includes("-") && "value" in el;
+      const takesNoText = el.tagName === "SELECT" ? "use select_option" : !isField && !el.isContentEditable && !isCustom && "it is not a text field";
+      if (takesNoText) return { error: `Cannot type into <${el.tagName.toLowerCase()}>: ${takesNoText}` };
       el.focus();
-      if (el.tagName === "SELECT") {
-        el.value = field.value;
-        el.dispatchEvent(new Event("change", { bubbles: true }));
-      } else {
-        el.value = field.value;
+      // Also every element of a document in designMode.
+      if (el.isContentEditable && !isField) {
+        if (clearFirst) el.textContent = value;
+        else el.append(value);
         el.dispatchEvent(new Event("input", { bubbles: true }));
-        el.dispatchEvent(new Event("change", { bubbles: true }));
+        return { success: true, value: el.textContent };
       }
-      results.push({ selector: field.selector, success: true });
+      if (clearFirst) {
+        el.value = "";
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      const nativeSetter = isField &&
+        Object.getOwnPropertyDescriptor(
+          el.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype,
+          "value",
+        )?.set;
+      const newVal = (clearFirst ? "" : el.value || "") + value;
+      if (nativeSetter) {
+        nativeSetter.call(el, newVal);
+      } else {
+        el.value = newVal;
+      }
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      return { success: true, value: el.value };
     }
-    return { success: true, results };
-  }
 
-  // get_dom_state inside iframe
-  if (action === "get_dom_state") {
-    const INTERACTIVE = [
-      "a[href]",
-      "button",
-      'input:not([type="hidden"])',
-      "textarea",
-      "select",
-      '[role="button"]',
-      '[role="link"]',
-      '[role="tab"]',
-      '[role="menuitem"]',
-      "[onclick]",
-      '[tabindex]:not([tabindex="-1"])',
-      "[contenteditable]",
-    ];
-    const seen = new Set();
-    const elements = [];
-    const allEls = root.querySelectorAll(INTERACTIVE.join(","));
-    for (const el of allEls) {
-      if (seen.has(el)) continue;
-      seen.add(el);
-      const style = window.getComputedStyle(el);
-      if (
-        style.display === "none" ||
-        style.visibility === "hidden" ||
-        style.opacity === "0"
-      )
-        continue;
+    // query — find elements
+    if (action === "query") {
+      const els = root.querySelectorAll(selector);
+      const limit = 20;
+      const items = [];
+      for (let i = 0; i < Math.min(limit, els.length); i++) {
+        const el = els[i];
+        items.push({
+          tag: el.tagName.toLowerCase(),
+          text: el.textContent?.trim().substring(0, 200),
+          id: el.id || undefined,
+          className: el.className || undefined,
+          href: el.getAttribute("href") || undefined,
+          value: el.value || undefined,
+          visible: el.offsetParent !== null,
+        });
+      }
+      return { count: els.length, items };
+    }
+
+    // extract_text
+    if (action === "extract_text") {
+      if (selector) {
+        const el = one(selector);
+        if (!el)
+          return { error: `Element not found in iframe: ${selector}` };
+        return { text: el.innerText };
+      }
+      return { text: (root.body || root).innerText ?? root.textContent };
+    }
+
+    // fill_form
+    if (action === "fill_form" && fields) {
+      const results = [];
+      for (const field of fields) {
+        const el = one(field.selector);
+        if (!el) {
+          results.push({ selector: field.selector, error: "Not found" });
+          continue;
+        }
+        el.focus();
+        if (el.tagName === "SELECT") {
+          el.value = field.value;
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+        } else {
+          el.value = field.value;
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        results.push({ selector: field.selector, success: true });
+      }
+      return { success: true, results };
+    }
+
+    // get_dom_state inside iframe
+    if (action === "get_dom_state") {
+      const INTERACTIVE = [
+        "a[href]",
+        "button",
+        'input:not([type="hidden"])',
+        "textarea",
+        "select",
+        '[role="button"]',
+        '[role="link"]',
+        '[role="tab"]',
+        '[role="menuitem"]',
+        "[onclick]",
+        '[tabindex]:not([tabindex="-1"])',
+        "[contenteditable]",
+      ];
+      const seen = new Set();
+      const elements = [];
+      const allEls = root.querySelectorAll(INTERACTIVE.join(","));
+      for (const el of allEls) {
+        if (seen.has(el)) continue;
+        seen.add(el);
+        const style = window.getComputedStyle(el);
+        if (
+          style.display === "none" ||
+          style.visibility === "hidden" ||
+          style.opacity === "0"
+        )
+          continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) continue;
+        if (el.closest("script, style, noscript")) continue;
+        const tag = el.tagName.toLowerCase();
+        const entry = { tag };
+        const t = (el.textContent || "").trim().substring(0, 80);
+        if (t) entry.text = t;
+        if (el.getAttribute("type")) entry.type = el.getAttribute("type");
+        if (el.getAttribute("name")) entry.name = el.getAttribute("name");
+        if (el.getAttribute("placeholder"))
+          entry.placeholder = el.getAttribute("placeholder");
+        if (el.getAttribute("href"))
+          entry.href = el.getAttribute("href").substring(0, 120);
+        if (el.id) entry.id = el.id;
+        if (el.value && tag !== "a")
+          entry.value = String(el.value).substring(0, 80);
+        elements.push(entry);
+        if (elements.length >= 200) break;
+      }
+      return {
+        title: document.title,
+        url: location.href,
+        elementCount: elements.length,
+        elements: Object.fromEntries(elements.entries()),
+      };
+    }
+
+    // select_option
+    if (action === "select_option") {
+      const el = one(selector);
+      if (!el) return { error: `Element not found in iframe: ${selector}` };
+      const opt = Array.from(el.options || []).find(
+        (o) => o.value === value || o.textContent.trim() === value,
+      );
+      if (opt) el.value = opt.value;
+      else el.value = value;
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      return { success: true, value: el.value };
+    }
+
+    // scroll
+    if (action === "scroll") {
+      const target = selector ? one(selector) : document.scrollingElement || document.body;
+      if (!target) return { error: `Element not found in iframe: ${selector}` };
+      const px = (typeof pixels === "number" ? pixels : 300);
+      if (direction === "top") target.scrollTo({ top: 0, behavior: "auto" });
+      else if (direction === "bottom") target.scrollTo({ top: target.scrollHeight, behavior: "auto" });
+      else if (direction === "up") target.scrollBy({ top: -px, behavior: "auto" });
+      else target.scrollBy({ top: px, behavior: "auto" });
+      return { success: true };
+    }
+
+    // hover
+    if (action === "hover") {
+      const el = one(selector);
+      if (!el) return { error: `Element not found in iframe: ${selector}` };
+      el.scrollIntoView({ behavior: "auto", block: "center" });
+      const pointer = el.getBoundingClientRect().toJSON();
+      el.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, cancelable: true, view: window }));
+      el.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false, cancelable: false, view: window }));
+      return { success: true, tag: el.tagName.toLowerCase(), _autodomPointer: { ...pointer, action: "hover" } };
+    }
+
+    // check_element_state
+    if (action === "check_element_state") {
+      const el = one(selector);
+      if (!el) return { exists: false, selector };
       const rect = el.getBoundingClientRect();
-      if (rect.width === 0 && rect.height === 0) continue;
-      if (el.closest("script, style, noscript")) continue;
-      const tag = el.tagName.toLowerCase();
-      const entry = { tag };
-      const t = (el.textContent || "").trim().substring(0, 80);
-      if (t) entry.text = t;
-      if (el.getAttribute("type")) entry.type = el.getAttribute("type");
-      if (el.getAttribute("name")) entry.name = el.getAttribute("name");
-      if (el.getAttribute("placeholder"))
-        entry.placeholder = el.getAttribute("placeholder");
-      if (el.getAttribute("href"))
-        entry.href = el.getAttribute("href").substring(0, 120);
-      if (el.id) entry.id = el.id;
-      if (el.value && tag !== "a")
-        entry.value = String(el.value).substring(0, 80);
-      elements.push(entry);
-      if (elements.length >= 200) break;
+      return {
+        exists: true,
+        visible: el.offsetParent !== null,
+        inViewport: rect.top >= 0 && rect.left >= 0 && rect.bottom <= window.innerHeight && rect.right <= window.innerWidth,
+        disabled: el.disabled || false,
+        checked: el.checked !== undefined ? el.checked : undefined,
+        value: el.value !== undefined ? el.value : undefined,
+      };
     }
-    return {
-      title: document.title,
-      url: location.href,
-      elementCount: elements.length,
-      elements: Object.fromEntries(elements.entries()),
-    };
-  }
 
-  // select_option
-  if (action === "select_option") {
-    const el = one(selector);
-    if (!el) return { error: `Element not found in iframe: ${selector}` };
-    const opt = Array.from(el.options || []).find(
-      (o) => o.value === value || o.textContent.trim() === value,
-    );
-    if (opt) el.value = opt.value;
-    else el.value = value;
-    el.dispatchEvent(new Event("change", { bubbles: true }));
-    return { success: true, value: el.value };
+    return { error: `Unknown iframe action: ${action}` };
   }
-
-  // scroll
-  if (action === "scroll") {
-    const target = selector ? one(selector) : document.scrollingElement || document.body;
-    if (!target) return { error: `Element not found in iframe: ${selector}` };
-    const px = (typeof pixels === "number" ? pixels : 300);
-    if (direction === "top") target.scrollTo({ top: 0, behavior: "auto" });
-    else if (direction === "bottom") target.scrollTo({ top: target.scrollHeight, behavior: "auto" });
-    else if (direction === "up") target.scrollBy({ top: -px, behavior: "auto" });
-    else target.scrollBy({ top: px, behavior: "auto" });
-    return { success: true };
-  }
-
-  // hover
-  if (action === "hover") {
-    const el = one(selector);
-    if (!el) return { error: `Element not found in iframe: ${selector}` };
-    el.scrollIntoView({ behavior: "auto", block: "center" });
-    const pointer = el.getBoundingClientRect().toJSON();
-    el.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, cancelable: true, view: window }));
-    el.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false, cancelable: false, view: window }));
-    return { success: true, tag: el.tagName.toLowerCase(), _autodomPointer: { ...pointer, action: "hover" } };
-  }
-
-  // check_element_state
-  if (action === "check_element_state") {
-    const el = one(selector);
-    if (!el) return { exists: false, selector };
-    const rect = el.getBoundingClientRect();
-    return {
-      exists: true,
-      visible: el.offsetParent !== null,
-      inViewport: rect.top >= 0 && rect.left >= 0 && rect.bottom <= window.innerHeight && rect.right <= window.innerWidth,
-      disabled: el.disabled || false,
-      checked: el.checked !== undefined ? el.checked : undefined,
-      value: el.value !== undefined ? el.value : undefined,
-    };
-  }
-
-  return { error: `Unknown iframe action: ${action}` };
 }
 
 // A value left out would reach the page as the word "null" or "undefined".
@@ -18815,7 +18852,7 @@ async function toolIframeInteract(params, ctx) {
         );
       }
       const actual = { frameId: results[0].frameId ?? targetFrameId, documentId: results[0].documentId ?? documentId, hostPath: params.hostPath ?? [] };
-      return { ...await _consumeActionPointer(tab.id, results[0]), ...actual, contextHighlights: [{
+      return { ...(await _consumeActionPointer(tab.id, results[0]) ?? { error: _NO_PAGE_ANSWER }), ...actual, contextHighlights: [{
         kind: actual.hostPath.length ? "shadow" : "frame", ...actual, ...(selector && { target: { ...actual, selector } }),
       }] };
     }
@@ -18911,12 +18948,22 @@ async function toolShadowInteract(params, ctx) {
       }
 
       if (action === "type") {
+        const isField = el.tagName === "INPUT" || el.tagName === "TEXTAREA";
+        const isCustom = el.tagName.includes("-") && "value" in el;
+        const takesNoText = el.tagName === "SELECT" ? "use select_option" : !isField && !el.isContentEditable && !isCustom && "it is not a text field";
+        if (takesNoText) return { error: `Cannot type into <${el.tagName.toLowerCase()}>: ${takesNoText}` };
         el.focus();
+        if (el.isContentEditable && !isField) {
+          if (clearFirst) el.textContent = value;
+          else el.append(value);
+          el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+          return { success: true, value: el.textContent };
+        }
         if (clearFirst) {
           el.value = "";
           el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
         }
-        const nativeSetter =
+        const nativeSetter = isField &&
           Object.getOwnPropertyDescriptor(
             el.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype,
             "value",
@@ -19057,7 +19104,7 @@ async function toolShadowInteract(params, ctx) {
     },
     [parts, action || "query", value ?? null, !!clearFirst, fields ?? null, params.direction ?? null, params.pixels ?? null],
     "ISOLATED", params.frameId, params.documentId,
-  );
+  ) ?? { error: _NO_PAGE_ANSWER };
   const target = { ...AutoDOMContext.scopeOf(params), frameId: params.frameId ?? (params.documentId ? undefined : 0), hostPath: parts.slice(0, -1), selector: parts.at(-1) };
   return { ...result, contextHighlights: [{ kind: "shadow", target }] };
 }

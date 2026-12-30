@@ -40,6 +40,11 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
 - Chat-agent entry: `executeAgentTool` (`:1693`) — rate limit, takeover, ActionGate, then handler.
 - Page work: `executeInTab(tabId, func, args, world)` via `chrome.scripting.executeScript`
   (`:8727`); target tab `getActiveTab(ctx)` (`:8403`).
+- A page function that throws: Chromium gives `null` and no word about it, Firefox the exception, or a
+  rejection when that cannot be handed over. `_callHandler` turns a tool result of `null` into an error
+  (`_NO_PAGE_ANSWER`), and `_waitInPage` stops when it happens three times at once. A tool that spreads
+  a page result must check for `null` itself. To say what was thrown, catch it in the page
+  (`_runIframeInteractInPage`).
 - Observed actions (`OBSERVED_TOOLS` `:7854`) report `page_changes` through `_observeAction`
   (`:8262`). For click, type_text, press_key, select_option and fill_form the page observer is
   armed inside the action's own injection (`_wfAct` `:8318`, page entry `_pageWfObserveAct`

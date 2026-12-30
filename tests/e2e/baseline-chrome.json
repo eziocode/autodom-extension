@@ -272,6 +272,30 @@
   "detail": ""
  },
  {
+  "tool": "right_click",
+  "case": "a selector that is not valid is an error, soon",
+  "group": "core",
+  "status": "pass",
+  "ms": 116,
+  "detail": ""
+ },
+ {
+  "tool": "query_elements",
+  "case": "a selector that is not valid is an error, soon",
+  "group": "core",
+  "status": "pass",
+  "ms": 64,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_element",
+  "case": "a selector that is not valid is an error, soon",
+  "group": "core",
+  "status": "pass",
+  "ms": 272,
+  "detail": ""
+ },
+ {
   "tool": "scroll",
   "case": "to the bottom",
   "group": "core",
@@ -577,6 +601,14 @@
  },
  {
   "tool": "iframe_interact",
+  "case": "a selector that is not valid is an error",
+  "group": "frames",
+  "status": "pass",
+  "ms": 186,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
   "case": "by frameId and documentId",
   "group": "frames",
   "status": "pass",
@@ -648,6 +680,14 @@
   "detail": ""
  },
  {
+  "tool": "shadow_interact",
+  "case": "a target that takes no text is an error",
+  "group": "shadow",
+  "status": "pass",
+  "ms": 106,
+  "detail": ""
+ },
+ {
   "tool": "deep_query",
   "case": "finds an element in a nested root",
   "group": "shadow",
@@ -715,9 +755,17 @@
   "tool": "iframe_interact",
   "case": "designMode document",
   "group": "editable",
-  "status": "fail",
-  "ms": 177,
-  "detail": "The input did not match the regular expression /typed/. Input: 'old'"
+  "status": "pass",
+  "ms": 193,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "designMode document: in place of what is there",
+  "group": "editable",
+  "status": "pass",
+  "ms": 168,
+  "detail": ""
  },
  {
   "tool": "upload_file",

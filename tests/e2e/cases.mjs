@@ -334,6 +334,19 @@ function imageSize({ data }) {
     },
   });
   core("select_option", "by visible text", { args: { selector: "#colour", text: "Green" }, check: async (_, page) => equal(await valueOf(page, "colour"), "g") });
+  for (const tool of ["right_click", "query_elements", "wait_for_element"]) {
+    core(tool, "a selector that is not valid is an error, soon", {
+      run: async (t) => {
+        const start = Date.now();
+        return { ...(await t.call(tool, { selector: "[[", ...(tool === "wait_for_element" && { timeout: 8000 }) })), ms: Date.now() - start };
+      },
+      expectsError: true,
+      check: (r) => {
+        ok(r.ms < 6000, `it took ${r.ms} ms`);
+        match(String(r.error), /page gave no answer|not a valid selector|non-structured-clonable/);
+      },
+    });
+  }
   core("scroll", "to the bottom", {
     args: { direction: "bottom", behavior: "instant" },
     check: (_, page) => eventually(() => page.eval("Math.round(scrollY + innerHeight - document.documentElement.scrollHeight)"), (gap) => gap >= -2, "not at the bottom"),
@@ -514,6 +527,11 @@ function imageSize({ data }) {
       equal(await page.eval(`same.contentDocument.getElementById("field").value`), "");
     },
   });
+  frames("iframe_interact", "a selector that is not valid is an error", {
+    args: { iframeSelector: "#same", action: "click", selector: "[[" },
+    expectsError: true,
+    check: (r) => match(String(r.error), /iframe interaction failed: (?!Element not found)/),
+  });
   frames("iframe_interact", "by frameId and documentId", {
     args: async (t) => {
       const { json } = await t.must("list_iframes");
@@ -555,6 +573,11 @@ function imageSize({ data }) {
       equal(await page.eval("shadowState().value"), "");
     },
   });
+  shadow("shadow_interact", "a target that takes no text is an error", {
+    args: { piercingSelector: "#host >>> #deep", action: "type", value: "hey" },
+    expectsError: true,
+    check: (r) => match(String(r.error), /Cannot type into <button>/),
+  });
   shadow("deep_query", "finds an element in a nested root", { args: { selector: "#deeper" }, check: (r) => match(r.text, /Nested button/) });
   shadow("click", "by a ref from the snapshot", {
     args: async (t) => {
@@ -580,6 +603,10 @@ function imageSize({ data }) {
   editable("iframe_interact", "designMode document", {
     args: { iframeSelector: "#design", action: "type", selector: "body", value: "typed" },
     check: async (_, page) => match(await page.eval(`document.getElementById("design").contentDocument.body.textContent`), /typed/),
+  });
+  editable("iframe_interact", "designMode document: in place of what is there", {
+    args: { iframeSelector: "#design", action: "type", selector: "body", value: "typed", clearFirst: true },
+    check: async (_, page) => equal(await page.eval(`document.getElementById("design").contentDocument.body.textContent`), "typed"),
   });
 }
 
