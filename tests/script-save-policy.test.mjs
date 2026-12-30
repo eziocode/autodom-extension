@@ -98,13 +98,14 @@ test("script_save: a bad id or a script that does not parse errors before anythi
 
 test("script_save: deny does not stop a script that is already on disk from running", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "autodom-seeded-"));
-  t.after(() => rm(home, { recursive: true, force: true }));
   await saveScriptFile({ id: "title", name: "Page title", code: CODE, allow: "destructive", timeoutMs: 60000 }, home);
   const bridge = await startBridge(
     (m) => (m.tool === "execute_code" ? { success: true, result: "T" } : { success: true }),
     { AUTODOM_SCRIPT_SAVE: "deny", AUTODOM_HOME: home },
   );
+  // The server first: while it runs it still writes into the folder, and a failed removal would leave it running.
   t.after(() => bridge.stop());
+  t.after(() => rm(home, { recursive: true, force: true }));
   const refused = await save(bridge, { id: "another", name: "Another" });
   assert.equal(refused.blocked, true, "new saves are refused");
   const r = await bridge.call("run_code", { script: "title" });
