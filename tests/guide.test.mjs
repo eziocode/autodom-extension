@@ -1,6 +1,7 @@
 // The agent guide (server/guide.js): short topics, one source, served as MCP
 // resources, as the autodom_task prompt and through code_api {guide}; the
 // shipped skill file is generated from it.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
