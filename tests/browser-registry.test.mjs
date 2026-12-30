@@ -1,4 +1,5 @@
 // tests/browser-registry.test.mjs
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";

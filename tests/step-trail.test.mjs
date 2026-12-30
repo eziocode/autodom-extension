@@ -1,5 +1,6 @@
 // The step-trail frame store: what it accepts, where it writes, how it is
 // bounded, and that every way a session ends removes the frames.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, statSync, readdirSync, symlinkSync, existsSync, writeFileSync, utimesSync, readFileSync } from "node:fs";

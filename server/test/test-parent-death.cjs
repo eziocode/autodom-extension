@@ -20,6 +20,7 @@
 // TMPDIR, so they run side by side and never touch the developer's bridge.
 //
 // Usage:  node server/test/test-parent-death.cjs
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
 const fs = require("fs");
 const net = require("net");

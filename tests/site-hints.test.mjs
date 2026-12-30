@@ -1,5 +1,6 @@
 // Site memory through the real server: learned from calls, handed back as one
 // site_notes line on arrival and on a failure, never for a private window.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdir } from "node:fs/promises";

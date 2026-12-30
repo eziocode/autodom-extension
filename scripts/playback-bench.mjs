@@ -1,6 +1,7 @@
 // Run against an unpacked extension in a fresh Chrome for Testing profile.
 // CHROME_BIN selects Chrome for Testing. PLAYWRIGHT_PATH selects an existing
 // Playwright install if it is outside the project's Node resolution path.
+import "../tests/helpers/isolate.cjs"; // first: own home, temp and data folders
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";

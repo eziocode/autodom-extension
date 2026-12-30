@@ -1,3 +1,4 @@
+import "../../tests/helpers/isolate.cjs"; // first: own home, temp and data folders
 import { WebSocket } from "ws";
 import { spawn } from "child_process";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "fs";

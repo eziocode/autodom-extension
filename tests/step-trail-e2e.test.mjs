@@ -2,6 +2,7 @@
 // WebSocket sending STEP_FRAMEs, and an MCP client reading them with the
 // step_trail tool. Checks what is stored, what the tool returns, and every
 // way a session's frames are deleted.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";

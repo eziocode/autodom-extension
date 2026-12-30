@@ -24,6 +24,7 @@
 // Usage: node scripts/codemode-bench/bench.mjs [--json out.json] [--check]
 //   --check  exit 1 if the approaches disagree on an answer, or Code Mode
 //            reads more than classic+exec on any task
+import "../../tests/helpers/isolate.cjs"; // first: own home, temp and data folders
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
