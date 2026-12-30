@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FIREFOX_ID } from "../../scripts/firefox-manifest.mjs";
+import { PAGE_NOTE } from "../../server/page-text.js";
 import { RESTRICTED_HOST } from "./firefox.mjs";
 
 export const GROUPS = [
@@ -1349,7 +1350,7 @@ function imageSize({ data }) {
       return { ...(await t.must("handle_dialog", { action: "accept" })), told };
     },
     check: async (r, page) => {
-      deepEqual(r.told.raw.content.slice(1).map((c) => c.text), ['This native dialog opened and was not answered: {"type":"confirm","message":"after?"}']);
+      deepEqual(r.told.raw.content.slice(1).map((c) => c.text), [`This native dialog opened and was not answered: {"type":"confirm","message":"after?"}\n${PAGE_NOTE}`]);
       deepEqual(await eventually(() => page.eval("answers.slice()"), (a) => a.length === 2, "the page got no answer"), ["alert done", "after true"]);
     },
   });
@@ -1357,7 +1358,7 @@ function imageSize({ data }) {
     args: { code: `const r = await autodom.click({ selector: "#confirm" }); return r.page_changes.dialog.message;` },
     check: (r) => {
       equal(JSON.parse(r.raw.content[0].text).result, "sure?");
-      equal(r.raw.content[1]?.text, 'This native dialog opened and was not answered: {"type":"confirm","message":"sure?"}');
+      equal(r.raw.content[1]?.text, `This native dialog opened and was not answered: {"type":"confirm","message":"sure?"}\n${PAGE_NOTE}`);
     },
   });
   // Attached for the console, but not listening for dialogs: Chromium then answers for no dialog at all.
