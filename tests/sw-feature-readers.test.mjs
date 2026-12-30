@@ -305,6 +305,9 @@ test("a plan approval for a side-panel run is asked in the side panel", async ()
   assert.ok(req, "request delivered");
   assert.equal(req.panelWindowId, 7);
   assert.equal(sw.run("_pendingPlanApprovals.size"), 1, "waits for the user, not auto-approved");
+  // Answered, so its two-minute wait does not keep this process open.
+  for (const fn of sw.chrome.runtime.onMessage.listeners) fn({ type: "PLAN_APPROVAL_RESPONSE", requestId: req.requestId, approved: false }, {}, () => {});
+  assert.equal((await sw.run("__plan")).approved, false);
 });
 
 test("saved workflows from the panel are mirrored to the bridge; bridge saves are not", async () => {

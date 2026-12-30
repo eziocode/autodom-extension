@@ -2562,11 +2562,16 @@ const PLAN_APPROVAL_TIMEOUT_MS = 120000; // as long as an ActionGate prompt
 async function _requestPlanApproval(surface, planArgs, signal) {
   const requestId = `plan_${Date.now()}_${++_planApprovalIdCounter}`;
   return new Promise((resolve) => {
+    let timer = null;
     const refuse = (message) => {
       if (!_pendingPlanApprovals.delete(requestId)) return;
+      clearTimeout(timer);
       resolve({ approved: false, message });
     };
-    _pendingPlanApprovals.set(requestId, resolve);
+    _pendingPlanApprovals.set(requestId, (answer) => {
+      clearTimeout(timer);
+      resolve(answer);
+    });
     signal?.addEventListener("abort", () => refuse("The run was stopped before the plan was approved."), { once: true });
     _sendToPanel(surface, {
       type: "PLAN_APPROVAL_REQUEST",
@@ -2575,7 +2580,7 @@ async function _requestPlanApproval(surface, planArgs, signal) {
       approach: planArgs.approach || "",
       title: planArgs.title || "Agent Plan",
     }).catch(() => refuse("The plan was not approved: no chat panel could be reached to ask you."));
-    setTimeout(() => refuse("The plan was not approved: no answer within 2 minutes."), PLAN_APPROVAL_TIMEOUT_MS);
+    timer = setTimeout(() => refuse("The plan was not approved: no answer within 2 minutes."), PLAN_APPROVAL_TIMEOUT_MS);
   });
 }
 
