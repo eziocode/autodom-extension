@@ -879,6 +879,8 @@ let _chatClientUsed = false; // so shutdown only reports it gone when it existed
 // (and the finish_session that closes them) never touch the IDE session's.
 const scriptRunContext = new AsyncLocalStorage();
 let _scriptRunSeq = 0;
+// Who a call belongs to: its tabs, its browser and its place in the queue behind an upload (_callOrder).
+// All clients of the optional HTTP ports count as this server's own client, so they share a queue.
 function frameClientId() {
   const scriptClient = scriptRunContext.getStore()?.clientId;
   if (scriptClient) return scriptClient;
@@ -971,7 +973,7 @@ const CANCELLED_RESULT_ERROR = "CANCELLED";
 const PROXY_RELAY_GRACE_MS = 1000;
 
 // The page a call would act on now: { site, tabId }, or null when it names its address, acts
-// on none, or the browser did not say in time. The user's yes then counts for no page, so the
+// on none, or the browser did not say in time. Asked before the calls that wait behind that one. The user's yes then counts for no page, so the
 // extension answers the approved call with the page and the user is asked again.
 async function _approvalPage(tool, params) {
   if (limitTarget(tool, params).kind === "url" || (isPrimaryServer && !_isExtensionReady())) return null;
@@ -979,7 +981,7 @@ async function _approvalPage(tool, params) {
   let timer;
   const late = new Promise((resolve) => (timer = setTimeout(resolve, 3000, null)));
   const answer = confirmedToolContext.run(undefined, () =>
-    codeUndoContext.run(undefined, () => callExtensionTool("__approval_page", { tool, params: { url, action, tabId } })),
+    codeUndoContext.run(undefined, () => callExtensionTool("__approval_page", { tool, params: { url, action, tabId } }, { inTurn: true })),
   );
   const got = await Promise.race([answer.catch(() => null), late]);
   clearTimeout(timer);
@@ -5831,7 +5833,7 @@ function callExtensionTool(tool, params, options = {}) {
         }
         // Re-enter with a settled role. Bounded to one extra hop: the role
         // is now primary, proxy, or degraded — never bootstrapping.
-        resolve(await callExtensionTool(tool, params, options));
+        resolve(await callExtensionTool(tool, params, { ...options, inTurn: true }));
       })();
       return;
     }
@@ -5839,7 +5841,7 @@ function callExtensionTool(tool, params, options = {}) {
     if (bridgeRole === BRIDGE_ROLE.DEGRADED) {
       (async () => {
         if (await recoverBridge()) {
-          resolve(await callExtensionTool(tool, params, options));
+          resolve(await callExtensionTool(tool, params, { ...options, inTurn: true }));
           return;
         }
         diagLog(`toolCall FAIL tool=${tool} reason=bridge_degraded`);
@@ -5891,17 +5893,17 @@ function callExtensionTool(tool, params, options = {}) {
           // through the primary path.
           await _waitForProxyReady();
           if (isPrimaryServer) {
-            resolve(await callExtensionTool(tool, params, options));
+            resolve(await callExtensionTool(tool, params, { ...options, inTurn: true }));
             return;
           }
           if (await recoverBridge()) {
-            resolve(await callExtensionTool(tool, params, options));
+            resolve(await callExtensionTool(tool, params, { ...options, inTurn: true }));
             return;
           }
           // Waiting out a retiring broker ended degraded: answer through the
           // degraded path, whose error carries the reason.
           if (_retiringBridgePid != null && bridgeRole === BRIDGE_ROLE.DEGRADED) {
-            resolve(await callExtensionTool(tool, params, options));
+            resolve(await callExtensionTool(tool, params, { ...options, inTurn: true }));
             return;
           }
           connected = await ensureProxyClientConnected();
@@ -6032,7 +6034,7 @@ function callExtensionTool(tool, params, options = {}) {
         // Re-enter the primary path now that the extension is back. The
         // recursive call goes through the full guardrail / confirm-mode
         // pipeline, so we don't have to duplicate that logic here.
-        resolve(await callExtensionTool(tool, params, options));
+        resolve(await callExtensionTool(tool, params, { ...options, inTurn: true }));
       })();
       return;
     }

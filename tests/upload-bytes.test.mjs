@@ -160,6 +160,43 @@ test("calls keep their order around two uploads, the second one slow", async (t)
   assert.deepEqual(bridge.frames.map((f) => f.params.files?.length ?? f.params.selector), [500, "#1", 4000, "#2"]);
 });
 
+test("a call that waits for the browser to link again keeps its place before a later upload", async (t) => {
+  const bridge = await withUploads(t, () => ({ success: true }));
+  bridge.ws.close();
+  await pause(200);
+  const files = slowly(file("one.txt", "x"), 1000);
+  const calls = [bridge.call("click", { selector: "#go" }), bridge.call("upload_file", { selector: "#f", files })];
+  await pause(20);
+  const again = await linkBrowser(bridge.port, { origin: ORIGIN });
+  t.after(() => again.close());
+  const tools = [];
+  again.on("message", (data) => {
+    const m = JSON.parse(String(data));
+    if (m.type !== "TOOL_CALL") return;
+    tools.push(m.tool);
+    again.send(JSON.stringify({ type: "TOOL_RESULT", id: m.id, result: { success: true } }));
+  });
+  again.send(JSON.stringify({ type: "KEEPALIVE", instanceId: "undo-e2e", features: ["domains", "approvals"] }));
+  await Promise.all(calls);
+  assert.deepEqual(tools, ["click", "upload_file"]);
+});
+
+test("the page of a held upload is asked for before the next call can change it", async (t) => {
+  const bridge = await withUploads(t, () => ({ success: true }), { AUTODOM_CONFIRM_MODE: "true" });
+  const tools = [];
+  bridge.ws.on("message", (data) => {
+    const m = JSON.parse(String(data));
+    if (m.type === "TOOL_CALL") tools.push(m.tool);
+  });
+  const [held, click] = await Promise.all([
+    bridge.call("upload_file", { selector: "#f", files: slowly(file("one.txt", "x"), 1000) }),
+    bridge.call("click", { selector: "#next" }),
+  ]);
+  assert.equal(click.success, true);
+  assert.match(JSON.stringify(held), /confirmRequired/);
+  assert.deepEqual(tools, ["__approval_page", "click"]);
+});
+
 test("an upload whose check takes too long is an error and is not sent; the others go on", async (t) => {
   const bridge = await withUploads(t, () => ({ success: true }), { AUTODOM_UPLOAD_CHECK_MS: "5" });
   const [late, click] = await Promise.all([
