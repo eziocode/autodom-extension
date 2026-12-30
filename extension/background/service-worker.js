@@ -48,6 +48,10 @@ try {
   if (typeof importScripts === "function" && !globalThis.AutoDOMActionGate) {
     importScripts("action-gate.js");
   }
+  // Keeps what password fields hold out of tool results.
+  if (typeof importScripts === "function" && !globalThis.AutoDOMSecretFields) {
+    importScripts("secret-fields.js");
+  }
   // Which part of the extension may send which message.
   if (typeof importScripts === "function" && !globalThis.AutoDOMSenders) {
     importScripts("senders.js");
@@ -6218,7 +6222,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         });
         const result = await _withCallContext(confirmCtx, () =>
           _runInToolLanes(pending.tool, pending.params, confirmCtx, () =>
-            handler(pending.params, confirmCtx),
+            _runToolHandler(pending.tool, handler, pending.params, confirmCtx),
           ),
         );
         sendResponse({ confirmed: true, tool: pending.tool, result });
@@ -6330,7 +6334,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const panelCtx = await _panelCallContext();
         const result = await _withCallContext(panelCtx, () =>
           _runInToolLanes(tool, params || {}, panelCtx, () =>
-            handler(params || {}, panelCtx),
+            _runToolHandler(tool, handler, params, panelCtx),
           ),
         ).catch((err) => {
           const laneResult = _laneErrorResult(err);
@@ -7762,7 +7766,32 @@ function _isObservedCall(tool, params) {
   return true;
 }
 
-function _runToolHandler(tool, handler, params, ctx) {
+// Runs a tool for any caller. What the page's password fields hold is taken out of the
+// result (secret-fields.js).
+async function _runToolHandler(tool, handler, params, ctx) {
+  return _withoutSecrets(await _runToolHandlerRaw(tool, handler, params, ctx), ctx);
+}
+
+const SECRET_LOOK_MS = 1000;
+async function _withoutSecrets(result, ctx) {
+  const Secrets = globalThis.AutoDOMSecretFields;
+  if (!Secrets?.mayHoldValue(result)) return result;
+  // Without a tab of its own the call worked on the active one.
+  const tabId = ctx?.tabId ?? (await getActiveTab(ctx).catch(() => null))?.id;
+  if (tabId == null) return result;
+  // With a dialog open the page answers nothing.
+  if (_pendingDialogs.has(tabId)) return Secrets.hideUnchecked(result);
+  const look = chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: Secrets.collectSecrets });
+  let timer;
+  const late = new Promise((resolve) => (timer = setTimeout(resolve, SECRET_LOOK_MS, "late")));
+  const frames = await Promise.race([look.catch(() => null), late]);
+  clearTimeout(timer);
+  if (frames === "late") return Secrets.hideUnchecked(result);
+  // null: a page scripts may not enter, so no tool read a field there either.
+  return Secrets.hideValues(result, (frames || []).flatMap((f) => f?.result || []));
+}
+
+function _runToolHandlerRaw(tool, handler, params, ctx) {
   const dialog = ctx?.tabId != null ? _pendingDialogs.get(ctx.tabId) : null;
   if (dialog && !_DIALOG_SAFE_TOOLS.has(tool) && !_LANE_FREE_TOOLS.has(tool)) {
     return { error: "DIALOG_OPEN", dialog, hint: _DIALOG_HINT };
