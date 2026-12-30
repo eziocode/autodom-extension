@@ -805,6 +805,13 @@ function imageSize({ data }) {
   });
   tabs("get_pinned_tab", "names the target", { check: async (r, _, t) => equal(r.json.tabId, await tabId(t, t.key)) });
   tabs("get_pinned_tab", "after a navigation gives the new URL", { check: (r, _, t) => equal(r.json.url, t.url("/basic")) });
+  tabs("get_pinned_tab", "after a click that led to another page gives its URL and title", {
+    setup: async (t, page) => {
+      await t.must("click", { selector: "#next" });
+      await titled(page, "Second");
+    },
+    check: (r, _, t) => deepEqual([r.json.url, r.json.title], [t.url("/second"), "Second"]),
+  });
   tabs("unpin_tab", "leaves no target", {
     check: async (_, page, t) => {
       const { json } = await t.call("get_pinned_tab");

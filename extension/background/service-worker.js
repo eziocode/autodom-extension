@@ -2021,6 +2021,16 @@ function _setClientPin(clientId, tab) {
   return entry;
 }
 
+// The pin says where its tab is, and where it was once it is closed.
+chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+  if (info.url === undefined && info.title === undefined) return;
+  for (const pin of _clientPins.values()) {
+    if (pin.tabId !== tabId) continue;
+    pin.lastUrl = tab.url || pin.lastUrl;
+    pin.lastTitle = tab.title ?? pin.lastTitle;
+  }
+});
+
 // Resolve a pinned tab. Returns:
 //   { tab }                            - pin valid, tab still exists
 //   { gone: true, pin }                - had a pin but the tab is gone
