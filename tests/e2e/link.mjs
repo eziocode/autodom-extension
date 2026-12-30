@@ -5,6 +5,7 @@
 // Checks: links, no-helper, another-user, and with --released, a checkout of a version from before
 // the proof (git archive v8.6.2 | tar -x -C <dir>): older-server, older-extension, reloads-into-new.
 // The native helper is registered in each throwaway profile only.
+import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -88,6 +89,11 @@ const CHECKS = {
     const again = await t.server();
     await again.waitForExtension();
     say(`a new server, with a new token: linked again by itself (${Date.now() - t0} ms)`, true);
+    const env = { PATH: process.env.PATH, HOME: t.home, TMPDIR: join(t.home, "tmp") };
+    const said = execFileSync(process.execPath, [join(ROOT, "server", "setup", "cli.js"), "--revoke"], { env, encoding: "utf8" });
+    say("autodom revoke closes the link", /1 browser/.test(said), said);
+    await again.waitForExtension();
+    say("and the browser is back by itself", true);
     const ms = await b.worker(`(async () => { const t = []; for (let i = 0; i < 6; i++) { ws.close(); await new Promise((r) => setTimeout(r, 20)); const s = performance.now(); connectWebSocket(${t.port}); while (!isConnected) await new Promise((r) => setTimeout(r, 2)); t.push(performance.now() - s); await new Promise((r) => setTimeout(r, 100)); } return t.sort((a, b) => a - b).map(Math.round); })()`);
     say(`time for one link: median ${ms[3]} ms, slowest ${ms[5]} ms`, ms[3] < 2000, ms);
   },

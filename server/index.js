@@ -60,7 +60,7 @@ import { fileURLToPath } from "url";
 import { execFile, spawn, spawnSync } from "child_process";
 import { promises as fs, readFileSync, rmSync, createWriteStream, mkdtempSync, mkdirSync, writeFileSync } from "fs";
 import { createHttpGuard, isLoopbackHost, readJsonBody, sendJson } from "./http-guard.js";
-import { createToken, linkFilePath, linkProof, newChallenge, readBridgeSecret, readOwnFile, removeLinkFile, writeLinkFile, writeOwnFile } from "./link-auth.js";
+import { TOKEN_LIFE_MS, createToken, linkFilePath, linkProof, newChallenge, readBridgeSecret, readOwnFile, removeLinkFile, writeLinkFile, writeOwnFile } from "./link-auth.js";
 import { redactParams, redactToolCall } from "./redact.js";
 import { checkCall as checkDomainLimits, limitTarget, limitsActive, limitsCover, limitsFromText, normalizeLimits } from "./domain-policy.js";
 import { TOOL_TIERS, getToolTier } from "./tool-tiers.js";
@@ -635,6 +635,10 @@ if (_badDomains.length) {
 //      its native helper to answer it. The server proves itself in the same step.
 //   2. A program (worker, helper, setup): the token in the Authorization header.
 const linkToken = createToken({ fixed: process.env.AUTODOM_TOKEN || "" });
+// It ends after a while: a new one is made and written, and open links stay.
+setInterval(() => {
+  if (bridgeRole === BRIDGE_ROLE.PRIMARY && !shutdownStarted && linkToken.rotate()) void publishToken();
+}, Number(process.env.AUTODOM_LINK_TOKEN_MS) || TOKEN_LIFE_MS).unref();
 // An in-place restart (see restartInPlace) hands this id to its successor so
 // the extension keeps the same pins and AutoDOM tab group across the swap.
 const MY_CLIENT_ID = /^mcp_[a-f0-9]{16}$/.test(process.env.AUTODOM_CLIENT_ID || "")
@@ -784,7 +788,10 @@ function challengeBrowser(socket, req, accept) {
   });
   socket.on("message", onMessage);
   req.socket.on("data", onData);
-  socket.send(JSON.stringify({ type: "LINK_CHALLENGE", challenge }));
+  // Only once the helper can find the token this server goes by.
+  void _tokenPublished.then(() => {
+    if (waiting && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "LINK_CHALLENGE", challenge }));
+  });
 }
 
 // An extension from before the proof cannot link. The files beside this server are often
@@ -1706,6 +1713,15 @@ async function readLockFile() {
   // null also for a file that another user left in the shared temp folder.
   const raw = readOwnFile(lockFilePath);
   return raw === null ? null : JSON.parse(raw);
+}
+
+// Writes the token to where AutoDOM's other parts read it. Never rejects.
+let _tokenPublished = Promise.resolve();
+function publishToken() {
+  _tokenPublished = writeLockFile().catch((err) => {
+    process.stderr.write(`[AutoDOM] Failed to persist lock file: ${err.message}\n`);
+  });
+  return _tokenPublished;
 }
 
 // Both files the token is read from (link-auth.js).
@@ -2710,11 +2726,7 @@ async function tryBecomePrimary() {
       }
       webSocketServer = wss;
       setBridgeRole(BRIDGE_ROLE.PRIMARY);
-      writeLockFile().catch((err) => {
-        process.stderr.write(
-          `[AutoDOM] Failed to persist lock file: ${err.message}\n`,
-        );
-      });
+      void publishToken();
       const inactivityMins =
         INACTIVITY_TIMEOUT_MS > 0
           ? `${INACTIVITY_TIMEOUT_MS / 60000} min`
@@ -5303,6 +5315,36 @@ function _handleBridgeRetire(socket, message) {
   );
 }
 
+// ── BRIDGE_REVOKE ────────────────────────────────────────────
+// `autodom revoke`: a new token now, the old one dead at once, and every link closed. AutoDOM's
+// own parts read the new one and link again by themselves. Only a program that holds the
+// token may ask, not a browser.
+async function _handleBridgeRevoke(socket, message) {
+  const reply = (frame) => socket.send(JSON.stringify({ type: "BRIDGE_REVOKE_RESULT", id: message.id, ...frame }), () => {});
+  if (socket._authBy !== "token" || isExtensionSocket(socket)) {
+    return reply({ ok: false, error: "BRIDGE_REVOKE needs the lockfile token" });
+  }
+  if (!linkToken.rotate({ grace: false })) {
+    return reply({ ok: false, error: "its token is set with AUTODOM_TOKEN: change it there and restart the server" });
+  }
+  const counts = { browsers: extensionSockets.size, programs: proxyPeers.size };
+  await publishToken();
+  // Nobody is left to answer these.
+  for (const [id, pending] of [...pendingCalls]) {
+    clearTimeout(pending.timer);
+    pendingCalls.delete(id);
+    pending.resolve({ error: "The link was revoked (autodom revoke) while this call was running. Try again." });
+  }
+  for (const other of webSocketServer?.clients ?? []) {
+    if (other === socket) continue;
+    other._autodomCloseReason = "revoked";
+    other.close(1008, "revoked");
+    setTimeout(() => other.terminate(), 250).unref();
+  }
+  process.stderr.write(`[AutoDOM] Links revoked: ${counts.browsers} browser(s), ${counts.programs} program(s)\n`);
+  reply({ ok: true, ...counts });
+}
+
 // ── RESTART_STALE ────────────────────────────────────────────
 // The extension's "Fix" (and the post-update flow) asks the primary to move
 // every stale bridge onto the version on disk. Proxies are told over their
@@ -5387,6 +5429,7 @@ const _WS_MESSAGE_HANDLERS = Object.freeze({
   SESSION_RELEASED: _handleSessionReleased,
   BRIDGE_STATUS: _handleBridgeStatus,
   BRIDGE_RETIRE: _handleBridgeRetire,
+  BRIDGE_REVOKE: _handleBridgeRevoke,
   SELF_UPDATE: _handleSelfUpdate,
   AI_CHAT_ABORT: _handleAiChatAbort,
   CHECK_CLI_BINARY: _handleCheckCliBinary,

@@ -179,6 +179,7 @@ function printHelp() {
       "",
       "Usage:",
       "  autodom setup       prepare the AutoDOM folder, register the helper, add the extension",
+      "  autodom revoke      cut off every program and browser that is linked; yours link again by themselves",
       "  autodom --version   show the launcher and installed app versions",
       "  autodom             start the MCP server over stdio (what your IDE runs)",
       "",

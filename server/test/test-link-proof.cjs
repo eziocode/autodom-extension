@@ -12,7 +12,6 @@ const { startBridge, makeRoot, checker, sleep } = require("./bridge-harness.cjs"
 const { ORIGIN, linkBrowser, linkProgram, secretOf } = require("../../tests/helpers/link.cjs");
 const fs = require("fs");
 const http = require("http");
-const os = require("os");
 const path = require("path");
 const WebSocket = require("ws");
 
@@ -123,9 +122,90 @@ async function olderExtension() {
   }
 }
 
+// A server that owns the port, a second one behind it as an IDE would start it, and a browser.
+async function tokenEnds() {
+  const PORT = 19883;
+  const LIFE = 3500;
+  const root = makeRoot();
+  const h = await startBridge({ port: PORT, root, env: { AUTODOM_LINK_TOKEN_MS: String(LIFE) } });
+  try {
+    const first = (await secretOf(PORT)).token;
+    const lockFile = path.join(root, "tmp", `autodom-bridge-${PORT}.json`);
+    const inLock = () => JSON.parse(fs.readFileSync(lockFile, "utf8")).token;
+    check("both files hold the same token", inLock() === first);
+    let next = first;
+    for (let i = 0; i < 100 && next === first; i++) await sleep(100), (next = (await secretOf(PORT)).token);
+    check("after its life time there is a new one", next !== first);
+    for (let i = 0; i < 20 && inLock() !== next; i++) await sleep(50);
+    check("in both files", inLock() === next);
+    check("who has just read the old one still gets in", (await upgrade(PORT, { Authorization: `Bearer ${first}` })) === 101);
+    check("a link that is open stays open", h.ws.readyState === 1 && (await h.call("list_tabs")).success === true);
+  } finally {
+    await h.stop();
+  }
+}
+
+async function revoke() {
+  const { revokeBridge } = await import("../bridge-client.js");
+  const PORT = 19884;
+  const root = makeRoot();
+  const h = await startBridge({ port: PORT, root });
+  const second = await startBridge({ port: PORT, root, link: false });
+  try {
+    for (let i = 0; i < 100 && !/Bridge role: proxy/.test(second.err); i++) await sleep(100);
+    check("a second program works through the first", (await second.call("list_tabs")).success === true);
+    const old = (await secretOf(PORT)).token;
+
+    const outsider = await linkBrowser(PORT);
+    outsider.send(JSON.stringify({ type: "KEEPALIVE", instanceId: "inst_other" }));
+    const answer = new Promise((r) => outsider.on("message", (d) => ((m) => m.type === "BRIDGE_REVOKE_RESULT" && r(m))(JSON.parse(String(d)))));
+    outsider.send(JSON.stringify({ type: "BRIDGE_REVOKE", id: 1 }));
+    check("a browser cannot revoke", (await Promise.race([answer, sleep(1500)]))?.ok === false && (await secretOf(PORT)).token === old);
+
+    // From now on the browser takes calls and answers none.
+    h.ws.removeAllListeners("message");
+    const held = new Promise((r) => h.ws.on("message", (d) => JSON.parse(String(d)).type === "TOOL_CALL" && r()));
+    const running = second.call("get_page_info").then((r) => r, (e) => ({ error: e.message }));
+    await held;
+    const t0 = Date.now();
+    const res = await revokeBridge(PORT);
+    check("revoked: says how many were cut off", res.ok === true && res.browsers === 2 && res.programs === 1, res);
+    await sleep(500);
+    check("every link is closed", h.ws.readyState === 3 && outsider.readyState === 3);
+    const now = (await secretOf(PORT)).token;
+    check("there is a new token, and the old one is dead at once", now !== old && (await upgrade(PORT, { Authorization: `Bearer ${old}` })) === 401);
+    const ended = await Promise.race([running, sleep(15000).then(() => null)]);
+    check(`a call that was running ends with an error (${Date.now() - t0} ms)`, /revoked/.test(ended?.error), ended);
+
+    const again = await linkBrowser(PORT);
+    again.send(JSON.stringify({ type: "KEEPALIVE", instanceId: "inst_harness", browser: { name: "Fake", hasWindow: true }, features: ["domains", "approvals"] }));
+    again.on("message", (d) => {
+      const m = JSON.parse(String(d));
+      if (m.type === "TOOL_CALL") again.send(JSON.stringify({ type: "TOOL_RESULT", id: m.id, result: { success: true, again: true } }));
+    });
+    const after = await second.call("list_tabs");
+    check("the second program is back by itself and works", after.again === true, after);
+    check("no token in the output", ![h.err, second.err].some((e) => e.includes(old) || e.includes(now)));
+    again.terminate();
+  } finally {
+    await second.stop({ keepRoot: true });
+    await h.stop();
+  }
+
+  const fixed = await startBridge({ port: 19885, env: { AUTODOM_TOKEN: "set-by-the-user" }, link: false });
+  try {
+    await secretOf(19885);
+    const res = await revokeBridge(19885);
+    check("a token the user set is not changed, and the answer says what to do", res.ok === false && /AUTODOM_TOKEN/.test(res.error), res);
+  } finally {
+    await fixed.stop();
+  }
+  const none = await revokeBridge(19886);
+  check("no server: said so", none.ok === false, none);
+}
+
 (async () => {
-  await link();
-  await olderExtension();
+  await Promise.all([link(), olderExtension(), tokenEnds(), revoke()]);
   done();
 })().catch((err) => {
   console.error("FAIL:", err);

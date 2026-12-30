@@ -7,7 +7,7 @@
 // helper and an IDE's server can have different temp folders. It ignores AUTODOM_HOME, which
 // the browser does not know either.
 import { createHmac, randomBytes, timingSafeEqual } from "crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, promises as fs, readFileSync, rmSync } from "fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, promises as fs, readdirSync, readFileSync, rmSync } from "fs";
 import { homedir, tmpdir } from "os";
 import { dirname, join } from "path";
 
@@ -127,6 +127,17 @@ function isOurProcess(pid) {
   } catch {
     return false;
   }
+}
+
+/** The ports of this user's running servers. */
+export async function runningPorts() {
+  let names = [];
+  try {
+    names = readdirSync(dirname(linkFilePath(0)));
+  } catch {}
+  const ports = names.map((n) => Number(/^bridge-(\d+)\.json$/.exec(n)?.[1])).filter(Boolean);
+  const running = await Promise.all(ports.map(readBridgeSecret));
+  return ports.filter((_, i) => running[i]).sort((a, b) => a - b);
 }
 
 /** { pid, port, token } of the running server on `port`, or null. */
