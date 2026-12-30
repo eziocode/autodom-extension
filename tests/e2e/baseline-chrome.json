@@ -1313,6 +1313,30 @@
  },
  {
   "tool": "navigate",
+  "case": "an address: a page that asks before it is left names the dialog",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 804,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
+  "case": "reload: a page that asks before it is left names the dialog",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 1094,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
+  "case": "a page that opens a dialog while it loads: the reply names it",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 78,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
   "case": "a page that asks before it is left, but that no user has touched",
   "group": "dialogs",
   "status": "pass",

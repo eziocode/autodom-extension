@@ -1702,6 +1702,34 @@ function imageSize({ data }) {
       await titled(page, "Basic");
     },
   });
+  for (const [name, args] of [["an address", (t) => ({ url: t.url("/second") })], ["reload", () => ({ action: "reload" })]]) {
+    dialogs("navigate", `${name}: a page that asks before it is left names the dialog`, {
+      browsers: ["chrome"],
+      page: "/ask-to-leave",
+      run: async (t, page) => {
+        await page.userClick("touch");
+        return t.call("navigate", args(t));
+      },
+      check: async (r, page, t) => {
+        equal(r.json.page_changes.dialog.type, "beforeunload");
+        await t.must("handle_dialog", { action: "dismiss" });
+        equal(await page.eval("document.title"), "Ask to leave");
+        await page.eval("window.old = true");
+        equal((await t.must("navigate", args(t))).json.interrupted, "dialog");
+        await t.must("handle_dialog", { action: "accept" });
+        await eventually(() => page.eval("window.old === undefined && document.title").catch(() => ""), (title) => title === (name === "reload" ? "Ask to leave" : "Second"), "the tab did not go on");
+      },
+    });
+  }
+  dialogs("navigate", "a page that opens a dialog while it loads: the reply names it", {
+    page: undefined,
+    args: (t) => ({ url: t.url("/dialog-on-load") }),
+    check: async (r, page, t) => {
+      equal(r.json.page_changes.dialog.message, "early?");
+      await t.must("handle_dialog", { action: "accept" });
+      deepEqual(await answers(page), ["confirm true"]);
+    },
+  });
   dialogs("navigate", "a page that asks before it is left, but that no user has touched", {
     page: "/ask-to-leave",
     args: (t) => ({ url: t.url("/second") }),

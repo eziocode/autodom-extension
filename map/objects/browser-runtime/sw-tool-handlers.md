@@ -70,6 +70,8 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   `toolHandleDialog` enables nothing, and `detachDebuggerSafe` ends no session while a dialog is
   open. Ending one also forgets its holds and its watch, so the next action watches again. For a
   dialog only the user can answer (Firefox) the hint says so and why.
+  `navigate` to an address and its reload name a dialog too, as soon as it opens: the page asks before it
+  is left, or the next one opens one while it loads.
 - Back and forward (`navigate`, `browser_navigate_back`, `run_undo` with navigation) go through
   `_stepHistory`, never `tabs.goBack`, which skips pages no user has used. It uses the debugger session
   a tab already has (`Page.navigateToHistoryEntry`), else the page's own history, and opens no session:

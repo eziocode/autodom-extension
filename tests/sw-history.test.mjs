@@ -124,6 +124,19 @@ test("a page that asks before it is left: the reply names the dialog", async () 
   assert.match(result.hint, /handle_dialog/);
 });
 
+test("an address or a reload, on a page that asks before it is left: the reply names the dialog at once", async () => {
+  for (const params of [{ url: "https://crm.test/new" }, { action: "reload" }]) {
+    const asks = (c) => async (id) => (setTimeout(() => c.debugger.onEvent.fire({ tabId: 1 }, "Page.javascriptDialogOpening", { type: "beforeunload", message: "" }), 20), { id, status: "loading" });
+    const sw = await load({ session: true, setup: (c) => (c.tabs.update = c.tabs.reload = asks(c)) });
+    const { result, ms } = await sw.tool("navigate", { ...params, timeout: 3000 });
+    assert.equal(result.interrupted, "dialog", JSON.stringify(result));
+    assert.equal(result.page_changes.dialog.type, "beforeunload");
+    assert.match(result.hint, /handle_dialog/);
+    assert.equal(result.action, params.action);
+    assert.ok(ms < 1500, `it took ${ms} ms`);
+  }
+});
+
 test("a page that asks, in a tab without a session: an error that says the page is blocked", async () => {
   const sw = await load({ goes: (c) => (c.scripting.executeScript = () => new Promise(() => {})) });
   const { result } = await sw.tool("navigate", back);

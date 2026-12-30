@@ -9128,11 +9128,18 @@ async function _navigateTab(tab, params, ctx) {
   // the extra call), unless waitUntil:"none".
   const waitMs = params?.waitUntil === "none" ? 0 : Number(params?.timeout) || 15000;
   if (action === "back" || action === "forward") return _stepHistory(tab.id, action, { signal: ctx?.signal, loadMs: waitMs || HISTORY_STEP_MS });
+  // The page may ask before it is left, or the next one open a dialog while it loads.
+  const afterLoad = async (loaded, reply) => {
+    const load = await _orDialog(tab.id, loaded);
+    if (load !== _DIALOG) return { ...reply, ...load };
+    const dialog = _pendingDialogs.get(tab.id);
+    return { ...reply, interrupted: "dialog", hint: _dialogHint(dialog), page_changes: { dialog } };
+  };
   if (action === "reload") {
     const loaded = waitMs ? _waitForNextLoad(tab.id, waitMs, ctx?.signal) : null;
     await chrome.tabs.reload(tab.id);
     if (!loaded) return { success: true, action: "reload" };
-    return { success: true, action: "reload", ...(await loaded) };
+    return afterLoad(loaded, { success: true, action: "reload" });
   }
   if (url) {
     // Same-document (#hash) navigations fire no load.
@@ -9147,7 +9154,7 @@ async function _navigateTab(tab, params, ctx) {
         status: updatedTab.status,
       };
     }
-    return { success: true, ...(await loaded) };
+    return afterLoad(loaded, { success: true });
   }
   return { error: "Provide url or action (back/forward/reload)" };
 }
