@@ -49,6 +49,11 @@ Chromium's `importScripts` list has only the adapter.
   keeps an answer from going to another one. Firefox only; Chromium answers the dialog that is open.
 - `leavePage(what, tabId, leave)`: runs `leave()`. In Firefox it gives the "not possible" error when
   the page asks the user before it is left.
+- `captureSource`: the `source` that `get_console_logs` and `get_network_requests` name: "cdp", or
+  "page" and "webrequest" in Firefox.
+- `networkRules(tabId, rules)`: told the rules of a tab before they apply; an error when the browser
+  cannot do one. `whyNotType(resourceType)`: why requests cannot be picked by that type (Firefox:
+  XHR and Fetch).
 - `needsLinkProof`, `setupHint`: Firefox links with a proof from the helper
   ([ws-auth](../permissions/ws-auth.md)); without the helper the status is exactly
   ``Run `autodom setup`, then restart Firefox.``

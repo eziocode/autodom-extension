@@ -408,6 +408,7 @@
       // Nobody would report the page's dialogs. The caller then watches the page itself.
       if (hooked === false) {
         watched.delete(tabId);
+        if (globalThis.AutoDOMFirefoxNet?.isStartingHar(tabId)) return;
         throw new Error("the page's own functions are in place of alert, confirm and prompt");
       }
       show(tabId);

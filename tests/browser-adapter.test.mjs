@@ -141,8 +141,8 @@ test("tools that need the DevTools protocol say so on Firefox, at once", async (
     print_to_pdf: {},
     performance_start_trace: {},
     performance_stop_trace: {},
-    network_rules: { action: "add", rules: [{ urlPattern: "*", do: "block" }] },
-    har_start: {},
+    network_rules: { action: "add", rules: [{ urlPattern: "*", resourceType: "Fetch", do: "block" }] },
+    wait_for_request: { resourceType: "Fetch" },
     take_snapshot: { mode: "ax" },
     hover: { selector: "#go", trusted: true },
     click_at_coordinates: { x: 1, y: 1, trusted: true },
@@ -429,7 +429,7 @@ test("Firefox stays awake while the bridge is in use, and may sleep after a long
 for (const gecko of [true, false]) {
   test(`navigate waits for the page, not the new tab's blank load (${gecko ? "Firefox" : "Chromium"})`, async () => {
     const blank = { url: "about:blank", title: "" };
-    const sw = await ready({ gecko, tab: blank, setup: (chrome) => (chrome.webNavigation = { onBeforeNavigate: event(), onCommitted: event(), onCompleted: event() }) });
+    const sw = await ready({ gecko, tab: blank, setup: (chrome) => (chrome.webNavigation = { onBeforeNavigate: event(), onCommitted: event(), onDOMContentLoaded: event(), onCompleted: event() }) });
     const { onUpdated } = sw.chrome.tabs;
     const { onBeforeNavigate } = sw.chrome.webNavigation;
     const url = "https://crm.test/next";
@@ -456,7 +456,7 @@ for (const gecko of [true, false]) {
 
 // Firefox reports such a load on the tab. Chrome does not, so there navigate waits for its timeout.
 test("on Firefox navigate to something that opens no page still returns", async () => {
-  const sw = await ready({ gecko: true, tab: { url: "about:blank" }, setup: (chrome) => (chrome.webNavigation = { onBeforeNavigate: event(), onCommitted: event(), onCompleted: event() }) });
+  const sw = await ready({ gecko: true, tab: { url: "about:blank" }, setup: (chrome) => (chrome.webNavigation = { onBeforeNavigate: event(), onCommitted: event(), onDOMContentLoaded: event(), onCompleted: event() }) });
   const url = "https://crm.test/file.zip";
   sw.chrome.tabs.update = async () => {
     setTimeout(() => {

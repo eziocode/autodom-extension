@@ -11104,7 +11104,7 @@ async function toolExtractText(params, ctx) {
 
 // ─── Console / network capture (CDP, see debug-capture.js) ──
 // Both tools start capture on first use and keep it running for the tab.
-// Where CDP is unavailable (Firefox, attach refused — e.g. DevTools already
+// Where CDP is unavailable (attach refused — e.g. DevTools already
 // attached) they fall back to the in-page capture below.
 
 let _debugCaptureReady = false;
@@ -11157,7 +11157,7 @@ async function toolGetNetworkRequests(params, ctx) {
   const out = params?.artifactOnly === true ? marked.filter((r) => r.artifactCandidate) : marked;
   if (params?.stop === true) await capture.cap.stop(tab.id);
   return {
-    source: "cdp",
+    source: AutoDOMBrowser.captureSource.network,
     requests: out,
     total,
     truncated,
@@ -11183,7 +11183,7 @@ async function toolGetConsoleLogs(params, ctx) {
   });
   if (params?.stop === true) await capture.cap.stop(tab.id);
   return {
-    source: "cdp",
+    source: AutoDOMBrowser.captureSource.console,
     logs: messages,
     total,
     truncated,
@@ -11297,7 +11297,7 @@ async function toolHarStop(params, ctx) {
   }
   const manifest = chrome.runtime.getManifest?.() || {};
   const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
-  const browserMatch = /(Edg|OPR|Chrome)\/([\d.]+)/.exec(ua);
+  const browserMatch = /(Edg|OPR|Chrome|Firefox)\/([\d.]+)/.exec(ua);
   const result = await har.stop(tab.id, {
     actions,
     creator: { name: "AutoDOM", version: manifest.version || "" },
@@ -11317,8 +11317,16 @@ async function toolHarStop(params, ctx) {
   };
 }
 
+// For a tool that picks requests by type: the error where this browser cannot, else null.
+function _typeRefused(tool, type) {
+  const reason = type ? AutoDOMBrowser.whyNotType(type) : null;
+  return reason ? AutoDOMBrowser.notPossible(`${tool} resourceType ${type}`, reason) : null;
+}
+
 // API assertions over the running recording.
 async function toolHarEntries(params, ctx) {
+  const refused = _typeRefused("har_entries", params?.resourceType);
+  if (refused) return refused;
   const har = _harRecorder();
   const tabId = har ? await _harTabId(har, params, ctx) : null;
   const res = tabId != null ? har.query(tabId, params || {}) : null;
@@ -11327,6 +11335,8 @@ async function toolHarEntries(params, ctx) {
 }
 
 async function toolWaitForRequest(params, ctx) {
+  const refused = _typeRefused("wait_for_request", params?.resourceType);
+  if (refused) return refused;
   const har = _harRecorder();
   const tabId = har ? await _harTabId(har, params, ctx) : null;
   if (tabId == null || !har.recordingTabs().includes(tabId)) return { error: _NO_HAR };
@@ -16739,7 +16749,8 @@ function _b64(text) {
 async function _answerPaused(tabId, p) {
   const send = (method, params) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, { requestId: p.requestId, ...params });
   const rule = _ruleFor(tabId, p.request, p.resourceType);
-  if (!rule) return send("Fetch.continueRequest");
+  // onlyMock (Firefox): the page asks before it makes the request, which is paused again.
+  if (!rule || (p.onlyMock && rule.do !== "mock")) return send("Fetch.continueRequest");
   rule.hits += 1;
   rule.lastUrl = p.request.url.slice(0, 300);
   globalThis.AutoDOMHar?.noteIntercept?.(tabId, p.networkId, { rule: rule.id, do: rule.do });
@@ -16767,7 +16778,8 @@ async function _answerPaused(tabId, p) {
   if (origin && !has("access-control-allow-origin")) {
     headers.push({ name: "Access-Control-Allow-Origin", value: origin }, { name: "Access-Control-Allow-Credentials", value: "true" });
   }
-  return send("Fetch.fulfillRequest", { responseCode: rule.status, responseHeaders: headers, body: rule._body });
+  const done = await send("Fetch.fulfillRequest", { responseCode: rule.status, responseHeaders: headers, body: rule._body });
+  if (done?.notDelivered) rule.notDelivered = done.notDelivered;
 }
 
 function _ensureNetworkRuleListener() {
@@ -16846,6 +16858,8 @@ async function toolNetworkRules(params, ctx) {
     return { error: `Unknown action "${action}" (add, remove, list, clear)` };
   }
 
+  const cannot = AutoDOMBrowser.networkRules(tabId, next);
+  if (cannot) return cannot;
   const send = (method, p) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, p || {});
   if (!next.length) {
     _networkRules.delete(tabId);

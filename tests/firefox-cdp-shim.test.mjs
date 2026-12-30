@@ -524,9 +524,6 @@ test("commands of a later task: the tool still refuses, by name, before it does 
   }
   // It ignores the failure of each command it sends, so this used to look like a success.
   assert.match(String((await sw.tool("emulate", { reset: true })).result.error), /^emulate is not possible in Firefox: \S/);
-  for (const action of ["list", "clear"]) {
-    assert.match(String((await sw.tool("network_rules", { action })).result.error), /^network_rules is not possible in Firefox: \S/);
-  }
   const mixed = await sw.tool("emulate", { userAgent: "x", timezone: "Asia/Kolkata" });
   assert.match(mixed.result.error, /^emulate/);
   assert.equal(sw.run("_debuggerAttached.size"), 0);
@@ -537,13 +534,4 @@ test("commands of a later task: the tool still refuses, by name, before it does 
   assert.match((await sw.tool("emulate", { userAgent: "y", timezone: "Asia/Kolkata" })).result.error, /^emulate timezone is not possible/);
   assert.deepEqual(sent, ["x"]);
   assert.equal((await sw.tool("emulate", { reset: true })).result.success, true);
-});
-
-test("console and network fall back to what the page itself knows, as before", async () => {
-  const { sw } = await firefox();
-  const logs = (await sw.tool("get_console_logs", {})).result;
-  assert.equal(logs.source, "in-page");
-  assert.match(logs.note, /not available in this browser/);
-  assert.equal((await sw.tool("get_network_requests", {})).result.source, "performance-api");
-  assert.equal(sw.run("_debuggerAttached.size"), 0);
 });

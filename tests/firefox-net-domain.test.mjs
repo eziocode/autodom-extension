@@ -1,0 +1,789 @@
+// Console, network, HAR and network_rules in Firefox: page-hooks.js, net-domain.js and
+// fetch-domain.js under the real worker, with debug-capture.js and har-recorder.js as they
+// are, a scripted chrome.webRequest and the real page scripts in a small fake page.
+// tests/e2e runs the same in a real Firefox.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+import { event, plain, ready } from "./helpers/sw-harness.mjs";
+
+const EXT = join(dirname(fileURLToPath(import.meta.url)), "..", "extension");
+const source = (file) => readFileSync(join(EXT, file), "utf8");
+const SITE = "https://shop.test";
+const W0 = 1_700_000_000_000; // ms
+const settle = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+const bytes = (text) => new TextEncoder().encode(text).buffer;
+const list = (headers = {}) => Object.entries(headers).map(([name, value]) => ({ name, value }));
+
+// ─── Firefox's side ─────────────────────────────────────────
+
+const EVENTS = ["onBeforeRequest", "onBeforeSendHeaders", "onSendHeaders", "onHeadersReceived", "onBeforeRedirect", "onResponseStarted", "onCompleted", "onErrorOccurred"];
+
+// chrome.webRequest whose requests a test makes: request({ url, … }) runs one from start
+// to end, as Firefox does, and returns what the page and the server saw.
+function fakeWebRequest() {
+  const listeners = new Map(EVENTS.map((name) => [name, []]));
+  const filters = new Map(); // requestId -> stream filters
+  const api = {
+    filterResponseData(requestId) {
+      const filter = { off: false, disconnect: () => (filter.off = true), close: () => (filter.off = true) };
+      filters.set(requestId, [...(filters.get(requestId) || []), filter]);
+      return filter;
+    },
+  };
+  for (const [name, all] of listeners) {
+    api[name] = {
+      addListener: (fn, filter, extra = []) => all.push({ fn, filter, extra }),
+      removeListener: (fn) => void all.splice(0, all.length, ...all.filter((l) => l.fn !== fn)),
+    };
+  }
+  async function fire(name, d) {
+    let reply = {};
+    for (const { fn, filter, extra } of [...listeners.get(name)]) {
+      if (filter?.tabId != null && filter.tabId !== d.tabId) continue;
+      if (filter?.urls?.[0]?.includes("__autodom") && !d.url.includes("__autodom")) continue;
+      const answer = fn(structuredClone(d));
+      if (extra.includes("blocking")) reply = { ...reply, ...((await answer) ?? {}) };
+    }
+    return reply;
+  }
+
+  let last = 0;
+  async function request({
+    requestId = `r${++last}`, tabId = 1, frameId = 0, type = "xmlhttprequest", method = "GET", url, at = Date.now(), took = 100,
+    headers = {}, requestBody = null, status = 200, statusLine = `HTTP/1.1 ${status} OK`, responseHeaders = {}, chunks = [],
+    error, redirectUrl, onChunk, beforeText, ...more
+  }) {
+    const base = { requestId, tabId, frameId, type, method, url: url.startsWith("/") ? SITE + url : url, ...more };
+    const seen = { requestId, got: [], reachedServer: false, headers: null };
+    const failed = (name) => fire("onErrorOccurred", { ...base, error: name, timeStamp: at + took });
+    if ((await fire("onBeforeRequest", { ...base, requestBody, timeStamp: at })).cancel) return failed("NS_ERROR_ABORT"), { ...seen, cancelled: true };
+    const before = await fire("onBeforeSendHeaders", { ...base, requestHeaders: list(headers), timeStamp: at + 1 });
+    if (before.cancel) return await failed("NS_ERROR_ABORT"), { ...seen, cancelled: true };
+    const requestHeaders = before.requestHeaders ?? list(headers);
+    seen.headers = Object.fromEntries(requestHeaders.map((h) => [h.name, h.value]));
+    await fire("onSendHeaders", { ...base, requestHeaders, timeStamp: at + 1 });
+    seen.reachedServer = true;
+    if (error) return await failed(error), seen;
+    const answer = { ...base, statusCode: status, statusLine, responseHeaders: list(responseHeaders), fromCache: false, ip: "10.0.0.1", responseSize: 0, ...more };
+    await fire("onHeadersReceived", { ...answer, timeStamp: at + took / 2 });
+    if (redirectUrl) return await fire("onBeforeRedirect", { ...answer, redirectUrl, timeStamp: at + took / 2 }), seen;
+    await fire("onResponseStarted", { ...answer, timeStamp: at + took / 2 });
+    // Through each filter to the page.
+    const through = filters.get(requestId) || [];
+    const pass = (i, data) => {
+      if (i === through.length) seen.got.push(Buffer.from(data).toString());
+      else if (through[i].off) pass(i + 1, data);
+      else through[i].ondata?.({ data });
+    };
+    through.forEach((filter, i) => {
+      filter.write = (data) => {
+        assert.equal(filter.off, false, "written after the end");
+        pass(i + 1, data);
+      };
+      filter.onstart?.();
+    });
+    if (beforeText) await beforeText(seen);
+    for (const chunk of chunks) {
+      pass(0, bytes(chunk));
+      await onChunk?.(seen);
+    }
+    for (const filter of through) if (!filter.off) filter.onstop?.();
+    await fire("onCompleted", { ...answer, timeStamp: at + took });
+    seen.filters = through;
+    return seen;
+  }
+  const count = () => [...listeners].flatMap(([name, all]) => all.filter((l) => l.filter?.tabId === 1).map(() => name)).sort();
+  return { api, request, fire, count, filters };
+}
+
+// A page with a console, fetch and XMLHttpRequest, and the add-on's own world beside it.
+// server(request) -> Response is what the page's real requests get.
+function fakePage(network) {
+  const printed = [];
+  const windowListeners = [];
+  const cons = Object.fromEntries(["log", "info", "debug", "warn", "error", "table", "assert", "count", "time", "timeEnd", "group"].map((name) => [name, { [name]: (...args) => void printed.push([name, ...args]) }[name]]));
+  const real = async (url, method, type = "xmlhttprequest") => {
+    const seen = await network.request({ url, method, type, responseHeaders: { "content-type": "application/json", "x-from": "server" }, chunks: ['{"real":1}'] });
+    if (seen.cancelled) throw new TypeError("NetworkError when attempting to fetch resource.");
+    return seen;
+  };
+  class XMLHttpRequest extends EventTarget {
+    #opened;
+    #got;
+    responseType = "";
+    open(method, url) {
+      this.#opened = { method, url: new URL(url, SITE).href };
+      this.#got = null;
+    }
+    setRequestHeader() {}
+    send() {
+      real(this.#opened.url, this.#opened.method).then(() => {
+        this.#got = '{"real":1}';
+        for (const type of ["load", "loadend"]) this.dispatchEvent(new Event(type));
+      }, () => ["error", "loadend"].forEach((type) => this.dispatchEvent(new Event(type))));
+    }
+    abort() {}
+    get readyState() { return this.#got ? 4 : this.#opened ? 1 : 0; }
+    get status() { return this.#got ? 200 : 0; }
+    get statusText() { return this.#got ? "OK" : ""; }
+    get responseURL() { return this.#got ? this.#opened.url : ""; }
+    get response() { return this.#got ?? ""; }
+    get responseText() { return this.#got ?? ""; }
+    get responseXML() { return null; }
+    getResponseHeader() { return this.#got && "server"; }
+    getAllResponseHeaders() { return ""; }
+  }
+  // Addresses are relative to the page's.
+  const PageRequest = class Request extends globalThis.Request {
+    constructor(input, init) {
+      super(typeof input === "string" ? new URL(input, SITE) : input, init);
+    }
+  };
+  const window = vm.createContext({
+    console: cons, Blob, DOMException, Request: PageRequest, Response, AbortSignal, setTimeout, TextDecoder, URL, URLSearchParams, EventTarget, Event, WeakMap, XMLHttpRequest, Uint8Array, TypeError,
+    ProgressEvent: class extends Event { constructor(type, init) { super(type); Object.assign(this, init); } },
+    document: { baseURI: `${SITE}/cart` },
+  });
+  Uint8Array.fromBase64 ??= (text) => new Uint8Array(Buffer.from(text, "base64"));
+  window.window = window;
+  window.fetch = async function fetch(input) {
+    const request = input instanceof PageRequest ? input : new PageRequest(input);
+    await real(request.url, request.method);
+    return new Response('{"real":1}', { headers: { "x-from": "server" } });
+  };
+  class ErrorEvent {}
+  const own = {
+    wrappedJSObject: window,
+    exportFunction: (fn, target, { defineAs }) => (target[defineAs] = fn),
+    cloneInto: (value) => value,
+    addEventListener: (type, fn) => windowListeners.push([type, fn]),
+    removeEventListener: (type, fn) => void windowListeners.splice(0, windowListeners.length, ...windowListeners.filter((l) => l[0] !== type || l[1] !== fn)),
+    MessageChannel, URL, performance, ErrorEvent, Element: class {}, console, queueMicrotask,
+    Error: Object.assign(Error, { isError: Error.isError ?? ((v) => v instanceof Error) }),
+    chrome: { runtime: { sendMessage: (message) => page.sendMessage(structuredClone(message)) } },
+  };
+  own.window = own;
+  const world = vm.createContext(own);
+  const page = {
+    window, world, printed,
+    sendMessage: async () => null,
+    fire: (type, props) => {
+      const e = Object.assign(type === "error" && props.message ? new ErrorEvent() : {}, { type, defaultPrevented: false }, props);
+      for (const [name, fn] of [...windowListeners]) if (name === type) fn(e);
+      return e;
+    },
+    listening: () => windowListeners.map(([type]) => type).sort(),
+    // As scripting.executeScript does.
+    run({ files, func, args = [], world: where }) {
+      const ctx = where === "MAIN" ? window : world;
+      if (files) for (const file of files) vm.runInContext(source(file), ctx, { filename: file });
+      else return vm.runInContext(`(${func})`, ctx)(...args);
+    },
+    // Code of the page, with no part of the add-on in its stack.
+    eval: (js) => vm.runInContext(js, window, { filename: `${SITE}/app.js` }),
+    hooked: () => ["fetch", "log"].map((name) => /^function \(\) \{/.test(Function.prototype.toString.call(name === "fetch" ? window.fetch : cons.log))),
+  };
+  return page;
+}
+
+async function firefox({ url = `${SITE}/cart` } = {}) {
+  const net = fakeWebRequest();
+  const nav = Object.fromEntries(["onBeforeNavigate", "onCommitted", "onDOMContentLoaded", "onCompleted"].map((name) => [name, event()]));
+  const pages = new Map([["doc-1", fakePage(net)]]); // documentId -> page; the last is the tab's
+  const scripts = [];
+  let ports;
+  const sw = await ready({
+    gecko: true,
+    tab: { url },
+    globals: { URLSearchParams },
+    setup(chrome) {
+      chrome.webRequest = net.api;
+      chrome.webNavigation = { ...nav, getFrame: async () => null };
+      const { executeScript } = chrome.scripting;
+      chrome.scripting.executeScript = async (spec) => {
+        const ours = spec.files?.some((file) => /console|mock/.test(file)) || ["_startHooks", "_stopHook"].includes(spec.func?.name);
+        if (!ours) return executeScript(spec);
+        scripts.push(plain({ target: spec.target, what: spec.files ?? spec.func.name }));
+        const page = spec.target.documentIds ? pages.get(spec.target.documentIds[0]) : [...pages.values()].at(-1);
+        page.run(spec);
+        return [{ frameId: 0 }];
+      };
+      ports = chrome.runtime.onMessage;
+    },
+  });
+  const link = (page, tabId = 1) => {
+    page.sendMessage = async (message) => {
+      for (const fn of ports.listeners) {
+        const reply = fn(plain(message), { tab: { id: tabId }, frameId: 0, origin: SITE }, () => {});
+        if (reply?.then) return plain((await reply) ?? null);
+      }
+      return null;
+    };
+    return page;
+  };
+  link(pages.get("doc-1"));
+  const env = {
+    sw, net, nav, scripts, link, request: net.request,
+    tool: async (name, params = {}) => plain((await sw.tool(name, params)).result),
+    get page() {
+      return [...pages.values()].at(-1);
+    },
+    // The tab goes to a new document.
+    commit(documentId, more = {}) {
+      const page = link(fakePage(net));
+      pages.set(documentId, page);
+      nav.onCommitted.fire({ tabId: 1, frameId: 0, documentId, url: `${SITE}/next`, timeStamp: Date.now(), ...more });
+      return page;
+    },
+    har: () => sw.ctx.AutoDOMHar,
+  };
+  return env;
+}
+
+// ─── The same recording as in Chromium ──────────────────────
+
+// tests/har-recorder.test.mjs, "builds HAR 1.2 entries…": the same five requests, sent to
+// the same recorder as the events Chromium gives.
+function chromiumEvents(emit) {
+  const T = W0 / 1000;
+  const sent = (requestId, type, ms, request, more = {}) => emit("Network.requestWillBeSent", { requestId, loaderId: "doc", frameId: "0", type, timestamp: T + ms / 1000, wallTime: T + ms / 1000, request, ...more });
+  const timing = (ms, got) => ({ requestTime: T + ms / 1000, dnsStart: 0, dnsEnd: 0.4, connectStart: 0.4, connectEnd: 0.8, sslStart: 0.5, sslEnd: 0.8, sendStart: 1, sendEnd: 1, receiveHeadersEnd: got });
+  sent("doc", "Document", 0, { url: `${SITE}/cart?session=abc&x=1`, method: "GET", headers: { Accept: "text/html", Cookie: "sid=1" } });
+  emit("Network.responseReceived", { requestId: "doc", response: { status: 200, statusText: "OK", protocol: "http/1.1", mimeType: "text/html", headers: { "Set-Cookie": "sid=2\nlang=en", "Content-Type": "text/html", "Content-Length": "4" }, timing: timing(0, 50), remoteIPAddress: "10.0.0.1" } });
+  emit("Page.frameNavigated", { frame: { id: "0", url: `${SITE}/cart?session=abc&x=1` } });
+  emit("Network.loadingFinished", { requestId: "doc", timestamp: T + 0.1, encodedDataLength: 4 });
+  sent("api", "XHR", 1000, { url: `${SITE}/api/login`, method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer t0k" }, postData: LOGIN, hasPostData: true });
+  emit("Network.responseReceived", { requestId: "api", response: { status: 201, statusText: "Created", protocol: "http/1.1", mimeType: "application/json", headers: { "Content-Type": "application/json", "Content-Length": "15" }, timing: timing(1000, 50), remoteIPAddress: "10.0.0.1" } });
+  emit("Network.loadingFinished", { requestId: "api", timestamp: T + 1.1, encodedDataLength: 15 });
+  sent("r", "Fetch", 2000, { url: `${SITE}/old`, method: "GET", headers: {} });
+  sent("r", "Fetch", 2100, { url: `${SITE}/new`, method: "GET", headers: {} }, { redirectResponse: { status: 302, statusText: "Found", protocol: "http/1.1", headers: { Location: "/new" }, mimeType: "", timing: timing(2000, 50) } });
+  emit("Network.responseReceived", { requestId: "r", response: { status: 200, statusText: "OK", protocol: "http/1.1", mimeType: "image/png", headers: { "Content-Type": "image/png", "Content-Length": "99" }, fromDiskCache: true, timing: timing(2100, 50) } });
+  emit("Network.loadingFinished", { requestId: "r", timestamp: T + 2.2, encodedDataLength: 0 });
+  sent("f", "Script", 3000, { url: "https://ads.test/x.js", method: "GET", headers: {} });
+  emit("Network.loadingFailed", { requestId: "f", timestamp: T + 3.1, errorText: "net::ERR_CONNECTION_REFUSED" });
+}
+const LOGIN = '{"user":"a","password":"hunter2","nested":{"token":"zzz"}}';
+
+async function firefoxRequests({ request, commit }) {
+  await request({ requestId: "doc", at: W0, type: "main_frame", url: "/cart?session=abc&x=1", headers: { Accept: "text/html", Cookie: "sid=1" }, responseHeaders: { "Set-Cookie": "sid=2\nlang=en", "Content-Type": "text/html", "Content-Length": "4" }, chunks: ["<p>x"], beforeText: async () => (commit("doc-2", { url: `${SITE}/cart?session=abc&x=1` }), settle()) });
+  await request({ requestId: "api", at: W0 + 1000, method: "POST", url: "/api/login", headers: { "Content-Type": "application/json", Authorization: "Bearer t0k" }, requestBody: { raw: [{ bytes: bytes(LOGIN) }] }, status: 201, statusLine: "HTTP/1.1 201 Created", responseHeaders: { "Content-Type": "application/json", "Content-Length": "15" }, chunks: ['{"items":', "[1,2]}"] });
+  await request({ requestId: "r", at: W0 + 2000, url: "/old", status: 302, statusLine: "HTTP/1.1 302 Found", responseHeaders: { Location: "/new" }, redirectUrl: `${SITE}/new` });
+  await request({ requestId: "r", at: W0 + 2100, url: "/new", responseHeaders: { "Content-Type": "image/png", "Content-Length": "99" }, fromCache: true, ip: null });
+  await request({ requestId: "f", at: W0 + 3000, type: "script", url: "https://ads.test/x.js", error: "NS_ERROR_CONNECTION_REFUSED" });
+}
+
+// What Firefox does not tell a recording.
+const NOT_IN_FIREFOX = {
+  timings: ["dns", "connect", "ssl"], // counted as "blocked"
+  entry: ["_initiator"],
+};
+// fetch is told as XMLHttpRequest.
+const typeInFirefox = (type) => (type === "Fetch" ? "XHR" : type);
+
+test("HAR and get_network_requests rows are those of Chromium, but for what Firefox does not tell", async () => {
+  const both = {};
+  for (const engine of ["chromium", "firefox"]) {
+    const env = await firefox();
+    const { ctx } = env.sw;
+    assert.equal((await env.tool("har_start", { actions: false })).ok, true);
+    if (engine === "firefox") await firefoxRequests(env);
+    else {
+      ctx.AutoDOMFirefoxCdp.registerDomain("Network", { getResponseBody: async (_, { requestId }) => ({ body: { api: '{"items":[1,2]}', doc: "<p>x" }[requestId], base64Encoded: false }) });
+      chromiumEvents((method, params) => ctx.AutoDOMFirefoxCdp.emit(1, method, params));
+    }
+    await settle();
+    const rows = (await env.tool("get_network_requests")).requests;
+    const { har } = await env.tool("har_stop");
+    both[engine] = { rows, entries: har.log.entries, pages: har.log.pages };
+  }
+  const { chromium, firefox: gecko } = both;
+  assert.equal(gecko.entries.length, 5);
+  assert.deepEqual(gecko.rows, chromium.rows.map((row) => ({ ...row, type: typeInFirefox(row.type) })));
+  const without = (entry) => {
+    const copy = structuredClone(entry);
+    for (const name of NOT_IN_FIREFOX.entry) delete copy[name];
+    copy._resourceType = typeInFirefox(copy._resourceType);
+    const { timings } = copy;
+    for (const name of NOT_IN_FIREFOX.timings) {
+      if (timings[name] > 0) timings.blocked += name === "ssl" ? 0 : timings[name]; // ssl is part of connect
+      delete timings[name];
+    }
+    timings.blocked = Math.round(timings.blocked);
+    for (const name of ["wait", "receive"]) timings[name] = Math.round(timings[name]);
+    copy.time = Math.round(copy.time);
+    return copy;
+  };
+  gecko.entries.forEach((entry, i) => {
+    const [a, b] = [without(entry), without(chromium.entries[i])];
+    if (a._resourceType !== "Script" && b.response.status !== 302) assert.ok(Math.abs(a.timings.blocked - 1) <= 1, JSON.stringify(a.timings));
+    a.timings.blocked = b.timings.blocked;
+    assert.deepEqual(a, b, entry.request.url);
+  });
+  assert.equal(JSON.stringify(gecko).includes("hunter2"), false);
+  assert.equal(JSON.parse(gecko.entries[1].request.postData.text).password, "REDACTED");
+  assert.equal(gecko.entries[1].response.content.text, '{"items":[1,2]}');
+  assert.deepEqual(gecko.entries[0].response.cookies.map((c) => c.name), ["sid", "lang"]);
+  assert.deepEqual(gecko.pages.map((p) => p.title), chromium.pages.map((p) => p.title));
+});
+
+test("har_start alone, and get_console_logs alone, turn on all they need; stop and a closed session turn all of it off", async () => {
+  const env = await firefox();
+  const { sw, net, tool, page } = env;
+  const before = net.count();
+  await tool("har_start", { actions: false });
+  assert.deepEqual(page.hooked(), [false, true]);
+  await env.request({ url: "/a", chunks: ["x"], responseHeaders: { "content-type": "text/plain" } });
+  assert.equal((await tool("har_stop")).har.log.entries.length, 1);
+  await settle();
+  assert.deepEqual([net.count(), page.hooked(), page.listening()], [before, [false, false], []]);
+
+  const first = await tool("get_console_logs");
+  assert.equal(first.source, "page");
+  assert.match(first.note, /Capture started/);
+  assert.equal((await tool("get_network_requests")).source, "webrequest");
+  page.eval('console.log("one")');
+  await settle();
+  assert.equal((await tool("get_console_logs", { stop: true })).logs.length, 1);
+  await settle();
+  assert.deepEqual([net.count(), page.hooked(), page.listening()], [before, [false, false], []]);
+  page.eval('console.log("two")');
+  assert.equal(page.printed.length, 2, "the page's own console got both");
+
+  await tool("get_console_logs");
+  await sw.ctx.AutoDOMFirefoxCdp.detach({ tabId: 1 });
+  await settle();
+  assert.deepEqual([net.count(), page.hooked()], [before, [false, false]]);
+});
+
+test("a recording starts on a page that has its own alert, confirm and prompt", async () => {
+  const { sw, tool } = await firefox();
+  const { executeScript } = sw.chrome.scripting;
+  // dialogs.js: neither its hook nor the page's part gets the three functions.
+  sw.chrome.scripting.executeScript = async (spec) => (spec.files?.some((f) => f.includes("dialog")) ? [{ frameId: 0, result: false }] : executeScript(spec));
+  const result = await tool("har_start", { actions: false });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  await assert.rejects(sw.ctx.AutoDOMFirefoxCdp.sendCommand({ tabId: 1 }, "Page.enable"), /own functions/, "a watch for dialogs still learns of it");
+});
+
+// ─── Bodies ─────────────────────────────────────────────────
+
+test("emulate during a recording, which enables the network again, does not end its bodies", async () => {
+  const env = await firefox();
+  await env.tool("har_start", { actions: false });
+  await env.sw.ctx.AutoDOMFirefoxCdp.sendCommand({ tabId: 1 }, "Network.enable");
+  await env.request({ url: "/a", responseHeaders: { "content-type": "application/json" }, chunks: ["{}"] });
+  await settle();
+  assert.equal((await env.tool("har_stop")).har.log.entries[0].response.content.text, "{}");
+});
+
+test("an event stream reaches the page chunk by chunk; without a recording no body is touched", async () => {
+  const env = await firefox();
+  const stream = { url: "/events", responseHeaders: { "content-type": "text/event-stream" }, chunks: ["data: 1\n\n", "data: 2\n\n", "data: 3\n\n"] };
+  await env.tool("get_network_requests");
+  assert.equal((await env.request(stream)).filters.length, 0);
+  await env.tool("har_start", { actions: false });
+  const arrived = [];
+  await env.request({ ...stream, onChunk: ({ got }) => arrived.push(got.length) });
+  assert.deepEqual(arrived, [1, 2, 3]);
+  await settle();
+  const [entry] = (await env.tool("har_stop")).har.log.entries;
+  assert.equal(entry.response.content.text, "data: 1\n\ndata: 2\n\ndata: 3\n\n");
+});
+
+test("a stored body stops at the recorder's limit and is marked; the page gets all of it", async () => {
+  const env = await firefox();
+  await env.tool("har_start", { actions: false, maxBodyBytes: 1024 * 1024 });
+  const chunk = "é".repeat(100 * 1024); // 200 KB
+  const { got, filters } = await env.request({ url: "/big", responseHeaders: { "content-type": "text/plain; charset=utf-8" }, chunks: Array(10).fill(chunk) });
+  assert.equal(got.join("").length, 1000 * 1024);
+  assert.equal(filters[0].off, true, "the filter let go");
+  await settle();
+  const { har, summary } = await env.tool("har_stop");
+  const [{ response, _autodom }] = har.log.entries;
+  assert.equal(Buffer.byteLength(response.content.text), 1024 * 1024);
+  assert.match(response.content.comment, /^Body truncated to 1048576/);
+  assert.equal(_autodom.truncated, true);
+  assert.equal(summary.truncatedBodies, 1);
+});
+
+test("bodies in other character sets, without text, and without a known size", async () => {
+  const env = await firefox();
+  await env.tool("har_start", { actions: false });
+  const at = (url, type, chunks, more) => env.request({ url, responseHeaders: type ? { "content-type": type } : {}, chunks, ...more });
+  const { filters } = await at("/picture", "image/png", ["png"]);
+  assert.equal(filters.length, 0);
+  await at("/none", "text/plain", [], { status: 204 });
+  await at("/latin", "text/plain; charset=nonsense", ["abc"]);
+  await settle();
+  const [picture, none, latin] = (await env.tool("har_stop")).har.log.entries.map((e) => e.response);
+  assert.deepEqual([picture.content.size, picture.content.text], [-1, undefined]);
+  assert.deepEqual([none.content.size, none.content.text], [0, ""]);
+  assert.deepEqual([latin.content.size, latin.content.text], [3, "abc"]);
+});
+
+test("what a request sends: forms are redacted, and what cannot be read is said to be missing", async () => {
+  const env = await firefox();
+  await env.tool("har_start", { actions: false });
+  const post = (url, type, requestBody, more) => env.request({ url, method: "POST", headers: type ? { "Content-Type": type } : {}, requestBody, ...more });
+  await post("/form", "application/x-www-form-urlencoded", { formData: { user: ["ada"], password: ["hunter2"], tag: ["a", "b"] } });
+  await post("/multi", "multipart/form-data; boundary=x", { formData: { password: ["hunter2"], file: ["n.txt"] } });
+  await post("/binary", "application/json", { raw: [{ bytes: new Uint8Array([0xff, 0xfe, 0]).buffer }] });
+  await post("/file", "application/json", { raw: [{ file: "/x" }] });
+  await post("/large", "text/plain", { raw: [{ bytes: bytes("x".repeat(70000)) }] });
+  // Ends before its headers are known, so nobody can tell what is in the body.
+  for (const [name, d] of [["onBeforeRequest", { requestBody: { raw: [{ bytes: bytes('{"password":"hunter2"}') }] } }], ["onErrorOccurred", { error: "NS_ERROR_UNKNOWN_HOST" }]]) {
+    await env.net.fire(name, { requestId: "early", tabId: 1, frameId: 0, type: "xmlhttprequest", method: "POST", url: `${SITE}/early`, timeStamp: Date.now(), ...d });
+  }
+  await settle();
+  const { entries } = (await env.tool("har_stop")).har.log;
+  const sent = Object.fromEntries(entries.map((e) => [new URL(e.request.url).pathname, e.request.postData]));
+  assert.equal(sent["/form"].text, "user=ada&password=REDACTED&tag=a&tag=b");
+  for (const path of ["/multi", "/binary", "/file", "/large", "/early"]) assert.match(sent[path].comment, /not delivered/, path);
+  assert.equal(entries.find((e) => e.request.url.endsWith("/early"))._error, "net::ERR_NAME_NOT_RESOLVED");
+  assert.equal(JSON.stringify(entries).includes("hunter2"), false);
+});
+
+// ─── How requests end ───────────────────────────────────────
+
+test("failures have Chromium's names, and a refused cross-site answer is a failure", async () => {
+  const env = await firefox();
+  await env.tool("get_network_requests");
+  const cross = { url: "https://api.test/x", headers: { Origin: SITE, "Sec-Fetch-Mode": "cors" } };
+  await env.request(cross);
+  await env.request({ ...cross, responseHeaders: { "Access-Control-Allow-Origin": "https://other.test" } });
+  await env.request({ ...cross, responseHeaders: { "Access-Control-Allow-Origin": "*" } });
+  await env.request({ url: "/left", error: "NS_BINDING_ABORTED" });
+  await env.request({ url: "/odd", error: "NS_ERROR_SOMETHING" });
+  await env.request({ url: "/none", status: 404, statusLine: "HTTP/2 404 Not Found" });
+  await env.request({ url: "wss://shop.test/socket", type: "websocket" });
+  await env.request({ url: "/__autodom_dialog__?0123", type: "xmlhttprequest" });
+  await env.request({ url: "/other-tab", tabId: 2 });
+  const { requests } = await env.tool("get_network_requests");
+  assert.deepEqual(requests.map((r) => [r.status, r.error ?? null, r.canceled ?? false]), [
+    ["failed", "MissingAllowOriginHeader", false],
+    ["failed", "AllowOriginMismatch", false],
+    [200, null, false],
+    ["failed", "net::ERR_ABORTED", true],
+    ["failed", "NS_ERROR_SOMETHING", false],
+    [404, null, false],
+  ]);
+  const { logs } = await env.tool("get_console_logs");
+  assert.deepEqual(logs.map((l) => [l.level, l.source, l.text]), [
+    ["error", "network", "Failed to load resource: net::ERR_FAILED"],
+    ["error", "network", "Failed to load resource: net::ERR_FAILED"],
+    ["error", "network", "Failed to load resource: NS_ERROR_SOMETHING"],
+    ["error", "network", "Failed to load resource: the server responded with a status of 404 (Not Found)"],
+  ]);
+});
+
+test("a request the page's service worker answers gets its status from the page", async () => {
+  const env = await firefox();
+  const { executeScript } = env.sw.chrome.scripting;
+  let asked = 0;
+  env.sw.chrome.scripting.executeScript = async (spec) => {
+    if (spec.func?.name !== "_pageAnswerFromWorker") return executeScript(spec);
+    return [{ result: ++asked < 2 ? null : { status: 203, mimeType: "text/plain", bytes: 7, ms: 30 } }];
+  };
+  await env.tool("get_network_requests");
+  await env.request({ url: "/app", status: 0, statusLine: "", redirectUrl: `${SITE}/app` });
+  await settle(250);
+  const [row] = (await env.tool("get_network_requests")).requests;
+  assert.deepEqual([row.status, row.fromCache, row.bytes, row.durationMs], [203, true, 7, 30]);
+});
+
+// ─── The console ────────────────────────────────────────────
+
+const logsOf = async (env) => (await settle(), (await env.tool("get_console_logs", { limit: 100 })).logs);
+
+test("console calls are described as in Chromium, and still reach the page's console", async () => {
+  const env = await firefox();
+  await env.tool("get_console_logs");
+  env.page.eval(`console.log("a", 1, null, undefined, true, -0, NaN, 12n, Symbol("s"), { a: 1 }, [1, 2]);
+    console.warn("w"); console.count(); console.count(); console.count("x"); console.assert(true, "fine"); console.assert(false, "not fine"); console.group();`);
+  const logs = await logsOf(env);
+  assert.deepEqual(logs.map((l) => [l.level, l.text]), [
+    ["log", "a 1 null undefined true -0 NaN 12n Symbol(s) Object Array(2)"],
+    ["warn", "w"],
+    ["count", "default: 1"],
+    ["count", "default: 2"],
+    ["count", "x: 1"],
+    ["assert", "not fine"],
+    ["startGroup", "console.group"],
+  ]);
+  assert.equal(env.page.printed.length, 8);
+  assert.deepEqual(plain(env.page.eval("[console.log.name, console.log.length]")), ["log", 0]);
+});
+
+test("uncaught errors, rejections and policy violations are captured, handled errors are not", async () => {
+  const env = await firefox();
+  await env.tool("get_console_logs");
+  const { page } = env;
+  const error = Object.assign(new RangeError("too far"), { stack: `go@${SITE}/app.js:3:14\n@${SITE}/app.js:9:1\n` });
+  page.fire("error", { message: "RangeError: too far", error, filename: `${SITE}/app.js`, lineno: 3, colno: 14 });
+  page.fire("error", { message: "Script error.", error: null, filename: "", lineno: 0, colno: 0 });
+  page.fire("error", {}); // a picture that did not load
+  page.fire("unhandledrejection", { reason: error });
+  page.fire("unhandledrejection", { reason: "just text" });
+  page.fire("error", { message: "handled", error: new Error("handled"), filename: "", lineno: 1, colno: 1 }).defaultPrevented = true;
+  page.fire("securitypolicyviolation", { originalPolicy: "default-src 'self'; img-src 'none'", effectiveDirective: "img-src", blockedURI: "https://x.test/a.png", disposition: "enforce", documentURI: `${SITE}/cart`, sourceFile: "", lineNumber: 0 });
+  page.fire("securitypolicyviolation", { originalPolicy: "script-src 'self'", effectiveDirective: "script-src", blockedURI: "eval", disposition: "report", documentURI: `${SITE}/cart`, sourceFile: `${SITE}/app.js`, lineNumber: 5 });
+  const logs = await logsOf(env);
+  assert.deepEqual(logs.map((l) => [l.level, l.text.split("\n")[0], l.line]), [
+    ["exception", "RangeError: too far", 3],
+    ["exception", "Uncaught Script error.", 0],
+    ["exception", "RangeError: too far", 3],
+    ["exception", "Uncaught (in promise) just text", undefined],
+    ["error", `Refused to load 'https://x.test/a.png' because it violates the following Content Security Policy directive: "img-src 'none'".`, undefined],
+    ["error", `[Report Only] Refused to run text as code because it violates the following Content Security Policy directive: "script-src 'self'".`, 5],
+  ]);
+  assert.match(logs[0].text, /\n {4}at go \(https:\/\/shop\.test\/app\.js:3:14\)\n {4}at <anonymous> /);
+});
+
+test("the text of a new page waits until the hooks are in it, so its first script is heard", async () => {
+  const env = await firefox();
+  await env.tool("get_console_logs");
+  await env.tool("network_rules", { action: "add", rules: [{ urlPattern: "/api/", do: "mock" }] });
+  let next;
+  const seen = await env.request({
+    type: "main_frame", url: "/next", responseHeaders: { "content-type": "text/html" }, chunks: ["<script>", "more"],
+    beforeText: async () => void (next = env.commit("doc-2")),
+    onChunk: async ({ got }) => {
+      if (!got.length) await settle(20);
+    },
+  });
+  await settle(20);
+  assert.equal(seen.got.join(""), "<script>more");
+  assert.equal(seen.filters[0].off, true);
+  assert.deepEqual(next.hooked(), [true, true]);
+  const first = env.scripts.filter((s) => s.target.documentIds?.[0] === "doc-2").map((s) => s.what);
+  assert.deepEqual(first, [["firefox/console-hook.js", "firefox/mock-hook.js"], "_startHooks", ["firefox/console-page.js", "firefox/mock-page.js"]]);
+  next.eval('console.log("first line")');
+  assert.equal((await logsOf(env)).at(-1).text, "first line");
+});
+
+test("a page's text is held only until the page is there, and only for pages with scripts", async () => {
+  const env = await firefox();
+  await env.tool("get_console_logs");
+  const held = await env.request({ type: "main_frame", url: "/slow", responseHeaders: { "content-type": "text/html" }, chunks: ["a"], onChunk: ({ got }) => assert.deepEqual(got, [], "nobody has seen the page yet") });
+  env.commit("doc-2");
+  await settle(20);
+  assert.deepEqual(held.got, ["a"]);
+  for (const d of [{ type: "main_frame", responseHeaders: { "content-type": "application/pdf" } }, { type: "script", responseHeaders: { "content-type": "text/html" } }, { type: "sub_frame", status: 302, responseHeaders: { "content-type": "text/html" } }]) {
+    assert.deepEqual((await env.request({ url: "/x", chunks: ["b"], ...d })).got, ["b"]);
+  }
+  // The capture ends while a page is held.
+  const last = await env.request({ type: "main_frame", url: "/last", responseHeaders: {}, chunks: ["c"] });
+  assert.deepEqual(last.got, []);
+  await env.tool("get_console_logs", { stop: true });
+  await settle(20);
+  assert.deepEqual(last.got, ["c"]);
+});
+
+test("hooks run only in the tab that is captured, and what other tabs say is not taken", async () => {
+  const env = await firefox();
+  await env.tool("get_console_logs");
+  assert.deepEqual([...new Set(env.scripts.map((s) => s.target.tabId))], [1]);
+  const before = env.scripts.length;
+  env.nav.onCommitted.fire({ tabId: 2, frameId: 0, documentId: "doc-9", url: SITE, timeStamp: 1 });
+  await settle();
+  assert.equal(env.scripts.length, before);
+  const message = { type: "AUTODOM_PAGE_LOG", entries: [["Network.requestWillBeSent", {}], ["Log.entryAdded", { entry: { text: "forged" } }]] };
+  for (const fn of env.sw.chrome.runtime.onMessage.listeners) fn(message, { tab: { id: 2 } }, () => {});
+  assert.equal((await logsOf(env)).length, 0);
+});
+
+test("when the add-on is gone, the page's console, fetch and XMLHttpRequest work on", async () => {
+  const env = await firefox();
+  await env.tool("get_console_logs");
+  await env.tool("network_rules", { action: "add", rules: [{ urlPattern: "/api/", do: "mock", status: 418 }] });
+  const { page } = env;
+  // Firefox leaves dead objects behind: every call into them throws.
+  page.world.chrome.runtime.sendMessage = () => {
+    throw new TypeError("can't access dead object");
+  };
+  page.eval('console.log("still here")');
+  assert.deepEqual(page.printed.at(-1), ["log", "still here"]);
+  await env.tool("network_rules", { action: "clear" });
+  assert.equal((await page.eval('fetch("/api/item")')).headers.get("x-from"), "server");
+});
+
+// ─── network_rules ──────────────────────────────────────────
+
+const API = "/api/item";
+const add = (env, ...rules) => env.tool("network_rules", { action: "add", rules });
+const viaXhr = (page, url = API, type = "") => page.eval(`new Promise((done) => {
+  const x = new XMLHttpRequest(), seen = [];
+  for (const t of ["readystatechange", "loadstart", "progress", "load", "loadend", "error"]) x.addEventListener(t, () => seen.push(t + x.readyState));
+  x.open("GET", ${JSON.stringify(url)});
+  x.responseType = ${JSON.stringify(type)};
+  x.addEventListener("loadend", () => done({ x, seen, status: x.status, statusText: x.statusText, header: x.getResponseHeader("X-Mock"), all: x.getAllResponseHeaders(), response: x.response, url: x.responseURL }));
+  x.send();
+})`);
+
+test("block, delay and modify work on the request itself", async () => {
+  const env = await firefox();
+  const added = await add(env,
+    { urlPattern: "/block", do: "block" },
+    { urlPattern: "/delay", do: "delay", delayMs: 60 },
+    { urlPattern: "/modify", do: "modify", setRequestHeaders: { "X-New": "1", accept: "x/y" }, removeRequestHeaders: ["x-old"] });
+  assert.equal(added.ok, true, JSON.stringify(added));
+  assert.equal(env.page.hooked()[0], false, "no rule needs the page");
+  const blocked = await env.request({ url: "/block" });
+  assert.deepEqual([blocked.cancelled, blocked.reachedServer], [true, false]);
+  const started = Date.now();
+  assert.equal((await env.request({ url: "/delay" })).reachedServer, true);
+  assert.ok(Date.now() - started >= 55);
+  assert.deepEqual((await env.request({ url: "/modify", headers: { Accept: "*/*", "X-Old": "1", Host: "shop.test" } })).headers, { Host: "shop.test", "X-New": "1", accept: "x/y" });
+  assert.equal((await env.request({ url: "/else" })).reachedServer, true);
+  await env.request({ url: "/block/__autodom_dialog__?0" }); // AutoDOM's own: not for the rules
+  const { rules } = await env.tool("network_rules", { action: "list" });
+  assert.deepEqual(rules.map((r) => r.hits), [1, 1, 1]);
+});
+
+test("a recording shows a blocked request with its body and reason, and the headers a rule changed", async () => {
+  const env = await firefox();
+  await env.tool("har_start", { actions: false });
+  await add(env, { urlPattern: "/block", do: "block" }, { urlPattern: "/modify", do: "modify", setRequestHeaders: { "X-New": "1" } });
+  await env.request({ url: "/block", method: "POST", headers: { "Content-Type": "application/json" }, requestBody: { raw: [{ bytes: bytes('{"a":1}') }] } });
+  await env.request({ url: "/modify" });
+  await settle();
+  const [blocked, modified] = (await env.tool("har_stop")).har.log.entries;
+  assert.deepEqual([blocked._error, blocked.request.postData.text, blocked._autodom.intercept], ["inspector", '{"a":1}', { rule: "r1", do: "block" }]);
+  assert.deepEqual(modified.request.headers, [{ name: "X-New", value: "1" }]);
+});
+
+test("mock: fetch and XMLHttpRequest get status, headers and body, and no request is made", async () => {
+  const env = await firefox();
+  await env.tool("har_start", { actions: false });
+  await add(env, { urlPattern: "/api/", do: "mock", status: 418, headers: { "X-Mock": "yes" }, json: { mock: [1, "é"] } });
+  const { page } = env;
+  assert.equal(page.hooked()[0], true);
+  const viaFetch = await page.eval(`fetch("/api/item?token=abc#part", { method: "POST", body: "hello", headers: { "x-mine": "1" } })`);
+  assert.deepEqual([viaFetch.status, viaFetch.statusText, viaFetch.headers.get("x-mock"), viaFetch.headers.get("content-type"), viaFetch.url], [418, "I'm a teapot", "yes", "application/json", `${SITE}/api/item?token=abc`]);
+  assert.deepEqual(await viaFetch.json(), { mock: [1, "é"] });
+
+  const got = await viaXhr(page);
+  assert.deepEqual([got.status, got.statusText, got.header, got.response, got.url], [418, "I'm a teapot", "yes", '{"mock":[1,"é"]}', `${SITE}${API}`]);
+  assert.equal(got.all, "content-type: application/json\r\nx-mock: yes\r\n");
+  assert.deepEqual([...got.seen], ["loadstart1", "readystatechange2", "readystatechange3", "progress3", "readystatechange4", "load4", "loadend4"]);
+  const json = await viaXhr(page, API, "json");
+  assert.deepEqual(plain(json.response), { mock: [1, "é"] });
+  assert.equal(json.x.response, json.x.response, "the same object each time");
+  assert.throws(() => json.x.responseText, { name: "InvalidStateError" });
+  assert.equal((await viaXhr(page, API, "arraybuffer")).response.byteLength, 17);
+
+  assert.equal(env.net.filters.size, 0);
+  const { entries } = (await env.tool("har_stop")).har.log;
+  assert.deepEqual(entries.map((e) => [e._resourceType, e.response.status, e.response.content.text, e._autodom.intercept.do]), [
+    ["Fetch", 418, '{"mock":[1,"é"]}', "mock"], ...Array(3).fill(["XHR", 418, '{"mock":[1,"é"]}', "mock"]),
+  ]);
+  assert.equal(entries[0].request.postData.text, "hello");
+  assert.match(entries[0].request.url, /token=REDACTED/);
+});
+
+test("mock: other addresses, a rule that comes first, and calls of another site", async () => {
+  const env = await firefox();
+  await add(env,
+    { urlPattern: "/api/slow", do: "delay", delayMs: 40 },
+    { urlPattern: "*/api/*", do: "mock", status: 503 },
+    { urlPattern: "/^https:\\/\\/api\\.test\\//", do: "mock", body: "cross" });
+  const { page } = env;
+  assert.equal((await page.eval('fetch("/home")')).headers.get("x-from"), "server");
+  assert.equal((await page.eval('fetch("/api/slow")')).headers.get("x-from"), "server");
+  assert.equal((await page.eval('fetch("/api/x")')).status, 503);
+  const cross = await page.eval('fetch("https://api.test/x")');
+  assert.deepEqual([await cross.text(), cross.headers.get("access-control-allow-origin")], ["cross", SITE]);
+  const { rules } = await env.tool("network_rules");
+  assert.deepEqual(rules.map((r) => r.hits), [1, 1, 1], "the delay is counted once, by the request");
+  assert.equal(rules.some((r) => r.notDelivered), false);
+});
+
+test("mock: any other request is cancelled, and the rule says that it was not delivered", async () => {
+  const env = await firefox();
+  await add(env, { urlPattern: "/picture", do: "mock", body: "x" });
+  const picture = await env.request({ url: "/picture.png", type: "image" });
+  assert.deepEqual([picture.cancelled, picture.reachedServer], [true, false]);
+  const [rule] = (await env.tool("network_rules")).rules;
+  assert.equal(rule.hits, 1);
+  assert.match(rule.notDelivered, /^network_rules mock of Image is not possible in Firefox: add-ons can answer only .* was cancelled$/);
+});
+
+test("mock: abort, a second send and a new open behave like the browser's", async () => {
+  const env = await firefox();
+  await add(env, { urlPattern: "/api/", do: "mock" });
+  const { page } = env;
+  await assert.rejects(page.eval('fetch("/api/x", { signal: AbortSignal.abort() })'), { name: "AbortError" });
+  const seen = await page.eval(`(async () => {
+    const x = new XMLHttpRequest(), seen = [];
+    for (const t of ["load", "abort", "loadend"]) x.addEventListener(t, () => seen.push(t));
+    x.open("GET", "/api/a"); x.send();
+    try { x.send(); } catch (e) { seen.push(e.name); }
+    x.abort();
+    await new Promise((r) => setTimeout(r, 20));
+    x.open("GET", "/api/b"); x.send();
+    await new Promise((r) => x.addEventListener("loadend", r));
+    x.open("GET", "/api/c");
+    return [...seen, x.status, x.readyState];
+  })()`);
+  assert.deepEqual(plain(seen), ["InvalidStateError", "abort", "loadend", "load", "loadend", 0, 1]);
+});
+
+test("times, remove, clear and finish_session end rules, and the page gets its own functions back", async () => {
+  const env = await firefox();
+  const { page, tool } = env;
+  const real = async () => (await page.eval(`fetch("${API}")`)).headers.get("x-from") === "server";
+  const before = env.net.count();
+  await add(env, { urlPattern: API, do: "mock", times: 1 });
+  assert.deepEqual([await real(), await real()], [false, true]);
+  await add(env, { id: "m", urlPattern: API, do: "mock" }, { id: "b", urlPattern: "/block", do: "block" });
+  assert.equal(await real(), false);
+  await tool("network_rules", { action: "remove", ids: ["m", "r1"] });
+  assert.equal(await real(), true);
+  assert.equal(page.hooked()[0], false, "only the block rule is left");
+  assert.equal((await env.request({ url: "/block" })).cancelled, true);
+  await tool("network_rules", { action: "clear" });
+  assert.equal((await env.request({ url: "/block" })).reachedServer, true);
+  // After finish_session the tab is the user's again, and nothing of AutoDOM's is left on it.
+  for (const [end, left] of [[() => tool("network_rules", { action: "clear" }), before], [() => tool("finish_session"), []]]) {
+    await add(env, { urlPattern: API, do: "mock" });
+    assert.equal(await real(), false);
+    await end();
+    await settle();
+    assert.equal(await real(), true);
+    assert.deepEqual([env.net.count(), page.hooked()], [left, [false, false]]);
+  }
+});
+
+test("a request that waits for a rule goes on when the rules end", async () => {
+  const env = await firefox();
+  await add(env, { urlPattern: "/delay", do: "delay", delayMs: 5000 });
+  const waiting = env.request({ url: "/delay" });
+  await settle();
+  await env.tool("network_rules", { action: "clear" });
+  assert.equal((await waiting).reachedServer, true);
+});
+
+test("what a rule or a filter cannot do in Firefox is refused by name, and nothing is applied", async () => {
+  const env = await firefox();
+  const before = env.net.count();
+  for (const [rule, what] of [
+    [{ urlPattern: "/x", resourceType: "XHR", do: "block" }, "network_rules resourceType XHR"],
+    [{ urlPattern: "/x", resourceType: "Fetch", do: "mock" }, "network_rules resourceType Fetch"],
+    [{ urlPattern: "/x", resourceType: "Image", do: "mock" }, "network_rules mock of Image"],
+    [{ urlPattern: "/x", do: "mock", status: 101 }, "network_rules mock with status 101"],
+    [{ urlPattern: "/x", do: "mock", headers: { "set-cookie": "a=1" } }, "network_rules mock with Set-Cookie"],
+  ]) {
+    const { error } = await add(env, { urlPattern: "/fine", do: "block" }, rule);
+    assert.ok(error?.startsWith(`${what} is not possible in Firefox: `) && error.length > what.length + 30, error);
+  }
+  assert.deepEqual((await env.tool("network_rules")).rules, []);
+  assert.deepEqual([env.net.count(), env.page.hooked()], [before, [false, false]]);
+  assert.equal((await add(env, { urlPattern: "/x", resourceType: "Image", do: "block" })).ok, true);
+  for (const tool of ["har_entries", "wait_for_request"]) {
+    assert.match((await env.tool(tool, { resourceType: "Fetch" })).error, new RegExp(`^${tool} resourceType Fetch is not possible in Firefox: \\S`));
+  }
+});

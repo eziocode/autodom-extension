@@ -22,6 +22,15 @@
 
   const tabs = new Map(); // tabId -> { open: Map(requestId -> request), changedAt, waiters, stop }
 
+  // Listens to a tab's requests: { event: [listener, extraInfoSpec] }. Returns what ends it.
+  function listen(tabId, listeners) {
+    const filter = { urls: ["<all_urls>"], tabId };
+    for (const [event, [listener, ...extra]] of Object.entries(listeners)) chrome.webRequest[event].addListener(listener, filter, ...extra);
+    return () => {
+      for (const [event, [listener]] of Object.entries(listeners)) chrome.webRequest[event].removeListener(listener);
+    };
+  }
+
   function track(tabId) {
     if (tabId == null || !chrome.webRequest?.onResponseStarted) return;
     const known = tabs.get(tabId);
@@ -32,7 +41,6 @@
     }
     if (tabs.size >= MAX_TABS) untrack(tabs.keys().next().value);
 
-    const { onBeforeRequest, onBeforeRedirect, onResponseStarted, onCompleted, onErrorOccurred } = chrome.webRequest;
     const open = new Map();
     const tab = { open, changedAt: 0, waiters: new Set() };
     const changed = () => {
@@ -55,20 +63,17 @@
       const request = open.get(d.requestId);
       if (open.delete(d.requestId) && !request.endless) changed();
     };
-    const filter = { urls: ["<all_urls>"], tabId };
-    onBeforeRequest.addListener(onStart, filter);
-    onResponseStarted.addListener(onResponse, filter, ["responseHeaders"]);
-    // The redirected request begins anew, with the same ID. Firefox also reports one, and then
-    // nothing more, for a request that the page's service worker answers.
-    onBeforeRedirect.addListener(onEnd, filter);
-    onCompleted.addListener(onEnd, filter);
-    onErrorOccurred.addListener(onEnd, filter);
+    const stop = listen(tabId, {
+      onBeforeRequest: [onStart],
+      onResponseStarted: [onResponse, ["responseHeaders"]],
+      // The redirected request begins anew, with the same ID. Firefox also reports one, and then
+      // nothing more, for a request that the page's service worker answers.
+      onBeforeRedirect: [onEnd],
+      onCompleted: [onEnd],
+      onErrorOccurred: [onEnd],
+    });
     tab.stop = () => {
-      onBeforeRequest.removeListener(onStart);
-      onResponseStarted.removeListener(onResponse);
-      onBeforeRedirect.removeListener(onEnd);
-      onCompleted.removeListener(onEnd);
-      onErrorOccurred.removeListener(onEnd);
+      stop();
       changed();
     };
     tabs.set(tabId, tab);
@@ -110,5 +115,5 @@
 
   chrome.tabs.onRemoved.addListener(untrack);
 
-  globalThis.AutoDOMRequests = { track, untrack, look, change };
+  globalThis.AutoDOMRequests = { listen, track, untrack, look, change };
 })();

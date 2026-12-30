@@ -69,9 +69,29 @@ answering those commands leaves the tools the same in both browsers.
   - `leavePage`: the "leave this page?" question cannot be seen or answered, so the page is asked to
     tell just before `navigate`, `close_tab` and `finish_session`.
 
+- `extension/firefox/net-domain.js`: `Network.*` and the page's load events, made from
+  `chrome.webRequest` and `webNavigation` for `debug-capture.js` and `har-recorder.js`.
+  - A request is told once its headers are known: the content type decides what is redacted.
+  - Bodies are copied with `filterResponseData`, only for a recording (`maxPostDataSize` above 0),
+    each piece after the page has it; at most 1 MB each, 64 MB in all, for 10 s after the end.
+  - A request the page's service worker answers gets its status from the page's performance entries.
+  - Not known: DNS, connect and TLS times, the initiator, fetch or XMLHttpRequest (both "XHR"), the
+    parts of a multipart form.
+- `extension/firefox/page-hooks.js` (`AutoDOMFirefoxHooks`): scripts in captured or mocked tabs only.
+  The text of a new page is held back with a stream filter until they are in it (at most 3 s), so
+  they run before its first script; an `about:blank` or `srcdoc` frame has no such text and can
+  miss that. Also `Runtime.enable` and `Log.enable`.
+  - `console-hook.js` hears errors, rejections and policy violations and describes values;
+    `console-page.js` wraps the console methods in the page.
+- `extension/firefox/fetch-domain.js`: `Fetch.*` for `network_rules`, in a blocking
+  `onBeforeSendHeaders`. Mocks are answered in the page: `mock-page.js` wraps `fetch` and
+  `XMLHttpRequest`, and `mock-hook.js` asks with `Fetch.requestPaused` and `onlyMock` before there is
+  a request. Any other mocked request is cancelled, and the rule gets `notDelivered`.
+
 ## Connected to
 
-- **owns:** the set of attached tabs, the command table, the held dialogs, the hook's registration.
+- **owns:** the set of attached tabs, the command table, the held dialogs, the hook's registration,
+  the requests, bodies and paused calls of captured tabs.
 - **owned-by:** the background page.
 - **joins:** [browser-adapter](browser-adapter.md), [sw-tool-handlers](sw-tool-handlers.md).
 - **looks-like-but-is-not:** `_debuggerAttached` in the service worker, which tracks the same tabs
@@ -79,8 +99,8 @@ answering those commands leaves the tools the same in both browsers.
 
 ## If you change this
 
-- **Hits:** `tests/firefox-cdp-shim.test.mjs`, `tests/firefox-dialogs.test.mjs`; end-to-end groups
-  `capture`, `files` and `dialogs`. Changing the
+- **Hits:** `tests/firefox-cdp-shim.test.mjs`, `tests/firefox-dialogs.test.mjs`,
+  `tests/firefox-net-domain.test.mjs`; end-to-end groups `capture`, `files`, `dialogs` and `network`. Changing the
   expressions in `_stepSnap` or `toolUploadFile` breaks their match in `page-domain.js`.
 - **Does not hit:** Chromium, which never loads these files.
 
@@ -90,8 +110,12 @@ answering those commands leaves the tools the same in both browsers.
 |---|---|
 | service worker | sends commands, listens to events |
 | pages in AutoDOM's tabs | run `dialog-page.js` and `dialog-hook.js` |
+| pages in captured or mocked tabs | run `console-hook.js`, `console-page.js`, `mock-hook.js`, `mock-page.js` |
 
 ## See
 
 - Source: `extension/firefox/cdp-shim.js`, `extension/firefox/page-domain.js`,
-  `extension/firefox/dialogs.js`, `extension/firefox/dialog-hook.js`, `extension/firefox/dialog-page.js`
+  `extension/firefox/dialogs.js`, `extension/firefox/dialog-hook.js`, `extension/firefox/dialog-page.js`,
+  `extension/firefox/net-domain.js`, `extension/firefox/fetch-domain.js`, `extension/firefox/page-hooks.js`,
+  `extension/firefox/console-hook.js`, `extension/firefox/console-page.js`,
+  `extension/firefox/mock-hook.js`, `extension/firefox/mock-page.js`

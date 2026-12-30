@@ -82,10 +82,10 @@ function addPages(chrome) {
       });
     },
   };
-  chrome.webRequest = { onBeforeRequest: event(), onCompleted: event(), onErrorOccurred: event() };
+  Object.assign((chrome.webRequest ??= {}), { onBeforeRequest: event(), onCompleted: event(), onErrorOccurred: event() });
   const ended = chrome.webRequest.onErrorOccurred.addListener;
   chrome.webRequest.onErrorOccurred.addListener = (fn) => ended(fn);
-  chrome.webNavigation = { onCommitted: event(), onCompleted: event(), onBeforeNavigate: event(), getFrame: async ({ tabId, frameId }) => (gone.has(tabId) || gone.has(`doc-${tabId}-${frameId}`) ? null : { documentId: now.get(`${tabId}-${frameId}`) ?? `doc-${tabId}-${frameId}` }) };
+  chrome.webNavigation = { onCommitted: event(), onDOMContentLoaded: event(), onCompleted: event(), onBeforeNavigate: event(), getFrame: async ({ tabId, frameId }) => (gone.has(tabId) || gone.has(`doc-${tabId}-${frameId}`) ? null : { documentId: now.get(`${tabId}-${frameId}`) ?? `doc-${tabId}-${frameId}` }) };
   chrome.runtime.onMessage = event();
   chrome.tabs.onRemoved = event();
 

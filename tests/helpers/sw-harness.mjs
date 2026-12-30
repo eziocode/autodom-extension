@@ -112,6 +112,7 @@ export function loadSw(page = {}) {
   if (page.gecko) {
     for (const api of ["offscreen", "sidePanel", "tabCapture"]) chrome[api] = undefined;
     chrome.runtime.getPlatformInfo = async () => ({ os: "mac" });
+    for (const name of ["onBeforeSendHeaders", "onSendHeaders", "onHeadersReceived", "onBeforeRedirect", "onResponseStarted"]) chrome.webRequest[name] = event();
   }
   const cdp = [];
   const detached = [];
@@ -148,7 +149,8 @@ export function loadSw(page = {}) {
     sendMessage: () => Promise.resolve(),
   });
   chrome.scripting = {
-    async executeScript({ func, args, target, world }) {
+    async executeScript({ func, args, target, world, files }) {
+      if (files) return [{ frameId: 0 }];
       // As Chromium does; Firefox takes it.
       const missing = page.gecko ? -1 : (args || []).findIndex((arg) => arg === undefined);
       if (missing >= 0) throw new Error(`Error at property 'args': Error at index ${missing}: Value is unserializable.`);
