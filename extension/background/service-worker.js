@@ -7835,8 +7835,13 @@ const _DIALOG_SAFE_TOOLS = new Set([
 // trusted drag (Input.setInterceptDrags), per tab. Read by drag_and_drop.
 const _dragIntercepts = new Map();
 
-function _forgetDialogTab(tabId) {
+function _dialogGone(tabId) {
   _pendingDialogs.delete(tabId);
+  _takeOpens(tabId)?.stop();
+}
+
+function _forgetDialogTab(tabId) {
+  _dialogGone(tabId);
   _dialogWatchTabs.delete(tabId);
   _dialogWaiters.delete(tabId);
   _dragIntercepts.delete(tabId);
@@ -7844,11 +7849,13 @@ function _forgetDialogTab(tabId) {
 
 // tabId → what the action that a dialog interrupted was watching: _watchOpens(). The page goes
 // on once the dialog is answered, and may then open a window.
+// Only for the handle_dialog that answers that dialog: dropped when it goes in another way.
 const _opensAfterDialog = new Map();
-chrome.tabs.onRemoved.addListener((tabId) => {
-  _opensAfterDialog.get(tabId)?.stop();
+function _takeOpens(tabId) {
+  const opens = _opensAfterDialog.get(tabId);
   _opensAfterDialog.delete(tabId);
-});
+  return opens;
+}
 
 if (AutoDOMBrowser.cdp?.onEvent) {
   AutoDOMBrowser.cdp.onEvent.addListener((source, method, params) => {
@@ -7864,7 +7871,7 @@ if (AutoDOMBrowser.cdp?.onEvent) {
       if (params?.type === "prompt") _promptDefaults.set(_pendingDialogs.get(tabId), String(params.defaultPrompt ?? ""));
       for (const wake of [...(_dialogWaiters.get(tabId) || [])]) wake();
     } else if (method === "Page.javascriptDialogClosed") {
-      _pendingDialogs.delete(tabId);
+      _dialogGone(tabId);
     }
   });
   AutoDOMBrowser.cdp.onDetach.addListener((source) => {
@@ -8081,7 +8088,7 @@ function _runToolHandler(tool, handler, params, ctx) {
     return AutoDOMBrowser.isDialogOpen(ctx.tabId).then((open) => {
       const now = _pendingDialogs.get(ctx.tabId);
       if (open && now) return _dialogOpenReply(now);
-      if (now === dialog) _pendingDialogs.delete(ctx.tabId);
+      if (now === dialog) _dialogGone(ctx.tabId);
       return _runToolHandler(tool, handler, params, ctx);
     });
   }
@@ -8505,8 +8512,7 @@ async function _observeAction(params, ctx, run, tool) {
     ? Math.max(0, Math.min(10000, params.observe))
     : OBSERVE_CAP_MS;
   const watch = _watchTabRequests(tab.id);
-  _opensAfterDialog.get(tab.id)?.stop();
-  _opensAfterDialog.delete(tab.id);
+  _takeOpens(tab.id)?.stop();
   const opens = _watchOpens(tab.id);
   const fused = ctx && _FUSED_OBSERVE_TOOLS.has(tool) ? (ctx._observe = { tabId: tab.id, armed: false, ok: false }) : null;
   try {
@@ -8614,14 +8620,14 @@ function _watchOpens(tabId) {
 }
 
 // What came of the window the page wanted to open after the dialog, as blocked() gives it.
-async function _blockedAfterDialog(tabId) {
-  const opens = _opensAfterDialog.get(tabId);
-  if (!opens) return null;
+async function _blockedAfterDialog(tabId, opens) {
   const settled = _sleep(OBSERVE_QUIET_MS).then(() => (_pendingDialogs.has(tabId) ? _DIALOG : opens.blocked()));
   const blocked = await _orDialog(tabId, settled);
-  if (blocked === _DIALOG) return null; // the page asks once more, and goes on after that
+  if (blocked === _DIALOG) {
+    _opensAfterDialog.set(tabId, opens); // the page asks once more, and goes on after that
+    return null;
+  }
   opens.stop();
-  _opensAfterDialog.delete(tabId);
   return blocked;
 }
 
@@ -12044,6 +12050,7 @@ async function toolHandleDialog(params, ctx) {
   const forget = () => {
     if (_pendingDialogs.get(tab.id) === dialog) _pendingDialogs.delete(tab.id);
   };
+  let opens = _takeOpens(tab.id);
   try {
     await ensureDebugger(tab.id);
     // No Page.enable here: while a dialog is open it is answered only after the
@@ -12063,7 +12070,8 @@ async function toolHandleDialog(params, ctx) {
     forget();
     // Firefox says which one it answered, also in a tab that was not watched.
     const answered = reply?.dialog ? _dialogForReply(reply.dialog) : dialog;
-    const blocked = await _blockedAfterDialog(tab.id);
+    const blocked = opens && (await _blockedAfterDialog(tab.id, opens));
+    opens = null;
     return _withBlocked({ success: true, action, ...(answered ? { dialog: answered } : {}) }, blocked);
   } catch (err) {
     // The whole text, only in Firefox. It may name the dialog that is open instead.
@@ -12079,6 +12087,9 @@ async function toolHandleDialog(params, ctx) {
     forget();
     return { error: `Dialog handling failed: ${err.message}` };
   } finally {
+    // Not answered: the watch goes on as long as the dialog is there.
+    if (opens && _pendingDialogs.get(tab.id) === dialog) _opensAfterDialog.set(tab.id, opens);
+    else opens?.stop();
     // One-shot CDP op: drop the attachment unless something else holds it.
     detachDebuggerSafe(tab.id).catch(() => {});
   }

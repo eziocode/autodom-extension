@@ -977,6 +977,14 @@
  },
  {
   "tool": "click",
+  "case": "a page's own window.open that shows a box in the page is no blocked window",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 198,
+  "detail": ""
+ },
+ {
+  "tool": "click",
   "case": "a window that was blocked before the page went on is reported",
   "group": "tabs",
   "status": "pass",

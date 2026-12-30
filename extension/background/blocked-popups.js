@@ -7,13 +7,14 @@
  * that may open one is watched from the page's own world while it runs, in every frame.
  *
  * A blocked link or form with target=_blank tells nobody, nor does window.open with
- * noopener, which gives null when it worked too, nor a window.open of the page's own. These
- * come with sure:false, and whether a tab has opened decides.
+ * noopener, which gives null when it worked too. These come with sure:false, and whether a
+ * tab has opened decides.
  *
  * The page may go on to another address right after, so each try is told at once, through the
  * extension's own world.
  *
- * Not seen: form.submit(), a link with a target of its own name, and a window that the page
+ * Not seen: what a page opens with a window.open of its own, whose null can mean anything,
+ * form.submit(), a link with a target of its own name, and a window that the page
  * tries to open after the action's end.
  */
 (function () {
@@ -26,22 +27,20 @@
 
   function _pageWatchOpens(key, longestMs) {
     const open = window.open;
-    if (typeof open !== "function") return;
-    // A page may have put its own function there, which can give null for reasons of its own.
-    const native = open.name === "open" && /^function open\(\) \{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(open));
+    const native = typeof open === "function" && open.name === "open" && /^function open\(\) \{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(open));
     const doc = Math.random().toString(36).slice(2);
     const tried = [];
     const asked = []; // { e, url }: whether the page prevented it is known only later
     const all = () => [...tried, ...asked.filter(({ e }) => !e.defaultPrevented).map(({ url }) => ({ url, sure: false }))];
     const tell = () => window.dispatchEvent(new CustomEvent(key, { detail: JSON.stringify({ doc, tried: all() }) }));
     const absolute = (url) => new URL(url, document.baseURI).href;
-    const watched = new Proxy(open, {
+    const watched = native && new Proxy(open, {
       apply(target, self, args) {
         const opened = Reflect.apply(target, self, args);
         try {
           const [url, , features] = args;
           if (opened === null) {
-            tried.push({ url: url ? absolute(String(url)) : "about:blank", sure: native && !/noopener|noreferrer/i.test(features) });
+            tried.push({ url: url ? absolute(String(url)) : "about:blank", sure: !/noopener|noreferrer/i.test(features) });
             tell();
           }
         } catch (_) {}
@@ -63,7 +62,7 @@
     };
     const stop = () => {
       clearTimeout(timer);
-      if (window.open === watched) window.open = open;
+      if (native && window.open === watched) window.open = open;
       for (const type of ["click", "submit"]) window.removeEventListener(type, onEvent, true);
       window.removeEventListener("pagehide", leaves);
       window.dispatchEvent(new CustomEvent(key)); // it is over
@@ -72,7 +71,7 @@
     };
     const leaves = () => asked.length && tell();
     const timer = setTimeout(stop, longestMs);
-    window.open = watched;
+    if (native) window.open = watched;
     for (const type of ["click", "submit"]) window.addEventListener(type, onEvent, true);
     window.addEventListener("pagehide", leaves);
     Object.defineProperty(window, key, { value: stop, configurable: true });
@@ -100,11 +99,22 @@
     told.get(message.key).set(doc, tried);
   });
 
+  const live = new Map(); // tabId -> the promise that its last watch() gave
+
   /**
-   * Watches a tab's page. Resolves to a function that ends it and gives what the page tried
+   * Watches a tab's page, and ends the last watch there first: taken off in another order, one
+   * would put back the other's window.open. Resolves to a function that ends it and gives what the page tried
    * to open and may not have got: [{ url, sure }], the sure ones first.
    */
-  async function watch(tabId) {
+  function watch(tabId) {
+    const before = live.get(tabId);
+    const mine = begin(tabId, before);
+    live.set(tabId, mine);
+    return mine;
+  }
+
+  async function begin(tabId, before) {
+    if (before) await (await before)();
     const key = crypto.randomUUID(); // a fixed name would let a page recognise AutoDOM
     const byDocument = new Map();
     told.set(key, byDocument);
@@ -125,6 +135,8 @@
     };
     return () => (answer ??= stop());
   }
+
+  chrome.tabs?.onRemoved?.addListener((tabId) => live.delete(tabId));
 
   globalThis.AutoDOMBlockedPopups = { watch };
 })();

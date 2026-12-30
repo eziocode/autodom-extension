@@ -9,7 +9,7 @@ import { event, ready } from "./helpers/sw-harness.mjs";
 const source = readFileSync(new URL("../extension/background/blocked-popups.js", import.meta.url), "utf8");
 
 // A page with its own globals. opens: what the browser's window.open gives.
-function makePage({ opens = () => null, baseTarget, own = false } = {}) {
+function makePage({ opens = () => null, baseTarget, own = false, slowStop = 0 } = {}) {
   const listeners = [];
   const messages = event();
   // What stands for the browser's own function has to look native.
@@ -32,7 +32,7 @@ function makePage({ opens = () => null, baseTarget, own = false } = {}) {
   const page = vm.createContext(window);
   // A function without a name in its source would print one; the browser's prints this.
   vm.runInContext(`{ const print = Function.prototype.toString; Function.prototype.toString = function () { return this.name === "open" && print.call(this).includes("[native code]") ? "function open() { [native code] }" : print.call(this); }; }`, page);
-  const worker = vm.createContext({ chrome: { runtime: { onMessage: messages }, scripting: { executeScript: async ({ func, args }) => (gone ? [{ result: undefined }] : [{ result: vm.runInContext(`(${func})(...${JSON.stringify(args)})`, page) }]) } }, crypto, setTimeout, clearTimeout });
+  const worker = vm.createContext({ chrome: { runtime: { onMessage: messages }, scripting: { executeScript: async ({ func, args }) => (func.name === "_pageStopWatchingOpens" && slowStop && (await new Promise((r) => setTimeout(r, slowStop))), gone ? [{ result: undefined }] : [{ result: vm.runInContext(`(${func})(...${JSON.stringify(args)})`, page) }]) } }, crypto, setTimeout, clearTimeout });
   vm.runInContext(source, worker);
   const element = (localName, attrs) => ({ localName, ...attrs, getAttribute: (name) => attrs[name] ?? null, hasAttribute: (name) => name in attrs });
   const happens = (type, on, { prevented = false, submitter } = {}) => {
@@ -70,11 +70,37 @@ test("a window that opened is not reported; with noopener the page cannot know",
   assert.deepEqual(plain(await stop()), [{ url: "https://crm.test/b", sure: false }]);
 });
 
-test("a page's own window.open that gives null proves nothing", async () => {
+test("a page's own window.open is left alone: its null says nothing of the browser", async () => {
   const page = makePage({ own: true });
+  const { open } = page.window;
   const stop = await page.watch();
-  page.window.open("/a");
-  assert.deepEqual(plain(await stop()), [{ url: "https://crm.test/a", sure: false }]);
+  assert.equal(page.window.open, open);
+  page.window.open("/in-page-dialog");
+  assert.deepEqual(plain(await stop()), []);
+});
+
+test("a page without window.open: its links are watched, and nothing stays behind", async () => {
+  const page = makePage();
+  page.window.open = undefined;
+  const stop = await page.watch();
+  page.happens("click", page.element("a", { href: "https://crm.test/b", target: "_blank" }));
+  assert.deepEqual(plain(await stop()), [{ url: "https://crm.test/b", sure: false }]);
+  assert.deepEqual([page.listeners, page.window.open], [[], undefined]);
+});
+
+test("a new watch begins when the last one has left the page, also when that takes a while", async () => {
+  for (const told of [true, false]) {
+    const page = makePage({ slowStop: 30 });
+    const { open } = page.window;
+    const first = await page.watch();
+    if (told) void first();
+    const second = await page.watch();
+    page.window.open("/a");
+    assert.equal((await second()).length, 1);
+    await first();
+    assert.equal(page.window.open, open, "window.open is still wrapped");
+    assert.equal(page.listeners.length, 0);
+  }
 });
 
 test("what was blocked before the page went on to another address is known", async () => {
@@ -219,4 +245,52 @@ test("a window that is blocked after a dialog is in the reply to handle_dialog, 
   const last = (await sw.tool("handle_dialog", { action: "accept" })).result;
   assert.deepEqual([last.success, last.page_changes.popup_blocked.url], [true, "https://crm.test/new"]);
   assert.match(last.hint, /open_new_tab/);
+});
+
+test("when the user answers the dialog, a later handle_dialog names no window of that action", async () => {
+  let tried = [];
+  const dialogs = (sw) => ({
+    open: (message) => sw.chrome.debugger.onEvent.fire({ tabId: 1 }, "Page.javascriptDialogOpening", { type: "confirm", message }),
+    userAnswers: () => sw.chrome.debugger.onEvent.fire({ tabId: 1 }, "Page.javascriptDialogClosed", { result: true }),
+  });
+  const sw = await ready({
+    local: { "autodom.features": { dialogWatch: "always" } },
+    scripts: {
+      _pageStopWatchingOpens: () => ({ doc: "1", tried }),
+      _pageWfRunAction: () => (dialogs(sw).open("Open it?"), new Promise(() => {})),
+    },
+  });
+  await sw.tool("click", { selector: "#open" });
+  tried = BLOCKED;
+  dialogs(sw).userAnswers();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sw.calls.at(-1).name, "_pageStopWatchingOpens", "the watch goes on");
+  dialogs(sw).open("Something else?");
+  await sw.tool("get_page_info");
+  const { result } = await sw.tool("handle_dialog", { action: "accept" });
+  assert.deepEqual([result.success, result.page_changes, result.hint], [true, undefined, undefined]);
+});
+
+test("an answer that fails while the dialog stays open keeps the watch for the next try", async () => {
+  let fails = true;
+  const sw = await ready({
+    local: { "autodom.features": { dialogWatch: "always" } },
+    cdp: {
+      "Page.handleJavaScriptDialog": (_params, chrome) => {
+        if (fails) throw new Error("try again");
+        chrome.debugger.onEvent.fire({ tabId: 1 }, "Page.javascriptDialogClosed", {});
+      },
+    },
+    scripts: {
+      _pageStopWatchingOpens: () => ({ doc: "1", tried: BLOCKED }),
+      _pageWfRunAction: () => (sw.chrome.debugger.onEvent.fire({ tabId: 1 }, "Page.javascriptDialogOpening", { type: "confirm", message: "sure?" }), new Promise(() => {})),
+    },
+  });
+  await sw.tool("click", { selector: "#open" });
+  const { executeScript } = sw.chrome.scripting;
+  sw.chrome.scripting.executeScript = async (call) => (/Opens$/.test(call.func.name) ? executeScript(call) : new Promise(() => {})); // blocked by the dialog
+  assert.ok((await sw.tool("handle_dialog", { action: "accept" })).result.error);
+  fails = false;
+  const { result } = await sw.tool("handle_dialog", { action: "accept" });
+  assert.equal(result.page_changes?.popup_blocked?.url, "https://crm.test/new", JSON.stringify(result));
 });

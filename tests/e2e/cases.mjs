@@ -925,6 +925,15 @@ function imageSize({ data }) {
       deepEqual(await t.page(`/popups?${t.key}`).eval(`[window.open.toString().replace(/\\s+/g, " "), Object.getOwnPropertyNames(window).filter((name) => /^[0-9a-f]{8}-/.test(name))]`), ["function open() { [native code] }", []]);
     },
   });
+  tabs("click", "a page's own window.open that shows a box in the page is no blocked window", {
+    page: "/popups",
+    setup: (_, page) => page.eval(`void (window.open = function open() { document.body.append("In the page"); return null; }, window.mine = window.open)`),
+    args: { selector: "#tab" },
+    check: async (r, page) => {
+      deepEqual(await page.eval(`[window.open === window.mine, document.body.innerText.includes("In the page")]`), [true, true]);
+      equal(/popup_blocked|blocked a window/.test(r.text), false, r.text);
+    },
+  });
   const blockedAt = (reply, part) => ok(reply.json?.page_changes?.popup_blocked?.url.includes(part), reply.text);
   tabs("click", "a window that was blocked before the page went on is reported", {
     page: "/popups",
