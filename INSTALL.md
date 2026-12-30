@@ -374,12 +374,13 @@ finds its folder and can register the native helper there.
 1. Run `autodom setup` and choose Firefox (or `autodom setup --browser firefox`). It prints the
    link of the add-on:
    <https://eziocode.github.io/autodom-extension/autodom-firefox.xpi>
-2. Open the link in Firefox and confirm the install.
-3. Restart Firefox. The popup should say **Ready** (see [Status words](#status-words)).
+2. Open the link in Firefox and confirm the install. The popup should say **Ready** (see
+   [Status words](#status-words)).
 
-Release versions of Firefox install only add-ons signed by Mozilla. The link works from the first
-AutoDOM release whose add-on was signed; until then it answers "page not found", and the temporary
-install below is the only way.
+Release versions of Firefox install only add-ons signed by Mozilla, so the link works from the first
+AutoDOM version whose add-on was signed. Until then it answers "page not found". When you choose
+Firefox, setup looks whether the link works, and says so when nothing is published yet. The
+temporary install below is then the only way.
 
 Firefox updates the installed add-on by itself ([UPDATES.md](UPDATES.md#firefox)).
 
@@ -392,7 +393,8 @@ node scripts/dev-firefox.mjs
 ```
 
 This builds the add-on and starts Firefox with it, in a new profile that is removed when Firefox
-closes. `FIREFOX_BIN` names another Firefox.
+closes. `FIREFOX_BIN` names another Firefox. Both scripts in this section need `bash`, `rsync` and
+`zip`.
 
 To load it into your own profile instead, run `node scripts/build-extensions.mjs`, open
 `about:debugging#/runtime/this-firefox`, press **Load Temporary Add-on…** and pick

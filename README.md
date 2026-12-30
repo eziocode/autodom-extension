@@ -870,7 +870,7 @@ The Firefox add-on is signed by Mozilla only when the workflow is started by han
 with `sign_firefox` turned on.
 
 `node scripts/dev-firefox.mjs` builds the Firefox add-on and starts Firefox with it
-in a throwaway profile, for that session only.
+in a throwaway profile, for that session only. It needs `bash`, `rsync` and `zip`.
 
 ## Documentation
 

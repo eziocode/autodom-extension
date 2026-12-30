@@ -4,7 +4,7 @@
 //
 //   node scripts/dev-firefox.mjs [--headless]
 //
-// FIREFOX_BIN names another Firefox. The add-on links to the bridge as an installed one does, so
+// Building needs bash, rsync and zip. FIREFOX_BIN names another Firefox. The add-on links to the bridge as an installed one does, so
 // run `autodom setup` (or setup.sh) once before.
 import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -74,7 +74,11 @@ function installTemporaryAddon(socket, addonPath) {
         const colon = buffer.indexOf(":");
         const end = colon + 1 + Number(buffer.subarray(0, colon));
         if (colon < 0 || buffer.length < end) return;
-        onPacket(JSON.parse(buffer.subarray(colon + 1, end)));
+        try {
+          onPacket(JSON.parse(buffer.subarray(colon + 1, end)));
+        } catch (error) {
+          return reject(new Error(`could not read Firefox's answer: ${error.message}`));
+        }
         buffer = buffer.subarray(end);
       }
     });

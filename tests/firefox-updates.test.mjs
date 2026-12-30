@@ -320,6 +320,7 @@ net.createServer((socket) => {
     if (!m || text.length < m[0].length + Number(m[1])) return;
     const msg = JSON.parse(text.slice(m[0].length));
     text = "";
+    if (process.env.FAKE_MODE === "garbles") return socket.write("9:{not json");
     if (msg.type === "getRoot") return socket.write(packet({ from: "root", addonsActor: "addons1" }));
     seen.install = msg; save();
     // In two pieces, as a network may deliver it.
@@ -402,4 +403,12 @@ test("dev-firefox reports a refused add-on, and a Firefox that does not start", 
   assert.equal(dead.code, 1);
   assert.match(dead.output, /Firefox closed before AutoDOM was loaded/);
   assert.deepEqual(dead.left, ["not-ours"]);
+});
+
+test("dev-firefox stops Firefox and cleans up when an answer cannot be read", posix, async () => {
+  const { code, output, left, seen } = await devFirefox("garbles");
+  assert.equal(alive(seen.pid), false);
+  assert.deepEqual(left, ["not-ours"]);
+  assert.equal(code, 1);
+  assert.match(output, /dev-firefox: .*Firefox/);
 });
