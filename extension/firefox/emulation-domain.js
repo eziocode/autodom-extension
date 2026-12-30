@@ -45,6 +45,7 @@
   // that has begun and is getting its values
   const coming = new Map();
   const beginning = new Map();
+  const noScripts = new Map(); // "tabId/frameId" -> address of the next document, which runs none and is not held
   const agentSent = new Set(); // "tabId/frameId" whose next document was asked for with another user agent
   const exposed = new Map(); // tabId -> what to say with the next reply: a page may have read real values
 
@@ -156,13 +157,16 @@
     }
     const install = ((document || !next) && agentSent.delete(key)) || Boolean(document);
 
+    const runsNone = noScripts.has(key) && samePage(noScripts.get(key), url);
+    noScripts.delete(key);
+
     await ready();
     if (install || tabs.has(tabId)) {
       const names = Object.keys(pageValues(tabId) ?? {}).map((name) => PAGE_VALUES[name]);
       // null: it is gone, or a page no add-on reaches.
       const knewNothing = await tellPage({ tabId, documentIds: [documentId] }, { install, run: runInDocument }).catch(() => null);
       // A page from the history ran before anything was emulated.
-      const ranFirst = document ? document.isLate : /^https?:/.test(url) && !transitionQualifiers?.includes("forward_back");
+      const ranFirst = document ? document.isLate : !runsNone && /^https?:/.test(url) && !transitionQualifiers?.includes("forward_back");
       if (names.length && (knewNothing === null ? ranFirst !== false && (await isShown(tabId, frameId, documentId)) : ranFirst && knewNothing)) {
         exposed.set(tabId, `The page began before its emulated values were set, so it may have read the real ${names.join(" and ")}.`);
       }
@@ -275,6 +279,9 @@
       const { latency, download } = now().network ?? {};
       if (!REDIRECTS.includes(statusCode)) {
         const holds = pageValues(tabId) && bringsScripts(answer);
+        const key = `${tabId}/${answer.frameId}`;
+        if (isDocument(answer) && !bringsScripts(answer)) noScripts.set(key, answer.url);
+        else if (isDocument(answer)) noScripts.delete(key);
         if (holds || download) passOn(requestId, holds ? nextDocument(answer) : null);
       }
       const left = latency && sentAt.has(requestId) ? sentAt.get(requestId) + latency - performance.now() : 0;
@@ -670,7 +677,7 @@
     letGo(coming, tabId);
     letGo(beginning, tabId);
     exposed.delete(tabId);
-    for (const key of agentSent) if (key.startsWith(`${tabId}/`)) agentSent.delete(key);
+    for (const keys of [agentSent, noScripts]) for (const key of [...keys.keys()]) if (key.startsWith(`${tabId}/`)) keys.delete(key);
     await ready();
     const { viewport } = tabs.get(tabId) ?? {};
     forget(tabId);

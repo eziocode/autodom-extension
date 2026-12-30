@@ -8062,7 +8062,14 @@ const _callHandler = async (handler, params, ctx) => {
   const result = (await handler(params || {}, ctx)) ?? { error: _NO_PAGE_ANSWER };
   // The panel's own calls are read by no agent, and it makes some on every page.
   if (typeof result !== "object" || Array.isArray(result) || ctx?.origin === "panel") return result;
-  const note = AutoDOMBrowser.noteOnReply(ctx?.tabId);
+  // Nor is one that came too late: the next reply has the note.
+  if (ctx?.signal?.aborted) return result;
+  // The notes of a batch's steps go on top of its reply, where nothing is cut.
+  if (ctx?.batchDepth) {
+    (ctx.batchTabs ??= new Set()).add(ctx.tabId);
+    return result;
+  }
+  const note = [...new Set([...(ctx?.batchTabs ?? []), ctx?.tabId])].map((tabId) => AutoDOMBrowser.noteOnReply(tabId)).filter(Boolean).join(" ");
   if (!note) return result;
   // __tell: for the server, which sees to it that the agent hears of it. It takes the mark off.
   return { ...result, note: [result.note, note].filter(Boolean).join(" "), ...(ctx?.origin === "bridge" && { __tell: note }) };

@@ -1144,6 +1144,35 @@ test("a page that a service worker answered was not held: the next reply says so
   assert.equal(await noteOf(), undefined, "held");
 });
 
+test("what runs no script is not held, and gets no note for it", async () => {
+  const fx = await firefox();
+  await fx.call("emulate", { userAgent: "Fake/1" });
+  for (const [mime, url] of [["application/json", `${SITE}.json`], ["text/plain", `${SITE}.txt`], ["application/pdf", `${SITE}.pdf`]]) {
+    await fx.open(1, { mime, url });
+    await settle(20);
+    assert.equal((await fx.call("get_page_info", {})).note, undefined, mime);
+  }
+  await begin(fx, { url: `${SITE}.json` });
+  assert.match((await fx.call("get_page_info", {})).note, REAL, "that was only for the one answer");
+});
+
+test("a reply nobody waits for leaves the note to the next, and a batch has it once, on top", async () => {
+  const fx = await withChat();
+  await fx.call("set_geolocation", { latitude: 12.5, longitude: 77.5 });
+  await begin(fx);
+  const reply = async (tool, params, more = "") => {
+    fx.sw.ctx.__batch = params;
+    return plain(await fx.sw.run(`(() => { const ctx = _makeCallContext({ origin: "bridge", tabId: 1, clientId: "codex" }); ${more} return _callHandler(TOOL_HANDLERS.get("${tool}"), __batch, ctx); })()`));
+  };
+  const late = await reply("get_page_info", {}, "ctx.signal = AbortSignal.abort();");
+  assert.deepEqual([late.note, late.__tell], [undefined, undefined]);
+  const batch = await reply("batch_actions", { actions: [{ tool: "list_tabs", args: {} }, { tool: "list_tabs", args: {} }] });
+  assert.match(batch.__tell, REAL);
+  assert.match(batch.note, REAL);
+  assert.equal(JSON.stringify(batch.results).includes("may have read"), false, "not in a step, where it can be cut");
+  assert.equal(batch.executed, 2);
+});
+
 test("a page that begins late does not take the hold of the next one", async () => {
   const fx = await firefox();
   await fx.call("set_geolocation", { latitude: 12.5, longitude: 77.5 });
