@@ -77,3 +77,22 @@ jobs:
 
       - name: Build Chrome and Firefox packages
         run: node scripts/build-extensions.mjs
+
+  # Only what works differently on Windows: a test keeps to its own folder, and stops the
+  # servers it leaves running. Needs no npm packages.
+  windows-test-isolation:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Use Node.js 22.x
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22.x
+
+      - name: Test isolation on Windows
+        run: node --test tests/windows-processes.test.mjs tests/native-host-isolation.test.mjs

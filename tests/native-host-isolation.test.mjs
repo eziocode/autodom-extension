@@ -8,14 +8,13 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { HOST_NAME, hostHome, installNativeHost, nativeHostTargets, uninstallNativeHost } from "../server/native-host-install.js";
 
 const testRoot = box.root;
 const opts = { skip: process.platform === "win32" };
 const MAC = "Library/Application Support";
-const ISOLATE = fileURLToPath(new URL("./helpers/isolate.cjs", import.meta.url));
+const ISOLATE = new URL("./helpers/isolate.cjs", import.meta.url).href; // Windows imports no plain path
 
 // outside: a stand-in for the user's real home, with Chrome and Firefox. inside: this test's folder.
 function places() {
