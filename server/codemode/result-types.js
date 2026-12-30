@@ -12,6 +12,7 @@ const PAGE_CHANGES_FIELD = `/** What the page did in response; absent when nothi
     page_changes?: { overlays?: Array<{ change: "opened" | "closed"; kind: "dialog" | "alertdialog" | "toast" | "popover" | "menu";
       label?: string; text?: string; modal?: boolean; buttons?: Array<{ ref: string; label: string }> }>;
       navigation?: { from: string; to: string }; new_tabs?: Array<{ tabId: number; url: string }>;
+      /** The browser blocked a window the page tried to open; hint says what to do. */ popup_blocked?: { url: string };
       dialog?: { type: string; message: string }; validation?: Array<{ ref: string; label: string; message: string }>;
       settled?: false }`;
 const SNAPSHOT_FIELD = "/** Present when called with snapshot: \"diff\" | \"full\" */ snapshot?: string";

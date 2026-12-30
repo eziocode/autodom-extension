@@ -55,6 +55,17 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   `_settleAndCollect` (`extension/background/service-worker.js:8374`) probes and collects in one
   injection once the DOM is quiet. The 50 ms quiet window (`OBSERVE_QUIET_MS`) is the floor of
   every observed action: `docs/action-bench.json`, `scripts/action-bench.mjs`.
+- A window the browser blocked: `page_changes.popup_blocked: { url }` and a `hint`. No browser tells an
+  extension, so `extension/background/blocked-popups.js` (`AutoDOMBlockedPopups.watch`) wraps `window.open` in
+  the page's own world, in every frame, while an observed action runs, and takes it off afterwards. `null`
+  from it means blocked; a page's own function in its place is left alone. A `target=_blank` link or form
+  and `noopener` tell nothing: there a tab that has not come within a second (`_watchOpens`) means blocked.
+  Each try is told at once, because the page may go on to another address. When a dialog interrupts the
+  action the watch goes on (`_opensAfterDialog`), and the reply to `handle_dialog` has the result. When the
+  dialog goes in another way, the watch ends. A tab has one watch at a time: a new one ends the last first.
+  `observe:false` and steps of a workflow run are not watched.
+- `wait_for_new_tab` and `wait_for_popup` answer `DIALOG_OPEN` when a dialog is open or opens meanwhile, and
+  leave the target alone when the client chose another tab while they waited.
 - `wait_for_network_idle` waits for the requests a tab has open. `extension/background/request-watch.js`
   (`AutoDOMRequests`) follows them with `webRequest` from the moment a tab becomes AutoDOM's
   (`onTabTaken`) or is first used, because a page tells only about finished ones; it stops when the tab is

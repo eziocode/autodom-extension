@@ -36,6 +36,24 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
 - `onGiveBack(fn)`: awaited with the tab id before an adopted tab returns to the user, on every path
   (`finish_session`, `unpin_tab`, `close_tab`, idle, disconnect, client gone). The service worker's
   `_giveTabBack` resets the tab's size there and takes the debugger off it.
+- **Tabs that pages open.** `childOf(tab)` is the one place that decides whose a new tab is; tools never
+  check it themselves. It gives `{ clientId, asIs }`, or null for the user's.
+  - A session's own page in the background: the tab is the session's (`owned`), closed when it ends.
+  - A page in front, or lent by the user: only while a call acts there or waits for it (`actsOn`,
+    `_TAB_OPENING_TOOLS` in the service worker, each step of a workflow run) and for `ACTED_MS` after.
+  - `asIs`: the user was at that page when the tab came, or up to `USER_CLICK_MS` before, or it is not
+    known. They may have opened it, so it is adopted: AutoDOM works in it but never moves, groups or
+    closes it. `finish_session` names it in `leftOpen`.
+  - Who opened it comes from `webNavigation.onCreatedNavigationTarget`, not from `openerTabId`: Chromium
+    names the tab in front there, for a Cmd+T tab too, and Firefox names none for a popup.
+  - The browser shows a tab that a background page opens; the user's tab is put back in front.
+  - A popup window stays one: its tab is tracked but never grouped, because grouping would move it out and
+    close the window. `finish_session` and `close_tab` close it, with no blank tab in its place.
+    `keepWindow` is the one guard that keeps a window from closing with its last tab. `switch_to_popup` refuses
+    a window whose tab is not the client's; `wait_for_popup` names such a one only when its time is up, with
+    a `hint`, and does not switch to it.
+  - `onChildTab(fn)` tells the tools (`wait_for_new_tab`, `wait_for_popup`), `openedFrom(tab)` gives the page it came from
+    (`page_changes.new_tabs`).
 
 ## Connected to
 
@@ -51,7 +69,7 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
 
 - **Hits:** every tool's choice of target tab; `finish_session` cleanup; when a client's session
   ends, the bridge's binding of that client (through `onRelease` → `SESSION_RELEASED`); tests
-  `tests/tab-isolation.test.mjs`, `server/test/test-isolation-lifecycle.cjs`.
+  `tests/tab-isolation.test.mjs`, `tests/sw-new-tabs.test.mjs`, `server/test/test-isolation-lifecycle.cjs`.
 - **Does not hit:** permissions or tiers.
 
 ## Surfaces

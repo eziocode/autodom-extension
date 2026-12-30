@@ -84,6 +84,7 @@ function loadSw(page = {}) {
   chrome.runtime.getURL = (p) => `chrome-extension://test/${p}`;
   chrome.runtime.lastError = undefined;
   chrome.runtime.onMessage = event();
+  chrome.webNavigation.onCreatedNavigationTarget = event();
   chrome.webRequest = { onBeforeRequest: event(), onCompleted: event(), onErrorOccurred: event() };
   const cdp = [];
   const detached = [];
@@ -291,7 +292,7 @@ test("an action in a frame arms the top document before it runs", async () => {
 test("a tool that does not act through the page library is armed first", async () => {
   const sw = await ready();
   await sw.tool("click_by_index", { index: 1 });
-  assert.equal(sw.calls[0], "_pageWfObserveArm", sw.calls.join());
+  assert.equal(sw.calls.filter((name) => !/Opens$/.test(name))[0], "_pageWfObserveArm", sw.calls.join());
 });
 
 test("fill_form arms once, with its first field", async () => {
@@ -351,9 +352,11 @@ test("a tab opened by the action is reported", async () => {
   const sw = await ready({
     duringAction: ({ chrome, tabs }) => {
       tabs.set(9, { id: 9, windowId: 1, openerTabId: 1, url: "https://crm.test/print", title: "Print", status: "complete" });
-      tabs.set(10, { id: 10, windowId: 1, url: "https://other.test/", title: "Unrelated", status: "complete" });
+      // Chromium names the tab in front as the opener of the user's own tabs too.
+      tabs.set(10, { id: 10, windowId: 1, openerTabId: 1, url: "https://other.test/", title: "Unrelated", status: "complete" });
       chrome.tabs.onCreated.fire({ id: 9 });
       chrome.tabs.onCreated.fire({ id: 10 });
+      chrome.webNavigation.onCreatedNavigationTarget.fire({ tabId: 9, sourceTabId: 1, url: "https://crm.test/print" });
     },
   });
   const standing = sw.chrome.tabs.onCreated.listeners.length;

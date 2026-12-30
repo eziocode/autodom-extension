@@ -91,6 +91,9 @@ try {
   if (typeof importScripts === "function" && !globalThis.AutoDOMRequests) {
     importScripts("request-watch.js");
   }
+  if (typeof importScripts === "function" && !globalThis.AutoDOMBlockedPopups) {
+    importScripts("blocked-popups.js");
+  }
 } catch (_) {
   // Already loaded (Firefox path) — ignore.
 }
@@ -2226,9 +2229,10 @@ async function _handleFinishSessionTool(clientId) {
   if (!Tab || !Tab.supported()) {
     return { finished: true, isolated: false, closed: [], restored: [] };
   }
-  const { closed, restored, refused } = await Tab.release(clientId, "finish_session");
-  if (refused) return { ...refused, closed, restored };
-  return { finished: true, isolated: true, closed, restored };
+  const { closed, restored, leftOpen, refused } = await Tab.release(clientId, "finish_session");
+  const left = leftOpen && { leftOpen, note: `Left open, because the user may have opened it: tab ${leftOpen.join(", ")}.` };
+  if (refused) return { ...refused, closed, restored, ...left };
+  return { finished: true, isolated: true, closed, restored, ...left };
 }
 
 function _handleGetPinnedTabTool(clientId) {
@@ -4647,6 +4651,9 @@ const _LANE_FREE_TOOLS = new Set([
   "stop_recording",
   "list_downloads",
   "wait_for_download",
+  // The click they wait for needs the tab's lane.
+  "wait_for_new_tab",
+  "wait_for_popup",
   "tab_recording_status",
   // A native dialog blocks the page; the call it interrupted may still
   // hold the tab's lane.
@@ -4710,15 +4717,15 @@ function _needsExclusiveLane(toolName, params, ctx) {
 }
 
 // Calls that move the calling client's pin keep the client's admission
-// until they finish, so the client's next call sees the new pin.
+// until they finish, so the client's next call sees the new pin. Not
+// wait_for_new_tab and wait_for_popup: a call that comes while they wait is
+// what makes the page open the tab.
 const _PIN_MOVING_TOOLS = new Set([
   "switch_tab",
   "open_new_tab",
   "close_tab",
   "close_popup",
-  "wait_for_new_tab",
   "switch_to_popup",
-  "wait_for_popup",
   "browser_close",
 ]);
 
@@ -5031,6 +5038,7 @@ async function _runBridgeTool(message, entry, clientId, toolName, params) {
       approvedFor: message.approvedFor, // { site, tabId }: the page the user was asked about
       asked: message.asked === true, // the server asked (confirm mode), whatever our rules say
     };
+    const pinBefore = _clientPins.get(clientId);
     if (isolated) Tab.beginCall(clientId);
     try {
       entry.state = "waiting";
@@ -5057,7 +5065,12 @@ async function _runBridgeTool(message, entry, clientId, toolName, params) {
       // Tools that used to activate/focus a tab now only re-target
       // this client's working tab.
       const nextTabId = _repinTargetFromResult(toolName, params, result);
-      if (nextTabId != null) {
+      // Not to a popup that wait_for_popup saw and that is not the client's.
+      const isTheirs = nextTabId != null && Tab.ownsTab(clientId, nextTabId);
+      if (isTheirs && _OPENED_WAITS.has(toolName) && _clientPins.get(clientId) !== pinBefore) {
+        // The client chose another tab while this call waited.
+        result.hint = `Later calls stay on the tab that was chosen meanwhile. To work in this one, call switch_tab {tabId: ${nextTabId}}.`;
+      } else if (isTheirs) {
         const nextTab = await chrome.tabs.get(nextTabId).catch(() => null);
         if (nextTab) _setClientPin(clientId, nextTab);
       }
@@ -5864,7 +5877,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // A step of a workflow run is about to act in the page.
   if (message.type === "AUTODOM_WF_ACT") {
-    sendResponse(workflowEngine?.mayAct(message, sender) || { go: false });
+    const answer = workflowEngine?.mayAct(message, sender) || { go: false };
+    if (answer.go && !message.gone) _AutoDOMTabGroup()?.actsOn(sender?.tab?.id)();
+    sendResponse(answer);
     return false;
   }
 
@@ -7870,6 +7885,9 @@ const _dialogHint = (dialog) => {
   const why = _onlyUser.get(dialog);
   return why ? `A native dialog is open and blocks the page. Only the user can answer it (${why}): ask them to.` : _DIALOG_HINT;
 };
+const _dialogOpenReply = (dialog) => ({ error: "DIALOG_OPEN", dialog, hint: _dialogHint(dialog) });
+// These wait for what the page does next, which is nothing while a dialog is open.
+const _OPENED_WAITS = new Set(["wait_for_new_tab", "wait_for_popup"]);
 // Tools that still work, or must work, while a dialog is open.
 const _DIALOG_SAFE_TOOLS = new Set([
   "handle_dialog", "switch_tab", "open_new_tab", "close_tab", "pin_tab", "unpin_tab",
@@ -7882,11 +7900,26 @@ const _DIALOG_SAFE_TOOLS = new Set([
 // trusted drag (Input.setInterceptDrags), per tab. Read by drag_and_drop.
 const _dragIntercepts = new Map();
 
-function _forgetDialogTab(tabId) {
+function _dialogGone(tabId) {
   _pendingDialogs.delete(tabId);
+  _takeOpens(tabId)?.stop();
+}
+
+function _forgetDialogTab(tabId) {
+  _dialogGone(tabId);
   _dialogWatchTabs.delete(tabId);
   _dialogWaiters.delete(tabId);
   _dragIntercepts.delete(tabId);
+}
+
+// tabId → what the action that a dialog interrupted was watching: _watchOpens(). The page goes
+// on once the dialog is answered, and may then open a window.
+// Only for the handle_dialog that answers that dialog: dropped when it goes in another way.
+const _opensAfterDialog = new Map();
+function _takeOpens(tabId) {
+  const opens = _opensAfterDialog.get(tabId);
+  _opensAfterDialog.delete(tabId);
+  return opens;
 }
 
 if (AutoDOMBrowser.cdp?.onEvent) {
@@ -7905,7 +7938,7 @@ if (AutoDOMBrowser.cdp?.onEvent) {
       for (const wake of [...(_dialogWaiters.get(tabId) || [])]) wake();
     } else if (method === "Page.javascriptDialogClosed") {
       _dialogClosed(_openDialog(tabId));
-      _pendingDialogs.delete(tabId);
+      _dialogGone(tabId);
     }
   });
   AutoDOMBrowser.cdp.onDetach.addListener((source) => {
@@ -7936,27 +7969,24 @@ async function _armDialogWatch(tabId) {
   }
 }
 
+// Calls fn once, when a native dialog opens on the tab. Returns how to stop waiting for it.
+function _onNextDialog(tabId, fn) {
+  const waiters = _dialogWaiters.get(tabId) || new Set();
+  _dialogWaiters.set(tabId, waiters);
+  const wake = () => {
+    waiters.delete(wake);
+    fn();
+  };
+  waiters.add(wake);
+  return () => waiters.delete(wake);
+}
+
 // `promise`, or _DIALOG as soon as a native dialog opens on the tab.
 function _orDialog(tabId, promise) {
   if (_pendingDialogs.has(tabId)) return Promise.resolve(_DIALOG);
   return new Promise((resolve, reject) => {
-    const waiters = _dialogWaiters.get(tabId) || new Set();
-    _dialogWaiters.set(tabId, waiters);
-    const wake = () => {
-      waiters.delete(wake);
-      resolve(_DIALOG);
-    };
-    waiters.add(wake);
-    promise.then(
-      (value) => {
-        waiters.delete(wake);
-        resolve(value);
-      },
-      (err) => {
-        waiters.delete(wake);
-        reject(err);
-      },
-    );
+    const stop = _onNextDialog(tabId, () => resolve(_DIALOG));
+    promise.finally(stop).then(resolve, reject);
   });
 }
 
@@ -8229,17 +8259,18 @@ async function _withoutSecrets(result, ctx) {
 function _runToolHandlerRaw(tool, handler, params, ctx) {
   AutoDOMRequests.track(ctx?.tabId);
   const dialog = ctx?.tabId != null ? _pendingDialogs.get(ctx.tabId) : null;
-  if (dialog && !_DIALOG_SAFE_TOOLS.has(tool) && !_LANE_FREE_TOOLS.has(tool)) {
+  if (dialog && !_DIALOG_SAFE_TOOLS.has(tool) && (!_LANE_FREE_TOOLS.has(tool) || _OPENED_WAITS.has(tool))) {
     return AutoDOMBrowser.isDialogOpen(ctx.tabId).then((open) => {
       const now = _pendingDialogs.get(ctx.tabId);
-      if (open && now) return { error: "DIALOG_OPEN", dialog: now, hint: _dialogHint(now) };
-      if (now === dialog) _pendingDialogs.delete(ctx.tabId);
+      if (open && now) return _dialogOpenReply(now);
+      if (now === dialog) _dialogGone(ctx.tabId);
       return _runToolHandlerRaw(tool, handler, params, ctx);
     });
   }
   const exec = () => {
     const run = () => _callHandler(handler, params, ctx);
-    const res = _isObservedCall(tool, params) ? _observeAction(params, ctx, run, tool) : run();
+    const observed = () => (_isObservedCall(tool, params) ? _observeAction(params, ctx, run, tool) : run());
+    const res = _TAB_OPENING_TOOLS.has(tool) ? _whileActing(ctx?.tabId, observed) : observed();
     return _HAR_ACTION_TOOLS.has(tool) ? _withHarStep(tool, params, ctx, res) : res;
   };
   const stepped = _stepWanted(tool, ctx) ? _withStepCapture(tool, params, ctx, exec) : exec();
@@ -8567,6 +8598,25 @@ const _HAR_ACTION_TOOLS = new Set([
   "execute_async_script", "webmcp_call_tool", "browser_fetch_raw", "workflow_run",
 ]);
 
+// Tools that make a page open tabs, or wait for one it opens. A workflow run is not here: it
+// can take long, so each of its steps counts by itself, when it acts (AUTODOM_WF_ACT).
+const _TAB_OPENING_TOOLS = new Set([
+  ...OBSERVED_TOOLS, "browser_click", "browser_type", "browser_press_key", "browser_hover", "browser_evaluate",
+  "navigate", "browser_navigate", "evaluate_script", "execute_code", "execute_async_script",
+  "canvas_interact", "webmcp_call_tool", "handle_dialog", "upload_file",
+  "wait_for_new_tab", "wait_for_popup",
+]);
+
+// What the page opens meanwhile is this call's doing (childOf in tab-isolation.js).
+async function _whileActing(tabId, work) {
+  const ended = _AutoDOMTabGroup()?.actsOn(tabId);
+  try {
+    return await work();
+  } finally {
+    ended?.();
+  }
+}
+
 async function _withHarStep(tool, params, ctx, pending) {
   const har = globalThis.AutoDOMHar;
   const tabId = ctx?.tabId;
@@ -8638,9 +8688,8 @@ async function _observeAction(params, ctx, run, tool) {
     ? Math.max(0, Math.min(10000, params.observe))
     : OBSERVE_CAP_MS;
   const watch = _watchTabRequests(tab.id);
-  const created = [];
-  const onCreated = (t) => created.push(t.id);
-  chrome.tabs.onCreated.addListener(onCreated);
+  _takeOpens(tab.id)?.stop();
+  const opens = _watchOpens(tab.id);
   const fused = ctx && _FUSED_OBSERVE_TOOLS.has(tool) ? (ctx._observe = { tabId: tab.id, armed: false, ok: false }) : null;
   try {
     // Both wait for a page that is loading or busy, and for ever while a dialog
@@ -8648,6 +8697,7 @@ async function _observeAction(params, ctx, run, tool) {
     const ready = await _beforeDeadline(ctx, Promise.all([
       fused ? null : _callWfPage(tab.id, P._pageWfObserveArm, []).catch(() => null),
       _armDialogWatch(tab.id),
+      opens.ready,
     ]));
     if (ready === _BLOCKED) return _pageBlockedResult("before");
     const [armed] = ready;
@@ -8658,6 +8708,7 @@ async function _observeAction(params, ctx, run, tool) {
     const result = await guard(run());
     if (result === _DIALOG) {
       const dialog = _pendingDialogs.get(tab.id);
+      _opensAfterDialog.set(tab.id, opens);
       return { success: true, interrupted: "dialog", hint: _dialogHint(dialog), page_changes: { dialog } };
     }
     if (result === _BLOCKED) return _pageBlockedResult("during");
@@ -8667,18 +8718,26 @@ async function _observeAction(params, ctx, run, tool) {
       return result;
     }
     const settleStart = _swNow();
-    const changes = await guard(_settleAndCollect(tab, cap, watch, created));
+    let blocked = null;
+    const settled = async () => {
+      const changes = await _settleAndCollect(tab, cap, watch, opens.created);
+      blocked = await opens.blocked();
+      return changes;
+    };
+    const changes = await guard(settled());
     _noteSwCost("settle", _swNow() - settleStart);
     if (changes === _DIALOG) {
       const dialog = _pendingDialogs.get(tab.id);
+      _opensAfterDialog.set(tab.id, opens);
       return { ...result, hint: _dialogHint(dialog), page_changes: { dialog } };
     }
     if (changes === _BLOCKED) return { ...result, page_changes: { blocked: true, settled: false } };
+    if (blocked) return _withBlocked(result, blocked, changes);
     return changes ? { ...result, page_changes: changes } : result;
   } finally {
     if (fused) delete ctx._observe;
+    if (_opensAfterDialog.get(tab.id) !== opens) opens.stop();
     watch.stop();
-    chrome.tabs.onCreated.removeListener(onCreated);
   }
 }
 
@@ -8705,6 +8764,60 @@ async function _wfAct(ctx, tabId, kind, args, frameId, documentId) {
   if (!armed) o.armed = false;
   return rest;
 }
+
+const POPUP_LATE_MS = 1000; // a tab that opens comes sooner than this
+
+// Watches what the tab's page opens, from `ready` until stop(). blocked() ends it too and gives
+// { url } of a window that the page tried to open and the browser blocked, else null.
+function _watchOpens(tabId) {
+  const created = [];
+  const onCreated = (t) => created.push(t);
+  chrome.tabs.onCreated.addListener(onCreated);
+  const ready = AutoDOMBlockedPopups.watch(tabId);
+  const opened = () => created.some((t) => _AutoDOMTabGroup().openedFrom(t) === tabId);
+  return {
+    created,
+    ready,
+    async blocked() {
+      const [first] = await (await ready)();
+      if (!first) return null;
+      const until = Date.now() + POPUP_LATE_MS;
+      while (!first.sure && Date.now() < until) {
+        if (opened()) return null;
+        await _sleep(50);
+      }
+      return { url: first.url };
+    },
+    stop() {
+      chrome.tabs.onCreated.removeListener(onCreated);
+      void ready.then((end) => end());
+    },
+  };
+}
+
+// What came of the window the page wanted to open after the dialog, as blocked() gives it.
+async function _blockedAfterDialog(tabId, opens) {
+  const settled = _sleep(OBSERVE_QUIET_MS).then(() => (_pendingDialogs.has(tabId) ? _DIALOG : opens.blocked()));
+  const blocked = await _orDialog(tabId, settled);
+  if (blocked === _DIALOG) {
+    _opensAfterDialog.set(tabId, opens); // the page asks once more, and goes on after that
+    return null;
+  }
+  opens.stop();
+  return blocked;
+}
+
+function _withBlocked(result, blocked, changes) {
+  if (!blocked) return result;
+  const hint = [result.hint, _popupHint(blocked.url)].filter(Boolean).join(" ");
+  return { ...result, hint, page_changes: { ...changes, popup_blocked: blocked } };
+}
+
+const _popupHint = (url) => {
+  const byAddress = url === "about:blank" ? "" : " Open its address with open_new_tab.";
+  const byClick = AutoDOMBrowser.can.trustedInput ? " If the page needs the window itself (a sign-in, for example), use click_at_coordinates with trusted:true, which counts as a real click." : " If the page needs the window itself (a sign-in, for example), ask the user to click there.";
+  return `The browser blocked a window that the page tried to open, because this was not a click of the user's.${byAddress}${byClick}`;
+};
 
 async function _settleAndCollect(tab, cap, watch, created) {
   const P = globalThis.AutoDOMWorkflow._page;
@@ -8755,9 +8868,9 @@ async function _settleAndCollect(tab, cap, watch, created) {
     };
   }
   const opened = [];
-  for (const id of created) {
+  for (const { id } of created) {
     const t = await chrome.tabs.get(id).catch(() => null);
-    if (t && t.openerTabId === tab.id) opened.push({ tabId: t.id, url: t.pendingUrl || t.url || "", title: t.title || "" });
+    if (t && _AutoDOMTabGroup().openedFrom(t) === tab.id) opened.push({ tabId: t.id, url: t.pendingUrl || t.url || "", title: t.title || "" });
   }
   if (opened.length) changes.new_tabs = opened;
   const pending = watch.inflight();
@@ -11705,72 +11818,72 @@ async function toolSwitchTab(params, ctx) {
   };
 }
 
+// Waits for the answer that listen(found) hands to found(), for at most `timeout` ms; then
+// late() gives it. listen returns how to stop listening.
+function _waitForOpened(ctx, timeout, listen, late) {
+  return new Promise((resolve) => {
+    let over = false;
+    let stopListening = () => {};
+    const end = (answer) => {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      detachCancel();
+      stopListening();
+      if (stopDialogs) stopDialogs();
+      resolve(answer);
+    };
+    const tabId = ctx?.tabId;
+    if (tabId != null) void _armDialogWatch(tabId);
+    const stopDialogs = tabId != null && _onNextDialog(tabId, () => end(_dialogOpenReply(_pendingDialogs.get(tabId))));
+    const timer = setTimeout(async () => end(await late()), timeout);
+    const detachCancel = _onCallCancel(ctx, (reason) => end(_cancelledResult(reason)));
+    stopListening = listen(end);
+  });
+}
+
+// `asked`: the address the page opened it with, for a tab that is not there yet.
+const _newTabUrl = (tab, asked) => tab.pendingUrl || (tab.url === "about:blank" && asked) || tab.url || asked;
+
 // 18. Wait for a new tab to open (e.g. after clicking a link with target=_blank)
 async function toolWaitForNewTab(params, ctx) {
   const timeout = params?.timeout || 10000;
   const isoClient = _isolatedClientId(ctx);
-  const existingTabs = await chrome.tabs.query({});
-  const existingIds = new Set(existingTabs.map((t) => t.id));
+  const existingIds = new Set((await chrome.tabs.query({})).map((t) => t.id));
+  const describe = (tab, url) => ({
+    success: true,
+    newTab: {
+      id: tab.id,
+      title: tab.title,
+      url: _newTabUrl(tab, url),
+      status: tab.status,
+      windowId: tab.windowId,
+    },
+  });
 
-  return new Promise((resolve) => {
-    let resolved = false;
-    const timer = setTimeout(() => {
-      if (!resolved) {
-        resolved = true;
-        detachCancel();
-        chrome.tabs.onCreated.removeListener(listener);
-        resolve({
-          success: false,
-          error: `No new tab opened within ${timeout}ms`,
-        });
-      }
-    }, timeout);
-    const detachCancel = _onCallCancel(ctx, (reason) => {
-      if (resolved) return;
-      resolved = true;
-      clearTimeout(timer);
-      chrome.tabs.onCreated.removeListener(listener);
-      resolve(_cancelledResult(reason));
-    });
-
-    const listener = async (tab) => {
-      if (!existingIds.has(tab.id) && !resolved) {
-        // Isolation: only tabs opened by one of this client's tabs count.
-        // A tab the user opens meanwhile must not be picked up (and later
-        // closed) by the agent.
-        if (isoClient) {
-          const Tab = _AutoDOMTabGroup();
-          if (tab.openerTabId == null || !Tab.ownsTab(isoClient, tab.openerTabId)) {
-            return;
-          }
-        }
-        resolved = true;
-        clearTimeout(timer);
-        detachCancel();
-        chrome.tabs.onCreated.removeListener(listener);
-        if (isoClient) {
-          // Belongs to the session now; the caller re-targets to it. No
-          // activation, no window focus.
-          await _AutoDOMTabGroup().claimTab(isoClient, tab.id).catch(() => {});
-        } else if (params?.switchTo !== false) {
-          // Optionally switch to the new tab
+  const listen = (found) => {
+    // Isolation: only tabs that this client's pages open. They belong to the session by
+    // now (tab-isolation.js); the caller re-targets, and nothing is brought to the front.
+    if (isoClient) {
+      return _AutoDOMTabGroup().onChildTab(async (clientId, { tabId, url }) => {
+        const tab = clientId === isoClient && (await chrome.tabs.get(tabId).catch(() => null));
+        if (tab) found(describe(tab, url));
+      });
+    }
+    const onCreated = async (tab) => {
+      if (existingIds.has(tab.id)) return;
+      try {
+        if (params?.switchTo !== false) {
           await chrome.tabs.update(tab.id, { active: true });
           await chrome.windows.update(tab.windowId, { focused: true });
         }
-        resolve({
-          success: true,
-          newTab: {
-            id: tab.id,
-            title: tab.title,
-            url: tab.pendingUrl || tab.url,
-            status: tab.status,
-            windowId: tab.windowId,
-          },
-        });
-      }
+        found(describe(tab));
+      } catch (_) {} // it has closed again
     };
-    chrome.tabs.onCreated.addListener(listener);
-  });
+    chrome.tabs.onCreated.addListener(onCreated);
+    return () => chrome.tabs.onCreated.removeListener(onCreated);
+  };
+  return _waitForOpened(ctx, timeout, listen, () => ({ success: false, error: `No new tab opened within ${timeout}ms` }));
 }
 
 // 19. Close a tab
@@ -11808,27 +11921,20 @@ async function toolCloseTab(params, ctx) {
       return { error: `Tab not found: ${tabId}` };
     }
 
-    const tabsInWindow = await chrome.tabs.query({ windowId: targetTab.windowId });
-    let blank = null;
-    if (tabsInWindow.length <= 1) {
-      try {
-        blank = await chrome.tabs.create({
-          windowId: targetTab.windowId,
-          url: "about:blank",
-          active: !isoClient,
-        });
-      } catch (createErr) {
-        return {
-          error:
-            `Refusing to close last tab in window ${targetTab.windowId} because replacement tab creation failed: ${createErr.message}`,
-        };
-      }
+    let blankId = null;
+    try {
+      blankId = await _AutoDOMTabGroup().keepWindow(targetTab.windowId, { active: !isoClient });
+    } catch (createErr) {
+      return {
+        error:
+          `Refusing to close last tab in window ${targetTab.windowId} because replacement tab creation failed: ${createErr.message}`,
+      };
     }
 
     const refused = await AutoDOMBrowser.leavePage("close_tab", tabId, () => chrome.tabs.remove(tabId));
     if (refused?.error) {
       if (isoClient) await _AutoDOMTabGroup().keepManagedTab(isoClient, tabId, origin);
-      if (blank) await chrome.tabs.remove(blank.id).catch(() => {});
+      if (blankId != null) await chrome.tabs.remove(blankId).catch(() => {});
       return refused;
     }
     return { success: true, closedTabId: tabId };
@@ -12045,6 +12151,7 @@ async function toolHandleDialog(params, ctx) {
   const forget = () => {
     if (_pendingDialogs.get(tab.id) === dialog) _pendingDialogs.delete(tab.id);
   };
+  let opens = _takeOpens(tab.id);
   try {
     await ensureDebugger(tab.id);
     // No Page.enable here: while a dialog is open it is answered only after the
@@ -12066,7 +12173,9 @@ async function toolHandleDialog(params, ctx) {
     if (!reply?.dialog) _dialogClosed(asked);
     // Firefox says which one it answered, also in a tab that was not watched.
     const answered = reply?.dialog ? _answeredDialog(tab.id, asked, reply.dialog) : dialog;
-    return { success: true, action, ...(answered ? { dialog: answered } : {}) };
+    const blocked = opens && (await _blockedAfterDialog(tab.id, opens));
+    opens = null;
+    return _withBlocked({ success: true, action, ...(answered ? { dialog: answered } : {}) }, blocked);
   } catch (err) {
     // The whole text, only in Firefox. It may name the dialog that is open instead.
     if (err.asIs) {
@@ -12083,6 +12192,9 @@ async function toolHandleDialog(params, ctx) {
     forget();
     return { error: `Dialog handling failed: ${err.message}` };
   } finally {
+    // Not answered: the watch goes on as long as the dialog is there.
+    if (opens && _pendingDialogs.get(tab.id) === dialog) _opensAfterDialog.set(tab.id, opens);
+    else opens?.stop();
     // One-shot CDP op: drop the attachment unless something else holds it.
     detachDebuggerSafe(tab.id).catch(() => {});
   }
@@ -18567,6 +18679,22 @@ async function toolListPopups(params, ctx) {
   };
 }
 
+const _adoptHint = (tabId) => `If the user wants AutoDOM to work there, adopt it with pin_tab {tabId: ${tabId}}.`;
+
+// Under isolation: the tab the client's later calls work in, if it is the client's.
+async function _targetWindow(clientId, windowId, tabId) {
+  const { type, tabs = [] } = await chrome.windows.get(windowId, { populate: true });
+  const tab = tabs.find((t) => (tabId ? t.id === tabId : t.active));
+  if (!tab) return { error: `Window ${windowId} has ${tabId ? `no tab ${tabId}` : "no tab in front"}.` };
+  if (!_AutoDOMTabGroup().ownsTab(clientId, tab.id)) {
+    return {
+      error:
+        `Window ${windowId} was not opened by AutoDOM's page, so it is protected. ${_adoptHint(tab.id)}`,
+    };
+  }
+  return { success: true, windowId, type, activeTab: { id: tab.id, title: tab.title, url: tab.url } };
+}
+
 // Switch focus to a popup/window by windowId, optionally activate a specific tab
 async function toolSwitchToPopup(params, ctx) {
   const { windowId, tabId } = params;
@@ -18574,16 +18702,16 @@ async function toolSwitchToPopup(params, ctx) {
   try {
     // Isolation: re-target only. The popup is not raised over the user's
     // window and no tab is activated.
-    if (!_isolatedClientId(ctx)) {
-      await chrome.windows.update(windowId, { focused: true });
-      if (tabId) {
-        await chrome.tabs.update(tabId, { active: true });
-      } else {
-        // Activate the first tab in the window
-        const tabs = await chrome.tabs.query({ windowId });
-        if (tabs.length > 0) {
-          await chrome.tabs.update(tabs[0].id, { active: true });
-        }
+    const isoClient = _isolatedClientId(ctx);
+    if (isoClient) return await _targetWindow(isoClient, windowId, tabId);
+    await chrome.windows.update(windowId, { focused: true });
+    if (tabId) {
+      await chrome.tabs.update(tabId, { active: true });
+    } else {
+      // Activate the first tab in the window
+      const tabs = await chrome.tabs.query({ windowId });
+      if (tabs.length > 0) {
+        await chrome.tabs.update(tabs[0].id, { active: true });
       }
     }
     const win = await chrome.windows.get(windowId, { populate: true });
@@ -18624,63 +18752,66 @@ async function toolClosePopup(params, ctx) {
 async function toolWaitForPopup(params, ctx) {
   const timeout = params?.timeout || 10000;
   const isoClient = _isolatedClientId(ctx);
-  const existingWindows = await chrome.windows.getAll();
-  const existingIds = new Set(existingWindows.map((w) => w.id));
+  const existingIds = new Set((await chrome.windows.getAll()).map((w) => w.id));
 
-  return new Promise((resolve) => {
-    let resolved = false;
-    const timer = setTimeout(() => {
-      if (!resolved) {
-        resolved = true;
-        detachCancel();
-        chrome.windows.onCreated.removeListener(listener);
-        resolve({
-          success: false,
-          error: `No new popup/window opened within ${timeout}ms`,
-        });
-      }
-    }, timeout);
-    const detachCancel = _onCallCancel(ctx, (reason) => {
-      if (resolved) return;
-      resolved = true;
-      clearTimeout(timer);
-      chrome.windows.onCreated.removeListener(listener);
-      resolve(_cancelledResult(reason));
-    });
-
-    const listener = async (win) => {
-      if (!existingIds.has(win.id) && !resolved) {
-        resolved = true;
-        clearTimeout(timer);
-        detachCancel();
-        chrome.windows.onCreated.removeListener(listener);
-        // Let Chrome attach the initial tab, then return promptly.
-        await new Promise((r) => setTimeout(r, 300));
-        const updatedWin = await chrome.windows.get(win.id, {
-          populate: true,
-        });
-        // Optionally switch focus to the new popup
-        if (params?.switchTo !== false && !isoClient) {
-          await chrome.windows.update(win.id, { focused: true });
-        }
-        const activeTab = (updatedWin.tabs || []).find((t) => t.active);
-        resolve({
-          success: true,
-          window: {
-            windowId: updatedWin.id,
-            type: updatedWin.type,
-            state: updatedWin.state,
-            width: updatedWin.width,
-            height: updatedWin.height,
-          },
-          activeTab: activeTab
-            ? { id: activeTab.id, title: activeTab.title, url: activeTab.url }
-            : null,
-        });
-      }
+  // null when the window has closed again
+  const describe = async (windowId, url) => {
+    const win = await chrome.windows.get(windowId, { populate: true }).catch(() => null);
+    if (!win) return null;
+    const activeTab = (win.tabs || []).find((t) => t.active);
+    return {
+      success: true,
+      window: {
+        windowId: win.id,
+        type: win.type,
+        state: win.state,
+        width: win.width,
+        height: win.height,
+      },
+      activeTab: activeTab
+        ? { id: activeTab.id, title: activeTab.title, url: _newTabUrl(activeTab, url) }
+        : null,
     };
-    chrome.windows.onCreated.addListener(listener);
-  });
+  };
+
+  const seen = []; // new windows; under isolation the client's own popup goes first
+  const listen = (found) => {
+    const onWindow = async (win) => {
+      if (existingIds.has(win.id)) return;
+      seen.push(win.id);
+      if (isoClient) return;
+      // Let Chrome attach the initial tab, then return promptly.
+      await _sleep(300);
+      const answer = await describe(win.id);
+      if (!answer) return;
+      if (params?.switchTo !== false) await chrome.windows.update(win.id, { focused: true }).catch(() => {});
+      found(answer);
+    };
+    chrome.windows.onCreated.addListener(onWindow);
+    // Isolation: the popup of this client's page belongs to the session by now
+    // (tab-isolation.js). The caller re-targets, and nothing is brought to the front.
+    const stopTabs = isoClient && _AutoDOMTabGroup().onChildTab(async (clientId, { tabId, url }) => {
+      const tab = clientId === isoClient && (await chrome.tabs.get(tabId).catch(() => null));
+      const answer = tab && !existingIds.has(tab.windowId) && (await describe(tab.windowId, url));
+      if (answer) found(answer);
+    });
+    return () => {
+      chrome.windows.onCreated.removeListener(onWindow);
+      if (stopTabs) stopTabs();
+    };
+  };
+  // Another page's popup is named when no own one came, but it is not the client's to use.
+  const late = async () => {
+    for (const windowId of seen) {
+      const answer = await describe(windowId);
+      if (!answer) continue;
+      const tabId = answer.activeTab?.id;
+      if (!isoClient || _AutoDOMTabGroup().ownsTab(isoClient, tabId)) return answer;
+      return { ...answer, hint: `This window was not opened by AutoDOM's page, so it was not switched to. ${_adoptHint(tabId)}` };
+    }
+    return { success: false, error: `No new popup/window opened within ${timeout}ms` };
+  };
+  return _waitForOpened(ctx, timeout, listen, late);
 }
 
 // ─── iframe Tools ────────────────────────────────────────────

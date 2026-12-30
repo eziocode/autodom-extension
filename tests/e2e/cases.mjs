@@ -154,6 +154,11 @@ function imageSize({ data }) {
     expectsError: true,
     check: (r) => match(String(r.error), /no next page/),
   });
+  // A page that goes on before it has loaded replaces its entry in the history.
+  const hasLoaded = async (page, title) => {
+    await titled(page, title);
+    await eventually(() => page.eval("performance.getEntriesByType('navigation')[0].loadEventEnd > 0"), Boolean, `"${title}" has not loaded`);
+  };
   // Tabs of the user's, with everything off that opens a debugger session there.
   const usersPage = (t, path) => t.extension(`chrome.tabs.create({ url: ${JSON.stringify(t.url(path))}, active: false }).then((tab) => tab.id)`);
   const notDebugged = async (t, tabId) => {
@@ -163,7 +168,7 @@ function imageSize({ data }) {
     page: undefined,
     run: async (t, page) => {
       const tabId = await usersPage(t, "/basic");
-      await titled(page, "Basic");
+      await hasLoaded(page, "Basic");
       await page.eval(`void setTimeout(() => (location.href = ${JSON.stringify(t.url("/second"))}))`);
       await titled(page, "Second");
       await t.must("pin_tab", { tabId });
@@ -191,7 +196,7 @@ function imageSize({ data }) {
     page: undefined,
     run: async (t, page) => {
       const tabId = await usersPage(t, "/basic");
-      await titled(page, "Basic");
+      await hasLoaded(page, "Basic");
       await page.eval(`void (location.hash = "a", location.hash = "b")`); // a history the page cannot see the end of
       await t.must("pin_tab", { tabId });
       await page.eval(`void fetch("/api/item?wait=500").then(() => (location.href = ${JSON.stringify(t.url("/second"))}))`);
@@ -821,7 +826,84 @@ function imageSize({ data }) {
     await eventually(() => titleNow(t), (title) => title === "Second", "the new tab is not the target");
   };
   tabs("wait_for_new_tab", "opened from AutoDOM's tab while it is in front", { setup: toFront, run: newTabFromUserClick, check: isTheSecondPage });
-  tabs("wait_for_new_tab", "opened from AutoDOM's tab in the background", { run: newTabFromUserClick, check: isTheSecondPage });
+  // What the browser says of a tab: { active, windowId, type of its window }.
+  const tabNow = (t, urlPart) =>
+    t.extension(`chrome.tabs.query({}).then(async (all) => {
+      const tab = all.find((x) => x.url.includes(${JSON.stringify(urlPart)}));
+      return tab && { active: tab.active, windowId: tab.windowId, type: (await chrome.windows.get(tab.windowId)).type };
+    })`);
+  tabs("wait_for_new_tab", "opened from AutoDOM's tab in the background", {
+    run: newTabFromUserClick,
+    check: async (r, page, t) => {
+      await isTheSecondPage(r, page, t);
+      equal((await tabNow(t, `/second?blank&${t.key}`)).active, false, "it took the place of the user's tab");
+    },
+  });
+  tabs("wait_for_new_tab", "opened by AutoDOM's own click while it waits", {
+    page: "/basic",
+    run: async (t) => {
+      const waiting = t.call("wait_for_new_tab", { timeout: 4000 });
+      await sleep(300);
+      if (t.browser === "chrome") await t.must("click", { selector: "#blank" });
+      else await t.page(t.key).userClick("blank"); // Firefox blocks what AutoDOM's click opens
+      return waiting;
+    },
+    check: isTheSecondPage,
+  });
+  // Tabs of the user's: from their own page, with the browser's own means, and from
+  // AutoDOM's page while they look at it.
+  const theirs = async (t, urlPart) => {
+    await eventually(() => t.page(urlPart).exists(), Boolean, `no page ${urlPart}`);
+    t.undo(() => t.extension(`chrome.tabs.query({}).then((all) => chrome.tabs.remove(all.filter((x) => x.url.includes(${JSON.stringify(urlPart)})).map((x) => x.id)))`));
+  };
+  tabs("wait_for_new_tab", "tabs the user opens meanwhile are not taken for it", {
+    run: async (t) => {
+      await t.extension(`chrome.tabs.create({ url: ${JSON.stringify(t.url("/popups?user"))}, active: true }).then(() => 1)`);
+      await theirs(t, `/popups?user&${t.key}`);
+      await titled(t.page(`/popups?user&${t.key}`), "Popups");
+      const waiting = t.call("wait_for_new_tab", { timeout: 3000 });
+      await sleep(300);
+      await t.page(`/popups?user&${t.key}`).userClick("tab");
+      await theirs(t, `/second?opened&user&${t.key}`);
+      await t.driver.openTab(t.url("/second?typed"));
+      await theirs(t, `/second?typed&${t.key}`);
+      return waiting;
+    },
+    expectsError: true,
+    check: async (r, _, t) => {
+      equal(r.json.error, "No new tab opened within 3000ms");
+      await t.must("finish_session");
+      for (const page of [`/popups?user&${t.key}`, `/second?opened&user&${t.key}`, `/second?typed&${t.key}`]) equal(await t.page(page).exists(), true, `${page} was closed`);
+    },
+  });
+  tabs("finish_session", "leaves a tab the user may have opened from the page in front", {
+    setup: async (t, page) => {
+      await toFront(t);
+      await newTabFromUserClick(t, page);
+      await theirs(t, `/second?blank&${t.key}`);
+      equal((await t.must("get_page_info")).json.title, "Second");
+    },
+    check: async (r, _, t) => {
+      equal(r.json.leftOpen?.length, 1, r.text);
+      equal(await t.page(`/basic?${t.key}`).exists(), false);
+      equal(await t.page(`/second?blank&${t.key}`).exists(), true, "it was closed");
+    },
+  });
+  tabs("finish_session", "leaves the tabs the user opened from AutoDOM's page, or beside it", {
+    setup: async (t, page) => {
+      await toFront(t);
+      await sleep(1200); // AutoDOM is done with that page
+      await page.userClick("blank");
+      await theirs(t, `/second?blank&${t.key}`);
+      await toFront(t);
+      await t.driver.openTab(t.url("/second?typed"));
+      await theirs(t, `/second?typed&${t.key}`);
+    },
+    check: async (_, __, t) => {
+      equal(await t.page(`/basic?${t.key}`).exists(), false);
+      for (const page of [`/second?blank&${t.key}`, `/second?typed&${t.key}`]) equal(await t.page(page).exists(), true, `${page} was closed`);
+    },
+  });
   // The popup blocker stops a page that opens a window without a user's click,
   // and AutoDOM's click is not one. The click must either open it or say so.
   const opensOrSaysBlocked = async (r, page, urlPart) => {
@@ -839,6 +921,96 @@ function imageSize({ data }) {
     check: async (r, _, t) => {
       if (/popup_blocked/.test(r.text)) return match(r.text, /\/second\?blank/);
       await eventually(() => t.page(`/second?blank&${t.key}`).exists(), Boolean, `no tab, and the reply does not say so: ${r.text.slice(0, 200)}`);
+    },
+  });
+  // Clicks that open what they should, or nothing, and a page that is itself again.
+  tabs("click", "no word of a blocked window when none was blocked", {
+    browsers: ["chrome"], // Firefox blocks the link
+    page: "/popups",
+    run: async (t, page) => {
+      await page.eval(`void document.body.insertAdjacentHTML("beforeend", '<button id="plain">Nothing</button><a id="link" target="_blank" rel="noopener" href="/second?link&${t.key}">Link</a><a id="stopped" target="_blank" href="/second?stopped">Handled</a>')`);
+      await page.eval(`void (stopped.onclick = (e) => e.preventDefault())`);
+      const replies = [];
+      for (const id of ["plain", "stopped", "link"]) replies.push(await t.must("click", { selector: `#${id}` }));
+      return { json: replies.map((r) => r.json), text: replies.map((r) => r.text).join("\n") };
+    },
+    check: async (r, _, t) => {
+      equal(r.json.length, 3);
+      equal(/popup_blocked/.test(r.text), false, r.text);
+      equal(r.json[2].page_changes.new_tabs.length, 1, r.text);
+      await eventually(() => t.page(`/second?link&${t.key}`).exists(), Boolean, "the link opened no tab");
+      deepEqual(await t.page(`/popups?${t.key}`).eval(`[window.open.toString().replace(/\\s+/g, " "), Object.getOwnPropertyNames(window).filter((name) => /^[0-9a-f]{8}-/.test(name))]`), ["function open() { [native code] }", []]);
+    },
+  });
+  tabs("click", "a page's own window.open that shows a box in the page is no blocked window", {
+    page: "/popups",
+    setup: (_, page) => page.eval(`void (window.open = function open() { document.body.append("In the page"); return null; }, window.mine = window.open)`),
+    args: { selector: "#tab" },
+    check: async (r, page) => {
+      deepEqual(await page.eval(`[window.open === window.mine, document.body.innerText.includes("In the page")]`), [true, true]);
+      equal(/popup_blocked|blocked a window/.test(r.text), false, r.text);
+    },
+  });
+  const blockedAt = (reply, part) => ok(reply.json?.page_changes?.popup_blocked?.url.includes(part), reply.text);
+  tabs("click", "a window that was blocked before the page went on is reported", {
+    page: "/popups",
+    setup: (_, page) => page.eval(`void (document.getElementById("tab").onclick = () => { window.open("/second?gone"); location.href = "/basic?next"; })`),
+    args: { selector: "#tab" },
+    check: (r) => {
+      blockedAt(r, "/second?gone");
+      ok(r.json.page_changes.navigation.to.includes("/basic?next"), r.text);
+    },
+  });
+  tabs("click", "a link that was blocked before the page went on is reported", {
+    browsers: ["firefox"], // Chrome lets it through
+    page: "/popups",
+    setup: (_, page) => page.eval(`void document.body.insertAdjacentHTML("beforeend", '<a id="both" target="_blank" href="/second?gone" onclick="location.href = \\'/basic?next\\'">Both</a>')`),
+    args: { selector: "#both" },
+    check: (r) => blockedAt(r, "/second?gone"),
+  });
+  tabs("handle_dialog", "a window that is blocked once a dialog was answered is in the reply", {
+    page: "/popups",
+    setup: async (t, page) => {
+      await page.eval(`void (document.getElementById("tab").onclick = () => { if (confirm("Open it?") && confirm("Sure?")) window.open("/second?asked"); })`);
+      const clicked = await t.must("click", { selector: "#tab" });
+      equal(clicked.json.page_changes.dialog.message, "Open it?");
+      const first = await t.must("handle_dialog", { action: "accept" });
+      equal(first.json.page_changes?.popup_blocked, undefined);
+      const { json } = await t.call("get_page_info"); // names the second one
+      equal(json.dialog.message, "Sure?");
+    },
+    args: { action: "accept" },
+    check: (r) => blockedAt(r, "/second?asked"),
+  });
+  for (const alias of ["browser_click", "browser_press_key"]) {
+    tabs(alias, "a window that was blocked is reported", {
+      page: "/popups",
+      setup: (_, page) => page.eval(`void (document.getElementById("tab").onkeydown = () => window.open("/second?key"), document.getElementById("tab").focus())`),
+      args: alias === "browser_click" ? { target: "#tab" } : { key: "a" },
+      check: (r) => blockedAt(r, alias === "browser_click" ? "/second?opened" : "/second?key"),
+    });
+  }
+  tabs("iframe_interact", "window.open in a frame that is blocked is reported", {
+    page: "/frames",
+    setup: (_, page) => page.eval(`void (document.getElementById("same").contentDocument.getElementById("inner").onclick = () => document.getElementById("same").contentWindow.open("/second?framed"))`),
+    args: async (t) => {
+      const { json } = await t.must("list_iframes");
+      return { frameId: json.iframes.find((f) => f.url.includes("?same")).frameId, action: "click", selector: "#inner" };
+    },
+    check: (r) => match(r.json.page_changes.popup_blocked.url, /\/second\?framed$/),
+  });
+  tabs("click_at_coordinates", "trusted: the window opens where a click was blocked", {
+    browsers: ["chrome"],
+    page: "/popups",
+    run: async (t, page) => {
+      const blocked = await t.must("click", { selector: "#tab" });
+      match(blocked.json.hint, /click_at_coordinates/);
+      const [x, y] = await page.eval(`(({ x, y, width, height }) => [x + width / 2, y + height / 2])(document.getElementById("tab").getBoundingClientRect())`);
+      return t.call("click_at_coordinates", { x, y, trusted: true });
+    },
+    check: async (r, _, t) => {
+      equal(await t.page(`/popups?${t.key}`).eval("window.opened"), true);
+      equal(/popup_blocked/.test(r.text), false, r.text);
     },
   });
   tabs("pin_tab", "targets a tab by id", {
@@ -867,7 +1039,7 @@ function imageSize({ data }) {
   tabs("finish_session", "closes AutoDOM's tabs and no other", {
     setup: (t) => t.must("open_new_tab", { url: second(t) }),
     check: async (_, __, t) => {
-      equal(await t.page(t.key).exists(), false);
+      await eventually(() => t.page(t.key).exists(), (there) => !there, "AutoDOM's tabs are still open");
       equal(await t.page("about:blank").exists(), true);
     },
   });
@@ -899,21 +1071,71 @@ function imageSize({ data }) {
         await open(t, page);
         return waiting;
       },
-      check: (r) => equal(r.json.window.type, "popup"),
+      check: async (r, _, t) => {
+        equal(r.json.window.type, "popup");
+        // Later calls work in AutoDOM's popup, and stay on its page for another one.
+        equal(await titleNow(t), open === ownPopup ? "Second" : "Popups");
+      },
     });
     popups("list_popups", whose, { setup: async (t, page) => void (await open(t, page)), args: { popupsOnly: true }, check: onePopup });
   }
+  const windowOf = async (t, urlPart) => (await eventually(() => tabNow(t, urlPart), Boolean, `no tab with ${urlPart}`)).windowId;
   popups("switch_to_popup", "later calls act on the popup", {
-    args: async (t) => ({ windowId: await foreignPopup(t) }),
+    args: async (t, page) => (await ownPopup(t, page), { windowId: await windowOf(t, `/second?popup&${t.key}`) }),
     check: async (_, __, t) => {
       const { json, error } = await t.call("get_page_info");
       equal(error, undefined);
       equal(json.title, "Second");
+      equal((await tabNow(t, `/second?popup&${t.key}`)).type, "popup");
+    },
+  });
+  popups("switch_to_popup", "another page's popup is refused, and pin_tab is the way to it", {
+    args: async (t) => ({ windowId: await foreignPopup(t) }),
+    expectsError: true,
+    check: async (r, _, t) => {
+      const [, id] = r.json.error.match(/^Window \d+ was not opened by AutoDOM's page, .*pin_tab \{tabId: (\d+)\}/) ?? assert.fail(r.text);
+      equal(await titleNow(t), "Popups");
+      await t.must("pin_tab", { tabId: Number(id) });
+      equal(await titleNow(t), "Second");
+      equal((await tabNow(t, `/second?popup&${t.key}`)).type, "popup", "adopting it closed its window");
+    },
+  });
+  popups("wait_for_popup", "answers within its time when nothing opens", {
+    run: async (t) => {
+      const started = Date.now();
+      return { ...(await t.call("wait_for_popup", { timeout: 1000 })), ms: Date.now() - started };
+    },
+    expectsError: true,
+    check: (r) => {
+      equal(r.json.error, "No new popup/window opened within 1000ms");
+      ok(r.ms >= 1000 && r.ms < 3000, `${r.ms} ms`);
+    },
+  });
+  popups("finish_session", "closes AutoDOM's popup and leaves another page's", {
+    setup: async (t, page) => {
+      await ownPopup(t, page);
+      await t.extension(`chrome.windows.create({ type: "popup", url: ${JSON.stringify(t.url("/basic?theirs"))}, width: 320, height: 240 }).then(() => 1)`);
+      await theirs(t, `/basic?theirs&${t.key}`);
+    },
+    check: async (_, __, t) => {
+      await eventually(() => t.page(`/second?popup&${t.key}`).exists(), (there) => !there, "the popup is still open");
+      equal(await t.page(`/basic?theirs&${t.key}`).exists(), true);
     },
   });
   popups("close_popup", "closes it", {
     args: async (t) => ({ windowId: await foreignPopup(t) }),
     check: (_, __, t) => eventually(() => t.page(`/second?popup&${t.key}`).exists(), (there) => !there, "the popup is still open"),
+  });
+  popups("close_tab", "closes AutoDOM's popup with its window, and leaves no blank tab", {
+    setup: ownPopup,
+    args: async (t) => {
+      t.before = await t.extension("chrome.tabs.query({}).then((all) => all.length)");
+      return { tabId: await tabId(t, `/second?popup&${t.key}`) };
+    },
+    check: async (_, __, t) => {
+      await eventually(() => t.page(`/second?popup&${t.key}`).exists(), (there) => !there, "the popup is still open");
+      equal(await t.extension("chrome.tabs.query({}).then((all) => all.length)"), t.before - 1);
+    },
   });
   popups("click", "window.open with a size: opens a popup, or says it was blocked", {
     args: { selector: "#open" },

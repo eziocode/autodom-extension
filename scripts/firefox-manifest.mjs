@@ -28,6 +28,7 @@ const IMPORTED_SCRIPTS = [
   "debug-capture.js",
   "har-recorder.js",
   "request-watch.js",
+  "blocked-popups.js",
 ].map((name) => `background/${name}`);
 
 // Firefox-only background files (extension/firefox/), loaded right after the browser adapter.
