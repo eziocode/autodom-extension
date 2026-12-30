@@ -1,0 +1,298 @@
+// What a HAR recording masks with the default settings, and what it leaves as it was.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, resolve } from "node:path";
+import vm from "node:vm";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const bg = (f) => readFileSync(resolve(here, "../extension/background", f), "utf8");
+const FORM = "application/x-www-form-urlencoded";
+const JSON_TYPE = "application/json";
+
+// One recording of one request; `extra` are more CDP events for it.
+async function record({ url = "https://shop.test/api", headers = {}, postData, type, body, base64 = false, options = {}, extra = [], pageUrl = "https://shop.test/", stop = {}, before } = {}) {
+  const listeners = [];
+  const ev = { addListener() {} };
+  const ctx = {
+    chrome: { debugger: { onEvent: { addListener: (fn) => listeners.push(fn) }, onDetach: ev }, tabs: { onRemoved: ev, onUpdated: ev } },
+    URL, URLSearchParams, TextEncoder, TextDecoder, atob, setTimeout, clearTimeout,
+  };
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  for (const f of ["debug-capture.js", "har-recorder.js"]) vm.runInContext(bg(f), ctx);
+  const sendCommand = async (_tab, method) => {
+    if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "MAIN", url: pageUrl } } };
+    if (method === "Network.getResponseBody") return { body, base64Encoded: base64 };
+    return {};
+  };
+  ctx.AutoDOMDebugCapture.init({ ensureDebugger: async () => {}, sendCommand, detach: async () => {} });
+  ctx.AutoDOMHar.init({ capture: ctx.AutoDOMDebugCapture, sendCommand });
+  await ctx.AutoDOMDebugCapture.start(1, "https://shop.test/");
+  await ctx.AutoDOMHar.start(1, options);
+  before?.(ctx.AutoDOMHar);
+  const emit = (method, params) => listeners.forEach((fn) => fn({ tabId: 1 }, method, { requestId: "r", ...params }));
+  emit("Network.requestWillBeSent", { type: "XHR", timestamp: 1000, wallTime: Date.now() / 1000, request: { url, method: postData == null ? "GET" : "POST", headers, postData } });
+  for (const [method, params] of extra) emit(method, params);
+  if (type !== undefined) {
+    emit("Network.responseReceived", { response: { status: 200, mimeType: type, headers: {} } });
+    emit("Network.loadingFinished", { timestamp: 1000.1, encodedDataLength: 10 });
+  }
+  const { har, summary } = JSON.parse(JSON.stringify(await ctx.AutoDOMHar.stop(1, stop)));
+  return { har, summary, entry: har.log.entries[0], text: JSON.stringify(har) };
+}
+const sent = async (contentType, postData, options) => {
+  const r = await record({ headers: contentType == null ? {} : { "Content-Type": contentType }, postData, options });
+  return { ...r, post: r.entry.request.postData };
+};
+const received = async (type, body, options) => {
+  const r = await record({ type, body, options });
+  return { ...r, content: r.entry.response.content };
+};
+const both = async (type, text) => [(await sent(type, text)).post, (await received(type, text)).content];
+
+test("a request body is masked by what it looks like when its type is missing or text/plain", async () => {
+  for (const type of [undefined, "", "text/plain;charset=UTF-8", "application/octet-stream"]) {
+    const json = await sent(type, '{ "user": "ada", "password": "hunter2" }');
+    assert.equal(json.post.text, '{ "user": "ada", "password": "REDACTED" }', type);
+    assert.equal(json.summary.redactions, 1);
+    const form = await sent(type, "user=ada+l&password=hunter2&x=%7E");
+    assert.equal(form.post.text, "user=ada+l&password=REDACTED&x=%7E", type);
+    assert.equal(form.summary.redactions, 1);
+    assert.equal(form.post.params, undefined);
+  }
+});
+
+test("a form sent as text/plain lines is masked to the end of each value", async () => {
+  assert.equal((await sent("text/plain", "user=ada\r\npassword=hun&ter2\r\ntoken=abc\r\nx=1\r\n")).post.text, "user=ada\r\npassword=REDACTED\r\ntoken=REDACTED\r\nx=1\r\n");
+  assert.equal((await sent("text/plain", "user=ada&password=hun\nter2&x=1")).post.text, "user=ada&password=REDACTED&x=1");
+});
+
+test("a request body is masked when its type names the wrong format", async () => {
+  const json = await sent(FORM, '{"user":"ada","password":"hunter2"}');
+  assert.equal(json.post.text, '{"user":"ada","password":"REDACTED"}');
+  const form = await sent(JSON_TYPE, "user=ada&password=hunter2");
+  assert.equal(form.post.text, "user=ada&password=REDACTED");
+  const multipart = await sent(FORM, '--b\r\nContent-Disposition: form-data; name="password"\r\n\r\nhunter2\r\n--b--\r\n');
+  assert.doesNotMatch(multipart.text, /hunter2/);
+});
+
+test("an object or a list under a secret key is masked whole", async () => {
+  const body = '{"token":{"value":"hunter2","n":[1]},"otp":["hunter2",["x"]],"ok":{"a":[1]}}';
+  for (const part of await both(JSON_TYPE, body)) assert.equal(part.text, '{"token":"REDACTED","otp":"REDACTED","ok":{"a":[1]}}');
+  assert.equal((await sent(JSON_TYPE, body)).summary.redactions, 2);
+});
+
+test("a multipart text field is masked, and a file part stays as it was", async () => {
+  const body = [
+    "--b", 'Content-Disposition: form-data; name="user"', "", "ada",
+    "--b", 'Content-Disposition: form-data; name="password"', "", "hunter2\r\nsecond line",
+    "--b", "content-disposition: form-data; name=token", "Content-Type: text/plain", "", "hunter2",
+    "--b", 'Content-Type: text/plain; name=a', "Content-Disposition: form-data; name*=utf-8''pass%77ord", "", "hunter2",
+    "--b", "Content-Type: application/json", "", '{"token":"hunter2"}',
+    "--b", 'Content-Disposition: form-data; name="data"', "", '{"password":"hunter2","a":1}',
+    "--b", 'Content-Disposition: form-data; name="file"; filename="token.txt"', "Content-Type: text/plain", "", "password=file text",
+    "--b--", "",
+  ].join("\r\n");
+  for (const type of ["multipart/form-data; boundary=b", 'multipart/form-data; boundary="b"', "multipart/form-data", "text/plain", undefined]) {
+    const { post, summary } = await sent(type, body);
+    const expected = body.replace("hunter2\r\nsecond line", "REDACTED").replaceAll("hunter2", "REDACTED");
+    assert.equal(post.text, expected, type);
+    assert.equal(summary.redactions, 5);
+  }
+  const cut = body.slice(0, body.indexOf("ter2"));
+  assert.doesNotMatch((await sent("multipart/form-data; boundary=b", cut)).text, /hun/);
+});
+
+test("a multipart body that cannot be read is not saved when it names a secret", async () => {
+  const { post } = await sent("multipart/form-data; boundary=other", 'garbled name="password"\r\n\r\nhunter2');
+  assert.equal(post.text, "");
+  assert.match(post.comment, /not saved/);
+});
+
+test("a response is masked when it is a form, JSON as text, or JSON after a guard prefix", async () => {
+  const form = await received(FORM, "access_token=hunter2&scope=repo&token_type=bearer");
+  assert.equal(form.content.text, "access_token=REDACTED&scope=repo&token_type=bearer");
+  assert.equal(form.summary.redactions, 1);
+  assert.equal((await received("text/plain", "access_token=hunter2&scope=repo")).content.text, "access_token=REDACTED&scope=repo");
+  for (const type of ["text/plain", "text/html"]) assert.equal((await received(type, '{"access_token": "hunter2", "n": 1}')).content.text, '{"access_token": "REDACTED", "n": 1}');
+  for (const guard of [")]}'\n", ")]}',\n", "for(;;);", "while(1);", "\ufeff"]) {
+    assert.equal((await received(JSON_TYPE, `${guard}{"token":"hunter2","n": 1}`)).content.text, `${guard}{"token":"REDACTED","n": 1}`);
+  }
+});
+
+test("a response the browser hands over as base64 is masked as text", async () => {
+  const b64 = (s) => Buffer.from(s).toString("base64");
+  const masked = await record({ type: FORM, body: b64("access_token=hunter2&name=é"), base64: true });
+  assert.deepEqual([masked.entry.response.content.text, masked.entry.response.content.encoding], ["access_token=REDACTED&name=é", undefined]);
+  const plain = await record({ type: FORM, body: b64("scope=repo"), base64: true });
+  assert.deepEqual([plain.entry.response.content.text, plain.entry.response.content.encoding], [b64("scope=repo"), "base64"]);
+});
+
+test("JSON that is cut off keeps no secret", async () => {
+  const whole = '{"user":"ada","password":"hun\\"ter2","tokens":1,"token":["hunter2",{"a":"hunter2"}],"end":true}';
+  for (let n = 1; n < whole.length; n++) {
+    for (const part of await both(n % 2 ? JSON_TYPE : "text/plain", whole.slice(0, n))) assert.doesNotMatch(part.text ?? "", /hun|ter2/, whole.slice(0, n));
+  }
+  assert.equal((await received(JSON_TYPE, '{"a":1,"password":"hunter')).content.text, '{"a":1,"password":"REDACTED"');
+});
+
+test("a long JSON response that is cut off keeps no secret", async () => {
+  const item = '{"name":"x","token":"hunter2"},';
+  const body = `{"items":[${item.repeat(60_000)}`.slice(0, -12);
+  assert.ok(body.length > 1024 * 1024);
+  const { text, content } = await received(JSON_TYPE, body, { maxBodyBytes: 1024 * 1024 });
+  assert.doesNotMatch(text, /hunter|"hun/);
+  assert.match(content.comment, /truncated/);
+});
+
+test("JSON that does not parse is masked, or not saved with a comment", async () => {
+  const masked = ["{password:'hunter2'}", '{"password":"hunter2",}', "{\"a\":undefined,'password':'hunter2'}", "[{'password':'hunter2'}]", '{"pass\\u0077ord":"hunter2",}', '{"a":NaN,"token":hunter2}', '"token":"hunter2"'];
+  const dropped = [
+    '{"a":"it"s","password":"hunter2"}', '{"password":"hun"ter2"}', '{"password":"x","hunter2"}', '{"a":1,"password:"hunter2"}',
+    '{"a":1 /* c */,"password":"hunter2"}', '{"password"x:"hunter2"}', '{"a":1]"token":"hunter2"', '{"a" "pass\\u0077ord":"hunter2"}', '{"token":["a"b","hunter2"]}', "{password:'it's hunter2'}",
+  ];
+  for (const body of [...masked, ...dropped]) {
+    for (const type of [JSON_TYPE, "text/plain"]) {
+      const s = await sent(type, body);
+      const r = await received(type, body);
+      assert.doesNotMatch(s.text + r.text, /hunter2|ter2/, `${type} ${body}`);
+      if (masked.includes(body)) assert.match(r.content.text, /REDACTED/, body);
+      else {
+        assert.match(s.post.comment, /not saved/, body);
+        assert.match(r.content.comment, /not saved/, body);
+        assert.equal(r.summary.bodiesSkipped, 1);
+      }
+    }
+  }
+  assert.doesNotMatch((await received(JSON_TYPE, 'cb({"token":"hunter2"})')).text, /hunter2/);
+});
+
+test("JSON lines, JSON in a JSON string and JSON in a form field are masked", async () => {
+  for (const part of await both("text/plain", '{"token":"hunter2"}\n{"a":1}\n\n{"password":"hunter2"}\n')) assert.equal(part.text, '{"token":"REDACTED"}\n{"a":1}\n\n{"password":"REDACTED"}\n');
+  const inner = JSON.stringify({ password: "hunter2", a: "é\n" });
+  for (const part of await both(JSON_TYPE, JSON.stringify({ data: inner, n: 1 }))) {
+    assert.deepEqual(JSON.parse(JSON.parse(part.text).data), { password: "REDACTED", a: "é\n" });
+  }
+  let deep = inner;
+  for (let i = 0; i < 9; i++) deep = JSON.stringify({ data: deep });
+  assert.doesNotMatch((await sent(JSON_TYPE, deep)).text, /hunter2/);
+  assert.doesNotMatch((await sent(JSON_TYPE, JSON.stringify(inner))).text, /hunter2/);
+
+  const field = await sent(FORM, `id=1&data=${encodeURIComponent(inner)}&x=2`);
+  assert.equal(JSON.parse(field.post.params[1].value).password, "REDACTED");
+  assert.equal(new URLSearchParams(field.post.text).get("x"), "2");
+  assert.doesNotMatch(field.text, /hunter2/);
+  for (const type of [FORM, "text/plain"]) {
+    assert.doesNotMatch((await sent(type, 'id=1&data={"a":"x&y","password":"hunter2"}')).text, /hunter2/);
+    assert.doesNotMatch((await sent(type, 'id=1&data={"password":"x&hunter2"}&z=1')).text, /hunter2/);
+    assert.doesNotMatch((await sent(type, 'id=1&data={"a":"x&y","password":"p&hunter2"}&z=1')).text, /hunter2/);
+  }
+});
+
+test("the page's address in the HAR is the masked one", async () => {
+  const pageUrl = "https://shop.test/in?token=hunter2&x=1";
+  const doc = ["Network.requestWillBeSent", { requestId: "d", type: "Document", frameId: "MAIN", loaderId: "L", timestamp: 1001, wallTime: 1_700_000_000, request: { url: pageUrl, method: "GET", headers: {} } }];
+  const { har, text } = await record({ pageUrl, extra: [doc] });
+  assert.deepEqual(har.log.pages.map((p) => p.title), Array(2).fill("https://shop.test/in?token=REDACTED&x=1"));
+  assert.doesNotMatch(text, /hunter2/);
+});
+
+test("a step's target and the user's actions carry masked addresses", async () => {
+  const at = "https://shop.test/in?token=hunter2&x=1";
+  const { har } = await record({
+    before: (rec) => rec.noteAction(1, { callId: "c", tool: "navigate", target: at }),
+    stop: { actions: [{ action: "navigate", url: at, t: Date.now() + 5 }] },
+  });
+  assert.doesNotMatch(JSON.stringify(har), /hunter2/);
+  assert.equal(har.log._userActions[0].pageUrl, "https://shop.test/in?token=REDACTED&x=1");
+  assert.equal(har.log._autodom.steps[0].target, "https://shop.test/in?token=REDACTED&x=1");
+});
+
+test("a header that holds an address keeps no secret in it", async () => {
+  const at = "https://ada:hunter2@shop.test/cb?code=hunter2&x=a%20b#access_token=hunter2";
+  const wire = { ":path": "/cb?x=1&api_key=hunter2", Referer: at, Link: `<${at}>; rel="next"`, Accept: "text/html;q=0.9, */*;q=0.8" };
+  const { entry, text, summary } = await record({
+    headers: { Referer: at },
+    type: "text/plain",
+    body: "",
+    extra: [["Network.requestWillBeSentExtraInfo", { headers: wire }], ["Network.responseReceivedExtraInfo", { headers: { Location: "/cb?token=hunter2", Refresh: "0; url=/cb?sid=hunter2", ETag: 'W/"a?b"' } }]],
+  });
+  assert.doesNotMatch(text, /hunter2/);
+  const value = (list, name) => list.find((h) => h.name === name).value;
+  assert.equal(value(entry.request.headers, ":path"), "/cb?x=1&api_key=REDACTED");
+  assert.equal(value(entry.request.headers, "Referer"), "https://REDACTED@shop.test/cb?code=REDACTED&x=a%20b#access_token=REDACTED");
+  assert.equal(value(entry.request.headers, "Accept"), wire.Accept);
+  assert.equal(value(entry.response.headers, "Location"), "/cb?token=REDACTED");
+  assert.equal(value(entry.response.headers, "ETag"), 'W/"a?b"');
+  assert.ok(summary.redactions >= 5);
+});
+
+test("a body with nothing secret is stored as before", async () => {
+  const same = [
+    ["text/plain", '{ "a": 1.0, "b": [ ] }'], ["text/plain", "[INFO] password: changed for ada"], ["text/plain", "[12:30:01] token: abc"],
+    ["text/plain", "The password = secret, token: abc"], ["text/plain", '"password": the field is required'], ["text/plain", '{ login(password: "x") { token } }'], ["text/plain", "Dear Ada,\npassword=abc"], ["text/plain", '{"a":"it"s"}'],
+    ["text/html", '<form><input name="password" value="x"></form><a href="?token=abc">password: x</a>'],
+    ["application/javascript", "token=function(){return password};x=1&token"], ["text/css", "a{color:red}"],
+    ["application/xml", "<password>x</password>"], ["application/graphql", '{ login(password: "x") { token } }'],
+    [JSON_TYPE, `)]}'\n{ "a": 1 }`], ["text/plain", '--b\r\nContent-Disposition: form-data; name="a"\r\n\r\n1\r\n--b--'], ["text/plain", "aGVsbG8="], ["text/plain", ""],
+    [JSON_TYPE, "Invalid token: abc"], ["text/plain", "\ud83d\ude00 a=1"],
+  ];
+  for (const [type, body] of same) {
+    const { content, summary } = await received(type, body);
+    assert.equal(content.text, body, `${type} ${body}`);
+    assert.equal(summary.redactions, 0);
+    if (body) assert.equal((await sent(type, body)).post.text, body, `${type} ${body}`);
+  }
+  // Types the recorder always wrote in its own spelling.
+  assert.equal((await sent(JSON_TYPE, '{ "a": 1.0, "b": [ ] }')).post.text, '{"a":1,"b":[]}');
+  assert.equal((await sent(JSON_TYPE, '{"query":"{ login(password: \\"x\\") { token: id } }"}')).post.text, '{"query":"{ login(password: \\"x\\") { token: id } }"}');
+  const form = await sent(FORM, "a=x%20y&b=~&a=2&c");
+  assert.equal(form.post.text, "a=x+y&b=%7E&a=2&c=");
+  assert.deepEqual(form.post.params, [["a", "x y"], ["b", "~"], ["a", "2"], ["c", ""]].map(([name, value]) => ({ name, value })));
+});
+
+test("includeSensitive changes nothing", async () => {
+  const at = "https://shop.test/in?token=hunter2";
+  for (const [type, body] of [["text/plain", "password=hunter2"], [JSON_TYPE, '{ "token": {"a":"hunter2"} }'], ["text/plain", '{"a":"it"s","password":"hunter2"}']]) {
+    const { entry, har } = await record({ headers: { "Content-Type": type, Referer: at }, postData: body, type, body, pageUrl: at, options: { includeSensitive: true } });
+    assert.equal(entry.request.postData.text, body);
+    assert.equal(entry.response.content.text, body);
+    assert.equal(entry.request.headers[1].value, at);
+    assert.equal(har.log.pages[0].title, at);
+  }
+});
+
+test("names the caller adds count in every format", async () => {
+  const redact = { bodyKeys: ["Badge"] };
+  for (const [type, body] of [["text/plain", "badge=hunter2"], ["text/plain", '{"badge":["hunter2"]}'], ["multipart/form-data; boundary=b", '--b\r\nContent-Disposition: form-data; name="badge"\r\n\r\nhunter2\r\n--b--']]) {
+    assert.doesNotMatch((await sent(type, body, { redact })).text, /hunter2/);
+  }
+});
+
+test("a megabyte of anything is masked in bounded time", async () => {
+  const MB = 1024 * 1024;
+  const fill = (unit) => unit.repeat(Math.ceil(MB / unit.length)).slice(0, MB);
+  const nested = () => { let s = '{"password":"x"}'; while (s.length < MB / 2) s = JSON.stringify({ d: s }); return s; };
+  const bodies = {
+    json: [JSON_TYPE, `[${fill('{"name":"ada","token":"hunter2"},')}`],
+    form: [FORM, fill("name=ada&token=hunter2&x=%41&")],
+    "form lines": ["text/plain", fill("name=ada\ntoken=hunter2\n")],
+    "open lists": [JSON_TYPE, fill("[")], "open objects": [JSON_TYPE, fill('{"a":')], "open secrets": [JSON_TYPE, fill('{"token":')],
+    quotes: [JSON_TYPE, `{${fill('"')}`], backslashes: [JSON_TYPE, `{"a":"${fill("\\")}`], "one word": [JSON_TYPE, `{"a" ${fill("a")}`], "broken words": [JSON_TYPE, `{"a" ${fill("a-.")}`],
+    spaces: ["text/plain", fill(" ")], "spaces in JSON": [JSON_TYPE, `{${fill(" ")}`], ampersands: ["text/plain", `a=${fill("&")}`], equals: ["text/plain", `a${fill("=")}`], percents: [FORM, fill("%")],
+    "JSON in JSON": [JSON_TYPE, nested()], "short strings": [JSON_TYPE, `[${fill('"{",')}`], "JSON fields": [FORM, fill("a=%7B%22token%22:1&")],
+    parts: ["text/plain", `--b\r\nContent-Type: x\r\n\r\n${fill("\n--b")}`], "part names": ["text/plain", `--b\r\nContent-Disposition: x${fill(';name="')}`], "long boundary": ["text/plain", `--${"-".repeat(190)}\r\nContent-Type: x\r\n\r\n${fill("\n-----------")}`],
+    dashes: ["text/plain", `--${fill(" ")}`], letters: ["text/plain", fill("a")], newlines: ["text/plain", `a=1${fill("\n")}`],
+  };
+  for (const [name, [type, body]] of Object.entries(bodies)) {
+    const start = performance.now();
+    await record({ type, body, options: { maxBodyBytes: MB } });
+    const asResponse = performance.now() - start;
+    await sent(type.startsWith("text/plain") && name.includes("part") ? "multipart/form-data; boundary=b" : type, body);
+    const all = performance.now() - start;
+    if (process.env.HAR_TIMES) console.log(`${name}: response ${asResponse.toFixed(0)} ms, request ${(all - asResponse).toFixed(0)} ms`);
+    assert.ok(all < 5000, `${name} took ${all.toFixed(0)} ms`);
+  }
+});
