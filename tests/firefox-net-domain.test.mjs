@@ -18,6 +18,17 @@ const settle = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 const bytes = (text) => new TextEncoder().encode(text).buffer;
 const list = (headers = {}) => Object.entries(headers).map(([name, value]) => ({ name, value }));
 
+// Neither may keep the test process alive: an open port, and timers that only tidy up.
+class TaskChannel {
+  port1 = {};
+  port2 = { postMessage: (data) => setImmediate(() => this.port1.onmessage({ data })) };
+}
+const lazyTimeout = (fn, ms, ...args) => {
+  const timer = setTimeout(fn, ms, ...args);
+  if (ms >= 3000) timer.unref();
+  return timer;
+};
+
 // ─── Firefox's side ─────────────────────────────────────────
 
 const EVENTS = ["onBeforeRequest", "onBeforeSendHeaders", "onSendHeaders", "onHeadersReceived", "onBeforeRedirect", "onResponseStarted", "onCompleted", "onErrorOccurred"];
@@ -162,7 +173,7 @@ function fakePage(network) {
     cloneInto: (value) => value,
     addEventListener: (type, fn) => windowListeners.push([type, fn]),
     removeEventListener: (type, fn) => void windowListeners.splice(0, windowListeners.length, ...windowListeners.filter((l) => l[0] !== type || l[1] !== fn)),
-    MessageChannel, URL, performance, ErrorEvent, Element: class {}, console, queueMicrotask,
+    MessageChannel: TaskChannel, URL, performance, ErrorEvent, Element: class {}, console, queueMicrotask,
     Error: Object.assign(Error, { isError: Error.isError ?? ((v) => v instanceof Error) }),
     chrome: { runtime: { sendMessage: (message) => page.sendMessage(structuredClone(message)) } },
   };
@@ -199,7 +210,7 @@ async function firefox({ url = `${SITE}/cart` } = {}) {
   const sw = await ready({
     gecko: true,
     tab: { url },
-    globals: { URLSearchParams },
+    globals: { URLSearchParams, setTimeout: lazyTimeout },
     setup(chrome) {
       chrome.webRequest = net.api;
       chrome.webNavigation = { ...nav, getFrame: async () => null };
@@ -572,7 +583,7 @@ test("a page's text is held only until the page is there, and only for pages wit
   env.commit("doc-2");
   await settle(20);
   assert.deepEqual(held.got, ["a"]);
-  for (const d of [{ type: "main_frame", responseHeaders: { "content-type": "application/pdf" } }, { type: "script", responseHeaders: { "content-type": "text/html" } }, { type: "sub_frame", status: 302, responseHeaders: { "content-type": "text/html" } }]) {
+  for (const d of [{ type: "main_frame", responseHeaders: { "content-type": "application/pdf" } }, { type: "main_frame", responseHeaders: { "content-type": "text/html", "Content-Disposition": "attachment" } }, { type: "script", responseHeaders: { "content-type": "text/html" } }, { type: "sub_frame", status: 302, responseHeaders: { "content-type": "text/html" } }]) {
     assert.deepEqual((await env.request({ url: "/x", chunks: ["b"], ...d })).got, ["b"]);
   }
   // The capture ends while a page is held.

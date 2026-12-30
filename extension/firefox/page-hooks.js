@@ -84,8 +84,8 @@
   function holdText(tab, { requestId, frameId, type, statusCode, responseHeaders }) {
     if (type !== "main_frame" && type !== "sub_frame") return;
     if (statusCode >= 300 && statusCode < 400) return;
-    const mime = responseHeaders?.find((h) => h.name.toLowerCase() === "content-type")?.value;
-    if (mime && !/html|xml/i.test(mime)) return;
+    const header = (name) => responseHeaders?.find((h) => h.name.toLowerCase() === name)?.value;
+    if (!/html|xml/i.test(header("content-type") || "html") || /^attachment/i.test(header("content-disposition") || "")) return;
 
     const held = [];
     let ended = false;
