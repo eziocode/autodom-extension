@@ -740,7 +740,7 @@ Bridge and runtime:
 | `AUTODOM_AUDIT` | on | `0` disables the audit log; `all` also records read-only calls. Typed text, form and cookie values are never written |
 | `AUTODOM_AUDIT_RETENTION_DAYS` | `90` | daily audit files older than this are deleted; `0` keeps them forever |
 | `AUTODOM_DEBUG` | `0` | `1`: verbose stderr logging |
-| `AUTODOM_WIRE_LOG` | `0` | `1`: log every wire frame |
+| `AUTODOM_WIRE_LOG` | `0` | `1`: write every message, typed text included, to `~/.autodom/logs/wire.log` (readable by you only) |
 
 Output and tool listing:
 

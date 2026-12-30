@@ -60,7 +60,7 @@ import { fileURLToPath } from "url";
 import { execFile, spawn, spawnSync } from "child_process";
 import { promises as fs, readFileSync, rmSync, createWriteStream, mkdtempSync, mkdirSync, writeFileSync } from "fs";
 import { createHttpGuard, isLoopbackHost, readJsonBody, sendJson } from "./http-guard.js";
-import { TOKEN_LIFE_MS, createToken, linkFilePath, linkProof, newChallenge, readBridgeSecret, readOwnFile, removeLinkFile, writeLinkFile, writeOwnFile } from "./link-auth.js";
+import { TOKEN_LIFE_MS, createToken, linkFilePath, linkProof, newChallenge, openOwnLog, readBridgeSecret, readOwnFile, removeLinkFile, writeLinkFile, writeOwnFile } from "./link-auth.js";
 import { redactParams, redactToolCall } from "./redact.js";
 import { checkCall as checkDomainLimits, limitTarget, limitsActive, limitsCover, limitsFromText, normalizeLimits } from "./domain-policy.js";
 import { TOOL_TIERS, getToolTier } from "./tool-tiers.js";
@@ -266,9 +266,14 @@ function isNpmGlobalPermissionError(text) {
 // Only enabled when AUTODOM_WIRE_LOG=1 is set, to avoid unnecessary
 // disk I/O and file growth in production use.
 const _wireLogEnabled = process.env.AUTODOM_WIRE_LOG === "1";
-const _wireLog = _wireLogEnabled
-  ? createWriteStream("/tmp/autodom-wire.log", { flags: "a" })
-  : null;
+// Everything that is typed and read goes through here: a file for this user only.
+const _wireLog = (() => {
+  if (!_wireLogEnabled) return null;
+  const dir = join(autodomHome(), "logs");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const fd = openOwnLog(join(dir, "wire.log"));
+  return fd === null ? null : createWriteStream(null, { fd });
+})();
 const _wireTs = () => new Date().toISOString();
 
 if (_wireLog) {

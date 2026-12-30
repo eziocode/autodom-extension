@@ -30,6 +30,9 @@ const PORT = 19895;
 const LOCK = path.join(os.tmpdir(), `autodom-bridge-${PORT}.json`);
 fs.rmSync(LOCK, { force: true });
 const SERVER_CWD = path.resolve(__dirname, "..");
+// The broker owns the port and logs to a file; an older version left it readable by everybody.
+const brokerLog = path.join(os.tmpdir(), `autodom-bridge-only-${PORT}.log`);
+fs.writeFileSync(brokerLog, "", { mode: 0o644 });
 const procs = [];
 const servers = [];
 
@@ -351,8 +354,6 @@ async function main() {
       !codexRun.args.join(" ").includes("mcp_servers.off."),
     JSON.stringify(codexRun),
   );
-  // The broker owns the port and logs to a file.
-  const brokerLog = path.join(os.tmpdir(), `autodom-bridge-only-${PORT}.log`);
   const serverLog = stderr + (fs.existsSync(brokerLog) ? fs.readFileSync(brokerLog, "utf8") : "");
   const copilotRun = runs.find((r) => r.name === "copilot");
   const copilotMcp = runs.find((r) => r.name === "copilot-mcp");
@@ -374,6 +375,7 @@ async function main() {
   }
   check("the question and the page are in the prompt", runs.find((r) => r.name === "copilot-asked")?.text.includes(PAGE_SECRET));
   check("neither is in the server's log", !serverLog.includes("QUESTION-91c2") && !serverLog.includes(PAGE_SECRET) && !serverLog.includes("tides"), serverLog.slice(-1500));
+  if (process.platform !== "win32") check("the server's log is for its user only, also one from before", (fs.statSync(brokerLog).mode & 0o777) === 0o600, (fs.statSync(brokerLog).mode & 0o777).toString(8));
   check("the log says that a chat request came, and its size", new RegExp(`Chat request: ${ASKED.length} characters`).test(serverLog));
   fs.rmSync(binDir, { recursive: true, force: true });
 

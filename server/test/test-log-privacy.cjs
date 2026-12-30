@@ -18,7 +18,7 @@ function filesUnder(dir) {
 }
 
 (async () => {
-  const h = await startBridge({ port: 19868, env: { AUTODOM_AUDIT: "all", AUTODOM_DEBUG: "1" } });
+  const h = await startBridge({ port: 19868, env: { AUTODOM_AUDIT: "all", AUTODOM_DEBUG: "1", AUTODOM_WIRE_LOG: "1" } });
   try {
     // The page repeats what was typed in its error, as real pages do.
     h.reply = (m) =>
@@ -43,7 +43,8 @@ function filesUnder(dir) {
     const names = files.map((f) => path.relative(home, f));
     check("the audit log and the tool error log were written", names.some((n) => n.startsWith("audit")) && names.includes(path.join("logs", "tool-errors.log")), names);
     for (let n = 1; n <= 7; n++) {
-      const where = files.filter((f) => fs.readFileSync(f, "utf8").includes(secret(n))).map((f) => path.relative(home, f));
+      // The wire log is a full record that the user switched on.
+      const where = files.filter((f) => path.basename(f) !== "wire.log" && fs.readFileSync(f, "utf8").includes(secret(n))).map((f) => path.relative(home, f));
       check(`value ${n} is in no file`, where.length === 0, where);
       check(`value ${n} is not in stderr or diagnostics`, !h.err.includes(secret(n)) && !diag.includes(secret(n)));
     }
@@ -54,6 +55,7 @@ function filesUnder(dir) {
     if (process.platform !== "win32") {
       const open = files.filter((f) => /audit|logs|runs/.test(path.relative(home, f)) && fs.statSync(f).mode & 0o077);
       check("log files are private to the user", open.length === 0, open);
+      check("the wire log is one of them, not in the shared temp folder", names.includes(path.join("logs", "wire.log")), names);
     }
   } finally {
     await h.stop();
