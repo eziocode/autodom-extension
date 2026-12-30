@@ -281,7 +281,6 @@ function manifestJson(wrapperPath, caller) {
   ) + "\n";
 }
 
-// Every file and folder an install can write, by the same rules it uses. Only names them.
 // ─── Kept from one registration to the next ──────────────────
 // Setup, each npm install and a repair register anew. What the user added by hand stays until an
 // uninstall: extension IDs, read back from our own manifests, and browser folders that setup does
@@ -322,6 +321,7 @@ function namedBrowserDir(dir, { platform, home }) {
   return resolve(path);
 }
 
+// Every file and folder an install can write, by the same rules it uses. Only names them.
 export function nativeHostTargets({ env = process.env, platform = process.platform, home = homedir(), extraDirs = [] } = {}) {
   const place = { platform, home };
   const helperDir = hostHome(env, place);

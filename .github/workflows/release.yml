@@ -428,7 +428,7 @@ jobs:
   # Mozilla's keys are here and nowhere else. Nothing is installed: scripts/sign-firefox.mjs uses Node only.
   firefox-sign:
     needs: firefox-build
-    if: needs.firefox-build.outputs.signed != 'true'
+    if: inputs.sign_firefox == true && needs.firefox-build.outputs.signed != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -494,15 +494,15 @@ jobs:
           name: firefox-signed
           path: dist
 
-      - name: Check the signed add-on
+      # Built here again, from the tag: also an add-on that a person attached has to be this one.
+      - name: Check the signed add-on against the build
         run: |
-          XPI="dist/autodom-firefox-${V}.xpi"
-          unzip -Z1 "$XPI" | grep -qi '^META-INF/mozilla\.rsa$' || { echo "✘ $XPI carries no Mozilla signature" >&2; exit 1; }
-          unzip -p "$XPI" manifest.json | node -e '
-            const m = JSON.parse(require("fs").readFileSync(0, "utf8"));
-            const id = m.browser_specific_settings?.gecko?.id;
-            if (m.version !== process.env.V || id !== "autodom@eziocode.github.io") {
-              console.error(`✘ signed add-on is ${id} v${m.version}, expected v${process.env.V}`);
+          node scripts/build-extensions.mjs
+          node scripts/check-signed-firefox.mjs --xpi "dist/autodom-firefox-${V}.xpi" --build dist/firefox
+          node -e '
+            const { version } = JSON.parse(require("fs").readFileSync("dist/firefox/manifest.json", "utf8"));
+            if (version !== process.env.V) {
+              console.error(`✘ the tag builds v${version}, not v${process.env.V}`);
               process.exit(1);
             }
           '

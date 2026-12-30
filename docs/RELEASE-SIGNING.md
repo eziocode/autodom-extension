@@ -80,6 +80,10 @@ every existing user. If the key is leaked, the only safe path is:
 Unpacked installs, clones and `~/AutoDOM` take only updates signed with this key. It must never be on
 GitHub, not as a secret either: it is what protects users when the repository or the account is taken over.
 
+It does not cover the Firefox add-on. Firefox updates that one by itself and goes by Mozilla's signature
+(section 5), so whoever holds the Mozilla account's keys can sign a version of it. The server that a Firefox user
+runs is covered as any other.
+
 ### Make it (once)
 
 ```bash
@@ -120,7 +124,8 @@ Easiest path (no extra secret):
 
 1. `Settings → Pages → Source = Deploy from a branch → gh-pages / root`.
 2. The `release` job in `.github/workflows/release.yml` has `contents: write` and uses the built-in
-   `${{ secrets.GITHUB_TOKEN }}`. No other job may write, and no `GH_PAGES_TOKEN` secret is needed.
+   `${{ secrets.GITHUB_TOKEN }}`. Besides it only the `firefox` job may write, in a run that signs the
+   Firefox add-on. No `GH_PAGES_TOKEN` secret is needed.
 
 If the repository owner enforces a stricter token scope, mint a fine-grained
 PAT scoped to **this repo only** with `Contents: Read & Write` and store it
@@ -192,7 +197,8 @@ in Mozilla's catalogue.
    This run only signs. The jobs that release the Chromium files and the npm package are skipped, so
    nothing that Chromium browsers read changes. It builds the add-on from the tag, and stops before
    signing when `vX.Y.Z` is not released or is older than the live Firefox version.
-4. The last job attaches `autodom-firefox-X.Y.Z.xpi` to the GitHub Release and publishes
+4. The last job builds the tag once more and checks that the signed add-on has the same files with the
+   same content, `META-INF/` aside. Then it attaches `autodom-firefox-X.Y.Z.xpi` to the GitHub Release and publishes
    `firefox-updates.json` and `autodom-firefox.xpi` (the link `autodom setup` prints) to `gh-pages`.
 
 Mozilla signs a version number once. A second run finds the add-on on the GitHub Release and uses
