@@ -1229,6 +1229,37 @@ test("the chat agent: a dialog in a failed take_screenshot is named once the mod
   }
 });
 
+test("the chat agent: a call may answer the dialog that an earlier call of the same turn opened, and no other", async () => {
+  const ask = async (message, turn) => {
+    const { sw, page, open } = await firefox();
+    await sw.tool("click", { selector: "#go" });
+    const old = await open(1, { message: "Save draft?" });
+    await sw.tool("get_page_info", {});
+    old.close();
+    await settle();
+    let asked;
+    page.duringClick = async () => {
+      asked = await open(1, { message });
+      await new Promise(() => {});
+    };
+    await chat(sw, turn(sw, open, (d) => (asked = d)));
+    while (!asked) await settle();
+    return { sw, asked };
+  };
+  const { asked } = await ask("Delete everything?", () => [[["click", { selector: "#x" }], ["handle_dialog", { action: "accept" }]], []]);
+  await settle();
+  assert.deepEqual(asked.answer ?? asked.done, { accept: true });
+  // Only named by the refusal of a call, not opened by it.
+  const { sw, asked: other } = await ask("Delete everything?", (sw, open, keep) => {
+    sw.ctx.__open = async () => keep(await open(1, { message: "Delete everything?" }));
+    sw.run("(() => { const h = TOOL_HANDLERS.get('list_tabs'); TOOL_HANDLERS.set('list_tabs', async (...a) => (await __open(), h(...a))); })()");
+    return [[["list_tabs"], ["take_screenshot"], ["handle_dialog", { action: "accept" }]], new Error("offline")];
+  });
+  assert.equal(other.done, false);
+  await sw.tool("handle_dialog", { action: "accept" });
+  await sw.tool("handle_dialog", { action: "accept" });
+});
+
 test("a step of the chat agent's batch may answer what an earlier step opened, also after an earlier dialog", async () => {
   const { sw, ask, reply, page, open } = await namedThenClick();
   const first = await ask();

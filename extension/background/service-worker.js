@@ -11947,7 +11947,7 @@ async function toolHandleDialog(params, ctx) {
   const { action, promptText } = params; // action: accept | dismiss
   const dialog = _pendingDialogs.get(tab.id);
   const asked = _dialogRecords.get(dialog);
-  const dialogId = ctx?.batchDialogs?.has(asked) ? asked.id : AutoDOMBrowser.dialogToAnswer(tab.id);
+  const dialogId = _isOfThisTurn(ctx, asked) ? asked.id : AutoDOMBrowser.dialogToAnswer(tab.id);
   // Only this one: the page's next dialog may be open already.
   const forget = () => {
     if (_pendingDialogs.get(tab.id) === dialog) _pendingDialogs.delete(tab.id);
