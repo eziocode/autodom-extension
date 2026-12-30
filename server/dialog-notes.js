@@ -52,6 +52,21 @@ function shows(text, { type, message }) {
   return new RegExp(String.raw`${before}"type"\s*:\s*${json[0]}\s*,\s*"message"\s*:\s*${json[1]}`).test(text);
 }
 
+// Whether a result has a dialog anywhere but where the tool itself puts one. That comes
+// from the page, which could copy its own dialog there.
+function hasCopy(result) {
+  const inValue = (value) => {
+    if (typeof value === "string") {
+      const inner = parsed(value);
+      return inner === undefined ? /"dialog\\*"\s*:/.test(value) : inValue(inner);
+    }
+    return Boolean(value) && typeof value === "object" && (dialogIn(value) !== null || Object.values(value).some(inValue));
+  };
+  if (!result || typeof result !== "object") return inValue(result);
+  const { dialog, page_changes: changes, ...rest } = result;
+  return inValue(Object.values(rest)) || inValue(Object.values({ ...changes, dialog: undefined }));
+}
+
 const line = ({ dialog }) => `This native dialog opened and was not answered: ${JSON.stringify(dialog)}`;
 const textOf = ({ type, message }) => JSON.stringify([type, message]);
 
@@ -61,6 +76,7 @@ class Notes {
   #answers = 0;
   #script = null; // the notes of the run_code script this call reports on
   #over = false;
+  #copied = false; // a page has said something that looks like a dialog's result
   #inText = null; // as last asked about: { noted, shown }, sets of #dialogs
   #shared; // { live, tell } of all notes
   client = null;
@@ -77,6 +93,7 @@ class Notes {
 
   /** A tool call has its result. takeBack: tells the extension that the agent did not get it. */
   heard(tool, result, takeBack, { dialogState } = {}) {
+    this.#copied ||= hasCopy(result);
     const dialog = dialogIn(result);
     if (!dialog) return;
     // From an older extension two results with the same text may be about one dialog or two.
@@ -160,12 +177,12 @@ class Notes {
   }
 
   // Only a result can have put it there, and the text does not say which dialog it shows.
-  // With two of the same words it is not clear, and one note too
+  // With two of the same words, or a copy by the page, it is not clear, and one note too
   // many does no harm.
   #isShown({ dialog, takeBack }, texts) {
     const both = [this, this.#script].filter(Boolean);
     const keys = new Set(both.flatMap((notes) => [...(notes.#keys.get(textOf(dialog)) || [])]));
-    return takeBack.length > 0 && keys.size === 1 && texts.some((text) => shows(text, dialog));
+    return takeBack.length > 0 && keys.size === 1 && !both.some((notes) => notes.#copied) && texts.some((text) => shows(text, dialog));
   }
 
   #all() {

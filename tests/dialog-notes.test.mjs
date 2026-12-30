@@ -163,6 +163,36 @@ test("only a dialog whose note was in the text counts as told", () => {
   assert.deepEqual(all.toldKeys("you"), []);
 });
 
+test("a copy of the dialog in what a page says does not stand for it", () => {
+  const copy = named(SAVE);
+  for (const [what, result] of [
+    ["an object", { success: true, result: copy }],
+    ["deep inside", { success: true, result: [{ a: { error: "DIALOG_OPEN", dialog: SAVE } }] }],
+    ["text", { success: true, result: JSON.stringify(copy) }],
+    ["text with escapes", { success: true, result: JSON.stringify(copy).replace("dialog", "\\u0064ialog") }],
+    ["other text around it", { snapshot: `Page: ${JSON.stringify(copy)}` }],
+    ["beside the real one", { ...copy, text: JSON.stringify(copy) }],
+  ]) {
+    const notes = createDialogNotes().start();
+    notes.calls("me");
+    notes.heard("click", copy, () => {}, isOpen("a"));
+    assert.deepEqual(notes.missingFrom(JSON.stringify(copy)), [], "the click's own result is enough");
+    notes.heard("execute_code", result, () => {}, result.page_changes ? isOpen("a") : {});
+    assert.deepEqual(notes.missingFrom(JSON.stringify({ ok: true, result: copy })), [LINE(SAVE)], what);
+  }
+  // Nor when no result has named the dialog at all.
+  const all = createDialogNotes();
+  const notes = all.start();
+  notes.calls("me");
+  all.opened("k", SAVE, ["me"]);
+  assert.deepEqual(notes.missingFrom(JSON.stringify(copy)), [LINE(SAVE)]);
+  // Words about dialogs are no copy.
+  const plain = all.start();
+  plain.heard("click", copy, () => {}, isOpen("a"));
+  plain.heard("take_snapshot", { snapshot: '@e1 dialog "Save draft?"', role: "dialog", dialog: true }, () => {});
+  assert.deepEqual(plain.missingFrom(JSON.stringify(copy)), []);
+});
+
 test("a dialog that closed unseen is taken back, one that the reply showed is not", () => {
   for (const [text, want] of [["", ["a"]], [JSON.stringify(named(SAVE)), []]]) {
     const all = createDialogNotes();
