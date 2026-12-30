@@ -26,9 +26,17 @@ fs.rmSync(LOCK, { force: true });
 
 const REAL = path.resolve(__dirname, "..");
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "autodom-selfupdate-"));
-const SERVER_FILES = ["index.js", "self-restart.js", "update-utils.js", "bridge-reaper.js", "broker-spawn.js", "native-host.js", "bridge-client.js", "link-auth.js", "http-guard.js", "redact.js", "domain-policy.js", "tool-tiers.js", "approvals.js", "file-access.js", "automation-store.js", "har-export.js", "viewer-app.js", "upload-bytes.js", "timing-stats.js", "browser-registry.js", "step-trail.js", "tool-args.js", "dialog-notes.js", "client-profile.js", "guide.js", "site-memory.js", "provider-tuning.js", "cli-resolver.js", "cli-detector.js", "app-home.js", "browser-name.js", "native-host-install.js", "package.json", "package-lock.json"];
+const SERVER_FILES = ["index.js", "self-restart.js", "update-utils.js", "bridge-reaper.js", "broker-spawn.js", "native-host.js", "bridge-client.js", "link-auth.js", "http-guard.js", "redact.js", "domain-policy.js", "tool-tiers.js", "approvals.js", "file-access.js", "cli-args.js", "page-text.js", "provider-url.js", "automation-store.js", "har-export.js", "viewer-app.js", "upload-bytes.js", "timing-stats.js", "browser-registry.js", "step-trail.js", "tool-args.js", "dialog-notes.js", "client-profile.js", "guide.js", "site-memory.js", "provider-tuning.js", "cli-resolver.js", "cli-detector.js", "app-home.js", "browser-name.js", "native-host-install.js", "package.json", "package-lock.json"];
 const EXT_ID = "kpjdffgogiajnkajnjneiboaincnaokf";
 const CANON = "https://github.com/eziocode/autodom-extension/releases/download";
+
+// The maintainer's key, and one that somebody else made.
+const keyPair = () => {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519");
+  return { privateKey, key: publicKey.export({ type: "spki", format: "der" }).toString("base64") };
+};
+const OURS = keyPair();
+const THEIRS = keyPair();
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function writeExtension(dir, version) {
@@ -46,6 +54,7 @@ function writeServer(dir, version, { modules } = {}) {
   const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
   pkg.version = version;
   fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify(pkg, null, 2));
+  fs.writeFileSync(path.join(dir, "update-keys.json"), JSON.stringify({ keys: [OURS.key] }));
   if (modules) fs.symlinkSync(path.join(REAL, "node_modules"), path.join(dir, "node_modules"));
 }
 
@@ -62,22 +71,27 @@ cp.execFileSync("zip", ["-qr", "bundle.zip", "autodom-9.5.0-share"], { cwd: BUIL
 const bundle = fs.readFileSync(path.join(BUILD, "bundle.zip"));
 const goodSha = crypto.createHash("sha256").update(bundle).digest("hex");
 
-let published = { version: "9.5.0", sha: goodSha };
+// signed: the key the release is signed with, or null while the maintainer has not signed it.
+let published = { version: "9.5.0", sha: goodSha, signed: OURS.privateKey };
+let signUpdate;
+let downloads = 0;
 const httpServer = http.createServer((req, res) => {
-  if (req.url === "/updates.json") {
-    const v = published.version;
-    res.setHeader("content-type", "application/json");
-    return res.end(JSON.stringify({
-      schemaVersion: 1,
-      extensionId: EXT_ID,
-      version: v,
-      artifacts: {
-        crx: { url: `${CANON}/v${v}/autodom-${v}.crx`, sha256: "a".repeat(64) },
-        zip: { url: `${CANON}/v${v}/autodom-chrome-${v}.zip`, sha256: "b".repeat(64) },
-        share: { url: `${CANON}/v${v}/autodom-${v}-share.zip`, sha256: published.sha },
-      },
-    }));
+  const v = published.version;
+  const manifest = {
+    schemaVersion: 1,
+    extensionId: EXT_ID,
+    version: v,
+    artifacts: {
+      crx: { url: `${CANON}/v${v}/autodom-${v}.crx`, sha256: "a".repeat(64) },
+      zip: { url: `${CANON}/v${v}/autodom-chrome-${v}.zip`, sha256: "b".repeat(64) },
+      share: { url: `${CANON}/v${v}/autodom-${v}-share.zip`, sha256: published.sha },
+    },
+  };
+  if (req.url === "/updates.json") return res.end(JSON.stringify(manifest));
+  if (req.url === "/updates-signed.json" && published.signed) {
+    return res.end(JSON.stringify(signUpdate({ ...manifest, commit: "c".repeat(40) }, published.signed)));
   }
+  if (/-share\.zip$/.test(req.url)) downloads += 1;
   if (/-share\.zip$/.test(req.url)) return res.end(bundle);
   res.statusCode = 404;
   res.end();
@@ -134,6 +148,7 @@ function selfUpdate(scope) {
 }
 
 async function main() {
+  ({ signUpdate } = await import(require("url").pathToFileURL(path.join(REAL, "update-utils.js")).href));
   await new Promise((r) => httpServer.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${httpServer.address().port}`;
   proc = cp.spawn("node", [path.join(ROOT, "server/index.js"), "--port", String(PORT)], {
@@ -167,6 +182,16 @@ async function main() {
   const before = await diag();
   if (before.version !== "9.4.0") return fail(`start version ${before.version}`);
 
+  // 0. a release nobody signed yet, and one that somebody else signed: nothing is downloaded
+  for (const [signed, want] of [[null, /v9\.5\.0 is published, but not signed yet/], [THEIRS.privateKey, /not signed with a key that this install knows/]]) {
+    published.signed = signed;
+    const no = await selfUpdate("all");
+    if (no.ok || !want.test(no.error)) return fail("accepted, or refused for another reason: " + JSON.stringify(no));
+    if (downloads || diskVersion("server/package.json") !== "9.4.0") return fail("an unsigned release was downloaded or installed");
+  }
+  published.signed = OURS.privateKey;
+  console.log("ok 0 — an unsigned release and one with a foreign signature are refused before the download");
+
   // 1. server-only update (managed-install shape)
   let res = await selfUpdate("server");
   if (!res.ok) return fail("server update failed: " + res.error);
@@ -190,7 +215,7 @@ async function main() {
   if (!res.ok || res.alreadyCurrent !== true) return fail("expected alreadyCurrent: " + JSON.stringify(res));
 
   // 4. a bundle with the wrong checksum is refused and changes nothing
-  published = { version: "9.6.0", sha: "0".repeat(64) };
+  published = { version: "9.6.0", sha: "0".repeat(64), signed: OURS.privateKey };
   res = await selfUpdate("server");
   if (res.ok || !/SHA-256 mismatch/.test(res.error || "")) return fail("tampered bundle was not refused: " + JSON.stringify(res));
   if (diskVersion("server/package.json") !== "9.5.0") return fail("server/ changed after a refused update");

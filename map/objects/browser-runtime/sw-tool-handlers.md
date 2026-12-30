@@ -35,9 +35,9 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   (`:7514`).
 - Bridge calls enter at `_onWsConn_TOOL_CALL` (`:4671`) and reach `handleToolCall` (`:7630`);
   full hop list in [tool-call](../../processes/tool-call.md). `handleToolCall` applies a
-  per-domain rate limit (off by default, `rateLimitConfig` `:3621`), then looks up the handler;
-  a missing one returns `Unknown tool` (`:7681`).
-- Chat-agent entry: `executeAgentTool` (`:1703`) — rate limit, takeover, ActionGate, then handler.
+  per-domain rate limit (off by default, `rateLimitConfig` `:3648`), then looks up the handler;
+  a missing one returns `Unknown tool` (`:7716`).
+- Chat-agent entry: `executeAgentTool` (`:1729`) — rate limit, takeover, ActionGate, then handler.
 - Page work: `executeInTab(tabId, func, args, world)` via `chrome.scripting.executeScript`
   (`:8727`); target tab `getActiveTab(ctx)` (`:8403`).
 - Chromium refuses an injection with an `undefined` argument: pass `null` for an optional one that was
@@ -52,7 +52,7 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   (`:8262`). For click, type_text, press_key, select_option and fill_form the page observer is
   armed inside the action's own injection (`_wfAct` `:8318`, page entry `_pageWfObserveAct`
   `extension/background/workflow-engine.js:1370`); other tools arm with a call of their own.
-  `_settleAndCollect` (`extension/background/service-worker.js:8339`) probes and collects in one
+  `_settleAndCollect` (`extension/background/service-worker.js:8374`) probes and collects in one
   injection once the DOM is quiet. The 50 ms quiet window (`OBSERVE_QUIET_MS`) is the floor of
   every observed action: `docs/action-bench.json`, `scripts/action-bench.mjs`.
 - `wait_for_network_idle` waits for the requests a tab has open. `extension/background/request-watch.js`
@@ -97,16 +97,16 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   replaced in the milliseconds after the check cannot be told apart. Firefox holds several dialogs at
   once and binds the answer to an ID instead.
 - `snapshotAfter: true` (sent by the server for an action's `snapshot` parameter) makes
-  `_withSnapshotAfter` (`:7891`) attach the interactive snapshot as `result.__snapshot`.
-- The action cursor is drawn in the background (`_consumeActionPointer` `:8681`); it never
+  `_withSnapshotAfter` (`:7873`) attach the interactive snapshot as `result.__snapshot`.
+- The action cursor is drawn in the background (`_consumeActionPointer` `:8663`); it never
   delays the action's result.
-- `hover` bounds each CDP command (`HOVER_CMD_TIMEOUT_MS` `:10393`), emulates focus on a tab
+- `hover` bounds each CDP command (`HOVER_CMD_TIMEOUT_MS` `:10375`), emulates focus on a tab
   that is not the visible one, and falls back to synthetic events when a move stalls
-  (`toolHover` `:10394`).
+  (`toolHover` `:10376`).
 - The policy check hands the tab it read to the rate limit (`ctx._preTab`, `:13518`), and a
   page loaded in AutoDOM's own tab group gets the page library at once (`tabs.onUpdated`
   listener above `_contextHighlights`). Time spent settling and waiting on the step barrier is
-  counted in `_swCostTotals` (`:4396`) and shown by `autodom_diagnostics`.
+  counted in `_swCostTotals` (`:4378`) and shown by `autodom_diagnostics`.
 
 ## Connected to
 
@@ -134,4 +134,4 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
 
 ## See
 
-- Source: `extension/background/service-worker.js:7083`
+- Source: `extension/background/service-worker.js:7117`

@@ -5,7 +5,7 @@ universe: live
 status: verified
 verified: 2026-12-19 @ 2f1ae7b
 title: "Update manifest"
-description: "gh-pages updates.xml (Chrome) + updates.json (checksummed, for unpacked/server self-update)"
+description: "gh-pages updates.xml (Chrome) + updates.json, and updates-signed.json, which unpacked installs and the server go by"
 entity: ../../../scripts/build-update-manifests.mjs
 ---
 
@@ -17,8 +17,10 @@ The auto-update channel on gh-pages: `updates.xml` (Chromium Omaha format) and `
 ## Why this shape
 
 Packed installs update through Chrome's own `update_url`. Unpacked installs and the server cannot,
-so they read `updates.json`, accept only artifacts at the canonical GitHub release URL with a
-matching sha256, and swap directories atomically. The channel always names only the newest
+so they read `updates-signed.json`, take it only with a signature by a key in their own
+`server/update-keys.json`, accept only artifacts at the canonical GitHub release URL with a
+matching sha256, and swap directories atomically. A checksum alone comes from the same place as the
+download. While `update-keys.json` is empty, `updates.json` is read as before. The channel always names only the newest
 version.
 
 ## Shape
@@ -26,12 +28,16 @@ version.
 - Generator: `scripts/build-update-manifests.mjs:1-25` (writes `dist/update-manifests`;
   replaces `updates.xml` with a single version).
 - Extension `update_url`: `extension/manifest.json:7`; SW polls it
-  (`extension/background/service-worker.js:503`, reads at `:14496`).
+  (`extension/background/service-worker.js:503`, reads at `:14499`).
+- Signature: Ed25519 over the text of `updates.json` plus `commit`; `verifyUpdate`
+  (`server/update-utils.js:41`), `loadUpdate` (`:80`, also names a version that is not signed yet),
+  `readUpdateKeys`. All in `update-utils.js`, since `scripts/update-unpacked.mjs` loads only that file.
+  The maintainer's side: `scripts/release-key.mjs`, `scripts/sign-release.mjs` (`docs/RELEASE-SIGNING.md`).
 - Server helpers: `compareExtensionVersions` (`server/update-utils.js:9`),
-  `validateUpdateMetadata` (canonical URL pinned, `:20-43`), `downloadVerifiedArchive` (`:233`),
-  `atomicReplaceDirectories` (`:177`), `gitUpdateToTag` for git checkouts (`:384`),
+  `validateUpdateMetadata` (canonical URL pinned, `:100-123`), `downloadVerifiedArchive` (`:313`),
+  `atomicReplaceDirectories` (`:257`), `gitUpdateToTag` for git checkouts (`:464`),
   `MAX_UPDATE_BYTES` 50 MB (`:7`).
-- Server self-update entry: `_runSelfUpdateInBackground`, `server/index.js:4916`.
+- Server self-update entry: `_runSelfUpdateInBackground`, `server/index.js:4956`.
 - Share bundle (`autodom-<v>-share.zip`, packed by `scripts/pack-release.sh`): `server/` without
   `node_modules` and `extension/` without `install-marker.json`, so a swap never carries one
   machine's marker. It is what keeps the npm install's owned folder (`~/AutoDOM`) current, both
@@ -53,7 +59,8 @@ version.
 
 - **Hits:** every installed client's update path (outside the repo: gh-pages); canonical URL
   pattern in `validateUpdateMetadata`; `scripts/verify-update-channel.mjs`; tests
-  `tests/update-manifest.test.mjs`, `tests/update-flow.test.mjs`,
+  `tests/update-manifest.test.mjs`, `tests/update-flow.test.mjs`, `tests/update-signature.test.mjs`,
+  `tests/sign-release.test.mjs`,
   `tests/update-unpacked-bundle.test.mjs`, `server/test/test-update-utils.mjs`,
   `server/test/test-server-self-update.cjs`, `server/test/test-owned-folder-update.cjs`.
 - **Does not hit:** bridge election or tool calls.
@@ -64,7 +71,8 @@ version.
 | Surface | Role |
 |---|---|
 | Chrome (packed install) | reads `updates.xml` |
-| unpacked updater, server self-update | read `updates.json` |
+| unpacked updater, server self-update | read `updates-signed.json` |
+| maintainer | signs each release (`scripts/sign-release.mjs`) |
 | release CI | writes |
 
 ## See

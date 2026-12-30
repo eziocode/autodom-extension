@@ -38,11 +38,11 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
   answers `install: { kind, root }` and `launcherVersion` (`installInfo`: `ownedInstall` of its
   own folder, and `install.json`'s `launcherVersion` or null; reads only), see
   [app-folder](app-folder.md).
-- `link-token` `{port, challenge, mine}` → `{proof, expect}` (`linkProofs`, `server/native-host.js:489`): the proofs for a
+- `link-token` `{port, challenge, mine}` → `{proof, expect}` (`linkProofs`, `server/native-host.js:492`): the proofs for a
   link, see [ws-auth](../permissions/ws-auth.md). The origin is the one the browser passes on the command
   line; without one, or without a running server of this user, nothing. Without the helper no browser links.
-- `scan` (`:180`), `flush` (`:346`, uses `decideReap`), `startBridgeOnly` (`:393`),
-  `restart` (`:429`), `ensure` (`:461`); framing 4-byte LE length + JSON (`:527`, `:536`).
+- `scan` (`:183`), `flush` (`:349`, uses `decideReap`), `startBridgeOnly` (`:396`),
+  `restart` (`:432`), `ensure` (`:464`); framing 4-byte LE length + JSON (`:530`, `:539`).
   `startBridgeOnly` starts the broker with the parent of the server folder as its current folder
   (`cwd`, or WMI's `CurrentDirectory` on Windows), never `server/` itself, so the updater can
   rename `server/` on Windows.
@@ -90,10 +90,10 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
   helper (the npm postinstall and `autodom setup` call `installNativeHost` for `<app>/server`); an
   ordinary start never takes it from a checkout that still exists.
 - Extension side: `NATIVE_HOST_NAME`, `sendNativeMessage`:
-  `extension/background/service-worker.js:15126-15158`; required permission `nativeMessaging`
+  `extension/background/service-worker.js:15129-15161`; required permission `nativeMessaging`
   (`extension/manifest.json:24`). Each reply sets the helper state behind the popup's status
   word: `unavailable` → "missing" ("Set up AutoDOM"), anything else → "ok". A refused connect
-  sends `ensure` (`_maybeEnsureBroker`, `:13988`; from the first refusal, at most every 30 s).
+  sends `ensure` (`_maybeEnsureBroker`, `:13920`; from the first refusal, at most every 30 s).
 
 ## Connected to
 
@@ -128,4 +128,4 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 
 ## See
 
-- Source: `server/native-host.js:500`, `server/native-host-install.js`, `server/bridge-client.js`
+- Source: `server/native-host.js:503`, `server/native-host-install.js`, `server/bridge-client.js`

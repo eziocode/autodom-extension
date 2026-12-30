@@ -4,7 +4,16 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
-## Unreleased
+## 9.0.0
+
+A security release. Most setups update without any step. **Check these before you update:**
+
+- **The native helper is required now.** If the side panel says "Set up AutoDOM", run `autodom setup`.
+- **WSL and containers:** a server there can no longer drive a browser outside of it.
+- **Your own scripts:** the token goes in an `Authorization: Bearer <token>` header, no longer in the URL, and
+  the optional HTTP ports refuse every call until `AUTODOM_HTTP_TOKEN` is set.
+- **Windows:** the new link between browser and server has not been tried there yet. If yours does not
+  link after `autodom setup`, please open an issue.
 
 - **The tab no longer shrinks.** After an action the page could stay painted at about a sixth of
   its size in the top left corner. The small picture AutoDOM takes after every action asked Chrome
@@ -48,6 +57,8 @@ All notable changes to AutoDOM are documented in this file.
 - **Only you can approve a held action.** `confirm_action` used to run it as soon as the agent
   asked. Now it waits for you: MCP clients that can prompt ask inline, for the others AutoDOM's
   toolbar icon shows how many actions wait and its side panel has Approve and Reject.
+- **An approval counts for the page it named.** If the tab shows another site by the time the action
+  would run, or it would run in another tab, nothing happens and you are asked again.
 - **Uploads always ask**, and name the file and the site. To allow them on a site for good, type
   `/rules add allow <site> any upload_file` in the side panel's chat; rules can name tools now.
 - **Cookie values are hidden.** `get_cookies {values:true}` and `har_start {includeSensitive:true}`
@@ -83,6 +94,19 @@ All notable changes to AutoDOM are documented in this file.
   everything that is linked. Your browsers and AI tools link again by themselves.
 - **No token in URLs.** A script of yours that connects to `ws://127.0.0.1:9876/?token=...` must send
   `Authorization: Bearer <token>` instead.
+- **Updates are signed.** AutoDOM's updater takes an update only when the maintainer signed it with a key that
+  is not on GitHub. A new release can therefore show up a little before your install takes it.
+- **A chat answered by Copilot, Claude or Codex** gets AutoDOM's browser tools or none, no longer the tool's own
+  shell, files and web access. To open those up again, use "extra arguments" in the provider settings.
+- **Agents are told that what a page says is data,** in the server's instructions and after each result that
+  carries page text.
+- **Tools open websites only.** `navigate` and the like take `http://`, `https://` and `about:blank`. For
+  local files, switch on "Allow access to file URLs" for AutoDOM on `chrome://extensions`.
+- **The AI provider no longer hears of your other tabs,** and is reached over `https://`. Plain `http://` works for
+  this machine, and for Ollama in your own network.
+- **Prompts are not on the command line or in logs any more,** and every log file is readable by you only. The
+  wire log (`AUTODOM_WIRE_LOG=1`) moved to `~/.autodom/logs/wire.log`.
+- **A page cannot add entries to a session recording.**
 
 ## 8.6.2
 

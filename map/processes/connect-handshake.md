@@ -35,23 +35,23 @@ socket traffic: there `AutoDOMBrowser.keepAwake` does it
    a token, or an allowed or Firefox origin that has to prove itself; `wss.on("connection")` (`:3360`).
 3. Extension: the run flag is always on (`shouldRunMcp` / `autoConnectEnabled` start true; startup
    restore calls `_setShouldRunMcp(true)` whatever `autoConnect` holds,
-   `extension/background/service-worker.js:14032`); `SET_AUTO_CONNECT` / `STOP_MCP` answer
-   `{ ok: true }` and change nothing. `startAutoConnect` (`:13938`) and the 30 s watchdog
-   (`_bridgeWatchdogTick`, `:161`) call `connectWebSocket(port)` (`:5304`); both skip a port in
+   `extension/background/service-worker.js:14035`); `SET_AUTO_CONNECT` / `STOP_MCP` answer
+   `{ ok: true }` and change nothing. `startAutoConnect` (`:13941`) and the 30 s watchdog
+   (`_bridgeWatchdogTick`, `:161`) call `connectWebSocket(port)` (`:5339`); both skip a port in
    its `PORT_BUSY_OTHER_BROWSER` back-off. A refused connect (`ws.onerror` on a socket that never
    opened) calls `_maybeEnsureBroker` (`:13988`): helper `ensure` from the first refusal, at most
    every 30 s; it also tells of a server too old for Firefox (`_noteRefusingServer`). On open the socket waits as `_linking` while both
    sides prove themselves (`openLink`, `extension/background/link-proof.js`; the helper's `link-token`; see
-   [ws-auth](../objects/permissions/ws-auth.md)). Then it becomes `ws`, and `_sendFirstKeepalive` (`:5579`) waits for the per-profile `instanceId`
-   storage read and the window count, then sends `KEEPALIVE` (`_keepaliveMsg`, `:5566`:
+   [ws-auth](../objects/permissions/ws-auth.md)). Then it becomes `ws`, and `_sendFirstKeepalive` (`:5561`) waits for the per-profile `instanceId`
+   storage read and the window count, then sends `KEEPALIVE` (`_keepaliveMsg`, `:5548`:
    `instanceId`, `browser: { name, hasWindow }`, `features: ["domains"]`: what the bridge may
    rely on this extension to check, see [server-tiers](../objects/permissions/server-tiers.md)),
    then `BRIDGE_STATUS`, then starts the keepalive
-   timer: every 20 s, 10 s pong timeout (`extension/background/service-worker.js:5538-5540`). Later: `BROWSER_WINDOWS` on a window
+   timer: every 20 s, 10 s pong timeout (`extension/background/service-worker.js:5573-5575`). Later: `BROWSER_WINDOWS` on a window
    count change, `SESSION_RELEASED` from `AutoDOMTabGroup.onRelease`, `BROWSER_USE` on the
    popup's `USE_THIS_BROWSER` (link-status block, `:180`).
-4. Broker: `_handleKeepaliveOrPong` (`server/index.js:4551`) → on the first `KEEPALIVE`,
-   `_linkExtensionSocket` (`:4432`): no refusal; id = `instanceId` or `"legacy"`; marks the socket,
+4. Broker: `_handleKeepaliveOrPong` (`server/index.js:4591`) → on the first `KEEPALIVE`,
+   `_linkExtensionSocket` (`:4472`): no refusal; id = `instanceId` or `"legacy"`; marks the socket,
    stores it in `extensionSockets` (a relink with the same id replaces and terminates the older
    socket), `browsers.link(id, { label: browser?.name, hasWindow })`, sends `SERVER_INFO`
    {serverPath, port, version, install: {kind, root, marker, launcherUpdate}} (`install` from
@@ -62,7 +62,7 @@ socket traffic: there `AutoDOMBrowser.keepAwake` does it
    still the stored socket for its id.
    Re-registration: an older extension omits `instanceId` until its async storage lookup finishes,
    so its early `KEEPALIVE` links as `"legacy"` (this one waits for the id, step 3). A later `KEEPALIVE` on that socket with a real id →
-   `_reregisterLegacySocket` (`:4497`): moves the socket in `extensionSockets`; no other socket on
+   `_reregisterLegacySocket` (`:4537`): moves the socket in `extensionSockets`; no other socket on
    the real id → `browsers.rename("legacy", id)`; else the older socket is terminated and replaced
    as in a relink and the `"legacy"` link is dropped (`unlink`). Its `browser` field updates label
    and window state.
@@ -74,14 +74,14 @@ socket traffic: there `AutoDOMBrowser.keepAwake` does it
    with the stored kind as `bridge`, or no `bridge` when none is stored), with `linked` (= `connected`),
    `serverVersion` (`_serverVersionNow`: kept through a blip, null once the link has been down
    for `LINK_BLIP_GRACE_MS`) and `extensionVersion` (the manifest's)) and
-   `BROWSER_STATE` (`:5142`: stored in memory and `chrome.storage.session.browserState`, then a
+   `BROWSER_STATE` (`:5184`: stored in memory and `chrome.storage.session.browserState`, then a
    `STATUS_UPDATE`). The popup's status word comes from `AutoDOMLinkStatus.linkStatus`
    (`extension/background/link-status.js`), sent as `link` and `browsers` in `GET_STATUS` and
    `STATUS_UPDATE`. A socket close shows nothing (no "Disconnected", no border or chat teardown)
    until `LINK_BLIP_GRACE_MS` (10 s) passes without a new link (`_deferLinkLostNotice`, `:358`).
    Older bridges: `PORT_BUSY_OTHER_BROWSER` (`:4313`) sets a problem and a 5-minute back-off;
    `SESSION_TIMEOUT` (`:4323`) closes the socket and reconnects. Ports 9876–9880 are probed only
-   for diagnostics (`PORT_PROBE_RANGE`, `:4067`).
+   for diagnostics (`PORT_PROBE_RANGE`, `:4049`).
 
 ## If you change this
 
@@ -104,4 +104,4 @@ socket traffic: there `AutoDOMBrowser.keepAwake` does it
 ## See
 
 - Objects: [bridge-roles](../objects/bridge/bridge-roles.md), [ws-auth](../objects/permissions/ws-auth.md), [active-browser](../objects/bridge/active-browser.md)
-- Source: `server/index.js:3007`
+- Source: `server/index.js:3053`

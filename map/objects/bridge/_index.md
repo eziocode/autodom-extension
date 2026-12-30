@@ -9,5 +9,5 @@
 - [Process reaper](reaper.md) - Pure kill/nudge/keep policy over every bridge process; never kills one whose parent is alive (verified)
 - [Self-restart](self-restart.md) - A stale bridge hands its work to a fresh process and stays as a relay, keeping the IDE's PID and pipes (verified)
 - [Tool lanes](tool-lanes.md) - Two schedulers: extension per-tab FIFO lanes, and server per-client round-robin lanes (verified)
-- [Update manifest](update-manifest.md) - gh-pages updates.xml (Chrome) + updates.json (checksummed, for unpacked/server self-update) (verified)
+- [Update manifest](update-manifest.md) - gh-pages updates.xml (Chrome) + updates.json, and updates-signed.json, which unpacked installs and the server go by (verified)
 - [Version](version.md) - One version in extension/manifest.json and server/package(-lock).json, bumped by scripts/bump-version.sh (verified)

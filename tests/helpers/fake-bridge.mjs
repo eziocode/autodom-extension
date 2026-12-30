@@ -66,19 +66,20 @@ export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
   // The fake extension.
   const frames = [];
   const asked = new Map(); // confirmId -> APPROVAL_REQUEST
-  let ws;
-  for (let i = 0; i < 100 && !ws && !opts.join; i++) {
-    try {
-      ws = await linkBrowser(PORT, { origin: EXT_ORIGIN });
-    } catch {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-  }
-  assert.ok(ws || opts.join, "connected to the bridge");
+  // Waits for the server's token, so for the server; a failure ends the test instead of the server living on.
+  const ws = opts.join ? undefined : await linkBrowser(PORT, { origin: EXT_ORIGIN }).catch((err) => {
+    child.kill("SIGKILL");
+    throw err;
+  });
   ws?.on("message", async (data) => {
     const msg = JSON.parse(String(data));
     if (msg.type === "APPROVAL_REQUEST") asked.set(msg.confirmId, msg);
     if (msg.type !== "TOOL_CALL") return;
+    // Which page a call would act on: asked before it is held, and does nothing.
+    if (msg.tool === "__approval_page") {
+      ws.send(JSON.stringify({ type: "TOOL_RESULT", id: msg.id, result: { page: { site: "page.test", tabId: 1 } } }));
+      return;
+    }
     frames.push(msg);
     const result = await onToolCall(msg);
     ws.send(JSON.stringify({ type: "TOOL_RESULT", id: msg.id, result }));

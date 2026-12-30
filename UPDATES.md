@@ -103,8 +103,8 @@ disk:
 
 | Install root | Method | Notes |
 |---|---|---|
-| `~/AutoDOM` (npm install; `AUTODOM_APP_DIR` moves it) | Verified share bundle | Streams the release's share bundle, checks its SHA-256 against `updates.json`, and swaps `server/` and `extension/` together, atomically with rollback. `install.json` is left alone and `extension/install-marker.json` is written back after the swap. |
-| No `.git` (share bundle) | Verified share bundle | Streams the release's share bundle, checks its SHA-256 against `updates.json`, validates both staged halves, and swaps `server/` and `extension/` together, atomically with rollback (only `server/` when the extension is loaded from another folder). A release without a share bundle falls back to the Chrome ZIP, which updates `extension/` only. |
+| `~/AutoDOM` (npm install; `AUTODOM_APP_DIR` moves it) | Verified share bundle | Streams the release's share bundle, checks it against the signed `updates-signed.json`, and swaps `server/` and `extension/` together, atomically with rollback. `install.json` is left alone and `extension/install-marker.json` is written back after the swap. |
+| No `.git` (share bundle) | Verified share bundle | Streams the release's share bundle, checks it against the signed `updates-signed.json`, validates both staged halves, and swaps `server/` and `extension/` together, atomically with rollback (only `server/` when the extension is loaded from another folder). A release without a share bundle falls back to the Chrome ZIP, which updates `extension/` only. |
 | Clean clone of `eziocode/autodom-extension` | `git fetch --tags` + `checkout v<X.Y.Z>` | Moves `extension/` and `server/` together and leaves the checkout coherent. Ends on a detached release tag. |
 | Clone with uncommitted changes | Refused | Commit or stash first. AutoDOM never discards local work. |
 | Clone with a different `origin` (fork) | Refused | Update it yourself with `git pull`. |
@@ -221,6 +221,8 @@ maintainer pushes git tag vX.Y.Z
    • node scripts/build-update-manifests.mjs
             │
             ├──► gh-pages branch (updates.xml + updates.json)
+            │       ▲
+            │       └── updates-signed.json, by the maintainer (scripts/sign-release.mjs)
             │       │
             │       └─► https://eziocode.github.io/autodom-extension/updates.xml
             │              ▲
@@ -236,16 +238,20 @@ maintainer pushes git tag vX.Y.Z
 Stable URL (never changes across releases):
 
 - Chromium update manifest: <https://eziocode.github.io/autodom-extension/updates.xml>
-- Verified share-update metadata: <https://eziocode.github.io/autodom-extension/updates.json>
+- What a release consists of: <https://eziocode.github.io/autodom-extension/updates.json>
+- The same, signed: <https://eziocode.github.io/autodom-extension/updates-signed.json>
 
-`updates.json` pins SHA-256 digests for both release artifacts. The bridge
+`updates-signed.json` is what an unpacked install goes by. The maintainer signs it on their own computer
+after comparing the release with the source, and the install checks the signature with the keys in its
+`server/update-keys.json`. Until a release is signed it is no update: the updater says that it is published,
+but not signed yet. It pins SHA-256 digests for both release artifacts. The bridge
 streams the ZIP into a bounded temporary file, verifies its digest, validates
 the staged manifest, and swaps directories atomically with rollback.
 
 Managed installs take the CRX branch for the extension; unpacked installs take
-the bridge branch, which reads the same `updates.json` and then either replaces
+the bridge branch, which reads `updates-signed.json` and then either replaces
 `extension/` and `server/` from the verified share bundle or checks the clone
-out at the release tag.
+out at the signed commit.
 
 ### The server updates itself too
 
@@ -254,11 +260,11 @@ own update never touched it. Nothing needs `setup.sh` after an update any more:
 
 1. **Server catches up to the extension.** When the extension connects to a bridge
    that is older than itself, the bridge downloads the share bundle named in
-   `updates.json`, verifies its SHA-256, installs dependencies into the staged
+   `updates-signed.json`, verifies signature and SHA-256, installs dependencies into the staged
    copy (reusing `node_modules` when `package-lock.json` is unchanged), and swaps
    `server/` atomically. If any step fails the running server is left untouched.
    Managed installs do this without asking; unpacked installs follow the
-   *Auto-apply updates* switch. A clone is moved to the release tag with Git.
+   *Auto-apply updates* switch. A clone is moved to the signed commit with Git.
 2. **Running bridges restart onto the new files.** A bridge that sees a newer
    `server/` on disk waits until it is idle, then starts a fresh process and stays
    behind as a relay for the IDE's pipes, so the IDE keeps the same connection.

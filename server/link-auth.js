@@ -7,7 +7,7 @@
 // helper and an IDE's server can have different temp folders. It ignores AUTODOM_HOME, which
 // the browser does not know either.
 import { createHmac, randomBytes, timingSafeEqual } from "crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, promises as fs, readdirSync, readFileSync, rmSync } from "fs";
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, promises as fs, readdirSync, readFileSync, rmSync } from "fs";
 import { homedir, tmpdir } from "os";
 import { dirname, join } from "path";
 
@@ -92,6 +92,26 @@ export function readOwnJson(path) {
   try {
     return JSON.parse(readOwnFile(path));
   } catch {
+    return null;
+  }
+}
+
+/**
+ * A log to append to, for this user only, or null when that cannot be had: the path is a link, or
+ * somebody else's file. An older one that others can read is narrowed.
+ */
+export function openOwnLog(path) {
+  let fd;
+  try {
+    const { O_APPEND, O_CREAT, O_WRONLY, O_NOFOLLOW = 0 } = constants;
+    fd = openSync(path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0o600);
+    const st = fstatSync(fd);
+    const uid = process.getuid?.();
+    if (!st.isFile() || (uid !== undefined && st.uid !== uid)) throw new Error("not ours");
+    if (uid !== undefined && st.mode & 0o077) fchmodSync(fd, 0o600);
+    return fd;
+  } catch {
+    if (fd !== undefined) closeSync(fd);
     return null;
   }
 }

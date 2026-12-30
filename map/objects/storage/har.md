@@ -29,7 +29,7 @@ unless `includeSensitive: true` (`extension/background/har-recorder.js:1-22`).
 - Disk: `writeHarFiles` (one file or one per segment, optional curl script,
   `server/har-export.js:97`), `toCurl` (`:47`), `writeArtifact` (`:82`, also perf traces and PDFs).
   Where they may write: `server/file-access.js` (allowed folders, `0600`, no overwrite unasked).
-- Tools `har_start`, `har_status`, `har_entries`, `har_stop`: `server/index.js:11402-11482`.
+- Tools `har_start`, `har_status`, `har_entries`, `har_stop`: `server/index.js:11430-11510`.
 
 ## Connected to
 

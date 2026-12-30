@@ -11,6 +11,8 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import vm from "node:vm";
 
+const HERE = { site: "crm.test", tabId: 1 }; // the page a held call was approved for
+
 const here = dirname(fileURLToPath(import.meta.url));
 const bgDir = resolve(here, "../extension/background");
 const swSrc = readFileSync(resolve(bgDir, "service-worker.js"), "utf8");
@@ -1283,7 +1285,7 @@ test("upload_file hands CDP the element's objectId and checks the input", async 
       "Runtime.callFunctionOn": () => ({ result: { value: kind } }),
     },
   });
-  const ok = await sw.tool("upload_file", { ref: "@e4", files: ["/tmp/a.pdf", "/tmp/b.pdf"] }, { confirmed: true });
+  const ok = await sw.tool("upload_file", { ref: "@e4", files: ["/tmp/a.pdf", "/tmp/b.pdf"] }, { confirmed: true, approvedFor: HERE });
   assert.equal(ok.result.success, true, JSON.stringify(ok.result));
   const set = sw.cdp.find((c) => c.method === "DOM.setFileInputFiles").params;
   assert.deepEqual(JSON.parse(JSON.stringify(set)), { files: ["/tmp/a.pdf", "/tmp/b.pdf"], objectId: "obj-7" });
@@ -1291,15 +1293,15 @@ test("upload_file hands CDP the element's objectId and checks the input", async 
   assert.ok(!sw.cdp.some((c) => c.method === "DOM.requestNode"), "no node-id round trip");
 
   kind = "single";
-  const many = await sw.tool("upload_file", { selector: "#cv", files: ["/a", "/b"] }, { confirmed: true });
+  const many = await sw.tool("upload_file", { selector: "#cv", files: ["/a", "/b"] }, { confirmed: true, approvedFor: HERE });
   assert.match(many.result.error, /takes one file/);
   kind = "no";
-  const notFile = await sw.tool("upload_file", { selector: "#name", filePath: "/a" }, { confirmed: true });
+  const notFile = await sw.tool("upload_file", { selector: "#name", filePath: "/a" }, { confirmed: true, approvedFor: HERE });
   assert.match(notFile.result.error, /is not an <input type="file">/);
-  const missing = await sw.tool("upload_file", { selector: "#missing", filePath: "/a" }, { confirmed: true });
+  const missing = await sw.tool("upload_file", { selector: "#missing", filePath: "/a" }, { confirmed: true, approvedFor: HERE });
   assert.match(missing.result.error, /File input not found/);
   kind = "single";
-  const quoted = await sw.tool("upload_file", { selector: "input[name='cv']", filePath: "/a" }, { confirmed: true });
+  const quoted = await sw.tool("upload_file", { selector: "input[name='cv']", filePath: "/a" }, { confirmed: true, approvedFor: HERE });
   assert.ok(quoted.result.success, "selectors with quotes are passed as data, not spliced");
 });
 

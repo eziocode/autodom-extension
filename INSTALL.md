@@ -546,7 +546,7 @@ If AutoDOM causes noticeable CPU usage even without zombie processes, tune these
 | `AUTODOM_BOOTSTRAP_WAIT` | `12000` | How long a tool call waits for the primary/proxy election to settle (ms). |
 | `AUTODOM_INACTIVITY_TIMEOUT` | `600000` | Session idle timeout (ms). `300000` = 5 min, `0` = never. |
 | `AUTODOM_TOOL_TIMEOUT` | `30000` | Max time per tool call (ms). |
-| `AUTODOM_WIRE_LOG` | `0` | Set to `1` only for debugging — writes every message to disk. |
+| `AUTODOM_WIRE_LOG` | `0` | Set to `1` only for debugging: writes every message, typed text included, to `~/.autodom/logs/wire.log`. |
 | `AUTODOM_DEBUG` | `0` | Set to `1` for verbose stderr diagnostics. |
 
 Also check browser tabs — the extension's content scripts (chat panel, session border) are injected into **every open tab**. Close tabs you're not actively automating.

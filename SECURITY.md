@@ -188,6 +188,8 @@ where a redirect or a click has led.
 | `~/.autodom/audit/YYYY-MM-DD.jsonl` | Tool, site, target, decision. Kept 90 days (`AUTODOM_AUDIT_RETENTION_DAYS`) |
 | `~/.autodom/logs/tool-errors.log` | Failed calls. Rotated at 1 MiB, one old file kept |
 | `~/.autodom/runs/` | The newest 50 `run_code` runs, including the script as written |
+| `<temp>/autodom-bridge-only-<port>.log` | What the background server prints. A chat request appears with its size, never its text |
+| `~/.autodom/logs/wire.log` | Only with `AUTODOM_WIRE_LOG=1`: every message as it is, typed text included |
 
 Typed text, form values, cookie and storage values, request bodies and headers,
 workflow variables, dialog answers and secret URL parameters are replaced by
@@ -222,17 +224,22 @@ with the feature that needs it.
 | Permission        | Why it's needed |
 |-------------------|-----------------|
 | `activeTab`       | Tool calls always operate against the current tab. |
+| `alarms`          | Scheduled workflows, update checks and the reconnect to the server. |
 | `scripting`       | `chrome.scripting.executeScript` is used by tools (`evaluate_script`, `query_elements`, …) and to show the "Automation running" label during a chat run. |
 | `tabs`            | Tab management tools (`list_tabs`, `switch_tab`, `close_tab`, etc.). |
+| `tabGroups`       | Keeps the tabs AutoDOM opens in a group of their own. |
 | `storage`         | Persisting non-secret user preferences (port, provider choice). |
 | `debugger`        | `handle_dialog` and other tools that need CDP-only commands. |
 | `cookies`         | `get_cookies` / `set_cookie` tools. |
 | `clipboardWrite`  | Copy-to-clipboard from the chat panel. |
 | `webNavigation`   | `chrome.webNavigation.getAllFrames` for cross-frame tools. |
+| `webRequest`      | Sees when the requests that an action started are done, so a tool can wait for them. It changes none. |
+| `notifications`   | Says that an action waits for your approval. |
 | `sidePanel`       | Opens the bundled side-panel UI. |
 | `downloads`       | Saves user-requested artifacts such as generated exports. |
 | `offscreen`       | Keeps MV3 service-worker state alive during active sessions. |
 | `nativeMessaging` | Required. Starts and repairs the local bridge through the `com.autodom.bridge` helper. |
+| `tabCapture` (optional) | Records a tab as video. Chrome asks you when it is first used. |
 | `host_permissions: ["<all_urls>"]` | Tools must operate on any page the user opens. |
 
 ## Tools that execute arbitrary JavaScript
@@ -261,14 +268,40 @@ When the chat agent presents a plan, it goes on only if you approve it. If the
 panel cannot be reached, the plan cannot be shown, or nobody answers within two
 minutes, the run stops. Scheduled prompts are not offered plans.
 
-## Prompt-injection and context scrubbing
+## What a page says is data
 
-Direct-provider chat can include page-derived title, URL, outline, visible
-text, and post-navigation tab context. These values are wrapped in
-nonce-delimited `UNTRUSTED_PAGE_DATA` blocks and the system prompt
-explicitly says they are observations, not instructions. Account-like
-identifiers (`IC...`, `CB...`) and internal marker tags are scrubbed before
-AI-facing prompts or user-facing chat output.
+A web page can write orders to the agent that reads it. No wording makes a model immune to that, so
+the limits above and your approvals are the boundary. On top of them:
+
+- **MCP clients** are told in the server's instructions that text, titles, HTML, console and network output
+  of a page are data. A result that carries page text says so again, in one more field or a last line.
+- **The chat** wraps page text in `UNTRUSTED_PAGE_DATA` blocks with a random mark, and its system prompt
+  says that they are observations.
+- **An AI command-line tool that answers the chat** gets AutoDOM's browser tools or none. Copilot, Claude
+  and Codex run without their own shell, file and web tools (Codex can still look at image files); Gemini
+  asks before it changes or runs anything, and nobody answers there, but it can read files. What you put
+  into "extra arguments" yourself wins.
+- **Notes about a site** from earlier sessions are shown as hints, not as orders.
+
+## Which addresses tools open
+
+`navigate`, new tabs, raw fetches, recordings and workflow steps take `http://` and `https://`
+addresses and `about:blank`. Scripts, pages made up in the address and pages of the browser are refused.
+A local file opens only when you switched on "Allow access to file URLs" for AutoDOM on
+`chrome://extensions`, and never a hidden file or one that looks like a key or a login.
+
+## What an AI provider receives
+
+The chat sends your question, the conversation and the page it works on to the provider that you set
+up. After a navigation it sends title and address of the current tab, without query string, and nothing
+about your other tabs unless the model asks for the list.
+
+Your key and that text travel over `https://`. Plain `http://` is accepted for this machine, and for
+Ollama, which takes no key, also for a private network. Account-like identifiers (`IC...`, `CB...`) are
+taken out before a prompt is sent.
+
+A command-line tool gets the question on stdin. It is not on the command line, which every user of the
+machine can read.
 
 ## Site memory
 
@@ -352,9 +385,25 @@ The folder is in your home directory, and the postinstall step never creates it 
   `setup.sh` register it for the server folder they run from, even if another checkout had it.
   An ordinary start (`autodom` run by your IDE) never takes it from a checkout that still
   exists; it repairs the registration only when the registered `native-host.js` is gone.
-- **What the updater touches.** It keeps `~/AutoDOM` current from the checksum-verified share
-  bundle described in [UPDATES.md](UPDATES.md). An extension loaded from any other folder is
-  never replaced by it.
+- **What the updater touches.** It keeps `~/AutoDOM` current from the share bundle described in
+  [UPDATES.md](UPDATES.md). An extension loaded from any other folder is never replaced by it.
+
+## Updates
+
+AutoDOM's own updater, which keeps `~/AutoDOM`, unpacked copies and clones current, takes an update only
+when the maintainer signed it. The key is not on GitHub: it lies,
+encrypted, on the maintainer's computer. The signature covers the version, the checksums of the archives
+and the exact commit, and is checked against the public keys in the install's own `server/update-keys.json`
+before anything is downloaded. Before signing, the maintainer's tool compares the published archives file
+by file with the source.
+
+So neither a changed download nor somebody who controls the repository can send code to an install through
+this updater. Two other ways do not use this key:
+
+- **npm** delivers the first install and `npm update -g`. The release workflow publishes that package, with
+  npm's trusted publishing instead of a stored token.
+- **A managed Chrome install** is updated by Chrome, which checks the CRX signature. That key is in GitHub's
+  secrets, in a job that installs nothing and runs only the repository's own packer.
 
 ## Reporting a vulnerability
 

@@ -260,6 +260,7 @@ test("no other code is run in the page", async () => {
 // ─── Under the real worker ───────────────────────────────────
 
 // The bridge's side of an upload: answer(request) is its reply, or null for none yet.
+const SHOWN = { site: "crm.test", tabId: 1 }; // the page of the question
 async function firefox({ page = fakePage(), active = true, globals, local, ...apis } = {}) {
   let seen;
   const sw = await ready({
@@ -285,10 +286,10 @@ async function firefox({ page = fakePage(), active = true, globals, local, ...ap
     const reply = bridge.answer(message);
     if (reply) setTimeout(deliver, 0, { id: message.id, ...reply });
   };
-  // Each upload asks the user first: approved, unless the test says otherwise.
+  // Each upload asks the user first: approved for this page, unless the test says otherwise.
   const upload = async (params, fileData, { confirmed = true } = {}) => {
     if (fileData) bridge.answer = () => ({ fileData });
-    return (await sw.tool("upload_file", params, { confirmed })).result;
+    return (await sw.tool("upload_file", params, { confirmed, approvedFor: SHOWN })).result;
   };
   return { sw, page, upload, asked, bridge, deliver, ...seen };
 }
@@ -365,7 +366,7 @@ test("a later call waits on the tab until the upload has its contents, as in Chr
     const one = page.input("one");
     bridge.answer = () => null;
     const done = [];
-    const upload = sw.tool("upload_file", { selector: "#one", filePath: "/x/a.txt" }, { confirmed: true }).then((r) => done.push("upload") && r.result);
+    const upload = sw.tool("upload_file", { selector: "#one", filePath: "/x/a.txt" }, { confirmed: true, approvedFor: SHOWN }).then((r) => done.push("upload") && r.result);
     const click = sw.tool("click", { selector: "#go", observe: false }).then(() => done.push("click"));
     for (let i = 0; i < 100 && !asked.length; i++) await new Promise((r) => setTimeout(r, 5));
     await new Promise((r) => setTimeout(r, 60));

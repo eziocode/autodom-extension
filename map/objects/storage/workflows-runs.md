@@ -43,12 +43,12 @@ with no bridge; the disk mirror exists so routines can be reviewed and checked i
   the page took away during the question is looked for again, and asked about again (`askToAct`);
   from then on a hidden one is not used, and the step ends in `notFound`.
 - Disk mirror (one-way, extension → server): SW sends `WORKFLOW_MIRROR`
-  (`extension/background/service-worker.js:7316`) → `_handleWorkflowMirror`
-  (`server/index.js:5371`, extension socket only) → `saveWorkflowFile` writes
+  (`extension/background/service-worker.js:7350`) → `_handleWorkflowMirror`
+  (`server/index.js:5413`, extension socket only) → `saveWorkflowFile` writes
   `~/.autodom/workflows/<id>.json` without `lastRun` (`server/automation-store.js:34-44`).
-  MCP saves mirror via `_mirrorWorkflow` (`server/index.js:12238`).
+  MCP saves mirror via `_mirrorWorkflow` (`server/index.js:12266`).
 - Back from disk only on explicit import: `workflow_save {path}` → `readRoutineFile`
-  (`server/index.js:12291`, `server/automation-store.js:233`), only from the folders in
+  (`server/index.js:12319`, `server/automation-store.js:233`), only from the folders in
   `server/file-access.js`.
 
 ## Connected to
