@@ -230,7 +230,7 @@ test("a tab another session is pinned to keeps its debugger when the one that si
 // Chrome's own words. The attachment of a stopped worker is still ours.
 const INHERITED = "Another debugger is already attached to the tab with id: 1.";
 test("after a worker restart, emulate reset still brings the real size back", async () => {
-  const sw = await ready({ attachError: INHERITED, session: { "autodom.tabSize": [[1, { clientId: "codex", metrics: S800 }]] } });
+  const sw = await ready({ attachError: INHERITED, inherited: true, session: { "autodom.tabSize": [[1, { clientId: "codex", metrics: S800 }]] } });
   const { result } = await sw.tool("emulate", { reset: true });
   assert.equal(result.success, true, JSON.stringify(result));
   assert.deepEqual(metrics(sw), ["clear"]);
@@ -238,9 +238,6 @@ test("after a worker restart, emulate reset still brings the real size back", as
 
 test("a debugger that belongs to someone else is still an error", async () => {
   const sw = await ready({ attachError: INHERITED });
-  sw.chrome.debugger.sendCommand = async () => {
-    throw new Error("Debugger is not attached to the tab with id: 1.");
-  };
   const { result } = await sw.tool("set_viewport", { width: 800, height: 600 });
   assert.match(result.error, /already attached/);
 });

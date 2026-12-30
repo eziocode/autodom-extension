@@ -149,6 +149,9 @@ export function loadSw(page = {}) {
       detached.push(Date.now());
     },
     sendCommand: async (_target, method, params) => {
+      // Another extension's debugger refuses our commands too. With `inherited`
+      // the attachment is our own, from before the worker restarted.
+      if (page.attachError && !page.inherited) throw new Error("Debugger is not attached to the tab with id: 1.");
       cdp.push({ method, params });
       order.push(`cdp:${method}${params?.type ? ":" + params.type : ""}`);
       if (page.cdp?.[method]) return page.cdp[method](params, chrome, cdp);
