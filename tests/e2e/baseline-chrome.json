@@ -1240,6 +1240,46 @@
   "detail": ""
  },
  {
+  "tool": "get_console_logs",
+  "case": "a dialog from before AutoDOM watched the tab: a clear error, soon",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 17181,
+  "detail": ""
+ },
+ {
+  "tool": "get_console_logs",
+  "case": "a page that runs a script for long is waited for",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 8696,
+  "detail": ""
+ },
+ {
+  "tool": "har_start",
+  "case": "a dialog from before AutoDOM watched the tab: a clear error, soon",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 16807,
+  "detail": ""
+ },
+ {
+  "tool": "har_start",
+  "case": "a page that runs a script for long is waited for",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 8659,
+  "detail": ""
+ },
+ {
+  "tool": "har_start",
+  "case": "a dialog that opened after the console was captured: a clear error within seconds",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 7671,
+  "detail": ""
+ },
+ {
   "tool": "handle_dialog",
   "case": "says so when no dialog is open",
   "group": "dialogs",

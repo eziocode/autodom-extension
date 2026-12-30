@@ -8006,6 +8006,30 @@ const _isPageBlocked = (tabId, extra) =>
     _sleep(PAGE_BLOCKED_PROBE_MS).then(() => true),
   ]);
 
+// `promise` (a command to the page's session), or _BLOCKED when a dialog that nobody watched
+// for blocks the page. A page that runs a script for long answers Performance.getMetrics all
+// the same, because Chromium interrupts the script for it, and is waited for. One that shows a
+// dialog does not. The silence is long enough for a big layout, which no command interrupts.
+// A session that has just been opened (`fresh`) gets no answer from a busy page either; it has
+// the 15 s after which Chromium itself says that a page does not respond.
+let PAGE_SILENT_MS = 4000;
+let PAGE_SILENT_FRESH_MS = 14000;
+async function _orSilent(tabId, promise, { fresh = false } = {}) {
+  if (_whyNot("Performance.getMetrics")) return promise;
+  let open = true;
+  const done = promise.finally(() => (open = false));
+  const after = (ms) => _sleep(ms).then(() => _BLOCKED);
+  while (open) {
+    if ((await Promise.race([done, after(1000)])) !== _BLOCKED) break;
+    const probe = AutoDOMBrowser.cdp.sendCommand({ tabId }, "Performance.getMetrics").catch(() => {});
+    if ((await Promise.race([done, probe, after(fresh ? PAGE_SILENT_FRESH_MS : PAGE_SILENT_MS)])) === _BLOCKED) {
+      done.catch(() => {}); // it may still fail, once the dialog is answered
+      return _BLOCKED;
+    }
+  }
+  return done;
+}
+
 // `promise`, or _BLOCKED a second before the call itself times out; with less than
 // two seconds left, halfway.
 function _beforeDeadline(ctx, promise) {
@@ -11158,13 +11182,24 @@ function _debugCapture() {
   return cap;
 }
 
-// Starts capture on the tab. Returns { cap, started } or { fallback: reason }.
+const _captureBlocked = () => ({
+  error: "PAGE_BLOCKED",
+  hint: "The page does not respond, so nothing can be captured on it. Most likely it shows a dialog from before AutoDOM watched this tab; only the user can answer that one.",
+});
+
+// Starts capture on the tab. Returns { cap, started }, { fallback: reason }, or { blocked: the
+// tool's reply }.
 async function _startDebugCapture(tab) {
   const cap = _debugCapture();
   if (!cap) return { fallback: "CDP capture is not available in this browser" };
   try {
-    const { started } = await cap.start(tab.id, tab.url);
-    return { cap, started };
+    const fresh = !_debuggerAttached.has(tab.id);
+    const begun = await _orSilent(tab.id, cap.start(tab.id, tab.url), { fresh });
+    if (begun === _BLOCKED) {
+      await cap.stop(tab.id);
+      return { blocked: _captureBlocked() };
+    }
+    return { cap, started: begun.started };
   } catch (err) {
     return { fallback: err?.message || String(err) };
   }
@@ -11183,6 +11218,7 @@ const _CAPTURE_STARTED_NOTE =
 async function toolGetNetworkRequests(params, ctx) {
   const tab = await getActiveTab(ctx);
   const capture = await _startDebugCapture(tab);
+  if (capture.blocked) return capture.blocked;
   if (capture.fallback) {
     const result = await _getNetworkRequestsInPage(tab, params);
     return { ...result, source: "performance-api", note: `CDP capture unavailable (${capture.fallback}); showing Performance API entries (no method, status or failures).` };
@@ -11212,6 +11248,7 @@ async function toolGetNetworkRequests(params, ctx) {
 async function toolGetConsoleLogs(params, ctx) {
   const tab = await getActiveTab(ctx);
   const capture = await _startDebugCapture(tab);
+  if (capture.blocked) return capture.blocked;
   if (capture.fallback) {
     const result = await _getConsoleLogsInPage(tab);
     return { ...result, source: "in-page", note: result.note || `CDP capture unavailable (${capture.fallback}); showing console.* calls captured in the page (no exceptions or browser messages).` };
@@ -11278,8 +11315,13 @@ async function toolHarStart(params, ctx) {
     return { ok: true, recording: true, tabId: tab.id, ...(await har.start(tab.id, params)) };
   }
   const capture = await _startDebugCapture(tab);
+  if (capture.blocked) return capture.blocked;
   if (capture.fallback) return { error: `Could not attach to the tab: ${capture.fallback}` };
-  await har.start(tab.id, params || {});
+  if ((await _orSilent(tab.id, har.start(tab.id, params || {}))) === _BLOCKED) {
+    await har.stop(tab.id, { waitForBodiesMs: 0 });
+    if (capture.started) await capture.cap.stop(tab.id);
+    return _captureBlocked();
+  }
 
   let actions = params?.actions !== false;
   let note;

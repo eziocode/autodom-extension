@@ -1405,3 +1405,38 @@ test("get_console_logs {stop} during a HAR recording leaves the recording alone"
   assert.match(JSON.stringify((await sw.tool("har_stop", {})).result.har), /crm\.test\/api/);
   assert.equal(sw.detached.length, 1, "har_stop then ends what the console capture had begun");
 });
+
+test("a capture on a page that a dialog blocks ends in a clear error; a busy page is waited for", async () => {
+  const never = () => new Promise(() => {});
+  for (const tool of ["get_console_logs", "get_network_requests", "har_start"]) {
+    // A dialog from before the watch: the page answers no command at all, and no script runs.
+    const stuck = await ready({ cdp: { "Runtime.enable": never, "Performance.getMetrics": never } });
+    stuck.run("PAGE_SILENT_FRESH_MS = 100");
+    const run = stuck.chrome.scripting.executeScript;
+    stuck.chrome.scripting.executeScript = (call) => (call.func.name.startsWith("_getActive") ? run(call) : never());
+    const { result, ms } = await stuck.tool(tool, {});
+    assert.equal(result.error, "PAGE_BLOCKED", `${tool}: ${JSON.stringify(result)}`);
+    assert.match(result.hint, /dialog.*only the user can answer/i, tool);
+    assert.ok(ms < 3000, `${tool} took ${ms} ms`);
+    assert.equal(stuck.run("AutoDOMDebugCapture.isActive(1) || _debuggerAttached.has(1)"), false, `${tool}: nothing is left on the tab`);
+    // A script that runs for long: the page answers nothing but this one.
+    const busy = await ready({ cdp: { "Runtime.enable": () => new Promise((r) => setTimeout(r, 2500, {})), "Page.getFrameTree": () => ({ frameTree: { frame: { id: "f", url: "https://crm.test/" } } }) } });
+    busy.run("PAGE_SILENT_FRESH_MS = 100");
+    const waited = await busy.tool(tool, tool === "har_start" ? { actions: false } : {});
+    assert.equal(waited.result.error, undefined, `${tool}: ${JSON.stringify(waited.result)}`);
+    assert.ok(waited.ms >= 2400, tool);
+  }
+});
+
+test("har_start on a page blocked after its console was captured: the same error, and the capture goes on", async () => {
+  let open = false;
+  const held = () => (open ? new Promise(() => {}) : {});
+  const sw = await ready({ cdp: { "Network.enable": held, "Performance.getMetrics": held } });
+  sw.run("PAGE_SILENT_MS = 100");
+  await sw.tool("get_console_logs", {});
+  open = true;
+  const { result } = await sw.tool("har_start", {});
+  assert.equal(result.error, "PAGE_BLOCKED");
+  assert.equal(sw.run("AutoDOMDebugCapture.isActive(1)"), true);
+  assert.equal((await sw.tool("har_status", {})).result.recording, false);
+});

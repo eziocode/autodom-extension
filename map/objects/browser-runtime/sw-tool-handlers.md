@@ -76,6 +76,10 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   stopped (`detachDebuggerSafe` with `force`) takes the session, and the debugging bar, off the tab only
   when no emulation, size, rule, trace or drag needs it. `get_console_logs {stop}` during a HAR recording
   leaves the capture to `har_stop`.
+- The first capture on a page (`get_console_logs`, `get_network_requests`, `har_start`) answers
+  `PAGE_BLOCKED` when a dialog nobody watched for blocks it (`_orSilent`). A page busy with a script answers
+  `Performance.getMetrics` all the same and is waited for, so 5 s of silence are enough; in a session that
+  has just begun nothing tells the two apart, and the limit is Chromium's own 15 s.
 - Back and forward (`navigate`, `browser_navigate_back`, `run_undo` with navigation) go through
   `_stepHistory`, never `tabs.goBack`, which skips pages no user has used. It uses the debugger session
   a tab already has (`Page.navigateToHistoryEntry`), else the page's own history, and opens no session:

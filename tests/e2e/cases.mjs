@@ -1162,6 +1162,61 @@ function imageSize({ data }) {
     expectsError: true,
     check: (r) => match(String(r.error), /not by a dialog AutoDOM can answer.*Only the user can answer/),
   });
+  // The same, before the first command of a capture. In a session that has just begun a busy page
+  // is as silent as a blocked one, so the limit is that of Chrome's own "page unresponsive": 15 s.
+  for (const [tool, args] of [["get_console_logs", {}], ["har_start", {}]]) {
+    const timedCall = (toolArgs) => async (t) => {
+      const start = Date.now();
+      return { ...(await t.call(tool, toolArgs, { timeout: 25000 })), took: Date.now() - start };
+    };
+    dialogs(tool, "a dialog from before AutoDOM watched the tab: a clear error, soon", {
+      browsers: ["chrome"],
+      page: undefined,
+      setup: async (t) => {
+        await t.must("pin_tab", {
+          tabId: await t.extension(`(async () => {
+            const { id: tabId } = await chrome.tabs.create({ url: ${JSON.stringify(t.url("/dialogs"))}, active: false });
+            while ((await chrome.tabs.get(tabId)).status !== "complete") await new Promise((r) => setTimeout(r, 50));
+            await chrome.debugger.attach({ tabId }, "1.3");
+            chrome.scripting.executeScript({ target: { tabId }, func: () => document.getElementById("confirm").click() }).catch(() => {});
+            return new Promise((r) => setTimeout(r, 500, tabId));
+          })()`),
+        });
+      },
+      run: timedCall(args),
+      expectsError: true,
+      check: (r) => {
+        equal(r.error, "PAGE_BLOCKED");
+        match(r.json.hint, /only the user can answer/);
+        ok(r.took < 20000, `it took ${r.took} ms`);
+      },
+    });
+    dialogs(tool, "a page that runs a script for long is waited for", {
+      browsers: ["chrome"],
+      page: undefined,
+      setup: async (t) => {
+        await t.must("pin_tab", { tabId: await t.extension(`chrome.tabs.create({ url: ${JSON.stringify(t.url("/busy"))}, active: false }).then((x) => new Promise((r) => setTimeout(r, 1000, x.id)))`) });
+        await t.page(t.key).eval("spin(7000)");
+      },
+      run: timedCall(args),
+      check: (r) => ok(r.took > 5000, `it did not wait: ${r.took} ms`),
+      cleanup: (t) => t.call("har_stop", { path: join(t.dir, "busy.har"), overwrite: true }),
+    });
+  }
+  dialogs("har_start", "a dialog that opened after the console was captured: a clear error within seconds", {
+    browsers: ["chrome"],
+    page: undefined,
+    setup: async (t) => {
+      const tabId = await t.extension(`chrome.tabs.create({ url: ${JSON.stringify(t.url("/dialogs"))}, active: false }).then((x) => new Promise((r) => setTimeout(r, 1000, x.id)))`);
+      await t.must("pin_tab", { tabId });
+      await t.must("get_console_logs", {});
+      await t.extension(`(chrome.scripting.executeScript({ target: { tabId: ${tabId} }, func: () => document.getElementById("confirm").click() }).catch(() => {}), new Promise((r) => setTimeout(r, 500, true)))`);
+    },
+    args: {},
+    timeout: 9000,
+    expectsError: true,
+    check: (r) => equal(r.error, "PAGE_BLOCKED"),
+  });
   dialogs("handle_dialog", "says so when no dialog is open", { args: { action: "accept" }, expectsError: true, check: (r) => match(String(r.error), /no dialog/i) });
   dialogs("handle_dialog", "accepts prompt with its default", {
     setup: openWith("#prompt"),
