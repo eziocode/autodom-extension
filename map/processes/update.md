@@ -25,11 +25,11 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
 ## Steps
 
 1. Alarm `autodom-periodic-update-check` every 30 min
-   (`extension/background/service-worker.js:485-488`, created `:15173`).
-2. `_runExtensionUpdateCheckNow` (`:15003`) → `_requestPublishedUpdateManifest` fetches
-   `update_url` (`:14648-14650`).
-3. Newer → `requestUpdateCheck` (`:14378-14388`) / `onUpdateAvailable` sets pending (`:15209`);
-   unpacked → `_maybeAutoSelfUpdateViaBridge` (`:14785`, deferred while an agent run is active).
+   (`extension/background/service-worker.js:493-496`, created `:14953`).
+2. `_runExtensionUpdateCheckNow` (`:14770`) → `_requestPublishedUpdateManifest` fetches
+   `update_url` (`:14428-14430`).
+3. Newer → `requestUpdateCheck` (`:14154-14168`) / `onUpdateAvailable` sets pending (`:14989`);
+   unpacked → `_maybeAutoSelfUpdateViaBridge` (`:14552`, deferred while an agent run is active).
    Gate: when the extension knows it was loaded from somewhere other than the bridge's owned
    folder (`_installPlace.extension === "elsewhere"`, see
    [app-folder](../objects/bridge/app-folder.md)), `_maybeAutoSelfUpdateViaBridge` returns false
@@ -74,4 +74,4 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
 ## See
 
 - Objects: [update-manifest](../objects/bridge/update-manifest.md), [self-restart](../objects/bridge/self-restart.md)
-- Source: `extension/background/service-worker.js:15003`
+- Source: `extension/background/service-worker.js:14770`

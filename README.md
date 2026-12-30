@@ -792,6 +792,9 @@ Cmd/Ctrl+Shift+L opens it with the cursor in the prompt. The chat is never part 
   file, compared in constant time.
 - Frame size is limited during receipt; messages are type- and id-checked
   before routing.
+- The chat lives in the side panel, never in a web page. No website can frame AutoDOM's pages, and a
+  script in a page can send the extension only a few harmless messages.
+- What password fields hold is hidden in every tool result.
 - Page content sent to direct AI providers is wrapped as untrusted data.
 - Tools that run arbitrary code are in the destructive tier.
 - Recall entries hold page content and live only in bridge memory. Nothing is

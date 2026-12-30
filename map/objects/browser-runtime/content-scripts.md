@@ -24,7 +24,7 @@ the chat is not a content script: a page gets an indicator in a closed shadow ro
 
 ## Shape
 
-- Manifest block: `extension/manifest.json:70-81`.
+- Manifest block: `extension/manifest.json:73-84`.
 - `session-border.js`: overlay id `__bmcp_session_border`, reads `autodom.features`
   (`overlaySessionBorder`, `overlayTakeoverPill`) directly: `extension/content/session-border.js:1-25`.
 - `run-indicator.js`: "Automation running" with Stop, injected by `_showRunIndicator` in the
@@ -32,7 +32,9 @@ the chat is not a content script: a page gets an indicator in a closed shadow ro
   `AGENT_RUN_STATE_CHANGED` and the flag `overlayAutomationRunning`; Stop needs a trusted click.
 - `session-border.js` also removes the chat history that versions up to 8.6.2 left in a page's
   `sessionStorage`.
-- Tool page functions: `executeInTab(..., world = "MAIN")` (`:8731`); workflow recorder runs in
+- What a page's scripts may send to the service worker is a short list in
+  `extension/background/senders.js` (see [action-gate](../permissions/action-gate.md)).
+- Tool page functions: `executeInTab(..., world = "MAIN")` (`extension/background/service-worker.js:8648`); workflow recorder runs in
   the ISOLATED world (`extension/background/workflow-engine.js:23-28`).
 
 ## Connected to

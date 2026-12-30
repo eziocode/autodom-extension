@@ -73,9 +73,8 @@ Some calls run only after you approve them:
   inline. For the others the number on AutoDOM's toolbar icon says how many calls
   wait: click it and answer in the side panel. `confirm_action` waits for that
   answer; it cannot give it.
-- **Only the side panel counts.** An answer from a web page, a content script, the
-  chat panel inside a page, or AutoDOM's own page opened in a tab is refused, since
-  an agent can click there. No tool may open or act on AutoDOM's own pages.
+- **Only the side panel counts.** An answer from a web page, a content script, or
+  AutoDOM's own page opened in a tab is refused, since an agent can click there. No tool may open or act on AutoDOM's own pages.
 - **What runs is what you saw.** The held call runs once with the held parameters.
   It expires after 5 minutes. No answer, no browser and a rejection all mean it
   does not run.
@@ -87,6 +86,37 @@ Some calls run only after you approve them:
 
 The risk of each tool is one table, used by the server and the extension alike
 (`server/tool-tiers.js`).
+
+## What a website can reach
+
+- **The chat is not part of any page.** It runs in the browser's side panel, so a page
+  cannot read a conversation, type into it or press its buttons. While a chat run is
+  active, the page you look at shows an "Automation running" label with a Stop button, in
+  a closed shadow root. Stop answers only a real click and ends only that run.
+- **No website can open or frame AutoDOM's pages.** The extension offers web pages no
+  files (`web_accessible_resources` is empty), and its content security policy allows
+  only its own scripts and only its own pages as frames.
+- **Each message is accepted only from the part that needs it.** The side panel, and
+  the settings page inside it, may use the chat, the settings and the tools. A script in
+  a web page may take over its own tab, report steps while you record a workflow, and stop
+  the run its label shows. Everything else is refused, and so is a message type nobody
+  listed (`extension/background/senders.js`).
+
+## Password fields
+
+What a password field holds is replaced by `[hidden, N characters]` in every tool result,
+whichever tool read it, before the result reaches an AI model or an MCP client.
+
+- **Which fields:** type `password`; autocomplete `current-password`, `new-password`,
+  `one-time-code`, `cc-number` or `cc-csc`; and names such as `password`, `pin`, `otp`, `cvv`
+  or `card-number`. Frames and open shadow roots are included, and so is a field whose
+  password the site shows as plain text.
+- **What changes:** a value that is equal to what the field holds, and `value="..."` in
+  returned HTML and snapshots. The page's other text stays as it is, also when the
+  password is a common word.
+- **If the page does not answer within a second,** every field value in the result is hidden.
+- **Not covered:** a secret the page shows as ordinary text, a screenshot of one, and a
+  value that JavaScript an agent runs has changed before returning it.
 
 ## Cookies and other sites
 
@@ -174,7 +204,7 @@ with the feature that needs it.
 | Permission        | Why it's needed |
 |-------------------|-----------------|
 | `activeTab`       | Tool calls always operate against the current tab. |
-| `scripting`       | `chrome.scripting.executeScript` is used by tools (`evaluate_script`, `query_elements`, …) and to lazy-inject the chat panel. |
+| `scripting`       | `chrome.scripting.executeScript` is used by tools (`evaluate_script`, `query_elements`, …) and to show the "Automation running" label during a chat run. |
 | `tabs`            | Tab management tools (`list_tabs`, `switch_tab`, `close_tab`, etc.). |
 | `storage`         | Persisting non-secret user preferences (port, provider choice). |
 | `debugger`        | `handle_dialog` and other tools that need CDP-only commands. |

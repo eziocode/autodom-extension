@@ -56,6 +56,18 @@ All notable changes to AutoDOM are documented in this file.
 - **Confirm mode holds more.** The server and the extension rated 47 tools differently; the stricter
   rating now applies on both sides. Newly held: opening, closing and switching tabs, cookie and
   storage changes, dialogs, uploads, emulation, viewport and recordings.
+- **The chat is only in the side panel.** AutoDOM no longer puts a chat panel or prompt bar into web
+  pages, where the page could read the conversation. **Ctrl/Cmd+Shift+L** now opens the side panel
+  with the cursor in the prompt. Pages show only an "Automation running" label with Stop during a
+  chat run. Chat history that older versions left in a page's session storage is removed.
+- **Websites cannot frame or load AutoDOM's pages.** The extension offers no files to web pages any
+  more, and its content security policy is stricter.
+- **Messages are checked for who sent them.** Settings, tools and the chat can be used only from the
+  side panel. AutoDOM's settings page opened as a tab of its own no longer works; open it from the
+  side panel.
+- **Passwords stay out of results.** What a password, card number or one-time code field holds is
+  shown as `[hidden, N characters]` in every tool result. A script that read a password back from a
+  page gets the hidden text too.
 
 ## 8.6.2
 
