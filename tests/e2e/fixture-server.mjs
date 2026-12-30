@@ -143,12 +143,66 @@ const PAGES = {
   "/dialogs": () =>
     html(
       "Dialogs",
-      `<button id="alert">Alert</button><button id="confirm">Confirm</button><button id="prompt">Prompt</button><button id="after">After</button>`,
+      `<button id="alert">Alert</button><button id="confirm">Confirm</button><button id="prompt">Prompt</button><button id="after">After</button>
+      <button id="chain">Chain</button><button id="soon">Soon</button><button id="forge">Forge</button>`,
       `window.answers = [];
+      document.getElementById("chain").onclick = () => { for (const n of [1, 2, 3]) answers.push(n + " " + confirm("question " + n)); };
+      // Not from a click, and not from a timer, which a hidden tab holds back.
+      document.getElementById("soon").onclick = () => fetch("/api/item?wait=300").then(() => answers.push("soon " + confirm("soon?")));
+      // What a page can send by itself.
+      document.getElementById("forge").onclick = async () => {
+        const url = "/__autodom_dialog__?" + "0".repeat(32);
+        const sync = new XMLHttpRequest();
+        sync.open("GET", url, false);
+        const tries = [fetch(url), new Promise((ok, no) => { const i = new Image(); i.onload = ok; i.onerror = no; i.src = url; })];
+        try { sync.send(); tries.push(1); } catch (e) { tries.push(Promise.reject(e)); }
+        answers.push("forged " + (await Promise.allSettled(tries)).map((t) => t.status));
+      };
       document.getElementById("alert").onclick = () => { alert("hello alert"); answers.push("alert done"); };
       document.getElementById("confirm").onclick = () => answers.push("confirm " + confirm("sure?"));
       document.getElementById("prompt").onclick = () => answers.push("prompt " + prompt("your name?", "nobody"));`,
     ),
+  "/dialogs-none": () => html("Dialogs, no requests", `<button id="confirm">Confirm</button>`, `window.answers = []; document.getElementById("confirm").onclick = () => answers.push("confirm " + confirm("strict?"));`),
+  "/dialog-frames": ({ port }) =>
+    html(
+      "Dialog frames",
+      `<iframe id="same" src="/dialog-child?same"></iframe><iframe id="cross" src="http://localhost:${port}/dialog-child?cross"></iframe>`,
+      `window.answers = []; addEventListener("message", (e) => answers.push(e.data));`,
+    ),
+  "/dialog-child": () => html("Dialog child", `<button id="ask">Ask</button>`, `ask.onclick = () => parent.postMessage(location.search.slice(1) + " " + confirm("in a frame?"), "*");`),
+  // Under a service worker that answers every fetch, also AutoDOM's if it saw it.
+  "/dialog-worker": () =>
+    html(
+      "Dialog worker",
+      `<button id="confirm">Confirm</button>`,
+      `window.answers = []; document.getElementById("confirm").onclick = () => answers.push("confirm " + confirm("sure?"));
+      navigator.serviceWorker.register("/worker.js").then(() => navigator.serviceWorker.ready);
+      navigator.serviceWorker.oncontrollerchange = () => (window.controlled = true);`,
+    ),
+  // What a page sees of the three functions; "own" are the same calls on a page without AutoDOM.
+  "/dialog-values": () =>
+    html(
+      "Dialog values",
+      `<button id="start">Start</button><iframe id="blank"></iframe><iframe id="srcdoc" srcdoc="<p>x"></iframe><iframe id="quiet" sandbox="allow-scripts allow-same-origin" srcdoc="<p>x"></iframe>`,
+      `const shape = (name) => { const d = Object.getOwnPropertyDescriptor(window, name); const f = d.value;
+        return [d.writable, d.enumerable, d.configurable, f.name, f.length, String(f), Reflect.ownKeys(f).sort().join(), Object.getPrototypeOf(f) === Function.prototype].join("|"); };
+      const attempt = (work) => { try { const r = work(); return typeof r + " " + r; } catch (e) { return e.name + (e instanceof TypeError ? " (TypeError)" : "") + ": " + e.message; } };
+      const strict = () => { "use strict"; const f = confirm; return f("strict"); };
+      window.look = () => ({
+        shapes: ["alert", "confirm", "prompt"].map(shape),
+        errors: [() => new confirm("x"), () => confirm.call({}, "x"), () => confirm(Symbol("x")), () => prompt("x", Symbol("x")), () => confirm(Object.create(null)), () => confirm({ toString() { throw new RangeError("mine"); } })].map(attempt),
+        quiet: attempt(() => quiet.contentWindow.confirm("no modals here")),
+      });
+      window.calls = [
+        () => alert(), () => alert(undefined), () => confirm(undefined), () => confirm({ toString: () => "object" }), () => confirm([1, [2]]), () => confirm(12n), () => strict(), () => confirm.call(undefined, "none"),
+        () => prompt(null, null), () => prompt("p", undefined), () => prompt("p", "default"),
+        () => blank.contentWindow.confirm("blank"), () => srcdoc.contentWindow.confirm("srcdoc"), () => confirm.call(srcdoc.contentWindow, "for another"),
+        () => { const f = document.createElement("iframe"); document.body.append(f); return f.contentWindow.confirm("new frame"); },
+      ];
+      window.results = [];
+      window.ask = (n) => { const c = new MessageChannel(); c.port1.onmessage = () => results.push(attempt(calls[n])); c.port2.postMessage(0); return calls.length; };`,
+    ),
+  "/ask-to-leave": () => html("Ask to leave", `<button id="touch">Touch</button>`, `addEventListener("beforeunload", (e) => e.preventDefault());`),
   "/dialog-on-load": () => html("Dialog on load", `<p id="text">Loaded</p>`, `window.answers = ["confirm " + confirm("early?")];`),
   "/csp": () =>
     `<!doctype html><html lang="en"><head><title>Strict</title><script src="/strict.js"></script></head><body><h1 id="heading">Strict page</h1>
@@ -237,7 +291,8 @@ export async function startFixtureServer() {
       if (page) {
         await new Promise((r) => setTimeout(r, Number(url.searchParams.get("wait"))));
         if (url.searchParams.has("hold")) await new Promise((r) => held.push(r));
-        const csp = url.pathname === "/csp" ? { "content-security-policy": "default-src 'self'" } : {};
+        const policy = { "/csp": "default-src 'self'", "/dialogs-none": "default-src 'self' 'unsafe-inline'; connect-src 'none'" }[url.pathname];
+        const csp = policy ? { "content-security-policy": policy } : {};
         return send(200, "text/html; charset=utf-8", page({ port }), csp);
       }
       const api = { "x-fixture": "real" };
@@ -253,6 +308,8 @@ export async function startFixtureServer() {
           return void setTimeout(() => send(200, TYPES.json, '{"slow":true}', api), 600);
         case "/strict.js":
           return send(200, TYPES.js, STRICT_SCRIPT);
+        case "/worker.js":
+          return send(200, TYPES.js, "onactivate = (e) => e.waitUntil(clients.claim()); onfetch = (e) => e.respondWith(new Response('{\"accept\":true}'));");
         case "/report.csv":
           return send(200, TYPES.csv, "a,b\n1,2\n", { "content-disposition": 'attachment; filename="report.csv"' });
         case "/captions.vtt":

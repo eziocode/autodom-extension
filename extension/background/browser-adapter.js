@@ -16,6 +16,11 @@
  *            showToCapture }          bring a hidden tab forward for a moment to photograph it
  *     keepAwake(on)                   keep the background page from being suspended
  *     panel.toggle(windowId) -> Promise<boolean>   false: no panel of its own
+ *     linkChanged(on)                 the link to the bridge began or ended
+ *     takeoverChanged(tabId, on)      the user took a tab over, or gave it back
+ *     leavePage(what, tabId, leave) -> Promise   runs leave(), which navigates or closes the
+ *                                     tab. { error } when the page asks the user first and
+ *                                     this browser lets nobody else answer
  *     needsLinkProof: boolean         the bridge challenges this browser; the helper answers
  *     setupHint: string | null        what to do when the helper is missing
  *     setupTakesId: boolean           setup can add this extension's ID to the helper's callers
@@ -90,6 +95,9 @@
     can: { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true },
     keepAwake() {}, // the socket and the offscreen page do it
     panel: { toggle: togglePanel },
+    linkChanged() {},
+    takeoverChanged() {},
+    leavePage: (_what, _tabId, leave) => leave(),
     needsLinkProof: false,
     setupHint: null,
     setupTakesId: true,

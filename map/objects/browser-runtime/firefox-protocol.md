@@ -37,9 +37,25 @@ answering those commands leaves the tools the same in both browsers.
   - `DOM.setFileInputFiles` takes the contents (`fileData`) that the tool asked the bridge for
     ([tool-call](../../processes/tool-call.md)), and only in the document the tool checked.
 
+- `extension/firefox/dialogs.js` and the content script `extension/firefox/dialog-hook.js`: the events
+  `Page.javascriptDialogOpening` / `Closed` and `Page.handleJavaScriptDialog`.
+  - The hook replaces the page's `alert`, `confirm` and `prompt`. Its function blocks in a synchronous
+    request to `<origin>/__autodom_dialog__?<random id>`. A blocking `webRequest` listener, always
+    registered, holds it, reads the dialog from the hook's world, writes the answer there and cancels.
+    Every such request is cancelled, whoever sent it, so none reaches a site.
+  - Held only in tabs AutoDOM opened, while linked, with `dialogWatch` not `off` and without a
+    takeover; at most 5 minutes, 5 in a tab, 50 in all. Otherwise, and on pages whose policy blocks
+    the request, the browser's own dialog opens. In a watched tab it is then reported with `onlyUser`
+    (why the agent cannot answer), and answering it is the "not possible" error.
+  - The hook is registered only while linked, and leaves a tab that is not AutoDOM's at once. When the
+    add-on is updated, turned off or removed, the three functions throw in AutoDOM's open tabs until
+    they are reloaded: Firefox gives the page's script no notice.
+  - `leavePage`: the "leave this page?" question cannot be seen or answered, so the page is asked to
+    tell just before `navigate`, `close_tab` and `finish_session`.
+
 ## Connected to
 
-- **owns:** the set of attached tabs, the command table.
+- **owns:** the set of attached tabs, the command table, the held dialogs, the hook's registration.
 - **owned-by:** the background page.
 - **joins:** [browser-adapter](browser-adapter.md), [sw-tool-handlers](sw-tool-handlers.md).
 - **looks-like-but-is-not:** `_debuggerAttached` in the service worker, which tracks the same tabs
@@ -47,7 +63,8 @@ answering those commands leaves the tools the same in both browsers.
 
 ## If you change this
 
-- **Hits:** `tests/firefox-cdp-shim.test.mjs`; end-to-end groups `capture` and `files`. Changing the
+- **Hits:** `tests/firefox-cdp-shim.test.mjs`, `tests/firefox-dialogs.test.mjs`; end-to-end groups
+  `capture`, `files` and `dialogs`. Changing the
   expressions in `_stepSnap` or `toolUploadFile` breaks their match in `page-domain.js`.
 - **Does not hit:** Chromium, which never loads these files.
 
@@ -56,7 +73,9 @@ answering those commands leaves the tools the same in both browsers.
 | Surface | Role |
 |---|---|
 | service worker | sends commands, listens to events |
+| pages in AutoDOM's tabs | run `dialog-hook.js` |
 
 ## See
 
-- Source: `extension/firefox/cdp-shim.js`, `extension/firefox/page-domain.js`
+- Source: `extension/firefox/cdp-shim.js`, `extension/firefox/page-domain.js`,
+  `extension/firefox/dialogs.js`, `extension/firefox/dialog-hook.js`

@@ -15,6 +15,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { FIREFOX_ID } from "../../scripts/firefox-manifest.mjs";
 import { RESTRICTED_HOST } from "./firefox.mjs";
 
 export const GROUPS = [
@@ -822,6 +823,286 @@ function imageSize({ data }) {
     check: (r) => match(String(r.error), /Only the user can answer/),
   });
   dialogs("handle_dialog", "says so when no dialog is open", { args: { action: "accept" }, expectsError: true, check: (r) => match(String(r.error), /no dialog/i) });
+  dialogs("handle_dialog", "accepts prompt with its default", {
+    setup: openWith("#prompt"),
+    args: { action: "accept" },
+    check: async (_, page) => deepEqual(await answers(page), ["prompt nobody"]),
+  });
+  for (const frame of ["same", "cross"]) {
+    dialogs("handle_dialog", `in a frame, ${frame} origin`, {
+      page: "/dialog-frames",
+      setup: async (t) => {
+        const r = await t.must("iframe_interact", { iframeSelector: `#${frame}`, action: "click", selector: "#ask" }, { timeout: 8000 });
+        match(JSON.stringify(r.json), /"dialog"/);
+      },
+      args: { action: "accept" },
+      check: async (_, page) => deepEqual(await answers(page), [`${frame} true`]),
+    });
+  }
+  dialogs("handle_dialog", "one dialog after the other", {
+    setup: openWith("#chain"),
+    run: async (t) => {
+      const messages = [];
+      let last;
+      for (const action of ["accept", "dismiss", "accept"]) {
+        // The next question opens a moment after the answer.
+        const blocked = await eventually(() => t.call("get_page_info", {}, { timeout: 8000 }), (r) => r.error === "DIALOG_OPEN", "no dialog is open");
+        messages.push(blocked.json.dialog.message);
+        last = await t.must("handle_dialog", { action });
+      }
+      return { ...last, messages };
+    },
+    check: async (r, page) => {
+      deepEqual(r.messages, ["question 1", "question 2", "question 3"]);
+      deepEqual(await eventually(() => page.eval("answers.slice()"), (a) => a.length === 3, "the page is still waiting"), ["1 true", "2 false", "3 true"]);
+    },
+  });
+  dialogs("handle_dialog", "opened by the page while another tool runs", {
+    setup: (t) => t.must("click", { selector: "#soon", observe: false }),
+    run: async (t) => {
+      const waiting = t.call("wait_for_text", { text: "never", timeout: 1500 }, { timeout: 8000 });
+      const blocked = await eventually(() => t.call("click", { selector: "#after" }, { timeout: 8000 }), (r) => r.error === "DIALOG_OPEN" || /"dialog"/.test(r.text), "no dialog is open", 8000);
+      const answered = await t.must("handle_dialog", { action: "accept" });
+      await waiting;
+      return { ...answered, blocked };
+    },
+    check: async (_, page) => deepEqual(await answers(page), ["soon true"]),
+  });
+  dialogs("evaluate_script", "a dialog the script itself opens is answered by handle_dialog", {
+    setup: (t) => t.must("click", { selector: "#after" }),
+    run: async (t) => {
+      const running = t.call("evaluate_script", { script: `return "said " + confirm("from a script?")` }, { timeout: 12000 });
+      await sleep(700);
+      await t.call("handle_dialog", { action: "accept" }, { timeout: 8000 });
+      return running;
+    },
+    check: (r) => match(r.text, /said true/),
+  });
+  // Nothing is left held: the tab works, and its next dialog is answered.
+  dialogs("handle_dialog", "after the page was left with a dialog open", {
+    setup: async (t) => {
+      await openWith("#confirm")(t);
+      const { json } = await t.must("list_tabs", {});
+      await t.extension(`chrome.tabs.update(${json.tabs.find((x) => x.url.includes(t.key)).id}, { url: ${JSON.stringify(t.url("/dialogs?again"))} }).then(() => true)`);
+      await titled(t.page("dialogs?again"), "Dialogs");
+    },
+    run: async (t) => {
+      await openWith("#confirm")(t);
+      return t.call("handle_dialog", { action: "dismiss" });
+    },
+    check: async (_, __, t) => deepEqual(await answers(t.page("dialogs?again")), ["confirm false"]),
+  });
+  dialogs("close_tab", "with a dialog open", {
+    setup: openWith("#confirm"),
+    args: async (t) => ({ tabId: (await t.must("list_tabs", {})).json.tabs.find((x) => x.url.includes(t.key)).id }),
+    check: async (_, page) => equal(await page.exists(), false),
+  });
+  dialogs("finish_session", "with a dialog open", {
+    setup: openWith("#confirm"),
+    args: {},
+    check: async (_, page) => equal(await page.exists(), false),
+  });
+
+  // Firefox only: Chromium has no hook in the page and asks no requests.
+  const inFirefox = (tool, name, test) => dialogs(tool, name, { browsers: ["firefox"], ...test });
+  const hookRequests = (t) => t.session.site.requests.filter((r) => r.path.includes("__autodom")).map((r) => r.url);
+  const native = (t, answer) => t.session.driver.nativeDialogs(t.key, answer);
+  const nativeOpen = (t) => eventually(() => native(t), (d) => d.length, "the browser shows no dialog");
+  const settings = (t, features) => t.extension(`chrome.storage.local.set({ "autodom.features": ${JSON.stringify(features)} }).then(() => true)`);
+
+  inFirefox("handle_dialog", "under a service worker that answers every fetch", {
+    page: "/dialog-worker",
+    setup: async (t, page) => {
+      await eventually(() => page.eval("window.controlled === true"), Boolean, "the service worker does not control the page");
+      await openWith("#confirm")(t);
+    },
+    args: { action: "dismiss" },
+    check: async (_, page) => deepEqual(await answers(page), ["confirm false"]),
+  });
+  inFirefox("handle_dialog", "a page that allows no requests: only the user can answer", {
+    page: "/dialogs-none",
+    setup: async (t) => {
+      const { json } = await t.must("click", { selector: "#confirm" }, { timeout: 8000 });
+      equal(json.page_changes.dialog.message, "strict?");
+      match(json.hint, /Only the user can answer it/);
+      deepEqual(await nativeOpen(t), [{ type: "confirm", text: "strict?" }]);
+    },
+    args: { action: "accept" },
+    expectsError: true,
+    check: async (r, page, t) => {
+      match(String(r.error), /^handle_dialog is not possible in Firefox: .*only the user can answer/);
+      equal((await t.call("get_page_info", {})).error, "DIALOG_OPEN");
+      await native(t, "dismiss");
+      deepEqual(await answers(page), ["confirm false"]);
+      await eventually(() => t.call("get_page_info", {}), (x) => x.error === undefined, "a dialog still counts as open");
+    },
+  });
+  inFirefox("handle_dialog", "the page sees no difference", {
+    page: "/dialog-values",
+    run: async (t, page) => {
+      const own = "/dialog-values?own";
+      await t.must("click", { selector: "#start" }); // from here on AutoDOM watches the tab
+      // The same page in a tab of the user's.
+      await t.extension(`chrome.tabs.create({ url: ${JSON.stringify(t.url(own))}, active: false }).then(() => true)`);
+      await titled(t.page(own), "Dialog values");
+      await sleep(300);
+      const looks = [await page.eval("look()"), await t.page(own).eval("look()")];
+      const count = (await page.eval("calls.length"));
+      let last;
+      const texts = [];
+      for (let n = 0; n < count; n++) {
+        await page.eval(`ask(${n})`);
+        const { json } = await eventually(() => t.call("get_page_info", {}), (r) => r.error === "DIALOG_OPEN", `call ${n} opened no dialog`);
+        texts.push([json.dialog.type, json.dialog.message]);
+        last = await t.must("handle_dialog", { action: n % 2 ? "dismiss" : "accept" });
+        await eventually(() => page.eval("results.length"), (done) => done === n + 1, `call ${n} did not return`);
+      }
+      const nativeTexts = [];
+      for (let n = 0; n < count; n++) {
+        await t.page(own).eval(`ask(${n})`);
+        const [dialog] = await eventually(() => t.session.driver.nativeDialogs(own), (d) => d.length, `call ${n} opened no native dialog`);
+        nativeTexts.push([dialog.type, dialog.text]);
+        await t.session.driver.nativeDialogs(own, n % 2 && dialog.type !== "alert" ? "dismiss" : "accept");
+        await eventually(() => t.page(own).eval("results.length").catch(() => -1), (done) => done === n + 1, `native call ${n} did not return`);
+      }
+      return { ...last, looks, texts, nativeTexts, results: [await page.eval("results.slice()"), await t.page(own).eval("results.slice()")] };
+    },
+    timeout: 60000,
+    check: (r) => {
+      deepEqual(r.looks[0], r.looks[1]);
+      deepEqual(r.texts, r.nativeTexts);
+      deepEqual(r.results[0], r.results[1]);
+    },
+  });
+  inFirefox("handle_dialog", "the user's own tab shows its native dialog", {
+    run: async (t) => {
+      const url = t.url("/dialogs?mine");
+      await t.extension(`chrome.tabs.create({ url: ${JSON.stringify(url)}, active: false }).then(() => true)`);
+      const page = t.page("/dialogs?mine");
+      await titled(page, "Dialogs");
+      await page.userClick("confirm");
+      deepEqual(await eventually(() => t.session.driver.nativeDialogs("/dialogs?mine"), (d) => d.length, "the browser shows no dialog"), [{ type: "confirm", text: "sure?" }]);
+      const r = await t.call("handle_dialog", { action: "accept" });
+      await t.session.driver.nativeDialogs("/dialogs?mine", "accept");
+      return { ...r, answers: await answers(page) };
+    },
+    expectsError: true,
+    check: (r) => {
+      match(String(r.error), /no dialog/i); // AutoDOM's tab has none
+      deepEqual(r.answers, ["confirm true"]);
+    },
+  });
+  inFirefox("handle_dialog", "a tab of the user's that AutoDOM adopted: only the user can answer, also with dialogWatch always", {
+    page: undefined,
+    setup: async (t) => {
+      t.undo(() => settings(t, {}));
+      await settings(t, { dialogWatch: "always" });
+      const tabId = await t.extension(`chrome.tabs.create({ url: ${JSON.stringify(t.url("/dialogs"))}, active: false }).then((tab) => tab.id)`);
+      await titled(t.page(t.key), "Dialogs");
+      await t.must("pin_tab", { tabId });
+      const { json } = await t.must("click", { selector: "#confirm" }, { timeout: 8000 });
+      match(json.hint, /Only the user can answer it/);
+      deepEqual(await nativeOpen(t), [{ type: "confirm", text: "sure?" }]);
+    },
+    args: { action: "accept" },
+    expectsError: true,
+    check: async (r, page, t) => {
+      match(String(r.error), /^handle_dialog is not possible in Firefox: AutoDOM did not open this tab, .*only the user can answer/);
+      await native(t, "accept");
+      deepEqual(await answers(page), ["confirm true"]);
+    },
+  });
+  inFirefox("handle_dialog", "the user takes the tab over while a dialog is open", {
+    setup: async (t) => {
+      await openWith("#confirm")(t);
+      await t.extension(`chrome.tabs.query({}).then((tabs) => chrome.scripting.executeScript({ target: { tabId: tabs.find((x) => x.url?.includes(${JSON.stringify(t.key)})).id }, func: () => chrome.runtime.sendMessage({ type: "AUTODOM_TAKEOVER", on: true }) })).then(() => true)`);
+      deepEqual(await nativeOpen(t), [{ type: "confirm", text: "sure?" }]);
+    },
+    args: { action: "accept" },
+    expectsError: true,
+    check: async (r, page, t) => {
+      match(String(r.error), /USER_TAKEOVER|only the user can answer/);
+      await native(t, "accept");
+      deepEqual(await answers(page), ["confirm true"]);
+    },
+  });
+  inFirefox("handle_dialog", "dialogWatch off: the native dialog", {
+    setup: async (t) => {
+      t.undo(() => settings(t, {}));
+      await settings(t, { dialogWatch: "off" });
+      await t.call("click", { selector: "#confirm" }, { timeout: 8000 });
+      deepEqual(await nativeOpen(t), [{ type: "confirm", text: "sure?" }]);
+    },
+    args: { action: "accept" },
+    expectsError: true,
+    check: async (r, page, t) => {
+      match(String(r.error), /^handle_dialog is not possible in Firefox: .*only the user can answer/);
+      await native(t, "accept");
+      deepEqual(await answers(page), ["confirm true"]);
+      deepEqual(hookRequests(t), []);
+    },
+  });
+  inFirefox("handle_dialog", "no request reaches the site: from a page, without a link, or after a dialog", {
+    setup: async (t, page) => {
+      await t.must("click", { selector: "#forge" });
+      deepEqual(await answers(page), ["forged rejected,rejected,rejected"]);
+      await openWith("#confirm")(t);
+    },
+    args: { action: "accept" },
+    check: async (_, page, t) => {
+      await eventually(() => page.eval("answers.length"), (n) => n === 2, "the page got no answer");
+      t.undo(() => t.session.startServer());
+      await t.session.mcp.kill(); // not close(): that ends the session, and with it the tab
+      await sleep(1500);
+      await page.userClick("confirm");
+      deepEqual(await nativeOpen(t), [{ type: "confirm", text: "sure?" }]);
+      await native(t, "dismiss");
+      deepEqual(await page.eval("answers.slice(1)"), ["confirm true", "confirm false"]);
+      // The same while Firefox has suspended AutoDOM's background page.
+      const asleep = `const { extension } = WebExtensionPolicy.getByID(${JSON.stringify(FIREFOX_ID)});`;
+      await t.session.driver.privileged(`${asleep} await extension.terminateBackground({ disableResetIdleForTest: true });`);
+      equal(await t.session.driver.privileged(`${asleep} return extension.backgroundState`), "stopped");
+      await page.userClick("confirm");
+      deepEqual(await nativeOpen(t), [{ type: "confirm", text: "sure?" }]);
+      await native(t, "accept");
+      deepEqual(await page.eval("answers.slice(3)"), ["confirm true"]);
+      deepEqual(hookRequests(t), []);
+    },
+  });
+
+  // "Leave this page?" comes only once the user has used the page.
+  const asksToLeave = async (t, page) => {
+    await page.userClick("touch");
+    t.undo(() => native(t, "accept"));
+  };
+  const tabOf = async (t) => ({ tabId: (await t.must("list_tabs", {})).json.tabs.find((x) => x.url.includes(t.key)).id });
+  for (const [tool, name, args] of [
+    ["navigate", "", (t) => ({ url: t.url("/second") })],
+    ["navigate", ", waitUntil none", (t) => ({ url: t.url("/second"), waitUntil: "none" })],
+    ["navigate", ", reload", () => ({ action: "reload" })],
+    ["close_tab", "", tabOf],
+    ["finish_session", "", () => ({})],
+  ]) {
+    inFirefox(tool, `a page that asks before it is left${name}: only the user can answer`, {
+      page: "/ask-to-leave",
+      setup: asksToLeave,
+      args,
+      expectsError: true,
+      check: async (r, _, t) => {
+        match(String(r.error), new RegExp(`^${tool} is not possible in Firefox: .*only the user can answer`));
+        equal((await nativeOpen(t)).length, 1);
+        await native(t, "dismiss");
+        await titled(t.page(t.key), "Ask to leave");
+        // Still AutoDOM's tab, unless the session has ended.
+        if (tool !== "finish_session") equal((await t.must("get_page_info", {})).json.title, "Ask to leave");
+      },
+    });
+  }
+  dialogs("navigate", "a page that asks before it is left, but that no user has touched", {
+    page: "/ask-to-leave",
+    args: (t) => ({ url: t.url("/second") }),
+    check: (_, page) => titled(page, "Second"),
+  });
 }
 
 // ─── csp ─────────────────────────────────────────────────────

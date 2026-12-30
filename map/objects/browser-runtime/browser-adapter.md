@@ -39,6 +39,10 @@ Chromium's `importScripts` list has only the adapter.
 - `panel.toggle(windowId)`: `sidePanel.open`, or a close message over the panel page's
   `autodom-sidepanel` port; `sidebarAction.toggle()` in Firefox, which refuses it outside the
   user's own click.
+- `linkChanged(on)`, `takeoverChanged(tabId, on)`: told by the service worker; Firefox decides with
+  them who answers a page's dialogs. Nothing on Chromium.
+- `leavePage(what, tabId, leave)`: runs `leave()`. In Firefox it gives the "not possible" error when
+  the page asks the user before it is left.
 - `needsLinkProof`, `setupHint`: Firefox links with a proof from the helper
   ([ws-auth](../permissions/ws-auth.md)); without the helper the status is exactly
   ``Run `autodom setup`, then restart Firefox.``

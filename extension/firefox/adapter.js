@@ -38,6 +38,9 @@
         return true;
       },
     },
+    linkChanged: (on) => AutoDOMFirefoxDialogs.linkChanged(on),
+    takeoverChanged: (tabId, on) => AutoDOMFirefoxDialogs.takeoverChanged(tabId, on),
+    leavePage: (what, tabId, leave) => AutoDOMFirefoxDialogs.leavePage(what, tabId, leave),
     needsLinkProof: true,
     setupHint: "Run `autodom setup`, then restart Firefox.",
     setupTakesId: false,

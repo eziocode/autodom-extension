@@ -150,6 +150,11 @@ export class McpClient {
   async close() {
     this.#child.stdin.end();
     if (await Promise.race([this.#exited.then(() => true), sleep(2000)])) return;
+    await this.kill();
+  }
+
+  // The bridge goes away without a word, so the browser keeps the session's tabs.
+  async kill() {
     this.#child.kill("SIGKILL");
     await this.#exited;
   }

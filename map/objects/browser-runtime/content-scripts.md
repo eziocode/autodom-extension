@@ -26,6 +26,8 @@ lazy-injected, and tool code runs through `chrome.scripting.executeScript` per c
 - Manifest block: `extension/manifest.json:70-81`.
 - `session-border.js`: overlay id `__bmcp_session_border`, reads `autodom.features`
   (`overlaySessionBorder`, `overlayTakeoverPill`) directly: `extension/content/session-border.js:1-25`.
+- Firefox only, registered while linked: `extension/firefox/dialog-hook.js`, in the page's own three
+  dialog functions ([firefox-protocol](firefox-protocol.md)).
 - On-demand chat panel: `ensureChatPanelInjected(tabId)`,
   `extension/background/service-worker.js:13875`.
 - Tool page functions: `executeInTab(..., world = "MAIN")` (`:8727`); workflow recorder runs in

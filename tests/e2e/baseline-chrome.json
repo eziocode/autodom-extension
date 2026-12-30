@@ -992,6 +992,86 @@
   "detail": ""
  },
  {
+  "tool": "handle_dialog",
+  "case": "accepts prompt with its default",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 248,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
+  "case": "in a frame, same origin",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 815,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
+  "case": "in a frame, cross origin",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 1186,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
+  "case": "one dialog after the other",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 474,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
+  "case": "opened by the page while another tool runs",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 2581,
+  "detail": ""
+ },
+ {
+  "tool": "evaluate_script",
+  "case": "a dialog the script itself opens is answered by handle_dialog",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 1092,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
+  "case": "after the page was left with a dialog open",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 783,
+  "detail": ""
+ },
+ {
+  "tool": "close_tab",
+  "case": "with a dialog open",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 602,
+  "detail": ""
+ },
+ {
+  "tool": "finish_session",
+  "case": "with a dialog open",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 146,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
+  "case": "a page that asks before it is left, but that no user has touched",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 754,
+  "detail": ""
+ },
+ {
   "tool": "click",
   "case": "strict page",
   "group": "csp",

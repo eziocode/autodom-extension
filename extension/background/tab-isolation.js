@@ -390,7 +390,8 @@
 
   // Close tabs, but never leave a window empty (that would close the
   // window and look like the browser quit): open a background about:blank
-  // replacement first, same guard close_tab has.
+  // replacement first, same guard close_tab has. A tab the browser will not
+  // close without the user stays open; `refused` is then the { error } for the tool.
   async function closeTabs(tabIds) {
     const closed = [];
     const alive = [];
@@ -425,13 +426,16 @@
         }
       }
     }
+    let refused = null;
+    const leavePage = globalThis.AutoDOMBrowser?.leavePage ?? ((_what, _id, leave) => leave());
     for (const id of alive) {
       try {
-        await api().tabs.remove(id);
-        closed.push(id);
+        const reply = await leavePage("finish_session", id, () => api().tabs.remove(id));
+        if (reply?.error) refused = reply;
+        else closed.push(id);
       } catch (_) {}
     }
-    return closed;
+    return { closed, refused };
   }
 
   // Session-end hooks. Everything that holds per-client state outside this
@@ -463,9 +467,9 @@
     for (const [tabId, origin] of s.adopted) {
       if (await restoreAdopted(tabId, origin)) restored.push(tabId);
     }
-    const closed = await closeTabs([...s.owned]);
+    const { closed, refused } = await closeTabs([...s.owned]);
     await persist();
-    return { closed, restored };
+    return { closed, restored, ...(refused && { refused }) };
   }
 
   async function releaseAll(reason) {

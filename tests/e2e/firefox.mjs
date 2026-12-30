@@ -181,9 +181,8 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
       ),
     );
     marionette = await Marionette.connect(marionettePort, child);
-    const session = await marionette.send("WebDriver:NewSession", {
-      capabilities: { alwaysMatch: { unhandledPromptBehavior: "ignore" } },
-    }, 30000);
+    // Without "ignore" Marionette itself closes the page's dialogs.
+    const session = await marionette.send("WebDriver:NewSession", { unhandledPromptBehavior: "ignore" }, 30000);
     version = `Firefox/${session.capabilities.browserVersion}`;
     await marionette.send("WebDriver:SetTimeouts", { script: 8000 });
     await assertOwnHelperOnly();
@@ -244,11 +243,31 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
   async function selectPage(urlPart) {
     for (const handle of await marionette.send("WebDriver:GetWindowHandles")) {
       await marionette.send("WebDriver:SwitchToWindow", { handle, focus: false });
-      const { value } = await marionette.send("WebDriver:GetCurrentURL");
+      const { value } = await marionette.send("WebDriver:GetCurrentURL").catch((error) => {
+        if (/unexpected alert open/.test(error.message)) return { value: "" }; // no script runs there anyway
+        throw error;
+      });
       if (value.includes(urlPart)) return true;
     }
     return false;
   }
+
+  // The browser's own dialogs of the tabs with urlPart in their URL: { type, text }.
+  // `answer`: which of its buttons to press, "accept" or "dismiss".
+  const nativeDialogs = (urlPart, answer) =>
+    privileged(`const found = [];
+      for (const win of Services.wm.getEnumerator("navigator:browser"))
+        for (const { linkedBrowser: browser } of win.gBrowser.tabs) {
+          if (!browser.currentURI.spec.includes(${JSON.stringify(urlPart)})) continue;
+          const box = win.gBrowser.getTabDialogBox(browser);
+          for (const { _frame } of [...box.getContentDialogManager()._dialogs, ...box.getTabDialogManager()._dialogs]) {
+            const dialog = _frame.contentWindow?.Dialog;
+            if (!dialog?.args) continue;
+            found.push({ type: dialog.args.promptType, text: dialog.args.text });
+            ${answer ? `dialog.ui.button${answer === "accept" ? 0 : 1}.click();` : ""}
+          }
+        }
+      return found;`);
 
   async function quit() {
     // The add-on's storage and profile must reach the disk before a restart.
@@ -264,6 +283,7 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
     },
     downloads,
     privileged,
+    nativeDialogs,
     registerHelper,
     page: (urlPart) => ({
       exists: () => marionette.exclusive(() => selectPage(urlPart)),

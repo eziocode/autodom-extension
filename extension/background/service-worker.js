@@ -2141,7 +2141,8 @@ async function _handleFinishSessionTool(clientId) {
   if (!Tab || !Tab.supported()) {
     return { finished: true, isolated: false, closed: [], restored: [] };
   }
-  const { closed, restored } = await Tab.release(clientId, "finish_session");
+  const { closed, restored, refused } = await Tab.release(clientId, "finish_session");
+  if (refused) return { ...refused, closed, restored };
   return { finished: true, isolated: true, closed, restored };
 }
 
@@ -5323,6 +5324,7 @@ function _openBridgeSocket() {
     const onLinked = () => {
       isConnected = true;
       _connectFailureStreak = 0;
+      AutoDOMBrowser.linkChanged(true);
       // A relink after a drop shorter than the blip grace is not news: the
       // popup never showed the drop, so it gets no "Connected" line either.
       const blipRelink =
@@ -5409,6 +5411,7 @@ function _openBridgeSocket() {
       }
       if (socketOpened) _linkLostAt = Date.now();
       isConnected = false;
+      AutoDOMBrowser.linkChanged(false);
       stopKeepAlive();
       stopInactivityTimer();
       resolvePendingAiRequests("MCP disconnected before the AI agent replied.");
@@ -5803,6 +5806,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       } catch (_) {}
       ws = null;
       isConnected = false;
+      AutoDOMBrowser.linkChanged(false);
       stopKeepAlive();
     }
     if (_signInSocket && _socketPort(_signInSocket) !== port) {
@@ -7734,6 +7738,8 @@ const _BLOCKED = Symbol("blocked");
 const PAGE_BLOCKED_AFTER_MS = 1500;
 const PAGE_BLOCKED_PROBE_MS = 1000;
 const _DIALOG_HINT = 'A native dialog is open and blocks the page. Call handle_dialog {action:"accept"|"dismiss"} first.';
+const _dialogHint = (dialog) =>
+  dialog?.only_user ? `A native dialog is open and blocks the page. Only the user can answer it (${dialog.only_user}): ask them to.` : _DIALOG_HINT;
 // Tools that still work, or must work, while a dialog is open.
 const _DIALOG_SAFE_TOOLS = new Set([
   "handle_dialog", "switch_tab", "open_new_tab", "close_tab", "pin_tab", "unpin_tab",
@@ -7764,6 +7770,7 @@ if (AutoDOMBrowser.cdp?.onEvent) {
         type: params?.type || "alert",
         message: String(params?.message || "").slice(0, 500),
         ...(params?.defaultPrompt ? { default_prompt: String(params.defaultPrompt).slice(0, 200) } : {}),
+        ...(params?.onlyUser ? { only_user: params.onlyUser } : {}), // never in Chromium
       });
       if (params?.type === "prompt") _promptDefaults.set(_pendingDialogs.get(tabId), String(params.defaultPrompt ?? ""));
       for (const wake of [...(_dialogWaiters.get(tabId) || [])]) wake();
@@ -7880,7 +7887,7 @@ function _isObservedCall(tool, params) {
 function _runToolHandler(tool, handler, params, ctx) {
   const dialog = ctx?.tabId != null ? _pendingDialogs.get(ctx.tabId) : null;
   if (dialog && !_DIALOG_SAFE_TOOLS.has(tool) && !_LANE_FREE_TOOLS.has(tool)) {
-    return { error: "DIALOG_OPEN", dialog, hint: _DIALOG_HINT };
+    return { error: "DIALOG_OPEN", dialog, hint: _dialogHint(dialog) };
   }
   const exec = () => {
     const run = () => handler(params || {}, ctx);
@@ -8300,7 +8307,8 @@ async function _observeAction(params, ctx, run, tool) {
       _dialogWatchTabs.has(tab.id) ? _orDialog(tab.id, promise) : _orBlocked(tab.id, promise);
     const result = await guard(run());
     if (result === _DIALOG) {
-      return { success: true, interrupted: "dialog", hint: _DIALOG_HINT, page_changes: { dialog: _pendingDialogs.get(tab.id) } };
+      const dialog = _pendingDialogs.get(tab.id);
+      return { success: true, interrupted: "dialog", hint: _dialogHint(dialog), page_changes: { dialog } };
     }
     if (result === _BLOCKED) return _pageBlockedResult("during");
     if (!(fused ? fused.ok : armed?.ok)) return result;
@@ -8311,7 +8319,10 @@ async function _observeAction(params, ctx, run, tool) {
     const settleStart = _swNow();
     const changes = await guard(_settleAndCollect(tab, cap, watch, created));
     _noteSwCost("settle", _swNow() - settleStart);
-    if (changes === _DIALOG) return { ...result, hint: _DIALOG_HINT, page_changes: { dialog: _pendingDialogs.get(tab.id) } };
+    if (changes === _DIALOG) {
+      const dialog = _pendingDialogs.get(tab.id);
+      return { ...result, hint: _dialogHint(dialog), page_changes: { dialog } };
+    }
     if (changes === _BLOCKED) return { ...result, page_changes: { blocked: true, settled: false } };
     return changes ? { ...result, page_changes: changes } : result;
   } finally {
@@ -8887,6 +8898,12 @@ async function waitForTabComplete(tabId, timeout = 15000, signal = null) {
 // 1. Navigate
 async function toolNavigate(params, ctx) {
   const tab = await getActiveTab(ctx);
+  const go = () => _navigateTab(tab, params, ctx);
+  const leaves = params.action || !_sameDocumentUrl(tab.url, params.url);
+  return leaves ? AutoDOMBrowser.leavePage("navigate", tab.id, go) : go();
+}
+
+async function _navigateTab(tab, params, ctx) {
   const { url, action } = params;
   // The next page may open a dialog while it loads.
   await _orBlocked(tab.id, _armDialogWatch(tab.id));
@@ -11358,7 +11375,11 @@ async function toolCloseTab(params, ctx) {
       }
     }
 
-    await chrome.tabs.remove(tabId);
+    const refused = await AutoDOMBrowser.leavePage("close_tab", tabId, () => chrome.tabs.remove(tabId));
+    if (refused?.error) {
+      if (isoClient) await _AutoDOMTabGroup().claimTab(isoClient, tabId);
+      return refused;
+    }
     return { success: true, closedTabId: tabId };
   } catch (err) {
     return { error: `Failed to close tab: ${err.message}` };
@@ -11578,6 +11599,7 @@ async function toolHandleDialog(params, ctx) {
     _pendingDialogs.delete(tab.id);
     return { success: true, action, ...(dialog ? { dialog } : {}) };
   } catch (err) {
+    if (err.notPossible) return { error: err.message }; // the exact text, only in Firefox
     // A page still loading is not blocked: ask it at once.
     if (await _isPageBlocked(tab.id, { injectImmediately: true })) {
       return { error: "Dialog handling failed: the page is blocked, but not by a dialog AutoDOM can answer. It may have opened before AutoDOM watched this tab. Only the user can answer that one." };
@@ -13698,13 +13720,17 @@ const _takeoverTabs = new Set();
 const TAKEOVER_KEY = "autodom.takeoverTabs";
 try {
   chrome.storage.session?.get(TAKEOVER_KEY).then((got) => {
-    for (const id of got?.[TAKEOVER_KEY] || []) _takeoverTabs.add(id);
+    for (const id of got?.[TAKEOVER_KEY] || []) {
+      _takeoverTabs.add(id);
+      AutoDOMBrowser.takeoverChanged(id, true);
+    }
   }).catch(() => {});
 } catch (_) {}
 
 async function _setTakeover(tabId, on) {
   if (on) _takeoverTabs.add(tabId);
   else _takeoverTabs.delete(tabId);
+  AutoDOMBrowser.takeoverChanged(tabId, on);
   try { await chrome.storage.session?.set({ [TAKEOVER_KEY]: [..._takeoverTabs] }); } catch (_) {}
   const affected = on ? workflowEngine?.pauseRuns(tabId) : workflowEngine?.resumeRuns(tabId);
   try {
