@@ -25,6 +25,7 @@
 //   9. The same browser relinks on a second socket; calls go to the new one.
 //  10. A KEEPALIVE sent before the extension knows its id is re-registered
 //      under the real id when it arrives.
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
 const fs = require("fs");
 const os = require("os");

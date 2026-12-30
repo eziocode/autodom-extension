@@ -1,5 +1,6 @@
 // Which files AutoDOM may read for an agent (uploads, workflow imports) and where it
 // may write for one (exports, HARs, traces).
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";

@@ -1,5 +1,6 @@
 // Site memory (server/site-memory.js): what is learned from calls on a site,
 // what is never kept, the caps, and the one-line hint.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, readdir, rm, writeFile, utimes } from "node:fs/promises";

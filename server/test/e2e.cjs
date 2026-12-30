@@ -1,3 +1,4 @@
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require('child_process');
 const fs = require('fs');
 const os = require('os');

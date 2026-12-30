@@ -1,5 +1,6 @@
 // Run with PLAYWRIGHT_PATH and optionally CHROME_BIN for the Chromium build
 // under test. A fresh non-incognito profile keeps the user's browser untouched.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";

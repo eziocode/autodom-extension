@@ -6,6 +6,7 @@
 // absorbed transient extension drops (browser close/reopen, service-worker
 // recycle) but proxied calls from secondaries did not — the root cause of
 // "secondary can't reach primary after closing the browser".
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
 const fs = require("fs");
 const os = require("os");
