@@ -1,0 +1,1709 @@
+// The cases: at least one for every tool. Each is
+//   { tool, name, group, args, check(result, page, t), firefox?: { error } }
+// plus, when needed:
+//   page          fixture page to open first, through `navigate`
+//   setup(t,page) steps before the call; run(t,page) replaces the single call
+//   expectsError  the reply is meant to be an error, and `check` reads it
+//   alone         the case gets a browser of its own
+//   browsers      only these browsers
+//   timeout       ms for the call (default 20000)
+//   cleanup(t)    runs whatever happened
+// `firefox.error` marks an approved limitation: on Firefox the case passes only
+// when the tool returns that error. A check should read the page, not trust the reply.
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { RESTRICTED_HOST } from "./firefox.mjs";
+
+export const GROUPS = [
+  "core", "frames", "shadow", "editable", "files", "tabs", "dialogs", "csp", "restricted",
+  "network", "emulation", "capture", "lifecycle", "storage", "media", "workflows", "server",
+];
+
+export const cases = [];
+
+const { equal, deepEqual, ok, match } = assert;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const inGroup = (group, defaults = {}) => (tool, name, test) => cases.push({ tool, name, group, ...defaults, ...test });
+
+// `<tool or option> is not possible in Firefox: <reason>`
+const notInFirefox = (what) => ({ error: new RegExp(`^${what}\\b.* is not possible in Firefox: \\S`) });
+
+const events = (page) => page.eval("events.slice()");
+async function sawEvent(page, event) {
+  const seen = await events(page);
+  ok(seen.includes(event), `the page did not see ${event}; it saw ${seen.join(", ") || "nothing"}`);
+}
+// Brings AutoDOM's tab forward, for what a browser holds back in a tab never shown.
+async function toFront(t) {
+  const { json } = await t.must("list_tabs", { all: true });
+  const before = json.tabs.find((x) => x.active);
+  t.undo(() => t.extension(`chrome.tabs.update(${before.id}, { active: true }).then(() => true)`));
+  await t.must("switch_tab", { tabId: json.tabs.find((x) => x.url.includes(t.key)).id, focus: true });
+}
+// Calls a tool as the in-page chat panel does: with its message, from the
+// extension's own world inside the page. For tools the server does not offer.
+const fromPanel = (t, tool, params = {}) =>
+  t.extension(`(async () => {
+    const [tab] = (await chrome.tabs.query({})).filter((x) => x.url?.includes(${JSON.stringify(t.key)}));
+    const [frame] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: (message) => chrome.runtime.sendMessage(message),
+      args: [${JSON.stringify({ type: "CHAT_TOOL_CALL", tool, params, requestId: "e2e" })}],
+    });
+    return frame.result;
+  })()`);
+const titled = (page, title) => eventually(() => page.eval("document.title").catch(() => ""), (now) => now === title, `the title is not "${title}"`);
+const valueOf = (page, id) => page.eval(`document.getElementById("${id}").value`);
+
+async function eventually(read, accept, what, timeout = 4000) {
+  const deadline = Date.now() + timeout;
+  let value;
+  do {
+    value = await read();
+    if (accept(value)) return value;
+    await sleep(60);
+  } while (Date.now() < deadline);
+  assert.fail(`${what}; last seen: ${JSON.stringify(value)}`);
+}
+
+// Width and height of a PNG, JPEG or WebP.
+function imageSize({ data }) {
+  const b = Buffer.from(data, "base64");
+  if (b.readUInt32BE(0) === 0x89504e47) return { type: "png", width: b.readUInt32BE(16), height: b.readUInt32BE(20) };
+  if (b.toString("latin1", 0, 4) === "RIFF") {
+    const kind = b.toString("latin1", 12, 16);
+    if (kind === "VP8X") return { type: "webp", width: 1 + b.readUIntLE(24, 3), height: 1 + b.readUIntLE(27, 3) };
+    if (kind === "VP8L") return { type: "webp", width: 1 + (b.readUInt32LE(21) & 0x3fff), height: 1 + ((b.readUInt32LE(21) >> 14) & 0x3fff) };
+    return { type: "webp", width: b.readUInt16LE(26) & 0x3fff, height: b.readUInt16LE(28) & 0x3fff };
+  }
+  for (let i = 2; i < b.length; ) {
+    if (b[i] !== 0xff) break;
+    if (b[i + 1] >= 0xc0 && b[i + 1] <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(b[i + 1])) return { type: "jpeg", height: b.readUInt16BE(i + 5), width: b.readUInt16BE(i + 7) };
+    i += 2 + b.readUInt16BE(i + 2);
+  }
+  assert.fail("not a PNG, JPEG or WebP image");
+}
+
+// ─── core ────────────────────────────────────────────────────
+{
+  const core = inGroup("core", { page: "/basic" });
+
+  core("navigate", "opens a URL", {
+    page: undefined,
+    args: (t) => ({ url: t.url("/basic") }),
+    check: async (_, page) => equal(await page.eval("document.title"), "Basic"),
+  });
+  core("navigate", "returns with the session's first page loaded", {
+    page: undefined,
+    alone: true,
+    args: (t) => ({ url: t.url("/basic") }),
+    check: async (r, page, t) => {
+      equal(r.json.url, t.url("/basic"));
+      equal(await page.eval("document.title + document.readyState"), "Basiccomplete");
+    },
+  });
+  core("navigate", "goes back and forward", {
+    run: async (t) => {
+      await t.must("navigate", { url: t.url("/second") });
+      return t.call("navigate", { action: "back" });
+    },
+    check: async (_, page, t) => {
+      await titled(page, "Basic");
+      await t.must("navigate", { action: "forward" });
+      await titled(page, "Second");
+    },
+  });
+  core("navigate", "reloads", {
+    setup: (_, page) => page.eval("window.old = true"),
+    args: { action: "reload" },
+    check: async (_, page) => equal(await page.eval("typeof window.old"), "undefined"),
+  });
+  core("get_page_info", "reads title and URL", {
+    check: (r, _, t) => {
+      equal(r.json.title, "Basic");
+      equal(r.json.url, t.url("/basic"));
+    },
+  });
+
+  core("take_snapshot", "interactive: lists controls with usable refs", {
+    check: async (r, page, t) => {
+      const ref = /(@e\d+) button "Go/.exec(r.text)?.[1];
+      ok(ref, `no ref for the Go button in: ${r.text}`);
+      await t.must("click", { ref });
+      await sawEvent(page, "click:go");
+    },
+  });
+  core("take_snapshot", "ax: reads the accessibility tree", {
+    args: { mode: "ax" },
+    check: (r) => match(r.text, /button "Go/),
+    firefox: notInFirefox("take_snapshot"),
+  });
+  core("take_snapshot", "tree: reads the DOM", { args: { mode: "tree" }, check: (r) => match(r.text, /Hello Fixture/) });
+  core("take_snapshot", "diff: reports what changed", {
+    setup: async (t, page) => {
+      await t.must("take_snapshot", {});
+      await page.eval(`void document.body.insertAdjacentHTML("afterbegin", '<button id="fresh">Fresh button</button>')`);
+    },
+    args: { mode: "diff" },
+    check: (r) => match(r.text, /Fresh button/),
+  });
+
+  core("click", "by selector", { args: { selector: "#go" }, check: (_, page) => sawEvent(page, "click:go") });
+  core("click", "by text", { args: { text: "Go" }, check: (_, page) => sawEvent(page, "click:go") });
+  core("click", "follows a link", {
+    args: { selector: "#next" },
+    check: async (_, __, t) => {
+      await eventually(() => t.page(`/second?${t.key}`).exists(), Boolean, "the link was not followed");
+    },
+  });
+  core("double_click", "sends dblclick", { args: { selector: "#go" }, check: (_, page) => sawEvent(page, "dblclick:go") });
+  core("right_click", "sends contextmenu", { args: { selector: "#go" }, check: (_, page) => sawEvent(page, "contextmenu:go") });
+  core("middle_click", "sends auxclick", { args: { selector: "#go" }, check: (_, page) => sawEvent(page, "auxclick:go") });
+  core("force_click", "clicks a hidden element", { args: { selector: "#hidden" }, check: (_, page) => sawEvent(page, "click:hidden") });
+
+  const centre = (id) => async (_, page) => {
+    const [x, y] = await page.eval(`(() => { const b = document.getElementById("${id}").getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })()`);
+    return { x, y };
+  };
+  core("click_at_coordinates", "clicks what is at the point", { args: centre("go"), check: (_, page) => sawEvent(page, "click:go") });
+  core("click_at_coordinates", "trusted: sends a real click", {
+    args: async (t, page) => ({ ...(await centre("go")(t, page)), trusted: true }),
+    check: async (_, page) => {
+      await sawEvent(page, "click:go");
+      equal(await page.eval("trusted.click"), true);
+    },
+    firefox: notInFirefox("click_at_coordinates"),
+  });
+
+  core("hover", "sends mouseover", { args: { selector: "#go" }, check: (_, page) => sawEvent(page, "mouseover:go") });
+  core("hover", "trusted: makes the element :hover", {
+    args: { selector: "#go", trusted: true, holdMs: 100 },
+    check: async (_, page) => {
+      equal(await page.eval("trusted.mouseover"), true);
+      equal(await page.eval(`document.getElementById("go").matches(":hover")`), true);
+    },
+    firefox: notInFirefox("hover"),
+  });
+
+  core("type_text", "replaces a field's text", {
+    setup: (_, page) => page.eval(`void (document.getElementById("name").value = "old")`),
+    args: { selector: "#name", text: "Ada", clearFirst: true },
+    check: async (_, page) => {
+      equal(await valueOf(page, "name"), "Ada");
+      await sawEvent(page, "input:name");
+    },
+  });
+  core("fill_form", "fills several fields", {
+    args: { fields: [{ selector: "#name", value: "Ada" }, { selector: "#notes", value: "line" }, { selector: "#colour", value: "g" }] },
+    check: async (_, page) => deepEqual([await valueOf(page, "name"), await valueOf(page, "notes"), await valueOf(page, "colour")], ["Ada", "line", "g"]),
+  });
+  core("press_key", "sends the key to a field", {
+    args: { key: "Enter", selector: "#name" },
+    check: async (_, page) => {
+      await sawEvent(page, "keydown:name:Enter");
+      await sawEvent(page, "keyup:name:Enter");
+    },
+  });
+  core("key_down", "sends only keydown", {
+    args: { key: "Shift", selector: "#name" },
+    check: async (_, page) => {
+      await sawEvent(page, "keydown:name:Shift");
+      ok(!(await events(page)).includes("keyup:name:Shift"));
+    },
+  });
+  core("key_up", "sends only keyup", { args: { key: "Shift", selector: "#name" }, check: (_, page) => sawEvent(page, "keyup:name:Shift") });
+  core("select_option", "by value", {
+    args: { selector: "#colour", value: "b" },
+    check: async (_, page) => {
+      equal(await valueOf(page, "colour"), "b");
+      await sawEvent(page, "change:colour");
+    },
+  });
+  core("select_option", "by visible text", { args: { selector: "#colour", text: "Green" }, check: async (_, page) => equal(await valueOf(page, "colour"), "g") });
+  core("scroll", "to the bottom", {
+    args: { direction: "bottom", behavior: "instant" },
+    check: (_, page) => eventually(() => page.eval("Math.round(scrollY + innerHeight - document.documentElement.scrollHeight)"), (gap) => gap >= -2, "not at the bottom"),
+  });
+  core("scroll", "an element into view", {
+    args: { direction: "into_view", selector: "#bottom", behavior: "instant" },
+    check: (_, page) => eventually(() => page.eval(`document.getElementById("bottom").getBoundingClientRect().top < innerHeight`), Boolean, "not in view"),
+  });
+
+  core("drag_and_drop", "html5: drops on the target", {
+    args: { sourceSelector: "#drag", targetSelector: "#drop", mode: "html5" },
+    check: async (_, page) => equal(await page.eval(`document.getElementById("drop").textContent`), "dropped"),
+  });
+  core("drag_and_drop", "mouse: moves an element by an offset", {
+    args: { sourceSelector: "#handle", deltaX: 100, deltaY: 40, mode: "mouse" },
+    check: async (_, page) => deepEqual(await page.eval(`[document.getElementById("handle").offsetLeft, document.getElementById("handle").offsetTop]`), [500, 340]),
+    firefox: notInFirefox("drag_and_drop"),
+  });
+
+  core("wait_for_element", "waits until it is visible", {
+    setup: (t) => t.must("click", { selector: "#later", observe: false }),
+    args: { selector: "#late", state: "visible", timeout: 5000 },
+    check: async (_, page) => equal(await page.eval(`document.getElementById("late").hidden`), false),
+  });
+  core("wait_for_text", "waits until it appears", {
+    setup: (t) => t.must("click", { selector: "#later", observe: false }),
+    args: { text: "Late text", timeout: 5000 },
+    check: async (_, page) => equal(await page.eval(`document.getElementById("late").hidden`), false),
+  });
+  core("wait_for_navigation", "returns when the page has loaded", {
+    setup: (_, page) => page.eval(`void setTimeout(() => (location.href = "/second?" + location.search.slice(1)), 0)`),
+    args: { timeout: 5000 },
+    check: (_, page) => eventually(() => page.eval("document.title + document.readyState").catch(() => ""), (v) => v === "Secondcomplete", "not loaded"),
+  });
+
+  core("extract_text", "reads visible text", { args: { selector: "#heading" }, check: (r) => match(r.text, /Hello Fixture/) });
+  core("extract_data", "reads rows", {
+    args: { selector: ".product", fields: { title: ".title", price: ".price" } },
+    check: (r) => {
+      const rows = r.json.data || r.json.items || r.json.results || r.json;
+      deepEqual(rows.map((x) => [x.title, x.price]), [["Pen", "3"], ["Ink", "7"]]);
+    },
+  });
+  core("query_elements", "finds every match", {
+    args: { selector: ".product" },
+    check: (r) => {
+      match(r.text, /Pen/);
+      match(r.text, /Ink/);
+    },
+  });
+  core("get_html", "reads an element's HTML", { args: { selector: "#heading", outer: true }, check: (r) => match(r.text, /<h1[^>]*>Hello Fixture<\/h1>/) });
+  core("get_dom_details", "describes a region", { args: { selector: "#name" }, check: (r) => match(r.text, /Name/) });
+  core("get_bounding_box", "matches the page's own measure", {
+    args: { selector: "#go" },
+    check: async (r, page) => {
+      const box = await page.eval(`(() => { const b = document.getElementById("go").getBoundingClientRect(); return [b.x, b.y, b.width, b.height]; })()`);
+      [r.json.x, r.json.y, r.json.width, r.json.height].forEach((v, i) => ok(Math.abs(v - box[i]) <= 1, `${v} is not ${box[i]}`));
+    },
+  });
+  core("get_computed_style", "resolves a property", { args: { selector: "#go", properties: ["color"] }, check: (r) => match(r.text, /rgb\(1, 2, 3\)/) });
+  core("check_element_state", "reads a checkbox", {
+    args: { selector: "#agree" },
+    check: (r) => {
+      equal(r.json.checked, true);
+      equal(r.json.visible ?? r.json.isVisible, true);
+    },
+  });
+  core("set_attribute", "sets and removes", {
+    args: { selector: "#go", attribute: "data-x", value: "1" },
+    check: async (_, page, t) => {
+      equal(await page.eval(`document.getElementById("go").getAttribute("data-x")`), "1");
+      await t.must("set_attribute", { selector: "#go", attribute: "data-x", value: null });
+      equal(await page.eval(`document.getElementById("go").hasAttribute("data-x")`), false);
+    },
+  });
+
+  // get_dom_state lists controls with the index that the *_by_index tools take.
+  const indexOf = async (t, pattern) => {
+    const { json, text } = await t.must("get_dom_state", {});
+    const elements = json?.elements || [];
+    const found = elements.find((e) => pattern.test(JSON.stringify(e)));
+    const line = found ? found.index ?? found.i : Number(text.split("\n").find((l) => pattern.test(l))?.match(/\d+/)?.[0]);
+    ok(Number.isInteger(line), `no index for ${pattern} in ${text.slice(0, 200)}`);
+    return line;
+  };
+  core("get_dom_state", "lists controls", { check: (r) => match(r.text, /Go/) });
+  core("click_by_index", "clicks the listed control", {
+    args: async (t) => ({ index: await indexOf(t, /\bGo\b/) }),
+    check: (_, page) => sawEvent(page, "click:go"),
+  });
+  core("type_by_index", "types into the listed control", {
+    args: async (t) => ({ index: await indexOf(t, /Your name/), text: "Bob" }),
+    check: async (_, page) => equal(await valueOf(page, "name"), "Bob"),
+  });
+  core("batch_actions", "runs every step in order", {
+    args: { actions: [{ tool: "type_text", params: { selector: "#name", text: "Eve" } }, { tool: "click", params: { selector: "#go" } }] },
+    check: async (_, page) => {
+      equal(await valueOf(page, "name"), "Eve");
+      await sawEvent(page, "click:go");
+    },
+  });
+  core("batch_actions", "stops at the first failure", {
+    args: { stopOnError: true, actions: [{ tool: "click", params: { selector: "#nothing-here" } }, { tool: "click", params: { selector: "#go" } }] },
+    expectsError: true,
+    check: async (_, page) => deepEqual((await events(page)).filter((e) => e.startsWith("click")), []),
+  });
+
+  for (const [tool, args] of [
+    ["evaluate_script", { script: `document.title = "from script"; return 40 + 2` }],
+    ["execute_code", { code: `document.title = "from script"; return await Promise.resolve(42)` }],
+    ["execute_async_script", { script: `document.title = "from script"; return await Promise.resolve(42)` }],
+  ]) {
+    core(tool, "runs in the page and returns a value", {
+      args,
+      check: async (r, page) => {
+        match(r.text, /\b42\b/);
+        equal(await page.eval("document.title"), "from script");
+      },
+    });
+  }
+  core("execute_code", "sees the page's own variables", { args: { code: "return typeof events + events.length" }, check: (r) => match(r.text, /object\d/) });
+
+  core("webmcp_list_tools", "lists what the page registered", {
+    page: "/webmcp",
+    check: async (r, page) => {
+      equal(await page.eval("registered"), true);
+      deepEqual(r.json.tools.map((x) => x.name), ["add_item"]);
+    },
+  });
+  core("webmcp_call_tool", "calls the page's tool", {
+    page: "/webmcp",
+    args: { name: "add_item", arguments: { count: 3 } },
+    check: async (_, page) => equal(await page.eval("total.textContent"), "3"),
+  });
+}
+
+// ─── frames ──────────────────────────────────────────────────
+{
+  const frames = inGroup("frames", { page: "/frames" });
+  const told = (page, what) => eventually(() => page.eval("frameEvents.slice()"), (seen) => seen.includes(what), `the frame did not report "${what}"`);
+
+  frames("list_iframes", "lists both frames", {
+    check: (r) => {
+      match(r.text, /child\?same/);
+      match(r.text, /child\?cross/);
+    },
+  });
+  for (const frame of ["same", "cross"]) {
+    const where = `${frame}-origin`;
+    const iframeSelector = `#${frame}`;
+    frames("iframe_interact", `${where}: click`, { args: { iframeSelector, action: "click", selector: "#inner" }, check: (_, page) => told(page, `${frame} clicked`) });
+    frames("iframe_interact", `${where}: type`, { args: { iframeSelector, action: "type", selector: "#field", value: "hey" }, check: (_, page) => told(page, `${frame} typed hey`) });
+    frames("iframe_interact", `${where}: select_option`, { args: { iframeSelector, action: "select_option", selector: "#pick", value: "2" }, check: (_, page) => told(page, `${frame} picked 2`) });
+    frames("iframe_interact", `${where}: extract_text`, { args: { iframeSelector, action: "extract_text", selector: "#where" }, check: (r) => match(r.text, new RegExp(`Inside ${frame}`)) });
+  }
+  // The schema offers both: `value`, and `text` as "text to type (type action)".
+  frames("iframe_interact", "type takes its text as `text` too", {
+    args: { iframeSelector: "#same", action: "type", selector: "#field", text: "hey" },
+    check: (_, page) => told(page, "same typed hey"),
+  });
+  frames("iframe_interact", "by frameId and documentId", {
+    args: async (t) => {
+      const { json } = await t.must("list_iframes");
+      const frame = (json.iframes || json.frames).find((f) => (f.url || f.src).includes("?cross"));
+      return { frameId: frame.frameId, ...(frame.documentId && { documentId: frame.documentId }), action: "click", selector: "#inner" };
+    },
+    check: (_, page) => told(page, "cross clicked"),
+  });
+  frames("click", "finds an element that is only in a frame", { args: { selector: "#only" }, check: (_, page) => told(page, "cross only clicked") });
+  frames("click", "refuses a selector that two frames match", {
+    args: { selector: "#inner" },
+    expectsError: true,
+    check: async (r, page) => {
+      match(String(r.error), /Ambiguous/);
+      deepEqual(await page.eval("frameEvents.slice()"), []);
+    },
+  });
+  frames("deep_query", "finds elements in both frames", {
+    args: { selector: "#inner" },
+    check: (r) => equal((r.json.matches || r.json.results || r.json.elements).length, 2),
+  });
+}
+
+// ─── shadow ──────────────────────────────────────────────────
+{
+  const shadow = inGroup("shadow", { page: "/shadow" });
+  shadow("list_shadow_roots", "lists open roots", { check: (r) => match(r.text, /host/) });
+  shadow("shadow_interact", "clicks inside a root", { args: { piercingSelector: "#host >>> #deep", action: "click" }, check: (_, page) => sawEvent(page, "click:deep") });
+  shadow("shadow_interact", "clicks inside a nested root", { args: { piercingSelector: "#host >>> #inner-host >>> #deeper", action: "click" }, check: (_, page) => sawEvent(page, "click:deeper") });
+  shadow("shadow_interact", "types inside a root", {
+    args: { piercingSelector: "#host >>> #deepfield", action: "type", value: "hey" },
+    check: async (_, page) => equal(await page.eval("shadowState().value"), "hey"),
+  });
+  shadow("deep_query", "finds an element in a nested root", { args: { selector: "#deeper" }, check: (r) => match(r.text, /Nested button/) });
+  shadow("click", "by a ref from the snapshot", {
+    args: async (t) => {
+      const { text } = await t.must("take_snapshot", {});
+      const ref = /(@e\d+) button "Nested button/.exec(text)?.[1];
+      ok(ref, `no ref for the nested button in: ${text}`);
+      return { ref };
+    },
+    check: (_, page) => sawEvent(page, "click:deeper"),
+  });
+}
+
+// ─── editable ────────────────────────────────────────────────
+{
+  const editable = inGroup("editable", { page: "/editable" });
+  const text = (page, id) => page.eval(`document.getElementById("${id}").textContent`);
+  editable("type_text", "contenteditable", { args: { selector: "#rich", text: "new words", clearFirst: true }, check: async (_, page) => equal((await text(page, "rich")).trim(), "new words") });
+  editable("type_text", "contenteditable: appends without clearFirst", { args: { selector: "#rich", text: " more", clearFirst: false }, check: async (_, page) => match(await text(page, "rich"), /old.*more/s) });
+  editable("type_text", "contenteditable=plaintext-only", { args: { selector: "#plain", text: "new", clearFirst: true }, check: async (_, page) => equal(await text(page, "plain"), "new") });
+  editable("type_text", "textarea with line breaks", { args: { selector: "#area", text: "one\ntwo", clearFirst: true }, check: async (_, page) => equal(await valueOf(page, "area"), "one\ntwo") });
+  editable("type_text", "field that listens for input events", { args: { selector: "#framework", text: "seen" }, check: async (_, page) => equal(await page.eval("window.frameworkValue"), "seen") });
+  editable("fill_form", "contenteditable", { args: { fields: [{ selector: "#rich", value: "filled" }] }, check: async (_, page) => equal((await text(page, "rich")).trim(), "filled") });
+  editable("iframe_interact", "designMode document", {
+    args: { iframeSelector: "#design", action: "type", selector: "body", value: "typed" },
+    check: async (_, page) => match(await page.eval(`document.getElementById("design").contentDocument.body.textContent`), /typed/),
+  });
+}
+
+// ─── files ───────────────────────────────────────────────────
+{
+  const files = inGroup("files", { page: "/files" });
+  const write = (t, name, content) => {
+    const file = join(t.dir, name);
+    writeFileSync(file, content);
+    return file;
+  };
+  const picked = (page, id) => eventually(() => page.eval(`picked.${id} || null`), Boolean, "the page got no file");
+  files("upload_file", "gives the page the file's name and bytes", {
+    args: (t) => ({ selector: "#one", files: [write(t, "note.txt", "hello ✓")] }),
+    check: async (_, page) => deepEqual(await picked(page, "one"), [["note.txt", "text/plain", "hello ✓"]]),
+  });
+  files("upload_file", "several files", {
+    args: (t) => ({ selector: "#many", files: [write(t, "a.csv", "a"), write(t, "b.csv", "b")] }),
+    check: async (_, page) => deepEqual((await picked(page, "many")).map(([name, , body]) => [name, body]), [["a.csv", "a"], ["b.csv", "b"]]),
+  });
+  files("upload_file", "refuses two files for a single input", {
+    args: (t) => ({ selector: "#one", files: [write(t, "a.csv", "a"), write(t, "b.csv", "b")] }),
+    expectsError: true,
+    check: async (r, page) => {
+      match(String(r.error), /takes one file/);
+      equal(await page.eval(`document.getElementById("one").files.length`), 0);
+    },
+  });
+  files("wait_for_download", "reports the finished file", {
+    run: async (t) => {
+      const waiting = t.call("wait_for_download", { waitForComplete: true, timeout: 8000 });
+      await sleep(300);
+      await t.must("click", { selector: "#save" });
+      return waiting;
+    },
+    check: (r, _, t) => {
+      equal(r.json.state, "complete");
+      const file = readdirSync(t.driver.downloads).find((name) => name.startsWith("report"));
+      ok(file, "nothing in the download folder");
+      equal(readFileSync(join(t.driver.downloads, file), "utf8"), "a,b\n1,2\n");
+      ok(r.json.filename.includes("report"), r.json.filename);
+    },
+  });
+  files("list_downloads", "lists it", {
+    setup: async (t, page) => {
+      const waiting = t.must("wait_for_download", { waitForComplete: true, timeout: 8000 });
+      await sleep(300);
+      // The user's click: a page may start only one download without one.
+      await page.userClick("save");
+      await waiting;
+    },
+    check: (r) => ok(r.json.downloads.some((d) => d.url.includes("/report.csv") && d.state === "complete"), r.text),
+  });
+}
+
+// ─── tabs ────────────────────────────────────────────────────
+{
+  const tabs = inGroup("tabs", { page: "/basic" });
+  const tabId = async (t, urlPart) => {
+    const find = async () => (await t.must("list_tabs", { all: true })).json.tabs.find((x) => x.url.includes(urlPart));
+    return (await eventually(find, Boolean, `no tab with ${urlPart}`)).id;
+  };
+  const titleNow = async (t) => (await t.call("get_page_info")).json?.title;
+  const second = (t) => t.url("/second");
+
+  tabs("open_new_tab", "opens and targets it, in the background", {
+    args: (t) => ({ url: second(t) }),
+    check: async (r, _, t) => {
+      await eventually(() => titleNow(t), (title) => title === "Second", "the new tab is not the target");
+      const { json } = await t.must("list_tabs", {});
+      equal(json.tabs.find((x) => x.id === r.json.tabId).active, false);
+    },
+  });
+  tabs("list_tabs", "lists AutoDOM's tabs", { check: (r, _, t) => ok(r.json.tabs.some((x) => x.url.includes(t.key))) });
+  tabs("list_tabs", "all: also lists the user's tabs", {
+    args: { all: true },
+    check: (r) => ok(r.json.tabs.some((x) => x.autodomOwned === false), r.text),
+  });
+  tabs("switch_tab", "re-targets by id", {
+    setup: (t) => t.must("open_new_tab", { url: second(t) }),
+    args: async (t) => ({ tabId: await tabId(t, `/basic?${t.key}`) }),
+    check: async (_, page, t) => {
+      await t.must("click", { selector: "#go" });
+      await sawEvent(t.page(`/basic?${t.key}`), "click:go");
+    },
+  });
+  tabs("close_tab", "closes it", {
+    setup: (t) => t.must("open_new_tab", { url: second(t) }),
+    args: async (t) => ({ tabId: await tabId(t, `/second?${t.key}`) }),
+    check: async (_, __, t) => {
+      await eventually(() => t.page(`/second?${t.key}`).exists(), (there) => !there, "the tab is still open");
+      equal(await t.page(`/basic?${t.key}`).exists(), true);
+    },
+  });
+  const newTabFromUserClick = async (t, page) => {
+    const waiting = t.call("wait_for_new_tab", { timeout: 4000 });
+    await sleep(300);
+    await page.userClick("blank");
+    return waiting;
+  };
+  const isTheSecondPage = async (r, _, t) => {
+    equal(r.json.newTab.id, await tabId(t, `/second?blank&${t.key}`));
+    await eventually(() => titleNow(t), (title) => title === "Second", "the new tab is not the target");
+  };
+  tabs("wait_for_new_tab", "opened from AutoDOM's tab while it is in front", { setup: toFront, run: newTabFromUserClick, check: isTheSecondPage });
+  tabs("wait_for_new_tab", "opened from AutoDOM's tab in the background", { run: newTabFromUserClick, check: isTheSecondPage });
+  // The popup blocker stops a page that opens a window without a user's click,
+  // and AutoDOM's click is not one. The click must either open it or say so.
+  const opensOrSaysBlocked = async (r, page, urlPart) => {
+    const clicked = JSON.stringify(r.json);
+    if (/popup_blocked/.test(clicked)) return match(clicked, urlPart);
+    ok(await page.eval("Boolean(window.opened)"), `the window was blocked and the reply does not say so: ${clicked}`);
+  };
+  tabs("click", "window.open: opens a tab, or says it was blocked", {
+    page: "/popups",
+    args: { selector: "#tab" },
+    check: (r, page) => opensOrSaysBlocked(r, page, /\/second\?opened/),
+  });
+  tabs("click", "target=_blank link: opens a tab, or says it was blocked", {
+    args: { selector: "#blank" },
+    check: async (r, _, t) => {
+      if (/popup_blocked/.test(r.text)) return match(r.text, /\/second\?blank/);
+      await eventually(() => t.page(`/second?blank&${t.key}`).exists(), Boolean, `no tab, and the reply does not say so: ${r.text.slice(0, 200)}`);
+    },
+  });
+  tabs("pin_tab", "targets a tab by id", {
+    setup: (t) => t.must("open_new_tab", { url: second(t) }),
+    args: async (t) => ({ tabId: await tabId(t, `/basic?${t.key}`) }),
+    check: async (_, __, t) => equal(await titleNow(t), "Basic"),
+  });
+  tabs("get_pinned_tab", "names the target", { check: async (r, _, t) => equal(r.json.tabId, await tabId(t, t.key)) });
+  tabs("get_pinned_tab", "after a navigation gives the new URL", { check: (r, _, t) => equal(r.json.url, t.url("/basic")) });
+  tabs("unpin_tab", "leaves no target", {
+    check: async (_, page, t) => {
+      const { json } = await t.call("get_pinned_tab");
+      equal(json.pinned, false);
+      const blind = await t.call("click", { selector: "#go" });
+      ok(blind.error, "a click without a target should be refused");
+      deepEqual(await events(page), []);
+    },
+  });
+  tabs("finish_session", "closes AutoDOM's tabs and no other", {
+    setup: (t) => t.must("open_new_tab", { url: second(t) }),
+    check: async (_, __, t) => {
+      equal(await t.page(t.key).exists(), false);
+      equal(await t.page("about:blank").exists(), true);
+    },
+  });
+
+  // Popup windows: one that AutoDOM did not open, and one its own page opens.
+  const foreignPopup = async (t) => {
+    const id = await t.extension(`chrome.windows.create({ type: "popup", url: ${JSON.stringify(t.url("/second?popup"))}, width: 320, height: 240 }).then((w) => w.id)`);
+    await eventually(() => t.page(`/second?popup&${t.key}`).exists(), Boolean, "no popup opened");
+    return id;
+  };
+  const ownPopup = async (t, page) => {
+    await page.userClick("open");
+    await eventually(() => t.page(`/second?popup&${t.key}`).exists(), Boolean, "the user's click opened no popup");
+  };
+  const closePopups = async (t) => {
+    const { json } = await t.call("list_popups", { popupsOnly: true });
+    for (const w of json?.windows || []) await t.call("close_popup", { windowId: w.windowId });
+  };
+  const popups = (tool, name, test) => tabs(tool, name, { page: "/popups", cleanup: closePopups, ...test });
+  const onePopup = (r) => {
+    equal(r.json.popupCount, 1);
+    match(r.json.windows[0].tabs[0].url, /\/second\?popup/);
+  };
+  for (const [whose, open] of [["another page's popup", foreignPopup], ["a popup of AutoDOM's page", ownPopup]]) {
+    popups("wait_for_popup", whose, {
+      run: async (t, page) => {
+        const waiting = t.call("wait_for_popup", { timeout: 4000 }, { timeout: 8000 });
+        await sleep(300);
+        await open(t, page);
+        return waiting;
+      },
+      check: (r) => equal(r.json.window.type, "popup"),
+    });
+    popups("list_popups", whose, { setup: async (t, page) => void (await open(t, page)), args: { popupsOnly: true }, check: onePopup });
+  }
+  popups("switch_to_popup", "later calls act on the popup", {
+    args: async (t) => ({ windowId: await foreignPopup(t) }),
+    check: async (_, __, t) => {
+      const { json, error } = await t.call("get_page_info");
+      equal(error, undefined);
+      equal(json.title, "Second");
+    },
+  });
+  popups("close_popup", "closes it", {
+    args: async (t) => ({ windowId: await foreignPopup(t) }),
+    check: (_, __, t) => eventually(() => t.page(`/second?popup&${t.key}`).exists(), (there) => !there, "the popup is still open"),
+  });
+  popups("click", "window.open with a size: opens a popup, or says it was blocked", {
+    args: { selector: "#open" },
+    check: (r, page) => opensOrSaysBlocked(r, page, /\/second\?popup/),
+  });
+}
+
+// ─── dialogs ─────────────────────────────────────────────────
+{
+  const dialogs = inGroup("dialogs", { page: "/dialogs", timeout: 8000, alone: true });
+  const answers = (page) => eventually(() => page.eval("answers.slice()"), (a) => a.length, "the page got no answer");
+  // The click must come back while the dialog is still open, and say so.
+  const openWith = (selector) => async (t) => {
+    const r = await t.must("click", { selector }, { timeout: 8000 });
+    match(JSON.stringify(r.json), /"dialog"/);
+  };
+  for (const [name, selector, args, expected] of [
+    ["accepts alert", "#alert", { action: "accept" }, "alert done"],
+    ["accepts confirm", "#confirm", { action: "accept" }, "confirm true"],
+    ["dismisses confirm", "#confirm", { action: "dismiss" }, "confirm false"],
+    ["answers prompt", "#prompt", { action: "accept", promptText: "Ada" }, "prompt Ada"],
+    ["dismisses prompt", "#prompt", { action: "dismiss" }, "prompt null"],
+  ]) {
+    dialogs("handle_dialog", name, { setup: openWith(selector), args, check: async (_, page) => deepEqual(await answers(page), [expected]) });
+  }
+  dialogs("handle_dialog", "other tools say a dialog is open", {
+    setup: openWith("#confirm"),
+    run: async (t) => {
+      const blocked = await t.call("get_page_info", {}, { timeout: 8000 });
+      const answered = await t.must("handle_dialog", { action: "accept" });
+      return { ...answered, blocked };
+    },
+    check: async (r, page) => {
+      equal(r.blocked.error, "DIALOG_OPEN");
+      deepEqual(await answers(page), ["confirm true"]);
+    },
+  });
+  dialogs("handle_dialog", "answers a dialog opened while the page loads", {
+    page: undefined,
+    setup: async (t) => {
+      await t.must("navigate", { url: t.url("/basic") });
+      await t.call("navigate", { url: t.url("/dialog-on-load"), waitUntil: "none" }, { timeout: 8000 });
+      await sleep(500);
+    },
+    args: { action: "accept" },
+    check: async (_, __, t) => deepEqual(await answers(t.page("/dialog-on-load")), ["confirm true"]),
+  });
+  dialogs("handle_dialog", "on a strict-CSP page", {
+    page: "/csp",
+    setup: openWith("#ask"),
+    args: { action: "accept" },
+    check: (_, page) => eventually(() => page.eval("window.answer ?? null"), (a) => a === true, "the page got no answer"),
+  });
+  dialogs("handle_dialog", "after a console capture was stopped", {
+    setup: async (t, page) => {
+      await t.must("click", { selector: "#after" }); // from here on AutoDOM watches this tab for dialogs
+      await t.must("get_console_logs", {});
+      await t.must("get_console_logs", { stop: true });
+      await openWith("#confirm")(t, page);
+    },
+    args: { action: "accept" },
+    check: async (_, page) => deepEqual(await answers(page), ["confirm true"]),
+  });
+  dialogs("browser_handle_dialog", "does what the tool behind it does", {
+    setup: openWith("#confirm"),
+    args: { accept: true },
+    check: async (_, page) => deepEqual(await answers(page), ["confirm true"]),
+  });
+  dialogs("handle_dialog", "says so when no dialog is open", { args: { action: "accept" }, expectsError: true, check: (r) => ok(r.error) });
+}
+
+// ─── csp ─────────────────────────────────────────────────────
+{
+  const csp = inGroup("csp", { page: "/csp" });
+  csp("click", "strict page", { args: { selector: "#go" }, check: (_, page) => sawEvent(page, "click:go") });
+  csp("type_text", "strict page", { args: { selector: "#name", text: "Ada" }, check: async (_, page) => equal(await valueOf(page, "name"), "Ada") });
+  csp("take_snapshot", "strict page", { check: (r) => match(r.text, /button "Go/) });
+  csp("execute_code", "strict page", {
+    args: { code: `document.title = "from script"; return 42` },
+    check: async (r, page) => {
+      match(r.text, /\b42\b/);
+      equal(await page.eval("document.title"), "from script");
+    },
+    firefox: notInFirefox("execute_code"),
+  });
+  // Neither has a way around a page's CSP, in any browser: they must say it failed.
+  for (const tool of ["evaluate_script", "execute_async_script"]) {
+    csp(tool, "strict page: reports that the page blocks code", {
+      args: { script: `document.title = "from script"; return 42` },
+      expectsError: true,
+      check: async (r, page) => {
+        ok(r.error, `no error, but: ${r.text}`);
+        equal(await page.eval("document.title"), "Strict");
+      },
+      firefox: notInFirefox(tool),
+    });
+  }
+}
+
+// ─── restricted ──────────────────────────────────────────────
+{
+  const restricted = inGroup("restricted", { expectsError: true });
+  const browserPage = { chrome: "chrome://version/", firefox: "about:config" };
+  const answersClearly = (r) => {
+    ok(r.error, `no error, but: ${r.text.slice(0, 200)}`);
+    ok(String(r.error).length > 10);
+  };
+  restricted("navigate", "browser page: acting on it is refused", {
+    run: async (t) => {
+      const opened = await t.call("navigate", { url: browserPage[t.browser] });
+      return opened.error === undefined ? t.call("click", { selector: "body" }) : opened;
+    },
+    check: answersClearly,
+  });
+  restricted("open_new_tab", "a bad address is refused or reported", {
+    run: async (t) => {
+      const opened = await t.call("open_new_tab", { url: "http://nothing-here.invalid/" });
+      return opened.error === undefined ? t.call("click", { selector: "#go" }) : opened;
+    },
+    check: answersClearly,
+  });
+  restricted("take_snapshot", "add-on store: refused with a reason", {
+    browsers: ["firefox"],
+    run: async (t) => {
+      await t.call("navigate", { url: t.url("/basic", RESTRICTED_HOST) });
+      return t.call("take_snapshot", {});
+    },
+    check: answersClearly,
+  });
+  restricted("click", "works again on the next normal page", {
+    page: undefined,
+    expectsError: false,
+    setup: async (t) => {
+      await t.call("navigate", { url: browserPage[t.browser] });
+      await t.must("navigate", { url: t.url("/basic") });
+    },
+    args: { selector: "#go" },
+    check: (_, page) => sawEvent(page, "click:go"),
+  });
+}
+
+// ─── network ─────────────────────────────────────────────────
+{
+  const network = inGroup("network", { page: "/network" });
+  const press = (t, id) => t.must("click", { selector: `#${id}` });
+  const reply = (page, name) => eventually(() => page.eval(`replies.find((r) => r.name === "${name}") || null`), Boolean, `no reply to "${name}"`);
+
+  network("get_network_requests", "method, status and failures", {
+    setup: async (t, page) => {
+      await t.must("get_network_requests");
+      await press(t, "post");
+      await press(t, "missing");
+      await reply(page, "missing");
+    },
+    args: { verbose: true },
+    check: (r) => {
+      const find = (part) => r.json.requests.find((x) => (x.url || "").includes(part));
+      equal(find("/api/save")?.method, "POST");
+      equal(find("/api/save")?.status, 201);
+      equal(find("/api/none")?.status, 404);
+    },
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+  network("get_console_logs", "logs, warnings, errors and exceptions", {
+    setup: async (t) => {
+      await t.must("get_console_logs");
+      for (const id of ["log", "throw", "violate"]) await press(t, id);
+      await sleep(200);
+    },
+    args: { verbose: true },
+    check: (r) => {
+      for (const text of ["fixture log", "fixture warning", "fixture error", "fixture exception", "fixture rejection"]) ok(r.text.includes(text), `"${text}" is missing from ${r.text.slice(0, 200)}`);
+    },
+    cleanup: (t) => t.call("get_console_logs", { stop: true }),
+  });
+  network("wait_for_network_idle", "waits for a series of requests to end", {
+    setup: async (t, page) => {
+      await t.must("click", { selector: "#series", observe: false });
+      await eventually(() => page.eval("window.done"), (n) => n >= 1, "the series did not start");
+    },
+    args: { idleTime: 500, timeout: 8000 },
+    check: async (_, page) => equal(await page.eval("window.done"), 5),
+  });
+  network("wait_for_network_idle", "waits for a request that is still running", {
+    setup: (t) => t.must("click", { selector: "#slow", observe: false }),
+    args: { idleTime: 300, timeout: 6000 },
+    check: async (_, page) => equal(await page.eval("replies.length"), 1),
+  });
+
+  const recording = (t, args = {}) => t.must("har_start", args);
+  const stopHar = (t) => t.call("har_stop", { path: join(t.dir, "cleanup.har"), overwrite: true });
+  const har = (tool, name, test) => network(tool, name, { cleanup: stopHar, ...test });
+  har("har_start", "starts recording this tab", {
+    check: async (_, page, t) => {
+      await press(t, "get");
+      await reply(page, "get");
+      const { json } = await t.must("har_status");
+      equal(json.recording, true);
+      ok(json.entries >= 1, JSON.stringify(json).slice(0, 200));
+    },
+  });
+  har("har_status", "says when nothing is recorded", { check: (r) => equal(r.json.recording, false) });
+  har("har_entries", "gives the bodies", {
+    setup: async (t, page) => {
+      await recording(t);
+      await press(t, "post");
+      await reply(page, "post");
+      await t.must("wait_for_request", { urlPattern: "/api/save", since: "segment", timeout: 4000 });
+    },
+    args: async (t) => {
+      const { json } = await t.must("har_entries", { urlPattern: "/api/save" });
+      return { seq: json.rows[0].seq };
+    },
+    check: (r) => {
+      match(r.text, /\\?"pen\\?":\s*3/);
+      match(r.text, /\\?"saved\\?":\s*true/);
+    },
+  });
+  har("wait_for_request", "returns the request the click caused", {
+    setup: async (t) => {
+      await recording(t);
+      await press(t, "slow");
+    },
+    args: { urlPattern: "/api/slow", timeout: 5000 },
+    check: (r) => match(r.text, /"status":\s*200/),
+  });
+  har("har_stop", "writes a HAR with request and response", {
+    setup: async (t, page) => {
+      await recording(t);
+      await press(t, "post");
+      await reply(page, "post");
+      await sleep(200);
+    },
+    args: (t) => ({ path: join(t.dir, "flow.har"), split: "none", overwrite: true }),
+    check: (_, __, t) => {
+      const { log } = JSON.parse(readFileSync(join(t.dir, "flow.har"), "utf8"));
+      const entry = log.entries.find((e) => e.request.url.includes("/api/save"));
+      equal(entry.request.method, "POST");
+      equal(entry.request.postData.text, '{"pen":3}');
+      equal(entry.response.status, 201);
+      equal(entry.response.content.text, '{"saved":true}');
+      ok(entry.time > 0);
+    },
+  });
+
+  const rule = (rules) => (t) => t.must("network_rules", { action: "add", rules });
+  const rules = (name, test) => network("network_rules", name, { cleanup: (t) => t.call("network_rules", { action: "clear" }), ...test });
+  const item = { urlPattern: "/api/item" };
+  rules("block: the request fails and never arrives", {
+    args: { action: "add", rules: [{ ...item, do: "block" }] },
+    check: async (_, page, t) => {
+      await press(t, "get");
+      ok((await reply(page, "get")).error);
+      equal(t.requests("/api/item").length, 0);
+    },
+  });
+  for (const via of ["get", "xhr"]) {
+    rules(`mock: answers ${via === "get" ? "fetch" : "XMLHttpRequest"} without the server`, {
+      args: { action: "add", rules: [{ ...item, do: "mock", status: 418, headers: { "x-fixture": "mocked" }, body: '{"mock":true}' }] },
+      check: async (_, page, t) => {
+        await press(t, via);
+        const { status, body, header } = await reply(page, via);
+        deepEqual({ status, body, header }, { status: 418, body: '{"mock":true}', header: "mocked" });
+        equal(t.requests("/api/item").length, 0);
+      },
+    });
+  }
+  rules("delay: the answer comes later", {
+    args: { action: "add", rules: [{ ...item, do: "delay", delayMs: 700 }] },
+    check: async (_, page, t) => {
+      await press(t, "get");
+      const { status, ms } = await reply(page, "get");
+      equal(status, 200);
+      ok(ms >= 650, `took ${Math.round(ms)} ms`);
+    },
+  });
+  rules("modify: the server gets the added header", {
+    args: { action: "add", rules: [{ ...item, do: "modify", setRequestHeaders: { "x-added": "yes" } }] },
+    check: async (_, page, t) => {
+      await press(t, "get");
+      equal((await reply(page, "get")).status, 200);
+      equal(t.requests("/api/item")[0].headers["x-added"], "yes");
+    },
+  });
+  rules("clear: requests are real again", {
+    setup: rule([{ ...item, do: "block" }]),
+    args: { action: "clear" },
+    check: async (_, page, t) => {
+      await press(t, "get");
+      equal((await reply(page, "get")).header, "real");
+    },
+  });
+
+  for (const tool of ["browser_fetch_raw", "fetch_page_source"]) {
+    network(tool, "fetches with the browser's cookies", {
+      setup: (_, page) => page.eval(`void (document.cookie = "session=abc; path=/")`),
+      args: (t) => ({ url: t.url("/api/item?id=9") }),
+      check: (r, _, t) => {
+        match(r.text, /pen/);
+        match(t.requests("/api/item").at(-1).headers.cookie || "", /session=abc/);
+      },
+    });
+  }
+  network("verify_artifact_counts", "reads a payload", { args: (t) => ({ url: t.url("/api/item?id=9"), includeText: true }), check: (r) => equal(r.json.status, 200) });
+}
+
+// ─── emulation ───────────────────────────────────────────────
+{
+  const emulation = inGroup("emulation", { page: "/device" });
+  const reset = { cleanup: (t) => t.call("emulate", { reset: true }) };
+  const size = (page) => page.eval("[innerWidth, innerHeight]");
+  const becomes = (page, expected) => eventually(() => size(page), (now) => String(now) === String(expected), `not ${expected.join("×")}`);
+  const media = (query) => `matchMedia("${query}").matches`;
+
+  emulation("set_viewport", "sets the exact inner size", { ...reset, args: { width: 375, height: 667 }, check: (_, page) => becomes(page, [375, 667]) });
+  emulation("emulate", "viewport", { ...reset, args: { viewport: { width: 400, height: 700 } }, check: (_, page) => becomes(page, [400, 700]) });
+  emulation("emulate", "viewport: deviceScaleFactor", {
+    ...reset,
+    args: { viewport: { width: 400, height: 700, deviceScaleFactor: 3 } },
+    check: async (_, page) => equal(await page.eval("devicePixelRatio"), 3),
+    firefox: notInFirefox("emulate"),
+  });
+  emulation("emulate", "viewport: isMobile", {
+    ...reset,
+    args: { viewport: { width: 400, height: 700, isMobile: true } },
+    // Only a mobile browser follows the page's <meta name="viewport" content="width=600">.
+    check: (_, page) => eventually(() => page.eval("document.documentElement.clientWidth"), (w) => w === 600, "the page is not 600 px wide"),
+    firefox: notInFirefox("emulate"),
+  });
+  emulation("emulate", "userAgent: header and navigator", {
+    ...reset,
+    args: { userAgent: "FixtureAgent/1.0" },
+    check: async (_, page, t) => {
+      await t.must("navigate", { url: t.url("/device?again") });
+      equal(await t.page("/device?again").eval("navigator.userAgent"), "FixtureAgent/1.0");
+      equal(t.requests("/device").at(-1).headers["user-agent"], "FixtureAgent/1.0");
+    },
+  });
+  emulation("emulate", "network: offline", {
+    ...reset,
+    args: { network: "offline" },
+    check: async (_, page, t) => {
+      equal(await page.eval(`fetch("/api/item").then(() => "online", () => "offline")`), "offline");
+      equal(t.requests("/api/item").length, 0);
+    },
+  });
+  emulation("emulate", "network: latency", {
+    ...reset,
+    args: { network: { latencyMs: 500 } },
+    check: async (_, page) => {
+      const ms = await page.eval(`(async () => { const at = performance.now(); await (await fetch("/api/item")).text(); return performance.now() - at; })()`);
+      ok(ms >= 450, `took ${Math.round(ms)} ms`);
+    },
+  });
+  emulation("emulate", "network: upload speed", {
+    ...reset,
+    args: { network: { uploadKbps: 400 } },
+    check: async (_, page) => {
+      const ms = await page.eval(`(async () => { const at = performance.now(); await (await fetch("/api/save", { method: "POST", body: "x".repeat(50000) })).text(); return performance.now() - at; })()`);
+      ok(ms >= 600, `50 kB at 400 kbit/s took ${Math.round(ms)} ms`);
+    },
+    firefox: notInFirefox("emulate"),
+  });
+  for (const [option, args, expression, expected] of [
+    ["colorScheme", { colorScheme: "dark" }, media("(prefers-color-scheme: dark)"), true],
+    ["locale", { locale: "de-DE" }, "(1234.5).toLocaleString()", "1.234,5"],
+    ["timezone", { timezone: "Asia/Tokyo" }, "Intl.DateTimeFormat().resolvedOptions().timeZone", "Asia/Tokyo"],
+    ["touch", { touch: { maxTouchPoints: 3 } }, "navigator.maxTouchPoints", 3],
+  ]) {
+    emulation("emulate", option, { ...reset, args, check: async (_, page) => equal(await page.eval(expression), expected), firefox: notInFirefox("emulate") });
+  }
+  emulation("emulate", "cpuThrottle", {
+    ...reset,
+    setup: async (t, page) => void (t.session.state.fast = await page.eval(SPIN)),
+    args: { cpuThrottle: 6 },
+    check: async (_, page, t) => {
+      const slow = await page.eval(SPIN);
+      ok(slow > t.session.state.fast * 2, `${t.session.state.fast} ms before, ${slow} ms after`);
+    },
+    firefox: notInFirefox("emulate"),
+  });
+  emulation("emulate", "reset undoes it", {
+    setup: (t) => t.must("emulate", { viewport: { width: 400, height: 700 } }),
+    args: { reset: true },
+    check: (_, page) => eventually(() => size(page), ([width]) => width !== 400, "still 400 px wide"),
+  });
+
+  for (const [option, args, query] of [
+    ["media", { media: "print" }, "print"],
+    ["colorScheme", { colorScheme: "dark" }, "(prefers-color-scheme: dark)"],
+    ["reducedMotion", { reducedMotion: "reduce" }, "(prefers-reduced-motion: reduce)"],
+    ["contrast", { contrast: "more" }, "(prefers-contrast: more)"],
+    ["forcedColors", { forcedColors: "active" }, "(forced-colors: active)"],
+  ]) {
+    emulation("emulate_media", option, {
+      cleanup: (t) => t.call("emulate_media", { media: "" }),
+      args,
+      check: async (_, page) => equal(await page.eval(media(query)), true),
+      firefox: notInFirefox("emulate_media"),
+    });
+  }
+
+  // Chrome answers a page's location request only once its tab has been shown.
+  const nowhere = { setup: toFront, cleanup: (t) => t.call("set_geolocation", { clear: true }) };
+  emulation("set_geolocation", "the page reads the given place", { ...nowhere, args: { latitude: 12.5, longitude: 77.5 }, check: async (_, page) => deepEqual(await page.eval("where()"), [12.5, 77.5]) });
+  emulation("set_geolocation", "survives a navigation", {
+    ...nowhere,
+    args: { latitude: 12.5, longitude: 77.5 },
+    check: async (_, __, t) => {
+      await t.must("navigate", { url: t.url("/device?again") });
+      deepEqual(await t.page("/device?again").eval("where()"), [12.5, 77.5]);
+    },
+  });
+}
+
+// ─── capture ─────────────────────────────────────────────────
+{
+  const capture = inGroup("capture", { page: "/basic" });
+  const image = (r) => {
+    equal(r.images.length, 1, r.text.slice(0, 200));
+    return imageSize(r.images[0]);
+  };
+  capture("take_screenshot", "viewport", {
+    check: async (r, page) => {
+      const { width, height } = image(r);
+      const [w, h] = await page.eval("[innerWidth, innerHeight]");
+      ok(Math.abs(width / height - w / h) < 0.03, `${width}×${height} for a ${w}×${h} viewport`);
+    },
+  });
+  capture("take_screenshot", "full page", {
+    args: { fullPage: true },
+    check: async (r, page) => {
+      const { width, height } = image(r);
+      const [w, h] = await page.eval("[document.documentElement.clientWidth, document.documentElement.scrollHeight]");
+      ok(Math.abs(height / width - h / w) < 0.1, `${width}×${height} for a ${w}×${h} page`);
+    },
+  });
+  capture("take_screenshot", "one element", {
+    page: "/media",
+    args: { selector: "#picture" },
+    check: (r) => {
+      const { width, height } = image(r);
+      ok(width >= 40 && width <= 160 && height >= 30 && height <= 140, `${width}×${height} for a 40×30 image`);
+    },
+  });
+  for (const format of ["png", "jpeg", "webp"]) capture("take_screenshot", format, { args: { format }, check: (r) => equal(image(r).type, format) });
+  capture("take_screenshot", "leaves the user's tab in front", {
+    check: async (r, page, t) => {
+      image(r);
+      const { json } = await t.must("list_tabs", { all: true });
+      equal(json.tabs.find((x) => x.url.includes(t.key)).active, false);
+    },
+  });
+  capture("take_screenshot", "annotate: refs match the page", {
+    args: { annotate: true },
+    check: async (r, page, t) => {
+      image(r);
+      const ref = /(@e\d+)[^@\n]*\bGo\b/.exec(r.text)?.[1];
+      ok(ref, `no ref for the Go button in: ${r.text.slice(0, 200)}`);
+      await t.must("click", { ref });
+      await sawEvent(page, "click:go");
+    },
+  });
+  capture("print_to_pdf", "returns a PDF", {
+    // As a client would: from the reply, or from `recall` when the reply was cut.
+    check: async (r, _, t) => {
+      const cut = /recall \{id:"([0-9a-f]+)"/.exec(r.text)?.[1];
+      const { text } = cut ? await t.must("recall", { id: cut }) : r;
+      const data = /"data":"([A-Za-z0-9+/=]+)"/.exec(text)?.[1];
+      ok(data, `the PDF is cut (${text.length} characters${cut ? ", also through recall" : ""})`);
+      const pdf = Buffer.from(data, "base64").toString("latin1");
+      match(pdf, /^%PDF-/);
+      match(pdf, /%%EOF\s*$/);
+    },
+    firefox: notInFirefox("print_to_pdf"),
+  });
+  capture("performance_start_trace", "starts", {
+    check: (r) => equal(r.json.success, true),
+    cleanup: (t) => t.call("performance_stop_trace", { filePath: join(t.dir, "ignored.json"), overwrite: true }),
+    firefox: notInFirefox("performance_start_trace"),
+  });
+  capture("performance_stop_trace", "writes a trace DevTools can open", {
+    setup: async (t) => {
+      const started = await t.call("performance_start_trace", { reload: true });
+      if (t.browser === "chrome") equal(started.error, undefined);
+      await sleep(500);
+    },
+    args: (t) => ({ filePath: join(t.dir, "trace.json"), overwrite: true }),
+    check: (_, __, t) => ok(JSON.parse(readFileSync(join(t.dir, "trace.json"), "utf8")).traceEvents.length > 0),
+    firefox: notInFirefox("performance_stop_trace"),
+  });
+  capture("step_trail", "keeps a picture of the last action", {
+    setup: (t) => t.must("click", { selector: "#go" }),
+    args: { action: "get", last: 1 },
+    check: (r) => image(r),
+  });
+}
+
+// ─── storage ─────────────────────────────────────────────────
+{
+  const storage = inGroup("storage", { page: "/basic" });
+  const cookie = (page) => page.eval("document.cookie");
+  const setCookie = (value) => (_, page) => page.eval(`void (document.cookie = "${value}; path=/")`);
+  storage("get_cookies", "reads the page's cookie", {
+    setup: setCookie("seen=1"),
+    check: (r) => equal((r.json.cookies || r.json).find((c) => c.name === "seen")?.value, "1"),
+  });
+  storage("set_cookie", "the page sees it", { args: { name: "given", value: "v1" }, check: async (_, page) => match(await cookie(page), /given=v1/) });
+  storage("delete_cookie", "only the named one goes", {
+    setup: (t, page) => setCookie("keep=1")(t, page).then(() => setCookie("drop=1")(t, page)),
+    args: { name: "drop" },
+    check: async (_, page) => {
+      match(await cookie(page), /keep=1/);
+      ok(!(await cookie(page)).includes("drop="));
+    },
+  });
+  storage("clear_cookies", "none are left", { setup: setCookie("any=1"), check: async (_, page) => equal(await cookie(page), "") });
+
+  storage("set_storage", "local and session", {
+    args: { type: "local", key: "k", value: "v" },
+    check: async (_, page, t) => {
+      equal(await page.eval(`localStorage.getItem("k")`), "v");
+      await t.must("set_storage", { type: "session", key: "s", value: "w" });
+      equal(await page.eval(`sessionStorage.getItem("s")`), "w");
+      await t.must("set_storage", { type: "local", key: "k", value: null });
+      equal(await page.eval(`localStorage.getItem("k")`), null);
+    },
+  });
+  storage("get_storage", "local", {
+    setup: (_, page) => page.eval(`void localStorage.setItem("read", "me")`),
+    args: { type: "local", key: "read" },
+    check: (r) => match(r.text, /me/),
+  });
+  storage("get_storage", "indexeddb records", {
+    setup: (_, page) =>
+      page.eval(`new Promise((done, fail) => { const open = indexedDB.open("shop", 1); open.onerror = fail;
+        open.onupgradeneeded = () => open.result.createObjectStore("items");
+        open.onsuccess = () => { const tx = open.result.transaction("items", "readwrite"); tx.objectStore("items").put({ colour: "teal" }, "pen"); tx.oncomplete = () => { open.result.close(); done(true); }; }; })`),
+    args: { type: "indexeddb", database: "shop", store: "items" },
+    check: (r) => match(r.text, /teal/),
+  });
+  storage("site_notes", "keeps a note for the site", {
+    args: { action: "write", text: "the Go button is slow" },
+    check: async (_, __, t) => match((await t.must("site_notes", { action: "read" })).text, /the Go button is slow/),
+  });
+}
+
+// ─── media ───────────────────────────────────────────────────
+{
+  const media = inGroup("media", { page: "/media" });
+  // Chrome loads a video only once its tab has been shown.
+  const loaded = {
+    setup: async (t, page) => {
+      await toFront(t);
+      await eventually(() => page.eval("video.readyState"), (s) => s >= 2, "the video did not load");
+    },
+  };
+  const video = (page, property) => page.eval(`video.${property}`);
+  const pictures = (r, least = 1) => {
+    ok(r.images.length >= least, `${r.images.length} images; ${r.text.slice(0, 200)}`);
+    return r.images.map(imageSize);
+  };
+  media("media_list", "finds the video", { ...loaded, check: (r) => match(r.text, /clip\.webm/) });
+  media("media_control", "seeks", { ...loaded, args: { action: "seekTo", value: 2 }, check: async (_, page) => ok(Math.abs((await video(page, "currentTime")) - 2) < 0.3) });
+  media("media_control", "plays and pauses", {
+    ...loaded,
+    args: { action: "play" },
+    check: async (_, page, t) => {
+      equal(await video(page, "paused"), false);
+      await t.must("media_control", { action: "pause" });
+      equal(await video(page, "paused"), true);
+    },
+  });
+  media("media_control", "sets speed and volume", {
+    ...loaded,
+    args: { action: "playbackRate", value: 1.5 },
+    check: async (_, page, t) => {
+      equal(await video(page, "playbackRate"), 1.5);
+      await t.must("media_control", { action: "volume", value: 0.5 });
+      equal(await video(page, "volume"), 0.5);
+    },
+  });
+  media("media_get_captions", "reads both cues", {
+    ...loaded,
+    check: (r) => {
+      match(r.text, /First caption/);
+      match(r.text, /Second caption/);
+    },
+  });
+  media("media_capture_frame", "at a time, and puts the time back", {
+    ...loaded,
+    args: { atSec: 3 },
+    check: async (r, page) => {
+      pictures(r);
+      ok((await video(page, "currentTime")) < 0.5);
+    },
+  });
+  media("media_sample_frames", "several frames", { ...loaded, args: { count: 3 }, check: (r) => pictures(r, 2) });
+  media("media_verify_playback", "sees a playing video advance", {
+    setup: async (t, page) => {
+      await loaded.setup(t, page);
+      await page.eval("video.play()");
+    },
+    args: { durationSec: 1 },
+    check: (r) => ok(r.json.counters.observed > 0, r.text.slice(0, 200)),
+  });
+  media("media_read_chunk", "reads that evidence", {
+    setup: async (t, page) => {
+      await loaded.setup(t, page);
+      await page.eval("video.play()");
+    },
+    args: async (t) => ({ verificationId: (await t.must("media_verify_playback", { durationSec: 1, mode: "detailed" })).json.verificationId, chunkIndex: 0 }),
+    check: (r) => ok(r.json.frames.length > 0, r.text.slice(0, 200)),
+  });
+  media("image_list", "finds the picture", {
+    check: (r) => {
+      match(r.text, /Red and blue/);
+      match(r.text, /\b40\b/);
+    },
+  });
+  media("image_get_data", "returns it", { args: { selector: "#picture", format: "png" }, check: (r) => deepEqual(pictures(r)[0], { type: "png", width: 40, height: 30 }) });
+
+  // Only the chat panel can call these.
+  const chat = (tool, name, { call, ...test }) =>
+    media(tool, name, {
+      page: "/basic",
+      ...test,
+      run: async (t, page) => {
+        const reply = await call(t, page);
+        return { json: reply, text: JSON.stringify(reply) ?? "", images: [], error: reply?.error };
+      },
+    });
+  chat("canvas_interact", "clicks a point of the canvas", {
+    call: (t) => fromPanel(t, "canvas_interact", { action: "click", selector: "#canvas", x: 10, y: 20 }),
+    check: async (_, page) => {
+      const [x, y] = (await page.eval("window.canvasClick ?? null")) || [];
+      ok(Math.abs(x - 10) <= 1 && Math.abs(y - 20) <= 1, `the canvas was clicked at ${x}, ${y}`);
+    },
+  });
+  chat("macro_record_start", "starts watching the page", {
+    call: (t) => fromPanel(t, "macro_record_start"),
+    check: (r) => equal(r.json.ok, true),
+  });
+  chat("macro_record_stop", "returns what the user did", {
+    call: async (t, page) => {
+      await fromPanel(t, "macro_record_start");
+      await page.eval(`document.getElementById("go").click()`);
+      return fromPanel(t, "macro_record_stop");
+    },
+    check: (r) => match(r.text, /click/),
+  });
+  chat("macro_replay", "repeats it", {
+    call: async (t, page) => {
+      await fromPanel(t, "macro_record_start");
+      await page.eval(`document.getElementById("go").click()`);
+      const { events: recorded } = await fromPanel(t, "macro_record_stop");
+      await page.eval("void (events.length = 0)");
+      return fromPanel(t, "macro_replay", { events: recorded, speed: 10 });
+    },
+    check: (_, page) => sawEvent(page, "click:go"),
+  });
+  chat("tab_recording_status", "says nothing is recorded", {
+    call: (t) => fromPanel(t, "tab_recording_status"),
+    check: (r) => ok(r.json.ok !== false && !r.json.recording && r.json.state !== "recording", r.text),
+  });
+  // Recording needs a permission that only a user's click can grant: the
+  // documented answer without it is this error.
+  chat("tab_recording_start", "without the permission: says how to grant it", {
+    browsers: ["chrome"],
+    expectsError: true,
+    call: (t) => fromPanel(t, "tab_recording_start"),
+    check: (r) => equal(r.json.permissionRequired, "tabCapture"),
+  });
+  chat("tab_recording_start", "records video", {
+    browsers: ["firefox"],
+    call: (t) => fromPanel(t, "tab_recording_start"),
+    check: async (r, _, t) => {
+      equal(r.json.ok, true);
+      await fromPanel(t, "tab_recording_stop");
+    },
+  });
+  chat("tab_recording_stop", "when nothing is recorded: says so", {
+    expectsError: true,
+    call: (t) => fromPanel(t, "tab_recording_stop"),
+    check: (r) => match(String(r.error), /no|not/i),
+  });
+}
+
+// ─── workflows ───────────────────────────────────────────────
+{
+  const flows = inGroup("workflows", { page: "/form" });
+  const definition = (t, name = `flow ${t.key}`) => ({
+    name,
+    steps: [
+      { action: "navigate", url: t.url("/form") },
+      { action: "fill", locator: { css: "#user" }, value: "Ada" },
+      { action: "select", locator: { css: "#plan" }, value: "pro" },
+      { action: "click", locator: { css: "#send" } },
+    ],
+  });
+  const save = async (t) => {
+    const { json } = await t.must("workflow_save", { workflow: definition(t), parameterize: false });
+    return json.workflow.id;
+  };
+  const sent = (page) => page.eval("sent.textContent");
+  const wasSent = (page) => eventually(() => sent(page), (text) => text === "sent Ada pro", "the form was not sent");
+  const act = async (t) => {
+    await t.must("type_text", { selector: "#user", text: "Ada" });
+    await t.must("select_option", { selector: "#plan", value: "pro" });
+    await t.must("click", { selector: "#send" });
+  };
+
+  flows("workflow_record_start", "records what is done in the tab", {
+    check: async (_, page, t) => {
+      await act(t);
+      await wasSent(page);
+      const { json } = await t.must("workflow_record_stop", {});
+      const actions = json.workflow.steps.map((s) => s.action);
+      for (const action of ["fill", "select", "click"]) ok(actions.includes(action), `no ${action} in ${actions}`);
+    },
+  });
+  flows("workflow_record_stop", "a recorded flow can be replayed", {
+    setup: async (t) => {
+      await t.must("workflow_record_start", {});
+      await act(t);
+    },
+    args: (t) => ({ name: `recorded ${t.key}`, save: true }),
+    check: async (r, page, t) => {
+      await t.must("navigate", { url: t.url("/form") });
+      equal(await sent(page), "");
+      const variables = Object.fromEntries((r.json.workflow.variables || []).map((v) => [v.name, v.default ?? v.value ?? "Ada"]));
+      await t.must("workflow_run", { id: r.json.workflow.id, variables });
+      await wasSent(page);
+    },
+  });
+  flows("workflow_save", "keeps it, and mirrors it to disk", {
+    args: (t) => ({ workflow: definition(t), parameterize: false }),
+    check: async (r, _, t) => {
+      const { json } = await t.must("workflow_get", { id: r.json.workflow.id });
+      equal((json.workflow || json).steps.length, 4);
+      ok(existsSync(join(t.home, ".autodom", "workflows", `${r.json.workflow.id}.json`)));
+    },
+  });
+  flows("workflow_list", "lists it", { setup: save, check: (r, _, t) => match(r.text, new RegExp(`flow ${t.key}`)) });
+  flows("workflow_get", "returns the steps", { args: async (t) => ({ id: await save(t) }), check: (r) => match(r.text, /#send/) });
+  flows("workflow_view", "shows the steps", { args: async (t) => ({ id: await save(t) }), check: (r, _, t) => match(r.text, new RegExp(`flow ${t.key}`)) });
+  flows("workflow_delete", "it is gone", {
+    args: async (t) => ({ id: await save(t) }),
+    check: async (_, __, t) => ok(!(await t.must("workflow_list")).text.includes(`flow ${t.key}`)),
+  });
+  flows("workflow_export", "writes a Playwright test", {
+    args: async (t) => ({ id: await save(t), format: "playwright", path: join(t.dir, "flow.spec.ts") }),
+    check: (_, __, t) => match(readFileSync(join(t.dir, "flow.spec.ts"), "utf8"), /page\.goto/),
+  });
+  flows("workflow_run", "does the steps", {
+    args: async (t) => ({ id: await save(t) }),
+    check: (_, page) => wasSent(page),
+  });
+  flows("workflow_run_many", "runs each in its own tab", {
+    args: async (t) => {
+      const id = await save(t);
+      return { runs: [{ id }, { id }], keepTabs: true };
+    },
+    check: async (r) => {
+      equal((r.json.runs || r.json.results).length, 2);
+      ok(!/"status":\s*"failed"/.test(r.text), r.text.slice(0, 300));
+    },
+  });
+  const runOnce = async (t) => (await t.must("workflow_run", { id: await save(t) })).json.runId;
+  flows("run_list", "lists the run", { setup: async (t) => void (t.session.state.run = await runOnce(t)), check: (r, _, t) => match(r.text, new RegExp(t.session.state.run)) });
+  flows("run_get", "reports each step", { args: async (t) => ({ runId: await runOnce(t) }), check: (r) => equal((r.json.run || r.json).steps.length, 4) });
+  flows("run_report_view", "shows the run", { args: async (t) => ({ runId: await runOnce(t) }), check: (r, _, t) => match(r.text, new RegExp(`flow ${t.key}`)) });
+  flows("run_undo", "puts the typed value back", {
+    args: async (t) => ({ runId: await runOnce(t) }),
+    check: async (_, page) => {
+      equal(await valueOf(page, "user"), "");
+      equal(await valueOf(page, "plan"), "free");
+    },
+  });
+  const startAndCancel = (steps, options) => async (t) => {
+    const workflow = { name: `slow ${t.key}`, steps: steps(t) };
+    const { json } = await t.must("workflow_run", { workflow, wait: false, ...options });
+    await sleep(400);
+    t.session.state.run = json.runId;
+    return { runId: json.runId };
+  };
+  const isCancelled = (t) =>
+    eventually(async () => (await t.call("run_get", { runId: t.session.state.run })).text, (text) => /"status":\s*"cancelled"/.test(text), "the run was not cancelled");
+  flows("run_cancel", "stops a run between steps", {
+    args: startAndCancel((t) => Array.from({ length: 40 }, (_, n) => ({ action: "navigate", url: t.url(`/form?wait=100&n=${n}`) }))),
+    check: async (_, __, t) => {
+      await isCancelled(t);
+      ok(t.requests("/form").length < 40, "every step ran");
+    },
+  });
+  flows("run_cancel", "stops a run that waits for an element", {
+    args: startAndCancel(() => [{ action: "click", locator: { css: "#not-there" } }], { stepTimeoutMs: 15000 }),
+    check: (_, __, t) => isCancelled(t),
+  });
+
+  flows("start_recording", "records the session", {
+    check: async (_, __, t) => {
+      await act(t);
+      match((await t.must("get_recording")).text, /#send/);
+    },
+    cleanup: (t) => t.call("stop_recording"),
+  });
+  const recorded = async (t) => {
+    await t.must("start_recording");
+    await act(t);
+  };
+  flows("get_recording", "returns the actions", { setup: recorded, check: (r) => match(r.text, /type_text[\s\S]*#send|#send/), cleanup: (t) => t.call("stop_recording") });
+  flows("stop_recording", "nothing more is recorded", {
+    setup: recorded,
+    check: async (_, __, t) => {
+      const before = (await t.must("get_recording", { last: 500 })).json;
+      await t.must("click", { selector: "#terms" });
+      const after = (await t.must("get_recording", { last: 500 })).json;
+      equal((after.actions || []).length, (before.actions || []).length);
+    },
+  });
+  flows("get_session_summary", "tells what happened", { setup: recorded, check: (r) => match(r.text, /click/i), cleanup: (t) => t.call("stop_recording") });
+  flows("workflow_from_recording", "turns it into a workflow", {
+    setup: async (t) => {
+      await recorded(t);
+      await t.must("stop_recording");
+    },
+    args: (t) => ({ name: `from session ${t.key}` }),
+    check: (r) => ok(r.json.workflow.steps.some((s) => s.action === "click"), r.text.slice(0, 200)),
+  });
+
+  const schedule = async (t) => {
+    const { json } = await t.must("schedule_create", { workflowId: await save(t), name: `plan ${t.key}`, every: 60 });
+    return (json.schedule || json).id;
+  };
+  const schedules = async (t) => (await t.must("schedule_list")).text;
+  const alarms = (t) => t.extension("chrome.alarms.getAll().then((all) => all.map((a) => a.name))");
+  flows("schedule_create", "sets a browser alarm", {
+    args: async (t) => ({ workflowId: await save(t), name: `plan ${t.key}`, every: 60 }),
+    check: async (r, _, t) => {
+      const { id } = r.json.schedule || r.json;
+      ok((await alarms(t)).some((name) => name.includes(id)), `no alarm for ${id}`);
+    },
+  });
+  flows("schedule_list", "lists it with its next run", { setup: schedule, check: (r, _, t) => match(r.text, new RegExp(`plan ${t.key}[\\s\\S]*next|next[\\s\\S]*plan ${t.key}`, "i")) });
+  flows("schedule_update", "runNow does the steps", {
+    args: async (t) => ({ id: await schedule(t), runNow: true }),
+    check: async (r, _, t) => {
+      ok(!/"status":\s*"failed"/.test(r.text), r.text.slice(0, 300));
+      ok(t.requests("/form").length >= 2, "the workflow's page was not opened again");
+    },
+  });
+  flows("schedule_delete", "it and its alarm are gone", {
+    args: async (t) => {
+      t.session.state.schedule = await schedule(t);
+      return { id: t.session.state.schedule };
+    },
+    check: async (_, __, t) => {
+      ok(!(await schedules(t)).includes(`plan ${t.key}`));
+      ok(!(await alarms(t)).some((name) => name.includes(t.session.state.schedule)));
+    },
+  });
+}
+
+// ─── server: approvals, scripts, diagnostics, aliases ────────
+{
+  const server = inGroup("server", { page: "/basic" });
+
+  server("run_code", "drives the page from the sandbox", {
+    args: { code: `await autodom.click({ selector: "#go" }); const info = await autodom.get_page_info({}); return info.title;` },
+    check: async (r, page) => {
+      match(r.text, /Basic/);
+      await sawEvent(page, "click:go");
+    },
+  });
+  server("run_code", "page.eval runs in the page", { args: { code: `return await page.eval(() => document.title)` }, check: (r) => match(r.text, /Basic/) });
+  server("code_api", "describes a tool", { args: { tools: ["click"] }, check: (r) => match(r.text, /click/) });
+  server("use_tool", "calls the named tool", {
+    args: { name: "set_attribute", args: { selector: "#go", attribute: "data-via", value: "use_tool" } },
+    check: async (_, page) => equal(await page.eval(`document.getElementById("go").dataset.via`), "use_tool"),
+  });
+
+  const script = async (t) => {
+    const { json } = await t.must("script_save", { name: `script ${t.key}`, code: `await autodom.click({ selector: "#go" }); return "clicked";` });
+    return (json.script || json).id;
+  };
+  server("script_save", "can be run by id", {
+    args: (t) => ({ name: `script ${t.key}`, code: `await autodom.click({ selector: "#go" }); return "clicked";` }),
+    check: async (r, page, t) => {
+      await t.must("run_code", { script: (r.json.script || r.json).id });
+      await sawEvent(page, "click:go");
+    },
+  });
+  server("script_list", "lists it", { setup: script, check: (r, _, t) => match(r.text, new RegExp(`script ${t.key}`)) });
+  server("script_get", "returns the code", { args: async (t) => ({ id: await script(t) }), check: (r) => match(r.text, /autodom\.click/) });
+  server("script_delete", "it is gone", {
+    args: async (t) => ({ id: await script(t) }),
+    check: async (_, __, t) => ok(!(await t.must("script_list")).text.includes(`script ${t.key}`)),
+  });
+
+  // A rule of the user's own ("ask before writing on localhost") holds the call.
+  const RULES = "autodom.approvalRules";
+  const askOnLocalhost = async (t) => {
+    await t.must("navigate", { url: t.url("/basic", "localhost") });
+    await t.extension(`chrome.storage.local.set({ "${RULES}": [{ match: "localhost", tier: "write", policy: "ask" }] })`);
+  };
+  const forgetRules = (t) => t.extension(`chrome.storage.local.remove("${RULES}")`);
+  const held = async (t, page) => {
+    const { json, text } = await t.call("click", { selector: "#go" });
+    ok(json?.confirmId, `the click was not held: ${text.slice(0, 200)}`);
+    ok(!(await events(page)).includes("click:go"), "the click ran before it was confirmed");
+    return { confirmId: json.confirmId };
+  };
+  const approval = (tool, name, test) => server(tool, name, { page: undefined, setup: askOnLocalhost, cleanup: forgetRules, ...test });
+  approval("confirm_action", "runs the held click", { args: held, check: (_, page) => sawEvent(page, "click:go") });
+  approval("cancel_action", "the held click never runs", {
+    args: held,
+    check: async (_, page, t) => {
+      await sleep(300);
+      ok(!(await events(page)).includes("click:go"));
+    },
+  });
+  approval("approval_rules", "shows the user's rule", { check: (r) => match(r.text, /localhost/) });
+  // The panel's side of it, which no agent may call.
+  const asPanel = (tool, params) => async (t) => {
+    const reply = await fromPanel(t, tool, params);
+    return { json: reply, text: JSON.stringify(reply) ?? "", images: [], error: reply?.error };
+  };
+  approval("approval_rules_get", "gives the panel the rule", { run: asPanel("approval_rules_get"), check: (r) => equal(r.json.rules[0].match, "localhost") });
+  approval("approval_rules_set", "a rule set in the panel blocks the agent", {
+    run: asPanel("approval_rules_set", { rules: [{ match: "localhost", tier: "write", policy: "deny" }] }),
+    check: async (_, page, t) => {
+      match(String((await t.call("click", { selector: "#go" })).error), /approval rule/);
+      ok(!(await events(page)).includes("click:go"));
+    },
+  });
+  server("takeover_set", "the agent waits until the user hands the tab back", {
+    run: asPanel("takeover_set", { on: true }),
+    check: async (_, page, t) => {
+      match(String((await t.call("click", { selector: "#go" })).error), /USER_TAKEOVER/);
+      deepEqual(await events(page), []);
+      await fromPanel(t, "takeover_set", { on: false });
+      await t.must("click", { selector: "#go" });
+      await sawEvent(page, "click:go");
+    },
+    cleanup: (t) => fromPanel(t, "takeover_set", { on: false }),
+  });
+
+  server("get_tool_tiers", "gives a tier for each tool", { check: (r) => match(r.text, /destructive/) });
+  server("audit_query", "has the click that just ran", {
+    setup: (t) => t.must("click", { selector: "#go" }),
+    args: { tool: "click", limit: 5 },
+    check: (r) => match(r.text, /executed/),
+  });
+  server("autodom_diagnostics", "sees server and extension", {
+    check: (r, _, t) => {
+      ok(r.json.extension && !r.json.extension.error, r.text.slice(0, 200));
+      match(r.text, new RegExp(String(t.port)));
+    },
+  });
+  server("token_stats", "answers", { check: (r) => match(r.text, /token/i) });
+  server("recall", "an unknown id is refused", { args: { id: "ffffff" }, expectsError: true, check: (r) => match(r.text, /ffffff|expired|not found|no /i) });
+  server("recall", "returns what was cut", {
+    setup: (_, page) => page.eval(`void document.body.insertAdjacentHTML("beforeend", Array.from({ length: 3000 }, (_, i) => "<p>row " + i + " of a long page</p>").join(""))`),
+    args: async (t) => {
+      const { text } = await t.must("extract_text", {});
+      const id = /recall \{id:"([0-9a-f]+)"/.exec(text)?.[1] || /recall \{id:\\"([0-9a-f]+)/.exec(text)?.[1];
+      ok(id, `no recall id in ${text.slice(-200)}`);
+      return { id, grep: "row 1500 " };
+    },
+    check: (r) => match(r.text, /row 1500 of a long page/),
+  });
+
+  // The chat queue: with no panel request waiting, both have one defined answer.
+  server("get_pending_chat_requests", "none are waiting", { check: (r) => match(r.text, /\[\]|no pending|"count":\s*0|none/i) });
+  server("respond_to_chat", "an unknown request is refused", { args: { requestId: 999999, response: "hi" }, expectsError: true, check: (r) => match(r.text, /999999|no |not |unknown|expired/i) });
+
+  // browser_* names: one case each, because the tools behind them have their own.
+  const text = (pattern) => (r) => match(r.text, pattern);
+  for (const [tool, args, check, more] of [
+    ["browser_navigate", (t) => ({ url: t.url("/second") }), async (_, page) => equal(await page.eval("document.title"), "Second")],
+    ["browser_navigate_back", {}, (_, page) => titled(page, "Basic"), { setup: (t) => t.must("navigate", { url: t.url("/second") }) }],
+    ["browser_snapshot", {}, text(/Go/)],
+    ["browser_click", { selector: "#go" }, (_, page) => sawEvent(page, "click:go")],
+    ["browser_type", { selector: "#name", text: "Ada", submit: true }, async (_, page) => {
+      equal(await valueOf(page, "name"), "Ada");
+      await sawEvent(page, "keydown:name:Enter");
+    }],
+    ["browser_hover", { selector: "#go" }, (_, page) => sawEvent(page, "mouseover:go")],
+    ["browser_press_key", { key: "a", selector: "#name" }, (_, page) => sawEvent(page, "keydown:name:a")],
+    ["browser_select_option", { selector: "#colour", values: ["b"] }, async (_, page) => equal(await valueOf(page, "colour"), "b")],
+    ["browser_drag", { startTarget: "#drag", endTarget: "#drop" }, async (_, page) => equal(await page.eval(`document.getElementById("drop").textContent`), "dropped")],
+    ["browser_take_screenshot", {}, (r) => equal(r.images.length, 1)],
+    ["browser_console_messages", {}, text(/fixture log/), {
+      page: "/network",
+      setup: async (t) => {
+        await t.must("get_console_logs");
+        await t.must("click", { selector: "#log" });
+      },
+      cleanup: (t) => t.call("get_console_logs", { stop: true }),
+    }],
+    ["browser_network_requests", { urlPattern: "/api/item" }, text(/\/api\/item/), {
+      page: "/network",
+      setup: async (t, page) => {
+        await t.must("get_network_requests");
+        await t.must("click", { selector: "#get" });
+        await eventually(() => page.eval("replies.length"), Boolean, "no reply");
+      },
+      cleanup: (t) => t.call("get_network_requests", { stop: true }),
+    }],
+    ["browser_resize", { width: 500, height: 600 }, async (_, page) => deepEqual(await page.eval("[innerWidth, innerHeight]"), [500, 600]), { cleanup: (t) => t.call("emulate", { reset: true }) }],
+    ["browser_tabs", { action: "list" }, (r, _, t) => match(r.text, new RegExp(t.key))],
+    ["browser_wait_for", { text: "Hello Fixture" }, (r) => ok(!r.error)],
+    ["browser_evaluate", { function: "() => document.title" }, text(/Basic/)],
+    ["browser_close", {}, async (_, page) => equal(await page.exists(), false)],
+  ]) {
+    server(tool, "does what the tool behind it does", { args, check, ...more });
+  }
+}
+
+// ─── lifecycle ───────────────────────────────────────────────
+{
+  const lifecycle = inGroup("lifecycle", { page: "/basic", alone: true });
+  const worksAgain = async (t) => {
+    await t.session.mcp.waitForExtension(40000);
+    // A restarted browser or server has no tab to act on until one is opened.
+    await t.session.mcp.call("navigate", { url: t.url("/basic?again") });
+    return t.session.mcp.call("click", { selector: "#go" });
+  };
+  const clicked = (_, __, t) => sawEvent(t.page("/basic?again"), "click:go");
+
+  lifecycle("click", "after the link was idle", {
+    run: async (t) => {
+      await sleep(t.idleMs);
+      return t.call("click", { selector: "#go" });
+    },
+    check: (_, page) => sawEvent(page, "click:go"),
+  });
+  lifecycle("click", "after the server restarted", {
+    run: async (t) => {
+      await t.session.restartServer();
+      return worksAgain(t);
+    },
+    check: clicked,
+  });
+  lifecycle("click", "after the browser restarted", {
+    run: async (t) => {
+      await t.driver.restart();
+      return worksAgain(t);
+    },
+    check: clicked,
+  });
+  lifecycle("schedule_list", "a schedule and its alarm survive a browser restart", {
+    run: async (t) => {
+      const workflow = { name: "kept", steps: [{ action: "navigate", url: t.url("/second") }] };
+      const { json: saved } = await t.must("workflow_save", { workflow });
+      await t.must("schedule_create", { workflowId: saved.workflow.id, name: "kept plan", every: 60 });
+      await t.driver.restart();
+      await t.session.mcp.waitForExtension(40000);
+      return t.call("schedule_list");
+    },
+    check: async (r, _, t) => {
+      match(r.text, /kept plan/);
+      const names = await t.extension("chrome.alarms.getAll().then((all) => all.map((a) => a.name))");
+      ok(names.some((name) => /sched/i.test(name)), `alarms: ${names.join(", ")}`);
+    },
+  });
+}
+
+// A fixed amount of work, in ms. Best of three, so a busy machine does not decide it.
+const SPIN = `(() => { let best = Infinity; for (let n = 0; n < 3; n++) { const at = performance.now(); let x = 0; for (let i = 0; i < 2e7; i++) x += i % 7; best = Math.min(best, performance.now() - at + x * 0); } return Math.round(best * 10) / 10; })()`;
+
+for (const [index, test] of cases.entries()) {
+  const same = cases.findIndex((other) => other.tool === test.tool && other.name === test.name);
+  if (same !== index) throw new Error(`two cases are called "${test.tool} | ${test.name}"`);
+}
