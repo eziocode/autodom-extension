@@ -35,12 +35,12 @@ included) with exactly the params the user saw, never the retried request's.
   accepted only from a linked browser, and in the browser only from the side panel (no
   `sender.tab`). `APPROVAL_DONE` withdraws a request.
 - Made by: confirm mode (`AUTODOM_CONFIRM_MODE=true` / `--confirm-mode`, destructive only,
-  `server/index.js:747`, `:5816`, proxied `:5635`) and by an extension `approvalRequired`
-  result (`server/index.js:5536-5546`); also Code Mode page-eval and saved-script paths
-  (`:10146`, `:10500`).
+  `server/index.js:749`, `:5759`, proxied `:5579`) and by an extension `approvalRequired`
+  result (`server/index.js:5479-5490`); also Code Mode page-eval and saved-script paths
+  (`:10094`, `:10448`).
 - Released by `confirm_action` after the user's yes, `cancel_action`, or
-  inline elicitation: `_askForApproval` (`:9255`) → `_resumeApprovedTool` (`:9278`) →
-  `_runApprovedCall` under `confirmedToolContext` (`:9311-9317`).
+  inline elicitation: `_askForApproval` (`:9198`) → `_resumeApprovedTool` (`:9222`) →
+  `_runApprovedCall` under `confirmedToolContext` (`:9255-9261`).
 - A paused `run_code` script resumes or gets `ApprovalDenied` instead (`codeMode.isSuspended`).
 
 ## Connected to
@@ -74,4 +74,4 @@ included) with exactly the params the user saw, never the retried request's.
 
 ## See
 
-- Source: `server/index.js:845`
+- Source: `server/index.js:853`

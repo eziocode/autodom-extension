@@ -27,46 +27,46 @@ adds one relay hop so no client owns the port.
 ## Steps
 
 1. SDK handler: preprocess args, resume approvals, call `execute`
-   (`server/index.js:9140-9156`).
-2. `execute` → `callExtensionTool(tool, params)` (`server/index.js:5489`); tier, domain guard,
+   (`server/index.js:9083-9099`).
+2. `execute` → `callExtensionTool(tool, params)` (`server/index.js:5431`); tier, domain guard,
    confirm mode.
 3. Worker (proxy role): sends `INTERNAL_PROXY_CALL` with its client id to the broker
-   (`server/index.js:5726`); a worker owns no browser socket and binds nothing.
-   Owner of the port binds the frame's client id, `browsers.bind(clientId)` (`:5758`), and sends
-   `TOOL_CALL` to that browser only, `sendToExtension(instanceId, …)` (`:5861`). The client keeps
-   its browser until `SESSION_RELEASED` (`_handleSessionReleased`, `:5250`), `CLIENT_GONE`
-   (`notifyClientGone`, `:1468`) or that browser closes; then exactly one call returns
-   `BROWSER_CLOSED_RESULT` (`code: "browser_closed"`, `:835`) and the next binds to the active
+   (`server/index.js:5670`); a worker owns no browser socket and binds nothing.
+   Owner of the port binds the frame's client id, `browsers.bind(clientId)` (`:5702`), and sends
+   `TOOL_CALL` to that browser only, `sendToExtension(instanceId, …)` (`:5804`). The client keeps
+   its browser until `SESSION_RELEASED` (`_handleSessionReleased`, `:5174`), `CLIENT_GONE`
+   (`notifyClientGone`, `:1346`) or that browser closes; then exactly one call returns
+   `BROWSER_CLOSED_RESULT` (`code: "browser_closed"`, `:840`) and the next binds to the active
    browser. A bound browser that is unlinked but not gone is waited for (`RECONNECT_GRACE_MS`);
    with no browser linked the wait follows the active browser.
-4. Broker: `_handleInternalProxyCall` (`:4233`) → per-client lane `_scheduleOnLane` →
-   `_runInternalProxyCall` (`:4244`): the same bind (`attempt`, `:4346`), tier/domain checks, then
-   `TOOL_CALL` to the bound browser with a fresh id (`:4325`). Every `pendingCalls` entry on the
-   owner keeps the `instanceId` it was sent to; `sendToolCancel` (`:827`) goes there too.
-   A chat-panel request (`_handleAiChatRequest`, `:3667`) and a scheduled script
-   (`_runSavedScriptUnattended`, `:10428`) first pin their client id to the asking browser with
+4. Broker: `_handleInternalProxyCall` (`:4115`) → per-client lane `_scheduleOnLane` →
+   `_runInternalProxyCall` (`:4126`): the same bind (`attempt`, `:4228`), tier/domain checks, then
+   `TOOL_CALL` to the bound browser with a fresh id (`:4207`). Every `pendingCalls` entry on the
+   owner keeps the `instanceId` it was sent to; `sendToolCancel` (`:832`) goes there too.
+   A chat-panel request (`_handleAiChatRequest`, `:3549`) and a scheduled script
+   (`_runSavedScriptUnattended`, `:10376`) first pin their client id to the asking browser with
    `browsers.bindTo`.
-5. Extension: `_onWsConn_TOOL_CALL` (`extension/background/service-worker.js:4685`) →
-   `_runBridgeToolCall` (`:4712`, per-tab lanes) → `_runBridgeTool` (`:4806`) →
-   `handleToolCallWithRecording` (`:13680`, `_bridgePolicyCheck`) → `handleToolCall` (`:7541`,
-   rate limit) → `TOOL_HANDLERS.get(tool)` (`:7617`) → `executeInTab` (`:8639`).
-   An action tool called with `snapshot` (`_actionWithSnapshot`, `server/index.js:8889`) sends
+5. Extension: `_onWsConn_TOOL_CALL` (`extension/background/service-worker.js:4698`) →
+   `_runBridgeToolCall` (`:4738`, per-tab lanes) → `_runBridgeTool` (`:4832`) →
+   `handleToolCallWithRecording` (`:13829`, `_bridgePolicyCheck`) → `handleToolCall` (`:7633`,
+   rate limit) → `TOOL_HANDLERS.get(tool)` (`:7696`) → `executeInTab` (`:8731`).
+   An action tool called with `snapshot` (`_actionWithSnapshot`, `server/index.js:8832`) sends
    `snapshotAfter: true`; the extension returns the snapshot on the same result
    (`__snapshot`, removed before the client sees it). An extension that does not return one is
    asked with a second `take_snapshot` call. Diff baselines are kept per tab and URL
-   (`_snapshotView`, `:8879`).
-6. Extension replies `TOOL_RESULT` (`extension/background/service-worker.js:4790`).
-7. Broker: `_handleToolResult` (`server/index.js:4408`) resolves the pending call only when the
+   (`_snapshotView`, `:8822`).
+6. Extension replies `TOOL_RESULT` (`extension/background/service-worker.js:4803`).
+7. Broker: `_handleToolResult` (`server/index.js:4332`) resolves the pending call only when the
    result arrived on the socket stored for that call's `instanceId` (another browser's
    `TOOL_RESULT` for the same id is ignored); for a proxied call `sendResult` forwards
    `TOOL_RESULT` to the worker.
 8. Worker: `wrappedResolve` turns `approvalRequired` into a hold and audits
-   (`server/index.js:5536-5547`); SDK wrapper applies `finalizeResult` (ATK) (`:9157`).
+   (`server/index.js:5479-5491`); SDK wrapper applies `finalizeResult` (ATK) (`:9100`).
 
-A tool that is not in the client's list is reached with `use_tool` (`server/index.js:10606`): it runs
+A tool that is not in the client's list is reached with `use_tool` (`server/index.js:10554`): it runs
 the named tool's `execute` inside the same request context, with that tool's name, so steps 2-8
 (lenient arguments, tiers, holds, audit, ATK) apply to the inner tool unchanged. A failed result
-is marked `isError` by `normalizeMcpToolResult` (`:8906`).
+is marked `isError` by `normalizeMcpToolResult` (`:8849`).
 
 ## If you change this
 
@@ -86,4 +86,4 @@ is marked `isError` by `normalizeMcpToolResult` (`:8906`).
 ## See
 
 - Objects: [tool-registry](../objects/tools/tool-registry.md), [sw-tool-handlers](../objects/browser-runtime/sw-tool-handlers.md)
-- Source: `server/index.js:5489`
+- Source: `server/index.js:5431`

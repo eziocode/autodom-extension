@@ -24,9 +24,9 @@ and field, because a field called `text` or `value` does not say that it holds a
 
 - Server writer `_auditToolCall`: decision `executed` / `blocked` / `held_for_confirmation` /
   `deferred_user_takeover` / `error`, actor `agent` or `chat-user`; read-tier calls skipped unless
-  `AUTODOM_AUDIT=all`; `AUTODOM_AUDIT=0` off: `server/index.js:878-961`.
-- File: `auditFileFor` (`server/automation-store.js:260`), `appendAudit` (`:271`), `queryAudit`
-  (`:349`, max 1000). Files are `0600` in a `0700` folder; `secureAudit` (`:280`)
+  `AUTODOM_AUDIT=all`; `AUTODOM_AUDIT=0` off: `server/index.js:960-1043`.
+- File: `auditFileFor` (`server/automation-store.js:261`), `appendAudit` (`:272`), `queryAudit`
+  (`:350`, max 1000). Files are `0600` in a `0700` folder; `secureAudit` (`:281`)
   tightens older ones at start-up and changes nothing in them.
 - Redaction: `redactToolCall(tool, params, error)` in `server/redact.js`, shared with the tool
   error log and `run_code` call records. `text` and `value` are typed content and masked unless
@@ -36,11 +36,11 @@ and field, because a field called `text` or `value` does not say that it holds a
 - Tool error log: `<AUTODOM_HOME>/logs/tool-errors.log`, `appendToolError`
   (`:303`), rotated to `.1` at 1 MiB. Shown in the popup's Logs tab.
 - Retention: `pruneAudit` deletes daily files older than `AUTODOM_AUDIT_RETENTION_DAYS`
-  (default 90, `0` keeps forever) (`server/automation-store.js:311-347`); run at bridge
-  start-up and daily (`server/index.js:880-890`). Test `tests/audit-retention.test.mjs`.
-- Tool `audit_query`: `server/index.js:12546`.
+  (default 90, `0` keeps forever) (`server/automation-store.js:312-348`); run at bridge
+  start-up and daily (`server/index.js:962-972`). Test `tests/audit-retention.test.mjs`.
+- Tool `audit_query`: `server/index.js:12524`.
 - Extension log: `appendAudit` / `getAuditLog`, cap `AUDIT_LIMIT = 500`,
-  `extension/background/action-gate.js:42`, `:480-487`.
+  `extension/background/action-gate.js:42`, `:417-424`.
 
 ## Connected to
 
@@ -67,4 +67,4 @@ and field, because a field called `text` or `value` does not say that it holds a
 
 ## See
 
-- Source: `server/automation-store.js:271`
+- Source: `server/automation-store.js:272`

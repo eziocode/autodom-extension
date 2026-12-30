@@ -26,24 +26,24 @@ never delays MCP `initialize`.
 ## Shape
 
 - `BRIDGE_ROLE` + `setBridgeRole`; `isPrimaryServer` is a derived mirror, never assigned
-  directly: `server/index.js:2295-2317`.
-- `BRIDGE_ONLY` = `--bridge-only` (`:373`); `BROKER_MODE` = not bridge-only and
-  `AUTODOM_BROKER !== "0"` (`:2810`). `AUTODOM_BROKER=0` = legacy "first stdio is primary".
-- Election: `establishBridgeRole`, up to `MAX_ELECTION_ROUNDS = 3` (`:2688`): `tryAcquireBridge`
+  directly: `server/index.js:2173-2195`.
+- `BRIDGE_ONLY` = `--bridge-only` (`:376`); `BROKER_MODE` = not bridge-only and
+  `AUTODOM_BROKER !== "0"` (`:2688`). `AUTODOM_BROKER=0` = legacy "first stdio is primary".
+- Election: `establishBridgeRole`, up to `MAX_ELECTION_ROUNDS = 3` (`:2566`): `tryAcquireBridge`
   (`ensureBroker`, else in-process primary) → proxy connect → else `degraded`:
-  `server/index.js:2842-2891`. Entry `bootstrapBridge` (`:3047`).
+  `server/index.js:2720-2769`. Entry `bootstrapBridge` (`:2925`).
 - Spawning the broker once under races: `ensureBroker` with an exclusive `.spawn` lock in tmpdir,
   `server/broker-spawn.js:97`, `:26`. `spawnBrokerProcess` starts it detached with the parent of
   the server folder as its current folder (Windows cannot rename a folder a process works in).
 - Worker dormancy: idle `AUTODOM_WORKER_IDLE_MS` (5 min) → `CLIENT_IDLE`, close link; next call
-  reattaches: `server/index.js:2812-2840`.
+  reattaches: `server/index.js:2690-2718`.
 - Broker exit: only when no worker is attached and no browser is linked
   (`extensionSockets.size === 0`) for `BROKER_ORPHAN_EXIT_MS` (2 min): `_brokerIdleCheck`,
-  `server/index.js:1556`. A linked browser counts like an attached worker, so the 10-minute
+  `server/index.js:1434`. A linked browser counts like an attached worker, so the 10-minute
   no-workers rule never fires while one is linked, and a broker never starts the inactivity timer
   (no `SESSION_TIMEOUT` / `INACTIVITY_WARNING` from it). Legacy mode (`AUTODOM_BROKER=0`) keeps
   that timer.
-- Retire on request: frame `BRIDGE_RETIRE` (`_handleBridgeRetire`, `server/index.js:5281`), sent
+- Retire on request: frame `BRIDGE_RETIRE` (`_handleBridgeRetire`, `server/index.js:5205`), sent
   by `retireBridge(port, timeoutMs = 1500)` in `server/bridge-client.js` (lock token) for
   `autodom setup` moving off an older install's broker. Accepted only from a socket whose
   `socket._authBy === "token"` (set from `verifyClient`, `:2680`, in the connection handler,
@@ -64,22 +64,22 @@ never delays MCP `initialize`.
   detail that an older AutoDOM is still in use and to restart the other AI tools, shown by the
   degraded tool error, which then leaves out its usual "Run `node server/index.js --stop`"
   sentence (stopping it would cut those tools off). Meanwhile `ensureProxyClientConnected` never
-  rejoins it and `recoverBridge` (`:2982`) waits on the same promise. Test:
+  rejoins it and `recoverBridge` (`:2860`) waits on the same promise. Test:
   `server/test/test-bridge-retire.cjs` (port 19925; includes the relink: after the retiring
   broker exits, `ensureBroker` plus the waiting worker leave one fresh broker and the browser
   links to it under another pid).
-- Linked browsers: `extensionSockets` (instanceId → socket, `server/index.js:994`) plus one
+- Linked browsers: `extensionSockets` (instanceId → socket, `server/index.js:1076`) plus one
   `browsers` registry deciding the active one; a 1 s `browsers.tick()` interval; the chosen browser
   is remembered in `<AUTODOM_HOME>/active-browser.json`. `TOOL_CALL` and `TOOL_CANCEL` go to the
   browser the client is bound to (`sendToExtension`, see [tool-call](../../processes/tool-call.md));
   `CLIENT_GONE` goes to the client's bound browser only, then releases it (`notifyClientGone`,
-  `:1468`); `SESSION_TIMEOUT` and `INACTIVITY_WARNING` (legacy mode only) go to every linked browser
+  `:1346`); `SESSION_TIMEOUT` and `INACTIVITY_WARNING` (legacy mode only) go to every linked browser
   (`broadcastToExtensions`).
-- `SIGUSR2` re-runs the election (sent by the native host): `server/index.js:440-451`.
+- `SIGUSR2` re-runs the election (sent by the native host): `server/index.js:443-454`.
 
 ## Connected to
 
-- **owns:** the WebSocket listener (primary/broker only), `proxyPeers` (`:1524`), the list of
+- **owns:** the WebSocket listener (primary/broker only), `proxyPeers` (`:1402`), the list of
   linked browsers (`extensionSockets` and the [active-browser](active-browser.md) registry).
 - **owned-by:** whichever MCP client or native host started the process.
 - **joins:** [lockfile](lockfile.md) (how workers find the broker and its token);
@@ -92,7 +92,7 @@ never delays MCP `initialize`.
 
 - **Hits:** proxy protocol frames (`PROXY_HELLO`, `INTERNAL_PROXY_CALL`, `CLIENT_IDLE`,
   `BRIDGE_RETIRE`, `PROXY_REFUSED`); native-host `scan` / reaper policy (it reads roles and lock owners); `BRIDGE_STATUS`
-  (`collectBridgeStatus`, `:1616`, which adds `browsers: browsers.list()` and
+  (`collectBridgeStatus`, `:1494`, which adds `browsers: browsers.list()` and
   `install: { kind, root, launcherUpdate }`, see [app-folder](app-folder.md)); tests `server/test/test-proxy-reconnect.cjs`, `test-broker-lifecycle.cjs`,
   `test-reconnect.cjs`, `test-concurrency.cjs`, `test-multi-browser.cjs`, `test-bridge-retire.cjs`,
   `tests/bridge-check.test.mjs`.
@@ -109,4 +109,4 @@ never delays MCP `initialize`.
 
 ## See
 
-- Source: `server/index.js:2857`
+- Source: `server/index.js:2735`

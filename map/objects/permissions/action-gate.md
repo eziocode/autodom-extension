@@ -33,10 +33,10 @@ the server to hold. All state is local `chrome.storage`; there is no server enfo
 - **Chat-agent path** `requestDecision`: admin policy → gate off → cross-host transition grant →
   approved-batch origin → per-origin category policy (`resolveDecision`, destructive always asks)
   → prompt in chat panel: `:522-598`, `:293-307`. Called from `executeAgentTool`,
-  `extension/background/service-worker.js:1745`.
+  `extension/background/service-worker.js:1751`.
 - **Bridge path** approval rules `{match, tier, policy, tools?}`, first match wins:
-  `normalizeRules` / `matchApprovalRule`: `:711-757`. Applied by `_bridgePolicyCheck`,
-  `extension/background/service-worker.js:13558-13606`: admin policy → user takeover →
+  `normalizeRules` / `matchApprovalRule`: `:715-761`. Applied by `_bridgePolicyCheck`,
+  `extension/background/service-worker.js:13656-13706`: admin policy → user takeover →
   rule (`deny` → blocked, `ask` → `approvalRequired`).
 - Calls that ask without a rule: `_standingAsk` in the service worker, from `siteDataNeed` here:
   cookie values, and cookies or logged-in fetches of another site than the page's. A rule that
@@ -46,7 +46,7 @@ the server to hold. All state is local `chrome.storage`; there is no server enfo
   for every caller. The server checks folders and links first (`server/file-access.js`,
   `_callUpload` in `server/index.js`).
 - Bridge agents cannot change rules: `approval_rules_set` / `takeover_set` are refused at
-  `extension/background/service-worker.js:13560-13562`.
+  `extension/background/service-worker.js:13658-13660`.
 
 ## Connected to
 
@@ -63,8 +63,8 @@ the server to hold. All state is local `chrome.storage`; there is no server enfo
 
 - **Hits:** new tool → add to `TOOLS` here and in `server/tool-tiers.js`
   (`tests/tool-tiers.test.mjs` compares them). Rule schema → `approval_rules` MCP tool, chat `/rules`, popup.
-  `approvalRequired` result shape → `server/index.js:5536-5546`. Batch handling →
-  `_batchStepPolicyCheck`, `extension/background/service-worker.js:13671`.
+  `approvalRequired` result shape → `server/index.js:5479-5490`. Batch handling →
+  `_batchStepPolicyCheck`, `extension/background/service-worker.js:13807`.
   Tests: `tests/action-gate.test.mjs`, `tests/approvals-audit.test.mjs`,
   `tests/sw-permission-gating.test.mjs`.
 - **Hits:** `domainLimits` in the same file is a copy of `server/domain-policy.js`: change both
