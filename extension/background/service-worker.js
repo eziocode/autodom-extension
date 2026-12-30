@@ -9585,7 +9585,7 @@ async function _resizeDataUrl(dataUrl, target, params, crop) {
 }
 
 // A picture of the whole viewport in device pixels; callers crop and shrink it
-// (_resizeDataUrl). fullPage: { width, height, scale } in CSS px renders the
+// (_resizeDataUrl). fullPage: { width, height, scale } in screen units renders the
 // whole page instead, CDP only. Resolves to the data URL, or null when a
 // full-page capture failed.
 async function _captureBackgroundTab(tab, params, fullPage = null) {
@@ -9886,9 +9886,10 @@ async function _takeScreenshot(tab, params, ctx) {
 
     let dataUrl = null;
     if (spec.fullPage) {
+      const zoom = await _tabZoom(tab.id);
       const fullPage = area && {
-        width: area.width,
-        height: area.height,
+        width: area.width * zoom,
+        height: area.height * zoom,
         scale: target ? target.width / (area.width * vp.dpr) : 1,
       };
       dataUrl = fullPage && (await _captureBackgroundTab(tab, params, fullPage));
@@ -13115,7 +13116,7 @@ async function toolSetViewport(params, ctx) {
   const { width, height } = params;
   try {
     await ensureDebugger(tab.id);
-    await _tabSize.setSize(tab.id, ctx?.clientId ?? null, { width, height });
+    await _setTabSize(tab.id, ctx, { width, height });
     return { success: true, width, height, method: "emulation" };
   } catch (err) {
     return { error: `Set viewport failed: ${err.message}` };
@@ -16128,6 +16129,21 @@ const _tabSize = globalThis.AutoDOMTabSize?.make({
 });
 chrome.tabs.onRemoved.addListener((tabId) => _tabSize?.forget(tabId));
 
+// Explicit sizes and full-page clips go to Chrome in screen units, while tools
+// speak CSS px: at 150% browser zoom one CSS px is 1.5 of them.
+async function _tabZoom(tabId) {
+  return Number(await chrome.tabs.getZoom?.(tabId).catch(() => 1)) || 1;
+}
+async function _setTabSize(tabId, ctx, { width, height, deviceScaleFactor, mobile }) {
+  const zoom = await _tabZoom(tabId);
+  await _tabSize.setSize(tabId, ctx?.clientId ?? null, {
+    width: Math.round(width * zoom),
+    height: Math.round(height * zoom),
+    deviceScaleFactor,
+    mobile,
+  });
+}
+
 // A session ended: the tabs it sized get their real size back. Adopted tabs
 // went through _giveTabBack already; this also covers isolation turned off.
 async function _releaseTabSizes(clientId) {
@@ -16454,7 +16470,7 @@ async function toolEmulate(params, ctx) {
     applied.push("userAgent");
   }
   if (viewport) {
-    await _tabSize.setSize(tabId, ctx?.clientId ?? null, {
+    await _setTabSize(tabId, ctx, {
       width: viewport.width,
       height: viewport.height,
       deviceScaleFactor: viewport.deviceScaleFactor || 0,

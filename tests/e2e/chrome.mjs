@@ -1,0 +1,206 @@
+// Drives a Chromium browser over --remote-debugging-pipe, in a throwaway profile.
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { EXTENSION_PAGE, NATIVE_HELPER } from "./extension.mjs";
+import { stop, tempDir, track, removeDir } from "./processes.mjs";
+
+const DEFAULT_BINARY = {
+  darwin: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  linux: "/usr/bin/google-chrome",
+}[process.platform];
+
+// Folders every profile reads helpers from. The per-user folder is inside the
+// profile, so a throwaway profile never sees the real one.
+const SYSTEM_HELPER_DIRS = [
+  "/Library/Google/Chrome/NativeMessagingHosts",
+  "/Library/Application Support/Chromium/NativeMessagingHosts",
+  "/etc/opt/chrome/native-messaging-hosts",
+  "/etc/chromium/native-messaging-hosts",
+];
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+class Pipe {
+  #waiting = new Map();
+  #id = 0;
+  #closed = false;
+
+  constructor(child) {
+    this.input = child.stdio[3];
+    this.input.on("error", () => {});
+    let buffer = "";
+    child.stdio[4].setEncoding("utf8").on("data", (chunk) => {
+      buffer += chunk;
+      let end;
+      while ((end = buffer.indexOf("\0")) >= 0) {
+        const message = JSON.parse(buffer.slice(0, end));
+        buffer = buffer.slice(end + 1);
+        const waiter = this.#waiting.get(message.id);
+        if (!waiter) continue;
+        this.#waiting.delete(message.id);
+        if (message.error) waiter.reject(new Error(message.error.message));
+        else waiter.resolve(message.result);
+      }
+    });
+    child.once("exit", () => {
+      this.#closed = true;
+      for (const { reject } of this.#waiting.values()) reject(new Error("the browser exited"));
+      this.#waiting.clear();
+    });
+  }
+
+  send(method, params = {}, sessionId, timeout = 8000) {
+    if (this.#closed) return Promise.reject(new Error("the browser exited"));
+    const id = ++this.#id;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#waiting.delete(id);
+        reject(new Error(`${method}: no answer in ${timeout} ms`));
+      }, timeout);
+      const settle = (fn) => (value) => {
+        clearTimeout(timer);
+        fn(value);
+      };
+      this.#waiting.set(id, { resolve: settle(resolve), reject: settle(reject) });
+      this.input.write(JSON.stringify({ id, method, params, sessionId }) + "\0");
+    });
+  }
+}
+
+export async function launch({ extensionDir, headed = false, binary = process.env.CHROME_BIN || DEFAULT_BINARY, args = [] }) {
+  for (const dir of SYSTEM_HELPER_DIRS) {
+    if (existsSync(join(dir, `${NATIVE_HELPER}.json`))) throw new Error(`${NATIVE_HELPER} is registered in ${dir}; a test browser would reach it`);
+  }
+  const profile = tempDir("autodom-e2e-chrome-");
+  const home = join(profile, "home");
+  const downloads = join(profile, "downloads");
+  mkdirSync(home);
+  mkdirSync(join(profile, "Default"), { recursive: true });
+  mkdirSync(downloads);
+  writeFileSync(
+    join(profile, "Default", "Preferences"),
+    JSON.stringify({
+      download: { default_directory: downloads, prompt_for_download: false },
+      // Several downloads from one site, without the prompt nobody could answer.
+      profile: { default_content_setting_values: { automatic_downloads: 1 } },
+    }),
+  );
+
+  let child;
+  let pipe;
+  let extensionId;
+  let version;
+
+  async function start() {
+    child = track(
+      spawn(
+        binary,
+        [
+          "--remote-debugging-pipe",
+          "--enable-unsafe-extension-debugging",
+          `--user-data-dir=${profile}`,
+          "--no-first-run",
+          "--no-default-browser-check",
+          "--use-mock-keychain",
+          "--password-store=basic",
+          "--mute-audio",
+          "--autoplay-policy=no-user-gesture-required",
+          "--window-size=1280,900",
+          // Nothing leaves the machine.
+          "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost",
+          ...(headed ? [] : ["--headless=new"]),
+          ...args,
+          "about:blank",
+        ],
+        {
+          detached: true,
+          stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
+          // CFFIXED_USER_HOME: macOS ignores HOME when it looks for ~/Library.
+          env: { ...process.env, HOME: home, CFFIXED_USER_HOME: home },
+        },
+      ),
+    );
+    pipe = new Pipe(child);
+    version = (await pipe.send("Browser.getVersion", {}, undefined, 40000)).product;
+    await pipe.send("Browser.grantPermissions", { permissions: ["geolocation"] });
+    extensionId = (await pipe.send("Extensions.loadUnpacked", { path: extensionDir }, undefined, 20000)).id;
+  }
+
+  async function evaluate(targetId, expression, timeout, userGesture = false) {
+    const { sessionId } = await pipe.send("Target.attachToTarget", { targetId, flatten: true });
+    try {
+      const reply = await pipe.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture }, sessionId, timeout);
+      if (reply.exceptionDetails) {
+        throw new Error(reply.exceptionDetails.exception?.description || reply.exceptionDetails.text);
+      }
+      return reply.result.value ?? null; // as Firefox reports undefined
+    } finally {
+      await pipe.send("Target.detachFromTarget", { sessionId }).catch(() => {});
+    }
+  }
+
+  async function find(urlPart) {
+    const { targetInfos } = await pipe.send("Target.getTargets");
+    return targetInfos.find((t) => t.type === "page" && t.url.includes(urlPart));
+  }
+
+  const driver = {
+    name: "chrome",
+    get version() {
+      return version;
+    },
+    downloads,
+    page: (urlPart) => ({
+      exists: async () => Boolean(await find(urlPart)),
+      eval: async (js, { timeout = 8000 } = {}) => {
+        const target = await find(urlPart);
+        if (!target) throw new Error(`no page with ${urlPart} in its URL`);
+        return evaluate(target.targetId, js, timeout);
+      },
+      // A click the browser takes as the user's own, so popups and downloads are allowed.
+      userClick: async (id) => {
+        const target = await find(urlPart);
+        await evaluate(target.targetId, `document.getElementById(${JSON.stringify(id)}).click()`, 8000, true);
+      },
+    }),
+    // Runs an expression in a page of the extension, where chrome.* works.
+    async extension(js) {
+      const url = `chrome-extension://${extensionId}/${EXTENSION_PAGE}`;
+      const { targetId } = await pipe.send("Target.createTarget", { url, background: true });
+      try {
+        for (let i = 0; i < 50 && !(await evaluate(targetId, "Boolean(globalThis.chrome?.storage)")); i++) await sleep(50);
+        return await evaluate(targetId, js);
+      } finally {
+        await pipe.send("Target.closeTarget", { targetId }).catch(() => {});
+      }
+    },
+    // Loads the extension again, as its Reload button does. chrome.runtime.reload()
+    // leaves it disabled in a throwaway profile.
+    async reloadExtension() {
+      extensionId = (await pipe.send("Extensions.loadUnpacked", { path: extensionDir }, undefined, 20000)).id;
+    },
+    async restart() {
+      await quit();
+      await start();
+    },
+    async close() {
+      await quit();
+      removeDir(profile);
+    },
+  };
+
+  async function quit() {
+    await pipe.send("Browser.close").catch(() => {});
+    await stop(child);
+  }
+
+  try {
+    await start();
+  } catch (error) {
+    if (child) await stop(child, 0);
+    removeDir(profile);
+    throw error;
+  }
+  return driver;
+}

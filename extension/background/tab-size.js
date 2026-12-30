@@ -109,7 +109,8 @@
     }
 
     /**
-     * One picture of the tab. fullPage: { width, height, scale } in CSS px.
+     * One picture of the tab. fullPage: { width, height, scale } in CDP's units
+     * (CSS px at 100% browser zoom).
      * Rejects with code CAPTURE_TIMEOUT, CAPTURE_BUSY or CAPTURE_DETACHED, or
      * with Chrome's own error.
      */

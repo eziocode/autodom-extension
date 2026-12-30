@@ -158,3 +158,23 @@ test("a HAR recording still running on the tab keeps its debugger", async () => 
   await sw.tool("finish_session", {});
   assert.equal(sw.order.includes("detach"), false);
 });
+
+// CDP counts in screen units; at 150% zoom one CSS px is 1.5 of them.
+test("at 150% zoom a full-page picture covers the whole page", async () => {
+  const sw = await zoomed({ doc: { width: 970, height: 1940 } });
+  sw.chrome.tabs.getZoom = async () => 1.5;
+  const { result } = await sw.tool("take_screenshot", { fullPage: true });
+  const { clip } = captures(sw)[0];
+  assert.deepEqual([clip.width, clip.height], [1455, 2910]);
+  assert.ok(Math.abs(clip.scale - 1 / 3) < 0.001, "still one image pixel per CSS pixel");
+  assert.equal(result.origin.x, 0);
+});
+
+test("at 150% zoom the page still gets the width it was asked for", async () => {
+  const sw = await ready({});
+  sw.chrome.tabs.getZoom = async () => 1.5;
+  const { result } = await sw.tool("set_viewport", { width: 800, height: 600 });
+  assert.deepEqual([result.width, result.height], [800, 600]);
+  await sw.tool("emulate", { viewport: { width: 390, height: 844 } });
+  assert.deepEqual(metrics(sw).map((m) => [m.width, m.height]), [[1200, 900], [585, 1266]]);
+});
