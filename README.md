@@ -215,8 +215,13 @@ Optional transports, both off by default:
 - `--mcp-http-port N` (or `AUTODOM_MCP_HTTP_PORT`): stateless Streamable HTTP
   at `/mcp`.
 - `--http-port N` (or `AUTODOM_HTTP_PORT`): a plain REST API,
-  `POST /tools/<name>` with a JSON body. Set `AUTODOM_HTTP_TOKEN` to require a
-  bearer token. Useful for scripts and CI without an MCP client.
+  `POST /tools/<name>` with a JSON body. Useful for scripts and CI without an
+  MCP client.
+
+Both need `AUTODOM_HTTP_TOKEN`: set it to a long random value (for example
+`openssl rand -hex 32`) and send `Authorization: Bearer <value>` on every
+request except `/health`. Without it the ports answer 401 to everything. Web
+pages are refused, except pages served from this machine that have the token.
 
 ### Clients and models
 

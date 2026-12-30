@@ -59,6 +59,7 @@ import { z } from "zod";
 import { fileURLToPath } from "url";
 import { execFile, spawn, spawnSync } from "child_process";
 import { promises as fs, readFileSync, rmSync, createWriteStream, mkdtempSync, mkdirSync, writeFileSync } from "fs";
+import { createHttpGuard, readJsonBody, sendJson } from "./http-guard.js";
 import { homedir, tmpdir, cpus as osCpus, loadavg as osLoadavg } from "os";
 import { join, isAbsolute, resolve as resolvePath } from "path";
 import { promisify } from "util";
@@ -582,6 +583,8 @@ const HTTP_PORT = parseInt(
   getArgValue("--http-port") || process.env.AUTODOM_HTTP_PORT || "0",
   10,
 );
+// Both HTTP ports accept calls only with this bearer token (http-guard.js).
+const HTTP_TOKEN = String(process.env.AUTODOM_HTTP_TOKEN || "").trim();
 
 // ─── Domain Guardrails ───────────────────────────────────────
 // Controls which domains agents can perform write/destructive actions on.
@@ -707,6 +710,20 @@ function safeTokenEqual(a, b) {
   const bb = Buffer.from(b);
   if (ab.length !== bb.length) return false;
   return timingSafeEqual(ab, bb);
+}
+
+// The checks in front of the optional HTTP ports; see http-guard.js.
+function newHttpGuard() {
+  return createHttpGuard({
+    token: HTTP_TOKEN,
+    isAllowedOrigin,
+    validateHost: localhostHostValidation(),
+    tokenEquals: safeTokenEqual,
+  });
+}
+
+function noHttpTokenNote(flag) {
+  return HTTP_TOKEN ? "" : `[AutoDOM] ${flag}: AUTODOM_HTTP_TOKEN is not set, so every call is refused. Set it and restart.\n`;
 }
 
 // Confirm mode: when enabled, destructive tools return a confirmation
@@ -13608,33 +13625,15 @@ server.addTool({
 //   GET  /tools/<name>       — describe one tool
 //   POST /tools/<name>       — call a tool; body = JSON params object
 //
-// Optional auth: set AUTODOM_HTTP_TOKEN to a secret string and pass it
-// as  Authorization: Bearer <token>  on every non-health request.
+// Every request but /health needs  Authorization: Bearer <AUTODOM_HTTP_TOKEN>;
+// the port refuses all calls until that variable is set. See http-guard.js.
 async function startHttpApiServer(port) {
   const { createServer } = await import("http");
+  const guard = newHttpGuard();
 
-  const httpServer = createServer((req, res) => {
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader(
-      "Access-Control-Allow-Headers",
-      "Content-Type, Authorization",
-    );
-
-    if (req.method === "OPTIONS") {
-      res.writeHead(204);
-      res.end();
-      return;
-    }
-
-    function sendJson(status, body) {
-      const text = JSON.stringify(body, null, 2);
-      res.writeHead(status, {
-        "Content-Type": "application/json",
-        "Content-Length": Buffer.byteLength(text),
-      });
-      res.end(text);
-    }
+  const httpServer = createServer(async (req, res) => {
+    if (!guard.admit(req, res)) return;
+    const reply = (status, body) => sendJson(res, status, body);
 
     let pathname;
     try {
@@ -13644,25 +13643,15 @@ async function startHttpApiServer(port) {
           "",
         ) || "/";
     } catch {
-      pathname = (req.url || "").split("?")[0].replace(/\/+$/, "") || "/";
+      return reply(400, { error: "Bad request path" });
     }
 
-    // Health endpoint is always public (used by monitoring probes).
-    // Every other endpoint honours AUTODOM_HTTP_TOKEN when it is set.
-    const httpToken = process.env.AUTODOM_HTTP_TOKEN;
-    if (httpToken && pathname !== "/health") {
-      const reqToken = tokenFromRequest(req);
-      if (!reqToken || !safeTokenEqual(reqToken, httpToken)) {
-        return sendJson(401, {
-          error:
-            "Unauthorized — provide: Authorization: Bearer <AUTODOM_HTTP_TOKEN>",
-        });
-      }
-    }
+    // Health is open to monitoring probes; everything else needs the token.
+    if (pathname !== "/health" && !guard.authorize(req, res)) return;
 
     // GET /health
     if (req.method === "GET" && pathname === "/health") {
-      return sendJson(200, {
+      return reply(200, {
         status: "ok",
         role: bridgeRole,
         pid: process.pid,
@@ -13683,7 +13672,7 @@ async function startHttpApiServer(port) {
         name: t.name,
         description: t.description,
       }));
-      return sendJson(200, { tools });
+      return reply(200, { tools });
     }
 
     // GET /tools/:name — describe one tool
@@ -13691,42 +13680,40 @@ async function startHttpApiServer(port) {
       const toolName = pathname.slice("/tools/".length);
       const tool = (server.tools || []).find((t) => t.name === toolName);
       if (!tool)
-        return sendJson(404, { error: `Tool "${toolName}" not found` });
-      return sendJson(200, { name: tool.name, description: tool.description });
+        return reply(404, { error: `Tool "${toolName}" not found` });
+      return reply(200, { name: tool.name, description: tool.description });
     }
 
     // POST /tools/:name — invoke a tool
     if (req.method === "POST" && pathname.startsWith("/tools/")) {
       const toolName = pathname.slice("/tools/".length);
-      if (!toolName) {
-        return sendJson(400, {
-          error: "Tool name required in path: POST /tools/<name>",
-        });
-      }
-
-      let body = "";
-      req.on("data", (chunk) => (body += chunk));
-      req.on("end", async () => {
-        let params = {};
-        try {
-          if (body.trim()) params = JSON.parse(body);
-        } catch {
-          return sendJson(400, { error: "Invalid JSON body" });
-        }
-        try {
-          const raw = await callExtensionTool(toolName, params);
-          if (raw && typeof raw === "object" && "error" in raw) {
-            return sendJson(502, { error: raw.error });
+      const def = toolDefinitions.find((t) => t.name === toolName);
+      if (!def) return reply(404, { error: `Tool "${toolName}" not found` });
+      try {
+        // The same argument rules as use_tool: common variations are accepted,
+        // anything else is refused here instead of reaching the browser.
+        let params = await readJsonBody(req);
+        const schema = _useToolSchema(def);
+        if (schema && typeof schema.safeParseAsync === "function") {
+          const parsed = await schema.safeParseAsync(params);
+          if (!parsed.success) {
+            const issues = parsed.error.issues.slice(0, 6).map((i) => `${i.path.join(".") || "(args)"}: ${i.message}`);
+            return reply(400, { error: `Invalid arguments for ${toolName}: ${issues.join("; ")}` });
           }
-          return sendJson(200, { result: raw });
-        } catch (err) {
-          return sendJson(500, { error: err?.message || String(err) });
+          const { _argNotes, ...rest } = parsed.data || {};
+          params = rest;
         }
-      });
-      return;
+        const raw = await callExtensionTool(toolName, params);
+        if (raw && typeof raw === "object" && "error" in raw) return reply(502, { error: raw.error });
+        return reply(200, { result: raw });
+      } catch (err) {
+        // After a refused upload the rest of the body is not read.
+        if (err?.status === 413) res.setHeader("Connection", "close");
+        return reply(err?.status || 500, { error: err?.message || String(err) });
+      }
     }
 
-    sendJson(404, {
+    reply(404, {
       error: `${req.method} ${pathname} — endpoint not found`,
     });
   });
@@ -13735,7 +13722,7 @@ async function startHttpApiServer(port) {
     httpServer.on("error", reject);
     httpServer.listen(port, "127.0.0.1", () => {
       process.stderr.write(
-        `[AutoDOM] HTTP REST API on http://127.0.0.1:${port}\n`,
+        `[AutoDOM] HTTP REST API on http://127.0.0.1:${port}\n` + noHttpTokenNote("--http-port"),
       );
       process.stderr.write(`[AutoDOM]   GET  /health\n`);
       process.stderr.write(`[AutoDOM]   GET  /tools\n`);
@@ -13825,7 +13812,7 @@ if (STOP_ONLY) {
     if (MCP_HTTP_PORT > 0) {
       try {
         const { createServer } = await import("http");
-        const validateHost = localhostHostValidation();
+        const guard = newHttpGuard();
         mcpHttpHandler = createMcpHandler(createAutoDomMcpServer, {
           onerror: (err) =>
             process.stderr.write(`[AutoDOM] MCP HTTP error: ${err.message}\n`),
@@ -13836,36 +13823,7 @@ if (STOP_ONLY) {
         });
 
         mcpHttpServer = createServer(async (req, res) => {
-          if (!validateHost(req, res)) return;
-
-          const origin = req.headers.origin;
-          if (origin) {
-            let originAllowed = isAllowedOrigin(origin);
-            try {
-              const hostname = new URL(origin).hostname;
-              originAllowed ||= ["localhost", "127.0.0.1", "[::1]", "::1"].includes(
-                hostname,
-              );
-            } catch (_) {}
-            if (!originAllowed) {
-              res.writeHead(403, { "Content-Type": "application/json" });
-              res.end(JSON.stringify({ error: "Origin is not allowed" }));
-              return;
-            }
-            res.setHeader("Access-Control-Allow-Origin", origin);
-            res.setHeader("Vary", "Origin");
-          }
-          res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-          res.setHeader(
-            "Access-Control-Allow-Headers",
-            "Content-Type, Accept, Authorization, MCP-Protocol-Version, Mcp-Method, Mcp-Name, traceparent, tracestate, baggage",
-          );
-
-          if (req.method === "OPTIONS") {
-            res.writeHead(204);
-            res.end();
-            return;
-          }
+          if (!guard.admit(req, res)) return;
 
           const pathname = (req.url || "").split("?")[0].replace(/\/+$/, "") || "/";
           if (req.method === "GET" && pathname === "/health") {
@@ -13883,6 +13841,7 @@ if (STOP_ONLY) {
             );
             return;
           }
+          if (!guard.authorize(req, res)) return;
           if (pathname === "/mcp") {
             await handleMcpRequest(req, res);
             return;
@@ -13902,7 +13861,7 @@ if (STOP_ONLY) {
 
         mcpHttpServer.listen(MCP_HTTP_PORT, "127.0.0.1", () => {
           process.stderr.write(
-            `[AutoDOM] Stateless MCP 2026-07-28 on http://127.0.0.1:${MCP_HTTP_PORT}/mcp\n`,
+            `[AutoDOM] Stateless MCP 2026-07-28 on http://127.0.0.1:${MCP_HTTP_PORT}/mcp\n` + noHttpTokenNote("--mcp-http-port"),
           );
         });
       } catch (mcpHttpErr) {
