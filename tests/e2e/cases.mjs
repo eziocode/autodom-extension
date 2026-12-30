@@ -2315,8 +2315,8 @@ function imageSize({ data }) {
       pen.drawImage(b, 0, 0);
       return [...pen.getImageData(Math.floor(b.width * ${x}), Math.floor(b.height * ${y}), 1, 1).data].slice(0, 3);
     })`);
-  // Chrome may photograph a hidden tab as it was before a change made just now.
-  const change = (js) => (_, page) => page.eval(`void (${js})`).then(() => sleep(500));
+  // Without a pause: the picture shows a hidden tab as it is, not as it was before the change.
+  const change = (js) => (_, page) => page.eval(`void (${js})`);
   const stripe = (top, colour) => `document.body.insertAdjacentHTML("beforeend", '<div style="position:absolute;left:0;width:100%;height:100px;top:${top}px;background:${colour}"></div>')`;
   capture("take_screenshot", "full page: drawn down to its end", {
     setup: change(stripe(4900, "rgb(200,0,100)")),
