@@ -36,10 +36,17 @@
     return { kind, set: input.files.length };
   }
 
-  async function inPage(tabId, func, args = []) {
-    const [frame] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func, args });
+  // documentId: only in that document, not in one the tab went to since.
+  async function inPage(tabId, func, args = [], documentId = null) {
+    const target = documentId ? { tabId, documentIds: [documentId] } : { tabId, frameIds: [0] };
+    const [frame] = await chrome.scripting.executeScript({ target, func, args });
     if (frame?.error) throw new Error(frame.error.message || String(frame.error));
-    return frame?.result;
+    return { value: frame?.result, documentId: frame?.documentId };
+  }
+
+  function onlyOptions(method, params, known) {
+    const unknown = Object.keys(params).find((name) => !known.includes(name));
+    if (unknown) throw refusal(`${method} ${unknown}`, method);
   }
 
   // ─── Pictures ───────────────────────────────────────────────
@@ -67,8 +74,7 @@
   // Reads the tab as it is: a hidden tab stays hidden.
   async function captureScreenshot(tabId, params) {
     const method = "Page.captureScreenshot";
-    const unknown = Object.keys(params).find((name) => !CAPTURE_OPTIONS.includes(name));
-    if (unknown) throw refusal(`${method} ${unknown}`, method);
+    onlyOptions(method, params, CAPTURE_OPTIONS);
     const { format = "png", quality, clip, fromSurface, captureBeyondViewport } = params;
     if (!["png", "jpeg", "webp"].includes(format)) throw new Error(`${method}: unknown format "${format}"`);
     if (fromSurface === false) throw refusal(`${method} fromSurface:false`, method);
@@ -81,7 +87,7 @@
     if (clip) {
       const { x, y, width, height, scale = 1 } = clip;
       const [geometry, zoom] = await Promise.all([inPage(tabId, _pageGeometry), chrome.tabs.getZoom(tabId)]);
-      const dpr = geometry[2];
+      const dpr = geometry.value[2];
       options.rect = { x, y, width, height };
       // The protocol scales device pixels. Firefox replaces the screen's factor by
       // this one and still multiplies by the page zoom, which dpr already contains.
@@ -109,28 +115,39 @@
 
   const GEOMETRY = "[innerWidth, innerHeight, devicePixelRatio, scrollX, scrollY]";
   const FIND_BY_REF = /^document\.querySelector\('\[data-autodom-ref="(e\d+)"\]'\)$/;
-  const FIND_BY_SELECTOR = /^\(\(\) => \{ try \{ return document\.querySelector\((".*")\); \} catch \(_\) \{ return null; \} \}\)\(\) \|\| document\.querySelector\('\[__bmcp_uid=' \+ .*\)$/s;
-  const INPUT_KIND = /^function \(\) \{ return this\.tagName === 'INPUT' && this\.type === 'file' \?/;
+  const FIRST_STRING = /"(?:[^"\\]|\\.)*"/;
+  const findBySelector = (text) =>
+    `(() => { try { return document.querySelector(${text}); } catch (_) { return null; } })() || document.querySelector('[__bmcp_uid=' + ${JSON.stringify(text)} + ']')`;
+  const INPUT_KIND = "function () { return this.tagName === 'INPUT' && this.type === 'file' ? (this.multiple ? 'multiple' : 'single') : 'no'; }";
 
-  // An element's objectId says how to find it, so nothing is kept in the page.
   function fileInputTarget(expression) {
     const ref = FIND_BY_REF.exec(expression)?.[1];
     if (ref) return { ref };
-    const selector = FIND_BY_SELECTOR.exec(expression)?.[1];
-    return selector ? { selector: JSON.parse(selector) } : null;
+    const text = FIRST_STRING.exec(expression)?.[0];
+    return text && expression === findBySelector(text) ? { selector: JSON.parse(text) } : null;
   }
 
-  async function evaluate(tabId, { expression }) {
-    if (expression === GEOMETRY) return { result: { type: "object", value: await inPage(tabId, _pageGeometry) } };
+  async function evaluate(tabId, params) {
+    onlyOptions("Runtime.evaluate", params, ["expression", "returnByValue"]);
+    const { expression } = params;
+    if (expression === GEOMETRY) return { result: { type: "object", value: (await inPage(tabId, _pageGeometry)).value } };
     const target = fileInputTarget(expression);
     if (!target) throw refusal("Runtime.evaluate");
-    const { kind } = await inPage(tabId, _pageFileInput, [target]);
-    return { result: { type: "object", ...(kind ? { objectId: JSON.stringify(target) } : { subtype: "null" }) } };
+    const { value, documentId } = await inPage(tabId, _pageFileInput, [target]);
+    if (!value.kind) return { result: { type: "object", subtype: "null" } };
+    // How to find it again, so nothing is kept in the page.
+    return { result: { type: "object", objectId: JSON.stringify({ target, documentId }) } };
   }
 
-  async function callFunctionOn(tabId, { objectId, functionDeclaration }) {
-    if (!INPUT_KIND.test(functionDeclaration)) throw refusal("Runtime.callFunctionOn");
-    const { kind } = await inPage(tabId, _pageFileInput, [JSON.parse(objectId)]);
+  async function atFileInput(tabId, objectId, ...args) {
+    const { target, documentId } = JSON.parse(objectId);
+    return (await inPage(tabId, _pageFileInput, [target, ...args], documentId)).value;
+  }
+
+  async function callFunctionOn(tabId, params) {
+    onlyOptions("Runtime.callFunctionOn", params, ["objectId", "functionDeclaration", "returnByValue"]);
+    if (params.functionDeclaration !== INPUT_KIND) throw refusal("Runtime.callFunctionOn");
+    const { kind } = await atFileInput(tabId, params.objectId);
     if (!kind) throw new Error("the element is no longer on the page");
     return { result: { type: "string", value: kind } };
   }
@@ -139,10 +156,14 @@
 
   // ─── Files ──────────────────────────────────────────────────
 
-  // An add-on cannot open a path; fileData is the contents, read by the AutoDOM server.
-  async function setFileInputFiles(tabId, { objectId, fileData }) {
-    if (!fileData?.length) throw new Error("the AutoDOM server sent no file contents");
-    const { set } = await inPage(tabId, _pageFileInput, [JSON.parse(objectId), fileData]);
+  // `files` are paths, which an add-on cannot open; fileData is their contents.
+  async function setFileInputFiles(tabId, params) {
+    onlyOptions("DOM.setFileInputFiles", params, ["files", "objectId", "fileData"]);
+    const { objectId, fileData } = params;
+    if (!fileData?.length) throw new Error("no file contents came with the paths");
+    const { set } = await atFileInput(tabId, objectId, fileData).catch((err) => {
+      throw new Error(`the page went away before it took the files (${err.message})`);
+    });
     if (set !== fileData.length) throw new Error("the file input changed or went away before it took the files");
   }
 

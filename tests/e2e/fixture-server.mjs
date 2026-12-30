@@ -132,8 +132,10 @@ const PAGES = {
     html(
       "Files",
       `<input id="one" type="file"><input id="many" type="file" multiple>
+      <form id="form"><input id="cv" type="file"><button id="submit">Submit</button></form>
       <a id="save" href="/report.csv" download="report.csv">Download</a>`,
       `window.picked = {};
+      form.onsubmit = (e) => { e.preventDefault(); window.submitted = [...cv.files].map((f) => [f.name, f.size]); };
       for (const input of [one, many]) input.onchange = async () => {
         picked[input.id] = await Promise.all([...input.files].map(async (f) => [f.name, f.type, await f.text()]));
       };`,

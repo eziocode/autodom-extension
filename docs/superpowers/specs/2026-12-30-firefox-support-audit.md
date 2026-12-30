@@ -68,7 +68,7 @@ AutoDOM shipped a Firefox build until 2.2.2 (2026-04-29), then dropped it. Its m
 | get_network_requests, wait_for_request, har_start, har_status, har_entries, har_stop | `debugger` | **Different** | `webRequest` for method, status, headers and timing; `filterResponseData` for bodies. |
 | network_rules | `debugger` | **Different** | block, delay and modify through blocking `webRequest` [run]. mock: see "Mocks". |
 | evaluate_script, execute_code, execute_async_script | `scripting`, `debugger` | **As is**; strict-CSP pages **Not possible** within Mozilla policy | Works on normal pages [run]; blocked by CSP on strict pages [run]. See "Decision 2". |
-| upload_file | `debugger` | **Different** | An add-on cannot read a path. The server reads the file and sends its bytes; the page gets a real `File` [run]. |
+| upload_file | `debugger` | **Different** | An add-on cannot read a path. Once the call has passed the user's rules, the add-on asks the server for the contents by the call's ID; the server reads the paths it kept from that call; the page gets a real `File` [run]. |
 | set_viewport, emulate viewport | `debugger`, `windows` | **Different** | The tab moves to its own popup window of the exact size [run: 375×667]. The window took focus [run, headless]. |
 | set_geolocation | `debugger` | **Different** | Page-level override before page scripts run [run]. |
 | emulate: userAgent, network | `debugger` | **Different** | Header plus `navigator` override [run: header]. Offline, latency and download speed through `webRequest`; upload speed not possible. |

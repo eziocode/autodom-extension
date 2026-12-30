@@ -1,5 +1,6 @@
 // The files of an upload, for a browser whose add-on cannot open a path (Firefox): the bridge
-// reads them and sends the contents with the call. Contents never go into an error or a log.
+// reads them when the add-on asks (GET_UPLOAD_CONTENTS in index.js). Contents never go into an
+// error or a log.
 import { promises as fs } from "node:fs";
 import { basename, extname, isAbsolute } from "node:path";
 

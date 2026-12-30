@@ -27,7 +27,8 @@
 //      under the real id when it arrives.
 //  11. Chrome and Firefox (its own origin, signed in with a proof) linked
 //      together: a client bound to each gets replies only from its own. An
-//      upload reaches Firefox with the files' contents (11a). When
+//      upload keeps its place before the next call, and only the browser the
+//      call went to gets the files' contents (11a). When
 //      Firefox closes, only its client is told, once.
 const cp = require("child_process");
 const fs = require("fs");
@@ -142,8 +143,15 @@ function fakeBrowser(name, keepalive, { prove = null, origin = ORIGIN } = {}) {
       fb.seen.push(m);
       if (m.type === "LINK_CHALLENGE") ws.send(JSON.stringify({ type: "LINK_PROOF", proof: prove(m.challenge) }));
       if (m.type === "LINK_ACCEPTED") fb.link();
+      if (m.type === "UPLOAD_CONTENTS" && fb.asksContents) {
+        ws.send(JSON.stringify({ type: "TOOL_RESULT", id: m.id, result: { from: name } }));
+      }
       if (m.type === "TOOL_CALL") {
         const answer = () => ws.send(JSON.stringify({ type: "TOOL_RESULT", id: m.id, result: { from: name } }));
+        if (fb.asksContents && m.tool === "upload_file") {
+          ws.send(JSON.stringify({ type: "GET_UPLOAD_CONTENTS", id: m.id }));
+          continue; // answered once the contents are here
+        }
         const hold = fb.holdNext;
         fb.holdNext = 0;
         if (hold > 0) setTimeout(answer, hold);
@@ -385,10 +393,10 @@ async function main() {
   const { firefoxProof } = await import("../bridge-client.js");
   const { token } = JSON.parse(fs.readFileSync(LOCK, "utf8"));
   const fxOrigin = "moz-extension://22222222-2222-4222-8222-222222222222";
-  const chrome = await fakeBrowser("chrome", { instanceId: "inst-chrome", browser: { name: "Chrome", engine: "chromium", hasWindow: true } });
+  const chrome = await fakeBrowser("chrome", { instanceId: "inst-chrome", browser: { name: "Chrome", hasWindow: true } });
   const firefox = await fakeBrowser(
     "firefox",
-    { instanceId: "inst-firefox", browser: { name: "Firefox", engine: "gecko", hasWindow: true } },
+    { instanceId: "inst-firefox", browser: { name: "Firefox", hasWindow: true } },
     { prove: (challenge) => firefoxProof(token, fxOrigin, challenge), origin: fxOrigin },
   );
   const bindTo = async (fb, worker) => {
@@ -409,18 +417,39 @@ async function main() {
   }
   const labels11 = lastState(chrome).browsers.map((x) => x.label);
   if (!labels11.includes("Chrome") || !labels11.includes("Firefox")) return fail(`labels: ${labels11.join(", ")}`);
-  // An upload: the workers only relay it, so the broker must be the one that adds the contents.
-  const uploaded = path.join(HOME, "note.txt");
-  fs.writeFileSync(uploaded, "hello");
-  await Promise.all([clientA, clientB].map((w) => call(w, "upload_file", 20000, { selector: "#f", files: [uploaded] })));
-  const [toChrome, toFirefox] = [chrome, firefox].map((fb) => toolCalls(fb).find((m) => m.tool === "upload_file"));
-  if ("fileData" in toChrome) return fail(`Chrome was sent file contents: ${JSON.stringify(toChrome)}`);
-  if (JSON.stringify(toFirefox.fileData) !== JSON.stringify([{ name: "note.txt", type: "text/plain", base64: "aGVsbG8=" }])) {
-    return fail(`Firefox's upload: ${JSON.stringify(toFirefox)}`);
+  // Uploads. The workers only relay the paths; the broker, which owns the sockets, answers for the contents.
+  const small = path.join(HOME, "note.txt");
+  fs.writeFileSync(small, "hello");
+  const large = path.join(HOME, "large.bin");
+  fs.writeFileSync(large, Buffer.alloc(5_000_000, "x"));
+  firefox.asksContents = true;
+  for (const file of [small, large]) {
+    for (const [fb, worker] of [[chrome, clientA], [firefox, clientB]]) {
+      const from = toolCalls(fb).length;
+      await Promise.all([call(worker, "upload_file", 20000, { selector: "#f", files: [file] }), call(worker, "click", 20000, { selector: "#go" })]);
+      const order = toolCalls(fb).slice(from).map((m) => m.tool).join(" ");
+      if (order !== "upload_file click") return fail(`${fb.name}, ${path.basename(file)}: ${order}`);
+    }
   }
-  const missing = await call(clientB, "upload_file", 20000, { selector: "#f", files: [`${uploaded}.gone`] });
-  if (!/Upload failed: there is no file at/.test(JSON.stringify(missing))) return fail(`a missing file: ${JSON.stringify(missing)}`);
-  ok("11a", "an upload: Firefox gets the contents, Chrome the paths; a missing file is refused");
+  const answers = () => firefox.seen.filter((m) => m.type === "UPLOAD_CONTENTS");
+  const contents = answers();
+  if (JSON.stringify(contents[0]?.fileData) !== JSON.stringify([{ name: "note.txt", type: "text/plain", base64: "aGVsbG8=" }])) {
+    return fail(`Firefox's upload: ${JSON.stringify(contents[0])}`);
+  }
+  if (contents[1]?.fileData?.[0]?.base64.length !== Math.ceil(5_000_000 / 3) * 4) return fail("the large file did not arrive whole");
+  const [forChrome, forFirefox] = [chrome, firefox].map((fb) => toolCalls(fb).find((m) => m.tool === "upload_file"));
+  if (JSON.stringify(Object.keys(forChrome)) !== JSON.stringify(Object.keys(forFirefox))) return fail("the call frame differs between browsers");
+  firefox.asksContents = false;
+  // Chrome's own call, asked for by Firefox while it is pending.
+  chrome.holdNext = 600;
+  const before = answers().length;
+  const pendingUpload = call(clientA, "upload_file", 20000, { selector: "#f", files: [small] });
+  await waitFor(() => toolCalls(chrome).at(-1).tool === "upload_file", 3000, "Chrome's upload");
+  firefox.ws.send(JSON.stringify({ type: "GET_UPLOAD_CONTENTS", id: toolCalls(chrome).at(-1).id }));
+  await waitFor(() => answers().length > before, 3000, "a refusal");
+  if (!answers().at(-1).error || answers().at(-1).fileData) return fail("Firefox was given the files of Chrome's call");
+  await pendingUpload;
+  ok("11a", "uploads keep their order, small and large; the broker sends contents on request, only to the call's own browser");
 
   firefox.ws.close();
   await sleep(900);

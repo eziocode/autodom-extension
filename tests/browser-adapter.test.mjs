@@ -139,7 +139,6 @@ test("tools that need the DevTools protocol say so on Firefox, at once", async (
     emulate: { colorScheme: "dark" },
     emulate_media: { media: "print" },
     set_geolocation: { latitude: 1, longitude: 2 },
-    upload_file: { selector: "#f", files: ["/x"] },
     print_to_pdf: {},
     performance_start_trace: {},
     performance_stop_trace: {},
@@ -253,7 +252,6 @@ test("on Firefox the link answers the bridge's challenge, and counts only once a
   socket.receive({ type: "LINK_ACCEPTED" });
   const hello = await until(() => socket.sent.find((m) => m.type === "KEEPALIVE"), "a KEEPALIVE");
   assert.equal(hello.browser.name, "Firefox");
-  assert.equal(hello.browser.engine, "gecko");
   assert.equal((await env.status()).connected, true);
   assert.equal(asked(env, "browser").length, 0, "the helper is not asked for the name");
   socket.receive({ type: "PING" });
@@ -310,6 +308,7 @@ for (const [name, disturb] of [["the watchdog", "_bridgeWatchdogTick()"], ["anot
     fallback.open();
     fallback.receive({ type: "LINK_CHALLENGE", challenge: CHALLENGE });
     env.sw.run(disturb);
+    assert.equal(env.sw.run("wsPort"), 23999, "also while the sign-in runs");
     await until(() => fallback.sent.length, "the proof");
     fallback.receive({ type: "LINK_ACCEPTED" });
     assert.equal(env.sw.run("getCurrentPort()"), 23999);

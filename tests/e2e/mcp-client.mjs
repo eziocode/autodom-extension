@@ -55,6 +55,7 @@ export class McpClient {
         HOME: home,
         TMPDIR: join(home, "tmp"),
         AUTODOM_BROKER: "0",
+        AUTODOM_TOOL_ERROR_LOG: join(home, "tool-errors.log"),
         AUTODOM_SERVER_SELF_UPDATE: "0",
         AUTODOM_AUTO_RESTART: "0",
         AUTODOM_TOOLS: "full",

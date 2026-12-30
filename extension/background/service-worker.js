@@ -4919,8 +4919,6 @@ async function _runBridgeTool(message, entry, clientId, toolName, params) {
           // run_code scripts ask for undo data per call ({runId, seq}); it is
           // captured in handleToolCall, after every policy gate passed.
           if (message.captureUndo && typeof message.captureUndo === "object") ctx.captureUndo = message.captureUndo;
-          // The contents for upload_file. Not in params: those are logged and recorded.
-          if (Array.isArray(message.fileData)) ctx.fileData = message.fileData;
           return handleToolCallWithRecording(toolName, params, message.id, callMeta, ctx);
         }),
       );
@@ -5185,6 +5183,7 @@ const _WS_CONN_MESSAGE_HANDLERS = Object.freeze({
   BROWSER_STATE: _onWsConn_BROWSER_STATE,
   TOOL_CALL: _onWsConn_TOOL_CALL,
   TOOL_CANCEL: _onWsConn_TOOL_CANCEL,
+  UPLOAD_CONTENTS: _onWsConn_UPLOAD_CONTENTS,
   CLIENT_GONE: _onWsConn_CLIENT_GONE,
   SERVER_INFO: _onWsConn_SERVER_INFO,
   BRIDGE_STATUS_RESPONSE: _onWsConn_BRIDGE_STATUS_RESPONSE,
@@ -5234,11 +5233,9 @@ function _socketPort(sock) {
 }
 
 function connectWebSocket(port) {
+  if (_signInSocket) return; // it keeps its port
   wsPort = port || getCurrentPort();
-  if (
-    _signInSocket ||
-    (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING))
-  ) {
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
     return;
   }
   _openBridgeSocket();
@@ -5570,7 +5567,7 @@ const _autodomInstanceIdLoaded = new Promise((resolve) => {
 function _keepaliveMsg() {
   const msg = { type: "KEEPALIVE" };
   if (_autodomInstanceId) msg.instanceId = _autodomInstanceId;
-  msg.browser = { name: _browserName(), engine: AutoDOMBrowser.engine, hasWindow: _hasNormalWindow };
+  msg.browser = { name: _browserName(), hasWindow: _hasNormalWindow };
   return JSON.stringify(msg);
 }
 
@@ -9719,7 +9716,14 @@ async function _captureBackgroundTab(tab, params, clip, { beyondViewport = false
       ),
       new Promise((_, reject) => {
         timer = setTimeout(
-          () => reject(new Error("CDP capture timed out")),
+          () =>
+            reject(
+              new Error(
+                AutoDOMBrowser.can.showToCapture
+                  ? "CDP capture timed out"
+                  : `the browser did not finish the picture in ${BACKGROUND_CAPTURE_CDP_TIMEOUT_MS / 1000} s`,
+              ),
+            ),
           BACKGROUND_CAPTURE_CDP_TIMEOUT_MS,
         );
       }),
@@ -16607,6 +16611,45 @@ async function toolEmulate(params, ctx) {
   return { success: true, applied, note: "Applied until emulate {reset:true}, the tab closes, or the debugger is detached." };
 }
 
+// The contents of the running upload_file call's files, from the bridge, which kept
+// the paths. Asked by the call's id; they go into no log, recording or status.
+const UPLOAD_CONTENTS_TIMEOUT_MS = 15000;
+const _uploadRequests = new Map(); // callId → { resolve, reject }
+
+async function _uploadContents(ctx) {
+  _throwIfCancelled(ctx);
+  const id = ctx.callId;
+  const socket = ws;
+  if (socket?.readyState !== WebSocket.OPEN) throw new Error("the link to the AutoDOM server is closed");
+  return new Promise((resolve, reject) => {
+    const settle = (done) => (value) => {
+      clearTimeout(timer);
+      stopWatching();
+      socket.removeEventListener("close", onClose);
+      _uploadRequests.delete(id);
+      done(value);
+    };
+    const request = { resolve: settle(resolve), reject: settle(reject) };
+    const onClose = () => request.reject(new Error("the link to the AutoDOM server closed before the file contents came"));
+    // An older bridge ignores the request. End before the call itself times out.
+    const timer = setTimeout(
+      () => request.reject(new Error(`the AutoDOM server did not send the file contents in time. It may be an older version: run \`${_setupCommandNow()}\`.`)),
+      Math.min(UPLOAD_CONTENTS_TIMEOUT_MS, Math.max(0, (ctx.deadline ?? Infinity) - Date.now() - 1000)),
+    );
+    const stopWatching = _onCallCancel(ctx, () => request.reject(new _CallCancelledError(_abortReason(ctx.signal))));
+    socket.addEventListener("close", onClose);
+    _uploadRequests.set(id, request);
+    socket.send(JSON.stringify({ type: "GET_UPLOAD_CONTENTS", id }));
+  });
+}
+
+function _onWsConn_UPLOAD_CONTENTS(message) {
+  const request = _uploadRequests.get(message.id);
+  if (!request) return; // too late
+  if (Array.isArray(message.fileData)) request.resolve(message.fileData);
+  else request.reject(new Error(String(message.error || "the AutoDOM server sent no file contents")));
+}
+
 // 43. Upload File
 // Sets the files of an <input type=file> chosen by @eN ref, CSS selector
 // or legacy uid. DOM.setFileInputFiles takes the element's objectId.
@@ -16619,8 +16662,8 @@ async function toolUploadFile(params, ctx) {
   if (!files.length) return { error: "Pass files (absolute paths) or filePath" };
   const target = String(params?.ref || params?.uid || params?.selector || "");
   if (!target) return { error: "Pass ref, selector or uid of the file input" };
-  if (!AutoDOMBrowser.can.localFiles && !ctx?.fileData) {
-    return AutoDOMBrowser.notPossible("upload_file", "add-ons cannot open a file by its path, and the AutoDOM server sent no contents with this call");
+  if (!AutoDOMBrowser.can.localFiles && ctx?.origin !== "bridge") {
+    return AutoDOMBrowser.notPossible("upload_file", "add-ons cannot open a file by its path; the AutoDOM server does it, but only for a call that came through it");
   }
   const ref = /^@?(e\d+)$/.exec(target)?.[1];
   await ensureDebugger(tabId);
@@ -16638,13 +16681,17 @@ async function toolUploadFile(params, ctx) {
     const kind = info?.result?.value;
     if (kind === "no") throw new Error(`${target} is not an <input type="file">`);
     if (kind === "single" && files.length > 1) throw new Error("This input takes one file; it has no multiple attribute");
+    // Asked for only here, after every rule and check. The call holds the tab's
+    // lane meanwhile, so the client's next call on the tab waits.
+    const fileData = AutoDOMBrowser.can.localFiles ? null : await _uploadContents(ctx);
     await AutoDOMBrowser.cdp.sendCommand({ tabId }, "DOM.setFileInputFiles", {
       files,
       objectId: res.result.objectId,
-      ...(ctx?.fileData && { fileData: ctx.fileData }),
+      ...(fileData && { fileData }),
     });
     return { success: true, files: files.length, target };
   } catch (err) {
+    if (err?.cancelled) return _cancelledResult(err.reason);
     return { error: `Upload failed: ${err.message}` };
   } finally {
     // One-shot CDP op: drop the attachment unless something holds it.

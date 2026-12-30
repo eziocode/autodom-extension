@@ -33,6 +33,7 @@ function fakePage({ dpr = 1 } = {}) {
   const page = vm.createContext({ document, DataTransfer, File, Event, innerWidth: 1000, innerHeight: 500, devicePixelRatio: dpr, scrollX: 0, scrollY: 40 });
   vm.runInContext("Uint8Array", page).fromBase64 ??= (text) => new Uint8Array(Buffer.from(text, "base64"));
   return {
+    documentId: "doc-1",
     input(id, props = {}) {
       const el = { tagName: "INPUT", type: "file", multiple: false, files: [], events: [], ...props };
       el.dispatchEvent = (e) => el.events.push(e.type);
@@ -59,8 +60,12 @@ function addFirefoxApis(chrome, page, { zoom = 1, captureTab } = {}) {
   for (const name of ["update", "captureVisibleTab", "highlight"]) chrome.tabs[name] = async (...args) => void moved.push([name, ...args]);
   const before = chrome.scripting?.executeScript;
   chrome.scripting ??= {};
-  chrome.scripting.executeScript = async (spec) =>
-    PAGE_FUNCTIONS.includes(spec.func.name) ? [{ frameId: 0, result: page.run(spec) }] : before(spec);
+  chrome.scripting.executeScript = async (spec) => {
+    if (!PAGE_FUNCTIONS.includes(spec.func.name)) return before(spec);
+    const { documentIds } = spec.target;
+    if (documentIds && !documentIds.includes(page.documentId)) throw new Error("Invalid documentId");
+    return [{ frameId: 0, documentId: page.documentId, result: page.run(spec) }];
+  };
   return { captured, moved };
 }
 
@@ -242,27 +247,37 @@ test("no other code is run in the page", async () => {
 
 // ─── Under the real worker ───────────────────────────────────
 
-async function firefox({ page = fakePage(), active = true, globals, ...apis } = {}) {
+// The bridge's side of an upload: answer(request) is its reply, or null for none yet.
+async function firefox({ page = fakePage(), active = true, globals, local, ...apis } = {}) {
   let seen;
   const sw = await ready({
     gecko: true,
     tab: { active },
     globals,
+    local,
     setup: (chrome) => (seen = addFirefoxApis(chrome, page, apis)),
   });
-  // Contents reach the worker beside the params, never in them.
-  const upload = async (params, fileData) => {
-    const id = `u${Math.random()}`;
-    sw.ctx.__upload = { type: "TOOL_CALL", id, clientId: "codex", tool: "upload_file", params, ...(fileData && { fileData }) };
-    sw.run("_onWsConn_TOOL_CALL(__upload)");
-    for (let i = 0; i < 400; i++) {
-      const reply = sw.ws.sent.find((m) => m.type === "TOOL_RESULT" && m.id === id);
-      if (reply) return reply.result;
-      await new Promise((r) => setTimeout(r, 5));
-    }
-    throw new Error("no reply");
+  const { ws } = sw;
+  const asked = [];
+  const bridge = { answer: () => null };
+  const deliver = (message) => {
+    sw.ctx.__contents = { type: "UPLOAD_CONTENTS", ...message };
+    sw.run("_onWsConn_UPLOAD_CONTENTS(__contents)");
   };
-  return { sw, page, upload, ...seen };
+  const { send } = ws;
+  ws.send = (data) => {
+    send.call(ws, data);
+    const message = JSON.parse(data);
+    if (message.type !== "GET_UPLOAD_CONTENTS") return;
+    asked.push(message);
+    const reply = bridge.answer(message);
+    if (reply) setTimeout(deliver, 0, { id: message.id, ...reply });
+  };
+  const upload = async (params, fileData) => {
+    if (fileData) bridge.answer = () => ({ fileData });
+    return (await sw.tool("upload_file", params)).result;
+  };
+  return { sw, page, upload, asked, bridge, deliver, ...seen };
 }
 const file = (name, text, type = "text/plain") => ({ name, type, base64: b64(text) });
 
@@ -297,17 +312,115 @@ test("upload_file refuses what it refuses in Chromium, with the same words", asy
   assert.deepEqual([one.files.length, one.events.length], [0, 0]);
 });
 
-test("upload_file without the contents, or on an input that changed meanwhile, is no success", async () => {
-  const page = fakePage();
-  const { upload, sw } = await firefox({ page });
+const RULE = "autodom.approvalRules";
+const uploadRule = (policy) => ({ [RULE]: [{ match: "crm.test", tier: "destructive", policy }] });
+
+test("upload_file asks for the contents by the call's own ID, and names no path", async () => {
+  const { page, upload, asked } = await firefox();
   page.input("one");
-  assert.match((await upload({ selector: "#one", filePath: "/a" })).error, /^upload_file is not possible in Firefox: \S/);
-  const { executeScript } = sw.chrome.scripting;
-  sw.chrome.scripting.executeScript = async (spec) => {
-    if (spec.args?.[1]) page.remove("one");
-    return executeScript(spec);
-  };
-  assert.match((await upload({ selector: "#one", filePath: "/a" }, [file("a", "1")])).error, /^Upload failed: .*went away/);
+  assert.equal((await upload({ selector: "#one", filePath: "/x/a.txt" }, [file("a.txt", "1")])).success, true);
+  assert.equal(asked.length, 1);
+  assert.deepEqual(Object.keys(asked[0]), ["type", "id"]);
+  assert.match(asked[0].id, /^c\d+$/);
+});
+
+test("nothing is asked for a call that a rule refuses or holds, or that has no usable input", async () => {
+  const denied = await firefox({ local: uploadRule("deny") });
+  denied.page.input("one");
+  const refusal = await denied.upload({ selector: "#one", filePath: "/nowhere" });
+  assert.match(refusal.error, /approval rule/);
+  assert.equal(refusal.blocked, true);
+  const held = await firefox({ local: uploadRule("ask") });
+  held.page.input("one");
+  assert.equal((await held.upload({ selector: "#one", filePath: "/nowhere" })).approvalRequired, true);
+  const plainPage = await firefox();
+  assert.match((await plainPage.upload({ selector: "#gone", filePath: "/nowhere" })).error, /not found/);
+  assert.deepEqual([denied.asked, held.asked, plainPage.asked], [[], [], []]);
+});
+
+test("the bridge's reason is the tool's error", async () => {
+  const { page, upload, bridge } = await firefox();
+  const one = page.input("one");
+  bridge.answer = () => ({ error: "there is no file at /x" });
+  assert.equal((await upload({ selector: "#one", filePath: "/x" })).error, "Upload failed: there is no file at /x");
+  assert.equal(one.events.length, 0);
+});
+
+test("a later call waits on the tab until the upload has its contents, as in Chromium", async () => {
+  for (const lanes of [true, false]) {
+    const { sw, page, asked, deliver, bridge } = await firefox({ local: { "autodom.features": { toolLanes: lanes } } });
+    const one = page.input("one");
+    bridge.answer = () => null;
+    const done = [];
+    const upload = sw.tool("upload_file", { selector: "#one", filePath: "/x/a.txt" }).then((r) => done.push("upload") && r.result);
+    const click = sw.tool("click", { selector: "#go", observe: false }).then(() => done.push("click"));
+    for (let i = 0; i < 100 && !asked.length; i++) await new Promise((r) => setTimeout(r, 5));
+    await new Promise((r) => setTimeout(r, 60));
+    const clicked = () => sw.calls.some((c) => JSON.stringify(c.args ?? []).includes("#go"));
+    assert.equal(clicked(), false, `lanes ${lanes}: the click ran while the upload was waiting`);
+    deliver({ id: asked[0].id, fileData: [file("a.txt", "1")] });
+    assert.equal((await upload).success, true);
+    assert.equal(one.files.length, 1);
+    await click;
+    assert.equal(clicked(), true);
+    assert.deepEqual(done, ["upload", "click"]);
+  }
+});
+
+test("waiting for the contents ends with a reason: too late, cancelled, or the link gone", async () => {
+  const late = { setTimeout: (fn, ms, ...args) => setTimeout(fn, ms === 15000 ? 30 : ms, ...args) };
+  const slow = await firefox({ globals: late });
+  slow.page.input("one");
+  const { error } = await slow.upload({ selector: "#one", filePath: "/x" });
+  assert.match(error, /^Upload failed: the AutoDOM server did not send the file contents in time\. It may be an older version: run `/);
+
+  for (const [end, reason] of [
+    [({ sw, asked }) => sw.run(`_onWsConn_TOOL_CANCEL({ id: ${JSON.stringify(asked[0].id)}, reason: "client_cancelled" })`), /^CANCELLED$/],
+    [({ sw }) => sw.ws.dispatchEvent(new Event("close")), /^Upload failed: the link to the AutoDOM server closed/],
+  ]) {
+    const env = await firefox();
+    const one = env.page.input("one");
+    const result = env.upload({ selector: "#one", filePath: "/x" });
+    for (let i = 0; i < 100 && !env.asked.length; i++) await new Promise((r) => setTimeout(r, 5));
+    end(env);
+    assert.match((await result).error, reason);
+    env.deliver({ id: env.asked[0].id, fileData: [file("x", "1")] });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(one.files.length, 0, "contents that come later are dropped");
+    assert.equal(env.sw.run("_uploadRequests.size"), 0);
+  }
+});
+
+test("contents land only in the page the tool checked", async () => {
+  for (const [name, change] of [
+    ["the input went away", ({ page }) => page.remove("one")],
+    ["the input takes no files any more", ({ page }) => page.input("one", { type: "text" })],
+    // Another page may have an input of the same name, and no rule was asked about it.
+    ["the tab went to another page", ({ page }) => (page.documentId = "doc-2")],
+  ]) {
+    const env = await firefox();
+    env.page.input("one");
+    env.bridge.answer = () => {
+      change(env);
+      return { fileData: [file("a", "1")] };
+    };
+    const { error } = await env.upload({ selector: "#one", filePath: "/a" });
+    assert.match(String(error), /^Upload failed: .*(went away|documentId)/, name);
+    assert.equal(env.page.run({ func: "() => document.querySelector('#one')?.files.length ?? 0" }), 0, name);
+  }
+});
+
+test("upload_file from inside the extension has no bridge call to ask with, and says so", async () => {
+  const { sw, page } = await firefox();
+  page.input("one");
+  const result = plain(await sw.run(`toolUploadFile({ selector: "#one", filePath: "/a" }, _makeCallContext({ origin: "agent", tabId: 1 }))`));
+  assert.match(result.error, /^upload_file is not possible in Firefox: \S/);
+});
+
+test("a slow picture in Firefox is reported without protocol words", async () => {
+  const quick = { setTimeout: (fn, ms, ...args) => setTimeout(fn, ms === 4000 ? 20 : ms, ...args) };
+  const { sw } = await firefox({ globals: quick, active: false, captureTab: () => new Promise(() => {}) });
+  await assert.rejects(sw.run(`_captureBackgroundTab({ id: 1, windowId: 1 }, {}, null)`), { message: "the browser did not finish the picture in 4 s" });
 });
 
 test("the contents of an upload reach no log, recording, side panel or step", async () => {
@@ -362,6 +475,41 @@ test("an action on Firefox gets its step picture", async () => {
   assert.equal(JSON.stringify(frame).includes(b64("JPG")), true);
   // 480 of the page's 1000 px: smaller by Firefox itself, on a screen with 2 px per CSS px.
   assert.deepEqual(captured[0], { tabId: 1, format: "jpeg", quality: 40, rect: { x: 0, y: 40, width: 1000, height: 500 }, scale: 0.48 });
+});
+
+test("the tools' own page expressions are matched whole, with the options they use", async () => {
+  // Taken from the tools as they send them.
+  const { sw, page, upload } = await firefox();
+  const { cdp } = sw.ctx.AutoDOMBrowser;
+  const { sendCommand } = cdp;
+  const sent = new Map();
+  cdp.sendCommand = (target, method, params) => {
+    const text = params?.expression ?? params?.functionDeclaration;
+    if (text) sent.set(text, { method, params: plain(params) });
+    return sendCommand(target, method, params);
+  };
+  page.input("one", { ref: "e4" });
+  await upload({ ref: "@e4", filePath: "/a" }, [file("a", "1")]);
+  await upload({ selector: "#one", filePath: "/a" }, [file("a", "1")]);
+  await sw.run("_stepSnap(1, { width: 100, quality: 40 })");
+  const texts = [...sent.keys()];
+  assert.equal(texts.length, 4, texts.join("\n"));
+  await cdp.attach({ tabId: 1 }).catch(() => {});
+  for (const [text, { method, params }] of sent) {
+    const key = params.expression ? "expression" : "functionDeclaration";
+    const run = (value, more) => sendCommand({ tabId: 1 }, method, { ...params, [key]: value, ...more });
+    await run(text);
+    const refused = new RegExp(`^Error: ${method.replace(".", "\\.")}.* is not possible in Firefox`);
+    for (let i = 0; i <= text.length; i++) {
+      // Another number is another element, not another expression.
+      const data = /data-autodom-ref="e\d+/.exec(text);
+      if (data && i >= data.index + 18 && i <= data.index + data[0].length) continue;
+      if (i < text.length) await assert.rejects(run(text.slice(0, i) + text.slice(i + 1)), refused, `without character ${i} of ${text}`);
+      await assert.rejects(run(`${text.slice(0, i)}~${text.slice(i)}`), refused, `one more character at ${i} of ${text}`);
+    }
+    await assert.rejects(run(text, { userGesture: true }), /userGesture is not possible in Firefox: \S/);
+  }
+  await assert.rejects(sendCommand({ tabId: 1 }, "DOM.setFileInputFiles", { objectId: "{}", fileData: [], nodeId: 3 }), /DOM\.setFileInputFiles nodeId is not possible in Firefox: \S/);
 });
 
 test("commands of a later task: the tool still refuses, by name, before it does anything", async () => {

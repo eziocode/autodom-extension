@@ -524,6 +524,35 @@ function imageSize({ data }) {
     args: (t) => ({ selector: "#cv", files: [write(t, "cv.txt", "me")] }),
     check: async (_, page) => equal(await page.eval(`document.getElementById("cv").files[0]?.text()`), "me"),
   });
+  // The agent does not wait for the upload before it submits.
+  for (const [size, bytes] of [["small", 1024], ["large", 5_000_000]]) files("upload_file", `then a click on Submit, sent together: the form has the ${size} file`, {
+    run: async (t) => {
+      const file = join(t.dir, `${size}.bin`);
+      writeFileSync(file, Buffer.alloc(bytes, "x"));
+      const [uploaded] = await Promise.all([t.call("upload_file", { selector: "#cv", files: [file] }), t.must("click", { selector: "#submit" })]);
+      return uploaded;
+    },
+    check: async (_, page) => deepEqual(await page.eval("window.submitted || null"), [[`${size}.bin`, bytes]]),
+  });
+  files("upload_file", "a rule that denies it is the answer, and not the missing file", {
+    setup: async (t) => {
+      const key = JSON.stringify("autodom.approvalRules");
+      t.undo(() => t.extension(`chrome.storage.local.remove(${key}).then(() => true)`));
+      await t.extension(`chrome.storage.local.set({ [${key}]: [{ match: "127.0.0.1", tier: "destructive", policy: "deny" }] }).then(() => true)`);
+    },
+    args: (t) => ({ selector: "#cv", files: [join(t.dir, "nowhere.txt")] }),
+    expectsError: true,
+    check: async (r, _, t) => {
+      match(String(r.error), /^Blocked by your approval rule/);
+      const audit = join(t.home, ".autodom", "audit");
+      const last = await eventually(
+        () => readdirSync(audit).flatMap((name) => readFileSync(join(audit, name), "utf8").trim().split("\n")).map((line) => JSON.parse(line)).filter((e) => e.tool === "upload_file").at(-1),
+        (e) => e?.params.files[0].endsWith("nowhere.txt"),
+        "the call is not in the audit log",
+      );
+      equal(last.decision, "blocked");
+    },
+  });
   // Chromium opens the path itself and says nothing about it.
   for (const [name, path, reason] of [
     ["a path with no file", (t) => join(t.dir, "nowhere.txt"), /^Upload failed: there is no file at .*nowhere\.txt$/],

@@ -34,8 +34,8 @@ answering those commands leaves the tools the same in both browsers.
     65,000 px on a side) is an error, never a cut one.
   - `Runtime.evaluate` and `Runtime.callFunctionOn` answer only the exact texts that `_stepSnap` and
     `toolUploadFile` send; Firefox runs no text as code there.
-  - `DOM.setFileInputFiles` takes the contents (`fileData`) that the bridge read
-    ([tool-call](../../processes/tool-call.md)).
+  - `DOM.setFileInputFiles` takes the contents (`fileData`) that the tool asked the bridge for
+    ([tool-call](../../processes/tool-call.md)), and only in the document the tool checked.
 
 ## Connected to
 

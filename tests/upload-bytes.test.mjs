@@ -1,12 +1,13 @@
-// A Firefox add-on cannot open a path, so for upload_file the bridge reads the files
-// and adds their contents to the call frame (server/upload-bytes.js, sendToolCall in
-// server/index.js). Chromium still gets the paths alone.
+// A Firefox add-on cannot open a path. For a pending upload_file call it asks the bridge
+// for the contents (GET_UPLOAD_CONTENTS, by the call's ID), and the bridge reads the paths
+// it kept from that call (server/upload-bytes.js). The call frame is the same everywhere.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createRequire } from "node:module";
 import { startBridge } from "./helpers/fake-bridge.mjs";
 import { readUploadFiles, uploadPaths, UPLOAD_MAX_BYTES } from "../server/upload-bytes.js";
 
@@ -69,79 +70,144 @@ test("the paths are the ones the extension would use", () => {
 
 // ─── Through the real server ─────────────────────────────────
 
-const FIREFOX = { name: "Firefox", engine: "gecko", hasWindow: true };
-const upload = { selector: "#f" };
+const WebSocket = createRequire(new URL("../server/package.json", import.meta.url))("ws");
+const ORIGIN = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// All text the server left in its home and temp folder.
-function written(...roots) {
-  const texts = [];
-  const walk = (at) => {
-    for (const name of existsSync(at) ? readdirSync(at) : []) {
-      const path = join(at, name);
-      if (statSync(path).isDirectory()) walk(path);
-      else texts.push(readFileSync(path, "latin1"));
-    }
-  };
-  roots.forEach(walk);
-  return texts.join("\n");
+// What the add-on in Firefox does: asks on a linked socket, by a call's ID.
+function askContents(socket, id) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no answer for ${id}`)), 5000);
+    const onMessage = (data) => {
+      const message = JSON.parse(String(data));
+      if (message.type !== "UPLOAD_CONTENTS" || message.id !== id) return;
+      clearTimeout(timer);
+      socket.off("message", onMessage);
+      resolve(message);
+    };
+    socket.on("message", onMessage);
+    socket.send(JSON.stringify({ type: "GET_UPLOAD_CONTENTS", id }));
+  });
 }
 
-test("a Firefox gets the contents beside the params, and they are in no log or audit", async (t) => {
-  const tmp = join(dir, "tmp-a");
-  mkdirSync(tmp);
-  const bridge = await startBridge((m) => (m.params.selector === "#gone" ? { error: "Upload failed: File input not found: #gone" } : { success: true }), { AUTODOM_AUDIT: "all", TMPDIR: tmp }, { browser: FIREFOX });
+// The server with a fake extension that treats uploads as `upload(frame, ask)` says.
+async function withUploads(t, upload, env) {
+  let bridge;
+  bridge = await startBridge((m) => (m.tool === "upload_file" ? upload(m, () => askContents(bridge.ws, m.id)) : { success: true }), env);
   t.after(() => bridge.stop());
+  return bridge;
+}
+const asFirefox = async (_, ask) => {
+  const { fileData, error } = await ask();
+  return error ? { error: `Upload failed: ${error}` } : { success: true, files: fileData.length };
+};
+const REFUSED = "the AutoDOM server has no files for this call";
+
+// All text the server left in its folder.
+function written(at) {
+  return readdirSync(at, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => readFileSync(join(entry.parentPath ?? entry.path, entry.name), "latin1"))
+    .join("\n");
+}
+const uploadsAudited = (bridge) => written(join(bridge.home, "audit")).split("\n").filter((l) => l.includes(`"tool":"upload_file"`)).map((l) => JSON.parse(l).decision);
+
+test("the call goes out with its paths; the contents come on request, and are in no log or audit", async (t) => {
+  let sent;
+  const bridge = await withUploads(t, async (m, ask) => {
+    sent = await ask();
+    return m.params.selector === "#gone" ? { error: "Upload failed: File input not found: #gone" } : { success: true };
+  }, { AUTODOM_AUDIT: "all" });
   const secret = file("secret.txt", "the secret contents");
-  const params = { ...upload, files: [secret, file("b.json", "{}")] };
+  const params = { selector: "#f", files: [secret, file("b.json", "{}")] };
   assert.deepEqual(await bridge.call("upload_file", params), { success: true });
-  const [frame] = bridge.frames;
-  assert.deepEqual(frame.params, params);
-  assert.deepEqual(frame.fileData, [
+  assert.deepEqual(sent.fileData, [
     { name: "secret.txt", type: "text/plain", base64: b64("the secret contents") },
     { name: "b.json", type: "application/json", base64: b64("{}") },
   ]);
-  const failed = await bridge.call("upload_file", { selector: "#gone", filePath: secret });
-  assert.match(JSON.stringify(failed), /File input not found/);
-
+  assert.match(JSON.stringify(await bridge.call("upload_file", { selector: "#gone", filePath: secret })), /File input not found/);
+  assert.deepEqual(bridge.frames[0].params, params);
+  // The same keys as any other call's frame.
   await bridge.call("click", { selector: "#go" });
-  assert.equal("fileData" in bridge.frames.at(-1), false, "no other tool gets any");
+  assert.deepEqual(Object.keys(bridge.frames[0]), Object.keys(bridge.frames.at(-1)));
+  assert.equal(JSON.stringify(bridge.frames).includes(b64("the secret contents")), false);
 
-  await new Promise((r) => setTimeout(r, 200));
-  const errorLog = "/tmp/autodom-tool-errors.log"; // not in the temporary folder: the path is fixed in the server
-  const left = written(bridge.home, tmp) + (existsSync(errorLog) ? readFileSync(errorLog, "latin1") : "");
-  assert.match(left, /"tool":"upload_file"/, "the call itself is audited");
-  assert.match(left, /secret\.txt/);
+  await pause(200);
+  const left = written(bridge.home);
+  assert.match(left, /\[upload_file\] Upload failed: File input not found/, "the error log is in this folder");
+  assert.deepEqual(uploadsAudited(bridge), ["executed", "error"]);
   for (const text of ["the secret contents", b64("the secret contents"), "fileData"]) assert.equal(left.includes(text), false, text);
 });
 
-test("a file that cannot be sent never reaches the browser; the reply says why", async (t) => {
-  const bridge = await startBridge(() => ({ success: true }), {}, { browser: FIREFOX });
-  t.after(() => bridge.stop());
-  const error = async (files) => JSON.stringify(await bridge.call("upload_file", { ...upload, files }));
+test("an upload keeps its place before the next call, whatever its size", async (t) => {
+  for (const [asks, bytes] of [[false, 1024], [false, 5_000_000], [true, 1024], [true, 5_000_000]]) {
+    const bridge = await withUploads(t, asks ? asFirefox : () => ({ success: true }));
+    const files = [sized(`order-${bytes}.bin`, bytes)];
+    await Promise.all([bridge.call("upload_file", { selector: "#f", files }), bridge.call("click", { selector: "#go" })]);
+    assert.deepEqual(bridge.frames.map((f) => f.tool), ["upload_file", "click"], `asks ${asks}, ${bytes} bytes`);
+  }
+});
+
+test("a file that cannot be sent: the reason comes back, and no contents", async (t) => {
+  const bridge = await withUploads(t, asFirefox);
+  const error = async (files) => JSON.stringify(await bridge.call("upload_file", { selector: "#f", files }));
   assert.match(await error([join(dir, "nowhere.txt")]), /Upload failed: there is no file at .*nowhere\.txt/);
   assert.match(await error([dir]), /Upload failed: .* is a folder/);
   assert.match(await error([sized("big.bin", UPLOAD_MAX_BYTES + 1)]), /Upload failed: the files are 20\.1 MB together; .* at most 20 MB/);
-  assert.equal(bridge.frames.length, 0);
-  // Without a path the extension answers, as in Chromium.
-  await bridge.call("upload_file", upload);
-  assert.deepEqual([bridge.frames.length, "fileData" in bridge.frames[0]], [1, false]);
 });
 
-test("the call frame for a Chromium is unchanged, also for a path that does not exist", async (t) => {
-  for (const browser of [undefined, { name: "Chrome", hasWindow: true }, { name: "Chrome", engine: "chromium", hasWindow: true }]) {
-    const bridge = await startBridge(() => ({ success: true }), {}, { browser });
-    t.after(() => bridge.stop());
-    const params = { ...upload, files: [file("a.txt", "x"), "/nowhere/at/all"] };
-    const texts = [];
-    bridge.ws.on("message", (data) => texts.push(String(data)));
-    await bridge.call("upload_file", params);
-    const text = texts.find((x) => x.includes("TOOL_CALL"));
-    const { id, clientId, timeoutMs, ...rest } = JSON.parse(text);
-    assert.deepEqual(Object.keys(JSON.parse(text)).slice(0, 6), ["type", "clientId", "id", "tool", "params", "timeoutMs"]);
-    assert.deepEqual(rest.params, params);
-    assert.equal(text.includes("fileData"), false);
-    // The same keys as any other call.
-    await bridge.call("click", { selector: "#go" });
-    assert.deepEqual(Object.keys(JSON.parse(text)), Object.keys(JSON.parse(texts.findLast((x) => x.includes("TOOL_CALL")))));
+test("a call the rules refuse gives the rule's text and is audited as blocked, also when the file is missing", async (t) => {
+  const refusal = "Blocked by your approval rule (deny destructive on x.test): upload_file on x.test.";
+  const bridge = await withUploads(t, () => ({ error: refusal, blocked: true }), { AUTODOM_AUDIT: "all" });
+  const reply = await bridge.call("upload_file", { selector: "#f", files: [join(dir, "nowhere.txt")] });
+  assert.match(JSON.stringify(reply), /Blocked by your approval rule/);
+  assert.doesNotMatch(JSON.stringify(reply), /no file at/);
+  await pause(200);
+  assert.deepEqual(uploadsAudited(bridge), ["blocked"]);
+});
+
+test("a call held for approval reads nothing until it is approved", async (t) => {
+  const late = join(dir, "late.txt");
+  const bridge = await withUploads(t, (m, ask) =>
+    m.confirmed ? asFirefox(m, ask) : { approvalRequired: true, tool: "upload_file", tier: "destructive", domain: "x.test", message: "ask" });
+  const held = await bridge.call("upload_file", { selector: "#f", files: [late] });
+  assert.equal(held.confirmRequired, true, JSON.stringify(held)); // the file is not there yet, and nobody noticed
+  assert.equal((await askContents(bridge.ws, bridge.frames[0].id)).error, REFUSED, "a held call is over");
+  writeFileSync(late, "now");
+  const approved = await bridge.call("confirm_action", { confirmId: held.confirmId });
+  assert.deepEqual(approved.result, { success: true, files: 1 });
+});
+
+test("no contents for an unknown call, a finished call, a second request, another tool or another browser", async (t) => {
+  const answers = {};
+  let other;
+  let bridge;
+  const small = file("small.txt", "x");
+  bridge = await startBridge(async (m) => {
+    if (m.tool !== "upload_file") {
+      answers.otherTool = await askContents(bridge.ws, m.id);
+      return { success: true };
+    }
+    answers.otherBrowser = await askContents(other, m.id);
+    answers.unknown = await askContents(bridge.ws, m.id + 1);
+    answers.first = await askContents(bridge.ws, m.id);
+    answers.second = await askContents(bridge.ws, m.id);
+    return { success: true };
+  });
+  t.after(() => bridge.stop());
+  other = new WebSocket(`ws://127.0.0.1:${bridge.port}`, { origin: ORIGIN });
+  await new Promise((resolve) => other.once("open", resolve));
+  other.send(JSON.stringify({ type: "KEEPALIVE", instanceId: "other-browser" }));
+  await pause(100);
+  assert.deepEqual(await bridge.call("upload_file", { selector: "#f", files: [small] }), { success: true });
+  answers.finished = await askContents(bridge.ws, bridge.frames[0].id);
+  await bridge.call("click", { selector: small });
+  other.close();
+  assert.equal(answers.first.fileData.length, 1, "another browser asking first does not use it up");
+  delete answers.first;
+  assert.deepEqual(Object.keys(answers).sort(), ["finished", "otherBrowser", "otherTool", "second", "unknown"]);
+  for (const [who, answer] of Object.entries(answers)) {
+    assert.equal(answer.error, REFUSED, who);
+    assert.equal("fileData" in answer, false, who);
   }
 });

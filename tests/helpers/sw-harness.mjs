@@ -60,10 +60,11 @@ export function event() {
   };
 }
 
-export class FakeWebSocket {
+export class FakeWebSocket extends EventTarget {
   static OPEN = 1;
   static CONNECTING = 0;
   constructor() {
+    super();
     this.readyState = 1;
     this.sent = [];
     this.bufferedAmount = 0;

@@ -296,7 +296,8 @@ if (_wireLog) {
 // ─── Tool Error Logger ───────────────────────────────────────
 // Captures tool errors to a file and in-memory ring buffer.
 // View from the extension popup via the Logs tab.
-const TOOL_ERROR_LOG_PATH = "/tmp/autodom-tool-errors.log";
+// AUTODOM_TOOL_ERROR_LOG keeps the tests out of the shared file.
+const TOOL_ERROR_LOG_PATH = process.env.AUTODOM_TOOL_ERROR_LOG || "/tmp/autodom-tool-errors.log";
 const TOOL_ERROR_LOG_MAX = 200;
 const _toolErrorBuf = [];
 
@@ -1137,30 +1138,34 @@ function sendToExtension(instanceId, messageObj) {
   return true;
 }
 
-// Sends the call registered in pendingCalls under frame.id. An upload to a browser whose
-// add-on cannot open a path goes out once this process, which owns the browser's socket,
-// has read the files. The contents are in the frame only: `params` is logged and audited.
-function sendToolCall(instanceId, frame) {
-  const paths = frame.tool === "upload_file" && extensionSocketFor(instanceId)?._autodomEngine === "gecko" ? uploadPaths(frame.params) : [];
-  if (!paths.length) {
-    sendToExtension(instanceId, frame);
+// Kept with a pending upload_file call: its paths, and the one socket it was sent to.
+function uploadOf(tool, params, instanceId) {
+  return tool === "upload_file" ? { upload: { socket: extensionSocketFor(instanceId), paths: uploadPaths(params) } } : {};
+}
+
+// ── GET_UPLOAD_CONTENTS ──────────────────────────────────────
+// An add-on that cannot open a path (Firefox) asks for the contents of an upload_file
+// call it is running, by the call's id. Answered once per call, on the socket the call
+// went to, from the paths kept here: the message names none.
+function _handleGetUploadContents(socket, message) {
+  const answer = (part) => {
+    try {
+      socket.send(JSON.stringify({ type: "UPLOAD_CONTENTS", id: message.id, ...part }));
+    } catch (_) {}
+  };
+  const pending = pendingCalls.get(message.id);
+  const upload = pending?.upload;
+  if (!upload || upload.socket !== socket) {
+    answer({ error: "the AutoDOM server has no files for this call" });
     return;
   }
-  // Undefined once the call has timed out or was cancelled.
-  const pending = () => pendingCalls.get(frame.id);
-  readUploadFiles(paths)
-    .then((fileData) => {
-      if (pending() && !sendToExtension(pending().instanceId, { ...frame, fileData })) {
-        throw new Error("the browser is no longer linked");
-      }
-    })
-    .catch((err) => {
-      const call = pending();
-      if (!call) return;
-      clearTimeout(call.timer);
-      pendingCalls.delete(frame.id);
-      call.resolve({ error: `Upload failed: ${err.message}` });
-    });
+  pending.upload = null;
+  readUploadFiles(upload.paths).then(
+    (fileData) => {
+      if (pendingCalls.get(message.id) === pending) answer({ fileData });
+    },
+    (err) => answer({ error: err.message }),
+  );
 }
 
 function broadcastToExtensions(messageObj) {
@@ -4436,10 +4441,11 @@ function _runInternalProxyCall(socket, message, release) {
       release,
       instanceId,
       clientId,
+      ...uploadOf(message.tool, params, instanceId),
     });
 
     relaySentAt = performance.now();
-    sendToolCall(instanceId, {
+    sendToExtension(instanceId, {
       type: "TOOL_CALL",
       clientId,
       id: internalId,
@@ -4657,7 +4663,6 @@ function _handleBrowserUse(socket) {
 function _handleKeepaliveOrPong(socket, message) {
   // Reset inactivity timer on keepalive — the extension is still alive
   touchActivity();
-  if (typeof message.browser?.engine === "string") socket._autodomEngine = message.browser.engine;
   // Only identify as a browser (extension) on its first KEEPALIVE. Several
   // browsers may link at once; the registry decides which one is active.
   // A socket registered as a worker (PROXY_HELLO) never links as a browser.
@@ -5517,6 +5522,7 @@ const _WS_MESSAGE_HANDLERS = Object.freeze({
   INTERNAL_PROXY_CALL: _handleInternalProxyCall,
   INTERNAL_PROXY_CANCEL: _handleInternalProxyCancel,
   TOOL_RESULT: _handleToolResult,
+  GET_UPLOAD_CONTENTS: _handleGetUploadContents,
   KEEPALIVE: _handleKeepaliveOrPong,
   PONG: _handleKeepaliveOrPong,
   BROWSER_WINDOWS: _handleBrowserWindows,
@@ -6001,11 +6007,12 @@ function callExtensionTool(tool, params, options = {}) {
       timer,
       instanceId,
       clientId,
+      ...uploadOf(tool, params, instanceId),
     });
 
     marks.sentAt = performance.now();
     try {
-      sendToolCall(instanceId, {
+      sendToExtension(instanceId, {
         type: "TOOL_CALL",
         clientId,
         id,

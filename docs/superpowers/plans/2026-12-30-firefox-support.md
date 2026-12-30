@@ -129,18 +129,19 @@ Built before any behaviour change, so it records today's Chrome results as the b
 
 **Files:**
 - Create: `extension/firefox/cdp-shim.js`, `extension/firefox/page-domain.js`
-- Modify: `server/index.js` (`upload_file`)
+- Create: `server/upload-bytes.js`
+- Modify: `server/index.js` (`GET_UPLOAD_CONTENTS`), `extension/background/service-worker.js` (`toolUploadFile`)
 - Test: `tests/firefox-cdp-shim.test.mjs`, `tests/upload-bytes.test.mjs`
 
 **Interfaces:**
 - Produces: `AutoDOMFirefoxCdp` with `attach`, `detach`, `sendCommand`, `onEvent`, `onDetach`, matching `chrome.debugger`. `registerDomain(name, { [method]: async (tabId, params) => result })` and `emit(tabId, method, params)` for Tasks 5–7. An unknown method rejects with `<method> is not possible in Firefox: <reason>`, with reasons from one table, `NOT_POSSIBLE`.
-- `KEEPALIVE.browser` gains `engine`. For a `gecko` browser, the server adds `fileData: [{ name, type, base64 }]` to the `upload_file` call. `fileData` is internal, not in the tool schema, and never logged or audited.
+- Uploads: the `upload_file` call frame is the same for every browser and goes out at once. Where `can.localFiles` is false, the tool, after every gate and check, sends `GET_UPLOAD_CONTENTS { id }` with the call's own ID. The server process that owns the socket answers `UPLOAD_CONTENTS { id, fileData: [{ name, type, base64 }] }` or `{ id, error }`: only on the socket the call was sent to, only while it is pending, once, and from the paths it kept with the call. Contents are never logged, audited or recorded. (First built with `fileData` in the call frame; replaced because the read moved the upload behind the client's next call and happened before the user's rules were asked.)
 
 - [ ] **Step 1: Write the failing tests**
   - Attach then detach fires `onDetach`; closing the tab fires it too.
   - `Page.captureScreenshot` with `clip {x:0,y:0,width:1200,height:4000,scale:1}` calls `captureTab` with that `rect` and never `tabs.update`; `format:"webp"` returns WebP data.
   - Upload: two files into a `multiple` input give the right names, sizes and one `change` event; a single input refuses two files with today's message.
-  - A missing path, a folder, and a total over 20 MB each return `Upload failed: …` with the reason. The Chromium call frame is unchanged.
+  - A missing path, a folder, and a total over 20 MB each return `Upload failed: …` with the reason. The call frame is the same in both browsers, an upload keeps its place before the next call, and nothing is read for a call the rules refuse or hold.
 - [ ] **Step 2: Run them.** Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the tests and groups `capture`, `files` on both browsers. Expected: PASS, and the user's active tab never changes during a capture.

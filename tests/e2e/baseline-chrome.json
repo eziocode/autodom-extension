@@ -672,6 +672,46 @@
   "detail": ""
  },
  {
+  "tool": "upload_file",
+  "case": "a large file arrives whole, with one change event",
+  "group": "files",
+  "status": "pass",
+  "ms": 201,
+  "detail": ""
+ },
+ {
+  "tool": "upload_file",
+  "case": "on a strict-CSP page",
+  "group": "files",
+  "status": "pass",
+  "ms": 81,
+  "detail": ""
+ },
+ {
+  "tool": "upload_file",
+  "case": "then a click on Submit, sent together: the form has the small file",
+  "group": "files",
+  "status": "pass",
+  "ms": 209,
+  "detail": ""
+ },
+ {
+  "tool": "upload_file",
+  "case": "then a click on Submit, sent together: the form has the large file",
+  "group": "files",
+  "status": "pass",
+  "ms": 319,
+  "detail": ""
+ },
+ {
+  "tool": "upload_file",
+  "case": "a rule that denies it is the answer, and not the missing file",
+  "group": "files",
+  "status": "pass",
+  "ms": 130,
+  "detail": ""
+ },
+ {
   "tool": "wait_for_download",
   "case": "reports the finished file",
   "group": "files",
@@ -1381,6 +1421,38 @@
   "group": "capture",
   "status": "pass",
   "ms": 160,
+  "detail": ""
+ },
+ {
+  "tool": "take_screenshot",
+  "case": "never shows the tab, not even for a moment",
+  "group": "capture",
+  "status": "pass",
+  "ms": 3968,
+  "detail": ""
+ },
+ {
+  "tool": "take_screenshot",
+  "case": "full page: drawn down to its end",
+  "group": "capture",
+  "status": "pass",
+  "ms": 1128,
+  "detail": ""
+ },
+ {
+  "tool": "take_screenshot",
+  "case": "full page: says so when the picture stops before the end",
+  "group": "capture",
+  "status": "pass",
+  "ms": 994,
+  "detail": ""
+ },
+ {
+  "tool": "take_screenshot",
+  "case": "a scrolled page: the part in view",
+  "group": "capture",
+  "status": "pass",
+  "ms": 938,
   "detail": ""
  },
  {

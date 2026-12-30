@@ -33,11 +33,7 @@ adds one relay hop so no client owns the port.
 3. Worker (proxy role): sends `INTERNAL_PROXY_CALL` with its client id to the broker
    (`server/index.js:5806`); a worker owns no browser socket and binds nothing.
    Owner of the port binds the frame's client id, `browsers.bind(clientId)` (`:5837`), and sends
-   `TOOL_CALL` to that browser only, `sendToolCall(instanceId, …)` (`:5980`). For `upload_file` to
-   a Firefox (`KEEPALIVE.browser.engine` is `"gecko"`) that function first checks and reads the
-   files (`server/upload-bytes.js`, 20 MB together) and adds `fileData: [{ name, type, base64 }]`
-   to the frame, beside `params`, which is what gets logged, audited and recorded. Only the owner
-   of the socket does this; a worker relays the paths. The client keeps
+   `TOOL_CALL` to that browser only, `sendToExtension(instanceId, …)` (`:5980`). The client keeps
    its browser until `SESSION_RELEASED` (`_handleSessionReleased`, `:5336`), `CLIENT_GONE`
    (`notifyClientGone`, `:1518`) or that browser closes; then exactly one call returns
    `BROWSER_CLOSED_RESULT` (`code: "browser_closed"`, `:873`) and the next binds to the active
@@ -59,6 +55,12 @@ adds one relay hop so no client owns the port.
    (`__snapshot`, removed before the client sees it). An extension that does not return one is
    asked with a second `take_snapshot` call. Diff baselines are kept per tab and URL
    (`_snapshotView`, `:8997`).
+   `upload_file` in Firefox, which cannot open a path: after the gates and its own checks the tool
+   sends `GET_UPLOAD_CONTENTS { id }` (`_uploadContents`, at most 15 s) and holds the tab's lane, so
+   the client's next call on the tab waits. `_handleGetUploadContents` (`server/index.js`) answers
+   `UPLOAD_CONTENTS` with the contents or a reason: only on the socket the call was sent to, while
+   it is pending, once, from the paths kept in its `pendingCalls` entry (`uploadOf`;
+   `server/upload-bytes.js` checks them first, 20 MB together). Contents are in no other message.
 6. Extension replies `TOOL_RESULT` (`extension/background/service-worker.js:4776`).
 7. Broker: `_handleToolResult` (`server/index.js:4497`) resolves the pending call only when the
    result arrived on the socket stored for that call's `instanceId` (another browser's

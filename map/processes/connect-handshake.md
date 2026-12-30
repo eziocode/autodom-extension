@@ -47,7 +47,7 @@ socket traffic: there `AutoDOMBrowser.keepAwake` does it
    A refused connect (`ws.onerror` on a socket that never opened) calls `_maybeEnsureBroker` (`:14056`): helper `ensure` from the first refusal, at most
    every 30 s. Once linked, `_sendFirstKeepalive` (`:5578`) waits for the per-profile `instanceId`
    storage read and the window count, then sends `KEEPALIVE` (`_keepaliveMsg`, `:5566`:
-   `instanceId`, `browser: { name, engine, hasWindow }`), then `BRIDGE_STATUS`, then starts the keepalive
+   `instanceId`, `browser: { name, hasWindow }`), then `BRIDGE_STATUS`, then starts the keepalive
    timer: every 20 s, 10 s pong timeout (`:5538-5540`). Later: `BROWSER_WINDOWS` on a window
    count change, `SESSION_RELEASED` from `AutoDOMTabGroup.onRelease`, `BROWSER_USE` on the
    popup's `USE_THIS_BROWSER` (link-status block, `:160`).
