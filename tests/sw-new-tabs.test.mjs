@@ -230,3 +230,27 @@ test("pin_tab adopts another page's popup and leaves it a popup; finish_session 
   assert.equal(sw.windows.has(theirs.windowId), true);
   assert.deepEqual([...sw.tabs.keys()], before.filter((id) => ![sw.own, mine.tabId].includes(id)), "no blank tab is left for the popup");
 });
+
+test("closing AutoDOM's own popup takes the window along, by every tool that closes a tab", async () => {
+  for (const close of [(sw, tabId) => sw.tool("close_tab", { tabId }), (sw, tabId) => sw.tool("browser_tabs", { action: "close", tabId }), (sw) => sw.tool("browser_close")]) {
+    const sw = await load();
+    const { tabId, windowId } = sw.opens(sw.own, POPUP);
+    await sleep(20);
+    await sw.tool("switch_to_popup", { windowId });
+    const before = [...sw.tabs.keys()];
+    const { result } = await close(sw, tabId);
+    assert.equal(result.closedTabId, tabId, JSON.stringify(result));
+    assert.deepEqual([...sw.tabs.keys()], before.filter((id) => id !== tabId));
+    assert.equal(sw.windows.has(windowId), false);
+  }
+});
+
+test("close_tab on the last tab of a normal window still leaves a blank one", async () => {
+  const sw = await load();
+  sw.tabs.delete(1);
+  sw.tabs.delete(2);
+  assert.equal((await sw.tool("close_tab", { tabId: sw.own })).result.success, true);
+  assert.deepEqual([...sw.tabs.values()].map((t) => t.url), ["about:blank"]);
+});
+
+});

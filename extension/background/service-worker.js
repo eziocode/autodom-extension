@@ -11762,27 +11762,20 @@ async function toolCloseTab(params, ctx) {
       return { error: `Tab not found: ${tabId}` };
     }
 
-    const tabsInWindow = await chrome.tabs.query({ windowId: targetTab.windowId });
-    let blank = null;
-    if (tabsInWindow.length <= 1) {
-      try {
-        blank = await chrome.tabs.create({
-          windowId: targetTab.windowId,
-          url: "about:blank",
-          active: !isoClient,
-        });
-      } catch (createErr) {
-        return {
-          error:
-            `Refusing to close last tab in window ${targetTab.windowId} because replacement tab creation failed: ${createErr.message}`,
-        };
-      }
+    let blankId = null;
+    try {
+      blankId = await _AutoDOMTabGroup().keepWindow(targetTab.windowId, { active: !isoClient });
+    } catch (createErr) {
+      return {
+        error:
+          `Refusing to close last tab in window ${targetTab.windowId} because replacement tab creation failed: ${createErr.message}`,
+      };
     }
 
     const refused = await AutoDOMBrowser.leavePage("close_tab", tabId, () => chrome.tabs.remove(tabId));
     if (refused?.error) {
       if (isoClient) await _AutoDOMTabGroup().keepManagedTab(isoClient, tabId, origin);
-      if (blank) await chrome.tabs.remove(blank.id).catch(() => {});
+      if (blankId != null) await chrome.tabs.remove(blankId).catch(() => {});
       return refused;
     }
     return { success: true, closedTabId: tabId };

@@ -382,6 +382,25 @@ test("a tab opened from AutoDOM's page while it is in front is the user's, unles
   assert.equal(isActive(justAfter), true, "the user was looking at that page");
 });
 
+});
+
+});
+
+test("keepWindow opens a blank tab only for a window that would close and must stay", async () => {
+  const { Tab, addTab, windows, created } = load();
+  windows.set(5, { type: "popup" });
+  addTab({ id: 50, windowId: 5 });
+  assert.equal(typeof (await Tab.keepWindow(5)), "number", "the browser's only window");
+  addTab({ id: 1 });
+  created.length = 0;
+  windows.set(6, { type: "popup" });
+  addTab({ id: 60, windowId: 6 });
+  assert.equal(await Tab.keepWindow(6), null, "a popup may go");
+  assert.equal(typeof (await Tab.keepWindow(1)), "number");
+  assert.equal(await Tab.keepWindow(1), null, "it has two tabs now");
+  assert.deepEqual(plain(created), [{ windowId: 1, url: "about:blank", active: false }]);
+});
+
 test("so long after the action a tab in front is the user's again", async () => {
   const { ctx, Tab, own, show, pageOpens } = await withPages();
   let now = 1000;

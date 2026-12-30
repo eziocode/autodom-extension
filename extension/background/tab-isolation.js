@@ -417,11 +417,24 @@
     return true;
   }
 
-  // Close tabs, but never leave a window empty (that would close the
-  // window and look like the browser quit): open a background about:blank
-  // replacement first, same guard close_tab has. A popup may go with its tab,
-  // as long as the browser has a window left. A tab the browser will not
-  // close without the user stays open; `refused` is then the { error } for the tool.
+  /**
+   * To be called before closing `closing` tabs of a window: never leave one empty, that would
+   * close it and look like the browser quit. Opens a blank tab there when it has no other, and
+   * returns its ID, else null. A popup may go, as long as the browser has a normal window.
+   */
+  async function keepWindow(windowId, { closing = 1, active = false } = {}) {
+    const { tabs, windows } = api();
+    const inWindow = await tabs.query({ windowId }).catch(() => []);
+    if (inWindow.length > closing) return null;
+    if (await isPopup(windowId)) {
+      const normal = await windows.getAll({ windowTypes: ["normal"] }).catch(() => []);
+      if (normal.length) return null;
+    }
+    return (await tabs.create({ windowId, url: "about:blank", active })).id;
+  }
+
+  // Close tabs. One the browser will not close without the user stays open;
+  // `refused` is then the { error } for the tool.
   async function closeTabs(tabIds) {
     const closed = [];
     const alive = [];
@@ -438,23 +451,13 @@
       byWindow.set(t.windowId, (byWindow.get(t.windowId) || 0) + 1);
     }
     for (const [windowId, count] of byWindow) {
-      let total = count;
       try {
-        total = (await api().tabs.query({ windowId })).length;
-      } catch (_) {}
-      if (total <= count && !((await isPopup(windowId)) && (await hasNormalWindow()))) {
-        try {
-          const blank = await api().tabs.create({
-            windowId,
-            url: "about:blank",
-            active: false,
-          });
-          blanks.set(windowId, blank?.id);
-        } catch (_) {
-          // Can't guarantee the window survives — leave its tabs alone.
-          for (const t of tabs.filter((x) => x.windowId === windowId)) {
-            alive.splice(alive.indexOf(t.id), 1);
-          }
+        const blank = await keepWindow(windowId, { closing: count });
+        if (blank != null) blanks.set(windowId, blank);
+      } catch (_) {
+        // Can't guarantee the window survives — leave its tabs alone.
+        for (const t of tabs.filter((x) => x.windowId === windowId)) {
+          alive.splice(alive.indexOf(t.id), 1);
         }
       }
     }
@@ -473,14 +476,6 @@
       } catch (_) {}
     }
     return { closed, refused };
-  }
-
-  async function hasNormalWindow() {
-    try {
-      return (await api().windows.getAll({ windowTypes: ["normal"] })).length > 0;
-    } catch (_) {
-      return false;
-    }
   }
 
   // Session-end hooks. Everything that holds per-client state outside this
@@ -767,6 +762,7 @@
     sweepIdle,
     onTabRemoved,
     onTabCreated,
+    keepWindow,
     ACTED_MS,
     actsOn,
     childOf,

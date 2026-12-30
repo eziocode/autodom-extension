@@ -912,6 +912,7 @@ function imageSize({ data }) {
       deepEqual(await t.page(`/popups?${t.key}`).eval(`[window.open.toString().replace(/\\s+/g, " "), Object.getOwnPropertyNames(window).filter((name) => /^[0-9a-f]{8}-/.test(name))]`), ["function open() { [native code] }", []]);
     },
   });
+  const blockedAt = (reply, part) => ok(reply.json?.page_changes?.popup_blocked?.url.includes(part), reply.text);
   tabs("iframe_interact", "window.open in a frame that is blocked is reported", {
     page: "/frames",
     setup: (_, page) => page.eval(`void (document.getElementById("same").contentDocument.getElementById("inner").onclick = () => document.getElementById("same").contentWindow.open("/second?framed"))`),
@@ -1047,6 +1048,17 @@ function imageSize({ data }) {
   popups("close_popup", "closes it", {
     args: async (t) => ({ windowId: await foreignPopup(t) }),
     check: (_, __, t) => eventually(() => t.page(`/second?popup&${t.key}`).exists(), (there) => !there, "the popup is still open"),
+  });
+  popups("close_tab", "closes AutoDOM's popup with its window, and leaves no blank tab", {
+    setup: ownPopup,
+    args: async (t) => {
+      t.before = await t.extension("chrome.tabs.query({}).then((all) => all.length)");
+      return { tabId: await tabId(t, `/second?popup&${t.key}`) };
+    },
+    check: async (_, __, t) => {
+      await eventually(() => t.page(`/second?popup&${t.key}`).exists(), (there) => !there, "the popup is still open");
+      equal(await t.extension("chrome.tabs.query({}).then((all) => all.length)"), t.before - 1);
+    },
   });
   popups("click", "window.open with a size: opens a popup, or says it was blocked", {
     args: { selector: "#open" },
