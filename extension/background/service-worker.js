@@ -14807,7 +14807,10 @@ async function _getUpdateDiagnostics() {
     "update diagnostics",
   );
   const installType = await _getUpdateInstallType();
-  const browserFamily = _browserFamilyForUpdateDiagnostics();
+  const updateNote = AutoDOMBrowser.updateNote?.(installType);
+  const browserFamily = updateNote
+    ? AutoDOMBrowser.name().toLowerCase()
+    : _browserFamilyForUpdateDiagnostics();
   const policyPage =
     browserFamily === "edge"
       ? "edge://policy"
@@ -14827,12 +14830,13 @@ async function _getUpdateDiagnostics() {
     lastCheckSource: stored[UPDATE_STORAGE_KEYS.lastCheckSource] || null,
     bridgeConnected: isConnected === true,
     bridgeRole: "extension_client",
-    policyGuidance:
+    policyGuidance: updateNote || (
       installType === "development"
         ? "Unpacked install: the bridge applies updates on disk. Clean clones move " +
           "to the release tag; share bundles are replaced from the verified ZIP. " +
           "Enable Auto-apply updates for zero-click updates."
-        : `Verify ExtensionSettings on ${policyPage} before relying on managed updates.`,
+        : `Verify ExtensionSettings on ${policyPage} before relying on managed updates.`
+    ),
   };
 }
 
@@ -15047,8 +15051,8 @@ async function _startBridgeSelfUpdate(source, { scope = "all" } = {}) {
   }
   // This copy was not loaded from the owned folder of the bridge: the bridge
   // may update its own server/, never the extension/ beside it.
-  // Nor may one that is older than this copy.
-  if (_installPlace.extension === "elsewhere" || socket === _oldServer) scope = "server";
+  // Nor may one that is older than this copy. In Firefox extension/ on disk is another browser's copy.
+  if (_installPlace.extension === "elsewhere" || socket === _oldServer || AutoDOMBrowser.updateNote) scope = "server";
   const id = ++selfUpdateIdCounter;
   // Write the downloading state to storage BEFORE sending so the popup never
   // reads a stale terminal entry when it checks storage right after the OK.
@@ -15312,6 +15316,7 @@ async function _runExtensionUpdateCheckNow(opts = {}) {
     ],
     "update check state",
   );
+  const note = AutoDOMBrowser.updateNote?.(await _getUpdateInstallType());
   const pending = stored[UPDATE_STORAGE_KEYS.pending];
   if (pending && pending.version) {
     await _maybeAutoApplyPendingUpdate(pending, source);
@@ -15321,7 +15326,13 @@ async function _runExtensionUpdateCheckNow(opts = {}) {
       reason: "pending",
       pendingUpdate: pending,
       nextCheckAt: now + UPDATE_CHECK_INTERVAL_MS,
+      ...(note ? { note } : {}),
     };
+  }
+  if (note) {
+    // "Available" offers ways to update that only Chromium has.
+    try { chrome.storage.local.remove(UPDATE_STORAGE_KEYS.available); } catch (_) {}
+    return { ok: true, status: "browser_updates", note };
   }
 
   const lastCheckAt = Number(stored[UPDATE_STORAGE_KEYS.lastCheckAt]) || 0;

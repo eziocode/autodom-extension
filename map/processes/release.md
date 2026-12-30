@@ -30,7 +30,7 @@ dependencies and can only read, `sign` holds the CRX key and installs nothing, `
 1. `.github/workflows/prepare-release.yml` (`workflow_dispatch`, `:8`): resolve version (`:49`),
    audit deps (`:98`), `bump-version.sh --commit --tag` (`:102`), push (`:118`).
 2. `.github/workflows/release.yml` on tag (`:9`) or manual (`:11`): versions match tag
-   (`:56-90`), secrets check (`:93`), stamp version (`:124`), inject Chrome `key` (`:139`).
+   (`:65`), secrets check (`:102`), stamp version (`:133`), inject Chrome `key` (`:148`).
 3. Build (lines in `.github/workflows/release.yml`): `build-chrome.sh`
    (`.github/workflows/release.yml:162-163`), share bundle `pack-release.sh` (`.github/workflows/release.yml:167-168`), checksums
    (`.github/workflows/release.yml:239`). The `sign` job (`.github/workflows/release.yml:182`) packs the CRX with
@@ -55,10 +55,20 @@ dependencies and can only read, `sign` holds the CRX key and installs nothing, `
    cannot run), whose launcher version must be on npm before users are told to
    `npm update -g @aswincodes/autodom`.
 
+6. Firefox (optional, a run of its own): when a person starts the workflow with `sign_firefox` on,
+   `build` is skipped by its condition and `sign`, `release` and `npm` with it. Three jobs run instead,
+   divided as the others: `firefox-build` (reads only) needs an existing GitHub Release, builds the
+   add-on from its tag and refuses a version older than the live Firefox one
+   (`scripts/firefox-channel-guard.mjs`, asked again before publishing); `firefox-sign` holds the
+   `AMO_JWT_*` secrets, installs nothing and is the only one that contacts Mozilla
+   (`scripts/sign-firefox.mjs`, unlisted), skipped when the GitHub Release already has
+   `autodom-firefox-<v>.xpi`; `firefox` publishes `firefox-updates.json` and `autodom-firefox.xpi` to
+   gh-pages and checks them live with `verify-update-channel.mjs --firefox`. No Chromium file changes.
+
 ## If you change this
 
 - **Hits:** asset names (`validateUpdateMetadata` pins the canonical URL); signing key runbook
-  `docs/RELEASE-SIGNING.md`; `tests/release-workflow.test.mjs`; the npm publishing guide
+  `docs/RELEASE-SIGNING.md`; `tests/release-workflow.test.mjs`, `tests/firefox-updates.test.mjs`; the npm publishing guide
   `docs/NPM-PUBLISH.md` and the package builder `scripts/build-npm-package.mjs`.
 - **Does not hit:** runtime code.
 

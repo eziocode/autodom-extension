@@ -36,6 +36,9 @@
  *                                     this browser lets nobody else answer
  *     setupHint: string | null        what to do when the helper is missing
  *     setupTakesId: boolean           setup can add this extension's ID to the helper's callers
+ *     updateNote(installType) -> string   only where the browser alone updates AutoDOM and
+ *                                     cannot be asked to look: what to tell the user.
+ *                                     Chromium has none
  *     notPossible(what, reason) -> { error }
  *   }
  */
@@ -131,6 +134,7 @@
     leavePage: (_what, _tabId, leave) => leave(),
     setupHint: null,
     setupTakesId: true,
+    updateNote: null,
     notPossible: (what, reason) => ({ error: `${what} is not possible in ${name()}: ${reason}` }),
   };
 })();

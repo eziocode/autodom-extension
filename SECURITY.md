@@ -15,7 +15,7 @@ not used.
 between them:
 
 1. The browser connects with the extension's Origin. That alone counts for nothing, since
-   any program can send it. Another extension or a web page gets HTTP 401.
+   any program can send it. A web page or another Chromium extension gets HTTP 401.
 2. The server sends a one-time challenge. The extension passes it to its native helper,
    which the browser starts for AutoDOM's extension only. The helper reads the token and
    makes the answer.
@@ -51,6 +51,25 @@ AutoDOM can read, so it can also link, as a program or as a browser.
 For a build with another extension ID, add the ID with `AUTODOM_ALLOWED_EXTENSION_IDS` or
 `AUTODOM_ALLOWED_EXTENSION_ORIGINS`, and register the helper for it
 (`node scripts/native-host-install.mjs --extension-id <id>`).
+
+### Firefox
+
+The Firefox add-on links with the same challenge and proof. Three things differ:
+
+1. Firefox gives every installed add-on a random `moz-extension://<uuid>` origin, which
+   does not say which add-on it is. So the server sends a challenge to any origin of
+   that form, and links none without the proof. The optional HTTP ports refuse such an
+   origin, unless you allowed it yourself.
+2. Firefox starts the helper only for the add-on ID in its host manifest,
+   `autodom@eziocode.github.io`, and tells it which add-on calls, but not the origin.
+   The add-on names its own, and the helper signs for a `moz-extension://` origin only.
+   For a Chromium browser the helper never reads an origin from the request.
+3. A server from before Firefox support refuses the add-on with HTTP 401. The side panel
+   then names that server and says to run `autodom setup`.
+
+In every browser at most 8 connections wait for a proof at a time, for 10 seconds and
+1024 bytes each. A missing or wrong proof closes the connection with code 1008 and is
+logged; challenge and proof go into no log.
 
 WebSocket messages are capped at 32 MiB by the transport on primary and
 proxy connections, before the complete payload is buffered or parsed.
@@ -241,6 +260,20 @@ with the feature that needs it.
 | `nativeMessaging` | Required. Starts and repairs the local bridge through the `com.autodom.bridge` helper. |
 | `tabCapture` (optional) | Records a tab as video. Chrome asks you when it is first used. |
 | `host_permissions: ["<all_urls>"]` | Tools must operate on any page the user opens. |
+
+The Firefox add-on has no `debugger`, `sidePanel`, `offscreen` or `tabCapture`
+permission; Firefox does not have them. It has two of its own:
+
+| Permission                 | Why it's needed |
+|----------------------------|-----------------|
+| `webRequestBlocking`       | Holds a page's `alert`, `confirm` or `prompt` until it is answered. |
+| `webRequestFilterResponse` | Reads response bodies for the network tools. |
+
+Firefox shows the data types the add-on declares when it is installed: website
+content, website activity, browsing activity and authentication information
+(cookies). They cover what the tools send to the bridge on your computer and to
+the AI provider you choose. For `upload_file` in Firefox the bridge reads the
+files and sends their contents to the add-on, at most 20 MB per call.
 
 ## Tools that execute arbitrary JavaScript
 

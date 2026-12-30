@@ -5,14 +5,14 @@ universe: live
 status: verified
 verified: 2026-12-19 @ 2f1ae7b
 title: "Update manifest"
-description: "gh-pages updates.xml (Chrome) + updates.json, and updates-signed.json, which unpacked installs and the server go by"
+description: "gh-pages updates.xml (Chrome) + updates.json, and updates-signed.json, which unpacked installs and the server go by; firefox-updates.json"
 entity: ../../../scripts/build-update-manifests.mjs
 ---
 
 # Update manifest
 
 The auto-update channel on gh-pages: `updates.xml` (Chromium Omaha format) and `updates.json`
-(checksummed metadata), plus the verify-and-replace helpers in `server/update-utils.js`.
+(checksummed metadata), for Firefox `firefox-updates.json`, plus the verify-and-replace helpers in `server/update-utils.js`.
 
 ## Why this shape
 
@@ -21,12 +21,18 @@ so they read `updates-signed.json`, take it only with a signature by a key in th
 `server/update-keys.json`, accept only artifacts at the canonical GitHub release URL with a
 matching sha256, and swap directories atomically. A checksum alone comes from the same place as the
 download. While `update-keys.json` is empty, `updates.json` is read as before. The channel always names only the newest
-version.
+version. Firefox reads another format and takes only Mozilla-signed add-ons; signing is optional per
+release, so its file is written on its own and can name an older version.
 
 ## Shape
 
-- Generator: `scripts/build-update-manifests.mjs:1-25` (writes `dist/update-manifests`;
-  replaces `updates.xml` with a single version).
+- Generator: `scripts/build-update-manifests.mjs:1-32` (writes `dist/update-manifests`;
+  replaces `updates.xml` with a single version). `firefox-updates.json` only with `--xpi-url`;
+  without any Chromium artifact it is the only file written.
+- `firefox-updates.json`: `{ addons: { <add-on ID>: { updates: [{ version, update_link,
+  update_hash }] } } }`. The add-on's `update_url` names it (`scripts/firefox-manifest.mjs`). Beside
+  it `autodom-firefox.xpi`, the newest signed add-on: the link for a first install
+  (`FIREFOX_ADDON_URL`, `server/setup/platform.js`).
 - Extension `update_url`: `extension/manifest.json:7`; SW polls it
   (`extension/background/service-worker.js:503`, reads at `:14499`).
 - Signature: Ed25519 over the text of `updates.json` plus `commit`; `verifyUpdate`
@@ -58,7 +64,8 @@ version.
 ## If you change this
 
 - **Hits:** every installed client's update path (outside the repo: gh-pages); canonical URL
-  pattern in `validateUpdateMetadata`; `scripts/verify-update-channel.mjs`; tests
+  pattern in `validateUpdateMetadata`; `scripts/verify-update-channel.mjs`
+  (`--firefox` for the Firefox files); tests `tests/firefox-updates.test.mjs`,
   `tests/update-manifest.test.mjs`, `tests/update-flow.test.mjs`, `tests/update-signature.test.mjs`,
   `tests/sign-release.test.mjs`,
   `tests/update-unpacked-bundle.test.mjs`, `server/test/test-update-utils.mjs`,
@@ -73,6 +80,7 @@ version.
 | Chrome (packed install) | reads `updates.xml` |
 | unpacked updater, server self-update | read `updates-signed.json` |
 | maintainer | signs each release (`scripts/sign-release.mjs`) |
+| Firefox (signed add-on) | reads `firefox-updates.json` |
 | release CI | writes |
 
 ## See
