@@ -9095,10 +9095,10 @@ async function _navigateTab(tab, params, ctx) {
   // the debugging bar: this would bring it back.
   if (!_stepDisabledTabs.has(tab.id)) await _orBlocked(tab.id, _armDialogWatch(tab.id));
 
-  if (action === "back" || action === "forward") return _stepHistory(tab.id, action, ctx?.signal);
   // Wait for the new document to load (like wait_for_navigation, without
   // the extra call), unless waitUntil:"none".
   const waitMs = params?.waitUntil === "none" ? 0 : Number(params?.timeout) || 15000;
+  if (action === "back" || action === "forward") return _stepHistory(tab.id, action, { signal: ctx?.signal, loadMs: waitMs || HISTORY_STEP_MS });
   if (action === "reload") {
     const loaded = waitMs ? _waitForNextLoad(tab.id, waitMs, ctx?.signal) : null;
     await chrome.tabs.reload(tab.id);
@@ -9126,61 +9126,100 @@ async function _navigateTab(tab, params, ctx) {
 // Goes to the neighbouring entry of the tab's history. tabs.goBack and goForward skip every
 // page the user has not used, which in an agent's tab is all of them. A debugger session does
 // not, and is used when the tab has one; none is opened for this, because of the bar it shows.
-// Without one the page's own history does the same. Returns once the browser is on its way.
-const HISTORY_STEP_MS = 2000;
-async function _stepHistory(tabId, action, signal = null) {
+// Without one the page's own history does the same.
+// Returns once the tab is there. It is a success only when that is known: a page can also
+// navigate by itself in the meantime.
+const HISTORY_STEP_MS = 2000; // for the step to begin
+async function _stepHistory(tabId, action, { signal = null, loadMs = 15000 } = {}) {
   const step = action === "back" ? -1 : 1;
-  const none = { error: `There is no ${step < 0 ? "previous" : "next"} page in this tab's history.` };
-  const begins = _watchHistoryStep(tabId);
+  const which = step < 0 ? "previous" : "next";
+  const none = { error: `There is no ${which} page in this tab's history.` };
+  const seen = _watchHistoryStep(tabId);
+  const start = Date.now();
   try {
-    const bySession = await _stepHistoryBySession(tabId, step);
-    if (bySession === false) return none;
-    if (!bySession) {
-      const { entries } = await _askPageForHistory(tabId, step);
-      if (entries === 1) return none;
-    }
-    const begun = await _orDialog(tabId, _raceSlice(begins.promise, signal, HISTORY_STEP_MS));
-    if (begun === _DIALOG) {
+    const asked = (await _stepHistoryBySession(tabId, step)) || (await _stepHistoryInPage(tabId, step));
+    if (asked.none) return none;
+    if (asked.blocked) return { error: "PAGE_BLOCKED", hint: `The page does not respond, so the tab was not told to go ${action}. It may be busy, or show a dialog only the user can answer.` };
+
+    for (;;) {
+      if (seen.stepped) return { success: true, action };
+      // After a failure Firefox still reports the page it shows in place of the other.
+      const until = seen.failed ? seen.failed.at + 200 : start + (seen.loading ? loadMs : HISTORY_STEP_MS);
+      if (until <= Date.now()) break;
+      const change = await _orDialog(tabId, _raceSlice(seen.change(), signal, until - Date.now()));
+      if (change !== _DIALOG) continue;
       const dialog = _pendingDialogs.get(tabId);
       return { success: true, action, interrupted: "dialog", hint: _dialogHint(dialog), page_changes: { dialog } };
     }
-    if (!begun && (await _isPageBlocked(tabId))) {
+
+    const right = asked.entry && (await _isAtHistoryEntry(tabId, asked.entry));
+    if (right && !seen.loading) return { success: true, action };
+    if (seen.loading) {
+      const loading = `A page is still loading after ${Date.now() - start} ms`;
+      if (right || asked.entry?.url === seen.loading) return { success: true, action, loaded: false, note: `${loading}; call wait_for_navigation to keep waiting.` };
+      return { action, loaded: false, note: `${loading}. It is not known whether that is the ${which} one: call wait_for_navigation, then get_page_info.` };
+    }
+    if (seen.failed && (await chrome.tabs.get(tabId)).url === seen.failed.url) {
+      return { action, loaded: false, note: `${seen.failed.url} could not be loaded. It is not known whether that is the ${which} page.` };
+    }
+    if (seen.elsewhere) return { error: `The tab did not go ${action}: the page went by itself to ${seen.elsewhere}.` };
+    if (await _isPageBlocked(tabId)) {
       return { error: "PAGE_BLOCKED", hint: `The tab was told to go ${action}, but the page does not respond. It may be busy, or ask in a dialog whether to leave it: ask the user to answer that one.` };
     }
-    return begun || bySession ? { success: true, action } : none;
+    if (asked.unsure) return { error: `It is not known whether the tab went ${action}: ${asked.unsure} See where it is with get_page_info.` };
+    if (asked.entry) return { error: `The tab was told to go ${action}, but nothing happened within ${HISTORY_STEP_MS / 1000} s. It may still: see where it is with get_page_info.` };
+    return { error: `The tab did not go ${action}. Most likely there is no ${which} page in its history.` };
   } finally {
-    begins.stop();
+    seen.stop();
   }
 }
 
-// true: on its way. false: there is no such entry. null: this tab has no session for it.
+// Both ways return { none } when there is no such entry, { unsure: why } when it may or may not
+// have been told to step, else {}. By the session also with the entry it goes to.
+
+// null: this tab has no session, and nothing was told to step.
 async function _stepHistoryBySession(tabId, step) {
   if (!_debuggerAttached.has(tabId) || _whyNot("Page.navigateToHistoryEntry")) return null;
+  let entry;
   try {
     const { currentIndex, entries } = await AutoDOMBrowser.cdp.sendCommand({ tabId }, "Page.getNavigationHistory");
-    const entry = entries[currentIndex + step];
-    if (!entry) return false;
-    await AutoDOMBrowser.cdp.sendCommand({ tabId }, "Page.navigateToHistoryEntry", { entryId: entry.id });
-    return true;
+    entry = entries[currentIndex + step];
   } catch (_) {
     return null; // the session has just ended
   }
+  if (!entry) return { none: true };
+  try {
+    await AutoDOMBrowser.cdp.sendCommand({ tabId }, "Page.navigateToHistoryEntry", { entryId: entry.id });
+    return { entry };
+  } catch (err) {
+    return { entry, unsure: err.message };
+  }
 }
 
+// Whether the tab is at that entry, or on its way there.
+async function _isAtHistoryEntry(tabId, entry) {
+  try {
+    const { currentIndex, entries } = await AutoDOMBrowser.cdp.sendCommand({ tabId }, "Page.getNavigationHistory");
+    return entries[currentIndex]?.id === entry.id;
+  } catch (_) {
+    return false;
+  }
+}
+
+function _pageHistoryLength() {
+  return history.length;
+}
 function _pageStepHistory(step) {
   history.go(step);
-  return { entries: history.length };
+  return true;
 }
 
-const _pageWasStepped = () => performance.getEntriesByType("navigation")[0]?.type === "back_forward";
-
-async function _askPageForHistory(tabId, step) {
+async function _stepHistoryInPage(tabId, step) {
+  // First something that changes nothing: when that fails, nothing has stepped yet.
+  let entries;
   try {
-    const asked = await _orBlocked(tabId, executeInTab(tabId, _pageStepHistory, [step], "ISOLATED"));
-    return asked === _BLOCKED ? {} : asked || {};
-  } catch (err) {
-    // The page went away with the script still in it: that is the step itself.
-    if (/Frame with ID 0 was removed|frame was removed|No frame with id/i.test(err.message)) return {};
+    entries = await _orBlocked(tabId, executeInTab(tabId, _pageHistoryLength, [], "ISOLATED"));
+  } catch (_) {
     // The browser's own pages, error pages and the like take no script.
     try {
       await (step < 0 ? chrome.tabs.goBack(tabId) : chrome.tabs.goForward(tabId));
@@ -9189,32 +9228,56 @@ async function _askPageForHistory(tabId, step) {
       throw new Error(`The browser cannot go ${step < 0 ? "back" : "forward"} from this page: ${refused.message} AutoDOM cannot act on this page, and the browser itself skips pages that no user has used. Open the address with navigate {url}.`);
     }
   }
+  if (entries === _BLOCKED) return { blocked: true };
+  if (entries === 1) return { none: true };
+  try {
+    const told = await _orBlocked(tabId, executeInTab(tabId, _pageStepHistory, [step], "ISOLATED"));
+    return told === true ? {} : { unsure: "the page did not answer." };
+  } catch (err) {
+    return { unsure: err.message };
+  }
 }
 
-// promise: resolves true when a step through the tab's history begins, also one that stays in
-// the document or happens in a frame.
+const _pageWasStepped = () => performance.getEntriesByType("navigation")[0]?.type === "back_forward";
+
+// What happens to the tab from now on:
+//   stepped    it went to another entry of its history, also within the document or in a frame
+//   loading    the address a page is being loaded from
+//   failed     { url, at }: that could not be loaded
+//   elsewhere  the address of a page that came, but not by a step
+// change() resolves at the next of these.
 function _watchHistoryStep(tabId) {
-  const { onBeforeNavigate, onCommitted, onHistoryStateUpdated, onReferenceFragmentUpdated } = chrome.webNavigation;
-  let begin;
-  const promise = new Promise((resolve) => (begin = () => resolve(true)));
-  // This one does not say what kind of navigation it is.
-  const onStart = (d) => d.tabId === tabId && d.frameId === 0 && begin();
-  const onStep = (d) => {
-    if (d.tabId !== tabId) return;
-    if (d.transitionQualifiers?.includes("forward_back")) return begin();
-    // Chromium leaves it out for a frame, but the frame's new document knows.
-    if (d.frameId !== 0) executeInTab(tabId, _pageWasStepped, [], "ISOLATED", d.frameId).then((yes) => yes && begin(), () => {});
+  const { onBeforeNavigate, onCommitted, onHistoryStateUpdated, onReferenceFragmentUpdated, onErrorOccurred } = chrome.webNavigation;
+  let wake = () => {};
+  const seen = { stepped: false, loading: null, failed: null, elsewhere: null, change: () => new Promise((resolve) => (wake = resolve)) };
+  const now = (what) => {
+    Object.assign(seen, what);
+    wake();
   };
-  const steps = [onCommitted, onHistoryStateUpdated, onReferenceFragmentUpdated];
-  onBeforeNavigate.addListener(onStart);
-  for (const event of steps) event.addListener(onStep);
-  return {
-    promise,
-    stop() {
-      onBeforeNavigate.removeListener(onStart);
-      for (const event of steps) event.removeListener(onStep);
-    },
+  const inTab = (fn) => (d) => d.tabId === tabId && fn(d);
+  const isStep = (d) => d.transitionQualifiers?.includes("forward_back");
+  const inDocument = inTab((d) => isStep(d) && now({ stepped: true }));
+  const events = [
+    [onBeforeNavigate, inTab((d) => d.frameId === 0 && now({ loading: d.url, failed: null }))],
+    [onCommitted, inTab((d) => {
+      if (isStep(d)) return now({ stepped: true });
+      if (d.frameId === 0) {
+        // Firefox: the page it shows for one that failed. Nothing says how the tab came to it.
+        if (seen.failed?.url !== d.url) now({ loading: null, elsewhere: d.url });
+      } else {
+        // Chromium does not mark a step in a frame, but the frame's new document knows.
+        executeInTab(tabId, _pageWasStepped, [], "ISOLATED", d.frameId).then((yes) => yes && now({ stepped: true }), () => {});
+      }
+    })],
+    [onErrorOccurred, inTab((d) => d.frameId === 0 && now({ loading: null, failed: { url: d.url, at: Date.now() } }))],
+    [onHistoryStateUpdated, inDocument],
+    [onReferenceFragmentUpdated, inDocument],
+  ];
+  for (const [event, listener] of events) event.addListener(listener);
+  seen.stop = () => {
+    for (const [event, listener] of events) event.removeListener(listener);
   };
+  return seen;
 }
 
 function _sameDocumentUrl(current, next) {

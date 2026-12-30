@@ -174,6 +174,31 @@ function imageSize({ data }) {
       await notDebugged(t, r.tabId);
     },
   });
+  core("navigate", "back: waits for a page that is slow to come", {
+    page: "/basic?wait=1200",
+    run: async (t, page) => {
+      await t.must("navigate", { url: t.url("/second") });
+      await page.eval(`void (document.cookie = "changed=" + Date.now())`); // Chrome then loads the page anew
+      return timed("navigate", () => ({ action: "back" }))(t);
+    },
+    check: async (r, page) => {
+      equal(r.json.success, true, r.text);
+      equal(await page.eval("document.title"), "Basic");
+    },
+  });
+  core("navigate", "forward: a page that goes somewhere by itself is not taken for it", {
+    page: undefined,
+    run: async (t, page) => {
+      const tabId = await usersPage(t, "/basic");
+      await titled(page, "Basic");
+      await page.eval(`void (location.hash = "a", location.hash = "b")`); // a history the page cannot see the end of
+      await t.must("pin_tab", { tabId });
+      await page.eval(`void fetch("/api/item?wait=500").then(() => (location.href = ${JSON.stringify(t.url("/second"))}))`);
+      return t.call("navigate", { action: "forward" });
+    },
+    expectsError: true,
+    check: (r) => match(String(r.error), /did not go forward: the page went by itself to .*\/second/),
+  });
   core("navigate", "back: an error on the first page of a tab", {
     page: undefined,
     run: async (t, page) => {

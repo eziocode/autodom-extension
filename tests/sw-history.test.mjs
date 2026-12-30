@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { event, plain, ready } from "./helpers/sw-harness.mjs";
 
-const EVENTS = ["onBeforeNavigate", "onCommitted", "onHistoryStateUpdated", "onReferenceFragmentUpdated"];
+const EVENTS = ["onBeforeNavigate", "onCommitted", "onHistoryStateUpdated", "onReferenceFragmentUpdated", "onErrorOccurred"];
 
 // goes(chrome, step): what the browser does when a page's own history is asked.
 async function load({ goes, session = false, entries = 3, index = 1, ...page } = {}) {
@@ -23,15 +23,16 @@ async function load({ goes, session = false, entries = 3, index = 1, ...page } =
       page.setup?.(c, ctx, asked);
     },
     scripts: {
+      _pageHistoryLength: () => entries,
       _pageStepHistory: ([step]) => {
         asked.go.push(step);
         goes?.(chrome, step);
-        return { entries };
+        return true;
       },
       ...page.scripts,
     },
     cdp: {
-      "Page.getNavigationHistory": () => ({ currentIndex: index, entries: Array.from({ length: entries }, (_, id) => ({ id: 100 + id })) }),
+      "Page.getNavigationHistory": () => ({ currentIndex: index, entries: Array.from({ length: entries }, (_, id) => ({ id: 100 + id, url: PREVIOUS })) }),
       "Page.navigateToHistoryEntry": () => (setTimeout(() => goes?.(chrome, 0), 5), {}),
       ...page.cdp,
     },
@@ -41,11 +42,21 @@ async function load({ goes, session = false, entries = 3, index = 1, ...page } =
   }
   return { ...sw, asked };
 }
-const begins = (chrome) => chrome.webNavigation.onBeforeNavigate.fire({ tabId: 1, frameId: 0, url: "https://crm.test/" });
+const PREVIOUS = "https://crm.test/";
+const fire = (chrome, name, more) => chrome.webNavigation[name].fire({ tabId: 1, frameId: 0, url: PREVIOUS, transitionQualifiers: [], ...more });
+const steps = (chrome) => {
+  fire(chrome, "onBeforeNavigate");
+  fire(chrome, "onCommitted", { transitionQualifiers: ["forward_back"] });
+};
+// The page goes somewhere by itself.
+const leaves = (chrome) => {
+  fire(chrome, "onBeforeNavigate", { url: "https://crm.test/own" });
+  fire(chrome, "onCommitted", { url: "https://crm.test/own" });
+};
 const back = { action: "back" };
 
 test("back and forward use the page's own history where there is no session, and open none", async () => {
-  const sw = await load({ goes: begins });
+  const sw = await load({ goes: steps });
   assert.deepEqual(plain((await sw.tool("navigate", back)).result), { success: true, action: "back" });
   assert.deepEqual(plain((await sw.tool("navigate", { action: "forward" })).result), { success: true, action: "forward" });
   assert.deepEqual(plain((await sw.tool("browser_navigate_back", {})).result), { success: true, action: "back" });
@@ -54,7 +65,7 @@ test("back and forward use the page's own history where there is no session, and
 });
 
 test("back and forward go by the session a tab already has", async () => {
-  const sw = await load({ goes: begins, session: true });
+  const sw = await load({ goes: steps, session: true });
   assert.equal((await sw.tool("navigate", back)).result.success, true);
   assert.equal((await sw.tool("navigate", { action: "forward" })).result.success, true);
   assert.deepEqual(plain(sw.cdp.filter((c) => c.method === "Page.navigateToHistoryEntry").map((c) => c.params)), [{ entryId: 100 }, { entryId: 102 }]);
@@ -63,12 +74,12 @@ test("back and forward go by the session a tab already has", async () => {
 
 test("a tab whose debugging bar the user closed gets no new session", async () => {
   const always = { local: { "autodom.features": { dialogWatch: "always" } } };
-  const closed = await load({ goes: begins, ...always });
+  const closed = await load({ goes: steps, ...always });
   closed.run("_stepDisabledTabs.add(1)");
   assert.equal((await closed.tool("navigate", back)).result.success, true);
   assert.deepEqual([closed.asked.attach, closed.asked.go], [0, [-1]]);
   // The same tab without that: the setting opens one, as for every navigation.
-  const open = await load({ goes: begins, ...always });
+  const open = await load({ goes: steps, ...always });
   assert.equal((await open.tool("navigate", back)).result.success, true);
   assert.deepEqual([open.asked.attach, open.asked.go], [1, []]);
 });
@@ -121,14 +132,14 @@ test("a page that asks, in a tab without a session: an error that says the page 
 });
 
 test("a session that is gone falls back on the page's history", async () => {
-  const sw = await load({ session: true, goes: begins, cdp: { "Page.getNavigationHistory": () => { throw new Error("Debugger is not attached to the tab with id: 1."); } } });
+  const sw = await load({ session: true, goes: steps, cdp: { "Page.getNavigationHistory": () => { throw new Error("Debugger is not attached to the tab with id: 1."); } } });
   assert.equal((await sw.tool("navigate", back)).result.success, true);
   assert.deepEqual(sw.asked.go, [-1]);
 });
 
 test("a page AutoDOM may not touch: the browser's own back, and its refusal is explained", async () => {
-  const refuse = { scripts: { _pageStepHistory: () => { throw new Error("Cannot access a chrome:// URL"); } } };
-  const works = await load({ ...refuse, setup: (c, _, asked) => (c.tabs.goBack = async () => (asked.goBack++, begins(c))) });
+  const refuse = { scripts: { _pageHistoryLength: () => { throw new Error("Cannot access a chrome:// URL"); } } };
+  const works = await load({ ...refuse, setup: (c, _, asked) => (c.tabs.goBack = async () => (asked.goBack++, steps(c))) });
   assert.equal((await works.tool("navigate", back)).result.success, true);
   assert.equal(works.asked.goBack, 1);
   const fails = await load({ ...refuse, setup: (c) => (c.tabs.goBack = async () => { throw new Error("Cannot find a next page in history."); }) });
@@ -136,8 +147,105 @@ test("a page AutoDOM may not touch: the browser's own back, and its refusal is e
 });
 
 test("Firefox has no history commands: a session there makes no difference", async () => {
-  const sw = await load({ gecko: true, goes: begins });
+  const sw = await load({ gecko: true, goes: steps });
   sw.run("_debuggerAttached.add(1)");
   assert.equal((await sw.tool("navigate", back)).result.success, true);
   assert.deepEqual(sw.asked.go, [-1]);
+});
+
+// ─── Only a step that happened is a success ──────────────────
+
+test("a page that navigates by itself is not the step, with and without a session", async () => {
+  for (const session of [false, true]) {
+    const sw = await load({ session, goes: leaves });
+    const { result } = await sw.tool("navigate", back);
+    assert.equal(result.success, undefined);
+    assert.match(result.error, /did not go back: .*by itself.*crm\.test\/own/);
+    // The step comes through after all.
+    const late = await load({ session, goes: (c) => (leaves(c), setTimeout(() => steps(c), 100)) });
+    assert.equal((await late.tool("navigate", back)).result.success, true);
+  }
+});
+
+test("a session: nothing began, so nothing is claimed; the tab's own history has the last word", async () => {
+  const nothing = await load({ session: true });
+  const { result } = await nothing.tool("navigate", back);
+  assert.equal(result.success, undefined);
+  assert.match(result.error, /not known|may still/);
+  let index = 1;
+  const unseen = await load({ session: true, cdp: {
+    "Page.getNavigationHistory": () => ({ currentIndex: index, entries: [100, 101, 102].map((id) => ({ id, url: PREVIOUS })) }),
+    "Page.navigateToHistoryEntry": () => ((index = 0), {}),
+  } });
+  assert.equal((await unseen.tool("navigate", back)).result.success, true);
+});
+
+test("a slow page that has begun to load is no error, and only a session knows it is the right one", async () => {
+  const begins = (c) => fire(c, "onBeforeNavigate");
+  const slow = { ...back, timeout: 300 };
+  const known = (await (await load({ session: true, goes: begins })).tool("navigate", slow)).result;
+  assert.deepEqual([known.success, known.loaded, known.error], [true, false, undefined]);
+  assert.match(known.note, /still loading/);
+  const other = (await (await load({ session: true, goes: (c) => fire(c, "onBeforeNavigate", { url: "https://crm.test/own" }) })).tool("navigate", slow)).result;
+  assert.deepEqual([other.success, other.error], [undefined, undefined]);
+  // The browser already counts an entry it is still loading as the current one.
+  let index = 1;
+  const redirected = (await (await load({ session: true, cdp: {
+    "Page.getNavigationHistory": () => ({ currentIndex: index, entries: [100, 101, 102].map((id) => ({ id, url: PREVIOUS })) }),
+    "Page.navigateToHistoryEntry": (_, c) => ((index = 0), fire(c, "onBeforeNavigate", { url: "https://crm.test/redirected" }), {}),
+  } })).tool("navigate", slow)).result;
+  assert.deepEqual([redirected.success, redirected.loaded], [true, false]);
+  const unknown = (await (await load({ goes: begins })).tool("navigate", slow)).result;
+  assert.deepEqual([unknown.success, unknown.error], [undefined, undefined]);
+  assert.match(unknown.note, /not known/);
+  // It is waited for.
+  const arrives = await load({ goes: (c) => (begins(c), setTimeout(() => steps(c), 2300)) });
+  const { result, ms } = await arrives.tool("navigate", back);
+  assert.equal(result.success, true);
+  assert.ok(ms >= 2200);
+});
+
+test("a page that cannot be loaded: a session knows, else it is said that nobody does", async () => {
+  const fails = (sw) => (c) => {
+    fire(c, "onBeforeNavigate");
+    sw.tabs.set(1, { ...sw.tabs.get(1), url: PREVIOUS });
+    fire(c, "onErrorOccurred", { error: "net::ERR_CONNECTION_REFUSED" });
+    fire(c, "onCommitted"); // Firefox, and without saying what it was
+  };
+  let sw;
+  sw = await load({ goes: (c) => fails(sw)(c) });
+  const { result, ms } = await sw.tool("navigate", back);
+  assert.deepEqual([result.success, result.error], [undefined, undefined], JSON.stringify(result));
+  assert.match(result.note, /could not be loaded.*not known/);
+  assert.ok(ms < 1500, `nothing more to wait for, it took ${ms} ms`);
+});
+
+// ─── Never two steps ─────────────────────────────────────────
+
+test("an error after the page was asked to step: no second way is tried", async () => {
+  for (const message of ["Something new in this browser", "The tab was closed.", "Frame with ID 0 was removed."]) {
+    const sw = await load({ scripts: { _pageStepHistory: () => { throw new Error(message); } } });
+    const { result } = await sw.tool("navigate", back);
+    assert.deepEqual([sw.asked.goBack, result.success], [0, undefined], message);
+    assert.match(result.error, /not known whether the tab went back/);
+  }
+  const went = await load({ scripts: { _pageStepHistory: () => { throw new Error("Frame with ID 0 was removed."); } } });
+  setTimeout(() => steps(went.chrome), 50);
+  assert.equal((await went.tool("navigate", back)).result.success, true, "it did step, and that was seen");
+});
+
+test("an error after the session was told to step: no second way is tried either", async () => {
+  const sw = await load({ session: true, cdp: { "Page.navigateToHistoryEntry": () => { throw new Error("Detached while handling command."); } } });
+  const { result } = await sw.tool("navigate", back);
+  assert.deepEqual([sw.asked.go, sw.asked.goBack, result.success], [[], 0, undefined]);
+  assert.match(result.error, /not known whether the tab went back/);
+});
+
+test("a page that is blocked before it is asked is not asked", async () => {
+  const sw = await load({ goes: steps, scripts: { _pageHistoryLength: () => new Promise(() => {}) } });
+  const run = sw.chrome.scripting.executeScript;
+  sw.chrome.scripting.executeScript = (call) => (call.func.name === "func" || call.func.name === "" ? new Promise(() => {}) : run(call));
+  const { result } = await sw.tool("navigate", back);
+  assert.equal(result.error, "PAGE_BLOCKED");
+  assert.deepEqual(sw.asked.go, []);
 });

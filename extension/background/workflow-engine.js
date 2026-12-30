@@ -3315,7 +3315,7 @@
             } else if (op.type === "navigation") {
               const direction = op.direction === "forward" ? "forward" : "back";
               const r = await ctx.stepHistory(tabId, direction);
-              if (r.error || r.interrupted) { results.push({ ...item, status: "failed", reason: r.hint || r.error }); continue; }
+              if (!r.success || r.interrupted) { results.push({ ...item, status: "failed", reason: r.hint || r.error || r.note }); continue; }
               await settle(tabId, 300);
               results.push({ ...item, status: "undone", detail: `${direction} from ${op.to}` });
             } else if (op.type === "cookie") {

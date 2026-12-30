@@ -49,6 +49,22 @@
  },
  {
   "tool": "navigate",
+  "case": "back: waits for a page that is slow to come",
+  "group": "core",
+  "status": "pass",
+  "ms": 2822,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
+  "case": "forward: a page that goes somewhere by itself is not taken for it",
+  "group": "core",
+  "status": "pass",
+  "ms": 2204,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
   "case": "back: an error on the first page of a tab",
   "group": "core",
   "status": "pass",

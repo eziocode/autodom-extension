@@ -71,8 +71,11 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
 - Back and forward (`navigate`, `browser_navigate_back`, `run_undo` with navigation) go through
   `_stepHistory`, never `tabs.goBack`, which skips pages no user has used. It uses the debugger session
   a tab already has (`Page.navigateToHistoryEntry`), else the page's own history, and opens no session:
-  that would show the debugging bar. A step counts once `webNavigation` reports it; nothing within
-  `HISTORY_STEP_MS` means there is no such entry. Only on a page that takes no script is `tabs.goBack` left.
+  that would show the debugging bar. A page is first asked something harmless, and only when that fails
+  is `tabs.goBack` left; after an order to step no second way is tried. Success needs proof that the step
+  happened: `webNavigation` marks it (`forward_back`), or the session's history shows it. A page that went
+  somewhere by itself is an error; one that is still loading or failed gets a `note`, without `success`
+  unless a session knows it is the right one.
 - A selector or text target that is not on the page yet is retried on the worker's clock for
   `params.timeout` ms (default `ACT_AUTOWAIT_MS`, `:9076`; 0 fails at once) in `_actOnTarget`
   (`:9078`); a miss carries `hint` and `waited_ms`.
