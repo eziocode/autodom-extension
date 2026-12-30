@@ -2185,6 +2185,31 @@ function imageSize({ data }) {
       equal(/may have read/.test(r.text), false);
     },
   });
+  emulation("set_geolocation", "a page from the site's service worker: it has the place, and the reply says that it may have read the real one", {
+    browsers: ["firefox"],
+    page: "/worker-page",
+    setup: async (t, page) => {
+      await toFront(t);
+      await eventually(() => page.eval("window.isReady === true"), Boolean, "no service worker");
+    },
+    cleanup: async (t) => {
+      await t.page(t.key).eval("navigator.serviceWorker.getRegistrations().then((all) => Promise.all(all.map((r) => r.unregister()))).then(() => true)").catch(() => {});
+      await t.call("set_geolocation", { clear: true });
+    },
+    args: somewhere,
+    check: async (r, page, t) => {
+      match(r.json.note, /service worker/);
+      const asked = t.requests("/worker-page").length;
+      const { text } = await t.must("navigate", { url: t.url("/worker-page?again") });
+      await titled(page, "From the worker");
+      equal(t.requests("/worker-page").length, asked);
+      // With the page, or with the next reply: here the one that has nothing but a picture and text.
+      const shot = await t.must("take_screenshot", {});
+      match(`${text} ${shot.text}`, /may have read the real location/);
+      deepEqual(await page.eval("where()"), [12.5, 77.5]);
+      equal(/may have read/.test((await t.must("take_snapshot", {})).text), false);
+    },
+  });
   // What ends the wait for a page that is held: [what is done, whether the tab is still there].
   const pid = (t) => t.session.driver.privileged(`for (const win of Services.wm.getEnumerator("navigator:browser")) for (const { linkedBrowser } of win.gBrowser.tabs)
     if (linkedBrowser.currentURI.spec.includes(${JSON.stringify(t.key)})) return linkedBrowser.browsingContext.currentWindowGlobal.osPid;`);

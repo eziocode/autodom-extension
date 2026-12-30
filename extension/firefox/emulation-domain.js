@@ -12,7 +12,7 @@
  * not end it.
  *
  *   AutoDOMFirefoxEmulation = { emulating, isViewportWindow, leavePage, linkChanged, noteOnReply,
- *                               sessionEnded }
+ *                               hasSession }
  *   (see background/browser-adapter.js)
  */
 (function () {
@@ -34,8 +34,9 @@
   const REDIRECTS = [301, 302, 303, 307, 308];
   const DIALOG_CALL = "/__autodom_dialog__?"; // dialogs.js: not a request of the page
 
-  // tabId -> { userAgent, geolocation, network: { offline, latency, download: bytes/s }, viewport, by }.
-  // by: the clients that asked, for a tab that belongs to none (no tab isolation).
+  // tabId -> { userAgent, geolocation, network: { offline, latency, download: bytes/s }, viewport, by, kept }.
+  // by: the clients whose session ends it, for a tab that belongs to none (no tab isolation).
+  // kept: the names of what a chat or the panel set, which stays then.
   // Kept, empty, after a reset: "back" can bring up a document that still has the old values.
   const tabs = new Map();
   const listening = new Map(); // tabId -> function that removes its listeners
@@ -118,51 +119,69 @@
 
   // Tells the documents of `target` what holds for the tab at the moment of each call: it may
   // be given back meanwhile. install: also a document that knows nothing yet, though nothing
-  // is emulated, because it says what its request said.
+  // is emulated, because it says what its request said. Returns whether one knew nothing.
   async function tellPage(target, { install = false, run = runInPage } = {}) {
     const { tabId } = target;
     const tell = (to) => run(to, { func: _emulateInPage, args: [JSON.stringify({ ...pageValues(tabId), own: navigator.userAgent })] });
     const without = (await tell(target)).filter((frame) => frame.result === false).map((frame) => frame.documentId);
-    if (!without.length || !(install || pageValues(tabId))) return;
+    if (!without.length || !(install || pageValues(tabId))) return without.length > 0;
     const documents = { tabId, documentIds: without };
     await run(documents, { files: [PAGE_FILE], world: "MAIN" });
     await tell(documents);
+    return true;
   }
 
   // No limit: the content of the document waits for it, and a page too busy for this cannot
   // run its own scripts either.
   const runInDocument = (target, more) => chrome.scripting.executeScript({ target, injectImmediately: true, ...more });
 
-  chrome.webNavigation.onCommitted.addListener(async ({ tabId, frameId, documentId }) => {
+  // Two addresses of one document: requests and navigations differ in what they leave out.
+  const samePage = (a, b) => {
+    const [x, y] = [a, b].map((url) => URL.parse(url));
+    return x && y ? x.origin === y.origin && x.pathname === y.pathname && x.search === y.search : a === b;
+  };
+
+  chrome.webNavigation.onCommitted.addListener(async ({ tabId, frameId, documentId, url, transitionQualifiers }) => {
     const key = `${tabId}/${frameId}`;
-    const document = coming.get(key);
-    coming.delete(key);
-    document?.begins();
+    const next = coming.get(key);
+    // An earlier page can begin while the next one is already held.
+    const document = next && samePage(next.url, url) ? next : null;
     // What the frame showed is gone, and with a page all its frames.
     letGo(beginning, tabId, frameId);
-    if (frameId === 0) letGo(coming, tabId, 0);
-    if (document) beginning.set(key, document);
-    const install = agentSent.delete(key) || Boolean(document);
+    if (frameId === 0) letGo(coming, tabId, 0, next);
+    if (document) {
+      coming.delete(key);
+      document.begins();
+      beginning.set(key, document);
+    }
+    const install = ((document || !next) && agentSent.delete(key)) || Boolean(document);
 
     await ready();
     if (install || tabs.has(tabId)) {
       const names = Object.keys(pageValues(tabId) ?? {}).map((name) => PAGE_VALUES[name]);
-      const isSet = await tellPage({ tabId, documentIds: [documentId] }, { install, run: runInDocument }).then(() => true, () => false); // gone, or a page no add-on reaches
-      const isTold = document && names.length && (document.isLate || (!isSet && (await isShown(tabId, frameId, documentId))));
-      if (isTold) exposed.set(tabId, `The page did not respond in time and began before its emulated values were set, so it may have read the real ${names.join(" and ")}.`);
+      // null: it is gone, or a page no add-on reaches.
+      const knewNothing = await tellPage({ tabId, documentIds: [documentId] }, { install, run: runInDocument }).catch(() => null);
+      // A page from the history ran before anything was emulated.
+      const ranFirst = document ? document.isLate : /^https?:/.test(url) && !transitionQualifiers?.includes("forward_back");
+      if (names.length && (knewNothing === null ? ranFirst !== false && (await isShown(tabId, frameId, documentId)) : ranFirst && knewNothing)) {
+        exposed.set(tabId, `The page began before its emulated values were set, so it may have read the real ${names.join(" and ")}.`);
+      }
     }
     if (beginning.get(key) === document) beginning.delete(key);
     document?.letGo();
   });
 
+  // Not where the browser shows a page of its own: "the server was not found".
   async function isShown(tabId, frameId, documentId) {
     const frame = await chrome.webNavigation.getFrame({ tabId, frameId }).catch(() => null);
-    return frame?.documentId === documentId;
+    return frame?.documentId === documentId && !frame.errorOccurred;
   }
 
-  // Lets the content go of the frame's documents in `map`, or of all in the tab for frame 0.
-  function letGo(map, tabId, frameId = 0) {
+  // Lets the content go of the frame's documents in `map`, or of all in the tab for frame 0,
+  // except one.
+  function letGo(map, tabId, frameId = 0, except = null) {
     for (const [key, document] of map) {
+      if (document === except && except) continue;
       if (key !== `${tabId}/${frameId}` && !(frameId === 0 && key.startsWith(`${tabId}/`))) continue;
       map.delete(key);
       document?.letGo();
@@ -179,9 +198,9 @@
   // Holds the content of the document that an answer brings until it has its values, or is
   // gone. One that has not begun may still do so in a busy page, or never: a download. The
   // time starts with the content, so what delays the answer does not count.
-  function nextDocument({ tabId, frameId }) {
+  function nextDocument({ tabId, frameId, url }) {
     const key = `${tabId}/${frameId}`;
-    const next = { isLate: false };
+    const next = { url, isLate: false };
     next.held = new Promise((resolve) => {
       let timer;
       let waited = 0;
@@ -375,12 +394,7 @@
     leftovers.set(tabId, left);
     try {
       const reply = await work();
-      const state = tabs.get(tabId);
-      // A tool the user starts in the panel has no session that ends. A chat's run has.
-      if (state && clientId && !clientId.startsWith("panel:") && AutoDOMTabGroup.clientOwning(tabId) == null) {
-        tabs.set(tabId, { ...state, by: [...new Set([...(state.by ?? []), clientId])] });
-        save();
-      }
+      noteWhoAsked(tabId, before, clientId);
       return left.length && !reply?.error ? { error: `Not everything was reset: ${left.join("; ")}.` } : reply;
     } catch (err) {
       if (err.left && onlyEnds(before, tabs.get(tabId) ?? {})) throw err;
@@ -391,6 +405,22 @@
     }
   }
 
+  // A chat with the user, or a tool they start in the panel: no session ends it.
+  const hasSession = (clientId) => Boolean(clientId) && !/^(chat|panel):/.test(clientId);
+
+  function noteWhoAsked(tabId, before, clientId) {
+    const state = tabs.get(tabId);
+    if (!state) return;
+    const changed = [...differing(before, state), ...(sizeOf(before) !== sizeOf(state) ? ["viewport"] : [])];
+    const others = (state.kept ?? []).filter((name) => !changed.includes(name));
+    const kept = (hasSession(clientId) ? others : [...others, ...changed]).filter((name) => state[name]);
+    const by = [...(state.by ?? [])];
+    if (hasSession(clientId) && !by.includes(clientId) && AutoDOMTabGroup.clientOwning(tabId) == null) by.push(clientId);
+    tabs.set(tabId, { ...state, kept, by });
+    save();
+  }
+
+  const sizeOf = ({ viewport }) => viewport && [viewport.windowId, viewport.width, viewport.height].join();
   const differing = (a, b) => Object.keys(VALUES).filter((name) => JSON.stringify(a[name]) !== JSON.stringify(b[name]));
   // A call that was only to end something: that stays ended, also if the page does not know it yet.
   const onlyEnds = (before, now) => before.viewport === now.viewport && differing(before, now).every((name) => !now[name]);
@@ -399,8 +429,7 @@
     const problems = [];
     const now = tabs.get(tabId);
     if (!now) return problems;
-    const size = ({ viewport }) => viewport && [viewport.windowId, viewport.width, viewport.height].join();
-    if (size(now) !== size(before)) {
+    if (sizeOf(now) !== sizeOf(before)) {
       const { viewport } = before;
       await (viewport ? setViewport(tabId, viewport.width, viewport.height) : clearViewport(tabId)).catch((err) => problems.push(`the size of the page (${err.message})`));
     }
@@ -595,6 +624,7 @@
       const tab = await chrome.tabs.get(tabId);
       const before = tabs.get(tabId)?.viewport;
       const isThere = before?.windowId === tab.windowId;
+      const hadSize = isThere && before.width != null; // else it was never right, nor could it go back
       if (before && !isThere) await removeBlank(before.home); // the user has moved it: that is its place now
       const viewport = isThere ? { ...before } : await moveOut(tab, width, height);
       const keep = (value) => {
@@ -606,9 +636,10 @@
       try {
         await fit(tabId, viewport.windowId, width, height);
       } catch (err) {
-        if (!isThere) {
-          // Else rollBack() tries again, and says so.
-          await moveBack(tabId, viewport).then(() => keep(null), () => {});
+        if (!hadSize) {
+          const stuck = await moveBack(tabId, viewport).then(() => null, (reason) => reason);
+          if (stuck) throw new Error(`${err.message}. The tab is still in a popup window: ${stuck.message}. emulate {reset:true} tries again`);
+          await keep(null);
           throw err;
         }
         const { width: w, height: h } = before;
@@ -666,6 +697,17 @@
     return left ? { ...reply, error: `${reply.error} ${left}` } : reply;
   }
 
+  // What clients of the server set ends; what a chat or the panel set stays.
+  async function endAllBut(tabId, kept) {
+    if (AutoDOMTabGroup.clientOwning(tabId) != null) return; // ends with that session
+    const left = [];
+    const ends = Object.keys(VALUES).filter((name) => !kept.includes(name));
+    await update(tabId, Object.fromEntries(ends.map((name) => [name, null]))).catch((err) => left.push(err.message));
+    if (!kept.includes("viewport")) await clearViewport(tabId).catch((err) => left.push(err.message));
+    if (tabs.has(tabId)) tabs.set(tabId, { ...tabs.get(tabId), by: [] });
+    if (left.length) return `Tab ${tabId}: ${left.join("; ")}.`;
+  }
+
   // Tabs that belong to no client: the last one that asked for something ends it.
   async function sessionEnded(clientId) {
     await ready();
@@ -674,7 +716,7 @@
       if (!state.by?.includes(clientId)) continue;
       const by = state.by.filter((id) => id !== clientId);
       if (by.length) tabs.set(tabId, { ...state, by });
-      else left.push(await giveBack(tabId));
+      else left.push(await (state.kept?.length ? endAllBut(tabId, state.kept) : giveBack(tabId)));
     }
     save();
     return left.filter(Boolean).join(" ") || undefined;
@@ -686,7 +728,7 @@
   function linkChanged(on) {
     clearTimeout(lostTimer);
     lostTimer = null;
-    if (on || ![...tabs.values()].some(({ by }) => by)) return;
+    if (on || ![...tabs.values()].some(({ by }) => by?.length)) return;
     lostTimer = setTimeout(async () => {
       for (const clientId of new Set([...tabs.values()].flatMap(({ by }) => by ?? []))) await sessionEnded(clientId);
     }, LINK_LOST_MS);
@@ -732,5 +774,5 @@
     },
   });
 
-  globalThis.AutoDOMFirefoxEmulation = { emulating, isViewportWindow, leavePage, linkChanged, noteOnReply, sessionEnded };
+  globalThis.AutoDOMFirefoxEmulation = { emulating, isViewportWindow, leavePage, linkChanged, noteOnReply, hasSession };
 })();

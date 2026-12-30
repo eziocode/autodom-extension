@@ -1012,23 +1012,175 @@ test("a part that cannot be ended: the others are undone", async () => {
   assert.deepEqual(await fx.request(1), { cancelled: true }, "as before the call");
 });
 
-test("the end of a chat's run ends what it emulated, and a chat leaves nothing that outlasts the last client", async () => {
-  const fx = await firefox({ owned: false, more: [{ id: 2 }] });
+// A chat's or the panel's own call, in the browser without tab isolation.
+async function withChat(options) {
+  const fx = await firefox({ owned: false, more: [{ id: 2 }], ...options });
   await fx.call("finish_session", {});
   fx.sw.run("AutoDOMTabGroup.isEnabled = async () => false");
-  const { AutoDOMBrowser } = fx.sw.ctx;
-  const chat = "chat:1:run1";
-  const set = () => AutoDOMBrowser.cdp.sendCommand({ tabId: 1 }, "Emulation.setUserAgentOverride", { userAgent: "Fake/1" });
-  await AutoDOMBrowser.cdp.attach({ tabId: 1 }).catch(() => {});
-  await AutoDOMBrowser.emulating(async () => ({ id: 1 }), chat, set);
-  await AutoDOMBrowser.clientEnded(chat);
-  assert.deepEqual([fx.page().run("navigator.userAgent"), fx.own()], ["OWN", 0]);
-  await AutoDOMBrowser.emulating(async () => ({ id: 1 }), chat, set);
-  await fx.sw.tool("emulate", { network: { latencyMs: 1 } });
-  await AutoDOMBrowser.clientEnded(chat);
-  assert.equal(fx.page().run("navigator.userAgent"), "Fake/1", "a client of the server still uses it");
+  const { AutoDOMBrowser, _tools } = fx.sw.ctx;
+  const as = (clientId) => async (tool, params) => {
+    fx.sw.ctx.__call = { tool, params, clientId };
+    const reply = await fx.sw.run("TOOL_HANDLERS.get(__call.tool)(__call.params, _makeCallContext({ origin: 'agent', tabId: 1, clientId: __call.clientId }))");
+    return plain(reply);
+  };
+  const seen = async () => {
+    const tab = fx.tabs.get(1);
+    return { agent: fx.page().run("navigator.userAgent"), place: await fx.where(), size: fx.windows.get(tab.windowId).type === "popup" ? size(fx) : null };
+  };
+  return { ...fx, chat: as("chat:1:run1"), panel: as("panel:1"), seen };
+}
+
+test("what a chat or the panel emulates stays when a client of the server ends its session", async () => {
+  for (const who of ["chat", "panel"]) {
+    const fx = await withChat();
+    await fx[who]("emulate", { userAgent: "Chat/1", viewport: { width: 400, height: 500 } });
+    await fx.call("set_geolocation", { latitude: 12.5, longitude: 77.5 });
+    await fx.call("emulate", { network: { latencyMs: 1 } });
+    assert.deepEqual(fx.session.__autodom_firefox_emulation[0][1].kept.sort(), ["userAgent", "viewport"], who);
+    await fx.call("finish_session", {});
+    assert.deepEqual(await fx.seen(), { agent: "Chat/1", place: [1, 2], size: [400, 500] }, who);
+    // Nothing of the client is left to end.
+    await fx.call("finish_session", {});
+    assert.deepEqual((await fx.seen()).agent, "Chat/1");
+    assert.deepEqual(await fx[who]("emulate", { reset: true }), { success: true, reset: true });
+    assert.deepEqual(await fx.seen(), { agent: "OWN", place: [1, 2], size: null });
+    assert.deepEqual([fx.windows.size, fx.own()], [1, 0]);
+  }
+});
+
+test("who set a value last decides whether it stays", async () => {
+  const fx = await withChat();
+  await fx.chat("emulate", { userAgent: "Chat/1", viewport: { width: 400, height: 500 } });
+  await fx.call("emulate", { userAgent: "Client/1", viewport: { width: 410, height: 500 } });
+  await fx.call("set_geolocation", { latitude: 12.5, longitude: 77.5 });
+  await fx.chat("set_geolocation", { latitude: 13, longitude: 77 });
   await fx.call("finish_session", {});
-  assert.deepEqual([fx.page().run("navigator.userAgent"), fx.own()], ["OWN", 0]);
+  assert.deepEqual(await fx.seen(), { agent: "OWN", place: [13, 77], size: null });
+});
+
+test("a reset ends everything, whoever set it, and so does losing the tab to a session", async () => {
+  const fx = await withChat();
+  await fx.chat("emulate", { userAgent: "Chat/1", viewport: { width: 400, height: 500 } });
+  await fx.call("emulate", { reset: true });
+  assert.deepEqual(await fx.seen(), { agent: "OWN", place: [1, 2], size: null });
+  assert.equal(fx.session.__autodom_firefox_emulation[0][1].kept?.length ?? 0, 0);
+
+  // A client with tab isolation takes the tab the chat has sized: at its end the user gets it back as it was.
+  await fx.chat("emulate", { userAgent: "Chat/1", viewport: { width: 400, height: 500 } });
+  fx.sw.run("AutoDOMTabGroup.isEnabled = async () => true");
+  await fx.call("pin_tab", { tabId: 1 });
+  await fx.call("finish_session", {});
+  assert.equal((await fx.seen()).agent, "OWN");
+  assert.equal(fx.windows.size, 1);
+});
+
+test("a server that stays away ends only what its clients set", async () => {
+  const long = new Set();
+  const fx = await withChat({
+    globals: {
+      setTimeout: (fn, ms, ...args) => (ms === 30000 ? (long.add(fn), fn) : setTimeout(fn, ms, ...args)),
+      clearTimeout: (id) => (long.delete(id), typeof id === "function" ? undefined : clearTimeout(id)),
+    },
+  });
+  await fx.chat("emulate", { userAgent: "Chat/1" });
+  await fx.call("set_geolocation", { latitude: 12.5, longitude: 77.5 });
+  const before = new Set(long);
+  fx.sw.ctx.AutoDOMFirefoxEmulation.linkChanged(false);
+  await [...long].find((fn) => !before.has(fn))();
+  assert.deepEqual(await fx.seen(), { agent: "Chat/1", place: [1, 2], size: null });
+});
+
+test("a chat has no session, so the note does not speak of one", async () => {
+  const fx = await withChat();
+  assert.match((await fx.chat("emulate", { viewport: { width: 400, height: 500 } })).note, /^Applied until emulate \{reset:true\} or the tab closes\.$/);
+  assert.match((await fx.chat("set_geolocation", { latitude: 1, longitude: 2 })).note, /^Applied until set_geolocation \{clear:true\} or the tab closes\./);
+});
+
+// ─── A size that fails twice ─────────────────────────────────
+
+test("set_viewport: a tab that cannot come back is named, also by the next call, and reset tries again", async () => {
+  for (const tool of ["set_viewport", "browser_resize"]) {
+    const fx = await withGroup({ biggest: 900 });
+    const { move } = fx.api.tabs;
+    fx.sw.chrome.tabs.move = async () => Promise.reject(new Error("no move today"));
+    for (const time of ["first", "second"]) {
+      const { error } = await fx.call(tool, { width: 2000, height: 600 });
+      assert.match(error, /instead of 2000×600.*still in a popup window.*no move today.*emulate \{reset:true\}/, `${tool}, ${time}`);
+      assert.doesNotMatch(error, /undefined/);
+    }
+    fx.sw.chrome.tabs.move = move;
+    assert.deepEqual(await fx.call("emulate", { reset: true }), { success: true, reset: true });
+    assert.equal(fx.tabs.get(1).windowId, 1);
+  }
+});
+
+// ─── A page nobody held ──────────────────────────────────────
+
+const REAL = /may have read the real/;
+// The tab shows a document that came without a request Firefox reports, as from a service worker.
+async function begin(fx, { url = SITE, transitionQualifiers = [], doc } = {}) {
+  const fresh = doc ?? { frameId: 0, documentId: `unheld${Math.random()}`, ...newDocument() };
+  fx.state.documents.set(1, [fresh]);
+  fx.webNavigation.onCommitted.fire({ tabId: 1, frameId: 0, documentId: fresh.documentId, url, transitionQualifiers });
+  await settle(20);
+  return fresh;
+}
+
+test("a page that a service worker answered was not held: the next reply says so", async () => {
+  const fx = await firefox();
+  const noteOf = async () => (await fx.call("get_page_info", {})).note;
+  await begin(fx);
+  assert.equal(await noteOf(), undefined, "nothing is emulated");
+  const { note } = await fx.call("set_geolocation", { latitude: 12.5, longitude: 77.5 });
+  assert.match(note, /service worker/);
+  const page = await begin(fx);
+  assert.deepEqual(await readPlace(page), [12.5, 77.5]);
+  assert.match(await noteOf(), /real location/);
+  await begin(fx, { url: "about:blank" });
+  assert.equal(await noteOf(), undefined, "the note of the tool speaks of those");
+  await begin(fx, { transitionQualifiers: ["forward_back"] });
+  assert.equal(await noteOf(), undefined, "it ran before anything was emulated");
+  await fx.open(1);
+  assert.equal(await noteOf(), undefined, "held");
+});
+
+test("a page that begins late does not take the hold of the next one", async () => {
+  const fx = await firefox();
+  await fx.call("set_geolocation", { latitude: 12.5, longitude: 77.5 });
+  fx.tabs.get(1).status = "loading";
+  const next = fx.request(1, { type: "main_frame", mime: "text/html", url: `${SITE}?next#top` });
+  await settle(20);
+  await begin(fx, { url: `${SITE}?earlier` });
+  let isOver = false;
+  next.then(() => (isOver = true));
+  await settle(50);
+  assert.equal(isOver, false, "still held");
+  assert.match((await fx.call("get_page_info", {})).note, REAL, "the earlier one was not held any more");
+  const page = await begin(fx, { url: `${SITE}?next` });
+  await next;
+  assert.deepEqual(await readPlace(page), [12.5, 77.5]);
+  assert.equal((await fx.call("get_page_info", {})).note, undefined);
+});
+
+test("the note is marked for the server, and only for it", async () => {
+  const fx = await withChat();
+  await fx.call("set_geolocation", { latitude: 12.5, longitude: 77.5 });
+  await begin(fx);
+  // The panel asks for its own lists on every page. No agent reads those.
+  fx.sw.ctx.__handler = async () => ({ ok: true });
+  const own = plain(await fx.sw.run("_callHandler(__handler, {}, _makeCallContext({ origin: 'panel', tabId: 1, clientId: 'panel:1' }))"));
+  assert.deepEqual(own, { ok: true });
+  const { result } = await fx.sw.tool("get_page_info", {});
+  assert.match(result.__tell, REAL);
+  assert.ok(result.note.includes(result.__tell));
+  await begin(fx);
+  fx.sw.ctx.__call = null;
+  const agents = plain(await fx.sw.run("executeAgentTool('get_page_info', {}, _makeCallContext({ origin: 'agent', tabId: 1, clientId: 'chat:1:run1' }))"));
+  assert.match(agents.note, REAL);
+  assert.equal("__tell" in agents, false);
+  const cut = fx.sw.run("AutoDOMAgent.truncateToolResult");
+  assert.equal(cut("take_screenshot", { screenshot: "data:", note: "n" }).note, "n");
+  assert.equal(cut("get_html", { html: "x".repeat(5000), rows: ["x".repeat(20000)], note: "n" }).note, "n");
 });
 
 // ─── What Firefox cannot do ──────────────────────────────────
@@ -1068,7 +1220,7 @@ test("the note says what the options in use do not reach, and nothing of the oth
   assert.equal(await note("emulate", { viewport: { width: 1200, height: 800 } }), ends);
   assert.equal(
     await note("set_geolocation", { latitude: 1, longitude: 2 }),
-    `Applied until set_geolocation {clear:true}, the tab closes or the session ends. ${frames} A location watch that was already running when the page got its first place keeps the real one.`,
+    `Applied until set_geolocation {clear:true}, the tab closes or the session ends. ${frames} A page that the site's service worker answers may read the real place at first. A location watch that was already running when the page got its first place keeps the real one.`,
   );
 });
 

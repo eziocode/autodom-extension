@@ -79,8 +79,10 @@ answering those commands leaves the tools the same in both browsers.
     `webNavigation.onCommitted` has put it into the document, so it is there before the
     page's first script, whatever the page's policy, the latency and how busy the page is. The content
     is let go when the document goes away, or will not begin: the tab is not loading any more (looked at
-    every second), or after 15 s. A document that begins only then gets its values late, and the next
-    reply on the tab says so (`noteOnReply`). The values are read right before each call into the page:
+    every second), or after 15 s. A document that begins only then gets its values late. So does one
+    that nothing held: one from the site's service worker, for which Firefox reports no request, or an
+    earlier one that begins while the next is held (told apart by address). The next reply on the tab
+    then says that it may have read the real values (`noteOnReply`); not for a page from the history. The values are read right before each call into the page:
     its tab may be given back meanwhile. Frames with no request of their own (`about:blank`,
     `srcdoc`) get it a moment late. Firefox itself makes `navigator.userAgent` follow the request's
     header, so after a reset the open page is told the browser's own.
@@ -91,7 +93,8 @@ answering those commands leaves the tools the same in both browsers.
     given back through `onTabReleased`; without tab isolation the last client that asked ends it
     (`onRelease`, or 30 s without the server). Every page call has a limit of 2 s, tabs do not wait for
     each other, and `finish_session` says what could not be put back.
-  - A chat's run is a client too: its end (`clientEnded`) ends what it emulated.
+  - What a chat or the panel set (`kept`, by name) stays when the clients' sessions end. Reset, closing
+    the tab and giving an adopted tab back end it all, and the one who set a value last counts.
   - The background page is kept awake while something is emulated: listeners for one tab cannot wake
     it. Kept in `chrome.storage.session` too (`__autodom_firefox_emulation`), in case it starts anew.
   - `emulating` runs `emulate`, `set_viewport` and `set_geolocation`: after an error it puts back what

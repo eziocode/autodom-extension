@@ -209,6 +209,13 @@ const PAGES = {
       navigator.serviceWorker.register("/worker.js").then(() => navigator.serviceWorker.ready);
       navigator.serviceWorker.oncontrollerchange = () => (window.controlled = true);`,
     ),
+  // Its service worker answers with a page of its own, without asking the server.
+  "/worker-page": () =>
+    html(
+      "Worker page",
+      "<p>From the server</p>",
+      `navigator.serviceWorker.register("/page-worker.js", { scope: "/worker-page" }).then(() => navigator.serviceWorker.ready).then(() => (window.isReady = true));`,
+    ),
   // What a page sees of the three functions; "own" are the same calls on a page without AutoDOM.
   "/dialog-values": () =>
     html(
@@ -353,6 +360,9 @@ export async function startFixtureServer() {
           return send(200, TYPES.js, STRICT_SCRIPT);
         case "/worker.js":
           return send(200, TYPES.js, "onactivate = (e) => e.waitUntil(clients.claim()); onfetch = (e) => e.respondWith(new Response('{\"accept\":true}'));");
+        case "/page-worker.js":
+          return send(200, TYPES.js, `onactivate = (e) => e.waitUntil(clients.claim());
+            onfetch = (e) => e.respondWith(new Response("<!doctype html><title>From the worker</title><script>window.first = navigator.userAgent; window.where = () => new Promise((done) => navigator.geolocation.getCurrentPosition((p) => done([p.coords.latitude, p.coords.longitude]), (e) => done('error ' + e.message), { timeout: 4000 }));</script>", { headers: { "content-type": "text/html" } }));`);
         case "/report.csv":
           return send(200, TYPES.csv, "a,b\n1,2\n", { "content-disposition": 'attachment; filename="report.csv"' });
         case "/captions.vtt":

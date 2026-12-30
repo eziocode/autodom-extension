@@ -2697,7 +2697,6 @@ async function runAgentLoop({
         aborted: !!aborted,
       });
       _endAgentRunHandle(runHandle.runId);
-      AutoDOMBrowser.clientEnded(agentCtx.clientId).then((left) => left && _debugWarn("[AutoDOM]", left), () => {});
     };
     const finish = (payload) => {
       endRun(payload.aborted);
@@ -2864,6 +2863,8 @@ async function runAgentLoop({
         return { done: false };
       }
 
+      // The model does not see these results, and answers the first two with a plan only.
+      const planNotes = [snap?.note, shot?.note].filter(Boolean);
       for (let i = 0; i < steps.length; i++) {
         if (isAborted()) return { done: true, payload: abortedReply() };
         const step = steps[i] || {};
@@ -2882,13 +2883,14 @@ async function runAgentLoop({
           phase: "end", runId: runHandle.runId, tool: step.tool, ok,
           error: r?.error, result: AgentApi.truncateToolResult(step.tool, r),
         });
+        if (r?.note) planNotes.push(r.note);
         if (!ok) {
-          fastPlanFallbackMessages.push(`Vision plan stopped at step ${i + 1}/${steps.length} (${step.tool}): ${troubleIn(r) || "tool returned not-ok"}. Continue from the current page state.`);
+          fastPlanFallbackMessages.push(`Vision plan stopped at step ${i + 1}/${steps.length} (${step.tool}): ${troubleIn(r) || "tool returned not-ok"}. ${planNotes.map((note) => `${note} `).join("")}Continue from the current page state.`);
           return { done: false };
         }
       }
       return { done: true, payload: {
-        response: `✅ Executed ${steps.length} step(s) via vision plan.`,
+        response: [`✅ Executed ${steps.length} step(s) via vision plan.`, ...planNotes].join("\n"),
         toolCalls: accumulatedToolCalls,
       } };
     
@@ -3021,7 +3023,7 @@ async function runAgentLoop({
       } catch (_) { shotResult = null; }
       const initialScreenshot = shotResult?.screenshot || shotResult?.dataUrl || null;
       const noShot = troubleIn(shotResult);
-      const quickText = noShot ? `${activeText}\n\nscreenshot: ${noShot}` : activeText;
+      const quickText = [activeText, noShot && `screenshot: ${noShot}`, shotResult?.note].filter(Boolean).join("\n\n");
 
       // Build the initial message list
       const qMessages = [];
@@ -3111,7 +3113,7 @@ async function runAgentLoop({
         // Execute commands sequentially
         const trouble = [];
         const noteTrouble = (name, result) => {
-          const text = troubleIn(result);
+          const text = [troubleIn(result), result?.note].filter(Boolean).join(". ");
           if (text) trouble.push(`${name}: ${text}`);
         };
         for (const qcmd of qCommands) {
@@ -8058,9 +8060,12 @@ function _isObservedCall(tool, params) {
 const _NO_PAGE_ANSWER = "The page gave no answer: the tool's script failed in it, or the page went away. The browser does not say why; most often a selector is not valid CSS.";
 const _callHandler = async (handler, params, ctx) => {
   const result = (await handler(params || {}, ctx)) ?? { error: _NO_PAGE_ANSWER };
-  if (typeof result !== "object" || Array.isArray(result)) return result;
+  // The panel's own calls are read by no agent, and it makes some on every page.
+  if (typeof result !== "object" || Array.isArray(result) || ctx?.origin === "panel") return result;
   const note = AutoDOMBrowser.noteOnReply(ctx?.tabId);
-  return note ? { ...result, note: [result.note, note].filter(Boolean).join(" ") } : result;
+  if (!note) return result;
+  // __tell: for the server, which sees to it that the agent hears of it. It takes the mark off.
+  return { ...result, note: [result.note, note].filter(Boolean).join(" "), ...(ctx?.origin === "bridge" && { __tell: note }) };
 };
 
 function _runToolHandler(tool, handler, params, ctx) {
@@ -17033,7 +17038,7 @@ async function toolEmulate(params, ctx) {
   }
   // Overrides end when the debugger detaches; keep it until reset.
   if (applied.length) _holdDebugger(tabId, "emulation");
-  return { success: true, applied, note: AutoDOMBrowser.emulationNote({ userAgent, network }) };
+  return { success: true, applied, note: AutoDOMBrowser.emulationNote({ userAgent, network, clientId: ctx?.clientId }) };
 }
 
 // The contents of the running upload_file call's files, from the bridge, which kept
@@ -20136,7 +20141,7 @@ async function toolSetGeolocation(params, ctx) {
     "Emulation.setGeolocationOverride",
     { latitude, longitude, accuracy },
   );
-  const note = AutoDOMBrowser.emulationNote({ geolocation: true });
+  const note = AutoDOMBrowser.emulationNote({ geolocation: true, clientId: ctx?.clientId });
   return { success: true, latitude, longitude, accuracy, ...(note && { note }) };
 }
 

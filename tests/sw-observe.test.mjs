@@ -864,6 +864,21 @@ test("chat agent: a failed take_screenshot says so and names the dialog", async 
   }
 });
 
+test("chat agent: what a reply must say reaches the model, or the user when no model reads it", async () => {
+  const NOTE = "It may have read the real location.";
+  for (const [turns, options, where] of [
+    [[[["take_screenshot"]], "done"], {}, ({ asked }) => asked[1]],
+    [["<<END>>"], { mode: "quick" }, ({ asked }) => asked[0]],
+    [[JSON.stringify({ steps: [{ tool: "scroll", args: {} }] }), "done"], { mode: "vision-plan" }, ({ asked, reply }) => reply.response + asked.slice(1)],
+  ]) {
+    const sw = await ownTab(dialogBrowser());
+    let left = 1;
+    sw.run("AutoDOMBrowser").noteOnReply = () => (left-- > 0 ? NOTE : undefined);
+    const out = await chat(sw, turns, options);
+    assert.ok(String(where(out)).includes(NOTE), `${options.mode ?? "loop"}: ${JSON.stringify(out).slice(0, 400)}`);
+  }
+});
+
 test("chat agent: what the model never got is not named", async () => {
   for (const [what, turns, options] of [
     ["the request with it fails", [[["get_page_info"]], new Error("offline")]],
