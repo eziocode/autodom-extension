@@ -1789,6 +1789,9 @@ async function executeAgentTool(toolName, params, ctx) {
     );
     // The steps of a batch know what the earlier ones have said; the agent does not yet.
     if (ctx?.batchDepth > 0) for (const dialog of _dialogsIn(raw)) (ctx.batchDialogs ??= new Set()).add(dialog);
+    // The same for the calls of one model turn, but only for a dialog that a call itself opened.
+    const opened = _dialogRecords.get(raw?.page_changes?.dialog);
+    if (opened) ctx?.turnDialogs?.add(opened);
     return { ok: !raw?.error, ...(raw || {}) };
   } catch (err) {
     const laneResult = _laneErrorResult(err);
@@ -2649,8 +2652,10 @@ async function runAgentLoop({
     const askModel = async (call, options) => {
       const shown = unread;
       unread = [];
+      delete agentCtx.turnDialogs;
       const answer = await call(options);
       shown.forEach((result) => _nameDialogs(result));
+      agentCtx.turnDialogs = new Set(); // what the calls in this answer, or the steps of this plan, open
       return answer;
     };
     const resultText = (tool, result) => {
@@ -7959,12 +7964,15 @@ function _takeBackReply(callId) {
   _namingReplies.delete(callId);
 }
 
+// Whether an earlier step of the same batch, or call of the same turn, stands for the dialog.
+const _isOfThisTurn = (ctx, record) => Boolean(ctx?.batchDialogs?.has(record) || ctx?.turnDialogs?.has(record));
+
 // For handle_dialog, right before it sends the answer. `dialog`: the open one when the
 // call began. null: go on; else the error to return.
 function _notThatDialog(tabId, dialog, ctx) {
   if (!AutoDOMBrowser.answersOpenDialog) return null;
   const asked = _dialogRecords.get(dialog);
-  const known = ctx?.batchDialogs?.has(asked) || !_namedDialogs.has(tabId) ? asked : _namedDialogs.get(tabId);
+  const known = _isOfThisTurn(ctx, asked) || !_namedDialogs.has(tabId) ? asked : _namedDialogs.get(tabId);
   if (known === asked && asked === _openDialog(tabId)) {
     if (asked) {
       asked.replies.add("answer"); // whatever becomes of the replies, the next one is another

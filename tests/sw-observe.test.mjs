@@ -834,7 +834,8 @@ test("a tab in which nothing was named stays one when its only reply is taken ba
 // ─── The chat agent in the browser ───────────────────────────────────
 
 // Each turn is what the model answers; asked[n] is what it was sent before that.
-async function chat(sw, turns, { provider = "openai", mode = null } = {}) {
+// gate(tool): runs before each call.
+async function chat(sw, turns, { provider = "openai", mode = null, gate } = {}) {
   const asked = [];
   const answer = async (options) => {
     asked.push(JSON.stringify(options.messagesOverride));
@@ -845,7 +846,7 @@ async function chat(sw, turns, { provider = "openai", mode = null } = {}) {
     return { response: "", toolCalls, assistantMessage: { role: "assistant", content: "" }, assistantContent: [{ type: "text", text: "." }] };
   };
   Object.assign(sw.run("AutoDOMProviders"), { callOpenAI: answer, callAnthropic: answer });
-  sw.run("AutoDOMActionGate.requestDecision = async () => ({ allowed: true })");
+  sw.run("AutoDOMActionGate").requestDecision = async ({ toolName }) => (gate?.(toolName), { allowed: true });
   sw.run("globalThis").__chat = { providerType: provider, text: "go", context: {}, conversationHistory: [], initialTabId: 1, panelSurface: 1, attachments: [], mode };
   const reply = await sw.run("runAgentLoop(__chat)");
   return { asked, reply };
@@ -905,6 +906,60 @@ test("chat agent: a step of a batch may answer the dialog that an earlier step o
   page.ask(sw.chrome, "And this?");
   await chat(sw, [[batch("handle_dialog")], "done"]);
   assert.equal(answered.length, 1, "opened by nobody's step");
+});
+
+// "Save draft?" was named and is gone; an action of the model asks "Delete everything?".
+async function modelActs() {
+  const env = await named();
+  env.replace(null);
+  env.page.duringAction = ({ chrome }) => env.page.ask(chrome, "Delete everything?");
+  return env;
+}
+const ACT = ["press_key", { key: "Enter" }];
+const ACCEPT = ["handle_dialog", { action: "accept" }];
+
+test("chat agent: a call may answer the dialog that an earlier call of the same turn opened", async () => {
+  for (const provider of ["openai", "anthropic"]) {
+    const { sw, answered } = await modelActs();
+    const { asked } = await chat(sw, [[ACT, ACCEPT], "done"], { provider });
+    assert.deepEqual(answered, [["Delete everything?", true]], provider);
+    assert.equal(asked[1].split("Delete everything?").length, 3, "both results name it");
+  }
+  const { sw, answered } = await modelActs();
+  const steps = [ACT, ACCEPT].map(([tool, args]) => ({ tool, args }));
+  const { reply } = await chat(sw, [JSON.stringify({ steps }), "done"], { mode: "vision-plan" });
+  assert.match(reply.response, /Executed 2 step/);
+  assert.deepEqual(answered, [["Delete everything?", true]]);
+});
+
+test("chat agent: a turn answers no dialog that another turn or something else opened", async () => {
+  // Opened between two calls of the turn, by nobody's call.
+  const byPage = await modelActs();
+  byPage.page.duringAction = null;
+  await chat(byPage.sw, [[ACT, ACCEPT], "done"], { gate: (tool) => tool === "handle_dialog" && void byPage.page.ask(byPage.sw.chrome, "Delete everything?") });
+  assert.deepEqual(byPage.answered, []);
+  assert.equal((await byPage.handle()).success, true, "the turn's results named it");
+
+  // A plan whose step finds it open already.
+  const before = await modelActs();
+  before.replace("Delete everything?");
+  const steps = [["get_page_info", {}], ACCEPT].map(([tool, args]) => ({ tool, args }));
+  await chat(before.sw, [JSON.stringify({ steps: steps.slice(1) }), new Error("offline")], { mode: "vision-plan" }).catch(() => {});
+  // The plan was made from a snapshot that says DIALOG_OPEN: that named it.
+  assert.deepEqual(before.answered, [["Delete everything?", true]]);
+});
+
+test("chat agent: a turn that is stopped or fails names nothing, also what it opened itself", async () => {
+  for (const [what, turns, stop] of [
+    ["the request with the results fails", [[ACT], new Error("offline")]],
+    ["the run ends", [[ACT, ["respond_to_user", { markdown: "done" }]]]],
+    ["the user stops it", [[ACT, ["get_page_info"], ACCEPT]], true],
+  ]) {
+    const { sw, answered, handle } = await modelActs();
+    await chat(sw, turns, { gate: (tool) => stop && tool === "get_page_info" && sw.run('_stopActiveAgentRun("stopped_by_user")') }).catch(() => {});
+    assert.equal((await handle()).error, NEXT, what);
+    assert.deepEqual(answered, [], what);
+  }
 });
 
 test("chat agent: however much of a result is cut, its dialog stays", async () => {
