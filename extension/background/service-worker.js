@@ -18757,9 +18757,19 @@ function _runIframeInteractInPage(action, selector, text, value, fields, clearFi
   return { error: `Unknown iframe action: ${action}` };
 }
 
+// A value left out would reach the page as the word "null" or "undefined".
+function _missingValue(action, value, fields, names = "value") {
+  if ((action === "type" || action === "select_option") && value == null) return { error: `${action} needs ${names}` };
+  const empty = action === "fill_form" && Array.isArray(fields) && fields.find((field) => field?.value == null);
+  return empty ? { error: `fill_form needs a value for every field; ${empty.selector || "one"} has none` } : null;
+}
+
 async function toolIframeInteract(params, ctx) {
   const tab = await getActiveTab(ctx);
-  const { frameId, action, selector, text, value, fields, clearFirst } = params;
+  const { frameId, action, selector, text, fields, clearFirst } = params;
+  const value = params.value ?? (action === "type" ? text : null);
+  const missing = _missingValue(action, value, fields, action === "type" ? "value or text" : "value");
+  if (missing) return missing;
 
   if (frameId === undefined && !params.iframeSelector && !params.documentId) {
     return { error: "Provide frameId (from list_iframes) or iframeSelector" };
@@ -18831,6 +18841,8 @@ async function toolListShadowRoots(params, ctx) {
 async function toolShadowInteract(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { action, value, clearFirst, fields } = params;
+  const missing = _missingValue(action, value, fields);
+  if (missing) return missing;
   const parts = params.hostPath && params.selector
     ? [...params.hostPath, params.selector]
     : String(params.piercingSelector || "").split(">>>").map(part => part.trim());

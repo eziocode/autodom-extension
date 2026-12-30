@@ -506,6 +506,14 @@ function imageSize({ data }) {
     args: { iframeSelector: "#same", action: "type", selector: "#field", text: "hey" },
     check: (_, page) => told(page, "same typed hey"),
   });
+  frames("iframe_interact", "type without a text is refused", {
+    args: { iframeSelector: "#same", action: "type", selector: "#field" },
+    expectsError: true,
+    check: async (r, page) => {
+      match(String(r.error), /needs value or text/);
+      equal(await page.eval(`same.contentDocument.getElementById("field").value`), "");
+    },
+  });
   frames("iframe_interact", "by frameId and documentId", {
     args: async (t) => {
       const { json } = await t.must("list_iframes");
@@ -538,6 +546,14 @@ function imageSize({ data }) {
   shadow("shadow_interact", "types inside a root", {
     args: { piercingSelector: "#host >>> #deepfield", action: "type", value: "hey" },
     check: async (_, page) => equal(await page.eval("shadowState().value"), "hey"),
+  });
+  shadow("shadow_interact", "type without a text is refused", {
+    args: { piercingSelector: "#host >>> #deepfield", action: "type" },
+    expectsError: true,
+    check: async (r, page) => {
+      match(String(r.error), /needs value/);
+      equal(await page.eval("shadowState().value"), "");
+    },
   });
   shadow("deep_query", "finds an element in a nested root", { args: { selector: "#deeper" }, check: (r) => match(r.text, /Nested button/) });
   shadow("click", "by a ref from the snapshot", {

@@ -563,9 +563,17 @@
   "tool": "iframe_interact",
   "case": "type takes its text as `text` too",
   "group": "frames",
-  "status": "fail",
-  "ms": 4229,
-  "detail": "the frame did not report \"same typed hey\"; last seen: [\"same typed null\"]"
+  "status": "pass",
+  "ms": 167,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "type without a text is refused",
+  "group": "frames",
+  "status": "pass",
+  "ms": 158,
+  "detail": ""
  },
  {
   "tool": "iframe_interact",
@@ -629,6 +637,14 @@
   "group": "shadow",
   "status": "pass",
   "ms": 164,
+  "detail": ""
+ },
+ {
+  "tool": "shadow_interact",
+  "case": "type without a text is refused",
+  "group": "shadow",
+  "status": "pass",
+  "ms": 142,
   "detail": ""
  },
  {
