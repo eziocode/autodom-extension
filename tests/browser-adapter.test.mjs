@@ -155,6 +155,86 @@ test("the prompt shortcut opens the panel once, with the cursor in the prompt", 
 
 // ─── The worker on Firefox ───────────────────────────────────
 
+// The worker with its toolbar button, shortcuts and notifications in hand.
+async function withPanel(page, sidebar = {}) {
+  const calls = [];
+  const notes = [];
+  const events = { clicked: event(), command: event(), note: event() };
+  const call = (name) => (...args) => {
+    calls.push([name, ...plain(args)]);
+    return sidebar[name] ? sidebar[name]() : Promise.resolve();
+  };
+  const sw = loadSw({
+    ...page,
+    setup(chrome) {
+      chrome.action = { setBadgeText() {}, setBadgeBackgroundColor() {}, onClicked: events.clicked };
+      chrome.commands = { onCommand: events.command };
+      chrome.notifications = { create: (id, note) => notes.push({ id, ...plain(note) }), clear() {}, onClicked: events.note };
+      chrome.windows = { ...chrome.windows, getLastFocused: (cb) => cb({ id: 1 }), update: async (id, to) => void calls.push(["focus", id, plain(to)]), onCreated: event(), onRemoved: event(), onFocusChanged: event() };
+      if (page.gecko) chrome.sidebarAction = { toggle: call("toggle"), open: call("open") };
+      else chrome.sidePanel = { open: call("open"), setPanelBehavior: async (to) => void calls.push(["behavior", plain(to)]) };
+    },
+  });
+  await tick(20);
+  return { sw, calls, notes, ...events };
+}
+
+test("on Firefox the toolbar button and both shortcuts open the sidebar before anything is awaited", async () => {
+  const { calls, clicked, command } = await withPanel({ gecko: true });
+  assert.deepEqual(calls, []);
+  clicked.fire({ id: 1, windowId: 1 });
+  assert.deepEqual(calls.splice(0), [["toggle"]], "the toolbar button");
+  command.fire("toggle-chat-panel", { id: 1, windowId: 1 });
+  assert.deepEqual(calls.splice(0), [["toggle"]], "Alt+Shift+K");
+  command.fire("toggle-inline-ai", { id: 1, windowId: 1 });
+  assert.deepEqual(calls.splice(0), [["open"]], "Alt+Shift+L");
+  // A window without a tab of its own to name still has a sidebar.
+  command.fire("toggle-chat-panel", undefined);
+  assert.deepEqual(calls.splice(0), [["toggle"]]);
+});
+
+test("on Chromium the toolbar button stays the browser's, and the shortcuts ask for the window first", async () => {
+  const { calls, clicked, command } = await withPanel({});
+  assert.deepEqual(calls.splice(0), [["behavior", { openPanelOnActionClick: true }]]);
+  assert.equal(clicked.listeners.length, 0);
+  command.fire("toggle-chat-panel", { id: 9, windowId: 9 });
+  assert.deepEqual(calls, []);
+  await tick(5);
+  assert.deepEqual(calls, [["open", { windowId: 1 }]], "the window it asked for");
+});
+
+test("a sidebar that did not open is said, never swallowed", async () => {
+  const refuse = () => Promise.reject(new Error("sidebarAction.toggle may only be called from a user input handler"));
+  const { clicked, command, notes } = await withPanel({ gecko: true }, { toggle: refuse, open: refuse });
+  for (const press of [() => clicked.fire({ windowId: 1 }), () => command.fire("toggle-chat-panel", { windowId: 1 }), () => command.fire("toggle-inline-ai", { windowId: 1 })]) {
+    press();
+    await tick(5);
+    const [note] = notes.splice(0);
+    assert.match(note?.message ?? "", /user input handler/);
+    assert.match(note.message, /View menu/);
+  }
+});
+
+test("a click on the approval notification that cannot open the panel says what does", async () => {
+  for (const gecko of [true, false]) {
+    const refuse = () => Promise.reject(new Error("needs a user gesture"));
+    const { sw, note, notes, calls } = await withPanel({ gecko }, { open: refuse });
+    sw.ctx.__msg = { type: "APPROVAL_REQUEST", clientId: "c1", confirmId: 1, tool: "navigate", domain: "a.test", expiresAt: Date.now() + 60000 };
+    await sw.run("_WS_CONN_MESSAGE_HANDLERS[__msg.type](__msg)");
+    await tick(20);
+    assert.match(notes.splice(0)[0].message, /Click the AutoDOM icon in the toolbar to answer/);
+    note.fire("autodom.approval");
+    await tick(20);
+    assert.equal(notes.length, 1);
+    assert.equal(notes[0].id, "autodom.approval");
+    assert.match(notes[0].message, /did not open.*Click the AutoDOM icon in the toolbar/);
+    assert.deepEqual(calls.filter(([name]) => name === "focus"), [["focus", 1, { focused: true }]], "the window with that icon comes forward");
+    note.fire("something else");
+    await tick(5);
+    assert.equal(notes.length, 1);
+  }
+});
+
 test("tools that need the DevTools protocol say so on Firefox, at once", async () => {
   const sw = await ready({ gecko: true });
   const calls = {

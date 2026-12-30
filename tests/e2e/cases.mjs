@@ -2743,6 +2743,48 @@ function imageSize({ data }) {
       ok(!(await events(page)).includes("click:go"));
     },
   });
+  // As the user is told: they open the sidebar themselves, read the question and press a button.
+  const TOOLBAR_ICON = "#autodom_eziocode_github_io-BAP";
+  const inQuestion = (label) => `[...document.querySelectorAll("#approvalArea button")].find((b) => b.textContent === "${label}")`;
+  const userOpens = {
+    "the toolbar icon": (t) => t.driver.clickBrowser(TOOLBAR_ICON),
+    "Alt+Shift+K": (t) => t.driver.pressKeys("Alt+Shift+K"),
+    "Alt+Shift+L": (t) => t.driver.pressKeys("Alt+Shift+L"),
+  };
+  for (const [way, open] of Object.entries(userOpens)) {
+    approval("confirm_action", `the user opens the sidebar with ${way}, and only their answer runs the click`, {
+      browsers: ["firefox"],
+      alone: true,
+      run: async (t) => {
+        const page = t.page(t.key);
+        const refused = await held(t, page);
+        equal(await t.driver.sidebar.isOpen(), false);
+        await open(t);
+        await eventually(t.driver.sidebar.isOpen, Boolean, `${way} did not open the sidebar`);
+        if (way === "Alt+Shift+L") {
+          const prompt = () => t.driver.sidebar.eval(`document.getElementById("__autodom_chat_input")?.value`);
+          await eventually(() => t.driver.sidebar.eval("document.activeElement?.id"), (id) => id === "__autodom_chat_input", "the cursor is not in the prompt");
+          // Firefox leaves the keyboard with the page: no add-on can move it into a sidebar.
+          await t.driver.sidebar.click(`document.getElementById("__autodom_chat_input")`);
+          await t.driver.pressKeys("h");
+          await eventually(prompt, (value) => value === "h", "what the user types does not reach the prompt");
+        }
+        await t.driver.sidebar.click(inQuestion("Reject"));
+        match((await t.call("confirm_action", refused)).json.message, /The user rejected click; it did not run/);
+        ok(!(await events(page)).includes("click:go"), "the click ran although the user rejected it");
+        const wanted = await held(t, page);
+        match(await t.driver.sidebar.eval(`document.getElementById("approvalArea").textContent`), /wants to run click on localhost/);
+        await t.driver.sidebar.click(inQuestion("Approve"));
+        return t.call("confirm_action", wanted);
+      },
+      check: async (_, page, t) => {
+        await sawEvent(page, "click:go");
+        if (way === "Alt+Shift+L") return;
+        await open(t);
+        await eventually(t.driver.sidebar.isOpen, (now) => now === false, `${way} did not close the sidebar`);
+      },
+    });
+  }
   approval("approval_rules", "shows the user's rule", { check: (r) => match(r.text, /localhost/) });
   // The panel's side of it, which no agent may call.
   const asPanel = (tool, params) => async (t) => {

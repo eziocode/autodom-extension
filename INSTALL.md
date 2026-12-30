@@ -408,6 +408,9 @@ not update it.
 - **`upload_file` takes at most 20 MB per call**, all files together. Firefox does not let an
   add-on open a file by its path, so the bridge reads the files and sends their contents. A larger
   upload fails with an error that names the limit. Chromium browsers have no such limit.
+- **The chat is a sidebar.** Click AutoDOM's icon in the toolbar, or press Alt+Shift+K, to open or
+  close it. Alt+Shift+L opens it too, but Firefox leaves the keyboard with the page: click the prompt
+  before you type. A click on an AutoDOM notification cannot open the sidebar; it tells you to use the icon.
 - Some tools and options do not exist in Firefox. They return
   `<tool or option> is not possible in Firefox: <reason>`.
 

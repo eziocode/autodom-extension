@@ -784,7 +784,8 @@ In-browser chat panel providers (not used by IDE agents):
 Keys entered in the popup are held in `chrome.storage.session` (memory only).
 
 Keyboard shortcuts: Cmd/Ctrl+Shift+K toggles the side panel with the chat,
-Cmd/Ctrl+Shift+L opens it with the cursor in the prompt. The chat is never part of a web page.
+Cmd/Ctrl+Shift+L opens it with the cursor in the prompt. In Firefox they are Alt+Shift+K and
+Alt+Shift+L, and you click the prompt before you type. The chat is never part of a web page.
 
 ## Security model
 

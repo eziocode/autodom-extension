@@ -43,6 +43,8 @@
       open: openSidebar,
       openPrompt: (windowId) => openPrompt(windowId, openSidebar),
       isOpen,
+      needsGesture: true,
+      otherWay: "Open it from Firefox's View menu: Sidebar, then AutoDOM.",
     },
     linkChanged: (on) => AutoDOMFirefoxDialogs.linkChanged(on),
     takeoverChanged: (tabId, on) => AutoDOMFirefoxDialogs.takeoverChanged(tabId, on),

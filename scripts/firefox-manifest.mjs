@@ -61,6 +61,8 @@ export function toFirefoxManifest(chromeManifest) {
     default_icon: m.icons,
     open_at_install: false,
   };
+  // Without it Firefox puts the button inside its Extensions menu, not in the toolbar.
+  m.action.default_area = "navbar";
   // Ctrl+Shift+K belongs to Firefox's Web Console, and it cannot be overridden.
   m.commands["toggle-chat-panel"].suggested_key = { default: "Alt+Shift+K" };
   m.commands["toggle-inline-ai"].suggested_key = { default: "Alt+Shift+L" };

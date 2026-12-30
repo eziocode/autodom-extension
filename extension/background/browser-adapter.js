@@ -23,6 +23,9 @@
  *     panel.open(windowId) -> Promise              needs the user's click or key press
  *     panel.openPrompt(windowId) -> Promise        the same, with the cursor in the prompt
  *     panel.isOpen() -> boolean                    is one open in any window?
+ *     panel.needsGesture: boolean     it opens only in the user's click or key press itself,
+ *                                     before anything is awaited, and the toolbar icon is ours
+ *     panel.otherWay: string | null   how the user opens it when that failed
  *     linkChanged(on)                 the link to the bridge began or ended
  *     takeoverChanged(tabId, on)      the user took a tab over, or gave it back
  *     isDialogOpen(tabId) -> Promise<boolean>   whether the dialog last reported for the
@@ -124,7 +127,7 @@
     },
     can: { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true, watchQuietly: false },
     keepAwake() {}, // the socket and the offscreen page do it
-    panel: { toggle: togglePanel, open: openPanel, openPrompt, isOpen: () => sidePanelPorts.size > 0 },
+    panel: { toggle: togglePanel, open: openPanel, openPrompt, isOpen: () => sidePanelPorts.size > 0, needsGesture: false, otherWay: null },
     linkChanged() {},
     takeoverChanged() {},
     isDialogOpen: async () => true,

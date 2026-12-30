@@ -5751,6 +5751,13 @@ function stopKeepAlive() {
 
 // ─── Actions waiting for the user's approval (approvals.js) ──
 const APPROVAL_NOTE_ID = "autodom.approval";
+const _noteApproval = (message) =>
+  chrome.notifications?.create?.(APPROVAL_NOTE_ID, {
+    type: "basic",
+    iconUrl: chrome.runtime.getURL("icons/icon128.png"),
+    title: "AutoDOM needs your approval",
+    message,
+  });
 const _approvals = globalThis.AutoDOMApprovals?.make({
   storage: chrome.storage?.session,
   extensionId: chrome.runtime.id,
@@ -5763,12 +5770,7 @@ const _approvals = globalThis.AutoDOMApprovals?.make({
   changed(list, added) {
     void _drawBadge(list.length);
     if (added) {
-      chrome.notifications?.create?.(APPROVAL_NOTE_ID, {
-        type: "basic",
-        iconUrl: chrome.runtime.getURL("icons/icon128.png"),
-        title: "AutoDOM needs your approval",
-        message: `${added.client || "An AI tool"} wants to run ${added.via || added.tool}${added.domain ? ` on ${added.domain}` : ""}. Click the AutoDOM icon in the toolbar to answer.`,
-      });
+      _noteApproval(`${added.client || "An AI tool"} wants to run ${added.via || added.tool}${added.domain ? ` on ${added.domain}` : ""}. Click the AutoDOM icon in the toolbar to answer.`);
     } else if (!list.length) {
       chrome.notifications?.clear?.(APPROVAL_NOTE_ID);
     }
@@ -5776,8 +5778,13 @@ const _approvals = globalThis.AutoDOMApprovals?.make({
 });
 chrome.notifications?.onClicked?.addListener((id) => {
   if (id !== APPROVAL_NOTE_ID) return;
-  // Needs a user gesture; where a notification click is not one, the icon works.
-  chrome.windows.getLastFocused((win) => void AutoDOMBrowser.panel.open(win?.id).catch(() => {}));
+  // Needs a user gesture. Where a notification click is not one (Firefox), the user is told
+  // what is, with the window that has the icon in front.
+  chrome.windows.getLastFocused((win) => void AutoDOMBrowser.panel.open(win?.id).catch((err) => {
+    _debugWarn("[AutoDOM] The notification could not open the panel:", err?.message || err);
+    if (win?.id != null) chrome.windows.update(win.id, { focused: true }).catch(() => {});
+    _noteApproval("AutoDOM's side panel did not open from here. Click the AutoDOM icon in the toolbar to answer.");
+  }));
 });
 
 // The toolbar badge: how many actions wait for the user, else a dot for an update.
@@ -14347,19 +14354,38 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 // ─── Keyboard Command Handlers ───────────────────────────────
 // Handle manifest-registered keyboard shortcuts (Ctrl+Shift+K, Ctrl+Shift+L)
 // These fire even when no popup/page is focused, unlike content-script listeners.
-chrome.commands.onCommand.addListener(async (command) => {
+chrome.commands.onCommand.addListener(async (command, pressedOn) => {
   try {
-    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-    const tab = tabs[0];
+    // Firefox opens it only in the key press itself, so nothing may be awaited before.
+    const tab = AutoDOMBrowser.panel.needsGesture
+      ? pressedOn ?? {}
+      : (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
     if (!tab) return;
 
     // The side panel is the only place the chat lives.
     if (command === "toggle-chat-panel") await AutoDOMBrowser.panel.toggle(tab.windowId);
     if (command === "toggle-inline-ai") await AutoDOMBrowser.panel.openPrompt(tab.windowId);
   } catch (err) {
-    _debugError("[AutoDOM] Command handler error:", err);
+    _panelNotOpened(err);
   }
 });
+
+function _panelNotOpened(err) {
+  _debugError("[AutoDOM] The panel did not open:", err);
+  const { otherWay } = AutoDOMBrowser.panel;
+  if (!otherWay) return;
+  chrome.notifications?.create?.("autodom.panel", {
+    type: "basic",
+    iconUrl: chrome.runtime.getURL("icons/icon128.png"),
+    title: "AutoDOM's sidebar did not open",
+    message: `${err?.message || err}. ${otherWay}`,
+  });
+}
+
+// The toolbar icon. Chromium opens the panel by itself (setPanelBehavior, below).
+if (AutoDOMBrowser.panel.needsGesture) {
+  chrome.action.onClicked.addListener((tab) => void AutoDOMBrowser.panel.toggle(tab?.windowId).catch(_panelNotOpened));
+}
 
 // Side panel: route the toolbar action click straight to the side
 // panel (no popup). This must be configured at top level so it's
