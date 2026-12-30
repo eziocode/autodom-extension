@@ -11,7 +11,7 @@ import { event, plain, ready } from "./helpers/sw-harness.mjs";
 
 const EXT = join(dirname(fileURLToPath(import.meta.url)), "..", "extension");
 const source = (file) => readFileSync(join(EXT, file), "utf8");
-const FILES = ["background/browser-adapter.js", "firefox/adapter.js", "firefox/cdp-shim.js", "firefox/dialogs.js"];
+const FILES = ["background/browser-adapter.js", "firefox/adapter.js", "firefox/cdp-shim.js", "firefox/dialogs.js", "firefox/emulation-domain.js"];
 const SITE = "https://shop.test";
 const settle = () => new Promise((r) => setTimeout(r, 5));
 

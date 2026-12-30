@@ -51,7 +51,7 @@ Chromium's `importScripts` list has only the adapter.
   dialog has left for the agent, or did not get there. `dialogToAnswer(tabId)`: the `dialogId` that
   keeps an answer from going to another one. Firefox only; Chromium answers the dialog that is open.
 - `leavePage(what, tabId, leave)`: runs `leave()`. In Firefox it gives the "not possible" error when
-  the page asks the user before it is left.
+  the page asks the user before it is left, and an error when the tab is emulated offline.
 - `needsLinkProof`, `setupHint`: Firefox links with a proof from the helper
   ([ws-auth](../permissions/ws-auth.md)); without the helper the status is exactly
   ``Run `autodom setup`, then restart Firefox.``

@@ -2034,6 +2034,17 @@ function imageSize({ data }) {
       equal(t.requests("/api/item").length, 0);
     },
   });
+  emulation("navigate", "offline: does not say that the page has loaded", {
+    browsers: ["firefox"], // Chrome shows a page of its own at the new address
+    expectsError: true,
+    setup: (t) => t.must("emulate", { network: "offline" }),
+    ...reset,
+    args: (t) => ({ url: t.url("/second?gone") }),
+    check: (r, _, t) => {
+      match(String(r.error), /^navigate: the tab is offline/);
+      equal(t.requests("/second").length, 0);
+    },
+  });
   emulation("emulate", "network: latency", {
     ...reset,
     args: { network: { latencyMs: 500 } },

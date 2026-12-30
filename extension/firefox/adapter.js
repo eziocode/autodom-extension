@@ -44,7 +44,7 @@
     dialogReported: (tabId, dialogId) => AutoDOMFirefoxDialogs.dialogReported(tabId, dialogId),
     dialogNotReported: (tabId, dialogId) => AutoDOMFirefoxDialogs.dialogNotReported(tabId, dialogId),
     dialogToAnswer: (tabId) => AutoDOMFirefoxDialogs.dialogToAnswer(tabId),
-    leavePage: (what, tabId, leave) => AutoDOMFirefoxDialogs.leavePage(what, tabId, leave),
+    leavePage: (what, tabId, leave) => AutoDOMFirefoxEmulation.leavePage(what, tabId, () => AutoDOMFirefoxDialogs.leavePage(what, tabId, leave)),
     isViewportWindow: (windowId) => AutoDOMFirefoxEmulation.isViewportWindow(windowId),
     needsLinkProof: true,
     setupHint: "Run `autodom setup`, then restart Firefox.",

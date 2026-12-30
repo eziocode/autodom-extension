@@ -375,6 +375,17 @@ test("offline: requests are cancelled and the page is told, until reset", async 
   assert.deepEqual([fx.page().run("navigator.onLine"), plain(fx.page().run("heard"))], [true, ["offline", "online"]]);
 });
 
+test("offline: a page that did not load is an error, not the page before", async () => {
+  const fx = await firefox();
+  await fx.call("emulate", { network: "offline" });
+  const { leavePage } = fx.sw.ctx.AutoDOMBrowser;
+  const go = (type) => leavePage("navigate", 1, async () => (await fx.request(1, { type }), { success: true, url: SITE }));
+  assert.deepEqual(plain(await go("main_frame")), { error: "navigate: the tab is offline (emulate network), so the page did not load. The one before is still shown." });
+  assert.equal((await go("image")).success, true);
+  await fx.call("emulate", { reset: true });
+  assert.equal((await go("main_frame")).success, true);
+});
+
 test("latency: an answer takes at least that long", async () => {
   const fx = await firefox();
   await fx.call("emulate", { network: { latencyMs: 150 } });

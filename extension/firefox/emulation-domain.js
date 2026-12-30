@@ -11,7 +11,7 @@
  * All of it lasts until it is reset, the tab closes or an adopted tab is given back;
  * a detach does not end it.
  *
- *   AutoDOMFirefoxEmulation = { isViewportWindow }   (see background/browser-adapter.js)
+ *   AutoDOMFirefoxEmulation = { isViewportWindow, leavePage }   (see background/browser-adapter.js)
  */
 (function () {
   "use strict";
@@ -29,6 +29,7 @@
   // Kept, empty, after a reset: "back" can bring up a document that still has the old values.
   const tabs = new Map();
   const listening = new Map(); // tabId -> function that removes its listeners
+  const pagesLost = new Map(); // tabId -> how many of its pages did not load because it is offline
   const begun = new Map(); // "tabId/frameId" -> function to call when the document has its values
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -123,8 +124,10 @@
     let free = 0; // when the line has passed on all it was given
     const now = () => tabs.get(tabId) ?? {};
 
-    function onBeforeRequest({ url }) {
-      if (now().network?.offline && !url.includes(DIALOG_CALL)) return { cancel: true };
+    function onBeforeRequest({ url, type }) {
+      if (!now().network?.offline || url.includes(DIALOG_CALL)) return;
+      if (type === "main_frame") pagesLost.set(tabId, (pagesLost.get(tabId) ?? 0) + 1);
+      return { cancel: true };
     }
     function onBeforeSendHeaders({ requestId, requestHeaders }) {
       const { userAgent, network } = now();
@@ -178,6 +181,15 @@
       webRequest.onHeadersReceived.removeListener(onHeadersReceived);
       webRequest.onErrorOccurred.removeListener(onErrorOccurred);
     });
+  }
+
+  // Chrome shows an error page when the tab is offline. Firefox stays on the page before,
+  // which must not be taken for the new one.
+  async function leavePage(what, tabId, leave) {
+    const before = pagesLost.get(tabId);
+    const reply = await leave();
+    if (pagesLost.get(tabId) === before) return reply;
+    return { error: `${what}: the tab is offline (emulate network), so the page did not load. The one before is still shown.` };
   }
 
   // Sets one value of the tab, for its requests and for the page it shows now.
@@ -385,6 +397,7 @@
   // ─── The end ────────────────────────────────────────────────
 
   function forget(tabId) {
+    pagesLost.delete(tabId);
     if (!tabs.delete(tabId)) return;
     listen(tabId);
     save();
@@ -444,5 +457,5 @@
     },
   });
 
-  globalThis.AutoDOMFirefoxEmulation = { isViewportWindow };
+  globalThis.AutoDOMFirefoxEmulation = { isViewportWindow, leavePage };
 })();
