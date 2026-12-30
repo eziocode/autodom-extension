@@ -504,6 +504,17 @@ test("a HAR test case: tool calls are linked to their requests and asserted on",
   assert.equal((await sw.run(`toolHarEntries({}, __ctx)`)).error.startsWith("No HAR recording"), true);
 });
 
+test("a step of a HAR names where text was typed, never the text", async () => {
+  const sw = await ready();
+  sw.run(`globalThis.__ctx = _makeCallContext({ tabId: 1, callId: "c1" })`);
+  await sw.run(`toolHarStart({ actions: false }, __ctx)`);
+  for (const [tool, params] of [["type_by_index", { index: 3, text: "hunter2" }], ["type_text", { text: "hunter2" }], ["click", { text: "Save" }]]) {
+    await sw.run(`_withHarStep(${JSON.stringify(tool)}, ${JSON.stringify(params)}, __ctx, Promise.resolve())`);
+  }
+  const { har } = await sw.run(`toolHarStop({}, __ctx)`);
+  assert.deepEqual(JSON.parse(JSON.stringify(har.log._autodom.steps.map((s) => s.target ?? null))), ["#3", null, "Save"]);
+});
+
 // ─── Vision: screenshot geometry, diff, coordinate clicks ───────────
 test("grid diff merges changed cells into regions, largest first", async () => {
   const sw = await ready();

@@ -8244,7 +8244,7 @@ async function _withHarStep(tool, params, ctx, pending) {
   const har = globalThis.AutoDOMHar;
   const tabId = ctx?.tabId;
   if (!har || tabId == null || !har.isActive(tabId)) return pending;
-  const target = params?.ref || params?.selector || params?.url || params?.text || (params?.index != null ? `#${params.index}` : undefined);
+  const target = params?.ref || params?.selector || params?.url || (/click|hover/.test(tool) && params?.text) || (params?.index != null ? `#${params.index}` : undefined);
   const step = har.noteAction(tabId, { callId: ctx.callId, tool, target });
   try {
     return await pending;
