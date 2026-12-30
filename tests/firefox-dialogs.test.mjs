@@ -1240,7 +1240,7 @@ async function chat(sw, turns) {
     if (turn instanceof Error) throw turn;
     return { response: "done", toolCalls: turn.map(([name, args = {}], i) => ({ id: `t${asked.length}-${i}`, name, arguments: JSON.stringify(args) })) };
   };
-  sw.run("AutoDOMActionGate.requestDecision = async () => ({ allowed: true })");
+  sw.run("AutoDOMActionGate.requestDecision = async ({ toolName }) => (await globalThis.__gate?.(toolName), { allowed: true })");
   sw.ctx.__chat = { providerType: "openai", text: "go", context: {}, conversationHistory: [], initialTabId: 1, panelSurface: 1, attachments: [] };
   await sw.run("runAgentLoop(__chat)").catch(() => {});
   return asked;
@@ -1296,6 +1296,30 @@ test("the chat agent: a call may answer the dialog that an earlier call of the s
   assert.equal(other.done, false);
   await sw.tool("handle_dialog", { action: "accept" });
   await sw.tool("handle_dialog", { action: "accept" });
+});
+
+test("the chat agent: a turn does not answer what came in place of its dialog, in a tab where nothing was named", async () => {
+  for (const wrap of [(calls) => calls, (calls) => [["batch_actions", { actions: calls.map(([tool, args]) => ({ tool, args })) }]]]) {
+    const { sw, page, open } = await firefox();
+    await sw.tool("click", { selector: "#go" });
+    let first, other;
+    page.duringClick = async () => {
+      first = await open(1, { message: "Save draft?" });
+      await new Promise(() => {});
+    };
+    const turns = [wrap([["click", { selector: "#x" }], ["handle_dialog", { action: "accept" }]]), []];
+    sw.ctx.__gate = async (tool) => {
+      if (tool !== "handle_dialog") return;
+      while (!first) await settle();
+      first.close();
+      await settle();
+      other = await open(1, { message: "Delete everything?" });
+    };
+    const asked = await chat(sw, turns);
+    assert.equal(other.done, false);
+    assert.match(asked.at(-1), /not been reported yet: confirm .*Delete everything\?/);
+    assert.equal((await sw.tool("handle_dialog", { action: "dismiss" })).result.success, true);
+  }
 });
 
 test("a step of the chat agent's batch may answer what an earlier step opened, also after an earlier dialog", async () => {
