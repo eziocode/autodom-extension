@@ -401,6 +401,7 @@
 
   registerDomain("Page", {
     async enable(tabId) {
+      const forHar = globalThis.AutoDOMFirefoxNet?.takeHarStart(tabId);
       await ready();
       watched.add(tabId);
       await dropGone(tabId);
@@ -408,7 +409,7 @@
       // Nobody would report the page's dialogs. The caller then watches the page itself.
       if (hooked === false) {
         watched.delete(tabId);
-        if (globalThis.AutoDOMFirefoxNet?.isStartingHar(tabId)) return;
+        if (forHar) return;
         throw new Error("the page's own functions are in place of alert, confirm and prompt");
       }
       show(tabId);

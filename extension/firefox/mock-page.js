@@ -16,10 +16,12 @@
   delete window[LINK];
 
   // Kept now: the page may replace them later.
-  const { Blob, DOMException, DOMParser, Promise, ProgressEvent, Request, Response, String, TextDecoder, Uint8Array, URL, URLSearchParams } = window;
+  const { Blob, Document, DOMException, DOMParser, FormData, Promise, ProgressEvent, Request, Response, String, TextDecoder, Uint8Array, URL, URLSearchParams } = window;
   const { parse, stringify } = JSON;
   const { apply, construct } = Reflect;
-  const { getOwnPropertyDescriptor, defineProperty } = Object;
+  const { getOwnPropertyDescriptor } = Object;
+  const { defineProperty } = Reflect; // false, not an error, where the page has locked something
+  const { blob, clone } = Request.prototype;
   const { dispatchEvent } = EventTarget.prototype;
   const xhr = XMLHttpRequest.prototype;
 
@@ -54,15 +56,28 @@
     }
   }
   // done(answer): { status, statusText, headers: [[name, value]], body: base64 }, or null.
-  function ask(kind, url, method, headers, body, done) {
+  function ask(kind, url, method, headers, { text = null, exists }, done) {
     try {
-      hook.ask(kind, url, method, stringify(headers), body, done);
+      hook.ask(kind, url, method, stringify(headers), text, exists, done);
     } catch {
       done(null);
     }
   }
-  // What the page sends, for the recording. Only texts; other bodies are not read.
-  const textOf = (body) => (typeof body === "string" || body instanceof URLSearchParams ? String(body) : null);
+  // What the page sends, for the recording. Only texts are read; of others it is said that
+  // there is one.
+  function sentBody(body) {
+    if (body === null || body === undefined) return { exists: false };
+    return typeof body === "string" || body instanceof URLSearchParams ? { exists: true, text: String(body) } : { exists: true };
+  }
+  // The content type that XMLHttpRequest adds. The recording masks passwords by it.
+  function impliedType(body) {
+    if (typeof body === "string") return "text/plain;charset=UTF-8";
+    if (body instanceof URLSearchParams) return "application/x-www-form-urlencoded;charset=UTF-8";
+    if (body instanceof FormData) return "multipart/form-data";
+    if (body instanceof Blob) return body.type;
+    return body instanceof Document ? `${body.contentType};charset=UTF-8` : "";
+  }
+  const takesNoBody = (method) => method === "GET" || method === "HEAD";
   const bytesOf = (answer) => Uint8Array.fromBase64(answer.body);
 
   // ─── fetch ──────────────────────────────────────────────────
@@ -85,10 +100,12 @@
     if (url === null || !couldMatch(url)) return apply(target, self, args);
     // As fetch does it: a wrong argument is a rejected promise, and a body is taken now.
     let request;
-    let body = null;
+    let sent;
+    let look = null; // for the body inside a Request
     try {
-      body = textOf(args[1]?.body);
+      sent = sentBody(args[1]?.body);
       request = construct(Request, args);
+      if (!sent.exists && args[0] instanceof Request && !takesNoBody(request.method)) look = apply(blob, apply(clone, request, []), []);
     } catch (error) {
       return Promise.reject(error);
     }
@@ -97,15 +114,20 @@
       const abort = () => reject(signal.reason);
       if (signal.aborted) return abort();
       signal.addEventListener("abort", abort, { once: true });
-      ask("Fetch", request.url, request.method, [...request.headers], body, (answer) => {
-        signal.removeEventListener("abort", abort);
+      const start = () => {
         if (signal.aborted) return;
-        try {
-          resolve(answer ? toResponse(request.url, answer) : apply(target, self, [request]));
-        } catch (error) {
-          reject(error);
-        }
-      });
+        ask("Fetch", request.url, request.method, [...request.headers], sent, (answer) => {
+          signal.removeEventListener("abort", abort);
+          if (signal.aborted) return;
+          try {
+            resolve(answer ? toResponse(request.url, answer) : apply(target, self, [request]));
+          } catch (error) {
+            reject(error);
+          }
+        });
+      };
+      if (!look) return start();
+      look.then(({ size }) => (sent = { exists: size > 0 }), () => (sent = { exists: true })).then(start);
     });
   });
 
@@ -159,7 +181,10 @@
     if (call?.waiting || call?.answer) throw invalid();
     if (!call?.async || !couldMatch(call.url)) return apply(target, self, args);
     call.waiting = true;
-    ask("XHR", call.url, call.method, call.headers, textOf(args[0]), (answer) => {
+    const [body] = takesNoBody(call.method) ? [] : args;
+    const type = call.headers.some(([name]) => name.toLowerCase() === "content-type") ? "" : impliedType(body);
+    const headers = type ? [...call.headers, ["Content-Type", type]] : call.headers;
+    ask("XHR", call.url, call.method, headers, sentBody(body), (answer) => {
       if (calls.get(self) !== call) return;
       call.waiting = false;
       if (answer) deliver(self, call, answer);

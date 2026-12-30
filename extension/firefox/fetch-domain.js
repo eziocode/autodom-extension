@@ -8,7 +8,7 @@
  * so it does not reach the server, and the rule says so.
  *
  *   AutoDOMFirefoxFetch = {
- *     setRules(tabId, rules) -> { error } | null      see networkRules in browser-adapter.js
+ *     setRules(tabId, rules) -> { error } | { note } | null      see networkRules in browser-adapter.js
  *     whyNotType(resourceType) -> string | null       why requests cannot be told apart by it
  *   }
  */
@@ -18,9 +18,12 @@
   const { registerDomain, emit, onDetach } = AutoDOMFirefoxCdp;
 
   const ONLY_CALLS = "add-ons can answer only the fetch and asynchronous XMLHttpRequest calls of a page, and this request was cancelled";
+  const NOT_MOCKED = "not mocked: Firefox add-ons can answer only the fetch and asynchronous XMLHttpRequest calls of a page";
+  const MOCK_NOTE =
+    "In Firefox a mock answers only the page's own fetch and asynchronous XMLHttpRequest calls. Any other request it matches is cancelled, and the rule then shows notDelivered.";
+  const REDIRECTS = [301, 302, 303, 307, 308];
   const STATUS_TEXT = {
-    200: "OK", 201: "Created", 202: "Accepted", 204: "No Content", 206: "Partial Content", 301: "Moved Permanently", 302: "Found", 303: "See Other",
-    304: "Not Modified", 307: "Temporary Redirect", 308: "Permanent Redirect", 400: "Bad Request", 401: "Unauthorized", 402: "Payment Required",
+    200: "OK", 201: "Created", 202: "Accepted", 204: "No Content", 206: "Partial Content", 304: "Not Modified", 400: "Bad Request", 401: "Unauthorized", 402: "Payment Required",
     403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 406: "Not Acceptable", 408: "Request Timeout", 409: "Conflict", 410: "Gone",
     412: "Precondition Failed", 413: "Payload Too Large", 415: "Unsupported Media Type", 418: "I'm a teapot", 422: "Unprocessable Content",
     423: "Locked", 425: "Too Early", 429: "Too Many Requests", 431: "Request Header Fields Too Large", 451: "Unavailable For Legal Reasons",
@@ -48,6 +51,7 @@
     if (what !== "mock") return null;
     if (resourceType) return [`mock of ${resourceType}`, "add-ons can answer only the fetch and XMLHttpRequest calls of a page"];
     if (!Number.isInteger(status) || status < 200 || status > 599) return [`mock with status ${status}`, "a page can make answers only with 200 to 599"];
+    if (REDIRECTS.includes(status)) return [`mock with status ${status}`, "the answer is made in the page, where nothing follows a redirect; mock the address it leads to"];
     if (Object.keys(headers).some((name) => /^set-cookie2?$/i.test(name))) return ["mock with Set-Cookie", "the answer is made in the page, which cannot set cookies this way"];
     return null;
   }
@@ -60,7 +64,7 @@
     const patterns = rules.filter((rule) => rule.do === "mock").map((rule) => ruleGlob(rule.urlPattern));
     if (patterns.length) mocks.set(tabId, patterns);
     else mocks.delete(tabId);
-    return null;
+    return patterns.length ? { note: MOCK_NOTE } : null;
   }
 
   // ─── Pausing ────────────────────────────────────────────────
@@ -90,12 +94,12 @@
   // A call that mock-page.js holds. Any rule but a mock is for the request it then makes.
   chrome.runtime.onMessage.addListener((message, sender) => {
     if (message?.type !== "AUTODOM_MOCK_ASK") return;
+    if (!tabs.has(sender.tab?.id)) return Promise.resolve(false); // from before a restart
     return askRules(sender, message.request);
   });
 
-  async function askRules({ tab, origin, frameId }, { kind, url, method, headers, body }) {
-    if (!tabs.has(tab?.id)) return null;
-    const request = { kind, url, method, body, frameId, headers: headers.map(([name, value]) => ({ name, value })) };
+  async function askRules({ tab, origin, frameId }, { kind, url, method, headers, body, hasBody }) {
+    const request = { kind, url, method, body, hasBody, frameId, headers: headers.map(([name, value]) => ({ name, value })) };
     if (new URL(url).origin !== origin) request.headers.push({ name: "Origin", value: origin });
     const params = { frameId: String(frameId), resourceType: kind, onlyMock: true, request: { url, method, headers: Object.fromEntries(request.headers.map((h) => [h.name, h.value])) } };
     return pause(tab.id, `mock-${last + 1}`, params, request);
@@ -110,13 +114,17 @@
   }
 
   async function enable(tabId, { patterns }) {
+    // First, because it can fail; what was there before then stays.
+    const wanted = mocks.get(tabId);
+    if (wanted) {
+      await AutoDOMFirefoxHooks.install(tabId, "mock", wanted).catch((err) => {
+        throw new Error(`A mock needs a script in the page, and this page takes no scripts (${err.message}). Nothing was applied.`);
+      });
+    } else await AutoDOMFirefoxHooks.remove(tabId, "mock");
     const tab = tabs.get(tabId) ?? {};
     tab.patterns = patterns.map(({ urlPattern }) => new RegExp(globOf(urlPattern)));
     tab.stop ??= AutoDOMRequests.listen(tabId, { onBeforeSendHeaders: [(d) => onRequest(tabId, d), ["blocking", "requestHeaders"]] });
     tabs.set(tabId, tab);
-    const wanted = mocks.get(tabId);
-    if (wanted) await AutoDOMFirefoxHooks.install(tabId, "mock", wanted);
-    else await AutoDOMFirefoxHooks.remove(tabId, "mock");
   }
 
   async function disable(tabId) {
@@ -138,7 +146,7 @@
 
     async failRequest(tabId, { requestId }) {
       const { networkId, settle } = take(tabId, requestId);
-      AutoDOMFirefoxNet.blocked(networkId);
+      AutoDOMFirefoxNet.blocked(networkId, "inspector"); // Chromium's word for it
       settle({ cancel: true });
     },
 
@@ -146,7 +154,7 @@
     async fulfillRequest(tabId, { requestId, responseCode, responseHeaders, body }) {
       const { networkId, type, request, settle } = take(tabId, requestId);
       if (!request) {
-        AutoDOMFirefoxNet.blocked(networkId);
+        AutoDOMFirefoxNet.blocked(networkId, NOT_MOCKED);
         settle({ cancel: true });
         return { notDelivered: notPossible(`mock of ${type}`, ONLY_CALLS).error };
       }

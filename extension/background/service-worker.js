@@ -11162,7 +11162,7 @@ async function toolGetNetworkRequests(params, ctx) {
     total,
     truncated,
     artifactCandidates: out.filter((r) => r.artifactCandidate).map((r) => r.url),
-    ...(capture.started && { note: _CAPTURE_STARTED_NOTE }),
+    ...(capture.started && { note: `${_CAPTURE_STARTED_NOTE} ${AutoDOMBrowser.captureSource.note}`.trim() }),
     ...(params?.stop === true && { captureStopped: true }),
   };
 }
@@ -11263,7 +11263,8 @@ async function toolHarStart(params, ctx) {
     ...(note && { note }),
     hint:
       "Recording network traffic" + (actions ? " and the user's clicks, typing and navigations" : "") +
-      " in this tab. Ask the user to perform the flow in that tab (it is in the AutoDOM tab group), then call har_stop. Use har_status to watch progress.",
+      " in this tab. Ask the user to perform the flow in that tab (it is in the AutoDOM tab group), then call har_stop. Use har_status to watch progress." +
+      (AutoDOMBrowser.captureSource.note && ` ${AutoDOMBrowser.captureSource.note}`),
   };
 }
 
@@ -11303,6 +11304,7 @@ async function toolHarStop(params, ctx) {
     creator: { name: "AutoDOM", version: manifest.version || "" },
     ...(browserMatch && { browser: { name: browserMatch[1] === "Edg" ? "Edge" : browserMatch[1], version: browserMatch[2] } }),
   });
+  result.har.log.comment = result.har.log.comment.replace("over the DevTools protocol", AutoDOMBrowser.captureSource.recorded);
   if (meta.captureStarted) await globalThis.AutoDOMDebugCapture?.stop(tab.id).catch(() => {});
   let host = "page";
   try { host = new URL(tab.url).hostname || host; } catch (_) {}
@@ -16858,8 +16860,8 @@ async function toolNetworkRules(params, ctx) {
     return { error: `Unknown action "${action}" (add, remove, list, clear)` };
   }
 
-  const cannot = AutoDOMBrowser.networkRules(tabId, next);
-  if (cannot) return cannot;
+  const told = AutoDOMBrowser.networkRules(tabId, next);
+  if (told?.error) return told;
   const send = (method, p) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, p || {});
   if (!next.length) {
     _networkRules.delete(tabId);
@@ -16868,12 +16870,22 @@ async function toolNetworkRules(params, ctx) {
     detachDebuggerSafe(tabId).catch(() => {});
     return { ok: true, tabId, rules: [] };
   }
-  await ensureDebugger(tabId);
-  _ensureNetworkRuleListener();
-  _networkRules.set(tabId, { rules: next, seq: state.seq });
-  await send("Fetch.enable", { patterns: _fetchPatterns(next) });
+  const before = _networkRules.get(tabId);
+  try {
+    await ensureDebugger(tabId);
+    _ensureNetworkRuleListener();
+    _networkRules.set(tabId, { rules: next, seq: state.seq });
+    await send("Fetch.enable", { patterns: _fetchPatterns(next) });
+  } catch (err) {
+    // An error means that nothing was applied.
+    if (before) _networkRules.set(tabId, before);
+    else _networkRules.delete(tabId);
+    AutoDOMBrowser.networkRules(tabId, state.rules);
+    detachDebuggerSafe(tabId).catch(() => {});
+    throw err;
+  }
   _holdDebugger(tabId, "network_rules");
-  return { ok: true, tabId, rules: next.map(_publicRule), note: "Rules apply to requests from now on, until removed, cleared, finish_session, or the tab closes." };
+  return { ok: true, tabId, rules: next.map(_publicRule), note: "Rules apply to requests from now on, until removed, cleared, finish_session, or the tab closes." + (told?.note ? ` ${told.note}` : "") };
 }
 
 // finish_session: drop the rules of the tabs this client worked on.

@@ -23,9 +23,10 @@ class TaskChannel {
   port1 = {};
   port2 = { postMessage: (data) => setImmediate(() => this.port1.onmessage({ data })) };
 }
-const lazyTimeout = (fn, ms, ...args) => {
-  const timer = setTimeout(fn, ms, ...args);
-  if (ms >= 3000) timer.unref();
+// With `speed` the add-on's waits of a second or more pass that many times faster.
+const lazyTimeout = (speed) => (fn, ms, ...args) => {
+  const timer = setTimeout(fn, ms >= 1000 ? ms / speed : ms, ...args);
+  if (ms >= 3000 && speed === 1) timer.unref();
   return timer;
 };
 
@@ -55,7 +56,7 @@ function fakeWebRequest() {
     let reply = {};
     for (const { fn, filter, extra } of [...listeners.get(name)]) {
       if (filter?.tabId != null && filter.tabId !== d.tabId) continue;
-      if (filter?.urls?.[0]?.includes("__autodom") && !d.url.includes("__autodom")) continue;
+      if (filter?.urls?.[0]?.includes("__autodom") && !new URL(d.url).pathname.startsWith("/__autodom_dialog__")) continue;
       const answer = fn(structuredClone(d));
       if (extra.includes("blocking")) reply = { ...reply, ...((await answer) ?? {}) };
     }
@@ -72,6 +73,8 @@ function fakeWebRequest() {
     const seen = { requestId, got: [], reachedServer: false, headers: null };
     const failed = (name) => fire("onErrorOccurred", { ...base, error: name, timeStamp: at + took });
     if ((await fire("onBeforeRequest", { ...base, requestBody, timeStamp: at })).cancel) return failed("NS_ERROR_ABORT"), { ...seen, cancelled: true };
+    // The page's service worker is asked.
+    if (!status) return await fire("onBeforeRedirect", { ...base, statusCode: 0, statusLine: "", redirectUrl, timeStamp: at }), seen;
     const before = await fire("onBeforeSendHeaders", { ...base, requestHeaders: list(headers), timeStamp: at + 1 });
     if (before.cancel) return await failed("NS_ERROR_ABORT"), { ...seen, cancelled: true };
     const requestHeaders = before.requestHeaders ?? list(headers);
@@ -107,13 +110,14 @@ function fakeWebRequest() {
     seen.filters = through;
     return seen;
   }
+  const made = () => last;
   const count = () => [...listeners].flatMap(([name, all]) => all.filter((l) => l.filter?.tabId === 1).map(() => name)).sort();
-  return { api, request, fire, count, filters };
+  return { api, request, fire, count, filters, forget: () => listeners.forEach((all) => all.splice(0)), get made() { return made(); } };
 }
 
 // A page with a console, fetch and XMLHttpRequest, and the add-on's own world beside it.
 // server(request) -> Response is what the page's real requests get.
-function fakePage(network) {
+function fakePage(network, documentId = "doc-1", speed = 1) {
   const printed = [];
   const windowListeners = [];
   const cons = Object.fromEntries(["log", "info", "debug", "warn", "error", "table", "assert", "count", "time", "timeEnd", "group"].map((name) => [name, { [name]: (...args) => void printed.push([name, ...args]) }[name]]));
@@ -155,7 +159,7 @@ function fakePage(network) {
     }
   };
   const window = vm.createContext({
-    console: cons, Blob, DOMException, Request: PageRequest, Response, AbortSignal, setTimeout, TextDecoder, URL, URLSearchParams, EventTarget, Event, WeakMap, XMLHttpRequest, Uint8Array, TypeError,
+    console: cons, Blob, FormData, Document: class {}, DOMException, Request: PageRequest, Response, AbortSignal, setTimeout, TextDecoder, URL, URLSearchParams, EventTarget, Event, WeakMap, XMLHttpRequest, Uint8Array, TypeError,
     ProgressEvent: class extends Event { constructor(type, init) { super(type); Object.assign(this, init); } },
     document: { baseURI: `${SITE}/cart` },
   });
@@ -167,20 +171,46 @@ function fakePage(network) {
     return new Response('{"real":1}', { headers: { "x-from": "server" } });
   };
   class ErrorEvent {}
+  // The page's list of finished requests: finish(entry). A full list tells only its observers.
+  const observers = new Set();
+  const finished = {
+    timeOrigin: Date.now(), now: () => performance.now(), entries: [], full: false,
+    getEntriesByType: (type) => finished.entries.filter((e) => e.entryType === type),
+    getEntriesByName: (name, type) => finished.entries.filter((e) => e.name === name && (!type || e.entryType === type)),
+  };
+  class PerformanceObserver {
+    constructor(fn) { this.fn = fn; }
+    observe() { observers.add(this); }
+    disconnect() { observers.delete(this); }
+  }
   const own = {
     wrappedJSObject: window,
     exportFunction: (fn, target, { defineAs }) => (target[defineAs] = fn),
-    cloneInto: (value) => value,
+    // Once the add-on is gone (page.dead), every call from the page into its world throws.
+    cloneInto: (value, _target, { cloneFunctions } = {}) =>
+      cloneFunctions
+        ? Object.fromEntries(Object.entries(value).map(([name, fn]) => [name, (...args) => {
+            if (page.dead) throw new TypeError("can't access dead object");
+            return fn(...args);
+          }]))
+        : value,
     addEventListener: (type, fn) => windowListeners.push([type, fn]),
     removeEventListener: (type, fn) => void windowListeners.splice(0, windowListeners.length, ...windowListeners.filter((l) => l[0] !== type || l[1] !== fn)),
-    MessageChannel: TaskChannel, URL, performance, ErrorEvent, Element: class {}, console, queueMicrotask,
+    MessageChannel: TaskChannel, URL, performance: finished, PerformanceObserver, setTimeout: lazyTimeout(speed), clearTimeout, ErrorEvent, Element: class {}, console, queueMicrotask,
     Error: Object.assign(Error, { isError: Error.isError ?? ((v) => v instanceof Error) }),
     chrome: { runtime: { sendMessage: (message) => page.sendMessage(structuredClone(message)) } },
   };
   own.window = own;
+  Object.assign(window, { performance: finished, PerformanceObserver, clearTimeout, setTimeout: lazyTimeout(speed) }); // the same list for both worlds
   const world = vm.createContext(own);
   const page = {
-    window, world, printed,
+    window, world, printed, documentId, finished, dead: false,
+    finish(entry) {
+      const full = { entryType: "resource", startTime: Date.now() - finished.timeOrigin, duration: 30, decodedBodySize: 7, contentType: "text/plain", ...entry };
+      if (!finished.full) finished.entries.push(full);
+      for (const o of [...observers]) o.fn({ getEntries: () => [full] }, o);
+    },
+    observing: () => observers.size,
     sendMessage: async () => null,
     fire: (type, props) => {
       const e = Object.assign(type === "error" && props.message ? new ErrorEvent() : {}, { type, defaultPrevented: false }, props);
@@ -191,8 +221,8 @@ function fakePage(network) {
     // As scripting.executeScript does.
     run({ files, func, args = [], world: where }) {
       const ctx = where === "MAIN" ? window : world;
-      if (files) for (const file of files) vm.runInContext(source(file), ctx, { filename: file });
-      else return vm.runInContext(`(${func})`, ctx)(...args);
+      if (files) return files.map((file) => vm.runInContext(source(file), ctx, { filename: file })).at(-1);
+      return vm.runInContext(`(${func})`, ctx)(...args);
     },
     // Code of the page, with no part of the add-on in its stack.
     eval: (js) => vm.runInContext(js, window, { filename: `${SITE}/app.js` }),
@@ -201,27 +231,38 @@ function fakePage(network) {
   return page;
 }
 
-async function firefox({ url = `${SITE}/cart` } = {}) {
+// page: one that is open already, as after a restart of the background page. slow(what): a
+// promise to wait for before that step of the hooks runs. refuse(): the page takes no scripts.
+async function firefox({ url = `${SITE}/cart`, page: opened, speed = 1 } = {}) {
   const net = fakeWebRequest();
   const nav = Object.fromEntries(["onBeforeNavigate", "onCommitted", "onDOMContentLoaded", "onCompleted"].map((name) => [name, event()]));
-  const pages = new Map([["doc-1", fakePage(net)]]); // documentId -> page; the last is the tab's
+  const pages = new Map([[opened?.documentId ?? "doc-1", opened ?? fakePage(net, "doc-1", speed)]]); // documentId -> page; the last is the tab's
   const scripts = [];
+  const control = { slow: null, refuse: null };
+  const unload = [];
   let ports;
   const sw = await ready({
     gecko: true,
     tab: { url },
-    globals: { URLSearchParams, setTimeout: lazyTimeout },
-    setup(chrome) {
+    globals: { URLSearchParams, setTimeout: lazyTimeout(speed) },
+    setup(chrome, ctx) {
+      ctx.addEventListener = (type, fn) => type === "unload" && unload.push(fn);
       chrome.webRequest = net.api;
       chrome.webNavigation = { ...nav, getFrame: async () => null };
       const { executeScript } = chrome.scripting;
       chrome.scripting.executeScript = async (spec) => {
-        const ours = spec.files?.some((file) => /console|mock/.test(file)) || ["_startHooks", "_stopHook"].includes(spec.func?.name);
+        const ours = spec.files?.some((file) => /console|mock/.test(file)) || ["_startHook", "_stopHook", "_pageAnswer"].includes(spec.func?.name);
         if (!ours) return executeScript(spec);
         scripts.push(plain({ target: spec.target, what: spec.files ?? spec.func.name }));
+        if (control.refuse) throw new Error(control.refuse);
+        await control.slow?.(spec.func?.name ?? spec.files[0]);
         const page = spec.target.documentIds ? pages.get(spec.target.documentIds[0]) : [...pages.values()].at(-1);
-        page.run(spec);
-        return [{ frameId: 0 }];
+        // As Firefox: an error of the script is part of the result.
+        try {
+          return [{ frameId: 0, documentId: page.documentId, result: await page.run(spec) }];
+        } catch (error) {
+          return [{ frameId: 0, documentId: page.documentId, error }];
+        }
       };
       ports = chrome.runtime.onMessage;
     },
@@ -229,24 +270,27 @@ async function firefox({ url = `${SITE}/cart` } = {}) {
   const link = (page, tabId = 1) => {
     page.sendMessage = async (message) => {
       for (const fn of ports.listeners) {
-        const reply = fn(plain(message), { tab: { id: tabId }, frameId: 0, origin: SITE }, () => {});
+        const reply = fn(plain(message), { tab: { id: tabId }, frameId: 0, documentId: page.documentId, url: page.url ?? `${SITE}/cart`, origin: SITE }, () => {});
         if (reply?.then) return plain((await reply) ?? null);
       }
       return null;
     };
     return page;
   };
-  link(pages.get("doc-1"));
+  link([...pages.values()][0]);
   const env = {
-    sw, net, nav, scripts, link, request: net.request,
+    sw, net, nav, scripts, link, control, request: net.request,
+    unload: () => unload.forEach((fn) => fn()),
     tool: async (name, params = {}) => plain((await sw.tool(name, params)).result),
     get page() {
       return [...pages.values()].at(-1);
     },
     // The tab goes to a new document.
     commit(documentId, more = {}) {
-      const page = link(fakePage(net));
+      const page = link(fakePage(net, documentId, speed));
+      page.url = more.url;
       pages.set(documentId, page);
+      if (more.url) sw.tabs.get(1).url = more.url;
       nav.onCommitted.fire({ tabId: 1, frameId: 0, documentId, url: `${SITE}/next`, timeStamp: Date.now(), ...more });
       return page;
     },
@@ -391,6 +435,32 @@ test("emulate during a recording, which enables the network again, does not end 
   assert.equal((await env.tool("har_stop")).har.log.entries[0].response.content.text, "{}");
 });
 
+test("har_start that fails early does not make a later watch for dialogs look successful", async () => {
+  const { sw } = await firefox();
+  const { executeScript } = sw.chrome.scripting;
+  sw.chrome.scripting.executeScript = async (spec) => (spec.files?.some((f) => f.includes("dialog")) ? [{ frameId: 0, result: false }] : executeScript(spec));
+  const { cdp } = sw.ctx.AutoDOMBrowser;
+  await cdp.attach({ tabId: 1 });
+  const send = (method, params) => cdp.sendCommand({ tabId: 1 }, method, params);
+  await send("Network.enable", { maxPostDataSize: 65536 });
+  await send("Page.enable"); // the recorder's; the recording then ends before getFrameTree
+  await assert.rejects(send("Page.enable"), /own functions/);
+});
+
+test("bodies of all tabs together stop at 64 MB, and one that is cut by that is not given out", async () => {
+  const env = await firefox();
+  await env.tool("har_start", { actions: false, includeBodies: false });
+  const chunk = "x".repeat(1024 * 1024);
+  const read = (requestId) => env.sw.ctx.AutoDOMFirefoxCdp.sendCommand({ tabId: 1 }, "Network.getResponseBody", { requestId });
+  for (let i = 1; i <= 66; i++) {
+    const { got } = await env.request({ requestId: `b${i}`, url: "/big", responseHeaders: { "content-type": "text/plain" }, chunks: [chunk] });
+    assert.equal(got.join("").length, chunk.length, "the page gets all of it");
+  }
+  assert.equal((await read("b1")).body.length, chunk.length);
+  await assert.rejects(read("b64"), /No (data|resource)/);
+  await assert.rejects(read("b66"), /No (data|resource)/);
+});
+
 test("an event stream reaches the page chunk by chunk; without a recording no body is touched", async () => {
   const env = await firefox();
   const stream = { url: "/events", responseHeaders: { "content-type": "text/event-stream" }, chunks: ["data: 1\n\n", "data: 2\n\n", "data: 3\n\n"] };
@@ -472,6 +542,7 @@ test("failures have Chromium's names, and a refused cross-site answer is a failu
   await env.request({ url: "/none", status: 404, statusLine: "HTTP/2 404 Not Found" });
   await env.request({ url: "wss://shop.test/socket", type: "websocket" });
   await env.request({ url: "/__autodom_dialog__?0123", type: "xmlhttprequest" });
+  await env.request({ url: "/hidden?a=/__autodom_dialog__?" }); // a page's own attempt to hide one
   await env.request({ url: "/other-tab", tabId: 2 });
   const { requests } = await env.tool("get_network_requests");
   assert.deepEqual(requests.map((r) => [r.status, r.error ?? null, r.canceled ?? false]), [
@@ -481,6 +552,7 @@ test("failures have Chromium's names, and a refused cross-site answer is a failu
     ["failed", "net::ERR_ABORTED", true],
     ["failed", "NS_ERROR_SOMETHING", false],
     [404, null, false],
+    [200, null, false],
   ]);
   const { logs } = await env.tool("get_console_logs");
   assert.deepEqual(logs.map((l) => [l.level, l.source, l.text]), [
@@ -491,19 +563,85 @@ test("failures have Chromium's names, and a refused cross-site answer is a failu
   ]);
 });
 
-test("a request the page's service worker answers gets its status from the page", async () => {
-  const env = await firefox();
-  const { executeScript } = env.sw.chrome.scripting;
-  let asked = 0;
-  env.sw.chrome.scripting.executeScript = async (spec) => {
-    if (spec.func?.name !== "_pageAnswerFromWorker") return executeScript(spec);
-    return [{ result: ++asked < 2 ? null : { status: 203, mimeType: "text/plain", bytes: 7, ms: 30 } }];
-  };
+test("an answer the page may not read with its cookies is a failure, when the page can tell", async () => {
+  const env = await firefox({ speed: 1000 });
   await env.tool("get_network_requests");
+  const ask = (n, responseHeaders, status) => {
+    const url = `https://api.test/${n}`;
+    if (status != null) env.page.finish({ name: url, responseStatus: status });
+    return env.request({ url, headers: { Origin: SITE, "Sec-Fetch-Mode": "cors" }, responseHeaders });
+  };
+  await ask(1, { "access-control-allow-origin": "*" }, 200);
+  await ask(2, { "access-control-allow-origin": "*" }, 0);
+  await ask(3, { "access-control-allow-origin": SITE }, 0);
+  await ask(4, { "access-control-allow-origin": SITE, "access-control-allow-credentials": "true" });
+  await ask(5, { "access-control-allow-origin": "*" }); // the page does not say
+  await env.request({ url: "https://api.test/6", error: "NS_ERROR_DOM_BAD_URI" });
+  await settle(100);
+  const { requests } = await env.tool("get_network_requests");
+  assert.deepEqual(requests.map((r) => [r.status, r.error ?? null]), [[200, null], [200, "WildcardOriginNotAllowed"], [200, "InvalidAllowCredentials"], [200, null], [200, null], ["failed", "net::ERR_FAILED"]]);
+  assert.deepEqual(requests.map((r) => /page may have/.test(r.statusText ?? "")), [false, false, false, false, true, false]);
+});
+
+test("a request the page's service worker answers gets its status from the page, also with a full list", async () => {
+  for (const full of [false, true]) {
+    const env = await firefox();
+    env.page.finished.full = full;
+    await env.tool("get_network_requests");
+    await env.request({ url: "/app", status: 0, statusLine: "", redirectUrl: `${SITE}/app` });
+    await settle(150);
+    assert.equal((await env.tool("get_network_requests")).requests[0].status, "pending", "seen before it is answered");
+    env.page.finish({ name: `${SITE}/other`, responseStatus: 200 });
+    env.page.finish({ name: `${SITE}/app`, responseStatus: 203 });
+    await settle(20);
+    const [row] = (await env.tool("get_network_requests")).requests;
+    assert.deepEqual([row.status, row.fromCache, row.bytes, row.durationMs, row.statusText], [203, true, 7, 30, undefined]);
+    assert.equal(env.page.observing(), 0);
+  }
+});
+
+test("a request the service worker passes on is told once, however long the worker thinks", async () => {
+  for (const pause of [0, 200]) {
+    const env = await firefox();
+    await env.tool("get_network_requests");
+    await env.request({ requestId: "r9", url: "/app", status: 0, statusLine: "", redirectUrl: `${SITE}/app` });
+    await settle(pause);
+    await env.request({ requestId: "r9", url: "/app", status: 201 });
+    const { requests } = await env.tool("get_network_requests");
+    assert.deepEqual(requests.map((r) => r.status), [201]);
+  }
+});
+
+for (const first of ["the request", "the page"]) test(`a page that a service worker answers opens its own page in the recording; Firefox tells of ${first} first`, async () => {
+  const env = await firefox();
+  await env.tool("har_start", { actions: false });
+  const url = `${SITE}/next`;
+  const at = Date.now();
+  const nav = () => env.request({ requestId: "nav", at, type: "main_frame", url, status: 0, statusLine: "", redirectUrl: url });
+  if (first === "the request") await nav();
+  env.commit("doc-2", { url });
+  if (first === "the page") await nav();
+  env.page.finish({ entryType: "navigation", name: url, startTime: 0, responseEnd: 0, responseStatus: 0 });
+  await settle(20); // asked too early
+  env.page.finished.entries.length = 0;
+  env.page.finish({ entryType: "navigation", name: url, startTime: 0, responseEnd: 5, responseStatus: 200, contentType: "text/html" });
+  await env.request({ url: "/api/after" });
+  await settle(400);
+  const { log } = (await env.tool("har_stop")).har;
+  assert.deepEqual(log.entries.map((e) => [new URL(e.request.url).pathname, e.response.status, log.pages.find((p) => p.id === e.pageref).title]), [["/next", 200, url], ["/api/after", 200, url]]);
+});
+
+test("a service worker's answer that never shows up is reported, and marked as unknown", async () => {
+  const env = await firefox({ speed: 1000 });
+  await env.tool("har_start", { actions: false });
   await env.request({ url: "/app", status: 0, statusLine: "", redirectUrl: `${SITE}/app` });
-  await settle(250);
+  await settle(400);
   const [row] = (await env.tool("get_network_requests")).requests;
-  assert.deepEqual([row.status, row.fromCache, row.bytes, row.durationMs], [203, true, 7, 30]);
+  assert.equal(row.status, 0);
+  assert.match(row.statusText, /^unknown: .*service worker/);
+  const [entry] = (await env.tool("har_stop")).har.log.entries;
+  assert.match(entry.response.statusText, /^unknown/);
+  assert.equal(entry._incomplete, undefined);
 });
 
 // ─── The console ────────────────────────────────────────────
@@ -570,8 +708,7 @@ test("the text of a new page waits until the hooks are in it, so its first scrip
   assert.equal(seen.got.join(""), "<script>more");
   assert.equal(seen.filters[0].off, true);
   assert.deepEqual(next.hooked(), [true, true]);
-  const first = env.scripts.filter((s) => s.target.documentIds?.[0] === "doc-2").map((s) => s.what);
-  assert.deepEqual(first, [["firefox/console-hook.js", "firefox/mock-hook.js"], "_startHooks", ["firefox/console-page.js", "firefox/mock-page.js"]]);
+  assert.equal(env.scripts.filter((s) => s.target.documentIds?.[0] === "doc-2").length, 6);
   next.eval('console.log("first line")');
   assert.equal((await logsOf(env)).at(-1).text, "first line");
 });
@@ -610,16 +747,110 @@ test("hooks run only in the tab that is captured, and what other tabs say is not
 test("when the add-on is gone, the page's console, fetch and XMLHttpRequest work on", async () => {
   const env = await firefox();
   await env.tool("get_console_logs");
-  await env.tool("network_rules", { action: "add", rules: [{ urlPattern: "/api/", do: "mock", status: 418 }] });
+  await add(env, { urlPattern: "/api/", do: "mock", status: 418 });
   const { page } = env;
-  // Firefox leaves dead objects behind: every call into them throws.
-  page.world.chrome.runtime.sendMessage = () => {
-    throw new TypeError("can't access dead object");
-  };
+  assert.equal((await page.eval('fetch("/api/item")')).status, 418);
+  page.dead = true;
+  env.control.refuse = "gone";
+  await env.sw.ctx.AutoDOMFirefoxCdp.sendCommand({ tabId: 1 }, "Fetch.disable"); // its listeners are gone too
+  assert.deepEqual(page.hooked(), [true, true], "the wrappers are still there");
   page.eval('console.log("still here")');
   assert.deepEqual(page.printed.at(-1), ["log", "still here"]);
-  await env.tool("network_rules", { action: "clear" });
   assert.equal((await page.eval('fetch("/api/item")')).headers.get("x-from"), "server");
+  assert.equal((await viaXhr(page)).response, '{"real":1}');
+  // It goes in the middle of a call.
+  page.dead = false;
+  page.window.die = () => (page.dead = true);
+  assert.equal((await page.eval('fetch("/api/item", { get method() { die(); return "GET"; } })')).headers.get("x-from"), "server");
+});
+
+test("after a restart of the background page the hooks leave the page when they are next used", async () => {
+  const before = await firefox();
+  await before.tool("get_console_logs");
+  await add(before, { urlPattern: "/api/", do: "mock" });
+  const { page } = before;
+  assert.deepEqual(page.hooked(), [true, true]);
+  before.net.forget(); // the old background page is gone, with its listeners
+  const after = await firefox({ page });
+  page.eval('console.log("anybody?")');
+  assert.equal((await page.eval('fetch("/api/item")')).status, 200);
+  await settle(20);
+  assert.deepEqual([page.hooked(), page.listening()], [[false, false], []]);
+  await after.tool("get_console_logs");
+  page.eval('console.log("again")');
+  assert.deepEqual((await logsOf(after)).map((l) => l.text), ["again"]);
+});
+
+test("a page's text is let go after 3 seconds, and at once when the background page ends", async () => {
+  const env = await firefox({ speed: 100 });
+  await env.tool("get_console_logs");
+  const started = Date.now();
+  const slow = await env.request({ type: "main_frame", url: "/slow", responseHeaders: { "content-type": "text/html" }, chunks: ["a", "b"] });
+  assert.deepEqual(slow.got, []);
+  await settle(80);
+  assert.deepEqual(slow.got, ["a", "b"]);
+  assert.ok(Date.now() - started >= 30);
+
+  const other = await firefox();
+  await other.tool("get_console_logs");
+  const held = await other.request({ type: "main_frame", url: "/held", responseHeaders: { "content-type": "text/html" }, chunks: ["a", "b"] });
+  assert.deepEqual(held.got, []);
+  other.unload(); // whatever is not written by the end of this call is lost
+  assert.deepEqual(held.got, ["a", "b"]);
+});
+
+test("what an earlier page or frame says late is not shown under the next site", async () => {
+  const env = await firefox();
+  await env.tool("get_console_logs");
+  const old = env.page;
+  const say = (page, text) => page.sendMessage({ type: "AUTODOM_PAGE_LOG", entries: [["Runtime.consoleAPICalled", { type: "log", args: [{ type: "string", value: text }] }]] });
+  const next = env.commit("doc-2", { url: `${SITE}/other` });
+  await settle();
+  await say(old, "same site");
+  assert.deepEqual((await logsOf(env)).map((l) => l.text), ["same site"]);
+  const other = env.commit("doc-3", { url: "https://bank.test/" });
+  await settle();
+  await say(old, "secret");
+  await say(next, "secret");
+  await say(other, "of the new page");
+  assert.equal((await logsOf(env)).some((l) => l.text === "secret"), false);
+  assert.equal((await logsOf(env)).at(-1).text, "of the new page");
+});
+
+test("a page that locks its console: said in the logs, and the rest is still captured", async () => {
+  const env = await firefox();
+  env.page.eval("Object.freeze(console)");
+  const first = await env.tool("get_console_logs");
+  assert.equal(first.source, "page", JSON.stringify(first));
+  assert.match(first.logs[0]?.text ?? "", /cannot be captured.*locked/);
+  assert.equal(first.logs[0].level, "warn");
+  env.page.fire("unhandledrejection", { reason: "heard" });
+  assert.match((await logsOf(env)).at(-1).text, /heard/);
+  assert.equal((await env.tool("get_network_requests")).source, "webrequest");
+});
+
+test("a script that fails in the page is an error, not a capture that stays empty", async () => {
+  const env = await firefox();
+  env.control.slow = async (what) => {
+    if (what === "firefox/console-page.js") env.page.eval("Proxy = undefined"); // the page's part throws
+  };
+  const result = await env.tool("get_console_logs");
+  assert.notEqual(result.source, "page", JSON.stringify(result));
+  assert.equal(env.page.listening().length, 0);
+});
+
+test("a capture that is stopped while its hooks go in leaves none behind", async () => {
+  const env = await firefox();
+  let goOn;
+  env.control.slow = (what) => (what === "_startHook" ? new Promise((resolve) => (goOn = resolve)) : null);
+  const { AutoDOMFirefoxHooks: hooks } = env.sw.ctx;
+  const installing = hooks.install(1, "console").catch(() => {});
+  await settle();
+  await hooks.remove(1, "console");
+  goOn();
+  await installing;
+  await settle();
+  assert.deepEqual([env.page.hooked(), env.page.listening()], [[false, false], []]);
 });
 
 // ─── network_rules ──────────────────────────────────────────
@@ -650,7 +881,7 @@ test("block, delay and modify work on the request itself", async () => {
   assert.ok(Date.now() - started >= 55);
   assert.deepEqual((await env.request({ url: "/modify", headers: { Accept: "*/*", "X-Old": "1", Host: "shop.test" } })).headers, { Host: "shop.test", "X-New": "1", accept: "x/y" });
   assert.equal((await env.request({ url: "/else" })).reachedServer, true);
-  await env.request({ url: "/block/__autodom_dialog__?0" }); // AutoDOM's own: not for the rules
+  await env.request({ url: "/__autodom_dialog__?/block" }); // AutoDOM's own: not for the rules
   const { rules } = await env.tool("network_rules", { action: "list" });
   assert.deepEqual(rules.map((r) => r.hits), [1, 1, 1]);
 });
@@ -696,6 +927,35 @@ test("mock: fetch and XMLHttpRequest get status, headers and body, and no reques
   assert.match(entries[0].request.url, /token=REDACTED/);
 });
 
+test("mock: a body is recorded and masked as that of a real request, or said to be missing", async () => {
+  const env = await firefox();
+  await env.tool("har_start", { actions: false });
+  await add(env, { urlPattern: "/api/", do: "mock" });
+  const { page } = env;
+  page.eval("var form = () => new URLSearchParams({ user: 'ada', password: 'hunter2' }), data = () => { const d = new FormData(); d.append('password', 'hunter2'); return d; }");
+  const xhr = (body, header = "") => page.eval(`new Promise((done) => { const x = new XMLHttpRequest(); x.open("POST", "/api/x"); ${header} x.onloadend = done; x.addEventListener("loadend", done); x.send(${body}); })`);
+  await xhr("form()");
+  await page.eval('fetch("/api/x", { method: "POST", body: form() })');
+  await xhr(`JSON.stringify({ password: "hunter2" })`, 'x.setRequestHeader("content-type", "application/json");');
+  await xhr('"plain"');
+  await xhr("null");
+  const readable = 5;
+  await xhr("data()");
+  await xhr('new Blob(["password=hunter2"])');
+  await page.eval('fetch("/api/x", { method: "POST", body: data() })');
+  await page.eval('fetch(new Request("/api/x", { method: "POST", body: form() }))');
+  await xhr('"--x\\r\\nhunter2"', 'x.setRequestHeader("Content-Type", "multipart/form-data; boundary=x");');
+  await page.eval('fetch(new Request("/api/x", { method: "POST" }))');
+  const { entries } = (await env.tool("har_stop")).har.log;
+  assert.equal(entries.length, 11);
+  const posts = entries.map((e) => e.request.postData);
+  assert.deepEqual(posts.slice(0, readable).map((p) => p?.text), ["user=ada&password=REDACTED", "user=ada&password=REDACTED", '{"password":"REDACTED"}', "plain", undefined]);
+  assert.match(posts[3].mimeType, /^text\/plain/);
+  for (const post of posts.slice(readable, 10)) assert.match(post?.comment ?? "", /not delivered/, JSON.stringify(post));
+  assert.equal(posts[10], undefined);
+  assert.equal(JSON.stringify(entries).includes("hunter2"), false);
+});
+
 test("mock: other addresses, a rule that comes first, and calls of another site", async () => {
   const env = await firefox();
   await add(env,
@@ -721,6 +981,10 @@ test("mock: any other request is cancelled, and the rule says that it was not de
   const [rule] = (await env.tool("network_rules")).rules;
   assert.equal(rule.hits, 1);
   assert.match(rule.notDelivered, /^network_rules mock of Image is not possible in Firefox: add-ons can answer only .* was cancelled$/);
+  // Not to be taken for a request that a rule blocks.
+  await env.tool("get_network_requests");
+  await env.request({ url: "/picture.png", type: "image" });
+  assert.match((await env.tool("get_network_requests")).requests[0].error, /^not mocked: /);
 });
 
 test("mock: abort, a second send and a new open behave like the browser's", async () => {
@@ -728,6 +992,20 @@ test("mock: abort, a second send and a new open behave like the browser's", asyn
   await add(env, { urlPattern: "/api/", do: "mock" });
   const { page } = env;
   await assert.rejects(page.eval('fetch("/api/x", { signal: AbortSignal.abort() })'), { name: "AbortError" });
+  // Aborted while it waits for the answer.
+  const ask = page.sendMessage;
+  let answer;
+  page.sendMessage = () => new Promise((resolve) => (answer = resolve));
+  page.window.stop = new AbortController();
+  const waiting = page.eval('fetch("/api/x", { signal: stop.signal })');
+  await settle();
+  page.window.stop.abort();
+  await assert.rejects(waiting, { name: "AbortError" });
+  answer(null);
+  await settle();
+  assert.equal(env.net.filters.size + (await env.tool("network_rules")).rules[0].hits, 0);
+  assert.equal(env.net.made, 0, "and no request is made for it afterwards");
+  page.sendMessage = ask;
   const seen = await page.eval(`(async () => {
     const x = new XMLHttpRequest(), seen = [];
     for (const t of ["load", "abort", "loadend"]) x.addEventListener(t, () => seen.push(t));
@@ -769,6 +1047,49 @@ test("times, remove, clear and finish_session end rules, and the page gets its o
   }
 });
 
+test("add on a page that takes no scripts: an error, and nothing is applied; the rules before stay", async () => {
+  const env = await firefox();
+  const mock = { id: "new", urlPattern: "/new", do: "mock" };
+  const before = env.net.count();
+  env.control.refuse = "Missing host permission for the tab";
+  const { error } = await add(env, mock, { urlPattern: "/block", do: "block" });
+  assert.match(error, /takes no scripts.*Nothing was applied/i);
+  assert.deepEqual((await env.tool("network_rules")).rules, []);
+  assert.deepEqual(env.net.count(), before);
+  assert.equal((await env.request({ url: "/block" })).reachedServer, true);
+
+  env.control.refuse = null;
+  await add(env, { id: "old", urlPattern: "/old", do: "mock" }, { id: "block", urlPattern: "/block", do: "block" });
+  env.control.refuse = "Missing host permission for the tab";
+  assert.ok((await add(env, mock)).error);
+  assert.deepEqual((await env.tool("network_rules")).rules.map((r) => r.id), ["old", "block"]);
+  assert.equal((await env.request({ url: "/new" })).reachedServer, true);
+  assert.equal((await env.request({ url: "/block" })).cancelled, true);
+  env.control.refuse = null;
+  const next = env.commit("doc-2");
+  await settle(20);
+  assert.equal((await next.eval('fetch("/old")')).headers.get("x-from"), null, "still mocked on the next page");
+  assert.equal((await next.eval('fetch("/new")')).headers.get("x-from"), "server");
+});
+
+test("the replies say what a result means in Firefox, and Chromium's are as they were", async () => {
+  const env = await firefox();
+  assert.match((await add(env, { urlPattern: "/a", do: "mock" })).note, /until removed.*only the page's own fetch and asynchronous XMLHttpRequest.*cancelled/);
+  assert.doesNotMatch((await env.tool("network_rules", { action: "remove", ids: ["r1"] })).note ?? "", /XMLHttpRequest/);
+  assert.doesNotMatch((await add(env, { urlPattern: "/a", do: "block" })).note, /XMLHttpRequest/);
+  assert.match((await env.tool("get_network_requests")).note, /Capture started.*fetch.*type XHR/);
+  assert.match((await env.tool("har_start", { actions: false })).hint, /fetch.*type XHR/);
+  const { comment } = (await env.tool("har_stop")).har.log;
+  assert.match(comment, /^Recorded by AutoDOM with Firefox's webRequest.* Credentials/);
+  assert.doesNotMatch(comment, /DevTools/);
+  const chromium = await ready();
+  const run = async (name, params = {}) => plain((await chromium.tool(name, params)).result);
+  assert.equal((await run("network_rules", { action: "add", rules: [{ urlPattern: "/a", do: "mock" }] })).note, "Rules apply to requests from now on, until removed, cleared, finish_session, or the tab closes.");
+  assert.doesNotMatch((await run("get_network_requests")).note, /XHR/);
+  assert.doesNotMatch((await run("har_start", { actions: false })).hint, /XHR/);
+  assert.match((await run("har_stop")).har.log.comment, /^Recorded by AutoDOM over the DevTools protocol\. Credentials/);
+});
+
 test("a request that waits for a rule goes on when the rules end", async () => {
   const env = await firefox();
   await add(env, { urlPattern: "/delay", do: "delay", delayMs: 5000 });
@@ -786,6 +1107,7 @@ test("what a rule or a filter cannot do in Firefox is refused by name, and nothi
     [{ urlPattern: "/x", resourceType: "Fetch", do: "mock" }, "network_rules resourceType Fetch"],
     [{ urlPattern: "/x", resourceType: "Image", do: "mock" }, "network_rules mock of Image"],
     [{ urlPattern: "/x", do: "mock", status: 101 }, "network_rules mock with status 101"],
+    ...[301, 302, 303, 307, 308].map((status) => [{ urlPattern: "/x", do: "mock", status, headers: { Location: "/y" } }, `network_rules mock with status ${status}`]),
     [{ urlPattern: "/x", do: "mock", headers: { "set-cookie": "a=1" } }, "network_rules mock with Set-Cookie"],
   ]) {
     const { error } = await add(env, { urlPattern: "/fine", do: "block" }, rule);

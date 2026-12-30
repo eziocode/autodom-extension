@@ -31,9 +31,12 @@
  *     leavePage(what, tabId, leave) -> Promise   runs leave(), which navigates or closes the
  *                                     tab. { error } when the page asks the user first and
  *                                     this browser lets nobody else answer
- *     captureSource: { console, network }   where captured output comes from, for `source`
- *     networkRules(tabId, rules) -> { error } | null   the rules network_rules is about to
- *                                     apply to the tab. error: this browser cannot do one
+ *     captureSource: { console, network,   where captured output comes from, for `source`
+ *                      recorded, note }     the same for a recording's comment; what else to
+ *                                     know about captured requests, or ""
+ *     networkRules(tabId, rules) -> { error } | { note } | null   the rules network_rules is
+ *                                     about to apply to the tab, or, when that failed, those
+ *                                     that stay. error: this browser cannot do one
  *     whyNotType(resourceType)        why requests cannot be picked by this type, or null
  *     needsLinkProof: boolean         the bridge challenges this browser; the helper answers
  *     setupHint: string | null        what to do when the helper is missing
@@ -117,7 +120,7 @@
     dialogNotReported() {},
     dialogToAnswer() {},
     leavePage: (_what, _tabId, leave) => leave(),
-    captureSource: { console: "cdp", network: "cdp" },
+    captureSource: { console: "cdp", network: "cdp", recorded: "over the DevTools protocol", note: "" },
     networkRules: () => null,
     whyNotType: () => null,
     needsLinkProof: false,

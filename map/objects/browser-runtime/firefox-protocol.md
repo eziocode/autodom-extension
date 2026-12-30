@@ -74,19 +74,26 @@ answering those commands leaves the tools the same in both browsers.
   - A request is told once its headers are known: the content type decides what is redacted.
   - Bodies are copied with `filterResponseData`, only for a recording (`maxPostDataSize` above 0),
     each piece after the page has it; at most 1 MB each, 64 MB in all, for 10 s after the end.
-  - A request the page's service worker answers gets its status from the page's performance entries.
+  - A request the page's service worker answers gets its status from the page's performance entries;
+    without one in 60 s it is told with status 0 and "unknown" in `statusText`.
+  - Firefox reports a cross-site answer the page may not read as a success. A missing or wrong
+    `Access-Control-Allow-Origin` is seen here; whether cookies were allowed is asked of the page.
   - Not known: DNS, connect and TLS times, the initiator, fetch or XMLHttpRequest (both "XHR"), the
     parts of a multipart form.
 - `extension/firefox/page-hooks.js` (`AutoDOMFirefoxHooks`): scripts in captured or mocked tabs only.
-  The text of a new page is held back with a stream filter until they are in it (at most 3 s), so
-  they run before its first script; an `about:blank` or `srcdoc` frame has no such text and can
-  miss that. Also `Runtime.enable` and `Log.enable`.
+  The text of a new page is held back with a stream filter until they are in it (at most 3 s, and
+  not past the background page's `unload`: what is not written by then the page never gets), so they run before its first script; an `about:blank` or `srcdoc` frame has no such text and can
+  miss that. Also `Runtime.enable` and `Log.enable`. A
+  hook the background page no longer knows, after a restart, gets `false` and leaves. Console messages
+  of documents from before the tab's host changed are dropped: a frame in another process can send
+  some after `debug-capture.js` has emptied its lists.
   - `console-hook.js` hears errors, rejections and policy violations and describes values;
     `console-page.js` wraps the console methods in the page.
 - `extension/firefox/fetch-domain.js`: `Fetch.*` for `network_rules`, in a blocking
   `onBeforeSendHeaders`. Mocks are answered in the page: `mock-page.js` wraps `fetch` and
   `XMLHttpRequest`, and `mock-hook.js` asks with `Fetch.requestPaused` and `onlyMock` before there is
   a request. Any other mocked request is cancelled, and the rule gets `notDelivered`.
+  The hook goes in first: when the page takes no scripts, `add` is an error and the rules stay as they were.
 
 ## Connected to
 

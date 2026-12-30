@@ -38,7 +38,8 @@
     const entries = queue.splice(0).map((entry) => (typeof entry === "function" ? entry() : entry)).filter(Boolean);
     if (!entries.length) return;
     try {
-      chrome.runtime.sendMessage({ type: "AUTODOM_PAGE_LOG", entries }).catch(() => {});
+      // false: the background page has been restarted and captures nothing here.
+      chrome.runtime.sendMessage({ type: "AUTODOM_PAGE_LOG", entries }).then((known) => known === false && hooks.console.stop(), () => {});
     } catch (_) {} // the add-on or the frame is gone
   }
 

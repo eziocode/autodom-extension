@@ -45,7 +45,12 @@
     dialogNotReported: (tabId, dialogId) => AutoDOMFirefoxDialogs.dialogNotReported(tabId, dialogId),
     dialogToAnswer: (tabId) => AutoDOMFirefoxDialogs.dialogToAnswer(tabId),
     leavePage: (what, tabId, leave) => AutoDOMFirefoxDialogs.leavePage(what, tabId, leave),
-    captureSource: { console: "page", network: "webrequest" },
+    captureSource: {
+      console: "page",
+      network: "webrequest",
+      recorded: "with Firefox's webRequest API",
+      note: "In Firefox fetch calls have the type XHR too.",
+    },
     networkRules: (tabId, rules) => AutoDOMFirefoxFetch.setRules(tabId, rules),
     whyNotType: (type) => AutoDOMFirefoxFetch.whyNotType(type),
     needsLinkProof: true,

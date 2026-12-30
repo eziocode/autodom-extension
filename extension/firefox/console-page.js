@@ -12,15 +12,17 @@
   if (!link) return;
   delete window[LINK];
 
-  const { apply } = Reflect;
+  const { apply, set } = Reflect;
   const { console } = window;
   const own = { __proto__: null }; // name -> the function that was there
   const ours = { __proto__: null }; // name -> its wrapper
 
-  // on: wrappers in place. What the page has put there since stays.
+  // on: wrappers in place. What the page has put there since stays. Returns whether they are,
+  // which they are not when the page has locked its console.
   function place(on) {
     const [from, to] = on ? [own, ours] : [ours, own];
-    for (const name in ours) if (console[name] === from[name]) console[name] = to[name];
+    for (const name in ours) if (console[name] === from[name]) set(console, name, to[name]);
+    return console.log === ours.log;
   }
 
   const said = link(place);
@@ -38,6 +40,6 @@
       },
     });
   }
-  place(true);
+  return place(true);
 })();
 //# sourceURL=console

@@ -10,10 +10,11 @@
  *
  *   AutoDOMFirefoxNet = {
  *     isOwnRequest(url)                 one that AutoDOM makes itself (dialogs.js)
- *     isStartingHar(tabId)              har-recorder.js is in its start(), where it sends
- *                                       Page.enable for the page's load events only
+ *     takeHarStart(tabId)               whether this Page.enable is the one that
+ *                                       har-recorder.js sends in its start(), for the page's
+ *                                       load events only. True once
  *     typeOf(details)                   the protocol's resource type
- *     blocked(requestId)                a rule is about to cancel it
+ *     blocked(requestId, reason)        a rule is about to cancel it
  *     mocked(tabId, id, request, answer)   a call answered in the page, without a request
  *   }
  */
@@ -28,6 +29,12 @@
   const MAX_BODIES_BYTES = 64 * 1024 * 1024; // of all tabs
   const BODY_KEPT_MS = 10000; // har-recorder.js asks at once
   const BODY_WAIT_MS = 5000; // its end can come after that of the request
+  // A service worker may take its time. After that the request is told as unknown.
+  const WORKER_MS = 60000;
+  const WORKER_ASKED_MS = 100;
+  const RETRIES = 20; // of a page that is not ready to say, or cannot be asked
+  const RETRY_MS = 250;
+  const PAGE_ANSWER_MS = 1000;
   const TEXT_MIME = /^text\/|json|xml|javascript|ecmascript|graphql|x-www-form-urlencoded/i; // no other body is asked for
 
   const TYPES = {
@@ -39,6 +46,8 @@
   const ERRORS = {
     NS_BINDING_ABORTED: "net::ERR_ABORTED",
     NS_ERROR_ABORT: "net::ERR_ABORTED",
+    NS_ERROR_DOM_BAD_URI: "net::ERR_FAILED", // the other site refused, before the request itself
+    NS_ERROR_DOM_CORP_FAILED: "net::ERR_BLOCKED_BY_RESPONSE",
     NS_ERROR_CONNECTION_REFUSED: "net::ERR_CONNECTION_REFUSED",
     NS_ERROR_NET_INTERRUPT: "net::ERR_CONNECTION_CLOSED",
     NS_ERROR_NET_RESET: "net::ERR_CONNECTION_RESET",
@@ -50,13 +59,15 @@
   };
   const ABORTED = new Set(["NS_BINDING_ABORTED", "NS_ERROR_ABORT"]);
 
-  // tabId -> { open: Map(requestId -> request), maxPost, startingHar, loaderId, stop }
+  // tabId -> { open: Map(requestId -> request), maxPost, startingHar, loaderId, stop,
+  //            arrivals: Map(frameId -> { request, resolve }) of pages a service worker answers,
+  //            arrived: Map(frameId -> { documentId, timeStamp }) }
   const tabs = new Map();
   const bodies = new Map(); // requestId -> { tabId, chunks, bytes, seen, charset, done, finish, drop }
   let bodiesBytes = 0;
-  const byRule = new Set(); // requestIds
+  const byRule = new Map(); // requestId -> what the lists show as the reason
 
-  const isOwnRequest = (url) => url.includes("/__autodom_dialog__?");
+  const isOwnRequest = (url) => new URL(url).pathname === "/__autodom_dialog__";
   const headerOf = (headers, name) => headers?.find((h) => h.name.toLowerCase() === name)?.value;
   const typeOf = ({ type, requestHeaders }) =>
     type === "xmlhttprequest" && headerOf(requestHeaders, "accept") === "text/event-stream" ? "EventSource" : TYPES[type] || "Other";
@@ -137,14 +148,17 @@
     };
   }
 
-  // Firefox reports success although the page gets an error. Only the two common reasons;
-  // whether the page sent its cookies is not known here.
+  function isCrossSiteCall({ headers }, { url }) {
+    const origin = headerOf(headers, "origin");
+    return headerOf(headers, "sec-fetch-mode") === "cors" && Boolean(origin) && new URL(url).origin !== origin;
+  }
+
+  // Firefox reports success although the page gets an error. See also needsPage().
   function corsError(request, d) {
-    const sent = (name) => headerOf(request.headers, name);
-    if (sent("sec-fetch-mode") !== "cors" || !sent("origin") || new URL(d.url).origin === sent("origin")) return null;
+    if (!isCrossSiteCall(request, d)) return null;
     const allowed = headerOf(d.responseHeaders, "access-control-allow-origin");
     if (!allowed) return "MissingAllowOriginHeader";
-    return allowed === "*" || allowed === sent("origin") ? null : "AllowOriginMismatch";
+    return allowed === "*" || allowed === headerOf(request.headers, "origin") ? null : "AllowOriginMismatch";
   }
 
   const logFailure = (tabId, url, reason) =>
@@ -155,26 +169,98 @@
     if (!error.canceled) logFailure(tabId, details.url, error.errorText);
   }
 
-  // A service worker of the page answers it, and Firefox says no more about it. The page's
-  // own list of finished requests does.
-  function _pageAnswerFromWorker(url, since) {
-    const entry = performance.getEntriesByName(url, "resource").findLast((e) => performance.timeOrigin + e.startTime >= since - 50);
-    return entry && { status: entry.responseStatus, mimeType: entry.contentType || "", bytes: entry.decodedBodySize, ms: entry.duration };
-  }
-  async function fromWorker(tabId, tab, request) {
-    const { requestId, url, frameId, timeStamp } = request.details;
-    for (const pause of [50, 100, 200, 500, 1000, 2000, 4000]) {
-      await new Promise((resolve) => setTimeout(resolve, pause));
-      if (tabs.get(tabId) !== tab || tab.open.get(requestId) !== request) return;
-      const [frame] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, func: _pageAnswerFromWorker, args: [url, timeStamp], injectImmediately: true }).catch(() => []);
-      if (!frame?.result) continue;
-      const { status, mimeType, bytes, ms } = frame.result;
-      tab.open.delete(requestId);
-      tellStart(tabId, tab, request);
-      emit(tabId, "Network.responseReceived", { requestId, type: request.type, response: { url, status, statusText: "", headers: {}, mimeType, fromServiceWorker: true } });
-      emit(tabId, "Network.loadingFinished", { requestId, timestamp: seconds(timeStamp + ms), encodedDataLength: bytes });
-      return;
+  // ─── What only the page knows ───────────────────────────────
+
+  // Runs in the page: its own record of the request, or null when there is none within `ms`.
+  // An observer is told also of what no longer fits into the page's list.
+  function _pageAnswer(url, since, isPage, ms) {
+    const told = (e) => ({ status: e.responseStatus, mimeType: e.contentType || "", bytes: e.decodedBodySize, ms: e.duration });
+    if (isPage) {
+      const [own] = performance.getEntriesByType("navigation");
+      return own?.responseEnd > 0 ? told(own) : null; // not all of it is known before
     }
+    const isIt = (e) => e.name === url && performance.timeOrigin + e.startTime >= since - 50;
+    const known = performance.getEntriesByType("resource").find(isIt);
+    if (known) return told(known);
+    return new Promise((resolve) => {
+      const end = (answer) => {
+        clearTimeout(timer);
+        observer.disconnect();
+        resolve(answer);
+      };
+      const timer = setTimeout(end, ms, null);
+      const observer = new PerformanceObserver((list) => {
+        const entry = list.getEntries().find(isIt);
+        if (entry) end(told(entry));
+      });
+      observer.observe({ type: "resource" });
+    });
+  }
+
+  // undefined: the page could not be asked. world: the add-on's sees also what the page may
+  // not; in the page's ("MAIN") an answer the page was refused has the status 0.
+  async function askPage(tabId, target, { url, timeStamp }, isPage, ms, world = "ISOLATED") {
+    const args = [url.split("#")[0], timeStamp, isPage, ms];
+    const [frame] = await chrome.scripting.executeScript({ target: { tabId, ...target }, func: _pageAnswer, args, world, injectImmediately: true }).catch(() => []);
+    return frame?.result;
+  }
+
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // A service worker of the page answers the request, or passes it on. Firefox reports only
+  // that it asks the worker; a request passed on begins again, with the same ID.
+  async function fromWorker(tabId, tab, request) {
+    const { requestId, url, frameId, type, timeStamp } = request.details;
+    const isPage = type === "main_frame" || type === "sub_frame";
+    const isOpen = () => tabs.get(tabId) === tab && tab.open.get(requestId) === request;
+    request.viaWorker = true;
+    setTimeout(() => isOpen() && tellStart(tabId, tab, request), WORKER_ASKED_MS);
+    // A page's own record is in the new document.
+    const arrival = new Promise((resolve) => isPage && tab.arrivals.set(frameId, { request, resolve }));
+    if (isPage && tab.arrived.get(frameId)?.timeStamp >= timeStamp) arrive(tabId, frameId);
+    const documentId = isPage && (await Promise.race([arrival, wait(WORKER_MS)]));
+    const target = documentId ? { documentIds: [documentId] } : { frameIds: [frameId] };
+    let answer = null;
+    for (let i = 0; i < RETRIES && isOpen() && (documentId || !isPage); i++) {
+      answer = await askPage(tabId, target, request.details, isPage, WORKER_MS);
+      if (answer || (answer === null && !isPage)) break;
+      await wait(RETRY_MS);
+    }
+    if (!isOpen()) return;
+    tab.open.delete(requestId);
+    tellStart(tabId, tab, request);
+    const { status, mimeType, bytes, ms } = answer ?? { status: 0, mimeType: "", bytes: tab.maxPost > 0 ? -1 : undefined, ms: 0 };
+    const statusText = answer ? "" : "unknown: the page's service worker answered, and Firefox does not say how";
+    emit(tabId, "Network.responseReceived", { requestId, type: request.type, response: { url, status, statusText, headers: {}, mimeType, fromServiceWorker: true } });
+    emit(tabId, "Network.loadingFinished", { requestId, timestamp: seconds(request.details.timeStamp + ms), encodedDataLength: bytes });
+  }
+
+  // The page is there. Before its own requests, which belong to it.
+  function arrive(tabId, frameId) {
+    const tab = tabs.get(tabId);
+    const { request, resolve } = tab.arrivals.get(frameId) ?? {};
+    if (!request) return;
+    tab.arrivals.delete(frameId);
+    if (tab.open.get(request.details.requestId) === request) {
+      tellStart(tabId, tab, request);
+      if (frameId === 0) tab.loaderId = request.details.requestId;
+    }
+    resolve(tab.arrived.get(frameId).documentId);
+  }
+  // This event and the request's come in either order.
+  chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, documentId, timeStamp }) => {
+    if (!tabs.has(tabId)) return;
+    tabs.get(tabId).arrived.set(frameId, { documentId, timeStamp });
+    arrive(tabId, frameId);
+  });
+
+  // Whether the page may read an answer of another site also depends on whether it asked with
+  // its cookies, which is not known here: null when the answer allows both.
+  function needsPage(request, d) {
+    if (!isCrossSiteCall(request, d)) return null;
+    const allowed = headerOf(d.responseHeaders, "access-control-allow-origin");
+    if (allowed === "*") return "WildcardOriginNotAllowed";
+    return headerOf(d.responseHeaders, "access-control-allow-credentials") === "true" ? null : "InvalidAllowCredentials";
   }
 
   // ─── Bodies ─────────────────────────────────────────────────
@@ -266,9 +352,15 @@
     };
     const begin = (details) => {
       if (NOT_TOLD.has(details.type) || isOwnRequest(details.url)) return;
-      const redirectResponse = open.get(details.requestId)?.redirectResponse;
+      const before = open.get(details.requestId);
+      const redirectResponse = before?.redirectResponse;
       if (open.size >= MAX_REQUESTS) open.delete(open.keys().next().value);
-      open.set(details.requestId, { details, type: typeOf(details), ...(redirectResponse && { redirectResponse }) });
+      open.set(details.requestId, {
+        details, type: typeOf(details),
+        first: redirectResponse ? before.first : details, // what the page asked for
+        ...(redirectResponse && { redirectResponse }),
+        ...(before?.viaWorker && { told: before.told }), // the service worker has passed it on
+      });
     };
     const end = ({ requestId }) => {
       open.delete(requestId);
@@ -283,6 +375,7 @@
       onBeforeSendHeaders: [known((request, d) => {
         request.headers = d.requestHeaders;
         request.type = typeOf(d);
+        if (request.told) emit(tabId, "Network.requestWillBeSentExtraInfo", { requestId: d.requestId, headers: toObject(d.requestHeaders) });
         tellStart(tabId, tab, request);
       }), ["requestHeaders"]],
       onSendHeaders: [known((request, d) => {
@@ -307,20 +400,30 @@
         if (request.corsError) return;
         emit(tabId, "Network.responseReceived", { requestId: d.requestId, type: request.type, timestamp: seconds(d.timeStamp), response: responseOf(request, d) });
       }), ["responseHeaders"]],
-      onCompleted: [known((request, d) => {
+      onCompleted: [known(async (request, d) => {
         const body = end(d);
         if (request.corsError) return fail(tabId, request, d, { errorText: "net::ERR_FAILED", corsErrorStatus: { corsError: request.corsError } });
         // Often not told; then the server's own number, or what was copied. HAR writes -1 for unknown.
         const known = d.responseSize || Number(headerOf(d.responseHeaders, "content-length") ?? NaN);
+        const error = needsPage(request, d);
+        if (error) {
+          const answer = await askPage(tabId, { frameIds: [d.frameId] }, request.first, false, PAGE_ANSWER_MS, "MAIN");
+          if (answer?.status === 0) return fail(tabId, request, d, { errorText: "net::ERR_FAILED", corsErrorStatus: { corsError: error } });
+          if (!answer) {
+            const response = responseOf(request, d);
+            const statusText = `${response.statusText} (the page may have got an error instead, if it asked with its cookies)`;
+            emit(tabId, "Network.responseReceived", { requestId: d.requestId, type: request.type, response: { ...response, statusText } });
+          }
+        }
         const encodedDataLength = d.fromCache ? 0 : Number.isNaN(known) ? body?.seen ?? (tab.maxPost > 0 ? -1 : undefined) : known;
         emit(tabId, "Network.loadingFinished", { requestId: d.requestId, timestamp: seconds(d.timeStamp), encodedDataLength });
         if (d.statusCode >= 400) logFailure(tabId, d.url, `the server responded with a status of ${d.statusCode} (${responseOf(request, d).statusText})`);
       }), ["responseHeaders"]],
       onErrorOccurred: [known((request, d) => {
-        const blocked = byRule.has(d.requestId);
+        const blockedReason = byRule.get(d.requestId);
         end(d);
         tellStart(tabId, tab, request);
-        if (blocked) return fail(tabId, request, d, { errorText: "net::ERR_BLOCKED_BY_CLIENT", blockedReason: "inspector" });
+        if (blockedReason) return fail(tabId, request, d, { errorText: "net::ERR_BLOCKED_BY_CLIENT", blockedReason });
         fail(tabId, request, d, { errorText: ERRORS[d.error] || d.error, ...(ABORTED.has(d.error) && { canceled: true }) });
       })],
       ...(tab.maxPost > 0 && { onHeadersReceived: [known((_, d) => copyBody(tabId, d)), ["blocking", "responseHeaders"]] }),
@@ -329,13 +432,15 @@
   }
 
   // As with a real one, for the listeners and for the recording.
-  function mocked(tabId, requestId, { kind, url, method, headers, body, frameId }, answer) {
+  function mocked(tabId, requestId, { kind, url, method, headers, body, hasBody, frameId }, answer) {
     const tab = tabs.get(tabId);
     if (!tab) return;
     const now = Date.now();
     const details = { url, timeStamp: now };
     const request = { details, type: kind, headers };
-    const post = body == null ? {} : body.length > tab.maxPost ? { hasPostData: true } : { postData: body, hasPostData: true };
+    // As with a real one: of a multipart form only that there is one.
+    const isRead = body != null && body.length <= tab.maxPost && !/^multipart\//i.test(headerOf(headers, "content-type") || "");
+    const post = isRead ? { postData: body, hasPostData: true } : hasBody ? { hasPostData: true } : {};
     emit(tabId, "Network.requestWillBeSent", {
       requestId, loaderId: tab.loaderId, frameId: String(frameId), type: kind, timestamp: seconds(now), wallTime: seconds(now), initiator: { type: "script" },
       request: { url, method, headers: toObject(headers), ...post },
@@ -365,9 +470,9 @@
   async function enable(tabId, { maxPostDataSize }) {
     const before = tabs.get(tabId);
     before?.stop();
-    const tab = before || { open: new Map(), loaderId: "" };
+    const tab = before || { open: new Map(), arrivals: new Map(), arrived: new Map(), loaderId: "" };
     tab.maxPost = maxPostDataSize ?? before?.maxPost ?? 0;
-    tab.startingHar = maxPostDataSize > 0;
+    if (maxPostDataSize > 0) tab.startingHar = true;
     tabs.set(tabId, tab);
     watch(tabId, tab);
   }
@@ -379,7 +484,6 @@
 
   registerDomain("Page", {
     async getFrameTree(tabId) {
-      if (tabs.has(tabId)) tabs.get(tabId).startingHar = false;
       const { url } = await chrome.tabs.get(tabId);
       return { frameTree: { frame: { id: "0", url } } };
     },
@@ -395,9 +499,14 @@
 
   globalThis.AutoDOMFirefoxNet = {
     isOwnRequest,
-    isStartingHar: (tabId) => Boolean(tabs.get(tabId)?.startingHar),
+    takeHarStart(tabId) {
+      const tab = tabs.get(tabId);
+      const isIt = Boolean(tab?.startingHar);
+      if (isIt) tab.startingHar = false;
+      return isIt;
+    },
     typeOf,
-    blocked: (requestId) => void byRule.add(requestId),
+    blocked: (requestId, reason) => void byRule.set(requestId, reason),
     mocked,
   };
 })();

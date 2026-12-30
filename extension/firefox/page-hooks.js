@@ -31,36 +31,57 @@
   const tabs = new Map(); // tabId -> { hooks: Map(name -> config), waiting: Map(frameId -> go on), stop }
 
   // Both run in the hooks' world.
-  function _startHooks(configs) {
-    for (const [name, config] of configs) window.__autodomHooks?.[name]?.start(config);
+  function _startHook(name, config) {
+    window.__autodomHooks?.[name]?.start(config);
   }
   function _stopHook(name) {
     window.__autodomHooks?.[name]?.stop();
   }
 
-  async function inject(tabId, target, configs) {
-    const run = (more) => chrome.scripting.executeScript({ target: { tabId, ...target }, injectImmediately: true, ...more });
-    const files = (part) => configs.map(([name]) => FILES[name][part]);
-    await run({ files: files(0) });
-    await run({ func: _startHooks, args: [configs] });
-    await run({ files: files(1), world: "MAIN" });
+  const hostOf = (url) => (URL.canParse(url) ? new URL(url).host : "");
+
+  // One name at a time, because only the result of the last file is told.
+  async function injectOne(tabId, target, name, config) {
+    const run = async (more) => {
+      const frames = await chrome.scripting.executeScript({ target: { tabId, ...target }, injectImmediately: true, ...more });
+      return { frames, top: frames.find((frame) => !frame.frameId) ?? {} };
+    };
+    const [hookFile, pageFile] = FILES[name];
+    const first = await run({ files: [hookFile] });
+    for (const { documentId } of first.frames) tabs.get(tabId)?.documents.add(documentId);
+    const second = await run({ func: _startHook, args: [name, config] });
+    const third = await run({ files: [pageFile], world: "MAIN" });
+    // The capture may have ended meanwhile, or have another config.
+    const now = tabs.get(tabId)?.hooks;
+    if (!now?.has(name)) return void (await run({ func: _stopHook, args: [name] }));
+    if (now.get(name) !== config) await run({ func: _startHook, args: [name, now.get(name)] });
+    for (const { top } of [first, second, third]) if (top.error) throw new Error(`a script failed in the page: ${top.error.message ?? top.error}`);
+    if (name === "console" && third.top.result === false) tellLocked(tabId);
   }
+
+  const inject = (tabId, target, configs) => Promise.all(configs.map(([name, config]) => injectOne(tabId, target, name, config)));
 
   async function install(tabId, name, config = null) {
     let tab = tabs.get(tabId);
     if (!tab) {
-      tab = { hooks: new Map(), waiting: new Map() };
+      tab = { hooks: new Map(), waiting: new Map(), documents: new Set(), host: "" };
       tab.stop = AutoDOMRequests.listen(tabId, { onHeadersReceived: [(d) => holdText(tab, d), ["blocking", "responseHeaders"]] });
       tabs.set(tabId, tab);
     }
+    const before = [...tab.hooks].find(([other]) => other === name);
     tab.hooks.set(name, config);
+    const { url } = await chrome.tabs.get(tabId);
+    tab.host ||= hostOf(url);
     try {
-      await inject(tabId, { allFrames: true }, [[name, config]]);
+      await injectOne(tabId, { allFrames: true }, name, config);
     } catch (err) {
       // An empty tab takes no scripts; the page it goes to will.
-      const { url } = await chrome.tabs.get(tabId);
       if (url === "about:blank") return;
-      await remove(tabId, name);
+      // As it was before, also in the page.
+      if (before) {
+        tab.hooks.set(...before);
+        await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: _startHook, args: before, injectImmediately: true }).catch(() => {});
+      } else await remove(tabId, name);
       throw err;
     }
   }
@@ -76,7 +97,7 @@
     const tab = tabs.get(tabId);
     tabs.delete(tabId);
     tab.stop();
-    for (const goOn of tab.waiting.values()) goOn();
+    for (const letGo of tab.waiting.values()) letGo();
   }
 
   // ─── Before the page's first script ─────────────────────────
@@ -88,36 +109,55 @@
     if (!/html|xml/i.test(header("content-type") || "html") || /^attachment/i.test(header("content-disposition") || "")) return;
 
     const held = [];
+    let started = false;
+    let released = false;
     let ended = false;
+    let over = false;
     const filter = chrome.webRequest.filterResponseData(requestId);
-    const started = new Promise((resolve) => (filter.onstart = resolve));
-    filter.ondata = ({ data }) => held.push(data);
-    filter.onstop = () => (ended = true);
-    tab.waiting.get(frameId)?.();
-    const ready = new Promise((resolve) => {
-      const timer = setTimeout(resolve, HOLD_MS);
-      tab.waiting.set(frameId, () => {
-        clearTimeout(timer);
-        resolve();
-      });
-    });
-    Promise.all([started, ready]).then(() => {
+    // In one go: when the background page ends there is no later.
+    const flush = () => {
+      if (!started || !released || over) return;
+      over = true;
       try {
         for (const data of held.splice(0)) filter.write(data);
         if (ended) filter.close();
         else filter.disconnect(); // the rest goes straight to the page
       } catch (_) {} // the page is already gone
-    });
+    };
+    filter.onstart = () => {
+      started = true;
+      flush();
+    };
+    filter.ondata = ({ data }) => held.push(data);
+    filter.onstop = () => (ended = true);
+    tab.waiting.get(frameId)?.();
+    const letGo = () => {
+      clearTimeout(timer);
+      released = true;
+      flush();
+    };
+    const timer = setTimeout(letGo, HOLD_MS);
+    tab.waiting.set(frameId, letGo);
   }
 
+  // Suspended, updated or turned off: text not written by then would be missing in the page.
+  addEventListener("unload", () => {
+    for (const tab of tabs.values()) for (const letGo of tab.waiting.values()) letGo();
+  });
+
   // The new document exists, and none of its text has been read.
-  chrome.webNavigation.onCommitted.addListener(async ({ tabId, frameId, documentId }) => {
+  chrome.webNavigation.onCommitted.addListener(async ({ tabId, frameId, documentId, url }) => {
     const tab = tabs.get(tabId);
     if (!tab) return;
-    const goOn = tab.waiting.get(frameId);
+    const host = hostOf(url);
+    if (frameId === 0 && host && host !== tab.host) {
+      tab.host = host;
+      tab.documents.clear();
+    }
+    const letGo = tab.waiting.get(frameId);
     await inject(tabId, { documentIds: [documentId] }, [...tab.hooks]).catch(() => {});
-    goOn?.();
-    if (tab.waiting.get(frameId) === goOn) tab.waiting.delete(frameId);
+    letGo?.();
+    if (tab.waiting.get(frameId) === letGo) tab.waiting.delete(frameId);
   });
 
   onDetach.addListener(({ tabId }) => {
@@ -131,9 +171,19 @@
   chrome.runtime.onMessage.addListener((message, sender) => {
     if (message?.type !== "AUTODOM_PAGE_LOG") return;
     const tabId = sender.tab?.id;
-    if (!tabs.get(tabId)?.hooks.has("console")) return;
+    if (tabId == null) return;
+    const tab = tabs.get(tabId);
+    if (!tab?.hooks.has("console")) return Promise.resolve(false); // from before a restart
+    // debug-capture.js empties its lists for a new site. A frame of the page before, in
+    // another process, can still be talking then.
+    if (!tab.documents.has(sender.documentId)) return;
     for (const [method, params] of message.entries) if (EVENTS.includes(method)) emit(tabId, method, params);
   });
+
+  const tellLocked = (tabId) =>
+    emit(tabId, "Log.entryAdded", {
+      entry: { source: "other", level: "warning", timestamp: Date.now(), text: "AutoDOM: what this page writes to its console cannot be captured, because the page has locked it. Errors, rejections and policy violations are captured." },
+    });
 
   registerDomain("Runtime", {
     enable: (tabId) => install(tabId, "console"),
