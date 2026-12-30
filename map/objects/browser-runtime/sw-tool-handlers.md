@@ -55,6 +55,11 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   `toolHandleDialog` enables nothing, and `detachDebuggerSafe` ends no session while a dialog is
   open. Ending one also forgets its holds and its watch, so the next action watches again. For a
   dialog only the user can answer (Firefox) the hint says so and why.
+- Back and forward (`navigate`, `browser_navigate_back`, `run_undo` with navigation) go through
+  `_stepHistory`, never `tabs.goBack`, which skips pages no user has used. It uses the debugger session
+  a tab already has (`Page.navigateToHistoryEntry`), else the page's own history, and opens no session:
+  that would show the debugging bar. A step counts once `webNavigation` reports it; nothing within
+  `HISTORY_STEP_MS` means there is no such entry. Only on a page that takes no script is `tabs.goBack` left.
 - A selector or text target that is not on the page yet is retried on the worker's clock for
   `params.timeout` ms (default `ACT_AUTOWAIT_MS`, `:9076`; 0 fails at once) in `_actOnTarget`
   (`:9078`); a miss carries `hint` and `waited_ms`.

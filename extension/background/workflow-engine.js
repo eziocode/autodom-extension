@@ -3238,10 +3238,11 @@
               }
               results.push({ ...item, status: removed ? "undone" : "failed", detail: `${removed}/${op.names.length} cookie(s) removed` });
             } else if (op.type === "navigation") {
-              if (op.direction === "forward") await chrome.tabs.goForward(tabId);
-              else await chrome.tabs.goBack(tabId);
+              const direction = op.direction === "forward" ? "forward" : "back";
+              const r = await ctx.stepHistory(tabId, direction);
+              if (r.error || r.interrupted) { results.push({ ...item, status: "failed", reason: r.hint || r.error }); continue; }
               await settle(tabId, 300);
-              results.push({ ...item, status: "undone", detail: `${op.direction === "forward" ? "forward" : "back"} from ${op.to}` });
+              results.push({ ...item, status: "undone", detail: `${direction} from ${op.to}` });
             } else if (op.type === "cookie") {
               const p = op.previous;
               if (!p) {

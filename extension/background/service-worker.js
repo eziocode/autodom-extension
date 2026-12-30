@@ -7361,6 +7361,7 @@ try {
       // run_undo writes to each recorded call's tab. The bridge checked the
       // caller's tab; every other destination gets the same checks here.
       checkUndoTarget: _checkUndoTarget,
+      stepHistory: (tabId, action) => AutoDOMBrowser.leavePage("run_undo", tabId, () => _stepHistory(tabId, action)),
     });
     for (const [name, fn] of Object.entries(workflowEngine.handlers)) {
       TOOL_HANDLERS.set(name, fn);
@@ -9055,14 +9056,7 @@ async function _navigateTab(tab, params, ctx) {
   // the debugging bar: this would bring it back.
   if (!_stepDisabledTabs.has(tab.id)) await _orBlocked(tab.id, _armDialogWatch(tab.id));
 
-  if (action === "back") {
-    await chrome.tabs.goBack(tab.id);
-    return { success: true, action: "back" };
-  }
-  if (action === "forward") {
-    await chrome.tabs.goForward(tab.id);
-    return { success: true, action: "forward" };
-  }
+  if (action === "back" || action === "forward") return _stepHistory(tab.id, action, ctx?.signal);
   // Wait for the new document to load (like wait_for_navigation, without
   // the extra call), unless waitUntil:"none".
   const waitMs = params?.waitUntil === "none" ? 0 : Number(params?.timeout) || 15000;
@@ -9088,6 +9082,100 @@ async function _navigateTab(tab, params, ctx) {
     return { success: true, ...(await loaded) };
   }
   return { error: "Provide url or action (back/forward/reload)" };
+}
+
+// Goes to the neighbouring entry of the tab's history. tabs.goBack and goForward skip every
+// page the user has not used, which in an agent's tab is all of them. A debugger session does
+// not, and is used when the tab has one; none is opened for this, because of the bar it shows.
+// Without one the page's own history does the same. Returns once the browser is on its way.
+const HISTORY_STEP_MS = 2000;
+async function _stepHistory(tabId, action, signal = null) {
+  const step = action === "back" ? -1 : 1;
+  const none = { error: `There is no ${step < 0 ? "previous" : "next"} page in this tab's history.` };
+  const begins = _watchHistoryStep(tabId);
+  try {
+    const bySession = await _stepHistoryBySession(tabId, step);
+    if (bySession === false) return none;
+    if (!bySession) {
+      const { entries } = await _askPageForHistory(tabId, step);
+      if (entries === 1) return none;
+    }
+    const begun = await _orDialog(tabId, _raceSlice(begins.promise, signal, HISTORY_STEP_MS));
+    if (begun === _DIALOG) {
+      const dialog = _pendingDialogs.get(tabId);
+      return { success: true, action, interrupted: "dialog", hint: _dialogHint(dialog), page_changes: { dialog } };
+    }
+    if (!begun && (await _isPageBlocked(tabId))) {
+      return { error: "PAGE_BLOCKED", hint: `The tab was told to go ${action}, but the page does not respond. It may be busy, or ask in a dialog whether to leave it: ask the user to answer that one.` };
+    }
+    return begun || bySession ? { success: true, action } : none;
+  } finally {
+    begins.stop();
+  }
+}
+
+// true: on its way. false: there is no such entry. null: this tab has no session for it.
+async function _stepHistoryBySession(tabId, step) {
+  if (!_debuggerAttached.has(tabId) || _whyNot("Page.navigateToHistoryEntry")) return null;
+  try {
+    const { currentIndex, entries } = await AutoDOMBrowser.cdp.sendCommand({ tabId }, "Page.getNavigationHistory");
+    const entry = entries[currentIndex + step];
+    if (!entry) return false;
+    await AutoDOMBrowser.cdp.sendCommand({ tabId }, "Page.navigateToHistoryEntry", { entryId: entry.id });
+    return true;
+  } catch (_) {
+    return null; // the session has just ended
+  }
+}
+
+function _pageStepHistory(step) {
+  history.go(step);
+  return { entries: history.length };
+}
+
+const _pageWasStepped = () => performance.getEntriesByType("navigation")[0]?.type === "back_forward";
+
+async function _askPageForHistory(tabId, step) {
+  try {
+    const asked = await _orBlocked(tabId, executeInTab(tabId, _pageStepHistory, [step], "ISOLATED"));
+    return asked === _BLOCKED ? {} : asked || {};
+  } catch (err) {
+    // The page went away with the script still in it: that is the step itself.
+    if (/Frame with ID 0 was removed|frame was removed|No frame with id/i.test(err.message)) return {};
+    // The browser's own pages, error pages and the like take no script.
+    try {
+      await (step < 0 ? chrome.tabs.goBack(tabId) : chrome.tabs.goForward(tabId));
+      return {};
+    } catch (refused) {
+      throw new Error(`The browser cannot go ${step < 0 ? "back" : "forward"} from this page: ${refused.message} AutoDOM cannot act on this page, and the browser itself skips pages that no user has used. Open the address with navigate {url}.`);
+    }
+  }
+}
+
+// promise: resolves true when a step through the tab's history begins, also one that stays in
+// the document or happens in a frame.
+function _watchHistoryStep(tabId) {
+  const { onBeforeNavigate, onCommitted, onHistoryStateUpdated, onReferenceFragmentUpdated } = chrome.webNavigation;
+  let begin;
+  const promise = new Promise((resolve) => (begin = () => resolve(true)));
+  // This one does not say what kind of navigation it is.
+  const onStart = (d) => d.tabId === tabId && d.frameId === 0 && begin();
+  const onStep = (d) => {
+    if (d.tabId !== tabId) return;
+    if (d.transitionQualifiers?.includes("forward_back")) return begin();
+    // Chromium leaves it out for a frame, but the frame's new document knows.
+    if (d.frameId !== 0) executeInTab(tabId, _pageWasStepped, [], "ISOLATED", d.frameId).then((yes) => yes && begin(), () => {});
+  };
+  const steps = [onCommitted, onHistoryStateUpdated, onReferenceFragmentUpdated];
+  onBeforeNavigate.addListener(onStart);
+  for (const event of steps) event.addListener(onStep);
+  return {
+    promise,
+    stop() {
+      onBeforeNavigate.removeListener(onStart);
+      for (const event of steps) event.removeListener(onStep);
+    },
+  };
 }
 
 function _sameDocumentUrl(current, next) {

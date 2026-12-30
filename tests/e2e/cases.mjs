@@ -141,6 +141,53 @@ function imageSize({ data }) {
       await titled(page, "Second");
     },
   });
+  core("navigate", "back: an entry of the same page", {
+    setup: (_, page) => page.eval(`void (location.hash = "part")`),
+    args: { action: "back" },
+    check: async (_, page) => {
+      await eventually(() => page.eval("location.hash"), (hash) => hash === "", "still at #part");
+      equal(await page.eval("document.title"), "Basic");
+    },
+  });
+  core("navigate", "forward: an error at the end of the history", {
+    args: { action: "forward" },
+    expectsError: true,
+    check: (r) => match(String(r.error), /no next page/),
+  });
+  // Tabs of the user's, with everything off that opens a debugger session there.
+  const usersPage = (t, path) => t.extension(`chrome.tabs.create({ url: ${JSON.stringify(t.url(path))}, active: false }).then((tab) => tab.id)`);
+  const notDebugged = async (t, tabId) => {
+    if (t.browser === "chrome") equal(await t.extension(`chrome.debugger.attach({ tabId: ${tabId} }, "1.3").then(() => chrome.debugger.detach({ tabId: ${tabId} })).then(() => "free", String)`), "free");
+  };
+  core("navigate", "back: in a tab of the user's, without a debugging bar", {
+    page: undefined,
+    run: async (t, page) => {
+      const tabId = await usersPage(t, "/basic");
+      await titled(page, "Basic");
+      await page.eval(`void setTimeout(() => (location.href = ${JSON.stringify(t.url("/second"))}))`);
+      await titled(page, "Second");
+      await t.must("pin_tab", { tabId });
+      return { ...(await t.call("navigate", { action: "back" })), tabId };
+    },
+    check: async (r, page, t) => {
+      await titled(page, "Basic");
+      await notDebugged(t, r.tabId);
+    },
+  });
+  core("navigate", "back: an error on the first page of a tab", {
+    page: undefined,
+    run: async (t, page) => {
+      const tabId = await usersPage(t, "/basic");
+      await titled(page, "Basic");
+      await t.must("pin_tab", { tabId });
+      return t.call("navigate", { action: "back" });
+    },
+    expectsError: true,
+    check: async (r, page) => {
+      match(String(r.error), /no previous page/);
+      equal(await page.eval("document.title"), "Basic");
+    },
+  });
   core("navigate", "reloads", {
     setup: (_, page) => page.eval("window.old = true"),
     args: { action: "reload" },
@@ -1457,12 +1504,17 @@ function imageSize({ data }) {
     ["navigate", "", (t) => ({ url: t.url("/second") })],
     ["navigate", ", waitUntil none", (t) => ({ url: t.url("/second"), waitUntil: "none" })],
     ["navigate", ", reload", () => ({ action: "reload" })],
+    ["navigate", ", back", () => ({ action: "back" })],
     ["close_tab", "", tabOf],
     ["finish_session", "", () => ({})],
   ]) {
     inFirefox(tool, `a page that asks before it is left${name}: only the user can answer`, {
-      page: "/ask-to-leave",
-      setup: asksToLeave,
+      page: "/second",
+      setup: async (t, page) => {
+        await t.must("navigate", { url: t.url("/ask-to-leave") }); // so that there is a page to go back to
+        await titled(page, "Ask to leave");
+        await asksToLeave(t, page);
+      },
       args,
       expectsError: true,
       check: async (r, _, t) => {
@@ -1491,6 +1543,24 @@ function imageSize({ data }) {
     check: async (r, page) => {
       equal(r.json.restored.length, 1);
       equal(await page.exists(), true);
+    },
+  });
+  dialogs("navigate", "back: a page that asks before it is left names the dialog", {
+    browsers: ["chrome"], // Firefox: "only the user can answer", above
+    page: undefined,
+    run: async (t, page) => {
+      await t.must("navigate", { url: t.url("/basic") });
+      await t.must("navigate", { url: t.url("/ask-to-leave") });
+      await page.userClick("touch");
+      return t.call("navigate", { action: "back" });
+    },
+    check: async (r, page, t) => {
+      equal(r.json.page_changes.dialog.type, "beforeunload");
+      await t.must("handle_dialog", { action: "dismiss" });
+      equal(await page.eval("document.title"), "Ask to leave");
+      await t.must("navigate", { action: "back" });
+      await t.must("handle_dialog", { action: "accept" });
+      await titled(page, "Basic");
     },
   });
   dialogs("navigate", "a page that asks before it is left, but that no user has touched", {
@@ -2292,6 +2362,17 @@ function imageSize({ data }) {
     check: async (_, page) => {
       equal(await valueOf(page, "user"), "");
       equal(await valueOf(page, "plan"), "free");
+    },
+  });
+  flows("run_undo", "goes back to the page the run left", {
+    page: "/basic",
+    args: async (t) => {
+      const workflow = { name: `leaves ${t.key}`, steps: [{ action: "click", locator: { css: "#next" } }] };
+      return { runId: (await t.must("workflow_run", { workflow })).json.runId, include: ["navigation"] };
+    },
+    check: async (r, page) => {
+      equal(r.json.undone, 1, r.text);
+      await titled(page, "Basic");
     },
   });
   const startAndCancel = (steps, options) => async (t) => {

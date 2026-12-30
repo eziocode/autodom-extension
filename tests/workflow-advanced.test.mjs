@@ -41,12 +41,6 @@ function makeEnv(opts = {}) {
         tabs[id] = { ...tabs[id], ...props };
         return { ...tabs[id] };
       },
-      async goBack(id) {
-        log.goBack.push(id);
-      },
-      async goForward(id) {
-        (log.goForward = log.goForward || []).push(id);
-      },
     },
     cookies: {
       async remove(details) {
@@ -151,10 +145,16 @@ function makeEnv(opts = {}) {
       log.closed.push(id);
       delete tabs[id];
     },
+    stepHistory: async (id, action) => {
+      const failed = opts.stepHistory?.(id, action);
+      if (failed) return failed;
+      (action === "forward" ? (log.goForward ||= []) : log.goBack).push(id);
+      return { success: true, action };
+    },
     ...(opts.checkUndoTarget ? { checkUndoTarget: opts.checkUndoTarget } : {}),
     ...(opts.visionPick ? { visionPick: async (a) => (log.vision.push(a), opts.visionPick(a)) } : {}),
   });
-  return { engine, storage, log, page, tabs, W, maxOpen: () => maxOpen };
+  return { engine, storage, log, page, tabs, W, opts, maxOpen: () => maxOpen };
 }
 
 const btn = (id, name) => ({ tag: "button", role: "button", accessibleName: name, id });
@@ -311,6 +311,10 @@ test("undo: reverses fields, storage and cookies; click and sensitive fields are
   const nav = await env.engine.handlers.run_undo({ runId: run.runId, navigation: true, steps: [2] });
   assert.equal(nav.undone, 2);
   assert.deepEqual(plain(env.log.goBack), [7]);
+
+  env.opts.stepHistory = () => ({ error: "There is no previous page in this tab's history." });
+  const none = await env.engine.handlers.run_undo({ runId: run.runId, include: ["navigation"], steps: [2] });
+  assert.deepEqual(plain(none.results.at(-1)), { ...plain(none.results.at(-1)), type: "navigation", status: "failed", reason: "There is no previous page in this tab's history." });
 
   const unknown = await env.engine.handlers.run_undo({ runId: "run_nope" });
   assert.equal(unknown.ok, false);

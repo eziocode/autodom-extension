@@ -19,9 +19,41 @@
   "tool": "navigate",
   "case": "goes back and forward",
   "group": "core",
-  "status": "fail",
-  "ms": 200,
-  "detail": "navigate: Cannot find a next page in history."
+  "status": "pass",
+  "ms": 363,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
+  "case": "back: an entry of the same page",
+  "group": "core",
+  "status": "pass",
+  "ms": 79,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
+  "case": "forward: an error at the end of the history",
+  "group": "core",
+  "status": "pass",
+  "ms": 228,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
+  "case": "back: in a tab of the user's, without a debugging bar",
+  "group": "core",
+  "status": "pass",
+  "ms": 401,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
+  "case": "back: an error on the first page of a tab",
+  "group": "core",
+  "status": "pass",
+  "ms": 170,
+  "detail": ""
  },
  {
   "tool": "navigate",
@@ -1153,6 +1185,14 @@
  },
  {
   "tool": "navigate",
+  "case": "back: a page that asks before it is left names the dialog",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 605,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
   "case": "a page that asks before it is left, but that no user has touched",
   "group": "dialogs",
   "status": "pass",
@@ -1992,6 +2032,14 @@
   "detail": ""
  },
  {
+  "tool": "run_undo",
+  "case": "goes back to the page the run left",
+  "group": "workflows",
+  "status": "pass",
+  "ms": 1194,
+  "detail": ""
+ },
+ {
   "tool": "run_cancel",
   "case": "stops a run between steps",
   "group": "workflows",
@@ -2267,9 +2315,9 @@
   "tool": "browser_navigate_back",
   "case": "does what the tool behind it does",
   "group": "server",
-  "status": "fail",
-  "ms": 231,
-  "detail": "browser_navigate_back: Cannot find a next page in history."
+  "status": "pass",
+  "ms": 193,
+  "detail": ""
  },
  {
   "tool": "browser_snapshot",
