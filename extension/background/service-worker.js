@@ -7811,7 +7811,11 @@ const PAGE_BLOCKED_AFTER_MS = 1500;
 const PAGE_BLOCKED_PROBE_MS = 1000;
 const _UNKNOWN_DIALOG = "Dialog handling failed: the page is blocked, but not by a dialog AutoDOM can answer. It may have opened before AutoDOM watched this tab. Only the user can answer that one.";
 const _DIALOG_HINT = 'A native dialog is open and blocks the page. Call handle_dialog {action:"accept"|"dismiss"} first.';
-const _onlyUser = new WeakMap(); // pending dialog → why only the user can answer it (Firefox)
+const _onlyUser = new WeakMap(); // pending dialog → why only the user can answer it
+// Chromium shows one dialog in a tab. When another frame asks meanwhile it closes the first with
+// Cancel, and that takes from the protocol the means to answer the second: tab → the first's text.
+const _crowdedOut = new Map();
+const _lostToUser = new WeakSet(); // such second dialogs
 const _dialogForReply = (params) => ({
   type: params?.type || "alert",
   message: String(params?.message || "").slice(0, 500),
@@ -7835,6 +7839,7 @@ const _dragIntercepts = new Map();
 
 function _forgetDialogTab(tabId) {
   _pendingDialogs.delete(tabId);
+  _crowdedOut.delete(tabId);
   _dialogWatchTabs.delete(tabId);
   _dialogWaiters.delete(tabId);
   _dragIntercepts.delete(tabId);
@@ -7848,13 +7853,22 @@ if (AutoDOMBrowser.cdp?.onEvent) {
       _dragIntercepts.set(tabId, params?.data || null);
     } else if (method === "Page.javascriptDialogOpening") {
       const dialog = _dialogForReply(params);
+      const before = _pendingDialogs.get(tabId);
+      if (before && !params?.dialogId) _crowdedOut.set(tabId, before.message);
       _recordDialog(tabId, dialog, params?.dialogId);
       _pendingDialogs.set(tabId, dialog);
       if (params?.onlyUser) _onlyUser.set(_pendingDialogs.get(tabId), params.onlyUser);
       if (params?.type === "prompt") _promptDefaults.set(_pendingDialogs.get(tabId), String(params.defaultPrompt ?? ""));
       for (const wake of [...(_dialogWaiters.get(tabId) || [])]) wake();
     } else if (method === "Page.javascriptDialogClosed") {
-      _pendingDialogs.delete(tabId);
+      const dialog = _pendingDialogs.get(tabId);
+      if (dialog && _crowdedOut.has(tabId)) {
+        _lostToUser.add(dialog);
+        _onlyUser.set(dialog, `another frame had asked "${_crowdedOut.get(tabId)}": the browser answered that with Cancel when this one opened, and AutoDOM cannot reach this one any more`);
+      } else {
+        _pendingDialogs.delete(tabId);
+      }
+      _crowdedOut.delete(tabId);
     }
   });
   AutoDOMBrowser.cdp.onDetach.addListener((source) => {
@@ -11963,6 +11977,7 @@ async function toolHandleDialog(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { action, promptText } = params; // action: accept | dismiss
   const dialog = _pendingDialogs.get(tab.id);
+  if (_lostToUser.has(dialog)) return { error: `Dialog handling failed. ${_dialogHint(dialog)}`, dialog };
   const asked = _dialogRecords.get(dialog);
   const dialogId = ctx?.batchDialogs?.has(asked) ? asked.id : AutoDOMBrowser.dialogToAnswer(tab.id);
   // Only this one: the page's next dialog may be open already.

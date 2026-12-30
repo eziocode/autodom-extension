@@ -1217,6 +1217,29 @@ function imageSize({ data }) {
     expectsError: true,
     check: (r) => equal(r.error, "PAGE_BLOCKED"),
   });
+  // Chrome closes the first with Cancel and then lets no program answer the second.
+  dialogs("handle_dialog", "two frames ask at the same time: a clear error, no hang, and the tab works again after", {
+    browsers: ["chrome"], // Firefox shows and answers both, see "two frames ask at once" below
+    page: "/dialog-frames",
+    setup: async (_, page) => {
+      await sleep(300);
+      await page.eval(`void ["cross", "same"].forEach((id) => document.getElementById(id).contentWindow.postMessage(1, "*"))`);
+      await sleep(700);
+    },
+    args: { action: "accept" },
+    expectsError: true,
+    check: async (r, _, t) => {
+      match(String(r.error), /Only the user can answer it \(another frame had asked "in the frame /);
+      const start = Date.now();
+      const { json: info } = await t.call("get_page_info", {});
+      equal(info.error, "DIALOG_OPEN");
+      ok(Date.now() - start < 3000, "the next tool waited");
+      // Leaving the page closes it, as an answer of the user's would.
+      const { json } = await t.must("list_tabs", {});
+      await t.extension(`chrome.tabs.update(${json.tabs.find((x) => x.url.includes(t.key)).id}, { url: ${JSON.stringify(t.url("/second"))} }).then(() => true)`);
+      await eventually(async () => (await t.call("get_page_info", {})).json.title, (title) => title === "Second", "the tab is still taken for blocked");
+    },
+  });
   dialogs("handle_dialog", "says so when no dialog is open", { args: { action: "accept" }, expectsError: true, check: (r) => match(String(r.error), /no dialog/i) });
   dialogs("handle_dialog", "accepts prompt with its default", {
     setup: openWith("#prompt"),

@@ -1281,6 +1281,14 @@
  },
  {
   "tool": "handle_dialog",
+  "case": "two frames ask at the same time: a clear error, no hang, and the tab works again after",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 2095,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
   "case": "says so when no dialog is open",
   "group": "dialogs",
   "status": "pass",

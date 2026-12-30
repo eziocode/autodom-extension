@@ -1440,3 +1440,29 @@ test("har_start on a page blocked after its console was captured: the same error
   assert.equal(sw.run("AutoDOMDebugCapture.isActive(1)"), true);
   assert.equal((await sw.tool("har_status", {})).result.recording, false);
 });
+
+test("two frames ask at the same time: the first is closed by Chromium, the second is the user's, and nothing hangs", async () => {
+  const sw = await ready({ cdp: { "Page.handleJavaScriptDialog": () => { throw new Error("No dialog is showing"); } } });
+  const event = (method, params) => sw.chrome.debugger.onEvent.fire({ tabId: 1 }, `Page.javascriptDialog${method}`, params);
+  // Chromium's order: the second opens, which closes the first, and only then says so.
+  event("Opening", { type: "confirm", message: "first?" });
+  event("Opening", { type: "confirm", message: "second?" });
+  event("Closed", { result: false });
+  const run = sw.chrome.scripting.executeScript;
+  sw.chrome.scripting.executeScript = () => new Promise(() => {});
+  for (const [tool, params] of [["get_page_info", {}], ["handle_dialog", { action: "accept" }], ["handle_dialog", { action: "accept" }]]) {
+    const { result, ms } = await sw.tool(tool, params);
+    assert.match(result.error, tool === "handle_dialog" ? /Only the user can answer/ : /^DIALOG_OPEN$/, JSON.stringify(result));
+    assert.equal(result.dialog.message, "second?", tool);
+    assert.match(result.hint || result.error, /"first\?".*Cancel.*only the user|Only the user.*"first\?".*Cancel/i, tool);
+    assert.ok(ms < 1000, `${tool} took ${ms} ms`);
+  }
+  assert.equal(sw.cdp.some((c) => c.method === "Page.handleJavaScriptDialog"), false, "nothing is sent that cannot work");
+  // The user answers it, and the next dialog is as any other.
+  event("Closed", { result: true });
+  sw.chrome.scripting.executeScript = run;
+  assert.equal((await sw.tool("get_page_info", {})).result.error, undefined);
+  event("Opening", { type: "confirm", message: "third?" });
+  event("Closed", { result: true });
+  assert.equal(sw.run("_pendingDialogs.has(1)"), false);
+});
