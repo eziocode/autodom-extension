@@ -153,13 +153,13 @@ test("the folder is removed when the test is stopped", opts, async () => {
   }
 });
 
-test("a server the test left running is stopped, and nothing else", opts, async () => {
+test("a server the test left running is stopped, and nothing else", async () => {
   // Detached, as the bridge starts its broker. The second one does not belong to the test.
-  const other = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { env: { PATH: process.env.PATH }, stdio: "ignore" });
+  const other = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }, stdio: "ignore", windowsHide: true });
   try {
     for (const named of [true, false]) {
       const body = `const { spawn } = await import("node:child_process");
-        const p = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
+        const p = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", windowsHide: true });
         p.unref();
         if (${named}) writeFileSync(join(box.tmp, "autodom-bridge-1.json"), JSON.stringify({ pid: ${other.pid} }));
         console.log("PID=" + p.pid);`;

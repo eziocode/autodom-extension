@@ -55,15 +55,25 @@ Object.assign(process.env, {
 // A bridge's broker outlives it by minutes and holds the test's port, and a test that fails early
 // leaves the bridge itself. They are found by this folder's name in their environment, which only
 // processes this test started have.
+// Windows does not show environments: see windows-processes.cjs.
+const windows = process.platform === "win32" && require("./windows-processes.cjs");
 function stopServers() {
-  for (const [pid, text] of processes()) {
-    if (pid === process.pid || !text.includes(root)) continue;
+  const left = windows ? leftOnWindows() : processes().filter(([, text]) => text.includes(root)).map(([pid]) => pid);
+  for (const pid of left) {
+    if (pid === process.pid) continue;
     try { process.kill(pid, "SIGKILL"); } catch { /* it has stopped by itself */ }
   }
 }
-// [pid, environment] of every process this user may read. Windows gives none.
+function leftOnWindows() {
+  const locks = fs.readdirSync(box.tmp).filter((name) => /^autodom-bridge-\d+\.json$/.test(name)).map((name) => {
+    try { return JSON.parse(fs.readFileSync(path.join(box.tmp, name), "utf8")).pid; } catch { return 0; }
+  });
+  const children = windows.started();
+  if (!children.length && !locks.length) return []; // PowerShell takes about a second to start
+  return windows.leftovers(windows.list(), { self: process.pid, since: Date.now() - process.uptime() * 1000, children, locks });
+}
+// [pid, environment] of every process this user may read.
 function processes() {
-  if (process.platform === "win32") return [];
   if (process.platform === "linux") {
     return fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name)).map((name) => {
       try { return [Number(name), fs.readFileSync(`/proc/${name}/environ`, "latin1")]; } catch { return [0, ""]; }
