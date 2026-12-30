@@ -59,7 +59,7 @@ test("background scripts match importScripts order", () => {
   assert.ok(imported.length > 0);
   const { scripts } = toFirefoxManifest(chrome).background;
   assert.deepEqual(
-    scripts.filter((s) => !s.startsWith("firefox/") && s !== "background/service-worker.js"),
+    scripts.filter((s) => !FIREFOX_SCRIPTS.includes(s) && s !== "background/service-worker.js"),
     imported,
   );
   const at = scripts.indexOf("background/browser-adapter.js");

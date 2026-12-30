@@ -9,7 +9,9 @@ import { dirname, resolve } from "node:path";
 import vm from "node:vm";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const src = readFileSync(resolve(here, "../extension/offscreen.js"), "utf8");
+// The scripts of offscreen.html, in its order.
+const page = readFileSync(resolve(here, "../extension/offscreen.html"), "utf8");
+const src = [...page.matchAll(/<script src="([^"]+)"/g)].map((m) => readFileSync(resolve(here, "../extension", m[1]), "utf8")).join("\n");
 
 function load() {
   let listener = null;

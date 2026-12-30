@@ -1,5 +1,6 @@
 // Tab recording in Firefox (firefox/recorder.js): the same messages and replies as
-// offscreen.js, made from pictures of the tab, in the background page itself.
+// offscreen.js, made from pictures of the tab, in the background page itself. Runs with the
+// real recorder (common/tab-recorder.js) and the real access check (firefox/site-access.js).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -12,7 +13,8 @@ const EXT = join(dirname(fileURLToPath(import.meta.url)), "..", "extension");
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 
 function load({ capture = async () => "data:image/jpeg;base64,AAAA", tabs = [7] } = {}) {
-  const seen = { drawn: [], frames: 0, captured: [], recorders: [], revoked: [], awake: new Set() };
+  const access = { origins: ["<all_urls>"] };
+  const seen = { changes: [], drawn: [], frames: 0, captured: [], recorders: [], revoked: [], awake: new Set() };
   let sleepId = 0;
   class MediaRecorder {
     static isTypeSupported = (type) => /^video\/webm(;codecs=vp8(,opus)?)?$/.test(type);
@@ -37,17 +39,17 @@ function load({ capture = async () => "data:image/jpeg;base64,AAAA", tabs = [7] 
   const ctx = {
     chrome: {
       runtime: { getPlatformInfo: async () => ({}) },
-      tabs: { get: async (id) => { if (!tabs.includes(id)) throw new Error(`Invalid tab ID: ${id}`); return { id }; } },
-    },
-    AutoDOMFirefoxAccess: {
-      captureTab: (tabId, options) => (seen.captured.push(plain({ tabId, ...options })), capture(seen.captured.length)),
-      pageRefusal: async (message) => (/Missing host permission/.test(message) ? "NO ACCESS" : null),
+      permissions: {
+        contains: async ({ origins }) => access.origins.includes(origins[0]),
+        getAll: async () => ({ origins: access.origins }),
+      },
+      tabs: { captureTab: (tabId, options) => (seen.captured.push(plain({ tabId, ...options })), capture(seen.captured.length)), get: async (id) => { if (!tabs.includes(id)) throw new Error(`Invalid tab ID: ${id}`); return { id }; } },
     },
     document: { createElement: () => canvas },
     createImageBitmap: async () => ({ width: 800, height: 601, close() {} }),
     MediaRecorder,
     Blob: class { constructor(parts, { type } = {}) { this.size = parts.reduce((n, p) => n + (p.size ?? p.length), 0); this.type = type; } },
-    URL: { createObjectURL: () => "blob:rec", revokeObjectURL: (u) => seen.revoked.push(u) },
+    URL: { parse: URL.parse, createObjectURL: () => "blob:rec", revokeObjectURL: (u) => seen.revoked.push(u) },
     Uint8Array: { from: () => new Uint8Array(3), fromBase64: () => new Uint8Array(3) },
     atob,
     // Only the timer that keeps the page awake is an interval.
@@ -60,9 +62,10 @@ function load({ capture = async () => "data:image/jpeg;base64,AAAA", tabs = [7] 
   };
   ctx.globalThis = ctx;
   vm.createContext(ctx);
-  vm.runInContext(readFileSync(join(EXT, "firefox", "recorder.js"), "utf8"), ctx);
+  for (const file of ["firefox/site-access.js", "common/tab-recorder.js", "firefox/recorder.js"]) vm.runInContext(readFileSync(join(EXT, file), "utf8"), ctx, { filename: file });
+  ctx.AutoDOMFirefoxRecorder.onChange = (tabId) => seen.changes.push(tabId);
   const send = async (type, more = {}) => plain(await ctx.AutoDOMFirefoxRecorder(({ type: `AUTODOM_REC_${type}`, ...more })));
-  return { send, seen, canvas, track, tabs };
+  return { send, seen, canvas, track, tabs, access };
 }
 
 test("start, status and stop reply as the offscreen recorder does, and start says there is no sound", async () => {
@@ -70,10 +73,10 @@ test("start, status and stop reply as the offscreen recorder does, and start say
   assert.deepEqual(await send("STATUS"), { ok: true, recording: false, sizeBytes: 0, durationMs: 0, mimeType: null, heldBytes: 0, lastObjectUrl: null });
   const started = await send("START", { tabId: 7, mimeType: "video/webm;codecs=vp9,opus", videoBitsPerSecond: 1000 });
   assert.equal(started.ok, true, JSON.stringify(started));
-  assert.equal(started.mimeType, "video/webm;codecs=vp8");
+  assert.equal(started.mimeType, "video/webm");
   assert.match(started.note, /no sound/);
   const [recorder] = seen.recorders;
-  assert.deepEqual(plain(recorder.options), { mimeType: "video/webm;codecs=vp8", videoBitsPerSecond: 1000 });
+  assert.deepEqual(plain(recorder.options), { mimeType: "video/webm", videoBitsPerSecond: 1000 });
   assert.equal(recorder.slice, 1000);
   assert.deepEqual([canvas.width, canvas.height], [800, 600], "VP8 wants even sides");
   assert.equal(seen.captured[0].tabId, 7);
@@ -88,8 +91,9 @@ test("start, status and stop reply as the offscreen recorder does, and start say
   const stopped = await send("STOP");
   assert.ok(stopped.durationMs > 0);
   delete stopped.durationMs;
-  assert.deepEqual(stopped, { ok: true, mimeType: "video/webm;codecs=vp8", sizeBytes: 60, objectUrl: "blob:rec" });
+  assert.deepEqual(stopped, { ok: true, mimeType: "video/webm", sizeBytes: 60, objectUrl: "blob:rec" });
   assert.equal(track.stopped, true);
+  assert.deepEqual(seen.changes, [7, null], "who shows it to the user is told");
   const { frames } = seen;
   await tick(20);
   assert.equal(seen.frames, frames, "no more pictures");
@@ -133,17 +137,18 @@ test("a tab that is closed ends the recording and keeps what there is", async ()
 });
 
 test("access taken away ends it with the reason; one picture that fails does not", async () => {
-  let refuse = false;
-  const { send, seen } = load({ capture: async (n) => { if (refuse) throw new Error("Missing host permission"); if (n === 3) throw new Error("the page is loading"); return "data:image/jpeg;base64,AAAA"; } });
+  const { send, seen, access } = load({ capture: async (n) => { if (n === 3) throw new Error("the page is loading"); return "data:image/jpeg;base64,AAAA"; } });
   await send("START", { tabId: 7 });
   await tick(30);
   assert.equal((await send("STATUS")).recording, true);
   assert.ok(seen.captured.length > 3);
-  refuse = true;
+  access.origins = ["https://crm.test/*"];
   await tick(30);
   const stopped = await send("STOP");
   assert.equal(stopped.stopReason, "error");
-  assert.equal(stopped.recorderError, "NO ACCESS");
+  assert.match(stopped.recorderError, /^AutoDOM has access to some websites only, and Firefox lets it take a picture of a tab or record one only with access to all of them\. Open/);
+  assert.deepEqual(seen.changes, [7, null]);
+  assert.match((await send("START", { tabId: 7 })).error, /^AutoDOM has access to some websites only/);
 });
 
 test("a tab that gives no first picture is not recorded, and nothing is left running", async () => {
