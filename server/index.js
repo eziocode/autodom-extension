@@ -816,8 +816,9 @@ function challengeBrowser(socket, req, accept) {
 // what makes it stop for five minutes and show its user that an update is needed.
 function _askOldExtensionToReload(socket, message) {
   const id = String(message.instanceId || "legacy").slice(0, 80);
-  const first = !_reloadAsked.has(id);
-  if (_reloadAsked.size < 100) _reloadAsked.add(id);
+  // With the list full nobody is told any more: it could not be told only once.
+  const first = _reloadAsked.size < 100 && !_reloadAsked.has(id);
+  if (first) _reloadAsked.add(id);
   socket.send(
     JSON.stringify(
       first
