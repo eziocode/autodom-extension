@@ -68,27 +68,91 @@ test("a dialog that the text shows in another way is not repeated either", () =>
   assert.equal(empty.missingFrom(script("")).length, 1, "an empty text says nothing of a dialog");
 });
 
+const LINE = (dialog) => `This native dialog opened and was not answered: ${JSON.stringify(dialog)}`;
+const isOpen = (key) => ({ dialogState: { key, open: true } });
+const isClosed = (key) => ({ dialogState: { key, open: false } });
+const named = (dialog) => ({ success: true, page_changes: { dialog } });
+const answered = (dialog) => ({ success: true, action: "accept", dialog });
+
 test("a dialog that has closed needs no note; one with the same text that is open does", () => {
   const all = createDialogNotes();
   const notes = all.start();
   const back = [];
-  const heard = (callId, dialog, dialogState, tool = "click", result = { page_changes: { dialog } }) =>
-    notes.heard(tool, result, () => back.push(callId), { callId, dialogState });
-  heard(1, SAVE, "open");
-  all.closed([1, 99]);
+  const heard = (key, result, state, tool = "click") => notes.heard(tool, result, () => back.push(key), state);
+  notes.calls("me");
+  heard("a", named(SAVE), isOpen("a"));
+  all.closed("a");
   assert.deepEqual(notes.missingFrom(""), []);
-  heard(2, SAVE, "open");
-  heard(3, SAVE, "open"); // the same text in another tab, or the next one of the page
-  all.closed([2]);
-  assert.equal(notes.missingFrom("").length, 1);
-  // The answer to a third with that text. Its end was told by itself.
-  heard(4, SAVE, "closed", "handle_dialog", { success: true, dialog: SAVE });
-  assert.equal(notes.missingFrom("").length, 1);
-  heard(5, DELETE, "closed"); // gone before the reply left
-  assert.equal(notes.missingFrom("").length, 1);
-  notes.end();
-  assert.deepEqual(back, [3]);
-  all.closed([3]); // after the end: nothing
+  heard("b", named(SAVE), isOpen("b"));
+  heard("c", named(SAVE), isOpen("c")); // the same text in another tab, or the next one of the page
+  all.closed("b");
+  assert.deepEqual(notes.missingFrom(""), [LINE(SAVE)]);
+  heard("d", answered(SAVE), isClosed("d"), "handle_dialog"); // yet another
+  assert.deepEqual(notes.missingFrom(""), [LINE(SAVE)]);
+  heard("e", named(DELETE), isClosed("e")); // gone before the reply left
+  assert.deepEqual(notes.missingFrom(""), [LINE(SAVE)]);
+});
+
+test("an earlier dialog with the same text does not stand for the open one", () => {
+  for (const [what, reply, end] of [
+    ["answered", () => answered(SAVE), (notes, all) => (all.closed("a"), notes.heard("handle_dialog", answered(SAVE), () => {}, isClosed("a")))],
+    ["closed", () => named(SAVE), (_, all) => all.closed("a")],
+    ["open in another tab", () => named(SAVE), () => {}],
+    ["answered, older extension", () => named(SAVE), (notes) => notes.heard("handle_dialog", answered(SAVE), () => {}), {}],
+  ]) {
+    const old = what.includes("older");
+    const all = createDialogNotes();
+    const notes = all.start();
+    notes.calls("me");
+    notes.heard("click", named(SAVE), () => {}, old ? {} : isOpen("a"));
+    end(notes, all);
+    notes.heard("click", named(SAVE), () => {}, old ? {} : isOpen("b"));
+    assert.ok(notes.missingFrom(JSON.stringify(reply())).includes(LINE(SAVE)), what);
+  }
+  // The same dialog, named twice: one of the two is enough.
+  const notes = createDialogNotes().start();
+  notes.heard("click", named(SAVE), () => {}, isOpen("a"));
+  notes.heard("get_page_info", { error: "DIALOG_OPEN", dialog: SAVE }, () => {}, isOpen("a"));
+  assert.deepEqual(notes.missingFrom(JSON.stringify(named(SAVE))), []);
+});
+
+test("a dialog that opens by itself is noted for the calls of its client that run, and its key is told on", () => {
+  const all = createDialogNotes();
+  const [mine, other, idle] = [all.start(), all.start(), all.start()];
+  mine.calls("me", "click");
+  other.calls("you", "click");
+  all.opened("k", SAVE, ["me"]);
+  assert.deepEqual([mine, other, idle].map((n) => n.missingFrom("").length), [1, 0, 0]);
+  assert.deepEqual(all.toldKeys("me"), [], "not before the reply has gone");
+  mine.told();
+  assert.deepEqual([all.toldKeys("you"), all.toldKeys("me"), all.toldKeys("me")], [[], ["k"], []]);
+  // The call's own result names it a moment later: one dialog.
+  const click = all.start();
+  click.calls("me", "click");
+  all.opened("m", SAVE, ["me"]);
+  click.heard("click", named(SAVE), () => {}, isOpen("m"));
+  assert.deepEqual(click.missingFrom(JSON.stringify(named(SAVE))), []);
+  click.end();
+  // handle_dialog alone: the page's next question belongs to the next reply.
+  const answer = all.start();
+  answer.calls("me", "handle_dialog");
+  all.opened("n", SAVE, ["me"]);
+  assert.deepEqual(answer.missingFrom(""), []);
+});
+
+test("a dialog that closed unseen is taken back, one that the reply showed is not", () => {
+  for (const [text, want] of [["", ["a"]], [JSON.stringify(named(SAVE)), []]]) {
+    const all = createDialogNotes();
+    const notes = all.start();
+    const back = [];
+    notes.calls("me");
+    notes.heard("click", named(SAVE), () => back.push("a"), isOpen("a"));
+    all.closed("a");
+    assert.deepEqual(notes.missingFrom(text), []);
+    notes.told();
+    notes.end();
+    assert.deepEqual(back, want);
+  }
 });
 
 test("an answered dialog needs no telling; one named twice is taken back twice", () => {
@@ -153,10 +217,30 @@ test("server: a script that keeps a dialog to itself: the reply names it", async
   assert.deepEqual(cancelled, []);
 });
 
+// An extension with a page: dialogs open and close, and the server is told as the real one does.
+async function pageBridge(t, answers = {}) {
+  let n = 0;
+  let open = null;
+  const told = [];
+  const close = () => void (open && b.send({ type: "DIALOG_CLOSED", key: open.key }), (open = null));
+  const ask = (dialog, clients) => (close(), (open = { key: `k${++n}`, dialog }), b.send({ type: "DIALOG_OPENED", ...open, clients }));
+  const page = { ask, close, get open() { return open; } };
+  const b = await bridge(t, {
+    click: (msg) => (ask(SAVE, [msg.clientId]), (msg.frame.dialogState = { key: open.key, open: true }), opens(SAVE)),
+    handle_dialog: (msg) => {
+      told.push(msg.toldDialogs);
+      const { key, dialog } = open;
+      close();
+      msg.frame.dialogState = { key, open: false };
+      return { success: true, action: "accept", dialog };
+    },
+    ...Object.fromEntries(Object.entries(answers).map(([tool, answer]) => [tool, (msg) => answer(page, msg)])),
+  });
+  return { ...b, page, told };
+}
+
 test("server: no note for a dialog that has closed, whoever closed it; one for each that is open", async (t) => {
-  let close = () => {};
-  const click = (msg) => ((msg.frame.dialogState = "open"), (close = () => b.send({ type: "DIALOG_CLOSED", ids: [msg.id] })), opens(SAVE));
-  const b = await bridge(t, { click, get_page_info: () => (close(), {}) });
+  const b = await pageBridge(t, { get_page_info: (page) => (page.close(), {}) });
   const second = await startBridge(null, {}, { join: b, timeoutMs: 60000 });
   t.after(() => second.stop());
   for (const callRaw of [b.callRaw, second.callRaw]) {
@@ -166,7 +250,44 @@ test("server: no note for a dialog that has closed, whoever closed it; one for e
     assert.match(note, NOTE);
     assert.equal(more.length, 0);
   }
-  assert.deepEqual(b.cancelled, []);
+});
+
+test("server: the answer to one question does not hide the next with the same text", async (t) => {
+  const { textOf } = await pageBridge(t);
+  const code = (result) => `const c = await autodom.click({ selector: "#a" }); const h = await autodom.handle_dialog({ action: "accept" }); await autodom.click({ selector: "#a" }); return ${result};`;
+  for (const result of ["h", "c", "[c, h]", "JSON.stringify(c)"]) assert.match((await textOf("run_code", { code: code(result) }))[1] || "", NOTE, result);
+});
+
+test("server: a dialog that the page opens after another has closed gets its note, and may then be answered", async (t) => {
+  const b = await pageBridge(t, { get_page_info: (page, msg) => (page.ask(DELETE, [msg.clientId]), {}) });
+  const second = await startBridge(null, {}, { join: b, timeoutMs: 60000 });
+  t.after(() => second.stop());
+  for (const { callRaw } of [b, second]) {
+    for (const [name, args] of [
+      ["run_code", { code: `await autodom.click({ selector: "#a" }); await autodom.get_page_info({}); return "done";` }],
+      ["batch_actions", { actions: [{ tool: "click", params: { selector: "#a" } }, { tool: "get_page_info" }] }],
+    ]) {
+      const texts = (await callRaw(name, args)).content.map((c) => c.text);
+      assert.deepEqual(texts.slice(1), [LINE(DELETE)], name);
+      const { key } = b.page.open;
+      await callRaw("handle_dialog", { action: "accept" });
+      assert.deepEqual(b.told.at(-1), [key], name);
+      await callRaw("list_tabs", {});
+      assert.equal(b.frames.at(-1).toldDialogs, undefined, "once");
+    }
+  }
+});
+
+test("server: a dialog that a script kept to itself and that has closed is taken back", async (t) => {
+  const { textOf, cancelled } = await pageBridge(t, { get_page_info: (page) => (page.close(), {}) });
+  await textOf("run_code", { code: `await autodom.click({ selector: "#a" }); await autodom.get_page_info({}); return "done";` });
+  await until(() => cancelled.length);
+  assert.deepEqual(cancelled, [["click", "not_delivered"]]);
+  cancelled.length = 0;
+  await textOf("run_code", { code: `const r = await autodom.click({ selector: "#a" }); await autodom.get_page_info({}); return r;` });
+  await textOf("run_code", { code: `await autodom.click({ selector: "#a" }); await autodom.handle_dialog({ action: "accept" }); return 1;` });
+  await later(50);
+  assert.deepEqual(cancelled, [], "told, or answered");
 });
 
 test("server: a script that returns the same words as the open dialog: the reply names it", async (t) => {

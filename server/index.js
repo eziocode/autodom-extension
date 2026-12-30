@@ -830,6 +830,12 @@ function codeUndoFrameFields(store = codeUndoContext.getStore()) {
   return store?.runId ? { captureUndo: { runId: store.runId, seq: store.seq } } : {};
 }
 
+// Dialogs that a note has named to this client since its last call: they may be answered.
+function toldDialogsFrameField() {
+  const keys = dialogNotes.toldKeys(frameClientId());
+  return keys.length ? { toldDialogs: keys } : {};
+}
+
 function isolationFrameFields() {
   const bypass = userTabRequestContext.getStore()?.userTab === true;
   return {
@@ -3341,8 +3347,8 @@ async function ensureProxyClientConnected() {
             } else if (dialogIn(message.result)) {
               ws.send(JSON.stringify({ type: "INTERNAL_PROXY_CANCEL", id: message.id, reason: "late_reply" }));
             }
-          } else if (message?.type === "DIALOG_CLOSED" && Array.isArray(message.ids)) {
-            dialogNotes.closed(message.ids);
+          } else if (message?.type === "DIALOG_OPENED" || message?.type === "DIALOG_CLOSED") {
+            _noteDialog(message);
           } else if (message?.type === "PROXY_REFUSED" && message.reason === "retiring") {
             // The close (1013) that follows starts _waitForRetiredBridge.
             _retiringBridgePid = Number.parseInt(message.pid, 10) > 0 ? Number.parseInt(message.pid, 10) : 0;
@@ -4465,6 +4471,7 @@ function _runInternalProxyCall(socket, message, release) {
       timeoutMs,
       ...(message.confirmed === true ? { confirmed: true } : {}),
       ...(message.isolation === false ? { isolation: false } : {}),
+      ...(Array.isArray(message.toldDialogs) ? { toldDialogs: message.toldDialogs } : {}),
       ...(Number.isFinite(message.isolationIdleMs)
         ? { isolationIdleMs: message.isolationIdleMs }
         : {}),
@@ -4566,15 +4573,17 @@ function _handleToolResult(socket, message) {
   }
 }
 
-// ── DIALOG_CLOSED ────────────────────────────────────────────
-// The dialog named by the replies to these calls is gone. Calls of a secondary go to it.
-function _handleDialogClosed(socket, message) {
-  if (!isExtensionSocket(socket) || !Array.isArray(message.ids)) return;
-  dialogNotes.closed(message.ids);
-  for (const peer of proxyPeers.keys()) {
-    const ids = [...(peer._namingCalls || [])].filter(([, call]) => message.ids.includes(call.internalId)).map(([id]) => id);
-    if (ids.length && peer.readyState === 1) peer.send(JSON.stringify({ type: "DIALOG_CLOSED", ids }));
-  }
+// ── DIALOG_OPENED / DIALOG_CLOSED ────────────────────────────
+// A native dialog in a client's tab. Every secondary hears it: each knows its own clients.
+function _handleDialogEvent(socket, message) {
+  if (!isExtensionSocket(socket)) return;
+  _noteDialog(message);
+  for (const peer of proxyPeers.keys()) if (peer.readyState === 1) peer.send(JSON.stringify(message));
+}
+function _noteDialog({ type, key, dialog, clients }) {
+  if (typeof key !== "string") return;
+  if (type === "DIALOG_CLOSED") dialogNotes.closed(key);
+  else if (dialogIn({ dialog }) && Array.isArray(clients)) dialogNotes.opened(key, dialog, clients);
 }
 
 // ── KEEPALIVE / PONG ─────────────────────────────────────────
@@ -5561,7 +5570,8 @@ const _WS_MESSAGE_HANDLERS = Object.freeze({
   INTERNAL_PROXY_CALL: _handleInternalProxyCall,
   INTERNAL_PROXY_CANCEL: _handleInternalProxyCancel,
   TOOL_RESULT: _handleToolResult,
-  DIALOG_CLOSED: _handleDialogClosed,
+  DIALOG_OPENED: _handleDialogEvent,
+  DIALOG_CLOSED: _handleDialogEvent,
   GET_UPLOAD_CONTENTS: _handleGetUploadContents,
   KEEPALIVE: _handleKeepaliveOrPong,
   PONG: _handleKeepaliveOrPong,
@@ -5651,6 +5661,7 @@ function callExtensionTool(tool, params, options = {}) {
   // socket's message handler, where codeUndoContext.getStore() is empty.
   const undoStore = codeUndoContext.getStore() || null;
   const notes = dialogNotes.current();
+  notes?.calls(frameClientId(), tool);
   const confirmedExecution =
     options?.confirmed === true || confirmedToolContext.getStore()?.confirmed === true;
   // Aborted when the MCP client cancels the request it is waiting on.
@@ -5680,7 +5691,7 @@ function callExtensionTool(tool, params, options = {}) {
         if (undoStore && __undo && typeof __undo === "object") undoStore.undo = __undo;
         result = rest;
       }
-      notes?.heard(tool, result, () => marks.takeBack(), { callId: marks.callId, dialogState });
+      notes?.heard(tool, result, () => marks.takeBack(), { dialogState });
       let timingRec = null;
       if (marks.sentAt != null) {
         timingRec = buildTimingRecord({
@@ -5876,7 +5887,6 @@ function callExtensionTool(tool, params, options = {}) {
         });
         marks.sentAt = performance.now();
         marks.proxied = true;
-        marks.callId = id;
         marks.takeBack = () => cancelOnPrimary("not_delivered");
         try {
           proxyClient.send(
@@ -5890,6 +5900,7 @@ function callExtensionTool(tool, params, options = {}) {
               ...(confirmedExecution ? { confirmed: true } : {}),
               ...isolationFrameFields(),
               ...codeUndoFrameFields(undoStore),
+              ...toldDialogsFrameField(),
             }),
           );
         } catch (err) {
@@ -6055,7 +6066,6 @@ function callExtensionTool(tool, params, options = {}) {
     });
 
     marks.sentAt = performance.now();
-    marks.callId = id;
     marks.takeBack = () => sendToolCancel(id, "not_delivered", instanceId);
     try {
       sendToExtension(instanceId, {
@@ -6068,6 +6078,7 @@ function callExtensionTool(tool, params, options = {}) {
         ...(confirmedExecution ? { confirmed: true } : {}),
         ...isolationFrameFields(),
         ...codeUndoFrameFields(undoStore),
+        ...toldDialogsFrameField(),
       });
     } catch (err) {
       pendingCalls.delete(id);

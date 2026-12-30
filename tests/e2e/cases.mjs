@@ -1101,6 +1101,18 @@ function imageSize({ data }) {
       },
     });
   }
+  dialogs("run_code", "a question that the page asks by itself after an answered one: the reply names it, and it can be answered", {
+    page: "/dialogs-late",
+    run: async (t) => {
+      const told = await t.call("run_code", { code: `await autodom.click({ selector: "#alert" }); await autodom.handle_dialog({ action: "accept" });
+        await autodom.click({ selector: "#after", observe: false }); await sleep(2000); return "done";` });
+      return { ...(await t.must("handle_dialog", { action: "accept" })), told };
+    },
+    check: async (r, page) => {
+      deepEqual(r.told.raw.content.slice(1).map((c) => c.text), ['This native dialog opened and was not answered: {"type":"confirm","message":"after?"}']);
+      deepEqual(await eventually(() => page.eval("answers.slice()"), (a) => a.length === 2, "the page got no answer"), ["alert done", "after true"]);
+    },
+  });
   dialogs("run_code", "a script that returns only the words of the open question: the reply names it", {
     args: { code: `const r = await autodom.click({ selector: "#confirm" }); return r.page_changes.dialog.message;` },
     check: (r) => {

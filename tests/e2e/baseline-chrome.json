@@ -1217,6 +1217,14 @@
  },
  {
   "tool": "run_code",
+  "case": "a question that the page asks by itself after an answered one: the reply names it, and it can be answered",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 2250,
+  "detail": ""
+ },
+ {
+  "tool": "run_code",
   "case": "a script that returns only the words of the open question: the reply names it",
   "group": "dialogs",
   "status": "pass",
