@@ -15,7 +15,7 @@
 (function () {
   "use strict";
 
-  const { registerDomain, emit, onDetach } = AutoDOMFirefoxCdp;
+  const { registerDomain, emit, isAttached, onDetach } = AutoDOMFirefoxCdp;
 
   const ONLY_CALLS = "add-ons can answer only the fetch and asynchronous XMLHttpRequest calls of a page, and this request was cancelled";
   const NOT_MOCKED = "not mocked: Firefox add-ons can answer only the fetch and asynchronous XMLHttpRequest calls of a page";
@@ -94,7 +94,7 @@
   // A call that mock-page.js holds. Any rule but a mock is for the request it then makes.
   chrome.runtime.onMessage.addListener((message, sender) => {
     if (message?.type !== "AUTODOM_MOCK_ASK") return;
-    if (!tabs.has(sender.tab?.id)) return Promise.resolve(false); // from before a restart
+    if (!mocks.has(sender.tab?.id)) return Promise.resolve(false); // from before a restart
     return askRules(sender, message.request);
   });
 
@@ -121,6 +121,10 @@
         throw new Error(`A mock needs a script in the page, and this page takes no scripts (${err.message}). Nothing was applied.`);
       });
     } else await AutoDOMFirefoxHooks.remove(tabId, "mock");
+    if (!isAttached(tabId)) {
+      await disable(tabId);
+      throw new Error("The session of the tab ended meanwhile.");
+    }
     const tab = tabs.get(tabId) ?? {};
     tab.patterns = patterns.map(({ urlPattern }) => new RegExp(globOf(urlPattern)));
     tab.stop ??= AutoDOMRequests.listen(tabId, { onBeforeSendHeaders: [(d) => onRequest(tabId, d), ["blocking", "requestHeaders"]] });
@@ -130,10 +134,10 @@
   async function disable(tabId) {
     const tab = tabs.get(tabId);
     mocks.delete(tabId);
+    await AutoDOMFirefoxHooks.remove(tabId, "mock");
     if (!tabs.delete(tabId)) return;
     tab.stop();
     for (const entry of [...paused.values()]) if (entry.tabId === tabId) entry.settle(null);
-    await AutoDOMFirefoxHooks.remove(tabId, "mock");
   }
 
   registerDomain("Fetch", {

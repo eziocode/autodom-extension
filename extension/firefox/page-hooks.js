@@ -28,7 +28,10 @@
   };
   const HOLD_MS = 3000; // the page goes on without the scripts then
 
-  const tabs = new Map(); // tabId -> { hooks: Map(name -> config), waiting: Map(frameId -> go on), stop }
+  // tabId -> { hooks: Map(name -> config), waiting: Map(frameId -> let go), stop,
+  //            host: of the tab's page, documents: IDs of those with hooks since that host,
+  //            isBlind: a script's result did not name its document }
+  const tabs = new Map();
 
   // Both run in the hooks' world.
   function _startHook(name, config) {
@@ -48,7 +51,11 @@
     };
     const [hookFile, pageFile] = FILES[name];
     const first = await run({ files: [hookFile] });
-    for (const { documentId } of first.frames) tabs.get(tabId)?.documents.add(documentId);
+    const tab = tabs.get(tabId);
+    for (const { documentId } of first.frames) {
+      if (documentId) tab?.documents.add(documentId);
+      else if (tab && !target.documentIds) tab.isBlind = true;
+    }
     const second = await run({ func: _startHook, args: [name, config] });
     const third = await run({ files: [pageFile], world: "MAIN" });
     // The capture may have ended meanwhile, or have another config.
@@ -153,7 +160,9 @@
     if (frameId === 0 && host && host !== tab.host) {
       tab.host = host;
       tab.documents.clear();
+      tab.isBlind = false;
     }
+    tab.documents.add(documentId);
     const letGo = tab.waiting.get(frameId);
     await inject(tabId, { documentIds: [documentId] }, [...tab.hooks]).catch(() => {});
     letGo?.();
@@ -176,7 +185,8 @@
     if (!tab?.hooks.has("console")) return Promise.resolve(false); // from before a restart
     // debug-capture.js empties its lists for a new site. A frame of the page before, in
     // another process, can still be talking then.
-    if (!tab.documents.has(sender.documentId)) return;
+    // Where Firefox does not say which document it is, the message counts.
+    if (sender.documentId && !tab.isBlind && !tab.documents.has(sender.documentId)) return;
     for (const [method, params] of message.entries) if (EVENTS.includes(method)) emit(tabId, method, params);
   });
 

@@ -78,6 +78,8 @@ answering those commands leaves the tools the same in both browsers.
     without one in 60 s it is told with status 0 and "unknown" in `statusText`.
   - Firefox reports a cross-site answer the page may not read as a success. A missing or wrong
     `Access-Control-Allow-Origin` is seen here; whether cookies were allowed is asked of the page.
+    Its record is found by address and start. Requests for one address within 200 ms that ended
+    differently cannot be told apart: such a one is marked as uncertain, not as failed.
   - Not known: DNS, connect and TLS times, the initiator, fetch or XMLHttpRequest (both "XHR"), the
     parts of a multipart form.
 - `extension/firefox/page-hooks.js` (`AutoDOMFirefoxHooks`): scripts in captured or mocked tabs only.

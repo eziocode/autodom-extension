@@ -49,7 +49,7 @@
       console: "page",
       network: "webrequest",
       recorded: "with Firefox's webRequest API",
-      note: "In Firefox fetch calls have the type XHR too.",
+      note: "In Firefox fetch calls have the type XHR too, so XHR here means either.",
     },
     networkRules: (tabId, rules) => AutoDOMFirefoxFetch.setRules(tabId, rules),
     whyNotType: (type) => AutoDOMFirefoxFetch.whyNotType(type),

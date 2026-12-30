@@ -11156,13 +11156,14 @@ async function toolGetNetworkRequests(params, ctx) {
   const marked = requests.map((r) => ({ ...r, artifactCandidate: artifactRe.test(r.url) }));
   const out = params?.artifactOnly === true ? marked.filter((r) => r.artifactCandidate) : marked;
   if (params?.stop === true) await capture.cap.stop(tab.id);
+  const note = _requestsNote(out, capture.started ? _CAPTURE_STARTED_NOTE : "");
   return {
     source: AutoDOMBrowser.captureSource.network,
     requests: out,
     total,
     truncated,
     artifactCandidates: out.filter((r) => r.artifactCandidate).map((r) => r.url),
-    ...(capture.started && { note: `${_CAPTURE_STARTED_NOTE} ${AutoDOMBrowser.captureSource.note}`.trim() }),
+    ...(note && { note }),
     ...(params?.stop === true && { captureStopped: true }),
   };
 }
@@ -11319,6 +11320,12 @@ async function toolHarStop(params, ctx) {
   };
 }
 
+// What to know about the listed requests. first: said whatever is listed.
+function _requestsNote(rows, first = "") {
+  const { note } = AutoDOMBrowser.captureSource;
+  return [first, note && (first || rows.some((r) => r?.type === "XHR")) ? note : ""].filter(Boolean).join(" ");
+}
+
 // For a tool that picks requests by type: the error where this browser cannot, else null.
 function _typeRefused(tool, type) {
   const reason = type ? AutoDOMBrowser.whyNotType(type) : null;
@@ -11333,7 +11340,8 @@ async function toolHarEntries(params, ctx) {
   const tabId = har ? await _harTabId(har, params, ctx) : null;
   const res = tabId != null ? har.query(tabId, params || {}) : null;
   if (!res) return { error: _NO_HAR };
-  return { ok: true, tabId, total: res.total, shown: res.rows.length, rows: res.rows };
+  const note = _requestsNote(res.rows);
+  return { ok: true, tabId, total: res.total, shown: res.rows.length, rows: res.rows, ...(note && { note }) };
 }
 
 async function toolWaitForRequest(params, ctx) {
@@ -11362,7 +11370,8 @@ async function toolWaitForRequest(params, ctx) {
   };
   const rows = [];
   for (const e of res?.entries || []) rows.push(har.row(await har.bodyOf(e), opts));
-  if (res?.matched) return { ok: true, matched: true, elapsedMs: Date.now() - started, ...(rows.length === 1 ? { request: rows[0] } : { requests: rows }) };
+  const note = _requestsNote(rows);
+  if (res?.matched) return { ok: true, matched: true, elapsedMs: Date.now() - started, ...(rows.length === 1 ? { request: rows[0] } : { requests: rows }), ...(note && { note }) };
   return {
     ok: true,
     matched: false,
@@ -16877,10 +16886,11 @@ async function toolNetworkRules(params, ctx) {
     _networkRules.set(tabId, { rules: next, seq: state.seq });
     await send("Fetch.enable", { patterns: _fetchPatterns(next) });
   } catch (err) {
-    // An error means that nothing was applied.
-    if (before) _networkRules.set(tabId, before);
+    // An error means that nothing was applied. The rules before end with the session.
+    const stays = before && _debuggerAttached.has(tabId);
+    if (stays) _networkRules.set(tabId, before);
     else _networkRules.delete(tabId);
-    AutoDOMBrowser.networkRules(tabId, state.rules);
+    AutoDOMBrowser.networkRules(tabId, stays ? before.rules : []);
     detachDebuggerSafe(tabId).catch(() => {});
     throw err;
   }

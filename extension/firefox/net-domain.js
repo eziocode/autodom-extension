@@ -35,6 +35,10 @@
   const RETRIES = 20; // of a page that is not ready to say, or cannot be asked
   const RETRY_MS = 250;
   const PAGE_ANSWER_MS = 1000;
+  // Between a request here and its record in the page. Measured: the record begins 1 to 31 ms
+  // earlier. Requests for one address that are closer than this cannot be told apart.
+  const NEAR_MS = 200;
+  const MAX_ASKED = 500;
   const TEXT_MIME = /^text\/|json|xml|javascript|ecmascript|graphql|x-www-form-urlencoded/i; // no other body is asked for
 
   const TYPES = {
@@ -61,7 +65,8 @@
 
   // tabId -> { open: Map(requestId -> request), maxPost, startingHar, loaderId, stop,
   //            arrivals: Map(frameId -> { request, resolve }) of pages a service worker answers,
-  //            arrived: Map(frameId -> { documentId, timeStamp }) }
+  //            arrived: Map(frameId -> { documentId, timeStamp }),
+  //            asked: the last requests as they began, redirects left out }
   const tabs = new Map();
   const bodies = new Map(); // requestId -> { tabId, chunks, bytes, seen, charset, done, finish, drop }
   let bodiesBytes = 0;
@@ -171,38 +176,54 @@
 
   // ─── What only the page knows ───────────────────────────────
 
-  // Runs in the page: its own record of the request, or null when there is none within `ms`.
-  // An observer is told also of what no longer fits into the page's list.
-  function _pageAnswer(url, since, isPage, ms) {
-    const told = (e) => ({ status: e.responseStatus, mimeType: e.contentType || "", bytes: e.decodedBodySize, ms: e.duration });
+  // Runs in the page: its own records of requests to `url` that began near `at`, as soon as
+  // there are `wanted` of them. An observer is told also of what no longer fits into the
+  // page's list. With isPage: that of the page itself.
+  function _pageRecords(url, at, near, wanted, isPage, ms) {
+    const told = (e) => ({ at: performance.timeOrigin + e.startTime, status: e.responseStatus, mimeType: e.contentType || "", bytes: e.decodedBodySize, ms: e.duration });
     if (isPage) {
       const [own] = performance.getEntriesByType("navigation");
-      return own?.responseEnd > 0 ? told(own) : null; // not all of it is known before
+      return own?.responseEnd > 0 ? [told(own)] : []; // not all of it is known before
     }
-    const isIt = (e) => e.name === url && performance.timeOrigin + e.startTime >= since - 50;
-    const known = performance.getEntriesByType("resource").find(isIt);
-    if (known) return told(known);
+    const fits = (e) => e.name === url && Math.abs(performance.timeOrigin + e.startTime - at) <= near;
+    const found = performance.getEntriesByType("resource").filter(fits).map(told);
+    if (found.length >= wanted) return found;
     return new Promise((resolve) => {
-      const end = (answer) => {
+      const end = () => {
         clearTimeout(timer);
         observer.disconnect();
-        resolve(answer);
+        resolve(found);
       };
-      const timer = setTimeout(end, ms, null);
+      const timer = setTimeout(end, ms); // only tidies up: the page may have timers of its own
       const observer = new PerformanceObserver((list) => {
-        const entry = list.getEntries().find(isIt);
-        if (entry) end(told(entry));
+        found.push(...list.getEntries().filter(fits).map(told));
+        if (found.length >= wanted) end();
       });
       observer.observe({ type: "resource" });
     });
   }
 
-  // undefined: the page could not be asked. world: the add-on's sees also what the page may
-  // not; in the page's ("MAIN") an answer the page was refused has the status 0.
-  async function askPage(tabId, target, { url, timeStamp }, isPage, ms, world = "ISOLATED") {
-    const args = [url.split("#")[0], timeStamp, isPage, ms];
-    const [frame] = await chrome.scripting.executeScript({ target: { tabId, ...target }, func: _pageAnswer, args, world, injectImmediately: true }).catch(() => []);
-    return frame?.result;
+  // What the page knows of a request: its record; null when it has none, or several that
+  // differ; undefined when it could not be asked. world: the add-on's sees also what the page
+  // may not; in the page's ("MAIN") an answer the page was refused has the status 0.
+  async function askPage(tabId, documentId, { url, timeStamp, frameId, documentId: from }, { isPage = false, ms, world = "ISOLATED" }) {
+    const id = documentId ?? from; // not the frame: it may show another page by now
+    const isSame = (other) => other.url === url && other.documentId === from && Math.abs(other.timeStamp - timeStamp) <= NEAR_MS;
+    const count = () => (!isPage && tabs.get(tabId)?.asked.filter(isSame).length) || 1;
+    const target = { tabId, ...(id ? { documentIds: [id] } : { frameIds: [frameId] }) };
+    let wanted;
+    let found;
+    do {
+      wanted = count();
+      const args = [url.split("#")[0], timeStamp, NEAR_MS, wanted, isPage, ms];
+      const answer = chrome.scripting.executeScript({ target, func: _pageRecords, args, world, injectImmediately: true }).catch(() => []);
+      const [frame] = await Promise.race([answer, wait(ms).then(() => [{ result: [] }])]);
+      found = frame?.result;
+      if (!Array.isArray(found)) return undefined;
+    } while (count() > wanted); // another one began meanwhile, and this may be its record
+    if (found.length < wanted || found.some(({ status }) => status !== found[0].status)) return null;
+    const distance = (record) => Math.abs(record.at - timeStamp);
+    return found.reduce((best, record) => (distance(record) < distance(best) ? record : best));
   }
 
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -219,10 +240,9 @@
     const arrival = new Promise((resolve) => isPage && tab.arrivals.set(frameId, { request, resolve }));
     if (isPage && tab.arrived.get(frameId)?.timeStamp >= timeStamp) arrive(tabId, frameId);
     const documentId = isPage && (await Promise.race([arrival, wait(WORKER_MS)]));
-    const target = documentId ? { documentIds: [documentId] } : { frameIds: [frameId] };
     let answer = null;
     for (let i = 0; i < RETRIES && isOpen() && (documentId || !isPage); i++) {
-      answer = await askPage(tabId, target, request.details, isPage, WORKER_MS);
+      answer = await askPage(tabId, documentId || undefined, request.details, { isPage, ms: WORKER_MS });
       if (answer || (answer === null && !isPage)) break;
       await wait(RETRY_MS);
     }
@@ -354,6 +374,8 @@
       if (NOT_TOLD.has(details.type) || isOwnRequest(details.url)) return;
       const before = open.get(details.requestId);
       const redirectResponse = before?.redirectResponse;
+      if (!before) tab.asked.push(details);
+      if (tab.asked.length > MAX_ASKED) tab.asked.shift();
       if (open.size >= MAX_REQUESTS) open.delete(open.keys().next().value);
       open.set(details.requestId, {
         details, type: typeOf(details),
@@ -407,7 +429,7 @@
         const known = d.responseSize || Number(headerOf(d.responseHeaders, "content-length") ?? NaN);
         const error = needsPage(request, d);
         if (error) {
-          const answer = await askPage(tabId, { frameIds: [d.frameId] }, request.first, false, PAGE_ANSWER_MS, "MAIN");
+          const answer = await askPage(tabId, undefined, request.first, { ms: PAGE_ANSWER_MS, world: "MAIN" });
           if (answer?.status === 0) return fail(tabId, request, d, { errorText: "net::ERR_FAILED", corsErrorStatus: { corsError: error } });
           if (!answer) {
             const response = responseOf(request, d);
@@ -470,7 +492,7 @@
   async function enable(tabId, { maxPostDataSize }) {
     const before = tabs.get(tabId);
     before?.stop();
-    const tab = before || { open: new Map(), arrivals: new Map(), arrived: new Map(), loaderId: "" };
+    const tab = before || { open: new Map(), arrivals: new Map(), arrived: new Map(), asked: [], loaderId: "" };
     tab.maxPost = maxPostDataSize ?? before?.maxPost ?? 0;
     if (maxPostDataSize > 0) tab.startingHar = true;
     tabs.set(tabId, tab);
