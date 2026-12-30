@@ -1,6 +1,8 @@
 // Shared by the bridge tests: the real server on a free port plus a fake
 // extension on its WebSocket that answers TOOL_CALL frames, driven over MCP
 // stdio. Returns { call(tool, args), tools(), instructions, frames, stop() }.
+// opts.join: a bridge from here; this one is a second client of the same port, without
+// an extension of its own.
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -16,8 +18,8 @@ const WebSocket = serverRequire("ws");
 const EXT_ORIGIN = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
 
 export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
-  const home = await mkdtemp(join(tmpdir(), "autodom-undo-e2e-"));
-  const PORT = await freePort();
+  const home = opts.join?.home ?? (await mkdtemp(join(tmpdir(), "autodom-undo-e2e-")));
+  const PORT = opts.join?.port ?? (await freePort());
   const child = spawn(process.execPath, [resolve(root, "server/index.js"), "--port", String(PORT)], {
     env: { ...process.env, AUTODOM_HOME: home, AUTODOM_BROKER: "0", AUTODOM_AUDIT: "0", AUTODOM_TOOL_ERROR_LOG: join(home, "tool-errors.log"), AUTODOM_ALLOWED_EXTENSION_ORIGINS: EXT_ORIGIN, ...extraEnv },
     stdio: ["pipe", "pipe", "pipe"],
@@ -49,6 +51,8 @@ export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
       waiting.set(id, (m) => (clearTimeout(t), res(m)));
       child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
     });
+  // The client gives up on its last request.
+  rpc.cancelLast = async () => void child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: rpcId, reason: "test" } }) + "\n");
   // initialize:false skips the handshake, for 2026-07-28 requests that carry
   // their own client identity in _meta (send those with `rpc`).
   let init = { result: {} };
@@ -60,7 +64,7 @@ export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
   // The fake extension.
   const frames = [];
   let ws;
-  for (let i = 0; i < 100 && !ws; i++) {
+  for (let i = 0; i < 100 && !ws && !opts.join; i++) {
     try {
       ws = await new Promise((res, rej) => {
         const s = new WebSocket(`ws://127.0.0.1:${PORT}`, { origin: EXT_ORIGIN });
@@ -71,15 +75,15 @@ export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
       await new Promise((r) => setTimeout(r, 100));
     }
   }
-  assert.ok(ws, "connected to the bridge");
-  ws.on("message", async (data) => {
+  assert.ok(ws || opts.join, "connected to the bridge");
+  ws?.on("message", async (data) => {
     const msg = JSON.parse(String(data));
     if (msg.type !== "TOOL_CALL") return;
     frames.push(msg);
     const result = await onToolCall(msg);
     ws.send(JSON.stringify({ type: "TOOL_RESULT", id: msg.id, result }));
   });
-  ws.send(JSON.stringify({ type: "KEEPALIVE", instanceId: "undo-e2e" }));
+  ws?.send(JSON.stringify({ type: "KEEPALIVE", instanceId: "undo-e2e" }));
   await new Promise((r) => setTimeout(r, 300));
 
   const call = async (name, args) => {
@@ -94,7 +98,7 @@ export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
     const force = setTimeout(() => child.kill("SIGKILL"), 2000);
     await exited;
     clearTimeout(force);
-    await rm(home, { recursive: true, force: true });
+    if (!opts.join) await rm(home, { recursive: true, force: true });
   };
   const tools = async () => (await rpc("tools/list", {})).result.tools.map((t) => t.name);
   // The whole tools/list payload (schemas and descriptions), as a client receives it.
