@@ -67,6 +67,9 @@
       "description": "Open AutoDOM's side panel at the prompt"
     }
   },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'self'; frame-ancestors 'self'"
+  },
   "content_scripts": [
     {
       "matches": [
@@ -77,19 +80,6 @@
         "content/session-border.js"
       ],
       "run_at": "document_idle"
-    }
-  ],
-  "web_accessible_resources": [
-    {
-      "resources": [
-        "icons/*",
-        "popup/*",
-        "sidepanel/*",
-        "content/chat-panel.css"
-      ],
-      "matches": [
-        "<all_urls>"
-      ]
     }
   ]
 }
