@@ -2170,6 +2170,56 @@ function imageSize({ data }) {
     check: async (_, page) => notEqual(String(await page.eval("where()")), "12.5,77.5"),
   });
 
+  // Where a tab of the user's is, and what its page says.
+  const ofUser = async (t, page) => ({
+    ...(await t.extension(`(async () => {
+      const [tab] = (await chrome.tabs.query({})).filter((x) => x.url?.includes(${JSON.stringify(t.key)}));
+      return { windowId: tab.windowId, index: tab.index, active: tab.active, groupId: tab.groupId, windows: (await chrome.windows.getAll()).length };
+    })()`)),
+    page: await page.eval("[navigator.userAgent, navigator.onLine, innerWidth, innerHeight].join()"),
+  });
+  emulation("finish_session", "a tab of the user's gets everything back: its place, size, user agent and network", {
+    browsers: ["firefox"],
+    alone: true,
+    page: undefined,
+    setup: async (t, page) => {
+      const tabId = await t.extension(`chrome.tabs.create({ url: ${JSON.stringify(t.url("/device"))}, active: true }).then((tab) => tab.id)`);
+      await eventually(() => page.eval("document.readyState").catch(() => ""), (now) => now === "complete", "the page did not load");
+      t.session.state.before = await ofUser(t, page);
+      equal(t.session.state.before.active, true);
+      await t.must("pin_tab", { tabId });
+      await t.must("set_geolocation", { latitude: 12.5, longitude: 77.5 });
+      await t.must("emulate", { userAgent: "FixtureAgent/1.0", network: "offline", viewport: { width: 420, height: 640 } });
+      equal(await page.eval("[navigator.userAgent, navigator.onLine, innerWidth, innerHeight].join()"), "FixtureAgent/1.0,false,420,640");
+    },
+    args: {},
+    check: async (r, page, t) => {
+      equal(r.json.restored.length, 1);
+      deepEqual(await ofUser(t, page), t.session.state.before);
+      equal(await page.eval(`fetch("/api/item").then(() => "online", () => "offline")`), "online");
+      notEqual(String(await page.eval("where()")), "12.5,77.5");
+    },
+  });
+  emulation("finish_session", "a tab that asks before it is left stays, without the emulation", {
+    browsers: ["firefox"],
+    alone: true,
+    page: "/ask-to-leave",
+    setup: async (t, page) => {
+      await t.must("emulate", { userAgent: "FixtureAgent/1.0", viewport: { width: 420, height: 640 } });
+      await page.userClick("touch");
+      await t.session.driver.privileged("");
+    },
+    args: {},
+    expectsError: true,
+    check: async (r, page, t) => {
+      match(String(r.error), /^finish_session is not possible in Firefox: .*only the user can answer/);
+      await t.session.driver.nativeDialogs(t.key, "dismiss");
+      await eventually(() => page.eval("navigator.userAgent").catch(() => ""), (now) => /^Mozilla/.test(now), "it is still emulated");
+      const { windows } = await ofUser(t, page);
+      equal(windows, 1);
+    },
+  });
+
   // The user's tab is in the container "Personal"; AutoDOM is asked to work in it.
   emulation("get_cookies", "a tab in a Firefox container: set_cookie, get_cookies and delete_cookie use its cookies", {
     browsers: ["firefox"],

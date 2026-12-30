@@ -128,7 +128,7 @@ function makeChrome({ withGroups = true, sessionSeed } = {}) {
 
 function load(opts) {
   const env = makeChrome(opts);
-  const ctx = { chrome: env.chrome, Date, Promise, JSON, Math, Number, Map, Set, Array, Object };
+  const ctx = { chrome: env.chrome, Date, Promise, JSON, Math, Number, Map, Set, Array, Object, setTimeout, clearTimeout };
   ctx.globalThis = ctx;
   vm.runInNewContext(src, ctx);
   return { ...env, ctx, Tab: ctx.AutoDOMTabGroup };
@@ -325,7 +325,7 @@ test("state survives a service-worker restart; dead tabs are dropped", async () 
     if (t.id !== b.id) second.addTab({ ...t });
   }
   second.groups.set(a.groupId, { id: a.groupId, windowId: 1 });
-  const ctx = { chrome: second.chrome, Date, Promise, JSON, Math, Number, Map, Set, Array, Object };
+  const ctx = { chrome: second.chrome, Date, Promise, JSON, Math, Number, Map, Set, Array, Object, setTimeout, clearTimeout };
   ctx.globalThis = ctx;
   vm.runInNewContext(src, ctx);
   await ctx.AutoDOMTabGroup.ready();
@@ -364,6 +364,27 @@ test("a tab of the user's is reported as given back, however that happens", asyn
   await Tab.closeManagedTab("c1", 3, {});
   await Tab.release("c1", "finish_session");
   assert.deepEqual(back, [[2, null], [3, null], [4, null]], `not ${own.id}, which was never the user's`);
+});
+
+test("a release hook that never ends or fails: the session ends all the same, and says so", async () => {
+  const timers = [];
+  const { Tab, addTab, ctx } = load();
+  Object.assign(ctx, { setTimeout: (fn, _ms, ...args) => timers.push(() => fn(...args)), clearTimeout() {} });
+  for (const id of [2, 3]) {
+    addTab({ id });
+    await Tab.adoptTab("c1", id);
+  }
+  const own = await Tab.createOwnedTab("c1", {});
+  Tab.onTabReleased((id) => (id === 2 ? new Promise(() => {}) : Promise.reject(new Error("boom"))));
+  Tab.onRelease(async () => "The session's own word.");
+  const ended = Tab.release("c1", "finish_session");
+  for (let i = 0; i < 200 && !timers.length; i++) await new Promise((r) => setTimeout(r, 1));
+  const run = setInterval(() => timers.splice(0).forEach((fn) => fn()), 1);
+  const out = plain(await ended);
+  clearInterval(run);
+  assert.deepEqual([out.closed, out.restored], [[own.id], [2, 3]]);
+  assert.equal(out.problems.length, 3);
+  assert.match(out.problems.join(" "), /own word.*Tab 2.*too long.*Tab 3.*boom/);
 });
 
 test("a tab that would not close stays what it was: adopted with its old place, or AutoDOM's", async () => {

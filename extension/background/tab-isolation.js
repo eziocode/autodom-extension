@@ -371,14 +371,34 @@
 
   // ── release ─────────────────────────────────────────────────
 
+  // A hook may return a promise, which is waited for up to HOOK_MS, and its word on what it
+  // could not put back. Nobody else may have to wait for it, or lose their tabs to it.
+  const HOOK_MS = 10000;
+  async function wordOf(out, whose) {
+    if (typeof out?.then !== "function") return null;
+    let timer;
+    const late = new Promise((resolve) => {
+      timer = setTimeout(resolve, HOOK_MS, `${whose}: putting it back took too long and may not be complete.`);
+    });
+    try {
+      const word = await Promise.race([out, late]);
+      return typeof word === "string" ? word : null;
+    } catch (err) {
+      return `${whose}: ${err?.message || err}.`;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   // Called with the tabId when a tab the user opened is theirs again.
   const tabHooks = new Set();
   const onTabReleased = (fn) => void tabHooks.add(fn);
 
-  async function restoreAdopted(tabId, origin) {
+  async function restoreAdopted(tabId, origin, problems = []) {
     for (const fn of tabHooks) {
       try {
-        await fn(tabId);
+        const word = await wordOf(fn(tabId), `Tab ${tabId}`);
+        if (word) problems.push(word);
       } catch (_) {}
     }
     let tab;
@@ -486,24 +506,29 @@
   async function release(clientId, _reason) {
     // Before the early return below: a client whose last tab was closed is no
     // longer in `clients`, but it can still have state worth dropping.
+    const words = [];
     for (const fn of releaseHooks) {
       try {
-        const out = fn(clientId, _reason);
-        if (out && typeof out.catch === "function") out.catch(() => {});
+        words.push(wordOf(fn(clientId, _reason), "The session"));
       } catch (_) {}
     }
+    const problems = [];
+    const said = async () => {
+      problems.unshift(...(await Promise.all(words)).filter(Boolean));
+      return problems.length ? { problems } : {};
+    };
     await ready();
     const s = clients.get(clientId);
-    if (!s) return { closed: [], restored: [] };
+    if (!s) return { closed: [], restored: [], ...(await said()) };
     clients.delete(clientId); // first, so re-entrant onRemoved is a no-op
     clientIdleMs.delete(clientId);
     const restored = [];
     for (const [tabId, origin] of s.adopted) {
-      if (await restoreAdopted(tabId, origin)) restored.push(tabId);
+      if (await restoreAdopted(tabId, origin, problems)) restored.push(tabId);
     }
     const { closed, refused } = await closeTabs([...s.owned]);
     await persist();
-    return { closed, restored, ...(refused && { refused }) };
+    return { closed, restored, ...(refused && { refused }), ...(await said()) };
   }
 
   async function releaseAll(reason) {
@@ -517,13 +542,13 @@
   }
 
   /** Release a single tab: adopted → restored, owned → left in group. */
-  async function releaseAdopted(clientId, tabId) {
+  async function releaseAdopted(clientId, tabId, problems) {
     await ready();
     const s = clients.get(clientId);
     const origin = s?.adopted.get(tabId);
     if (!s || !origin) return false;
     s.adopted.delete(tabId);
-    const ok = await restoreAdopted(tabId, origin);
+    const ok = await restoreAdopted(tabId, origin, problems);
     await persist();
     return ok;
   }
@@ -534,8 +559,9 @@
     const s = clients.get(clientId);
     if (!s) return { handled: false };
     if (s.adopted.has(tabId) && !force) {
-      await releaseAdopted(clientId, tabId);
-      return { handled: true, restored: true };
+      const problems = [];
+      await releaseAdopted(clientId, tabId, problems);
+      return { handled: true, restored: true, problems };
     }
     const origin = s.adopted.get(tabId);
     s.adopted.delete(tabId);

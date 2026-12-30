@@ -88,6 +88,7 @@ function addPages(chrome) {
   chrome.webNavigation = { onCommitted: event(), onCompleted: event(), onBeforeNavigate: event(), getFrame: async ({ tabId, frameId }) => (gone.has(tabId) || gone.has(`doc-${tabId}-${frameId}`) ? null : { documentId: now.get(`${tabId}-${frameId}`) ?? `doc-${tabId}-${frameId}` }) };
   chrome.runtime.onMessage = event();
   chrome.tabs.onRemoved = event();
+  chrome.windows = { onCreated: event() }; // this and the session storage: for emulation-domain.js
 
   const fire = (d, message) => {
     for (const fn of chrome.runtime.onMessage.listeners) {
@@ -148,7 +149,7 @@ function addPages(chrome) {
 // Only the Firefox files. Tab 1 is AutoDOM's own, tab 2 the user's.
 async function dialogs({ mode = "owned", linked = true, owned = [1], adopted = [], watch = true, slowStart = false } = {}) {
   const time = clock();
-  const chrome = { runtime: {}, tabs: { get: async (id) => ({ id }) }, storage: { onChanged: event() } };
+  const chrome = { runtime: {}, tabs: { get: async (id) => ({ id }) }, storage: { session: { get: async () => ({}), set: async () => {} }, onChanged: event() } };
   const pages = addPages(chrome);
   const own = new Set(owned);
   const theirs = new Set(adopted);

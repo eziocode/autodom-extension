@@ -2129,12 +2129,13 @@ async function _handleUnpinTabTool(clientId) {
   const pin = _getClientPin(clientId);
   const had = _clientPins.delete(clientId);
   let restored = false;
+  const problems = [];
   if (had && pin?.tabId != null && (await _isolationOn(clientId))) {
     // An adopted user tab goes back where it was; a tab AutoDOM created
     // stays in the group until finish_session.
-    restored = await _AutoDOMTabGroup().releaseAdopted(clientId, pin.tabId);
+    restored = await _AutoDOMTabGroup().releaseAdopted(clientId, pin.tabId, problems);
   }
-  return { unpinned: had, clientId, ...(restored ? { restored: true } : {}) };
+  return { unpinned: had, clientId, ...(restored ? { restored: true } : {}), ...(problems.length && { note: problems.join(" ") }) };
 }
 
 function _logPlaybackCleanupError(err) {
@@ -2158,7 +2159,8 @@ async function _handleFinishSessionTool(clientId) {
   if (!Tab || !Tab.supported()) {
     return { finished: true, isolated: false, closed: [], restored: [] };
   }
-  const { closed, restored, refused } = await Tab.release(clientId, "finish_session");
+  const { closed, restored, refused, problems } = await Tab.release(clientId, "finish_session");
+  if (problems) return { error: ["The session has ended, but not everything was put back.", ...problems, refused?.error].filter(Boolean).join(" "), closed, restored };
   if (refused) return { ...refused, closed, restored };
   return { finished: true, isolated: true, closed, restored };
 }
@@ -7167,6 +7169,10 @@ async function toolBrowserClose(_params, ctx) {
   return toolCloseTab({ tabId: tab.id }, ctx);
 }
 
+function _emulating(tool) {
+  return (params, ctx) => AutoDOMBrowser.emulating(() => getActiveTab(ctx), ctx?.clientId, () => tool(params, ctx));
+}
+
 const TOOL_HANDLERS = new Map([
   ["navigate", toolNavigate],
   ["click", toolClick],
@@ -7210,14 +7216,14 @@ const TOOL_HANDLERS = new Map([
   ["drag_and_drop", toolDragAndDrop],
   ["right_click", toolRightClick],
   ["execute_async_script", toolExecuteAsyncScript],
-  ["set_viewport", toolSetViewport],
+  ["set_viewport", _emulating(toolSetViewport)],
   ["open_new_tab", toolOpenNewTab],
   ["wait_for_network_idle", toolWaitForNetworkIdle],
   ["start_recording", toolStartRecording],
   ["stop_recording", toolStopRecording],
   ["get_recording", toolGetRecording],
   ["get_session_summary", toolGetSessionSummary],
-  ["emulate", toolEmulate],
+  ["emulate", _emulating(toolEmulate)],
   ["network_rules", toolNetworkRules],
   ["upload_file", toolUploadFile],
   ["performance_start_trace", toolPerformanceStartTrace],
@@ -7256,7 +7262,7 @@ const TOOL_HANDLERS = new Map([
   ["get_bounding_box", toolGetBoundingBox],
   ["get_dom_details", toolGetDomDetails],
   ["get_computed_style", toolGetComputedStyle],
-  ["set_geolocation", toolSetGeolocation],
+  ["set_geolocation", _emulating(toolSetGeolocation)],
   ["delete_cookie", toolDeleteCookie],
   ["clear_cookies", toolClearCookies],
   ["print_to_pdf", toolPrintToPdf],
@@ -7305,7 +7311,7 @@ const TOOL_HANDLERS = new Map([
         targetSelector: params?.endTarget || params?.targetSelector,
       }, ctx),
   ],
-  ["browser_resize", toolSetViewport],
+  ["browser_resize", _emulating(toolSetViewport)],
   [
     "browser_handle_dialog",
     (params, ctx) =>
@@ -11641,7 +11647,7 @@ async function toolCloseTab(params, ctx) {
     });
     if (r.restored) {
       // An adopted user tab is put back, not closed.
-      return { success: true, released: true, restoredTabId: tabId };
+      return { success: true, released: true, restoredTabId: tabId, ...(r.problems.length && { note: r.problems.join(" ") }) };
     }
     origin = r.origin;
   }

@@ -38,13 +38,17 @@
         return true;
       },
     },
-    linkChanged: (on) => AutoDOMFirefoxDialogs.linkChanged(on),
+    linkChanged(on) {
+      AutoDOMFirefoxEmulation.linkChanged(on);
+      return AutoDOMFirefoxDialogs.linkChanged(on);
+    },
     takeoverChanged: (tabId, on) => AutoDOMFirefoxDialogs.takeoverChanged(tabId, on),
     isDialogOpen: (tabId) => AutoDOMFirefoxDialogs.isDialogOpen(tabId),
     dialogReported: (tabId, dialogId) => AutoDOMFirefoxDialogs.dialogReported(tabId, dialogId),
     dialogNotReported: (tabId, dialogId) => AutoDOMFirefoxDialogs.dialogNotReported(tabId, dialogId),
     dialogToAnswer: (tabId) => AutoDOMFirefoxDialogs.dialogToAnswer(tabId),
     leavePage: (what, tabId, leave) => AutoDOMFirefoxEmulation.leavePage(what, tabId, () => AutoDOMFirefoxDialogs.leavePage(what, tabId, leave)),
+    emulating: (getTab, clientId, work) => AutoDOMFirefoxEmulation.emulating(getTab, clientId, work),
     isViewportWindow: (windowId) => AutoDOMFirefoxEmulation.isViewportWindow(windowId),
     needsLinkProof: true,
     setupHint: "Run `autodom setup`, then restart Firefox.",

@@ -151,7 +151,7 @@ function makeFirefox({ tab = {}, more = [], biggest = 5000, unreachable = false,
       onCreated: event(),
       get: async (id) => ({ ...win(id), focused: state.focused === id }),
       getAll: async ({ windowTypes } = {}) => [...windows.values()].filter((w) => !windowTypes || windowTypes.includes(w.type)).map((w) => ({ ...w })),
-      getLastFocused: async () => ({ ...win(state.focused), focused: true }),
+      getLastFocused: async () => ({ ...win(state.focused), focused: !state.otherApp }),
       // It takes the focus whatever is asked.
       create: async ({ tabId, type, width = 1000, height = 700 }) => {
         const id = ++state.ids;
@@ -168,7 +168,7 @@ function makeFirefox({ tab = {}, more = [], biggest = 5000, unreachable = false,
         if (width != null) state.resized.push(id);
         if (width != null) w.width = Math.min(biggest, width);
         if (height != null) w.height = Math.min(biggest, height);
-        if (focused) state.focused = id;
+        if (focused) Object.assign(state, { focused: id, tookFocus: Boolean(state.otherApp) });
         return { ...w };
       },
     },
@@ -282,14 +282,14 @@ const readPlace = async (doc) =>
 const PAGE_FUNCTIONS = ["_emulateInPage", "_innerSize"];
 
 // The worker over that Firefox. The client has tab 1, adopted unless `owned`.
-async function firefox({ owned = true, local, scripts, cookies, session = {}, prepare, ...options } = {}) {
+async function firefox({ owned = true, local, scripts, cookies, session = {}, prepare, globals, ...options } = {}) {
   const fx = makeFirefox(options);
   prepare?.(fx);
   const sw = await ready({
     gecko: true,
     local,
     scripts,
-    globals: { performance },
+    globals: { performance, ...globals },
     navigator: { userAgent: "OWN" },
     setup: (chrome) => {
       const before = chrome.scripting.executeScript;
@@ -638,6 +638,167 @@ test("without tab isolation: a window of its own too, and AutoDOM still works on
   assert.deepEqual([size(fx), userWindow(fx)], [[400, 500], [1200, 800, false]]);
   await fx.call("emulate", { reset: true });
   assert.deepEqual([fx.tabs.get(1).windowId, fx.tabs.get(1).index, fx.tabs.get(1).active], [1, 0, true]);
+});
+
+// ─── All or nothing ──────────────────────────────────────────
+
+test("emulate: when one option fails, the ones before it are as they were", async () => {
+  const fx = await withGroup({ biggest: 900 });
+  const tooWide = { userAgent: "Fake/2", network: "offline", viewport: { width: 2000, height: 600 } };
+  assert.match((await fx.call("emulate", tooWide)).error, /^Firefox made the page 900×600 instead of 2000×600/);
+  assert.deepEqual([fx.page().run("navigator.userAgent"), fx.page().run("navigator.onLine"), fx.own(), fx.windows.size], ["OWN", true, 0, 1]);
+
+  // With something set before, that comes back.
+  await fx.call("emulate", { userAgent: "Fake/1", network: { latencyMs: 5 }, viewport: { width: 400, height: 500 } });
+  const { error } = await fx.call("emulate", tooWide);
+  assert.doesNotMatch(error, /Not undone/);
+  assert.deepEqual([fx.page().run("navigator.userAgent"), fx.page().run("navigator.onLine"), size(fx)], ["Fake/1", true, [400, 500]]);
+  assert.deepEqual((await fx.request(1)).agents, ["Fake/1"]);
+});
+
+test("emulate: what cannot be undone is named", async () => {
+  const fx = await withGroup({ biggest: 900 });
+  const { get } = fx.api.windows;
+  fx.sw.chrome.windows.get = async (id) => {
+    if (id !== 1) fx.state.stuck = new Set([1]); // from here on the page does not answer
+    return get(id);
+  };
+  const { error } = await fx.call("emulate", { userAgent: "Fake/1", viewport: { width: 2000, height: 600 } });
+  assert.match(error, /Not undone: .*user agent/);
+  assert.equal(fx.own(), 0, "requests are as before in any case");
+});
+
+// ─── The end of a session ────────────────────────────────────
+
+test("a page that does not answer: finish_session ends, closes AutoDOM's own tab, and says what it left", async () => {
+  const fx = await firefox({ owned: false, more: [{ id: 2, active: false }] });
+  await fx.call("emulate", { userAgent: "Fake/1", network: "offline", viewport: { width: 400, height: 500 } });
+  const own = (await fx.sw.tool("open_new_tab", { url: SITE })).result.tabId;
+  fx.state.stuck = new Set([1]);
+  const { error, closed, restored } = await fx.call("finish_session", {});
+  assert.match(error, /^The session has ended.*Tab 1: .*does not respond/);
+  assert.deepEqual([closed, restored], [[own], [1]]);
+  assert.deepEqual([fx.tabs.get(1).windowId, fx.windows.size, fx.own(), fx.tabs.has(own)], [1, 1, 0, false]);
+});
+
+test("one that fails to go back to its window still gets everything else back", async () => {
+  const fx = await firefox({ owned: false, more: [{ id: 2 }] });
+  await fx.call("emulate", { userAgent: "Fake/1", viewport: { width: 400, height: 500 } });
+  fx.sw.chrome.windows.getAll = async () => Promise.reject(new Error("no windows"));
+  const { error } = await fx.call("finish_session", {});
+  assert.match(error, /Tab 1: .*no windows/);
+  assert.deepEqual([fx.page().run("navigator.userAgent"), fx.own()], ["OWN", 0]);
+  assert.deepEqual(fx.session.__autodom_firefox_emulation, []);
+});
+
+test("one stuck page does not hold up another tab", async () => {
+  const fx = await withGroup({ tabs: [{ id: 3, index: 2 }] });
+  await fx.call("set_geolocation", { clear: true });
+  const { cdp } = fx.sw.ctx.AutoDOMBrowser;
+  for (const tabId of [1, 3]) await cdp.attach({ tabId }).catch(() => {});
+  const metrics = { width: 300, height: 300, deviceScaleFactor: 0, mobile: false };
+  fx.state.stuck = new Set([1]);
+  const first = assert.rejects(cdp.sendCommand({ tabId: 1 }, "Emulation.setDeviceMetricsOverride", metrics), /does not respond/);
+  const started = Date.now();
+  await cdp.sendCommand({ tabId: 3 }, "Emulation.setDeviceMetricsOverride", metrics);
+  assert.ok(Date.now() - started < 1000, `${Date.now() - started} ms`);
+  await first;
+  assert.equal(fx.tabs.get(1).windowId, 1, "and it is back");
+});
+
+test("reset says so when the page does not answer", async () => {
+  const fx = await firefox({ more: [{ id: 2 }] });
+  await fx.call("emulate", { userAgent: "Fake/1" });
+  fx.state.stuck = new Set([1]);
+  const { error, success } = await fx.call("emulate", { reset: true });
+  assert.match(error, /does not respond, so it may keep the emulated user agent until it is reloaded/);
+  assert.equal(success, undefined);
+  assert.equal(fx.own(), 0);
+});
+
+test("without tab isolation: the end of the session ends the emulation too", async () => {
+  const fx = await firefox({ owned: false, more: [{ id: 2 }] });
+  await fx.call("finish_session", {});
+  fx.sw.run("AutoDOMTabGroup.isEnabled = async () => false");
+  await fx.sw.tool("emulate", { userAgent: "Fake/1", viewport: { width: 400, height: 500 } }, "a");
+  await fx.sw.tool("set_geolocation", { latitude: 12.5, longitude: 77.5 }, "b");
+  await fx.sw.tool("finish_session", {}, "a");
+  assert.equal(fx.page().run("navigator.userAgent"), "Fake/1", "the other client still works with it");
+  assert.equal(plain((await fx.sw.tool("finish_session", {}, "b")).result).finished, true);
+  assert.deepEqual([fx.page().run("navigator.userAgent"), fx.own(), fx.tabs.get(1).windowId, fx.windows.size], ["OWN", 0, 1, 1]);
+  assert.deepEqual(await fx.where(), [1, 2]);
+});
+
+test("a tab that will not close at the end of the session is not emulated any more", async () => {
+  const fx = await withGroup();
+  await fx.call("emulate", { userAgent: "Fake/1", viewport: { width: 400, height: 500 } });
+  fx.sw.run("AutoDOMTabGroup.isOwnedByAnyClient = () => false; AutoDOMTabGroup.clientOwning = () => null"); // as release() leaves it
+  const { leavePage } = fx.sw.ctx.AutoDOMFirefoxEmulation;
+  const reply = await leavePage("finish_session", 1, async () => ({ error: "it asks before it is left" }));
+  assert.equal(reply.error, "it asks before it is left");
+  assert.deepEqual([fx.page().run("navigator.userAgent"), fx.own(), fx.tabs.get(1).windowId], ["OWN", 0, 1]);
+});
+
+// ─── The user's own windows and tabs ─────────────────────────
+
+test("the user takes the tab out of its window: no blank tab stays, and it stays where they put it", async () => {
+  for (const again of [false, true]) {
+    const fx = await firefox({ owned: false });
+    await fx.call("set_viewport", { width: 400, height: 500 });
+    await fx.api.tabs.move(1, { windowId: 1, index: 0 });
+    if (again) {
+      await fx.call("set_viewport", { width: 420, height: 500 });
+      assert.deepEqual(size(fx), [420, 500]);
+    }
+    await fx.call("emulate", { reset: true });
+    assert.deepEqual([[...fx.tabs.keys()], fx.tabs.get(1).windowId], [[1], 1], `again: ${again}`);
+  }
+});
+
+test("another application has the focus: AutoDOM gives it to no window", async () => {
+  const fx = await withGroup();
+  fx.state.otherApp = true;
+  await fx.call("set_viewport", { width: 400, height: 500 });
+  assert.equal(fx.state.tookFocus, undefined);
+});
+
+test("an adopted tab the user was looking at is in front again, unless they chose another", async () => {
+  for (const choosesOther of [false, true]) {
+    const fx = await firefox({ owned: false, more: [{ id: 2 }, { id: 3 }] });
+    await fx.call("set_viewport", { width: 400, height: 500 });
+    assert.equal(fx.state.focused, 1);
+    if (choosesOther) await fx.api.tabs.update(3, { active: true });
+    await fx.call("finish_session", {});
+    assert.deepEqual([...fx.tabs.values()].filter((t) => t.active).map((t) => t.id), [choosesOther ? 3 : 1]);
+  }
+});
+
+test("Firefox does not suspend the background page while something is emulated", async () => {
+  const timers = new Map();
+  const fx = await firefox({ globals: { setInterval: (fn, ms) => (timers.set(timers.size + 1, { fn, ms }), timers.size), clearInterval: (id) => timers.delete(id) } });
+  const before = timers.size;
+  await fx.call("emulate", { userAgent: "Fake/1" });
+  assert.equal(timers.size, before + 1);
+  assert.ok([...timers.values()].at(-1).ms < 30000);
+  await fx.call("emulate", { reset: true });
+  assert.equal(timers.size, before);
+});
+
+test("after a restart: a tab that closed meanwhile leaves no blank one, and the next page has its values", async () => {
+  const saved = (tabId, state) => ({ __autodom_firefox_emulation: [[tabId, state]] });
+  const gone = await firefox({
+    more: [{ id: 2 }, { id: 6, url: "about:blank" }],
+    session: saved(77, { viewport: { windowId: 9, width: 4, height: 5, home: { windowId: 1, index: 0, groupId: -1, blankId: 6 } } }),
+  });
+  await gone.call("set_geolocation", { clear: true });
+  await settle();
+  assert.equal(gone.tabs.has(6), false);
+
+  // No tool has been called yet: the page's own start is what comes first.
+  const next = await firefox({ session: saved(1, { userAgent: "Fake/1" }) });
+  next.webNavigation.onCommitted.fire({ tabId: 1, frameId: 0, documentId: next.page().documentId, url: SITE });
+  await settle();
+  assert.equal(next.page().run("navigator.userAgent"), "Fake/1");
 });
 
 // ─── What Firefox cannot do ──────────────────────────────────
