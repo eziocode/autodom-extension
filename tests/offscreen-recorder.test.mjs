@@ -25,7 +25,7 @@ function load() {
     }
   }
   const ctx = {
-    chrome: { runtime: { sendMessage: () => Promise.resolve(), onMessage: { addListener: (f) => (listener = f) } } },
+    chrome: { runtime: { id: "test", sendMessage: () => Promise.resolve(), onMessage: { addListener: (f) => (listener = f) } } },
     navigator: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } },
     MediaRecorder: FakeRecorder,
     Blob: class { constructor(parts) { this.size = parts.reduce((n, p) => n + p.size, 0); } },
@@ -37,7 +37,11 @@ function load() {
   };
   vm.createContext(ctx);
   vm.runInContext(src, ctx);
-  const send = (msg) => new Promise((res) => listener({ ...msg, __autodom_recorder: true }, null, res));
+  // The service worker: the extension's id and no tab.
+  const send = (msg, sender = { id: "test" }) =>
+    new Promise((res) => {
+      if (listener({ ...msg, __autodom_recorder: true }, sender, res) === false) setTimeout(() => res("ignored"), 5);
+    });
   return { send, revoked, recorder: () => recorder };
 }
 
@@ -61,4 +65,13 @@ test("size cap auto-stops; stop returns that result; release frees it", async ()
   assert.deepEqual(revoked, ["blob:rec"]);
   assert.equal((await send({ type: "AUTODOM_REC_STATUS" })).heldBytes, 0);
   assert.equal((await send({ type: "AUTODOM_REC_STOP" })).ok, false);
+});
+
+test("the recorder takes orders from the service worker only", async () => {
+  const { send, recorder } = load();
+  const start = { type: "AUTODOM_REC_START", streamId: "s" };
+  for (const [who, sender] of [["a script in a web page", { id: "test", tab: { id: 1 } }], ["another extension", { id: "other" }], ["nobody", {}]]) {
+    assert.equal(await send(start, sender), "ignored", who);
+  }
+  assert.equal(recorder(), null, "nothing was started");
 });

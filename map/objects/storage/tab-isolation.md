@@ -28,16 +28,19 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
   "AutoDOM", color blue, idle 300 s: `extension/background/tab-isolation.js:25-30`.
 - Per-client state `{groupId, owned, adopted, lastActivity, inflight}` (`:33-34`).
 - Server opt-out: `AUTODOM_ISOLATION=0` / `--no-isolation`, idle override
-  `AUTODOM_ISOLATION_IDLE_MS`, sent on every `TOOL_CALL` frame (`server/index.js:793-799`);
-  chat-panel requests bypass isolation (`:800-802`).
+  `AUTODOM_ISOLATION_IDLE_MS`, sent on every `TOOL_CALL` frame (`server/index.js:845-851`);
+  chat-panel requests bypass isolation (`:852-854`).
+- Tools `pin_tab` (`server/index.js:11549`), `finish_session` (`:11601`).
 - `onTabTaken(fn)` / `onTabReleased(fn)`: a tab becomes AutoDOM's to work in (opened, adopted, claimed),
   or an adopted one is given back.
-- Tools `pin_tab` (`server/index.js:11575`), `finish_session` (`:11627`).
+- `onGiveBack(fn)`: awaited with the tab id before an adopted tab returns to the user, on every path
+  (`finish_session`, `unpin_tab`, `close_tab`, idle, disconnect, client gone). The service worker's
+  `_giveTabBack` resets the tab's size there and takes the debugger off it.
 
 ## Connected to
 
 - **owns:** the AutoDOM tab group, owned/adopted tab sets per client.
-- **joins:** [tool-lanes](../bridge/tool-lanes.md) (exclusive gate only without isolation);
+- **joins:** [tab-size](../browser-runtime/tab-size.md) (`onGiveBack`); [tool-lanes](../bridge/tool-lanes.md) (exclusive gate only without isolation);
   [schedules](schedules.md) (runner tabs); [step-trail](step-trail.md) (`owned` capture);
   [active-browser](../bridge/active-browser.md): `onRelease(clientId, reason)` now drives the
   service worker's `SESSION_RELEASED` frame, which releases that client's binding in the bridge's

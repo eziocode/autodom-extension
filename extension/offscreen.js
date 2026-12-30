@@ -193,7 +193,9 @@
   }
 
   // Route only recorder-tagged messages.
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    // The service worker only: it has no tab, a script in a web page does.
+    if (sender?.id !== chrome.runtime.id || sender.tab) return false;
     if (!msg || !msg.__autodom_recorder) return false;
     const handle = async () => {
       try {

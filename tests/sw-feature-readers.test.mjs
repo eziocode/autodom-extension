@@ -80,6 +80,7 @@ function makeEnv() {
   chrome.storage = { local: area(local, "local"), session: area(new Map(), "session"), onChanged };
   chrome.runtime = autoStub();
   chrome.runtime.getManifest = () => ({ version: "6.1.0", manifest_version: 3 });
+  chrome.runtime.id = "test";
   chrome.runtime.getURL = (p) => `chrome-extension://test/${p}`;
   chrome.runtime.lastError = undefined;
   chrome.runtime.onMessage = event();
@@ -185,10 +186,10 @@ async function pin(sw, clientId, tabId, id) {
   assert.equal(r.pinned, true, JSON.stringify(r));
 }
 
-function panelCall(sw, tool, params, senderTabId) {
+function panelCall(sw, tool, params) {
   return new Promise((resolveCall) => {
     const message = { type: "CHAT_TOOL_CALL", tool, params, requestId: `r-${tool}` };
-    const sender = senderTabId == null ? {} : { tab: { ...sw.tabs.get(senderTabId) } };
+    const sender = { id: "test", url: "chrome-extension://test/sidepanel/index.html" };
     for (const fn of sw.chrome.runtime.onMessage.listeners) {
       fn(message, sender, (resp) => resolveCall({ ...resp, at: Date.now() }));
     }
@@ -247,31 +248,27 @@ test("compactSnapshotsDefault: take_snapshot with no mode returns the interactiv
   assert.match(r.snapshot, /interactive elements/);
 });
 
-test("toolbar state is broadcast to the side panel and to panel tabs", async () => {
+test("toolbar state goes to the side panels, not into pages", async () => {
   const sw = await settle(loadSw());
   const runtimeSent = [];
   const tabSent = [];
   sw.chrome.runtime.sendMessage = (m) => (runtimeSent.push(m), Promise.resolve());
   sw.chrome.tabs.sendMessage = (id, m) => (tabSent.push([id, m]), Promise.resolve());
-  sw.run("_chatPanelReadyTabs.add(2)");
   sw.run("_broadcastToolbarState({ wfRecording: true })");
   await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(JSON.parse(JSON.stringify(runtimeSent)), [{ type: "AUTODOM_TOOLBAR_STATE", wfRecording: true }]);
-  const ids = tabSent.map(([id]) => id).sort();
-  assert.deepEqual(ids, [1, 2], "panel tab + active tab");
-  assert.equal(tabSent[0][1].type, "AUTODOM_TOOLBAR_STATE");
+  assert.deepEqual(tabSent, []);
 });
 
-test("chat events reach the side panel through runtime messaging, in-page panels through their tab", async () => {
+test("chat events reach the side panel through runtime messaging, and never a tab", async () => {
   const sw = await settle(loadSw());
   const runtimeSent = [];
   const tabSent = [];
   sw.chrome.runtime.sendMessage = (m) => (runtimeSent.push(JSON.parse(JSON.stringify(m))), Promise.resolve());
   sw.chrome.tabs.sendMessage = (id, m) => (tabSent.push([id, JSON.parse(JSON.stringify(m))]), Promise.resolve());
 
-  assert.equal(sw.run("_panelSurface({ tab: { id: 5 } }, { panelWindowId: 3 })"), 5, "an in-page panel is its tab");
-  assert.equal(sw.run("_panelSurface({}, { panelWindowId: 3 })"), "sidepanel:3");
-  assert.equal(sw.run("_panelSurface({}, {})"), "sidepanel", "window not known yet");
+  assert.equal(sw.run("_panelSurface({ panelWindowId: 3 })"), "sidepanel:3");
+  assert.equal(sw.run("_panelSurface({})"), "sidepanel", "window not known yet");
 
   sw.run('_streamAgentToolEvent("sidepanel:3", { phase: "start", tool: "click" })');
   sw.run('_streamAgentToolEvent(5, { phase: "start", tool: "click" })');
@@ -280,14 +277,14 @@ test("chat events reach the side panel through runtime messaging, in-page panels
   assert.deepEqual(runtimeSent, [
     { type: "AGENT_TOOL_EVENT", event: { phase: "start", tool: "click" }, panelWindowId: 3 },
   ]);
-  assert.deepEqual(tabSent, [[5, { type: "AGENT_TOOL_EVENT", event: { phase: "start", tool: "click" } }]]);
+  assert.deepEqual(tabSent, []);
 });
 
 test("a bridge chat request from the side panel gets its tool events", async () => {
   const sw = await settle(loadSw());
   const runtimeSent = [];
   sw.chrome.runtime.sendMessage = (m) => (runtimeSent.push(JSON.parse(JSON.stringify(m))), Promise.resolve());
-  sw.run('pendingAiRequests.set(1, { panelTabId: _panelSurface({}, { panelWindowId: 7 }), runId: "bridge_1" })');
+  sw.run('pendingAiRequests.set(1, { panelTabId: _panelSurface({ panelWindowId: 7 }), runId: "bridge_1" })');
   sw.run('_streamBridgeToolEvent({ phase: "start", tool: "take_screenshot" })');
   await new Promise((r) => setTimeout(r, 10));
   const events = runtimeSent.filter((m) => m.type === "AGENT_TOOL_EVENT");
@@ -305,6 +302,9 @@ test("a plan approval for a side-panel run is asked in the side panel", async ()
   assert.ok(req, "request delivered");
   assert.equal(req.panelWindowId, 7);
   assert.equal(sw.run("_pendingPlanApprovals.size"), 1, "waits for the user, not auto-approved");
+  // Answered, so its two-minute wait does not keep this process open.
+  for (const fn of sw.chrome.runtime.onMessage.listeners) fn({ type: "PLAN_APPROVAL_RESPONSE", requestId: req.requestId, approved: false }, { id: "test", url: "chrome-extension://test/sidepanel/index.html" }, () => {});
+  assert.equal((await sw.run("__plan")).approved, false);
 });
 
 test("saved workflows from the panel are mirrored to the bridge; bridge saves are not", async () => {
@@ -317,7 +317,7 @@ test("saved workflows from the panel are mirrored to the bridge; bridge saves ar
   assert.equal(sent[0].workflow.id, "wf_1");
   // Wired into the engine: a /teach save from the chat panel reaches the socket.
   const before = sw.ws.sent.length;
-  const saved = await panelCall(sw, "workflow_save", { workflow: wf, parameterize: false }, 1);
+  const saved = await panelCall(sw, "workflow_save", { workflow: wf, parameterize: false });
   assert.equal(saved.ok, true, JSON.stringify(saved));
   assert.ok(sw.ws.sent.slice(before).some((m) => m.type === "WORKFLOW_MIRROR" && m.workflow.id === "wf_1"));
 });

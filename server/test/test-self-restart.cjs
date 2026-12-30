@@ -33,7 +33,7 @@ for (const f of [
   "bridge-reaper.js",
   "broker-spawn.js",
   "native-host.js",
-  "bridge-client.js",
+  "bridge-client.js", "link-auth.js", "http-guard.js", "redact.js", "domain-policy.js", "tool-tiers.js", "approvals.js", "file-access.js",
   "automation-store.js",
   "har-export.js",
   "viewer-app.js",
@@ -136,7 +136,7 @@ async function main() {
   // ── an update lands on disk ──
   writeVersion("9.0.2");
   const lock = JSON.parse(fs.readFileSync(LOCK, "utf8"));
-  const ext = new WebSocket(`ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(lock.token)}`);
+  const ext = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${lock.token}` } });
   const result = await new Promise((resolve, reject) => {
     const t = setTimeout(() => reject(new Error("no RESTART_STALE_RESULT")), 5000);
     ext.on("open", () => {

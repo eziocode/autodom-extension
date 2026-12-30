@@ -287,9 +287,12 @@
   // A page of ours opened it: it becomes AutoDOM's in a moment (tab-isolation.js).
   const openedByOurs = (tab) => tab.openerTabId != null && AutoDOMTabGroup.isOwnedByAnyClient(tab.openerTabId);
 
+  // Only from a script of ours in a web page (background/senders.js, which loads after this file).
+  const isFromPage = (sender) => AutoDOMSenders.senderKind(sender, { extensionId: chrome.runtime.id, root: chrome.runtime.getURL("") }) === "page";
   chrome.runtime.onMessage.addListener((message, sender) => {
-    if (message?.type === "AUTODOM_LEAVING") leaving.get(message.id)?.told(message.asks);
-    else if (/^AUTODOM_DIALOG_(HOOK|NATIVE|CLOSED)$/.test(message?.type)) return onHookMessage(message, sender);
+    if (!AutoDOMSenders.DIALOGS.includes(message?.type) || !isFromPage(sender)) return;
+    if (message.type === "AUTODOM_LEAVING") leaving.get(message.id)?.told(message.asks);
+    else return onHookMessage(message, sender);
   });
 
   chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, documentId }) => {

@@ -163,7 +163,7 @@ test("server: a reply that comes after the call was given up is taken back", asy
 });
 
 test("server: a script paused for approval keeps what it knows, and tells it when it pauses", async (t) => {
-  const { textOf, cancelled } = await bridge(t, {
+  const { textOf, cancelled, approve } = await bridge(t, {
     click: opens(SAVE),
     navigate: (msg) => (msg.confirmed ? opens(DELETE) : { approvalRequired: true, tool: "navigate", tier: "destructive", domain: "x.test", message: "ask" }),
     handle_dialog: { success: true, action: "accept", dialog: DELETE },
@@ -171,7 +171,9 @@ test("server: a script paused for approval keeps what it knows, and tells it whe
   const code = `await autodom.click({ selector: "#a" }); await autodom.navigate({ url: "https://x.test/" }); await autodom.handle_dialog({ action: "accept" }); return 1;`;
   const [held, note] = await textOf("run_code", { code });
   assert.match(note, NOTE);
-  const done = await textOf("confirm_action", { confirmId: JSON.parse(held).confirmId });
+  const { confirmId } = JSON.parse(held);
+  await approve(confirmId);
+  const done = await textOf("confirm_action", { confirmId });
   assert.equal(done.length, 1, JSON.stringify(done));
   assert.equal(JSON.parse(done[0]).result, 1);
   assert.deepEqual(cancelled, []);

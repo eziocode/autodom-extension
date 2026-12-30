@@ -49,8 +49,10 @@ Chromium's `importScripts` list has only the adapter.
   keeps an answer from going to another one. Firefox only; Chromium answers the dialog that is open.
 - `leavePage(what, tabId, leave)`: runs `leave()`. In Firefox it gives the "not possible" error when
   the page asks the user before it is left.
-- `needsLinkProof`, `setupHint`: Firefox links with a proof from the helper
-  ([ws-auth](../permissions/ws-auth.md)); without the helper the status is exactly
+- `panel.open`, `panel.openPrompt`, `panel.isOpen`: the same for opening it, with the cursor in the
+  prompt, and whether one is open in any window.
+- `setupHint`: every browser links with a proof from the helper
+  ([ws-auth](../permissions/ws-auth.md)); without the helper the status in Firefox is exactly
   ``Run `autodom setup`, then restart Firefox.``
 - `setupTakesId`: whether setup can add this extension's ID to the helper's callers
   (`--extension-id`); false in Firefox.

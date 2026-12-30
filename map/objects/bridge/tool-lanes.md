@@ -28,11 +28,11 @@ holder so one hung handler cannot block a tab forever.
   nested `batch_actions` steps skip their own keys; `CANCELLED` / `LANE_BUSY`; watchdog grace
   5 s. Header `:1-31`; export `:302`.
 - SW instances `_ToolLanes` (per tab) and `_admissionLanes` (per client pin/tab creation):
-  `extension/background/service-worker.js:4480-4483`; kill switch
-  `chrome.storage.local["autodom.features"].toolLanes === false` (`:4464-4465`).
+  `extension/background/service-worker.js:4494-4497`; kill switch
+  `chrome.storage.local["autodom.features"].toolLanes === false` (`:4478-4479`).
 - Server: `_lanes` per `clientId`, global in-flight cap `max(2, min(8, cpus))`, halved under
-  load, override `AUTODOM_MAX_INFLIGHT`: `server/index.js:4242-4273`; used for proxied calls at
-  `:4303`.
+  load, override `AUTODOM_MAX_INFLIGHT`: `server/index.js:4141-4172`; used for proxied calls at
+  `:4202`.
 
 ## Connected to
 

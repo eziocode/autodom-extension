@@ -304,6 +304,12 @@
     }
   });
 
+  // Up to 8.6.2 the chat ran in the page and kept its history in the page's own
+  // storage, where the site could read it. It lives in the side panel now.
+  try {
+    for (const key of ["__autodom_chat_messages", "__autodom_chat_history", "__autodom_chat_open"]) sessionStorage.removeItem(key);
+  } catch (_) {} // no storage for this page
+
   // Expose for direct injection
   window.__bmcp_showBorder = showBorder;
   window.__bmcp_hideBorder = hideBorder;

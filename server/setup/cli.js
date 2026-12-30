@@ -22,6 +22,7 @@ import vm from "node:vm";
 import { appDir, ensureInstallMarker, ownedInstall } from "../app-home.js";
 import { autodomHome } from "../automation-store.js";
 import { queryBridgeStatus, readBridgeLock, retireBridge } from "../bridge-client.js";
+import { runRevoke } from "./revoke.js";
 import { ensureBroker } from "../broker-spawn.js";
 import { loadState } from "../browser-registry.js";
 import { installNativeHost, readNativeHostRegistration } from "../native-host-install.js";
@@ -71,18 +72,20 @@ function registeredElsewhere(env, home) {
 }
 
 function parseArgs(argv) {
-  const out = { port: DEFAULT_PORT, browser: null, wait: true };
+  const out = { port: DEFAULT_PORT, portGiven: false, browser: null, wait: true, revoke: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const [flag, inline] = a.startsWith("--") && a.includes("=") ? [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)] : [a, undefined];
     const value = () => (inline !== undefined ? inline : argv[++i]);
     if (flag === "--port") {
       const n = Number.parseInt(value(), 10);
-      if (n > 0 && n < 65536) out.port = n;
+      if (n > 0 && n < 65536) Object.assign(out, { port: n, portGiven: true });
     } else if (flag === "--browser") {
       out.browser = String(value() ?? "").toLowerCase() || null;
     } else if (flag === "--no-wait") {
       out.wait = false;
+    } else if (flag === "--revoke") {
+      out.revoke = true;
     }
   }
   return out;
@@ -237,6 +240,7 @@ export async function runSetup({
   readLock = readBridgeLock,
 }) {
   const opts = parseArgs(argv);
+  if (opts.revoke) return runRevoke({ port: opts.portGiven ? opts.port : null, log: (line) => io.log(line) });
   const app = appDir(env, home);
   const ext = join(app, "extension");
   const show = (p) => shortPath(p, home, platform);

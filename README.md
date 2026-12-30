@@ -38,7 +38,7 @@ MCP client            AutoDOM server                    Extension (service worke
     |                        |                                  |
     |--- stdio, JSON-RPC --->|                                  |
     |                        |--- ws://127.0.0.1:9876 --------->|
-    |                        |    origin pin + bearer token     |
+    |                        |     mutual proof, or a token     |
     |                        |                                  |-- chrome.scripting  (DOM)
     |                        |                                  |-- chrome.tabs       (tabs)
     |<-- result (compacted) -|<-------------------------------- |-- chrome.debugger   (CDP)
@@ -120,7 +120,7 @@ folder current itself, both halves together, so new versions arrive without npm;
 git clone https://github.com/eziocode/autodom-extension.git
 cd autodom-extension
 
-./setup.sh                                               # macOS / Linux / WSL / Git Bash
+./setup.sh                                               # macOS / Linux / Git Bash; WSL only with a browser inside WSL
 powershell -ExecutionPolicy Bypass -File .\setup.ps1     # Windows
 ```
 
@@ -215,8 +215,13 @@ Optional transports, both off by default:
 - `--mcp-http-port N` (or `AUTODOM_MCP_HTTP_PORT`): stateless Streamable HTTP
   at `/mcp`.
 - `--http-port N` (or `AUTODOM_HTTP_PORT`): a plain REST API,
-  `POST /tools/<name>` with a JSON body. Set `AUTODOM_HTTP_TOKEN` to require a
-  bearer token. Useful for scripts and CI without an MCP client.
+  `POST /tools/<name>` with a JSON body. Useful for scripts and CI without an
+  MCP client.
+
+Both need `AUTODOM_HTTP_TOKEN`: set it to a long random value (for example
+`openssl rand -hex 32`) and send `Authorization: Bearer <value>` on every
+request except `/health`. Without it the ports answer 401 to everything. Web
+pages are refused, except pages served from this machine that have the token.
 
 ### Clients and models
 
@@ -313,7 +318,7 @@ name) and `AUTODOM_CODE_MODE=only` lists just them.
 | Tabs and frames | `list_tabs`, `open_new_tab`, `switch_tab`, `close_tab`, `pin_tab`, `unpin_tab`, `get_pinned_tab`, `finish_session`, popups (`list_popups`, `switch_to_popup`, `close_popup`, `wait_for_popup`), `list_iframes`, `iframe_interact`, `list_shadow_roots`, `shadow_interact` |
 | Scripting | `execute_code`, `evaluate_script`, `execute_async_script` (deprecated), `batch_actions` |
 | Debugging | `get_console_logs`, `get_network_requests`, `har_start`, `har_status`, `har_entries`, `wait_for_request`, `har_stop`, `performance_start_trace`, `performance_stop_trace`, `network_rules`, `emulate`, `emulate_media`, `set_viewport`, `set_geolocation`, `print_to_pdf` |
-| Storage | `get_cookies`, `set_cookie`, `delete_cookie`, `clear_cookies`, `get_storage`, `set_storage`, `set_attribute` |
+| Storage | `get_cookies` (values hidden unless you approve `values:true`), `set_cookie`, `delete_cookie`, `clear_cookies`, `get_storage`, `set_storage`, `set_attribute` |
 | Workflows | `workflow_record_start`, `workflow_record_stop`, `workflow_save`, `workflow_list`, `workflow_get`, `workflow_run`, `workflow_run_many`, `workflow_export`, `run_list`, `run_get`, `run_cancel`, `run_undo`, `schedule_create`, `schedule_list`, `schedule_update`, `schedule_delete` |
 | Control and audit | `approval_rules`, `audit_query`, `get_tool_tiers`, `confirm_action`, `cancel_action`, `autodom_diagnostics`, `get_session_summary` |
 | Output | `recall`, `token_stats` |
@@ -515,12 +520,13 @@ Every tool has a safety tier, returned by `get_tool_tiers`:
 | Tier | Meaning | Examples |
 |---|---|---|
 | read | no side effects | `take_snapshot`, `get_html`, `get_console_logs`, `list_tabs` |
-| write | changes page or browser state | `click`, `type_text`, `set_cookie`, `scroll`, `emulate` |
-| destructive | navigation, data loss or arbitrary code | `navigate`, `fill_form`, `batch_actions`, `execute_code`, `evaluate_script`, `clear_cookies`, `workflow_run` |
+| write | changes the page, and can be undone | `click`, `type_text`, `scroll`, `select_option`, `set_attribute` |
+| destructive | leaves the page, stores or sends something, reaches files, or runs code | `navigate`, `open_new_tab`, `fill_form`, `upload_file`, `set_cookie`, `execute_code`, `batch_actions`, `workflow_run` |
 
-Destructive calls are held for confirmation according to
-`AUTODOM_CONFIRM_MODE`. Clients that support MCP elicitation get an inline
-approval prompt; others use `confirm_action` / `cancel_action`. Per-site rules
+With `AUTODOM_CONFIRM_MODE=true`, destructive calls are held until you approve them.
+Clients that support MCP elicitation ask you inline. For the others, AutoDOM's icon in the
+browser toolbar shows how many actions wait: click it and answer in the side panel. The
+agent's `confirm_action` only waits for your answer; it cannot approve. Per-site rules
 (`approval_rules`) and domain allow/deny lists apply on top. Every write and
 destructive call is recorded in the audit log (`audit_query`).
 
@@ -559,10 +565,11 @@ return links.filter((h) => h.includes("/docs/")).slice(0, 10);
   the page's full network and cookie access, which the script sandbox itself
   never has. It is gated separately from the tier ceiling (`allow`): set
   `pageEval: "deny"` on a run or saved script to refuse it (the script gets
-  `PageEvalDenied`), or `"ask"` to hold each call for `confirm_action`.
+  `PageEvalDenied`), or `"ask"` to hold each call for your approval. In confirm mode every
+  call is held, like `execute_code`.
   `AUTODOM_CODE_PAGE_EVAL=allow|ask|deny` sets it for the whole server; a run
   or script can only make it stricter, and an unknown value denies.
-- `AUTODOM_SCRIPT_SAVE=ask` holds every `script_save` for `confirm_action`
+- `AUTODOM_SCRIPT_SAVE=ask` holds every `script_save` for your approval
   (the hold carries the script's code, and says when it replaces a saved
   script); `deny` refuses saves. A saved script reruns without a model and
   can be scheduled, so a person may want to review what a model persists.
@@ -592,8 +599,8 @@ return links.filter((h) => h.includes("/docs/")).slice(0, 10);
 - Every inner call is the same tool an MCP client would call: zod-validated,
   then run through domain guardrails, confirm mode, approval rules and the
   audit log. A call held for approval pauses the script and `run_code`
-  returns the hold. Approving it (inline prompt or `confirm_action`) runs that
-  call and resumes the script, and you get the script's result or its next
+  returns the hold. Once you approve it (inline prompt or AutoDOM's side panel), the call
+  runs and the script resumes, and the client gets the script's result or its next
   hold. Declining (`cancel_action`) makes the call throw `ApprovalDenied`
   inside the script. Time spent waiting does not count toward `timeoutMs`. A
   paused script is discarded after 5 minutes, together with its hold; at most
@@ -688,6 +695,18 @@ ends. `finish_session`, an IDE disconnect, or the idle timeout
 (`AUTODOM_ISOLATION_IDLE_MS`) closes the tabs AutoDOM opened.
 `AUTODOM_ISOLATION=0` returns to following the active tab.
 
+**Your tab keeps its size.** AutoDOM works at the tab's real size and never
+resizes or un-maximises a browser window. The size of the page changes only
+when a call asks for it (`set_viewport`, `emulate {viewport}`), only in that
+session's own tab, and the real size returns with `emulate {reset:true}` or when
+the session ends. A full-page screenshot enlarges the page for a moment and puts
+it back.
+
+One thing AutoDOM cannot prevent: while its debugger is attached to a tab,
+Chrome shows a "started debugging this browser" bar in the window, which takes
+about 56 px of height from every tab in it. It goes away a few seconds after the
+session ends. Starting Chrome with `--silent-debugger-extension-api` hides it.
+
 ## Configuration reference
 
 The server port is a flag, not an environment variable: `--port N`.
@@ -696,7 +715,7 @@ Bridge and runtime:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `AUTODOM_TOKEN` | random | Override the generated bridge token |
+| `AUTODOM_TOKEN` | random | A token of your own instead of the generated one. It does not expire and `autodom revoke` cannot change it |
 | `AUTODOM_ALLOWED_EXTENSION_IDS`, `AUTODOM_ALLOWED_EXTENSION_ORIGINS` | canonical AutoDOM ID | Extra extension IDs or origins, comma separated, for fork or dev builds |
 | `AUTODOM_TOOL_TIMEOUT` | `30000` | Per tool call, ms |
 | `AUTODOM_RECONNECT_GRACE` | `8000` | How long a call waits for the extension to reconnect before failing, ms |
@@ -707,7 +726,7 @@ Bridge and runtime:
 | `AUTODOM_SERVER_SELF_UPDATE` | `1` | `0`: do not download and install server updates |
 | `AUTODOM_ISOLATION` | `1` | `0`: disable tab-group isolation |
 | `AUTODOM_ISOLATION_IDLE_MS` | `300000` | Idle time before an unfinished session's tabs are closed; `0` disables |
-| `AUTODOM_HOME` | `~/.autodom` | Workflow mirrors, exports, audit log |
+| `AUTODOM_HOME` | `~/.autodom` | Workflow mirrors, exports, audit log, tool error log |
 | `AUTODOM_SITE_MEMORY` | on | `off`: keep nothing about sites and add no `site_notes` hints. Files live in `<AUTODOM_HOME>/sites/`; see SECURITY.md. |
 | `AUTODOM_PROVIDER_EFFORT` | default | Chat providers the bridge calls itself: `low` (temperature 0.2, 2,048 reply tokens, Ollama context 4,096) or `high`. Claude models get `output_config.effort` and never a temperature; OpenAI reasoning models get `reasoning_effort`. |
 | `AUTODOM_PROVIDER_TEMPERATURE` | model default | 0-2, for OpenAI-compatible and Ollama models. |
@@ -718,7 +737,7 @@ Bridge and runtime:
 | `AUTODOM_LISTING_BUDGET` | unset | How many tools `tools/list` shows: a number (22 or more) or `full`. Wins over `AUTODOM_TOOLS` and the per-client cut. |
 | `AUTODOM_CLIENT_PROFILE` | on | `off`: do not cut the list for clients with a tool limit (the order stays). |
 | `AUTODOM_CLIENT` | from the handshake | Treat the client as `cursor`, `copilot`, `windsurf`, `codex`, `gemini`, ... when it does not identify itself. |
-| `AUTODOM_AUDIT` | on | `0` disables the audit log; `all` also records read-only calls |
+| `AUTODOM_AUDIT` | on | `0` disables the audit log; `all` also records read-only calls. Typed text, form and cookie values are never written |
 | `AUTODOM_AUDIT_RETENTION_DAYS` | `90` | daily audit files older than this are deleted; `0` keeps them forever |
 | `AUTODOM_DEBUG` | `0` | `1`: verbose stderr logging |
 | `AUTODOM_WIRE_LOG` | `0` | `1`: log every wire frame |
@@ -731,16 +750,25 @@ Output and tool listing:
 | `AUTODOM_TRUST_PROJECT_FILTERS` | `0` | `1`: honour a project-local `.autodom/filters.json` |
 | `AUTODOM_PLAYWRIGHT_COMPAT` | `0` | `1`: list the Playwright-compatible aliases |
 | `AUTODOM_CODE_MODE` | list them | `0`/`off`: hide `run_code`, `code_api` and `script_*` from `tools/list` (still callable); `only`: list just the Code Mode set. Any other value lists them. |
-| `AUTODOM_CODE_PAGE_EVAL` | `allow` | `ask`: each `page.eval` in a `run_code` script needs `confirm_action`; `deny`: refuse it |
-| `AUTODOM_SCRIPT_SAVE` | `allow` | `ask`: each `script_save` needs `confirm_action`; `deny`: refuse saves |
+| `AUTODOM_CODE_PAGE_EVAL` | `allow` | `ask`: each `page.eval` in a `run_code` script needs your approval; `deny`: refuse it |
+| `AUTODOM_SCRIPT_SAVE` | `allow` | `ask`: each `script_save` needs your approval; `deny`: refuse saves |
 
 Tool gating:
 
 | Variable | Purpose |
 |---|---|
-| `AUTODOM_ALLOWED_DOMAINS` | Comma-separated allowlist |
+| `AUTODOM_ALLOWED_DOMAINS` | Comma-separated allowlist: only these sites, and their subdomains, may be changed |
 | `AUTODOM_BLOCKED_DOMAINS` | Comma-separated denylist; wins over the allowlist |
-| `AUTODOM_CONFIRM_MODE` | `auto`, `always` or `never` for destructive tools |
+| `AUTODOM_FILE_DIRS` | More folders AutoDOM may upload from, import workflows from and export to, separated like `PATH` |
+| `AUTODOM_CONFIRM_MODE` | `true`: hold destructive tools until you approve them (default off) |
+| `AUTODOM_HTTP_TOKEN` | Bearer token for `--http-port` and `--mcp-http-port`; without it both refuse every call |
+
+The domain lists cover every tool that is not read-only: opening a page, and
+clicking, typing or running a script on the page the tab shows, including each
+batch and workflow step. Reading stays possible everywhere, and an agent can
+always leave a blocked page. They belong to the client they are set for, so set
+them in each client's `env`. They do not cover frames embedded in an allowed
+page, or workflows the browser runs on a schedule by itself.
 
 In-browser chat panel providers (not used by IDE agents):
 
@@ -752,18 +780,20 @@ In-browser chat panel providers (not used by IDE agents):
 
 Keys entered in the popup are held in `chrome.storage.session` (memory only).
 
-Keyboard shortcuts: Cmd/Ctrl+Shift+K toggles the chat sidebar,
-Cmd/Ctrl+Shift+L the inline overlay.
+Keyboard shortcuts: Cmd/Ctrl+Shift+K toggles the side panel with the chat,
+Cmd/Ctrl+Shift+L opens it with the cursor in the prompt. The chat is never part of a web page.
 
 ## Security model
 
 - Loopback only. The bridge binds `127.0.0.1`.
-- Two checks on every WebSocket connection: an origin allowlist (the packaged
-  extension's ID; other extension origins are rejected unless configured) and,
-  for non-browser local clients, a 256-bit bearer token from the `0600` lock
-  file, compared in constant time.
+- The browser and the server prove themselves to each other before anything passes between them, through
+  the native helper; AutoDOM's own programs use a 256-bit token that only you can read. The token
+  changes every 12 hours, and `autodom revoke` cuts off everything that is linked at once.
 - Frame size is limited during receipt; messages are type- and id-checked
   before routing.
+- The chat lives in the side panel, never in a web page. No website can frame AutoDOM's pages, and a
+  script in a page can send the extension only a few harmless messages.
+- What password fields hold is hidden in every tool result.
 - Page content sent to direct AI providers is wrapped as untrusted data.
 - Tools that run arbitrary code are in the destructive tier.
 - Recall entries hold page content and live only in bridge memory. Nothing is
@@ -797,7 +827,7 @@ extension/
   background/    service worker, tool handlers, workflow engine, action gate,
                  tab isolation, tool lanes, debug capture, HAR recorder, scheduler,
                  pointer gestures (pointer-input.js), step snapshots (step-trail.js)
-  content/       chat panel, session border overlay
+  content/       session border and run indicator on pages; the chat panel the side panel loads
   popup/         connection and settings UI
   sidepanel/     side panel
   common/        shared helpers

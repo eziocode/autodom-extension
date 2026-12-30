@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { plain, ready } from "./helpers/sw-harness.mjs";
+import { plain, ready, panelSender } from "./helpers/sw-harness.mjs";
 
 const FRAME = { frameId: 7, selector: "#field" };
 const SHADOW = { piercingSelector: "#host >>> #field" };
@@ -116,7 +116,7 @@ test("a tool whose page function gave nothing back is an error, however it is ca
   }
   const { result } = await sw.tool("batch_actions", { actions: [{ tool: "check_element_state", params: { selector: "[[" } }] });
   assert.match(JSON.stringify(result), /page gave no answer/);
-  const fromPanel = await new Promise((resolve) => sw.chrome.runtime.onMessage.fire({ type: "CHAT_TOOL_CALL", tool: "right_click", params: { selector: "[[" }, requestId: 1 }, { tab: { id: 1, windowId: 1 } }, resolve));
+  const fromPanel = await new Promise((resolve) => sw.chrome.runtime.onMessage.fire({ type: "CHAT_TOOL_CALL", tool: "right_click", params: { selector: "[[" }, requestId: 1 }, panelSender(sw.chrome), resolve));
   assert.match(String(fromPanel?.error), /page gave no answer/);
 });
 

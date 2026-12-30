@@ -2,6 +2,7 @@
 // WebSocket sending STEP_FRAMEs, and an MCP client reading them with the
 // step_trail tool. Checks what is stored, what the tool returns, and every
 // way a session's frames are deleted.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -11,9 +12,9 @@ import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startBridge } from "./helpers/fake-bridge.mjs";
+import { linkBrowser } from "./helpers/link.cjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const WebSocket = createRequire(resolve(root, "server/package.json"))("ws");
 const CLIENT = "mcp_0123456789abcdef";
 const uid = typeof process.getuid === "function" ? process.getuid() : "user";
 
@@ -164,11 +165,7 @@ test("only the extension's socket can write or drop frames", async () => {
     t.bridge.send(frame(1));
     assert.ok(await until(() => existsSync(t.clientDir)));
     // A second authenticated socket that never identified itself as the extension.
-    const other = await new Promise((res, rej) => {
-      const s = new WebSocket(`ws://127.0.0.1:${t.bridge.port}`, { origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop" });
-      s.once("open", () => res(s));
-      s.once("error", rej);
-    });
+    const other = await linkBrowser(t.bridge.port, { origin: "chrome-extension://abcdefghijklmnopabcdefghijklmnop" });
     other.send(JSON.stringify(frame(2)));
     other.send(JSON.stringify({ type: "STEPS_DROP", clientId: CLIENT, reason: "evil" }));
     await sleep(300);

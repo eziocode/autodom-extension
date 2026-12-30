@@ -1,4 +1,5 @@
 // tests/firefox-manifest.test.mjs — the Firefox manifest and the two packages built from extension/.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -23,7 +24,12 @@ test("the Firefox manifest drops Chromium-only parts and adds Firefox ones", () 
   assert.deepEqual(m.optional_permissions ?? [], []);
   assert.equal(m.background.service_worker, undefined);
   assert.equal(m.background.scripts.at(-1), "background/service-worker.js");
-  assert.equal(m.content_security_policy.extension_pages, "script-src 'self'");
+  // As strict as in Chromium, and named: Firefox's default would turn ws:// into wss://.
+  assert.deepEqual(m.content_security_policy, chrome.content_security_policy);
+  assert.match(m.content_security_policy.extension_pages, /frame-ancestors 'self'/);
+  assert.doesNotMatch(m.content_security_policy.extension_pages, /upgrade-insecure-requests/);
+  const { content_security_policy: _none, ...without } = chrome;
+  assert.throws(() => toFirefoxManifest(without), /no content security policy/);
   assert.equal(FIREFOX_ID, "autodom@eziocode.github.io");
   assert.equal(FIREFOX_MIN_VERSION, "153.0");
   assert.deepEqual(m.browser_specific_settings.gecko, {

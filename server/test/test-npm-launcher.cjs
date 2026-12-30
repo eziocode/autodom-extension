@@ -30,10 +30,9 @@ const net = require("net");
 const os = require("os");
 const path = require("path");
 const { pathToFileURL } = require("url");
-const WebSocket = require("ws");
+const { linkBrowser } = require("../../tests/helpers/link.cjs");
 
 const PORT = 19921;
-const ORIGIN = "chrome-extension://kpjdffgogiajnkajnjneiboaincnaokf";
 const REPO = path.resolve(__dirname, "..", "..");
 // realpath: the broker names itself by its resolved path (/private/var on macOS, not /var).
 const T = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "autodom-npm-launcher-")));
@@ -232,8 +231,8 @@ async function call(l, tool = "list_tabs", timeoutMs = 30000) {
 }
 
 // A fake browser: links with the extension's Origin and answers every TOOL_CALL with its name.
-function fakeBrowser(name) {
-  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/`, { headers: { Origin: ORIGIN } });
+async function fakeBrowser(name) {
+  const ws = await linkBrowser(PORT, { token: JSON.parse(fs.readFileSync(LOCK, "utf8")).token });
   sockets.push(ws);
   const fb = { name, ws, seen: [] };
   ws.on("message", (data) => {
@@ -252,13 +251,8 @@ function fakeBrowser(name) {
       }
     }
   });
-  return new Promise((resolve, reject) => {
-    ws.on("open", () => {
-      ws.send(JSON.stringify({ type: "KEEPALIVE", instanceId: `inst-${name}`, browser: { name: "Chrome", hasWindow: true } }));
-      resolve(fb);
-    });
-    ws.on("error", reject);
-  });
+  ws.send(JSON.stringify({ type: "KEEPALIVE", instanceId: `inst-${name}`, browser: { name: "Chrome", hasWindow: true } }));
+  return fb;
 }
 
 const answeredBy = (resp, name) => !resp.error && JSON.stringify(resp.result ?? "").includes(name);

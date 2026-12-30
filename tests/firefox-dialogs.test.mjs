@@ -11,7 +11,7 @@ import { event, plain, ready } from "./helpers/sw-harness.mjs";
 
 const EXT = join(dirname(fileURLToPath(import.meta.url)), "..", "extension");
 const source = (file) => readFileSync(join(EXT, file), "utf8");
-const FILES = ["background/browser-adapter.js", "firefox/adapter.js", "firefox/cdp-shim.js", "firefox/dialogs.js"];
+const FILES = ["background/browser-adapter.js", "firefox/adapter.js", "firefox/cdp-shim.js", "firefox/dialogs.js", "background/senders.js"];
 const SITE = "https://shop.test";
 const settle = () => new Promise((r) => setTimeout(r, 5));
 
@@ -91,7 +91,7 @@ function addPages(chrome) {
 
   const fire = (d, message) => {
     for (const fn of chrome.runtime.onMessage.listeners) {
-      const reply = fn(plain(message), { tab: { id: d.tabId }, frameId: d.frameId, documentId: d.documentId }, () => {});
+      const reply = fn(plain(message), { id: chrome.runtime.id, url: SITE, tab: { id: d.tabId }, frameId: d.frameId, documentId: d.documentId }, () => {});
       if (reply?.then) return reply;
     }
   };
@@ -148,7 +148,7 @@ function addPages(chrome) {
 // Only the Firefox files. Tab 1 is AutoDOM's own, tab 2 the user's.
 async function dialogs({ mode = "owned", linked = true, owned = [1], adopted = [], watch = true, slowStart = false } = {}) {
   const time = clock();
-  const chrome = { runtime: {}, tabs: { get: async (id) => ({ id }) }, storage: { onChanged: event() } };
+  const chrome = { runtime: { id: "autodom@test", getURL: (p) => `moz-extension://11111111-1111-4111-8111-111111111111/${p}` }, tabs: { get: async (id) => ({ id }) }, storage: { onChanged: event() } };
   const pages = addPages(chrome);
   const own = new Set(owned);
   const theirs = new Set(adopted);
@@ -253,6 +253,27 @@ test("a dialog opened before AutoDOM watches the tab is reported when it does", 
 });
 
 // ─── When the browser shows its own dialog ───────────────────
+
+// Only the scripts AutoDOM has in web pages report dialogs (background/senders.js).
+test("what a dialog report says counts only from a script of ours in a web page", async () => {
+  const { chrome, events, open } = await dialogs();
+  const page = await open(1, { message: "Sure?" });
+  const senders = {
+    "another add-on": { id: "other@test", url: SITE, tab: { id: 1 } },
+    "a page of ours in a tab": { id: chrome.runtime.id, url: chrome.runtime.getURL("popup/popup.html"), tab: { id: 1 } },
+    "a page of ours without a tab": { id: chrome.runtime.id, url: chrome.runtime.getURL("sidepanel/index.html") },
+  };
+  const closed = { type: "AUTODOM_DIALOG_CLOSED", id: page.id };
+  const tell = (sender) => chrome.runtime.onMessage.listeners.map((fn) => fn(closed, { frameId: 0, documentId: "d", ...sender }, () => {}));
+  for (const [who, sender] of Object.entries(senders)) {
+    assert.deepEqual(tell(sender).filter((reply) => reply !== undefined), [], who);
+    await settle();
+    assert.deepEqual(events.map((e) => e[1]), ["Opening"], who);
+  }
+  tell({ id: chrome.runtime.id, url: SITE, tab: { id: 1 } });
+  await settle();
+  assert.deepEqual(events.map((e) => e[1]), ["Opening", "Closed"]);
+});
 
 test("tabs AutoDOM does not own, no link, or dialogWatch off: the native dialog, and still no request", async () => {
   for (const [name, options, tabId] of [

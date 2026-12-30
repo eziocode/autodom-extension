@@ -35,9 +35,9 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   (`:7514`).
 - Bridge calls enter at `_onWsConn_TOOL_CALL` (`:4671`) and reach `handleToolCall` (`:7630`);
   full hop list in [tool-call](../../processes/tool-call.md). `handleToolCall` applies a
-  per-domain rate limit (off by default, `rateLimitConfig` `:3596`), then looks up the handler;
-  a missing one returns `Unknown tool` (`:7707`).
-- Chat-agent entry: `executeAgentTool` (`:1693`) — rate limit, takeover, ActionGate, then handler.
+  per-domain rate limit (off by default, `rateLimitConfig` `:3621`), then looks up the handler;
+  a missing one returns `Unknown tool` (`:7681`).
+- Chat-agent entry: `executeAgentTool` (`:1703`) — rate limit, takeover, ActionGate, then handler.
 - Page work: `executeInTab(tabId, func, args, world)` via `chrome.scripting.executeScript`
   (`:8727`); target tab `getActiveTab(ctx)` (`:8403`).
 - Chromium refuses an injection with an `undefined` argument: pass `null` for an optional one that was
@@ -76,6 +76,11 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   happened: `webNavigation` marks it (`forward_back`), or the session's history shows it. A page that went
   somewhere by itself is an error; one that is still loading or failed gets a `note`, without `success`
   unless a session knows it is the right one.
+- Every caller runs a handler through `_runToolHandler`, which takes what the page's password
+  fields hold out of the result (`_withoutSecrets`, `extension/background/secret-fields.js`: secret by
+  type, autocomplete or name; all frames and open shadow roots). Only a string equal to such a value and
+  `value="..."` attributes change, never page text. A result that cannot hold a field's value costs no
+  look at the page (`mayHoldValue`).
 - A selector or text target that is not on the page yet is retried on the worker's clock for
   `params.timeout` ms (default `ACT_AUTOWAIT_MS`, `:9076`; 0 fails at once) in `_actOnTarget`
   (`:9078`); a miss carries `hint` and `waited_ms`.
@@ -89,16 +94,16 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   replaced in the milliseconds after the check cannot be told apart. Firefox holds several dialogs at
   once and binds the answer to an ID instead.
 - `snapshotAfter: true` (sent by the server for an action's `snapshot` parameter) makes
-  `_withSnapshotAfter` (`:7892`) attach the interactive snapshot as `result.__snapshot`.
+  `_withSnapshotAfter` (`:7891`) attach the interactive snapshot as `result.__snapshot`.
 - The action cursor is drawn in the background (`_consumeActionPointer` `:8681`); it never
   delays the action's result.
-- `hover` bounds each CDP command (`HOVER_CMD_TIMEOUT_MS` `:10478`), emulates focus on a tab
+- `hover` bounds each CDP command (`HOVER_CMD_TIMEOUT_MS` `:10393`), emulates focus on a tab
   that is not the visible one, and falls back to synthetic events when a move stalls
-  (`toolHover` `:10479`).
-- The policy check hands the tab it read to the rate limit (`ctx._preTab`, `:13703`), and a
+  (`toolHover` `:10394`).
+- The policy check hands the tab it read to the rate limit (`ctx._preTab`, `:13518`), and a
   page loaded in AutoDOM's own tab group gets the page library at once (`tabs.onUpdated`
   listener above `_contextHighlights`). Time spent settling and waiting on the step barrier is
-  counted in `_swCostTotals` (`:4382`) and shown by `autodom_diagnostics`.
+  counted in `_swCostTotals` (`:4396`) and shown by `autodom_diagnostics`.
 
 ## Connected to
 
@@ -112,9 +117,9 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
 
 ## If you change this
 
-- **Hits:** new tool → server `addTool`, both tier tables, maybe [agent-tools](agent-tools.md)
+- **Hits:** a result key that holds page text → `PLAIN` in `secret-fields.js`; new tool → server `addTool`, both tier tables, maybe [agent-tools](agent-tools.md)
   catalog; handler result shape → server ATK filters and agents; SW harness tests
-  `tests/helpers/sw-harness.mjs`, `tests/sw-*.test.mjs`.
+  `tests/helpers/sw-harness.mjs`, `tests/sw-*.test.mjs`, `tests/secret-fields.test.mjs`.
 - **Does not hit:** bridge election, lockfile.
 
 ## Surfaces
@@ -126,4 +131,4 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
 
 ## See
 
-- Source: `extension/background/service-worker.js:7110`
+- Source: `extension/background/service-worker.js:7083`

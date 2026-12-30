@@ -25,21 +25,21 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
 ## Steps
 
 1. Alarm `autodom-periodic-update-check` every 30 min
-   (`extension/background/service-worker.js:488-491`, created `:15102`).
-2. `_runExtensionUpdateCheckNow` (`:14930`) → `_requestPublishedUpdateManifest` fetches
-   `update_url` (`:14564-14566`).
-3. Newer → `requestUpdateCheck` (`:14294-14304`) / `onUpdateAvailable` sets pending (`:15138`);
-   unpacked → `_maybeAutoSelfUpdateViaBridge` (`:14701`, deferred while an agent run is active).
+   (`extension/background/service-worker.js:502-505`, created `:15034`).
+2. `_runExtensionUpdateCheckNow` (`:14851`) → `_requestPublishedUpdateManifest` fetches
+   `update_url` (`:14507-14509`).
+3. Newer → `requestUpdateCheck` (`:14233-14247`) / `onUpdateAvailable` sets pending (`:15070`);
+   unpacked → `_maybeAutoSelfUpdateViaBridge` (`:14633`, deferred while an agent run is active).
    Gate: when the extension knows it was loaded from somewhere other than the bridge's owned
    folder (`_installPlace.extension === "elsewhere"`, see
    [app-folder](../objects/bridge/app-folder.md)), `_maybeAutoSelfUpdateViaBridge` returns false
    and `_startBridgeSelfUpdate` sends every `SELF_UPDATE` (popup button, server sync) with
    `scope: "server"`, so the bridge never replaces an `extension/` folder the browser does not
    load. `owned` and `unknown` (a clone, a bundle, an older bridge) behave as before.
-4. Server: `SELF_UPDATE` → `_handleSelfUpdate` (`server/index.js:4968`) →
-   `_runSelfUpdateInBackground` (`:4992`) using `server/update-utils.js`
+4. Server: `SELF_UPDATE` → `_handleSelfUpdate` (`server/index.js:4892`) →
+   `_runSelfUpdateInBackground` (`:4916`) using `server/update-utils.js`
    (`validateUpdateMetadata`, `downloadVerifiedArchive`, `atomicReplaceDirectories`). When
-   `extension/` was swapped in an owned install, `_reensureInstallMarker` (`:1565`) writes
+   `extension/` was swapped in an owned install, `_reensureInstallMarker` (`:1583`) writes
    `install-marker.json` back before the result is sent.
    The owned folder (`~/AutoDOM`, see [app-folder](../objects/bridge/app-folder.md)) has no
    `.git`, so it takes the share-bundle path like any bundle: both halves swap together
@@ -53,7 +53,7 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
    process that runs the owned server (the launcher's child, the broker from `spawnBrokerProcess`,
    the helper's `startBridgeOnly`, `server/cli.js`) works in `<app>`, not `<app>/server`
    (`server/test/test-npm-launcher.cjs` check 3b).
-5. New server code on disk → `maybeRestartForUpdate` (`server/index.js:2293`) → relay restart.
+5. New server code on disk → `maybeRestartForUpdate` (`server/index.js:2203`) → relay restart.
 6. Manual unpacked path: `update.sh` → `scripts/update-unpacked.mjs`.
 
 ## If you change this
@@ -74,4 +74,4 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
 ## See
 
 - Objects: [update-manifest](../objects/bridge/update-manifest.md), [self-restart](../objects/bridge/self-restart.md)
-- Source: `extension/background/service-worker.js:14930`
+- Source: `extension/background/service-worker.js:14851`

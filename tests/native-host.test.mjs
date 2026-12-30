@@ -2,13 +2,14 @@ import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { createHmac } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { linkFilePath, linkProof, writeLinkFile } from "../server/link-auth.js";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { installNativeHost } from "../server/native-host-install.js";
+import { freePort } from "./helpers/free-port.mjs";
 
 const execFileAsync = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -69,7 +70,7 @@ test("a helper inside the AutoDOM folder reports an owned install", async () => 
   const app = join(mkdtempSync(join(tmpdir(), "autodom-app-")), "AutoDOM");
   try {
     mkdirSync(join(app, "server"), { recursive: true });
-    for (const f of ["native-host.js", "bridge-reaper.js", "bridge-client.js", "app-home.js", "browser-name.js", "native-host-install.js", "package.json"]) {
+    for (const f of ["native-host.js", "bridge-reaper.js", "bridge-client.js", "link-auth.js", "app-home.js", "browser-name.js", "native-host-install.js", "package.json"]) {
       copyFileSync(join(root, "server", f), join(app, "server", f));
     }
     symlinkSync(join(root, "server", "node_modules"), join(app, "server", "node_modules"), "junction");
@@ -91,99 +92,128 @@ test("native host rejects unknown commands without crashing", async () => {
 });
 
 // ─── link-token ──────────────────────────────────────────────
-// Firefox starts the helper with [manifest path, add-on ID]; Chrome with its origin.
+// Chrome starts the helper with the extension's origin, Firefox with [manifest path, add-on ID].
 
+const FIREFOX = "moz-extension://22222222-2222-4222-8222-222222222222";
 const ADDON = "autodom@eziocode.github.io";
 const MANIFEST = "/x/com.autodom.bridge.json";
-const PORT = 19955;
 
-const ORIGIN = "moz-extension://22222222-2222-4222-8222-222222222222";
-const CHALLENGE = "c".repeat(64);
+test("link-token: proofs for the extension that started the helper, and for nobody else", async () => {
+  const id = "chrome-extension://kpjdffgogiajnkajnjneiboaincnaokf";
+  const [challenge, mine] = ["a".repeat(64), "b".repeat(64)];
+  const ask = (over = {}, origin = `${id}/`) => exchange({ cmd: "link-token", port: 19790, challenge, mine, ...over }, { args: origin ? [origin] : [] });
+  assert.match((await ask()).error, /No AutoDOM server/, "no server");
+  await writeLinkFile(19790, { pid: process.pid, token: "the-token" });
+  const res = await ask();
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const facts = { port: 19790, origin: id };
+  assert.equal(res.proof, linkProof("the-token", "browser", { ...facts, challenge }));
+  assert.equal(res.expect, linkProof("the-token", "server", { ...facts, challenge: mine }));
+  assert.ok(!JSON.stringify(res).includes("the-token"));
+  // The origin comes from the browser, never from the request.
+  for (const origin of ["chrome-extension://" + "a".repeat(32), FIREFOX, "https://a.test"]) {
+    const other = await ask({ origin });
+    assert.deepEqual([other.proof, other.expect], [res.proof, res.expect], origin);
+  }
+  for (const [why, over, origin] of [
+    ["the command line", {}, ""],
+    ["a caller that is no extension", {}, "https://a.test/"],
+    ["no challenge", { challenge: undefined }],
+    ["a challenge of the wrong form", { mine: "xyz" }],
+  ]) {
+    const no = await ask(over, origin);
+    assert.equal(no.ok, false, why);
+    assert.equal(no.proof ?? no.expect, undefined, why);
+  }
+  await writeLinkFile(19790, { pid: 2 ** 22 + 11, token: "the-token" });
+  assert.equal((await ask()).ok, false, "the server has died");
+  rmSync(linkFilePath(19790));
+  // The helper logs its requests.
+  const log = join(tmpdir(), "autodom-native-host.log");
+  if (existsSync(log)) assert.ok(!readFileSync(log, "utf8").includes(challenge.slice(0, 32)), "no challenge in the log");
+});
 
-function bridgeLock(t, { pid = process.pid, token = "a".repeat(64), lock = true } = {}) {
-  const tmp = mkdtempSync(join(tmpdir(), "autodom-link-"));
-  t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  if (lock) writeFileSync(join(tmp, `autodom-bridge-${PORT}.json`), JSON.stringify({ pid, port: PORT, token }));
-  const env = { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp };
-  const ask = (args, { request, ...more } = {}) =>
-    exchange({ cmd: "link-token", port: PORT, origin: ORIGIN, challenge: CHALLENGE, ...request }, { args, env, ...more });
-  return { tmp, token, env, ask };
+// A running server's token on a port of its own, and the add-on's question to the helper.
+async function firefoxHelper(t, { pid = process.pid, written = true } = {}) {
+  const port = await freePort();
+  const token = "f".repeat(64);
+  if (written) {
+    await writeLinkFile(port, { pid, token });
+    t.after(() => rmSync(linkFilePath(port), { force: true }));
+  }
+  const [challenge, mine] = ["c".repeat(64), "d".repeat(64)];
+  const ask = (args, request = {}, more = {}) =>
+    exchange({ cmd: "link-token", port, origin: FIREFOX, challenge, mine, ...request }, { args, ...more });
+  return { port, token, challenge, mine, ask };
 }
+const refused = (res, why) => {
+  assert.equal(res.ok, false, why);
+  assert.equal(res.proof ?? res.expect, undefined, why);
+};
 
-test("link-token proves to the bridge that the add-on may link, and gives no reusable secret", async (t) => {
-  const { tmp, token, ask } = bridgeLock(t);
+test("link-token in Firefox: proofs for our add-on, for the origin it names", async (t) => {
+  const { port, token, challenge, mine, ask } = await firefoxHelper(t);
   const res = await ask([MANIFEST, ADDON]);
   assert.equal(res.ok, true, JSON.stringify(res));
-  const text = JSON.stringify(["autodom-firefox-extension", ORIGIN, CHALLENGE]);
-  assert.equal(res.proof, createHmac("sha256", token).update(text).digest("hex"));
-  assert.equal(JSON.stringify(res).includes(token), false);
-  assert.equal("token" in res, false);
-  const log = readFileSync(join(tmp, "autodom-native-host.log"), "utf8");
+  const facts = { port, origin: FIREFOX };
+  assert.equal(res.proof, linkProof(token, "browser", { ...facts, challenge }));
+  assert.equal(res.expect, linkProof(token, "server", { ...facts, challenge: mine }));
+  assert.ok(!JSON.stringify(res).includes(token), "the token stays here");
+  const log = readFileSync(join(tmpdir(), "autodom-native-host.log"), "utf8");
   assert.match(log, /link-token/);
-  for (const secret of [token, res.proof, CHALLENGE]) assert.equal(log.includes(secret), false, "no secret in the log");
+  // 16 characters are enough to notice a secret that was cut before it was masked.
+  for (const secret of [token, res.proof, res.expect, challenge, mine]) assert.ok(!log.includes(secret.slice(0, 16)), "no secret in the log");
 });
 
-test("link-token answers no other caller", async (t) => {
-  const { token, env, ask } = bridgeLock(t);
-  const callers = [
+test("link-token in Firefox: no other add-on, and no origin of another browser", async (t) => {
+  const { token, ask } = await firefoxHelper(t);
+  for (const args of [
     [MANIFEST, "other@example.org"],
     [MANIFEST, `${ADDON}.evil`],
+    [MANIFEST, ADDON.toUpperCase()],
     [ADDON],
-    ["chrome-extension://kpjdffgogiajnkajnjneiboaincnaokf/"],
-    ["chrome-extension://kpjdffgogiajnkajnjneiboaincnaokf/", "--parent-window=0"],
     [],
-  ];
-  for (const args of callers) {
+  ]) {
     const res = await ask(args);
-    assert.equal(res.ok, false, args.join(" "));
-    assert.match(res.error, /only for the AutoDOM add-on/);
-    assert.equal("proof" in res, false);
-    assert.equal(JSON.stringify(res).includes(token), false);
+    refused(res, args.join(" "));
+    assert.match(res.error, /only for AutoDOM's extension/);
   }
-  const cli = await execFileAsync(process.execPath, [HOST, "--cli", "link-token", "--port", String(PORT)], { env }).catch((e) => e);
-  assert.equal(JSON.parse(cli.stdout).ok, false);
-});
-
-test("link-token refuses a missing or malformed origin or challenge", async (t) => {
-  const { tmp, ask } = bridgeLock(t);
-  const bad = [
-    { origin: undefined },
-    { origin: "https://evil.example" },
-    { origin: `${ORIGIN}/` },
-    { origin: "moz-extension://not-a-uuid" },
-    { origin: [ORIGIN] },
-    { challenge: undefined },
-    { challenge: "" },
-    { challenge: "c".repeat(63) },
-    { challenge: `${CHALLENGE}\n` },
-    { challenge: "Z".repeat(64) },
-    { challenge: [CHALLENGE] },
-  ];
-  for (const request of bad) {
-    const res = await ask([MANIFEST, ADDON], { request });
-    assert.equal(res.ok, false, JSON.stringify(request));
-    assert.match(res.error, /origin.*challenge/);
-    assert.equal("proof" in res, false);
-    assert.equal(JSON.stringify(res).includes("ccc"), false);
+  for (const origin of [
+    undefined,
+    "chrome-extension://kpjdffgogiajnkajnjneiboaincnaokf",
+    "https://evil.example",
+    `https://evil.example/${FIREFOX}`,
+    `${FIREFOX}/`,
+    `${FIREFOX}\n`,
+    "moz-extension://not-a-uuid",
+    [FIREFOX],
+  ]) {
+    const res = await ask([MANIFEST, ADDON], { origin });
+    refused(res, String(origin));
+    assert.ok(!JSON.stringify(res).includes(token));
   }
-  assert.equal(readFileSync(join(tmp, "autodom-native-host.log"), "utf8").includes("ccc"), false);
-});
-
-test("link-token gives nothing when no live bridge holds the port", async (t) => {
-  const dead = execFileSync(process.execPath, ["-p", "process.pid"], { encoding: "utf8" });
-  for (const lock of [{ pid: Number(dead) }, { token: "" }, { lock: false }]) {
-    const res = await bridgeLock(t, lock).ask([MANIFEST, ADDON]);
-    assert.equal(res.ok, false);
-    assert.match(res.error, /no AutoDOM bridge/i);
+  for (const request of [{ challenge: undefined }, { challenge: "c".repeat(63) }, { mine: "Z".repeat(64) }, { mine: ["d".repeat(64)] }]) {
+    refused(await ask([MANIFEST, ADDON], request), JSON.stringify(request));
   }
 });
 
-test("the caller argument reaches the helper through the installed wrapper", { skip: process.platform === "win32" }, async (t) => {
-  const { tmp, env, ask } = bridgeLock(t);
+test("link-token in Firefox: nothing when no server runs", async (t) => {
+  const dead = Number(execFileSync(process.execPath, ["-p", "process.pid"], { encoding: "utf8" }));
+  for (const state of [{ pid: dead }, { written: false }]) {
+    const res = await (await firefoxHelper(t, state)).ask([MANIFEST, ADDON]);
+    refused(res, JSON.stringify(state));
+    assert.match(res.error, /No AutoDOM server/);
+  }
+});
+
+test("the caller reaches the helper through the installed wrapper", { skip: process.platform === "win32" }, async (t) => {
+  const { ask } = await firefoxHelper(t);
+  const dir = mkdtempSync(join(tmpdir(), "autodom-wrapper-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { wrapper } = installNativeHost({
     serverDir: join(root, "server"),
-    env: { ...env, AUTODOM_NATIVE_HOST_HOME: join(tmp, "host"), AUTODOM_BROWSER_DIRS: "" },
+    env: { ...process.env, AUTODOM_NATIVE_HOST_HOME: join(dir, "host"), AUTODOM_BROWSER_DIRS: "" },
   });
-  assert.equal((await ask([MANIFEST, ADDON], { command: [wrapper] })).ok, true);
-  assert.equal((await ask([MANIFEST, "other@example.org"], { command: [wrapper] })).ok, false);
+  assert.equal((await ask([MANIFEST, ADDON], {}, { command: [wrapper] })).ok, true);
+  refused(await ask([MANIFEST, "other@example.org"], {}, { command: [wrapper] }));
 });

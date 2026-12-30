@@ -13,9 +13,14 @@ const IMPORTED_SCRIPTS = [
   "context-targets.js",
   "workflow-engine.js",
   "pointer-input.js",
+  "tab-size.js",
   "step-trail.js",
   "agent-tools.js",
   "action-gate.js",
+  "secret-fields.js",
+  "link-proof.js",
+  "senders.js",
+  "approvals.js",
   "tab-isolation.js",
   "tool-lanes.js",
   "link-status.js",
@@ -47,8 +52,9 @@ export function toFirefoxManifest(chromeManifest) {
   if (!m.optional_permissions.length) delete m.optional_permissions;
 
   m.background = { scripts: backgroundScripts() };
-  // Firefox's default policy upgrades ws:// to wss://, which would cut off the local bridge.
-  m.content_security_policy = { extension_pages: "script-src 'self'" };
+  // The Chromium policy as it is. It has to be named: Firefox's default one upgrades ws://
+  // to wss://, which would cut off the local bridge.
+  if (!m.content_security_policy?.extension_pages) throw new Error("extension/manifest.json has no content security policy");
   m.sidebar_action = {
     default_panel: chromeManifest.side_panel.default_path,
     default_title: "AutoDOM",

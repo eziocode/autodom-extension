@@ -33,7 +33,7 @@
 // step(name, fn), which records fn's result once and replays it.
 import { createHash } from "node:crypto";
 import { AtkOutput } from "../atk/index.js";
-import { redactParams } from "../automation-store.js";
+import { redactParams, redactToolCall } from "../redact.js";
 import { buildApi, tierAllows } from "./api-gen.js";
 import { runInSandbox, StopRun } from "./sandbox.js";
 
@@ -193,7 +193,7 @@ function deferred() {
  * @param {number} [deps.suspendTtlMs]
  * @param {(confirmId: number) => void} [deps.onHoldDiscarded]  a paused run ended with this hold undecided
  * @param {() => string} [deps.pageEvalPolicy]  server-wide page.eval policy: allow | ask | deny
- * @param {(def: object, params: object) => object} [deps.holdPageEval]  hold a page.eval call for approval
+ * @param {(def: object, params: object, context: object) => object} [deps.holdPageEval]  hold a page.eval call for approval
  *        (returns the confirmRequired object); without it, "ask" behaves like "deny"
  * @param {(info: object) => void} [deps.onPageEvalDenied]  a page.eval call was refused by policy
  * @param {(record: object, replay?: object|null) => void} [deps.onRunUpdate]  a run started,
@@ -547,7 +547,7 @@ export function createCodeMode({
       params: held.params,
       message:
         `${held.message || `${hold.tool} needs approval.`} ` +
-        "The run_code script is paused at this call: confirm_action runs it and resumes the script (you get the script's result), " +
+        "The run_code script is paused at this call: confirm_action waits for the user's approval, runs it and resumes the script (you get the script's result), " +
         "cancel_action makes the call throw ApprovalDenied inside the script." +
         (state.unattended ? "" : ` If the approval expires or the bridge restarts, run_code {resume:"${state.record.runId}"} rebuilds the script (finished calls are not run again).`),
       suspended: true,
@@ -829,7 +829,7 @@ export function createCodeMode({
       if (!parsed.success) {
         state.callLog.push(`${op} invalid`);
         const message = `${op}: ${zodIssues(parsed.error)}`;
-        recordCall(state, { tool: op, tier, argsHash, params: redactParams(params), state: "invalid", error: message });
+        recordCall(state, { tool: op, tier, argsHash, params: redactToolCall(op, params).params, state: "invalid", error: message });
         throw new ToolCallError("InvalidParams", message);
       }
       params = parsed.data;
@@ -847,7 +847,7 @@ export function createCodeMode({
       } else {
         const why = state.pageEvalFromServer ? "the server policy (AUTODOM_CODE_PAGE_EVAL)" : "this run's pageEval option";
         state.callLog.push(`${op} denied(pageEval)`);
-        recordCall(state, { tool: op, tier, argsHash, params: redactParams(params), state: "denied", error: "page.eval is not allowed" });
+        recordCall(state, { tool: op, tier, argsHash, params: redactToolCall(op, params).params, state: "denied", error: "page.eval is not allowed" });
         try {
           onPageEvalDenied?.({ tool: op, params, tier, runId: state.record.runId, why });
         } catch (_) {}
@@ -859,11 +859,11 @@ export function createCodeMode({
       }
     }
 
-    const entry = recordCall(state, { tool: op, tier, argsHash, params: redactParams(params), state: "running" });
+    const entry = recordCall(state, { tool: op, tier, argsHash, params: redactToolCall(op, params).params, state: "running" });
     const t0 = Date.now();
     let raw;
     try {
-      raw = askForPageEval ? await holdPageEval(def, params) : await invoke(def, params, {
+      raw = askForPageEval ? await holdPageEval(def, params, state.context) : await invoke(def, params, {
         signal: state.abort.signal,
         context: state.context,
         // What the extension can reverse for this call (run_undo).

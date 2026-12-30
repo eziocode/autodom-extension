@@ -176,10 +176,11 @@ function loadSw(page = {}) {
   const ws = new FakeWebSocket();
   vm.runInContext("ws = __ws; isConnected = true;", Object.assign(ctx, { __ws: ws }));
   let seq = 0;
-  const tool = async (name, params, timeoutMs) => {
+  // extra: more fields of the TOOL_CALL frame.
+  const tool = async (name, params, extra = {}) => {
     const id = `c${++seq}`;
     const t0 = Date.now();
-    vm.runInContext("_onWsConn_TOOL_CALL(__msg)", Object.assign(ctx, { __msg: { type: "TOOL_CALL", id, clientId: "codex", tool: name, params, timeoutMs } }));
+    vm.runInContext("_onWsConn_TOOL_CALL(__msg)", Object.assign(ctx, { __msg: { type: "TOOL_CALL", id, clientId: "codex", tool: name, params, ...extra } }));
     const end = Date.now() + 8000;
     while (Date.now() < end) {
       const r = ws.sent.find((m) => m.type === "TOOL_RESULT" && m.id === id);
@@ -526,7 +527,7 @@ test("a dialog from before AutoDOM watched the tab: a clear error, not a hang", 
   assert.equal(handled.result.success, undefined);
   assert.ok(handled.ms < 2000, `${handled.ms} ms`);
   // The next action does not run, and says so before its own time is over.
-  const clicked = await sw.tool("click", { selector: "#save" }, 3500);
+  const clicked = await sw.tool("click", { selector: "#save" }, { timeoutMs: 3500 });
   assert.equal(clicked.result.error, "PAGE_BLOCKED");
   assert.equal(sw.calls.includes("_pageWfObserveAct"), false);
   assert.ok(clicked.ms > 2000 && clicked.ms < 3500, `${clicked.ms} ms`);
@@ -1282,7 +1283,7 @@ test("upload_file hands CDP the element's objectId and checks the input", async 
       "Runtime.callFunctionOn": () => ({ result: { value: kind } }),
     },
   });
-  const ok = await sw.tool("upload_file", { ref: "@e4", files: ["/tmp/a.pdf", "/tmp/b.pdf"] });
+  const ok = await sw.tool("upload_file", { ref: "@e4", files: ["/tmp/a.pdf", "/tmp/b.pdf"] }, { confirmed: true });
   assert.equal(ok.result.success, true, JSON.stringify(ok.result));
   const set = sw.cdp.find((c) => c.method === "DOM.setFileInputFiles").params;
   assert.deepEqual(JSON.parse(JSON.stringify(set)), { files: ["/tmp/a.pdf", "/tmp/b.pdf"], objectId: "obj-7" });
@@ -1290,15 +1291,15 @@ test("upload_file hands CDP the element's objectId and checks the input", async 
   assert.ok(!sw.cdp.some((c) => c.method === "DOM.requestNode"), "no node-id round trip");
 
   kind = "single";
-  const many = await sw.tool("upload_file", { selector: "#cv", files: ["/a", "/b"] });
+  const many = await sw.tool("upload_file", { selector: "#cv", files: ["/a", "/b"] }, { confirmed: true });
   assert.match(many.result.error, /takes one file/);
   kind = "no";
-  const notFile = await sw.tool("upload_file", { selector: "#name", filePath: "/a" });
+  const notFile = await sw.tool("upload_file", { selector: "#name", filePath: "/a" }, { confirmed: true });
   assert.match(notFile.result.error, /is not an <input type="file">/);
-  const missing = await sw.tool("upload_file", { selector: "#missing", filePath: "/a" });
+  const missing = await sw.tool("upload_file", { selector: "#missing", filePath: "/a" }, { confirmed: true });
   assert.match(missing.result.error, /File input not found/);
   kind = "single";
-  const quoted = await sw.tool("upload_file", { selector: "input[name='cv']", filePath: "/a" });
+  const quoted = await sw.tool("upload_file", { selector: "input[name='cv']", filePath: "/a" }, { confirmed: true });
   assert.ok(quoted.result.success, "selectors with quotes are passed as data, not spliced");
 });
 
@@ -1313,49 +1314,6 @@ test("a finished download reports its saved path, size and type", async () => {
   assert.deepEqual(JSON.parse(JSON.stringify(r.result)), {
     id: 3, filename: "/Users/me/Downloads/leads.csv", url: "https://crm.test/export", state: "complete", mime: "text/csv", bytes: 2048,
   });
-});
-
-test("lazy panel mount inserts packaged CSS before JS in the same document", async () => {
-  const sw = await ready();
-  const calls = [];
-  let mounted = false;
-  const target = { tabId: 1, documentIds: ["panel-doc"] };
-  sw.chrome.scripting.executeScript = async (spec) => {
-    if (spec.func) return [{ documentId: "panel-doc", result: mounted }];
-    calls.push(["script", spec]);
-    mounted = true;
-    return [{}];
-  };
-  sw.chrome.scripting.insertCSS = async (spec) => calls.push(["style", spec]);
-  const mountedTwice = await sw.run("Promise.all([ensureChatPanelInjected(1), ensureChatPanelInjected(1)])");
-  assert.deepEqual(Array.from(mountedTwice), [true, true]);
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
-    ["style", { target, files: ["content/chat-panel.css"] }],
-    ["script", { target, files: ["common/webext-api.js", "content/chat-panel.js"] }],
-  ]);
-  assert.equal(await sw.run("ensureChatPanelInjected(1)"), true);
-  assert.equal(calls.length, 2);
-  const chat = readFileSync(resolve(bgDir, "../content/chat-panel.js"), "utf8");
-  assert.doesNotMatch(chat, /getURL\(["']content\/chat-panel\.css/);
-});
-
-test("panel retries both CSS and JS on the new document after navigation during injection", async () => {
-  const sw = await ready();
-  const calls = [];
-  let documentId = "before";
-  sw.chrome.scripting.executeScript = async (spec) => {
-    if (spec.func) return [{ documentId, result: false }];
-    calls.push(["script", spec.target.documentIds[0]]);
-    if (!spec.target.documentIds.includes(documentId)) throw new Error("Document no longer exists");
-    return [{}];
-  };
-  sw.chrome.scripting.insertCSS = async (spec) => {
-    calls.push(["style", spec.target.documentIds[0]]);
-    documentId = "after";
-  };
-  assert.equal(await sw.run("ensureChatPanelInjected(1)"), false);
-  assert.equal(await sw.run("ensureChatPanelInjected(1)"), true);
-  assert.deepEqual(calls, [["style", "before"], ["script", "before"], ["style", "after"], ["script", "after"]]);
 });
 
 test("cursor follows the dispatch document and stays off during disconnect", async () => {

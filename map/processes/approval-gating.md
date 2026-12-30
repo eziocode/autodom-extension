@@ -15,7 +15,7 @@ How an IDE agent's risky call gets blocked, held or allowed.
 
 A bridge call meets server confirm mode (destructive only) or an extension approval rule. "deny"
 returns `blocked`; "ask" becomes a server hold with a `confirmId`. The user answers through inline
-elicitation or the agent calls `confirm_action` / `cancel_action`; an approved hold re-runs the
+elicitation or in the browser's side panel; the agent's `confirm_action` waits for that, then re-runs the
 exact held params with `confirmed: true`, which every check honours.
 
 ## Why this shape
@@ -27,31 +27,32 @@ server holds.
 ## Steps
 
 1. Server-side gate (confirm mode): `callExtensionTool` holds destructive calls
-   (`server/index.js:5935-5943`).
+   (`server/index.js:5876-5884`).
 2. Extension gate: `_bridgePolicyCheck` — admin policy, takeover, first matching rule
-   (`extension/background/service-worker.js:13693-13739`); applied in
-   `handleToolCallWithRecording` unless `meta.confirmed` (`:13783-13787`).
-3. `approvalRequired` result → `_holdForConfirmation` (`server/index.js:5622-5632`, `:883`).
-4. Answer: inline `_askForApproval` → `_resumeApprovedTool` (`:9396`, `:9396`); or
-   `confirm_action` (`:10798`) / `cancel_action` (`:10848`).
-5. Re-run: `_runApprovedCall` under `confirmedToolContext` (`:9429-9435`); Code Mode resumes
+   (`extension/background/service-worker.js:13587-13637`); applied in
+   `handleToolCallWithRecording` unless `meta.confirmed` (`:13760-13766`).
+3. `approvalRequired` result → `_holdForConfirmation` (`server/index.js:5596-5607`, `:941`).
+4. Answer: inline `_askForApproval` → `_resumeApprovedTool` (`:9339`, `:9395`); or the side panel
+   (`_showApproval` → `APPROVAL_REQUEST` … `APPROVAL_DECISION` → `approvals.decide`), which
+   `confirm_action` waits for.
+5. Re-run: `_runApprovedCall` under `confirmedToolContext` (`:9372-9378`); Code Mode resumes
    its paused script instead.
-6. Audit: hold, confirm, decline recorded via `_auditToolCall` (`:974`).
+6. Audit: hold, confirm, decline recorded via `_auditToolCall` (`:1107`).
 
 ## If you change this
 
 - **Hits:** `confirmRequired` shape; `meta.confirmed` honoured on the SW side; Code Mode
   suspend/resume; `tests/permission-gating.test.mjs`, `tests/sw-permission-gating.test.mjs`.
-- **Does not hit:** chat-agent prompts (in-page, `requestDecision`).
+- **Does not hit:** chat-agent prompts (side panel, `requestDecision`).
 
 ## Surfaces
 
 | Surface | Role |
 |---|---|
 | user | approves / declines |
-| IDE agent | `confirm_action` / `cancel_action` |
+| IDE agent | waits with `confirm_action`, drops with `cancel_action` |
 
 ## See
 
 - Objects: [confirmation-hold](../objects/permissions/confirmation-hold.md), [action-gate](../objects/permissions/action-gate.md)
-- Source: `server/index.js:883`
+- Source: `server/index.js:941`

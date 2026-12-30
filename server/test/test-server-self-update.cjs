@@ -26,7 +26,7 @@ fs.rmSync(LOCK, { force: true });
 
 const REAL = path.resolve(__dirname, "..");
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "autodom-selfupdate-"));
-const SERVER_FILES = ["index.js", "self-restart.js", "update-utils.js", "bridge-reaper.js", "broker-spawn.js", "native-host.js", "bridge-client.js", "automation-store.js", "har-export.js", "viewer-app.js", "upload-bytes.js", "timing-stats.js", "browser-registry.js", "step-trail.js", "tool-args.js", "dialog-notes.js", "client-profile.js", "guide.js", "site-memory.js", "provider-tuning.js", "cli-resolver.js", "cli-detector.js", "app-home.js", "browser-name.js", "native-host-install.js", "package.json", "package-lock.json"];
+const SERVER_FILES = ["index.js", "self-restart.js", "update-utils.js", "bridge-reaper.js", "broker-spawn.js", "native-host.js", "bridge-client.js", "link-auth.js", "http-guard.js", "redact.js", "domain-policy.js", "tool-tiers.js", "approvals.js", "file-access.js", "automation-store.js", "har-export.js", "viewer-app.js", "upload-bytes.js", "timing-stats.js", "browser-registry.js", "step-trail.js", "tool-args.js", "dialog-notes.js", "client-profile.js", "guide.js", "site-memory.js", "provider-tuning.js", "cli-resolver.js", "cli-detector.js", "app-home.js", "browser-name.js", "native-host-install.js", "package.json", "package-lock.json"];
 const EXT_ID = "kpjdffgogiajnkajnjneiboaincnaokf";
 const CANON = "https://github.com/eziocode/autodom-extension/releases/download";
 
@@ -117,7 +117,7 @@ const diskVersion = (rel) => JSON.parse(fs.readFileSync(path.join(ROOT, rel), "u
 function selfUpdate(scope) {
   const lock = JSON.parse(fs.readFileSync(LOCK, "utf8"));
   return new Promise((resolve, reject) => {
-    const ext = new WebSocket(`ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(lock.token)}`);
+    const ext = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${lock.token}` } });
     const t = setTimeout(() => { ext.close(); reject(new Error(`no SELF_UPDATE_RESULT (${scope})`)); }, 30000);
     ext.on("open", () => {
       ext.send(JSON.stringify({ type: "KEEPALIVE" }));

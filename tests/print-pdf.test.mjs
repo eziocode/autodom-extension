@@ -3,7 +3,7 @@
 import box from "./helpers/isolate.cjs";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startBridge } from "./helpers/fake-bridge.mjs";
 
@@ -12,6 +12,7 @@ const SMALL = pdf(1000);
 const LARGE = pdf(60000);
 const NOTE = "Base64-encoded PDF. Decode and save as .pdf file.";
 const folder = join(box.home, "Downloads", "autodom-pdf");
+mkdirSync(join(box.home, "Downloads")); // as every user has one; files go only into folders that are there
 
 let bridge;
 let made = SMALL;

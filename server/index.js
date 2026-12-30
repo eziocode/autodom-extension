@@ -59,6 +59,13 @@ import { z } from "zod";
 import { fileURLToPath } from "url";
 import { execFile, spawn, spawnSync } from "child_process";
 import { promises as fs, readFileSync, rmSync, createWriteStream, mkdtempSync, mkdirSync, writeFileSync } from "fs";
+import { createHttpGuard, isLoopbackHost, readJsonBody, sendJson } from "./http-guard.js";
+import { TOKEN_LIFE_MS, createToken, isFirefoxOrigin, linkFilePath, linkProof, newChallenge, readBridgeSecret, readOwnFile, removeLinkFile, writeLinkFile, writeOwnFile } from "./link-auth.js";
+import { redactParams, redactToolCall } from "./redact.js";
+import { checkCall as checkDomainLimits, limitTarget, limitsActive, limitsCover, limitsFromText, normalizeLimits } from "./domain-policy.js";
+import { TOOL_TIERS, getToolTier } from "./tool-tiers.js";
+import { createApprovals } from "./approvals.js";
+import { readableFile } from "./file-access.js";
 import { homedir, tmpdir, cpus as osCpus, loadavg as osLoadavg } from "os";
 import { join, isAbsolute, resolve as resolvePath } from "path";
 import { promisify } from "util";
@@ -71,6 +78,10 @@ import {
   readRoutineFile,
   writeExport,
   appendAudit,
+  appendToolError,
+  secureAudit,
+  toolErrorLogFile,
+  toolErrorLogFiles,
   queryAudit,
   pruneAudit,
   autodomHome,
@@ -90,7 +101,6 @@ import {
 import { decideReap } from "./bridge-reaper.js";
 import { createBrowserRegistry, loadState, saveStateTo, TAKEOVER_GRACE_MS, BINDING_IDLE_MS } from "./browser-registry.js";
 import { ensureBroker, isPortListening } from "./broker-spawn.js";
-import { firefoxProof, isFirefoxOrigin } from "./bridge-client.js";
 import {
   AtkOutput,
   atkEnabled,
@@ -299,36 +309,53 @@ if (_wireLog) {
 // ─── Tool Error Logger ───────────────────────────────────────
 // Captures tool errors to a file and in-memory ring buffer.
 // View from the extension popup via the Logs tab.
-// AUTODOM_TOOL_ERROR_LOG keeps the tests out of the shared file.
-const TOOL_ERROR_LOG_PATH = process.env.AUTODOM_TOOL_ERROR_LOG || "/tmp/autodom-tool-errors.log";
+const TOOL_ERROR_LOG_PATH = toolErrorLogFile();
+// Where this log was until 8.6, readable by every user of the machine. A bridge
+// with its own AUTODOM_HOME leaves it alone: it belongs to the normal install.
+const LEGACY_TOOL_ERROR_LOG = process.env.AUTODOM_HOME ? null : "/tmp/autodom-tool-errors.log";
+if (LEGACY_TOOL_ERROR_LOG) fs.chmod(LEGACY_TOOL_ERROR_LOG, 0o600).catch(() => {});
 const TOOL_ERROR_LOG_MAX = 200;
 const _toolErrorBuf = [];
 
 function _logToolError(tool, error, params) {
+  const text = typeof error === "string" ? error : (error?.message || String(error));
+  const safe = redactToolCall(tool, params, text);
   const entry = {
     ts: new Date().toISOString(),
     tool,
-    error: typeof error === "string" ? error : (error?.message || String(error)),
-    params: params ? JSON.stringify(params).slice(0, 300) : undefined,
+    error: safe.error,
+    params: safe.params ? JSON.stringify(safe.params).slice(0, 300) : undefined,
   };
   if (_toolErrorBuf.length >= TOOL_ERROR_LOG_MAX) _toolErrorBuf.shift();
   _toolErrorBuf.push(entry);
   const line = `[${entry.ts}] [${tool}] ${entry.error}${entry.params ? " | params=" + entry.params : ""}\n`;
-  fs.appendFile(TOOL_ERROR_LOG_PATH, line).catch(() => {});
+  appendToolError(line).catch(() => {});
+}
+
+async function _clearToolErrorLog() {
+  const [file, old] = toolErrorLogFiles();
+  let freed = 0;
+  for (const f of [file, LEGACY_TOOL_ERROR_LOG]) {
+    const size = f ? await _fileSize(f) : 0;
+    if (size > 0) await fs.writeFile(f, "").then(() => (freed += size), () => {});
+  }
+  const rotated = await _fileSize(old);
+  await fs.rm(old, { force: true });
+  return freed + rotated;
 }
 
 // ─── Crash Protection ────────────────────────────────────────
 // Prevent the server from dying on unhandled errors — the IDE
 // expects this process to stay alive for the entire session.
+// Once our starter is gone, stderr is a closed pipe. Its EPIPE needs a listener:
+// uncaught, it would be logged to stderr below, fail again, and never stop.
+// Nobody is left to read the message, so there is nothing else to do with it.
+process.stderr.on("error", () => {});
 process.on("uncaughtException", (err) => {
-  process.stderr.write(
-    `[AutoDOM] Uncaught exception (kept alive): ${err.stack || err.message}\n`,
-  );
+  process.stderr.write(`[AutoDOM] Uncaught exception (kept alive): ${err.stack || err.message}\n`);
 });
 process.on("unhandledRejection", (reason) => {
-  process.stderr.write(
-    `[AutoDOM] Unhandled rejection (kept alive): ${reason instanceof Error ? reason.stack : reason}\n`,
-  );
+  process.stderr.write(`[AutoDOM] Unhandled rejection (kept alive): ${reason instanceof Error ? reason.stack : reason}\n`);
 });
 
 // ─── Diagnostic: Process Lifecycle ───────────────────────────
@@ -588,43 +615,34 @@ const HTTP_PORT = parseInt(
   getArgValue("--http-port") || process.env.AUTODOM_HTTP_PORT || "0",
   10,
 );
+// Both HTTP ports accept calls only with this bearer token (http-guard.js).
+const HTTP_TOKEN = String(process.env.AUTODOM_HTTP_TOKEN || "").trim();
 
 // ─── Domain Guardrails ───────────────────────────────────────
-// Controls which domains agents can perform write/destructive actions on.
-// Set via environment variables (comma-separated) or CLI args.
-// If ALLOWED_DOMAINS is set, ONLY those domains permit write/destructive ops.
-// If BLOCKED_DOMAINS is set, those domains block write/destructive ops.
-// Read-only tools are always permitted on any domain.
-const ALLOWED_DOMAINS = (
-  process.env.AUTODOM_ALLOWED_DOMAINS ||
-  getArgValue("--allowed-domains") ||
-  ""
-)
-  .split(",")
-  .map((d) => d.trim().toLowerCase())
-  .filter(Boolean);
-const BLOCKED_DOMAINS = (
-  process.env.AUTODOM_BLOCKED_DOMAINS ||
-  getArgValue("--blocked-domains") ||
-  ""
-)
-  .split(",")
-  .map((d) => d.trim().toLowerCase())
-  .filter(Boolean);
+// Which domains agents may change things on, comma-separated, from the
+// environment or the command line. With an allowlist ONLY those domains permit
+// write/destructive tools; a blocklist wins over it. Read-only tools always run.
+// The rules are in domain-policy.js. They are this process's own limits: a worker
+// sends them with each call, so they apply whichever process owns the port.
+const { limits: DOMAIN_LIMITS, ignored: _badDomains } = limitsFromText(
+  process.env.AUTODOM_ALLOWED_DOMAINS || getArgValue("--allowed-domains"),
+  process.env.AUTODOM_BLOCKED_DOMAINS || getArgValue("--blocked-domains"),
+);
+if (_badDomains.length) {
+  process.stderr.write(`[AutoDOM] Domain limits: not a domain, ignored: ${_badDomains.join(", ")}\n`);
+}
 
 // ─── WebSocket Auth ──────────────────────────────────────────
-// Three ways in:
-//   1. Origin allowlist — the packaged Chrome extension has a stable ID from
-//      manifest.json "key"; dev IDs must be explicitly configured.
-//   2. Bearer token — for non-browser local clients (proxy mode, CLI, tests).
-//      The token is written to the mode-0600 lockfile so only the current
-//      user can read it. Clients send it via `?token=` query string.
-//   3. Challenge and proof — Firefox gives every install a random origin, so
-//      an origin alone proves nothing there. The bridge sends the add-on a
-//      one-time challenge; only our add-on can get the native helper to make
-//      the proof for it (firefoxProof), and no reusable secret is sent.
-const AUTH_TOKEN =
-  process.env.AUTODOM_TOKEN || randomBytes(32).toString("hex");
+// Two ways in, both for programs of this user only (link-auth.js):
+//   1. A browser: an allowed extension origin, then a proof. Any program can claim an
+//      origin, so the server sends a one-time challenge, and only our extension gets
+//      its native helper to answer it. The server proves itself in the same step.
+//   2. A program (worker, helper, setup): the token in the Authorization header.
+const linkToken = createToken({ fixed: process.env.AUTODOM_TOKEN || "" });
+// It ends after a while: a new one is made and written, and open links stay.
+setInterval(() => {
+  if (bridgeRole === BRIDGE_ROLE.PRIMARY && !shutdownStarted && linkToken.rotate()) void publishToken();
+}, Number(process.env.AUTODOM_LINK_TOKEN_MS) || TOKEN_LIFE_MS).unref();
 // An in-place restart (see restartInPlace) hands this id to its successor so
 // the extension keeps the same pins and AutoDOM tab group across the swap.
 const MY_CLIENT_ID = /^mcp_[a-f0-9]{16}$/.test(process.env.AUTODOM_CLIENT_ID || "")
@@ -677,71 +695,6 @@ function isAllowedOrigin(origin) {
   return !!normalized && ALLOWED_EXTENSION_ORIGINS.has(normalized);
 }
 
-// Sockets that have not answered their challenge yet. They are in none of the
-// bridge's lists, so nothing is sent to them and nothing waits for them.
-const PENDING_LINK_MAX = 8;
-const PENDING_LINK_TIMEOUT_MS = 10_000;
-const PENDING_LINK_MAX_BYTES = 1024; // a proof message is about 100
-const _pendingLinks = new Set();
-
-function _logRejectedLink(origin, why) {
-  process.stderr.write(`[AutoDOM] Rejected WS connection (origin=${origin || "(none)"}, ${why})\n`);
-}
-
-// Sends the challenge and calls accept() once the socket's first message is the
-// right proof. Any other message, or none in time, closes the socket.
-// Challenge and proof must stay out of every log, parse errors included.
-function challengeFirefoxAddon(socket, req, accept) {
-  const { origin } = req.headers;
-  const challenge = randomBytes(32).toString("hex");
-  let waiting = true;
-  const refuse = (why) => {
-    if (!waiting) return;
-    waiting = false;
-    clearTimeout(timer);
-    _logRejectedLink(origin, `proof=${why}`);
-    socket.close(1008, "Unauthorized");
-    // Do not wait long for the other side to close too.
-    setTimeout(() => socket.terminate(), 250).unref();
-  };
-  const onMessage = (data) => {
-    if (!waiting) return;
-    let proof = null;
-    try {
-      const message = getWsDataSize(data) <= PENDING_LINK_MAX_BYTES ? JSON.parse(wsDataToString(data)) : null;
-      if (message?.type === "LINK_PROOF") proof = message.proof;
-    } catch (_) {}
-    if (!safeTokenEqual(proof, firefoxProof(AUTH_TOKEN, origin, challenge))) {
-      return refuse(proof ? "invalid" : "missing");
-    }
-    waiting = false;
-    clearTimeout(timer);
-    socket.off("message", onMessage);
-    req.socket.off("data", onData);
-    _pendingLinks.delete(socket);
-    accept();
-  };
-  // Counts raw bytes, so a large message is dropped before it is buffered.
-  let bytes = 0;
-  const onData = (chunk) => {
-    bytes += chunk.length;
-    if (bytes <= PENDING_LINK_MAX_BYTES) return;
-    refuse("too large");
-    socket.terminate();
-  };
-  const timer = setTimeout(() => refuse("missing"), PENDING_LINK_TIMEOUT_MS);
-  timer.unref();
-  _pendingLinks.add(socket);
-  socket.on("error", () => {});
-  socket.on("close", () => {
-    clearTimeout(timer);
-    _pendingLinks.delete(socket);
-  });
-  socket.on("message", onMessage);
-  req.socket.on("data", onData);
-  socket.send(JSON.stringify({ type: "LINK_CHALLENGE", challenge }));
-}
-
 function getWsDataSize(data) {
   if (typeof data === "string") return Buffer.byteLength(data);
   if (Buffer.isBuffer(data)) return data.length;
@@ -764,16 +717,101 @@ function readWsJsonPayload(data) {
   return wsDataToString(data);
 }
 
+// The token in `Authorization: Bearer <t>`. One in the URL is not read: URLs end up in logs.
 function tokenFromRequest(req) {
-  // Accept token via `?token=` query string or `Authorization: Bearer <t>`.
-  try {
-    const url = new URL(req.url, "http://localhost");
-    const q = url.searchParams.get("token");
-    if (q) return q;
-  } catch (_) {}
-  const auth = req.headers["authorization"];
-  if (auth && auth.startsWith("Bearer ")) return auth.slice(7);
-  return null;
+  return /^Bearer (\S+)$/.exec(req.headers.authorization || "")?.[1] ?? null;
+}
+
+// Browsers that have not proven themselves yet: few, for a short time, with one small message.
+const PENDING_LINK_MAX = 8;
+const PENDING_LINK_TIMEOUT_MS = Number(process.env.AUTODOM_LINK_PROOF_MS) || 10_000;
+const PENDING_LINK_MAX_BYTES = 1024; // the answer is about 200
+const _pendingLinks = new Set();
+// Browsers with an extension from before the proof that were told to reload.
+const _reloadAsked = new Set();
+
+function _logRejectedLink(origin, why) {
+  process.stderr.write(`[AutoDOM] Rejected WS connection (origin=${origin || "(none)"}, ${why})\n`);
+}
+
+// Sends the challenge, and calls accept() once the socket's first message is the right
+// proof. Anything else, or nothing in time, closes the socket. Challenge, proof and
+// token stay out of every log, parse errors included.
+function challengeBrowser(socket, req, accept) {
+  const origin = normalizeExtensionOrigin(req.headers.origin);
+  const challenge = newChallenge();
+  let waiting = true;
+  const refuse = (why) => {
+    if (!waiting) return;
+    waiting = false;
+    clearTimeout(timer);
+    _logRejectedLink(origin, `proof=${why}`);
+    socket.close(1008, "Unauthorized");
+    // Do not wait long for the other side to close too.
+    setTimeout(() => socket.terminate(), 250).unref();
+  };
+  const onMessage = (data) => {
+    if (!waiting) return;
+    let message = null;
+    try {
+      if (getWsDataSize(data) <= PENDING_LINK_MAX_BYTES) message = JSON.parse(wsDataToString(data));
+    } catch (_) {}
+    if (message?.type === "KEEPALIVE") {
+      _askOldExtensionToReload(socket, message);
+      return refuse("missing, the extension is older than the server");
+    }
+    const facts = { port: WS_PORT, origin };
+    if (message?.type !== "LINK_PROOF" || !linkToken.proves("browser", { ...facts, challenge }, message.proof)) {
+      return refuse(message?.proof ? "invalid" : "missing");
+    }
+    const proof = linkProof(linkToken.current(), "server", { ...facts, challenge: message.challenge });
+    if (!proof) return refuse("without a challenge for the server");
+    waiting = false;
+    clearTimeout(timer);
+    socket.off("message", onMessage);
+    req.socket.off("data", onData);
+    _pendingLinks.delete(socket);
+    accept();
+    socket.send(JSON.stringify({ type: "LINK_OK", proof }));
+  };
+  // Counts raw bytes, so a large message is dropped before it is buffered.
+  let bytes = 0;
+  const onData = (chunk) => {
+    bytes += chunk.length;
+    if (bytes <= PENDING_LINK_MAX_BYTES) return;
+    refuse("too large");
+    socket.terminate();
+  };
+  const timer = setTimeout(() => refuse("missing"), PENDING_LINK_TIMEOUT_MS);
+  timer.unref();
+  _pendingLinks.add(socket);
+  socket.on("error", () => {});
+  socket.on("close", () => {
+    clearTimeout(timer);
+    _pendingLinks.delete(socket);
+  });
+  socket.on("message", onMessage);
+  req.socket.on("data", onData);
+  // Only once the helper can find the token this server goes by.
+  void _tokenPublished.then(() => {
+    if (waiting && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "LINK_CHALLENGE", challenge }));
+  });
+}
+
+// An extension from before the proof cannot link. The files beside this server are often
+// new already and only not loaded, so it is told once to reload. If that changed nothing, it hears
+// what makes it stop for five minutes and show its user that an update is needed.
+function _askOldExtensionToReload(socket, message) {
+  const id = String(message.instanceId || "legacy").slice(0, 80);
+  const first = !_reloadAsked.has(id);
+  if (_reloadAsked.size < 100) _reloadAsked.add(id);
+  socket.send(
+    JSON.stringify(
+      first
+        ? { type: "SELF_UPDATE_RESULT", ok: true, version: SERVER_VERSION, method: "reload", extensionUpdated: true, alreadyCurrent: false }
+        : { type: "PORT_BUSY_OTHER_BROWSER", port: WS_PORT },
+    ),
+  );
 }
 
 function safeTokenEqual(a, b) {
@@ -784,9 +822,22 @@ function safeTokenEqual(a, b) {
   return timingSafeEqual(ab, bb);
 }
 
-// Confirm mode: when enabled, destructive tools return a confirmation
-// request instead of executing directly. The agent must call
-// confirm_action to proceed.
+// The checks in front of the optional HTTP ports; see http-guard.js.
+function newHttpGuard() {
+  return createHttpGuard({
+    token: HTTP_TOKEN,
+    isAllowedOrigin,
+    validateHost: localhostHostValidation(),
+    tokenEquals: safeTokenEqual,
+  });
+}
+
+function noHttpTokenNote(flag) {
+  return HTTP_TOKEN ? "" : `[AutoDOM] ${flag}: AUTODOM_HTTP_TOKEN is not set, so every call is refused. Set it and restart.\n`;
+}
+
+// Confirm mode: when enabled, destructive tools are held until the user
+// approves them (see _holdForConfirmation).
 const CONFIRM_MODE =
   hasArg("--confirm-mode") || process.env.AUTODOM_CONFIRM_MODE === "true";
 
@@ -840,12 +891,15 @@ function isolationFrameFields() {
   };
 }
 
-let pendingConfirmations = new Map(); // id → { tool, params, domain, tier, timestamp }
-let confirmIdCounter = 0;
+// Held calls waiting for the user (approvals.js). One that ends any other way
+// than by the user's answer is taken out of the browser's list.
+const approvals = createApprovals({ onEnd: (confirmId) => void _sendApproval({ type: "APPROVAL_DONE", confirmId }) });
+// How long confirm_action waits for the user before it reports back.
+const CONFIRM_WAIT_MS = Number(process.env.AUTODOM_CONFIRM_WAIT_MS) || 25_000;
 
-// Set while re-running a tool the user already approved (confirm_action or
-// an MCP inputRequired answer), so every extension call it makes skips the
-// confirmation hold.
+// Set while re-running a tool the user already approved (confirm_action after
+// the user's yes, or an MCP inputRequired answer), so every extension call it
+// makes skips the confirmation hold.
 const confirmedToolContext = new AsyncLocalStorage();
 
 // The MCP request a tool is running for, so callExtensionTool can pick up
@@ -886,25 +940,43 @@ const CANCELLED_RESULT_ERROR = "CANCELLED";
 // own timeout before giving up on it itself.
 const PROXY_RELAY_GRACE_MS = 1000;
 
-function _holdForConfirmation({ tool, params, domain, tier, rule, reason, mcpCall: callerMcp }) {
-  const confirmId = ++confirmIdCounter;
+// Hold a call until the user approves it. A client that can prompt (elicitation)
+// asks inline when it gets this result (_askForApproval); for the others the
+// side panel of the linked browser asks, and confirm_action waits for the answer.
+function _holdForConfirmation({ tool, params, domain, tier, rule, reason, hint, mcpCall: callerMcp }) {
   // Captured by callExtensionTool at entry: the hold itself is often
   // created from the TOOL_RESULT socket callback, outside the MCP call's
   // async context.
   const mcpCall = callerMcp || mcpRequestContext.getStore();
-  pendingConfirmations.set(confirmId, {
+  const runs = typeof mcpCall?.execute === "function";
+  const confirmId = approvals.hold({
     tool,
     params,
     domain,
     tier,
     rule: rule || null,
-    timestamp: Date.now(),
+    reason: reason || null, // for the user
+    hint: hint || null, // for the agent
+    client: mcpCall?.clientInfo?.name || null,
     // The MCP tool whose execute made the held extension call.
-    mcpTool: typeof mcpCall?.execute === "function" ? mcpCall.tool : null,
-    mcpParams: typeof mcpCall?.execute === "function" ? _cloneParams(mcpCall.params) : undefined,
-    execute: typeof mcpCall?.execute === "function" ? mcpCall.execute : null,
+    mcpTool: runs ? mcpCall.tool : null,
+    // An upload re-runs with the checked paths the user saw.
+    mcpParams: runs ? _cloneParams(tool === "upload_file" && mcpCall.tool === tool ? params : mcpCall.params) : undefined,
+    execute: runs ? mcpCall.execute : null,
   });
-  setTimeout(() => pendingConfirmations.delete(confirmId), 300000);
+  if (confirmId === null) {
+    return {
+      error: "Too many actions are waiting for the user's approval, so this one was refused. Wait for their answers (confirm_action), or drop some with cancel_action.",
+      blocked: true,
+      tier,
+    };
+  }
+  if (!mcpCall?.asksInline) void _showApproval(confirmId);
+  return _heldResult(confirmId);
+}
+
+function _heldResult(confirmId) {
+  const { tool, params, domain, tier, rule, reason, hint } = approvals.get(confirmId);
   return {
     confirmRequired: true,
     confirmId,
@@ -913,10 +985,69 @@ function _holdForConfirmation({ tool, params, domain, tier, rule, reason, mcpCal
     domain,
     ...(rule ? { rule } : {}),
     message:
-      `${reason || `This is a destructive action (${tool}).`} ` +
-      `Call confirm_action with confirmId=${confirmId} to proceed, or cancel_action to abort.`,
+      `${reason || `This is a destructive action (${tool}).`} It runs only when the user approves it, in AutoDOM's side panel (they click its icon in the browser toolbar). ` +
+      `Tell them, then call confirm_action with confirmId=${confirmId}: it waits for their answer and runs the action. cancel_action drops it.${hint ? ` ${hint}` : ""}`,
     params,
   };
+}
+
+const APPROVAL_PARAMS_MAX = 4000;
+const _shownApprovals = new Map(); // confirmId -> resolve, while a broker answers APPROVAL_SHOWN
+
+/** Ask in the browser's side panel. { ok } or { ok: false, why } when nobody can be asked there. */
+async function _showApproval(confirmId) {
+  const hold = approvals.get(confirmId);
+  if (hold?.state !== "waiting") return { ok: true };
+  const params = JSON.stringify(redactParams(hold.params ?? {}), null, 1);
+  return _sendApproval({
+    type: "APPROVAL_REQUEST",
+    confirmId,
+    tool: hold.tool,
+    via: hold.mcpTool && hold.mcpTool !== hold.tool ? hold.mcpTool : null,
+    tier: hold.tier,
+    domain: hold.domain || null,
+    reason: hold.reason,
+    client: hold.client,
+    params: params.length > APPROVAL_PARAMS_MAX ? `${params.slice(0, APPROVAL_PARAMS_MAX)}\n… (${params.length} characters in all)` : params,
+    expiresAt: hold.expiresAt,
+  });
+}
+
+// The frame goes to this client's browser: directly when this process owns the
+// port, else through the broker, which stamps our client id on it.
+async function _sendApproval(frame) {
+  if (isPrimaryServer) return _deliverApproval(MY_CLIENT_ID, frame);
+  if (frame.type === "APPROVAL_DONE") {
+    if (_isProxyReady()) proxyClient.send(JSON.stringify({ type: "INTERNAL_APPROVAL", frame }));
+    return { ok: true };
+  }
+  if (!(await ensureProxyClientConnected()) && !(await recoverBridge())) {
+    return { ok: false, why: "AutoDOM's bridge is not running, so nobody could be asked." };
+  }
+  if (isPrimaryServer) return _deliverApproval(MY_CLIENT_ID, frame);
+  return new Promise((resolve) => {
+    const finish = (answer) => {
+      clearTimeout(timer);
+      _shownApprovals.delete(frame.confirmId);
+      resolve(answer);
+    };
+    const timer = setTimeout(
+      () => finish({ ok: false, why: "The AutoDOM bridge did not pass the question on; it may be from an older version. Close every AI tool that uses AutoDOM, then try again." }),
+      3000,
+    );
+    _shownApprovals.set(frame.confirmId, finish);
+    proxyClient.send(JSON.stringify({ type: "INTERNAL_APPROVAL", frame }));
+  });
+}
+
+function _deliverApproval(clientId, frame) {
+  const socket = extensionSocketFor(browsers.boundTo(clientId) ?? browsers.active());
+  if (!socket) return { ok: false, why: "No browser is linked, so nobody could be asked. Open the browser that has AutoDOM." };
+  if (!socket._autodomFeatures?.includes("approvals")) {
+    return { ok: false, why: "The AutoDOM extension in this browser is too old to ask for approval. Update it (settings, Updates)." };
+  }
+  socket.send(JSON.stringify({ ...frame, clientId }));
+  return { ok: true };
 }
 
 // ─── Audit log (~/.autodom/audit/YYYY-MM-DD.jsonl) ───────────
@@ -929,6 +1060,7 @@ const _pruneAuditQuietly = () =>
     (removed) => removed.length && diagLog(`audit: pruned ${removed.length} old file(s)`),
     (err) => diagLog(`audit prune failed: ${err?.message || err}`),
   );
+void secureAudit();
 void _pruneAuditQuietly();
 setInterval(_pruneAuditQuietly, 24 * 60 * 60 * 1000).unref();
 // ─── Site memory (site-memory.js) ────────────────────────────
@@ -1004,41 +1136,28 @@ function _auditToolCall({ tool, params, tier, result, confirmed }) {
   }).catch(() => {});
 }
 
-function isDomainAllowed(domain, tier) {
-  // Read-only tools are always allowed
-  if (tier === "read") return { allowed: true };
-
-  if (!domain) return { allowed: true }; // No domain context, allow
-
-  const normalizedDomain = domain.toLowerCase();
-
-  // Check blocklist first
-  if (BLOCKED_DOMAINS.length > 0) {
-    const blocked = BLOCKED_DOMAINS.some(
-      (d) => normalizedDomain === d || normalizedDomain.endsWith("." + d),
-    );
-    if (blocked) {
-      return {
-        allowed: false,
-        error: `Domain "${domain}" is blocked for ${tier} operations. Blocked domains: ${BLOCKED_DOMAINS.join(", ")}`,
-      };
-    }
+// Why this call may not go to a browser under `limits`, or null. The server judges
+// targets a tool names; the page in the tab is for the extension, so a browser that
+// cannot check it (instanceId given, "domains" not in its features) is refused.
+function _domainRefusal(limits, tool, params, tier, instanceId) {
+  if ((tool === "fetch_page_source" || tool === "browser_fetch_raw") && tier !== "read" && !/^https?:\/\/[^/]/i.test(String(params?.url || "").trim())) {
+    return { error: `${tool} requires a valid URL for ${tier} requests`, blocked: true, domain: null, tier };
   }
+  const refused = checkDomainLimits(limits, { tool, params, tier });
+  if (refused || !instanceId || !limitsActive(limits) || !limitsCover(tool, tier)) return refused;
+  const { kind } = limitTarget(tool, params);
+  if ((kind !== "tab" && kind !== "steps") || extensionSocketFor(instanceId)?._autodomFeatures?.includes("domains")) return null;
+  return {
+    error: "Domain limits are set, but the AutoDOM extension in this browser is too old to check which page a call acts on. Update the extension (popup, Update), then try again.",
+    blocked: true,
+    domain: null,
+    tier,
+  };
+}
 
-  // Check allowlist (if set, only allowed domains pass)
-  if (ALLOWED_DOMAINS.length > 0) {
-    const allowed = ALLOWED_DOMAINS.some(
-      (d) => normalizedDomain === d || normalizedDomain.endsWith("." + d),
-    );
-    if (!allowed) {
-      return {
-        allowed: false,
-        error: `Domain "${domain}" is not in the allowed list for ${tier} operations. Allowed domains: ${ALLOWED_DOMAINS.join(", ")}`,
-      };
-    }
-  }
-
-  return { allowed: true };
+// The limits on a TOOL_CALL frame, with the tier they were judged by.
+function _domainFrameFields(limits, tier) {
+  return limitsActive(limits) ? { domains: limits, tier } : {};
 }
 
 const execFileAsync = promisify(execFile);
@@ -1308,210 +1427,6 @@ let mcpHttpHandler = null;
 let pendingChatRequests = new Map(); // id → { text, context, socket, timestamp }
 let chatRequestIdCounter = 0;
 
-// ─── Tool Safety Tiers ───────────────────────────────────────
-// Classifies every tool as 'read' (safe, no side effects),
-// 'write' (modifies page state), or 'destructive' (irreversible actions
-// like form submission, purchases, navigation away from page).
-// Used by guardrails: confirm-before-execute, dry-run, and domain budgets.
-const TOOL_TIERS = new Map([
-  // Read-only / inspection tools
-  ["get_dom_state", "read"],
-  ["get_page_info", "read"],
-  ["get_tool_tiers", "read"],
-  ["deep_query", "read"],
-  ["list_iframes", "read"],
-  ["list_shadow_roots", "read"],
-  ["list_popups", "read"],
-  ["code_api", "read"],
-  ["script_list", "read"],
-  ["script_get", "read"],
-  ["take_screenshot", "read"],
-  ["take_snapshot", "read"],
-  ["media_list", "read"],
-  ["media_get_captions", "read"],
-  ["media_capture_frame", "read"],
-  ["media_sample_frames", "read"],
-  ["media_verify_playback", "read"],
-  ["media_read_chunk", "read"],
-  ["image_list", "read"],
-  ["image_get_data", "read"],
-  ["media_control", "write"],
-  ["query_elements", "read"],
-  ["extract_text", "read"],
-  ["extract_data", "read"],
-  ["get_html", "read"],
-  ["check_element_state", "read"],
-  ["get_cookies", "read"],
-  ["get_storage", "read"],
-  ["fetch_page_source", "read"],
-  ["browser_fetch_raw", "read"],
-  ["verify_artifact_counts", "read"],
-  ["get_network_requests", "read"],
-  ["get_console_logs", "read"],
-  // har_start can open a URL; status/stop only read what was captured.
-  ["har_start", "write"],
-  ["har_status", "read"],
-  ["har_stop", "read"],
-  ["har_entries", "read"],
-  ["wait_for_request", "read"],
-  ["list_tabs", "read"],
-  ["list_downloads", "read"],
-  ["wait_for_download", "read"],
-  ["pin_tab", "read"],
-  ["unpin_tab", "read"],
-  ["get_pinned_tab", "read"],
-  ["finish_session", "read"],
-  ["autodom_diagnostics", "read"],
-  ["recall", "read"],
-  ["token_stats", "read"],
-  ["get_recording", "read"],
-  ["get_session_summary", "read"],
-  ["wait_for_text", "read"],
-  ["wait_for_element", "read"],
-  ["wait_for_navigation", "read"],
-  ["wait_for_new_tab", "read"],
-  ["wait_for_network_idle", "read"],
-  ["get_pending_chat_requests", "read"],
-  ["browser_snapshot", "read"],
-  ["browser_console_messages", "read"],
-  ["browser_network_requests", "read"],
-  ["browser_take_screenshot", "read"],
-  ["browser_wait_for", "read"],
-  ["get_bounding_box", "read"],
-  ["get_dom_details", "read"],
-  ["get_computed_style", "read"],
-  ["workflow_list", "read"],
-  ["workflow_get", "read"],
-  ["workflow_export", "read"],
-  ["workflow_record_stop", "read"],
-  ["workflow_from_recording", "read"],
-  ["run_list", "read"],
-  ["run_get", "read"],
-  ["run_report_view", "read"],
-  ["workflow_view", "read"],
-  ["schedule_list", "read"],
-  ["webmcp_list_tools", "read"],
-  ["audit_query", "read"],
-  ["step_trail", "read"],
-  ["approval_rules", "read"],
-
-  // Write tools — modify page state but are generally reversible
-  ["click", "write"],
-  ["iframe_interact", "write"],
-  ["shadow_interact", "write"],
-  ["switch_to_popup", "write"],
-  ["wait_for_popup", "read"],
-  ["close_popup", "write"],
-  // Answering a held action is not itself the action; the held call
-  // keeps its own tier.
-  ["confirm_action", "write"],
-  ["cancel_action", "read"],
-  ["click_by_index", "write"],
-  ["type_text", "write"],
-  ["type_by_index", "write"],
-  ["hover", "write"],
-  ["press_key", "write"],
-  ["scroll", "write"],
-  ["select_option", "write"],
-  ["set_attribute", "write"],
-  ["set_cookie", "write"],
-  ["set_storage", "write"],
-  ["right_click", "write"],
-  ["drag_and_drop", "write"],
-  ["switch_tab", "write"],
-  ["open_new_tab", "write"],
-  ["close_tab", "write"],
-  ["set_viewport", "write"],
-  ["handle_dialog", "write"],
-  ["start_recording", "write"],
-  ["stop_recording", "write"],
-  ["emulate", "write"],
-  ["upload_file", "write"],
-  ["performance_start_trace", "write"],
-  ["performance_stop_trace", "write"],
-  ["network_rules", "write"],
-  ["browser_click", "write"],
-  ["browser_type", "write"],
-  ["browser_hover", "write"],
-  ["browser_press_key", "write"],
-  ["browser_select_option", "write"],
-  ["browser_drag", "write"],
-  ["double_click", "write"],
-  ["middle_click", "write"],
-  ["force_click", "write"],
-  ["click_at_coordinates", "write"],
-  ["key_down", "write"],
-  ["key_up", "write"],
-  ["set_geolocation", "write"],
-  ["delete_cookie", "write"],
-  ["emulate_media", "write"],
-  ["workflow_record_start", "write"],
-  ["workflow_save", "write"],
-  ["workflow_delete", "write"],
-  ["run_cancel", "write"],
-  ["schedule_delete", "write"],
-
-  // Destructive tools — irreversible actions (navigation, form submission)
-  ["navigate", "destructive"],
-  ["fill_form", "destructive"],
-  ["batch_actions", "destructive"],
-  // A script can reach any bound tool; each inner call is tiered on its own.
-  ["run_code", "destructive"],
-  // Calls one tool by name; that tool is tiered on its own.
-  ["use_tool", "destructive"],
-  // Local notes about a site, on this machine only.
-  ["site_notes", "write"],
-  // A saved script can later run unattended from a schedule.
-  ["script_save", "destructive"],
-  ["script_delete", "write"],
-  ["respond_to_chat", "destructive"],
-  ["execute_code", "destructive"],
-  ["evaluate_script", "destructive"],
-  ["execute_async_script", "destructive"],
-  ["browser_navigate", "destructive"],
-  ["browser_navigate_back", "destructive"],
-  ["browser_tabs", "destructive"],
-  ["browser_resize", "destructive"],
-  ["browser_handle_dialog", "destructive"],
-  ["browser_evaluate", "destructive"],
-  ["browser_close", "destructive"],
-  ["clear_cookies", "destructive"],
-  ["print_to_pdf", "destructive"],
-  // Replays every recorded step (form fills, submits, navigation).
-  ["workflow_run", "destructive"],
-  ["workflow_run_many", "destructive"],
-  ["run_undo", "destructive"],
-  // Schedules replay workflows unattended later.
-  ["schedule_create", "destructive"],
-  ["schedule_update", "destructive"],
-  ["schedule_run_now", "destructive"],
-  // Page-defined tools can do anything the site allows (orders, sends).
-  ["webmcp_call_tool", "destructive"],
-]);
-
-const INTERACT_READ_ACTIONS = new Set(["query", "query_all", "extract_text", "get_dom_state", "check_element_state"]);
-
-function getToolTier(toolName, params = {}) {
-  // Parameter-aware tiering for composite compatibility tools.
-  if (toolName === "fetch_page_source" || toolName === "browser_fetch_raw") {
-    const method = String(params?.method || "GET").toUpperCase();
-    return (method === "GET" || method === "HEAD") && params?.body === undefined
-      ? "read"
-      : "destructive";
-  }
-  if (toolName === "network_rules") return (params?.action || "list") === "list" ? "read" : "write";
-  if (toolName === "iframe_interact" || toolName === "shadow_interact") {
-    return INTERACT_READ_ACTIONS.has(String(params?.action || "query")) ? "read" : "write";
-  }
-  if (toolName === "browser_tabs") {
-    const action = String(params?.action || "list").toLowerCase();
-    if (action === "list") return "read";
-    if (action === "select") return "write";
-    if (action === "new" || action === "close") return "destructive";
-  }
-  return TOOL_TIERS.get(toolName) || "write"; // Default to write (safe assumption)
-}
-
 // ─── Direct AI Provider Routing ──────────────────────────────
 // Allows the in-browser chat to route directly to OpenAI/Anthropic
 // without requiring an IDE-connected MCP agent.
@@ -1690,7 +1605,7 @@ setInterval(async () => {
   if (++_lockReassertTick % 6 !== 0 && isIdleProfile()) return;
   try {
     const lock = await readLockFile();
-    if (lock?.pid === process.pid && lock?.token === AUTH_TOKEN) return;
+    if (lock?.pid === process.pid && lock?.token === linkToken.current()) return;
     await writeLockFile();
     process.stderr.write(
       `[AutoDOM] Lock file ${lock ? "owned by PID " + lock.pid : "missing"} — re-asserted for primary PID ${process.pid}\n`,
@@ -1830,25 +1745,28 @@ function delay(ms) {
 }
 
 async function readLockFile() {
-  try {
-    const raw = await fs.readFile(lockFilePath, "utf8");
-    return JSON.parse(raw);
-  } catch (err) {
-    if (err.code === "ENOENT") {
-      return null;
-    }
-    throw err;
-  }
+  // null also for a file that another user left in the shared temp folder.
+  const raw = readOwnFile(lockFilePath);
+  return raw === null ? null : JSON.parse(raw);
 }
 
+// Writes the token to where AutoDOM's other parts read it. Never rejects.
+let _tokenPublished = Promise.resolve();
+function publishToken() {
+  _tokenPublished = writeLockFile().catch((err) => {
+    process.stderr.write(`[AutoDOM] Failed to persist lock file: ${err.message}\n`);
+  });
+  return _tokenPublished;
+}
+
+// Both files the token is read from (link-auth.js).
 async function writeLockFile() {
-  // Write a temp file and rename it over the lock so readers (workers, the
-  // native host, readLockFile) never see a half-written file — a plain
-  // writeFile truncates first, and a reader landing in that window got
-  // "Unexpected end of JSON input".
-  const tmpPath = `${lockFilePath}.${process.pid}.tmp`;
-  await fs.writeFile(
-    tmpPath,
+  const token = linkToken.current();
+  await writeLinkFile(WS_PORT, { pid: process.pid, token }).catch((err) => {
+    process.stderr.write(`[AutoDOM] Could not write ${linkFilePath(WS_PORT)}: ${err.message}\n`);
+  });
+  await writeOwnFile(
+    lockFilePath,
     JSON.stringify(
       {
         pid: process.pid,
@@ -1857,26 +1775,16 @@ async function writeLockFile() {
         ...(MCP_HTTP_PORT > 0 ? { mcpHttpPort: MCP_HTTP_PORT } : {}),
         serverPath,
         startedAt: new Date().toISOString(),
-        token: AUTH_TOKEN,
+        token,
       },
       null,
       2,
     ),
-    { mode: 0o600 },
   );
-  try {
-    await fs.rename(tmpPath, lockFilePath);
-  } catch (err) {
-    await fs.rm(tmpPath, { force: true }).catch(() => {});
-    throw err;
-  }
-  // Defensive: ensure perms are 0600 even if the file already existed.
-  try {
-    await fs.chmod(lockFilePath, 0o600);
-  } catch (_) {}
 }
 
 async function removeLockFileIfOwned() {
+  removeLinkFile(WS_PORT, process.pid);
   const lock = await readLockFile();
   if (lock?.pid === process.pid && lock?.serverPath === serverPath) {
     await fs.rm(lockFilePath, { force: true });
@@ -1885,6 +1793,7 @@ async function removeLockFileIfOwned() {
 
 function removeLockFileIfOwnedSync() {
   try {
+    removeLinkFile(WS_PORT, process.pid);
     const raw = readFileSync(lockFilePath, "utf8");
     const lock = JSON.parse(raw);
     if (lock?.pid === process.pid && lock?.serverPath === serverPath) {
@@ -2140,8 +2049,6 @@ async function closeBridgeResources({ closeStdio }) {
 }
 
 async function shutdown(code = 0) {
-  // Anything learned about a site in the last moment is written before exit.
-  try { await siteMemory.flush(); } catch (_) {}
   // After an in-place restart this process is only a relay; shutting down
   // means stopping the process that does the real work.
   if (supervisedChild) {
@@ -2158,13 +2065,15 @@ async function shutdown(code = 0) {
 
   // Hard exit safety net — if graceful cleanup hangs for any reason
   // (e.g. a WebSocket connection keeps the event loop alive), force-kill
-  // ourselves so the IDE can restart a fresh process.
+  // ourselves so the IDE can restart a fresh process. Set before the first
+  // await: while every tick throws, no promise settles, but timers still fire.
   setTimeout(() => {
-    process.stderr.write(
-      `[AutoDOM] Graceful shutdown timed out, forcing exit\n`,
-    );
+    process.stderr.write(`[AutoDOM] Graceful shutdown timed out, forcing exit\n`);
     process.exit(code);
   }, 3000).unref();
+
+  // Anything learned about a site in the last moment is written before exit.
+  try { await siteMemory.flush(); } catch (_) {}
 
   // Release this bridge's AutoDOM tab group before the sockets are torn
   // down, and give the frame a moment to flush.
@@ -2785,26 +2694,26 @@ function bindWebSocketServer() {
       maxPayload: WS_MAX_MESSAGE_BYTES,
       verifyClient: (info, cb) => {
         const origin = info.origin || info.req.headers.origin || "";
+        // A domain name that somebody pointed at this machine gets nothing.
+        if (!isLoopbackHost(info.req.headers.host)) {
+          _logRejectedLink(origin, "host is not this machine");
+          return cb(false, 403, "Forbidden");
+        }
         // Which gate let the socket in becomes socket._authBy (see the
         // connection handler); BRIDGE_RETIRE needs "token".
-        if (isAllowedOrigin(origin)) {
-          info.req._autodomAuthBy = "origin";
-          return cb(true);
-        }
         const token = tokenFromRequest(info.req);
-        if (token && safeTokenEqual(token, AUTH_TOKEN)) {
+        if (linkToken.matches(token)) {
           info.req._autodomAuthBy = "token";
           return cb(true);
         }
-        const challenged = !token && isFirefoxOrigin(origin);
-        if (challenged && _pendingLinks.size < PENDING_LINK_MAX) {
+        // Every install of Firefox gives the add-on another origin, so its form is all that can
+        // be asked of it here. It proves nothing: isAllowedOrigin (HTTP ports too) stays false.
+        const known = isAllowedOrigin(origin) || isFirefoxOrigin(origin);
+        if (known && _pendingLinks.size < PENDING_LINK_MAX) {
           info.req._autodomAuthBy = "pending";
           return cb(true);
         }
-        _logRejectedLink(
-          origin,
-          challenged ? "too many waiting for a proof" : `token=${token ? "invalid" : "missing"}`,
-        );
+        _logRejectedLink(origin, known ? "too many waiting for a proof" : `token=${token ? "invalid" : "missing"}`);
         cb(false, 401, "Unauthorized");
       },
     });
@@ -2854,11 +2763,7 @@ async function tryBecomePrimary() {
       }
       webSocketServer = wss;
       setBridgeRole(BRIDGE_ROLE.PRIMARY);
-      writeLockFile().catch((err) => {
-        process.stderr.write(
-          `[AutoDOM] Failed to persist lock file: ${err.message}\n`,
-        );
-      });
+      void publishToken();
       const inactivityMins =
         INACTIVITY_TIMEOUT_MS > 0
           ? `${INACTIVITY_TIMEOUT_MS / 60000} min`
@@ -2916,15 +2821,15 @@ function maybeGoDormant() {
   const ws = proxyClient;
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
   workerDormant = true;
+  // Give the link up now, not when it has closed: a call that arrives in between
+  // must open a new one. On this one its answer would be lost.
+  ws._autodomDormant = true;
+  proxyClient = null;
   try {
     ws.send(JSON.stringify({ type: "CLIENT_IDLE", clientId: MY_CLIENT_ID }));
   } catch (_) {}
   // Let the CLIENT_IDLE frame flush before closing.
-  setTimeout(() => {
-    try {
-      ws.close(1000, "worker_dormant");
-    } catch (_) {}
-  }, 50).unref?.();
+  setTimeout(() => ws.close(1000, "worker_dormant"), 50).unref?.();
   diagLog(`worker idle ${Math.round((Date.now() - lastToolCallAt) / 1000)}s — going dormant`);
 }
 if (BROKER_MODE) {
@@ -3163,10 +3068,9 @@ async function bootstrapBridge() {
 async function readProxyAuthToken() {
   const deadline = Date.now() + PROXY_LOCK_WAIT_MS;
   while (Date.now() <= deadline) {
+    const secret = await readBridgeSecret(WS_PORT);
+    if (secret) return secret.token;
     const lock = await readLockFile().catch(() => null);
-    if (lock?.port === WS_PORT && lock?.token) {
-      return lock.token;
-    }
     if (lock?.pid && !(await isProcessRunning(lock.pid))) {
       await fs.rm(lockFilePath, { force: true }).catch(() => {});
       break;
@@ -3177,7 +3081,7 @@ async function readProxyAuthToken() {
 
   // If the user intentionally configured a shared token, it is valid for all
   // concurrent server instances even before the lockfile exists.
-  return process.env.AUTODOM_TOKEN ? AUTH_TOKEN : null;
+  return linkToken.fixed ? linkToken.current() : null;
 }
 
 function rejectPendingProxyCalls(error) {
@@ -3220,8 +3124,8 @@ async function ensureProxyClientConnected() {
       let opened = false;
       let timer = null;
       const ws = new WebSocket(
-        `ws://127.0.0.1:${WS_PORT}/?token=${encodeURIComponent(token)}`,
-        { maxPayload: WS_MAX_MESSAGE_BYTES },
+        `ws://127.0.0.1:${WS_PORT}`,
+        { maxPayload: WS_MAX_MESSAGE_BYTES, headers: { Authorization: `Bearer ${token}` } },
       );
       proxyClient = ws;
 
@@ -3288,7 +3192,7 @@ async function ensureProxyClientConnected() {
           finish(false);
           return;
         }
-        if (workerDormant) {
+        if (ws._autodomDormant) {
           diagLog("worker dormant: detached from broker (reattaches on next tool call)");
           return;
         }
@@ -3341,6 +3245,10 @@ async function ensureProxyClientConnected() {
             } else if (dialogIn(message.result)) {
               ws.send(JSON.stringify({ type: "INTERNAL_PROXY_CANCEL", id: message.id, reason: "late_reply" }));
             }
+          } else if (message?.type === "APPROVAL_DECISION") {
+            approvals.decide(message.confirmId, message.approved === true);
+          } else if (message?.type === "APPROVAL_SHOWN") {
+            _shownApprovals.get(message.confirmId)?.({ ok: message.ok === true, why: String(message.why || "") });
           } else if (message?.type === "PROXY_REFUSED" && message.reason === "retiring") {
             // The close (1013) that follows starts _waitForRetiredBridge.
             _retiringBridgePid = Number.parseInt(message.pid, 10) > 0 ? Number.parseInt(message.pid, 10) : 0;
@@ -3377,7 +3285,7 @@ async function ensureBridgeReadyForDiagnostics() {
 }
 
 function setupWssConnection(wss) {
-  // authBy: "origin" (extension) or "token" (lockfile holder).
+  // authBy: "origin" (a browser that has proven itself) or "token" (a program).
   const serve = (socket, authBy) => {
     socket._authBy = authBy;
     // Use WebSocket-level pings for faster keepalive detection.
@@ -3488,18 +3396,10 @@ function setupWssConnection(wss) {
       }
     });
   };
-
   wss.on("connection", (socket, req) => {
-    const authBy = req._autodomAuthBy; // set by verifyClient
-    const accept = () => {
-      serve(socket, authBy === "token" ? "token" : "origin");
-      // The add-on in Firefox waits for this; Chromium links on open.
-      if (authBy !== "token" && isFirefoxOrigin(req.headers.origin)) {
-        socket.send(JSON.stringify({ type: "LINK_ACCEPTED" }));
-      }
-    };
-    if (authBy === "pending") challengeFirefoxAddon(socket, req, accept);
-    else accept();
+    // Set by verifyClient.
+    if (req._autodomAuthBy === "pending") challengeBrowser(socket, req, () => serve(socket, "origin"));
+    else serve(socket, "token");
   });
 }
 
@@ -4375,7 +4275,6 @@ function _runInternalProxyCall(socket, message, release) {
   const dispatch = (instanceId) => {
     const params = message.params || {};
     const tier = getToolTier(message.tool, params);
-    const isRawFetchTool = message.tool === "fetch_page_source" || message.tool === "browser_fetch_raw";
     // The worker holds destructive calls for confirm_action and sends the
     // approved one marked `confirmed`; anything else is refused here.
     if (CONFIRM_MODE && tier === "destructive" && message.confirmed !== true) {
@@ -4386,33 +4285,13 @@ function _runInternalProxyCall(socket, message, release) {
       });
       return;
     }
-    if (isRawFetchTool && tier !== "read") {
-      let checkDomain = null;
-      try {
-        const targetUrl = new URL(params.url);
-        if (targetUrl.protocol === "http:" || targetUrl.protocol === "https:") {
-          checkDomain = targetUrl.hostname;
-        }
-      } catch {}
-      if (!checkDomain) {
-        sendResult({
-          error: `${message.tool} requires a valid URL for ${tier} requests`,
-          blocked: true,
-          domain: null,
-          tier,
-        });
-        return;
-      }
-      const domainCheck = isDomainAllowed(checkDomain, tier);
-      if (!domainCheck.allowed) {
-        sendResult({
-          error: domainCheck.error,
-          blocked: true,
-          domain: checkDomain,
-          tier,
-        });
-        return;
-      }
+    // The calling client's limits, even when it has none. A worker from before
+    // it sent them is held to this process's.
+    const limits = normalizeLimits(message.domains) || DOMAIN_LIMITS;
+    const refused = _domainRefusal(limits, message.tool, params, tier, instanceId);
+    if (refused) {
+      sendResult(refused);
+      return;
     }
 
     // We hijack the ID to map it back
@@ -4462,6 +4341,7 @@ function _runInternalProxyCall(socket, message, release) {
       params,
       timeoutMs,
       ...(message.confirmed === true ? { confirmed: true } : {}),
+      ..._domainFrameFields(limits, tier),
       ...(message.isolation === false ? { isolation: false } : {}),
       ...(Number.isFinite(message.isolationIdleMs)
         ? { isolationIdleMs: message.isolationIdleMs }
@@ -4519,6 +4399,48 @@ function _keepNamingCall(socket, secondaryId, internalId, instanceId) {
   const calls = (socket._namingCalls ??= new Map());
   calls.set(secondaryId, { internalId, instanceId });
   if (calls.size > NAMING_CALLS_KEPT) calls.delete(calls.keys().next().value);
+}
+
+// ── Approvals between a worker, this broker and the browser ──
+// A worker asks through us. Its own client id goes on the frame, so one session
+// can neither ask nor withdraw in another's name.
+function _handleInternalApproval(socket, message) {
+  const clientId = proxyPeers.get(socket)?.clientId;
+  const f = message.frame;
+  if (!clientId || !f || !Number.isSafeInteger(f.confirmId)) return;
+  if (f.type === "APPROVAL_DONE") {
+    _deliverApproval(clientId, { type: f.type, confirmId: f.confirmId });
+    return;
+  }
+  if (f.type !== "APPROVAL_REQUEST") return;
+  const text = (v, max) => (typeof v === "string" ? v.slice(0, max) : null);
+  const shown = _deliverApproval(clientId, {
+    type: f.type,
+    confirmId: f.confirmId,
+    tool: text(f.tool, 100),
+    via: text(f.via, 100),
+    tier: text(f.tier, 20),
+    domain: text(f.domain, 300),
+    reason: text(f.reason, 2000),
+    client: text(f.client, 100),
+    params: text(f.params, APPROVAL_PARAMS_MAX + 100),
+    expiresAt: Number(f.expiresAt) || Date.now(),
+  });
+  socket.send(JSON.stringify({ type: "APPROVAL_SHOWN", confirmId: f.confirmId, ...shown }));
+}
+
+// The user answered in the side panel. Only a linked browser may say so.
+function _handleApprovalDecision(socket, message) {
+  if (!isExtensionSocket(socket) || !Number.isSafeInteger(message.confirmId)) return;
+  const approved = message.approved === true;
+  if (message.clientId === MY_CLIENT_ID) {
+    approvals.decide(message.confirmId, approved);
+    return;
+  }
+  for (const [peer, info] of proxyPeers) {
+    if (info.clientId !== message.clientId || peer.readyState !== 1) continue;
+    peer.send(JSON.stringify({ type: "APPROVAL_DECISION", confirmId: message.confirmId, approved }));
+  }
 }
 
 // ── INTERNAL_PROXY_CANCEL ────────────────────────────────────
@@ -4689,6 +4611,10 @@ function _handleBrowserUse(socket) {
 function _handleKeepaliveOrPong(socket, message) {
   // Reset inactivity timer on keepalive — the extension is still alive
   touchActivity();
+  // What this extension can do; older ones send nothing.
+  if (message.type === "KEEPALIVE") {
+    socket._autodomFeatures = Array.isArray(message.features) ? message.features.filter((f) => typeof f === "string").slice(0, 20) : [];
+  }
   // Only identify as a browser (extension) on its first KEEPALIVE. Several
   // browsers may link at once; the registry decides which one is active.
   // A socket registered as a worker (PROXY_HELLO) never links as a browser.
@@ -4725,7 +4651,7 @@ function _handleGetToolLogs(socket) {
 
 function _handleClearToolLogs(socket) {
   _toolErrorBuf.length = 0;
-  fs.writeFile(TOOL_ERROR_LOG_PATH, "").catch(() => {});
+  _clearToolErrorLog().catch(() => {});
   try {
     socket.send(
       JSON.stringify({
@@ -4740,7 +4666,7 @@ function _handleClearToolLogs(socket) {
 // Backs the popup's Storage & cache section. Only fixed, known locations
 // are touched — nothing here takes a path from the message:
 //   ~/.autodom/{workflows,exports,audit}   (AUTODOM_HOME)
-//   /tmp/autodom-tool-errors.log, TMPDIR autodom-bridge-<port>.json locks
+//   ~/.autodom/logs/tool-errors.log, TMPDIR autodom-bridge-<port>.json locks
 //   and autodom-bridge-only-<port>.log daemon logs.
 // Flush never deletes saved workflow mirrors, never kills a process (pid
 // liveness is checked with signal 0) and never drops an in-flight chat
@@ -4826,7 +4752,7 @@ async function _collectServerUsage() {
     _dirSize(join(home, "workflows")),
     _dirSize(join(home, "exports")),
     _dirSize(join(home, "audit")),
-    _fileSize(TOOL_ERROR_LOG_PATH),
+    Promise.all([...toolErrorLogFiles(), LEGACY_TOOL_ERROR_LOG].filter(Boolean).map(_fileSize)).then((n) => n.reduce((a, b) => a + b, 0)),
     _tmpBridgeFiles(),
   ]);
   let tmpLogs = 0;
@@ -4896,9 +4822,8 @@ async function _flushServerStorage(scopes, { now = Date.now() } = {}) {
   });
 
   await run("logs", async () => {
-    const size = await _fileSize(TOOL_ERROR_LOG_PATH);
-    if (size > 0) await fs.writeFile(TOOL_ERROR_LOG_PATH, "");
-    return { freedBytes: size, files: size > 0 ? 1 : 0 };
+    const freed = await _clearToolErrorLog();
+    return { freedBytes: freed, files: freed > 0 ? 1 : 0 };
   });
 
   await run("exports", async () => {
@@ -5450,6 +5375,36 @@ function _handleBridgeRetire(socket, message) {
   );
 }
 
+// ── BRIDGE_REVOKE ────────────────────────────────────────────
+// `autodom revoke`: a new token now, the old one dead at once, and every link closed. AutoDOM's
+// own parts read the new one and link again by themselves. Only a program that holds the
+// token may ask, not a browser.
+async function _handleBridgeRevoke(socket, message) {
+  const reply = (frame) => socket.send(JSON.stringify({ type: "BRIDGE_REVOKE_RESULT", id: message.id, ...frame }), () => {});
+  if (socket._authBy !== "token" || isExtensionSocket(socket)) {
+    return reply({ ok: false, error: "BRIDGE_REVOKE needs the lockfile token" });
+  }
+  if (!linkToken.rotate({ grace: false })) {
+    return reply({ ok: false, error: "its token is set with AUTODOM_TOKEN: change it there and restart the server" });
+  }
+  const counts = { browsers: extensionSockets.size, programs: proxyPeers.size };
+  await publishToken();
+  // Nobody is left to answer these.
+  for (const [id, pending] of [...pendingCalls]) {
+    clearTimeout(pending.timer);
+    pendingCalls.delete(id);
+    pending.resolve({ error: "The link was revoked (autodom revoke) while this call was running. Try again." });
+  }
+  for (const other of webSocketServer?.clients ?? []) {
+    if (other === socket) continue;
+    other._autodomCloseReason = "revoked";
+    other.close(1008, "revoked");
+    setTimeout(() => other.terminate(), 250).unref();
+  }
+  process.stderr.write(`[AutoDOM] Links revoked: ${counts.browsers} browser(s), ${counts.programs} program(s)\n`);
+  reply({ ok: true, ...counts });
+}
+
 // ── RESTART_STALE ────────────────────────────────────────────
 // The extension's "Fix" (and the post-update flow) asks the primary to move
 // every stale bridge onto the version on disk. Proxies are told over their
@@ -5534,6 +5489,7 @@ const _WS_MESSAGE_HANDLERS = Object.freeze({
   SESSION_RELEASED: _handleSessionReleased,
   BRIDGE_STATUS: _handleBridgeStatus,
   BRIDGE_RETIRE: _handleBridgeRetire,
+  BRIDGE_REVOKE: _handleBridgeRevoke,
   SELF_UPDATE: _handleSelfUpdate,
   AI_CHAT_ABORT: _handleAiChatAbort,
   CHECK_CLI_BINARY: _handleCheckCliBinary,
@@ -5547,6 +5503,8 @@ const _WS_MESSAGE_HANDLERS = Object.freeze({
     ),
   INTERNAL_PROXY_CALL: _handleInternalProxyCall,
   INTERNAL_PROXY_CANCEL: _handleInternalProxyCancel,
+  INTERNAL_APPROVAL: _handleInternalApproval,
+  APPROVAL_DECISION: _handleApprovalDecision,
   TOOL_RESULT: _handleToolResult,
   GET_UPLOAD_CONTENTS: _handleGetUploadContents,
   KEEPALIVE: _handleKeepaliveOrPong,
@@ -5618,21 +5576,57 @@ function _cancelledToolResult(tool) {
 
 // Hostname a tool explicitly targets (navigate / raw fetch URLs), or null.
 function _toolTargetDomain(tool, params) {
-  const url = params && typeof params.url === "string" ? params.url : "";
-  if (!url) return null;
+  const { kind, url } = limitTarget(tool, params);
+  if (kind !== "url") return null;
   try {
-    if (tool === "fetch_page_source" || tool === "browser_fetch_raw") {
-      const u = new URL(url);
-      return u.protocol === "http:" || u.protocol === "https:" ? u.hostname : null;
+    return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `https://${url}`).hostname || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+// Uploads name files on this machine. Every path is checked (file-access.js) and
+// replaced by where it really leads, so what the user approves is what is sent.
+// The next calls wait behind that check, so an upload keeps its place among them. Not for ever:
+// a network folder may never answer.
+const UPLOAD_CHECK_MS = 5000;
+let _uploadCheck = null;
+function _callUpload(params, options) {
+  let checked;
+  const before = _uploadCheck;
+  const mine = Promise.race([new Promise((resolve) => (checked = resolve)), new Promise((resolve) => setTimeout(resolve, UPLOAD_CHECK_MS).unref())]);
+  _uploadCheck = mine;
+  void mine.then(() => {
+    if (_uploadCheck === mine) _uploadCheck = null;
+  });
+  return _checkAndUpload(params, options, before, checked).finally(checked);
+}
+
+async function _checkAndUpload(params, options, before, checked) {
+  const named = Array.isArray(params?.files) && params.files.length ? params.files : params?.filePath ? [params.filePath] : [];
+  const { filePath: _one, ...rest } = params || {};
+  const approved = options?.confirmed === true || confirmedToolContext.getStore()?.confirmed === true;
+  try {
+    const files = [];
+    for (const path of named) {
+      const real = await readableFile(path);
+      if (approved && real !== path) throw new Error(`${path} changed after it was approved.`);
+      files.push(real);
     }
-    if (tool === "navigate") {
-      return new URL(url.startsWith("http") ? url : "https://" + url).hostname;
-    }
-  } catch (_) {}
-  return null;
+    await before;
+    const sent = callExtensionTool("upload_file", { ...rest, files }, { ...options, filesChecked: true });
+    checked();
+    return await sent;
+  } catch (err) {
+    const result = { error: `Not uploaded: ${err.message}`, blocked: true };
+    _auditToolCall({ tool: "upload_file", params, tier: getToolTier("upload_file", params), result });
+    return result;
+  }
 }
 
 function callExtensionTool(tool, params, options = {}) {
+  if (tool === "upload_file" && !options.filesChecked) return _callUpload(params, options);
+  if (_uploadCheck && !options.filesChecked) return _uploadCheck.then(() => callExtensionTool(tool, params, options));
   // Read now, in the caller's async context: the reply is resolved from the
   // socket's message handler, where codeUndoContext.getStore() is empty.
   const undoStore = codeUndoContext.getStore() || null;
@@ -5690,6 +5684,7 @@ function callExtensionTool(tool, params, options = {}) {
           tier: result.tier || auditTier,
           rule: result.rule,
           reason: result.message,
+          hint: result.hint,
         });
       }
       _auditToolCall({ tool, params, tier: auditTier, result, confirmed: confirmedExecution });
@@ -5774,6 +5769,12 @@ function callExtensionTool(tool, params, options = {}) {
       // the approved call on marked `confirmed`. The primary refuses
       // unconfirmed destructive calls from secondaries in confirm mode.
       const proxyTier = getToolTier(tool, params);
+      const refused = _domainRefusal(DOMAIN_LIMITS, tool, params, proxyTier);
+      if (refused) {
+        diagLog(`toolCall BLOCKED (worker) tool=${tool} domain=${refused.domain} tier=${proxyTier}`);
+        wrappedResolve(refused);
+        return;
+      }
       if (CONFIRM_MODE && proxyTier === "destructive" && !confirmedExecution) {
         const held = _holdForConfirmation({
           mcpCall,
@@ -5873,6 +5874,7 @@ function callExtensionTool(tool, params, options = {}) {
               params,
               timeoutMs,
               ...(confirmedExecution ? { confirmed: true } : {}),
+              domains: DOMAIN_LIMITS,
               ...isolationFrameFields(),
               ...codeUndoFrameFields(undoStore),
             }),
@@ -5944,60 +5946,19 @@ function callExtensionTool(tool, params, options = {}) {
     }
 
     // ─── Domain Guardrails Check ─────────────────────────────
-    // For write/destructive tools, verify the current domain is allowed.
-    // We check against the last-known URL from the extension state.
     const tier = getToolTier(tool, params);
+    const refused = _domainRefusal(DOMAIN_LIMITS, tool, params, tier, instanceId);
+    if (refused) {
+      diagLog(`toolCall BLOCKED tool=${tool} domain=${refused.domain} tier=${tier}`);
+      wrappedResolve(refused);
+      return;
+    }
     if (tier !== "read") {
-      // Extract domain from params when the tool targets an explicit URL.
-      let checkDomain = null;
-      const isRawFetchTool = tool === "fetch_page_source" || tool === "browser_fetch_raw";
-      if (isRawFetchTool && params.url) {
-        try {
-          const targetUrl = new URL(params.url);
-          if (targetUrl.protocol === "http:" || targetUrl.protocol === "https:") {
-            checkDomain = targetUrl.hostname;
-          }
-        } catch {}
-      } else if (tool === "navigate" && params.url) {
-        try {
-          checkDomain = new URL(
-            params.url.startsWith("http")
-              ? params.url
-              : "https://" + params.url,
-          ).hostname;
-        } catch {}
-      }
-      if (isRawFetchTool && !checkDomain) {
-        wrappedResolve({
-          error: `${tool} requires a valid URL for ${tier} requests`,
-          blocked: true,
-          domain: null,
-          tier,
-        });
-        return;
-      }
-      // For other tools, we rely on the extension reporting the current tab URL
-      // which comes through in tool results. Domain check uses what we have.
-
-      const domainCheck = isDomainAllowed(checkDomain, tier);
-      if (!domainCheck.allowed) {
-        diagLog(
-          `toolCall BLOCKED tool=${tool} domain=${checkDomain} tier=${tier}`,
-        );
-        wrappedResolve({
-          error: domainCheck.error,
-          blocked: true,
-          domain: checkDomain,
-          tier,
-        });
-        return;
-      }
-
       // ─── Confirm Mode ───────────────────────────────────────
       // For destructive tools in confirm mode, return a confirmation request
       if (CONFIRM_MODE && tier === "destructive" && !confirmedExecution) {
         // Auto-expires after 5 minutes.
-        const held = _holdForConfirmation({ mcpCall, tool, params, domain: checkDomain, tier });
+        const held = _holdForConfirmation({ mcpCall, tool, params, domain: _toolTargetDomain(tool, params), tier });
         diagLog(
           `toolCall CONFIRM_REQUIRED tool=${tool} confirmId=${held.confirmId}`,
         );
@@ -6050,6 +6011,7 @@ function callExtensionTool(tool, params, options = {}) {
         params,
         timeoutMs,
         ...(confirmedExecution ? { confirmed: true } : {}),
+        ..._domainFrameFields(DOMAIN_LIMITS, tier),
         ...isolationFrameFields(),
         ...codeUndoFrameFields(undoStore),
       });
@@ -9362,7 +9324,8 @@ function createAutoDomMcpServer() {
         // client cannot change what this one reports.
         const clientInfo = _requestClientInfo(mcpServer, context);
         const signal = context?.mcpReq?.signal || null;
-        return _namingDialogs(signal, () => mcpRequestContext.run({ signal, tool: name, params, execute, clientInfo }, async () => {
+        const mcpCall = { signal, tool: name, params, execute, clientInfo, asksInline: _clientSupportsInlineApproval(context) };
+        return _namingDialogs(signal, () => mcpRequestContext.run(mcpCall, async () => {
           const resumed = await _resumeApprovedTool(name, params, context, execute);
           // A resumed run_code script can pause at its next held call.
           if (resumed !== undefined) {
@@ -9427,10 +9390,10 @@ function createAutoDomMcpServer() {
 }
 
 // ─── Approvals over MCP (protocol 2026-07-28 multi-round-trip) ──
-// A held destructive call is normally approved with confirm_action. Clients
-// on the 2026-07-28 revision that support elicitation get the question
-// inline instead: the tool returns inputRequired, the host asks the user,
-// and the retried call carries the answer plus our signed requestState.
+// Clients on the 2026-07-28 revision that support elicitation get the question
+// about a held call inline: the tool returns inputRequired, the host asks the
+// user, and the retried call carries the answer plus our signed requestState.
+// For other clients the browser's side panel asks (_showApproval).
 const APPROVAL_STATE_KEY = randomBytes(32);
 
 function _signApprovalState(confirmId, tool) {
@@ -9477,6 +9440,7 @@ function _askForApproval(tool, value, context) {
       approve: inputRequired.elicit({
         message:
           `AutoDOM wants to run ${held.tool} (${held.tier})${where}.` +
+          (approvals.get(held.confirmId)?.reason ? ` ${approvals.get(held.confirmId).reason}` : "") +
           (held.rule ? ` Your approval rule "${held.rule.match}" asks first.` : "") +
           " Allow it? Steps that run cannot be undone by cancelling later.",
         requestedSchema: {
@@ -9501,8 +9465,8 @@ async function _resumeApprovedTool(tool, params, context, execute) {
   }
   const confirmId = _verifyApprovalState(state, tool);
   if (confirmId == null) return undefined;
-  const pending = pendingConfirmations.get(confirmId);
-  pendingConfirmations.delete(confirmId);
+  // The client's prompt answered: that is the user's word.
+  const pending = approvals.drop(confirmId);
   if (!pending) {
     return { error: "This approval expired (5 min) or was already used. Call the tool again." };
   }
@@ -9697,7 +9661,7 @@ const PLAYWRIGHT_COMPAT_TOOLS = [
       credentials: z
         .enum(["include", "omit", "same-origin"])
         .optional()
-        .describe("Fetch credentials mode, default include"),
+        .describe("include (default) sends the user's login and asks them first when the URL is on another site than the current tab; omit never asks"),
       responseType: z
         .enum(["auto", "text", "json", "base64"])
         .optional()
@@ -9739,7 +9703,7 @@ const PLAYWRIGHT_COMPAT_TOOLS = [
       credentials: z
         .enum(["include", "omit", "same-origin"])
         .optional()
-        .describe("Fetch credentials mode, default include"),
+        .describe("include (default) sends the user's login and asks them first when the URL is on another site than the current tab; omit never asks"),
       responseType: z
         .enum(["auto", "text", "json", "base64"])
         .optional()
@@ -9779,7 +9743,7 @@ const PLAYWRIGHT_COMPAT_TOOLS = [
       credentials: z
         .enum(["include", "omit", "same-origin"])
         .optional()
-        .describe("Fetch credentials mode, default include"),
+        .describe("include (default) sends the user's login and asks them first when the URL is on another site than the current tab; omit never asks"),
       countMode: z
         .enum(["generic", "sync_history", "both"])
         .optional()
@@ -10327,10 +10291,8 @@ server.addTool({
   parameters: z.object({}),
   execute: async () => {
     const tiers = {};
-    for (const [tool, tier] of TOOL_TIERS) {
-      tiers[tool] = tier;
-    }
-    return JSON.stringify({ tiers, totalTools: TOOL_TIERS.size });
+    for (const { name } of toolDefinitions) tiers[name] = getToolTier(name);
+    return JSON.stringify({ tiers, totalTools: toolDefinitions.length });
   },
 });
 
@@ -10361,9 +10323,15 @@ const _pageEvalPolicy = () => _envPolicy("AUTODOM_CODE_PAGE_EVAL");
 // to review what a model persists. Scripts already on disk still run.
 const _scriptSavePolicy = () => _envPolicy("AUTODOM_SCRIPT_SAVE");
 
+// Who asked for a script, for the holds its calls make.
+const _callerOf = (context) => ({
+  clientInfo: mcpRequestContext.getStore()?.clientInfo,
+  asksInline: _clientSupportsInlineApproval(context),
+});
+
 const codeMode = createCodeMode({
   pageEvalPolicy: _pageEvalPolicy,
-  holdPageEval: (def, params) =>
+  holdPageEval: (def, params, context) =>
     _holdForConfirmation({
       tool: def.name,
       params,
@@ -10372,7 +10340,7 @@ const codeMode = createCodeMode({
       rule: null,
       reason:
         "A run_code script wants to run JavaScript in the page (page.eval). That code gets the page's full network and cookie access, which the script sandbox itself does not have.",
-      mcpCall: { tool: def.name, params, execute: def.execute },
+      mcpCall: { ..._callerOf(context), tool: def.name, params, execute: def.execute },
     }),
   onPageEvalDenied: ({ tool, params, tier, why }) =>
     _auditToolCall({ tool, params, tier, result: { blocked: true, error: `page.eval refused by ${why}` } }),
@@ -10381,14 +10349,14 @@ const codeMode = createCodeMode({
   tierOf: getToolTier,
   parseHeld: _parseHeld,
   hidden: PLAYWRIGHT_COMPAT_NAMES,
-  onHoldDiscarded: (confirmId) => pendingConfirmations.delete(confirmId),
+  onHoldDiscarded: (confirmId) => approvals.drop(confirmId),
   onRunUpdate: (record, replay) => {
     if (!codeMode.isLive(record.runId)) dialogNotes.scriptEnded(record.runId);
     _persistCodeRun(record, replay);
   },
   invoke: (def, params, { signal, context, undo }) => {
     const call = () =>
-      mcpRequestContext.run({ signal: signal || null, tool: def.name, params, execute: def.execute }, () =>
+      mcpRequestContext.run({ ..._callerOf(context), signal: signal || null, tool: def.name, params, execute: def.execute }, () =>
         def.execute(params, context),
       );
     if (!undo?.runId) return call();
@@ -10562,7 +10530,7 @@ server.addTool({
         const live = await _readCodeRunNow(resume);
         return JSON.stringify({
           error: "That run is still paused in this bridge; answer its hold instead.",
-          ...(live?.pending?.confirmId ? { confirmId: live.pending.confirmId, hint: "confirm_action or cancel_action with this confirmId" } : {}),
+          ...(live?.pending?.confirmId ? { confirmId: live.pending.confirmId, hint: "confirm_action waits for the user's approval; cancel_action drops it" } : {}),
         });
       }
       await _codeRunWrites.get(resume);
@@ -10903,35 +10871,62 @@ server.addTool({
   },
 });
 
-// Confirm a destructive action that was held for confirmation
+// Wait for the user's answer to a held action and run it if they said yes.
 server.addTool({
   name: "confirm_action",
   description:
-    "Confirm and execute a destructive action that was held for confirmation. " +
-    "When confirm mode is enabled, destructive tools (navigate, fill_form) return a " +
-    "confirmId instead of executing. Call this with that confirmId to proceed.",
+    "Wait for the user's answer to an action that was held for approval, then run it if they approved. " +
+    "It cannot approve for them: they answer in AutoDOM's side panel in their browser. " +
+    "If they have not answered yet it says so; call it again to keep waiting.",
   parameters: z.object({
     confirmId: z
       .number()
-      .describe("The confirmId from the confirmation request"),
+      .describe("The confirmId from the held result"),
   }),
   execute: async ({ confirmId }, context) => {
-    const pending = pendingConfirmations.get(confirmId);
-    if (!pending) {
+    let hold = approvals.get(confirmId);
+    if (!hold) {
       return JSON.stringify({
         error: `No pending confirmation with id ${confirmId}. It may have expired (5 min timeout) or already been confirmed/cancelled.`,
         hint: "A run_code script paused at an approval can be resumed after that with run_code {resume: runId} (run_list kind:code lists resumable runs).",
       });
     }
-    pendingConfirmations.delete(confirmId);
-    if (codeMode.isSuspended(confirmId)) {
-      _auditToolCall({ tool: "confirm_action", params: { confirmId, tool: pending.tool }, tier: pending.tier, result: { confirmed: true } });
-      return _resumeCodeModeRun(confirmId, pending, context);
+    if (hold.state === "waiting") {
+      // This client can prompt: hand the hold back, and the wrapper asks inline.
+      if (_clientSupportsInlineApproval(context)) return JSON.stringify(_heldResult(confirmId));
+      const shown = await _showApproval(confirmId);
+      if (!shown.ok) return JSON.stringify({ error: `${hold.tool} was not approved and did not run. ${shown.why}`, confirmId, tier: hold.tier });
+      const state = await approvals.wait(confirmId, { ms: CONFIRM_WAIT_MS, signal: context?.mcpReq?.signal });
+      if (state === "waiting") {
+        return JSON.stringify({
+          waitingForUser: true,
+          confirmId,
+          tool: hold.tool,
+          message: `The user has not answered yet, so ${hold.tool} did not run. They approve or reject it in AutoDOM's side panel (its icon in the browser toolbar). Tell them, then call confirm_action again.`,
+        });
+      }
+      if (state === "gone") return JSON.stringify({ error: `The approval of ${hold.tool} expired or was cancelled; it did not run.`, confirmId });
+      hold = approvals.get(confirmId);
     }
 
+    const audit = (result) =>
+      _auditToolCall({ tool: "confirm_action", params: { confirmId, tool: hold.tool }, tier: hold.tier, result });
+    const paused = codeMode.isSuspended(confirmId);
+    if (hold.state === "rejected") {
+      approvals.drop(confirmId);
+      audit({ blocked: true, domain: hold.domain });
+      const message = `The user rejected ${hold.tool}; it did not run.`;
+      return paused
+        ? _codeModeOutput(await codeMode.deny(confirmId, { signal: context?.mcpReq?.signal, reason: message }))
+        : JSON.stringify({ cancelled: true, tool: hold.tool, message });
+    }
+
+    const pending = approvals.take(confirmId);
+    if (!pending) return JSON.stringify({ error: `${hold.tool} was already run or cancelled.`, confirmId });
+    audit({ confirmed: true });
+    if (paused) return _resumeCodeModeRun(confirmId, pending, context);
     try {
       const result = _parseToolValue(await _runApprovedCall(pending, context, null));
-      _auditToolCall({ tool: "confirm_action", params: { confirmId, tool: pending.tool }, tier: pending.tier, result: { confirmed: true } });
       return JSON.stringify(
         {
           confirmed: true,
@@ -10957,22 +10952,22 @@ server.addTool({
 server.addTool({
   name: "cancel_action",
   description:
-    "Cancel a destructive action that was held for confirmation. " +
-    "This discards the pending action without executing it.",
+    "Cancel an action that is held for the user's approval. " +
+    "This discards it without executing it.",
   parameters: z.object({
     confirmId: z.number().describe("The confirmId to cancel"),
   }),
   execute: async ({ confirmId }, context) => {
-    const pending = pendingConfirmations.get(confirmId);
+    const paused = codeMode.isSuspended(confirmId);
+    const pending = approvals.drop(confirmId);
     if (!pending) {
       return JSON.stringify({
         error: `No pending confirmation with id ${confirmId}.`,
       });
     }
-    pendingConfirmations.delete(confirmId);
     // A paused run_code script: the call throws ApprovalDenied inside it and
     // the script carries on; return what it does next.
-    if (codeMode.isSuspended(confirmId)) {
+    if (paused) {
       return _codeModeOutput(await codeMode.deny(confirmId, { signal: context?.mcpReq?.signal }));
     }
     return JSON.stringify({
@@ -11537,7 +11532,7 @@ const HAR_TAB_PARAM = z.number().optional().describe("Tab of the recording (defa
 server.addTool({
   name: "har_start",
   description:
-    "Record a HAR of the active tab over CDP, for API testing or a flow the user performs by hand. Each entry says which AutoDOM tool call (or user action) triggered it. Call again with a new label to start the next test case in the same recording. Credentials, cookies and sensitive body keys are redacted unless includeSensitive. Asks the user once per site.",
+    "Record a HAR of the active tab over CDP, for API testing or a flow the user performs by hand. Each entry says which AutoDOM tool call (or user action) triggered it. Call again with a new label to start the next test case in the same recording. Credentials, cookies and sensitive body keys are redacted; includeSensitive keeps them and asks the user first.",
   parameters: z.object({
     url: z.string().optional().describe("Open this URL first (its load is recorded)"),
     label: z.string().optional().describe("Test-case name; while recording, starts the next segment"),
@@ -11552,7 +11547,7 @@ server.addTool({
       .optional(),
     includeBodies: z.boolean().optional().describe("Save text response bodies (default true)"),
     maxBodyBytes: z.number().optional().describe("Stored response body byte limit (default 262144, capped at 1048576); longer bodies are truncated"),
-    includeSensitive: z.boolean().optional().describe("Keep Authorization/Cookie headers, tokens and password fields unredacted (default false)"),
+    includeSensitive: z.boolean().optional().describe("Keep Authorization/Cookie headers, tokens and password fields unredacted (default false). Needs the user's approval"),
     redact: z
       .object({
         headers: z.array(z.string()).optional().describe("More header names to redact"),
@@ -12024,12 +12019,14 @@ server.addTool({
 // 25. Get cookies
 server.addTool({
   name: "get_cookies",
-  description: "Get all cookies for the current page URL or a specific URL.",
+  description:
+    "List the cookies of the current page or a URL: names, flags and expiry. Values are hidden; values:true asks the user to show them. Another site than the current one also asks.",
   parameters: z.object({
     url: z
       .string()
       .optional()
       .describe("URL to get cookies for (uses current page if omitted)"),
+    values: z.boolean().optional().describe("Include the values. Needs the user's approval"),
   }),
   execute: async (params) => {
     const result = await callExtensionTool("get_cookies", params);
@@ -12254,7 +12251,7 @@ server.addTool({
 server.addTool({
   name: "set_viewport",
   description:
-    "Resize the browser viewport to specific dimensions. Useful for responsive testing.",
+    "Give the page in AutoDOM's tab a fixed size, for responsive testing. The browser window is not resized. The real size returns with emulate {reset:true} or finish_session.",
   parameters: z.object({
     width: z.number().describe("Viewport width in pixels"),
     height: z.number().describe("Viewport height in pixels"),
@@ -12570,13 +12567,14 @@ server.addTool({
     id: z.string().describe("Workflow id or exact name"),
     format: z.enum(["playwright", "markdown", "json"]).optional().default("markdown"),
     save: z.boolean().optional().default(false),
-    path: z.string().optional().describe("Write to this file (.ts, .js, .md or .json; parent folder must exist)"),
+    path: z.string().optional().describe("Write to this file (.ts, .js, .md or .json; in the user's own folders, the project or AUTODOM_FILE_DIRS; the folder must exist)"),
+    overwrite: z.boolean().optional().describe("Replace an existing file at path"),
   }),
   execute: async (params) => {
     const result = await callExtensionTool("workflow_export", { id: params.id, format: params.format });
     if (result?.ok && (params.save || params.path)) {
       try {
-        result.file = await writeExport({ filename: result.filename, content: result.content, path: params.path });
+        result.file = await writeExport({ filename: result.filename, content: result.content, path: params.path, overwrite: params.overwrite === true });
       } catch (err) {
         result.fileError = err.message;
       }
@@ -12958,7 +12956,7 @@ async function _scheduleRunNow(id) {
     return {
       started: false,
       runNow: { held: true, confirmId: settled.confirmId, tier: settled.tier, message: settled.message },
-      hint: `The run is held for confirmation. Call confirm_action { confirmId: ${settled.confirmId} } to start it.`,
+      hint: `The run is held for confirmation. The user approves it in AutoDOM's side panel; confirm_action { confirmId: ${settled.confirmId} } waits for that and starts it.`,
     };
   }
   if (settled.skipped) {
@@ -13011,7 +13009,7 @@ server.addTool({
 server.addTool({
   name: "emulate",
   description:
-    "Emulate a device and conditions on the tab: viewport, user agent, color scheme, locale, time zone, touch screen, network throttling (offline, 3G/4G presets or custom), CPU slowdown. Settings stay until emulate {reset:true}.",
+    "Emulate a device and conditions on the tab: viewport, user agent, color scheme, locale, time zone, touch screen, network throttling (offline, 3G/4G presets or custom), CPU slowdown. Settings stay until emulate {reset:true}; the viewport also ends with finish_session.",
   parameters: z.object({
     userAgent: z.string().optional().describe("User agent string to emulate"),
     viewport: z
@@ -13087,7 +13085,7 @@ server.addTool({
 // 43. Upload File
 server.addTool({
   name: "upload_file",
-  description: 'Set the files of an input[type="file"], chosen by @eN ref or CSS selector. Paths are absolute paths on the machine running the browser.',
+  description: 'Set the files of an input[type="file"], chosen by @eN ref or CSS selector. Paths are absolute, on the machine running the browser, in the user\'s own folders, the project or AUTODOM_FILE_DIRS; no hidden or key files. Each upload asks the user first.',
   parameters: z.object({
     ref: z.string().optional().describe('Snapshot ref, e.g. "@e12"'),
     selector: z.string().optional().describe("CSS selector of the file input"),
@@ -13820,33 +13818,15 @@ server.addTool({
 //   GET  /tools/<name>       — describe one tool
 //   POST /tools/<name>       — call a tool; body = JSON params object
 //
-// Optional auth: set AUTODOM_HTTP_TOKEN to a secret string and pass it
-// as  Authorization: Bearer <token>  on every non-health request.
+// Every request but /health needs  Authorization: Bearer <AUTODOM_HTTP_TOKEN>;
+// the port refuses all calls until that variable is set. See http-guard.js.
 async function startHttpApiServer(port) {
   const { createServer } = await import("http");
+  const guard = newHttpGuard();
 
-  const httpServer = createServer((req, res) => {
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-    res.setHeader(
-      "Access-Control-Allow-Headers",
-      "Content-Type, Authorization",
-    );
-
-    if (req.method === "OPTIONS") {
-      res.writeHead(204);
-      res.end();
-      return;
-    }
-
-    function sendJson(status, body) {
-      const text = JSON.stringify(body, null, 2);
-      res.writeHead(status, {
-        "Content-Type": "application/json",
-        "Content-Length": Buffer.byteLength(text),
-      });
-      res.end(text);
-    }
+  const httpServer = createServer(async (req, res) => {
+    if (!guard.admit(req, res)) return;
+    const reply = (status, body) => sendJson(res, status, body);
 
     let pathname;
     try {
@@ -13856,25 +13836,15 @@ async function startHttpApiServer(port) {
           "",
         ) || "/";
     } catch {
-      pathname = (req.url || "").split("?")[0].replace(/\/+$/, "") || "/";
+      return reply(400, { error: "Bad request path" });
     }
 
-    // Health endpoint is always public (used by monitoring probes).
-    // Every other endpoint honours AUTODOM_HTTP_TOKEN when it is set.
-    const httpToken = process.env.AUTODOM_HTTP_TOKEN;
-    if (httpToken && pathname !== "/health") {
-      const reqToken = tokenFromRequest(req);
-      if (!reqToken || !safeTokenEqual(reqToken, httpToken)) {
-        return sendJson(401, {
-          error:
-            "Unauthorized — provide: Authorization: Bearer <AUTODOM_HTTP_TOKEN>",
-        });
-      }
-    }
+    // Health is open to monitoring probes; everything else needs the token.
+    if (pathname !== "/health" && !guard.authorize(req, res)) return;
 
     // GET /health
     if (req.method === "GET" && pathname === "/health") {
-      return sendJson(200, {
+      return reply(200, {
         status: "ok",
         role: bridgeRole,
         pid: process.pid,
@@ -13895,7 +13865,7 @@ async function startHttpApiServer(port) {
         name: t.name,
         description: t.description,
       }));
-      return sendJson(200, { tools });
+      return reply(200, { tools });
     }
 
     // GET /tools/:name — describe one tool
@@ -13903,42 +13873,40 @@ async function startHttpApiServer(port) {
       const toolName = pathname.slice("/tools/".length);
       const tool = (server.tools || []).find((t) => t.name === toolName);
       if (!tool)
-        return sendJson(404, { error: `Tool "${toolName}" not found` });
-      return sendJson(200, { name: tool.name, description: tool.description });
+        return reply(404, { error: `Tool "${toolName}" not found` });
+      return reply(200, { name: tool.name, description: tool.description });
     }
 
     // POST /tools/:name — invoke a tool
     if (req.method === "POST" && pathname.startsWith("/tools/")) {
       const toolName = pathname.slice("/tools/".length);
-      if (!toolName) {
-        return sendJson(400, {
-          error: "Tool name required in path: POST /tools/<name>",
-        });
-      }
-
-      let body = "";
-      req.on("data", (chunk) => (body += chunk));
-      req.on("end", async () => {
-        let params = {};
-        try {
-          if (body.trim()) params = JSON.parse(body);
-        } catch {
-          return sendJson(400, { error: "Invalid JSON body" });
-        }
-        try {
-          const raw = await callExtensionTool(toolName, params);
-          if (raw && typeof raw === "object" && "error" in raw) {
-            return sendJson(502, { error: raw.error });
+      const def = toolDefinitions.find((t) => t.name === toolName);
+      if (!def) return reply(404, { error: `Tool "${toolName}" not found` });
+      try {
+        // The same argument rules as use_tool: common variations are accepted,
+        // anything else is refused here instead of reaching the browser.
+        let params = await readJsonBody(req);
+        const schema = _useToolSchema(def);
+        if (schema && typeof schema.safeParseAsync === "function") {
+          const parsed = await schema.safeParseAsync(params);
+          if (!parsed.success) {
+            const issues = parsed.error.issues.slice(0, 6).map((i) => `${i.path.join(".") || "(args)"}: ${i.message}`);
+            return reply(400, { error: `Invalid arguments for ${toolName}: ${issues.join("; ")}` });
           }
-          return sendJson(200, { result: raw });
-        } catch (err) {
-          return sendJson(500, { error: err?.message || String(err) });
+          const { _argNotes, ...rest } = parsed.data || {};
+          params = rest;
         }
-      });
-      return;
+        const raw = await callExtensionTool(toolName, params);
+        if (raw && typeof raw === "object" && "error" in raw) return reply(502, { error: raw.error });
+        return reply(200, { result: raw });
+      } catch (err) {
+        // After a refused upload the rest of the body is not read.
+        if (err?.status === 413) res.setHeader("Connection", "close");
+        return reply(err?.status || 500, { error: err?.message || String(err) });
+      }
     }
 
-    sendJson(404, {
+    reply(404, {
       error: `${req.method} ${pathname} — endpoint not found`,
     });
   });
@@ -13947,7 +13915,7 @@ async function startHttpApiServer(port) {
     httpServer.on("error", reject);
     httpServer.listen(port, "127.0.0.1", () => {
       process.stderr.write(
-        `[AutoDOM] HTTP REST API on http://127.0.0.1:${port}\n`,
+        `[AutoDOM] HTTP REST API on http://127.0.0.1:${port}\n` + noHttpTokenNote("--http-port"),
       );
       process.stderr.write(`[AutoDOM]   GET  /health\n`);
       process.stderr.write(`[AutoDOM]   GET  /tools\n`);
@@ -14037,7 +14005,7 @@ if (STOP_ONLY) {
     if (MCP_HTTP_PORT > 0) {
       try {
         const { createServer } = await import("http");
-        const validateHost = localhostHostValidation();
+        const guard = newHttpGuard();
         mcpHttpHandler = createMcpHandler(createAutoDomMcpServer, {
           onerror: (err) =>
             process.stderr.write(`[AutoDOM] MCP HTTP error: ${err.message}\n`),
@@ -14048,36 +14016,7 @@ if (STOP_ONLY) {
         });
 
         mcpHttpServer = createServer(async (req, res) => {
-          if (!validateHost(req, res)) return;
-
-          const origin = req.headers.origin;
-          if (origin) {
-            let originAllowed = isAllowedOrigin(origin);
-            try {
-              const hostname = new URL(origin).hostname;
-              originAllowed ||= ["localhost", "127.0.0.1", "[::1]", "::1"].includes(
-                hostname,
-              );
-            } catch (_) {}
-            if (!originAllowed) {
-              res.writeHead(403, { "Content-Type": "application/json" });
-              res.end(JSON.stringify({ error: "Origin is not allowed" }));
-              return;
-            }
-            res.setHeader("Access-Control-Allow-Origin", origin);
-            res.setHeader("Vary", "Origin");
-          }
-          res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-          res.setHeader(
-            "Access-Control-Allow-Headers",
-            "Content-Type, Accept, Authorization, MCP-Protocol-Version, Mcp-Method, Mcp-Name, traceparent, tracestate, baggage",
-          );
-
-          if (req.method === "OPTIONS") {
-            res.writeHead(204);
-            res.end();
-            return;
-          }
+          if (!guard.admit(req, res)) return;
 
           const pathname = (req.url || "").split("?")[0].replace(/\/+$/, "") || "/";
           if (req.method === "GET" && pathname === "/health") {
@@ -14095,6 +14034,7 @@ if (STOP_ONLY) {
             );
             return;
           }
+          if (!guard.authorize(req, res)) return;
           if (pathname === "/mcp") {
             await handleMcpRequest(req, res);
             return;
@@ -14114,7 +14054,7 @@ if (STOP_ONLY) {
 
         mcpHttpServer.listen(MCP_HTTP_PORT, "127.0.0.1", () => {
           process.stderr.write(
-            `[AutoDOM] Stateless MCP 2026-07-28 on http://127.0.0.1:${MCP_HTTP_PORT}/mcp\n`,
+            `[AutoDOM] Stateless MCP 2026-07-28 on http://127.0.0.1:${MCP_HTTP_PORT}/mcp\n` + noHttpTokenNote("--mcp-http-port"),
           );
         });
       } catch (mcpHttpErr) {

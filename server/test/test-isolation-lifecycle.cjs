@@ -49,7 +49,7 @@ setTimeout(() => {
   const lock = readLock(LOCK);
   setTimeout(finish, 4500); // counts from here: the start takes longer on a busy machine
   const extension = new ws(
-    `ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(lock.token)}`,
+    `ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${lock.token}` } },
   );
   extension.on('open', () => extension.send(JSON.stringify({ type: 'KEEPALIVE' })));
   extension.on('message', (m) => {
@@ -74,7 +74,7 @@ setTimeout(() => {
 
   // IDE disconnects.
   setTimeout(() => p.stdin.end(), 2500);
-}, 1000);
+}, 100);
 
 function finish() {
   if (!toolCall) return fail('extension never received a TOOL_CALL');

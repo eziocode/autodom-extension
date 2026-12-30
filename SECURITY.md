@@ -3,41 +3,201 @@
 This document describes how AutoDOM protects the local WebSocket bridge,
 where API keys live, and which extension permissions are granted and why.
 
-## WebSocket bridge authentication
+## Who may link to the server
 
-The bridge process (`server/index.js`) listens on `ws://127.0.0.1:<port>`
-(default `9876`). Two layers of authentication are enforced for every
-incoming connection:
+The server (`server/index.js`) listens on `ws://127.0.0.1:<port>` (default `9876`), for
+this machine only. Its secret is a random 256-bit token. Two files hold it, both readable
+only by you: `~/.autodom/run/bridge-<port>.json` and the lock file in the temporary
+folder. Files that are links, belong to someone else or can be written by others are
+not used.
 
-1. **Origin allowlist.** Browser-attached clients always include an
-   `Origin` header. The packaged AutoDOM extension sends the canonical
-   origin `chrome-extension://kpjdffgogiajnkajnjneiboaincnaokf` and is
-   accepted. Other `chrome-extension://` or `moz-extension://` origins are
-   rejected unless explicitly configured, so another installed extension
-   cannot borrow AutoDOM's browser permissions through the local bridge.
+**A browser and the server prove themselves to each other** before anything else passes
+between them:
 
-2. **Bearer token.** Non-browser local clients (the proxy-client mode,
-   server regression tests, and any future CLI) must
-   present a token. The token is generated at server startup with
-   `crypto.randomBytes(32)` (256 bits) and written to a lockfile in the
-   OS temp directory with mode `0600` (owner read/write only). Clients
-   pass the token via either `?token=<hex>` query string or
-   `Authorization: Bearer <hex>` header. Comparison is constant-time
-   (`crypto.timingSafeEqual`).
+1. The browser connects with the extension's Origin. That alone counts for nothing, since
+   any program can send it. Another extension or a web page gets HTTP 401.
+2. The server sends a one-time challenge. The extension passes it to its native helper,
+   which the browser starts for AutoDOM's extension only. The helper reads the token and
+   makes the answer.
+3. The server checks the answer, then answers a challenge from the extension in the same
+   way. The extension sends no prompt, runs no tool and shows no approval before that.
 
-You can override the auto-generated token with the `AUTODOM_TOKEN`
-environment variable if you need a deterministic value (CI, integration
-tests). For local forks or development builds with a different extension
-ID, add exact IDs/origins with `AUTODOM_ALLOWED_EXTENSION_IDS` or
-`AUTODOM_ALLOWED_EXTENSION_ORIGINS`.
+The answers are HMACs over the role, the port, the origin and the challenge, so none of
+them can be used twice or elsewhere. The token itself is not sent, and the extension never
+sees it. This keeps two people who use AutoDOM on one machine apart, and a program that
+only sits on the port gets nothing.
 
-Connections that satisfy neither layer receive **HTTP 401 Unauthorized**
-and the rejection is logged to stderr.
+**Programs** (AutoDOM's own processes, the helper, `autodom setup`) send the token in the
+`Authorization` header, compared in constant time. A token in the URL is refused, and so
+is a `Host` that is not a loopback name.
+
+**When there is no proof, there is no link:**
+
+- *The helper is missing:* the side panel says "Set up AutoDOM" and shows the command.
+- *The server is older:* it may only be asked for its version and told to update.
+- *The extension is older:* it is told once to reload, which loads new files if they are there.
+- *The browser and the server run on different systems,* such as a server in WSL or a container and a
+  browser on Windows: the helper cannot read the token there, so they do not link. Run both on
+  the same system.
+
+**The token ends.** It changes every 12 hours; open links stay. `autodom revoke` (or
+`autodom setup --revoke`) changes it at once for every running server and closes all links.
+Your browsers and AI tools link again by themselves. A token you set with `AUTODOM_TOKEN`
+does not change until you change it.
+
+**What this cannot stop:** a program that already runs as you. It can read what
+AutoDOM can read, so it can also link, as a program or as a browser.
+
+For a build with another extension ID, add the ID with `AUTODOM_ALLOWED_EXTENSION_IDS` or
+`AUTODOM_ALLOWED_EXTENSION_ORIGINS`, and register the helper for it
+(`node scripts/native-host-install.mjs --extension-id <id>`).
 
 WebSocket messages are capped at 32 MiB by the transport on primary and
 proxy connections, before the complete payload is buffered or parsed.
 Messages are also minimally schema-checked before dispatch. Unknown message types, malformed IDs, and oversized payloads are
 ignored or rejected before they reach tool routing.
+
+## Optional HTTP ports
+
+`--http-port` (REST) and `--mcp-http-port` (MCP over HTTP) are off by default
+and listen on `127.0.0.1`. When one is on, every request passes three checks,
+in this order:
+
+1. **Host** must be a loopback name, so a domain name pointed at this machine
+   gets nothing.
+2. **Origin** must be absent (a script, an SDK), AutoDOM's extension, or a page
+   served from this machine. Any other page gets 403 and no CORS header.
+3. **Token.** `Authorization: Bearer <AUTODOM_HTTP_TOKEN>`, compared in
+   constant time. A port started without that variable answers 401 to every
+   call. A token in the URL is not accepted.
+
+Only `/health` works without the token. The REST API runs only listed tools,
+checks their arguments, and refuses bodies over 4 MiB.
+
+## Approvals
+
+Some calls run only after you approve them:
+
+| Call | When |
+|---|---|
+| Every destructive tool | with `AUTODOM_CONFIRM_MODE=true` |
+| What one of your approval rules answers with "ask" | always |
+| `upload_file` | always, each time |
+| `get_cookies {values:true}`, `har_start {includeSensitive:true}` | once per site and session |
+| Cookies, or a raw fetch with your login, of another site than the current page's | once per site and session |
+| `page.eval` in scripts, `script_save` | with `AUTODOM_CODE_PAGE_EVAL=ask`, `AUTODOM_SCRIPT_SAVE=ask` |
+
+- **You answer, not the agent.** An MCP client that supports elicitation asks you
+  inline. For the others the number on AutoDOM's toolbar icon says how many calls
+  wait: click it and answer in the side panel. `confirm_action` waits for that
+  answer; it cannot give it.
+- **Only the side panel counts.** An answer from a web page, a content script, or
+  AutoDOM's own page opened in a tab is refused, since an agent can click there. No tool may open or act on AutoDOM's own pages.
+- **What runs is what you saw.** The held call runs once with the held parameters.
+  It expires after 5 minutes. No answer, no browser and a rejection all mean it
+  does not run.
+- **A standing yes.** An approval rule with `allow` that names the tool answers for
+  you on the sites it matches: `/rules add allow github.com any upload_file` in the
+  side panel's chat. A rule that names no tool does not.
+- A client that answers its own elicitation prompts approves in your place: that is
+  up to the client.
+
+The risk of each tool is one table, used by the server and the extension alike
+(`server/tool-tiers.js`).
+
+## What a website can reach
+
+- **The chat is not part of any page.** It runs in the browser's side panel, so a page
+  cannot read a conversation, type into it or press its buttons. While a chat run is
+  active, the page you look at shows an "Automation running" label with a Stop button, in
+  a closed shadow root. Stop answers only a real click and ends only that run.
+- **No website can open or frame AutoDOM's pages.** The extension offers web pages no
+  files (`web_accessible_resources` is empty), and its content security policy allows
+  only its own scripts and only its own pages as frames.
+- **Each message is accepted only from the part that needs it.** The side panel, and
+  the settings page inside it, may use the chat, the settings and the tools. A script in
+  a web page may take over its own tab, report steps while you record a workflow, and stop
+  the run its label shows. Everything else is refused, and so is a message type nobody
+  listed (`extension/background/senders.js`).
+
+## Password fields
+
+What a password field holds is replaced by `[hidden, N characters]` in every tool result,
+whichever tool read it, before the result reaches an AI model or an MCP client.
+
+- **Which fields:** type `password`; autocomplete `current-password`, `new-password`,
+  `one-time-code`, `cc-number` or `cc-csc`; and names such as `password`, `pin`, `otp`, `cvv`
+  or `card-number`. Frames and open shadow roots are included, and so is a field whose
+  password the site shows as plain text.
+- **What changes:** a value that is equal to what the field holds, and `value="..."` in
+  returned HTML and snapshots. The page's other text stays as it is, also when the
+  password is a common word.
+- **If the page does not answer within a second,** every field value in the result is hidden.
+- **Not covered:** a secret the page shows as ordinary text, a screenshot of one, and a
+  value that JavaScript an agent runs has changed before returning it.
+
+## Cookies and other sites
+
+`get_cookies` lists names, flags and expiry with the values hidden. Raw fetches
+(`fetch_page_source`, `browser_fetch_raw`, `verify_artifact_counts`) run freely on
+the current page's site and its subdomains, and on any site with
+`credentials: "omit"`, which sends no login. The administrator's blocklist, your
+approval rules and the domain limits judge the URL a call names. A fetch that is
+redirected to a blocked site returns nothing.
+
+JavaScript run in a page can still read what that page can: its storage, and
+cookies without the HttpOnly flag.
+
+## Files
+
+Uploads, workflow imports, and exports, HARs and traces with a path of their own use
+only these folders: Desktop, Documents, Downloads, Pictures, Movies, Music, the
+system's temporary folder, `~/.autodom/exports` and `~/.autodom/workflows`, the folder
+the MCP server was started in (the project, in an IDE; never your home folder or `/`),
+and those in `AUTODOM_FILE_DIRS`.
+
+- A path is judged by where it leads, with links resolved.
+- Hidden files and folders, keys, password stores and files named after credentials
+  are never used.
+- A written file is readable only by you, and an existing one is replaced only with
+  `overwrite: true`.
+
+## Domain limits
+
+`AUTODOM_ALLOWED_DOMAINS` and `AUTODOM_BLOCKED_DOMAINS` decide which sites an
+agent may change. The server refuses a call that names a blocked target. For
+everything else the extension checks the page the tab shows right before the
+call runs, batch and workflow steps included, because only the browser knows
+where a redirect or a click has led.
+
+- Read-only tools are not limited: the lists protect a site from being changed,
+  not from being read. The exceptions are cookies and raw fetches, which can reach a
+  site no tab shows.
+- Each client is held to the lists set for it, whichever AutoDOM process owns
+  the port. Approving a call does not lift them.
+- A browser whose extension is too old to check pages is refused, and an
+  allowlist in which no entry is a domain allows nothing.
+- Not covered: frames embedded in an allowed page, workflows the browser runs
+  on a schedule without a server, and requests sent by JavaScript an agent runs
+  in an allowed page.
+
+## What the logs hold
+
+| File | Holds |
+|---|---|
+| `~/.autodom/audit/YYYY-MM-DD.jsonl` | Tool, site, target, decision. Kept 90 days (`AUTODOM_AUDIT_RETENTION_DAYS`) |
+| `~/.autodom/logs/tool-errors.log` | Failed calls. Rotated at 1 MiB, one old file kept |
+| `~/.autodom/runs/` | The newest 50 `run_code` runs, including the script as written |
+
+Typed text, form values, cookie and storage values, request bodies and headers,
+workflow variables, dialog answers and secret URL parameters are replaced by
+`[REDACTED]` before a call is logged, and removed from the error text of that
+call. The files are readable only by you. A script an agent writes is kept as
+written, so a password written into the script itself is kept with it.
+
+Logs written by 8.6.2 and older are not rewritten and can hold typed values.
+To remove them, press **Clear** in the popup's Logs tab and delete the older
+files in `~/.autodom/audit/`.
 
 ## API key storage
 
@@ -62,7 +222,7 @@ with the feature that needs it.
 | Permission        | Why it's needed |
 |-------------------|-----------------|
 | `activeTab`       | Tool calls always operate against the current tab. |
-| `scripting`       | `chrome.scripting.executeScript` is used by tools (`evaluate_script`, `query_elements`, …) and to lazy-inject the chat panel. |
+| `scripting`       | `chrome.scripting.executeScript` is used by tools (`evaluate_script`, `query_elements`, …) and to show the "Automation running" label during a chat run. |
 | `tabs`            | Tab management tools (`list_tabs`, `switch_tab`, `close_tab`, etc.). |
 | `storage`         | Persisting non-secret user preferences (port, provider choice). |
 | `debugger`        | `handle_dialog` and other tools that need CDP-only commands. |
@@ -94,6 +254,12 @@ to run arbitrary code. If you want to disable these tools entirely, remove
 them from
 `TOOL_HANDLERS` in `extension/background/service-worker.js` — the
 agent will simply lose those capabilities.
+
+## Plans in the chat panel
+
+When the chat agent presents a plan, it goes on only if you approve it. If the
+panel cannot be reached, the plan cannot be shown, or nobody answers within two
+minutes, the run stops. Scheduled prompts are not offered plans.
 
 ## Prompt-injection and context scrubbing
 

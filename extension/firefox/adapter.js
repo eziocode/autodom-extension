@@ -22,6 +22,9 @@
     }
   }
 
+  const { openPrompt, isOpen } = AutoDOMBrowser.panel; // the panel pages connect there in every browser
+  const openSidebar = () => chrome.sidebarAction.open();
+
   globalThis.AutoDOMBrowser = {
     engine: "gecko",
     name: () => "Firefox",
@@ -37,6 +40,9 @@
         await chrome.sidebarAction.toggle();
         return true;
       },
+      open: openSidebar,
+      openPrompt: (windowId) => openPrompt(windowId, openSidebar),
+      isOpen,
     },
     linkChanged: (on) => AutoDOMFirefoxDialogs.linkChanged(on),
     takeoverChanged: (tabId, on) => AutoDOMFirefoxDialogs.takeoverChanged(tabId, on),
@@ -45,7 +51,6 @@
     dialogNotReported: (tabId, dialogId) => AutoDOMFirefoxDialogs.dialogNotReported(tabId, dialogId),
     dialogToAnswer: (tabId) => AutoDOMFirefoxDialogs.dialogToAnswer(tabId),
     leavePage: (what, tabId, leave) => AutoDOMFirefoxDialogs.leavePage(what, tabId, leave),
-    needsLinkProof: true,
     setupHint: "Run `autodom setup`, then restart Firefox.",
     setupTakesId: false,
     notPossible: (what, reason) => ({ error: `${what} is not possible in Firefox: ${reason}` }),

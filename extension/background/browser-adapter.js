@@ -20,6 +20,9 @@
  *                                     AutoDOM acts on, whatever dialogWatch says
  *     keepAwake(on)                   keep the background page from being suspended
  *     panel.toggle(windowId) -> Promise<boolean>   false: no panel of its own
+ *     panel.open(windowId) -> Promise              needs the user's click or key press
+ *     panel.openPrompt(windowId) -> Promise        the same, with the cursor in the prompt
+ *     panel.isOpen() -> boolean                    is one open in any window?
  *     linkChanged(on)                 the link to the bridge began or ended
  *     takeoverChanged(tabId, on)      the user took a tab over, or gave it back
  *     isDialogOpen(tabId) -> Promise<boolean>   whether the dialog last reported for the
@@ -31,7 +34,6 @@
  *     leavePage(what, tabId, leave) -> Promise   runs leave(), which navigates or closes the
  *                                     tab. { error } when the page asks the user first and
  *                                     this browser lets nobody else answer
- *     needsLinkProof: boolean         the bridge challenges this browser; the helper answers
  *     setupHint: string | null        what to do when the helper is missing
  *     setupTakesId: boolean           setup can add this extension's ID to the helper's callers
  *     notPossible(what, reason) -> { error }
@@ -59,6 +61,7 @@
   // the panel is open; on a second shortcut press we ask the panel to
   // `window.close()` itself over that port.
   const sidePanelPorts = new Map(); // windowId -> Port
+  const focusPrompt = new Set(); // windows whose panel should focus the prompt once it is there
 
   async function togglePanel(windowId) {
     if (typeof chrome.sidePanel?.open !== "function") return false;
@@ -76,6 +79,18 @@
     return true;
   }
 
+  const openPanel = async (windowId) => {
+    if (typeof chrome.sidePanel?.open === "function") await chrome.sidePanel.open({ windowId });
+  };
+
+  // One that is open only gets the cursor. `open` opens this browser's panel.
+  async function openPrompt(windowId, open = openPanel) {
+    const port = sidePanelPorts.get(windowId);
+    if (port) return port.postMessage({ type: "AUTODOM_SIDEPANEL_FOCUS" });
+    focusPrompt.add(windowId);
+    await open(windowId);
+  }
+
   // Listens in every browser: a panel page nobody answers reconnects for ever.
   chrome.runtime?.onConnect?.addListener((port) => {
     if (port.name !== "autodom-sidepanel") return;
@@ -89,6 +104,7 @@
         sidePanelPorts.delete(key);
         key = msg.windowId;
         sidePanelPorts.set(key, port);
+        if (focusPrompt.delete(key)) port.postMessage({ type: "AUTODOM_SIDEPANEL_FOCUS" });
       }
     });
     port.onDisconnect.addListener(() => {
@@ -105,7 +121,7 @@
     },
     can: { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true, watchQuietly: false },
     keepAwake() {}, // the socket and the offscreen page do it
-    panel: { toggle: togglePanel },
+    panel: { toggle: togglePanel, open: openPanel, openPrompt, isOpen: () => sidePanelPorts.size > 0 },
     linkChanged() {},
     takeoverChanged() {},
     isDialogOpen: async () => true,
@@ -113,7 +129,6 @@
     dialogNotReported() {},
     dialogToAnswer() {},
     leavePage: (_what, _tabId, leave) => leave(),
-    needsLinkProof: false,
     setupHint: null,
     setupTakesId: true,
     notPossible: (what, reason) => ({ error: `${what} is not possible in ${name()}: ${reason}` }),
