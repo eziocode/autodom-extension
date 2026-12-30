@@ -7,6 +7,8 @@
  *
  *   AutoDOMBrowser = {
  *     engine: "chromium" | "gecko",
+ *     answersOpenDialog: true         an answer goes to whichever dialog is open, so the worker
+ *                                     makes sure that it is the one the agent knows. Chromium only
  *     name() -> string                the label this browser gives the bridge
  *     cdp                             chrome.debugger, or what stands in for it.
  *                                     undefined: this browser has neither.
@@ -95,6 +97,7 @@
 
   globalThis.AutoDOMBrowser = {
     engine: "chromium",
+    answersOpenDialog: true,
     name,
     get cdp() {
       return chrome.debugger;

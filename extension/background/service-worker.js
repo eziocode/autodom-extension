@@ -1776,7 +1776,7 @@ async function executeAgentTool(toolName, params, ctx) {
       toolName,
       params,
       ctx,
-      () => _runToolHandler(toolName, handler, params, ctx),
+      () => _noteNamedDialog(_runToolHandler(toolName, handler, params, ctx)),
       {
         tabHint: _gateTab?.id,
         acquireTimeoutMs: ctx?.batchDepth > 0 ? BATCH_LANE_ACQUIRE_TIMEOUT_MS : undefined,
@@ -7715,9 +7715,9 @@ async function handleToolCall(tool, params, id, ctx) {
     const undoInfo = ctx?.captureUndo;
     if (undoInfo) {
       delete ctx.captureUndo;
-      return await _withUndoCapture(undoInfo, tool, params, ctx, () => _runToolHandler(tool, handler, params, ctx));
+      return await _withUndoCapture(undoInfo, tool, params, ctx, () => _noteNamedDialog(_runToolHandler(tool, handler, params, ctx)));
     }
-    return await _runToolHandler(tool, handler, params, ctx);
+    return await _noteNamedDialog(_runToolHandler(tool, handler, params, ctx));
   } catch (err) {
     if (err?.cancelled) return _cancelledResult(err.reason);
     return { error: err.message };
@@ -7737,6 +7737,7 @@ const _DIALOG = Symbol("dialog");
 const _BLOCKED = Symbol("blocked");
 const PAGE_BLOCKED_AFTER_MS = 1500;
 const PAGE_BLOCKED_PROBE_MS = 1000;
+const _UNKNOWN_DIALOG = "Dialog handling failed: the page is blocked, but not by a dialog AutoDOM can answer. It may have opened before AutoDOM watched this tab. Only the user can answer that one.";
 const _DIALOG_HINT = 'A native dialog is open and blocks the page. Call handle_dialog {action:"accept"|"dismiss"} first.';
 const _onlyUser = new WeakMap(); // pending dialog → why only the user can answer it (Firefox)
 const _dialogForReply = (params) => ({
@@ -7838,6 +7839,56 @@ function _orDialog(tabId, promise) {
       },
     );
   });
+}
+
+// An answer is only for a dialog the agent was told about: another one may have
+// opened since. Once a dialog of a tab was named, none is answered that was not.
+// The protocol has no ID for a dialog, so the object made when it opened stands for it.
+const _namedDialogs = new Map(); // tabId → the last one named to the agent, open or not
+const _dialogOrigins = new WeakMap(); // dialog → { tabId, order }
+let _dialogCount = 0;
+
+if (AutoDOMBrowser.answersOpenDialog && AutoDOMBrowser.cdp?.onEvent) {
+  // After the listener above, which makes the object.
+  AutoDOMBrowser.cdp.onEvent.addListener((source, method) => {
+    const dialog = method === "Page.javascriptDialogOpening" ? _pendingDialogs.get(source?.tabId) : null;
+    if (dialog) _dialogOrigins.set(dialog, { tabId: source.tabId, order: ++_dialogCount });
+  });
+  chrome.tabs.onRemoved.addListener((tabId) => _namedDialogs.delete(tabId));
+}
+
+// Every reply of a tool goes through here on its way to the agent.
+async function _noteNamedDialog(pending) {
+  const result = await pending;
+  for (const dialog of [result?.page_changes?.dialog, result?.dialog]) {
+    const origin = _dialogOrigins.get(dialog);
+    // Replies can overtake each other: an older dialog does not replace a newer one.
+    if (origin && origin.order > (_dialogOrigins.get(_namedDialogs.get(origin.tabId))?.order ?? 0)) {
+      _namedDialogs.set(origin.tabId, dialog);
+    }
+  }
+  return result;
+}
+
+// For handle_dialog, right before it sends the answer. `dialog`: the open one when the
+// call began. null: go on; else the error to return.
+function _notThatDialog(tabId, dialog) {
+  if (!AutoDOMBrowser.answersOpenDialog) return null;
+  const known = _namedDialogs.has(tabId) ? _namedDialogs.get(tabId) : dialog;
+  if (known === dialog && dialog === _pendingDialogs.get(tabId)) {
+    if (dialog) _namedDialogs.set(tabId, dialog); // the reply will name it
+    return null;
+  }
+  return _nameNextDialog(tabId);
+}
+
+async function _nameNextDialog(tabId) {
+  const blocked = !_pendingDialogs.has(tabId) && (await _isPageBlocked(tabId, { injectImmediately: true }));
+  const next = _pendingDialogs.get(tabId);
+  if (blocked && !next) return { error: _UNKNOWN_DIALOG };
+  if (next) _namedDialogs.set(tabId, next);
+  const then = next ? `Another one is open: ${next.type} "${next.message}"` : "No other dialog is open";
+  return { error: `The dialog that was reported is no longer open. Nothing was answered. ${then}.` };
 }
 
 // Whether nothing runs in the page. extra: more executeScript options.
@@ -9280,7 +9331,9 @@ async function _withUndoCapture(info, tool, params, ctx, run) {
   if (!_UNDO_TOOLS.has(tool) || !WF?.undoOpsForToolCall || !workflowEngine?.appendCodeUndo) return run();
   let tab = null;
   try { tab = await getActiveTab(ctx); } catch (_) {}
-  if (!tab) return run();
+  // In Chromium an open dialog blocks the page, and with it the reads here and below.
+  const isStuck = () => AutoDOMBrowser.answersOpenDialog && _pendingDialogs.has(tab.id);
+  if (!tab || isStuck()) return run();
   const digest = async (tabId) => {
     const d = await _callWfPage(tabId, WF._page._pageWfDigest, []).catch(() => null);
     return d && !d.needLib ? d : null;
@@ -9296,7 +9349,7 @@ async function _withUndoCapture(info, tool, params, ctx, run) {
     delete ctx.undo;
     ctx._undoFields = fields;
   }
-  const executed = result && typeof result === "object" && !result.error && !result.approvalRequired && !result.confirmRequired && !result.blocked;
+  const executed = result && typeof result === "object" && !result.error && !result.approvalRequired && !result.confirmRequired && !result.blocked && !isStuck();
   if (!executed) return result;
   try {
     const after = await digest(tab.id);
@@ -11625,6 +11678,9 @@ async function toolHandleDialog(params, ctx) {
     const handleParams = { accept: action !== "dismiss", ...(dialogId && { dialogId }) };
     // Without a text Chromium would answer "", not the default that OK gives.
     const text = promptText ?? (handleParams.accept ? _promptDefaults.get(dialog) : undefined);
+    // Nothing may wait between this check and the answer.
+    const refusal = _notThatDialog(tab.id, dialog);
+    if (refusal) return await refusal;
     if (text !== undefined) handleParams.promptText = text;
     const reply = await AutoDOMBrowser.cdp.sendCommand(
       { tabId: tab.id },
@@ -11639,7 +11695,7 @@ async function toolHandleDialog(params, ctx) {
     if (err.asIs) return { error: err.message }; // the whole text, only in Firefox
     // A page still loading is not blocked: ask it at once.
     if (await _isPageBlocked(tab.id, { injectImmediately: true })) {
-      return { error: "Dialog handling failed: the page is blocked, but not by a dialog AutoDOM can answer. It may have opened before AutoDOM watched this tab. Only the user can answer that one." };
+      return { error: _UNKNOWN_DIALOG };
     }
     forget();
     return { error: `Dialog handling failed: ${err.message}` };

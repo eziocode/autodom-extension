@@ -842,6 +842,61 @@ function imageSize({ data }) {
     args: { accept: true },
     check: async (_, page) => deepEqual(await answers(page), ["confirm true"]),
   });
+  // The agent knows of "sure?". By the time it answers, another question is open.
+  dialogs("handle_dialog", "the tab has moved to a page with another question: that one is named, not answered", {
+    setup: async (t) => {
+      await openWith("#confirm")(t);
+      const { json } = await t.must("list_tabs", {});
+      await t.extension(`chrome.tabs.update(${json.tabs.find((x) => x.url.includes(t.key)).id}, { url: ${JSON.stringify(t.url("/dialog-on-load?moved"))} }).then(() => true)`);
+      await sleep(1000);
+    },
+    run: async (t) => {
+      const refused = await t.call("handle_dialog", { action: "accept" });
+      return { ...(await t.must("handle_dialog", { action: "dismiss" })), refused };
+    },
+    check: async (r, _, t) => {
+      equal(r.refused.error, 'The dialog that was reported is no longer open. Nothing was answered. Another one is open: confirm "early?".');
+      equal(r.json.dialog.message, "early?");
+      deepEqual(await answers(t.page("dialog-on-load?moved")), ["confirm false"]);
+    },
+  });
+  dialogs("handle_dialog", "after an answer, a question that no reply has named is not answered blindly", {
+    setup: async (t) => {
+      await openWith("#alert")(t);
+      await t.must("handle_dialog", { action: "accept" });
+      equal((await t.call("handle_dialog", { action: "accept" })).error, "The dialog that was reported is no longer open. Nothing was answered. No other dialog is open.");
+    },
+    run: async (t) => {
+      // Not observed, so its reply says nothing of the dialog and comes only after it.
+      const clicking = t.call("click", { selector: "#confirm", observe: false }, { timeout: 12000 });
+      await sleep(700);
+      const refused = await t.call("handle_dialog", { action: "accept" });
+      const answered = await t.must("handle_dialog", { action: "dismiss" });
+      await clicking;
+      return { ...answered, refused };
+    },
+    check: async (r, page) => {
+      match(String(r.refused.error), /Nothing was answered\. Another one is open: confirm "sure\?"/);
+      equal(r.json.dialog.message, "sure?");
+      deepEqual(await eventually(() => page.eval("answers.slice()"), (a) => a.length === 2, "the page got no answer"), ["alert done", "confirm false"]);
+    },
+  });
+  for (const [tool, args] of [
+    ["batch_actions", { actions: [{ tool: "click", params: { selector: "#confirm" } }, { tool: "handle_dialog", params: { action: "accept" } }] }],
+    ["run_code", { code: `await autodom.click({ selector: "#confirm" });
+      let other; try { other = await autodom.click({ selector: "#after" }); } catch (e) { other = e.message; }
+      if (!String(other).includes("DIALOG_OPEN")) throw new Error("the other click said " + JSON.stringify(other));
+      return await autodom.handle_dialog({ action: "accept" });` }],
+  ]) {
+    dialogs(tool, "a click that opens a dialog and its answer, also after an earlier one", {
+      setup: async (t) => {
+        await openWith("#alert")(t);
+        await t.must("handle_dialog", { action: "accept" });
+      },
+      args,
+      check: async (_, page) => deepEqual(await eventually(() => page.eval("answers.slice()"), (a) => a.length === 2, "the page got no answer"), ["alert done", "confirm true"]),
+    });
+  }
   // Attached for the console, but not listening for dialogs: Chromium then answers for no dialog at all.
   dialogs("handle_dialog", "a dialog from before AutoDOM watched the tab: a clear error, no hang", {
     browsers: ["chrome"],

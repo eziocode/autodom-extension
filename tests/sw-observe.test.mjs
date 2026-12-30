@@ -610,6 +610,148 @@ test("accepting a prompt without a text gives its default, as its OK button does
   }
 });
 
+// ─── An answer is only for the dialog the agent was told about ───────
+
+// AutoDOM's tab with "Save draft?" open and named by the click's reply. replace()
+// ends it, and with a text opens the page's next one.
+async function named({ tell = true } = {}) {
+  const page = dialogBrowser();
+  page.duringAction = ({ chrome }) => page.ask(chrome, "Save draft?");
+  const answer = page.cdp["Page.handleJavaScriptDialog"];
+  const answered = [];
+  page.cdp["Page.handleJavaScriptDialog"] = (params, chrome) => {
+    const reply = answer(params, chrome);
+    answered.push([page.message, params.accept]);
+    return reply;
+  };
+  const { ask } = page;
+  page.ask = (chrome, message) => {
+    page.message = message;
+    return ask(chrome, message);
+  };
+  const sw = await ownTab(page);
+  if (tell) assert.equal((await sw.tool("click", { selector: "#save" })).result.page_changes.dialog.message, "Save draft?");
+  const replace = (message) => {
+    page.open = page.known = false;
+    sw.chrome.debugger.onEvent.fire({ tabId: 1 }, "Page.javascriptDialogClosed", {});
+    if (message) page.ask(sw.chrome, message);
+  };
+  const handle = async (action = "accept") => (await sw.tool("handle_dialog", { action })).result;
+  return { sw, page, answered, replace, handle };
+}
+const GONE = "The dialog that was reported is no longer open. Nothing was answered. ";
+const NEXT = `${GONE}Another one is open: confirm "Delete everything?".`;
+
+test("another dialog is open instead: it is named, not answered, and the next call answers it", async () => {
+  const { answered, replace, handle } = await named();
+  replace("Delete everything?"); // the page was left, or answered by the user, and asks again
+  assert.deepEqual({ ...(await handle()) }, { error: NEXT });
+  assert.deepEqual(answered, []);
+  const { success, action, dialog } = await handle("dismiss");
+  assert.deepEqual([success, action, dialog.message], [true, "dismiss", "Delete everything?"]);
+  assert.deepEqual(answered, [["Delete everything?", false]]);
+});
+
+test("the dialog is gone, closed by the page or the user: nothing is answered, then or later", async () => {
+  const { answered, replace, handle, page, sw } = await named();
+  replace(null);
+  for (let i = 0; i < 2; i++) assert.deepEqual({ ...(await handle()) }, { error: `${GONE}No other dialog is open.` });
+  page.ask(sw.chrome, "Delete everything?");
+  assert.equal((await handle()).error, NEXT);
+  assert.deepEqual(answered, []);
+  assert.equal((await handle()).dialog.message, "Delete everything?");
+});
+
+test("after a correct answer, the page's next dialog has to be named first", async () => {
+  const { answered, handle, page, sw } = await named();
+  assert.equal((await handle()).dialog.message, "Save draft?");
+  page.ask(sw.chrome, "Delete everything?");
+  assert.equal((await handle()).error, NEXT);
+  assert.deepEqual(answered, [["Save draft?", true]]);
+  // Any reply that names it is enough.
+  assert.equal((await sw.tool("get_page_info", {})).result.dialog.message, "Delete everything?");
+  assert.equal((await handle()).success, true);
+});
+
+test("the refusal of another tool, and a batch's step, name a dialog too", async () => {
+  for (const tell of [
+    (sw) => sw.tool("get_page_info", {}),
+    (sw) => sw.run(`TOOL_HANDLERS.get("batch_actions")({ actions: [{ tool: "wait_for_text", args: { text: "x" } }] }, _makeCallContext({ origin: "agent", tabId: 1 }))`),
+  ]) {
+    const { sw, replace, handle } = await named();
+    replace("Delete everything?");
+    assert.match(JSON.stringify(await tell(sw)), /DIALOG_OPEN.*Delete everything\?/);
+    assert.equal((await handle()).dialog?.message, "Delete everything?");
+  }
+});
+
+test("a tab whose dialogs were never named: the first is answered, and named in the reply", async () => {
+  const { sw, page, answered, handle } = await named({ tell: false });
+  await sw.run("_armDialogWatch(1)");
+  page.ask(sw.chrome, "early?");
+  assert.equal((await handle()).dialog.message, "early?");
+  page.ask(sw.chrome, "Delete everything?");
+  assert.equal((await handle()).error, NEXT);
+  assert.deepEqual(answered, [["early?", true]]);
+});
+
+test("a dialog that is replaced while the call gets ready is not mistaken for the first", async () => {
+  for (const tell of [true, false]) {
+    const { sw, page, answered, replace, handle } = await named({ tell });
+    if (!tell) {
+      await sw.run("_armDialogWatch(1)");
+      page.ask(sw.chrome, "Save draft?");
+    }
+    const { attach } = sw.chrome.debugger;
+    sw.run("_debuggerAttached.delete(1)"); // so that it attaches first
+    sw.chrome.debugger.attach = async (...args) => {
+      await new Promise((r) => setTimeout(r, 5));
+      replace("Delete everything?");
+      return attach(...args);
+    };
+    assert.equal((await handle()).error, NEXT, `named: ${tell}`);
+    assert.deepEqual(answered, []);
+  }
+});
+
+test("a slow reply about an older dialog does not undo what was named since", async () => {
+  const { sw, page, handle } = await named();
+  const answer = page.cdp["Page.handleJavaScriptDialog"];
+  page.cdp["Page.handleJavaScriptDialog"] = async (...args) => {
+    const reply = answer(...args);
+    page.ask(sw.chrome, "Delete everything?");
+    await sw.tool("get_page_info", {}); // names it before this answer is confirmed
+    page.cdp["Page.handleJavaScriptDialog"] = answer;
+    return reply;
+  };
+  assert.equal((await handle()).dialog.message, "Save draft?");
+  assert.equal((await handle()).dialog?.message, "Delete everything?");
+});
+
+test("click and handle_dialog sent together: the click's reply names the dialog in time", async () => {
+  const { sw, page, answered, handle } = await named();
+  await handle();
+  const clicking = sw.tool("click", { selector: "#save" });
+  while (!page.open) await new Promise((r) => setTimeout(r, 0));
+  assert.equal((await handle()).success, true);
+  assert.equal((await clicking).result.interrupted, "dialog");
+  assert.equal(answered.length, 2);
+});
+
+test("a dialog AutoDOM does not know blocks the page: said so, not that none is open", async () => {
+  const { page, replace, handle } = await named();
+  replace(null);
+  page.blocked = true;
+  assert.match((await handle()).error, /not by a dialog AutoDOM can answer/);
+});
+
+test("what was named is forgotten when the tab closes", async () => {
+  const { sw } = await named();
+  assert.equal(sw.run("_namedDialogs.size"), 1);
+  sw.chrome.tabs.onRemoved.fire(1);
+  assert.equal(sw.run("_namedDialogs.size"), 0);
+});
+
 test("handle_dialog on a page without a dialog says so", async () => {
   const sw = await ownTab(dialogBrowser());
   const { result } = await sw.tool("handle_dialog", { action: "accept" });

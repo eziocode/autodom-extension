@@ -1001,6 +1001,38 @@
  },
  {
   "tool": "handle_dialog",
+  "case": "the tab has moved to a page with another question: that one is named, not answered",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 1326,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
+  "case": "after an answer, a question that no reply has named is not answered blindly",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 996,
+  "detail": ""
+ },
+ {
+  "tool": "batch_actions",
+  "case": "a click that opens a dialog and its answer, also after an earlier one",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 143,
+  "detail": ""
+ },
+ {
+  "tool": "run_code",
+  "case": "a click that opens a dialog and its answer, also after an earlier one",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 272,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
   "case": "a dialog from before AutoDOM watched the tab: a clear error, no hang",
   "group": "dialogs",
   "status": "pass",
