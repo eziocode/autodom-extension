@@ -1698,6 +1698,15 @@ function _withCallContext(ctx, fn) {
     });
 }
 
+// Why a tool result is not "ok", else undefined: its error, or the note of a step back or
+// forward of which nobody knows whether it worked (_stepHistory). For every place that makes
+// "ok" or "not ok" of a result. The server has the same rule: server/unknown-navigation.js.
+function _whyNotOk(result) {
+  if (result?.error) return result.error;
+  const unknown = /^(back|forward)$/.test(result?.action) && result.loaded === false && !result.success;
+  return unknown ? result.note : undefined;
+}
+
 // Single execution path for tool calls coming from the agent. Keeps rate
 // limiting and routes every call through the Ask-Before-Act ActionGate
 // middleware (action-gate.js). Denied actions short-circuit here with a
@@ -1796,7 +1805,7 @@ async function executeAgentTool(toolName, params, ctx) {
     );
     // The steps of a batch know what the earlier ones have said; the agent does not yet.
     if (ctx?.batchDepth > 0) for (const dialog of _dialogsIn(raw)) (ctx.batchDialogs ??= new Set()).add(dialog);
-    return { ok: !raw?.error, ...(raw || {}) };
+    return { ok: !_whyNotOk(raw), ...(raw || {}) };
   } catch (err) {
     const laneResult = _laneErrorResult(err);
     if (laneResult) return { ok: false, ...laneResult };
@@ -2680,12 +2689,13 @@ async function runAgentLoop({
       const json = JSON.stringify(result);
       return _dialogsIn(result).length ? json : deduper.process(tool, json);
     };
-    // An error or an open dialog, in words, for the modes that give the model no results.
+    // What went wrong or an open dialog, in words, for the modes that give the model no results.
     const troubleIn = (result) => {
       const dialog = result?.page_changes?.dialog || result?.dialog;
-      if (!result?.error && !dialog) return "";
+      const why = _whyNotOk(result);
+      if (!why && !dialog) return "";
       unread.push(result);
-      return `${result.error || "done"}${dialog ? `. Open dialog: ${dialog.type} "${dialog.message}"` : ""}`;
+      return `${why || "done"}${dialog ? `. Open dialog: ${dialog.type} "${dialog.message}"` : ""}`;
     };
 
     // ── Abort / Stop plumbing ───────────────────────────────────
@@ -2899,7 +2909,7 @@ async function runAgentLoop({
         accumulatedToolCalls.push({ tool: step.tool, args, ok });
         _streamAgentToolEvent(surface, {
           phase: "end", runId: runHandle.runId, tool: step.tool, ok,
-          error: r?.error, result: AgentApi.truncateToolResult(step.tool, r),
+          error: _whyNotOk(r), result: AgentApi.truncateToolResult(step.tool, r),
         });
         if (!ok) {
           fastPlanFallbackMessages.push(`Vision plan stopped at step ${i + 1}/${steps.length} (${step.tool}): ${troubleIn(r) || "tool returned not-ok"}. Continue from the current page state.`);
@@ -3143,7 +3153,7 @@ async function runAgentLoop({
           accumulatedToolCalls.push({ tool: `quick:${qcmd.cmd}`, args: qcmd, ok: !!qResult?.ok });
           _streamAgentToolEvent(surface, {
             phase: "end", runId: runHandle.runId, tool: `quick:${qcmd.cmd}`,
-            ok: !!qResult?.ok, error: qResult?.error,
+            ok: !!qResult?.ok, error: _whyNotOk(qResult),
           });
           // If a plan was rejected, stop the run
           if (qcmd.cmd === "present_plan" && !qResult?.approved) {
@@ -3337,7 +3347,7 @@ async function runAgentLoop({
             runId: runHandle.runId,
             tool: tc.name,
             ok: !!rawResult?.ok && !rawResult?.error,
-            error: rawResult?.error,
+            error: _whyNotOk(rawResult),
             result,
           });
           messages.push({
@@ -3511,7 +3521,7 @@ async function runAgentLoop({
             runId: runHandle.runId,
             tool: tc.name,
             ok: !!rawResult?.ok && !rawResult?.error,
-            error: rawResult?.error,
+            error: _whyNotOk(rawResult),
             result,
           });
           const evidence = _playbackImageMessage(tc.name, rawResult, "anthropic");
@@ -4822,8 +4832,8 @@ async function _runBridgeToolCall(message, entry) {
   _streamBridgeToolEvent({
     phase: "end",
     tool: toolName,
-    ok: !result?.error,
-    error: result?.error,
+    ok: !_whyNotOk(result),
+    error: _whyNotOk(result),
     result: _compactBridgeToolResult(result),
   });
   if (!ws || ws.readyState !== WebSocket.OPEN) {
@@ -8958,14 +8968,14 @@ async function executeInTab(tabId, func, args = [], world = "MAIN", frameId, doc
     _noteSwCost("inject", _swNow() - injectStart);
     if (results && results[0]) {
       if (results[0].error) {
-        throw Object.assign(new Error(results[0].error.message || _NO_PAGE_ANSWER), { fromPage: true });
+        throw new Error(results[0].error.message || _NO_PAGE_ANSWER);
       }
       return onResult ? onResult(tabId, results[0]) : results[0].result;
     }
     return null;
   } catch (err) {
     // Firefox: what the page function threw cannot be handed over, a DOMException for one.
-    if (err.message?.includes("non-structured-clonable")) throw Object.assign(new Error(_NO_PAGE_ANSWER), { fromPage: true });
+    if (err.message?.includes("non-structured-clonable")) throw new Error(_NO_PAGE_ANSWER);
     // Provide a clearer error for common injection failures
     if (err.message && err.message.includes("Cannot access")) {
       throw new Error(
@@ -8981,8 +8991,9 @@ async function executeInTab(tabId, func, args = [], world = "MAIN", frameId, doc
 // 100-250 ms. Instead each round runs one in-page wait (MutationObserver /
 // PerformanceObserver) for a slice of at most WAIT_SLICE_MS, so a wait
 // costs a handful of injections and reacts as soon as the page changes.
-// `pageFn(...args, sliceMs)` must resolve truthy when the condition holds
-// and falsy when its slice ends. The SW side races each slice with the
+// `pageFn(...args, sliceMs)` must resolve true when the condition holds, false when its
+// slice ends, and { threw: message } when it cannot check: Chromium tells no exception from
+// a navigation. The SW side races each slice with the
 // call's signal (cancellation is immediate; the page-side wait just ends
 // its slice) and with a backstop for throttled background-tab timers.
 const WAIT_SLICE_MS = 1500;
@@ -9015,15 +9026,12 @@ function _raceSlice(promise, signal, ms) {
 // Resolves { met: true, elapsed } or { met: false } after maxWait ms.
 async function _waitInPage(tabId, pageFn, args, maxWait, signal) {
   const start = Date.now();
-  let failedAtOnce = 0;
   for (;;) {
     if (signal?.aborted) throw new _CallCancelledError(_abortReason(signal));
     const remaining = maxWait - (Date.now() - start);
     if (remaining <= 0) return { met: false };
     const slice = Math.max(1, Math.min(WAIT_SLICE_MS, remaining));
-    const sliceStart = Date.now();
     let met = false;
-    let failure = null;
     try {
       met = await _raceSlice(
         executeInTab(tabId, pageFn, [...args, slice]),
@@ -9036,18 +9044,12 @@ async function _waitInPage(tabId, pageFn, args, maxWait, signal) {
       // Restricted page, tab gone or a bad argument (invalid selector):
       // fail the same way the polling version did.
       if (/Cannot inject|No tab with id|Cannot access|not a valid selector|SyntaxError/i.test(msg)) throw err;
-      failure = err; // document replaced mid-slice (navigation), or the function threw
+      met = null;
     }
+    if (met?.threw) throw new Error(met.threw);
     if (met) return { met: true, elapsed: Date.now() - start };
-    if (!failure && met !== null) {
-      failedAtOnce = 0;
-      continue;
-    }
-    // A navigation: retry on the new document. An exception comes back at once, every time;
-    // Chromium has only null for both.
-    const threw = (!failure || failure.fromPage) && Date.now() - sliceStart < 100;
-    if (threw && ++failedAtOnce === 3) throw failure || new Error(_NO_PAGE_ANSWER);
-    await _sleep(100, signal);
+    // The document was replaced mid-slice (navigation): retry on the new one.
+    if (met === null) await _sleep(100, signal);
   }
 }
 
@@ -11014,7 +11016,11 @@ async function toolWaitForText(params, ctx) {
     (text, gone, sliceMs) => {
       const present = () => !!document.body && document.body.innerText.includes(text);
       const has = gone ? () => !present() : present;
-      if (has()) return true;
+      try {
+        if (has()) return true;
+      } catch (err) {
+        return { threw: err.message };
+      }
       return new Promise((resolve) => {
         let done = false;
         let queued = null;
@@ -11817,7 +11823,11 @@ async function toolWaitForElement(params, ctx) {
         }
         return !!el;
       };
-      if (reached(true)) return true;
+      try {
+        if (reached(true)) return true;
+      } catch (err) {
+        return { threw: err.message };
+      }
       return new Promise((resolve) => {
         let done = false;
         const finish = (v) => {
@@ -13679,8 +13689,10 @@ async function toolOpenNewTab(params, ctx) {
 
 // 37. Wait for network idle
 const ENDLESS_AFTER_MS = 5000; // or half the time the caller allows, if that is more
+const POLL_AFTER_MS = 2000;
 const _requestText = ({ url, method, ms }) => `${method} ${url.split(/[?#]/)[0].slice(0, 120)} (${(ms / 1000).toFixed(1)} s)`;
 const _requestList = (list) => list.slice(0, 5).map(_requestText).join(", ") + (list.length > 5 ? ` and ${list.length - 5} more` : "");
+const _requestCount = (list) => `${list.length} request${list.length === 1 ? "" : "s"}`;
 
 // Idle = no request is running, and none began or ended within the last idleTime ms.
 // Requests that never end are not waited for: request-watch.js says which those are.
@@ -13688,34 +13700,46 @@ async function toolWaitForNetworkIdle(params, ctx) {
   const tab = await getActiveTab(ctx);
   const timeout = params?.timeout || 10000;
   const idleTime = params?.idleTime || 500;
-  const endlessAfter = Math.max(ENDLESS_AFTER_MS, timeout / 2);
+  const endlessAfterMs = Math.max(ENDLESS_AFTER_MS, timeout / 2);
+  // With less time a long poll would always use it up, so it is given most of it. But a GET
+  // that is only slow must not pass for one: in a very short wait it is still running.
+  const unansweredAfterMs = Math.min(endlessAfterMs, Math.max(POLL_AFTER_MS, timeout * 0.75));
+  const seconds = (ms) => `${Number((ms / 1000).toFixed(1))} s`;
   const start = Date.now();
   const left = () => timeout - (Date.now() - start);
 
-  AutoDOMRequests.track(tab.id);
-  for (;;) {
-    // The page knows of finished requests that were not watched, such as those of its
-    // service worker.
-    const page = await _waitInPage(tab.id, _pageNetworkQuiet, [idleTime], left(), ctx?.signal);
-    const { running, endless, quietMs } = AutoDOMRequests.look(tab.id, endlessAfter);
-    if (page.met && !running.length && quietMs >= idleTime) {
-      return {
-        success: true,
-        elapsed: Date.now() - start,
-        ...(endless.length && {
-          note: `${endless.length} request${endless.length > 1 ? "s" : ""} still open and not waited for: ${_requestList(endless)}. Event streams, video and audio, and requests open for longer than ${endlessAfter / 1000} s (long polling) count as connections that do not end.`,
-        }),
-      };
+  const release = AutoDOMRequests.hold(tab.id);
+  try {
+    for (;;) {
+      // The page knows of finished requests that were not watched, such as those of its
+      // service worker.
+      const page = await _waitInPage(tab.id, _pageNetworkQuiet, [idleTime], left(), ctx?.signal);
+      const { watched, running, endless, quietMs, nextMs } = AutoDOMRequests.look(tab.id, { endlessAfterMs, unansweredAfterMs });
+      if (!watched) {
+        return { success: false, error: "AutoDOM no longer watches this tab: it was closed or given back to the user. Whether its network is idle is not known." };
+      }
+      if (page.met && !running.length && quietMs >= idleTime) {
+        return {
+          success: true,
+          elapsed: Date.now() - start,
+          ...(endless.length && {
+            note: `${_requestCount(endless)} still open and not waited for: ${_requestList(endless)}. Event streams, video and audio, and requests open for longer than ${seconds(endlessAfterMs)} count as connections that do not end` +
+              `${unansweredAfterMs < endlessAfterMs ? `, and with this timeout also a GET with no answer for longer than ${seconds(unansweredAfterMs)}` : ""} (long polling).`,
+          }),
+        };
+      }
+      if (left() <= 0) {
+        return {
+          success: false,
+          error: `Network did not become idle within ${timeout}ms${running.length ? `: ${_requestCount(running)} still running: ${_requestList(running)}` : ""}`,
+        };
+      }
+      // Until something changes, or a request is old enough not to count, or it was quiet long enough.
+      const next = running.length ? nextMs : idleTime - quietMs;
+      await _raceSlice(AutoDOMRequests.change(tab.id, Math.max(10, Math.min(next, left()))), ctx?.signal, timeout);
     }
-    if (left() <= 0) {
-      return {
-        success: false,
-        error: `Network did not become idle within ${timeout}ms${running.length ? `: ${running.length} request${running.length > 1 ? "s" : ""} still running: ${_requestList(running)}` : ""}`,
-      };
-    }
-    // Until something changes, or a request is old enough not to count, or it was quiet long enough.
-    const next = running.length ? Math.min(...running.map((r) => endlessAfter - r.ms)) : idleTime - quietMs;
-    await _raceSlice(AutoDOMRequests.change(tab.id, Math.max(10, Math.min(next, left()))), ctx?.signal, timeout);
+  } finally {
+    release();
   }
 }
 

@@ -83,6 +83,11 @@ the named tool's `execute` inside the same request context, with that tool's nam
 (lenient arguments, tiers, holds, audit, ATK) apply to the inner tool unchanged. A failed result
 is marked `isError` by `normalizeMcpToolResult` (`:8966`).
 
+A step back or forward of which nobody knows whether it worked is answered with `{ action, loaded: false,
+note }`, without `success` and without `error`. Every place that makes "ok" or "not ok" of a reply takes it
+for not ok and passes the note on: `_whyNotOk` in the SW, `unknownNavigation` (`server/unknown-navigation.js`)
+in the server.
+
 ## If you change this
 
 - **Hits:** the bind rules live in [active-browser](../objects/bridge/active-browser.md);

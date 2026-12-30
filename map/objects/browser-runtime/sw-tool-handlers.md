@@ -44,7 +44,8 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   left out. The test harness refuses it too.
 - A page function that throws: Chromium gives `null` and no word about it, Firefox the exception, or a
   rejection when that cannot be handed over. `_callHandler` turns a tool result of `null` into an error
-  (`_NO_PAGE_ANSWER`), and `_waitInPage` stops when it happens three times at once. A tool that spreads
+  (`_NO_PAGE_ANSWER`). `_waitInPage` takes `null` for a navigation and goes on, so a page function of a
+  wait returns `{ threw }`, which ends it. A tool that spreads
   a page result must check for `null` itself. To say what was thrown, catch it in the page
   (`_runIframeInteractInPage`).
 - Observed actions (`OBSERVED_TOOLS` `:7854`) report `page_changes` through `_observeAction`
@@ -59,7 +60,8 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   (`onTabTaken`) or is first used, because a page tells only about finished ones; it stops when the tab is
   closed or given back. Event streams, video and audio, WebSockets, and requests open for longer than 5 s
   (or half the `timeout`, if more) count as connections that never end: not waited for, and named in
-  `note`. Not seen: requests of a page's service worker, and those that began before the watch.
+  `note`. With a short `timeout` also a GET by script with no answer for 3/4 of it (at least 2 s), as in long polling.
+  At most 20 tabs are watched, never fewer than are waited for; a tab nobody watches is not called idle. Not seen: requests of a page's service worker, and those that began before the watch.
 - Native dialogs: `_armDialogWatch` enables Page events on AutoDOM's own tabs (`dialogWatch`) before
   an observed action and before `navigate`; a dialog then ends the action (`interrupted: "dialog"`)
   and other tools answer `DIALOG_OPEN`. Arming waits for a page that is loading or busy, up to a second
@@ -75,7 +77,8 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   is `tabs.goBack` left; after an order to step no second way is tried. Success needs proof that the step
   happened: `webNavigation` marks it (`forward_back`), or the session's history shows it. A page that went
   somewhere by itself is an error; one that is still loading or failed gets a `note`, without `success`
-  unless a session knows it is the right one.
+  unless a session knows it is the right one. Where only "ok" is looked at (batches, the chat agent, the
+  step trail) that is not ok: `_whyNotOk`.
 - Every caller runs a handler through `_runToolHandler`, which takes what the page's password
   fields hold out of the result (`_withoutSecrets`, `extension/background/secret-fields.js`: secret by
   type, autocomplete or name; all frames and open shadow roots). Only a string equal to such a value and

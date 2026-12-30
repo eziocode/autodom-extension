@@ -178,6 +178,7 @@ function imageSize({ data }) {
     page: "/basic?wait=1200",
     run: async (t, page) => {
       await t.must("navigate", { url: t.url("/second") });
+      await titled(page, "Second");
       await page.eval(`void (document.cookie = "changed=" + Date.now())`); // Chrome then loads the page anew
       return timed("navigate", () => ({ action: "back" }))(t);
     },
@@ -1785,10 +1786,10 @@ function imageSize({ data }) {
     check: async (_, page) => equal(await page.eval("replies.length"), 1),
   });
   network("wait_for_network_idle", "time is up: says what is still running", {
-    setup: (_, page) => page.eval(`void fetch("/api/item?wait=4000&secret=1")`),
+    setup: (_, page) => page.eval(`void fetch("/api/item?wait=4000&secret=1", { method: "POST" })`),
     args: { idleTime: 300, timeout: 1500 },
     expectsError: true,
-    check: (r) => match(String(r.error), /1 request still running: GET http:\S+\/api\/item \(\d\.\d s\)$/),
+    check: (r) => match(String(r.error), /1 request still running: POST http:\S+\/api\/item \(\d\.\d s\)$/),
   });
   network("wait_for_network_idle", "an event stream does not hold it up", {
     setup: (_, page) => page.eval(`new Promise((done) => { window.stream = new EventSource("/api/events"); stream.onmessage = () => done(true); })`),
@@ -1797,6 +1798,11 @@ function imageSize({ data }) {
       equal(await page.eval("stream.readyState"), 1);
       match(r.json.note, /1 request still open and not waited for: GET \S+\/api\/events .*do not end/);
     },
+  });
+  network("wait_for_network_idle", "a short timeout is enough for a page with a long poll", {
+    setup: (_, page) => page.eval(`void fetch("/api/item?wait=30000")`),
+    args: { idleTime: 300, timeout: 3000 },
+    check: (r) => match(r.json.note, /not waited for: GET \S+\/api\/item .*no answer for longer than 2\.3 s/),
   });
   network("wait_for_network_idle", "long polling holds it up only for a while", {
     setup: (_, page) => page.eval(`void fetch("/api/item?wait=30000")`),

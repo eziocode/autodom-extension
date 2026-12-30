@@ -1417,6 +1417,14 @@
  },
  {
   "tool": "wait_for_network_idle",
+  "case": "a short timeout is enough for a page with a long poll",
+  "group": "network",
+  "status": "pass",
+  "ms": 2282,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_network_idle",
   "case": "long polling holds it up only for a while",
   "group": "network",
   "status": "pass",

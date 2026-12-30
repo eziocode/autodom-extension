@@ -34,6 +34,7 @@
 import { createHash } from "node:crypto";
 import { AtkOutput } from "../atk/index.js";
 import { redactParams, redactToolCall } from "../redact.js";
+import { unknownNavigation } from "../unknown-navigation.js";
 import { buildApi, tierAllows } from "./api-gen.js";
 import { runInSandbox, StopRun } from "./sandbox.js";
 
@@ -932,6 +933,12 @@ export function createCodeMode({
       const { error, ...details } = value;
       Object.assign(entry, { state: "error", ...(held ? {} : { ms }), error: String(error).slice(0, 500) });
       throw new ToolCallError("ToolError", `${op}: ${error}`, Object.keys(details).length ? details : undefined);
+    }
+    const unknown = unknownNavigation(value);
+    if (unknown) {
+      state.callLog.push(`${op} not known ${ms}ms`);
+      Object.assign(entry, { state: "error", ...(held ? {} : { ms }), error: unknown.slice(0, 500) });
+      throw new ToolCallError("ToolError", `${op}: ${unknown}`, value);
     }
     if (!held) state.callLog.push(`${op} ${ms}ms`);
     entry.state = "applied";
