@@ -7931,9 +7931,8 @@ const _openDialog = (tabId) => _dialogRecords.get(_pendingDialogs.get(tabId));
 // Firefox reports an open dialog again whenever the tab is looked at: same ID, same record.
 function _recordDialog(tabId, dialog, id) {
   const open = _openDialog(tabId);
-  const order = _dialogCount + 1;
   if (id && open?.id === id) return void _dialogRecords.set(dialog, open);
-  _dialogCount = order;
+  const order = ++_dialogCount;
   _dialogRecords.set(dialog, { tabId, key: `${_dialogKeys}-${order}`, id, order, replies: new Set() });
 }
 
