@@ -35,8 +35,8 @@ tools default to `write`, so a new tool is never silently treated as read-only.
 - The server judges explicit targets, `_domainRefusal` (`server/index.js:1183`), on the
   worker, on the broker (`_runInternalProxyCall`) and on the primary. The page in the tab is
   judged by the extension: the limits travel on the frame (`domains`, `tier`) and
-  `_domainLimitBlock` checks them (`extension/background/service-worker.js:13619`), batch steps
-  included; `_workflowStepGuard` (`:13630`) checks workflow steps.
+  `_domainLimitBlock` checks them (`extension/background/service-worker.js:13658`), batch steps
+  included; `_workflowStepGuard` (`:13669`) checks workflow steps.
 - Each client is held to its own limits: a worker always sends its `domains`, even empty; only a
   frame without the field (an older worker) gets the broker's. A browser whose `KEEPALIVE`
   does not list the feature `domains` is refused calls that need the tab check.

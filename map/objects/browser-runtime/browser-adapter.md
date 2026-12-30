@@ -39,7 +39,9 @@ Chromium's `importScripts` list has only the adapter.
   a call Firefox may sleep.
 - `panel.toggle(windowId)`: `sidePanel.open`, or a close message over the panel page's
   `autodom-sidepanel` port; `sidebarAction.toggle()` in Firefox, which refuses it outside the
-  user's own click.
+  user's own click or key press, before anything is awaited. `panel.needsGesture` says so: the
+  toolbar icon (`action.onClicked`, only there) and the shortcuts then call it first.
+  `panel.otherWay`: what a notification tells the user when it still did not open.
 - `linkChanged(on)`, `takeoverChanged(tabId, on)`: told by the service worker; Firefox decides with
   them who answers a page's dialogs. Nothing on Chromium.
 - `isDialogOpen(tabId)`: asked before a tool is refused with `DIALOG_OPEN`; Firefox does not report
@@ -51,6 +53,11 @@ Chromium's `importScripts` list has only the adapter.
   the page asks the user before it is left.
 - `panel.open`, `panel.openPrompt`, `panel.isOpen`: the same for opening it, with the cursor in the
   prompt, and whether one is open in any window.
+- `siteAccess()`, `toolRefusal(tool, address)`, `pageRefusal(message, tabId)`: may AutoDOM work on
+  websites, why a tool cannot run on that page, and what the browser's own refusal means. The last
+  two are null on Chromium ([firefox-protocol](firefox-protocol.md)).
+- `recorder(message)`: takes the `AUTODOM_REC_*` messages in Firefox. Null on Chromium, where the
+  [offscreen](offscreen.md) document does.
 - `setupHint`: every browser links with a proof from the helper
   ([ws-auth](../permissions/ws-auth.md)); without the helper the status in Firefox is exactly
   ``Run `autodom setup`.``

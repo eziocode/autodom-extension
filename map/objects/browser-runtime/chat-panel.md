@@ -24,7 +24,8 @@ The panel is also where ActionGate prompts appear and where the user changes app
 ## Shape
 
 - `extension/sidepanel/index.html` loads `approvals.js`, `bootstrap.js`, `common/webext-api.js`,
-  `content/chat-panel.js`; the toolbar icon opens it (`setPanelBehavior`; `side_panel` in manifest).
+  `content/chat-panel.js`; the toolbar icon opens it (`setPanelBehavior`; `side_panel` in manifest; in Firefox
+  `sidebar_action`, and `action.onClicked` toggles it).
 - Ctrl/Cmd+Shift+K toggles it (`AutoDOMBrowser.panel.toggle`, [browser-adapter](browser-adapter.md));
   Ctrl/Cmd+Shift+L opens it with the cursor in the prompt (`panel.openPrompt` → `AUTODOM_SIDEPANEL_FOCUS`).
 - Prompts: `_askChatUser` in the service worker; with no panel open they wait in `approvals.js`.

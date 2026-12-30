@@ -30,7 +30,7 @@ included) with exactly the params the user saw, never the retried request's.
   `execute`; returns `{confirmRequired, confirmId, message}`.
 - Asking in the browser: `_showApproval` → `APPROVAL_REQUEST` (a worker sends it as
   `INTERNAL_APPROVAL`, and the broker stamps the worker's client id on it) →
-  `extension/background/approvals.js` keeps it, badge and notification →
+  `extension/background/approvals.js` keeps it, badge and notification (a click on it cannot open the sidebar in Firefox and says so) →
   `extension/sidepanel/approvals.js` draws it. The answer comes back as `APPROVAL_DECISION`,
   accepted only from a linked browser, and in the browser only from the side panel (no
   `sender.tab`). `APPROVAL_DONE` withdraws a request.

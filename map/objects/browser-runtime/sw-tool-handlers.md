@@ -30,10 +30,10 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   command per option before it applies any.
 - Module load order (adapter first, then flags, `media-tools` before `agent-tools`):
   `extension/background/service-worker.js:14-69`.
-- `TOOL_HANDLERS = new Map([...])`, 105 literal entries: `:7097-7246`. Added later:
-  media handlers (`:7262`, `:7268`), workflow engine handlers (`:7314`), scheduler handlers
-  (`:7514`).
-- Bridge calls enter at `_onWsConn_TOOL_CALL` (`:4671`) and reach `handleToolCall` (`:7630`);
+- `TOOL_HANDLERS = new Map([...])`, 105 literal entries: `:7116-7265`. Added later:
+  media handlers (`:7281`, `:7287`), workflow engine handlers (`:7333`), scheduler handlers
+  (`:7534`).
+- Bridge calls enter at `_onWsConn_TOOL_CALL` (`:4671`) and reach `handleToolCall` (`:7650`);
   full hop list in [tool-call](../../processes/tool-call.md). `handleToolCall` applies a
   per-domain rate limit (off by default, `rateLimitConfig` `:3648`), then looks up the handler;
   a missing one returns `Unknown tool` (`:7716`).
@@ -52,7 +52,7 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   (`:8262`). For click, type_text, press_key, select_option and fill_form the page observer is
   armed inside the action's own injection (`_wfAct` `:8318`, page entry `_pageWfObserveAct`
   `extension/background/workflow-engine.js:1370`); other tools arm with a call of their own.
-  `_settleAndCollect` (`extension/background/service-worker.js:8374`) probes and collects in one
+  `_settleAndCollect` (`extension/background/service-worker.js:8411`) probes and collects in one
   injection once the DOM is quiet. The 50 ms quiet window (`OBSERVE_QUIET_MS`) is the floor of
   every observed action: `docs/action-bench.json`, `scripts/action-bench.mjs`.
 - `wait_for_network_idle` waits for the requests a tab has open. `extension/background/request-watch.js`
@@ -134,4 +134,4 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
 
 ## See
 
-- Source: `extension/background/service-worker.js:7117`
+- Source: `extension/background/service-worker.js:7136`

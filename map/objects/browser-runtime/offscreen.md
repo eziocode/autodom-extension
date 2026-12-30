@@ -24,7 +24,9 @@ keeps long MCP sessions warm (optional heartbeat) and owns the tab-capture strea
 - Recorder protocol `AUTODOM_REC_START` / `STOP` / `STATUS` / `RELEASE`, messages tagged
   `__autodom_recorder: true`: `extension/offscreen.js:11-24`.
 - Created via `chrome.offscreen.createDocument` (`extension/background/service-worker.js:631`,
-  `:7590`); needs `offscreen` permission, `tabCapture` is optional.
+  `:7610`); needs `offscreen` permission, `tabCapture` is optional.
+- Firefox has no such page: `extension/firefox/recorder.js` takes the same messages, with a `tabId` in
+  place of the stream ([firefox-protocol](firefox-protocol.md)).
 - Saved through SW `DOWNLOAD_LAST_RECORDING` (chrome.downloads), which then releases the blob.
 
 ## Connected to
@@ -36,7 +38,7 @@ keeps long MCP sessions warm (optional heartbeat) and owns the tab-capture strea
 
 ## If you change this
 
-- **Hits:** recorder protocol; `tests/offscreen-recorder.test.mjs`.
+- **Hits:** recorder protocol, also in `extension/firefox/recorder.js`; `tests/offscreen-recorder.test.mjs`.
 - **Does not hit:** tool calls other than tab recording.
 
 ## Surfaces

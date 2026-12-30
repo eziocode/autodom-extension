@@ -35,11 +35,11 @@ socket traffic: there `AutoDOMBrowser.keepAwake` does it
    a token, or an allowed or Firefox origin that has to prove itself; `wss.on("connection")` (`:3360`).
 3. Extension: the run flag is always on (`shouldRunMcp` / `autoConnectEnabled` start true; startup
    restore calls `_setShouldRunMcp(true)` whatever `autoConnect` holds,
-   `extension/background/service-worker.js:14035`); `SET_AUTO_CONNECT` / `STOP_MCP` answer
-   `{ ok: true }` and change nothing. `startAutoConnect` (`:13941`) and the 30 s watchdog
-   (`_bridgeWatchdogTick`, `:161`) call `connectWebSocket(port)` (`:5339`); both skip a port in
+   `extension/background/service-worker.js:14074`); `SET_AUTO_CONNECT` / `STOP_MCP` answer
+   `{ ok: true }` and change nothing. `startAutoConnect` (`:13980`) and the 30 s watchdog
+   (`_bridgeWatchdogTick`, `:161`) call `connectWebSocket(port)` (`:5340`); both skip a port in
    its `PORT_BUSY_OTHER_BROWSER` back-off. A refused connect (`ws.onerror` on a socket that never
-   opened) calls `_maybeEnsureBroker` (`:13988`): helper `ensure` from the first refusal, at most
+   opened) calls `_maybeEnsureBroker` (`:14027`): helper `ensure` from the first refusal, at most
    every 30 s; it also tells of a server too old for Firefox (`_noteRefusingServer`). On open the socket waits as `_linking` while both
    sides prove themselves (`openLink`, `extension/background/link-proof.js`; the helper's `link-token`; see
    [ws-auth](../objects/permissions/ws-auth.md)). Then it becomes `ws`, and `_sendFirstKeepalive` (`:5561`) waits for the per-profile `instanceId`
@@ -47,7 +47,7 @@ socket traffic: there `AutoDOMBrowser.keepAwake` does it
    `instanceId`, `browser: { name, hasWindow }`, `features: ["domains"]`: what the bridge may
    rely on this extension to check, see [server-tiers](../objects/permissions/server-tiers.md)),
    then `BRIDGE_STATUS`, then starts the keepalive
-   timer: every 20 s, 10 s pong timeout (`extension/background/service-worker.js:5573-5575`). Later: `BROWSER_WINDOWS` on a window
+   timer: every 20 s, 10 s pong timeout (`extension/background/service-worker.js:5574-5576`). Later: `BROWSER_WINDOWS` on a window
    count change, `SESSION_RELEASED` from `AutoDOMTabGroup.onRelease`, `BROWSER_USE` on the
    popup's `USE_THIS_BROWSER` (link-status block, `:180`).
 4. Broker: `_handleKeepaliveOrPong` (`server/index.js:4591`) → on the first `KEEPALIVE`,

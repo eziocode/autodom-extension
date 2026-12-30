@@ -69,6 +69,19 @@ answering those commands leaves the tools the same in both browsers.
   - `leavePage`: the "leave this page?" question cannot be seen or answered, so the page is asked to
     tell just before `navigate`, `close_tab` and `finish_session`.
 
+- `extension/firefox/site-access.js` (`AutoDOMFirefoxAccess`): the user can take the access to
+  websites away. `_runToolHandler` asks `toolRefusal` before each tool that needs a page, so nothing
+  is kept and access that comes back works at once. `pageRefusal` turns "Missing host permission",
+  Firefox's text for both cases, into "no access" or "restricted page". `RESTRICTED_HOSTS` copies a
+  Firefox preference that an add-on cannot read. The button is in the side panel
+  (`extension/sidepanel/site-access.js`, message `SITE_ACCESS`).
+  - Pictures go through its `captureTab` only: `chrome.tabs.captureTab` read without access stays
+    undefined until the background page restarts.
+- `extension/firefox/recorder.js` (`AutoDOMFirefoxRecorder`): tab recording with the messages and
+  replies of [offscreen](offscreen.md), in the background page: 10 pictures a second on a canvas, into
+  `MediaRecorder`. Works on a hidden tab, has no sound, keeps the background page awake while it
+  records or holds a video.
+
 ## Connected to
 
 - **owns:** the set of attached tabs, the command table, the held dialogs, the hook's registration.
@@ -79,8 +92,9 @@ answering those commands leaves the tools the same in both browsers.
 
 ## If you change this
 
-- **Hits:** `tests/firefox-cdp-shim.test.mjs`, `tests/firefox-dialogs.test.mjs`; end-to-end groups
-  `capture`, `files` and `dialogs`. Changing the
+- **Hits:** `tests/firefox-cdp-shim.test.mjs`, `tests/firefox-dialogs.test.mjs`,
+  `tests/firefox-access.test.mjs`, `tests/firefox-recorder.test.mjs`; end-to-end groups
+  `capture`, `files`, `dialogs`, `restricted` and `media`. Changing the
   expressions in `_stepSnap` or `toolUploadFile` breaks their match in `page-domain.js`.
 - **Does not hit:** Chromium, which never loads these files.
 
@@ -94,4 +108,5 @@ answering those commands leaves the tools the same in both browsers.
 ## See
 
 - Source: `extension/firefox/cdp-shim.js`, `extension/firefox/page-domain.js`,
-  `extension/firefox/dialogs.js`, `extension/firefox/dialog-hook.js`, `extension/firefox/dialog-page.js`
+  `extension/firefox/dialogs.js`, `extension/firefox/dialog-hook.js`, `extension/firefox/dialog-page.js`,
+  `extension/firefox/site-access.js`, `extension/firefox/recorder.js`

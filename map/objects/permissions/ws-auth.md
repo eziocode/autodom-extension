@@ -39,9 +39,9 @@ server can ask for before the proof, and Firefox tells the helper which add-on c
   `LINK_OK`; 10 s, 8 sockets, 1 KB. The kind is kept as `socket._authBy`: `"origin"` (a proven
   browser) or `"token"`; `BRIDGE_RETIRE` and `BRIDGE_REVOKE` need `"token"`.
 - Extension: `extension/background/link-proof.js` (`openLink`, pure), driven by `connectWebSocket`
-  (`extension/background/service-worker.js:5339`). `ws` is a proven link only; `_linking` and
+  (`extension/background/service-worker.js:5340`). `ws` is a proven link only; `_linking` and
   `_oldServer` hold the others, and only `_updatableSocket` hands out the last one.
-- Older side: no challenge within 1.5 s → `_updateOldServer` (`:5303`); a first `KEEPALIVE` →
+- Older side: no challenge within 1.5 s → `_updateOldServer` (`:5304`); a first `KEEPALIVE` →
   `_askOldExtensionToReload` (`server/index.js:811`): once `SELF_UPDATE_RESULT`, then
   `PORT_BUSY_OTHER_BROWSER`.
 - Related but separate: the two optional HTTP ports (REST, `startHttpApiServer`,
