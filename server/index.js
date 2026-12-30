@@ -66,6 +66,7 @@ import { checkCall as checkDomainLimits, limitTarget, limitsActive, limitsCover,
 import { TOOL_TIERS, getToolTier } from "./tool-tiers.js";
 import { createApprovals } from "./approvals.js";
 import { readableFile } from "./file-access.js";
+import { providerUrlProblem } from "./provider-url.js";
 import { PAGE_TEXT_INSTRUCTIONS, withPageNote } from "./page-text.js";
 import { chatToolArguments, cliArguments, ownToolRules } from "./cli-args.js";
 import { homedir, tmpdir, cpus as osCpus, loadavg as osLoadavg } from "os";
@@ -6772,6 +6773,8 @@ async function callOpenAIProvider({
   onTextDelta,
   requestId,
 }) {
+  const problem = providerUrlProblem(providerConfig.openaiBaseUrl);
+  if (problem) throw new Error(problem);
   const baseUrl = (
     providerConfig.openaiBaseUrl || "https://api.openai.com/v1"
   ).replace(/\/+$/, "");
@@ -6995,6 +6998,8 @@ async function callOllamaProvider({
   onTextDelta,
   requestId,
 }) {
+  const problem = providerUrlProblem(providerConfig.ollamaBaseUrl, { key: false });
+  if (problem) throw new Error(problem);
   const baseUrl = (
     providerConfig.ollamaBaseUrl || "http://localhost:11434"
   ).replace(/\/+$/, "");

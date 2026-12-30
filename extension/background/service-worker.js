@@ -768,10 +768,7 @@ async function _testProviderConnection(p) {
   try {
     if (source === "openai" || source === "gpt") {
       if (!apiKey) return { ok: false, error: "Missing API key" };
-      const base = (baseUrlRaw || "https://api.openai.com/v1").replace(
-        /\/+$/,
-        "",
-      );
+      const base = globalThis.AutoDOMProviders.providerBase(baseUrlRaw, "https://api.openai.com/v1");
       // First try /models — cheap and proves auth.
       let resp = await fetch(`${base}/models`, {
         method: "GET",
@@ -820,10 +817,7 @@ async function _testProviderConnection(p) {
 
     if (source === "anthropic" || source === "claude") {
       if (!apiKey) return { ok: false, error: "Missing API key" };
-      const base = (baseUrlRaw || "https://api.anthropic.com").replace(
-        /\/+$/,
-        "",
-      );
+      const base = globalThis.AutoDOMProviders.providerBase(baseUrlRaw, "https://api.anthropic.com");
       const pingModel = model || "claude-3-5-haiku-latest";
       const resp = await fetch(`${base}/v1/messages`, {
         method: "POST",
@@ -854,7 +848,7 @@ async function _testProviderConnection(p) {
     }
 
     if (source === "ollama") {
-      const base = _normalizeOllamaBaseUrl(baseUrlRaw || "http://localhost:11434");
+      const base = _normalizeOllamaBaseUrl(globalThis.AutoDOMProviders.providerBase(baseUrlRaw, "http://localhost:11434", { key: false }));
       const resp = await fetch(`${base}/api/tags`, {
         method: "GET",
         signal: ac.signal,
@@ -990,7 +984,7 @@ async function _fetchProviderModels(p) {
   try {
     if (source === "openai" || source === "gpt") {
       if (!apiKey) return [];
-      const base = (baseUrlRaw || "https://api.openai.com/v1").replace(/\/+$/, "");
+      const base = globalThis.AutoDOMProviders.providerBase(baseUrlRaw, "https://api.openai.com/v1");
       const resp = await fetch(`${base}/models`, {
         method: "GET",
         headers: { Authorization: `Bearer ${apiKey}` },
@@ -1007,7 +1001,7 @@ async function _fetchProviderModels(p) {
     }
 
     if (source === "ollama") {
-      const base = _normalizeOllamaBaseUrl(baseUrlRaw || "http://localhost:11434");
+      const base = _normalizeOllamaBaseUrl(globalThis.AutoDOMProviders.providerBase(baseUrlRaw, "http://localhost:11434", { key: false }));
       const resp = await fetch(`${base}/api/tags`, {
         method: "GET",
         signal: ac.signal,
