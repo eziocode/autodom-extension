@@ -31,22 +31,22 @@ const parsed = (text) => {
 };
 const literally = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// Whether one text of a reply shows the dialog: as JSON, also inside a string, in the
-// words of a refused handle_dialog, or as all that a script returns.
+// Whether one text of a reply shows the dialog: in page_changes, or beside an error such as
+// DIALOG_OPEN, also inside a string. Its words alone, or an answer to it, do not show it.
 function shows(text, { type, message }) {
-  const refusal = `: ${type} "${message}"`;
-  const refused = (value) => value.includes(`is open${refusal}`) || value.includes(`reported yet${refusal}`);
+  const same = (dialog) => dialog?.type === type && dialog.message === message;
   const inValue = (value) => {
-    if (typeof value === "string") return refused(value) || inValue(parsed(value));
+    if (typeof value === "string") return inValue(parsed(value));
     if (!value || typeof value !== "object") return false;
-    return (value.type === type && value.message === message) || Object.values(value).some(inValue);
+    if (same(value.page_changes?.dialog) || (value.success !== true && same(value.dialog))) return true;
+    return Object.values(value).some(inValue);
   };
   const reply = parsed(text);
-  if (reply !== undefined) {
-    return inValue(reply) || Boolean(message && reply?.ok === true && reply.runId && reply.result === message);
-  }
-  const json = [`"type"`, JSON.stringify(type), `"message"`, JSON.stringify(message)].map(literally);
-  return refused(text) || new RegExp(`${json[0]}\\s*:\\s*${json[1]}\\s*,\\s*${json[2]}\\s*:\\s*${json[3]}`).test(text);
+  if (reply !== undefined) return inValue(reply);
+  // JSON among other text, or cut.
+  const json = [type, message].map((value) => literally(JSON.stringify(value)));
+  const before = String.raw`(?:"page_changes"\s*:\s*\{|"error"\s*:\s*"(?:[^"\\]|\\.)*"\s*,)\s*"dialog"\s*:\s*\{\s*`;
+  return new RegExp(String.raw`${before}"type"\s*:\s*${json[0]}\s*,\s*"message"\s*:\s*${json[1]}`).test(text);
 }
 
 const line = ({ dialog }) => `This native dialog opened and was not answered: ${JSON.stringify(dialog)}`;

@@ -38,22 +38,27 @@ test("a dialog that the text shows in another way is not repeated either", () =>
     ["its result as a string", script(JSON.stringify(click))],
     ["the same, printed", script({ said: JSON.stringify(click, null, 2) })],
     ["twice a string", script(JSON.stringify(JSON.stringify([click])))],
-    ["in the log", script(1, { logs: [JSON.stringify(DELETE)] })],
-    ["the message by itself", script(DELETE.message)],
-    ["the refusal of handle_dialog", script(`ToolError: Nothing was answered. A dialog is open that has not been reported yet: confirm "${DELETE.message}". Call handle_dialog again to answer it.`)],
-    ["the other refusal", script({ said: `Nothing was answered. Another one is open: confirm "${DELETE.message}".` })],
+    ["in the log", script(1, { logs: [JSON.stringify({ error: "DIALOG_OPEN", dialog: DELETE })] })],
+    ["what a call threw", JSON.stringify({ ok: false, error: { name: "ToolError", message: "navigate: DIALOG_OPEN", details: { dialog: DELETE, hint: "" } } })],
     ["before a snapshot", `${JSON.stringify(click)}\n--- snapshot ---\nPage`],
+    ["DIALOG_OPEN before other text", `${JSON.stringify({ error: "DIALOG_OPEN", dialog: DELETE }, null, 2)}\nPage`],
   ]) {
     assert.deepEqual(notes.missingFrom(text), [], what);
     assert.deepEqual(notes.missingFrom([text, "a note"]), [], what);
   }
   for (const [what, text] of [
+    // The words alone may be anything: a button's label, an entry of a list.
+    ["the message by itself", script(DELETE.message)],
+    ["the message and its type", script(DELETE)],
+    ["the words of a refusal", script(`ToolError: Another one is open: confirm "${DELETE.message}".`)],
+    ["an answer", script({ success: true, action: "accept", dialog: DELETE })],
+    ["an answer before other text", `${JSON.stringify({ success: true, action: "accept", dialog: DELETE })}\nPage`],
     ["the message among other text", script(`I saw ${DELETE.message} there`)],
     ["the message somewhere inside", script({ button: DELETE.message })],
     ["the message, but the script failed", JSON.stringify({ ok: false, result: DELETE.message, runId: "code_1_a" })],
     ["the message of another tool", JSON.stringify({ ok: true, result: DELETE.message })],
-    ["another type", script(JSON.stringify({ ...DELETE, type: "alert" }))],
-    ["another space in it", script(JSON.stringify({ ...DELETE, message: 'Delete "everything"?' }))],
+    ["another type", script({ page_changes: { dialog: { ...DELETE, type: "alert" } } })],
+    ["another space in it", script({ page_changes: { dialog: { ...DELETE, message: 'Delete "everything"?' } } })],
     ["cut in the middle", script(JSON.stringify(click)).slice(0, 90)],
   ]) {
     assert.equal(notes.missingFrom(text).length, 1, what);
@@ -162,6 +167,13 @@ test("server: no note for a dialog that has closed, whoever closed it; one for e
     assert.equal(more.length, 0);
   }
   assert.deepEqual(b.cancelled, []);
+});
+
+test("server: a script that returns the same words as the open dialog: the reply names it", async (t) => {
+  const { textOf } = await bridge(t, { click: opens(SAVE) });
+  const texts = await textOf("run_code", { code: `await autodom.click({ selector: "#a" }); return "Save draft?";` });
+  assert.equal(JSON.parse(texts[0]).result, "Save draft?");
+  assert.match(texts[1] || "", NOTE);
 });
 
 test("server: a dialog in the part of a long result that is cut is added", async (t) => {

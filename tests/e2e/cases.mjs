@@ -1087,7 +1087,6 @@ function imageSize({ data }) {
     ["the tab was closed", (id) => `await autodom.close_tab({ tabId: ${id} }); return "done";`],
     ["the page was left", () => `await sleep(2000); return "done";`, (t, id) => t.extension(`chrome.tabs.update(${id}, { url: ${JSON.stringify(t.url("/basic?left"))} }).then(() => true)`)],
     ["the script returns the click's result as text", () => `return JSON.stringify(r);`],
-    ["the script returns the question", () => `return r.page_changes.dialog.message;`],
   ]) {
     dialogs("run_code", `no note about a dialog when ${name}`, {
       run: async (t) => {
@@ -1102,6 +1101,13 @@ function imageSize({ data }) {
       },
     });
   }
+  dialogs("run_code", "a script that returns only the words of the open question: the reply names it", {
+    args: { code: `const r = await autodom.click({ selector: "#confirm" }); return r.page_changes.dialog.message;` },
+    check: (r) => {
+      equal(JSON.parse(r.raw.content[0].text).result, "sure?");
+      equal(r.raw.content[1]?.text, 'This native dialog opened and was not answered: {"type":"confirm","message":"sure?"}');
+    },
+  });
   // Attached for the console, but not listening for dialogs: Chromium then answers for no dialog at all.
   dialogs("handle_dialog", "a dialog from before AutoDOM watched the tab: a clear error, no hang", {
     browsers: ["chrome"],

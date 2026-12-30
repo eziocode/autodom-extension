@@ -1217,7 +1217,7 @@
  },
  {
   "tool": "run_code",
-  "case": "no note about a dialog when the script returns the question",
+  "case": "a script that returns only the words of the open question: the reply names it",
   "group": "dialogs",
   "status": "pass",
   "ms": 572,
