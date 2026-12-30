@@ -5,7 +5,7 @@
 // Prints `tool | size before | size after | result` rows; exits 1 when a tab
 // did not come back to its real size. Checks: every-tool, screenshots,
 // slow-clicks, slow-full-page, interrupted, windows, two-sessions,
-// adopted-viewport, cost. Without --only it runs all but `cost`, one by one;
+// adopted-viewport, worker-stopped, cost. Without --only it runs all but `cost`, one by one;
 // each can run by itself, in parallel with others.
 //
 // A size is what the page says (inner and outer size, density, visual viewport
@@ -312,6 +312,47 @@ const checks = {
       await s.driver.reloadExtension();
       await sleep(1500);
       row("extension reloaded with set_viewport 800x600 in force", real, await s.read(mine));
+    } finally {
+      await s.close();
+    }
+  },
+
+  // Chrome stops the worker with a size in force; every way back must still work.
+  async "worker-stopped"() {
+    const s = await open();
+    const born = () => s.mcp.waitForExtension().then((d) => Date.now() - d.extension.timing.swAgeMs);
+    try {
+      for (const isolation of [true, false]) {
+        await s.x(`chrome.storage.local.set({ isolationEnabled: ${isolation} }).then(() => 1)`);
+        for (const end of ["finish_session", "emulate reset"]) {
+          const tab = await s.userTab("mine");
+          const before = await s.read(tab);
+          await s.mcp.call("pin_tab", { tabId: tab });
+          await s.mcp.call("set_viewport", { width: 800, height: 600 });
+          const old = await born();
+          await s.driver.stopWorker();
+          await sleep(500);
+          await s.x(`chrome.runtime.sendMessage({ type: "GET_STATUS" }).then(() => 1, () => 1)`); // wakes it
+          const restarted = (await born()) - old > 300;
+          const during = await s.read(tab);
+          const reply = end === "finish_session" ? await s.mcp.call("finish_session") : await s.mcp.call("pin_tab", { tabId: tab }).then(() => s.mcp.call("emulate", { reset: true }));
+          await sleep(400);
+          if (!restarted) claim("the worker was stopped", false);
+          row(`worker stopped at 800x600, then ${end}, isolation ${isolation ? "on" : "off"}`, before, await s.read(tab), `${during.w} wide after the restart${reply.error ? `; ${String(JSON.stringify(reply.error)).slice(0, 90)}` : ""}`);
+          await s.mcp.call("finish_session");
+        }
+      }
+      // Isolation is still off: an action after the size, then the bar must go.
+      const tab = await s.userTab("mine");
+      await sleep(6500);
+      const before = await s.read(tab);
+      await s.mcp.call("pin_tab", { tabId: tab });
+      await s.mcp.call("set_viewport", { width: 800, height: 600 });
+      await s.mcp.call("click", SEL);
+      await s.mcp.call("finish_session");
+      await sleep(6500);
+      const after = await s.read(tab);
+      claim("isolation off: size and debugger bar are gone 7 s after the session", after.h === before.h && after.w === before.w, `${before.w}x${before.h} -> ${after.w}x${after.h}`);
     } finally {
       await s.close();
     }

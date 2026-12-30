@@ -56,7 +56,11 @@
     const sizes = new Map(); // tabId -> { clientId, metrics }, the explicit sizes in force
     const loaded = (async () => {
       const saved = (await store?.get(STORAGE_KEY))?.[STORAGE_KEY];
-      for (const [tabId, size] of Array.isArray(saved) ? saved : []) if (!sizes.has(tabId)) sizes.set(tabId, size);
+      for (const [tabId, size] of Array.isArray(saved) ? saved : []) {
+        if (sizes.has(tabId)) continue;
+        sizes.set(tabId, size);
+        hold(tabId);
+      }
     })().catch(() => {});
     const save = () => Promise.resolve(store?.set({ [STORAGE_KEY]: [...sizes] })).catch(() => {});
 
@@ -101,6 +105,11 @@
       const mine = [...sizes].filter(([, size]) => size.clientId === clientId).map(([tabId]) => tabId);
       await Promise.all(mine.map(resetSize));
       return mine;
+    }
+
+    /** The sessions that have a size in force (complete once `ready` resolves). */
+    function clients() {
+      return [...new Set([...sizes.values()].map((size) => size.clientId))];
     }
 
     /** Call before detaching the debugger: a full-page picture must not be cut off. */
@@ -181,7 +190,7 @@
       for (const fail of [...lane.callers]) fail(sizeError("CAPTURE_DETACHED", "CAPTURE_DETACHED: the debugger left the tab during the capture"));
     }
 
-    return { capture, isBusy, settled, setSize, resetSize, releaseClient, beforeDetach, forget };
+    return { capture, isBusy, settled, setSize, resetSize, releaseClient, clients, ready: loaded, beforeDetach, forget };
   }
 
   globalThis.AutoDOMTabSize = { make };

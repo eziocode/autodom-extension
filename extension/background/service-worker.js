@@ -456,12 +456,14 @@ function _cancelIsolationDisconnectRelease() {
 function _scheduleIsolationDisconnectRelease() {
   _cancelIsolationDisconnectRelease();
   // Step snapshots are session state too: schedule even with no tab group.
-  if (!globalThis.AutoDOMTabGroup?.snapshot().length && !_stepHasState()) return;
+  // So is an explicit tab size, which with isolation off no tab group knows of.
+  if (!globalThis.AutoDOMTabGroup?.snapshot().length && !_stepHasState() && !_tabSize?.clients().length) return;
   _isolationDisconnectTimer = setTimeout(() => {
     _isolationDisconnectTimer = null;
     if (isConnected) return;
     _stepTrailDropAll("bridge_disconnected");
     globalThis.AutoDOMTabGroup?.releaseAll("bridge_disconnected").catch(() => {});
+    for (const clientId of _tabSize?.clients() || []) _releaseTabSizes(clientId).catch(() => {});
   }, ISOLATION_DISCONNECT_GRACE_MS);
 }
 
@@ -16148,10 +16150,19 @@ async function _setTabSize(tabId, ctx, { width, height, deviceScaleFactor, mobil
 }
 
 // A session ended: the tabs it sized get their real size back. Adopted tabs
-// went through _giveTabBack already; this also covers isolation turned off.
+// also go through _giveTabBack by themselves; with isolation off nothing else
+// takes the debugger off them, unless another session still works there.
 async function _releaseTabSizes(clientId) {
-  for (const tabId of (await _tabSize?.releaseClient(clientId)) || []) await detachDebuggerSafe(tabId);
+  for (const tabId of (await _tabSize?.releaseClient(clientId)) || []) {
+    const shared = [..._clientPins].some(([id, pin]) => id !== clientId && pin.tabId === tabId);
+    await (shared ? detachDebuggerSafe(tabId) : _giveTabBack(tabId));
+  }
 }
+// A worker that starts with sizes on record and finds no bridge: nobody would
+// end those sessions. The timer is cancelled when the bridge links.
+void _tabSize?.ready.then(() => {
+  if (!isConnected && _tabSize.clients().length) _scheduleIsolationDisconnectRelease();
+});
 globalThis.AutoDOMTabGroup?.onRelease?.(_releaseTabSizes);
 
 // The user's own tab goes back as it was: real size, and no debugger left on
@@ -16180,8 +16191,10 @@ async function detachDebuggerSafe(tabId, { force = false } = {}) {
   if (!_debuggerAttached.has(tabId)) return;
   // Console/network capture holds the session open between tool calls;
   // one-shot CDP users must not tear it down underneath it.
-  if (!force && globalThis.AutoDOMDebugCapture?.isActive(tabId)) return;
-  const held = () => (force ? _debuggerHolds.get(tabId)?.has("size") : _debuggerHolds.get(tabId)?.size);
+  const held = () =>
+    force
+      ? _debuggerHolds.get(tabId)?.has("size")
+      : _debuggerHolds.get(tabId)?.size || globalThis.AutoDOMDebugCapture?.isActive(tabId);
   if (held()) return;
   await _tabSize?.beforeDetach(tabId);
   if (held()) return; // taken again while a capture ended
@@ -16225,8 +16238,12 @@ async function ensureDebugger(tabId) {
       throw trackErr;
     }
   } catch (err) {
-    // If already attached, just track it
-    if (err.message && err.message.includes("Already attached")) {
+    // Already attached: ours, from before the worker restarted, if it answers
+    // us; otherwise another extension's.
+    const inherited =
+      /already attached/i.test(err?.message || "") &&
+      (await chrome.debugger.sendCommand({ tabId }, "Page.enable").then(() => true, () => false));
+    if (inherited) {
       trackDebuggerAttachment(tabId);
     } else {
       throw new Error(

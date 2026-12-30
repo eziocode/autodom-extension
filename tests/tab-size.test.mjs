@@ -245,3 +245,14 @@ test("beforeDetach waits for a running capture, and restores one that does not e
   await idle.size.beforeDetach(1, 20);
   assert.deepEqual(idle.methods(), []);
 });
+
+test("after a worker restart the debugger is held again for a recorded size, and its session is known", async () => {
+  const before = setup();
+  await before.size.setSize(1, "a", S800);
+  const after = setup(before.saved);
+  await after.size.ready;
+  assert.deepEqual(after.holds, [["hold", 1]]);
+  assert.deepEqual(plain(after.size.clients()), ["a"]);
+  await after.size.resetSize(1);
+  assert.deepEqual(plain(after.size.clients()), []);
+});

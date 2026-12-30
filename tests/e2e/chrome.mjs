@@ -180,6 +180,13 @@ export async function launch({ extensionDir, headed = false, binary = process.en
     async reloadExtension() {
       extensionId = (await pipe.send("Extensions.loadUnpacked", { path: extensionDir }, undefined, 20000)).id;
     },
+    // Stops the extension's service worker, as Chrome does when it is idle.
+    async stopWorker() {
+      const { targetInfos } = await pipe.send("Target.getTargets");
+      const worker = targetInfos.find((t) => t.type === "service_worker" && t.url.includes(extensionId));
+      if (!worker) throw new Error("the extension has no running worker");
+      await pipe.send("Target.closeTarget", { targetId: worker.targetId });
+    },
     async restart() {
       await quit();
       await start();

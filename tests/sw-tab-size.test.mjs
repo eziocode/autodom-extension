@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ready, plain, jpeg } from "./helpers/sw-harness.mjs";
+import { ready, loadSw, plain, jpeg } from "./helpers/sw-harness.mjs";
 
 const EXTENSION = resolve(dirname(fileURLToPath(import.meta.url)), "../extension");
 const others = readdirSync(EXTENSION, { recursive: true })
@@ -177,4 +177,84 @@ test("at 150% zoom the page still gets the width it was asked for", async () => 
   assert.deepEqual([result.width, result.height], [800, 600]);
   await sw.tool("emulate", { viewport: { width: 390, height: 844 } });
   assert.deepEqual(metrics(sw).map((m) => [m.width, m.height]), [[1200, 900], [585, 1266]]);
+});
+
+const OFF = { isolationEnabled: false };
+// The 30 s the extension gives a lost bridge to come back, run by hand.
+function graceTimer() {
+  const held = [];
+  return { held, globals: { setTimeout: (fn, ms, ...rest) => (ms === 30000 ? held.push(fn) : setTimeout(fn, ms, ...rest)) } };
+}
+
+test("with isolation off, a bridge that does not come back gives the size back too", async () => {
+  const { held, globals } = graceTimer();
+  const sw = await sized({ local: OFF, globals });
+  held.length = 0; // tool calls have 30 s timers too
+  sw.run("isConnected = false; _scheduleIsolationDisconnectRelease()");
+  assert.equal(held.length, 1, "the grace timer is armed");
+  held[0]();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(metrics(sw), [S800, "clear"]);
+  assert.ok(sw.order.includes("detach"));
+});
+
+test("a worker that starts with a size on record and no bridge waits, then gives it back", async () => {
+  const { held, globals } = graceTimer();
+  const record = [[1, { clientId: "codex", metrics: S800 }]];
+  const sw = loadSw({ local: OFF, globals, noSocket: true, session: { "autodom.tabSize": record } });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(held.length, 1);
+  held[0]();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(metrics(sw), ["clear"]);
+});
+
+test("with isolation off, Chrome's bar goes with the session although an action started dialog watching", async () => {
+  const sw = await sized({ local: OFF });
+  await sw.tool("click", { selector: "#save" });
+  assert.equal(sw.run("_debuggerHolds.get(1).has('dialog')"), true, "the case this is about");
+  await sw.tool("finish_session", {});
+  assert.ok(sw.order.includes("detach"), sw.order.join(","));
+  assert.equal(sw.run("_debuggerHolds.has(1)"), false);
+});
+
+test("a tab another session is pinned to keeps its debugger when the one that sized it ends", async () => {
+  const sw = await sized({ local: OFF });
+  await sw.tool("pin_tab", { tabId: 1 }, "cursor");
+  await sw.tool("click", { selector: "#save" }, "cursor");
+  await sw.tool("finish_session", {});
+  assert.deepEqual(metrics(sw), [S800, "clear"]);
+  assert.equal(sw.order.includes("detach"), false);
+});
+
+// Chrome's own words. The attachment of a stopped worker is still ours.
+const INHERITED = "Another debugger is already attached to the tab with id: 1.";
+test("after a worker restart, emulate reset still brings the real size back", async () => {
+  const sw = await ready({ attachError: INHERITED, session: { "autodom.tabSize": [[1, { clientId: "codex", metrics: S800 }]] } });
+  const { result } = await sw.tool("emulate", { reset: true });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.deepEqual(metrics(sw), ["clear"]);
+});
+
+test("a debugger that belongs to someone else is still an error", async () => {
+  const sw = await ready({ attachError: INHERITED });
+  sw.chrome.debugger.sendCommand = async () => {
+    throw new Error("Debugger is not attached to the tab with id: 1.");
+  };
+  const { result } = await sw.tool("set_viewport", { width: 800, height: 600 });
+  assert.match(result.error, /already attached/);
+});
+
+test("console capture that starts while a detach is waiting keeps the debugger", async () => {
+  let end;
+  const sw = await ready({ cdp: { "Page.captureScreenshot": () => new Promise((r) => (end = () => r({ data: "x" }))) } });
+  sw.chrome.debugger.detach = async () => void sw.order.push("detach");
+  await sw.run("ensureDebugger(1)");
+  sw.run('_tabSize.capture(1, { format: "jpeg", timeoutMs: 5000 }).catch(() => {})');
+  const detaching = sw.run("detachDebuggerSafe(1)");
+  await sw.tool("get_console_logs", {});
+  end();
+  await detaching;
+  assert.equal(sw.order.includes("detach"), false);
+  assert.equal(sw.run("AutoDOMDebugCapture.isActive(1)"), true);
 });
