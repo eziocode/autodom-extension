@@ -4,7 +4,7 @@
 // worker (tests/helpers/sw-harness.mjs) with scripted sockets and a fake clock.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loadSw, autoStub, event, plain } from "./helpers/sw-harness.mjs";
+import { autoStub, event, loadSw, panelSender, plain } from "./helpers/sw-harness.mjs";
 
 const realSetTimeout = setTimeout;
 const tick = (ms = 2) => new Promise((r) => realSetTimeout(r, ms));
@@ -156,7 +156,7 @@ function linkEnv({ local = { autodomInstanceId: "inst-stored" }, holdInstanceId 
           resolve(plain(r));
         }
       };
-      for (const fn of sw.chrome.runtime.onMessage.listeners) fn(msg, { id: "test" }, respond);
+      for (const fn of sw.chrome.runtime.onMessage.listeners) fn(msg, panelSender(sw.chrome), respond);
     });
   const firstSocket = () => until(() => sockets[0], "the first WebSocket");
   // Open the worker's socket and wait for its first keepalive.

@@ -83,6 +83,7 @@ function makeEnv() {
   chrome.storage = { local: area(local, "local"), session: area(session, "session"), onChanged };
   chrome.runtime = autoStub();
   chrome.runtime.getManifest = () => ({ version: "6.1.0", manifest_version: 3 });
+  chrome.runtime.id = "test";
   chrome.runtime.getURL = (p) => `chrome-extension://test/${p}`;
   chrome.runtime.lastError = undefined;
   chrome.runtime.onMessage = event();
@@ -183,7 +184,7 @@ async function loadSw({ connected = true } = {}) {
   const send = (message) =>
     new Promise((resolveMsg) => {
       for (const fn of env.chrome.runtime.onMessage.listeners) {
-        fn(message, {}, (resp) => resolveMsg(resp));
+        fn(message, { id: "test", url: "chrome-extension://test/sidepanel/index.html" }, (resp) => resolveMsg(resp));
       }
     });
   const call = (msg) => vm.runInContext("_onWsConn_TOOL_CALL(__msg)", Object.assign(ctx, { __msg: msg }));

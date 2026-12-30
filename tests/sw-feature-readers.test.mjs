@@ -80,6 +80,7 @@ function makeEnv() {
   chrome.storage = { local: area(local, "local"), session: area(new Map(), "session"), onChanged };
   chrome.runtime = autoStub();
   chrome.runtime.getManifest = () => ({ version: "6.1.0", manifest_version: 3 });
+  chrome.runtime.id = "test";
   chrome.runtime.getURL = (p) => `chrome-extension://test/${p}`;
   chrome.runtime.lastError = undefined;
   chrome.runtime.onMessage = event();
@@ -185,10 +186,10 @@ async function pin(sw, clientId, tabId, id) {
   assert.equal(r.pinned, true, JSON.stringify(r));
 }
 
-function panelCall(sw, tool, params, senderTabId) {
+function panelCall(sw, tool, params) {
   return new Promise((resolveCall) => {
     const message = { type: "CHAT_TOOL_CALL", tool, params, requestId: `r-${tool}` };
-    const sender = senderTabId == null ? {} : { tab: { ...sw.tabs.get(senderTabId) } };
+    const sender = { id: "test", url: "chrome-extension://test/sidepanel/index.html" };
     for (const fn of sw.chrome.runtime.onMessage.listeners) {
       fn(message, sender, (resp) => resolveCall({ ...resp, at: Date.now() }));
     }
@@ -302,7 +303,7 @@ test("a plan approval for a side-panel run is asked in the side panel", async ()
   assert.equal(req.panelWindowId, 7);
   assert.equal(sw.run("_pendingPlanApprovals.size"), 1, "waits for the user, not auto-approved");
   // Answered, so its two-minute wait does not keep this process open.
-  for (const fn of sw.chrome.runtime.onMessage.listeners) fn({ type: "PLAN_APPROVAL_RESPONSE", requestId: req.requestId, approved: false }, {}, () => {});
+  for (const fn of sw.chrome.runtime.onMessage.listeners) fn({ type: "PLAN_APPROVAL_RESPONSE", requestId: req.requestId, approved: false }, { id: "test", url: "chrome-extension://test/sidepanel/index.html" }, () => {});
   assert.equal((await sw.run("__plan")).approved, false);
 });
 
@@ -316,7 +317,7 @@ test("saved workflows from the panel are mirrored to the bridge; bridge saves ar
   assert.equal(sent[0].workflow.id, "wf_1");
   // Wired into the engine: a /teach save from the chat panel reaches the socket.
   const before = sw.ws.sent.length;
-  const saved = await panelCall(sw, "workflow_save", { workflow: wf, parameterize: false }, 1);
+  const saved = await panelCall(sw, "workflow_save", { workflow: wf, parameterize: false });
   assert.equal(saved.ok, true, JSON.stringify(saved));
   assert.ok(sw.ws.sent.slice(before).some((m) => m.type === "WORKFLOW_MIRROR" && m.workflow.id === "wf_1"));
 });

@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { loadSw, plain } from "./helpers/sw-harness.mjs";
+import { loadSw, panelSender, plain } from "./helpers/sw-harness.mjs";
 
 const PLAN = `{ domains: ["a.test"], approach: "do it", title: "T" }`;
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
@@ -26,7 +26,7 @@ function worker(panel) {
   });
   long.length = 0;
   const answer = (approved) =>
-    sw.chrome.runtime.onMessage.fire({ type: "PLAN_APPROVAL_RESPONSE", requestId: asked[0].requestId, approved }, {}, () => {});
+    sw.chrome.runtime.onMessage.fire({ type: "PLAN_APPROVAL_RESPONSE", requestId: asked[0].requestId, approved }, panelSender(sw.chrome), () => {});
   return { sw, asked, long, answer };
 }
 

@@ -48,6 +48,10 @@ try {
   if (typeof importScripts === "function" && !globalThis.AutoDOMActionGate) {
     importScripts("action-gate.js");
   }
+  // Which part of the extension may send which message.
+  if (typeof importScripts === "function" && !globalThis.AutoDOMSenders) {
+    importScripts("senders.js");
+  }
   // Actions an MCP client may run only after the user approved them in the side panel.
   if (typeof importScripts === "function" && !globalThis.AutoDOMApprovals) {
     importScripts("approvals.js");
@@ -5586,7 +5590,23 @@ async function _onWsConn_APPROVAL_REQUEST(message) {
 
 // ─── Message Handler from Popup ──────────────────────────────
 
+// The kind of sender when it may send this message ("panel", "offscreen" or "page"),
+// else null. Both listeners ask first; only the first one answers a refusal.
+function _admitMessage(message, sender) {
+  const Senders = globalThis.AutoDOMSenders;
+  const kind = Senders?.senderKind(sender, { extensionId: chrome.runtime.id, root: chrome.runtime.getURL("") });
+  return Senders?.mayHandle(message?.type, kind) ? kind : null;
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  // Not for us: the offscreen document's own messages, or a type nobody listed.
+  if (!globalThis.AutoDOMSenders?.isKnown(message?.type)) return false;
+  const from = _admitMessage(message, sender);
+  if (!from) {
+    _debugWarn("[AutoDOM] Refused message:", message.type, "from", sender?.tab ? `tab ${sender.tab.id}` : sender?.url || "unknown");
+    sendResponse({ ok: false, error: `${message.type} is not accepted from here. Use AutoDOM's side panel.` });
+    return false;
+  }
   if (message.type === "SW_KEEPALIVE") {
     sendResponse({ ok: true });
     return false;
@@ -5609,10 +5629,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     try { workflowEngine?.onRuntimeMessage(message, sender); } catch (_) {}
     return false;
   }
-
-  // Recorder messages (tagged with __autodom_recorder) are handled by the
-  // offscreen document — let them pass through to that listener.
-  if (message && message.__autodom_recorder) return false;
 
   // Trigger a chrome.downloads save of the last recorded blob (objectUrl
   // generated inside the offscreen document and returned via tab_recording_stop).
@@ -5644,6 +5660,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     );
   }
   if (message.type === "STOP_AGENT_RUN") {
+    // A page may stop the run its indicator shows, no other.
+    if (from === "page" && (!_activeAgentRun || message.runId !== _activeAgentRun.runId)) {
+      sendResponse({ ok: false });
+      return false;
+    }
     let stopped = _stopActiveAgentRun(message.reason || "stopped_by_user");
     if (!stopped && typeof message.runId === "string" && message.runId.startsWith("bridge_")) {
       const id = Number.parseInt(message.runId.slice("bridge_".length), 10);
@@ -6306,7 +6327,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     (async () => {
       try {
         _debugLog("[AutoDOM SW] Executing tool:", tool);
-        const panelCtx = await _panelCallContext(sender);
+        const panelCtx = await _panelCallContext();
         const result = await _withCallContext(panelCtx, () =>
           _runInToolLanes(tool, params || {}, panelCtx, () =>
             handler(params || {}, panelCtx),
@@ -6484,7 +6505,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             text,
             context: context || {},
             conversationHistory: conversationHistory || [],
-            initialTabId: sender?.tab?.id,
             panelSurface: lockKey,
             modelOverride: effectiveModel,
             attachments: Array.isArray(attachments) ? attachments : [],
@@ -13416,25 +13436,11 @@ async function injectInteractionTracker(tabId) {
 // (USER_ACTION listener merged into the main onMessage handler above)
 
 // ─── Record tool calls into session ──────────────────────────
-// Call context for a tool call typed into the in-page chat panel (or sent
-// by the popup): it targets the tab the panel lives in, else the active tab.
-async function _panelCallContext(sender) {
-  const senderTab = sender?.tab || null;
-  let tabId = senderTab?.id ?? null;
-  let windowId = senderTab?.windowId ?? null;
-  if (tabId == null) {
-    // Popup / extension page: the sticky tab if one is set, else the
-    // user's active tab.
-    const tab = await getActiveTab(_makeCallContext({ origin: "panel" })).catch(() => null);
-    tabId = tab?.id ?? null;
-    windowId = tab?.windowId ?? null;
-  }
-  return _makeCallContext({
-    origin: "panel",
-    clientId: `panel:${senderTab?.id ?? "popup"}`,
-    tabId,
-    windowId,
-  });
+// Call context for a tool call typed into the side panel: the sticky tab if one is
+// set, else the tab the user looks at.
+async function _panelCallContext() {
+  const tab = await getActiveTab(_makeCallContext({ origin: "panel" })).catch(() => null);
+  return _makeCallContext({ origin: "panel", clientId: "panel:popup", tabId: tab?.id ?? null, windowId: tab?.windowId ?? null });
 }
 
 // Wrap handleToolCall to also record agent actions
@@ -15800,7 +15806,8 @@ async function _clearStorage(scopes) {
 // Popup → service worker: forward a manual `update_available` result so the
 // badge appears even when the user triggered the check rather than the
 // browser's own scheduler.
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!_admitMessage(msg, sender)) return false;
   if (msg && msg.type === "AUTODOM_UPDATE_AVAILABLE") {
     _setPendingUpdate(msg.version, msg.source || "manual_forward");
     sendResponse({ ok: true });
