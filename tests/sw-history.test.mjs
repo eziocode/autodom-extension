@@ -220,6 +220,65 @@ test("a page that cannot be loaded: a session knows, else it is said that nobody
   assert.ok(ms < 1500, `nothing more to wait for, it took ${ms} ms`);
 });
 
+// ─── Where only "ok" is looked at ────────────────────────────
+
+// Nobody knows whether the page that cannot be loaded is the previous one.
+async function unknown() {
+  const sw = await load({ goes: (c) => {
+    fire(c, "onBeforeNavigate");
+    sw.tabs.set(1, { ...sw.tabs.get(1), url: PREVIOUS });
+    fire(c, "onErrorOccurred", { error: "net::ERR_CONNECTION_REFUSED" });
+  } });
+  return sw;
+}
+const NOT_KNOWN = /could not be loaded.*not known/;
+
+test("a batch stops at a step back that is not known to have worked, and passes the note on", async () => {
+  const actions = [{ tool: "navigate", params: back }, { tool: "list_tabs" }];
+  const { result } = await (await unknown()).tool("batch_actions", { actions });
+  assert.deepEqual([result.ok, result.executed, result.skipped, result.results[0].result.ok], [false, 1, 1, false], JSON.stringify(result));
+  assert.match(result.results[0].result.note, NOT_KNOWN);
+  const all = (await (await unknown()).tool("batch_actions", { actions, stopOnError: false })).result;
+  assert.deepEqual([all.ok, all.results.map((r) => r.result.ok)], [false, [false, true]]);
+  // A step that is known, and only slow, is none of these.
+  const slow = await load({ session: true, goes: (c) => fire(c, "onBeforeNavigate") });
+  const known = (await slow.tool("batch_actions", { actions: [{ tool: "navigate", params: { ...back, timeout: 200 } }, actions[1]] })).result;
+  assert.deepEqual([known.ok, known.executed, known.results[0].result.loaded], [true, 2, false], JSON.stringify(known));
+});
+
+test("the chat agent: such a step has failed in every mode, and the model reads the note", async () => {
+  for (const [mode, provider, first] of [
+    ["quick", "openai", "N back\n<<END>>"],
+    ["vision-plan", "openai", JSON.stringify({ steps: [{ tool: "navigate", args: back }, { tool: "scroll", args: {} }] })],
+    [null, "openai", [["navigate", back]]],
+    [null, "anthropic", [["navigate", back]]],
+  ]) {
+    const what = `${mode} ${provider}`;
+    const sw = await unknown();
+    const asked = [];
+    const events = [];
+    const turns = [first, mode === "quick" ? "<<END>>" : "done"];
+    const answer = async ({ messagesOverride }) => {
+      asked.push(JSON.stringify(messagesOverride));
+      const turn = turns.shift();
+      const toolCalls = typeof turn === "string" ? [] : turn.map(([name, args], i) => ({ id: `t${i}`, name, arguments: JSON.stringify(args) }));
+      return { response: typeof turn === "string" ? turn : "", toolCalls, assistantMessage: { role: "assistant", content: "" }, assistantContent: [{ type: "text", text: "." }] };
+    };
+    Object.assign(sw.run("AutoDOMProviders"), { callOpenAI: answer, callAnthropic: answer });
+    sw.run("AutoDOMActionGate.requestDecision = async () => ({ allowed: true })");
+    sw.chrome.tabs.sendMessage = async (_, message) => void (message.event?.phase === "end" && events.push(message.event));
+    sw.ctx.__chat = { providerType: provider, text: "go", context: {}, conversationHistory: [], initialTabId: 1, panelSurface: 1, attachments: [], mode };
+    const reply = await sw.run("runAgentLoop(__chat)");
+    const navigations = (list) => list.filter((c) => /navigate/.test(c.tool)).map((c) => c.ok);
+    assert.deepEqual([...navigations(reply.toolCalls)], [false], what);
+    assert.deepEqual(navigations(events), [false], what);
+    assert.match(events.find((e) => /navigate/.test(e.tool)).error, NOT_KNOWN, what);
+    assert.equal(reply.toolCalls.some((c) => c.tool === "scroll"), false, "the plan stops there");
+    assert.match(asked[1], NOT_KNOWN, what);
+    if (provider === "anthropic") assert.match(asked[1], /"is_error":true/);
+  }
+});
+
 // ─── Never two steps ─────────────────────────────────────────
 
 test("an error after the page was asked to step: no second way is tried", async () => {

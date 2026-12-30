@@ -77,7 +77,8 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   is `tabs.goBack` left; after an order to step no second way is tried. Success needs proof that the step
   happened: `webNavigation` marks it (`forward_back`), or the session's history shows it. A page that went
   somewhere by itself is an error; one that is still loading or failed gets a `note`, without `success`
-  unless a session knows it is the right one.
+  unless a session knows it is the right one. Where only "ok" is looked at (batches, the chat agent, the
+  step trail) that is not ok: `_whyNotOk`.
 - A selector or text target that is not on the page yet is retried on the worker's clock for
   `params.timeout` ms (default `ACT_AUTOWAIT_MS`, `:9076`; 0 fails at once) in `_actOnTarget`
   (`:9078`); a miss carries `hint` and `waited_ms`.

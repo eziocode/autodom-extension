@@ -41,7 +41,8 @@ lean by default and planned per client when the whole list is asked for.
   the client's own budget; `AUTODOM_CLIENT` names the client.
 - `use_tool` (`server/index.js:10724`): lists, describes and calls any tool the list leaves out,
   through that tool's own `execute` in the same request context, so holds and audit name the
-  inner tool. `normalizeMcpToolResult` sets `isError` on a failed result.
+  inner tool. `normalizeMcpToolResult` sets `isError` on a failed result, and on a
+  step back or forward that is not known to have worked (`server/unknown-navigation.js`).
 - Server instructions text sent at `initialize`: `_serverInstructions`, `server/index.js:9121`.
 - Agent guide: topics in `server/guide.js`, served as resources `autodom://guide[/<topic>]`
   (`server/index.js:9282`), the `autodom_task` prompt (`:9291`) and `code_api {guide}` (`:10678`).
@@ -74,7 +75,7 @@ lean by default and planned per client when the whole list is asked for.
      `AUTODOM_TOOLS=full` and cut from capped clients' lists (Cursor ~40). A tool is in the
      default (lean) list only if it sits in the first `LEAN_BUDGET` names; everything else is
      reached through `use_tool`, which needs no registration. a name there that is not a real tool fails `tests/client-compat.test.mjs`.
-  6. `CODE_MODE_EXCLUDED` (`server/codemode/index.js:43`) if it is a meta tool → callable from
+  6. `CODE_MODE_EXCLUDED` (`server/codemode/index.js:44`) if it is a meta tool → callable from
      `run_code` scripts.
   7. Agent catalog (`extension/background/agent-tools.js:29`), optional → chat AI cannot use it.
   8. `AREAS` (`server/codemode/result-types.js:122`) unless the tool is in `CODE_MODE_EXCLUDED` →

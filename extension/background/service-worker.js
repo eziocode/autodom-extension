@@ -1691,6 +1691,15 @@ function _withCallContext(ctx, fn) {
     });
 }
 
+// Why a tool result is not "ok", else undefined: its error, or the note of a step back or
+// forward of which nobody knows whether it worked (_stepHistory). For every place that makes
+// "ok" or "not ok" of a result. The server has the same rule: server/unknown-navigation.js.
+function _whyNotOk(result) {
+  if (result?.error) return result.error;
+  const unknown = /^(back|forward)$/.test(result?.action) && result.loaded === false && !result.success;
+  return unknown ? result.note : undefined;
+}
+
 // Single execution path for tool calls coming from the agent. Keeps rate
 // limiting and routes every call through the Ask-Before-Act ActionGate
 // middleware (action-gate.js). Denied actions short-circuit here with a
@@ -1789,7 +1798,7 @@ async function executeAgentTool(toolName, params, ctx) {
     );
     // The steps of a batch know what the earlier ones have said; the agent does not yet.
     if (ctx?.batchDepth > 0) for (const dialog of _dialogsIn(raw)) (ctx.batchDialogs ??= new Set()).add(dialog);
-    return { ok: !raw?.error, ...(raw || {}) };
+    return { ok: !_whyNotOk(raw), ...(raw || {}) };
   } catch (err) {
     const laneResult = _laneErrorResult(err);
     if (laneResult) return { ok: false, ...laneResult };
@@ -2658,12 +2667,13 @@ async function runAgentLoop({
       const json = JSON.stringify(result);
       return _dialogsIn(result).length ? json : deduper.process(tool, json);
     };
-    // An error or an open dialog, in words, for the modes that give the model no results.
+    // What went wrong or an open dialog, in words, for the modes that give the model no results.
     const troubleIn = (result) => {
       const dialog = result?.page_changes?.dialog || result?.dialog;
-      if (!result?.error && !dialog) return "";
+      const why = _whyNotOk(result);
+      if (!why && !dialog) return "";
       unread.push(result);
-      return `${result.error || "done"}${dialog ? `. Open dialog: ${dialog.type} "${dialog.message}"` : ""}`;
+      return `${why || "done"}${dialog ? `. Open dialog: ${dialog.type} "${dialog.message}"` : ""}`;
     };
 
     // ── Abort / Stop plumbing ───────────────────────────────────
@@ -2877,7 +2887,7 @@ async function runAgentLoop({
         accumulatedToolCalls.push({ tool: step.tool, args, ok });
         _streamAgentToolEvent(surface, {
           phase: "end", runId: runHandle.runId, tool: step.tool, ok,
-          error: r?.error, result: AgentApi.truncateToolResult(step.tool, r),
+          error: _whyNotOk(r), result: AgentApi.truncateToolResult(step.tool, r),
         });
         if (!ok) {
           fastPlanFallbackMessages.push(`Vision plan stopped at step ${i + 1}/${steps.length} (${step.tool}): ${troubleIn(r) || "tool returned not-ok"}. Continue from the current page state.`);
@@ -3121,7 +3131,7 @@ async function runAgentLoop({
           accumulatedToolCalls.push({ tool: `quick:${qcmd.cmd}`, args: qcmd, ok: !!qResult?.ok });
           _streamAgentToolEvent(surface, {
             phase: "end", runId: runHandle.runId, tool: `quick:${qcmd.cmd}`,
-            ok: !!qResult?.ok, error: qResult?.error,
+            ok: !!qResult?.ok, error: _whyNotOk(qResult),
           });
           // If a plan was rejected, stop the run
           if (qcmd.cmd === "present_plan" && !qResult?.approved) {
@@ -3315,7 +3325,7 @@ async function runAgentLoop({
             runId: runHandle.runId,
             tool: tc.name,
             ok: !!rawResult?.ok && !rawResult?.error,
-            error: rawResult?.error,
+            error: _whyNotOk(rawResult),
             result,
           });
           messages.push({
@@ -3489,7 +3499,7 @@ async function runAgentLoop({
             runId: runHandle.runId,
             tool: tc.name,
             ok: !!rawResult?.ok && !rawResult?.error,
-            error: rawResult?.error,
+            error: _whyNotOk(rawResult),
             result,
           });
           const evidence = _playbackImageMessage(tc.name, rawResult, "anthropic");
@@ -4811,8 +4821,8 @@ async function _runBridgeToolCall(message, entry) {
   _streamBridgeToolEvent({
     phase: "end",
     tool: toolName,
-    ok: !result?.error,
-    error: result?.error,
+    ok: !_whyNotOk(result),
+    error: _whyNotOk(result),
     result: _compactBridgeToolResult(result),
   });
   if (!ws || ws.readyState !== WebSocket.OPEN) {

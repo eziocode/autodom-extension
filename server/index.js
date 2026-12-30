@@ -106,6 +106,7 @@ import { BUDGETS } from "./atk/filters.js";
 import { CODE_MODE_TOOL_NAMES, CODE_ONLY_LISTED, createCodeMode, stricterPageEval } from "./codemode/index.js";
 import { codeModeListing } from "./codemode/listing.js";
 import { createDialogNotes, dialogIn } from "./dialog-notes.js";
+import { unknownNavigation } from "./unknown-navigation.js";
 import { checkScriptSyntax } from "./codemode/sandbox.js";
 import { createHmac, randomBytes, timingSafeEqual } from "crypto";
 import { writeArtifact, writeHarFiles } from "./har-export.js";
@@ -7867,7 +7868,7 @@ async function callCliBrowserAgent({
           const args = step.args && typeof step.args === "object" ? step.args : {};
           skipBootstrapDomState = false;
           const r = await callExtensionTool(step.tool, args);
-          const ok = !r?.error && !r?.blocked;
+          const ok = !r?.error && !r?.blocked && !unknownNavigation(r);
           toolCalls.push({ tool: step.tool, via: "vision_plan", ok });
           observations.push({
             tool: step.tool,
@@ -7878,7 +7879,7 @@ async function callCliBrowserAgent({
             tool: step.tool,
             args,
             ok,
-            error: ok ? null : (r?.error || r?.blocked || "unknown"),
+            error: ok ? null : (r?.error || r?.blocked || unknownNavigation(r) || "unknown"),
           });
           if (ok) {
             totalExecuted++;
@@ -8050,7 +8051,7 @@ async function callCliBrowserAgent({
 
     if (_isAborted(requestId)) throw new AiAbortError(requestId);
     const result = await callExtensionTool(decision.tool, decision.params || {});
-    const ok = !result?.error && !result?.blocked;
+    const ok = !result?.error && !result?.blocked && !unknownNavigation(result);
     toolCalls.push({
       tool: decision.tool,
       via: "cli_agent",
@@ -9099,13 +9100,14 @@ function normalizeMcpToolResult(value) {
     return value;
   }
   // A failed call says so in the protocol too (isError), so a client or a
-  // model that only looks at the flag does not take it for a result. A call
-  // held for confirmation is not a failure.
+  // model that only looks at the flag does not take it for a result. The same for
+  // a step back or forward that is not known to have worked. A call held for
+  // confirmation is not a failure.
   if (typeof value === "string") {
-    const failed = value.startsWith('{"error":');
+    const failed = value.startsWith('{"error":') || /^\{"action":"(back|forward)","loaded":false,/.test(value);
     return { content: [{ type: "text", text: value }], ...(failed ? { isError: true } : {}) };
   }
-  const failed = !!(value && typeof value === "object" && !Array.isArray(value) && value.error && !value.confirmRequired);
+  const failed = !!(value && typeof value === "object" && !Array.isArray(value) && (value.error || unknownNavigation(value)) && !value.confirmRequired);
   // Text only: no tool declares an outputSchema, so structuredContent would
   // just send the same payload a second time.
   return { content: [{ type: "text", text: stringifyToolResult(value) }], ...(failed ? { isError: true } : {}) };
@@ -10274,10 +10276,11 @@ server.addTool({
           tier: getToolTier(tool, params || {}),
           result: _compactBatchStepResult(tool, result, params || {}),
         });
-        if (stopOnError && result && result.error) {
+        const unknown = unknownNavigation(result);
+        if (stopOnError && result && (result.error || unknown)) {
           results.push({
             stopped: true,
-            reason: `Step ${i} (${tool}) returned error`,
+            reason: unknown ? `Step ${i} (${tool}): ${unknown}` : `Step ${i} (${tool}) returned error`,
           });
           break;
         }
@@ -13930,6 +13933,8 @@ async function startHttpApiServer(port) {
           if (raw && typeof raw === "object" && "error" in raw) {
             return sendJson(502, { error: raw.error });
           }
+          const unknown = unknownNavigation(raw);
+          if (unknown) return sendJson(502, { error: unknown });
           return sendJson(200, { result: raw });
         } catch (err) {
           return sendJson(500, { error: err?.message || String(err) });
