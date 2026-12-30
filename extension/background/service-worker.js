@@ -7726,6 +7726,7 @@ async function handleToolCall(tool, params, id, ctx) {
 // on the tab the dialog is seen at once: the action that opened it
 // returns, and other page tools answer DIALOG_OPEN in place of a timeout.
 const _pendingDialogs = new Map(); // tabId → { type, message, default_prompt? }
+const _promptDefaults = new WeakMap(); // pending dialog → its default text, uncut
 const _dialogWatchTabs = new Set(); // tabs whose debugger session is kept for dialog events
 const _dialogWaiters = new Map(); // tabId → Set<fn> to call when a dialog opens
 const _DIALOG = Symbol("dialog");
@@ -7764,6 +7765,7 @@ if (AutoDOMBrowser.cdp?.onEvent) {
         message: String(params?.message || "").slice(0, 500),
         ...(params?.defaultPrompt ? { default_prompt: String(params.defaultPrompt).slice(0, 200) } : {}),
       });
+      if (params?.type === "prompt") _promptDefaults.set(_pendingDialogs.get(tabId), String(params.defaultPrompt ?? ""));
       for (const wake of [...(_dialogWaiters.get(tabId) || [])]) wake();
     } else if (method === "Page.javascriptDialogClosed") {
       _pendingDialogs.delete(tabId);
@@ -11565,7 +11567,9 @@ async function toolHandleDialog(params, ctx) {
     // No Page.enable here: while a dialog is open it is answered only after the
     // dialog (Chromium 159), and it does not bring back one that opened before it.
     const handleParams = { accept: action !== "dismiss" };
-    if (promptText) handleParams.promptText = promptText;
+    // Without a text Chromium would answer "", not the default that OK gives.
+    const text = promptText ?? (handleParams.accept ? _promptDefaults.get(dialog) : undefined);
+    if (text !== undefined) handleParams.promptText = text;
     await AutoDOMBrowser.cdp.sendCommand(
       { tabId: tab.id },
       "Page.handleJavaScriptDialog",

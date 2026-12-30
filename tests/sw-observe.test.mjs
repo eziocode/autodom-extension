@@ -529,6 +529,22 @@ test("a dialog from before AutoDOM watched the tab: a clear error, not a hang", 
   for (const { ms } of [handled, clicked]) assert.ok(ms < 4000, `${ms} ms`);
 });
 
+test("accepting a prompt without a text gives its default, as its OK button does", async () => {
+  const defaultPrompt = "d".repeat(300); // longer than what is reported
+  for (const [params, expected] of [
+    [{ action: "accept" }, defaultPrompt],
+    [{ action: "accept", promptText: "Ada" }, "Ada"],
+    [{ action: "accept", promptText: "" }, ""],
+    [{ action: "dismiss" }, undefined],
+  ]) {
+    const sw = await ready();
+    sw.chrome.debugger.onEvent.fire({ tabId: 1 }, "Page.javascriptDialogOpening", { type: "prompt", message: "name?", defaultPrompt });
+    const { result } = await sw.tool("handle_dialog", params);
+    assert.equal(result.dialog.default_prompt.length, 200);
+    assert.equal(sw.cdp.find((c) => c.method === "Page.handleJavaScriptDialog").params.promptText, expected, JSON.stringify(params));
+  }
+});
+
 test("handle_dialog on a page without a dialog says so", async () => {
   const sw = await ownTab(dialogBrowser());
   const { result } = await sw.tool("handle_dialog", { action: "accept" });
