@@ -361,6 +361,14 @@
     await persist();
   }
 
+  /** Back into the client's group, for a managed tab that was in another window. */
+  async function regroupTab(clientId, tabId) {
+    const s = clients.get(clientId);
+    if (!s || !ownsTab(clientId, tabId)) return;
+    await groupTab(s, tabId);
+    await persist();
+  }
+
   // ── release ─────────────────────────────────────────────────
 
   // Called with the tabId when a tab the user opened is theirs again.
@@ -370,7 +378,7 @@
   async function restoreAdopted(tabId, origin) {
     for (const fn of tabHooks) {
       try {
-        fn(tabId);
+        await fn(tabId);
       } catch (_) {}
     }
     let tab;
@@ -431,7 +439,7 @@
       try {
         total = (await api().tabs.query({ windowId })).length;
       } catch (_) {}
-      if (total <= count) {
+      if (total <= count && !globalThis.AutoDOMBrowser?.isViewportWindow?.(windowId)) {
         try {
           const blank = await api().tabs.create({
             windowId,
@@ -616,6 +624,7 @@
     createOwnedTab,
     adoptTab,
     claimTab,
+    regroupTab,
     ownsTab,
     isOwnedByAnyClient,
     clientOwning,

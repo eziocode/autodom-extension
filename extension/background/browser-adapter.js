@@ -16,6 +16,8 @@
  *     can: { trustedInput, axTree, cspEval, tabSound,
  *            localFiles               open a file by its path; if not, the bridge sends contents
  *            showToCapture,           bring a hidden tab forward for a moment to photograph it
+ *            resizeWindow,            without tab isolation: set the page's size by resizing the
+ *                                     window it is in
  *            watchQuietly }           learn of dialogs without a debugging bar, so in every tab
  *                                     AutoDOM acts on, whatever dialogWatch says
  *     keepAwake(on)                   keep the background page from being suspended
@@ -31,6 +33,8 @@
  *     leavePage(what, tabId, leave) -> Promise   runs leave(), which navigates or closes the
  *                                     tab. { error } when the page asks the user first and
  *                                     this browser lets nobody else answer
+ *     isViewportWindow(windowId)      AutoDOM made this window to give one tab its size, so it
+ *                                     may close with that tab
  *     needsLinkProof: boolean         the bridge challenges this browser; the helper answers
  *     setupHint: string | null        what to do when the helper is missing
  *     setupTakesId: boolean           setup can add this extension's ID to the helper's callers
@@ -103,7 +107,7 @@
     get cdp() {
       return chrome.debugger;
     },
-    can: { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true, watchQuietly: false },
+    can: { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true, watchQuietly: false, resizeWindow: true },
     keepAwake() {}, // the socket and the offscreen page do it
     panel: { toggle: togglePanel },
     linkChanged() {},
@@ -113,6 +117,7 @@
     dialogNotReported() {},
     dialogToAnswer() {},
     leavePage: (_what, _tabId, leave) => leave(),
+    isViewportWindow: () => false,
     needsLinkProof: false,
     setupHint: null,
     setupTakesId: true,

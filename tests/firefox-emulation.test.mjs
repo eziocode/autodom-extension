@@ -1,0 +1,711 @@
+// Emulation in Firefox (firefox/emulation-domain.js, firefox/emulation-page.js), what
+// Firefox cannot do and how it says so, code on pages whose policy blocks it, and the
+// cookies of container tabs. The tools run in the real service worker, over a small
+// Firefox: windows, tabs, groups, requests and pages. tests/e2e does it in a real one.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+import { event, plain, ready } from "./helpers/sw-harness.mjs";
+
+const EXT = join(dirname(fileURLToPath(import.meta.url)), "..", "extension");
+const settle = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+const SITE = "https://crm.test/lead/7";
+
+// A document: the functions a page has, with a browser that says OWN and is at [1, 2].
+function newDocument({ geo = "granted", secure = true, agent = "OWN" } = {}) {
+  const own = { calls: [], running: new Map(), ids: 0 };
+  const context = vm.createContext({ own, geo, agent, isSecureContext: secure, reportError: (err) => own.calls.push(["error", String(err)]), Event, setTimeout });
+  vm.runInContext(
+    `var window = globalThis;
+    window.wrappedJSObject = window;
+    window.heard = [];
+    window.dispatchEvent = (e) => (heard.push(e.type), true);
+    window.Navigator = class Navigator { get userAgent() { this.isNavigator(); return agent; } get appVersion() { return "5.0 (Own)"; } get onLine() { return true; } isNavigator() {} };
+    window.Geolocation = class Geolocation {
+      getCurrentPosition(ok) { if (typeof ok !== "function") throw new TypeError("not a function"); own.calls.push(["get"]); ok({ coords: { latitude: 1, longitude: 2 } }); }
+      watchPosition(ok) { const id = ++own.ids; own.running.set(id, ok); ok({ coords: { latitude: 1, longitude: 2 } }); return id; }
+      clearWatch(id) { own.running.delete(id); }
+    };
+    for (const name of ["GeolocationPosition", "GeolocationCoordinates", "GeolocationPositionError"]) window[name] = class {};
+    window.Permissions = class Permissions { async query({ name }) { return { state: name === "geolocation" ? geo : "prompt" }; } };
+    window.navigator = new Navigator();
+    navigator.geolocation = new Geolocation();
+    navigator.permissions = new Permissions();`,
+    context,
+  );
+  return { context, own, run: (js) => vm.runInContext(js, context) };
+}
+
+// Firefox with the user's window 1 (1200×800, 1 px of borders in a popup) and tab 1 in it,
+// plus the tabs of `more`. Everything AutoDOM may not touch is recorded.
+function makeFirefox({ tab = {}, more = [], biggest = 5000, unreachable = false, document: doc = {}, groups = [] } = {}) {
+  const windows = new Map([[1, { id: 1, type: "normal", width: 1200, height: 800, state: "normal" }]]);
+  const tabs = new Map();
+  const groupsById = new Map(groups.map((g) => [g.id, { collapsed: false, ...g }]));
+  const state = { focused: 1, order: [], resized: [], brought: [], ids: 50, documents: new Map(), docs: 0 };
+  const chromeOf = (windowId) => (windows.get(windowId).type === "popup" ? [0, 1] : [0, 90]);
+  const inWindow = (windowId) => [...tabs.values()].filter((t) => t.windowId === windowId).sort((a, b) => a.index - b.index);
+  const add = (props) => {
+    const t = { index: inWindow(props.windowId ?? 1).length, windowId: 1, active: false, pinned: false, groupId: -1, status: "complete", title: "", url: SITE, ...props };
+    tabs.set(t.id, t);
+    state.documents.set(t.id, [{ frameId: 0, documentId: `doc${++state.docs}`, ...newDocument(doc) }]);
+    return t;
+  };
+  add({ id: 1, active: true, ...tab });
+  more.forEach(add);
+
+  const onRemoved = event();
+  const windowGone = (windowId) => {
+    if (inWindow(windowId).length) return;
+    windows.delete(windowId);
+    if (state.focused === windowId) state.focused = [...windows.keys()].at(-1) ?? null;
+  };
+  const takeOut = (t) => {
+    const from = t.windowId;
+    const wasActive = t.active;
+    t.windowId = null;
+    inWindow(from).forEach((other, i) => (other.index = i));
+    if (wasActive && inWindow(from).length) inWindow(from)[0].active = true;
+    for (const id of [...groupsById.keys()]) if (![...tabs.values()].some((x) => x !== t && x.groupId === id)) groupsById.delete(id);
+    return from;
+  };
+  const putIn = (t, windowId, index) => {
+    const others = inWindow(windowId);
+    const at = index < 0 ? others.length : Math.min(index, others.length);
+    others.splice(at, 0, t);
+    t.windowId = windowId;
+    others.forEach((other, i) => (other.index = i));
+  };
+  const get = (id) => {
+    if (!tabs.has(id)) throw new Error(`Invalid tab ID: ${id}`);
+    return tabs.get(id);
+  };
+  const win = (id) => {
+    if (!windows.has(id)) throw new Error(`Invalid window ID: ${id}`);
+    return windows.get(id);
+  };
+
+  const api = {
+    tabs: {
+      onRemoved,
+      getZoom: async () => 1,
+      get: async (id) => {
+        const t = get(id);
+        const [w, h] = chromeOf(t.windowId);
+        return { ...t, width: win(t.windowId).width - w, height: win(t.windowId).height - h };
+      },
+      query: async (q = {}) => Promise.all([...tabs.values()].filter((t) => (q.windowId == null || t.windowId === q.windowId) && (q.active == null || t.active === q.active) && (!q.currentWindow || t.windowId === state.focused)).map((t) => api.tabs.get(t.id))),
+      create: async ({ windowId = 1, url, active }) => ({ ...add({ id: ++state.ids, windowId, url, active: Boolean(active) }) }),
+      remove: async (id) => {
+        const from = takeOut(get(id));
+        tabs.delete(id);
+        onRemoved.fire(id, {});
+        windowGone(from);
+      },
+      update: async (id, props) => {
+        if (props.active) {
+          state.brought.push(id);
+          inWindow(get(id).windowId).forEach((t) => (t.active = t.id === id));
+        }
+        Object.assign(get(id), props);
+        return { ...get(id) };
+      },
+      move: async (id, { windowId, index }) => {
+        const t = get(id);
+        win(windowId ?? t.windowId);
+        if (windowId != null && windowId !== t.windowId) {
+          const from = takeOut(t);
+          Object.assign(t, { active: false, pinned: false, groupId: -1 });
+          putIn(t, windowId, index);
+          windowGone(from);
+        } else putIn(Object.assign(t, { windowId: null }), windowId, index);
+      },
+      group: async ({ tabIds, groupId = ++state.ids }) => {
+        for (const id of tabIds) {
+          const t = get(id);
+          const known = groupsById.get(groupId);
+          // As Firefox does: a tab that comes from another window is shown.
+          if (known && known.windowId !== t.windowId) {
+            await api.tabs.move(id, { windowId: known.windowId, index: -1 });
+            await api.tabs.update(id, { active: true });
+          }
+          if (!known) groupsById.set(groupId, { id: groupId, windowId: t.windowId, title: "", color: "grey", collapsed: false });
+          t.groupId = groupId;
+        }
+        return groupId;
+      },
+      ungroup: async (ids) => [ids].flat().forEach((id) => (get(id).groupId = -1)),
+    },
+    tabGroups: {
+      onRemoved: event(),
+      get: async (id) => {
+        if (!groupsById.has(id)) throw new Error("No group");
+        return { ...groupsById.get(id) };
+      },
+      update: async (id, props) => Object.assign(groupsById.get(id), props),
+    },
+    windows: {
+      onCreated: event(),
+      get: async (id) => ({ ...win(id), focused: state.focused === id }),
+      getAll: async ({ windowTypes } = {}) => [...windows.values()].filter((w) => !windowTypes || windowTypes.includes(w.type)).map((w) => ({ ...w })),
+      getLastFocused: async () => ({ ...win(state.focused), focused: true }),
+      // It takes the focus whatever is asked.
+      create: async ({ tabId, type, width = 1000, height = 700 }) => {
+        const id = ++state.ids;
+        const t = get(tabId);
+        const from = takeOut(t);
+        windows.set(id, { id, type, width, height, state: "normal" });
+        Object.assign(t, { windowId: id, index: 0, active: true, pinned: false, groupId: -1 });
+        windowGone(from);
+        state.focused = id;
+        return { ...windows.get(id), tabs: [{ ...t }] };
+      },
+      update: async (id, { focused, width, height }) => {
+        const w = win(id);
+        if (width != null) state.resized.push(id);
+        if (width != null) w.width = Math.min(biggest, width);
+        if (height != null) w.height = Math.min(biggest, height);
+        if (focused) state.focused = id;
+        return { ...w };
+      },
+    },
+  };
+
+  // ── pages ──
+  async function executeScript({ target: { tabId, documentIds, frameIds, allFrames }, func, args = [], files, world }) {
+    const t = get(tabId);
+    if (unreachable) throw new Error("Missing host permission for the tab");
+    const docs = state.documents.get(tabId).filter((d) => (documentIds ? documentIds.includes(d.documentId) : allFrames || (frameIds ?? [0]).includes(d.frameId)));
+    if (!docs.length) throw new Error("Invalid documentId");
+    const [w, h] = chromeOf(t.windowId);
+    const results = [];
+    for (const d of docs) {
+      const shown = { width: win(t.windowId).width, height: win(t.windowId).height };
+      const inner = { innerWidth: shown.width - w, innerHeight: shown.height - h };
+      // A page has its new size a moment after its window.
+      const late = state.late && func?.name === "_innerSize" && d.context.innerWidth && d.context.innerWidth !== inner.innerWidth;
+      const resize = [];
+      Object.assign(d.context, { addEventListener: (_, fn) => resize.push(fn), removeEventListener() {}, clearTimeout }, !late && inner);
+      if (late) setTimeout(() => (Object.assign(d.context, inner), resize.forEach((fn) => fn())), state.late);
+      if (files) for (const file of files) assert.equal(world, "MAIN"), vm.runInContext(readFileSync(join(EXT, file), "utf8"), d.context);
+      const result = func && (await vm.runInContext(`(${func})`, d.context)(...structuredClone(args)));
+      results.push({ frameId: d.frameId, documentId: d.documentId, result });
+    }
+    return results;
+  }
+
+  // ── requests ──
+  const names = ["onBeforeRequest", "onBeforeSendHeaders", "onHeadersReceived", "onErrorOccurred"];
+  const listeners = Object.fromEntries(names.map((name) => [name, []]));
+  const filters = new Map();
+  const webRequest = {
+    onCompleted: event(),
+    filterResponseData: (id) => {
+      const filter = { written: [], write: (part) => filter.written.push([performance.now(), part.byteLength]), close: () => filter.closed?.() };
+      filters.set(id, filter);
+      return filter;
+    },
+  };
+  for (const name of names) {
+    webRequest[name] = {
+      addListener: (fn, filter, extra) => listeners[name].push({ fn, filter: plain(filter ?? {}), extra: plain(extra ?? []) }),
+      removeListener: (fn) => listeners[name].splice(listeners[name].findIndex((l) => l.fn === fn), 1),
+    };
+  }
+  const ask = async (name, details) => {
+    const replies = [];
+    for (const { fn, filter, extra } of [...listeners[name]]) {
+      if (filter.tabId == null || filter.tabId !== details.tabId) continue; // the others are not this file's
+      assert.ok(extra.includes("blocking"));
+      replies.push(await fn(details));
+    }
+    return Object.assign({}, ...replies);
+  };
+  let requests = 0;
+  // One request of a tab: { cancelled } or { agent, ms, parts, bytes }, as the site and the page see it.
+  async function request(tabId, { url = "https://crm.test/api", type = "xmlhttprequest", status = 200, size = 100, mime = "application/json", begins } = {}) {
+    const requestId = String(++requests);
+    const frameId = 0;
+    const started = performance.now();
+    if ((await ask("onBeforeRequest", { tabId, requestId, url, type, frameId })).cancel) return { cancelled: true };
+    const requestHeaders = [{ name: "User-Agent", value: "OWN" }, { name: "Accept", value: "*/*" }];
+    const sent = (await ask("onBeforeSendHeaders", { tabId, requestId, url, type, frameId, requestHeaders })).requestHeaders ?? requestHeaders;
+    await ask("onHeadersReceived", { tabId, requestId, url, type, frameId, statusCode: status, responseHeaders: [{ name: "content-type", value: mime }] });
+    const out = { agents: plain(sent).filter((h) => h.name.toLowerCase() === "user-agent").map((h) => h.value), ms: performance.now() - started };
+    const filter = filters.get(requestId);
+    const done = filter && new Promise((resolve) => (filter.closed = resolve));
+    if (filter) {
+      filter.ondata({ data: new ArrayBuffer(size) });
+      filter.onstop();
+    }
+    await begins?.(filter, out.agents[0]);
+    await done;
+    return { ...out, all: performance.now() - started, parts: filter?.written.map(([, n]) => n), filtered: Boolean(filter) };
+  }
+
+  const webNavigation = { onCommitted: event(), onCompleted: event(), onBeforeNavigate: event(), getFrame: async () => null };
+  // The tab goes to a new document, whose first script notes what it sees.
+  async function open(tabId, { document: more = {}, url = SITE, mime = "text/html", ...rest } = {}) {
+    let fresh;
+    const answer = await request(tabId, {
+      url, type: "main_frame", mime, ...rest,
+      // As Firefox does: the document says what its request said.
+      begins: async (filter, sent) => {
+        fresh = { frameId: 0, documentId: `doc${++state.docs}`, ...newDocument({ ...doc, ...more, agent: sent }) };
+        state.documents.set(tabId, [fresh]);
+        webNavigation.onCommitted.fire({ tabId, frameId: 0, documentId: fresh.documentId, url });
+        if (filter) await new Promise((resolve) => (filter.written.push = (item) => (resolve(), Array.prototype.push.call(filter.written, item))));
+        fresh.first = fresh.run("navigator.userAgent");
+      },
+    });
+    return { ...answer, ...fresh };
+  }
+
+  return {
+    api, executeScript, webRequest, webNavigation, state, windows, tabs, groups: groupsById, listeners, request, open, add,
+    page: (tabId = 1) => state.documents.get(tabId)[0],
+    // What a script of the page finds out about where it is.
+    where: (tabId = 1) => readPlace(state.documents.get(tabId)[0]),
+    own: () => listeners.onBeforeRequest.filter((l) => l.filter.tabId != null).length,
+  };
+}
+const readPlace = async (doc) =>
+  plain(await doc.run(`new Promise((done) => navigator.geolocation.getCurrentPosition((p) => done([p.coords.latitude, p.coords.longitude]), (e) => done("error " + e.code)))`));
+
+const PAGE_FUNCTIONS = ["_emulateInPage", "_innerSize"];
+
+// The worker over that Firefox. The client has tab 1, adopted unless `owned`.
+async function firefox({ owned = true, local, scripts, cookies, session = {}, prepare, ...options } = {}) {
+  const fx = makeFirefox(options);
+  prepare?.(fx);
+  const sw = await ready({
+    gecko: true,
+    local,
+    scripts,
+    globals: { performance },
+    navigator: { userAgent: "OWN" },
+    setup: (chrome) => {
+      const before = chrome.scripting.executeScript;
+      Object.assign(chrome.tabs, fx.api.tabs);
+      chrome.tabGroups = fx.api.tabGroups;
+      chrome.windows = fx.api.windows;
+      chrome.webRequest = fx.webRequest;
+      chrome.webNavigation = fx.webNavigation;
+      chrome.storage.session = {
+        get: async (key) => (typeof key === "string" && key in session ? { [key]: structuredClone(session[key]) } : {}),
+        set: async (values) => void Object.assign(session, structuredClone(plain(values))),
+        remove: async () => {},
+      };
+      chrome.scripting.executeScript = (spec) => (PAGE_FUNCTIONS.includes(spec.func?.name) || spec.files?.[0] === "firefox/emulation-page.js" ? fx.executeScript(spec) : before(spec));
+      if (cookies) chrome.cookies = cookies;
+    },
+  });
+  if (owned) sw.run("AutoDOMTabGroup.isOwnedByAnyClient = (id) => id === 1");
+  const call = async (tool, params) => {
+    const { result } = await sw.tool(tool, params);
+    const { step, ...rest } = plain(result);
+    return rest;
+  };
+  return { ...fx, sw, call, session };
+}
+const NOT = "is not possible in Firefox: ";
+
+// ─── User agent ──────────────────────────────────────────────
+
+test("userAgent: header and navigator, in the page that is open and before the first script of the next", async () => {
+  const fx = await firefox({ more: [{ id: 2 }] });
+  assert.deepEqual((await fx.call("emulate", { userAgent: "Mozilla/9.0 (Fake)" })).applied, ["userAgent"]);
+  assert.equal(fx.page().run("navigator.userAgent"), "Mozilla/9.0 (Fake)");
+  assert.equal(fx.page().run("navigator.appVersion"), "9.0 (Fake)");
+  assert.deepEqual((await fx.request(1)).agents, ["Mozilla/9.0 (Fake)"], "one header, not two");
+  const next = await fx.open(1);
+  assert.deepEqual([next.first, next.agents], ["Mozilla/9.0 (Fake)", ["Mozilla/9.0 (Fake)"]]);
+  // Another tab: nothing.
+  assert.deepEqual((await fx.request(2)).agents, ["OWN"]);
+  assert.equal(fx.page(2).run("navigator.userAgent"), "OWN");
+  assert.equal(fx.page(1).run("typeof __autodomEmulationLink"), "undefined", "nothing the page could call");
+});
+
+test("reset ends it: header, open page, next page, and one that comes back from the history", async () => {
+  const fx = await firefox();
+  await fx.call("emulate", { userAgent: "Fake/1" });
+  const old = await fx.open(1);
+  await fx.open(1);
+  assert.deepEqual(await fx.call("emulate", { reset: true }), { success: true, reset: true });
+  assert.equal(fx.own(), 0, "no listener is left");
+  assert.equal(fx.page().run("navigator.userAgent"), "OWN");
+  assert.deepEqual((await fx.request(1)).agents, ["OWN"]);
+  assert.equal((await fx.open(1)).first, "OWN");
+  assert.equal(old.run("navigator.userAgent"), "Fake/1");
+  fx.state.documents.set(1, [old]);
+  fx.webNavigation.onCommitted.fire({ tabId: 1, frameId: 0, documentId: old.documentId, url: SITE });
+  await settle();
+  assert.equal(old.run("navigator.userAgent"), "OWN");
+});
+
+test("a page the add-on cannot reach: an error, and nothing stays set", async () => {
+  const fx = await firefox({ unreachable: true });
+  assert.match((await fx.call("emulate", { userAgent: "Fake/1" })).error, /the page cannot be reached/);
+  assert.equal(fx.own(), 0);
+});
+
+test("a document that never begins is not held for ever", async () => {
+  const fx = await firefox();
+  await fx.call("emulate", { userAgent: "Fake/1" });
+  const download = await fx.request(1, { type: "main_frame", mime: "text/html" }); // nothing is committed
+  assert.ok(download.all >= 900 && download.all < 3000, `${download.all} ms`);
+  assert.equal((await fx.request(1, { type: "main_frame", mime: "text/csv" })).filtered, false, "no script can run in it");
+  assert.equal((await fx.request(1, { type: "main_frame", status: 302 })).filtered, false, "its answer is still to come");
+});
+
+// ─── Network ─────────────────────────────────────────────────
+
+test("offline: requests are cancelled and the page is told, until reset", async () => {
+  const fx = await firefox({ more: [{ id: 2 }] });
+  assert.deepEqual((await fx.call("emulate", { network: "offline" })).applied, ["network"]);
+  assert.deepEqual(await fx.request(1), { cancelled: true });
+  assert.equal((await fx.request(2)).cancelled, undefined);
+  assert.equal((await fx.request(1, { url: "https://crm.test/__autodom_dialog__?1" })).cancelled, undefined, "dialogs.js answers that one");
+  assert.deepEqual([fx.page().run("navigator.onLine"), plain(fx.page().run("heard"))], [false, ["offline"]]);
+  await fx.call("emulate", { reset: true });
+  assert.equal((await fx.request(1)).cancelled, undefined);
+  assert.deepEqual([fx.page().run("navigator.onLine"), plain(fx.page().run("heard"))], [true, ["offline", "online"]]);
+});
+
+test("latency: an answer takes at least that long", async () => {
+  const fx = await firefox();
+  await fx.call("emulate", { network: { latencyMs: 150 } });
+  const { ms, filtered } = await fx.request(1);
+  assert.ok(ms >= 145 && ms < 600, `${ms} ms`);
+  assert.equal(filtered, false, "the content is not touched");
+});
+
+test("download speed: shared by the tab's requests, and nothing is lost", async () => {
+  const fx = await firefox();
+  await fx.call("emulate", { network: { downloadKbps: 400 } }); // 50,000 bytes/s
+  const [a, b] = await Promise.all([fx.request(1, { size: 6000 }), fx.request(1, { size: 6000 })]);
+  assert.ok(Math.max(a.all, b.all) >= 225, `${a.all} and ${b.all} ms for 12,000 bytes`);
+  for (const { parts } of [a, b]) assert.equal(parts.reduce((x, y) => x + y), 6000);
+});
+
+// ─── Location ────────────────────────────────────────────────
+
+test("set_geolocation: the page reads it, also after a navigation, until clear", async () => {
+  const fx = await firefox();
+  assert.deepEqual(await fx.call("set_geolocation", { latitude: 12.5, longitude: 77.5 }), { success: true, latitude: 12.5, longitude: 77.5, accuracy: 1 });
+  assert.deepEqual(await fx.where(), [12.5, 77.5]);
+  await fx.open(1);
+  assert.deepEqual(await fx.where(), [12.5, 77.5]);
+  assert.equal(fx.page().own.calls.length, 0, "the browser itself was never asked");
+  // emulate {reset} leaves it, as in Chromium.
+  await fx.call("emulate", { reset: true });
+  assert.deepEqual(await fx.where(), [12.5, 77.5]);
+  assert.equal((await fx.call("set_geolocation", { clear: true })).success, true);
+  assert.deepEqual(await fx.where(), [1, 2]);
+});
+
+test("where the user or the site forbids location, it stays forbidden", async () => {
+  for (const document of [{ geo: "denied" }, { secure: false }]) {
+    const fx = await firefox({ document });
+    await fx.call("set_geolocation", { latitude: 12.5, longitude: 77.5 });
+    assert.equal(await fx.where(), "error 1", JSON.stringify(document));
+  }
+});
+
+test("a running watch follows the place, and ends when the page ends it", async () => {
+  const fx = await firefox();
+  await fx.call("set_geolocation", { latitude: 10, longitude: 20 });
+  const page = fx.page();
+  page.run("window.seen = []; window.id = navigator.geolocation.watchPosition((p) => seen.push(p.coords.latitude))");
+  await settle();
+  await fx.call("set_geolocation", { latitude: 11, longitude: 20 });
+  await settle();
+  await fx.call("set_geolocation", { clear: true });
+  assert.equal(page.own.running.size, 1, "the browser goes on with it");
+  await fx.call("set_geolocation", { latitude: 12, longitude: 20 });
+  await settle();
+  assert.equal(page.own.running.size, 0);
+  assert.deepEqual(plain(page.run("seen")), [10, 11, 1, 12]);
+  page.run("navigator.geolocation.clearWatch(id)");
+  await fx.call("set_geolocation", { latitude: 13, longitude: 20 });
+  await settle();
+  assert.equal(page.run("seen.length"), 4);
+});
+
+// ─── The size of the page ────────────────────────────────────
+
+const size = (fx, tabId = 1) => {
+  const { width, height } = fx.windows.get(fx.tabs.get(tabId).windowId);
+  return [width, height - 1]; // what makeFirefox takes for the borders of a popup
+};
+const userWindow = (fx) => [fx.windows.get(1).width, fx.windows.get(1).height, fx.state.resized.includes(1)];
+const GROUP = 40;
+const inGroup = (more = {}) => ({ tab: { active: false, index: 1, groupId: GROUP }, more: [{ id: 2, index: 0, active: true }, ...(more.tabs ?? [])], groups: [{ id: GROUP, windowId: 1, title: "AutoDOM", color: "blue" }] });
+const withGroup = (options) => firefox({ ...inGroup(options), ...options });
+
+for (const [tool, params] of [["set_viewport", { width: 375, height: 667 }], ["emulate", { viewport: { width: 375, height: 667 } }]]) {
+  test(`${tool}: exactly that size, in a window of its own; the user's keeps its size and the focus`, async () => {
+    const fx = await withGroup();
+    const result = await fx.call(tool, params);
+    assert.equal(result.success, true, JSON.stringify(result));
+    assert.deepEqual(size(fx), [375, 667]);
+    assert.equal(fx.windows.get(fx.tabs.get(1).windowId).type, "popup");
+    assert.deepEqual(userWindow(fx), [1200, 800, false]);
+    assert.equal(fx.state.focused, 1);
+    assert.equal(fx.tabs.get(2).active, true);
+    // Again: the same window, another size.
+    const { windowId } = fx.tabs.get(1);
+    await fx.call("set_viewport", { width: 800, height: 600 });
+    assert.deepEqual([fx.tabs.get(1).windowId, ...size(fx)], [windowId, 800, 600]);
+
+    assert.deepEqual(await fx.call("emulate", { reset: true }), { success: true, reset: true });
+    const tab = fx.tabs.get(1);
+    assert.deepEqual(fx.page().run("[innerWidth, innerHeight]").join("×"), "1200×710", "a hidden page keeps the size it came with");
+    assert.deepEqual([tab.windowId, tab.active, fx.groups.get(tab.groupId)?.title], [1, false, "AutoDOM"]);
+    assert.deepEqual([fx.windows.size, fx.state.focused, fx.tabs.get(2).active], [1, 1, true]);
+    assert.deepEqual(fx.state.brought, [], "nothing came to the front");
+  });
+}
+
+test("the page gets its new size later than its window", async () => {
+  for (const late of [50, 600]) {
+    const fx = await withGroup();
+    // As in Firefox: what the page takes for its window's size is old too.
+    Object.assign(fx.page().context, { outerWidth: 1200, outerHeight: 800 });
+    Object.assign(fx.page().context, { innerWidth: 1200, innerHeight: 710 });
+    fx.state.late = late;
+    assert.equal((await fx.call("set_viewport", { width: 375, height: 667 })).success, true);
+    assert.deepEqual(size(fx), [375, 667]);
+    assert.ok(fx.state.resized.length <= 2, "no size in between that is wrong");
+  }
+});
+
+test("a size Firefox cannot make: an error, and the tab is back where it was", async () => {
+  const fx = await withGroup({ biggest: 900 });
+  assert.match((await fx.call("set_viewport", { width: 2000, height: 600 })).error, /^Set viewport failed: Firefox made the page 900×600 instead of 2000×600/);
+  assert.deepEqual([fx.tabs.get(1).windowId, fx.windows.size, fx.state.focused], [1, 1, 1]);
+  // With a size set before, that one stays.
+  await fx.call("set_viewport", { width: 400, height: 500 });
+  assert.match((await fx.call("set_viewport", { width: 2000, height: 600 })).error, /instead of 2000×600/);
+  assert.deepEqual(size(fx), [400, 500]);
+});
+
+test("the only tab of the user's window: the window stays", async () => {
+  const fx = await firefox();
+  await fx.call("set_viewport", { width: 400, height: 500 });
+  assert.deepEqual([size(fx), fx.windows.has(1), fx.windows.size], [[400, 500], true, 2]);
+  await fx.call("emulate", { reset: true });
+  assert.deepEqual([...fx.tabs.keys()], [1], "the blank tab that kept it open is gone");
+  assert.equal(fx.tabs.get(1).windowId, 1);
+});
+
+test("two tabs at once: the focus goes back to the user's window, not to the other tab's", async () => {
+  const fx = await withGroup({ tabs: [{ id: 3, index: 2 }] });
+  await fx.sw.tool("set_viewport", { width: 300, height: 300 }); // the domain is ready
+  await fx.call("emulate", { reset: true });
+  const cdp = fx.sw.ctx.AutoDOMBrowser.cdp;
+  for (const tabId of [1, 3]) await cdp.attach({ tabId }).catch(() => {});
+  const metrics = (width) => ({ width, height: 300, deviceScaleFactor: 0, mobile: false });
+  await Promise.all([cdp.sendCommand({ tabId: 1 }, "Emulation.setDeviceMetricsOverride", metrics(310)), cdp.sendCommand({ tabId: 3 }, "Emulation.setDeviceMetricsOverride", metrics(320))]);
+  assert.equal(fx.state.focused, 1);
+  assert.deepEqual([size(fx, 1)[0], size(fx, 3)[0]], [310, 320]);
+});
+
+test("a popup of the site that AutoDOM works in is resized itself; one of the user's is not", async () => {
+  for (const owned of [true, false]) {
+    const fx = await firefox({ owned, more: [{ id: 2, active: true }] });
+    fx.windows.set(9, { id: 9, type: "popup", width: 320, height: 241, state: "normal" });
+    Object.assign(fx.tabs.get(1), { windowId: 9, index: 0, active: true, groupId: -1 });
+    const result = await fx.call("set_viewport", { width: 500, height: 400 });
+    if (owned) {
+      assert.deepEqual([fx.tabs.get(1).windowId, ...size(fx)], [9, 500, 400]);
+      await fx.call("emulate", { reset: true });
+      assert.deepEqual(size(fx), [320, 240]);
+    } else {
+      assert.match(result.error, /AutoDOM does not resize the user's windows/);
+      assert.deepEqual(size(fx), [320, 240]);
+    }
+  }
+});
+
+test("an adopted tab is given back to its window and place, pinned as before, without the emulation", async () => {
+  const fx = await firefox({ owned: false, tab: { pinned: true, active: false, index: 0 }, more: [{ id: 2, index: 1, active: true }] });
+  await fx.call("emulate", { userAgent: "Fake/1", viewport: { width: 400, height: 500 } });
+  assert.deepEqual([size(fx), fx.page().run("navigator.userAgent")], [[400, 500], "Fake/1"]);
+  await fx.call("finish_session", {});
+  const tab = fx.tabs.get(1);
+  assert.deepEqual([tab.windowId, tab.index, tab.pinned, tab.active], [1, 0, true, false]);
+  assert.deepEqual([fx.page().run("navigator.userAgent"), fx.own(), fx.windows.size], ["OWN", 0, 1]);
+});
+
+test("closing the tab closes its window, and leaves no blank tab in it", async () => {
+  const fx = await withGroup();
+  await fx.call("set_viewport", { width: 400, height: 500 });
+  assert.equal(fx.windows.size, 2);
+  await fx.call("close_tab", { tabId: 1, force: true });
+  assert.deepEqual([[...fx.tabs.keys()], [...fx.windows.keys()]], [[2], [1]]);
+});
+
+test("the way back is kept while Firefox suspends the background page", async () => {
+  const fx = await withGroup();
+  await fx.call("emulate", { viewport: { width: 400, height: 500 } });
+  const [[tabId, { viewport }]] = fx.session.__autodom_firefox_emulation;
+  assert.deepEqual([tabId, viewport.windowId, viewport.home.windowId], [1, fx.tabs.get(1).windowId, 1]);
+
+  // The next start of the background page, with the tab still in that window.
+  const again = await firefox({
+    more: [{ id: 2 }],
+    session: { __autodom_firefox_emulation: [[1, { userAgent: "Fake/1", viewport: { windowId: 9, width: 400, height: 500, home: { windowId: 1, index: 0, pinned: false, groupId: -1 } } }], [77, {}]] },
+    prepare: ({ windows, tabs }) => {
+      windows.set(9, { id: 9, type: "popup", width: 400, height: 501, state: "normal" });
+      Object.assign(tabs.get(1), { windowId: 9, index: 0 });
+    },
+  });
+  await again.call("set_geolocation", { clear: true });
+  assert.deepEqual((await again.request(1)).agents, ["Fake/1"]);
+  assert.deepEqual(await again.call("emulate", { reset: true }), { success: true, reset: true });
+  assert.deepEqual([again.tabs.get(1).windowId, again.windows.size, again.own()], [1, 1, 0]);
+});
+
+test("without tab isolation: a window of its own too, and AutoDOM still works on that tab", async () => {
+  const fx = await firefox({ owned: false, more: [{ id: 2 }] });
+  await fx.call("finish_session", {});
+  fx.sw.run("AutoDOMTabGroup.isEnabled = async () => false");
+  assert.equal((await fx.call("set_viewport", { width: 400, height: 500 })).success, true);
+  assert.deepEqual([size(fx), userWindow(fx)], [[400, 500], [1200, 800, false]]);
+  await fx.call("emulate", { reset: true });
+  assert.deepEqual([fx.tabs.get(1).windowId, fx.tabs.get(1).index, fx.tabs.get(1).active], [1, 0, true]);
+});
+
+// ─── What Firefox cannot do ──────────────────────────────────
+
+test("emulate: an option it cannot do is named, and none is applied", async () => {
+  const PER_TAB = "add-ons have no API for it that affects only one tab";
+  const viewport = { width: 400, height: 700 };
+  for (const [params, name, reason] of [
+    [{ timezone: "Asia/Tokyo" }, "timezone", PER_TAB],
+    [{ locale: "de-DE" }, "locale", PER_TAB],
+    [{ colorScheme: "dark" }, "colorScheme", PER_TAB],
+    [{ touch: true }, "touch", PER_TAB],
+    [{ cpuThrottle: 4 }, "cpuThrottle", PER_TAB],
+    [{ viewport: { ...viewport, deviceScaleFactor: 3 } }, "viewport.deviceScaleFactor", "add-ons cannot change a page's pixel ratio. Leave it out to keep the screen's own"],
+    [{ viewport: { ...viewport, isMobile: true } }, "viewport.isMobile", "add-ons cannot make a page behave as in a mobile browser. Leave it out to set only the size"],
+    [{ network: { uploadKbps: 400 } }, "network.uploadKbps", "add-ons cannot slow down what a page sends. Use network {latencyMs, downloadKbps} without uploadKbps"],
+    [{ network: "slow-3g" }, 'network "slow-3g"', "add-ons cannot slow down what a page sends. Use network {latencyMs, downloadKbps} without uploadKbps"],
+  ]) {
+    const fx = await firefox({ more: [{ id: 2 }] });
+    const result = await fx.call("emulate", { userAgent: "Fake/1", ...(!params.network && { network: "offline" }), ...(!params.viewport && { viewport }), ...params });
+    assert.deepEqual(result, { error: `emulate ${name} ${NOT}${reason}` });
+    assert.equal(fx.page().run("navigator.userAgent"), "OWN", name);
+    assert.deepEqual([fx.own(), fx.tabs.get(1).windowId, fx.windows.size], [0, 1, 1], name);
+  }
+});
+
+test("parts that ask for nothing are no reason to refuse", async () => {
+  const fx = await firefox({ more: [{ id: 2 }] });
+  const { applied } = await fx.call("emulate", { viewport: { width: 400, height: 700, isMobile: false }, network: { latencyMs: 1, uploadKbps: 0 } });
+  assert.deepEqual(applied, ["viewport", "network"]);
+});
+
+test("each tool that needs what add-ons do not have says so", async () => {
+  const fx = await firefox();
+  for (const [tool, params, name] of [
+    ["print_to_pdf", {}, "print_to_pdf"],
+    ["performance_start_trace", {}, "performance_start_trace"],
+    ["performance_stop_trace", {}, "performance_stop_trace"],
+    ["emulate_media", { media: "print" }, "emulate_media"],
+    ["take_snapshot", { mode: "ax" }, 'take_snapshot mode "ax"'],
+    ["hover", { selector: "#a", trusted: true }, "hover trusted:true"],
+    ["click_at_coordinates", { x: 1, y: 1, trusted: true }, "click_at_coordinates trusted:true"],
+    ["drag_and_drop", { sourceSelector: "#a", targetSelector: "#b", mode: "mouse" }, 'drag_and_drop mode:"mouse"'],
+  ]) {
+    const { error, success } = await fx.call(tool, params);
+    assert.ok(error?.startsWith(`${name} ${NOT}`) && error.length > `${name} ${NOT}`.length, `${tool}: ${error}`);
+    assert.equal(success, undefined);
+  }
+});
+
+// ─── Code on a page whose policy blocks it ───────────────────
+
+const CODE = [["execute_code", "code"], ["evaluate_script", "script"], ["execute_async_script", "script"]];
+// Runs the tools' own page functions. `strict`: as a page whose policy blocks code.
+async function codePage(strict, gecko = true) {
+  const page = vm.createContext({ setTimeout, clearTimeout });
+  if (strict) vm.runInContext(`globalThis.Function = globalThis.eval = function () { throw new EvalError("call to eval() blocked by CSP"); }`, page);
+  const sw = await ready({
+    gecko,
+    setup: (chrome) => {
+      const before = chrome.scripting.executeScript;
+      chrome.scripting.executeScript = async (spec) => (spec.func?.name === "" ? [{ result: await vm.runInContext(`(${spec.func})`, page)(...spec.args) }] : before(spec));
+    },
+  });
+  return async (tool, key, code) => {
+    const { step, ...result } = plain((await sw.tool(tool, { [key]: code })).result);
+    return result;
+  };
+}
+
+test("strict page: the three code tools say why; on a normal page they work", async () => {
+  const strict = await codePage(true);
+  const normal = await codePage(false);
+  for (const [tool, key] of CODE) {
+    assert.deepEqual(await strict(tool, key, "return 42"), { error: `${tool} ${NOT}this page's security policy blocks code, and add-ons cannot run code outside it` });
+    assert.deepEqual(await normal(tool, key, "return 42"), { success: true, result: 42 });
+  }
+});
+
+test("an error of the code itself stays that error, whatever it says", async () => {
+  const run = await codePage(false);
+  for (const [tool, key] of CODE) {
+    assert.equal((await run(tool, key, `throw new EvalError("blocked by CSP: unsafe-eval")`)).error, "blocked by CSP: unsafe-eval", tool);
+    const syntax = await run(tool, key, "return )");
+    assert.match(syntax.error, /Unexpected token/);
+    assert.deepEqual(Object.keys(syntax), ["error"]);
+  }
+});
+
+test("Chromium: evaluate_script and execute_async_script still give the page's own error", async () => {
+  const run = await codePage(true, false);
+  for (const [tool, key] of CODE.slice(1)) assert.deepEqual(await run(tool, key, "return 42"), { error: "call to eval() blocked by CSP" });
+});
+
+// ─── Cookies of a container ──────────────────────────────────
+
+function cookieStores() {
+  const all = [];
+  const matches = (q) => (c) => c.storeId === (q.storeId ?? "firefox-default") && (q.name == null || c.name === q.name);
+  return {
+    all,
+    getAll: async (q) => all.filter(matches(q)).map((c) => ({ ...c })),
+    get: async (q) => all.find(matches(q)) ?? null,
+    set: async ({ url, storeId = "firefox-default", ...c }) => (all.splice(all.findIndex(matches({ storeId, name: c.name })) >>> 0, 1), all.push({ domain: "crm.test", hostOnly: true, ...c, storeId }), { ...all.at(-1) }),
+    remove: async (q) => {
+      const at = all.findIndex(matches(q));
+      return at < 0 ? null : all.splice(at, 1)[0];
+    },
+  };
+}
+
+test("in a container tab the cookie tools use that container, and leave the others alone", async () => {
+  const cookies = cookieStores();
+  const mine = () => cookies.all.filter((c) => c.storeId === "firefox-container-1").map((c) => c.name);
+  await cookies.set({ name: "a", value: "user's" });
+  const fx = await firefox({ cookies, tab: { cookieStoreId: "firefox-container-1" } });
+  assert.equal((await fx.call("get_cookies", {})).count, 0);
+  for (const name of ["a", "b", "c"]) assert.equal((await fx.call("set_cookie", { name, value: "1" })).success, true);
+  assert.deepEqual(mine(), ["a", "b", "c"]);
+  assert.deepEqual((await fx.call("get_cookies", {})).cookies.map((c) => [c.name, c.value]), [["a", "1"], ["b", "1"], ["c", "1"]]);
+  await fx.call("delete_cookie", { name: "a" });
+  assert.deepEqual(mine(), ["b", "c"]);
+  assert.equal((await fx.call("clear_cookies", {})).cleared, 2);
+  assert.deepEqual(cookies.all.map((c) => [c.name, c.value, c.storeId]), [["a", "user's", "firefox-default"]]);
+});
+
+test("undo of a cookie works in the container too", async () => {
+  const { ctx } = (await firefox()).sw;
+  const { ops } = ctx.AutoDOMWorkflow.undoOpsForToolCall({ tool: "set_cookie", params: { name: "a" }, pre: { storeId: "firefox-container-1", cookies: [{ url: SITE, name: "a", previous: null }] } });
+  assert.deepEqual(plain(ops), [{ type: "cookie", url: SITE, name: "a", previous: null, storeId: "firefox-container-1" }]);
+});

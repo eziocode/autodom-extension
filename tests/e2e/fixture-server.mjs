@@ -262,7 +262,7 @@ const PAGES = {
     html(
       "Device",
       `<style>#probe { width: 10px } @media print { #probe { width: 20px } } @media (prefers-color-scheme: dark) { #probe { height: 30px } }</style><div id="probe"></div>`,
-      `window.where = () => new Promise((done) => navigator.geolocation.getCurrentPosition((p) => done([p.coords.latitude, p.coords.longitude]), (e) => done("error " + e.message), { timeout: 4000, maximumAge: 0 }));`,
+      `window.firstAgent = navigator.userAgent; window.where = () => new Promise((done) => navigator.geolocation.getCurrentPosition((p) => done([p.coords.latitude, p.coords.longitude]), (e) => done("error " + e.message), { timeout: 4000, maximumAge: 0 }));`,
     ),
   "/popups": () =>
     html(
@@ -301,6 +301,7 @@ const PAGES = {
 };
 
 const STRICT_SCRIPT = `${RECORDER}
+window.firstAgent = navigator.userAgent;
 addEventListener("DOMContentLoaded", () => { document.getElementById("ask").onclick = () => (window.answer = confirm("strict?")); });`;
 
 const TYPES = { json: "application/json", js: "text/javascript", csv: "text/csv", vtt: "text/vtt", webm: "video/webm", png: "image/png" };
@@ -337,6 +338,8 @@ export async function startFixtureServer() {
           );
         case "/api/save":
           return send(201, TYPES.json, '{"saved":true}', api);
+        case "/api/bytes":
+          return send(200, "application/octet-stream", Buffer.alloc(Number(url.searchParams.get("n"))));
         case "/api/slow":
           return void setTimeout(() => send(200, TYPES.json, '{"slow":true}', api), 600);
         // An event stream: open until the page goes away.

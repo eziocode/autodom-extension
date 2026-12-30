@@ -9473,11 +9473,11 @@ function _pageReadAttribute(selector, attribute) {
 
 // The cookie set_cookie will write: same name, path (default "/") and
 // domain (a domain cookie when params.domain is given, else host-only).
-async function _cookieSetTarget(params, cookieUrl) {
+async function _cookieSetTarget(params, cookieUrl, store) {
   const u = new URL(cookieUrl);
   const path = params.path || "/";
   const domain = params.domain ? String(params.domain).replace(/^\./, "").toLowerCase() : null;
-  const all = await chrome.cookies.getAll({ name: params.name, domain: domain || u.hostname });
+  const all = await chrome.cookies.getAll({ name: params.name, domain: domain || u.hostname, ...store });
   const hit = (all || []).find((c) =>
     c.path === path &&
     (domain ? !c.hostOnly && String(c.domain).replace(/^\./, "").toLowerCase() === domain : c.hostOnly && c.domain === u.hostname));
@@ -9485,19 +9485,20 @@ async function _cookieSetTarget(params, cookieUrl) {
 }
 
 async function _undoPreState(tool, params, tab) {
-  const pre = {};
+  const store = _cookieStore(tab);
+  const pre = { ...store };
   const cookieUrl = params?.url || tab.url;
   // A failed read is not "there was no cookie": no undo op then.
   try {
     if (tool === "set_cookie" && params?.name) {
-      const t = await _cookieSetTarget(params, cookieUrl);
+      const t = await _cookieSetTarget(params, cookieUrl, store);
       pre.cookies = [{ url: t.url, name: params.name, previous: t.previous }];
     } else if (tool === "delete_cookie" && params?.name) {
       // chrome.cookies.remove({url, name}) removes what get({url, name}) finds.
-      const previous = await chrome.cookies.get({ url: cookieUrl, name: params.name });
+      const previous = await chrome.cookies.get({ url: cookieUrl, name: params.name, ...store });
       pre.cookies = previous ? [{ url: cookieUrl, name: params.name, previous }] : [];
     } else if (tool === "clear_cookies") {
-      const all = await chrome.cookies.getAll({ url: cookieUrl });
+      const all = await chrome.cookies.getAll({ url: cookieUrl, ...store });
       pre.cookies = (all || []).slice(0, 200).map((c) => ({ url: cookieUrl, name: c.name, previous: c }));
     }
   } catch (err) {
@@ -10695,11 +10696,16 @@ async function toolSnapshotMain(params, ctx) {
 async function toolEvaluateScript(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { script } = params;
-  return await executeInTab(
+  const result = await executeInTab(
     tab.id,
     (script) => {
+      let fn;
       try {
-        const fn = new Function(script);
+        fn = new Function(script);
+      } catch (err) {
+        return { error: err.message, errorName: err.name };
+      }
+      try {
         const result = fn();
         return { success: true, result: JSON.parse(JSON.stringify(result)) };
       } catch (err) {
@@ -10708,6 +10714,7 @@ async function toolEvaluateScript(params, ctx) {
     },
     [script],
   );
+  return _codeResult("evaluate_script", result);
 }
 
 // 7. Fill form
@@ -11651,7 +11658,7 @@ async function toolCloseTab(params, ctx) {
 
     const tabsInWindow = await chrome.tabs.query({ windowId: targetTab.windowId });
     let blank = null;
-    if (tabsInWindow.length <= 1) {
+    if (tabsInWindow.length <= 1 && !AutoDOMBrowser.isViewportWindow(targetTab.windowId)) {
       try {
         blank = await chrome.tabs.create({
           windowId: targetTab.windowId,
@@ -11920,11 +11927,14 @@ async function toolHandleDialog(params, ctx) {
   }
 }
 
+// The cookies of the tab: a tab in a Firefox container has a store of its own.
+const _cookieStore = (tab) => (tab?.cookieStoreId ? { storeId: tab.cookieStoreId } : {});
+
 // 25. Get cookies
 async function toolGetCookies(params, ctx) {
   const tab = await getActiveTab(ctx);
   const url = params?.url || tab.url;
-  const cookies = await chrome.cookies.getAll({ url });
+  const cookies = await chrome.cookies.getAll({ url, ..._cookieStore(tab) });
   return {
     cookies: cookies.map((c) => ({
       name: c.name,
@@ -11947,6 +11957,7 @@ async function toolSetCookie(params, ctx) {
   const url = params.url || tab.url;
   try {
     const cookie = await chrome.cookies.set({
+      ..._cookieStore(tab),
       url,
       name,
       value,
@@ -13575,11 +13586,16 @@ async function toolRightClick(params, ctx) {
 async function toolExecuteAsyncScript(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { script } = params;
-  return await executeInTab(
+  const result = await executeInTab(
     tab.id,
     async (script) => {
+      let fn;
       try {
-        const fn = new Function("return (async () => { " + script + " })()");
+        fn = new Function("return (async () => { " + script + " })()");
+      } catch (err) {
+        return { error: err.message, errorName: err.name };
+      }
+      try {
         const result = await fn();
         return {
           success: true,
@@ -13591,13 +13607,14 @@ async function toolExecuteAsyncScript(params, ctx) {
     },
     [script],
   );
+  return _codeResult("execute_async_script", result);
 }
 
 // 35. Set viewport / window size
 async function toolSetViewport(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { width, height } = params;
-  if (_isolatedClientId(ctx)) {
+  if (_isolatedClientId(ctx) || !AutoDOMBrowser.can.resizeWindow) {
     // Resizing the browser window would resize the user's window. Emulate
     // the viewport on the agent's tab instead.
     const refused = _withoutDevTools("set_viewport", "Emulation.setDeviceMetricsOverride");
@@ -16907,11 +16924,24 @@ const EMULATE_COMMANDS = {
   touch: "Emulation.setTouchEmulationEnabled",
 };
 
+// Parts of an option that a browser may lack while it has the option: [name, what it needs].
+function _emulateParts({ viewport, network }) {
+  const metrics = EMULATE_COMMANDS.viewport;
+  const upload = `${EMULATE_COMMANDS.network}.uploadThroughput`;
+  const parts = [];
+  if (viewport?.deviceScaleFactor) parts.push(["viewport.deviceScaleFactor", `${metrics}.deviceScaleFactor`]);
+  if (viewport?.isMobile) parts.push(["viewport.isMobile", `${metrics}.mobile`]);
+  if (NETWORK_PRESETS[network]?.uploadThroughput > 0) parts.push([`network "${network}"`, upload]);
+  if (network?.uploadKbps > 0) parts.push(["network.uploadKbps", upload]);
+  return parts;
+}
+
 // Checked before the first option is applied, so none is applied by half.
 function _emulateRefusal(params) {
   const asked = params?.reset ? [] : Object.keys(EMULATE_COMMANDS).filter((option) => params?.[option] != null);
-  for (const option of asked) {
-    const refused = _withoutDevTools(`emulate ${option}`, EMULATE_COMMANDS[option]);
+  const parts = asked.length ? _emulateParts(params) : [];
+  for (const [option, method] of [...asked.map((name) => [name, EMULATE_COMMANDS[name]]), ...parts]) {
+    const refused = _withoutDevTools(`emulate ${option}`, method);
     if (refused) return refused;
   }
   if (asked.length || Object.values(EMULATE_COMMANDS).some((method) => !_whyNot(method))) return null;
@@ -16928,7 +16958,7 @@ async function toolEmulate(params, ctx) {
   const send = (method, p) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, p || {});
   if (reset) {
     await send("Emulation.setUserAgentOverride", { userAgent: "" }).catch(() => {});
-    await send("Emulation.clearDeviceMetricsOverride").catch(() => {});
+    const stuck = await send("Emulation.clearDeviceMetricsOverride").then(() => null, (err) => err);
     await send("Emulation.setEmulatedMedia", { features: [] }).catch(() => {});
     await send("Network.emulateNetworkConditions", NO_THROTTLE).catch(() => {});
     await send("Emulation.setCPUThrottlingRate", { rate: 1 }).catch(() => {});
@@ -16937,6 +16967,7 @@ async function toolEmulate(params, ctx) {
     await send("Emulation.setTouchEmulationEnabled", { enabled: false }).catch(() => {});
     _releaseDebugger(tabId, "emulation");
     detachDebuggerSafe(tabId).catch(() => {});
+    if (stuck) return { error: `The page did not get its own size back: ${stuck.message}` };
     return { success: true, reset: true };
   }
   const applied = [];
@@ -16960,7 +16991,7 @@ async function toolEmulate(params, ctx) {
   }
   if (network) {
     const conditions = _networkConditions(network);
-    await send("Network.enable");
+    if (!_whyNot("Network.enable")) await send("Network.enable");
     await send("Network.emulateNetworkConditions", conditions);
     applied.push("network");
   }
@@ -17305,9 +17336,17 @@ async function toolExecuteCode(params, ctx) {
     }
   }
 
-  // Strip the internal errorName before returning to the agent.
-  if (result && result.errorName) delete result.errorName;
-  return result;
+  return _codeResult("execute_code", result);
+}
+
+// What the page made of the code, without the internal errorName. The page functions
+// set that only when the code did not start, so an error of the code itself is never
+// taken for the page's policy. A browser with can.cspEval reports the page's own error.
+function _codeResult(tool, result) {
+  if (!result?.errorName) return result;
+  const { errorName, ...rest } = result;
+  if (errorName !== "EvalError" || AutoDOMBrowser.can.cspEval) return rest;
+  return AutoDOMBrowser.notPossible(tool, "this page's security policy blocks code, and add-ons cannot run code outside it");
 }
 
 function isCspEvalError(message, name) {
@@ -20079,7 +20118,7 @@ async function toolDeleteCookie(params, ctx) {
   const { name, url } = params;
   const targetUrl = url || tab.url;
   try {
-    await chrome.cookies.remove({ url: targetUrl, name });
+    await chrome.cookies.remove({ url: targetUrl, name, ..._cookieStore(tab) });
     return { success: true, name, url: targetUrl };
   } catch (err) {
     return { error: `Delete cookie failed: ${err.message}` };
@@ -20090,9 +20129,9 @@ async function toolDeleteCookie(params, ctx) {
 async function toolClearCookies(params, ctx) {
   const tab = await getActiveTab(ctx);
   const url = params?.url || tab.url;
-  const cookies = await chrome.cookies.getAll({ url });
+  const cookies = await chrome.cookies.getAll({ url, ..._cookieStore(tab) });
   const results = await Promise.allSettled(
-    cookies.map((c) => chrome.cookies.remove({ url, name: c.name })),
+    cookies.map((c) => chrome.cookies.remove({ url, name: c.name, ..._cookieStore(tab) })),
   );
   const failed = results.filter((r) => r.status === "rejected").length;
   return { success: true, cleared: cookies.length - failed, failed, url };

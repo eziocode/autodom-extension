@@ -29,7 +29,7 @@
     get cdp() {
       return globalThis.AutoDOMFirefoxCdp;
     },
-    can: { trustedInput: false, axTree: false, cspEval: false, tabSound: false, localFiles: false, showToCapture: false, watchQuietly: true },
+    can: { trustedInput: false, axTree: false, cspEval: false, tabSound: false, localFiles: false, showToCapture: false, watchQuietly: true, resizeWindow: false },
     keepAwake,
     panel: {
       // Firefox refuses this unless it runs directly in the user's click or key press.
@@ -45,6 +45,7 @@
     dialogNotReported: (tabId, dialogId) => AutoDOMFirefoxDialogs.dialogNotReported(tabId, dialogId),
     dialogToAnswer: (tabId) => AutoDOMFirefoxDialogs.dialogToAnswer(tabId),
     leavePage: (what, tabId, leave) => AutoDOMFirefoxDialogs.leavePage(what, tabId, leave),
+    isViewportWindow: (windowId) => AutoDOMFirefoxEmulation.isViewportWindow(windowId),
     needsLinkProof: true,
     setupHint: "Run `autodom setup`, then restart Firefox.",
     setupTakesId: false,

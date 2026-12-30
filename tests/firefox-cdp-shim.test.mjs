@@ -512,25 +512,20 @@ test("the tools' own page expressions are matched whole, with the options they u
   await assert.rejects(sendCommand({ tabId: 1 }, "DOM.setFileInputFiles", { objectId: "{}", fileData: [], nodeId: 3 }), /DOM\.setFileInputFiles nodeId is not possible in Firefox: \S/);
 });
 
-test("commands of a later task: the tool still refuses, by name, before it does anything", async () => {
+test("commands nobody answers: the tool refuses, by name, before it does anything", async () => {
   const { sw } = await firefox();
-  const emulate = {
-    userAgent: "x", viewport: { width: 300, height: 300 }, colorScheme: "dark", network: "offline",
-    cpuThrottle: 2, locale: "de-DE", timezone: "Asia/Kolkata", touch: true,
-  };
+  const emulate = { colorScheme: "dark", cpuThrottle: 2, locale: "de-DE", timezone: "Asia/Kolkata", touch: true };
   for (const [option, value] of Object.entries(emulate)) {
     const { result } = await sw.tool("emulate", { [option]: value });
     assert.match(String(result.error), new RegExp(`^emulate ${option} is not possible in Firefox: \\S`));
   }
-  // It ignores the failure of each command it sends, so this used to look like a success.
-  assert.match(String((await sw.tool("emulate", { reset: true })).result.error), /^emulate is not possible in Firefox: \S/);
   for (const action of ["list", "clear"]) {
     assert.match(String((await sw.tool("network_rules", { action })).result.error), /^network_rules is not possible in Firefox: \S/);
   }
   const mixed = await sw.tool("emulate", { userAgent: "x", timezone: "Asia/Kolkata" });
-  assert.match(mixed.result.error, /^emulate/);
+  assert.match(mixed.result.error, /^emulate timezone is not possible/);
   assert.equal(sw.run("_debuggerAttached.size"), 0);
-  // Once a command is there, only the others are refused.
+  // Only what is not answered is refused.
   const sent = [];
   sw.ctx.AutoDOMFirefoxCdp.registerDomain("Emulation", { setUserAgentOverride: async (_, p) => void sent.push(p.userAgent) });
   assert.deepEqual(plain((await sw.tool("emulate", { userAgent: "x" })).result.applied), ["userAgent"]);

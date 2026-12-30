@@ -30,8 +30,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const inGroup = (group, defaults = {}) => (tool, name, test) => cases.push({ tool, name, group, ...defaults, ...test });
 
-// `<tool or option> is not possible in Firefox: <reason>`
-const notInFirefox = (what) => ({ error: new RegExp(`^${what}\\b.* is not possible in Firefox: \\S`) });
+// `<tool or option> is not possible in Firefox: <reason>`. emulate can do some of its
+// options, so its error must name the one it cannot.
+function notInFirefox(what, option) {
+  assert.ok(what !== "emulate" || option, "name the option of emulate");
+  const rest = option ? ` ${option.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}` : "\\b.*";
+  return { error: new RegExp(`^${what}${rest} is not possible in Firefox: \\S`) };
+}
 
 const events = (page) => page.eval("events.slice()");
 async function sawEvent(page, event) {
@@ -1634,6 +1639,12 @@ function imageSize({ data }) {
     },
     firefox: notInFirefox("execute_code"),
   });
+  for (const [tool, key] of [["execute_code", "code"], ["evaluate_script", "script"], ["execute_async_script", "script"]]) {
+    csp(tool, "a page that allows code", { page: "/basic", args: { [key]: `document.title = "from script"; return 42` }, check: async (r, page) => {
+      match(r.text, /\b42\b/);
+      equal(await page.eval("document.title"), "from script");
+    } });
+  }
   // Neither has a way around a page's CSP, in any browser: they must say it failed.
   for (const tool of ["evaluate_script", "execute_async_script"]) {
     csp(tool, "strict page: reports that the page blocks code", {
@@ -1899,19 +1910,56 @@ function imageSize({ data }) {
   const media = (query) => `matchMedia("${query}").matches`;
 
   emulation("set_viewport", "sets the exact inner size", { ...reset, args: { width: 375, height: 667 }, check: (_, page) => becomes(page, [375, 667]) });
+  // Where the test's tab is, and the user's window: the one that has the focus.
+  const places = (t) => t.extension(`(async () => {
+    const all = await chrome.windows.getAll({ populate: true });
+    const tab = all.flatMap((w) => w.tabs).find((x) => x.url?.includes(${JSON.stringify(t.key)}));
+    const user = await chrome.windows.getLastFocused();
+    const group = tab && tab.groupId >= 0 ? await chrome.tabGroups.get(tab.groupId) : null;
+    return { user: { id: user.id, type: user.type, width: user.width, height: user.height }, windows: all.length, tab: tab ? { windowId: tab.windowId, group: group?.title } : null };
+  })()`);
+  emulation("set_viewport", "the user's window keeps its size and the focus, and reset puts the tab back into its group", {
+    ...reset,
+    setup: async (t, page) => void (t.session.state.before = { ...(await places(t)), size: await size(page) }),
+    args: { width: 420, height: 640 },
+    check: async (_, page, t) => {
+      const { before } = t.session.state;
+      equal(before.tab.group, "AutoDOM");
+      await becomes(page, [420, 640]);
+      deepEqual((await places(t)).user, before.user);
+      await t.must("navigate", { url: t.url("/device?again") });
+      await becomes(t.page("/device?again"), [420, 640]);
+      await t.must("emulate", { reset: true });
+      deepEqual({ ...(await places(t)), size: before.size }, before);
+      // Chrome gives a tab that is not shown its size back only when it is shown.
+      if (t.browser === "firefox") await becomes(t.page("/device?again"), before.size);
+    },
+  });
+  emulation("emulate", "viewport: closing the tab leaves nothing behind", {
+    alone: true,
+    setup: async (t) => void (t.session.state.before = await places(t)),
+    args: { viewport: { width: 420, height: 640 } },
+    check: async (_, page, t) => {
+      await becomes(page, [420, 640]);
+      const { json } = await t.must("list_tabs", { all: true });
+      await t.must("close_tab", { tabId: json.tabs.find((x) => x.url.includes(t.key)).id });
+      const { user, windows } = t.session.state.before;
+      deepEqual(await places(t), { user, windows, tab: null });
+    },
+  });
   emulation("emulate", "viewport", { ...reset, args: { viewport: { width: 400, height: 700 } }, check: (_, page) => becomes(page, [400, 700]) });
   emulation("emulate", "viewport: deviceScaleFactor", {
     ...reset,
     args: { viewport: { width: 400, height: 700, deviceScaleFactor: 3 } },
     check: async (_, page) => equal(await page.eval("devicePixelRatio"), 3),
-    firefox: notInFirefox("emulate"),
+    firefox: notInFirefox("emulate", "viewport.deviceScaleFactor"),
   });
   emulation("emulate", "viewport: isMobile", {
     ...reset,
     args: { viewport: { width: 400, height: 700, isMobile: true } },
     // Only a mobile browser follows the page's <meta name="viewport" content="width=600">.
     check: (_, page) => eventually(() => page.eval("document.documentElement.clientWidth"), (w) => w === 600, "the page is not 600 px wide"),
-    firefox: notInFirefox("emulate"),
+    firefox: notInFirefox("emulate", "viewport.isMobile"),
   });
   emulation("emulate", "userAgent: header and navigator", {
     ...reset,
@@ -1920,6 +1968,62 @@ function imageSize({ data }) {
       await t.must("navigate", { url: t.url("/device?again") });
       equal(await t.page("/device?again").eval("navigator.userAgent"), "FixtureAgent/1.0");
       equal(t.requests("/device").at(-1).headers["user-agent"], "FixtureAgent/1.0");
+    },
+  });
+  for (const path of ["/device?next", "/csp?next"]) {
+    emulation("emulate", `userAgent: before the first script of ${path.split("?")[0]}, and gone after reset`, {
+      ...reset,
+      args: { userAgent: "FixtureAgent/1.0" },
+      check: async (_, page, t) => {
+        equal(await page.eval("navigator.userAgent"), "FixtureAgent/1.0", "in the page that was open");
+        await t.must("navigate", { url: t.url(path) });
+        equal(await t.page(path).eval("firstAgent"), "FixtureAgent/1.0");
+        await t.must("emulate", { reset: true });
+        notEqual(await t.page(path).eval("navigator.userAgent"), "FixtureAgent/1.0");
+        await t.must("navigate", { url: t.url(`${path}2`) });
+        notEqual(await t.page(`${path}2`).eval("firstAgent"), "FixtureAgent/1.0");
+        notEqual(t.requests(path.split("?")[0]).at(-1).headers["user-agent"], "FixtureAgent/1.0");
+      },
+    });
+  }
+  emulation("emulate", "one option it cannot do: it is named, and no other is applied", {
+    browsers: ["firefox"],
+    expectsError: true,
+    args: { userAgent: "FixtureAgent/1.0", viewport: { width: 400, height: 700 }, network: "offline", timezone: "Asia/Tokyo" },
+    check: async (r, page) => {
+      match(String(r.error), /^emulate timezone is not possible in Firefox: \S/);
+      notEqual(await page.eval("navigator.userAgent"), "FixtureAgent/1.0");
+      notEqual(await page.eval("innerWidth"), 400);
+      equal(await page.eval(`fetch("/api/item").then(() => "online", () => "offline")`), "online");
+    },
+  });
+  emulation("emulate", "network: a preset", {
+    ...reset,
+    args: { network: "slow-3g" },
+    check: async (_, page) => {
+      const ms = await page.eval(`(async () => { const at = performance.now(); await (await fetch("/api/item")).text(); return performance.now() - at; })()`);
+      ok(ms >= 1900, `took ${Math.round(ms)} ms`);
+    },
+    firefox: notInFirefox("emulate", 'network "slow-3g"'),
+  });
+  emulation("emulate", "network: download speed", {
+    ...reset,
+    args: { network: { downloadKbps: 400 } },
+    check: async (_, page) => {
+      const [ms, bytes] = await page.eval(`(async () => { const at = performance.now(); const { byteLength } = await (await fetch("/api/bytes?n=50000")).arrayBuffer(); return [performance.now() - at, byteLength]; })()`);
+      equal(bytes, 50000);
+      ok(ms >= 600, `50 kB at 400 kbit/s took ${Math.round(ms)} ms`);
+    },
+  });
+  emulation("emulate", "network: online again after reset", {
+    setup: async (t, page) => {
+      await t.must("emulate", { network: "offline" });
+      equal(await page.eval("navigator.onLine"), false);
+    },
+    args: { reset: true },
+    check: async (_, page) => {
+      equal(await page.eval("navigator.onLine"), true);
+      equal(await page.eval(`fetch("/api/item").then(() => "online", () => "offline")`), "online");
     },
   });
   emulation("emulate", "network: offline", {
@@ -1945,7 +2049,7 @@ function imageSize({ data }) {
       const ms = await page.eval(`(async () => { const at = performance.now(); await (await fetch("/api/save", { method: "POST", body: "x".repeat(50000) })).text(); return performance.now() - at; })()`);
       ok(ms >= 600, `50 kB at 400 kbit/s took ${Math.round(ms)} ms`);
     },
-    firefox: notInFirefox("emulate"),
+    firefox: notInFirefox("emulate", "network.uploadKbps"),
   });
   // The machine's own setting may already be the emulated one: ask for the other.
   const opposite = (option, on, off, query) => ({
@@ -1955,7 +2059,7 @@ function imageSize({ data }) {
     },
     check: async (_, page, t) => equal(await page.eval(media(query)), !t.session.state.was),
   });
-  emulation("emulate", "colorScheme", { ...reset, ...opposite("colorScheme", "dark", "light", "(prefers-color-scheme: dark)"), firefox: notInFirefox("emulate") });
+  emulation("emulate", "colorScheme", { ...reset, ...opposite("colorScheme", "dark", "light", "(prefers-color-scheme: dark)"), firefox: notInFirefox("emulate", "colorScheme") });
   for (const [option, args, expression, expected] of [
     ["locale", { locale: "de-DE" }, "(1234.5).toLocaleString()", "1.234,5"],
     ["timezone", { timezone: "Asia/Tokyo" }, "Intl.DateTimeFormat().resolvedOptions().timeZone", "Asia/Tokyo"],
@@ -1966,7 +2070,7 @@ function imageSize({ data }) {
       setup: async (_, page) => notEqual(await page.eval(expression), expected),
       args,
       check: async (_, page) => equal(await page.eval(expression), expected),
-      firefox: notInFirefox("emulate"),
+      firefox: notInFirefox("emulate", option),
     });
   }
   emulation("emulate", "cpuThrottle", {
@@ -1977,7 +2081,7 @@ function imageSize({ data }) {
       const slow = await page.eval(SPIN);
       ok(slow > t.session.state.fast * 2, `${t.session.state.fast} ms before, ${slow} ms after`);
     },
-    firefox: notInFirefox("emulate"),
+    firefox: notInFirefox("emulate", "cpuThrottle"),
   });
   emulation("emulate", "reset undoes it", {
     setup: async (t, page) => {
@@ -2011,6 +2115,42 @@ function imageSize({ data }) {
     check: async (_, __, t) => {
       await t.must("navigate", { url: t.url("/device?again") });
       deepEqual(await t.page("/device?again").eval("where()"), [12.5, 77.5]);
+    },
+  });
+  emulation("set_geolocation", "clear ends it", {
+    setup: async (t, page) => {
+      await toFront(t);
+      await t.must("set_geolocation", { latitude: 12.5, longitude: 77.5 });
+      deepEqual(await page.eval("where()"), [12.5, 77.5]);
+    },
+    args: { clear: true },
+    check: async (_, page) => notEqual(String(await page.eval("where()")), "12.5,77.5"),
+  });
+
+  // The user's tab is in the container "Personal"; AutoDOM is asked to work in it.
+  emulation("get_cookies", "a tab in a Firefox container: set_cookie, get_cookies and delete_cookie use its cookies", {
+    browsers: ["firefox"],
+    page: undefined,
+    run: async (t) => {
+      const url = t.url("/device?container");
+      await t.session.driver.privileged(`Services.wm.getMostRecentWindow("navigator:browser").gBrowser.addTab(${JSON.stringify(url)}, {
+        userContextId: 1, inBackground: true, triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() }); return true;`);
+      const page = t.page("/device?container");
+      await eventually(() => page.eval("document.readyState").catch(() => ""), (now) => now === "complete", "the container tab did not load");
+      const { json } = await t.must("list_tabs", { all: true });
+      const { id: tabId } = json.tabs.find((x) => x.url.includes(t.key));
+      t.undo(() => t.call("close_tab", { tabId, force: true }));
+      await t.must("pin_tab", { tabId });
+      await t.must("set_cookie", { name: "inside", value: "1" });
+      equal(await page.eval("document.cookie"), "inside=1");
+      const read = await t.call("get_cookies", {});
+      const elsewhere = await t.extension(`chrome.cookies.getAll({ url: ${JSON.stringify(url)}, name: "inside" }).then((all) => all.length)`);
+      await t.must("delete_cookie", { name: "inside" });
+      return { ...read, elsewhere, after: await page.eval("document.cookie") };
+    },
+    check: (r) => {
+      deepEqual(r.json.cookies.map((c) => [c.name, c.value]), [["inside", "1"]]);
+      deepEqual([r.elsewhere, r.after], [0, ""]);
     },
   });
 }

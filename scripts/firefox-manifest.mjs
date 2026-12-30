@@ -26,7 +26,7 @@ const IMPORTED_SCRIPTS = [
 ].map((name) => `background/${name}`);
 
 // Firefox-only background files (extension/firefox/), loaded right after the browser adapter.
-export const FIREFOX_SCRIPTS = ["firefox/adapter.js", "firefox/cdp-shim.js", "firefox/page-domain.js", "firefox/dialogs.js"];
+export const FIREFOX_SCRIPTS = ["firefox/adapter.js", "firefox/cdp-shim.js", "firefox/page-domain.js", "firefox/dialogs.js", "firefox/emulation-domain.js"];
 
 const CHROMIUM_ONLY_KEYS = ["key", "update_url", "side_panel", "storage"];
 const CHROMIUM_ONLY_PERMISSIONS = ["debugger", "sidePanel", "offscreen", "tabCapture"];
