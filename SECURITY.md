@@ -390,15 +390,20 @@ The folder is in your home directory, and the postinstall step never creates it 
 
 ## Updates
 
-An install takes an update only when the maintainer signed it. The key is not on GitHub: it lies,
+AutoDOM's own updater, which keeps `~/AutoDOM`, unpacked copies and clones current, takes an update only
+when the maintainer signed it. The key is not on GitHub: it lies,
 encrypted, on the maintainer's computer. The signature covers the version, the checksums of the archives
 and the exact commit, and is checked against the public keys in the install's own `server/update-keys.json`
 before anything is downloaded. Before signing, the maintainer's tool compares the published archives file
 by file with the source.
 
-So neither a changed download nor somebody who controls the repository can send code to installs. A
-managed Chrome install is updated by Chrome, which checks the CRX signature. That key is in GitHub's
-secrets, in a job that installs nothing and runs only the repository's own packer.
+So neither a changed download nor somebody who controls the repository can send code to an install through
+this updater. Two other ways do not use this key:
+
+- **npm** delivers the first install and `npm update -g`. The release workflow publishes that package, with
+  npm's trusted publishing instead of a stored token.
+- **A managed Chrome install** is updated by Chrome, which checks the CRX signature. That key is in GitHub's
+  secrets, in a job that installs nothing and runs only the repository's own packer.
 
 ## Reporting a vulnerability
 

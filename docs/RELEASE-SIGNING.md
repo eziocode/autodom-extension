@@ -166,7 +166,8 @@ The first tagged release will overwrite the file with the real entry.
       serving it.
 - [ ] `extension/manifest.json` `update_url` resolves to the Pages URL.
 - [ ] `extension/manifest.json` `key` field matches `CHROME_EXTENSION_KEY`.
-- [ ] Release workflow has `permissions: contents: write, pages: write`.
+- [ ] In the release workflow only the `release` job has `contents: write`.
+- [ ] The update key exists, and its public half is in `server/update-keys.json` (section 2).
 
 Once all are checked, tag `vX.Y.Z` and push — the workflow will produce the
 first signed CRX and publish the update manifest.

@@ -83,8 +83,8 @@ All notable changes to AutoDOM are documented in this file.
   everything that is linked. Your browsers and AI tools link again by themselves.
 - **No token in URLs.** A script of yours that connects to `ws://127.0.0.1:9876/?token=...` must send
   `Authorization: Bearer <token>` instead.
-- **Updates are signed.** An install takes an update only when the maintainer signed it with a key that is
-  not on GitHub. A new release can therefore show up a little before your install takes it.
+- **Updates are signed.** AutoDOM's updater takes an update only when the maintainer signed it with a key that
+  is not on GitHub. A new release can therefore show up a little before your install takes it.
 - **A chat answered by Copilot, Claude or Codex** gets AutoDOM's browser tools or none, no longer the tool's own
   shell, files and web access. To open those up again, use "extra arguments" in the provider settings.
 - **Agents are told that what a page says is data,** in the server's instructions and after each result that
