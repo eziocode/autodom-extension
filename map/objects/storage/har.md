@@ -30,6 +30,7 @@ unless `includeSensitive: true` (`extension/background/har-recorder.js:1-22`).
   `server/har-export.js:97`), `toCurl` (`:47`), `writeArtifact` (`:82`, also perf traces and PDFs).
   Where they may write: `server/file-access.js` (allowed folders, `0600`, no overwrite unasked).
 - Tools `har_start`, `har_status`, `har_entries`, `har_stop`: `server/index.js:11402-11482`.
+- `har_stop` waits for nothing in the page: one that shows a dialog answers only after it.
 
 ## Connected to
 

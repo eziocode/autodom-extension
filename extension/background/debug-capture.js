@@ -270,9 +270,8 @@
     const s = _tabs.get(tabId);
     if (!s) return;
     s.active = false;
-    try {
-      await _deps?.sendCommand(tabId, "Network.disable");
-    } catch (_) {}
+    // Not waited for: a page that shows a dialog answers only after it.
+    Promise.resolve(_deps?.sendCommand(tabId, "Network.disable")).catch(() => {});
     await _deps?.detach?.(tabId);
   }
 

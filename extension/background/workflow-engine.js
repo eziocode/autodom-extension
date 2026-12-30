@@ -2370,6 +2370,7 @@
       return draft;
     }
 
+    const PAGE_TIDY_MS = 1000;
     async function recordStop(params, callCtx) {
       await ready;
       if (!rec) return { ok: false, error: "No workflow recording in progress" };
@@ -2377,7 +2378,8 @@
       rec = null;
       await writeRecNow();
       broadcast({ wfRecording: false });
-      try { await exec(r.tabId, _pageWfStopRecording, []); } catch (_) {}
+      // Only tidies the page, which can do that later if a dialog holds it now.
+      await Promise.race([exec(r.tabId, _pageWfStopRecording, []).catch(() => {}), sleep(PAGE_TIDY_MS)]);
       const draft = await storeDraft(r, params);
       let saved = false;
       if (params && params.save) {

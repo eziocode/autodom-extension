@@ -1152,6 +1152,22 @@
   "detail": ""
  },
  {
+  "tool": "har_stop",
+  "case": "while a dialog is open: the HAR comes back, and the dialog can be answered",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 1376,
+  "detail": ""
+ },
+ {
+  "tool": "har_stop",
+  "case": "while a dialog is open, without the user's actions: the HAR comes back, and the dialog can be answered",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 287,
+  "detail": ""
+ },
+ {
   "tool": "handle_dialog",
   "case": "the tab has moved to a page with another question: that one is named, not answered",
   "group": "dialogs",

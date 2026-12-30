@@ -1028,6 +1028,22 @@ function imageSize({ data }) {
     args: { accept: true },
     check: async (_, page) => deepEqual(await answers(page), ["confirm true"]),
   });
+  for (const actions of [true, false]) {
+    dialogs("har_stop", `while a dialog is open${actions ? "" : ", without the user's actions"}: the HAR comes back, and the dialog can be answered`, {
+      browsers: ["chrome"], // what holds it up is Chromium's protocol
+      setup: async (t, page) => {
+        await t.must("har_start", { actions });
+        await page.eval(`fetch("/api/item?before").then((r) => r.text())`);
+        await openWith("#confirm")(t);
+      },
+      args: (t) => ({ path: join(t.dir, "dialog.har"), overwrite: true }),
+      check: async (r, page, t) => {
+        ok(JSON.parse(readFileSync(join(t.dir, "dialog.har"), "utf8")).log.entries.some((e) => e.request.url.includes("/api/item?before")), "the request is not in the file");
+        await t.must("handle_dialog", { action: "accept" });
+        deepEqual(await answers(page), ["confirm true"]);
+      },
+    });
+  }
   // The agent knows of "sure?". By the time it answers, another question is open.
   dialogs("handle_dialog", "the tab has moved to a page with another question: that one is named, not answered", {
     setup: async (t) => {

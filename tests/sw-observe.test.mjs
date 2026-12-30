@@ -1348,3 +1348,24 @@ test("capture hides pointers across frames and restores the rule after a failed 
   assert.equal(css[0][1].origin, "USER");
   assert.match(css[0][1].css, /#__autodom_action_cursor/);
 });
+
+test("har_stop while a dialog is open: the recording comes back at once, and the session stays", async () => {
+  // Chromium holds back every answer of a page that shows a dialog.
+  let open = false;
+  const held = (value) => () => (open ? new Promise(() => {}) : value);
+  const sw = await ready({
+    cdp: { "Network.disable": held({}), "Page.getFrameTree": () => ({ frameTree: { frame: { id: "f", url: "https://crm.test/" } } }) },
+    scripts: { _pageWfStopRecording: held({ ok: true, wasRecording: true }) },
+  });
+  assert.equal((await sw.tool("har_start", {})).result.ok, true);
+  const event = (method, params) => sw.chrome.debugger.onEvent.fire({ tabId: 1 }, method, params);
+  event("Network.requestWillBeSent", { requestId: "1", request: { url: "https://crm.test/api", method: "GET", headers: {} }, timestamp: 1, wallTime: Date.now() / 1000, type: "Fetch" });
+  open = true;
+  event("Page.javascriptDialogOpening", { type: "confirm", message: "sure?" });
+  const { result, ms } = await sw.tool("har_stop", {});
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.match(JSON.stringify(result.har), /crm\.test\/api/);
+  assert.ok(ms < 2500, `it took ${ms} ms`);
+  assert.equal(sw.detached.length, 0, "only this session can answer the dialog");
+  assert.equal((await sw.tool("handle_dialog", { action: "accept" })).result.success, true);
+});
