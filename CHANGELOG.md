@@ -4,6 +4,24 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## Unreleased
+
+### Security
+- **The optional HTTP ports need a token.** `--http-port` and `--mcp-http-port` refuse every call
+  until `AUTODOM_HTTP_TOKEN` is set, and refuse web pages. **If you use either port**, set the
+  variable to a long random value and send `Authorization: Bearer <value>`. `?token=` in the URL
+  no longer works. The REST API now checks arguments and runs only listed tools.
+- **Logs no longer hold what was typed.** Typed text, form, cookie and storage values, request
+  bodies and secret URL parameters are masked in the audit log, the tool error log and `run_code`
+  call records. The tool error log moved from `/tmp/autodom-tool-errors.log` to
+  `~/.autodom/logs/tool-errors.log`, and log files are readable only by you. Older log lines are
+  not rewritten; SECURITY.md says how to remove them.
+- **Domain limits apply to every change.** `AUTODOM_ALLOWED_DOMAINS` and `AUTODOM_BLOCKED_DOMAINS`
+  had no effect on `navigate` in the default setup, and none on clicks, typing or scripts. They now
+  cover every tool that is not read-only, checked against the page the tab shows.
+- **A plan runs only when you approve it.** The chat agent's plan used to count as approved when
+  nobody answered or the panel could not be reached. Now the run stops.
+
 ## 8.6.2
 
 - **Ulaa is named Ulaa.** The popup's list of linked browsers, and the `Linked:` line of

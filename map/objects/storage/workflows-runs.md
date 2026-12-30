@@ -31,14 +31,14 @@ with no bridge; the disk mirror exists so routines can be reviewed and checked i
 - Secrets: typed passwords become `secret` variables with empty defaults
   (`:42`, `:1458-1504`); exports print `<secret>` / env var names.
 - Engine: `recordStart` (`:2261`), `recordStop` (`:2309`), `healStep` (`:2562`),
-  `runWorkflow` (`:2831`), `wfSave` (`:3022`), `hydrate` (`:2213`).
+  `runWorkflow` (`:2833`), `wfSave` (`:3029`), `hydrate` (`:2213`).
 - Disk mirror (one-way, extension → server): SW sends `WORKFLOW_MIRROR`
-  (`extension/background/service-worker.js:7248`) → `_handleWorkflowMirror`
-  (`server/index.js:5328`, extension socket only) → `saveWorkflowFile` writes
-  `~/.autodom/workflows/<id>.json` without `lastRun` (`server/automation-store.js:29-39`).
-  MCP saves mirror via `_mirrorWorkflow` (`server/index.js:12173`).
+  (`extension/background/service-worker.js:7259`) → `_handleWorkflowMirror`
+  (`server/index.js:5331`, extension socket only) → `saveWorkflowFile` writes
+  `~/.autodom/workflows/<id>.json` without `lastRun` (`server/automation-store.js:33-43`).
+  MCP saves mirror via `_mirrorWorkflow` (`server/index.js:12144`).
 - Back from disk only on explicit import: `workflow_save {path}` → `readRoutineFile`
-  (`server/index.js:12226`, `server/automation-store.js:226`).
+  (`server/index.js:12197`, `server/automation-store.js:230`).
 
 ## Connected to
 
@@ -54,7 +54,7 @@ with no bridge; the disk mirror exists so routines can be reviewed and checked i
 
 - **Hits:** workflow JSON shape → disk mirror, exports (`toPlaywright`, `toMarkdown`),
   `parseRoutine`, saved workflows of every user (no migration layer seen); page library
-  `VERSION` (`:36`) when page-side code changes; tests `tests/workflow-*.test.mjs`,
+  `VERSION` (`:40`) when page-side code changes; tests `tests/workflow-*.test.mjs`,
   `tests/playback.test.mjs`, `server/test/test-automation-e2e.cjs`; docs `docs/WORKFLOWS.md`.
 - **Does not hit:** Code Mode scripts; server tiers (workflow tools are tiered there separately).
 - **Outside the tree:** `~/.autodom/workflows/*.json` copies users review or check into git. See [effects](../../effects/CONTEXT.md).

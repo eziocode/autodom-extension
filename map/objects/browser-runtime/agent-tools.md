@@ -26,10 +26,14 @@ function-calling API (`extension/background/agent-tools.js:1-23`).
   `media-tools.js` (loaded first, `extension/background/service-worker.js:22-26`).
 - Exports `formatToolsForOpenAI` / `Anthropic` / `Ollama`, `truncateToolResult`:
   `globalThis.AutoDOMAgent`, `:1265`.
-- Execution: `executeAgentTool`, `extension/background/service-worker.js:1693` — rate limit,
-  takeover check, ActionGate `requestDecision` (`:1722`), then the `TOOL_HANDLERS` entry.
+- Execution: `executeAgentTool`, `extension/background/service-worker.js:1697` — rate limit,
+  takeover check, ActionGate `requestDecision` (`:1726`), then the `TOOL_HANDLERS` entry.
 - The chat agent is gated like any caller: Ask before act runs on every call (header
   `extension/background/agent-tools.js:15-17`).
+- `update_plan` is added by the loop (`_agentTools`, `extension/background/service-worker.js:2578`), not by the catalog, and
+  not for a scheduled run. Only the user's yes approves a plan (`_requestPlanApproval`,
+  `:2555`): no panel, no answer in 2 minutes, a card that fails to render or Stop end the
+  run. Test `tests/sw-plan-approval.test.mjs`.
 - Model tuning (effort low/default/high, temperature, max tokens, Ollama context): one block in
   `extension/background/providers.js` (`resolveTuning` `:250`, markers `provider-tuning`), copied
   in `server/provider-tuning.js`; `tests/provider-tuning.test.mjs` keeps the copies identical.

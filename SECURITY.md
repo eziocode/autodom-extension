@@ -39,6 +39,59 @@ proxy connections, before the complete payload is buffered or parsed.
 Messages are also minimally schema-checked before dispatch. Unknown message types, malformed IDs, and oversized payloads are
 ignored or rejected before they reach tool routing.
 
+## Optional HTTP ports
+
+`--http-port` (REST) and `--mcp-http-port` (MCP over HTTP) are off by default
+and listen on `127.0.0.1`. When one is on, every request passes three checks,
+in this order:
+
+1. **Host** must be a loopback name, so a domain name pointed at this machine
+   gets nothing.
+2. **Origin** must be absent (a script, an SDK), AutoDOM's extension, or a page
+   served from this machine. Any other page gets 403 and no CORS header.
+3. **Token.** `Authorization: Bearer <AUTODOM_HTTP_TOKEN>`, compared in
+   constant time. A port started without that variable answers 401 to every
+   call. A token in the URL is not accepted.
+
+Only `/health` works without the token. The REST API runs only listed tools,
+checks their arguments, and refuses bodies over 4 MiB.
+
+## Domain limits
+
+`AUTODOM_ALLOWED_DOMAINS` and `AUTODOM_BLOCKED_DOMAINS` decide which sites an
+agent may change. The server refuses a call that names a blocked target. For
+everything else the extension checks the page the tab shows right before the
+call runs, batch and workflow steps included, because only the browser knows
+where a redirect or a click has led.
+
+- Read-only tools are not limited: the lists protect a site from being changed,
+  not from being read.
+- Each client is held to the lists set for it, whichever AutoDOM process owns
+  the port. Approving a call does not lift them.
+- A browser whose extension is too old to check pages is refused, and an
+  allowlist in which no entry is a domain allows nothing.
+- Not covered: frames embedded in an allowed page, workflows the browser runs
+  on a schedule without a server, and requests sent by JavaScript an agent runs
+  in an allowed page.
+
+## What the logs hold
+
+| File | Holds |
+|---|---|
+| `~/.autodom/audit/YYYY-MM-DD.jsonl` | Tool, site, target, decision. Kept 90 days (`AUTODOM_AUDIT_RETENTION_DAYS`) |
+| `~/.autodom/logs/tool-errors.log` | Failed calls. Rotated at 1 MiB, one old file kept |
+| `~/.autodom/runs/` | The newest 50 `run_code` runs, including the script as written |
+
+Typed text, form values, cookie and storage values, request bodies and headers,
+workflow variables, dialog answers and secret URL parameters are replaced by
+`[REDACTED]` before a call is logged, and removed from the error text of that
+call. The files are readable only by you. A script an agent writes is kept as
+written, so a password written into the script itself is kept with it.
+
+Logs written by 8.6.2 and older are not rewritten and can hold typed values.
+To remove them, press **Clear** in the popup's Logs tab and delete the older
+files in `~/.autodom/audit/`.
+
 ## API key storage
 
 When the user configures a direct AI provider (OpenAI / Anthropic /
@@ -94,6 +147,12 @@ to run arbitrary code. If you want to disable these tools entirely, remove
 them from
 `TOOL_HANDLERS` in `extension/background/service-worker.js` — the
 agent will simply lose those capabilities.
+
+## Plans in the chat panel
+
+When the chat agent presents a plan, it goes on only if you approve it. If the
+panel cannot be reached, the plan cannot be shown, or nobody answers within two
+minutes, the run stops. Scheduled prompts are not offered plans.
 
 ## Prompt-injection and context scrubbing
 
