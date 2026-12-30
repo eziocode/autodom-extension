@@ -149,6 +149,9 @@ export function loadSw(page = {}) {
   });
   chrome.scripting = {
     async executeScript({ func, args, target, world }) {
+      // As Chromium does; Firefox takes it.
+      const missing = page.gecko ? -1 : (args || []).findIndex((arg) => arg === undefined);
+      if (missing >= 0) throw new Error(`Error at property 'args': Error at index ${missing}: Value is unserializable.`);
       calls.push({ name: func.name, args, target, world });
       order.push(`script:${func.name}`);
       const scripted = page.scripts?.[func.name];

@@ -12074,6 +12074,8 @@ async function toolSetStorage(params, ctx) {
       clear: clear === true,
     }]);
   }
+  if (!clear && key == null) return { error: "Provide key/value or set clear=true" };
+  if (!clear && value === undefined) return { error: "Provide value: what to store, or null to remove the key" };
   return await executeInTab(
     tab.id,
     (type, key, value, clear) => {
@@ -12082,17 +12084,14 @@ async function toolSetStorage(params, ctx) {
         store.clear();
         return { success: true, action: "cleared" };
       }
-      if (key !== undefined) {
-        if (value === null) {
-          store.removeItem(key);
-          return { success: true, action: "removed", key };
-        }
-        store.setItem(key, value);
-        return { success: true, action: "set", key, value };
+      if (value === null) {
+        store.removeItem(key);
+        return { success: true, action: "removed", key };
       }
-      return { error: "Provide key/value or set clear=true" };
+      store.setItem(key, value);
+      return { success: true, action: "set", key, value };
     },
-    [type || "local", key, value, clear || false],
+    [type || "local", key ?? null, value ?? null, clear || false],
   );
 }
 
@@ -12668,14 +12667,14 @@ async function toolSetAttribute(params, ctx) {
     (selector, attribute, value) => {
       const el = document.querySelector(selector);
       if (!el) return { error: `Element not found: ${selector}` };
-      if (value === null || value === undefined) {
+      if (value === null) {
         el.removeAttribute(attribute);
         return { success: true, action: "removed", attribute };
       }
       el.setAttribute(attribute, value);
       return { success: true, attribute, value };
     },
-    [selector, attribute, value],
+    [selector, attribute, value ?? null],
   );
 }
 
@@ -19189,7 +19188,7 @@ async function toolCanvasInteract(params, ctx) {
       }
 
       if (action === "read_pixel") {
-        if (x === undefined || y === undefined) return { error: "x and y required for read_pixel" };
+        if (x === null || y === null) return { error: "x and y required for read_pixel" };
         const ctx = canvas.getContext("2d");
         if (!ctx) return { error: "Could not get 2D context" };
         const d = ctx.getImageData(Math.round(x), Math.round(y), 1, 1).data;
@@ -19197,7 +19196,7 @@ async function toolCanvasInteract(params, ctx) {
       }
 
       if (action === "click") {
-        if (x === undefined || y === undefined) return { error: "x and y required for click" };
+        if (x === null || y === null) return { error: "x and y required for click" };
         const rect = canvas.getBoundingClientRect();
         const scaleX = canvas.width / rect.width;
         const scaleY = canvas.height / rect.height;
@@ -19231,7 +19230,7 @@ async function toolCanvasInteract(params, ctx) {
 
       return { error: `Unknown canvas action: ${action}` };
     },
-    [action, canvasSel, x, y, maxSize, pathCommands, strokeStyle, fillStyle, lineWidth],
+    [action, canvasSel, x, y, maxSize, pathCommands, strokeStyle, fillStyle, lineWidth].map((arg) => arg ?? null),
   );
 }
 

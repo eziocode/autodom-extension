@@ -40,6 +40,8 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
 - Chat-agent entry: `executeAgentTool` (`:1693`) — rate limit, takeover, ActionGate, then handler.
 - Page work: `executeInTab(tabId, func, args, world)` via `chrome.scripting.executeScript`
   (`:8727`); target tab `getActiveTab(ctx)` (`:8403`).
+- Chromium refuses an injection with an `undefined` argument: pass `null` for an optional one that was
+  left out. The test harness refuses it too.
 - A page function that throws: Chromium gives `null` and no word about it, Firefox the exception, or a
   rejection when that cannot be handed over. `_callHandler` turns a tool result of `null` into an error
   (`_NO_PAGE_ANSWER`), and `_waitInPage` stops when it happens three times at once. A tool that spreads

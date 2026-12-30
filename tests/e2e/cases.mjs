@@ -2188,6 +2188,11 @@ function imageSize({ data }) {
   });
   storage("clear_cookies", "none are left", { setup: setCookie("any=1"), check: async (_, page) => equal(await cookie(page), "") });
 
+  storage("set_storage", "clear needs nothing else", {
+    setup: (_, page) => page.eval(`(localStorage.setItem("k", "v"), localStorage.length)`),
+    args: { clear: true },
+    check: async (_, page) => equal(await page.eval("localStorage.length"), 0),
+  });
   storage("set_storage", "local and session", {
     args: { type: "local", key: "k", value: "v" },
     check: async (_, page, t) => {
@@ -2309,6 +2314,19 @@ function imageSize({ data }) {
     check: async (_, page) => {
       const [x, y] = (await page.eval("window.canvasClick ?? null")) || [];
       ok(Math.abs(x - 10) <= 1 && Math.abs(y - 20) <= 1, `the canvas was clicked at ${x}, ${y}`);
+    },
+  });
+  chat("canvas_interact", "every action works without its optional arguments", {
+    call: async (t) => {
+      const replies = {};
+      for (const action of ["get_size", "get_image_data", "read_pixel", "draw_path"]) replies[action] = await fromPanel(t, "canvas_interact", { action });
+      return replies;
+    },
+    check: ({ json: r }) => {
+      deepEqual([r.get_size.width, r.get_size.height], [100, 50]);
+      match(r.get_image_data.dataUrl, /^data:image\/png/);
+      match(r.read_pixel.error, /x and y required/);
+      match(r.draw_path.error, /pathCommands/);
     },
   });
   chat("macro_record_start", "starts watching the page", {

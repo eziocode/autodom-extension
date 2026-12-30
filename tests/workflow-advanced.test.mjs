@@ -73,6 +73,7 @@ function makeEnv(opts = {}) {
   };
 
   const executeInTab = async (tabId, fn, args) => {
+    if (args?.includes(undefined)) throw new Error("Error at property 'args': Value is unserializable."); // as Chromium does
     if (fn === P._pageWfLib) return { ok: true };
     if (fn === P._pageWfDigest) {
       const i = page.digestCalls++;

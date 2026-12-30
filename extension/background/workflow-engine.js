@@ -2524,7 +2524,7 @@
       if (typeof ctx.visionPick !== "function" || typeof ctx.captureScreenshot !== "function") return null;
       const keepMarks = !(opts && opts.showMarks === false);
       try {
-        const marked = await execLib(tabId, _pageWfMark, [120, step.locator && step.locator.bbox]);
+        const marked = await execLib(tabId, _pageWfMark, [120, (step.locator && step.locator.bbox) || null]);
         if (!marked || !marked.ok || !marked.marks.length) return null;
         let image;
         try {

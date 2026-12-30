@@ -1865,6 +1865,14 @@
  },
  {
   "tool": "set_storage",
+  "case": "clear needs nothing else",
+  "group": "storage",
+  "status": "pass",
+  "ms": 87,
+  "detail": ""
+ },
+ {
+  "tool": "set_storage",
   "case": "local and session",
   "group": "storage",
   "status": "pass",
@@ -1987,9 +1995,17 @@
   "tool": "canvas_interact",
   "case": "clicks a point of the canvas",
   "group": "media",
-  "status": "fail",
+  "status": "pass",
   "ms": 117,
-  "detail": "canvas_interact: Error in invocation of scripting.executeScript(scripting.ScriptInjection injection, optional function callback): Error at parameter 'injection': Error at property 'args': Error at index 4: Value is unserializable."
+  "detail": ""
+ },
+ {
+  "tool": "canvas_interact",
+  "case": "every action works without its optional arguments",
+  "group": "media",
+  "status": "pass",
+  "ms": 254,
+  "detail": ""
  },
  {
   "tool": "macro_record_start",
