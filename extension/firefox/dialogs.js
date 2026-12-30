@@ -277,15 +277,13 @@
     const tabId = sender.tab?.id; // none: the tab is already closed
     await ready();
     if (tabId == null) return;
-    if (message.type === "AUTODOM_DIALOG_HOOK") return isOurs(tabId) || watched.has(tabId) || openedByOurs(sender.tab);
+    // A tab that a page of ours opened becomes AutoDOM's in a moment.
+    if (message.type === "AUTODOM_DIALOG_HOOK") return isOurs(tabId) || watched.has(tabId) || AutoDOMTabGroup.childOf(sender.tab) !== null;
     if (message.type === "AUTODOM_DIALOG_NATIVE") return void nativeOpened(tabId, sender, message);
     answered.get(message.id)?.(true);
     const closed = inTab(tabId).find((dialog) => dialog.id === message.id);
     if (closed) remove(closed);
   }
-
-  // A page of ours opened it: it becomes AutoDOM's in a moment (tab-isolation.js).
-  const openedByOurs = (tab) => tab.openerTabId != null && AutoDOMTabGroup.isOwnedByAnyClient(tab.openerTabId);
 
   chrome.runtime.onMessage.addListener((message, sender) => {
     if (message?.type === "AUTODOM_LEAVING") leaving.get(message.id)?.told(message.asks);

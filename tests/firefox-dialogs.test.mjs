@@ -162,6 +162,7 @@ async function dialogs({ mode = "owned", linked = true, owned = [1], adopted = [
       ready: () => (slowStart ? new Promise(() => {}) : Promise.resolve()),
       isOwnedByAnyClient: (id) => own.has(id),
       clientOwning: (id) => (own.has(id) || theirs.has(id) ? "client" : null),
+      childOf: (tab) => (own.has(tab.openerTabId) ? "client" : null),
       onTabReleased: (fn) => given.push(fn),
       snapshot: () => [{ owned: [...own], adopted: [] }],
       managedTabIds: () => new Set(own),
