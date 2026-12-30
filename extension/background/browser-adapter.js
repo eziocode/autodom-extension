@@ -47,6 +47,8 @@
  *                                     page means, in words for the agent. null: it is clear
  *     recorder(message) -> Promise   takes the AUTODOM_REC_* messages, with a tabId in place of a
  *                                     stream. null: the offscreen page does (Chromium)
+ *     onRecording(fn)                 fn(tabId | null) when a recording began or ended. Only where
+ *                                     the browser itself does not mark the tab. Chromium has none
  *     updateNote(installType) -> string   only where the browser alone updates AutoDOM and
  *                                     cannot be asked to look: what to tell the user.
  *                                     Chromium has none
@@ -150,6 +152,7 @@
     toolRefusal: null,
     pageRefusal: null,
     recorder: null,
+    onRecording: null,
     updateNote: null,
     notPossible: (what, reason) => ({ error: `${what} is not possible in ${name()}: ${reason}` }),
   };

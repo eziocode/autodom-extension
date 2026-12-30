@@ -15,6 +15,7 @@
   const FEATURES_KEY = "autodom.features";
   const flags = { overlaySessionBorder: true, overlayTakeoverPill: true };
   let sessionActive = false;
+  let recording = false; // Firefox only: Chromium marks a recorded tab itself
 
   function applyFlags(raw) {
     const s = raw && typeof raw === "object" ? raw : {};
@@ -77,7 +78,6 @@
       backdrop-filter: blur(2px);
       -webkit-backdrop-filter: blur(2px);
     `;
-    badge.textContent = "MCP";
     badge.id = OVERLAY_ID + "_badge";
 
     const style = document.createElement("style");
@@ -94,6 +94,17 @@
     document.documentElement.appendChild(style);
     document.documentElement.appendChild(overlay);
     document.documentElement.appendChild(badge);
+    markRecording();
+  }
+
+  function markRecording() {
+    const overlay = document.getElementById(OVERLAY_ID);
+    const badge = document.getElementById(OVERLAY_ID + "_badge");
+    if (!overlay || !badge) return;
+    badge.textContent = recording ? "MCP · REC" : "MCP";
+    badge.style.background = recording ? "rgb(185, 28, 28)" : "rgba(24, 24, 27, 0.4)";
+    badge.style.color = recording ? "#fff" : "rgba(232, 232, 236, 0.55)";
+    overlay.style.borderColor = recording ? "rgb(220, 38, 38)" : "rgba(140, 140, 155, 0.35)";
   }
 
   function unmountBorder() {
@@ -294,6 +305,10 @@
     }
     if (message.type === "HIDE_SESSION_BORDER") {
       hideBorder();
+    }
+    if (message.type === "AUTODOM_RECORDING") {
+      recording = !!message.on;
+      markRecording();
     }
     if (message.type === "AUTODOM_TAKEOVER_STATE") {
       takeoverOn = !!message.on;

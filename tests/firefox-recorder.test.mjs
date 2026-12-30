@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
-import { plain, ready } from "./helpers/sw-harness.mjs";
+import { event, plain, ready } from "./helpers/sw-harness.mjs";
 
 const EXT = join(dirname(fileURLToPath(import.meta.url)), "..", "extension");
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
@@ -180,4 +180,75 @@ test("on Firefox the tools reach that recorder, with no permission to ask for", 
   ]);
   await sw.tool("finish_session", {});
   assert.deepEqual(asked.at(-1), { type: "AUTODOM_REC_RELEASE" });
+});
+
+// ─── The user sees that a tab is recorded ────────────────────
+
+async function recording(page = {}) {
+  const icon = { text: "", title: "AutoDOM", color: null };
+  const told = [];
+  const sw = await ready({
+    gecko: true,
+    ...page,
+    setup(chrome) {
+      chrome.action = {
+        onClicked: event(),
+        getTitle: async () => icon.title,
+        setTitle: ({ title }) => (icon.title = title),
+        setBadgeText: ({ text }) => (icon.text = text),
+        setBadgeBackgroundColor: ({ color }) => (icon.color = color),
+      };
+      chrome.notifications = { create() {}, clear() {}, onClicked: event() };
+    },
+  });
+  sw.chrome.tabs.sendMessage = async (tabId, message) => void (message.type === "AUTODOM_RECORDING" && told.push([tabId, message.on]));
+  const change = async (tabId) => (sw.run(`AutoDOMFirefoxRecorder.onChange(${tabId})`), await tick(10));
+  const ask = async (confirmId) => {
+    sw.ctx.__msg = { type: "APPROVAL_REQUEST", clientId: "c1", confirmId, tool: "navigate", domain: "a.test", expiresAt: Date.now() + 60000 };
+    await sw.run("_WS_CONN_MESSAGE_HANDLERS[__msg.type](__msg)");
+    await tick(10);
+  };
+  return { sw, icon, told, change, ask };
+}
+
+test("while a tab is recorded the toolbar icon and the page say so, and a waiting approval keeps its number", async () => {
+  const { sw, icon, told, change, ask } = await recording();
+  await change(1);
+  assert.deepEqual([icon.text, icon.title], ["REC", 'AutoDOM is recording the tab "Lead"']);
+  assert.deepEqual(told.splice(0), [[1, true]]);
+  await ask(1);
+  assert.deepEqual([icon.text, icon.title], ["1", 'AutoDOM is recording the tab "Lead". 1 action waits for your approval']);
+  await ask(2);
+  assert.deepEqual([icon.text, icon.title], ["2", 'AutoDOM is recording the tab "Lead". 2 actions wait for your approval']);
+  // The page it goes to next gets the sign too, and the title follows.
+  sw.tabs.get(1).title = "Next";
+  sw.chrome.tabs.onUpdated.fire(1, { status: "complete" }, { ...sw.tabs.get(1) });
+  await tick(10);
+  assert.match(icon.title, /recording the tab "Next"/);
+  assert.deepEqual(told.splice(0), [[1, true]]);
+  await change(null);
+  assert.deepEqual([icon.text, icon.title], ["2", "AutoDOM"]);
+  // One that ends at once leaves nothing behind.
+  sw.run("AutoDOMFirefoxRecorder.onChange(1); AutoDOMFirefoxRecorder.onChange(null)");
+  await tick(10);
+  assert.equal(icon.text, "2");
+  assert.doesNotMatch(icon.title, /recording/);
+  told.length = 0;
+  await change(1);
+  told.length = 0;
+  await change(null);
+  assert.equal(icon.text, "2");
+  assert.doesNotMatch(icon.title, /recording/);
+  assert.deepEqual(told, [[1, false]]);
+});
+
+test("a session that ends while a recording runs leaves it running and names it", async () => {
+  const { sw, change } = await recording();
+  await change(1);
+  const { result } = await sw.tool("finish_session", {});
+  assert.equal(result.finished, true);
+  assert.deepEqual(plain(result.stillRecording), { tabId: 1, title: "Lead", url: "https://crm.test/lead/7" });
+  assert.match(result.note, /recording .*goes on.*AutoDOM's panel/i);
+  await change(null);
+  assert.equal("stillRecording" in (await sw.tool("finish_session", {})).result, false);
 });

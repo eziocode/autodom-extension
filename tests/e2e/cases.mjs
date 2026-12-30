@@ -2526,6 +2526,7 @@ function imageSize({ data }) {
     setup: (_, page) => paint(page, "rgb(255, 0, 0)"),
     cleanup: (t) => t.driver.panel({ type: "CHAT_TOOL_CALL", tool: "tab_recording_stop", params: {}, requestId: "e2e" }),
   };
+  const toolbarIcon = (t) => t.extension("Promise.all([chrome.action.getBadgeText({}), chrome.action.getTitle({})])");
   const stopped = async (t) => {
     const reply = await t.driver.panel({ type: "CHAT_TOOL_CALL", tool: "tab_recording_stop", params: {}, requestId: "e2e" });
     equal(reply.ok, true, JSON.stringify(reply));
@@ -2593,11 +2594,37 @@ function imageSize({ data }) {
       const { json } = await t.must("list_tabs", { all: true });
       const other = json.tabs.find((tab) => !tab.url.includes(t.key));
       await t.extension(`chrome.tabs.update(${other.id}, { active: true }).then(() => true)`);
-      equal(await page.eval("document.visibilityState"), "hidden");
+      await eventually(() => page.eval("document.visibilityState"), (now) => now === "hidden", "the tab is still in front");
+      // The user sees it outside the panel: on the toolbar icon and on the page.
+      deepEqual(await toolbarIcon(t), ["REC", 'AutoDOM is recording the tab "Basic"']);
+      const sign = () => page.eval(`document.getElementById("__bmcp_session_border_badge")?.textContent`);
+      equal(await sign(), "MCP · REC");
       await sleep(600);
       await paint(page, "rgb(0, 0, 255)");
       await sleep(1200);
-      deepEqual((await played(t, page, await stopped(t))).colors, ["red", "blue"]);
+      const video = await stopped(t);
+      await eventually(() => toolbarIcon(t), ([badge, title]) => badge === "" && !title.includes("recording"), "the icon still says that it records");
+      equal(await sign(), "MCP");
+      deepEqual((await played(t, page, video)).colors, ["red", "blue"]);
+    },
+  });
+  media("finish_session", "a recording of the user's tab goes on, and the reply names it", {
+    ...record,
+    page: undefined,
+    setup: undefined,
+    alone: true,
+    run: async (t) => {
+      await t.must("navigate", { url: t.url("/form") });
+      const url = t.url("/basic");
+      await t.extension(`chrome.tabs.create({ url: ${JSON.stringify(url)}, active: true }).then(() => true)`);
+      await eventually(() => t.page("/basic").eval("document.readyState").catch(() => ""), (now) => now === "complete", "the tab did not open");
+      const { ok: started, error } = await t.driver.panel({ type: "CHAT_TOOL_CALL", tool: "tab_recording_start", params: {}, requestId: "e2e" });
+      equal(started, true, error);
+      return t.call("finish_session", {});
+    },
+    check: async (r, _, t) => {
+      equal(r.json.stillRecording?.title, "Basic", r.text);
+      equal((await stopped(t)).stopReason, undefined);
     },
   });
   chat("tab_recording_start", "stops by itself at the time and the size it was given", {

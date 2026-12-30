@@ -4838,7 +4838,7 @@ async function _runBridgeToolCall(message, entry) {
       toolName === "finish_session"
     ) {
       result = await _withClientAdmission(clientId, entry, () =>
-        _handleFinishSessionTool(clientId),
+        _handleFinishSessionTool(clientId).then(_nameRecording),
       );
     } else if (
       toolName === "__get_pinned_tab" ||
@@ -5789,17 +5789,59 @@ chrome.notifications?.onClicked?.addListener((id) => {
   }));
 });
 
-// The toolbar badge: how many actions wait for the user, else a dot for an update.
+// The tab that is recorded, in Firefox. Nothing there marks it as Chromium does, so the
+// toolbar icon and the page's session border say it.
+let _recordedTab = null; // { tabId, titleBefore }
+const _tellRecorded = (tabId, on) => chrome.tabs.sendMessage(tabId, { type: "AUTODOM_RECORDING", on }).catch(() => {});
+AutoDOMBrowser.onRecording?.(async (tabId) => {
+  const ended = _recordedTab;
+  const began = (_recordedTab = tabId == null ? null : { tabId });
+  if (ended) {
+    chrome.action.setTitle({ title: ended.titleBefore ?? chrome.runtime.getManifest()?.action?.default_title ?? "AutoDOM" });
+    _tellRecorded(ended.tabId, false);
+  }
+  if (began) {
+    _tellRecorded(tabId, true);
+    began.titleBefore = await chrome.action.getTitle({});
+  } else {
+    _broadcastToolbarState({ tabRecording: false }); // it can end by itself
+  }
+  void _drawBadge();
+});
+if (AutoDOMBrowser.onRecording) {
+  chrome.tabs.onUpdated.addListener((tabId, changed) => {
+    if (tabId !== _recordedTab?.tabId) return;
+    if (changed.status === "complete") _tellRecorded(tabId, true);
+    if (changed.status === "complete" || changed.title) void _drawBadge();
+  });
+}
+// finish_session leaves a recording alone; the agent has to know that it goes on.
+async function _nameRecording(result) {
+  const tab = _recordedTab && (await chrome.tabs.get(_recordedTab.tabId).catch(() => null));
+  if (!tab) return result;
+  return {
+    ...result,
+    stillRecording: { tabId: tab.id, title: tab.title, url: tab.url },
+    note: "The recording of this tab goes on. The user stops it in AutoDOM's panel.",
+  };
+}
+
+// The toolbar badge: how many actions wait for the user, else a recording, else a dot for an update.
 async function _drawBadge(waiting) {
   if (!chrome.action?.setBadgeText) return;
   const count = waiting ?? (await _approvals?.count()) ?? 0;
+  const got = !count && (await chrome.storage.local.get([UPDATE_STORAGE_KEYS.pending, UPDATE_STORAGE_KEYS.available]).catch(() => null));
+  const page = _recordedTab && (await chrome.tabs.get(_recordedTab.tabId).catch(() => null));
+  // Nothing is awaited from here on: the recording may have ended meanwhile.
   let text = count ? String(count) : "";
-  if (!count) {
-    const got = await chrome.storage.local.get([UPDATE_STORAGE_KEYS.pending, UPDATE_STORAGE_KEYS.available]).catch(() => null);
-    if (got?.[UPDATE_STORAGE_KEYS.pending] || got?.[UPDATE_STORAGE_KEYS.available]) text = "•";
+  if (!count && (got?.[UPDATE_STORAGE_KEYS.pending] || got?.[UPDATE_STORAGE_KEYS.available])) text = "•";
+  if (!count && _recordedTab) text = "REC";
+  if (_recordedTab) {
+    const waits = count ? `. ${count === 1 ? "1 action waits" : `${count} actions wait`} for your approval` : "";
+    chrome.action.setTitle({ title: `AutoDOM is recording the tab "${page?.title || page?.url || _recordedTab.tabId}"${waits}` });
   }
   chrome.action.setBadgeText({ text });
-  if (text) chrome.action.setBadgeBackgroundColor?.({ color: "#f97316" }); // --accent in popup.css
+  if (text) chrome.action.setBadgeBackgroundColor?.({ color: text === "REC" ? "#dc2626" : "#f97316" }); // --accent in popup.css
 }
 
 // The server names the site when the call names a URL; otherwise it is the page
