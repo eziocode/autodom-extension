@@ -2,6 +2,7 @@
 // lands. One RESTART_STALE request must move BOTH onto the new version, keep
 // both IDEs' pipes working, and leave exactly one primary with the proxy
 // re-joined to it.
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
 const fs = require("fs");
 const os = require("os");

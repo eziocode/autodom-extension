@@ -152,3 +152,27 @@ test("the folder is removed when the test is stopped", opts, async () => {
     assert.equal(existsSync(root), false, signal);
   }
 });
+
+test("a server the test left running is stopped, and nothing else", opts, async () => {
+  // Detached, as the bridge starts its broker. The second one does not belong to the test.
+  const other = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { env: { PATH: process.env.PATH }, stdio: "ignore" });
+  try {
+    for (const named of [true, false]) {
+      const body = `const { spawn } = await import("node:child_process");
+        const p = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
+        p.unref();
+        if (${named}) writeFileSync(join(box.tmp, "autodom-bridge-1.json"), JSON.stringify({ pid: ${other.pid} }));
+        console.log("PID=" + p.pid);`;
+      const r = spawnSync(process.execPath, [childFile(body)], { encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+      const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+      const left = Number(/PID=(\d+)/.exec(r.stdout)[1]);
+      for (let i = 0; i < 40 && alive(left); i++) await new Promise((done) => setTimeout(done, 50));
+      assert.equal(alive(left), false, "the server it started");
+      assert.equal(alive(other.pid), true, "a process that only a lock file names");
+      assert.equal(existsSync(rootOf(r.stdout)), false);
+    }
+  } finally {
+    other.kill();
+  }
+});

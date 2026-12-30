@@ -1,4 +1,6 @@
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require('child_process');
+const readLock = require('./read-lock.cjs');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -23,7 +25,8 @@ let success = false;
 
 setTimeout(() => {
   // Read the auth token written to the lockfile by the server.
-  const lock = JSON.parse(fs.readFileSync(LOCK, 'utf8'));
+  const lock = readLock(LOCK);
+  setTimeout(finish, 3000); // counts from here: the start takes longer on a busy machine
   const extension = new ws(
     `ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(lock.token)}`,
   );
@@ -67,7 +70,7 @@ setTimeout(() => {
   }, 1000);
 }, 1000);
 
-setTimeout(() => {
+function finish() {
   p.kill();
   if (!success) {
     console.error('FAIL: extension never received TOOL_CALL');
@@ -75,4 +78,4 @@ setTimeout(() => {
   }
   console.log('PASS');
   process.exit(0);
-}, 4000);
+}

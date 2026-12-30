@@ -1,6 +1,8 @@
+import "../../tests/helpers/isolate.cjs"; // first: own home, temp and data folders
+import readLock from "./read-lock.cjs";
 import { WebSocket } from "ws";
 import { spawn } from "child_process";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "fs";
+import { mkdtempSync, rmSync, statSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { createHmac } from "crypto";
@@ -63,7 +65,7 @@ function tryConnect(opts, label) {
 }
 
 const lockPath = join(tmpdir(), `autodom-bridge-${PORT}.json`);
-const lock = JSON.parse(readFileSync(lockPath, "utf8"));
+const lock = readLock(lockPath);
 const st = statSync(lockPath);
 const mode = (st.mode & 0o777).toString(8);
 

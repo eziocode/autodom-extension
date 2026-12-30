@@ -8,6 +8,7 @@
 // A local HTTP server plays GitHub Pages + GitHub Releases through the
 // AUTODOM_UPDATE_* test hooks; artifact URLs are still validated against the
 // canonical release URL before anything is fetched.
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");

@@ -5,6 +5,7 @@
 // running; the installed server on disk is newer. `restart --upgrade` must
 // stop both, start a fresh primary from the installed files, and leave a
 // bridge that reports the installed version.
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
 const fs = require("fs");
 const os = require("os");

@@ -7,8 +7,8 @@
 // From then on the process and everything it starts see a home, a temp folder, an app
 // data folder, AutoDOM's folders and a browser folder under box.root, a new folder each
 // time. AUTODOM_TEST_ROOT names it: code that writes to the user's machine refuses any
-// path outside (server/native-host-install.js). The folder goes when the process
-// ends: passed, failed, crashed or stopped by a signal.
+// path outside (server/native-host-install.js). The folder, and any server the test left
+// running, goes when the process ends: passed, failed, crashed or stopped by a signal.
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -52,7 +52,30 @@ Object.assign(process.env, {
 });
 
 // `root` is this file's own constant: nothing a test changes can redirect the removal.
-const remove = () => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+// A bridge's broker outlives it by minutes and holds the test's port, and a test that fails early
+// leaves the bridge itself. They are found by this folder's name in their environment, which only
+// processes this test started have.
+function stopServers() {
+  for (const [pid, text] of processes()) {
+    if (pid === process.pid || !text.includes(root)) continue;
+    try { process.kill(pid, "SIGKILL"); } catch { /* it has stopped by itself */ }
+  }
+}
+// [pid, environment] of every process this user may read. Windows gives none.
+function processes() {
+  if (process.platform === "win32") return [];
+  if (process.platform === "linux") {
+    return fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name)).map((name) => {
+      try { return [Number(name), fs.readFileSync(`/proc/${name}/environ`, "latin1")]; } catch { return [0, ""]; }
+    });
+  }
+  const { stdout } = require("node:child_process").spawnSync("ps", ["-axEwwo", "pid=,command="], { encoding: "utf8", maxBuffer: 1 << 28 });
+  return (stdout || "").split("\n").map((line) => [parseInt(line, 10), line]);
+}
+const remove = () => {
+  try { stopServers(); } catch { /* the folder goes in any case */ }
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+};
 process.on("exit", remove);
 // Last of all: a test's own clean-up may still read files here, such as the lock that names its server.
 process.on("newListener", (event, listener) => {

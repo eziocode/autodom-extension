@@ -3,7 +3,9 @@
 //      bridge's clientId, and isolation flags ride on TOOL_CALL frames.
 //   2. When the IDE goes away (stdin closes) the bridge tells the extension
 //      with CLIENT_GONE {clientId} before it exits.
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require('child_process');
+const readLock = require('./read-lock.cjs');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -44,7 +46,8 @@ function fail(msg) {
 }
 
 setTimeout(() => {
-  const lock = JSON.parse(fs.readFileSync(LOCK, 'utf8'));
+  const lock = readLock(LOCK);
+  setTimeout(finish, 4500); // counts from here: the start takes longer on a busy machine
   const extension = new ws(
     `ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(lock.token)}`,
   );
@@ -73,7 +76,7 @@ setTimeout(() => {
   setTimeout(() => p.stdin.end(), 2500);
 }, 1000);
 
-setTimeout(() => {
+function finish() {
   if (!toolCall) return fail('extension never received a TOOL_CALL');
   if (toolCall.tool !== '__finish_session') return fail(`wrong tool: ${toolCall.tool}`);
   if (!/^mcp_/.test(toolCall.clientId || '')) return fail('no clientId on frame');
@@ -84,4 +87,4 @@ setTimeout(() => {
   console.log('PASS — finish_session forwarded, CLIENT_GONE sent on disconnect');
   try { p.kill(); } catch (_) {}
   process.exit(0);
-}, 5500);
+}

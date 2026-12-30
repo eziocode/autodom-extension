@@ -30,6 +30,7 @@
 //      upload keeps its place before the next call, and only the browser the
 //      call went to gets the files' contents (11a). When
 //      Firefox closes, only its client is told, once.
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
 const fs = require("fs");
 const os = require("os");

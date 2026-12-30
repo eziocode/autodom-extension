@@ -8,6 +8,7 @@
 //   3. Ask the primary to restart stale bridges, as the extension's Fix does.
 //   4. The same pipes must keep working and now answer from a NEW process
 //      running 9.0.2, while the process the IDE spawned is still alive.
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
 const fs = require("fs");
 const os = require("os");

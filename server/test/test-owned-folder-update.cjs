@@ -23,6 +23,7 @@
 // removed at exit. The bridge runs with AUTODOM_AUTO_RESTART=0, so it never respawns itself as a
 // detached process; this test restarts it by hand for check 5. Restarting onto new code after a
 // swap is covered by server/test/test-server-self-update.cjs and test-self-restart*.cjs.
+require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
