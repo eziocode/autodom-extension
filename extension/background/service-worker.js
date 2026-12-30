@@ -1776,12 +1776,14 @@ async function executeAgentTool(toolName, params, ctx) {
       toolName,
       params,
       ctx,
-      () => _noteNamedDialog(_runToolHandler(toolName, handler, params, ctx)),
+      () => _runToolHandler(toolName, handler, params, ctx),
       {
         tabHint: _gateTab?.id,
         acquireTimeoutMs: ctx?.batchDepth > 0 ? BATCH_LANE_ACQUIRE_TIMEOUT_MS : undefined,
       },
     );
+    // The steps of a batch know what the earlier ones have said; the agent does not yet.
+    if (ctx?.batchDepth > 0) for (const dialog of _dialogsIn(raw)) (ctx.batchDialogs ??= new Set()).add(dialog);
     return { ok: !raw?.error, ...(raw || {}) };
   } catch (err) {
     const laneResult = _laneErrorResult(err);
@@ -2626,6 +2628,28 @@ async function runAgentLoop({
     const accumulatedToolCalls = []; // surfaced as chips in final response
     const deduper = _makeToolResultDeduper();
     const fastPlanFallbackMessages = [];
+    // Results that the next request to the model shows. Once it has answered, it knows
+    // the dialogs in them; after a failed request it does not.
+    let unread = [];
+    const askModel = async (call, options) => {
+      const shown = unread;
+      unread = [];
+      const answer = await call(options);
+      shown.forEach((result) => _nameDialogs(result));
+      return answer;
+    };
+    const resultText = (tool, result) => {
+      unread.push(result);
+      const json = JSON.stringify(result);
+      return _dialogsIn(result).length ? json : deduper.process(tool, json);
+    };
+    // An error or an open dialog, in words, for the modes that give the model no results.
+    const troubleIn = (result) => {
+      const dialog = result?.page_changes?.dialog || result?.dialog;
+      if (!result?.error && !dialog) return "";
+      unread.push(result);
+      return `${result.error || "done"}${dialog ? `. Open dialog: ${dialog.type} "${dialog.message}"` : ""}`;
+    };
 
     // ── Abort / Stop plumbing ───────────────────────────────────
     // A single active run handle lets the chat panel send STOP_AGENT_RUN
@@ -2756,6 +2780,7 @@ async function runAgentLoop({
         fastPlanFallbackMessages.push(`Vision plan snapshot failed (${e.message}); continue with the normal tool loop.`);
         return { done: false };
       }
+      unread.push(snap);
       try {
         shot = await executeAgentTool("take_screenshot", {}, agentCtx);
       } catch (_) {
@@ -2775,7 +2800,7 @@ async function runAgentLoop({
           if (dataUrl && providerType === "openai") {
             parts.push({ type: "image_url", image_url: { url: dataUrl } });
           }
-          planResp = await callFn({
+          planResp = await askModel(callFn, {
             apiKey,
             baseUrl: aiProviderSettings.baseUrl,
             model: _model,
@@ -2789,7 +2814,7 @@ async function runAgentLoop({
             dataUrl ? [{ dataUrl, mime: "image/png", name: "page.png" }] : [],
             "anthropic",
           );
-          planResp = await ProvidersApi.callAnthropic({
+          planResp = await askModel(ProvidersApi.callAnthropic, {
             apiKey,
             baseUrl: aiProviderSettings.baseUrl,
             model: _model,
@@ -2840,7 +2865,7 @@ async function runAgentLoop({
           error: r?.error, result: AgentApi.truncateToolResult(step.tool, r),
         });
         if (!ok) {
-          fastPlanFallbackMessages.push(`Vision plan stopped at step ${i + 1}/${steps.length} (${step.tool}): ${r?.error || "tool returned not-ok"}. Continue from the current page state.`);
+          fastPlanFallbackMessages.push(`Vision plan stopped at step ${i + 1}/${steps.length} (${step.tool}): ${troubleIn(r) || "tool returned not-ok"}. Continue from the current page state.`);
           return { done: false };
         }
       }
@@ -2977,12 +3002,14 @@ async function runAgentLoop({
         shotResult = await executeAgentTool("take_screenshot", {}, agentCtx);
       } catch (_) { shotResult = null; }
       const initialScreenshot = shotResult?.screenshot || shotResult?.dataUrl || null;
+      const noShot = troubleIn(shotResult);
+      const quickText = noShot ? `${activeText}\n\nscreenshot: ${noShot}` : activeText;
 
       // Build the initial message list
       const qMessages = [];
       if (providerType === "anthropic") {
         const userContent = [];
-        userContent.push({ type: "text", text: activeText });
+        userContent.push({ type: "text", text: quickText });
         if (initialScreenshot) {
           userContent.push({
             type: "image",
@@ -2991,7 +3018,7 @@ async function runAgentLoop({
         }
         qMessages.push({ role: "user", content: userContent });
       } else {
-        const userContent = [{ type: "text", text: activeText }];
+        const userContent = [{ type: "text", text: quickText }];
         if (initialScreenshot) {
           userContent.push({ type: "image_url", image_url: { url: initialScreenshot } });
         }
@@ -3008,7 +3035,7 @@ async function runAgentLoop({
         resetTurnBuffer();
         try {
           if (providerType === "anthropic") {
-            qResp = await ProvidersApi.callAnthropic({
+            qResp = await askModel(ProvidersApi.callAnthropic, {
               apiKey,
               baseUrl: aiProviderSettings.baseUrl,
               model: _model,
@@ -3022,7 +3049,7 @@ async function runAgentLoop({
             });
           } else {
             const callFn = providerType === "openai" ? ProvidersApi.callOpenAI : ProvidersApi.callOllama;
-            qResp = await callFn({
+            qResp = await askModel(callFn, {
               apiKey,
               baseUrl: aiProviderSettings.baseUrl,
               model: _model,
@@ -3064,12 +3091,18 @@ async function runAgentLoop({
         discardTurnBuffer();
 
         // Execute commands sequentially
+        const trouble = [];
+        const noteTrouble = (name, result) => {
+          const text = troubleIn(result);
+          if (text) trouble.push(`${name}: ${text}`);
+        };
         for (const qcmd of qCommands) {
           if (isAborted()) return { done: true, payload: abortedReply() };
           _streamAgentToolEvent(surface, {
             phase: "start", runId: runHandle.runId, tool: `quick:${qcmd.cmd}`, args: qcmd,
           });
           const qResult = await _execQuickCommand(qcmd);
+          noteTrouble(qcmd.cmd, qResult);
           accumulatedToolCalls.push({ tool: `quick:${qcmd.cmd}`, args: qcmd, ok: !!qResult?.ok });
           _streamAgentToolEvent(surface, {
             phase: "end", runId: runHandle.runId, tool: `quick:${qcmd.cmd}`,
@@ -3085,24 +3118,20 @@ async function runAgentLoop({
         let nextShot;
         try { nextShot = await executeAgentTool("take_screenshot", {}, agentCtx); } catch (_) { nextShot = null; }
         const nextScreenshotUrl = nextShot?.screenshot || nextShot?.dataUrl || null;
-
-        if (providerType === "anthropic") {
-          const feedback = nextScreenshotUrl
-            ? [
-                { type: "text", text: "Here is the updated page after the commands:" },
-                { type: "image", source: _anthropicImageSource(nextScreenshotUrl) },
-              ]
-            : [{ type: "text", text: "Commands executed. No screenshot available." }];
-          qMessages.push({ role: "user", content: feedback });
-        } else {
-          const feedback = nextScreenshotUrl
-            ? [
-                { type: "text", text: "Here is the updated page after the commands:" },
-                { type: "image_url", image_url: { url: nextScreenshotUrl } },
-              ]
-            : [{ type: "text", text: "Commands executed. No screenshot available." }];
-          qMessages.push({ role: "user", content: feedback });
+        noteTrouble("screenshot", nextShot);
+        const feedbackText = [
+          nextScreenshotUrl ? "Here is the updated page after the commands:" : "Commands executed. No screenshot available.",
+          ...trouble,
+        ].join("\n");
+        const feedback = [{ type: "text", text: feedbackText }];
+        if (nextScreenshotUrl) {
+          feedback.push(
+            providerType === "anthropic"
+              ? { type: "image", source: _anthropicImageSource(nextScreenshotUrl) }
+              : { type: "image_url", image_url: { url: nextScreenshotUrl } },
+          );
         }
+        qMessages.push({ role: "user", content: feedback });
       }
       return { done: true, payload: {
         response: "⚠️ Quick mode reached max turns.",
@@ -3154,7 +3183,7 @@ async function runAgentLoop({
         let resp;
         resetTurnBuffer();
         try {
-          resp = await callFn({
+          resp = await askModel(callFn, {
             apiKey,
             baseUrl: aiProviderSettings.baseUrl,
             model: _model,
@@ -3277,7 +3306,7 @@ async function runAgentLoop({
           messages.push({
             role: "tool",
             tool_call_id: tc.id,
-            content: deduper.process(tc.name, JSON.stringify(result)),
+            content: resultText(tc.name, result),
           });
         }
         // Complete all tool replies before sending their image attachments.
@@ -3339,7 +3368,7 @@ async function runAgentLoop({
         let resp;
         resetTurnBuffer();
         try {
-          resp = await ProvidersApi.callAnthropic({
+          resp = await askModel(ProvidersApi.callAnthropic, {
             apiKey,
             baseUrl: aiProviderSettings.baseUrl,
             model: _model,
@@ -3449,7 +3478,7 @@ async function runAgentLoop({
             result,
           });
           const evidence = _playbackImageMessage(tc.name, rawResult, "anthropic");
-          const toolText = deduper.process(tc.name, JSON.stringify(result));
+          const toolText = resultText(tc.name, result);
           toolResultBlocks.push({
             type: "tool_result",
             tool_use_id: tc.id,
@@ -4465,7 +4494,9 @@ function _finishBridgeCall(entry) {
   if (_inflightBridgeCalls.get(entry.id) === entry) _inflightBridgeCalls.delete(entry.id);
 }
 
+// Also comes for a finished call, when nobody got its reply.
 async function _onWsConn_TOOL_CANCEL(message) {
+  _takeBackReply(message.id);
   const entry = _inflightBridgeCalls.get(message.id);
   if (!entry) return;
   _debugLog("[AutoDOM SW] TOOL_CANCEL:", entry.tool, "id:", message.id, "reason:", message.reason);
@@ -4772,6 +4803,8 @@ async function _runBridgeToolCall(message, entry) {
   if (!ws || ws.readyState !== WebSocket.OPEN) {
     return;
   }
+  // The server drops the reply to a call that was cancelled.
+  if (!signal.aborted) _nameDialogs(result, message.id);
   ws.send(
     JSON.stringify({
       type: "TOOL_RESULT",
@@ -6379,6 +6412,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           result ? (result.error ? "ERROR" : "OK") : "null",
         );
         if (result && result.error) _swLogToolError(tool, result.error);
+        _nameDialogs(result); // here the user has asked, and may answer next
         sendResponse(result);
       } catch (err) {
         _debugError("[AutoDOM SW] Tool exception:", tool, err.message);
@@ -7715,9 +7749,9 @@ async function handleToolCall(tool, params, id, ctx) {
     const undoInfo = ctx?.captureUndo;
     if (undoInfo) {
       delete ctx.captureUndo;
-      return await _withUndoCapture(undoInfo, tool, params, ctx, () => _noteNamedDialog(_runToolHandler(tool, handler, params, ctx)));
+      return await _withUndoCapture(undoInfo, tool, params, ctx, () => _runToolHandler(tool, handler, params, ctx));
     }
-    return await _noteNamedDialog(_runToolHandler(tool, handler, params, ctx));
+    return await _runToolHandler(tool, handler, params, ctx);
   } catch (err) {
     if (err?.cancelled) return _cancelledResult(err.reason);
     return { error: err.message };
@@ -7843,40 +7877,80 @@ function _orDialog(tabId, promise) {
 
 // An answer is only for a dialog the agent was told about: another one may have
 // opened since. Once a dialog of a tab was named, none is answered that was not.
-// The protocol has no ID for a dialog, so the object made when it opened stands for it.
-const _namedDialogs = new Map(); // tabId → the last one named to the agent, open or not
-const _dialogOrigins = new WeakMap(); // dialog → { tabId, order }
+// It counts as named when a reply with it leaves for the agent, not when that is made.
+// The protocol has no ID for a dialog, so a record made when it opened stands for it:
+// { tabId, order, replies: calls that named it, before: the one named before it }.
+const _namedDialogs = new Map(); // tabId → record of the last one named to the agent, open or not
+const _dialogRecords = new WeakMap(); // dialog, as replies carry it → its record
+const _namingReplies = new Map(); // call id → records, for the last calls whose reply named one
+const NAMING_REPLIES_KEPT = 100;
 let _dialogCount = 0;
 
 if (AutoDOMBrowser.answersOpenDialog && AutoDOMBrowser.cdp?.onEvent) {
   // After the listener above, which makes the object.
   AutoDOMBrowser.cdp.onEvent.addListener((source, method) => {
     const dialog = method === "Page.javascriptDialogOpening" ? _pendingDialogs.get(source?.tabId) : null;
-    if (dialog) _dialogOrigins.set(dialog, { tabId: source.tabId, order: ++_dialogCount });
+    if (dialog) _dialogRecords.set(dialog, { tabId: source.tabId, order: ++_dialogCount, replies: new Set() });
   });
   chrome.tabs.onRemoved.addListener((tabId) => _namedDialogs.delete(tabId));
 }
 
-// Every reply of a tool goes through here on its way to the agent.
-async function _noteNamedDialog(pending) {
-  const result = await pending;
-  for (const dialog of [result?.page_changes?.dialog, result?.dialog]) {
-    const origin = _dialogOrigins.get(dialog);
+const _openDialog = (tabId) => _dialogRecords.get(_pendingDialogs.get(tabId));
+
+// The dialogs a result names, those of its steps too.
+function _dialogsIn(result) {
+  const steps = Array.isArray(result?.results) ? result.results.map((step) => step?.result) : [];
+  return [result, ...steps]
+    .flatMap((reply) => [reply?.page_changes?.dialog, reply?.dialog])
+    .map((dialog) => _dialogRecords.get(dialog))
+    .filter(Boolean);
+}
+
+function _setNamedDialog(tabId, record) {
+  if (record) _namedDialogs.set(tabId, record);
+  else _namedDialogs.delete(tabId);
+}
+
+// To be called where a result goes to the agent as it is. callId: of a bridge call, which
+// _takeBackReply may name later.
+function _nameDialogs(result, callId = null) {
+  const records = _dialogsIn(result);
+  for (const record of records) {
+    record.replies.add(callId);
+    const last = _namedDialogs.get(record.tabId);
     // Replies can overtake each other: an older dialog does not replace a newer one.
-    if (origin && origin.order > (_dialogOrigins.get(_namedDialogs.get(origin.tabId))?.order ?? 0)) {
-      _namedDialogs.set(origin.tabId, dialog);
-    }
+    if (record.order <= (last?.order ?? 0)) continue;
+    record.before = last;
+    if (last) last.before = undefined; // one step back is enough
+    _setNamedDialog(record.tabId, record);
   }
-  return result;
+  if (!records.length || callId == null) return;
+  _namingReplies.set(callId, records);
+  if (_namingReplies.size > NAMING_REPLIES_KEPT) _namingReplies.delete(_namingReplies.keys().next().value);
+}
+
+// The agent never got the reply to that call. One that is no longer open stays: as long
+// as it is there, the next one has to be named first.
+function _takeBackReply(callId) {
+  for (const record of _namingReplies.get(callId) || []) {
+    record.replies.delete(callId);
+    if (record.replies.size || _namedDialogs.get(record.tabId) !== record || _openDialog(record.tabId) !== record) continue;
+    _setNamedDialog(record.tabId, record.before);
+  }
+  _namingReplies.delete(callId);
 }
 
 // For handle_dialog, right before it sends the answer. `dialog`: the open one when the
 // call began. null: go on; else the error to return.
-function _notThatDialog(tabId, dialog) {
+function _notThatDialog(tabId, dialog, ctx) {
   if (!AutoDOMBrowser.answersOpenDialog) return null;
-  const known = _namedDialogs.has(tabId) ? _namedDialogs.get(tabId) : dialog;
-  if (known === dialog && dialog === _pendingDialogs.get(tabId)) {
-    if (dialog) _namedDialogs.set(tabId, dialog); // the reply will name it
+  const asked = _dialogRecords.get(dialog);
+  const known = ctx?.batchDialogs?.has(asked) || !_namedDialogs.has(tabId) ? asked : _namedDialogs.get(tabId);
+  if (known === asked && asked === _openDialog(tabId)) {
+    if (asked) {
+      asked.replies.add("answer"); // whatever becomes of the replies, the next one is another
+      _setNamedDialog(tabId, asked);
+    }
     return null;
   }
   return _nameNextDialog(tabId);
@@ -7886,9 +7960,8 @@ async function _nameNextDialog(tabId) {
   const blocked = !_pendingDialogs.has(tabId) && (await _isPageBlocked(tabId, { injectImmediately: true }));
   const next = _pendingDialogs.get(tabId);
   if (blocked && !next) return { error: _UNKNOWN_DIALOG };
-  if (next) _namedDialogs.set(tabId, next);
   const then = next ? `Another one is open: ${next.type} "${next.message}"` : "No other dialog is open";
-  return { error: `The dialog that was reported is no longer open. Nothing was answered. ${then}.` };
+  return { error: `The dialog that was reported is no longer open. Nothing was answered. ${then}.`, ...(next && { dialog: next }) };
 }
 
 // Whether nothing runs in the page. extra: more executeScript options.
@@ -11679,7 +11752,7 @@ async function toolHandleDialog(params, ctx) {
     // Without a text Chromium would answer "", not the default that OK gives.
     const text = promptText ?? (handleParams.accept ? _promptDefaults.get(dialog) : undefined);
     // Nothing may wait between this check and the answer.
-    const refusal = _notThatDialog(tab.id, dialog);
+    const refusal = _notThatDialog(tab.id, dialog, ctx);
     if (refusal) return await refusal;
     if (text !== undefined) handleParams.promptText = text;
     const reply = await AutoDOMBrowser.cdp.sendCommand(
@@ -18060,7 +18133,10 @@ async function toolBatchActions(params, ctx) {
   } finally {
     if (ctx) {
       ctx.batchDepth--;
-      if (ctx.batchDepth === 0) ctx.batchOrigin = prevBatchOrigin;
+      if (ctx.batchDepth === 0) {
+        ctx.batchOrigin = prevBatchOrigin;
+        delete ctx.batchDialogs;
+      }
     }
   }
 

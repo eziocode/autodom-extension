@@ -58,9 +58,13 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
 - A selector or text target that is not on the page yet is retried on the worker's clock for
   `params.timeout` ms (default `ACT_AUTOWAIT_MS`, `:9076`; 0 fails at once) in `_actOnTarget`
   (`:9078`); a miss carries `hint` and `waited_ms`.
-- `handle_dialog` answers only a dialog that a reply has named (`_namedDialogs`, kept until the tab
-  closes); if another one is open it names that one and answers nothing. Only in a tab where none was
-  ever named is one answered without that. Chromium's protocol has no ID for a dialog, so one that is
+- `handle_dialog` answers only a dialog the agent was told about (`_namedDialogs`, kept until the tab
+  closes; a restart of the worker loses it, and the tab then counts as new). If another one is open it
+  names that one and answers nothing. Only in a tab where none was ever named is one answered without
+  that. A dialog counts as named where a reply with it leaves for the agent (`_nameDialogs`): when a
+  bridge call is answered and was not cancelled, and in `runAgentLoop` when the model has answered a
+  request that shows it. `TOOL_CANCEL` for a finished call takes it back (`_takeBackReply`). The steps
+  of the worker's own `batch_actions` may answer what an earlier step has named. Chromium's protocol has no ID for a dialog, so one that is
   replaced in the milliseconds after the check cannot be told apart. Firefox holds several dialogs at
   once and binds the answer to an ID instead.
 - `snapshotAfter: true` (sent by the server for an action's `snapshot` parameter) makes

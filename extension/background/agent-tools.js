@@ -1205,10 +1205,18 @@
     );
   }
 
+  // The native dialog a result names, the last one of a batch: handle_dialog answers
+  // only one the agent was told about.
+  function namedDialog(result) {
+    const steps = Array.isArray(result.results) ? result.results.map((step) => step?.result) : [];
+    const dialog = [result, ...steps].map((r) => r?.page_changes?.dialog || r?.dialog).filter(Boolean).at(-1);
+    return dialog && { dialog };
+  }
+
   function truncateToolResult(toolName, result) {
     if (result == null) return result;
     // Wholesale strip screenshot bytes — never feed base64 images back to text models.
-    if (toolName === "take_screenshot") {
+    if (toolName === "take_screenshot" && !result.error) {
       return {
         ok: true,
         message:
@@ -1251,6 +1259,7 @@
           ok: out.ok !== false && !out.error,
           truncated: true,
           ...(out.contextHighlights?.length && { contextHighlights: out.contextHighlights }),
+          ...namedDialog(out),
           ...(out.verificationId && { verificationId: out.verificationId, nextOffset: out.nextOffset }),
           summary: truncateString(json, 12000, "result"),
         };
