@@ -841,7 +841,7 @@
  },
  {
   "tool": "upload_file",
-  "case": "a rule that denies it is the answer, and not the missing file",
+  "case": "a rule that denies it is the answer, and the audit log says so",
   "group": "files",
   "status": "pass",
   "ms": 130,
@@ -1849,7 +1849,7 @@
  },
  {
   "tool": "get_cookies",
-  "case": "reads the page's cookie",
+  "case": "names the page's cookie and hides its value",
   "group": "storage",
   "status": "pass",
   "ms": 272,

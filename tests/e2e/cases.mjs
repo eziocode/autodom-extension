@@ -42,21 +42,21 @@ async function sawEvent(page, event) {
 async function toFront(t) {
   const { json } = await t.must("list_tabs", { all: true });
   const before = json.tabs.find((x) => x.active);
+  if (before?.url.includes(t.key)) return;
   t.undo(() => t.extension(`chrome.tabs.update(${before.id}, { active: true }).then(() => true)`));
   await t.must("switch_tab", { tabId: json.tabs.find((x) => x.url.includes(t.key)).id, focus: true });
 }
-// Calls a tool as the in-page chat panel does: with its message, from the
-// extension's own world inside the page. For tools the server does not offer.
+// Calls a tool as the side panel does, on the tab in front. For tools the server does not offer.
 const fromPanel = async (t, tool, params = {}) =>
-  t.stub?.tool === tool ? t.stub.reply : t.extension(`(async () => {
-    const [tab] = (await chrome.tabs.query({})).filter((x) => x.url?.includes(${JSON.stringify(t.key)}));
-    const [frame] = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      func: (message) => chrome.runtime.sendMessage(message),
-      args: [${JSON.stringify({ type: "CHAT_TOOL_CALL", tool, params, requestId: "e2e" })}],
-    });
-    return frame.result;
-  })()`);
+  t.stub?.tool === tool ? t.stub.reply : (await toFront(t), t.driver.panel({ type: "CHAT_TOOL_CALL", tool, params, requestId: "e2e" }));
+// The user's answer in the side panel to the action that waits under this number.
+async function answerInPanel(t, confirmId, approved = true) {
+  const asked = async () => (await t.driver.panel({ type: "APPROVALS_LIST" })).approvals.find((a) => a.confirmId === confirmId);
+  const request = await eventually(asked, Boolean, "the side panel shows no such question");
+  const { ok: sent, error } = await t.driver.panel({ type: "APPROVAL_DECIDE", clientId: request.clientId, confirmId, approved });
+  ok(sent, `the answer was refused: ${error}`);
+  return request;
+}
 const titled = (page, title) => eventually(() => page.eval("document.title").catch(() => ""), (now) => now === title, `the title is not "${title}"`);
 const valueOf = (page, id) => page.eval(`document.getElementById("${id}").value`);
 
@@ -637,7 +637,18 @@ function imageSize({ data }) {
 
 // ─── files ───────────────────────────────────────────────────
 {
-  const files = inGroup("files", { page: "/files" });
+  const inFiles = inGroup("files", { page: "/files" });
+  const RULES = JSON.stringify("autodom.approvalRules");
+  const setRules = async (t, rules) => {
+    t.undo(() => t.extension(`chrome.storage.local.remove(${RULES}).then(() => true)`));
+    await t.extension(`chrome.storage.local.set({ [${RULES}]: ${JSON.stringify(rules)} }).then(() => true)`);
+  };
+  // Each upload asks the user, unless a rule of theirs names the tool.
+  const files = (tool, name, test) =>
+    inFiles(tool, name, tool !== "upload_file" ? test : { ...test, setup: async (t, page) => {
+      await setRules(t, [{ match: "*", tier: "any", policy: "allow", tools: ["upload_file"] }]);
+      await test.setup?.(t, page);
+    } });
   const write = (t, name, content) => {
     const file = join(t.dir, name);
     writeFileSync(file, content);
@@ -689,20 +700,26 @@ function imageSize({ data }) {
     },
     check: async (_, page) => deepEqual(await page.eval("window.submitted || null"), [[`${size}.bin`, bytes]]),
   });
-  files("upload_file", "a rule that denies it is the answer, and not the missing file", {
-    setup: async (t) => {
-      const key = JSON.stringify("autodom.approvalRules");
-      t.undo(() => t.extension(`chrome.storage.local.remove(${key}).then(() => true)`));
-      await t.extension(`chrome.storage.local.set({ [${key}]: [{ match: "127.0.0.1", tier: "destructive", policy: "deny" }] }).then(() => true)`);
+  inFiles("upload_file", "asks the user, and gives the file once they approve it", {
+    run: async (t, page) => {
+      const { json, text } = await t.call("upload_file", { selector: "#one", files: [write(t, "asked.txt", "yes")] });
+      ok(json?.confirmId, `it did not ask: ${text.slice(0, 200)}`);
+      equal(await page.eval("picked.one || null"), null);
+      match((await answerInPanel(t, json.confirmId)).params, /asked\.txt/);
+      return t.call("confirm_action", { confirmId: json.confirmId });
     },
-    args: (t) => ({ selector: "#cv", files: [join(t.dir, "nowhere.txt")] }),
+    check: async (_, page) => deepEqual(await picked(page, "one"), [["asked.txt", "text/plain", "yes"]]),
+  });
+  files("upload_file", "a rule that denies it is the answer, and the audit log says so", {
+    setup: (t) => setRules(t, [{ match: "127.0.0.1", tier: "destructive", policy: "deny" }]),
+    args: (t) => ({ selector: "#cv", files: [write(t, "denied.txt", "x")] }),
     expectsError: true,
     check: async (r, _, t) => {
       match(String(r.error), /^Blocked by your approval rule/);
       const audit = join(t.home, ".autodom", "audit");
       const last = await eventually(
         () => readdirSync(audit).flatMap((name) => readFileSync(join(audit, name), "utf8").trim().split("\n")).map((line) => JSON.parse(line)).filter((e) => e.tool === "upload_file").at(-1),
-        (e) => e?.params.files[0].endsWith("nowhere.txt"),
+        (e) => e?.params.files[0].endsWith("denied.txt"),
         "the call is not in the audit log",
       );
       equal(last.decision, "blocked");
@@ -710,8 +727,8 @@ function imageSize({ data }) {
   });
   // Chromium opens the path itself and says nothing about it.
   for (const [name, path, reason] of [
-    ["a path with no file", (t) => join(t.dir, "nowhere.txt"), /^Upload failed: there is no file at .*nowhere\.txt$/],
-    ["a folder", (t) => t.dir, /^Upload failed: .* is a folder$/],
+    ["a path with no file", (t) => join(t.dir, "nowhere.txt"), /^Not uploaded: .*nowhere\.txt does not exist or cannot be read/],
+    ["a folder", (t) => t.home, /^Not uploaded: .* is not a file/],
     ["more than 20 MB", (t) => {
       const file = write(t, "huge.bin", "");
       truncateSync(file, 21 * 1024 * 1024);
@@ -2198,9 +2215,24 @@ function imageSize({ data }) {
   const storage = inGroup("storage", { page: "/basic" });
   const cookie = (page) => page.eval("document.cookie");
   const setCookie = (value) => (_, page) => page.eval(`void (document.cookie = "${value}; path=/")`);
-  storage("get_cookies", "reads the page's cookie", {
-    setup: setCookie("seen=1"),
-    check: (r) => equal((r.json.cookies || r.json).find((c) => c.name === "seen")?.value, "1"),
+  const seenCookie = (r) => (r.json.result?.cookies || r.json.cookies || r.json).find((c) => c.name === "seen")?.value;
+  storage("get_cookies", "names the page's cookie and hides its value", {
+    setup: setCookie("seen=visible-value"),
+    check: (r) => {
+      equal(seenCookie(r), "[hidden, 13 characters]");
+      ok(!r.text.includes("visible-value"));
+    },
+  });
+  storage("get_cookies", "gives the value once the user approves it", {
+    setup: setCookie("seen=visible-value"),
+    run: async (t) => {
+      const { json, text } = await t.call("get_cookies", { values: true });
+      ok(json?.confirmId, `it did not ask: ${text.slice(0, 200)}`);
+      ok(!text.includes("visible-value"));
+      await answerInPanel(t, json.confirmId);
+      return t.call("confirm_action", { confirmId: json.confirmId });
+    },
+    check: (r) => equal(seenCookie(r), "visible-value"),
   });
   storage("set_cookie", "the page sees it", { args: { name: "given", value: "v1" }, check: async (_, page) => match(await cookie(page), /given=v1/) });
   storage("delete_cookie", "only the named one goes", {
@@ -2687,7 +2719,14 @@ function imageSize({ data }) {
     return { confirmId: json.confirmId };
   };
   const approval = (tool, name, test) => server(tool, name, { page: undefined, setup: askOnLocalhost, cleanup: forgetRules, ...test });
-  approval("confirm_action", "runs the held click", { args: held, check: (_, page) => sawEvent(page, "click:go") });
+  approval("confirm_action", "runs the held click", {
+    args: async (t, page) => {
+      const args = await held(t, page);
+      equal((await answerInPanel(t, args.confirmId)).domain, "localhost");
+      return args;
+    },
+    check: (_, page) => sawEvent(page, "click:go"),
+  });
   approval("cancel_action", "the held click never runs", {
     args: held,
     check: async (_, page, t) => {

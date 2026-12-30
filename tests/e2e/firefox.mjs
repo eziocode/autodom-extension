@@ -325,6 +325,22 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
             if (tab.linkedBrowser.currentURI.spec === ${JSON.stringify(url)}) win.gBrowser.removeTab(tab);`);
       }
     },
+    // Sends a message as the user's sidebar does, the only place that may answer for the user.
+    // It is opened for that, as the same page in a tab is refused.
+    async panel(message) {
+      await privileged(`const { SidebarController } = Services.wm.getMostRecentWindow("navigator:browser");
+        const [id] = [...SidebarController.sidebars.keys()].filter((key) => key.includes("autodom"));
+        if (!id) throw new Error("the add-on has no sidebar");
+        if (!SidebarController.isOpen || SidebarController.currentID !== id) await SidebarController.show(id);`);
+      return driver.extension(`(async () => {
+        for (let i = 0; i < 100; i++) {
+          const [view] = browser.extension.getViews({ type: "sidebar" });
+          if (view?.document.readyState === "complete") return view.browser.runtime.sendMessage(${JSON.stringify(message)});
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        throw new Error("the sidebar did not open");
+      })()`);
+    },
     async restart() {
       await quit();
       await start();

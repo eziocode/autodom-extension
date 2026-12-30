@@ -66,7 +66,7 @@ async function openSession(browser, extensionSource, { unlinked = false } = {}) 
   const session = { browser, dir, home, port, idleMs: Number(options.idle) * 1000, state: {} };
 
   const startServer = async () => {
-    session.mcp = new McpClient({ port, home, log, onSpawn: track });
+    session.mcp = new McpClient({ port, home, log, onSpawn: track, env: { AUTODOM_FILE_DIRS: dir } }) /* the cases keep their files there */;
     await session.mcp.init();
   };
   session.startServer = startServer;

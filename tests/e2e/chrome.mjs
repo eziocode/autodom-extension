@@ -207,6 +207,27 @@ export async function launch({ extensionDir, helper, headed = false, binary = pr
         await pipe.send("Target.closeTarget", { targetId }).catch(() => {});
       }
     },
+    // Sends a message as the user's side panel does, the only place that may answer for
+    // the user. The same page in a tab is refused, so the panel itself is opened.
+    async panel(message) {
+      const url = `chrome-extension://${extensionId}/sidepanel/index.html`;
+      const open = async () => (await pipe.send("Target.getTargets")).targetInfos.find((t) => t.url.startsWith(url));
+      if (!(await open())) {
+        const { targetId } = await pipe.send("Target.createTarget", { url: `chrome-extension://${extensionId}/${EXTENSION_PAGE}`, background: true });
+        try {
+          for (let i = 0; i < 50 && !(await evaluate(targetId, "Boolean(globalThis.chrome?.sidePanel)")); i++) await sleep(50);
+          const windowId = await evaluate(targetId, "chrome.windows.getLastFocused().then(({ id }) => id)");
+          await evaluate(targetId, `chrome.sidePanel.open({ windowId: ${windowId} })`, undefined, true);
+        } finally {
+          await pipe.send("Target.closeTarget", { targetId }).catch(() => {});
+        }
+      }
+      let target;
+      const ready = () => evaluate(target.targetId, "Boolean(globalThis.chrome?.runtime?.id && document.body)").catch(() => false);
+      for (let i = 0; i < 100 && !((target = await open()) && (await ready())); i++) await sleep(50);
+      if (!target) throw new Error("the side panel did not open");
+      return evaluate(target.targetId, `chrome.runtime.sendMessage(${JSON.stringify(message)})`);
+    },
     // Loads the extension again, as its Reload button does. chrome.runtime.reload()
     // leaves it disabled in a throwaway profile.
     async reloadExtension() {
