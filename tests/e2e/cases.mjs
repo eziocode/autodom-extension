@@ -1920,6 +1920,11 @@ function imageSize({ data }) {
     cleanup: (t) => t.call("browser_console_messages", { stop: true }).then(() => t.call("get_console_logs", { stop: true })),
   });
 
+  const pressed = async (t, page, id) => {
+    await press(t, id);
+    return eventually(() => page.eval(`calls.find((c) => c.id === "${id}") || null`), Boolean, `nothing came of "${id}"`);
+  };
+
   // ── how requests end
   network("get_network_requests", "redirects, the cache, and why requests failed", {
     setup: async (t, page) => {
@@ -1980,11 +1985,124 @@ function imageSize({ data }) {
     cleanup: (t) => t.call("get_network_requests", { stop: true }),
   });
 
-  // ── recordings
-  const pressed = async (t, page, id) => {
-    await press(t, id);
-    return eventually(() => page.eval(`calls.find((c) => c.id === "${id}") || null`), Boolean, `nothing came of "${id}"`);
+  network("get_network_requests", "an answer that may not be read with cookies is a failure", {
+    setup: async (t, page) => {
+      await t.must("get_network_requests", { clear: true });
+      const other = t.url("/api/open", "localhost");
+      await page.eval(`(async () => { for (const credentials of ["omit", "include"]) await fetch(${JSON.stringify(other)} + "&" + credentials, { credentials }).then((r) => r.text(), () => {}); })()`);
+      await sleep(500);
+    },
+    args: { verbose: true, urlPattern: "/api/open" },
+    check: (r) => {
+      deepEqual(r.json.requests.map((x) => Boolean(x.failed)), [false, true]);
+      ok(/Wildcard|AllowCredentials|Cors/i.test(r.json.requests[1].error), r.json.requests[1].error);
+    },
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+  const wake = `const { extension } = WebExtensionPolicy.getByID(${JSON.stringify(FIREFOX_ID)});`;
+  const stopBackground = async (t) => {
+    await t.session.driver.privileged(`${wake} await extension.terminateBackground({ disableResetIdleForTest: true });`);
   };
+  network("get_console_logs", "Firefox stopped the background page: the page gets its own console back", {
+    browsers: ["firefox"],
+    alone: true,
+    check: async (_, page, t) => {
+      const look = () => page.eval("String((window.wrappedJSObject || window).console.log)");
+      const own = "function log() {\n    [native code]\n}";
+      notEqual(await look(), own);
+      await stopBackground(t);
+      await page.eval("void document.getElementById('log').click()");
+      await eventually(look, (now) => now === own, `not ${own}`, 8000);
+    },
+  });
+  network("har_start", "Firefox stopped the background page: a response being recorded still reaches the page whole", {
+    browsers: ["firefox"],
+    alone: true,
+    check: async (_, page, t) => {
+      await page.eval(`void fetch("/pieces").then((r) => r.text()).then((text) => (document.title = text.length + text.slice(-3)))`);
+      await sleep(700);
+      equal((await t.must("har_status")).json.inFlight, 1, "it is not being recorded");
+      await stopBackground(t);
+      await titled(page, "10043END");
+    },
+  });
+  network("get_console_logs", "what a page says as it is left is not shown under the next site", {
+    page: "/leaving",
+    setup: async (t) => {
+      await t.must("get_console_logs");
+      await sleep(300); // the frame is in full flow
+      await t.must("navigate", { url: t.url("/console", t.session.browser === "chrome" ? "localhost" : "a.localhost") });
+      await sleep(1200);
+    },
+    args: { limit: 200, verbose: true },
+    check: (r) => {
+      const texts = r.json.logs.map((x) => x.text);
+      ok(texts.some((x) => x.startsWith("first line")), `the new page's first line is missing: ${texts.join("; ").slice(0, 200)}`);
+      equal(texts.filter((x) => x.includes("secret")).length, 0);
+    },
+    cleanup: (t) => t.call("get_console_logs", { stop: true }),
+  });
+
+  network("get_console_logs", "a page that has locked its console: the logs say so", {
+    browsers: ["firefox"],
+    setup: (_, page) => page.eval("void Object.freeze((window.wrappedJSObject || window).console)"),
+    args: { verbose: true },
+    check: (r) => match(r.json.logs[0].text, /cannot be captured, because the page has locked it/),
+    cleanup: (t) => t.call("get_console_logs", { stop: true }),
+  });
+  network("network_rules", "a page that takes no scripts: an error, and no rule is applied", {
+    browsers: ["firefox"],
+    page: undefined,
+    alone: true,
+    run: async (t) => {
+      await t.must("navigate", { url: t.url("/network") });
+      const [tabId] = await t.extension(`chrome.tabs.query({}).then((tabs) => tabs.filter((x) => x.url.includes(${JSON.stringify(t.key)})).map((x) => x.id))`);
+      await t.extension(`chrome.tabs.update(${tabId}, { url: ${JSON.stringify(t.url("/basic", RESTRICTED_HOST))} }).then(() => true)`);
+      await sleep(800);
+      return t.call("network_rules", { action: "add", rules: [{ urlPattern: "/api/", do: "mock" }, { urlPattern: "/picture", do: "block" }] });
+    },
+    expectsError: true,
+    check: async (r, _, t) => {
+      match(String(r.error), /takes no scripts/);
+      deepEqual((await t.must("network_rules", { action: "list" })).json.rules, []);
+    },
+  });
+
+  // ── recordings
+  har("har_stop", "a page that a service worker answers: later requests belong to it", {
+    setup: async (t, page) => {
+      await page.eval(`navigator.serviceWorker.register("/pages-worker.js").then(() => new Promise((done) => { if (navigator.serviceWorker.controller) done(); else navigator.serviceWorker.oncontrollerchange = done; })).then(() => true)`);
+      t.undo(() => page.eval("navigator.serviceWorker.getRegistrations().then((all) => Promise.all(all.map((r) => r.unregister()))).then(() => true)"));
+      await recording(t);
+      await t.must("navigate", { url: t.url("/network?from=worker") });
+      await sleep(800);
+    },
+    args: (t) => ({ path: join(t.dir, "worker.har"), split: "none", overwrite: true }),
+    check: (_, __, t) => {
+      const { log } = JSON.parse(readFileSync(join(t.dir, "worker.har"), "utf8"));
+      const [own, after] = ["from=worker", "/api/item?after"].map((part) => log.entries.find((e) => e.request.url.includes(part)));
+      equal(own?.response.status, 200, JSON.stringify(own?.response));
+      equal(own._resourceType, "Document");
+      equal(log.pages.find((p) => p.id === after.pageref).title, own.request.url);
+      equal(own.pageref, after.pageref);
+    },
+  });
+  har("har_stop", "a mocked form keeps no password either", {
+    page: "/csp-network",
+    setup: async (t, page) => {
+      await recording(t);
+      await t.must("network_rules", { action: "add", rules: [{ urlPattern: "/api/save", do: "mock", status: 201 }] });
+      await pressed(t, page, "login");
+      await pressed(t, page, "xhrlogin");
+      await t.must("network_rules", { action: "clear" });
+    },
+    args: (t) => ({ path: join(t.dir, "form.har"), split: "none", overwrite: true }),
+    check: (_, __, t) => {
+      const text = readFileSync(join(t.dir, "form.har"), "utf8");
+      deepEqual(JSON.parse(text).log.entries.map((e) => e.request.postData?.text), Array(2).fill("user=ada&password=REDACTED"));
+      ok(!text.includes("hunter2"));
+    },
+  });
   har("har_entries", "an event stream reaches the page piece by piece, and is recorded", {
     page: "/csp-network",
     setup: async (t, page) => {
@@ -2071,6 +2189,7 @@ function imageSize({ data }) {
   for (const [name, rule, what] of [
     ["resourceType Fetch", { ...item, resourceType: "Fetch", do: "block" }, "network_rules resourceType Fetch"],
     ["mock with Set-Cookie", { ...item, do: "mock", headers: { "Set-Cookie": "a=1" } }, "network_rules mock with Set-Cookie"],
+    ["mock with a redirect", { ...item, do: "mock", status: 302, headers: { Location: "/second" } }, "network_rules mock with status 302"],
     ["mock of a type", { ...item, resourceType: "Image", do: "mock" }, "network_rules mock of Image"],
   ]) rules(name, { ...inFirefox, args: { action: "add", rules: [rule] }, firefox: notInFirefox(what) });
   rules("times: only so many requests", {

@@ -267,8 +267,13 @@ const PAGES = {
       throw new RangeError("first exception");
     </script><title>Console</title></head><body><img src="/picture.png" alt=""><button id="go">Go</button>
     <script>window.printed = [String(console.log), console.log.name, console.log.length]; console.warn("last line");</script></body></html>`,
+  // Its frame, of another site, writes to the console without pause, also while it is left.
+  "/leaving": ({ port }) => html("Leaving", `<button id="say">Say</button><iframe src="http://localhost:${port}/chatty"></iframe>`, `say.onclick = () => console.log("said here");`),
+  "/chatty": () => html("Chatty", "", `const c = new MessageChannel(); let n = 0;
+      c.port1.onmessage = () => { console.log("secret " + ++n); const end = performance.now() + 4; while (performance.now() < end); c.port2.postMessage(0); };
+      c.port2.postMessage(0);`),
   "/csp-network": () => `<!doctype html><html lang="en"><head><title>Strict network</title><script src="/calls.js"></script></head><body>
-    <button id="fetch">Fetch</button><button id="xhr">XHR</button><button id="sync">Synchronous</button><button id="image">Image</button><button id="stream">Stream</button><button id="login">Login</button></body></html>`,
+    <button id="fetch">Fetch</button><button id="xhr">XHR</button><button id="sync">Synchronous</button><button id="image">Image</button><button id="stream">Stream</button><button id="login">Login</button><button id="xhrlogin">Login with XHR</button></body></html>`,
   "/device": () =>
     html(
       "Device",
@@ -343,6 +348,12 @@ addEventListener("DOMContentLoaded", () => {
     const reader = (await fetch("/api/stream")).body.getReader(), times = [], start = performance.now();
     for (;;) { const { done } = await reader.read(); if (done) return { times }; times.push(Math.round(performance.now() - start)); }
   });
+  call("xhrlogin", () => new Promise((done) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", "/api/save");
+    x.onloadend = () => done({ status: x.status });
+    x.send(new URLSearchParams({ user: "ada", password: "hunter2" }));
+  }));
   call("login", async () => ({ status: (await fetch("/api/save", { method: "POST", body: new URLSearchParams({ user: "ada", password: "hunter2" }) })).status }));
 });`;
 
@@ -398,6 +409,20 @@ export async function startFixtureServer() {
           return send(302, "text/plain", "", { location: "/api/item?redirected" });
         case "/api/cached":
           return send(200, TYPES.json, '{"cached":true}', { "cache-control": "max-age=600" });
+        // Allowed for every site, but not with cookies.
+        case "/api/open":
+          return send(200, TYPES.json, '{"open":true}', { "access-control-allow-origin": "*" });
+        // 10 pieces in 2 s. As a page it is text/html.
+        case "/pieces": {
+          res.writeHead(200, { "content-type": url.searchParams.has("html") ? "text/html" : "text/plain", "cache-control": "no-store" });
+          for (let i = 0; i < 10; i++) {
+            res.write(`<p>${"x".repeat(1000)}`);
+            await new Promise((r) => setTimeout(r, 200));
+          }
+          return void res.end("<p id=end>END");
+        }
+        case "/pages-worker.js":
+          return send(200, TYPES.js, "oninstall = () => skipWaiting(); onactivate = (e) => e.waitUntil(clients.claim()); onfetch = (e) => { if (e.request.url.includes('from=worker')) e.respondWith(new Response('<!doctype html><title>From the worker</title><body><script>fetch(\"/api/item?after\")</script>', { headers: { 'content-type': 'text/html' } })); };");
         case "/api/big":
           return send(200, "text/plain", "x".repeat(1536 * 1024), api);
         case "/calls.js":

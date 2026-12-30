@@ -1576,6 +1576,38 @@
   "detail": ""
  },
  {
+  "tool": "get_network_requests",
+  "case": "an answer that may not be read with cookies is a failure",
+  "group": "network",
+  "status": "pass",
+  "ms": 532,
+  "detail": ""
+ },
+ {
+  "tool": "get_console_logs",
+  "case": "what a page says as it is left is not shown under the next site",
+  "group": "network",
+  "status": "pass",
+  "ms": 1313,
+  "detail": ""
+ },
+ {
+  "tool": "har_stop",
+  "case": "a page that a service worker answers: later requests belong to it",
+  "group": "network",
+  "status": "pass",
+  "ms": 1851,
+  "detail": ""
+ },
+ {
+  "tool": "har_stop",
+  "case": "a mocked form keeps no password either",
+  "group": "network",
+  "status": "pass",
+  "ms": 252,
+  "detail": ""
+ },
+ {
   "tool": "finish_session",
   "case": "ends the rules of a tab the user keeps",
   "group": "network",
