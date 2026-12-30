@@ -8931,14 +8931,14 @@ async function executeInTab(tabId, func, args = [], world = "MAIN", frameId, doc
     _noteSwCost("inject", _swNow() - injectStart);
     if (results && results[0]) {
       if (results[0].error) {
-        throw Object.assign(new Error(results[0].error.message || _NO_PAGE_ANSWER), { fromPage: true });
+        throw new Error(results[0].error.message || _NO_PAGE_ANSWER);
       }
       return onResult ? onResult(tabId, results[0]) : results[0].result;
     }
     return null;
   } catch (err) {
     // Firefox: what the page function threw cannot be handed over, a DOMException for one.
-    if (err.message?.includes("non-structured-clonable")) throw Object.assign(new Error(_NO_PAGE_ANSWER), { fromPage: true });
+    if (err.message?.includes("non-structured-clonable")) throw new Error(_NO_PAGE_ANSWER);
     // Provide a clearer error for common injection failures
     if (err.message && err.message.includes("Cannot access")) {
       throw new Error(
@@ -8954,8 +8954,9 @@ async function executeInTab(tabId, func, args = [], world = "MAIN", frameId, doc
 // 100-250 ms. Instead each round runs one in-page wait (MutationObserver /
 // PerformanceObserver) for a slice of at most WAIT_SLICE_MS, so a wait
 // costs a handful of injections and reacts as soon as the page changes.
-// `pageFn(...args, sliceMs)` must resolve truthy when the condition holds
-// and falsy when its slice ends. The SW side races each slice with the
+// `pageFn(...args, sliceMs)` must resolve true when the condition holds, false when its
+// slice ends, and { threw: message } when it cannot check: Chromium tells no exception from
+// a navigation. The SW side races each slice with the
 // call's signal (cancellation is immediate; the page-side wait just ends
 // its slice) and with a backstop for throttled background-tab timers.
 const WAIT_SLICE_MS = 1500;
@@ -8988,15 +8989,12 @@ function _raceSlice(promise, signal, ms) {
 // Resolves { met: true, elapsed } or { met: false } after maxWait ms.
 async function _waitInPage(tabId, pageFn, args, maxWait, signal) {
   const start = Date.now();
-  let failedAtOnce = 0;
   for (;;) {
     if (signal?.aborted) throw new _CallCancelledError(_abortReason(signal));
     const remaining = maxWait - (Date.now() - start);
     if (remaining <= 0) return { met: false };
     const slice = Math.max(1, Math.min(WAIT_SLICE_MS, remaining));
-    const sliceStart = Date.now();
     let met = false;
-    let failure = null;
     try {
       met = await _raceSlice(
         executeInTab(tabId, pageFn, [...args, slice]),
@@ -9009,18 +9007,12 @@ async function _waitInPage(tabId, pageFn, args, maxWait, signal) {
       // Restricted page, tab gone or a bad argument (invalid selector):
       // fail the same way the polling version did.
       if (/Cannot inject|No tab with id|Cannot access|not a valid selector|SyntaxError/i.test(msg)) throw err;
-      failure = err; // document replaced mid-slice (navigation), or the function threw
+      met = null;
     }
+    if (met?.threw) throw new Error(met.threw);
     if (met) return { met: true, elapsed: Date.now() - start };
-    if (!failure && met !== null) {
-      failedAtOnce = 0;
-      continue;
-    }
-    // A navigation: retry on the new document. An exception comes back at once, every time;
-    // Chromium has only null for both.
-    const threw = (!failure || failure.fromPage) && Date.now() - sliceStart < 100;
-    if (threw && ++failedAtOnce === 3) throw failure || new Error(_NO_PAGE_ANSWER);
-    await _sleep(100, signal);
+    // The document was replaced mid-slice (navigation): retry on the new one.
+    if (met === null) await _sleep(100, signal);
   }
 }
 
@@ -11063,7 +11055,11 @@ async function toolWaitForText(params, ctx) {
     (text, gone, sliceMs) => {
       const present = () => !!document.body && document.body.innerText.includes(text);
       const has = gone ? () => !present() : present;
-      if (has()) return true;
+      try {
+        if (has()) return true;
+      } catch (err) {
+        return { threw: err.message };
+      }
       return new Promise((resolve) => {
         let done = false;
         let queued = null;
@@ -11866,7 +11862,11 @@ async function toolWaitForElement(params, ctx) {
         }
         return !!el;
       };
-      if (reached(true)) return true;
+      try {
+        if (reached(true)) return true;
+      } catch (err) {
+        return { threw: err.message };
+      }
       return new Promise((resolve) => {
         let done = false;
         const finish = (v) => {

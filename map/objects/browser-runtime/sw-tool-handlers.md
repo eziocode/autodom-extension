@@ -44,7 +44,8 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   left out. The test harness refuses it too.
 - A page function that throws: Chromium gives `null` and no word about it, Firefox the exception, or a
   rejection when that cannot be handed over. `_callHandler` turns a tool result of `null` into an error
-  (`_NO_PAGE_ANSWER`), and `_waitInPage` stops when it happens three times at once. A tool that spreads
+  (`_NO_PAGE_ANSWER`). `_waitInPage` takes `null` for a navigation and goes on, so a page function of a
+  wait returns `{ threw }`, which ends it. A tool that spreads
   a page result must check for `null` itself. To say what was thrown, catch it in the page
   (`_runIframeInteractInPage`).
 - Observed actions (`OBSERVED_TOOLS` `:7854`) report `page_changes` through `_observeAction`
