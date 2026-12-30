@@ -21,8 +21,9 @@ field does not reach an agent.
 ## Decisions
 
 1. **Chat.** `chat-panel.js` runs in the side panel only. The worker no longer injects it, and
-   Ctrl/Cmd+Shift+K and L both use the side panel. Prompts and plans go to the side panel; with
-   none open they are refused, as before when no panel could be reached.
+   Ctrl/Cmd+Shift+K and L both use the side panel. Prompts and plans go to the side panel. With
+   none open a prompt waits for the user like any other approval; a plan that cannot be shown stops
+   the run.
 2. **Indicator.** `content/run-indicator.js` shows "Automation running" and Stop while a chat run is
    active, under the same setting as before. It can ask for one thing, to stop the run, and only on
    a real click.
