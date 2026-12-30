@@ -213,17 +213,17 @@ media on the page, nothing to wait for), so for those only the refusal was teste
 | emulate 800x600 works and survives a full-page screenshot | - | - | ok (800x600 @2) |
 | emulate 800x600, then emulate reset | 1280x757 @2 painted 2560x1514 | 1280x757 @2 painted 2560x1514 | same |
 
-Real maximised and full-screen windows (`--headed`; the rows above are headless, where these states
-have a made-up size). Run before the last two commits:
+Real windows (`--headed`; the window rows above are headless, where these states have a made-up
+size):
 
-| Tool | Size before | Size after | Result |
+| Tools | Size before | Size after | Result |
 |---|---|---|---|
-| click, screenshots, set_viewport, finish: normal, zoom 100% | 1280x803 @2 painted 2560x1606 | 1280x747 @2 painted 2560x1494 | bar (800 wide while set; window 1280 890 normal) |
-| click, screenshots, set_viewport, finish: normal, zoom 150% | 853x498 @3 painted 2560x1494 | 853x498 @3 painted 2560x1494 | same (800 wide while set; window 1280 890 normal) |
-| click, screenshots, set_viewport, finish: maximized, zoom 100% | 1512x747 @2 painted 3024x1494 | 1512x747 @2 painted 3024x1494 | same (800 wide while set; window 1512 890 maximized) |
-| click, screenshots, set_viewport, finish: maximized, zoom 150% | 1008x498 @3 painted 3024x1494 | 1008x498 @3 painted 3024x1494 | same (800 wide while set; window 1512 890 maximized) |
-| click, screenshots, set_viewport, finish: fullscreen, zoom 100% | 1512x893 @2 painted 3024x1786 | 1512x893 @2 painted 3024x1786 | same (800 wide while set; window 1512 949 fullscreen) |
-| click, screenshots, set_viewport, finish: fullscreen, zoom 150% | 1008x595 @3 painted 3024x1786 | 1008x595 @3 painted 3024x1786 | same (800 wide while set; window 1512 949 fullscreen) |
+| click, screenshots, set_viewport, finish: normal, zoom 100% | 1280x813 @2 painted 2560x1626 | 1280x757 @2 painted 2560x1514 | bar (800 wide while set; window 1280 900 normal) |
+| click, screenshots, set_viewport, finish: normal, zoom 150% | 853x504 @3 painted 2560x1514 | 853x504 @3 painted 2560x1514 | same (800 wide while set; window 1280 900 normal) |
+| click, screenshots, set_viewport, finish: maximized, zoom 100% | 1920x907 @2 painted 3840x1814 | 1920x907 @2 painted 3840x1814 | same (800 wide while set; window 1920 1050 maximized) |
+| click, screenshots, set_viewport, finish: maximized, zoom 150% | 1280x604 @3 painted 3840x1814 | 1280x604 @3 painted 3840x1814 | same (800 wide while set; window 1920 1050 maximized) |
+| click, screenshots, set_viewport, finish: fullscreen, zoom 100% | 1920x1024 @2 painted 3840x2048 | 1920x1024 @2 painted 3840x2048 | same (800 wide while set; window 1920 1080 fullscreen) |
+| click, screenshots, set_viewport, finish: fullscreen, zoom 150% | 1280x682 @3 painted 3840x2048 | 1280x682 @3 painted 3840x2048 | same (800 wide while set; window 1920 1080 fullscreen) |
 
 ## Screenshots and clicks taken from them
 
