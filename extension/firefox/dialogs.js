@@ -46,8 +46,8 @@
   //   onlyUser: why the agent cannot answer it }
   const open = new Map();
   const shown = new Map(); // tabId -> id of the dialog the service worker has as open
-  // tabId -> { id, answered, before } of the last one named to the agent, and the same of the
-  // one named before it. Kept, also when it is gone, until the tab closes.
+  // tabId -> { id, answered, unheard, before } of the last one named to the agent, and the same of the
+  // one named before it. unheard: no reply that named it got there. Kept, also when it is gone, until the tab closes.
   const reported = new Map();
   const asking = []; // tabIds of requests whose dialog is being read
   const answered = new Map(); // id -> function to call when the page has its answer
@@ -139,12 +139,15 @@
   // is open when the call starts.
   function dialogReported(tabId, id) {
     const last = reported.get(tabId);
-    if (id && id !== last?.id) reported.set(tabId, { id, before: last && { ...last, before: undefined } });
+    if (last?.id === id) last.unheard = false;
+    else if (id) reported.set(tabId, { id, before: last && { ...last, before: undefined } });
   }
   // One that is gone stays, so that the next one has to be named first.
   function dialogNotReported(tabId, id) {
     const last = reported.get(tabId);
-    if (last?.id !== id || !inTab(tabId).some((dialog) => dialog.id === id)) return;
+    if (last?.id !== id) return;
+    last.unheard = true;
+    if (!inTab(tabId).some((dialog) => dialog.id === id)) return;
     if (last.before) reported.set(tabId, last.before);
     else reported.delete(tabId);
   }
@@ -396,7 +399,7 @@
     const [next] = inTab(tabId);
     show(tabId);
     const last = reported.get(tabId);
-    const wentAway = last?.id === dialogId && !last.answered;
+    const wentAway = last?.id === dialogId && !last.answered && !last.unheard;
     const name = next && `${next.type} "${next.message.slice(0, 500)}"`;
     const how = next?.onlyUser ? `Only the user can answer it (${next.onlyUser})` : "Call handle_dialog again to answer it";
     let then = "No other dialog is open";
@@ -448,7 +451,7 @@
         showNext(tabId);
       }
       // For the reply, which names it also when the tab was not watched.
-      return { dialog: { type: dialog.type, message: dialog.message, defaultPrompt: dialog.defaultPrompt } };
+      return { dialog: toTell(dialog) };
     },
   });
 

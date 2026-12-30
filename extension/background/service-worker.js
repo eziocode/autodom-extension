@@ -8008,6 +8008,16 @@ function _nameDialog(record, callId) {
   AutoDOMBrowser.dialogReported(record.tabId, record.id);
 }
 
+// The dialog that Firefox answered, for the reply. When its session had ended in between,
+// nothing has said yet that it is closed.
+function _answeredDialog(tabId, asked, params) {
+  const dialog = _dialogForReply(params);
+  const record = [asked, ..._toldOpen].find((one) => one?.tabId === tabId && one.id === params.dialogId);
+  if (record) _dialogRecords.set(dialog, record);
+  _dialogClosed(record);
+  return dialog;
+}
+
 // The agent never got the reply to that call. One that is no longer open stays: as long
 // as it is there, the next one has to be named first.
 function _takeBackReply(callId) {
@@ -12045,7 +12055,7 @@ async function toolHandleDialog(params, ctx) {
     if (asked) asked.answered = true;
     if (!reply?.dialog) _dialogClosed(asked);
     // Firefox says which one it answered, also in a tab that was not watched.
-    const answered = reply?.dialog ? _dialogForReply(reply.dialog) : dialog;
+    const answered = reply?.dialog ? _answeredDialog(tab.id, asked, reply.dialog) : dialog;
     return { success: true, action, ...(answered ? { dialog: answered } : {}) };
   } catch (err) {
     // The whole text, only in Firefox. It may name the dialog that is open instead.

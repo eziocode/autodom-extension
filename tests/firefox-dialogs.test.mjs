@@ -206,7 +206,7 @@ test("a dialog is held, reported and answered, and its request never leaves the 
   const page = await open(1, { type: "prompt", message: "name?", defaultPrompt: "nobody" });
   assert.equal(page.done, false);
   assert.deepEqual(events, [[1, "Opening", { type: "prompt", message: "name?", defaultPrompt: "nobody", dialogId: page.id }]]);
-  assert.deepEqual(await answer(true, "Ada"), { dialog: { type: "prompt", message: "name?", defaultPrompt: "nobody" } });
+  assert.deepEqual(await answer(true, "Ada"), { dialog: { type: "prompt", message: "name?", defaultPrompt: "nobody", dialogId: page.id } });
   await page.over;
   assert.deepEqual([page.reply, page.answer], [{ cancel: true }, { accept: true, text: "Ada" }]);
   assert.deepEqual(events.slice(1), [[1, "Closed", {}]]);
@@ -1177,11 +1177,19 @@ test("after an answered dialog the refusal says that the next one was not report
 });
 
 test("the server is told when a dialog that a reply named has closed, not when it goes to the user", async () => {
-  const frames = (sw) => plain(sw.ws.sent.flatMap((m) => (m.type === "DIALOG_CLOSED" ? [{ closed: m.ids }] : m.dialogState ? [m.dialogState] : [])));
+  const frames = (sw) => {
+    const [{ key }] = sw.ws.sent.filter((m) => m.type === "DIALOG_OPENED");
+    return sw.ws.sent.flatMap((m) => {
+      const about = (what) => [m.key === key || m.dialogState?.key === key ? what : `${what}, another key`];
+      if (/^DIALOG_/.test(m.type)) return about(m.type.slice(7));
+      return m.dialogState ? about(m.dialogState.open) : [];
+    });
+  };
   for (const [how, end, want] of [
-    ["by the page", async ({ page }) => page.close(), [{ closed: ["c3"] }]],
-    ["answered", async ({ sw }) => sw.tool("handle_dialog", { action: "accept" }), [{ closed: ["c3"] }, "closed"]],
-    ["its tab closed", async ({ sw }) => sw.chrome.tabs.onRemoved.fire(1), [{ closed: ["c3"] }]],
+    ["by the page", async ({ page }) => page.close(), ["CLOSED"]],
+    ["answered", async ({ sw }) => sw.tool("handle_dialog", { action: "accept" }), ["CLOSED", false]],
+    ["answered after its session had ended", async ({ sw }) => (await sw.run("AutoDOMFirefoxCdp.detach({ tabId: 1 })"), sw.run("_forgetDialogTab(1)"), sw.tool("handle_dialog", { action: "accept" })), ["CLOSED", false]],
+    ["its tab closed", async ({ sw }) => sw.chrome.tabs.onRemoved.fire(1), ["CLOSED"]],
     ["the user takes over: the native dialog opens", async ({ sw }) => sw.run("_setTakeover(1, true)"), []],
   ]) {
     const { sw, open } = await firefox();
@@ -1190,8 +1198,23 @@ test("the server is told when a dialog that a reply named has closed, not when i
     assert.equal((await sw.tool("get_page_info", {})).result.error, "DIALOG_OPEN");
     await end({ sw, page });
     await settle();
-    assert.deepEqual(frames(sw), ["open", ...want], how);
+    assert.deepEqual(frames(sw), ["OPENED", true, ...want], how);
   }
+});
+
+test("a dialog that the agent never heard of is not called one that was reported", async () => {
+  const { sw, open } = await firefox();
+  await sw.tool("click", { selector: "#go" });
+  const old = await open(1, { message: "Save draft?" });
+  await sw.tool("get_page_info", {});
+  old.close();
+  await settle();
+  // A script kept it to itself.
+  await send(sw, { type: "TOOL_CANCEL", id: sw.ws.sent.filter((m) => m.type === "TOOL_RESULT").at(-1).id, reason: "not_delivered" });
+  assert.deepEqual(plain((await sw.tool("handle_dialog", { action: "accept" })).result), { error: "Nothing was answered. No other dialog is open." });
+  await open(1, { message: "Delete everything?" });
+  assert.equal((await sw.tool("handle_dialog", { action: "accept" })).result.error, UNREPORTED);
+  assert.equal((await sw.tool("handle_dialog", { action: "accept" })).result.success, true);
 });
 
 test("a refusal nobody got names nothing either; in a tab where nothing was named the first is answered", async () => {
