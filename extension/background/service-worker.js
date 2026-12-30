@@ -68,6 +68,9 @@ try {
   if (typeof importScripts === "function" && !globalThis.AutoDOMHar) {
     importScripts("har-recorder.js");
   }
+  if (typeof importScripts === "function" && !globalThis.AutoDOMRequests) {
+    importScripts("request-watch.js");
+  }
 } catch (_) {
   // Already loaded (Firefox path) — ignore.
 }
@@ -409,6 +412,8 @@ try {
 // Tell the bridge when an agent client's session ends here, so it drops the
 // client's binding to this browser.
 try {
+  globalThis.AutoDOMTabGroup?.onTabTaken?.(AutoDOMRequests.track);
+  globalThis.AutoDOMTabGroup?.onTabReleased?.(AutoDOMRequests.untrack);
   globalThis.AutoDOMTabGroup?.onRelease?.((clientId, reason) => {
     if (!clientId || !isConnected || !ws || ws.readyState !== WebSocket.OPEN) return;
     ws.send(JSON.stringify({ type: "SESSION_RELEASED", clientId, reason: reason || "released" }));
@@ -8041,6 +8046,7 @@ const _NO_PAGE_ANSWER = "The page gave no answer: the tool's script failed in it
 const _callHandler = async (handler, params, ctx) => (await handler(params || {}, ctx)) ?? { error: _NO_PAGE_ANSWER };
 
 function _runToolHandler(tool, handler, params, ctx) {
+  AutoDOMRequests.track(ctx?.tabId);
   const dialog = ctx?.tabId != null ? _pendingDialogs.get(ctx.tabId) : null;
   if (dialog && !_DIALOG_SAFE_TOOLS.has(tool) && !_LANE_FREE_TOOLS.has(tool)) {
     return AutoDOMBrowser.isDialogOpen(ctx.tabId).then((open) => {
@@ -13641,6 +13647,7 @@ async function toolOpenNewTab(params, ctx) {
       };
     }
     const tab = await chrome.tabs.create({ url, active: active !== false });
+    AutoDOMRequests.track(tab.id);
     return {
       success: true,
       tabId: tab.id,
@@ -13655,70 +13662,91 @@ async function toolOpenNewTab(params, ctx) {
 }
 
 // 37. Wait for network idle
+const ENDLESS_AFTER_MS = 5000; // or half the time the caller allows, if that is more
+const _requestText = ({ url, method, ms }) => `${method} ${url.split(/[?#]/)[0].slice(0, 120)} (${(ms / 1000).toFixed(1)} s)`;
+const _requestList = (list) => list.slice(0, 5).map(_requestText).join(", ") + (list.length > 5 ? ` and ${list.length - 5} more` : "");
+
+// Idle = no request is running, and none began or ended within the last idleTime ms.
+// Requests that never end are not waited for: request-watch.js says which those are.
 async function toolWaitForNetworkIdle(params, ctx) {
   const tab = await getActiveTab(ctx);
   const timeout = params?.timeout || 10000;
   const idleTime = params?.idleTime || 500;
+  const endlessAfter = Math.max(ENDLESS_AFTER_MS, timeout / 2);
+  const start = Date.now();
+  const left = () => timeout - (Date.now() - start);
 
-  // Idle = no resource finished loading within the last idleTime ms
-  // (Resource Timing, as before). A PerformanceObserver also sees entries
-  // after the page's resource buffer is full, which the old buffer-only
-  // check missed.
-  const res = await _waitInPage(
-    tab.id,
-    (idleTime, sliceMs) => {
-      const endOf = (e) => e.responseEnd || e.startTime + e.duration;
-      let last = null;
-      const entries = performance.getEntriesByType("resource");
-      for (let i = Math.max(0, entries.length - 50); i < entries.length; i++) {
-        const end = endOf(entries[i]);
-        if (last == null || end > last) last = end;
-      }
-      const quietFor = () => (last == null ? Infinity : performance.now() - last);
-      if (quietFor() >= idleTime) return true;
-      return new Promise((resolve) => {
-        const deadline = performance.now() + sliceMs;
-        let done = false;
-        let timer = null;
-        let obs = null;
-        const finish = (v) => {
-          if (done) return;
-          done = true;
-          clearTimeout(timer);
-          try { obs && obs.disconnect(); } catch (_) {}
-          resolve(v);
-        };
-        const tick = () => {
-          const quiet = quietFor();
-          if (quiet >= idleTime) return finish(true);
-          const left = deadline - performance.now();
-          if (left <= 0) return finish(false);
-          clearTimeout(timer);
-          timer = setTimeout(tick, Math.max(10, Math.min(idleTime - quiet, left)));
-        };
-        try {
-          obs = new PerformanceObserver((list) => {
-            for (const e of list.getEntries()) {
-              const end = endOf(e);
-              if (last == null || end > last) last = end;
-            }
-          });
-          obs.observe({ type: "resource" });
-        } catch (_) {}
-        tick();
-      });
-    },
-    [idleTime],
-    timeout,
-    ctx?.signal,
-  );
-  if (res.met) {
-    return { success: true, elapsed: res.elapsed };
+  AutoDOMRequests.track(tab.id);
+  for (;;) {
+    // The page knows of finished requests that were not watched, such as those of its
+    // service worker.
+    const page = await _waitInPage(tab.id, _pageNetworkQuiet, [idleTime], left(), ctx?.signal);
+    const { running, endless, quietMs } = AutoDOMRequests.look(tab.id, endlessAfter);
+    if (page.met && !running.length && quietMs >= idleTime) {
+      return {
+        success: true,
+        elapsed: Date.now() - start,
+        ...(endless.length && {
+          note: `${endless.length} request${endless.length > 1 ? "s" : ""} still open and not waited for: ${_requestList(endless)}. Event streams, video and audio, and requests open for longer than ${endlessAfter / 1000} s (long polling) count as connections that do not end.`,
+        }),
+      };
+    }
+    if (left() <= 0) {
+      return {
+        success: false,
+        error: `Network did not become idle within ${timeout}ms${running.length ? `: ${running.length} request${running.length > 1 ? "s" : ""} still running: ${_requestList(running)}` : ""}`,
+      };
+    }
+    // Until something changes, or a request is old enough not to count, or it was quiet long enough.
+    const next = running.length ? Math.min(...running.map((r) => endlessAfter - r.ms)) : idleTime - quietMs;
+    await _raceSlice(AutoDOMRequests.change(tab.id, Math.max(10, Math.min(next, left()))), ctx?.signal, timeout);
   }
-  return {
-    success: false,
-    error: `Network did not become idle within ${timeout}ms`,
-  };
+}
+
+// Runs in the page. A PerformanceObserver also sees entries after the page's resource
+// buffer is full.
+function _pageNetworkQuiet(idleTime, sliceMs) {
+  const endOf = (e) => e.responseEnd || e.startTime + e.duration;
+  const counts = (e) => !["video", "audio", "beacon"].includes(e.initiatorType);
+  let last = null;
+  const entries = performance.getEntriesByType("resource");
+  for (let i = Math.max(0, entries.length - 50); i < entries.length; i++) {
+    const end = endOf(entries[i]);
+    if (counts(entries[i]) && (last == null || end > last)) last = end;
+  }
+  const quietFor = () => (last == null ? Infinity : performance.now() - last);
+  if (quietFor() >= idleTime) return true;
+  return new Promise((resolve) => {
+    const deadline = performance.now() + sliceMs;
+    let done = false;
+    let timer = null;
+    let obs = null;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { obs && obs.disconnect(); } catch (_) {}
+      resolve(v);
+    };
+    const tick = () => {
+      const quiet = quietFor();
+      if (quiet >= idleTime) return finish(true);
+      const left = deadline - performance.now();
+      if (left <= 0) return finish(false);
+      clearTimeout(timer);
+      timer = setTimeout(tick, Math.max(10, Math.min(idleTime - quiet, left)));
+    };
+    try {
+      obs = new PerformanceObserver((list) => {
+        for (const e of list.getEntries()) {
+          const end = endOf(e);
+          if (counts(e) && (last == null || end > last)) last = end;
+        }
+      });
+      obs.observe({ type: "resource" });
+    } catch (_) {}
+    tick();
+  });
 }
 
 // ─── Session Recording Tools ─────────────────────────────────

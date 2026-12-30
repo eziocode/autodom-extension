@@ -1,0 +1,114 @@
+/**
+ * AutoDOM — which requests a tab has open
+ *
+ * wait_for_network_idle needs to know of a request that began before it was called, and
+ * a page tells only about finished ones. So the tabs AutoDOM works in are watched from the
+ * moment it takes them (tab-isolation.js) or first uses them, with chrome.webRequest.
+ *
+ * Some connections never end. These are not waited for:
+ *   - event streams (text/event-stream) and pictures that keep coming (multipart/...)
+ *   - video and audio, whose requests stay open while the player is paused
+ *   - WebSockets
+ *   - anything open for longer than `endlessAfterMs`, as long polling is
+ *
+ * Not seen: what a page's service worker fetches, and what began before the watch.
+ */
+(function () {
+  "use strict";
+
+  const MAX_TABS = 20; // the tab unused for longest goes first
+  const NOT_COUNTED = new Set(["websocket", "webtransport", "ping", "beacon", "csp_report", "speculative"]);
+  const ENDLESS_TYPES = /^(text\/event-stream|multipart\/x-mixed-replace)\b/i;
+
+  const tabs = new Map(); // tabId -> { open: Map(requestId -> request), changedAt, waiters, stop }
+
+  function track(tabId) {
+    if (tabId == null || !chrome.webRequest?.onResponseStarted) return;
+    const known = tabs.get(tabId);
+    if (known) {
+      tabs.delete(tabId);
+      tabs.set(tabId, known); // now the last used
+      return;
+    }
+    if (tabs.size >= MAX_TABS) untrack(tabs.keys().next().value);
+
+    const { onBeforeRequest, onBeforeRedirect, onResponseStarted, onCompleted, onErrorOccurred } = chrome.webRequest;
+    const open = new Map();
+    const tab = { open, changedAt: 0, waiters: new Set() };
+    const changed = () => {
+      tab.changedAt = Date.now();
+      for (const wake of [...tab.waiters]) wake();
+    };
+    const onStart = (d) => {
+      if (NOT_COUNTED.has(d.type)) return;
+      open.set(d.requestId, { url: d.url, method: d.method, startedAt: Date.now(), endless: d.type === "media" });
+      if (d.type !== "media") changed();
+    };
+    const onResponse = (d) => {
+      const request = open.get(d.requestId);
+      const type = d.responseHeaders?.find((h) => h.name.toLowerCase() === "content-type")?.value;
+      if (!request || request.endless || !ENDLESS_TYPES.test(type || "")) return;
+      request.endless = true;
+      changed();
+    };
+    const onEnd = (d) => {
+      const request = open.get(d.requestId);
+      if (open.delete(d.requestId) && !request.endless) changed();
+    };
+    const filter = { urls: ["<all_urls>"], tabId };
+    onBeforeRequest.addListener(onStart, filter);
+    onResponseStarted.addListener(onResponse, filter, ["responseHeaders"]);
+    // The redirected request begins anew, with the same ID. Firefox also reports one, and then
+    // nothing more, for a request that the page's service worker answers.
+    onBeforeRedirect.addListener(onEnd, filter);
+    onCompleted.addListener(onEnd, filter);
+    onErrorOccurred.addListener(onEnd, filter);
+    tab.stop = () => {
+      onBeforeRequest.removeListener(onStart);
+      onResponseStarted.removeListener(onResponse);
+      onBeforeRedirect.removeListener(onEnd);
+      onCompleted.removeListener(onEnd);
+      onErrorOccurred.removeListener(onEnd);
+      changed();
+    };
+    tabs.set(tabId, tab);
+  }
+
+  function untrack(tabId) {
+    const tab = tabs.get(tabId);
+    if (!tabs.delete(tabId)) return;
+    tab.open.clear();
+    tab.stop();
+  }
+
+  // { running, endless }: lists of { url, method, ms }. quietMs: since the last request that
+  // counts began or ended.
+  function look(tabId, endlessAfterMs) {
+    const tab = tabs.get(tabId);
+    const now = Date.now();
+    const result = { running: [], endless: [], quietMs: tab ? now - tab.changedAt : Infinity };
+    for (const { url, method, startedAt, endless } of tab?.open.values() || []) {
+      const ms = now - startedAt;
+      result[endless || ms >= endlessAfterMs ? "endless" : "running"].push({ url, method, ms });
+    }
+    return result;
+  }
+
+  // Resolves when a request of the tab begins or ends, at the latest after `ms`.
+  function change(tabId, ms) {
+    const tab = tabs.get(tabId);
+    return new Promise((resolve) => {
+      const wake = () => {
+        clearTimeout(timer);
+        tab?.waiters.delete(wake);
+        resolve();
+      };
+      const timer = setTimeout(wake, ms);
+      tab?.waiters.add(wake);
+    });
+  }
+
+  chrome.tabs.onRemoved.addListener(untrack);
+
+  globalThis.AutoDOMRequests = { track, untrack, look, change };
+})();

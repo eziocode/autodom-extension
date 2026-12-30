@@ -294,6 +294,13 @@
   }
 
   /** Open a background tab in the client's AutoDOM group. */
+  // Called with the tabId when a tab becomes AutoDOM's to work in: opened, adopted or claimed.
+  const takenHooks = new Set();
+  const onTabTaken = (fn) => void takenHooks.add(fn);
+  const taken = (tabId) => {
+    for (const fn of takenHooks) fn(tabId);
+  };
+
   async function createOwnedTab(clientId, { url } = {}) {
     await ready();
     const s = stateFor(clientId);
@@ -302,6 +309,7 @@
     if (windowId != null) props.windowId = windowId;
     const tab = await api().tabs.create(props);
     s.owned.add(tab.id);
+    taken(tab.id);
     s.lastActivity = Date.now();
     await groupTab(s, tab.id);
     await persist();
@@ -334,6 +342,7 @@
       } catch (_) {}
     }
     s.adopted.set(tabId, origin);
+    taken(tabId);
     s.lastActivity = Date.now();
     if (!tab.pinned) await groupTab(s, tabId);
     await persist();
@@ -346,6 +355,7 @@
     const s = stateFor(clientId);
     if (s.owned.has(tabId) || s.adopted.has(tabId)) return;
     s.owned.add(tabId);
+    taken(tabId);
     s.lastActivity = Date.now();
     await groupTab(s, tabId);
     await persist();
@@ -617,6 +627,7 @@
     touch,
     release,
     onRelease,
+    onTabTaken,
     onTabReleased,
     releaseAll,
     releaseAdopted,

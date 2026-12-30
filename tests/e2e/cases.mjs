@@ -1736,6 +1736,35 @@ function imageSize({ data }) {
     check: async (_, page) => equal(await page.eval("replies.length"), 1),
   });
 
+  network("wait_for_network_idle", "waits for a request that began with the page of a new tab", {
+    page: undefined,
+    setup: (t) => t.must("open_new_tab", { url: t.url("/network?auto") }),
+    args: { idleTime: 300, timeout: 6000 },
+    check: async (_, page) => equal(await page.eval("replies.length"), 1),
+  });
+  network("wait_for_network_idle", "time is up: says what is still running", {
+    setup: (_, page) => page.eval(`void fetch("/api/item?wait=4000&secret=1")`),
+    args: { idleTime: 300, timeout: 1500 },
+    expectsError: true,
+    check: (r) => match(String(r.error), /1 request still running: GET http:\S+\/api\/item \(\d\.\d s\)$/),
+  });
+  network("wait_for_network_idle", "an event stream does not hold it up", {
+    setup: (_, page) => page.eval(`new Promise((done) => { window.stream = new EventSource("/api/events"); stream.onmessage = () => done(true); })`),
+    args: { idleTime: 300, timeout: 4000 },
+    check: async (r, page) => {
+      equal(await page.eval("stream.readyState"), 1);
+      match(r.json.note, /1 request still open and not waited for: GET \S+\/api\/events .*do not end/);
+    },
+  });
+  network("wait_for_network_idle", "long polling holds it up only for a while", {
+    setup: (_, page) => page.eval(`void fetch("/api/item?wait=30000")`),
+    args: { idleTime: 300, timeout: 9000 },
+    check: (r) => {
+      ok(r.json.elapsed >= 4000, `it did not wait: ${r.json.elapsed} ms`);
+      match(r.json.note, /not waited for: GET \S+\/api\/item .*longer than 5 s/);
+    },
+  });
+
   const recording = (t, args = {}) => t.must("har_start", args);
   const stopHar = (t) => t.call("har_stop", { path: join(t.dir, "cleanup.har"), overwrite: true });
   const har = (tool, name, test) => network(tool, name, { cleanup: stopHar, ...test });

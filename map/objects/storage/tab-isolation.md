@@ -30,6 +30,8 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
 - Server opt-out: `AUTODOM_ISOLATION=0` / `--no-isolation`, idle override
   `AUTODOM_ISOLATION_IDLE_MS`, sent on every `TOOL_CALL` frame (`server/index.js:793-799`);
   chat-panel requests bypass isolation (`:800-802`).
+- `onTabTaken(fn)` / `onTabReleased(fn)`: a tab becomes AutoDOM's to work in (opened, adopted, claimed),
+  or an adopted one is given back.
 - Tools `pin_tab` (`server/index.js:11575`), `finish_session` (`:11627`).
 
 ## Connected to

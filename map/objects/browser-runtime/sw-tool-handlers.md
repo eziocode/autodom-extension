@@ -52,6 +52,12 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   `_settleAndCollect` (`extension/background/service-worker.js:8339`) probes and collects in one
   injection once the DOM is quiet. The 50 ms quiet window (`OBSERVE_QUIET_MS`) is the floor of
   every observed action: `docs/action-bench.json`, `scripts/action-bench.mjs`.
+- `wait_for_network_idle` waits for the requests a tab has open. `extension/background/request-watch.js`
+  (`AutoDOMRequests`) follows them with `webRequest` from the moment a tab becomes AutoDOM's
+  (`onTabTaken`) or is first used, because a page tells only about finished ones; it stops when the tab is
+  closed or given back. Event streams, video and audio, WebSockets, and requests open for longer than 5 s
+  (or half the `timeout`, if more) count as connections that never end: not waited for, and named in
+  `note`. Not seen: requests of a page's service worker, and those that began before the watch.
 - Native dialogs: `_armDialogWatch` enables Page events on AutoDOM's own tabs (`dialogWatch`) before
   an observed action and before `navigate`; a dialog then ends the action (`interrupted: "dialog"`)
   and other tools answer `DIALOG_OPEN`. Arming waits for a page that is loading or busy, up to a second

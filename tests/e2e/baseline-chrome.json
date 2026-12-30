@@ -1371,9 +1371,41 @@
   "tool": "wait_for_network_idle",
   "case": "waits for a request that is still running",
   "group": "network",
-  "status": "fail",
-  "ms": 74,
-  "detail": "Expected values to be strictly equal: 0 !== 1"
+  "status": "pass",
+  "ms": 1970,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_network_idle",
+  "case": "waits for a request that began with the page of a new tab",
+  "group": "network",
+  "status": "pass",
+  "ms": 1030,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_network_idle",
+  "case": "time is up: says what is still running",
+  "group": "network",
+  "status": "pass",
+  "ms": 1519,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_network_idle",
+  "case": "an event stream does not hold it up",
+  "group": "network",
+  "status": "pass",
+  "ms": 2798,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_network_idle",
+  "case": "long polling holds it up only for a while",
+  "group": "network",
+  "status": "pass",
+  "ms": 5022,
+  "detail": ""
  },
  {
   "tool": "har_start",

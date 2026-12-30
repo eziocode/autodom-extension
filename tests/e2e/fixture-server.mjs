@@ -254,7 +254,9 @@ const PAGES = {
       series.onclick = async () => { for (window.done = 0; done < 5; done++) await (await fetch("/api/item?wait=200&n=" + done)).text(); };
       log.onclick = () => { console.log("fixture log", { a: 1 }); console.warn("fixture warning"); console.error("fixture error"); };
       document.getElementById("throw").onclick = () => setTimeout(() => { throw new Error("fixture exception"); });
-      violate.onclick = () => Promise.reject(new Error("fixture rejection"));`,
+      violate.onclick = () => Promise.reject(new Error("fixture rejection"));
+      // One that begins with the page.
+      if (location.search.includes("auto")) slow.click();`,
     ),
   "/device": () =>
     html(
@@ -337,6 +339,10 @@ export async function startFixtureServer() {
           return send(201, TYPES.json, '{"saved":true}', api);
         case "/api/slow":
           return void setTimeout(() => send(200, TYPES.json, '{"slow":true}', api), 600);
+        // An event stream: open until the page goes away.
+        case "/api/events":
+          res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+          return void res.write("data: hello\n\n");
         case "/slow.js":
           return void setTimeout(() => send(200, TYPES.js, ""), 5000);
         case "/strict.js":
