@@ -1787,9 +1787,25 @@
   "tool": "print_to_pdf",
   "case": "returns a PDF",
   "group": "capture",
-  "status": "fail",
-  "ms": 178,
-  "detail": "the PDF is cut (24101 characters, also through recall)"
+  "status": "pass",
+  "ms": 138,
+  "detail": ""
+ },
+ {
+  "tool": "print_to_pdf",
+  "case": "one that fits comes in the reply",
+  "group": "capture",
+  "status": "pass",
+  "ms": 70,
+  "detail": ""
+ },
+ {
+  "tool": "print_to_pdf",
+  "case": "writes the file it is told to",
+  "group": "capture",
+  "status": "pass",
+  "ms": 207,
+  "detail": ""
  },
  {
   "tool": "performance_start_trace",

@@ -93,6 +93,7 @@ import { ensureBroker, isPortListening } from "./broker-spawn.js";
 import { firefoxProof, isFirefoxOrigin } from "./bridge-client.js";
 import {
   AtkOutput,
+  atkEnabled,
   atkStats,
   compactResult,
   finalizeResult,
@@ -101,6 +102,7 @@ import {
   recallText,
   snapshotBaselines,
 } from "./atk/index.js";
+import { BUDGETS } from "./atk/filters.js";
 import { CODE_MODE_TOOL_NAMES, CODE_ONLY_LISTED, createCodeMode, stricterPageEval } from "./codemode/index.js";
 import { codeModeListing } from "./codemode/listing.js";
 import { createDialogNotes, dialogIn } from "./dialog-notes.js";
@@ -10018,6 +10020,12 @@ function stringifyToolResult(result) {
   }
 }
 
+// Whether a reply of this length gets cut on its way to the client. A run_code script gets
+// every reply whole.
+function _replyIsCut(text) {
+  return !codeUndoContext.getStore() && atkEnabled() && text.length > BUDGETS.generic;
+}
+
 // A data URL as an MCP image content block (never base64 inside JSON
 // text, which a client would read as text tokens).
 function _imageBlock(dataUrl, fallbackMime = "image/jpeg") {
@@ -13718,9 +13726,7 @@ server.addTool({
 server.addTool({
   name: "print_to_pdf",
   description:
-    "Export the current page as a PDF using CDP Page.printToPDF. " +
-    "Returns base64-encoded PDF data. Decode and save as a .pdf file. " +
-    "Note: Chrome must not be in headless mode for this to work.",
+    "Export the current page as a PDF. A small one comes back as base64 in `data`; a larger one is written to disk (default ~/Downloads/autodom-pdf/) and the reply has its path and size. Give filePath to always write a file.",
   parameters: z.object({
     landscape: z
       .boolean()
@@ -13747,10 +13753,25 @@ server.addTool({
       .optional()
       .default(11)
       .describe("Paper height in inches"),
+    filePath: z.string().optional().describe("Absolute .pdf path to write the PDF to"),
+    overwrite: z.boolean().optional().describe("Replace an existing file at filePath"),
   }),
   execute: async (params) => {
-    const result = await callExtensionTool("print_to_pdf", params);
-    return stringifyToolResult(result);
+    const { filePath, overwrite, ...print } = params;
+    const result = await callExtensionTool("print_to_pdf", print);
+    if (typeof result?.data !== "string") return stringifyToolResult(result);
+    const { data, note, ...rest } = result;
+    if (!filePath) {
+      const whole = stringifyToolResult(result);
+      if (!_replyIsCut(whole)) return whole;
+    }
+    try {
+      const pdf = Buffer.from(data, "base64");
+      const path = await writeArtifact("pdf", pdf, { path: filePath, ext: ".pdf", overwrite: overwrite === true });
+      return stringifyToolResult({ ...rest, path, bytes: pdf.length });
+    } catch (err) {
+      return stringifyToolResult({ ...rest, error: `PDF made, but could not be written: ${err.message}` });
+    }
   },
 });
 

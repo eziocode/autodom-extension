@@ -20116,6 +20116,10 @@ async function toolPrintToPdf(params, ctx) {
         marginRight: params?.marginRight ?? 0.4,
       },
     );
+    // A longer message would end the link to the bridge (WS_MAX_MESSAGE_BYTES there).
+    if (result.data.length > TRACE_MAX_BYTES) {
+      return { error: `The PDF is over ${Math.floor((TRACE_MAX_BYTES * 0.75) / 1024 / 1024)} MB, too large to hand over. Print a shorter page, or one with fewer or smaller pictures.` };
+    }
     return {
       success: true,
       data: result.data,

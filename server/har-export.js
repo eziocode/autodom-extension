@@ -88,7 +88,7 @@ export function toCurl(har) {
 // One artifact file: an absolute path ending in `ext`, or
 // ~/Downloads/autodom-<kind>/<time><ext>. Never replaces a file unless
 // overwrite. Returns the path written.
-export async function writeArtifact(kind, text, { path, ext, overwrite = false } = {}) {
+export async function writeArtifact(kind, data, { path, ext, overwrite = false } = {}) {
   let file;
   if (path) {
     if (!isAbsolute(path)) throw new Error(`path must be absolute: ${path}`);
@@ -99,7 +99,8 @@ export async function writeArtifact(kind, text, { path, ext, overwrite = false }
   }
   if (!overwrite && (await exists(file))) throw new Error(`${file} exists; pass overwrite:true to replace it`);
   await fs.mkdir(dirname(file), { recursive: true });
-  await fs.writeFile(file, text, "utf8");
+  // "wx" writes to nothing that is there already, not even through a link to somewhere else.
+  await fs.writeFile(file, data, { flag: overwrite ? "w" : "wx" });
   return file;
 }
 

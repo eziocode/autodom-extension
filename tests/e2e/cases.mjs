@@ -2110,16 +2110,35 @@ function imageSize({ data }) {
       await sawEvent(page, "click:go");
     },
   });
+  const isPdf = (bytes) => {
+    const pdf = bytes.toString("latin1");
+    match(pdf, /^%PDF-/);
+    match(pdf, /%%EOF\s*$/);
+  };
   capture("print_to_pdf", "returns a PDF", {
-    // As a client would: from the reply, or from `recall` when the reply was cut.
+    // As a client would: from the file the reply names, or from the reply.
+    check: (r) => {
+      if (!r.json?.path) return isPdf(Buffer.from(/"data":"([A-Za-z0-9+/=]+)"/.exec(r.text)?.[1] || "", "base64"));
+      const pdf = readFileSync(r.json.path);
+      equal(pdf.length, r.json.bytes);
+      isPdf(pdf);
+    },
+    firefox: notInFirefox("print_to_pdf"),
+  });
+  capture("print_to_pdf", "one that fits comes in the reply", {
+    setup: (_, page) => page.eval(`void document.body.replaceChildren()`),
+    check: (r) => {
+      equal(r.json.path, undefined, r.text.slice(0, 200));
+      isPdf(Buffer.from(r.json.data, "base64"));
+    },
+    firefox: notInFirefox("print_to_pdf"),
+  });
+  capture("print_to_pdf", "writes the file it is told to", {
+    args: (t) => ({ filePath: join(t.dir, "page.pdf") }),
     check: async (r, _, t) => {
-      const cut = /recall \{id:"([0-9a-f]+)"/.exec(r.text)?.[1];
-      const { text } = cut ? await t.must("recall", { id: cut }) : r;
-      const data = /"data":"([A-Za-z0-9+/=]+)"/.exec(text)?.[1];
-      ok(data, `the PDF is cut (${text.length} characters${cut ? ", also through recall" : ""})`);
-      const pdf = Buffer.from(data, "base64").toString("latin1");
-      match(pdf, /^%PDF-/);
-      match(pdf, /%%EOF\s*$/);
+      equal(r.json.path, join(t.dir, "page.pdf"));
+      isPdf(readFileSync(r.json.path));
+      match(String((await t.call("print_to_pdf", { filePath: r.json.path })).error), /exists/);
     },
     firefox: notInFirefox("print_to_pdf"),
   });
