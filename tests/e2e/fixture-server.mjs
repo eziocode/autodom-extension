@@ -60,13 +60,12 @@ const PAGES = {
       <select id="colour" aria-label="Colour"><option value="r">Red</option><option value="g">Green</option><option value="b">Blue</option></select>
       <a id="next" href="/second">Second page</a> <a id="blank" href="/second?blank" target="_blank">New tab</a>
       <ul><li class="product"><b class="title">Pen</b> <i class="price">3</i></li><li class="product"><b class="title">Ink</b> <i class="price">7</i></li></ul>
-      <button id="later">Show later</button><p id="late" hidden>Late text</p>
+      <p id="late" hidden>Late text</p>
       <div id="drag" class="drag" draggable="true">drag</div><div id="drop" class="drag">drop</div>
       <div id="handle" class="drag" style="position:absolute; left:400px; top:300px; background:#ddd">handle</div>
       <canvas id="canvas" width="100" height="50"></canvas>
       <div id="tall"></div><p id="bottom">Bottom</p>`,
       `next.href += location.search; blank.href += "&" + location.search.slice(1);
-      later.onclick = () => setTimeout(() => (late.hidden = false), 1500);
       drop.ondragover = (e) => e.preventDefault();
       drop.ondrop = (e) => { e.preventDefault(); drop.textContent = "dropped"; };
       drag.ondragstart = (e) => e.dataTransfer.setData("text/plain", "x");
@@ -219,6 +218,7 @@ const TYPES = { json: "application/json", js: "text/javascript", csv: "text/csv"
 
 export async function startFixtureServer() {
   const requests = [];
+  const held = []; // pages asked for with ?hold, until release()
   let port;
 
   const server = createServer((req, res) => {
@@ -234,6 +234,7 @@ export async function startFixtureServer() {
       const page = PAGES[url.pathname];
       if (page) {
         await new Promise((r) => setTimeout(r, Number(url.searchParams.get("wait"))));
+        if (url.searchParams.has("hold")) await new Promise((r) => held.push(r));
         const csp = url.pathname === "/csp" ? { "content-security-policy": "default-src 'self'" } : {};
         return send(200, "text/html; charset=utf-8", page({ port }), csp);
       }
@@ -277,6 +278,7 @@ export async function startFixtureServer() {
   return {
     port,
     requests,
+    release: () => held.splice(0).forEach((go) => go()),
     url: (path, host = "127.0.0.1") => `http://${host}:${port}${path}`,
     close: () => new Promise((resolve) => {
       server.close(resolve);

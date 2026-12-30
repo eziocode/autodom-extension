@@ -3,7 +3,7 @@ type: object
 cluster: bridge
 universe: live
 status: verified
-verified: 2026-12-19 @ 2f1ae7b
+verified: 2026-12-30 @ 5f13b3b
 title: "Native messaging host"
 description: "com.autodom.bridge helper: lets the extension inspect, reap and (re)start the local bridge without a terminal"
 entity: ../../../server/native-host.js
@@ -22,14 +22,18 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 
 ## Shape
 
-- Requests `{cmd: "version" | "browser" | "status" | "flush" | "ensure" | "restart", port?, upgrade?}`:
-  `handle`, `server/native-host.js:486-523` (header at `:16` omits `ensure`). `browser` answers
+- Requests `{cmd: "version" | "browser" | "link-token" | "status" | "flush" | "ensure" | "restart", port?, upgrade?}`:
+  `handle`, `server/native-host.js:502-541` (header at `:16` omits `ensure`). `browser` answers
   `{ ok, version, browser }`: the name of the browser that launched the helper, or null (macOS and
   Linux; Windows is null). `server/browser-name.js` walks the parent processes from `process.ppid`
   up to the first `<Name>.app/Contents/MacOS/` (macOS) or executable that is not a shell or runtime
   wrapper (Linux). The extension asks once, only when its own brand list says just "Chromium"
   (Ulaa does), and uses the answer as its label; see [popup](../browser-runtime/popup.md) and
-  `_askHelperForBrowserName` in the service worker. `version` also
+  `_askHelperForBrowserName` in the service worker. `link-token` answers `{ ok, token }`, the
+  Firefox token for the bridge on `port` ([ws-auth](../permissions/ws-auth.md)), and only when the
+  caller argument is `FIREFOX_EXTENSION_ID` and the lock file's bridge is alive. Firefox starts the
+  helper with `[manifest path, add-on ID]`, Chrome with its extension's origin; both wrappers pass
+  arguments through. The request is logged, the token is not. `version` also
   answers `install: { kind, root }` and `launcherVersion` (`installInfo`: `ownedInstall` of its
   own folder, and `install.json`'s `launcherVersion` or null; reads only), see
   [app-folder](app-folder.md).
@@ -44,7 +48,7 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
   with `autodom setup` ([app-folder](app-folder.md)). The helper imports them under its old names
   (`lockPath`, `readLock`), so its behaviour is unchanged.
 - CLI: `node server/native-host.js --cli status|flush|restart|version`.
-- Registered per Chromium browser by `server/native-host-install.js` (`HOST_NAME`, `installNativeHost`,
+- Registered per Chromium browser, and for Firefox, by `server/native-host-install.js` (`HOST_NAME`, `installNativeHost`,
   `uninstallNativeHost`); `scripts/native-host-install.mjs` is a thin command over it (same flags,
   output, exit 2 when nothing was registered), run from `setup.sh` / `setup.ps1`. Wrapper
   `native-host.sh` / `.bat` bakes in the node path (`stableNodePath({ env, execPath, platform })`:
@@ -65,13 +69,19 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
   tests). The wrapper and each manifest are written to a temp file and renamed into place
   (`writeFileAtomic`, retried on Windows by `renameWithRetrySync`), so a concurrent reader never
   sees a truncated wrapper.
+- Firefox (`firefoxHostsDir`, `windowsRegistrations`): its own manifest with `allowed_extensions`
+  in place of `allowed_origins`, in `~/Library/Application Support/Mozilla/NativeMessagingHosts`
+  (macOS), `~/.mozilla/native-messaging-hosts` (Linux, even when the profiles are elsewhere) or
+  named by `HKCU\Software\Mozilla\NativeMessagingHosts\com.autodom.bridge` (Windows, file
+  `com.autodom.bridge.firefox.json`). On macOS and Linux only when Firefox was run there. Left out
+  when either env override is set; tests pass a temporary `home` (and `platform`, `reg`) instead.
 - Repair rule: `readNativeHostRegistration()` parses the wrapper (null when absent or unparseable) and
   `repairNativeHostIfMissing({serverDir})` registers only when that is null or the registered
   `native-host.js` no longer exists; otherwise `"kept"`. It never throws. Installing claims the
   helper (the npm postinstall and `autodom setup` call `installNativeHost` for `<app>/server`); an
   ordinary start never takes it from a checkout that still exists.
 - Extension side: `NATIVE_HOST_NAME`, `sendNativeMessage`:
-  `extension/background/service-worker.js:15148-15180`; required permission `nativeMessaging`
+  `extension/background/service-worker.js:15144-15176`; required permission `nativeMessaging`
   (`extension/manifest.json:24`). Each reply sets the helper state behind the popup's status
   word: `unavailable` → "missing" ("Set up AutoDOM"), anything else → "ok". A refused connect
   sends `ensure` (`_maybeEnsureBroker`, `:13984`; from the first refusal, at most every 30 s).
@@ -92,11 +102,12 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 - **Hits (imports):** a module `native-host.js` newly imports must join the copied-file lists of
   `tests/native-host.test.mjs` and the process tests that copy `server/` file by file
   (`test-self-restart*.cjs`, `test-server-self-update.cjs`, `test-legacy-upgrade.cjs`); it already
-  imports `bridge-reaper.js`, `app-home.js`, `browser-name.js` and `bridge-client.js`. `bridge-client.js` is also
+  imports `bridge-reaper.js`, `app-home.js`, `browser-name.js`, `native-host-install.js` and
+  `bridge-client.js`. `bridge-client.js` is also
   used by `server/setup/cli.js`: its `queryBridgeStatus` reply shape (`collectBridgeStatus`) is
   what setup's wait reads.
 - **Does not hit:** MCP tool calls (never pass through it).
-- **Outside the tree:** per-browser `NativeMessagingHosts/com.autodom.bridge.json` manifests and the installed wrapper hold absolute paths to `server/native-host.js`; rerun `scripts/native-host-install.mjs` after moving it. See [effects](../../effects/CONTEXT.md).
+- **Outside the tree:** per-browser `NativeMessagingHosts/com.autodom.bridge.json` manifests (and Firefox's own) and the installed wrapper hold absolute paths to `server/native-host.js`; rerun `scripts/native-host-install.mjs` after moving it. See [effects](../../effects/CONTEXT.md).
 
 ## Surfaces
 
@@ -108,4 +119,4 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 
 ## See
 
-- Source: `server/native-host.js:486`, `server/native-host-install.js`, `server/bridge-client.js`
+- Source: `server/native-host.js:502`, `server/native-host-install.js`, `server/bridge-client.js`

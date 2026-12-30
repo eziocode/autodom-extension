@@ -1,0 +1,93 @@
+/**
+ * AutoDOM — browser adapter
+ *
+ * The one place for what differs between browsers. This file is the Chromium
+ * side; the Firefox build loads firefox/adapter.js right after it, which puts
+ * its own AutoDOMBrowser in place of this one. Chromium never loads that file.
+ *
+ *   AutoDOMBrowser = {
+ *     engine: "chromium" | "gecko",
+ *     name() -> string                the label this browser gives the bridge
+ *     cdp                             chrome.debugger, or what stands in for it.
+ *                                     undefined: this browser has neither.
+ *     can: { trustedInput, axTree, cspEval, tabSound }
+ *     keepAwake(on)                   keep the background page from being suspended
+ *     panel.toggle(windowId) -> Promise<boolean>   false: no panel of its own
+ *     needsLinkToken: boolean         the bridge asks for a token from the helper
+ *     setupHint: string | null        what to do when the helper is missing
+ *     notPossible(what, reason) -> { error }
+ *   }
+ */
+(function () {
+  "use strict";
+
+  // The first brand that is not Chromium itself or a "Not A Brand" filler.
+  function name() {
+    try {
+      const brands = globalThis.navigator?.userAgentData?.brands || [];
+      for (const b of brands) {
+        const brand = String(b?.brand || "").trim();
+        if (brand && brand !== "Chromium" && !brand.startsWith("Not")) return brand;
+      }
+    } catch (_) {}
+    return "Chromium";
+  }
+
+  // ─── Side Panel Liveness Registry ────────────────────────────
+  // Chrome exposes `sidePanel.open()` but no `close()`. To make
+  // Cmd/Ctrl+Shift+K a true toggle, the side-panel page connects a
+  // long-lived port on load. Presence of a port for a windowId means
+  // the panel is open; on a second shortcut press we ask the panel to
+  // `window.close()` itself over that port.
+  const sidePanelPorts = new Map(); // windowId -> Port
+
+  async function togglePanel(windowId) {
+    if (typeof chrome.sidePanel?.open !== "function") return false;
+    const existing = sidePanelPorts.get(windowId);
+    if (existing) {
+      try {
+        existing.postMessage({ type: "AUTODOM_SIDEPANEL_CLOSE" });
+      } catch (_) {
+        // Port already torn down — drop it and fall through to open.
+        sidePanelPorts.delete(windowId);
+      }
+      if (sidePanelPorts.has(windowId)) return true;
+    }
+    await chrome.sidePanel.open({ windowId });
+    return true;
+  }
+
+  // Listens in every browser: a panel page nobody answers reconnects for ever.
+  chrome.runtime?.onConnect?.addListener((port) => {
+    if (port.name !== "autodom-sidepanel") return;
+    // The side panel page has no associated tab in port.sender, so the
+    // page sends its windowId in the first message. Until then, key by
+    // a sentinel and let the message fix the entry.
+    let key = "__pending__";
+    sidePanelPorts.set(key, port);
+    port.onMessage.addListener((msg) => {
+      if (msg && msg.type === "AUTODOM_SIDEPANEL_HELLO" && msg.windowId != null) {
+        sidePanelPorts.delete(key);
+        key = msg.windowId;
+        sidePanelPorts.set(key, port);
+      }
+    });
+    port.onDisconnect.addListener(() => {
+      if (sidePanelPorts.get(key) === port) sidePanelPorts.delete(key);
+    });
+  });
+
+  globalThis.AutoDOMBrowser = {
+    engine: "chromium",
+    name,
+    get cdp() {
+      return chrome.debugger;
+    },
+    can: { trustedInput: true, axTree: true, cspEval: true, tabSound: true },
+    keepAwake() {}, // the socket and the offscreen page do it
+    panel: { toggle: togglePanel },
+    needsLinkToken: false,
+    setupHint: null,
+    notPossible: (what, reason) => ({ error: `${what} is not possible in ${name()}: ${reason}` }),
+  };
+})();

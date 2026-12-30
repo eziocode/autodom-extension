@@ -3,6 +3,7 @@
 // with the lock file's token, or ask it to retire (BRIDGE_RETIRE). Shared by the native helper
 // (native-host.js) and `autodom setup` (setup/cli.js). Never throws: a missing lock or an
 // unreachable bridge is null (status) or { ok: false } (retire).
+import { createHmac } from "crypto";
 import { promises as fs } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -19,6 +20,14 @@ export async function readBridgeLock(port) {
   } catch {
     return null;
   }
+}
+
+/**
+ * What the AutoDOM add-on in Firefox signs in with, made from the bridge's own token. The bridge
+ * accepts it only from a moz-extension:// origin, and as an extension, never as a lock file holder.
+ */
+export function firefoxToken(authToken) {
+  return createHmac("sha256", authToken).update("autodom-firefox-extension").digest("hex");
 }
 
 /** Ask a primary for BRIDGE_STATUS using the token from its lock file; null on any failure. */

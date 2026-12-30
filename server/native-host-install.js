@@ -1,5 +1,5 @@
 // Registers (or removes) the AutoDOM native-messaging helper,
-// "com.autodom.bridge", for every installed Chromium browser.
+// "com.autodom.bridge", for every installed Chromium browser and for Firefox.
 //
 // The helper (server/native-host.js) is what lets the extension's Bridge
 // check / Fix kill stale AutoDOM servers and start a fresh one without a
@@ -11,12 +11,15 @@
 //   - a launcher wrapper with the absolute node path baked in: Chrome
 //     starts native hosts with a minimal PATH that lacks nvm/brew node;
 //   - the host manifest into each browser's NativeMessagingHosts dir
-//     (macOS/Linux), or registers it under HKCU (Windows).
+//     (macOS/Linux), or registers it under HKCU (Windows). Firefox has a
+//     folder and a registry key of its own, and names the add-on differently.
 //
 // Two environment overrides exist so tests never touch the real machine:
 //   AUTODOM_NATIVE_HOST_HOME  where the wrapper (and Windows manifest) go
 //   AUTODOM_BROWSER_DIRS      browser user-data roots, split on path.delimiter
 //                             (macOS/Linux only)
+// With either one set, Firefox is left out: its folder is not a browser root.
+// Tests of Firefox pass a temporary `home` instead.
 
 import { execFileSync } from "node:child_process";
 import {
@@ -35,11 +38,12 @@ import { renameWithRetrySync } from "./app-home.js";
 
 export const HOST_NAME = "com.autodom.bridge";
 const DEFAULT_EXTENSION_ID = "kpjdffgogiajnkajnjneiboaincnaokf";
+// scripts/firefox-manifest.mjs gives the add-on this ID.
+export const FIREFOX_EXTENSION_ID = "autodom@eziocode.github.io";
 
 // Browser user-data roots whose presence means "this browser is installed".
-function posixBrowserDirs(env) {
-  const home = homedir();
-  if (process.platform === "darwin") {
+function posixBrowserDirs(env, { platform, home }) {
+  if (platform === "darwin") {
     const base = join(home, "Library", "Application Support");
     return [
       "Google/Chrome",
@@ -80,14 +84,44 @@ const WINDOWS_REGISTRY_ROOTS = [
   "HKCU\\Software\\Zoho\\Ulaa",
 ];
 
-export function browserDirs(env = process.env) {
+// Where Firefox looks for this user's native hosts, or null when Firefox was
+// never run here. On Linux that is ~/.mozilla even when the profiles are in the
+// newer ~/.config/mozilla or in the snap's own folder.
+function firefoxHostsDir(env, { platform, home }) {
+  if (env.AUTODOM_NATIVE_HOST_HOME || env.AUTODOM_BROWSER_DIRS !== undefined) return null;
+  const mac = join(home, "Library", "Application Support");
+  const [hosts, roots] =
+    platform === "darwin"
+      ? [join(mac, "Mozilla", "NativeMessagingHosts"), [join(mac, "Firefox"), join(mac, "Mozilla")]]
+      : [
+          join(home, ".mozilla", "native-messaging-hosts"),
+          [join(home, ".mozilla"), join(env.XDG_CONFIG_HOME || join(home, ".config"), "mozilla"), join(home, "snap", "firefox")],
+        ];
+  return roots.some((dir) => existsSync(dir)) ? hosts : null;
+}
+
+const FIREFOX_REGISTRY_KEY = `HKCU\\Software\\Mozilla\\NativeMessagingHosts\\${HOST_NAME}`;
+const runReg = (args) => execFileSync("reg", args, { stdio: "ignore" });
+
+// Windows: one manifest file per kind of browser, each named by registry keys.
+function windowsRegistrations(home) {
+  return [
+    {
+      manifestPath: join(home, `${HOST_NAME}.json`),
+      keys: WINDOWS_REGISTRY_ROOTS.map((root) => `${root}\\NativeMessagingHosts\\${HOST_NAME}`),
+    },
+    { manifestPath: join(home, `${HOST_NAME}.firefox.json`), keys: [FIREFOX_REGISTRY_KEY], firefox: true },
+  ];
+}
+
+export function browserDirs(env = process.env, { platform = process.platform, home = homedir() } = {}) {
   // A defined override wins, even when empty: empty means "no browsers".
   if (env.AUTODOM_BROWSER_DIRS !== undefined) {
     return env.AUTODOM_BROWSER_DIRS.split(delimiter).filter(Boolean);
   }
   // A redirected host home (tests) must never reach the real browsers' folders.
   if (env.AUTODOM_NATIVE_HOST_HOME) return [];
-  return posixBrowserDirs(env);
+  return posixBrowserDirs(env, { platform, home });
 }
 
 // Write to a temporary file in the same folder, then rename into place, so a
@@ -105,20 +139,20 @@ function writeFileAtomic(path, data, mode) {
   }
 }
 
-export function hostHome(env = process.env) {
+export function hostHome(env = process.env, { platform = process.platform, home = homedir() } = {}) {
   if (env.AUTODOM_NATIVE_HOST_HOME) return env.AUTODOM_NATIVE_HOST_HOME;
-  if (process.platform === "win32") {
+  if (platform === "win32") {
     return join(
-      env.LOCALAPPDATA || join(homedir(), "AppData", "Local"),
+      env.LOCALAPPDATA || join(home, "AppData", "Local"),
       "AutoDOM",
       "native-host",
     );
   }
-  if (process.platform === "darwin") {
-    return join(homedir(), "Library", "Application Support", "AutoDOM", "native-host");
+  if (platform === "darwin") {
+    return join(home, "Library", "Application Support", "AutoDOM", "native-host");
   }
   return join(
-    env.XDG_CONFIG_HOME || join(homedir(), ".config"),
+    env.XDG_CONFIG_HOME || join(home, ".config"),
     "autodom",
     "native-host",
   );
@@ -165,11 +199,11 @@ export function windowsWrapperText(nodePath, hostJs) {
   return `@chcp 65001 >nul\r\n@echo off\r\n"${nodePath}" "${hostJs}" %*\r\n`;
 }
 
-function writeWrapper(dir, serverDir) {
+function writeWrapper(dir, serverDir, platform) {
   const hostJs = join(serverDir, "native-host.js");
   if (!existsSync(hostJs)) throw new Error(`native-host.js not found in ${serverDir}`);
   mkdirSync(dir, { recursive: true });
-  if (process.platform === "win32") {
+  if (platform === "win32") {
     const path = join(dir, "native-host.bat");
     writeFileAtomic(path, windowsWrapperText(stableNodePath(), hostJs));
     return path;
@@ -184,55 +218,69 @@ function writeWrapper(dir, serverDir) {
   return path;
 }
 
-function manifestJson(wrapperPath, extensionIds) {
+// caller: which extensions the browser lets start the helper.
+function manifestJson(wrapperPath, caller) {
   return JSON.stringify(
     {
       name: HOST_NAME,
       description: "AutoDOM bridge helper — inspect, flush and restart local AutoDOM servers",
       path: wrapperPath,
       type: "stdio",
-      allowed_origins: extensionIds.map((id) => `chrome-extension://${id}/`),
+      ...caller,
     },
     null,
     2,
   ) + "\n";
 }
 
-export function installNativeHost({ serverDir, extensionIds = [], env = process.env }) {
+// `platform`, `home` and `reg` are injectable so tests can prove each platform's paths.
+export function installNativeHost({
+  serverDir,
+  extensionIds = [],
+  env = process.env,
+  platform = process.platform,
+  home: userHome = homedir(),
+  reg = runReg,
+}) {
   const ids = [...new Set([DEFAULT_EXTENSION_ID, ...extensionIds])];
   for (const id of ids) {
     if (!/^[a-p]{32}$/.test(id)) throw new Error(`Invalid extension ID '${id}'`);
   }
-  const home = hostHome(env);
-  const wrapper = writeWrapper(home, serverDir);
-  const manifest = manifestJson(wrapper, ids);
+  const place = { platform, home: userHome };
+  const home = hostHome(env, place);
+  const wrapper = writeWrapper(home, serverDir, platform);
+  const manifest = manifestJson(wrapper, { allowed_origins: ids.map((id) => `chrome-extension://${id}/`) });
+  const firefoxManifest = manifestJson(wrapper, { allowed_extensions: [FIREFOX_EXTENSION_ID] });
   const registered = [];
 
-  if (process.platform === "win32") {
-    const manifestPath = join(home, `${HOST_NAME}.json`);
-    writeFileAtomic(manifestPath, manifest);
-    if (skipsRegistry(env)) {
-      registered.push(manifestPath);
-    } else {
-      for (const root of WINDOWS_REGISTRY_ROOTS) {
-        const key = `${root}\\NativeMessagingHosts\\${HOST_NAME}`;
+  if (platform === "win32") {
+    for (const { manifestPath, keys, firefox } of windowsRegistrations(home)) {
+      if (skipsRegistry(env)) {
+        if (firefox) continue;
+        writeFileAtomic(manifestPath, manifest);
+        registered.push(manifestPath);
+        continue;
+      }
+      writeFileAtomic(manifestPath, firefox ? firefoxManifest : manifest);
+      for (const key of keys) {
         try {
-          execFileSync("reg", ["add", key, "/ve", "/t", "REG_SZ", "/d", manifestPath, "/f"], {
-            stdio: "ignore",
-          });
+          reg(["add", key, "/ve", "/t", "REG_SZ", "/d", manifestPath, "/f"]);
           registered.push(key);
         } catch {}
       }
     }
   } else {
-    for (const browserDir of browserDirs(env)) {
-      if (!existsSync(browserDir)) continue;
-      const dir = join(browserDir, "NativeMessagingHosts");
+    const register = (dir, text) => {
       mkdirSync(dir, { recursive: true });
       const path = join(dir, `${HOST_NAME}.json`);
-      writeFileAtomic(path, manifest);
+      writeFileAtomic(path, text);
       registered.push(path);
+    };
+    for (const browserDir of browserDirs(env, place)) {
+      if (existsSync(browserDir)) register(join(browserDir, "NativeMessagingHosts"), manifest);
     }
+    const firefoxDir = firefoxHostsDir(env, place);
+    if (firefoxDir) register(firefoxDir, firefoxManifest);
   }
   return { wrapper, extensionIds: ids, registered };
 }
@@ -245,35 +293,42 @@ function browserFoldersOnly(env) {
 }
 
 // `rm` is injectable so tests can prove which paths would be removed.
-export function uninstallNativeHost({ env = process.env, rm = rmSync } = {}) {
+export function uninstallNativeHost({
+  env = process.env,
+  rm = rmSync,
+  platform = process.platform,
+  home = homedir(),
+  reg = runReg,
+} = {}) {
   const removed = [];
+  const place = { platform, home };
   const foldersOnly = browserFoldersOnly(env);
-  if (process.platform === "win32") {
+  if (platform === "win32") {
     if (foldersOnly) {
       // Windows registers through the registry and the helper home, never
       // through browser folders: nothing of a test's to remove.
     } else if (skipsRegistry(env)) {
-      const manifestPath = join(hostHome(env), `${HOST_NAME}.json`);
+      const manifestPath = join(hostHome(env, place), `${HOST_NAME}.json`);
       if (existsSync(manifestPath)) removed.push(manifestPath);
     } else {
-      for (const root of WINDOWS_REGISTRY_ROOTS) {
-        const key = `${root}\\NativeMessagingHosts\\${HOST_NAME}`;
+      for (const key of windowsRegistrations(hostHome(env, place)).flatMap((r) => r.keys)) {
         try {
-          execFileSync("reg", ["delete", key, "/f"], { stdio: "ignore" });
+          reg(["delete", key, "/f"]);
           removed.push(key);
         } catch {}
       }
     }
   } else {
-    for (const browserDir of browserDirs(env)) {
-      const path = join(browserDir, "NativeMessagingHosts", `${HOST_NAME}.json`);
+    const dirs = browserDirs(env, place).map((dir) => join(dir, "NativeMessagingHosts"));
+    for (const dir of [...dirs, firefoxHostsDir(env, place)].filter(Boolean)) {
+      const path = join(dir, `${HOST_NAME}.json`);
       if (existsSync(path)) {
         rm(path, { force: true });
         removed.push(path);
       }
     }
   }
-  if (!foldersOnly) rm(hostHome(env), { recursive: true, force: true });
+  if (!foldersOnly) rm(hostHome(env, place), { recursive: true, force: true });
   return { removed };
 }
 

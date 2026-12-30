@@ -34,8 +34,8 @@ because vm is not a security boundary (`server/codemode/sandbox.js:10-13`).
   tier ceiling `tierAllows` (`:9`) for `run_code {allow}`.
 - Listing: `codeModeListing` hybrid / only / off from `AUTODOM_CODE_MODE`,
   `server/codemode/listing.js`.
-- Tools: `run_code` (`server/index.js:10318`), `script_save` (`:10487`), `code_api` (`:10589`),
-  `run_list` / `run_get` / `run_undo` (`:12403`, `:12436`, `:12321`); instance `codeMode` (`:10172`).
+- Tools: `run_code` (`server/index.js:10333`), `script_save` (`:10502`), `code_api` (`:10604`),
+  `run_list` / `run_get` / `run_undo` (`:12418`, `:12451`, `:12336`); instance `codeMode` (`:10187`).
 
 ## Connected to
 

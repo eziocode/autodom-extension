@@ -5,6 +5,7 @@ export const FIREFOX_MIN_VERSION = "153.0";
 
 // The service worker's importScripts() files, in order.
 const IMPORTED_SCRIPTS = [
+  "browser-adapter.js",
   "feature-flags.js",
   "providers.js",
   "playback.js",
@@ -24,18 +25,14 @@ const IMPORTED_SCRIPTS = [
 ].map((name) => `background/${name}`);
 
 // Firefox-only background files (extension/firefox/), loaded right after the browser adapter.
-export const FIREFOX_SCRIPTS = [];
+export const FIREFOX_SCRIPTS = ["firefox/adapter.js"];
 
 const CHROMIUM_ONLY_KEYS = ["key", "update_url", "side_panel", "storage"];
 const CHROMIUM_ONLY_PERMISSIONS = ["debugger", "sidePanel", "offscreen", "tabCapture"];
 
 function backgroundScripts() {
   const scripts = [...IMPORTED_SCRIPTS, "background/service-worker.js"];
-  if (FIREFOX_SCRIPTS.length) {
-    const adapter = scripts.indexOf("background/browser-adapter.js");
-    if (adapter < 0) throw new Error("FIREFOX_SCRIPTS needs background/browser-adapter.js in the script list");
-    scripts.splice(adapter + 1, 0, ...FIREFOX_SCRIPTS);
-  }
+  scripts.splice(scripts.indexOf("background/browser-adapter.js") + 1, 0, ...FIREFOX_SCRIPTS);
   return scripts;
 }
 

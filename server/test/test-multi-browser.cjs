@@ -25,6 +25,9 @@
 //   9. The same browser relinks on a second socket; calls go to the new one.
 //  10. A KEEPALIVE sent before the extension knows its id is re-registered
 //      under the real id when it arrives.
+//  11. Chrome and Firefox (its own origin, with the Firefox token) linked
+//      together: a client bound to each gets replies only from its own. When
+//      Firefox closes, only its client is told, once.
 const cp = require("child_process");
 const fs = require("fs");
 const os = require("os");
@@ -120,8 +123,8 @@ function codeOf(resp) {
 
 // A fake browser: records every frame, answers TOOL_CALL with its name.
 // Setting holdNext delays the answer to the next TOOL_CALL by that many ms.
-function fakeBrowser(name, keepalive) {
-  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/`, { headers: { Origin: ORIGIN } });
+function fakeBrowser(name, keepalive, { query = "", origin = ORIGIN } = {}) {
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/${query}`, { headers: { Origin: origin } });
   sockets.push(ws);
   const fb = { name, ws, seen: [], holdNext: 0 };
   ws.on("message", (data) => {
@@ -372,6 +375,42 @@ async function main() {
     return fail(`re-registered ids: D=${lastState(D).you} E=${lastState(E).you}`);
   }
   ok(10, "early keepalive without an id is re-registered (D shows as Edge, both sockets open)");
+
+  // 11 ── Chrome and Firefox together
+  const { firefoxToken } = await import("../bridge-client.js");
+  const token = firefoxToken(JSON.parse(fs.readFileSync(LOCK, "utf8")).token);
+  const chrome = await fakeBrowser("chrome", { instanceId: "inst-chrome", browser: { name: "Chrome", hasWindow: true } });
+  const firefox = await fakeBrowser(
+    "firefox",
+    { instanceId: "inst-firefox", browser: { name: "Firefox", hasWindow: true } },
+    { query: `?token=${token}`, origin: "moz-extension://22222222-2222-4222-8222-222222222222" },
+  );
+  const bindTo = async (fb, worker) => {
+    await waitState(fb, 0, () => true, 3000, "linked");
+    const from = states(fb).length;
+    fb.ws.send(JSON.stringify({ type: "BROWSER_USE" }));
+    await waitState(fb, from, (s) => s.state === "active", 3000, "active");
+    const r = await call(worker);
+    if (fromOf(r) !== fb.name) return fail(`${worker.name} is not bound to ${fb.name}: ${JSON.stringify(r)}`);
+  };
+  const clientA = spawnWorker("client-a");
+  const clientB = spawnWorker("client-b");
+  await bindTo(chrome, clientA);
+  await bindTo(firefox, clientB);
+  for (let i = 0; i < 5; i++) {
+    const [a, b] = await Promise.all([call(clientA), call(clientB)]);
+    if (fromOf(a) !== "chrome" || fromOf(b) !== "firefox") return fail(`round ${i}: A from ${fromOf(a)}, B from ${fromOf(b)}`);
+  }
+  const labels11 = lastState(chrome).browsers.map((x) => x.label);
+  if (!labels11.includes("Chrome") || !labels11.includes("Firefox")) return fail(`labels: ${labels11.join(", ")}`);
+  firefox.ws.close();
+  await sleep(900);
+  const [a11, b11] = await Promise.all([call(clientA), call(clientB)]);
+  if (fromOf(a11) !== "chrome") return fail(`A after Firefox closed: ${JSON.stringify(a11)}`);
+  if (codeOf(b11) !== "browser_closed") return fail(`B after Firefox closed: ${JSON.stringify(b11)}`);
+  const b11b = await call(clientB);
+  if (codeOf(b11b) === "browser_closed" || !fromOf(b11b)) return fail(`B is told twice: ${JSON.stringify(b11b)}`);
+  ok(11, "Chrome and Firefox: each client hears only its own; Firefox closing tells B once");
 
   console.log("PASS — multi browser");
   cleanup();

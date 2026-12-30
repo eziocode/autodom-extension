@@ -37,6 +37,7 @@ for (const f of [
   "cli-detector.js",
   "app-home.js",
   "browser-name.js",
+  "native-host-install.js",
   "package.json",
 ]) {
   fs.copyFileSync(path.join(REAL, f), path.join(DIR, f));

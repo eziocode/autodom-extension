@@ -14,6 +14,7 @@
 //
 // On an overloaded machine calls run into their timeout: two suites at once need
 // a lower --jobs.
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -53,7 +54,7 @@ function usage(message) {
 }
 
 // One browser, one server and one fixture site, on their own ports.
-async function openSession(browser, extensionSource) {
+async function openSession(browser, extensionSource, { unlinked = false } = {}) {
   const dir = tempDir("autodom-e2e-");
   const home = join(dir, "home");
   mkdirSync(join(home, "tmp"), { recursive: true });
@@ -61,12 +62,21 @@ async function openSession(browser, extensionSource) {
   const port = await freePort();
   const extensionDir = copyForPort(extensionSource, join(dir, "extension"), port);
   const { browser_specific_settings: settings } = JSON.parse(readFileSync(join(extensionDir, "manifest.json"), "utf8"));
-  const env = browser === "firefox" ? { AUTODOM_ALLOWED_EXTENSION_ORIGINS: firefox.EXTENSION_ORIGIN } : {};
   const session = { browser, dir, home, port, idleMs: Number(options.idle) * 1000, state: {} };
 
   const startServer = async () => {
-    session.mcp = new McpClient({ port, home, log, env, onSpawn: track });
+    session.mcp = new McpClient({ port, home, log, onSpawn: track });
     await session.mcp.init();
+  };
+  session.startServer = startServer;
+  // Who serves the port, by the lock file: this session's server, or a bridge the
+  // native helper started.
+  session.bridgeLock = () => {
+    try {
+      return JSON.parse(readFileSync(join(home, "tmp", `autodom-bridge-${port}.json`), "utf8"));
+    } catch (_) {
+      return null;
+    }
   };
   session.restartServer = async () => {
     await session.mcp.close();
@@ -76,6 +86,7 @@ async function openSession(browser, extensionSource) {
   session.close = async () => {
     await session.driver?.close().catch(() => {});
     await session.mcp?.close();
+    await stopStartedBridge(session.bridgeLock()?.pid, port);
     await session.site?.close();
     removeDir(dir);
   };
@@ -83,14 +94,31 @@ async function openSession(browser, extensionSource) {
   try {
     session.site = await startFixtureServer();
     await startServer();
-    session.driver = await DRIVERS[browser].launch({ extensionDir, addonId: settings?.gecko?.id, headed: options.headed });
-    await session.mcp.waitForExtension();
+    session.driver = await DRIVERS[browser].launch({ extensionDir, addonId: settings?.gecko?.id, home, helper: !unlinked, headed: options.headed });
+    if (!unlinked) await session.mcp.waitForExtension();
   } catch (error) {
     const tail = session.serverLog(6);
     await session.close();
     throw new Error(`${error.message} (server: ${tail})`);
   }
   return session;
+}
+
+// Stops the bridge the native helper started on this session's port, if any. It is
+// detached, so nothing else would. The pid is checked: it may be long gone.
+async function stopStartedBridge(pid, port) {
+  const command = () => {
+    try {
+      return execFileSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8" });
+    } catch (_) {
+      return "";
+    }
+  };
+  for (const signal of ["SIGTERM", "SIGKILL"]) {
+    if (!pid || !command().includes(`--bridge-only --port ${port}`)) return;
+    process.kill(pid, signal);
+    for (let i = 0; i < 40 && command(); i++) await new Promise((r) => setTimeout(r, 100));
+  }
 }
 
 // What a case's functions receive as `t`. `stub` stands in for one tool: { tool, reply }.
@@ -180,7 +208,7 @@ async function runLane(lane, extensionSource, report, failedBefore) {
     const started = Date.now();
     try {
       if (broken >= 2) throw new Error("the last two did not start either");
-      session ??= await openSession(options.browser, extensionSource);
+      session ??= await openSession(options.browser, extensionSource, test);
       broken = 0;
     } catch (error) {
       broken++;

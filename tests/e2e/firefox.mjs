@@ -1,9 +1,9 @@
 // Drives Firefox over Marionette (TCP), in a throwaway profile and home.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
-import { EXTENSION_PAGE, NATIVE_HELPER } from "./extension.mjs";
+import { EXTENSION_PAGE, NATIVE_HELPER, NATIVE_HELPER_SETUP } from "./extension.mjs";
 import { freePort } from "./mcp-client.mjs";
 import { killGroup, removeDir, stop, tempDir, track } from "./processes.mjs";
 
@@ -12,9 +12,10 @@ const DEFAULT_BINARY = {
   linux: "/usr/bin/firefox",
 }[process.platform];
 
-// Firefox gives each install a random origin; the bridge must know it.
-export const EXTENSION_UUID = "11111111-2222-4333-8444-555555555555";
-export const EXTENSION_ORIGIN = `moz-extension://${EXTENSION_UUID}`;
+// Firefox gives each install a random origin; fixed here so a test can open the
+// extension's pages. The bridge is not told: the link needs the helper's token.
+const EXTENSION_UUID = "11111111-2222-4333-8444-555555555555";
+const EXTENSION_ORIGIN = `moz-extension://${EXTENSION_UUID}`;
 
 // A host the fixture server answers on and Firefox treats like addons.mozilla.org.
 export const RESTRICTED_HOST = "restricted.test";
@@ -135,12 +136,13 @@ class Marionette {
   }
 }
 
-export async function launch({ extensionDir, addonId, headed = false, binary = process.env.FIREFOX_BIN || DEFAULT_BINARY }) {
+// `home` is shared with the AutoDOM server: the helper finds the bridge through
+// the lock file in its tmp folder. helper: false leaves the helper unregistered.
+export async function launch({ extensionDir, addonId, home, helper = true, headed = false, binary = process.env.FIREFOX_BIN || DEFAULT_BINARY }) {
   const profile = tempDir("autodom-e2e-firefox-");
-  const home = join(profile, "home");
   const downloads = join(profile, "downloads");
-  mkdirSync(home);
   mkdirSync(downloads);
+  let registered = false;
 
   let child;
   let marionette;
@@ -163,7 +165,18 @@ export async function launch({ extensionDir, addonId, headed = false, binary = p
           stdio: "ignore",
           // CFFIXED_USER_HOME: macOS ignores HOME when it looks for ~/Library,
           // where Firefox reads native helpers from.
-          env: { ...process.env, HOME: home, CFFIXED_USER_HOME: home, MOZ_CRASHREPORTER_DISABLE: "1", MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: "1" },
+          // The helper, and a bridge it starts, inherit all of this.
+          env: {
+            ...process.env,
+            HOME: home,
+            CFFIXED_USER_HOME: home,
+            TMPDIR: join(home, "tmp"),
+            AUTODOM_SERVER_SELF_UPDATE: "0",
+            AUTODOM_AUTO_RESTART: "0",
+            AUTODOM_BROKER_ORPHAN_EXIT_MS: "10000",
+            MOZ_CRASHREPORTER_DISABLE: "1",
+            MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: "1",
+          },
         },
       ),
     );
@@ -173,24 +186,34 @@ export async function launch({ extensionDir, addonId, headed = false, binary = p
     }, 30000);
     version = `Firefox/${session.capabilities.browserVersion}`;
     await marionette.send("WebDriver:SetTimeouts", { script: 8000 });
-    await assertHelperOutOfReach();
+    await assertOwnHelperOnly();
     // Marionette turns the popup blocker off; users have it on.
     await privileged('Services.prefs.setBoolPref("dom.disable_open_during_load", true)');
     await marionette.send("Addon:Install", { path: extensionDir, temporary: true }, 30000);
   }
 
-  async function assertHelperOutOfReach() {
+  // As `autodom setup` does it, with this home as the user's.
+  function registerHelper() {
+    const firefoxWasRun = process.platform === "darwin" ? ["Library", "Application Support", "Firefox"] : [".mozilla", "firefox"];
+    mkdirSync(join(home, ...firefoxWasRun), { recursive: true });
+    const out = execFileSync(process.execPath, [NATIVE_HELPER_SETUP, "--json"], { env: { PATH: process.env.PATH, HOME: home }, encoding: "utf8" });
+    const paths = JSON.parse(out).registered;
+    if (paths.length !== 1 || !paths[0].startsWith(home)) throw new Error(`the helper was registered in ${paths.join(", ") || "no folder"}`);
+    registered = true;
+  }
+
+  // The helper Firefox can reach is the one registered here, or none.
+  async function assertOwnHelperOnly() {
     const dirs = await privileged(
       'return ["XREUserNativeManifests", "XRESysNativeManifests"].map((key) => Services.dirsvc.get(key, Ci.nsIFile).path)',
     );
     if (!dirs[0].startsWith(home) && !dirs[0].startsWith(`/private${home}`)) {
       throw new Error(`Firefox reads native helpers from ${dirs[0]}, outside the temporary home`);
     }
-    for (const dir of dirs) {
-      if (existsSync(join(dir, "NativeMessagingHosts", `${NATIVE_HELPER}.json`))) {
-        throw new Error(`${NATIVE_HELPER} is registered in ${dir}; a test browser would reach it`);
-      }
-    }
+    const folder = process.platform === "darwin" ? "NativeMessagingHosts" : "native-messaging-hosts";
+    const [own, system] = dirs.map((dir) => existsSync(join(dir, folder, `${NATIVE_HELPER}.json`)));
+    if (system) throw new Error(`${NATIVE_HELPER} is registered in ${dirs[1]}; a test browser would reach it`);
+    if (own !== registered) throw new Error(`${NATIVE_HELPER} is ${own ? "" : "not "}registered in ${dirs[0]}`);
   }
 
   // Runs an async function body with Firefox's own privileges.
@@ -241,6 +264,7 @@ export async function launch({ extensionDir, addonId, headed = false, binary = p
     },
     downloads,
     privileged,
+    registerHelper,
     page: (urlPart) => ({
       exists: () => marionette.exclusive(() => selectPage(urlPart)),
       eval: (js, { timeout = 10000 } = {}) =>
@@ -285,6 +309,7 @@ export async function launch({ extensionDir, addonId, headed = false, binary = p
   };
 
   try {
+    if (helper) registerHelper();
     await start();
   } catch (error) {
     marionette?.socket.destroy();

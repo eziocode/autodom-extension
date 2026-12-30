@@ -10,6 +10,7 @@ const src = readFileSync(
   resolve(here, "../extension/background/debug-capture.js"),
   "utf8",
 );
+const adapter = readFileSync(resolve(here, "../extension/background/browser-adapter.js"), "utf8");
 
 function listener() {
   const fns = [];
@@ -35,6 +36,7 @@ function loadCapture() {
   };
   ctx.globalThis = ctx;
   vm.createContext(ctx);
+  vm.runInContext(adapter, ctx);
   vm.runInContext(src, ctx);
   const cap = ctx.AutoDOMDebugCapture;
   const attached = new Set();

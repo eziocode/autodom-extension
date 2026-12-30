@@ -12,6 +12,9 @@
 //   sw.calls    -> every executeScript { name, args, target, world }
 //   sw.css      -> insertCSS / removeCSS calls
 //
+// { gecko: true } loads the Firefox build's background scripts in the order its
+// manifest lists them, with the chrome.* APIs Firefox does not have removed.
+//
 // Link tests pass { noSocket, WebSocket, globals, setup(chrome) } to let the
 // worker open its own sockets, with their own timers and chrome.* stubs.
 import assert from "node:assert/strict";
@@ -19,9 +22,11 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import vm from "node:vm";
+import { toFirefoxManifest } from "../../scripts/firefox-manifest.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const bgDir = resolve(here, "../../extension/background");
+const extensionDir = resolve(bgDir, "..");
 const swSrc = readFileSync(resolve(bgDir, "service-worker.js"), "utf8");
 
 export function autoStub() {
@@ -103,6 +108,10 @@ export function loadSw(page = {}) {
   // The auto-stubbed chrome has tabGroups; browsers without it (and Firefox)
   // take different code paths, so tests can remove it.
   if (page.noTabGroups) chrome.tabGroups = undefined;
+  if (page.gecko) {
+    for (const api of ["offscreen", "sidePanel", "tabCapture"]) chrome[api] = undefined;
+    chrome.runtime.getPlatformInfo = async () => ({ os: "mac" });
+  }
   const cdp = [];
   const detached = [];
   chrome.debugger = {
@@ -121,6 +130,7 @@ export function loadSw(page = {}) {
       return {};
     },
   };
+  if (page.gecko) chrome.debugger = undefined;
   chrome.tabs = autoStub();
   Object.assign(chrome.tabs, {
     onUpdated: event(),
@@ -198,6 +208,13 @@ export function loadSw(page = {}) {
   // Last chance to replace chrome.* stubs before the worker's top level runs.
   if (typeof page.setup === "function") page.setup(chrome, ctx);
   vm.createContext(ctx);
+  if (page.gecko) {
+    delete ctx.importScripts;
+    const manifest = JSON.parse(readFileSync(resolve(extensionDir, "manifest.json"), "utf8"));
+    for (const f of toFirefoxManifest(manifest).background.scripts) {
+      if (f !== "background/service-worker.js") vm.runInContext(readFileSync(resolve(extensionDir, f), "utf8"), ctx, { filename: f });
+    }
+  }
   vm.runInContext(swSrc, ctx, { filename: "service-worker.js" });
   // page.noSocket: leave the worker to open its own sockets (link tests).
   const ws = new FakeWebSocket();

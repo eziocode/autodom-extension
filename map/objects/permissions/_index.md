@@ -5,4 +5,4 @@
 - [Confirmation hold](confirmation-hold.md) - Server parks a gated call for 5 min until confirm_action, inline elicitation, or cancel (verified)
 - [Enterprise policy](enterprise-policy.md) - Managed blockedUrlPatterns (beats every user setting) plus force-install templates (verified)
 - [Server tool tiers and domain guardrails](server-tiers.md) - TOOL_TIERS risk levels and allow/block domain lists, checked before a call leaves the server (verified)
-- [WebSocket auth](ws-auth.md) - Bridge socket accepts the pinned extension origin, or a bearer token from the 0600 lockfile (verified)
+- [WebSocket auth](ws-auth.md) - Bridge socket accepts the pinned extension origin, the Firefox token, or a bearer token from the 0600 lockfile (verified)

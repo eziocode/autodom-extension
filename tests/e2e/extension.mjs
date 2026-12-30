@@ -15,6 +15,7 @@ const LIVE_PORT = /(?<!\d)(?:987[6-9]|9880)(?!\d)/g;
 // A page of the extension's own, for reaching extension APIs from a test.
 export const EXTENSION_PAGE = "e2e-blank.html";
 export const NATIVE_HELPER = "com.autodom.bridge";
+export const NATIVE_HELPER_SETUP = join(ROOT, "scripts", "native-host-install.mjs");
 
 // Builds in a copy of the sources, because the build script writes to dist/
 // next to itself. Returns { chrome, firefox } folders.

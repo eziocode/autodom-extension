@@ -3,14 +3,19 @@
  *
  * Manages the WebSocket connection to the MCP bridge server.
  * Routes tool calls from the server → content script → results back.
- * Uses chrome.scripting, chrome.tabs, and chrome.debugger APIs.
+ * Uses chrome.scripting, chrome.tabs, and the debugger API (through
+ * AutoDOMBrowser, browser-adapter.js).
  */
 
 // Load shared modules. importScripts() works in Chrome MV3 service workers
-// (non-module workers); Firefox MV3 declares the same files in its
-// manifest.firefox.json `background.scripts` array, so this call is a no-op
-// because the scripts have already been evaluated globally.
+// (non-module workers). Firefox has no importScripts(): the manifest built by
+// scripts/firefox-manifest.mjs lists the same files in `background.scripts`,
+// so they have already run by the time this file does.
 try {
+  // What differs between browsers. Everything below may use it.
+  if (typeof importScripts === "function" && !globalThis.AutoDOMBrowser) {
+    importScripts("browser-adapter.js");
+  }
   // Feature flags first: the workflow engine, tool lanes and the tool
   // handlers below read globalThis.AutoDOMFeatures.
   if (typeof importScripts === "function" && !globalThis.AutoDOMFeatures) {
@@ -264,7 +269,9 @@ function _platformNow() {
 
 // The "Set up AutoDOM" status detail: the npm line for this platform
 // (AutoDOMLinkStatus.setupHintFor) unless this is a clone or a share bundle.
+// A browser with a hint of its own (Firefox) always shows that one.
 function _setupHintNow() {
+  if (AutoDOMBrowser.setupHint) return AutoDOMBrowser.setupHint;
   if (!_setupIsScriptNow()) return globalThis.AutoDOMLinkStatus?.setupHintFor?.(_platformNow()) ?? null;
   return `Run ${_setupCommandNow()} in your AutoDOM folder, then reopen this popup.`;
 }
@@ -272,7 +279,14 @@ function _setupHintNow() {
 // What the Bridge check shows under "Run once, then restart the browser".
 function _helperCommandNow() {
   const command = _setupCommandNow();
-  return _setupIsScriptNow() ? `${command} --extension-id ${chrome.runtime.id}` : command;
+  // Only a Chromium extension ID can be added to the helper's callers.
+  return _setupIsScriptNow() && AutoDOMBrowser.engine === "chromium" ? `${command} --extension-id ${chrome.runtime.id}` : command;
+}
+
+// A status line for a link that is down: in a browser that cannot link without
+// the helper, a missing helper is the reason, whatever the socket said.
+function _linkDownText(text) {
+  return (_helperState === "missing" && AutoDOMBrowser.setupHint) || text;
 }
 
 async function _readInstallMarker() {
@@ -342,22 +356,16 @@ function _deferLinkLostNotice(text) {
     _browserState = null;
     _linkBrowsers = [];
     _linkInUse = false;
-    broadcastStatus(false, _linkLostNoticeText, "warn");
+    broadcastStatus(false, _linkDownText(_linkLostNoticeText), "warn");
     broadcastMcpStopToAllTabs(); // hides the session border and chat panel
   }, wait);
 }
 
-// Shown to the bridge as this browser's label: the first brand that is not
-// Chromium itself or a "Not A Brand" filler.
+// Shown to the bridge as this browser's label. "Chromium" is only the engine: the
+// native helper may know better (see the end of the file).
 function _browserName() {
-  try {
-    const brands = globalThis.navigator?.userAgentData?.brands || [];
-    for (const b of brands) {
-      const name = String(b?.brand || "").trim();
-      if (name && name !== "Chromium" && !name.startsWith("Not")) return name;
-    }
-  } catch (_) {}
-  return _helperBrowserName || _askHelperForBrowserName() || "Chromium"; // see the end of the file
+  const name = AutoDOMBrowser.name();
+  return name === "Chromium" ? _helperBrowserName || _askHelperForBrowserName() || name : name;
 }
 
 let _hasNormalWindow = false;
@@ -649,7 +657,9 @@ async function _closeOffscreenKeepalive(reason = "unknown") {
 
 async function _syncOffscreenKeepalive(reason = "sync") {
   try {
-    if (shouldRunMcp && !_bridgeLongIdle()) {
+    const wanted = shouldRunMcp && !_bridgeLongIdle();
+    AutoDOMBrowser.keepAwake(wanted);
+    if (wanted) {
       await _ensureOffscreenKeepalive(reason);
       return;
     }
@@ -1047,21 +1057,6 @@ activityStorage.get([ACTIVITY_LOG_KEY], (result) => {
     _activityLog = stored;
   }
 });
-
-// Detect Firefox by checking for Gecko-specific manifest entry.
-// chrome.debugger (CDP) is not available in Firefox; tools that depend on it
-// will throw a clear "not supported" error rather than crashing silently.
-const IS_FIREFOX = (() => {
-  try {
-    const manifest = chrome.runtime.getManifest();
-    return !!(
-      manifest.browser_specific_settings &&
-      manifest.browser_specific_settings.gecko
-    );
-  } catch (_) {
-    return false;
-  }
-})();
 
 let _pendingToolLogResolve = null; // Resolve callback for GET_TOOL_LOGS roundtrip to server
 let _pendingToolLogClearResolve = null; // Resolve callback for CLEAR_TOOL_LOGS roundtrip to server
@@ -5239,9 +5234,45 @@ function connectWebSocket(port) {
   ) {
     return;
   }
+  if (AutoDOMBrowser.needsLinkToken) void _connectWithToken();
+  else _openBridgeSocket();
+}
 
+// Where the extension's origin proves nothing (Firefox makes a new one for each
+// install), the bridge wants a token that only the native helper gives out. It
+// changes with every bridge, so each connect asks again. Without one the socket is
+// tried all the same: the refusal starts the bridge, and an origin the user allowed
+// by hand (AUTODOM_ALLOWED_EXTENSION_ORIGINS) needs no token.
+const LINK_TOKEN_TIMEOUT_MS = 10000;
+let _linkTokenPending = false;
+async function _connectWithToken() {
+  if (_linkTokenPending) return;
+  _linkTokenPending = true;
   try {
-    ws = new WebSocket(`ws://127.0.0.1:${getCurrentPort()}`);
+    let port;
+    let res;
+    do {
+      port = getCurrentPort();
+      let timer;
+      res = await Promise.race([
+        _nativeHostRequest("link-token", { port }),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(null), LINK_TOKEN_TIMEOUT_MS);
+        }),
+      ]);
+      clearTimeout(timer);
+    } while (port !== getCurrentPort()); // the user changed the port meanwhile
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+    _openBridgeSocket(res?.ok === true && typeof res.token === "string" ? res.token : null);
+  } finally {
+    _linkTokenPending = false;
+  }
+}
+
+// token: a secret. It goes into the address and into no log or status.
+function _openBridgeSocket(token = null) {
+  try {
+    ws = new WebSocket(`ws://127.0.0.1:${getCurrentPort()}${token ? `/?token=${encodeURIComponent(token)}` : ""}`);
     const socket = ws;
 
     // Whether THIS socket ever opened. A close after a successful open is a
@@ -5385,7 +5416,7 @@ function connectWebSocket(port) {
         _startupRestoreOnly = false;
         broadcastStatus(
           false,
-          "Bridge not reachable yet. AutoDOM keeps retrying by itself.",
+          _linkDownText("Bridge not reachable yet. AutoDOM keeps retrying by itself."),
           "info",
         );
       } else if (!isConnected) {
@@ -5403,7 +5434,7 @@ function connectWebSocket(port) {
           });
           broadcastStatus(
             false,
-            `Connection refused on port ${currentPort}. Trying last working port ${lastConnectedPort}.`,
+            _linkDownText(`Connection refused on port ${currentPort}. Trying last working port ${lastConnectedPort}.`),
             "warn",
           );
           startAutoConnect(lastConnectedPort, { initialDelayMs: RECONNECT_INITIAL_DELAY_MS });
@@ -6634,7 +6665,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           // Prefer native side panel whenever available; only fall back to
           // the injected in-page panel on non-sidepanel environments.
           try {
-            if (await _toggleNativeSidePanelForWindow(tab.windowId)) {
+            if (await AutoDOMBrowser.panel.toggle(tab.windowId)) {
               sendResponse({ success: true, mcpActive: isConnected });
               return;
             }
@@ -7657,8 +7688,8 @@ function _forgetDialogTab(tabId) {
   _dragIntercepts.delete(tabId);
 }
 
-if (chrome.debugger?.onEvent) {
-  chrome.debugger.onEvent.addListener((source, method, params) => {
+if (AutoDOMBrowser.cdp?.onEvent) {
+  AutoDOMBrowser.cdp.onEvent.addListener((source, method, params) => {
     const tabId = source?.tabId;
     if (tabId == null) return;
     if (method === "Input.dragIntercepted") {
@@ -7674,7 +7705,7 @@ if (chrome.debugger?.onEvent) {
       _pendingDialogs.delete(tabId);
     }
   });
-  chrome.debugger.onDetach.addListener((source) => {
+  AutoDOMBrowser.cdp.onDetach.addListener((source) => {
     if (source?.tabId != null) _forgetDialogTab(source.tabId);
   });
   chrome.tabs.onRemoved.addListener(_forgetDialogTab);
@@ -7684,7 +7715,7 @@ if (chrome.debugger?.onEvent) {
 // dialogWatch setting allows it. A session that is already attached
 // (console capture, HAR) is shared at no extra cost.
 async function _armDialogWatch(tabId) {
-  if (IS_FIREFOX || _dialogWatchTabs.has(tabId)) return;
+  if (!AutoDOMBrowser.cdp || _dialogWatchTabs.has(tabId)) return;
   const mode = (await _getFeatures()).dialogWatch || "owned";
   const shared = _debuggerAttached.has(tabId);
   if (!shared) {
@@ -7693,7 +7724,7 @@ async function _armDialogWatch(tabId) {
   }
   try {
     await ensureDebugger(tabId);
-    await chrome.debugger.sendCommand({ tabId }, "Page.enable");
+    await AutoDOMBrowser.cdp.sendCommand({ tabId }, "Page.enable");
     _dialogWatchTabs.add(tabId);
     _holdDebugger(tabId, "dialog");
   } catch (_) {
@@ -7875,7 +7906,7 @@ function _stepSaveSeq() {
 
 function _stepWanted(tool, ctx) {
   const ST = globalThis.AutoDOMStepTrail;
-  if (!ST || IS_FIREFOX || !isConnected || !(ws && ws.readyState === WebSocket.OPEN)) return false;
+  if (!ST || !AutoDOMBrowser.cdp || !isConnected || !(ws && ws.readyState === WebSocket.OPEN)) return false;
   return ST.shouldCapture(tool, ctx, _featureFlags, OBSERVED_TOOLS.has(tool));
 }
 
@@ -7989,7 +8020,7 @@ async function _stepSnap(tabId, { width, quality }) {
   const send = (method, p) => {
     let timer;
     return Promise.race([
-      chrome.debugger.sendCommand({ tabId }, method, p),
+      AutoDOMBrowser.cdp.sendCommand({ tabId }, method, p),
       new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error(`${method} timed out`)), STEP_CDP_TIMEOUT_MS);
       }),
@@ -8100,7 +8131,7 @@ try {
   });
   // The user cancelled Chrome's "started debugging" bar: respect it, stop
   // capturing that tab rather than re-attaching on the next action.
-  chrome.debugger?.onDetach?.addListener((source, reason) => {
+  AutoDOMBrowser.cdp?.onDetach?.addListener((source, reason) => {
     if (source?.tabId != null && reason === "canceled_by_user") _stepDisabledTabs.add(source.tabId);
   });
 } catch (_) {}
@@ -8806,7 +8837,7 @@ async function toolNavigate(params, ctx) {
   if (url) {
     // Same-document (#hash) navigations fire no load.
     const sameDocument = _sameDocumentUrl(tab.url, url);
-    const loaded = waitMs && !sameDocument ? _waitForNextLoad(tab.id, waitMs, ctx?.signal) : null;
+    const loaded = waitMs && !sameDocument ? _waitForNextLoad(tab.id, waitMs, ctx?.signal, url) : null;
     const updatedTab = await chrome.tabs.update(tab.id, { url });
     if (!loaded) {
       return {
@@ -8834,16 +8865,28 @@ function _sameDocumentUrl(current, next) {
 // Resolves once tabId goes through "loading" → "complete" after this call
 // (the listener is attached before the caller starts the navigation, so a
 // fast load cannot be missed), or at the timeout with the tab's state then.
-function _waitForNextLoad(tabId, timeoutMs, signal) {
+// target: the address being opened. Firefox reports a new tab's own about:blank
+// load late, after tabs.update has returned; that load is not the target's, so it
+// does not count until a navigation to something else has begun.
+function _waitForNextLoad(tabId, timeoutMs, signal, target = null) {
   const startedAt = Date.now();
   return new Promise((resolve, reject) => {
     let sawLoading = false;
     let settled = false;
+    const begun = chrome.webNavigation?.onBeforeNavigate;
+    let ownBlank = !!begun && target != null && target !== "about:blank";
+    const onBegun = (d) => {
+      if (d.tabId === tabId && d.frameId === 0 && d.url !== "about:blank") ownBlank = false;
+    };
+    const stopListening = () => {
+      chrome.tabs.onUpdated.removeListener(listener);
+      begun?.removeListener(onBegun);
+    };
     const done = (tab, timedOut) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      chrome.tabs.onUpdated.removeListener(listener);
+      stopListening();
       signal?.removeEventListener?.("abort", onAbort);
       resolve({
         url: tab?.url,
@@ -8855,7 +8898,7 @@ function _waitForNextLoad(tabId, timeoutMs, signal) {
       });
     };
     const listener = (id, info, tab) => {
-      if (id !== tabId) return;
+      if (id !== tabId || (ownBlank && tab?.url === "about:blank")) return;
       if (info.status === "loading") sawLoading = true;
       else if (info.status === "complete" && sawLoading) done(tab, false);
     };
@@ -8863,13 +8906,14 @@ function _waitForNextLoad(tabId, timeoutMs, signal) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      chrome.tabs.onUpdated.removeListener(listener);
+      stopListening();
       reject(new _CallCancelledError(_abortReason(signal)));
     };
     const timer = setTimeout(() => {
       chrome.tabs.get(tabId).then((t) => done(t, true), () => done(null, true));
     }, timeoutMs);
     chrome.tabs.onUpdated.addListener(listener);
+    begun?.addListener(onBegun);
     signal?.addEventListener?.("abort", onAbort, { once: true });
   });
 }
@@ -9310,14 +9354,14 @@ function _axRender(line, compactLine) {
 }
 
 async function _axSnapshot(params, ctx) {
-  if (IS_FIREFOX) return { error: 'mode "ax" needs the Chrome DevTools protocol; use mode "interactive".' };
+  if (!AutoDOMBrowser.can.axTree) return AutoDOMBrowser.notPossible('take_snapshot mode "ax"', `${NO_DEVTOOLS}. Use mode "interactive".`);
   const W = globalThis.AutoDOMWorkflow;
   if (!W) return { error: "workflow engine not loaded" };
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
   const limit = Math.max(10, Math.min(1000, Number(params?.limit) || 300));
   const maxChars = Math.max(1000, Math.min(60000, Number(params?.maxChars) || 12000));
-  const send = (method, p) => chrome.debugger.sendCommand({ tabId }, method, p || {});
+  const send = (method, p) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, p || {});
   await ensureDebugger(tabId);
   try {
     const { nodes = [] } = await send("Accessibility.getFullAXTree", {});
@@ -9594,7 +9638,7 @@ async function _captureBackgroundTab(tab, params, clip, { beyondViewport = false
     await ensureDebugger(tab.id);
     let timer;
     const res = await Promise.race([
-      chrome.debugger.sendCommand(
+      AutoDOMBrowser.cdp.sendCommand(
         { tabId: tab.id },
         "Page.captureScreenshot",
         {
@@ -10376,13 +10420,13 @@ async function toolHover(params, ctx) {
     return { error: "NO_ENDPOINT: provide selector, ref, or x/y" };
   }
   const forced = params?.trusted === true;
-  if (forced && IS_FIREFOX) return { error: "Trusted hover needs the Chrome DevTools Protocol, which Firefox does not have. Use trusted:false." };
+  if (forced && !AutoDOMBrowser.can.trustedInput) return AutoDOMBrowser.notPossible("hover trusted:true", `${NO_DEVTOOLS}. Use trusted:false.`);
   // A tab Chrome is not showing can hold real input back until it is shown
   // again. Once a hover has stalled there, synthetic events are the default
   // for that tab while it stays hidden (as drag_and_drop does).
   const hiddenTab = tab.active === false;
   if (!hiddenTab) _hiddenInputStall.delete(tab.id);
-  const trusted = params?.trusted ?? (!IS_FIREFOX && _debuggerAttached.has(tab.id) && !_hiddenInputStall.has(tab.id));
+  const trusted = params?.trusted ?? (AutoDOMBrowser.can.trustedInput && _debuggerAttached.has(tab.id) && !_hiddenInputStall.has(tab.id));
   if (!trusted && !hasPoint) return _hoverSynthetic(params, ctx);
   if (!trusted && hasPoint) return { error: "Hovering at x/y needs a real pointer: use trusted:true, or pass a selector or ref." };
 
@@ -10439,7 +10483,7 @@ async function toolHover(params, ctx) {
   const cmd = (method, p) => {
     let timer;
     return Promise.race([
-      chrome.debugger.sendCommand({ tabId: tab.id }, method, p).finally(() => clearTimeout(timer)),
+      AutoDOMBrowser.cdp.sendCommand({ tabId: tab.id }, method, p).finally(() => clearTimeout(timer)),
       new Promise((_, reject) => {
         timer = setTimeout(() => reject(Object.assign(new Error(`${method} did not return within ${HOVER_CMD_TIMEOUT_MS}ms`), { code: "HOVER_STUCK" })), HOVER_CMD_TIMEOUT_MS);
       }),
@@ -10490,7 +10534,7 @@ async function toolHover(params, ctx) {
     }
     return { error: `Trusted hover failed: ${err.message}. Retry with trusted:false for synthetic events.` };
   } finally {
-    if (focusOn) chrome.debugger.sendCommand({ tabId: tab.id }, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => {});
+    if (focusOn) AutoDOMBrowser.cdp.sendCommand({ tabId: tab.id }, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => {});
     detachDebuggerSafe(tab.id).catch(() => {});
   }
   if (injection) await _consumeActionPointer(tab.id, injection);
@@ -10678,12 +10722,12 @@ async function toolExtractText(params, ctx) {
 let _debugCaptureReady = false;
 function _debugCapture() {
   const cap = globalThis.AutoDOMDebugCapture;
-  if (!cap || IS_FIREFOX) return null;
+  if (!cap || !AutoDOMBrowser.cdp) return null;
   if (!_debugCaptureReady) {
     cap.init({
       ensureDebugger,
       sendCommand: (tabId, method, commandParams) =>
-        chrome.debugger.sendCommand({ tabId }, method, commandParams || {}),
+        AutoDOMBrowser.cdp.sendCommand({ tabId }, method, commandParams || {}),
       detach: (tabId) => detachDebuggerSafe(tabId, { force: true }),
     });
     _debugCaptureReady = true;
@@ -10776,7 +10820,7 @@ function _harRecorder() {
   har.init({
     capture: cap,
     sendCommand: (tabId, method, commandParams) =>
-      chrome.debugger.sendCommand({ tabId }, method, commandParams || {}),
+      AutoDOMBrowser.cdp.sendCommand({ tabId }, method, commandParams || {}),
   });
   return har;
 }
@@ -10797,7 +10841,7 @@ const _NO_HAR = "No HAR recording on this tab. Call har_start first (once per te
 
 async function toolHarStart(params, ctx) {
   const har = _harRecorder();
-  if (!har) return { error: "HAR recording needs the Chrome DevTools protocol (Chrome/Edge/Chromium)." };
+  if (!har) return _withoutDevTools("har_start") || { error: "HAR recording is not loaded." };
   const tab = await getActiveTab(ctx);
   if (har.isActive(tab.id)) {
     if (params?.label == null) return { ok: true, alreadyRecording: true, tabId: tab.id, ...har.status(tab.id) };
@@ -11428,17 +11472,19 @@ async function toolWaitForNavigation(params, ctx) {
 }
 
 // 24. Handle browser dialog (alert/confirm/prompt)
-// Note: Dialogs in Chrome extensions are tricky. We use chrome.debugger for this.
+// Note: Dialogs in Chrome extensions are tricky. We use the debugger API for this.
 async function toolHandleDialog(params, ctx) {
+  const refused = _withoutDevTools("handle_dialog");
+  if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const { action, promptText } = params; // action: accept | dismiss
   const dialog = _pendingDialogs.get(tab.id);
   try {
     await ensureDebugger(tab.id);
-    await chrome.debugger.sendCommand({ tabId: tab.id }, "Page.enable");
+    await AutoDOMBrowser.cdp.sendCommand({ tabId: tab.id }, "Page.enable");
     const handleParams = { accept: action !== "dismiss" };
     if (promptText) handleParams.promptText = promptText;
-    await chrome.debugger.sendCommand(
+    await AutoDOMBrowser.cdp.sendCommand(
       { tabId: tab.id },
       "Page.handleJavaScriptDialog",
       handleParams,
@@ -12845,7 +12891,7 @@ async function toolDragAndDrop(params, ctx) {
   const tgt = delta ? null : _dragEndpoint(params, "target", tab.id);
   if (!delta && !tgt) return { error: "NO_ENDPOINT: provide targetSelector, targetRef, targetX/targetY, or deltaX/deltaY" };
   if (tgt?.error) return tgt;
-  if (mode === "mouse" && IS_FIREFOX) return { error: 'Trusted drag needs the Chrome DevTools Protocol, which Firefox does not have. Use mode:"html5".' };
+  if (mode === "mouse" && !AutoDOMBrowser.can.trustedInput) return AutoDOMBrowser.notPossible('drag_and_drop mode:"mouse"', `${NO_DEVTOOLS}. Use mode:"html5".`);
 
   const waitStable = params?.waitStable;
   // mode:"html5" is the old behaviour: dispatch synthetic drag events on the
@@ -12880,7 +12926,7 @@ async function toolDragAndDrop(params, ctx) {
   if (a.ambiguous) warnings.push(`source_matched_${a.ambiguous}_visible_elements`);
   if (delta && (to.x < 0 || to.y < 0 || to.x >= a.viewport.w || to.y >= a.viewport.h)) warnings.push("target_outside_viewport");
 
-  let useCdp = mode !== "html5" && !IS_FIREFOX;
+  let useCdp = mode !== "html5" && AutoDOMBrowser.can.trustedInput;
   // While the page is hidden (its window minimised or covered, or the tab in the
   // background), Chrome holds a real press back until the page is visible again
   // and the gesture stalls. A source the page
@@ -12975,7 +13021,7 @@ async function toolDragAndDrop(params, ctx) {
       try {
         gesture = await AutoDOMPointer.runGesture(
           {
-            send: (method, p) => chrome.debugger.sendCommand({ tabId: tab.id }, method, p),
+            send: (method, p) => AutoDOMBrowser.cdp.sendCommand({ tabId: tab.id }, method, p),
             sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
             getIntercepted: () => _dragIntercepts.get(tab.id) || null,
           },
@@ -13134,9 +13180,11 @@ async function toolSetViewport(params, ctx) {
   if (_isolatedClientId(ctx)) {
     // Resizing the browser window would resize the user's window. Emulate
     // the viewport on the agent's tab instead.
+    const refused = _withoutDevTools("set_viewport");
+    if (refused) return refused;
     try {
       await ensureDebugger(tab.id);
-      await chrome.debugger.sendCommand(
+      await AutoDOMBrowser.cdp.sendCommand(
         { tabId: tab.id },
         "Emulation.setDeviceMetricsOverride",
         { width, height, deviceScaleFactor: 0, mobile: false },
@@ -13824,57 +13872,6 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   }
 });
 
-// ─── Side Panel Liveness Registry ────────────────────────────
-// Chrome exposes `sidePanel.open()` but no `close()`. To make
-// Cmd/Ctrl+Shift+K a true toggle, the side-panel page connects a
-// long-lived port on load. Presence of a port for a windowId means
-// the panel is open; on a second shortcut press we ask the panel to
-// `window.close()` itself over that port.
-const sidePanelPorts = new Map(); // windowId -> Port
-
-function _canUseNativeSidePanel() {
-  try {
-    return !!(chrome.sidePanel && typeof chrome.sidePanel.open === "function");
-  } catch (_) {
-    return false;
-  }
-}
-
-async function _toggleNativeSidePanelForWindow(windowId) {
-  if (!_canUseNativeSidePanel()) return false;
-  const existing = sidePanelPorts.get(windowId);
-  if (existing) {
-    try {
-      existing.postMessage({ type: "AUTODOM_SIDEPANEL_CLOSE" });
-    } catch (_) {
-      // Port already torn down — drop it and fall through to open.
-      sidePanelPorts.delete(windowId);
-    }
-    if (sidePanelPorts.has(windowId)) return true;
-  }
-  await chrome.sidePanel.open({ windowId });
-  return true;
-}
-
-chrome.runtime.onConnect.addListener((port) => {
-  if (port.name !== "autodom-sidepanel") return;
-  // The side panel page has no associated tab in port.sender, so the
-  // page sends its windowId in the first message. Until then, key by
-  // a sentinel and let the message fix the entry.
-  let key = "__pending__";
-  sidePanelPorts.set(key, port);
-  port.onMessage.addListener((msg) => {
-    if (msg && msg.type === "AUTODOM_SIDEPANEL_HELLO" && msg.windowId != null) {
-      sidePanelPorts.delete(key);
-      key = msg.windowId;
-      sidePanelPorts.set(key, port);
-    }
-  });
-  port.onDisconnect.addListener(() => {
-    if (sidePanelPorts.get(key) === port) sidePanelPorts.delete(key);
-  });
-});
-
 // ─── Keyboard Command Handlers ───────────────────────────────
 // Handle manifest-registered keyboard shortcuts (Ctrl+Shift+K, Ctrl+Shift+L)
 // These fire even when no popup/page is focused, unlike content-script listeners.
@@ -13887,11 +13884,10 @@ chrome.commands.onCommand.addListener(async (command) => {
     if (command === "toggle-chat-panel") {
       // Open Chrome's native side panel — this is the primary chat
       // surface (Claude-extension style). Falls back to the in-page
-      // injected panel only when sidePanel API is unavailable (older
-      // Chrome, Firefox via manifest.firefox.json, restricted pages
-      // where the side panel can't be opened).
+      // injected panel only when the panel can't be opened (older
+      // Chrome, restricted pages, a browser that refuses it here).
       try {
-        if (await _toggleNativeSidePanelForWindow(tab.windowId)) return;
+        if (await AutoDOMBrowser.panel.toggle(tab.windowId)) return;
       } catch (e) {
         _debugWarn?.("[AutoDOM] sidePanel.open failed, falling back:", e);
       }
@@ -13925,7 +13921,7 @@ chrome.commands.onCommand.addListener(async (command) => {
 // panel (no popup). This must be configured at top level so it's
 // idempotent across SW restarts; setPanelBehavior is harmless to
 // re-call. Wrapped in try/catch because the API is Chrome-only and
-// the same SW source is shared with the Firefox manifest variant.
+// the same SW source is shared with the Firefox build.
 try {
   if (chrome.sidePanel && typeof chrome.sidePanel.setPanelBehavior === "function") {
     chrome.sidePanel
@@ -16151,8 +16147,8 @@ function _releaseDebugger(tabId, owner) {
   set.delete(owner);
   if (!set.size) _debuggerHolds.delete(tabId);
 }
-if (chrome.debugger?.onDetach) {
-  chrome.debugger.onDetach.addListener((source) => {
+if (AutoDOMBrowser.cdp?.onDetach) {
+  AutoDOMBrowser.cdp.onDetach.addListener((source) => {
     if (source?.tabId != null) _debuggerHolds.delete(source.tabId);
   });
 }
@@ -16163,14 +16159,13 @@ if (chrome.debugger?.onDetach) {
 // "AutoDOM started debugging this browser" banner doesn't linger on
 // top of our session-border MCP overlay.
 async function detachDebuggerSafe(tabId, { force = false } = {}) {
-  if (IS_FIREFOX) return;
   if (!_debuggerAttached.has(tabId)) return;
   // Console/network capture holds the session open between tool calls;
   // one-shot CDP users must not tear it down underneath it.
   if (!force && globalThis.AutoDOMDebugCapture?.isActive(tabId)) return;
   if (!force && _debuggerHolds.get(tabId)?.size) return;
   try {
-    await chrome.debugger.detach({ tabId });
+    await AutoDOMBrowser.cdp.detach({ tabId });
   } catch (_) {
     // Already detached (manually closed, tab gone, etc.) — fine.
   } finally {
@@ -16183,29 +16178,32 @@ function trackDebuggerAttachment(tabId) {
   const onDetach = (source) => {
     if (source.tabId === tabId) {
       _debuggerAttached.delete(tabId);
-      chrome.debugger.onDetach.removeListener(onDetach);
+      AutoDOMBrowser.cdp.onDetach.removeListener(onDetach);
     }
   };
-  chrome.debugger.onDetach.addListener(onDetach);
+  AutoDOMBrowser.cdp.onDetach.addListener(onDetach);
   _debuggerAttached.add(tabId);
 }
 
+const NO_DEVTOOLS = "add-ons have no access to the DevTools protocol";
+
+// For a tool that works only over the DevTools protocol: the error to return in a
+// browser that has none, else null.
+function _withoutDevTools(tool) {
+  return AutoDOMBrowser.cdp ? null : AutoDOMBrowser.notPossible(tool, NO_DEVTOOLS);
+}
+
 async function ensureDebugger(tabId) {
-  if (IS_FIREFOX) {
-    throw new Error(
-      "This tool uses Chrome DevTools Protocol (CDP) which is not supported in Firefox. " +
-        "Please use Chrome or Edge for this feature.",
-    );
-  }
+  if (!AutoDOMBrowser.cdp) throw new Error(AutoDOMBrowser.notPossible("This", NO_DEVTOOLS).error);
   if (_debuggerAttached.has(tabId)) return;
   try {
     const attachStart = _swNow();
-    await chrome.debugger.attach({ tabId }, "1.3");
+    await AutoDOMBrowser.cdp.attach({ tabId }, "1.3");
     _noteSwCost("debuggerAttach", _swNow() - attachStart);
     try {
       trackDebuggerAttachment(tabId);
     } catch (trackErr) {
-      await chrome.debugger.detach({ tabId }).catch(() => {});
+      await AutoDOMBrowser.cdp.detach({ tabId }).catch(() => {});
       throw trackErr;
     }
   } catch (err) {
@@ -16275,7 +16273,7 @@ function _b64(text) {
 }
 
 async function _answerPaused(tabId, p) {
-  const send = (method, params) => chrome.debugger.sendCommand({ tabId }, method, { requestId: p.requestId, ...params });
+  const send = (method, params) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, { requestId: p.requestId, ...params });
   const rule = _ruleFor(tabId, p.request, p.resourceType);
   if (!rule) return send("Fetch.continueRequest");
   rule.hits += 1;
@@ -16309,23 +16307,23 @@ async function _answerPaused(tabId, p) {
 }
 
 function _ensureNetworkRuleListener() {
-  if (_networkRuleListener || !chrome.debugger?.onEvent) return;
+  if (_networkRuleListener || !AutoDOMBrowser.cdp?.onEvent) return;
   _networkRuleListener = (source, method, p) => {
     if (method !== "Fetch.requestPaused" || !_networkRules.has(source?.tabId)) return;
     const tabId = source.tabId;
     let answered = false;
     const watchdog = setTimeout(() => {
-      if (!answered) chrome.debugger.sendCommand({ tabId }, "Fetch.continueRequest", { requestId: p.requestId }).catch(() => {});
+      if (!answered) AutoDOMBrowser.cdp.sendCommand({ tabId }, "Fetch.continueRequest", { requestId: p.requestId }).catch(() => {});
     }, NETWORK_RULE_WATCHDOG_MS);
     _answerPaused(tabId, p)
-      .catch(() => chrome.debugger.sendCommand({ tabId }, "Fetch.continueRequest", { requestId: p.requestId }).catch(() => {}))
+      .catch(() => AutoDOMBrowser.cdp.sendCommand({ tabId }, "Fetch.continueRequest", { requestId: p.requestId }).catch(() => {}))
       .finally(() => {
         answered = true;
         clearTimeout(watchdog);
       });
   };
-  chrome.debugger.onEvent.addListener(_networkRuleListener);
-  chrome.debugger.onDetach.addListener((source) => _networkRules.delete(source?.tabId));
+  AutoDOMBrowser.cdp.onEvent.addListener(_networkRuleListener);
+  AutoDOMBrowser.cdp.onDetach.addListener((source) => _networkRules.delete(source?.tabId));
   chrome.tabs.onRemoved.addListener((tabId) => _networkRules.delete(tabId));
 }
 
@@ -16362,7 +16360,8 @@ function _normalizeRule(raw, seq) {
 const _publicRule = ({ _body, ...r }) => r;
 
 async function toolNetworkRules(params, ctx) {
-  if (IS_FIREFOX) return { error: "network_rules needs the Chrome DevTools protocol (Chrome/Edge/Chromium)." };
+  const refused = _withoutDevTools("network_rules");
+  if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
   const action = params?.action || "list";
@@ -16383,7 +16382,7 @@ async function toolNetworkRules(params, ctx) {
     return { error: `Unknown action "${action}" (add, remove, list, clear)` };
   }
 
-  const send = (method, p) => chrome.debugger.sendCommand({ tabId }, method, p || {});
+  const send = (method, p) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, p || {});
   if (!next.length) {
     _networkRules.delete(tabId);
     await send("Fetch.disable").catch(() => {});
@@ -16403,7 +16402,7 @@ async function toolNetworkRules(params, ctx) {
 async function _clearNetworkRules(tabId) {
   if (!_networkRules.has(tabId)) return;
   _networkRules.delete(tabId);
-  await chrome.debugger.sendCommand({ tabId }, "Fetch.disable").catch(() => {});
+  await AutoDOMBrowser.cdp.sendCommand({ tabId }, "Fetch.disable").catch(() => {});
   _releaseDebugger(tabId, "network_rules");
 }
 
@@ -16433,11 +16432,13 @@ function _networkConditions(network) {
 }
 
 async function toolEmulate(params, ctx) {
+  const refused = _withoutDevTools("emulate");
+  if (refused) return refused;
   const { userAgent, viewport, colorScheme, network, cpuThrottle, locale, timezone, touch, reset } = params || {};
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
   await ensureDebugger(tabId);
-  const send = (method, p) => chrome.debugger.sendCommand({ tabId }, method, p || {});
+  const send = (method, p) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, p || {});
   if (reset) {
     await send("Emulation.setUserAgentOverride", { userAgent: "" }).catch(() => {});
     await send("Emulation.clearDeviceMetricsOverride").catch(() => {});
@@ -16505,6 +16506,8 @@ async function toolEmulate(params, ctx) {
 // Sets the files of an <input type=file> chosen by @eN ref, CSS selector
 // or legacy uid. DOM.setFileInputFiles takes the element's objectId.
 async function toolUploadFile(params, ctx) {
+  const refused = _withoutDevTools("upload_file");
+  if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
   const files = Array.isArray(params?.files) && params.files.length ? params.files.map(String) : params?.filePath ? [String(params.filePath)] : [];
@@ -16517,9 +16520,9 @@ async function toolUploadFile(params, ctx) {
     const find = ref
       ? `document.querySelector('[data-autodom-ref="${ref}"]')`
       : `(() => { try { return document.querySelector(${JSON.stringify(target)}); } catch (_) { return null; } })() || document.querySelector('[__bmcp_uid=' + ${JSON.stringify(JSON.stringify(target))} + ']')`;
-    const res = await chrome.debugger.sendCommand({ tabId }, "Runtime.evaluate", { expression: find });
+    const res = await AutoDOMBrowser.cdp.sendCommand({ tabId }, "Runtime.evaluate", { expression: find });
     if (!res?.result?.objectId) throw new Error(`File input not found: ${target}`);
-    const info = await chrome.debugger.sendCommand({ tabId }, "Runtime.callFunctionOn", {
+    const info = await AutoDOMBrowser.cdp.sendCommand({ tabId }, "Runtime.callFunctionOn", {
       objectId: res.result.objectId,
       functionDeclaration: "function () { return this.tagName === 'INPUT' && this.type === 'file' ? (this.multiple ? 'multiple' : 'single') : 'no'; }",
       returnByValue: true,
@@ -16527,7 +16530,7 @@ async function toolUploadFile(params, ctx) {
     const kind = info?.result?.value;
     if (kind === "no") throw new Error(`${target} is not an <input type="file">`);
     if (kind === "single" && files.length > 1) throw new Error("This input takes one file; it has no multiple attribute");
-    await chrome.debugger.sendCommand({ tabId }, "DOM.setFileInputFiles", { files, objectId: res.result.objectId });
+    await AutoDOMBrowser.cdp.sendCommand({ tabId }, "DOM.setFileInputFiles", { files, objectId: res.result.objectId });
     return { success: true, files: files.length, target };
   } catch (err) {
     return { error: `Upload failed: ${err.message}` };
@@ -16542,10 +16545,12 @@ async function toolUploadFile(params, ctx) {
 const TRACE_MAX_BYTES = 28 * 1024 * 1024;
 
 async function toolPerformanceStartTrace({ reload }, ctx) {
+  const refused = _withoutDevTools("performance_start_trace");
+  if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
   await ensureDebugger(tabId);
-  await chrome.debugger.sendCommand({ tabId }, "Tracing.start", {
+  await AutoDOMBrowser.cdp.sendCommand({ tabId }, "Tracing.start", {
     categories:
       "-*,devtools.timeline,v8.execute,disabled-by-default-devtools.timeline,loading,blink.user_timing",
     transferMode: "ReturnAsStream",
@@ -16597,26 +16602,28 @@ function _pagePerfSummary() {
 }
 
 async function toolPerformanceStopTrace(params, ctx) {
+  const refused = _withoutDevTools("performance_stop_trace");
+  if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
   await ensureDebugger(tabId);
-  const send = (method, p) => chrome.debugger.sendCommand({ tabId }, method, p || {});
+  const send = (method, p) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, p || {});
   try {
     const stream = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        chrome.debugger.onEvent.removeListener(onEvent);
+        AutoDOMBrowser.cdp.onEvent.removeListener(onEvent);
         reject(new Error("the browser did not finish the trace in 20 s"));
       }, 20000);
       const onEvent = (source, method, p) => {
         if (source.tabId !== tabId || method !== "Tracing.tracingComplete") return;
         clearTimeout(timer);
-        chrome.debugger.onEvent.removeListener(onEvent);
+        AutoDOMBrowser.cdp.onEvent.removeListener(onEvent);
         resolve(p?.stream || null);
       };
-      chrome.debugger.onEvent.addListener(onEvent);
+      AutoDOMBrowser.cdp.onEvent.addListener(onEvent);
       send("Tracing.end").catch((err) => {
         clearTimeout(timer);
-        chrome.debugger.onEvent.removeListener(onEvent);
+        AutoDOMBrowser.cdp.onEvent.removeListener(onEvent);
         reject(err);
       });
     });
@@ -16672,7 +16679,7 @@ async function toolExecuteCode(params, ctx) {
   const timeoutMs = timeout || 15000;
   const origin = _originOf(tab.url);
 
-  if (!IS_FIREFOX && origin && _evalBlockedOrigins.has(origin)) {
+  if (AutoDOMBrowser.can.cspEval && origin && _evalBlockedOrigins.has(origin)) {
     try {
       return await executeCodeViaCdp(tab.id, code, timeoutMs);
     } catch (_) {
@@ -16744,11 +16751,11 @@ async function toolExecuteCode(params, ctx) {
 
   // If the page's CSP blocked eval (no 'unsafe-eval' in script-src), fall
   // back to executing via the Chrome DevTools Protocol, which runs outside
-  // the page's CSP. Requires the chrome.debugger API (not in Firefox).
+  // the page's CSP. Not every browser can (can.cspEval).
   if (
     result &&
     result.error &&
-    !IS_FIREFOX &&
+    AutoDOMBrowser.can.cspEval &&
     isCspEvalError(result.error, result.errorName)
   ) {
     if (origin) _evalBlockedOrigins.add(origin);
@@ -16800,7 +16807,7 @@ async function executeCodeViaCdp(tabId, code, timeoutMs) {
   const expression = `(async () => { ${code} })()`;
   let detachAfter = false;
   try {
-    const res = await chrome.debugger.sendCommand({ tabId }, "Runtime.evaluate", {
+    const res = await AutoDOMBrowser.cdp.sendCommand({ tabId }, "Runtime.evaluate", {
       expression,
       awaitPromise: true,
       returnByValue: true,
@@ -18851,13 +18858,16 @@ async function toolForceClick(params, ctx) {
 async function toolClickAtCoordinates(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { button = "left", double = false } = params;
+  if (params?.trusted === true && !AutoDOMBrowser.can.trustedInput) {
+    return AutoDOMBrowser.notPossible("click_at_coordinates trusted:true", `${NO_DEVTOOLS}. Use trusted:false.`);
+  }
   let docPoint = null;
   if (params?.from === "screenshot") {
     const geo = _lastShotGeometry.get(tab.id);
     if (!geo) return { error: 'No screenshot of this tab to map from. Call take_screenshot first, or pass viewport x/y without from:"screenshot".' };
     docPoint = { x: geo.originX + Number(params.x) / geo.scale, y: geo.originY + Number(params.y) / geo.scale };
   }
-  const trusted = params?.trusted ?? (!IS_FIREFOX && _debuggerAttached.has(tab.id));
+  const trusted = params?.trusted ?? (AutoDOMBrowser.can.trustedInput && _debuggerAttached.has(tab.id));
   // One injection: map the point into the viewport (scrolling to it when
   // needed), and dispatch synthetic events unless CDP will.
   const injection = await executeInTab(
@@ -18897,7 +18907,7 @@ async function toolClickAtCoordinates(params, ctx) {
     try {
       await ensureDebugger(tab.id);
       const send = (type, extra) =>
-        chrome.debugger.sendCommand({ tabId: tab.id }, "Input.dispatchMouseEvent", { type, x: hit.x, y: hit.y, ...extra });
+        AutoDOMBrowser.cdp.sendCommand({ tabId: tab.id }, "Input.dispatchMouseEvent", { type, x: hit.x, y: hit.y, ...extra });
       await send("mouseMoved", { button: "none" });
       for (let n = 1; n <= (double ? 2 : 1); n++) {
         await send("mousePressed", { button, clickCount: n });
@@ -19457,12 +19467,14 @@ async function toolGetComputedStyle(params, ctx) {
 
 // 57. Set geolocation override (CDP)
 async function toolSetGeolocation(params, ctx) {
+  const refused = _withoutDevTools("set_geolocation");
+  if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
   await ensureDebugger(tabId);
   const { latitude, longitude, accuracy = 1, clear = false } = params;
   if (clear) {
-    await chrome.debugger.sendCommand(
+    await AutoDOMBrowser.cdp.sendCommand(
       { tabId },
       "Emulation.clearGeolocationOverride",
     );
@@ -19471,7 +19483,7 @@ async function toolSetGeolocation(params, ctx) {
   if (latitude === undefined || longitude === undefined) {
     return { error: "latitude and longitude required (or set clear:true)" };
   }
-  await chrome.debugger.sendCommand(
+  await AutoDOMBrowser.cdp.sendCommand(
     { tabId },
     "Emulation.setGeolocationOverride",
     { latitude, longitude, accuracy },
@@ -19506,11 +19518,13 @@ async function toolClearCookies(params, ctx) {
 
 // 60. Print page to PDF (CDP)
 async function toolPrintToPdf(params, ctx) {
+  const refused = _withoutDevTools("print_to_pdf");
+  if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
   await ensureDebugger(tabId);
   try {
-    const result = await chrome.debugger.sendCommand(
+    const result = await AutoDOMBrowser.cdp.sendCommand(
       { tabId },
       "Page.printToPDF",
       {
@@ -19537,6 +19551,8 @@ async function toolPrintToPdf(params, ctx) {
 
 // 61. Emulate media type and/or CSS media features (CDP)
 async function toolEmulateMedia(params, ctx) {
+  const refused = _withoutDevTools("emulate_media");
+  if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
   await ensureDebugger(tabId);
@@ -19550,7 +19566,7 @@ async function toolEmulateMedia(params, ctx) {
     features.push({ name: "prefers-contrast", value: contrast });
   if (forcedColors)
     features.push({ name: "forced-colors", value: forcedColors });
-  await chrome.debugger.sendCommand({ tabId }, "Emulation.setEmulatedMedia", {
+  await AutoDOMBrowser.cdp.sendCommand({ tabId }, "Emulation.setEmulatedMedia", {
     ...(media !== undefined ? { media } : {}),
     features,
   });
@@ -19558,7 +19574,7 @@ async function toolEmulateMedia(params, ctx) {
 }
 
 // ─── The browser's name from the native helper ───────────────────────────────
-// _browserName() reads navigator.userAgentData.brands. Some Chromium browsers (Ulaa) list only
+// AutoDOMBrowser.name() reads navigator.userAgentData.brands. Some Chromium browsers (Ulaa) list only
 // "Chromium" there and carry no brand in the user-agent either. The browser itself launches the
 // native helper, so the helper can name the app (server/browser-name.js). Asked at most once per
 // worker start, and only when the brands said nothing; a real answer is kept in storage.local.

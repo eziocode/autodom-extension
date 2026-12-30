@@ -23,17 +23,17 @@ included) with exactly the params the user saw, never the retried request's.
 
 ## Shape
 
-- `pendingConfirmations` Map, ids from a counter: `server/index.js:767-768`.
+- `pendingConfirmations` Map, ids from a counter: `server/index.js:778-779`.
 - `_holdForConfirmation(...)`: stores tool, params, domain, tier, rule, MCP `execute`; deletes
   itself after 300 000 ms; returns `{confirmRequired, confirmId, message}`:
-  `server/index.js:813-846`.
+  `server/index.js:824-857`.
 - Made by: confirm mode (`AUTODOM_CONFIRM_MODE=true` / `--confirm-mode`, destructive only,
-  `server/index.js:715`, `:5846`, proxied `:5626`) and by an extension `approvalRequired`
-  result (`server/index.js:5533-5543`); also Code Mode page-eval and saved-script paths
-  (`:10175`, `:10529`).
-- Released by `confirm_action` (`server/index.js:10709`), `cancel_action` (`:10759`), or
-  inline elicitation: `_askForApproval` (`:9284`) → `_resumeApprovedTool` (`:9307`) →
-  `_runApprovedCall` under `confirmedToolContext` (`:9340-9346`).
+  `server/index.js:726`, `:5861`, proxied `:5641`) and by an extension `approvalRequired`
+  result (`server/index.js:5548-5558`); also Code Mode page-eval and saved-script paths
+  (`:10190`, `:10544`).
+- Released by `confirm_action` (`server/index.js:10724`), `cancel_action` (`:10774`), or
+  inline elicitation: `_askForApproval` (`:9299`) → `_resumeApprovedTool` (`:9322`) →
+  `_runApprovedCall` under `confirmedToolContext` (`:9355-9361`).
 - A paused `run_code` script resumes or gets `ApprovalDenied` instead (`codeMode.isSuspended`).
 
 ## Connected to
@@ -64,4 +64,4 @@ included) with exactly the params the user saw, never the retried request's.
 
 ## See
 
-- Source: `server/index.js:813`
+- Source: `server/index.js:824`

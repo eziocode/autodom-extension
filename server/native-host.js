@@ -10,11 +10,13 @@
  *
  * Chrome launches this through the wrapper that setup.sh / setup.ps1
  * generate (native-host.sh / native-host.bat, absolute node path baked in)
- * and talks to it with the native-messaging framing: 4-byte little-endian
+ * (Firefox too) and talks to it with the native-messaging framing: 4-byte little-endian
  * length + UTF-8 JSON, both directions.
  *
- * Requests:  { cmd: "version" | "browser" | "status" | "flush" | "restart", port?, upgrade? }
+ * Requests:  { cmd: "version" | "browser" | "status" | "flush" | "restart" | "link-token", port?, upgrade? }
  *            browser: the name of the browser that launched the helper, or null.
+ *            link-token: what the AutoDOM add-on in Firefox signs in to the bridge
+ *            with; refused for every other caller.
  *            upgrade:true also restarts bridges that run older code than the
  *            installed server and cannot restart themselves (pre-5.4.0).
  *
@@ -41,9 +43,11 @@ import { appDir, ownedInstall, readInstallRecord } from "./app-home.js";
 import { detectBrowserName } from "./browser-name.js";
 import {
   bridgeLockPath as lockPath,
+  firefoxToken,
   readBridgeLock as readLock,
   queryBridgeStatus,
 } from "./bridge-client.js";
+import { FIREFOX_EXTENSION_ID } from "./native-host-install.js";
 
 const execFileAsync = promisify(execFile);
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -483,7 +487,19 @@ function installInfo() {
   return { install: { kind, root }, launcherVersion };
 }
 
-async function handle(req) {
+// The token itself is a secret: it goes into the reply and nowhere else.
+async function linkToken(port, caller) {
+  if (caller !== FIREFOX_EXTENSION_ID) {
+    return { ok: false, error: "link-token is only for the AutoDOM add-on in Firefox" };
+  }
+  const lock = await readLock(port);
+  // A lock whose bridge has died may leave the port to somebody else's program.
+  if (!lock?.token || !isAlive(lock.pid)) return { ok: false, error: `No AutoDOM bridge on port ${port}` };
+  return { ok: true, token: firefoxToken(lock.token) };
+}
+
+// caller: who started the helper, as the browser names it (null on the command line).
+async function handle(req, caller = null) {
   const cmd = req?.cmd;
   const port = Number.parseInt(req?.port, 10) || undefined;
   try {
@@ -498,6 +514,8 @@ async function handle(req) {
           version: VERSION,
           browser: await detectBrowserName({ listProcesses: listProcessesPosix }),
         };
+      case "link-token":
+        return { version: VERSION, ...(await linkToken(port || DEFAULT_PORT, caller)) };
       case "status":
         return { ok: true, version: VERSION, ...(await status()) };
       case "flush":
@@ -533,7 +551,7 @@ function writeMessage(obj) {
   });
 }
 
-function serveNativeMessaging() {
+function serveNativeMessaging(caller) {
   let buf = Buffer.alloc(0);
   let pending = 0;
   let ended = false;
@@ -553,7 +571,7 @@ function serveNativeMessaging() {
       } catch {}
       pending++;
       log(`request ${body.slice(0, 200)}`);
-      handle(req)
+      handle(req, caller)
         .then((res) => writeMessage({ ...res, requestId: req?.requestId }))
         .finally(() => {
           pending--;
@@ -576,5 +594,6 @@ if (argv[0] === "--cli") {
     process.exit(res.ok ? 0 : 1);
   });
 } else {
-  serveNativeMessaging();
+  // Firefox passes [host manifest path, add-on ID]; Chrome its extension's origin.
+  serveNativeMessaging(argv[1]);
 }

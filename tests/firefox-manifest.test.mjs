@@ -6,7 +6,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { toFirefoxManifest, FIREFOX_ID, FIREFOX_MIN_VERSION } from "../scripts/firefox-manifest.mjs";
+import { toFirefoxManifest, FIREFOX_ID, FIREFOX_MIN_VERSION, FIREFOX_SCRIPTS } from "../scripts/firefox-manifest.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const chromeText = readFileSync(join(REPO, "extension", "manifest.json"), "utf8");
@@ -18,7 +18,7 @@ test("the Firefox manifest drops Chromium-only parts and adds Firefox ones", () 
   assert.deepEqual(chrome, before, "the input is not changed");
   assert.equal(m.version, chrome.version);
   for (const k of ["key", "update_url", "side_panel", "storage"]) assert.equal(k in m, false, k);
-  for (const p of ["debugger", "sidePanel", "offscreen"]) assert.equal(m.permissions.includes(p), false, p);
+  for (const p of ["debugger", "sidePanel", "offscreen", "tabCapture"]) assert.equal(m.permissions.includes(p), false, p);
   for (const p of ["webRequestBlocking", "webRequestFilterResponse"]) assert.ok(m.permissions.includes(p), p);
   assert.deepEqual(m.optional_permissions ?? [], []);
   assert.equal(m.background.service_worker, undefined);
@@ -54,6 +54,9 @@ test("background scripts match importScripts order", () => {
     scripts.filter((s) => !s.startsWith("firefox/") && s !== "background/service-worker.js"),
     imported,
   );
+  const at = scripts.indexOf("background/browser-adapter.js");
+  assert.deepEqual(scripts.slice(at + 1, at + 1 + FIREFOX_SCRIPTS.length), FIREFOX_SCRIPTS);
+  assert.equal(FIREFOX_SCRIPTS[0], "firefox/adapter.js");
   for (const s of scripts) assert.ok(existsSync(join(REPO, "extension", s)), s);
 });
 
@@ -94,7 +97,9 @@ test("one command builds both packages, and Chromium gets no Firefox files", { s
     assert.deepEqual(entries.filter((e) => e.startsWith("firefox/") || e === "gone.js"), [], name);
   }
 
-  assert.deepEqual(readdirSync(join(dist, "firefox", "firefox")), ["stand-in.js"]);
+  const firefoxFiles = readdirSync(join(dist, "firefox", "firefox"));
+  for (const f of ["stand-in.js", "adapter.js"]) assert.ok(firefoxFiles.includes(f), f);
+  assert.equal(firefoxFiles.includes(".DS_Store"), false);
   assert.deepEqual(
     JSON.parse(readFileSync(join(dist, "firefox", "manifest.json"), "utf8")),
     toFirefoxManifest(chrome),

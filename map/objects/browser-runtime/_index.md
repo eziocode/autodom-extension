@@ -2,6 +2,7 @@
 # Browser-runtime
 
 - [Agent tool catalog](agent-tools.md) - Curated subset of TOOL_HANDLERS offered to the in-extension chat AI, formatted per provider (verified)
+- [Browser adapter](browser-adapter.md) - AutoDOMBrowser: the one place for what differs between Chromium and Firefox (verified)
 - [Chat panel](chat-panel.md) - One chat-panel.js in two hosts: Chrome side panel and in-page overlay (Ctrl/Cmd+Shift+K) (verified)
 - [Content scripts](content-scripts.md) - Only session-border.js is declared (all URLs); chat-panel.js is injected on demand (verified)
 - [Offscreen document](offscreen.md) - Keepalive heartbeat for the SW and host for the tab video recorder (MediaRecorder) (verified)

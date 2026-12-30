@@ -89,6 +89,7 @@ import {
 import { decideReap } from "./bridge-reaper.js";
 import { createBrowserRegistry, loadState, saveStateTo, TAKEOVER_GRACE_MS, BINDING_IDLE_MS } from "./browser-registry.js";
 import { ensureBroker, isPortListening } from "./broker-spawn.js";
+import { firefoxToken } from "./bridge-client.js";
 import {
   AtkOutput,
   atkStats,
@@ -607,12 +608,15 @@ const BLOCKED_DOMAINS = (
   .filter(Boolean);
 
 // ─── WebSocket Auth ──────────────────────────────────────────
-// Two layers of defence:
+// Three ways in:
 //   1. Origin allowlist — the packaged Chrome extension has a stable ID from
-//      manifest.json "key"; dev/Firefox IDs must be explicitly configured.
+//      manifest.json "key"; dev IDs must be explicitly configured.
 //   2. Bearer token — for non-browser local clients (proxy mode, CLI, tests).
 //      The token is written to the mode-0600 lockfile so only the current
 //      user can read it. Clients send it via `?token=` query string.
+//   3. Firefox token — Firefox gives every install a random origin, so an
+//      origin alone proves nothing there. The add-on sends a token derived
+//      from the bearer token, which only it can get from the native helper.
 const AUTH_TOKEN =
   process.env.AUTODOM_TOKEN || randomBytes(32).toString("hex");
 // An in-place restart (see restartInPlace) hands this id to its successor so
@@ -665,6 +669,13 @@ const ALLOWED_EXTENSION_ORIGINS = new Set(
 function isAllowedOrigin(origin) {
   const normalized = normalizeExtensionOrigin(origin);
   return !!normalized && ALLOWED_EXTENSION_ORIGINS.has(normalized);
+}
+
+const FIREFOX_ORIGIN = /^moz-extension:\/\/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const FIREFOX_TOKEN = firefoxToken(AUTH_TOKEN);
+
+function isFirefoxAddon(origin, token) {
+  return FIREFOX_ORIGIN.test(origin) && safeTokenEqual(token, FIREFOX_TOKEN);
 }
 
 function getWsDataSize(data) {
@@ -2688,6 +2699,10 @@ function bindWebSocketServer() {
         const token = tokenFromRequest(info.req);
         if (token && safeTokenEqual(token, AUTH_TOKEN)) {
           info.req._autodomAuthBy = "token";
+          return cb(true);
+        }
+        if (token && isFirefoxAddon(origin, token)) {
+          info.req._autodomAuthBy = "origin";
           return cb(true);
         }
         process.stderr.write(

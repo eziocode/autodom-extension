@@ -2,7 +2,7 @@
  * AutoDOM — Debug capture (console + network over CDP)
  *
  * Keeps a per-tab ring buffer of console messages, uncaught exceptions and
- * network requests from chrome.debugger events, for get_console_logs and
+ * network requests from debugger (CDP) events, for get_console_logs and
  * get_network_requests. Capture starts the first time either tool runs on
  * a tab and keeps the debugger attached until the tab closes, the user
  * detaches it, or stop() is called — so output that arrives between calls
@@ -38,10 +38,10 @@
 
   function init(deps) {
     _deps = deps;
-    if (_listening || !chrome?.debugger?.onEvent) return;
+    if (_listening || !globalThis.AutoDOMBrowser?.cdp?.onEvent) return;
     _listening = true;
-    chrome.debugger.onEvent.addListener(_onEvent);
-    chrome.debugger.onDetach.addListener((source) => {
+    AutoDOMBrowser.cdp.onEvent.addListener(_onEvent);
+    AutoDOMBrowser.cdp.onDetach.addListener((source) => {
       const s = source?.tabId != null ? _tabs.get(source.tabId) : null;
       if (s) s.active = false;
     });

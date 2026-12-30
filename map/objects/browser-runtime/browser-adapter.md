@@ -1,0 +1,68 @@
+---
+type: object
+cluster: browser-runtime
+universe: live
+status: verified
+verified: 2026-12-30 @ 5f13b3b
+title: "Browser adapter"
+description: "AutoDOMBrowser: the one place for what differs between Chromium and Firefox"
+entity: ../../../extension/background/browser-adapter.js
+---
+
+# Browser adapter
+
+`globalThis.AutoDOMBrowser`, made by `extension/background/browser-adapter.js` and, in the Firefox
+build only, replaced by `extension/firefox/adapter.js`.
+
+## Why this shape
+
+One codebase serves both browsers, so a tool asks what the browser can do and never which browser
+it is. The engine is decided by which files load, not by the user agent:
+`scripts/firefox-manifest.mjs` (`FIREFOX_SCRIPTS`) puts the Firefox files right after the adapter.
+Chromium's `importScripts` list has only the adapter.
+
+## Shape
+
+- `engine` (`"chromium"` / `"gecko"`), `name()` (the brand, "Chromium" when the brands say no more;
+  "Firefox").
+- `cdp`: `chrome.debugger`, or `AutoDOMFirefoxCdp` in Firefox, read on every use because its file
+  loads later. `undefined` until that file exists: `_withoutDevTools(tool)` and `ensureDebugger` in
+  the service worker then give the "not possible" error.
+- `can.trustedInput`, `can.axTree`, `can.cspEval`, `can.tabSound`: all true on Chromium, false in
+  Firefox.
+- `keepAwake(on)`: nothing on Chromium. In Firefox `runtime.getPlatformInfo()` every 20 s, because
+  the event page is suspended after 30 s even while socket messages flow. Driven by
+  `_syncOffscreenKeepalive`, so it follows `_bridgeLongIdle()`: after 10 minutes without a link or
+  a call Firefox may sleep.
+- `panel.toggle(windowId)`: `sidePanel.open`, or a close message over the panel page's
+  `autodom-sidepanel` port; `sidebarAction.toggle()` in Firefox, which refuses it outside the
+  user's own click.
+- `needsLinkToken`, `setupHint`: Firefox links with a token from the helper
+  ([ws-auth](../permissions/ws-auth.md)); without the helper the status is exactly
+  ``Run `autodom setup`, then restart Firefox.``
+- `notPossible(what, reason)`: `{ error: "<what> is not possible in Firefox: <reason>" }`.
+
+## Connected to
+
+- **owns:** the side panel port registry (Chromium), the keep-awake timer (Firefox).
+- **owned-by:** the background page.
+- **joins:** [sw-tool-handlers](sw-tool-handlers.md), [chat-panel](chat-panel.md),
+  [native-host](../bridge/native-host.md).
+- **looks-like-but-is-not:** `extension/common/webext-api.js`, whose `isFirefox` serves pages
+  outside the background.
+
+## If you change this
+
+- **Hits:** both files together (same members); `tests/browser-adapter.test.mjs`, which also fails
+  on a browser check anywhere else in `extension/background/`; `tests/firefox-manifest.test.mjs`.
+- **Does not hit:** the server, tool schemas.
+
+## Surfaces
+
+| Surface | Role |
+|---|---|
+| service worker, `debug-capture.js` | read |
+
+## See
+
+- Source: `extension/background/browser-adapter.js`, `extension/firefox/adapter.js`

@@ -1,21 +1,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { createHmac } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { installNativeHost } from "../server/native-host-install.js";
 
 const execFileAsync = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const HOST = join(root, "server", "native-host.js");
 
 // Speak Chrome's native-messaging framing: 4-byte LE length + JSON.
-function exchange(request) {
+function exchange(request, { args = ["chrome-extension://test/"], command = [process.execPath, HOST], env = process.env } = {}) {
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(process.execPath, [HOST, "chrome-extension://test/"], {
+    const child = spawn(command[0], [...command.slice(1), ...args], {
       stdio: ["pipe", "pipe", "inherit"],
+      env,
     });
     const chunks = [];
     child.stdout.on("data", (c) => chunks.push(c));
@@ -65,7 +68,7 @@ test("a helper inside the AutoDOM folder reports an owned install", async () => 
   const app = join(mkdtempSync(join(tmpdir(), "autodom-app-")), "AutoDOM");
   try {
     mkdirSync(join(app, "server"), { recursive: true });
-    for (const f of ["native-host.js", "bridge-reaper.js", "bridge-client.js", "app-home.js", "browser-name.js", "package.json"]) {
+    for (const f of ["native-host.js", "bridge-reaper.js", "bridge-client.js", "app-home.js", "browser-name.js", "native-host-install.js", "package.json"]) {
       copyFileSync(join(root, "server", f), join(app, "server", f));
     }
     symlinkSync(join(root, "server", "node_modules"), join(app, "server", "node_modules"), "junction");
@@ -84,4 +87,68 @@ test("native host rejects unknown commands without crashing", async () => {
   const res = await exchange({ cmd: "rm -rf" });
   assert.equal(res.ok, false);
   assert.match(res.error, /unknown cmd/);
+});
+
+// ─── link-token ──────────────────────────────────────────────
+// Firefox starts the helper with [manifest path, add-on ID]; Chrome with its origin.
+
+const ADDON = "autodom@eziocode.github.io";
+const MANIFEST = "/x/com.autodom.bridge.json";
+const PORT = 19955;
+
+function bridgeLock(t, { pid = process.pid, token = "a".repeat(64) } = {}) {
+  const tmp = mkdtempSync(join(tmpdir(), "autodom-link-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  writeFileSync(join(tmp, `autodom-bridge-${PORT}.json`), JSON.stringify({ pid, port: PORT, token }));
+  const env = { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp };
+  const ask = (args, more) => exchange({ cmd: "link-token", port: PORT }, { args, env, ...more });
+  return { tmp, token, env, ask };
+}
+
+test("link-token gives the Firefox add-on a token made from the bridge's own", async (t) => {
+  const { tmp, token, ask } = bridgeLock(t);
+  const res = await ask([MANIFEST, ADDON]);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.token, createHmac("sha256", token).update("autodom-firefox-extension").digest("hex"));
+  const log = readFileSync(join(tmp, "autodom-native-host.log"), "utf8");
+  for (const secret of [token, res.token]) assert.equal(log.includes(secret), false, "no token in the log");
+});
+
+test("link-token answers no other caller", async (t) => {
+  const { token, env, ask } = bridgeLock(t);
+  const callers = [
+    [MANIFEST, "other@example.org"],
+    [MANIFEST, `${ADDON}.evil`],
+    [ADDON],
+    ["chrome-extension://kpjdffgogiajnkajnjneiboaincnaokf/"],
+    ["chrome-extension://kpjdffgogiajnkajnjneiboaincnaokf/", "--parent-window=0"],
+    [],
+  ];
+  for (const args of callers) {
+    const res = await ask(args);
+    assert.equal(res.ok, false, args.join(" "));
+    assert.equal("token" in res, false);
+    assert.equal(JSON.stringify(res).includes(token), false);
+  }
+  const cli = await execFileAsync(process.execPath, [HOST, "--cli", "link-token", "--port", String(PORT)], { env }).catch((e) => e);
+  assert.equal(JSON.parse(cli.stdout).ok, false);
+});
+
+test("link-token gives nothing when no live bridge holds the port", async (t) => {
+  const dead = execFileSync(process.execPath, ["-p", "process.pid"], { encoding: "utf8" });
+  for (const lock of [{ pid: Number(dead) }, { token: "" }]) {
+    const res = await bridgeLock(t, lock).ask([MANIFEST, ADDON]);
+    assert.equal(res.ok, false);
+    assert.match(res.error, /no AutoDOM bridge/i);
+  }
+});
+
+test("the caller argument reaches the helper through the installed wrapper", { skip: process.platform === "win32" }, async (t) => {
+  const { tmp, env, ask } = bridgeLock(t);
+  const { wrapper } = installNativeHost({
+    serverDir: join(root, "server"),
+    env: { ...env, AUTODOM_NATIVE_HOST_HOME: join(tmp, "host"), AUTODOM_BROWSER_DIRS: "" },
+  });
+  assert.equal((await ask([MANIFEST, ADDON], { command: [wrapper] })).ok, true);
+  assert.equal((await ask([MANIFEST, "other@example.org"], { command: [wrapper] })).ok, false);
 });

@@ -6,6 +6,7 @@
 //   expectsError  the reply is meant to be an error, and `check` reads it
 //   alone         the case gets a browser of its own
 //   browsers      only these browsers
+//   unlinked      Firefox only: the native helper is not registered, so nothing links
 //   timeout       ms for the call (default 20000)
 //   cleanup(t)    runs whatever happened
 // `firefox.error` marks an approved limitation: on Firefox the case passes only
@@ -61,17 +62,23 @@ const valueOf = (page, id) => page.eval(`document.getElementById("${id}").value`
 // navigation in progress, so compare its load time with when the tool returned.
 const timed = (tool, args) => async (t) => ({ ...(await t.call(tool, args(t))), returnedAt: Date.now() });
 async function loadedFirst(r, page) {
-  const loadedAt = await page.eval("performance.timeOrigin + performance.getEntriesByType('navigation')[0].loadEventStart");
+  const [origin, loadStart] = await page.eval("[performance.timeOrigin, performance.getEntriesByType('navigation')[0].loadEventStart]");
+  ok(loadStart > 0, "the page has still not loaded");
+  const loadedAt = origin + loadStart;
   ok(r.returnedAt >= loadedAt - 100, `it returned ${Math.round(loadedAt - r.returnedAt)} ms before the page had loaded`);
 }
 
-// A text that shows 1.5 s after the click: still hidden when the tool is called,
-// and read once after it, so a tool that does not wait fails.
-async function showLater(t, page) {
-  await t.must("click", { selector: "#later", observe: false });
-  equal(await page.eval(`document.getElementById("late").hidden`), true);
-}
-const isShown = async (_, page) => equal(await page.eval(`document.getElementById("late").hidden`), false);
+// A text that shows only while the tool is already waiting. A tool that does not
+// wait returns before that, however slow the machine is.
+const untilShown = (tool, args) => ({
+  run: async (t, page) => {
+    equal(await page.eval(`document.getElementById("late").hidden`), true);
+    const show = sleep(1000).then(() => page.eval(`((document.getElementById("late").hidden = false), Date.now())`));
+    const [r, shownAt] = await Promise.all([timed(tool, () => args)(t), show]);
+    return { ...r, shownAt };
+  },
+  check: (r) => ok(r.returnedAt >= r.shownAt, `it returned ${r.shownAt - r.returnedAt} ms before the text was shown`),
+});
 
 async function eventually(read, accept, what, timeout = 4000) {
   const deadline = Date.now() + timeout;
@@ -258,15 +265,23 @@ function imageSize({ data }) {
     firefox: notInFirefox("drag_and_drop"),
   });
 
-  core("wait_for_element", "waits until it is visible", { setup: showLater, args: { selector: "#late", state: "visible", timeout: 6000 }, check: isShown });
-  core("wait_for_text", "waits until it appears", { setup: showLater, args: { text: "Late text", timeout: 6000 }, check: isShown });
+  core("wait_for_element", "waits until it is visible", untilShown("wait_for_element", { selector: "#late", state: "visible", timeout: 6000 }));
+  core("wait_for_text", "waits until it appears", untilShown("wait_for_text", { text: "Late text", timeout: 6000 }));
   core("wait_for_navigation", "returns when the page has loaded", {
     setup: async (t, page) => {
-      await page.eval(`void (location.href = "/second?wait=1500&" + location.search.slice(1))`);
+      await page.eval(`void (location.href = "/second?hold&" + location.search.slice(1))`);
       const status = async () => (await t.must("list_tabs", {})).json.tabs.find((x) => x.url.includes(t.key))?.status;
-      await eventually(status, (now) => now === "loading", "the navigation did not start", 1200);
+      await eventually(status, (now) => now === "loading", "the navigation did not start", 10000);
     },
-    run: timed("wait_for_navigation", () => ({ timeout: 6000 })),
+    // The page is held back until the tool is already waiting for it.
+    run: async (t) => {
+      const [r] = await Promise.all([
+        timed("wait_for_navigation", () => ({ timeout: 6000 }))(t),
+        sleep(1000).then(() => t.session.site.release()),
+      ]);
+      return r;
+    },
+    cleanup: (t) => t.session.site.release(),
     check: async (r, page) => {
       equal(await page.eval("document.title"), "Second");
       await loadedFirst(r, page);
@@ -1716,7 +1731,7 @@ function imageSize({ data }) {
     }],
     ["browser_resize", { width: 500, height: 600 }, async (_, page) => deepEqual(await page.eval("[innerWidth, innerHeight]"), [500, 600]), { cleanup: (t) => t.call("emulate", { reset: true }) }],
     ["browser_tabs", { action: "list" }, (r, _, t) => match(r.text, new RegExp(t.key))],
-    ["browser_wait_for", { text: "Late text", timeout: 6000 }, isShown, { setup: showLater }],
+    ["browser_wait_for", {}, undefined, untilShown("browser_wait_for", { text: "Late text", timeout: 6000 })],
     ["browser_evaluate", { function: "() => document.title" }, text(/Basic/)],
     ["browser_close", {}, async (_, page) => equal(await page.exists(), false)],
   ]) {
@@ -1755,6 +1770,40 @@ function imageSize({ data }) {
       return worksAgain(t);
     },
     check: clicked,
+  });
+  // The helper is started by Firefox, finds no bridge and starts one, and the next
+  // server joins it. Killing the server leaves the lock file of a dead bridge behind.
+  lifecycle("click", "after the helper started a bridge by itself", {
+    browsers: ["firefox"],
+    run: async (t) => {
+      const before = t.session.bridgeLock()?.pid;
+      await t.session.mcp.close();
+      await eventually(() => t.session.bridgeLock()?.pid, (pid) => pid && pid !== before, "the helper started no bridge", 60000);
+      await t.session.startServer();
+      return worksAgain(t);
+    },
+    check: clicked,
+  });
+  lifecycle("autodom_diagnostics", "without the native helper the panel names the fix, which works", {
+    browsers: ["firefox"],
+    page: undefined,
+    unlinked: true,
+    run: async (t) => {
+      // The settings view as the panel shows it: popup.html in a frame.
+      const shown = await t.extension(`(async () => {
+        const frame = document.body.appendChild(document.createElement("iframe"));
+        frame.src = "/popup/popup.html?embedded=1";
+        const read = (id) => frame.contentDocument?.getElementById(id)?.textContent || "";
+        for (let i = 0; i < 100 && !read("statusDetail").includes("setup"); i++) await new Promise((r) => setTimeout(r, 50));
+        return [read("statusLabel"), read("statusDetail")];
+      })()`);
+      deepEqual(shown, ["Set up AutoDOM", "Run `autodom setup`, then restart Firefox."]);
+      t.driver.registerHelper();
+      await t.driver.restart();
+      await t.session.mcp.waitForExtension(40000);
+      return t.call("autodom_diagnostics");
+    },
+    check: (r) => ok(r.json.extension && !r.json.extension.error, r.text.slice(0, 200)),
   });
   lifecycle("schedule_list", "a schedule and its alarm survive a browser restart", {
     run: async (t) => {
