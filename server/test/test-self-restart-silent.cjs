@@ -33,7 +33,7 @@ for (const f of [
   "upload-bytes.js",
   "timing-stats.js",
   "browser-registry.js",
-  "step-trail.js", "tool-args.js", "client-profile.js", "guide.js", "site-memory.js", "provider-tuning.js",
+  "step-trail.js", "tool-args.js", "dialog-notes.js", "client-profile.js", "guide.js", "site-memory.js", "provider-tuning.js",
   "cli-resolver.js",
   "cli-detector.js",
   "app-home.js",

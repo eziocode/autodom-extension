@@ -69,6 +69,14 @@ adds one relay hop so no client owns the port.
 8. Worker: `wrappedResolve` turns `approvalRequired` into a hold and audits
    (`server/index.js:5622-5633`); SDK wrapper applies `finalizeResult` (ATK) (`:9275`).
 
+A reply that names a native dialog must reach the agent, since `handle_dialog` answers only a dialog
+that was named ([sw-tool-handlers](../objects/browser-runtime/sw-tool-handlers.md)).
+`server/dialog-notes.js` keeps, per MCP call, `run_code` script and chat request, the dialogs that were
+named and not answered. `_namingDialogs` adds those the final text does not show as a last text block.
+If nobody gets the text (the client gave up, the script ended alone), it sends `TOOL_CANCEL` for the
+finished call, and the extension takes the name back; `_keepNamingCall` lets a worker do that through
+the broker. A late `TOOL_RESULT` that names a dialog is answered the same way.
+
 A tool that is not in the client's list is reached with `use_tool` (`server/index.js:10724`): it runs
 the named tool's `execute` inside the same request context, with that tool's name, so steps 2-8
 (lenient arguments, tiers, holds, audit, ATK) apply to the inner tool unchanged. A failed result

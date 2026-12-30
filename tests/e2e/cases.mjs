@@ -906,6 +906,40 @@ function imageSize({ data }) {
     },
     check: async (_, page) => equal(await valueOf(page, "asks"), "before"),
   });
+  // "hello alert" was named and answered. What comes next, the agent has not heard of.
+  const unheard = (name, open, question) =>
+    dialogs("handle_dialog", name, {
+      setup: async (t) => {
+        await openWith("#alert")(t);
+        await t.must("handle_dialog", { action: "accept" });
+        await open(t).then(() => assert.fail("the call was not given up"), () => {});
+      },
+      run: async (t) => {
+        await sleep(1500);
+        const refused = await t.call("handle_dialog", { action: "accept" });
+        return { ...(await t.must("handle_dialog", { action: "dismiss" })), refused };
+      },
+      check: async (r, page) => {
+        equal(r.refused.error, `The dialog that was reported is no longer open. Nothing was answered. Another one is open: confirm "${question}".`);
+        deepEqual(await eventually(() => page.eval("answers.slice()"), (a) => a.length === 2, "the page got no answer"), ["alert done", `${question.replace("?", "").replace("sure", "confirm")} false`]);
+      },
+    });
+  unheard("a question that opens after its click was given up is not answered blindly", (t) => t.call("click", { selector: "#slow" }, { timeout: 700 }), "slow?");
+  unheard("a question in a script that was given up is not answered blindly", (t) => t.call("run_code", { code: `await autodom.click({ selector: "#confirm" }); await sleep(20000);` }, { timeout: 2000 }), "sure?");
+  dialogs("run_code", "a dialog that the script keeps to itself is named in the reply", {
+    setup: async (t) => {
+      await openWith("#alert")(t);
+      await t.must("handle_dialog", { action: "accept" });
+    },
+    run: async (t) => {
+      const told = await t.call("run_code", { code: `await autodom.click({ selector: "#confirm" }); return "done";` });
+      return { ...(await t.must("handle_dialog", { action: "accept" })), told };
+    },
+    check: async (r, page) => {
+      match(r.told.text, /"result":"done".*\n.*"message":"sure\?"/s);
+      deepEqual(await eventually(() => page.eval("answers.slice()"), (a) => a.length === 2, "the page got no answer"), ["alert done", "confirm true"]);
+    },
+  });
   // Attached for the console, but not listening for dialogs: Chromium then answers for no dialog at all.
   dialogs("handle_dialog", "a dialog from before AutoDOM watched the tab: a clear error, no hang", {
     browsers: ["chrome"],
