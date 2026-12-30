@@ -2,6 +2,7 @@ import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -9,7 +10,8 @@ import { linkFilePath, linkProof, writeLinkFile } from "../server/link-auth.js";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { installNativeHost } from "../server/native-host-install.js";
-import { freePort } from "./helpers/free-port.mjs";
+import { WebSocketServer } from "../server/node_modules/ws/wrapper.mjs";
+import { freePort, holdPort } from "./helpers/free-port.mjs";
 
 const execFileAsync = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -216,4 +218,24 @@ test("the caller reaches the helper through the installed wrapper", { skip: proc
   });
   assert.equal((await ask([MANIFEST, ADDON], {}, { command: [wrapper] })).ok, true);
   refused(await ask([MANIFEST, "other@example.org"], {}, { command: [wrapper] }));
+});
+
+// A server from before Firefox support refuses that add-on at the door. The helper, which
+// holds the token, can say so.
+test("ensure tells whether the server on the port links Firefox", async (t) => {
+  for (const [status, links] of [[{ version: "8.6.2" }, false], [{ version: "8.7.0", linksFirefox: true }, true]]) {
+    const { port, token } = await firefoxHelper(t);
+    const wss = new WebSocketServer({ port, host: "127.0.0.1", verifyClient: ({ req }) => req.headers.authorization === `Bearer ${token}` });
+    t.after(() => wss.close());
+    wss.on("connection", (ws) => ws.on("message", (d) => ws.send(JSON.stringify({ type: "BRIDGE_STATUS_RESPONSE", id: JSON.parse(d).id, status }))));
+    await once(wss, "listening");
+    const res = await exchange({ cmd: "ensure", port }, { args: [MANIFEST, ADDON] });
+    assert.equal(res.started, null);
+    assert.deepEqual(res.server, { version: status.version, linksFirefox: links });
+  }
+  const other = await holdPort();
+  t.after(() => other.close());
+  const res = await exchange({ cmd: "ensure", port: other.address().port }, { args: [MANIFEST, ADDON] });
+  assert.equal(res.started, null);
+  assert.equal("server" in res, false, "a program that is not AutoDOM is not called one");
 });

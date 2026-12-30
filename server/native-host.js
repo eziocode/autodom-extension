@@ -463,7 +463,16 @@ async function restart(port = DEFAULT_PORT, options = {}) {
 }
 
 async function ensure(port = DEFAULT_PORT) {
-  if (await isPortListening(port)) return { started: null, note: "port already served" };
+  if (await isPortListening(port)) {
+    const secret = await readBridgeSecret(port);
+    const server = secret && (await queryBridgeStatus(port, secret.token));
+    return {
+      started: null,
+      note: "port already served",
+      // Only a server of this user answers here. From before Firefox support it lets that add-on in nowhere.
+      ...(server && { server: { version: server.version ?? null, linksFirefox: server.linksFirefox === true } }),
+    };
+  }
   const pid = await startBridgeOnly(port);
   log(`ensure: started --bridge-only pid=${pid} port=${port}`);
   return { started: { pid, port } };

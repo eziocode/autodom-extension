@@ -420,6 +420,39 @@ test("Chromium proves itself the same way", async () => {
   assert.equal((await env.status()).connected, true);
 });
 
+// A server from before Firefox support answers this add-on's origin with 401: nothing can
+// be asked of it, and the socket tells no more than "no connection".
+test("on Firefox a server older than the add-on is named, until it is gone or links", async () => {
+  let server = { version: "8.6.2", linksFirefox: false };
+  const env = linkEnv({ helper: (m) => (m.cmd === "ensure" ? { ok: true, started: null, ...(server && { server }) } : proves(m)), delay: (ms) => Math.min(ms, 20) });
+  const detail = async () => (await env.status()).link.detail;
+  const askAgain = async (i) => {
+    env.sw.run("_lastEnsureByPort.clear()");
+    (await until(() => env.sockets[i], `try ${i}`)).refuse();
+    await tick(10);
+  };
+  await askAgain(0);
+  assert.equal(await detail(), "The AutoDOM server on port 23456 (8.6.2) is older than this add-on. Run `autodom setup`.");
+  assert.equal((await env.status()).link.word, "Problem");
+  (await until(() => env.sockets[1], "a retry")).refuse();
+  assert.match(await detail(), /older than this add-on/, "still there on the next try");
+  server = null; // gone, or another program
+  await askAgain(2);
+  assert.doesNotMatch(await detail(), /older/);
+  server = { version: "8.7.0", linksFirefox: true }; // refused for another reason
+  await askAgain(3);
+  assert.doesNotMatch(await detail(), /older/);
+  server = { version: "8.6.2", linksFirefox: false };
+  await askAgain(4);
+  assert.match(await detail(), /older/);
+  const socket = await until(() => env.sockets[5], "a retry");
+  socket.open();
+  socket.receive({ type: "LINK_CHALLENGE", challenge: CHALLENGE });
+  await until(() => socket.sent.length, "the proof");
+  socket.receive({ type: "LINK_OK", proof: EXPECT });
+  assert.equal((await env.status()).link.word, "Ready");
+});
+
 test("Firefox stays awake while the bridge is in use, and may sleep after a long idle", async () => {
   const env = linkEnv({ helper: proves });
   const awake = [];

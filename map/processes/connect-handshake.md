@@ -40,7 +40,7 @@ socket traffic: there `AutoDOMBrowser.keepAwake` does it
    (`_bridgeWatchdogTick`, `:161`) call `connectWebSocket(port)` (`:5304`); both skip a port in
    its `PORT_BUSY_OTHER_BROWSER` back-off. A refused connect (`ws.onerror` on a socket that never
    opened) calls `_maybeEnsureBroker` (`:13988`): helper `ensure` from the first refusal, at most
-   every 30 s. On open the socket waits as `_linking` while both
+   every 30 s; it also tells of a server too old for Firefox (`_noteRefusingServer`). On open the socket waits as `_linking` while both
    sides prove themselves (`openLink`, `extension/background/link-proof.js`; the helper's `link-token`; see
    [ws-auth](../objects/permissions/ws-auth.md)). Then it becomes `ws`, and `_sendFirstKeepalive` (`:5579`) waits for the per-profile `instanceId`
    storage read and the window count, then sends `KEEPALIVE` (`_keepaliveMsg`, `:5566`:

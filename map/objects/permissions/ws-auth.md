@@ -51,6 +51,8 @@ server can ask for before the proof, and Firefox tells the helper which add-on c
   token in the URL is not accepted. `/health` is open. Test `server/test/test-http-guard.cjs`.
 - Helper: `link-token` signs for the origin Chrome names as its caller. Our Firefox add-on ID may name
   the origin in the request, only a `moz-extension://` one (`originToSign`, `server/native-host.js`).
+- A server from before Firefox support refuses that origin with 401. The helper's `ensure` says so
+  (`server.linksFirefox`), and `_noteRefusingServer` shows it.
 
 ## Connected to
 

@@ -1636,6 +1636,7 @@ function collectBridgeStatus() {
     role: bridgeRole,
     roleDetail: bridgeRoleDetail || undefined,
     bridgeOnly: BRIDGE_ONLY,
+    linksFirefox: true, // a server without this refuses Firefox's add-on (native-host.js, ensure)
     bootstrapSettled,
     recoveryAttempts,
     wsPort: WS_PORT,

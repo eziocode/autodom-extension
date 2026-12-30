@@ -5311,6 +5311,21 @@ function _noteLinkRefused(port, why, helper) {
   broadcastStatus(false);
 }
 
+// The port answers but let our socket in nowhere: asked of the helper after a failed connect.
+// Firefox gets that from a server older than its add-on, which can then not be asked anything.
+let _refusingServer = null; // what _linkProblem says about it
+function _noteRefusingServer(port, server) {
+  if (isConnected || _linking || _oldServer || port !== getCurrentPort()) return;
+  const older = server && !server.linksFirefox;
+  const before = _linkProblem;
+  if (older) {
+    const version = server.version ? ` (${server.version})` : "";
+    _linkProblem = `The AutoDOM server on port ${port}${version} is older than this add-on. Run \`${_setupCommandNow()}\`.`;
+  } else if (_linkProblem === _refusingServer) _linkProblem = null;
+  _refusingServer = older ? _linkProblem : null;
+  if (_linkProblem !== before) broadcastStatus(false);
+}
+
 function _forgetRefusals() {
   if (!_refusalShown) return;
   if (_linkProblem === _refusalShown) _linkProblem = null;
@@ -14400,6 +14415,7 @@ function _maybeEnsureBroker(port, attempt) {
     if (res?.ok && res.started) {
       _debugLog(`[AutoDOM] Started broker pid=${res.started.pid} on port ${port}`);
     }
+    _noteRefusingServer(port, res?.server);
   });
 }
 
