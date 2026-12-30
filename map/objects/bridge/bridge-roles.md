@@ -23,6 +23,9 @@ the WebSocket port, quitting that client would drop every other client's tools. 
 that relays over the proxy protocol. Role is elected after stdio is serving, so a slow election
 never delays MCP `initialize`.
 
+A dormant worker's link closes 50 ms after `CLIENT_IDLE`, but `proxyClient` is cleared at once: a call
+in between opens a new link instead of losing its answer on the closing one.
+
 ## Shape
 
 - `BRIDGE_ROLE` + `setBridgeRole`; `isPrimaryServer` is a derived mirror, never assigned
@@ -102,7 +105,7 @@ never delays MCP `initialize`.
   (`collectBridgeStatus`, `:1494`, which adds `browsers: browsers.list()` and
   `install: { kind, root, launcherUpdate }`, see [app-folder](app-folder.md)); tests `server/test/test-proxy-reconnect.cjs`, `test-broker-lifecycle.cjs`,
   `test-reconnect.cjs`, `test-concurrency.cjs`, `test-multi-browser.cjs`, `test-bridge-retire.cjs`,
-  `test-parent-death.cjs`,
+  `test-parent-death.cjs`, `test-idle-wake.cjs`,
   `tests/bridge-check.test.mjs`.
 - **Does not hit:** extension-side tab lanes or isolation; tool tiers and approvals.
 - **Outside the tree:** IDE MCP configs start `server/index.js` from a checkout by absolute path; moving or renaming it breaks every configured client. See [effects](../../effects/CONTEXT.md).

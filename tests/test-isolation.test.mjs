@@ -4,7 +4,7 @@
 import box from "./helpers/isolate.cjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join, sep } from "node:path";
@@ -53,6 +53,26 @@ test("the folder goes after the test's own clean-up", () => {
   const [lock, root] = r.stdout.trim().split(" ");
   assert.equal(lock, "pid", r.stderr);
   assert.equal(existsSync(root), false);
+});
+
+test("a server the test left running is stopped, and nothing else", posix, async () => {
+  const idle = "setInterval(() => {}, 1000)";
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  // Not started by the test below; only a file in its folder names it.
+  const other = spawn(process.execPath, ["-e", idle], { env: { PATH: process.env.PATH }, stdio: "ignore" });
+  try {
+    // Detached, as the bridge starts its broker.
+    const r = spawnSync(process.execPath, ["-e", `const b = require(${JSON.stringify(HELPER)});
+      const p = require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(idle)}], { detached: true, stdio: "ignore" }); p.unref();
+      require("fs").writeFileSync(b.tmp + "/autodom-bridge-1.json", JSON.stringify({ pid: ${other.pid} })); console.log(p.pid);`], { encoding: "utf8" });
+    const left = Number(r.stdout);
+    assert.ok(left > 0, r.stderr);
+    for (let i = 0; i < 60 && alive(left); i++) await new Promise((done) => setTimeout(done, 50));
+    assert.equal(alive(left), false, "the server it started");
+    assert.equal(alive(other.pid), true, "a process that is not its own");
+  } finally {
+    other.kill();
+  }
 });
 
 test("cleaning up removes its own folder only", () => {

@@ -26,6 +26,9 @@ All notable changes to AutoDOM are documented in this file.
   log to the closed error output of the dead program, then logged that failure, without end. It now
   exits within seconds and its tabs are released. The shared bridge still outlives the tool that
   started it.
+- **A tool call after a pause no longer gets lost.** After five minutes without a call, the server
+  lets go of the shared bridge. A call that arrived in that very moment got no answer and hung
+  until it timed out. It now goes out on a new connection.
 
 ### Security
 - **The optional HTTP ports need a token.** `--http-port` and `--mcp-http-port` refuse every call
