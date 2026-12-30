@@ -76,6 +76,8 @@ named and not answered. `_namingDialogs` adds those the final text does not show
 If nobody gets the text (the client gave up, the script ended alone), it sends `TOOL_CANCEL` for the
 finished call, and the extension takes the name back; `_keepNamingCall` lets a worker do that through
 the broker. A late `TOOL_RESULT` that names a dialog is answered the same way.
+What the extension marks as must be told (`__tell`, also in the result's `note`) is added the same way
+where the text leaves it out; the mark itself is taken off.
 
 A tool that is not in the client's list is reached with `use_tool` (`server/index.js:10724`): it runs
 the named tool's `execute` inside the same request context, with that tool's name, so steps 2-8
