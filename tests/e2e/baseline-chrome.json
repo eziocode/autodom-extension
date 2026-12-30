@@ -720,6 +720,14 @@
   "detail": ""
  },
  {
+  "tool": "shadow_interact",
+  "case": "fill_form: a field, editable content, and what takes no text",
+  "group": "shadow",
+  "status": "pass",
+  "ms": 141,
+  "detail": ""
+ },
+ {
   "tool": "deep_query",
   "case": "finds an element in a nested root",
   "group": "shadow",
@@ -797,6 +805,14 @@
   "group": "editable",
   "status": "pass",
   "ms": 168,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "designMode document: fill_form",
+  "group": "editable",
+  "status": "pass",
+  "ms": 142,
   "detail": ""
  },
  {

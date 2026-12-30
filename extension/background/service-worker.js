@@ -18653,6 +18653,9 @@ function _runIframeInteractInPage(action, selector, text, value, fields, clearFi
       if (hits.length > 1) throw new Error("Ambiguous selector in frame: " + sel);
       return hits[0];
     };
+    const isField = el => el.tagName === "INPUT" || el.tagName === "TEXTAREA";
+    // Why the element takes no text, or false. A custom element may have a value of its own.
+    const takesNoText = el => !isField(el) && !el.isContentEditable && !(el.tagName.includes("-") && "value" in el) && "it is not a text field";
 
     // click
     if (action === "click") {
@@ -18691,13 +18694,11 @@ function _runIframeInteractInPage(action, selector, text, value, fields, clearFi
       const el = one(selector);
       if (!el)
         return { error: `Element not found in iframe: ${selector}` };
-      const isField = el.tagName === "INPUT" || el.tagName === "TEXTAREA";
-      const isCustom = el.tagName.includes("-") && "value" in el;
-      const takesNoText = el.tagName === "SELECT" ? "use select_option" : !isField && !el.isContentEditable && !isCustom && "it is not a text field";
-      if (takesNoText) return { error: `Cannot type into <${el.tagName.toLowerCase()}>: ${takesNoText}` };
+      const why = el.tagName === "SELECT" ? "use select_option" : takesNoText(el);
+      if (why) return { error: `Cannot type into <${el.tagName.toLowerCase()}>: ${why}` };
       el.focus();
       // Also every element of a document in designMode.
-      if (el.isContentEditable && !isField) {
+      if (el.isContentEditable && !isField(el)) {
         if (clearFirst) el.textContent = value;
         else el.append(value);
         el.dispatchEvent(new Event("input", { bubbles: true }));
@@ -18707,7 +18708,7 @@ function _runIframeInteractInPage(action, selector, text, value, fields, clearFi
         el.value = "";
         el.dispatchEvent(new Event("input", { bubbles: true }));
       }
-      const nativeSetter = isField &&
+      const nativeSetter = isField(el) &&
         Object.getOwnPropertyDescriptor(
           el.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype,
           "value",
@@ -18763,10 +18764,20 @@ function _runIframeInteractInPage(action, selector, text, value, fields, clearFi
           results.push({ selector: field.selector, error: "Not found" });
           continue;
         }
+        const isSelect = el.tagName === "SELECT";
+        const why = !isSelect && takesNoText(el);
+        const option = isSelect && Array.from(el.options || []).find((o) => o.value === String(field.value) || o.textContent.trim() === String(field.value));
+        if (why || (isSelect && !option)) {
+          results.push({ selector: field.selector, error: why ? `Cannot type into <${el.tagName.toLowerCase()}>: ${why}` : `The list has no option "${field.value}"` });
+          continue;
+        }
         el.focus();
-        if (el.tagName === "SELECT") {
-          el.value = field.value;
+        if (isSelect) {
+          el.value = option.value;
           el.dispatchEvent(new Event("change", { bubbles: true }));
+        } else if (el.isContentEditable && !isField(el)) {
+          el.textContent = field.value;
+          el.dispatchEvent(new Event("input", { bubbles: true }));
         } else {
           el.value = field.value;
           el.dispatchEvent(new Event("input", { bubbles: true }));
@@ -19016,6 +19027,10 @@ async function toolShadowInteract(params, ctx) {
         };
       }
 
+      const isField = (el) => el.tagName === "INPUT" || el.tagName === "TEXTAREA";
+      // Why the element takes no text, or false. A custom element may have a value of its own.
+      const takesNoText = (el) => !isField(el) && !el.isContentEditable && !(el.tagName.includes("-") && "value" in el) && "it is not a text field";
+
       // Default action is "query" (just return info about the element)
       if (!action || action === "query") {
         return {
@@ -19042,12 +19057,10 @@ async function toolShadowInteract(params, ctx) {
       }
 
       if (action === "type") {
-        const isField = el.tagName === "INPUT" || el.tagName === "TEXTAREA";
-        const isCustom = el.tagName.includes("-") && "value" in el;
-        const takesNoText = el.tagName === "SELECT" ? "use select_option" : !isField && !el.isContentEditable && !isCustom && "it is not a text field";
-        if (takesNoText) return { error: `Cannot type into <${el.tagName.toLowerCase()}>: ${takesNoText}` };
+        const why = el.tagName === "SELECT" ? "use select_option" : takesNoText(el);
+        if (why) return { error: `Cannot type into <${el.tagName.toLowerCase()}>: ${why}` };
         el.focus();
-        if (el.isContentEditable && !isField) {
+        if (el.isContentEditable && !isField(el)) {
           if (clearFirst) el.textContent = value;
           else el.append(value);
           el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
@@ -19057,7 +19070,7 @@ async function toolShadowInteract(params, ctx) {
           el.value = "";
           el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
         }
-        const nativeSetter = isField &&
+        const nativeSetter = isField(el) &&
           Object.getOwnPropertyDescriptor(
             el.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype,
             "value",
@@ -19102,12 +19115,22 @@ async function toolShadowInteract(params, ctx) {
             results.push({ selector: field.selector, error: "Not found" });
             continue;
           }
+          const isSelect = fieldEl.tagName === "SELECT";
+          const why = !isSelect && takesNoText(fieldEl);
+          const option = isSelect && Array.from(fieldEl.options || []).find((o) => o.value === String(field.value) || o.textContent.trim() === String(field.value));
+          if (why || (isSelect && !option)) {
+            results.push({ selector: field.selector, error: why ? `Cannot type into <${fieldEl.tagName.toLowerCase()}>: ${why}` : `The list has no option "${field.value}"` });
+            continue;
+          }
           fieldEl.focus();
-          if (fieldEl.tagName === "SELECT") {
-            fieldEl.value = field.value;
+          if (isSelect) {
+            fieldEl.value = option.value;
             fieldEl.dispatchEvent(
               new Event("change", { bubbles: true, composed: true }),
             );
+          } else if (fieldEl.isContentEditable && !isField(fieldEl)) {
+            fieldEl.textContent = field.value;
+            fieldEl.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
           } else {
             fieldEl.value = field.value;
             fieldEl.dispatchEvent(

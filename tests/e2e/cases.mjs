@@ -637,6 +637,15 @@ function imageSize({ data }) {
     expectsError: true,
     check: (r) => match(String(r.error), /Cannot type into <button>/),
   });
+  shadow("shadow_interact", "fill_form: a field, editable content, and what takes no text", {
+    setup: (_, page) => page.eval(`void document.getElementById("host").shadowRoot.append(...["rich", "box"].map((id) => Object.assign(document.createElement("div"), { id, textContent: "old", contentEditable: id === "rich" ? "true" : "inherit" })))`),
+    args: { piercingSelector: "#host >>> #deepfield", action: "fill_form", fields: ["#deepfield", "#rich", "#box"].map((selector) => ({ selector, value: "new" })) },
+    check: async (r, page) => {
+      deepEqual(await page.eval(`["rich", "box"].map((id) => document.getElementById("host").shadowRoot.getElementById(id).textContent)`), ["new", "old"]);
+      equal(await page.eval("shadowState().value"), "new");
+      deepEqual(r.json.results.map((x) => x.success || x.error), [true, true, "Cannot type into <div>: it is not a text field"]);
+    },
+  });
   shadow("deep_query", "finds an element in a nested root", { args: { selector: "#deeper" }, check: (r) => match(r.text, /Nested button/) });
   shadow("click", "by a ref from the snapshot", {
     args: async (t) => {
@@ -666,6 +675,10 @@ function imageSize({ data }) {
   editable("iframe_interact", "designMode document: in place of what is there", {
     args: { iframeSelector: "#design", action: "type", selector: "body", value: "typed", clearFirst: true },
     check: async (_, page) => equal(await page.eval(`document.getElementById("design").contentDocument.body.textContent`), "typed"),
+  });
+  editable("iframe_interact", "designMode document: fill_form", {
+    args: { iframeSelector: "#design", action: "fill_form", fields: [{ selector: "body", value: "filled" }] },
+    check: async (_, page) => equal(await page.eval(`document.getElementById("design").contentDocument.body.textContent`), "filled"),
   });
 }
 

@@ -95,6 +95,36 @@ test("iframe_interact type: an element that takes no text is an error", () => {
   assert.match(inFrame(fakeElement({ tagName: "SELECT", isContentEditable: false, value: "r" }), "type", { value: "a" }).error, /select_option/);
 });
 
+// The page function of shadow_interact, on a shadow root with one element.
+function inShadow(el, action) {
+  const source = /^async function toolShadowInteract[\s\S]*?^}/m.exec(swSrc)[0];
+  const start = source.indexOf("(parts, action,");
+  const root = { querySelectorAll: () => [el] };
+  const document = { querySelectorAll: () => [{ shadowRoot: root }] };
+  const run = vm.runInNewContext(`(${source.slice(start, source.indexOf("\n    },", start) + 6)})`, { document, window: {}, Event: class { constructor(type) { this.type = type; } } });
+  return run(["#host", "x"], action, null, false, [{ selector: "x", value: "1" }]);
+}
+
+test("fill_form in a frame or a shadow root fills editable content, and what takes no text is an error", () => {
+  for (const fill of [(el) => inFrame(el, "fill_form"), (el) => inShadow(el, "fill_form")]) {
+    const rich = fakeElement({ tagName: "DIV", isContentEditable: true });
+    assert.deepEqual(plain(fill(rich)), { success: true, results: [{ selector: "x", success: true }] });
+    assert.deepEqual([rich.textContent, rich.value, rich.seen], ["1", undefined, ["input"]]);
+    const box = fakeElement({ tagName: "DIV", isContentEditable: false });
+    assert.match(fill(box).results[0].error, /^Cannot type into <div>/);
+    assert.deepEqual([box.textContent, box.value, box.seen], ["old", undefined, []]);
+    const own = fakeElement({ tagName: "MY-FIELD", isContentEditable: false, value: "a" });
+    fill(own);
+    assert.deepEqual([own.value, own.seen], ["1", ["input", "change"]]);
+    const list = (values) => fakeElement({ tagName: "SELECT", value: "r", options: values.map((value) => ({ value, textContent: `no. ${value}` })) });
+    const [known, unknown] = [list(["r", "1"]), list(["r"])];
+    fill(known);
+    assert.deepEqual([known.value, known.seen], ["1", ["change"]]);
+    assert.match(fill(unknown).results[0].error, /no option "1"/i);
+    assert.deepEqual([unknown.value, unknown.seen], ["r", []]);
+  }
+});
+
 test("iframe_interact: an exception in the page is an error, for every action", () => {
   for (const action of ["click", "type", "query", "extract_text", "fill_form", "select_option", "hover", "scroll", "check_element_state"]) {
     assert.equal(inFrame(fakeElement({ tagName: "INPUT" }), action, { value: "a", selector: "[[" }).error, "iframe interaction failed: '[[' is not a valid selector.", action);
