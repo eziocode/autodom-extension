@@ -29,7 +29,7 @@
     get cdp() {
       return globalThis.AutoDOMFirefoxCdp;
     },
-    can: { trustedInput: false, axTree: false, cspEval: false, tabSound: false },
+    can: { trustedInput: false, axTree: false, cspEval: false, tabSound: false, localFiles: false, showToCapture: false },
     keepAwake,
     panel: {
       // Firefox refuses this unless it runs directly in the user's click or key press.

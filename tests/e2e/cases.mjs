@@ -12,7 +12,8 @@
 // `firefox.error` marks an approved limitation: on Firefox the case passes only
 // when the tool returns that error. A check should read the page, not trust the reply.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, readdirSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { RESTRICTED_HOST } from "./firefox.mjs";
 
@@ -502,6 +503,43 @@ function imageSize({ data }) {
     check: async (r, page) => {
       match(String(r.error), /takes one file/);
       equal(await page.eval(`document.getElementById("one").files.length`), 0);
+    },
+  });
+  files("upload_file", "a large file arrives whole, with one change event", {
+    args: (t) => {
+      const file = join(t.dir, "large.bin");
+      writeFileSync(file, Buffer.alloc(19 * 1024 * 1024, "0123456789abcdefg"));
+      return { selector: "#many", files: [file] };
+    },
+    check: async (_, page, t) => {
+      const digest = await page.eval(`(document.getElementById("many").files[0] || new Blob()).arrayBuffer()
+        .then((bytes) => crypto.subtle.digest("SHA-256", bytes)).then((d) => [...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, "0")).join(""))`);
+      equal(digest, createHash("sha256").update(readFileSync(join(t.dir, "large.bin"))).digest("hex"));
+      equal((await events(page)).filter((e) => e === "change:many").length, 1);
+    },
+  });
+  files("upload_file", "on a strict-CSP page", {
+    page: "/csp",
+    setup: (_, page) => page.eval(`void document.body.append(Object.assign(document.createElement("input"), { type: "file", id: "cv" }))`),
+    args: (t) => ({ selector: "#cv", files: [write(t, "cv.txt", "me")] }),
+    check: async (_, page) => equal(await page.eval(`document.getElementById("cv").files[0]?.text()`), "me"),
+  });
+  // Chromium opens the path itself and says nothing about it.
+  for (const [name, path, reason] of [
+    ["a path with no file", (t) => join(t.dir, "nowhere.txt"), /^Upload failed: there is no file at .*nowhere\.txt$/],
+    ["a folder", (t) => t.dir, /^Upload failed: .* is a folder$/],
+    ["more than 20 MB", (t) => {
+      const file = write(t, "huge.bin", "");
+      truncateSync(file, 21 * 1024 * 1024);
+      return file;
+    }, /^Upload failed: .*21.1 MB.*at most 20 MB$/],
+  ]) files("upload_file", `refuses ${name}, with the reason`, {
+    browsers: ["firefox"],
+    args: (t) => ({ selector: "#many", files: [write(t, "fine.txt", "x"), path(t)] }),
+    expectsError: true,
+    check: async (r, page) => {
+      match(String(r.error), reason);
+      equal(await page.eval(`document.getElementById("many").files.length`), 0);
     },
   });
   files("wait_for_download", "reports the finished file", {
@@ -1140,6 +1178,53 @@ function imageSize({ data }) {
       image(r);
       const { json } = await t.must("list_tabs", { all: true });
       equal(json.tabs.find((x) => x.url.includes(t.key)).active, false);
+    },
+  });
+  capture("take_screenshot", "never shows the tab, not even for a moment", {
+    setup: (_, page) => page.eval(`void (window.shown = [document.visibilityState], document.addEventListener("visibilitychange", () => shown.push(document.visibilityState)))`),
+    run: async (t) => {
+      for (const args of [{ fullPage: true }, { selector: "#go" }, { format: "webp" }]) image(await t.must("take_screenshot", args));
+      return t.call("take_screenshot", {});
+    },
+    check: async (r, page) => {
+      image(r);
+      deepEqual(await page.eval("shown"), ["hidden"]);
+    },
+  });
+  // The colour at a point of a picture, given as fractions of its width and height.
+  const colourAt = (page, r, x, y) =>
+    page.eval(`fetch("data:image/png;base64,${r.images[0].data}").then((f) => f.blob()).then(createImageBitmap).then((b) => {
+      const pen = Object.assign(document.createElement("canvas"), { width: b.width, height: b.height }).getContext("2d");
+      pen.drawImage(b, 0, 0);
+      return [...pen.getImageData(Math.floor(b.width * ${x}), Math.floor(b.height * ${y}), 1, 1).data].slice(0, 3);
+    })`);
+  // Chrome may photograph a hidden tab as it was before a change made just now.
+  const change = (js) => (_, page) => page.eval(`void (${js})`).then(() => sleep(500));
+  const stripe = (top, colour) => `document.body.insertAdjacentHTML("beforeend", '<div style="position:absolute;left:0;width:100%;height:100px;top:${top}px;background:${colour}"></div>')`;
+  capture("take_screenshot", "full page: drawn down to its end", {
+    setup: change(stripe(4900, "rgb(200,0,100)")),
+    args: { fullPage: true, format: "png" },
+    check: async (r, page) => {
+      image(r);
+      equal(await page.eval("document.documentElement.scrollHeight"), 5000);
+      deepEqual(await colourAt(page, r, 0.5, 0.99), [200, 0, 100]);
+    },
+  });
+  capture("take_screenshot", "full page: says so when the picture stops before the end", {
+    setup: change(stripe(14900, "rgb(200,0,100)")),
+    args: { fullPage: true },
+    check: (r) => {
+      image(r);
+      match(r.text, /15000px tall; the image stops at 12000px/);
+    },
+  });
+  capture("take_screenshot", "a scrolled page: the part in view", {
+    setup: change(`${stripe(2000, "rgb(0,120,240)")}, scrollTo(0, 2000)`),
+    args: { format: "png" },
+    check: async (r, page) => {
+      image(r);
+      deepEqual(await colourAt(page, r, 0.5, 0.02), [0, 120, 240]);
+      equal(await page.eval("scrollY"), 2000);
     },
   });
   capture("take_screenshot", "annotate: refs match the page", {

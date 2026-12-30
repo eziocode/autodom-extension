@@ -10,7 +10,10 @@
  *     name() -> string                the label this browser gives the bridge
  *     cdp                             chrome.debugger, or what stands in for it.
  *                                     undefined: this browser has neither.
- *     can: { trustedInput, axTree, cspEval, tabSound }
+ *                                     cdp.whyNot(method): only the stand-in has it.
+ *     can: { trustedInput, axTree, cspEval, tabSound,
+ *            localFiles               open a file by its path; if not, the bridge sends contents
+ *            showToCapture }          bring a hidden tab forward for a moment to photograph it
  *     keepAwake(on)                   keep the background page from being suspended
  *     panel.toggle(windowId) -> Promise<boolean>   false: no panel of its own
  *     needsLinkProof: boolean         the bridge challenges this browser; the helper answers
@@ -84,7 +87,7 @@
     get cdp() {
       return chrome.debugger;
     },
-    can: { trustedInput: true, axTree: true, cspEval: true, tabSound: true },
+    can: { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true },
     keepAwake() {}, // the socket and the offscreen page do it
     panel: { toggle: togglePanel },
     needsLinkProof: false,

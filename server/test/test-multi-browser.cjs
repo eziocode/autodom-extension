@@ -26,7 +26,8 @@
 //  10. A KEEPALIVE sent before the extension knows its id is re-registered
 //      under the real id when it arrives.
 //  11. Chrome and Firefox (its own origin, signed in with a proof) linked
-//      together: a client bound to each gets replies only from its own. When
+//      together: a client bound to each gets replies only from its own. An
+//      upload reaches Firefox with the files' contents (11a). When
 //      Firefox closes, only its client is told, once.
 const cp = require("child_process");
 const fs = require("fs");
@@ -77,7 +78,7 @@ function spawnWorker(name) {
 }
 
 let rpcId = 100;
-async function call(w, tool = "list_tabs", timeoutMs = 20000) {
+async function call(w, tool = "list_tabs", timeoutMs = 20000, args = {}) {
   const id = ++rpcId;
   w.proc.stdin.write(
     JSON.stringify({
@@ -86,7 +87,7 @@ async function call(w, tool = "list_tabs", timeoutMs = 20000) {
       method: "tools/call",
       params: {
         name: tool,
-        arguments: {},
+        arguments: args,
         _meta: {
           "io.modelcontextprotocol/protocolVersion": "2026-07-28",
           "io.modelcontextprotocol/clientInfo": { name: w.name, version: "1" },
@@ -384,10 +385,10 @@ async function main() {
   const { firefoxProof } = await import("../bridge-client.js");
   const { token } = JSON.parse(fs.readFileSync(LOCK, "utf8"));
   const fxOrigin = "moz-extension://22222222-2222-4222-8222-222222222222";
-  const chrome = await fakeBrowser("chrome", { instanceId: "inst-chrome", browser: { name: "Chrome", hasWindow: true } });
+  const chrome = await fakeBrowser("chrome", { instanceId: "inst-chrome", browser: { name: "Chrome", engine: "chromium", hasWindow: true } });
   const firefox = await fakeBrowser(
     "firefox",
-    { instanceId: "inst-firefox", browser: { name: "Firefox", hasWindow: true } },
+    { instanceId: "inst-firefox", browser: { name: "Firefox", engine: "gecko", hasWindow: true } },
     { prove: (challenge) => firefoxProof(token, fxOrigin, challenge), origin: fxOrigin },
   );
   const bindTo = async (fb, worker) => {
@@ -408,6 +409,19 @@ async function main() {
   }
   const labels11 = lastState(chrome).browsers.map((x) => x.label);
   if (!labels11.includes("Chrome") || !labels11.includes("Firefox")) return fail(`labels: ${labels11.join(", ")}`);
+  // An upload: the workers only relay it, so the broker must be the one that adds the contents.
+  const uploaded = path.join(HOME, "note.txt");
+  fs.writeFileSync(uploaded, "hello");
+  await Promise.all([clientA, clientB].map((w) => call(w, "upload_file", 20000, { selector: "#f", files: [uploaded] })));
+  const [toChrome, toFirefox] = [chrome, firefox].map((fb) => toolCalls(fb).find((m) => m.tool === "upload_file"));
+  if ("fileData" in toChrome) return fail(`Chrome was sent file contents: ${JSON.stringify(toChrome)}`);
+  if (JSON.stringify(toFirefox.fileData) !== JSON.stringify([{ name: "note.txt", type: "text/plain", base64: "aGVsbG8=" }])) {
+    return fail(`Firefox's upload: ${JSON.stringify(toFirefox)}`);
+  }
+  const missing = await call(clientB, "upload_file", 20000, { selector: "#f", files: [`${uploaded}.gone`] });
+  if (!/Upload failed: there is no file at/.test(JSON.stringify(missing))) return fail(`a missing file: ${JSON.stringify(missing)}`);
+  ok("11a", "an upload: Firefox gets the contents, Chrome the paths; a missing file is refused");
+
   firefox.ws.close();
   await sleep(900);
   const [a11, b11] = await Promise.all([call(clientA), call(clientB)]);

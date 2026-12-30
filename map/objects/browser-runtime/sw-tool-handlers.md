@@ -24,8 +24,10 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
 ## Shape
 
 - What differs between browsers is asked of `AutoDOMBrowser`
-  ([browser-adapter](browser-adapter.md)), never of the user agent. A tool that needs the DevTools
-  protocol starts with `_withoutDevTools("<tool>")`.
+  ([browser-adapter](browser-adapter.md)), never of the user agent. A tool that needs a DevTools
+  protocol command starts with `_withoutDevTools("<tool>", "<command>")`, which refuses only where
+  that command is not answered ([firefox-protocol](firefox-protocol.md)). `emulate` checks one
+  command per option before it applies any.
 - Module load order (adapter first, then flags, `media-tools` before `agent-tools`):
   `extension/background/service-worker.js:14-69`.
 - `TOOL_HANDLERS = new Map([...])`, 105 literal entries: `:7097-7246`. Added later:

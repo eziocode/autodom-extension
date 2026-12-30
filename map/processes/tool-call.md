@@ -33,7 +33,11 @@ adds one relay hop so no client owns the port.
 3. Worker (proxy role): sends `INTERNAL_PROXY_CALL` with its client id to the broker
    (`server/index.js:5806`); a worker owns no browser socket and binds nothing.
    Owner of the port binds the frame's client id, `browsers.bind(clientId)` (`:5837`), and sends
-   `TOOL_CALL` to that browser only, `sendToExtension(instanceId, …)` (`:5980`). The client keeps
+   `TOOL_CALL` to that browser only, `sendToolCall(instanceId, …)` (`:5980`). For `upload_file` to
+   a Firefox (`KEEPALIVE.browser.engine` is `"gecko"`) that function first checks and reads the
+   files (`server/upload-bytes.js`, 20 MB together) and adds `fileData: [{ name, type, base64 }]`
+   to the frame, beside `params`, which is what gets logged, audited and recorded. Only the owner
+   of the socket does this; a worker relays the paths. The client keeps
    its browser until `SESSION_RELEASED` (`_handleSessionReleased`, `:5336`), `CLIENT_GONE`
    (`notifyClientGone`, `:1518`) or that browser closes; then exactly one call returns
    `BROWSER_CLOSED_RESULT` (`code: "browser_closed"`, `:873`) and the next binds to the active

@@ -5,6 +5,7 @@
 - [Browser adapter](browser-adapter.md) - AutoDOMBrowser: the one place for what differs between Chromium and Firefox (verified)
 - [Chat panel](chat-panel.md) - One chat-panel.js in two hosts: Chrome side panel and in-page overlay (Ctrl/Cmd+Shift+K) (verified)
 - [Content scripts](content-scripts.md) - Only session-border.js is declared (all URLs); chat-panel.js is injected on demand (verified)
+- [Firefox protocol stand-in](firefox-protocol.md) - AutoDOMFirefoxCdp: answers the DevTools protocol commands tools send, with Firefox's own APIs (verified)
 - [Offscreen document](offscreen.md) - Keepalive heartbeat for the SW and host for the tab video recorder (MediaRecorder) (verified)
 - [Popup](popup.md) - Settings UI: Status, Security, Config, Chat, Features, Logs tabs (verified)
 - [Service worker TOOL_HANDLERS](sw-tool-handlers.md) - Map of tool name → handler in the 19k-line service worker; extended by media, workflow and scheduler modules (verified)

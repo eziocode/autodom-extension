@@ -64,6 +64,7 @@ import { join, isAbsolute, resolve as resolvePath } from "path";
 import { promisify } from "util";
 import { AsyncLocalStorage } from "async_hooks";
 import { VIEWER_URI, VIEWER_MIME, VIEWER_HTML } from "./viewer-app.js";
+import { readUploadFiles, uploadPaths } from "./upload-bytes.js";
 import {
   saveWorkflowFile,
   deleteWorkflowFile,
@@ -1134,6 +1135,32 @@ function sendToExtension(instanceId, messageObj) {
   if (!socket) return false;
   socket.send(JSON.stringify(messageObj));
   return true;
+}
+
+// Sends the call registered in pendingCalls under frame.id. An upload to a browser whose
+// add-on cannot open a path goes out once this process, which owns the browser's socket,
+// has read the files. The contents are in the frame only: `params` is logged and audited.
+function sendToolCall(instanceId, frame) {
+  const paths = frame.tool === "upload_file" && extensionSocketFor(instanceId)?._autodomEngine === "gecko" ? uploadPaths(frame.params) : [];
+  if (!paths.length) {
+    sendToExtension(instanceId, frame);
+    return;
+  }
+  // Undefined once the call has timed out or was cancelled.
+  const pending = () => pendingCalls.get(frame.id);
+  readUploadFiles(paths)
+    .then((fileData) => {
+      if (pending() && !sendToExtension(pending().instanceId, { ...frame, fileData })) {
+        throw new Error("the browser is no longer linked");
+      }
+    })
+    .catch((err) => {
+      const call = pending();
+      if (!call) return;
+      clearTimeout(call.timer);
+      pendingCalls.delete(frame.id);
+      call.resolve({ error: `Upload failed: ${err.message}` });
+    });
 }
 
 function broadcastToExtensions(messageObj) {
@@ -4412,7 +4439,7 @@ function _runInternalProxyCall(socket, message, release) {
     });
 
     relaySentAt = performance.now();
-    sendToExtension(instanceId, {
+    sendToolCall(instanceId, {
       type: "TOOL_CALL",
       clientId,
       id: internalId,
@@ -4630,6 +4657,7 @@ function _handleBrowserUse(socket) {
 function _handleKeepaliveOrPong(socket, message) {
   // Reset inactivity timer on keepalive — the extension is still alive
   touchActivity();
+  if (typeof message.browser?.engine === "string") socket._autodomEngine = message.browser.engine;
   // Only identify as a browser (extension) on its first KEEPALIVE. Several
   // browsers may link at once; the registry decides which one is active.
   // A socket registered as a worker (PROXY_HELLO) never links as a browser.
@@ -5977,7 +6005,7 @@ function callExtensionTool(tool, params, options = {}) {
 
     marks.sentAt = performance.now();
     try {
-      sendToExtension(instanceId, {
+      sendToolCall(instanceId, {
         type: "TOOL_CALL",
         clientId,
         id,

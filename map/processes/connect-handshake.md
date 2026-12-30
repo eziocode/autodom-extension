@@ -38,15 +38,16 @@ socket traffic: there `AutoDOMBrowser.keepAwake` does it
    `extension/background/service-worker.js:14100`); `SET_AUTO_CONNECT` / `STOP_MCP` answer
    `{ ok: true }` and change nothing. `startAutoConnect` (`:14006`) and the 30 s watchdog
    (`_bridgeWatchdogTick`, `:141`) call `connectWebSocket(port)` (`:5234`); both skip a port in
-   its `PORT_BUSY_OTHER_BROWSER` back-off. It opens the socket at once (`_openBridgeSocket`). In
+   its `PORT_BUSY_OTHER_BROWSER` back-off, and the watchdog waits while a sign-in runs. It opens the socket at once (`_openBridgeSocket`). In
    Firefox `_signIn` (`:5255`) comes first: the bridge's `LINK_CHALLENGE` → helper `link-token` →
    `LINK_PROOF` → `LINK_ACCEPTED`, at most 8 s. Until then the socket is `_signInSocket`, not `ws`,
-   so nothing else is sent on it, and the browser counts as not linked. A failure sets
+   so nothing else is sent on it, and the browser counts as not linked. Accepted, the link counts
+   for the port of that socket, whatever `wsPort` was set to meanwhile. A failure sets
    `_signInProblem` (the helper's reason, no challenge, or refused), shown as "Problem".
    A refused connect (`ws.onerror` on a socket that never opened) calls `_maybeEnsureBroker` (`:14056`): helper `ensure` from the first refusal, at most
    every 30 s. Once linked, `_sendFirstKeepalive` (`:5578`) waits for the per-profile `instanceId`
    storage read and the window count, then sends `KEEPALIVE` (`_keepaliveMsg`, `:5566`:
-   `instanceId`, `browser: { name, hasWindow }`), then `BRIDGE_STATUS`, then starts the keepalive
+   `instanceId`, `browser: { name, engine, hasWindow }`), then `BRIDGE_STATUS`, then starts the keepalive
    timer: every 20 s, 10 s pong timeout (`:5538-5540`). Later: `BROWSER_WINDOWS` on a window
    count change, `SESSION_RELEASED` from `AutoDOMTabGroup.onRelease`, `BROWSER_USE` on the
    popup's `USE_THIS_BROWSER` (link-status block, `:160`).

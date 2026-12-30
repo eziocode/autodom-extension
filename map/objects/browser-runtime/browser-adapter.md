@@ -3,7 +3,7 @@ type: object
 cluster: browser-runtime
 universe: live
 status: verified
-verified: 2026-12-30 @ 7d7164f
+verified: 2026-12-30 @ c6eb446
 title: "Browser adapter"
 description: "AutoDOMBrowser: the one place for what differs between Chromium and Firefox"
 entity: ../../../extension/background/browser-adapter.js
@@ -25,11 +25,13 @@ Chromium's `importScripts` list has only the adapter.
 
 - `engine` (`"chromium"` / `"gecko"`), `name()` (the brand, "Chromium" when the brands say no more;
   "Firefox").
-- `cdp`: `chrome.debugger`, or `AutoDOMFirefoxCdp` in Firefox, read on every use because its file
-  loads later. `undefined` until that file exists: `_withoutDevTools(tool)` and `ensureDebugger` in
-  the service worker then give the "not possible" error.
-- `can.trustedInput`, `can.axTree`, `can.cspEval`, `can.tabSound`: all true on Chromium, false in
-  Firefox.
+- `cdp`: `chrome.debugger`, or `AutoDOMFirefoxCdp` in Firefox
+  ([firefox-protocol](firefox-protocol.md)), read on every use because its file loads later. For a
+  command it does not answer, `_withoutDevTools(tool, method)` in the service worker gives the
+  "not possible" error with the reason from `cdp.whyNot(method)`.
+- `can.trustedInput`, `can.axTree`, `can.cspEval`, `can.tabSound`, `can.localFiles` (open a file by
+  its path), `can.showToCapture` (bring a hidden tab forward for a moment to photograph it): all
+  true on Chromium, false in Firefox.
 - `keepAwake(on)`: nothing on Chromium. In Firefox `runtime.getPlatformInfo()` every 20 s, because
   the event page is suspended after 30 s even while socket messages flow. Driven by
   `_syncOffscreenKeepalive`, so it follows `_bridgeLongIdle()`: after 10 minutes without a link or
@@ -48,7 +50,8 @@ Chromium's `importScripts` list has only the adapter.
 
 - **owns:** the side panel port registry (Chromium), the keep-awake timer (Firefox).
 - **owned-by:** the background page.
-- **joins:** [sw-tool-handlers](sw-tool-handlers.md), [chat-panel](chat-panel.md),
+- **joins:** [firefox-protocol](firefox-protocol.md), [sw-tool-handlers](sw-tool-handlers.md),
+  [chat-panel](chat-panel.md),
   [native-host](../bridge/native-host.md).
 - **looks-like-but-is-not:** `extension/common/webext-api.js`, whose `isFirefox` serves pages
   outside the background.

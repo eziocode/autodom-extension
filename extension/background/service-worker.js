@@ -140,7 +140,7 @@ function _bridgeLongIdle() {
 
 function _bridgeWatchdogTick() {
   _syncBridgeWatchdog();
-  if (!shouldRunMcp || isConnected) return;
+  if (!shouldRunMcp || isConnected || _signInSocket) return;
   if (ws && ws.readyState === WebSocket.CONNECTING) return;
   const port = _requestedPort || getCurrentPort();
   // An older bridge on this port refused us (PORT_BUSY_OTHER_BROWSER): honour
@@ -4919,6 +4919,8 @@ async function _runBridgeTool(message, entry, clientId, toolName, params) {
           // run_code scripts ask for undo data per call ({runId, seq}); it is
           // captured in handleToolCall, after every policy gate passed.
           if (message.captureUndo && typeof message.captureUndo === "object") ctx.captureUndo = message.captureUndo;
+          // The contents for upload_file. Not in params: those are logged and recorded.
+          if (Array.isArray(message.fileData)) ctx.fileData = message.fileData;
           return handleToolCallWithRecording(toolName, params, message.id, callMeta, ctx);
         }),
       );
@@ -5284,6 +5286,8 @@ function _signIn(socket, onAccepted) {
       clearTimeout(timer);
       _signInSocket = null;
       ws = socket;
+      // Another connect request may have moved wsPort meanwhile; the link is on this port.
+      wsPort = port ?? wsPort;
       onAccepted();
     } else if (message?.type === "LINK_CHALLENGE" && !challenged) {
       challenged = true;
@@ -5566,7 +5570,7 @@ const _autodomInstanceIdLoaded = new Promise((resolve) => {
 function _keepaliveMsg() {
   const msg = { type: "KEEPALIVE" };
   if (_autodomInstanceId) msg.instanceId = _autodomInstanceId;
-  msg.browser = { name: _browserName(), hasWindow: _hasNormalWindow };
+  msg.browser = { name: _browserName(), engine: AutoDOMBrowser.engine, hasWindow: _hasNormalWindow };
   return JSON.stringify(msg);
 }
 
@@ -7778,7 +7782,7 @@ if (AutoDOMBrowser.cdp?.onEvent) {
 // dialogWatch setting allows it. A session that is already attached
 // (console capture, HAR) is shared at no extra cost.
 async function _armDialogWatch(tabId) {
-  if (!AutoDOMBrowser.cdp || _dialogWatchTabs.has(tabId)) return;
+  if (_whyNot("Page.handleJavaScriptDialog") || _dialogWatchTabs.has(tabId)) return;
   const mode = (await _getFeatures()).dialogWatch || "owned";
   const shared = _debuggerAttached.has(tabId);
   if (!shared) {
@@ -9417,7 +9421,7 @@ function _axRender(line, compactLine) {
 }
 
 async function _axSnapshot(params, ctx) {
-  if (!AutoDOMBrowser.can.axTree) return AutoDOMBrowser.notPossible('take_snapshot mode "ax"', `${NO_DEVTOOLS}. Use mode "interactive".`);
+  if (!AutoDOMBrowser.can.axTree) return AutoDOMBrowser.notPossible('take_snapshot mode "ax"', `${_whyNot("Accessibility.getFullAXTree")}. Use mode "interactive".`);
   const W = globalThis.AutoDOMWorkflow;
   if (!W) return { error: "workflow engine not loaded" };
   const tab = await getActiveTab(ctx);
@@ -9693,7 +9697,8 @@ async function _resizeDataUrl(dataUrl, target, params, crop) {
 // beyondViewport: render outside the viewport (full page), CDP only.
 // Resolves to the data URL; with detail, to { dataUrl, clipped } where
 // clipped is false when the CDP capture failed and the brief-activation
-// fallback photographed the whole viewport.
+// fallback photographed the whole viewport. A browser without that fallback
+// (can.showToCapture) rejects with the reason instead.
 async function _captureBackgroundTab(tab, params, clip, { beyondViewport = false, detail = false } = {}) {
   const format = _shotFormat(params);
   const jpeg = format === "jpeg";
@@ -9723,8 +9728,9 @@ async function _captureBackgroundTab(tab, params, clip, { beyondViewport = false
       const dataUrl = `data:image/${format};base64,${res.data}`;
       return detail ? { dataUrl, clipped: !!clip } : dataUrl;
     }
-  } catch (_) {
-    // fall through to the brief-activation capture
+  } catch (err) {
+    if (!AutoDOMBrowser.can.showToCapture) throw err;
+    // else fall through to the brief-activation capture
   }
   if (beyondViewport) return null;
   const viewportShot = _withWindowCapture(tab.windowId, async () => {
@@ -10483,7 +10489,7 @@ async function toolHover(params, ctx) {
     return { error: "NO_ENDPOINT: provide selector, ref, or x/y" };
   }
   const forced = params?.trusted === true;
-  if (forced && !AutoDOMBrowser.can.trustedInput) return AutoDOMBrowser.notPossible("hover trusted:true", `${NO_DEVTOOLS}. Use trusted:false.`);
+  if (forced && !AutoDOMBrowser.can.trustedInput) return AutoDOMBrowser.notPossible("hover trusted:true", `${_whyNot("Input.dispatchMouseEvent")}. Use trusted:false.`);
   // A tab Chrome is not showing can hold real input back until it is shown
   // again. Once a hover has stalled there, synthetic events are the default
   // for that tab while it stays hidden (as drag_and_drop does).
@@ -10785,7 +10791,7 @@ async function toolExtractText(params, ctx) {
 let _debugCaptureReady = false;
 function _debugCapture() {
   const cap = globalThis.AutoDOMDebugCapture;
-  if (!cap || !AutoDOMBrowser.cdp) return null;
+  if (!cap || _whyNot("Runtime.enable") || _whyNot("Network.enable")) return null;
   if (!_debugCaptureReady) {
     cap.init({
       ensureDebugger,
@@ -10904,7 +10910,7 @@ const _NO_HAR = "No HAR recording on this tab. Call har_start first (once per te
 
 async function toolHarStart(params, ctx) {
   const har = _harRecorder();
-  if (!har) return _withoutDevTools("har_start") || { error: "HAR recording is not loaded." };
+  if (!har) return _withoutDevTools("har_start", "Network.enable") || { error: "HAR recording is not loaded." };
   const tab = await getActiveTab(ctx);
   if (har.isActive(tab.id)) {
     if (params?.label == null) return { ok: true, alreadyRecording: true, tabId: tab.id, ...har.status(tab.id) };
@@ -11537,7 +11543,7 @@ async function toolWaitForNavigation(params, ctx) {
 // 24. Handle browser dialog (alert/confirm/prompt)
 // Note: Dialogs in Chrome extensions are tricky. We use the debugger API for this.
 async function toolHandleDialog(params, ctx) {
-  const refused = _withoutDevTools("handle_dialog");
+  const refused = _withoutDevTools("handle_dialog", "Page.handleJavaScriptDialog");
   if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const { action, promptText } = params; // action: accept | dismiss
@@ -12954,7 +12960,7 @@ async function toolDragAndDrop(params, ctx) {
   const tgt = delta ? null : _dragEndpoint(params, "target", tab.id);
   if (!delta && !tgt) return { error: "NO_ENDPOINT: provide targetSelector, targetRef, targetX/targetY, or deltaX/deltaY" };
   if (tgt?.error) return tgt;
-  if (mode === "mouse" && !AutoDOMBrowser.can.trustedInput) return AutoDOMBrowser.notPossible('drag_and_drop mode:"mouse"', `${NO_DEVTOOLS}. Use mode:"html5".`);
+  if (mode === "mouse" && !AutoDOMBrowser.can.trustedInput) return AutoDOMBrowser.notPossible('drag_and_drop mode:"mouse"', `${_whyNot("Input.dispatchMouseEvent")}. Use mode:"html5".`);
 
   const waitStable = params?.waitStable;
   // mode:"html5" is the old behaviour: dispatch synthetic drag events on the
@@ -13243,7 +13249,7 @@ async function toolSetViewport(params, ctx) {
   if (_isolatedClientId(ctx)) {
     // Resizing the browser window would resize the user's window. Emulate
     // the viewport on the agent's tab instead.
-    const refused = _withoutDevTools("set_viewport");
+    const refused = _withoutDevTools("set_viewport", "Emulation.setDeviceMetricsOverride");
     if (refused) return refused;
     try {
       await ensureDebugger(tab.id);
@@ -16256,10 +16262,17 @@ function trackDebuggerAttachment(tabId) {
 
 const NO_DEVTOOLS = "add-ons have no access to the DevTools protocol";
 
-// For a tool that works only over the DevTools protocol: the error to return in a
-// browser that has none, else null.
-function _withoutDevTools(tool) {
-  return AutoDOMBrowser.cdp ? null : AutoDOMBrowser.notPossible(tool, NO_DEVTOOLS);
+// Why this browser cannot do a protocol command, or null when it can.
+function _whyNot(method) {
+  const { cdp } = AutoDOMBrowser;
+  return cdp ? cdp.whyNot?.(method) || null : NO_DEVTOOLS;
+}
+
+// For a tool, or one of its options, that needs a protocol command: the error to
+// return in a browser that does not answer it, else null.
+function _withoutDevTools(tool, method) {
+  const reason = _whyNot(method);
+  return reason ? AutoDOMBrowser.notPossible(tool, reason) : null;
 }
 
 async function ensureDebugger(tabId) {
@@ -16429,7 +16442,7 @@ function _normalizeRule(raw, seq) {
 const _publicRule = ({ _body, ...r }) => r;
 
 async function toolNetworkRules(params, ctx) {
-  const refused = _withoutDevTools("network_rules");
+  const refused = _withoutDevTools("network_rules", "Fetch.enable");
   if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
@@ -16500,8 +16513,31 @@ function _networkConditions(network) {
   };
 }
 
+// The command each emulate option needs.
+const EMULATE_COMMANDS = {
+  userAgent: "Emulation.setUserAgentOverride",
+  viewport: "Emulation.setDeviceMetricsOverride",
+  colorScheme: "Emulation.setEmulatedMedia",
+  network: "Network.emulateNetworkConditions",
+  cpuThrottle: "Emulation.setCPUThrottlingRate",
+  locale: "Emulation.setLocaleOverride",
+  timezone: "Emulation.setTimezoneOverride",
+  touch: "Emulation.setTouchEmulationEnabled",
+};
+
+// Checked before the first option is applied, so none is applied by half.
+function _emulateRefusal(params) {
+  const asked = params?.reset ? [] : Object.keys(EMULATE_COMMANDS).filter((option) => params?.[option] != null);
+  for (const option of asked) {
+    const refused = _withoutDevTools(`emulate ${option}`, EMULATE_COMMANDS[option]);
+    if (refused) return refused;
+  }
+  if (asked.length || Object.values(EMULATE_COMMANDS).some((method) => !_whyNot(method))) return null;
+  return _withoutDevTools("emulate", EMULATE_COMMANDS.userAgent);
+}
+
 async function toolEmulate(params, ctx) {
-  const refused = _withoutDevTools("emulate");
+  const refused = _emulateRefusal(params);
   if (refused) return refused;
   const { userAgent, viewport, colorScheme, network, cpuThrottle, locale, timezone, touch, reset } = params || {};
   const tab = await getActiveTab(ctx);
@@ -16575,7 +16611,7 @@ async function toolEmulate(params, ctx) {
 // Sets the files of an <input type=file> chosen by @eN ref, CSS selector
 // or legacy uid. DOM.setFileInputFiles takes the element's objectId.
 async function toolUploadFile(params, ctx) {
-  const refused = _withoutDevTools("upload_file");
+  const refused = _withoutDevTools("upload_file", "DOM.setFileInputFiles");
   if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
@@ -16583,6 +16619,9 @@ async function toolUploadFile(params, ctx) {
   if (!files.length) return { error: "Pass files (absolute paths) or filePath" };
   const target = String(params?.ref || params?.uid || params?.selector || "");
   if (!target) return { error: "Pass ref, selector or uid of the file input" };
+  if (!AutoDOMBrowser.can.localFiles && !ctx?.fileData) {
+    return AutoDOMBrowser.notPossible("upload_file", "add-ons cannot open a file by its path, and the AutoDOM server sent no contents with this call");
+  }
   const ref = /^@?(e\d+)$/.exec(target)?.[1];
   await ensureDebugger(tabId);
   try {
@@ -16599,7 +16638,11 @@ async function toolUploadFile(params, ctx) {
     const kind = info?.result?.value;
     if (kind === "no") throw new Error(`${target} is not an <input type="file">`);
     if (kind === "single" && files.length > 1) throw new Error("This input takes one file; it has no multiple attribute");
-    await AutoDOMBrowser.cdp.sendCommand({ tabId }, "DOM.setFileInputFiles", { files, objectId: res.result.objectId });
+    await AutoDOMBrowser.cdp.sendCommand({ tabId }, "DOM.setFileInputFiles", {
+      files,
+      objectId: res.result.objectId,
+      ...(ctx?.fileData && { fileData: ctx.fileData }),
+    });
     return { success: true, files: files.length, target };
   } catch (err) {
     return { error: `Upload failed: ${err.message}` };
@@ -16614,7 +16657,7 @@ async function toolUploadFile(params, ctx) {
 const TRACE_MAX_BYTES = 28 * 1024 * 1024;
 
 async function toolPerformanceStartTrace({ reload }, ctx) {
-  const refused = _withoutDevTools("performance_start_trace");
+  const refused = _withoutDevTools("performance_start_trace", "Tracing.start");
   if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
@@ -16671,7 +16714,7 @@ function _pagePerfSummary() {
 }
 
 async function toolPerformanceStopTrace(params, ctx) {
-  const refused = _withoutDevTools("performance_stop_trace");
+  const refused = _withoutDevTools("performance_stop_trace", "Tracing.end");
   if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
@@ -18928,7 +18971,7 @@ async function toolClickAtCoordinates(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { button = "left", double = false } = params;
   if (params?.trusted === true && !AutoDOMBrowser.can.trustedInput) {
-    return AutoDOMBrowser.notPossible("click_at_coordinates trusted:true", `${NO_DEVTOOLS}. Use trusted:false.`);
+    return AutoDOMBrowser.notPossible("click_at_coordinates trusted:true", `${_whyNot("Input.dispatchMouseEvent")}. Use trusted:false.`);
   }
   let docPoint = null;
   if (params?.from === "screenshot") {
@@ -19536,7 +19579,7 @@ async function toolGetComputedStyle(params, ctx) {
 
 // 57. Set geolocation override (CDP)
 async function toolSetGeolocation(params, ctx) {
-  const refused = _withoutDevTools("set_geolocation");
+  const refused = _withoutDevTools("set_geolocation", "Emulation.setGeolocationOverride");
   if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
@@ -19587,7 +19630,7 @@ async function toolClearCookies(params, ctx) {
 
 // 60. Print page to PDF (CDP)
 async function toolPrintToPdf(params, ctx) {
-  const refused = _withoutDevTools("print_to_pdf");
+  const refused = _withoutDevTools("print_to_pdf", "Page.printToPDF");
   if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
@@ -19620,7 +19663,7 @@ async function toolPrintToPdf(params, ctx) {
 
 // 61. Emulate media type and/or CSS media features (CDP)
 async function toolEmulateMedia(params, ctx) {
-  const refused = _withoutDevTools("emulate_media");
+  const refused = _withoutDevTools("emulate_media", "Emulation.setEmulatedMedia");
   if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;

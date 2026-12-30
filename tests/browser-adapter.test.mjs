@@ -46,7 +46,7 @@ test("chromium adapter is a pass-through", () => {
   const { browser, timers } = adapter(CHROMIUM, chrome);
   assert.equal(browser.cdp, chrome.debugger);
   assert.equal(browser.engine, "chromium");
-  assert.deepEqual(plain(browser.can), { trustedInput: true, axTree: true, cspEval: true, tabSound: true });
+  assert.deepEqual(plain(browser.can), { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true });
   browser.keepAwake(true);
   assert.equal(timers.size, 0);
 });
@@ -85,7 +85,7 @@ test("gecko name is Firefox, and it cannot do what only DevTools can", () => {
   const { browser, ctx } = adapter(GECKO);
   assert.equal(browser.name(), "Firefox");
   assert.equal(browser.engine, "gecko");
-  assert.deepEqual(plain(browser.can), { trustedInput: false, axTree: false, cspEval: false, tabSound: false });
+  assert.deepEqual(plain(browser.can), { trustedInput: false, axTree: false, cspEval: false, tabSound: false, localFiles: false, showToCapture: false });
   assert.deepEqual(plain(browser.notPossible("print_to_pdf", "no API")), { error: "print_to_pdf is not possible in Firefox: no API" });
   // The debugger's stand-in loads after the adapter, so it is looked up each time.
   assert.equal(browser.cdp, undefined);
@@ -253,6 +253,7 @@ test("on Firefox the link answers the bridge's challenge, and counts only once a
   socket.receive({ type: "LINK_ACCEPTED" });
   const hello = await until(() => socket.sent.find((m) => m.type === "KEEPALIVE"), "a KEEPALIVE");
   assert.equal(hello.browser.name, "Firefox");
+  assert.equal(hello.browser.engine, "gecko");
   assert.equal((await env.status()).connected, true);
   assert.equal(asked(env, "browser").length, 0, "the helper is not asked for the name");
   socket.receive({ type: "PING" });
@@ -295,6 +296,27 @@ test("a port changed during the sign-in drops the old socket, and no proof goes 
   assert.deepEqual(socket.sent, []);
   assert.equal(env.sockets.length, 2);
 });
+
+// The user asked for one port, the add-on fell back to the last one that worked.
+for (const [name, disturb] of [["the watchdog", "_bridgeWatchdogTick()"], ["another connect request", "connectWebSocket(23456)"]]) {
+  test(`a sign-in on the fallback port links as that port, whatever ${name} asks for`, async () => {
+    const env = linkEnv({ helperMs: 30, helper: proves, delay: (ms) => Math.min(ms, 1000) });
+    const socket = await firstSocket(env);
+    socket.onclose = null;
+    env.sw.run("stopAutoConnect(); ws = null; _requestedPort = 23456; wsPort = 23999");
+    env.sw.run("connectWebSocket(23999)");
+    const fallback = env.sockets[1];
+    assert.equal(fallback.url, "ws://127.0.0.1:23999");
+    fallback.open();
+    fallback.receive({ type: "LINK_CHALLENGE", challenge: CHALLENGE });
+    env.sw.run(disturb);
+    await until(() => fallback.sent.length, "the proof");
+    fallback.receive({ type: "LINK_ACCEPTED" });
+    assert.equal(env.sw.run("getCurrentPort()"), 23999);
+    assert.equal(env.sw.run("lastConnectedPort"), 23999, "remembered as the port that works");
+    assert.equal(env.sockets.length, 2);
+  });
+}
 
 test("while the bridge is down Firefox asks the helper to start one, not for a proof on each retry", async () => {
   const env = linkEnv({ helper: proves, delay: (ms) => Math.min(ms, 20) });

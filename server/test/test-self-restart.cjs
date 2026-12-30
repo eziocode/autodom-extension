@@ -36,6 +36,7 @@ for (const f of [
   "automation-store.js",
   "har-export.js",
   "viewer-app.js",
+  "upload-bytes.js",
   "timing-stats.js",
   "browser-registry.js",
   "step-trail.js", "tool-args.js", "client-profile.js", "guide.js", "site-memory.js", "provider-tuning.js",
