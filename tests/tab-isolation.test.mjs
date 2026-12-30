@@ -263,6 +263,16 @@ test("closing a tab prunes it; a client with no tabs left is forgotten", async (
   assert.equal(Tab.snapshot().length, 0);
 });
 
+test("a tab that closes while a session opens its first one does not lose that one", async () => {
+  const { Tab, chrome, addTab } = load();
+  addTab({ id: 1 });
+  addTab({ id: 2 });
+  const { create } = chrome.tabs;
+  chrome.tabs.create = async (props) => (await chrome.tabs.remove(2), create(props));
+  const { id } = await Tab.createOwnedTab("c1", {});
+  assert.equal(Tab.ownsTab("c1", id), true);
+});
+
 test("user ungrouping the group by hand → next tab recreates it", async () => {
   const { Tab, tabs, listeners } = load();
   const a = await Tab.createOwnedTab("c1", {});

@@ -563,12 +563,10 @@
   function onTabRemoved(tabId) {
     let changed = false;
     for (const [clientId, s] of clients) {
-      if (s.owned.delete(tabId)) changed = true;
-      if (s.adopted.delete(tabId)) changed = true;
-      if (!s.owned.size && !s.adopted.size) {
-        clients.delete(clientId);
-        changed = true;
-      }
+      // One without a tab may be about to get its first.
+      if (!s.owned.delete(tabId) && !s.adopted.delete(tabId)) continue;
+      changed = true;
+      if (!s.owned.size && !s.adopted.size) clients.delete(clientId);
     }
     if (changed) persist();
   }
