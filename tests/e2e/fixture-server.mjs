@@ -273,7 +273,7 @@ const PAGES = {
       c.port1.onmessage = () => { console.log("secret " + ++n); const end = performance.now() + 4; while (performance.now() < end); c.port2.postMessage(0); };
       c.port2.postMessage(0);`),
   "/csp-network": () => `<!doctype html><html lang="en"><head><title>Strict network</title><script src="/calls.js"></script></head><body>
-    <button id="fetch">Fetch</button><button id="xhr">XHR</button><button id="sync">Synchronous</button><button id="image">Image</button><button id="stream">Stream</button><button id="login">Login</button><button id="xhrlogin">Login with XHR</button></body></html>`,
+    <button id="fetch">Fetch</button><button id="xhr">XHR</button><button id="sync">Synchronous</button><button id="image">Image</button><button id="stream">Stream</button><button id="login">Login</button><button id="xhrlogin">Login with XHR</button><button id="oddlogin">Login with another spelling</button></body></html>`,
   "/device": () =>
     html(
       "Device",
@@ -347,6 +347,11 @@ addEventListener("DOMContentLoaded", () => {
   call("stream", async () => {
     const reader = (await fetch("/api/stream")).body.getReader(), times = [], start = performance.now();
     for (;;) { const { done } = await reader.read(); if (done) return { times }; times.push(Math.round(performance.now() - start)); }
+  });
+  call("oddlogin", async () => {
+    for (const [name, type, body] of [["Content-type", "application/x-www-form-urlencoded", "user=ada&password=hunter2"], ["CONTENT-TYPE", "application/json", '{"password":"hunter2"}']])
+      await new Promise((done) => { const x = new XMLHttpRequest(); x.open("POST", "/api/save"); x.setRequestHeader(name, type); x.onloadend = done; x.send(body); });
+    return { done: true };
   });
   call("xhrlogin", () => new Promise((done) => {
     const x = new XMLHttpRequest();

@@ -1999,6 +1999,22 @@ function imageSize({ data }) {
     },
     cleanup: (t) => t.call("get_network_requests", { stop: true }),
   });
+  network("get_network_requests", "refused with cookies, then asked again without: the second is no failure", {
+    setup: async (t, page) => {
+      await t.must("get_network_requests", { clear: true });
+      const other = t.url("/api/open?again", "localhost");
+      await page.eval(`(async () => { for (const credentials of ["include", "omit"]) await fetch(${JSON.stringify(other)}, { credentials }).then((r) => r.text(), () => {}); })()`);
+      await sleep(1500);
+    },
+    args: { verbose: true, urlPattern: "again" },
+    check: (r) => {
+      const [first, second] = r.json.requests;
+      ok(first.failed || /page may have/.test(first.statusText), JSON.stringify(first));
+      deepEqual([second.failed ?? false, second.status], [false, 200]);
+      ok(second.durationMs >= 0, "it has ended");
+    },
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
   const wake = `const { extension } = WebExtensionPolicy.getByID(${JSON.stringify(FIREFOX_ID)});`;
   const stopBackground = async (t) => {
     await t.session.driver.privileged(`${wake} await extension.terminateBackground({ disableResetIdleForTest: true });`);
@@ -2085,6 +2101,22 @@ function imageSize({ data }) {
       equal(own._resourceType, "Document");
       equal(log.pages.find((p) => p.id === after.pageref).title, own.request.url);
       equal(own.pageref, after.pageref);
+    },
+  });
+  for (const mocked of [false, true]) har("har_stop", `${mocked ? "mocked: " : ""}no password is kept, however the page spells Content-Type`, {
+    page: "/csp-network",
+    setup: async (t, page) => {
+      await recording(t);
+      if (mocked) await t.must("network_rules", { action: "add", rules: [{ urlPattern: "/api/save", do: "mock", status: 201 }] });
+      await pressed(t, page, "oddlogin");
+      await sleep(200);
+      await t.must("network_rules", { action: "clear" });
+    },
+    args: (t) => ({ path: join(t.dir, "odd.har"), split: "none", overwrite: true }),
+    check: (_, __, t) => {
+      const text = readFileSync(join(t.dir, "odd.har"), "utf8");
+      deepEqual(JSON.parse(text).log.entries.map((e) => e.request.postData.text), ["user=ada&password=REDACTED", '{"password":"REDACTED"}']);
+      ok(!text.includes("hunter2"));
     },
   });
   har("har_stop", "a mocked form keeps no password either", {
