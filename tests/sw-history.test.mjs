@@ -292,6 +292,20 @@ test("the chat agent: such a step has failed in every mode, and the model reads 
   }
 });
 
+test("the panel's event of a bridge call: a batch with a failed step is not ok, and says why", async () => {
+  const sw = await load({});
+  const events = [];
+  sw.run("pendingAiRequests.set(1, { runId: 'r', panelTabId: _panelSurface({ panelWindowId: 7 }) })");
+  sw.chrome.runtime.sendMessage = async (message) => void (message.event?.phase === "end" && events.push(message.event));
+  const steps = (...tools) => ({ actions: tools.map((tool) => ({ tool, args: {} })), stopOnError: false });
+  const { result } = await sw.tool("batch_actions", steps("list_tabs", "no_such_tool", "list_tabs"));
+  assert.deepEqual([result.ok, result.error, result.executed], [false, undefined, 3], "the reply stays as it is");
+  await sw.tool("batch_actions", steps("list_tabs"));
+  assert.deepEqual(events.map((e) => e.ok), [false, true]);
+  assert.match(events[0].error, /^Step 1 \(no_such_tool\) failed: batch_actions cannot run tool/);
+  assert.equal(events[1].error, undefined);
+});
+
 // ─── Never two steps ─────────────────────────────────────────
 
 test("an error after the page was asked to step: no second way is tried", async () => {

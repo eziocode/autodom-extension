@@ -8,3 +8,9 @@ export function unknownNavigation(result) {
   if (!/^(back|forward)$/.test(result?.action) || result.loaded !== false || result.success || result.error) return "";
   return String(result.note || "It is not known whether the tab moved.");
 }
+
+// Whether that is the extension's reply to a batch_actions with a failed step: { ok: false,
+// executed, results } without an `error`. The steps say themselves what went wrong.
+export function failedBatch(result) {
+  return result?.ok === false && result.executed > 0 && Array.isArray(result.results);
+}

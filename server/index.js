@@ -116,7 +116,7 @@ import { BUDGETS } from "./atk/filters.js";
 import { CODE_MODE_TOOL_NAMES, CODE_ONLY_LISTED, createCodeMode, stricterPageEval } from "./codemode/index.js";
 import { codeModeListing } from "./codemode/listing.js";
 import { createDialogNotes, dialogIn } from "./dialog-notes.js";
-import { unknownNavigation } from "./unknown-navigation.js";
+import { failedBatch, unknownNavigation } from "./unknown-navigation.js";
 import { checkScriptSyntax } from "./codemode/sandbox.js";
 import { createHmac, randomBytes, timingSafeEqual } from "crypto";
 import { writeArtifact, writeHarFiles } from "./har-export.js";
@@ -8014,7 +8014,7 @@ async function callCliBrowserAgent({
 
     if (_isAborted(requestId)) throw new AiAbortError(requestId);
     const result = await callExtensionTool(decision.tool, decision.params || {});
-    const ok = !result?.error && !result?.blocked && !unknownNavigation(result);
+    const ok = !result?.error && !result?.blocked && !unknownNavigation(result) && !failedBatch(result);
     toolCalls.push({
       tool: decision.tool,
       via: "cli_agent",

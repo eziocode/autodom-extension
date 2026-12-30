@@ -1698,11 +1698,16 @@ function _withCallContext(ctx, fn) {
     });
 }
 
-// Why a tool result is not "ok", else undefined: its error, or the note of a step back or
-// forward of which nobody knows whether it worked (_stepHistory). For every place that makes
-// "ok" or "not ok" of a result. The server has the same rule: server/unknown-navigation.js.
+// Why a tool result is not "ok", else undefined: its error, the first failed step of a batch, or
+// the note of a step back or forward of which nobody knows whether it worked (_stepHistory). For
+// every place that makes "ok" or "not ok" of a result. The server has the same rules:
+// server/unknown-navigation.js.
 function _whyNotOk(result) {
   if (result?.error) return result.error;
+  if (result?.ok === false && result.executed && Array.isArray(result.results)) {
+    const at = result.results.find((item) => !item.result?.ok || item.result.error);
+    if (at) return `Step ${at.step} (${at.tool}) failed: ${_whyNotOk(at.result) || at.result?.reason || "it was not done"}`;
+  }
   const unknown = /^(back|forward)$/.test(result?.action) && result.loaded === false && !result.success;
   return unknown ? result.note : undefined;
 }

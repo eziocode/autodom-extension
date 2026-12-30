@@ -116,12 +116,13 @@
     return ellipsize(String(out || ""), 200);
   }
 
-  // The step failed if the tool said so, or if nobody knows whether a step back or forward
-  // worked (_whyNotOk in service-worker.js).
+  // The step failed if the tool said so, if one of a batch did, or if nobody knows whether a
+  // step back or forward worked (_whyNotOk in service-worker.js).
   function resultOk(result) {
     if (!result || typeof result !== "object") return true;
     const unknown = /^(back|forward)$/.test(result.action) && result.loaded === false && !result.success;
-    return !(result.error || result.success === false || unknown);
+    const failedBatch = result.ok === false && !!result.executed && Array.isArray(result.results);
+    return !(result.error || result.success === false || failedBatch || unknown);
   }
 
   /** The STEP_FRAME the server stores. `snap` is { data (base64 jpeg), w, h }. */

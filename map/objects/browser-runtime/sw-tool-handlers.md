@@ -80,7 +80,8 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   happened: `webNavigation` marks it (`forward_back`), or the session's history shows it. A page that went
   somewhere by itself is an error; one that is still loading or failed gets a `note`, without `success`
   unless a session knows it is the right one. Where only "ok" is looked at (batches, the chat agent, the
-  step trail) that is not ok: `_whyNotOk`.
+  step trail) that is not ok: `_whyNotOk`. Nor is a batch with a failed step, whose reply is `ok: false`
+  without `error`; the server has both rules in `server/unknown-navigation.js`.
 - Every caller runs a handler through `_runToolHandler`, which takes what the page's password
   fields hold out of the result (`_withoutSecrets`, `extension/background/secret-fields.js`: secret by
   type, autocomplete or name; all frames and open shadow roots). Only a string equal to such a value and
