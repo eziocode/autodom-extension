@@ -2545,32 +2545,40 @@ const UPDATE_PLAN_TOOL_OPENAI = {
 const _pendingPlanApprovals = new Map();
 let _planApprovalIdCounter = 0;
 
+const PLAN_APPROVAL_TIMEOUT_MS = 120000; // as long as an ActionGate prompt
+
 // Called from the agent loop when the model invokes update_plan.
 // Streams a PLAN_APPROVAL_REQUEST event to the chat panel and returns a
-// Promise that resolves to { approved: boolean } when the user responds.
-async function _requestPlanApproval(surface, planArgs) {
+// Promise that resolves to { approved, message? }. Only the user's yes approves:
+// no panel, no answer in time and a stopped run all resolve to not approved,
+// with a message that says why.
+async function _requestPlanApproval(surface, planArgs, signal) {
   const requestId = `plan_${Date.now()}_${++_planApprovalIdCounter}`;
   return new Promise((resolve) => {
+    const refuse = (message) => {
+      if (!_pendingPlanApprovals.delete(requestId)) return;
+      resolve({ approved: false, message });
+    };
     _pendingPlanApprovals.set(requestId, resolve);
+    signal?.addEventListener("abort", () => refuse("The run was stopped before the plan was approved."), { once: true });
     _sendToPanel(surface, {
       type: "PLAN_APPROVAL_REQUEST",
       requestId,
       domains: planArgs.domains || [],
       approach: planArgs.approach || "",
       title: planArgs.title || "Agent Plan",
-    }).catch(() => {
-      // Panel unreachable — auto-approve so the run doesn't hang.
-      _pendingPlanApprovals.delete(requestId);
-      resolve({ approved: true, auto: true });
-    });
-    // Safety timeout: auto-approve after 60s if user doesn't respond.
-    setTimeout(() => {
-      if (_pendingPlanApprovals.has(requestId)) {
-        _pendingPlanApprovals.delete(requestId);
-        resolve({ approved: true, auto: true, reason: "timeout" });
-      }
-    }, 60000);
+    }).catch(() => refuse("The plan was not approved: no chat panel could be reached to ask you."));
+    setTimeout(() => refuse("The plan was not approved: no answer within 2 minutes."), PLAN_APPROVAL_TIMEOUT_MS);
   });
+}
+
+// The tools a run may call, or null for a provider without an agent loop.
+// update_plan is not in TOOL_CATALOG (the loop handles it), and is left out of a
+// scheduled run: nobody is there to approve a plan.
+function _agentTools(providerType, origin) {
+  const base = _toolsForProvider(providerType);
+  if (!base || origin === "schedule") return base;
+  return [...base, providerType === "anthropic" ? UPDATE_PLAN_TOOL_ANTHROPIC : UPDATE_PLAN_TOOL_OPENAI];
 }
 
 async function runAgentLoop({
@@ -2598,15 +2606,10 @@ async function runAgentLoop({
     aiProviderSettings,
     modelOverride,
   );
-  const _baseTools = _toolsForProvider(providerType);
-  if (!_baseTools) {
+  const tools = _agentTools(providerType, origin);
+  if (!tools) {
     throw new Error(`Agent loop not supported for provider: ${providerType}`);
   }
-  // Append update_plan tool (not in TOOL_CATALOG; handled specially in the loop)
-  const tools = [
-    ..._baseTools,
-    providerType === "anthropic" ? UPDATE_PLAN_TOOL_ANTHROPIC : UPDATE_PLAN_TOOL_OPENAI,
-  ];
 
   // Pin the tab where the chat originated so user focus changes don't hijack the run
   const startTab = await _resolveAgentTab(initialTabId);
@@ -2966,8 +2969,8 @@ async function runAgentLoop({
               domains: qcmd.plan.domains || [],
               approach: qcmd.plan.approach || JSON.stringify(qcmd.plan),
               title: qcmd.plan.title || "Agent Plan",
-            });
-            return { ok: true, approved: decision.approved };
+            }, signal);
+            return { ok: true, approved: decision.approved, message: decision.message };
           }
           default:
             return { ok: false, error: `Unknown quick command: ${qcmd.cmd}` };
@@ -3080,7 +3083,7 @@ async function runAgentLoop({
           });
           // If a plan was rejected, stop the run
           if (qcmd.cmd === "present_plan" && !qResult?.approved) {
-            return { done: true, payload: { response: "❌ Plan rejected by user.", toolCalls: accumulatedToolCalls } };
+            return { done: true, payload: { response: `❌ ${qResult?.message || "Plan rejected by user."}`, toolCalls: accumulatedToolCalls } };
           }
         }
 
@@ -3216,7 +3219,7 @@ async function runAgentLoop({
             _streamAgentToolEvent(surface, {
               phase: "start", runId: runHandle.runId, tool: "update_plan", args,
             });
-            const decision = await _requestPlanApproval(surface, args);
+            const decision = await _requestPlanApproval(surface, args, signal);
             const planResultContent = decision.approved
               ? JSON.stringify({ ok: true, approved: true, message: "Plan approved by user. Proceed." })
               : JSON.stringify({ ok: false, approved: false, message: "Plan rejected by user. Stop or revise." });
@@ -3230,7 +3233,7 @@ async function runAgentLoop({
               content: planResultContent,
             });
             if (!decision.approved) {
-              return { done: true, payload: { response: "❌ Plan rejected by user.", toolCalls: accumulatedToolCalls } };
+              return { done: true, payload: { response: `❌ ${decision.message || "Plan rejected by user."}`, toolCalls: accumulatedToolCalls } };
             }
             continue;
           }
@@ -3401,7 +3404,7 @@ async function runAgentLoop({
             _streamAgentToolEvent(surface, {
               phase: "start", runId: runHandle.runId, tool: "update_plan", args,
             });
-            const decision = await _requestPlanApproval(surface, args);
+            const decision = await _requestPlanApproval(surface, args, signal);
             accumulatedToolCalls.push({ tool: "update_plan", args, ok: !!decision.approved });
             _streamAgentToolEvent(surface, {
               phase: "end", runId: runHandle.runId, tool: "update_plan", ok: !!decision.approved,
@@ -3415,7 +3418,7 @@ async function runAgentLoop({
               is_error: !decision.approved,
             });
             if (!decision.approved) {
-              earlyReturn = "❌ Plan rejected by user.";
+              earlyReturn = `❌ ${decision.message || "Plan rejected by user."}`;
               break;
             }
             continue;
