@@ -417,7 +417,8 @@ const checks = {
       times.splice(0, 5);
       times.sort((p, q) => p - q);
       const { json } = await s.mcp.call("autodom_diagnostics");
-      console.log(`cost | - | - | median click ${times[10].toFixed(0)} ms, slowest ${times.at(-1).toFixed(0)} ms, waiting for frames ${JSON.stringify(json.extension.timing.costs.stepBarrier)}`);
+      const kept = (await s.mcp.call("step_trail", { action: "list", last: 100 })).text.match(/click/g)?.length || 0;
+      console.log(`cost | - | - | median click ${times[10].toFixed(0)} ms, slowest ${times.at(-1).toFixed(0)} ms, waited for a frame ${json.extension.timing.costs.stepBarrier.avgMs} ms on average, ${kept} frames of 25 clicks`);
     } finally {
       await s.close();
     }

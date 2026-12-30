@@ -7841,6 +7841,7 @@ async function _withActionChip(tool, ctx, pending) {
 // baseline diff:true compares against, and its fallback activates the tab.
 const STEP_BARRIER_MS = 500;
 const STEP_GLIDE_MAX_MS = 500; // the longest glide a frame waits for (the cursor's is 420 ms)
+const STEP_GLIDE_POLL_MS = 25;
 const STEP_CDP_TIMEOUT_MS = 1500;
 const STEP_BUFFER_LIMIT = 2 * 1024 * 1024; // do not pile frames onto a slow socket
 const STEP_SEQ_KEY = "autodom.steps.seq";
@@ -7971,9 +7972,11 @@ async function _stepCapture(tabId, clientId, tool, params, result, n) {
   }
   // The cursor glides to its target for a few hundred ms after the action;
   // a frame taken now would show the arrow somewhere along the way.
-  const glide = _cursorGlideLeft(tab.id);
-  if (glide > 0) {
-    await new Promise((resolve) => setTimeout(resolve, glide));
+  // Looked at again while waiting: until the draw reports the real glide, the
+  // longest one is assumed, and most often the arrow is there already.
+  const waitUntil = Date.now() + STEP_GLIDE_MAX_MS;
+  for (let glide; (glide = Math.min(_cursorGlideLeft(tab.id), waitUntil - Date.now())) > 0; ) {
+    await new Promise((resolve) => setTimeout(resolve, Math.min(glide, STEP_GLIDE_POLL_MS)));
     if (!alive()) return;
   }
   const snap = await _stepSnap(tab.id, { width: flags.stepCaptureWidth, quality: flags.stepCaptureQuality });

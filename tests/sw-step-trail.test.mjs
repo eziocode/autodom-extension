@@ -251,6 +251,21 @@ test("no glide, no wait: a cursor that did not move leaves the frame as quick as
   assert.ok(at.shot - at.drawn < 200, `${at.shot - at.drawn}ms`);
 });
 
+test("quick clicks on one spot each keep their frame: the wait ends when the page says the cursor did not move", async () => {
+  const sw = await ready({
+    cdp: cdpPage({ "Page.captureScreenshot": () => new Promise((r) => setTimeout(() => r({ data: JPEG_B64 }), 50)) }),
+    // The draw answers a little after the action, as in a real page: no glide.
+    scripts: { _pageWfRunAction: pointer, _pageDrawActionCursor: () => new Promise((r) => setTimeout(() => r(0), 20)) },
+  });
+  await on(sw);
+  const clicks = [];
+  for (let i = 0; i < 4; i++) clicks.push(await sw.tool("click", CLICK));
+  assert.deepEqual(clicks.map((c) => c.result.step), [1, 2, 3, 4]);
+  assert.ok(clicks.slice(1).every((c) => c.ms < 400), `no click waits out the longest glide (${clicks.map((c) => c.ms).join(", ")} ms)`);
+  await waitFor(() => frames(sw).length === 4);
+  assert.equal(frames(sw).length, 4);
+});
+
 test("a hidden tab or an old page that returns nothing from the draw does not delay the frame", async () => {
   const at = {};
   const sw = await ready({

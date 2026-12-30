@@ -27,6 +27,8 @@ by Chrome, so it always comes first.
 - `capture` (viewport plain; `fullPage` clipped, then restored), `isBusy`, `settled`.
 - `setSize` / `resetSize` / `releaseClient`: explicit sizes per session, kept in
   `chrome.storage.session` under `autodom.tabSize`; hold owner `"size"` on the debugger.
+- CDP counts in screen units, tools in CSS px: `_setTabSize` and the full-page clip multiply by the
+  tab's zoom (`_tabZoom` in the service worker).
 - `beforeDetach`: called by `detachDebuggerSafe`. `forget`: tab closed or debugger gone.
 
 ## Connected to

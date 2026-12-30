@@ -12055,7 +12055,7 @@ server.addTool({
 server.addTool({
   name: "set_viewport",
   description:
-    "Resize the browser viewport to specific dimensions. Useful for responsive testing.",
+    "Give the page in AutoDOM's tab a fixed size, for responsive testing. The browser window is not resized. The real size returns with emulate {reset:true} or finish_session.",
   parameters: z.object({
     width: z.number().describe("Viewport width in pixels"),
     height: z.number().describe("Viewport height in pixels"),
@@ -12812,7 +12812,7 @@ server.addTool({
 server.addTool({
   name: "emulate",
   description:
-    "Emulate a device and conditions on the tab: viewport, user agent, color scheme, locale, time zone, touch screen, network throttling (offline, 3G/4G presets or custom), CPU slowdown. Settings stay until emulate {reset:true}.",
+    "Emulate a device and conditions on the tab: viewport, user agent, color scheme, locale, time zone, touch screen, network throttling (offline, 3G/4G presets or custom), CPU slowdown. Settings stay until emulate {reset:true}; the viewport also ends with finish_session.",
   parameters: z.object({
     userAgent: z.string().optional().describe("User agent string to emulate"),
     viewport: z
