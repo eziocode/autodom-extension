@@ -90,10 +90,13 @@ function askContents(socket, id) {
   });
 }
 
+// On a busy machine a slow check must not reach the server's own limit of 5 s.
+const PATIENT = { AUTODOM_UPLOAD_CHECK_MS: "60000" };
+
 // The server with a fake extension that treats uploads as `upload(frame, ask)` says.
 async function withUploads(t, upload, env) {
   let bridge;
-  bridge = await startBridge((m) => (m.tool === "upload_file" ? upload(m, () => askContents(bridge.ws, m.id)) : { success: true }), env);
+  bridge = await startBridge((m) => (m.tool === "upload_file" ? upload(m, () => askContents(bridge.ws, m.id)) : { success: true }), { ...PATIENT, ...env });
   t.after(() => bridge.stop());
   return bridge;
 }

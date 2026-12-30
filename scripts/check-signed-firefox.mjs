@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Is a signed Firefox add-on the one this checkout builds? Mozilla only adds META-INF/, so every
 // other file has to be there with the same content, and no more.
+// The signature itself is not verified here, only that there is one: Firefox verifies it.
 //
 //   node scripts/build-extensions.mjs
 //   node scripts/check-signed-firefox.mjs --xpi dist/autodom-firefox-1.2.3.xpi --build dist/firefox
@@ -32,7 +33,7 @@ try {
     }),
   ];
   if (wrong.length) throw new Error(`${xpi} is not what this tag builds:\n  ${wrong.slice(0, 20).join("\n  ")}`);
-  console.log(`${xpi}: signed by Mozilla, and its ${built.size} files are the ones this tag builds`);
+  console.log(`${xpi}: its ${built.size} files are the ones this tag builds, and a signature was added`);
 } catch (err) {
   console.error(`✘ ${err.message}`);
   process.exitCode = 1;
