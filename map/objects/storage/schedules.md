@@ -26,11 +26,11 @@ fire time. Alarms fire only while the browser is open; a missed run fires once a
   1 min: `extension/background/scheduler.js:24-27`.
 - Specs: every N min, daily `HH:MM`, weekly `{days, time}`; `nextFireTime` (`:39`).
 - `makeScheduler` (`:116`), `onAlarm` (`:290`); wired in SW
-  `extension/background/service-worker.js:7395-7401`.
-- Runners: workflow `_scheduledWorkflowRun` (`:7300`, background tab, closed unless `keepTab`);
-  prompt shortcut (needs a direct AI provider); saved script `_scheduledScriptRun` (`:7347`)
+  `extension/background/service-worker.js:7472-7478`.
+- Runners: workflow `_scheduledWorkflowRun` (`:7377`, background tab, closed unless `keepTab`);
+  prompt shortcut (needs a direct AI provider); saved script `_scheduledScriptRun` (`:7424`)
   sends `RUN_SCRIPT` to the bridge and is skipped if no bridge is connected, waits up to 330 s.
-- Server side: `_handleRunScript` (`server/index.js:5265`, extension socket only).
+- Server side: `_handleRunScript` (`server/index.js:5381`, extension socket only).
 
 ## Connected to
 

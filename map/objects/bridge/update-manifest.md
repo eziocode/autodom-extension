@@ -26,12 +26,12 @@ version.
 - Generator: `scripts/build-update-manifests.mjs:1-25` (writes `dist/update-manifests`;
   replaces `updates.xml` with a single version).
 - Extension `update_url`: `extension/manifest.json:7`; SW polls it
-  (`extension/background/service-worker.js:494`, reads at `:14417`).
+  (`extension/background/service-worker.js:503`, reads at `:14494`).
 - Server helpers: `compareExtensionVersions` (`server/update-utils.js:9`),
   `validateUpdateMetadata` (canonical URL pinned, `:20-43`), `downloadVerifiedArchive` (`:233`),
   `atomicReplaceDirectories` (`:177`), `gitUpdateToTag` for git checkouts (`:384`),
   `MAX_UPDATE_BYTES` 50 MB (`:7`).
-- Server self-update entry: `_runSelfUpdateInBackground`, `server/index.js:4830`.
+- Server self-update entry: `_runSelfUpdateInBackground`, `server/index.js:4916`.
 - Share bundle (`autodom-<v>-share.zip`, packed by `scripts/pack-release.sh`): `server/` without
   `node_modules` and `extension/` without `install-marker.json`, so a swap never carries one
   machine's marker. It is what keeps the npm install's owned folder (`~/AutoDOM`) current, both

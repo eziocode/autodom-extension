@@ -22,8 +22,8 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 
 ## Shape
 
-- Requests `{cmd: "version" | "browser" | "status" | "flush" | "ensure" | "restart", port?, upgrade?}`:
-  `handle`, `server/native-host.js:486-523` (header at `:16` omits `ensure`). `browser` answers
+- Requests `{cmd: "version" | "browser" | "link-token" | "status" | "flush" | "ensure" | "restart", port?, upgrade?}`:
+  `handle`, `server/native-host.js:500-539` (header at `:16` omits `ensure`). `browser` answers
   `{ ok, version, browser }`: the name of the browser that launched the helper, or null (macOS and
   Linux; Windows is null). `server/browser-name.js` walks the parent processes from `process.ppid`
   up to the first `<Name>.app/Contents/MacOS/` (macOS) or executable that is not a shell or runtime
@@ -33,6 +33,9 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
   answers `install: { kind, root }` and `launcherVersion` (`installInfo`: `ownedInstall` of its
   own folder, and `install.json`'s `launcherVersion` or null; reads only), see
   [app-folder](app-folder.md).
+- `link-token` `{port, challenge, mine}` → `{proof, expect}` (`linkProofs`, `server/native-host.js:489`): the proofs for a
+  link, see [ws-auth](../permissions/ws-auth.md). The origin is the one the browser passes on the command
+  line; without one, or without a running server of this user, nothing. Without the helper no browser links.
 - `scan` (`:180`), `flush` (`:346`, uses `decideReap`), `startBridgeOnly` (`:393`),
   `restart` (`:429`), `ensure` (`:461`); framing 4-byte LE length + JSON (`:527`, `:536`).
   `startBridgeOnly` starts the broker with the parent of the server folder as its current folder
@@ -76,10 +79,10 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
   helper (the npm postinstall and `autodom setup` call `installNativeHost` for `<app>/server`); an
   ordinary start never takes it from a checkout that still exists.
 - Extension side: `NATIVE_HOST_NAME`, `sendNativeMessage`:
-  `extension/background/service-worker.js:15045-15077`; required permission `nativeMessaging`
+  `extension/background/service-worker.js:15124-15156`; required permission `nativeMessaging`
   (`extension/manifest.json:24`). Each reply sets the helper state behind the popup's status
   word: `unavailable` → "missing" ("Set up AutoDOM"), anything else → "ok". A refused connect
-  sends `ensure` (`_maybeEnsureBroker`, `:13909`; from the first refusal, at most every 30 s).
+  sends `ensure` (`_maybeEnsureBroker`, `:13986`; from the first refusal, at most every 30 s).
 
 ## Connected to
 
@@ -97,7 +100,7 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 - **Hits (imports):** a module `native-host.js` newly imports must join the copied-file lists of
   `tests/native-host.test.mjs` and the process tests that copy `server/` file by file
   (`test-self-restart*.cjs`, `test-server-self-update.cjs`, `test-legacy-upgrade.cjs`); it already
-  imports `bridge-reaper.js`, `app-home.js`, `browser-name.js` and `bridge-client.js`. `bridge-client.js` is also
+  imports `bridge-reaper.js`, `app-home.js`, `browser-name.js`, `bridge-client.js` and `link-auth.js`. `bridge-client.js` is also
   used by `server/setup/cli.js`: its `queryBridgeStatus` reply shape (`collectBridgeStatus`) is
   what setup's wait reads.
 - **Does not hit:** MCP tool calls (never pass through it).
@@ -113,4 +116,4 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
 
 ## See
 
-- Source: `server/native-host.js:486`, `server/native-host-install.js`, `server/bridge-client.js`
+- Source: `server/native-host.js:500`, `server/native-host-install.js`, `server/bridge-client.js`

@@ -15,26 +15,28 @@ entity: ../../../server/index.js
 
 ## Why this shape
 
-It is the only way a new process learns the owner's auth token and path. Written mode 0600 so
+It is how a new process learns the owner's auth token and path. The token also lies in
+`~/.autodom/run/bridge-<port>.json`, for a helper or an IDE with another temp folder
+([ws-auth](../permissions/ws-auth.md)). Written mode 0600 so
 only the same OS user can read the token. Written to a temp file and renamed, because readers
 (workers, native host) once caught a truncated file mid-write.
 
 ## Shape
 
-- Path: `lockFilePath`, `server/index.js:1363`; same path in `brokerLockPath`,
-  `server/broker-spawn.js:22`, and `bridgeLockPath`, `server/bridge-client.js:11` (read by
-  `readBridgeLock`, `:16`, for the native host and `autodom setup`).
+- Path: `lockFilePath`, `server/index.js:1451`; same path in `brokerLockPath`,
+  `server/broker-spawn.js:22`, and `bridgeLockPath`, `server/link-auth.js` (read by
+  `readBridgeLock`, `:12`, for the native host and `autodom setup`).
 - Fields `pid`, `port`, `httpPort?`, `mcpHttpPort?`, `serverPath`, `startedAt`, `token`:
-  `writeLockFile`, `server/index.js:1636-1670`; `readLockFile`, `:1624`.
-- Removed only by its owner (`pid` + `serverPath` match): `:1671-1686`.
+  `writeLockFile`, `server/index.js:1728-1749`; `readLockFile`, `:1712` (null for a file of another user).
+- Removed only by its owner (`pid` + `serverPath` match): `:1751-1768`.
 - Primary re-asserts it every 5 s (30 s when idle) if missing or owned by someone else, because
-  peers delete locks with dead pids and can race a fresh primary: `:1472-1491`.
+  peers delete locks with dead pids and can race a fresh primary: `:1560-1579`.
 - Spawn race guard is a separate file, `autodom-bridge-<port>.spawn`
   (`server/broker-spawn.js:26`).
 
 ## Connected to
 
-- **owns:** distribution of `AUTH_TOKEN` to local peers.
+- **owns:** distribution of the server's token to local peers.
 - **owned-by:** the primary / broker ([bridge-roles](bridge-roles.md)).
 - **joins:** [ws-auth](../permissions/ws-auth.md) (the token it carries);
   [reaper](reaper.md) (stale locks); [native-host](native-host.md) and `autodom setup`
@@ -44,9 +46,9 @@ only the same OS user can read the token. Written to a temp file and renamed, be
 ## If you change this
 
 - **Hits:** file name or fields → `broker-spawn.js`, `bridge-client.js` (native host, setup), proxy token lookup
-  (`server/index.js:2950-2966`), stale-lock cleanup (`decideReap`, `server/index.js:4740`); mode 0600 is a security property
+  (`readProxyAuthToken`, `server/index.js:3031`), stale-lock cleanup (`decideReap`, `server/index.js:4826`); mode 0600 is a security property
   (`SECURITY.md`).
-- **Does not hit:** extension (it never reads the lockfile; it probes ports 9876–9880).
+- **Does not hit:** extension (it never reads the lockfile; its helper reads the token, [native-host](native-host.md)).
 
 ## Surfaces
 
@@ -57,4 +59,4 @@ only the same OS user can read the token. Written to a temp file and renamed, be
 
 ## See
 
-- Source: `server/index.js:1636`
+- Source: `server/index.js:1728`

@@ -34,7 +34,7 @@ the chat is not a content script: a page gets an indicator in a closed shadow ro
   `sessionStorage`.
 - What a page's scripts may send to the service worker is a short list in
   `extension/background/senders.js` (see [action-gate](../permissions/action-gate.md)).
-- Tool page functions: `executeInTab(..., world = "MAIN")` (`extension/background/service-worker.js:8648`); workflow recorder runs in
+- Tool page functions: `executeInTab(..., world = "MAIN")` (`extension/background/service-worker.js:8725`); workflow recorder runs in
   the ISOLATED world (`extension/background/workflow-engine.js:23-28`).
 
 ## Connected to

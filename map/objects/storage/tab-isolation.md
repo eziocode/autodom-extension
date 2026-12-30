@@ -28,9 +28,9 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
   "AutoDOM", color blue, idle 300 s: `extension/background/tab-isolation.js:25-30`.
 - Per-client state `{groupId, owned, adopted, lastActivity, inflight}` (`:33-34`).
 - Server opt-out: `AUTODOM_ISOLATION=0` / `--no-isolation`, idle override
-  `AUTODOM_ISOLATION_IDLE_MS`, sent on every `TOOL_CALL` frame (`server/index.js:757-763`);
-  chat-panel requests bypass isolation (`:764-766`).
-- Tools `pin_tab` (`server/index.js:11432`), `finish_session` (`:11484`).
+  `AUTODOM_ISOLATION_IDLE_MS`, sent on every `TOOL_CALL` frame (`server/index.js:845-851`);
+  chat-panel requests bypass isolation (`:852-854`).
+- Tools `pin_tab` (`server/index.js:11549`), `finish_session` (`:11601`).
 
 - `onGiveBack(fn)`: awaited with the tab id before an adopted tab returns to the user, on every path
   (`finish_session`, `unpin_tab`, `close_tab`, idle, disconnect, client gone). The service worker's

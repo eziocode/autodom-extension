@@ -3,36 +3,51 @@
 This document describes how AutoDOM protects the local WebSocket bridge,
 where API keys live, and which extension permissions are granted and why.
 
-## WebSocket bridge authentication
+## Who may link to the server
 
-The bridge process (`server/index.js`) listens on `ws://127.0.0.1:<port>`
-(default `9876`). Two layers of authentication are enforced for every
-incoming connection:
+The server (`server/index.js`) listens on `ws://127.0.0.1:<port>` (default `9876`), for
+this machine only. Its secret is a random 256-bit token. Two files hold it, both readable
+only by you: `~/.autodom/run/bridge-<port>.json` and the lock file in the temporary
+folder. Files that are links, belong to someone else or can be written by others are
+not used.
 
-1. **Origin allowlist.** Browser-attached clients always include an
-   `Origin` header. The packaged AutoDOM extension sends the canonical
-   origin `chrome-extension://kpjdffgogiajnkajnjneiboaincnaokf` and is
-   accepted. Other `chrome-extension://` or `moz-extension://` origins are
-   rejected unless explicitly configured, so another installed extension
-   cannot borrow AutoDOM's browser permissions through the local bridge.
+**A browser and the server prove themselves to each other** before anything else passes
+between them:
 
-2. **Bearer token.** Non-browser local clients (the proxy-client mode,
-   server regression tests, and any future CLI) must
-   present a token. The token is generated at server startup with
-   `crypto.randomBytes(32)` (256 bits) and written to a lockfile in the
-   OS temp directory with mode `0600` (owner read/write only). Clients
-   pass the token via either `?token=<hex>` query string or
-   `Authorization: Bearer <hex>` header. Comparison is constant-time
-   (`crypto.timingSafeEqual`).
+1. The browser connects with the extension's Origin. That alone counts for nothing, since
+   any program can send it. Another extension or a web page gets HTTP 401.
+2. The server sends a one-time challenge. The extension passes it to its native helper,
+   which the browser starts for AutoDOM's extension only. The helper reads the token and
+   makes the answer.
+3. The server checks the answer, then answers a challenge from the extension in the same
+   way. The extension sends no prompt, runs no tool and shows no approval before that.
 
-You can override the auto-generated token with the `AUTODOM_TOKEN`
-environment variable if you need a deterministic value (CI, integration
-tests). For local forks or development builds with a different extension
-ID, add exact IDs/origins with `AUTODOM_ALLOWED_EXTENSION_IDS` or
-`AUTODOM_ALLOWED_EXTENSION_ORIGINS`.
+The answers are HMACs over the role, the port, the origin and the challenge, so none of
+them can be used twice or elsewhere. The token itself is not sent, and the extension never
+sees it. This keeps two people who use AutoDOM on one machine apart, and a program that
+only sits on the port gets nothing.
 
-Connections that satisfy neither layer receive **HTTP 401 Unauthorized**
-and the rejection is logged to stderr.
+**Programs** (AutoDOM's own processes, the helper, `autodom setup`) send the token in the
+`Authorization` header, compared in constant time. A token in the URL is refused, and so
+is a `Host` that is not a loopback name.
+
+**When there is no proof, there is no link:**
+
+- *The helper is missing:* the side panel says "Set up AutoDOM" and shows the command.
+- *The server is older:* it may only be asked for its version and told to update.
+- *The extension is older:* it is told once to reload, which loads new files if they are there.
+
+**The token ends.** It changes every 12 hours; open links stay. `autodom revoke` (or
+`autodom setup --revoke`) changes it at once for every running server and closes all links.
+Your browsers and AI tools link again by themselves. A token you set with `AUTODOM_TOKEN`
+does not change until you change it.
+
+**What this cannot stop:** a program that already runs as you. It can read what
+AutoDOM can read, so it can also link, as a program or as a browser.
+
+For a build with another extension ID, add the ID with `AUTODOM_ALLOWED_EXTENSION_IDS` or
+`AUTODOM_ALLOWED_EXTENSION_ORIGINS`, and register the helper for it
+(`node scripts/native-host-install.mjs --extension-id <id>`).
 
 WebSocket messages are capped at 32 MiB by the transport on primary and
 proxy connections, before the complete payload is buffered or parsed.
