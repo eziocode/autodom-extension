@@ -13387,138 +13387,57 @@ async function toolGetSessionSummary(params, ctx) {
 }
 
 // ─── Inject User Interaction Tracker ─────────────────────────
-// This injects a tracker into the page that reports user clicks and inputs
-// back to the service worker (with sensitive data filtering)
+// Reports the user's clicks and inputs to the service worker while a session is recorded. It runs in
+// the extension's own world and takes real events only, so the page can neither add an entry nor
+// read one. What goes into a secret field is not reported.
 
 async function injectInteractionTracker(tabId) {
   await chrome.scripting.executeScript({
     target: { tabId },
-    world: "MAIN",
-    func: () => {
-      if (window.__bmcp_tracker_installed) return;
-      window.__bmcp_tracker_installed = true;
-
-      const SENSITIVE_TYPES = [
-        "password",
-        "credit-card",
-        "cc-number",
-        "cc-exp",
-        "cc-csc",
-      ];
-      const SENSITIVE_NAMES = [
-        "password",
-        "passwd",
-        "pwd",
-        "secret",
-        "token",
-        "ssn",
-        "cvv",
-        "cvc",
-        "pin",
-        "credit_card",
-        "cc_number",
-        "card_number",
-        "creditcard",
-        "cardnumber",
-      ];
-
-      function isSensitive(el) {
-        const type = (el.type || "").toLowerCase();
-        const name = (el.name || "").toLowerCase();
-        const autocomplete = (el.autocomplete || "").toLowerCase();
-        if (SENSITIVE_TYPES.includes(type) || type === "password") return true;
-        if (SENSITIVE_NAMES.some((s) => name.includes(s))) return true;
-        if (autocomplete.includes("password") || autocomplete.includes("cc-"))
-          return true;
-        return false;
-      }
-
-      // Track clicks
-      document.addEventListener(
-        "click",
-        (e) => {
-          const el = e.target;
-          window.postMessage(
-            {
-              __bmcp: true,
-              type: "user_click",
-              tag: el.tagName?.toLowerCase(),
-              text: el.textContent?.trim().substring(0, 100),
-              id: el.id,
-              className: (el.className || "").toString().substring(0, 50),
-            },
-            "*",
-          );
-        },
-        true,
-      );
-
-      // Track form inputs (debounced)
-      let inputTimer = null;
-      document.addEventListener(
-        "input",
-        (e) => {
-          clearTimeout(inputTimer);
-          inputTimer = setTimeout(() => {
-            const el = e.target;
-            const sensitive = isSensitive(el);
-            window.postMessage(
-              {
-                __bmcp: true,
-                type: "user_input",
-                tag: el.tagName?.toLowerCase(),
-                inputType: el.type,
-                name: el.name,
-                value: sensitive ? "[REDACTED]" : el.value?.substring(0, 100),
-                sensitive,
-              },
-              "*",
-            );
-          }, 500);
-        },
-        true,
-      );
-
-      // Track form submissions
-      document.addEventListener(
-        "submit",
-        (e) => {
-          window.postMessage(
-            {
-              __bmcp: true,
-              type: "user_submit",
-              formAction: e.target.action,
-              formMethod: e.target.method,
-            },
-            "*",
-          );
-        },
-        true,
-      );
-    },
-  });
-
-  // Listen for messages from the injected tracker
-  chrome.scripting.executeScript({
-    target: { tabId },
     world: "ISOLATED",
     func: () => {
-      window.addEventListener("message", (e) => {
-        if (e.data?.__bmcp) {
-          try {
-            chrome.runtime.sendMessage(
-              {
-                type: "USER_ACTION",
-                action: e.data,
-                url: location.href,
-              },
-              () => {
-                try { void chrome.runtime.lastError; } catch (_) {}
-              },
-            );
-          } catch (_) {}
-        }
+      if (window.__autodom_tracker_installed) return;
+      window.__autodom_tracker_installed = true;
+
+      const SENSITIVE_NAME = /password|passwd|pwd|secret|token|ssn|cvv|cvc|pin|credit_?card|cc_number|card_?number/;
+      const isSensitive = (el) =>
+        (el.type || "").toLowerCase() === "password" ||
+        SENSITIVE_NAME.test((el.name || "").toLowerCase()) ||
+        /password|cc-|one-time-code/.test((el.autocomplete || "").toLowerCase());
+      const report = (action) => {
+        try {
+          chrome.runtime.sendMessage({ type: "USER_ACTION", action, url: location.href }, () => {
+            try { void chrome.runtime.lastError; } catch (_) {}
+          });
+        } catch (_) {}
+      };
+      const on = (type, fn) => document.addEventListener(type, (e) => e.isTrusted && fn(e.target), true);
+
+      on("click", (el) =>
+        report({
+          type: "user_click",
+          tag: el.tagName?.toLowerCase(),
+          text: el.textContent?.trim().substring(0, 100),
+          id: el.id,
+          className: (el.className || "").toString().substring(0, 50),
+        }),
+      );
+      let inputTimer = null;
+      on("input", (el) => {
+        clearTimeout(inputTimer);
+        inputTimer = setTimeout(() => {
+          const sensitive = isSensitive(el);
+          report({
+            type: "user_input",
+            tag: el.tagName?.toLowerCase(),
+            inputType: el.type,
+            name: el.name,
+            value: sensitive ? "[REDACTED]" : el.value?.substring(0, 100),
+            sensitive,
+          });
+        }, 500);
       });
+      on("submit", (el) => report({ type: "user_submit", formAction: el.action, formMethod: el.method }));
     },
   });
 }
