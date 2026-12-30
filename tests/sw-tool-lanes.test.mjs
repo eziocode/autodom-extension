@@ -216,8 +216,10 @@ test("calls on the same tab keep FIFO order", async () => {
   sw.call({ type: "TOOL_CALL", id: "w1", clientId: "codex", tool: "browser_wait_for", params: { time: 0.25 } });
   sw.call({ type: "TOOL_CALL", id: "n2", clientId: "other", tool: "navigate", params: { url: "https://a.test/2" } });
   const n2 = await sw.waitResult("n2");
-  const w1 = await sw.waitResult("w1");
-  assert.ok(n2.at >= w1.at, "same-tab call waited for the one before it");
+  await sw.waitResult("w1");
+  // The order they were sent in: `at` is only when the test read an answer.
+  const answered = sw.ws.sent.filter((m) => m.type === "TOOL_RESULT" && ["w1", "n2"].includes(m.id)).map((m) => m.id);
+  assert.deepEqual(answered, ["w1", "n2"], "same-tab call waited for the one before it");
   assert.ok(n2.at - t0 >= 240, `queued behind the wait (${n2.at - t0}ms)`);
 });
 
