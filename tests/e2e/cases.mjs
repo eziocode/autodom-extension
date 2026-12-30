@@ -2009,11 +2009,45 @@ function imageSize({ data }) {
     args: { verbose: true, urlPattern: "again" },
     check: (r) => {
       const [first, second] = r.json.requests;
-      ok(first.failed || /page may have/.test(first.statusText), JSON.stringify(first));
-      deepEqual([second.failed ?? false, second.status], [false, 200]);
+      ok(first.failed, JSON.stringify(first));
+      deepEqual([second.failed ?? false, second.uncertain ?? null, second.status], [false, null, 200]);
       ok(second.durationMs >= 0, "it has ended");
     },
     cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+  network("get_network_requests", "a cross-site call after its preflight is a plain success", {
+    setup: async (t, page) => {
+      await t.must("get_network_requests", { clear: true });
+      const other = t.url("/api/open?asked", "localhost");
+      await page.eval(`(async () => { for (let i = 0; i < 3; i++) await (await fetch(${JSON.stringify(other)}, { headers: { "x-mine": "1" } })).text(); })()`);
+      await sleep(300); // well below the time the page is given to answer
+    },
+    args: { verbose: true, urlPattern: "asked" },
+    check: (r) => {
+      const calls = r.json.requests.filter((x) => x.method === "GET");
+      deepEqual(calls.map((x) => [x.status, x.failed ?? false, x.uncertain ?? null, x.durationMs >= 0]), Array(3).fill([200, false, null, true]));
+      equal(r.json.requests.filter((x) => x.uncertain).length, 0);
+    },
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+  network("network_rules", "clear while the page is in an endless loop: the tab can be left", {
+    browsers: ["firefox"],
+    page: "/busy",
+    alone: true,
+    setup: (t) => t.must("network_rules", { action: "add", rules: [{ urlPattern: "/api/", do: "mock" }, { urlPattern: "/second", do: "modify", setRequestHeaders: { "x-rule": "1" } }] }),
+    run: async (t) => {
+      const [tabId] = await t.extension(`chrome.tabs.query({}).then((tabs) => tabs.filter((x) => x.url.includes(${JSON.stringify(t.key)})).map((x) => x.id))`);
+      // Started by a script of the add-on: one of Marionette's does not hold up the next.
+      await t.extension(`chrome.scripting.executeScript({ target: { tabId: ${tabId} }, world: "MAIN", func: () => spin(9000) }).then(() => true)`);
+      const started = Date.now();
+      const result = await t.call("network_rules", { action: "clear" });
+      ok(Date.now() - started < 4000, `clear took ${Date.now() - started} ms`);
+      await t.extension(`chrome.tabs.update(${tabId}, { url: ${JSON.stringify(t.url("/second"))} }).then(() => true)`);
+      await eventually(() => t.requests("/second").length, Boolean, "the next page was not asked for");
+      ok(Date.now() - started < 8500, "the tab was left only when the loop was over");
+      return result;
+    },
+    check: (_, __, t) => equal(t.requests("/second")[0].headers["x-rule"], undefined),
   });
   const wake = `const { extension } = WebExtensionPolicy.getByID(${JSON.stringify(FIREFOX_ID)});`;
   const stopBackground = async (t) => {

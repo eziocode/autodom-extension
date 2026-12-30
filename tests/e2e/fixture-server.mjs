@@ -416,7 +416,7 @@ export async function startFixtureServer() {
           return send(200, TYPES.json, '{"cached":true}', { "cache-control": "max-age=600" });
         // Allowed for every site, but not with cookies.
         case "/api/open":
-          return send(200, TYPES.json, '{"open":true}', { "access-control-allow-origin": "*" });
+          return send(200, TYPES.json, '{"open":true}', { "access-control-allow-origin": "*", "access-control-allow-headers": "x-mine" });
         // 10 pieces in 2 s. As a page it is text/html.
         case "/pieces": {
           res.writeHead(200, { "content-type": url.searchParams.has("html") ? "text/html" : "text/plain", "cache-control": "no-store" });
