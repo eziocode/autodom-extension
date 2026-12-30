@@ -597,7 +597,7 @@ test("several requests for one address: only what is certain is a failure", asyn
     for (let i = 0; i < statuses.length; i++) {
       if (!late || i === 0) note(i);
       const request = env.request({ url, ...open, at: at + i * gap });
-      if (!together) await request;
+      if (!together) await request.then(() => settle()); // the page has been asked by the next one
     }
     if (late) for (let i = 1; i < statuses.length; i++) note(i);
     await settle(150);
@@ -618,7 +618,8 @@ test("two requests for one address that a service worker answers each get the si
   for (const later of [0, 100]) await env.request({ url: "/app", at: at + later, status: 0, statusLine: "", redirectUrl: `${SITE}/app` });
   for (const [later, decodedBodySize] of [[98, 9], [-2, 5]]) env.page.finish({ name: `${SITE}/app`, startTime: at + later - env.page.finished.timeOrigin, responseStatus: 200, decodedBodySize });
   await settle(50);
-  assert.deepEqual((await env.tool("get_network_requests")).requests.map((r) => r.bytes), [5, 9]);
+  const { requests } = await env.tool("get_network_requests");
+  assert.deepEqual(requests.sort((a, b) => a.startedAt - b.startedAt).map((r) => r.bytes), [5, 9]);
 });
 
 test("a page with timers of its own does not keep a request open", async () => {
