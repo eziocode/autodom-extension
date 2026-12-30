@@ -143,6 +143,15 @@ const PAGES = {
         picked[input.id] = await Promise.all([...input.files].map(async (f) => [f.name, f.type, await f.text()]));
       };`,
     ),
+  // Dialogs that open while a call still works on something.
+  "/dialogs-late": () =>
+    html(
+      "Dialogs, late",
+      `<button id="alert">Alert</button><input id="asks" value="before">`,
+      `window.answers = [];
+      document.getElementById("alert").onclick = () => { alert("hello alert"); answers.push("alert done"); };
+      document.getElementById("asks").onchange = (e) => { if (e.target.value === "new") answers.push("asks " + confirm("keep it?")); };`,
+    ),
   "/dialogs": () =>
     html(
       "Dialogs",

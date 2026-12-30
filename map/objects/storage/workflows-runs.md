@@ -28,6 +28,10 @@ with no bridge; the disk mirror exists so routines can be reviewed and checked i
 - Keys in `chrome.storage.local`: `autodom.workflows`, `autodom.workflowRuns` (cap from flag
   `runHistoryLimit`, hard max 200), `autodom.wf.recording`, `autodom.wf.lastDraft`,
   `autodom.runUndo` (20 runs), `autodom.codeRunUndo`: `extension/background/workflow-engine.js:1966-1973`.
+- `autodom.codeRunUndo` is written by `_withUndoCapture` in `extension/background/service-worker.js`,
+  one step per tool call of a script. When a dialog interrupts the call, the step keeps what was read
+  before it, and gets the fields' previous values once the dialog is answered; what the page did after
+  the dialog opened is not recorded.
 - Secrets: typed passwords become `secret` variables with empty defaults
   (`:42`, `:1458-1504`); exports print `<secret>` / env var names.
 - Engine: `recordStart` (`:2261`), `recordStop` (`:2309`), `healStep` (`:2562`),

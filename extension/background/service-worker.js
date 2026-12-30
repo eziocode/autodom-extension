@@ -9296,7 +9296,7 @@ async function _actOnTarget(ctx, target, step, params = {}) {
     const res = got.res;
     if (res?.ok) {
       if (undo) {
-        undo.fields.push({ action: step.action, prev: res.prev, after: res.after, origin: res.origin, afterHash: res.afterHash, frameId: scope.frameId ?? null });
+        undo.add({ action: step.action, prev: res.prev, after: res.after, origin: res.origin, afterHash: res.afterHash, frameId: scope.frameId ?? null });
         for (const k of ["prev", "after", "origin", "afterHash"]) delete res[k];
       }
       return { ...res, ..._actionContext({ ...target, ...scope }) };
@@ -9401,33 +9401,45 @@ async function _withUndoCapture(info, tool, params, ctx, run) {
   if (!_UNDO_TOOLS.has(tool) || !WF?.undoOpsForToolCall || !workflowEngine?.appendCodeUndo) return run();
   let tab = null;
   try { tab = await getActiveTab(ctx); } catch (_) {}
-  // In Chromium an open dialog blocks the page, and with it the reads here and below.
-  const isStuck = () => AutoDOMBrowser.answersOpenDialog && _pendingDialogs.has(tab.id);
-  if (!tab || isStuck()) return run();
-  const digest = async (tabId) => {
-    const d = await _callWfPage(tabId, WF._page._pageWfDigest, []).catch(() => null);
+  if (!tab) return run();
+  // In Chromium an open dialog blocks the page, and every read of it with it.
+  const blocks = AutoDOMBrowser.answersOpenDialog;
+  const read = async (get) => {
+    if (blocks && _pendingDialogs.has(tab.id)) return null;
+    const got = await _beforeDeadline(ctx, blocks ? _orDialog(tab.id, get()) : get());
+    return got === _DIALOG || got === _BLOCKED ? null : got;
+  };
+  const digest = async () => {
+    const d = await _callWfPage(tab.id, WF._page._pageWfDigest, []).catch(() => null);
     return d && !d.needLib ? d : null;
   };
-  const before = await digest(tab.id);
-  const pre = await _undoPreState(tool, params, tab).catch(() => ({}));
-  ctx.undo = { fields: [] };
-  let result;
-  try {
-    result = await run();
-  } finally {
-    const fields = ctx.undo.fields;
-    delete ctx.undo;
-    ctx._undoFields = fields;
-  }
-  const executed = result && typeof result === "object" && !result.error && !result.approvalRequired && !result.confirmRequired && !result.blocked && !isStuck();
+  const prior = await read(async () => ({ before: await digest(), pre: await _undoPreState(tool, params, tab).catch(() => ({})) }));
+  if (!prior) return run();
+  // An action that a dialog interrupts goes on once that is answered, long after the
+  // result. Only then does the page say what its field held before.
+  const fields = [];
+  let save = null;
+  ctx.undo = {
+    add: (field) => {
+      fields.push(field);
+      save?.().catch(() => {});
+    },
+  };
+  const result = await run();
+  const executed = result && typeof result === "object" && !result.error && !result.approvalRequired && !result.confirmRequired && !result.blocked;
   if (!executed) return result;
   try {
-    const after = await digest(tab.id);
-    const { ops, irreversible } = WF.undoOpsForToolCall({ tool, params, fields: ctx._undoFields, pre, before, after });
-    if (ops.length) {
-      await workflowEngine.appendCodeUndo(info.runId, { index: Number(info.seq), label: _undoLabel(tool, params), tabId: tab.id, ops });
-    }
-    result.__undo = { ...(ops.length ? { undoable: [...new Set(ops.map((o) => o.type))] } : {}), ...(irreversible ? { irreversible } : {}) };
+    const after = await read(digest);
+    const missed = _pendingDialogs.has(tab.id) ? "a dialog opened: what the page did after that is not recorded" : "";
+    save = async () => {
+      const { ops, irreversible } = WF.undoOpsForToolCall({ tool, params, fields, pre: prior.pre, before: prior.before, after });
+      if (ops.length) {
+        await workflowEngine.appendCodeUndo(info.runId, { index: Number(info.seq), label: _undoLabel(tool, params), tabId: tab.id, ops });
+      }
+      const lost = [irreversible, missed].filter(Boolean).join("; ");
+      return { ...(ops.length ? { undoable: [...new Set(ops.map((o) => o.type))] } : {}), ...(lost ? { irreversible: lost } : {}) };
+    };
+    result.__undo = await save();
   } catch (err) {
     result.__undo = { irreversible: `undo capture failed: ${err?.message || err}` };
   }
@@ -9450,7 +9462,7 @@ async function _actByRef(ref, step, ctx, params) {
     ? await _actOnTarget(ctx, { ref }, step, params)
     : await _wfAct(ctx, tab.id, "ref", [ref, step]);
   if (res?.ok && !Object.keys(scope).length && ctx?.undo && _UNDO_FIELD_ACTIONS.has(step?.action)) {
-    ctx.undo.fields.push({ action: step.action, prev: res.prev, after: res.after, origin: res.origin, afterHash: res.afterHash, frameId: null });
+    ctx.undo.add({ action: step.action, prev: res.prev, after: res.after, origin: res.origin, afterHash: res.afterHash, frameId: null });
   }
   if (!res?.ok) {
     return {

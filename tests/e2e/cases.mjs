@@ -897,6 +897,16 @@ function imageSize({ data }) {
       check: async (_, page) => deepEqual(await eventually(() => page.eval("answers.slice()"), (a) => a.length === 2, "the page got no answer"), ["alert done", "confirm true"]),
     });
   }
+  dialogs("run_undo", "puts back the text of a field that asked when it changed", {
+    page: "/dialogs-late",
+    args: async (t, page) => {
+      const { json } = await t.must("run_code", { code: `await autodom.type_text({ selector: "#asks", text: "new", clearFirst: true }); return await autodom.handle_dialog({ action: "accept" });` });
+      deepEqual(await answers(page), ["asks true"]);
+      equal(await valueOf(page, "asks"), "new");
+      return { runId: json.runId };
+    },
+    check: async (_, page) => equal(await valueOf(page, "asks"), "before"),
+  });
   // Attached for the console, but not listening for dialogs: Chromium then answers for no dialog at all.
   dialogs("handle_dialog", "a dialog from before AutoDOM watched the tab: a clear error, no hang", {
     browsers: ["chrome"],
