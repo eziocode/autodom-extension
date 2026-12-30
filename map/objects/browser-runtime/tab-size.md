@@ -30,6 +30,7 @@ by Chrome, so it always comes first.
 - CDP counts in screen units, tools in CSS px: `_setTabSize` and the full-page clip multiply by the
   tab's zoom (`_tabZoom` in the service worker).
 - `beforeDetach`: called by `detachDebuggerSafe`. `forget`: tab closed or debugger gone.
+- `resetSize` ends with one plain picture: Chrome leaves a hidden page at the old size until something draws it.
 
 ## Connected to
 

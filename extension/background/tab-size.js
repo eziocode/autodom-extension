@@ -33,6 +33,7 @@
   const SET = "Emulation.setDeviceMetricsOverride";
   const CLEAR = "Emulation.clearDeviceMetricsOverride";
   const STORAGE_KEY = "autodom.tabSize";
+  const REDRAW_MS = 1000; // longest wait for the picture that makes a page take its size back
   const SETTLE_MS = 2000; // longest wait for a running capture before a size change or a detach
 
   function sizeError(code, message) {
@@ -94,7 +95,9 @@
       if (!sizes.delete(tabId)) return false;
       await settled(tabId, SETTLE_MS);
       await restore(tabId);
-      release(tabId);
+      // Chrome leaves a hidden page at the old size until something draws it: a plain picture does.
+      await capture(tabId, { format: "jpeg", quality: 1, timeoutMs: REDRAW_MS, skipIfBusy: true }).catch(() => {});
+      if (!sizes.has(tabId)) release(tabId); // else sized again meanwhile
       await save();
       return true;
     }

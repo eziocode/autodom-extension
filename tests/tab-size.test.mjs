@@ -164,7 +164,9 @@ test("an explicit size keeps the screen's own density and holds the debugger unt
   assert.deepEqual(t.sent, [[1, SET, SENT_800]]);
   assert.deepEqual(t.holds, [["hold", 1]]);
   await t.size.resetSize(1);
-  assert.equal(t.sent.at(-1)[1], CLEAR);
+  // The picture makes a hidden page take its size back.
+  assert.deepEqual(t.methods().slice(-2), [CLEAR, CAPTURE]);
+  assert.equal(t.sent.at(-1)[2].clip, undefined, "a plain one, which changes nothing itself");
   assert.deepEqual(t.holds, [["hold", 1], ["release", 1]]);
 });
 
@@ -205,7 +207,7 @@ test("after a worker restart, releaseClient still resets the recorded tab", asyn
   await before.size.setSize(1, "a", S800);
   const after = setup(before.saved);
   assert.deepEqual(plain(await after.size.releaseClient("a")), [1]);
-  assert.deepEqual(after.methods(), [CLEAR]);
+  assert.deepEqual(after.methods(), [CLEAR, CAPTURE]);
   assert.deepEqual(plain(await setup(before.saved).size.releaseClient("a")), [], "and the record is gone");
 });
 
