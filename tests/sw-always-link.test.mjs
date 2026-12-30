@@ -20,8 +20,9 @@ async function until(fn, what, ms = 2000) {
 
 // Timers and Date for the worker's sandbox. Storage callbacks in the harness
 // keep real timers, so `advance` lets real time pass between fake steps.
+const STARTED = Date.parse("2026-12-18T10:00:00Z");
 function fakeClock() {
-  let now = Date.parse("2026-12-18T10:00:00Z");
+  let now = STARTED;
   let seq = 0;
   const timers = new Map();
   const RealDate = Date;
@@ -64,7 +65,7 @@ function fakeClock() {
   return { globals, advance };
 }
 
-function linkEnv({ local = { autodomInstanceId: "inst-stored" }, holdInstanceId = false, windowsFail = false } = {}) {
+function linkEnv({ local = { autodomInstanceId: "inst-stored" }, holdInstanceId = false, windowsFail = false, session } = {}) {
   const clock = fakeClock();
   const sockets = [];
   class TestSocket {
@@ -108,6 +109,7 @@ function linkEnv({ local = { autodomInstanceId: "inst-stored" }, holdInstanceId 
   const win = { list: [{ id: 1, type: "normal" }], fail: windowsFail };
   let heldInstanceRead = null;
   const sw = loadSw({
+    session,
     noSocket: true,
     WebSocket: TestSocket,
     local,
@@ -363,4 +365,54 @@ test("stop and auto-connect switches do nothing", async () => {
   const status = await env.message({ type: "GET_STATUS" });
   assert.equal(status.running, true);
   assert.equal(status.connected, true);
+});
+
+// ─── Ten idle minutes, over a restart of the worker ──────────
+
+const ACTIVITY = "autodom.bridgeActivityAt";
+const MINUTE = 60000;
+// What a worker that starts now does about staying awake: [awake?, the alarm's minutes].
+async function startsAfter(env) {
+  const alarms = [];
+  const awake = [];
+  env.sw.chrome.alarms.get = (_name, cb) => cb(undefined);
+  env.sw.chrome.alarms.create = (name, { periodInMinutes }) => name === "autodom-bridge-watchdog" && alarms.push(periodInMinutes);
+  env.sw.ctx.AutoDOMBrowser.keepAwake = (on) => awake.push(on);
+  await env.sw.run("_bridgeActivityLoaded");
+  env.sw.run("_syncBridgeWatchdog()");
+  await env.sw.run('_syncOffscreenKeepalive("test")');
+  return [awake.at(-1), alarms.at(-1)];
+}
+
+test("a worker that restarts while no bridge was there for long is still idle", async () => {
+  const idle = linkEnv({ session: { [ACTIVITY]: STARTED - 11 * MINUTE } });
+  assert.deepEqual(await startsAfter(idle), [false, 2]);
+  await until(() => idle.sockets.length, "a look for a bridge all the same");
+  const recent = linkEnv({ session: { [ACTIVITY]: STARTED - 4 * MINUTE } });
+  assert.deepEqual(await startsAfter(recent), [true, 0.5]);
+  assert.ok(recent.sw.run("Date.now() - _lastBridgeActivityAt") >= 4 * MINUTE, "and the time goes on, it does not begin again");
+  assert.deepEqual(await startsAfter(linkEnv()), [true, 0.5], "a browser that has just started is not idle");
+});
+
+test("a link, a tool call and the end of a link count as activity, and are kept", async () => {
+  const env = linkEnv({ session: { [ACTIVITY]: STARTED - 11 * MINUTE } });
+  const saved = [];
+  env.sw.chrome.storage.session.set = async (o) => void (o[ACTIVITY] && saved.push(o[ACTIVITY]));
+  await env.sw.run("_bridgeActivityLoaded");
+  const s = await env.link();
+  assert.equal(env.sw.run("Date.now() - _lastBridgeActivityAt < 5000"), true);
+  assert.equal(saved.length, 1);
+  env.sw.run("_noteBridgeActivity(); _noteBridgeActivity()");
+  assert.equal(saved.length, 1, "not for every call");
+  env.sw.run("_lastBridgeActivityAt -= 60 * 60000; _activitySavedAt = 0");
+  s.close(1006, "gone");
+  assert.equal(env.sw.run("_bridgeLongIdle()"), false, "the ten minutes begin when the bridge goes");
+  assert.equal(saved.length, 2);
+});
+
+test("a tool call that comes before the saved time is read is not forgotten", async () => {
+  const env = linkEnv({ session: { [ACTIVITY]: STARTED - 11 * MINUTE } });
+  env.sw.run("_noteBridgeActivity()");
+  await env.sw.run("_bridgeActivityLoaded");
+  assert.equal(env.sw.run("_bridgeLongIdle()"), false);
 });

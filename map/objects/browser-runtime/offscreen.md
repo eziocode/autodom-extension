@@ -25,6 +25,9 @@ keeps long MCP sessions warm (optional heartbeat) and owns the tab-capture strea
   `__autodom_recorder: true`: `extension/offscreen.js:11-24`.
 - Created via `chrome.offscreen.createDocument` (`extension/background/service-worker.js:631`,
   `:7556`); needs `offscreen` permission, `tabCapture` is optional.
+- Closed after 10 minutes without a link or a tool call (`_bridgeLongIdle`). The time of the last
+  activity is in session storage (`autodom.bridgeActivityAt`), so a worker that restarts meanwhile does not
+  count as active again.
 - Saved through SW `DOWNLOAD_LAST_RECORDING` (chrome.downloads), which then releases the blob.
 
 ## Connected to

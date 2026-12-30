@@ -129,6 +129,7 @@ function _setShouldRunMcp(value) {
 }
 
 function _syncBridgeWatchdog() {
+  if (!_bridgeActivityKnown) return void _bridgeActivityLoaded.then(_syncBridgeWatchdog);
   try {
     if (!chrome.alarms?.create) return;
     if (!shouldRunMcp) {
@@ -151,12 +152,33 @@ function _syncBridgeWatchdog() {
 // call has arrived for OFFSCREEN_IDLE_CLOSE_MS. Then the offscreen keepalive
 // page is closed (it only exists to keep the worker warm) and the watchdog
 // slows down. A reconnect or tool call restores both immediately.
+// The time of the last activity is kept for as long as the browser runs: a
+// worker that the watchdog wakes would else count as active for 10 minutes more.
 const OFFSCREEN_IDLE_CLOSE_MS = 10 * 60 * 1000;
+const BRIDGE_ACTIVITY_KEY = "autodom.bridgeActivityAt";
+const BRIDGE_ACTIVITY_SAVE_MS = 30000; // not for every call of a busy session
 let _lastBridgeActivityAt = Date.now();
+let _activitySavedAt = 0; // 0: nothing noted since the worker started
+let _bridgeActivityKnown = false;
+const _bridgeActivityLoaded = (async () => {
+  let at;
+  try {
+    at = Number((await chrome.storage?.session?.get(BRIDGE_ACTIVITY_KEY))?.[BRIDGE_ACTIVITY_KEY]);
+  } catch (_) {}
+  if (at > 0 && at < _lastBridgeActivityAt && !_activitySavedAt) _lastBridgeActivityAt = at;
+  else _saveBridgeActivity();
+  _bridgeActivityKnown = true;
+})();
+function _saveBridgeActivity() {
+  if (Date.now() - _activitySavedAt < BRIDGE_ACTIVITY_SAVE_MS) return;
+  _activitySavedAt = Date.now();
+  chrome.storage?.session?.set({ [BRIDGE_ACTIVITY_KEY]: _lastBridgeActivityAt })?.catch?.(() => {});
+}
 function _noteBridgeActivity() {
   // Time-based on purpose: onopen sets isConnected before calling this.
   const wasIdle = Date.now() - _lastBridgeActivityAt >= OFFSCREEN_IDLE_CLOSE_MS;
   _lastBridgeActivityAt = Date.now();
+  _saveBridgeActivity();
   if (wasIdle) {
     _syncBridgeWatchdog();
     void _syncOffscreenKeepalive("bridge_active");
@@ -691,6 +713,7 @@ async function _closeOffscreenKeepalive(reason = "unknown") {
 
 async function _syncOffscreenKeepalive(reason = "sync") {
   try {
+    await _bridgeActivityLoaded;
     const wanted = shouldRunMcp && !_bridgeLongIdle();
     AutoDOMBrowser.keepAwake(wanted);
     if (wanted) {
@@ -5503,6 +5526,7 @@ function connectWebSocket(port) {
       if (ws === socket) ws = null;
       if (socketOpened) _linkLostAt = Date.now();
       isConnected = false;
+      if (socketOpened) _noteBridgeActivity(); // the idle time begins now
       AutoDOMBrowser.linkChanged(false);
       stopKeepAlive();
       stopInactivityTimer();
