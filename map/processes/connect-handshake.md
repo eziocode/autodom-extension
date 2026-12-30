@@ -45,7 +45,7 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
    `instanceId`, `browser: { name, hasWindow }`, `features: ["domains"]`: what the bridge may
    rely on this extension to check, see [server-tiers](../objects/permissions/server-tiers.md)),
    then `BRIDGE_STATUS`, then starts the keepalive
-   timer: every 20 s, 10 s pong timeout (`:5536-5538`). Later: `BROWSER_WINDOWS` on a window
+   timer: every 20 s, 10 s pong timeout (`extension/background/service-worker.js:5538-5540`). Later: `BROWSER_WINDOWS` on a window
    count change, `SESSION_RELEASED` from `AutoDOMTabGroup.onRelease`, `BROWSER_USE` on the
    popup's `USE_THIS_BROWSER` (link-status block, `:180`).
 4. Broker: `_handleKeepaliveOrPong` (`server/index.js:4551`) → on the first `KEEPALIVE`,
