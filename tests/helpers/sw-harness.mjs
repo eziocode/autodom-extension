@@ -167,6 +167,7 @@ export function loadSw(page = {}) {
     // page.siteAccess: false, or the origins the user has left it with
     chrome.permissions = {
       contains: async ({ origins }) => page.siteAccess === undefined || (page.siteAccess || []).some((origin) => origin === "<all_urls>" || origin === origins[0]),
+      getAll: async () => ({ permissions: [], origins: page.siteAccess === undefined ? ["<all_urls>"] : page.siteAccess || [] }),
       onAdded: event(),
       onRemoved: event(),
     };

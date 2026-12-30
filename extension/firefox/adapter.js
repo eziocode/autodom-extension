@@ -56,6 +56,9 @@
     setupHint: "Run `autodom setup`.",
     setupTakesId: false,
     siteAccess: () => AutoDOMFirefoxAccess.siteAccess(),
+    someAccess: () => AutoDOMFirefoxAccess.someAccess(),
+    // captureVisibleTab would need the user's click on the icon where access is missing.
+    captureVisible: (tab, options) => AutoDOMFirefoxAccess.captureTab(tab.id, options),
     toolRefusal: (tool, address) => AutoDOMFirefoxAccess.toolRefusal(tool, address),
     pageRefusal: (message, tabId) => AutoDOMFirefoxAccess.pageRefusal(message, tabId),
     recorder: (message) => AutoDOMFirefoxRecorder(message),

@@ -354,11 +354,14 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
         ${clicked ? `notificationsMap.emit("clicked", ${JSON.stringify(clicked)});` : ""}
         return Object.fromEntries([...notificationsMap].map(([id, note]) => [id, note.options.message]));`),
     // What the switch "Access your data for all websites" in about:addons does.
-    revokeSiteAccess: () =>
+    // `only`: match patterns to give it in place of all websites.
+    revokeSiteAccess: (only = []) =>
       privileged(`const { ExtensionPermissions } = ChromeUtils.importESModule("resource://gre/modules/ExtensionPermissions.sys.mjs");
         const { ExtensionParent } = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
         const extension = ExtensionParent.GlobalManager.getExtension(${JSON.stringify(addonId)});
-        await ExtensionPermissions.remove(extension.id, { permissions: [], origins: ["<all_urls>"] }, extension);`),
+        await ExtensionPermissions.remove(extension.id, { permissions: [], origins: ["<all_urls>"] }, extension);
+        const only = ${JSON.stringify(only)};
+        if (only.length) await ExtensionPermissions.add(extension.id, { permissions: [], origins: only }, extension);`),
     // AutoDOM's sidebar as the user has it: `eval` reads it, `click` is a real click in it.
     sidebar: {
       isOpen: () =>

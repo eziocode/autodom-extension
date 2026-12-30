@@ -1717,9 +1717,13 @@ function imageSize({ data }) {
       await t.call("navigate", { url: t.url("/basic", RESTRICTED_HOST) });
       return t.call("take_snapshot", {});
     },
-    check: refusesPage,
+    check: (r) => equal(r.error, "Cannot inject script into this page: it is restricted. Firefox shows a page of its own at this address, on which no add-on may act: an error page because the address could not be opened, a blank page, or its PDF viewer. (Missing host permission for the tab)"),
   });
   const NO_ACCESS = 'AutoDOM has no access to websites in Firefox. Open the AutoDOM panel and choose "Allow access to websites".';
+  const ASK = 'Open the AutoDOM panel and choose "Allow access to websites".';
+  const SOME_SITES = `AutoDOM has access to some websites only, and Firefox lets it take a picture of a tab or record one only with access to all of them. ${ASK}`;
+  const OTHER_SITE = `AutoDOM has no access to this website in Firefox, only to some others. ${ASK}`;
+  const RESTRICTED_PAGE = "Cannot inject script into this page: it is restricted. Firefox lets no add-on act on its own pages (about:, view-source:) or on Mozilla's add-on and account sites. (Missing host permission for the tab)";
   restricted("click", "the user took the access to websites away: says so, and works once they give it back", {
     browsers: ["firefox"],
     alone: true,
@@ -1737,7 +1741,7 @@ function imageSize({ data }) {
       // Not this error where no add-on may act anyway.
       await t.call("navigate", { url: "https://addons.mozilla.org/" });
       await eventually(() => t.must("list_tabs").then((r) => r.text), (text) => text.includes("addons.mozilla.org"), "the tab did not go there");
-      match(String(await act("click", { selector: "body" })), /it is restricted/);
+      equal(await act("click", { selector: "body" }), RESTRICTED_PAGE);
       await t.must("navigate", { url: t.url("/basic") });
 
       const { sidebar } = t.driver;
@@ -1761,6 +1765,37 @@ function imageSize({ data }) {
       match((await t.must("click", { selector: "#confirm" })).text, /sure\?/);
       await t.must("handle_dialog", { action: "accept" });
     },
+  });
+  restricted("take_screenshot", "with access to one website only: that site works, and a picture asks for all", {
+    browsers: ["firefox"],
+    alone: true,
+    expectsError: false,
+    timeout: 30000,
+    run: async (t) => {
+      const act = async (tool, args) => (await t.call(tool, args)).error;
+      const page = t.page(t.key);
+      await t.must("navigate", { url: t.url("/basic") });
+      await t.driver.revokeSiteAccess(["http://127.0.0.1/*"]);
+      await t.must("click", { selector: "#go" });
+      await sawEvent(page, "click:go");
+      equal(await act("take_screenshot", {}), SOME_SITES);
+      equal((await fromPanel(t, "tab_recording_start")).error, SOME_SITES);
+      await t.must("navigate", { url: t.url("/form", "localhost") });
+      equal(await act("click", { selector: "#send" }), OTHER_SITE);
+      // Judged step by step: it starts on a site without access and works on the one that has it.
+      const { json } = await t.call("batch_actions", { actions: [{ tool: "navigate", params: { url: t.url("/basic") } }, { tool: "click", params: { selector: "#go" } }] });
+      deepEqual(json.map((step) => step.result.success), [true, true], JSON.stringify(json));
+      await sawEvent(page, "click:go");
+
+      const { sidebar } = t.driver;
+      if (!(await sidebar.isOpen())) await t.driver.clickBrowser("#autodom_eziocode_github_io-BAP");
+      await eventually(() => sidebar.eval(`document.getElementById("siteAccessArea").textContent`).catch(() => ""), (text) => /access to some websites only/.test(text), "the panel does not say what is missing");
+      await sidebar.click(`document.querySelector("#siteAccessArea:not([hidden]) button")`);
+      await t.driver.answerPermissionPrompt(true);
+      await eventually(() => sidebar.eval(`document.getElementById("siteAccessArea").hidden`), Boolean, "the button is still there");
+      return t.call("take_screenshot", {});
+    },
+    check: (r) => equal(r.images.length, 1),
   });
   restricted("click", "AutoDOM knows the sites this Firefox closes to add-ons", {
     browsers: ["firefox"],

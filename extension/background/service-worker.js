@@ -6282,7 +6282,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({ missing: false });
       return false;
     }
-    AutoDOMBrowser.siteAccess().then((has) => sendResponse({ missing: !has }));
+    Promise.all([AutoDOMBrowser.siteAccess(), AutoDOMBrowser.someAccess()]).then(([all, some]) => sendResponse({ missing: !all, some }));
     return true;
   }
 
@@ -8126,7 +8126,8 @@ async function _runToolHandler(tool, handler, params, ctx) {
   // Firefox: the user can take the access to websites away, and its own errors do not say so.
   const tab = ctx?.tabId != null ? await chrome.tabs.get(ctx.tabId).catch(() => null) : await getActiveTab(ctx).catch(() => null);
   const named = globalThis.AutoDOMActionGate?.domainLimits.limitTarget(tool, params).url;
-  const refusal = await AutoDOMBrowser.toolRefusal(tool, named ?? tab?.url);
+  // Without a tab the tool says itself what to do first.
+  const refusal = named || tab ? await AutoDOMBrowser.toolRefusal(tool, named ?? tab.url) : null;
   if (refusal) return { error: refusal };
   const inWords = async (message) => (await AutoDOMBrowser.pageRefusal(String(message), tab?.id)) ?? message;
   let result;
@@ -10203,7 +10204,7 @@ async function _captureBackgroundTab(tab, params, fullPage = null) {
     try {
       await chrome.tabs.update(tab.id, { active: true });
       await new Promise((r) => setTimeout(r, 150));
-      return await chrome.tabs.captureVisibleTab(tab.windowId, {
+      return await AutoDOMBrowser.captureVisible(tab, {
         format: jpeg ? "jpeg" : "png",
         quality: _shotQuality(params),
       });
@@ -10445,7 +10446,7 @@ async function _takeScreenshot(tab, params, ctx) {
     if (!dataUrl) {
       const format = _shotFormat(params);
       dataUrl = await _withWindowCapture(tab.windowId, () =>
-        chrome.tabs.captureVisibleTab(tab.windowId, {
+        AutoDOMBrowser.captureVisible(tab, {
           // captureVisibleTab has no WebP; _resizeDataUrl re-encodes to it.
           format: format === "jpeg" ? "jpeg" : "png",
           quality: _shotQuality(params),

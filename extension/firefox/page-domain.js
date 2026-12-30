@@ -100,6 +100,7 @@
     try {
       url = await AutoDOMFirefoxAccess.captureTab(tabId, options);
     } catch (err) {
+      if (err.noAccess) throw err;
       // Above about 65,000 px on a side Firefox draws nothing and gives no reason.
       throw new Error(`Firefox could not make a picture${size}: ${err.message}`);
     }

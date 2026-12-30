@@ -40,6 +40,7 @@
  *     setupHint: string | null        what to do when the helper is missing
  *     setupTakesId: boolean           setup can add this extension's ID to the helper's callers
  *     siteAccess() -> Promise<boolean>   may AutoDOM work on every website?
+ *     captureVisible(tab, options) -> Promise<data URL>   a picture of a tab that is in front
  *     toolRefusal(tool, address) -> Promise<string | null>   why the tool cannot run on that
  *                                     page. null: this browser says it by itself (Chromium)
  *     pageRefusal(message, tabId) -> Promise<string | null>   what the browser's error about a
@@ -145,6 +146,7 @@
     setupHint: null,
     setupTakesId: true,
     siteAccess: () => chrome.permissions.contains({ origins: ["<all_urls>"] }),
+    captureVisible: (tab, options) => chrome.tabs.captureVisibleTab(tab.windowId, options),
     toolRefusal: null,
     pageRefusal: null,
     recorder: null,

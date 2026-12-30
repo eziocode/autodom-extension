@@ -10,8 +10,13 @@ import { event, loadSw, panelSender, plain, ready } from "./helpers/sw-harness.m
 
 const EXT = join(dirname(fileURLToPath(import.meta.url)), "..", "extension");
 const NO_ACCESS = 'AutoDOM has no access to websites in Firefox. Open the AutoDOM panel and choose "Allow access to websites".';
+const SOME_SITES = 'AutoDOM has access to some websites only, and Firefox lets it take a picture of a tab or record one only with access to all of them. Open the AutoDOM panel and choose "Allow access to websites".';
+const OTHER_SITE = 'AutoDOM has no access to this website in Firefox, only to some others. Open the AutoDOM panel and choose "Allow access to websites".';
+const FIREFOXS_OWN = "Missing host permission for the tab";
+const RESTRICTED = `Cannot inject script into this page: it is restricted. Firefox lets no add-on act on its own pages (about:, view-source:) or on Mozilla's add-on and account sites. (${FIREFOXS_OWN})`;
+const OWN_PAGE = `Cannot inject script into this page: it is restricted. Firefox shows a page of its own at this address, on which no add-on may act: an error page because the address could not be opened, a blank page, or its PDF viewer. (${FIREFOXS_OWN})`;
 const FIREFOX_REFUSES = () => {
-  throw new Error("Missing host permission for the tab");
+  throw new Error(FIREFOXS_OWN);
 };
 const tick = (ms = 2) => new Promise((r) => setTimeout(r, ms));
 
@@ -35,7 +40,6 @@ test("without site access a page tool gives the exact text, and works again once
     ["get_cookies", {}],
     ["get_cookies", { url: "https://crm.test/" }],
     ["wait_for_element", { selector: "#go", timeout: 3000 }],
-    ["batch_actions", { actions: [{ tool: "click", params: { selector: "#go" } }] }],
   ]) {
     const { result, ms } = await sw.tool(tool, params);
     assert.equal(result.error, NO_ACCESS, tool);
@@ -59,20 +63,71 @@ test("access to the tab's own site is enough", async () => {
   const sw = await ready(noEntry(page));
   assert.equal((await sw.tool("click", { selector: "#go" })).result.error, undefined);
   sw.tabs.get(1).url = "https://other.test/";
-  assert.equal((await sw.tool("click", { selector: "#go" })).result.error, NO_ACCESS);
+  assert.equal((await sw.tool("click", { selector: "#go" })).result.error, OTHER_SITE);
 });
 
 test("a page no add-on may touch gives the restricted-page error, with or without access", async () => {
   for (const siteAccess of [undefined, false]) {
-    for (const url of ["https://addons.mozilla.org/en-US/firefox/", "about:config", "view-source:https://crm.test/", "https://crm.test/files/report.PDF?x=1", "moz-extension://other/page.html"]) {
+    for (const url of ["https://addons.mozilla.org/en-US/firefox/", "about:config", "view-source:https://crm.test/", "moz-extension://other/page.html"]) {
       const sw = await ready(noEntry({ siteAccess, closed: () => true, tab: { url } }));
       const { error } = (await sw.tool("click", { selector: "#go" })).result;
-      assert.match(error, /^Cannot inject script into this page: it is restricted\. Firefox lets no add-on act on /, `${url}, access ${siteAccess ?? true}: ${error}`);
+      assert.equal(error, RESTRICTED, `${url}, access ${siteAccess ?? true}`);
     }
   }
-  // The address does not always tell a PDF; Firefox's refusal does, when access is there.
-  const pdf = await ready(noEntry({ closed: () => true, tab: { url: "https://crm.test/files/7" } }));
-  assert.match((await pdf.tool("click", { selector: "#go" })).result.error, /it is restricted\..*PDF viewer/);
+  // No address tells a PDF for sure; Firefox's refusal does, but only when access is there.
+  for (const url of ["https://crm.test/files/7", "https://crm.test/report.pdf"]) {
+    const error = async (siteAccess) => (await (await ready(noEntry({ siteAccess, closed: () => true, tab: { url } }))).tool("click", { selector: "#go" })).result.error;
+    assert.equal(await error(undefined), OWN_PAGE);
+    assert.equal(await error(false), NO_ACCESS);
+  }
+});
+
+test("with access to some sites only, a picture or a recording asks for all of them", async () => {
+  const page = { siteAccess: ["https://crm.test/*"], closed: () => false };
+  const sw = await ready(noEntry(page));
+  let taken = 0;
+  sw.chrome.tabs.captureTab = sw.chrome.tabs.captureVisibleTab = async () => (taken++, "data:image/jpeg;base64,AAAA");
+  assert.equal((await sw.tool("click", { selector: "#go" })).result.error, undefined, "that site itself works");
+  for (const url of ["https://crm.test/", "https://addons.mozilla.org/"]) {
+    sw.tabs.get(1).url = url;
+    for (const [tool, params] of [["take_screenshot", {}], ["take_screenshot", { fullPage: true }], ["browser_take_screenshot", {}]]) {
+      assert.equal((await sw.tool(tool, params)).result.error, SOME_SITES, `${tool} on ${url}`);
+    }
+    const start = await sw.run(`_runToolHandler("tab_recording_start", TOOL_HANDLERS.get("tab_recording_start"), {}, { tabId: 1, clientId: "codex" })`);
+    assert.equal(start.error, SOME_SITES);
+  }
+  // Deep inside another tool the same words come through whole.
+  assert.equal(await sw.run("AutoDOMFirefoxCdp.sendCommand({ tabId: 1 }, 'Page.captureScreenshot', {}).catch((err) => err.message)"), SOME_SITES);
+  assert.equal(await sw.run("AutoDOMBrowser.captureVisible({ id: 1, windowId: 1 }, { format: 'jpeg' }).catch((err) => err.message)"), SOME_SITES);
+  assert.equal(taken, 0);
+  page.siteAccess = undefined;
+  assert.equal(await sw.run("AutoDOMBrowser.captureVisible({ id: 1, windowId: 1 }, { format: 'jpeg' })"), "data:image/jpeg;base64,AAAA");
+});
+
+test("the steps of a batch are judged one by one, not by the tab it starts from", async () => {
+  const page = { siteAccess: ["https://crm.test/*"], closed: () => false, tab: { url: "https://other.test/" } };
+  const sw = await ready(noEntry(page));
+  sw.chrome.tabs.update = async (id, to) => ({ ...Object.assign(sw.tabs.get(id), to) });
+  const { result } = await sw.tool("batch_actions", { stopOnError: false, actions: [
+    { tool: "click", params: { selector: "#go" } },
+    { tool: "navigate", params: { url: "https://crm.test/lead/8", timeout: 50 } },
+    { tool: "click", params: { selector: "#go" } },
+  ] });
+  assert.equal(result.executed, 3);
+  assert.equal(result.results[0].result.error, OTHER_SITE);
+  assert.equal(result.results[2].result.error, undefined, JSON.stringify(result.results[2].result));
+  for (const tool of ["workflow_run", "workflow_run_many"]) {
+    assert.notEqual((await sw.tool(tool, { workflow: "none" })).result?.error, NO_ACCESS, tool);
+  }
+});
+
+test("a client without a tab is told to open one, whatever the access", async () => {
+  for (const siteAccess of [false, ["https://crm.test/*"]]) {
+    const sw = loadSw({ gecko: true, siteAccess });
+    await tick(20);
+    const refused = await sw.run(`_runToolHandler("click", TOOL_HANDLERS.get("click"), { selector: "#go" }, { isolated: true, tabId: null, clientId: "new" }).catch((err) => err)`);
+    assert.match(refused.message ?? refused.error, /^NO_AUTODOM_TAB/);
+  }
 });
 
 test("captureTab is not even looked at while access is missing", async () => {
@@ -88,7 +143,7 @@ test("captureTab is not even looked at while access is missing", async () => {
   });
   const shoot = () => sw.run("AutoDOMFirefoxCdp.sendCommand({ tabId: 1 }, 'Page.captureScreenshot', {}).then(() => 'ok', (err) => err.message)");
   await sw.run("AutoDOMFirefoxCdp.attach({ tabId: 1 }, '1.3')");
-  assert.match(await shoot(), /Missing host permission/);
+  assert.equal(await shoot(), NO_ACCESS);
   page.siteAccess = undefined;
   assert.equal(await shoot(), "ok");
 });
@@ -96,7 +151,7 @@ test("captureTab is not even looked at while access is missing", async () => {
 test("a wait on a restricted page ends at once", async () => {
   const sw = await ready(noEntry({ closed: () => true, tab: { url: "about:config" } }));
   const { result, ms } = await sw.tool("wait_for_element", { selector: "#go", timeout: 3000 });
-  assert.match(result.error, /it is restricted/);
+  assert.equal(result.error, RESTRICTED);
   assert.ok(ms < 1500, `took ${ms} ms`);
 });
 
@@ -122,8 +177,9 @@ test("the panel learns whether to offer the button, and diagnostics tell", async
   const ask = (sw) => new Promise((resolve) => {
     for (const fn of sw.chrome.runtime.onMessage.listeners) fn({ type: "SITE_ACCESS" }, panelSender(sw.chrome), resolve);
   });
-  assert.deepEqual(plain(await ask(loadSw({ gecko: true, siteAccess: false }))), { missing: true });
-  assert.deepEqual(plain(await ask(loadSw({ gecko: true }))), { missing: false });
+  assert.deepEqual(plain(await ask(loadSw({ gecko: true, siteAccess: false }))), { missing: true, some: false });
+  assert.deepEqual(plain(await ask(loadSw({ gecko: true, siteAccess: ["https://crm.test/*"] }))), { missing: true, some: true });
+  assert.deepEqual(plain(await ask(loadSw({ gecko: true }))), { missing: false, some: true });
   assert.deepEqual(plain(await ask(loadSw({ setup: (chrome) => (chrome.permissions = { contains: async () => false }) }))), { missing: false }, "Chromium asks for it in its own way");
   assert.equal((await (await ready({ gecko: true, siteAccess: false })).run("_bridgeDiagnostics('codex')")).siteAccess, false);
   assert.equal("siteAccess" in (await (await ready({})).run("_bridgeDiagnostics('codex')")), false);
@@ -131,20 +187,25 @@ test("the panel learns whether to offer the button, and diagnostics tell", async
 
 // ─── The button in the panel ─────────────────────────────────
 
-function panelPage(missing) {
+function panelPage(missing, more = {}) {
   const node = () => ({ children: [], listeners: {}, hidden: false, textContent: "", append(...kids) { this.children.push(...kids); }, replaceChildren(...kids) { this.children = kids; }, addEventListener(type, fn) { this.listeners[type] = fn; } });
   const area = Object.assign(node(), { hidden: true });
   const requests = [];
-  const state = { missing, answer: true };
+  const state = { missing, answer: true, some: false, asleep: 0, ...more };
   const chrome = {
     permissions: {
       request: (what) => (requests.push(plain(what)), Promise.resolve().then(() => { if (state.answer) state.missing = false; return state.answer; })),
       onAdded: event(),
       onRemoved: event(),
     },
-    runtime: { sendMessage: async () => ({ missing: state.missing }) },
+    runtime: {
+      sendMessage: async () => {
+        if (state.asleep-- > 0) throw new Error("Could not establish connection");
+        return { missing: state.missing, some: state.some };
+      },
+    },
   };
-  const ctx = { document: { createElement: node, getElementById: (id) => (id === "siteAccessArea" ? area : null) }, chrome };
+  const ctx = { setTimeout: (fn) => setTimeout(fn, 1), document: { createElement: node, getElementById: (id) => (id === "siteAccessArea" ? area : null) }, chrome };
   ctx.globalThis = ctx;
   vm.createContext(ctx);
   vm.runInContext(readFileSync(join(EXT, "sidepanel", "site-access.js"), "utf8"), ctx);
@@ -181,4 +242,21 @@ test("the button comes and goes with access that changes elsewhere", async () =>
   page.chrome.permissions.onAdded.fire({});
   await tick();
   assert.equal(page.area.hidden, true);
+});
+
+test("the panel says what is true: no site, or some", async () => {
+  const none = panelPage(true);
+  await tick();
+  assert.match(none.text(), /AutoDOM has no access to websites, so it cannot read or use any page\./);
+  const some = panelPage(true, { some: true });
+  await tick();
+  assert.equal(some.area.hidden, false);
+  assert.match(some.text(), /AutoDOM has access to some websites only\. It cannot read or use the others, take screenshots or record a tab\./);
+  assert.ok(some.button());
+});
+
+test("the button appears although the worker did not answer at first", async () => {
+  const page = panelPage(true, { asleep: 3 });
+  await tick(30);
+  assert.equal(page.area.hidden, false);
 });
