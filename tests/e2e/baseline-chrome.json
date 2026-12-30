@@ -1304,6 +1304,30 @@
   "detail": ""
  },
  {
+  "tool": "execute_code",
+  "case": "a page that allows code",
+  "group": "csp",
+  "status": "pass",
+  "ms": 269,
+  "detail": ""
+ },
+ {
+  "tool": "evaluate_script",
+  "case": "a page that allows code",
+  "group": "csp",
+  "status": "pass",
+  "ms": 308,
+  "detail": ""
+ },
+ {
+  "tool": "execute_async_script",
+  "case": "a page that allows code",
+  "group": "csp",
+  "status": "pass",
+  "ms": 68,
+  "detail": ""
+ },
+ {
   "tool": "evaluate_script",
   "case": "strict page: reports that the page blocks code",
   "group": "csp",
@@ -1528,6 +1552,22 @@
   "detail": ""
  },
  {
+  "tool": "set_viewport",
+  "case": "the user's window keeps its size and the focus, and reset puts the tab back into its group",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 482,
+  "detail": ""
+ },
+ {
+  "tool": "emulate",
+  "case": "viewport: closing the tab leaves nothing behind",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 330,
+  "detail": ""
+ },
+ {
   "tool": "emulate",
   "case": "viewport",
   "group": "emulation",
@@ -1557,6 +1597,46 @@
   "group": "emulation",
   "status": "pass",
   "ms": 173,
+  "detail": ""
+ },
+ {
+  "tool": "emulate",
+  "case": "userAgent: before the first script of /device, and gone after reset",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 846,
+  "detail": ""
+ },
+ {
+  "tool": "emulate",
+  "case": "userAgent: before the first script of /csp, and gone after reset",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 309,
+  "detail": ""
+ },
+ {
+  "tool": "emulate",
+  "case": "network: a preset",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 2188,
+  "detail": ""
+ },
+ {
+  "tool": "emulate",
+  "case": "network: download speed",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 1054,
+  "detail": ""
+ },
+ {
+  "tool": "emulate",
+  "case": "network: online again after reset",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 70,
   "detail": ""
  },
  {
@@ -1685,6 +1765,14 @@
   "group": "emulation",
   "status": "pass",
   "ms": 114,
+  "detail": ""
+ },
+ {
+  "tool": "set_geolocation",
+  "case": "clear ends it",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 4048,
   "detail": ""
  },
  {

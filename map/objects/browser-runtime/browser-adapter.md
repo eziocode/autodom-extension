@@ -32,7 +32,10 @@ Chromium's `importScripts` list has only the adapter.
 - `can.trustedInput`, `can.axTree`, `can.cspEval`, `can.tabSound`, `can.localFiles` (open a file by
   its path), `can.showToCapture` (bring a hidden tab forward for a moment to photograph it): all
   true on Chromium, false in Firefox. `can.watchQuietly` (learn of dialogs without a debugging bar,
-  so in every tab AutoDOM acts on) is the reverse.
+  so in every tab AutoDOM acts on) is the reverse. `can.resizeWindow`: without tab isolation,
+  `set_viewport` resizes the window the tab is in; false in Firefox, which gives the tab a window of
+  its own either way.
+- `isViewportWindow(windowId)`: that window, which may close with its tab. Never on Chromium.
 - `keepAwake(on)`: nothing on Chromium. In Firefox `runtime.getPlatformInfo()` every 20 s, because
   the event page is suspended after 30 s even while socket messages flow. Driven by
   `_syncOffscreenKeepalive`, so it follows `_bridgeLongIdle()`: after 10 minutes without a link or

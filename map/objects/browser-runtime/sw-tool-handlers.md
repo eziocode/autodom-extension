@@ -27,7 +27,10 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   ([browser-adapter](browser-adapter.md)), never of the user agent. A tool that needs a DevTools
   protocol command starts with `_withoutDevTools("<tool>", "<command>")`, which refuses only where
   that command is not answered ([firefox-protocol](firefox-protocol.md)). `emulate` checks one
-  command per option before it applies any.
+  command per option, and the parts of an option (`_emulateParts`), before it applies any.
+- `execute_code`, `evaluate_script` and `execute_async_script` end in `_codeResult`: where the page's
+  policy blocks code and the browser has no way around it (`can.cspEval` false), the "not possible" error.
+- The cookie tools and undo pass the tab's `cookieStoreId` (Firefox containers) as `storeId`.
 - Module load order (adapter first, then flags, `media-tools` before `agent-tools`):
   `extension/background/service-worker.js:14-69`.
 - `TOOL_HANDLERS = new Map([...])`, 105 literal entries: `:7097-7246`. Added later:

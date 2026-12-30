@@ -69,9 +69,30 @@ answering those commands leaves the tools the same in both browsers.
   - `leavePage`: the "leave this page?" question cannot be seen or answered, so the page is asked to
     tell just before `navigate`, `close_tab` and `finish_session`.
 
+- `extension/firefox/emulation-domain.js` with `extension/firefox/emulation-page.js`: user agent,
+  location, network conditions and page size of one tab.
+  - Header, offline, latency and download speed: `webRequest` listeners with that `tabId`, there only
+    while something is emulated. Speed counts unpacked bytes. Upload speed is not possible, so the
+    3G/4G presets are refused.
+  - What a page asks its window (`navigator.userAgent`, `appVersion`, `onLine`, location) comes from
+    `emulation-page.js`. An HTML answer's content is held with `filterResponseData` until
+    `webNavigation.onCommitted` has put it into the document (at most 1 s), so it is there before the
+    page's first script, whatever the page's policy. Frames with no request of their own (`about:blank`,
+    `srcdoc`) get it a moment late. Firefox itself makes `navigator.userAgent` follow the request's
+    header, so after a reset the open page is told the browser's own.
+  - Size: the tab moves to a popup window, which is resized until the page has exactly that size, and
+    back to its window and group on reset. The user's window keeps its size and gets the focus back. A
+    popup of the site that AutoDOM owns is resized itself; a popup of the user's is refused.
+  - It ends on reset, when the tab closes or when an adopted tab is given back, not on a detach. Kept
+    in `chrome.storage.session` (`__autodom_firefox_emulation`), so that a tab finds its way back
+    after Firefox suspended the background page.
+  - Parts of an option have their own reason in `NOT_POSSIBLE`, as
+    `Emulation.setDeviceMetricsOverride.mobile`; `_emulateParts` in the service worker asks for them.
+
 ## Connected to
 
-- **owns:** the set of attached tabs, the command table, the held dialogs, the hook's registration.
+- **owns:** the set of attached tabs, the command table, the held dialogs, the hook's registration,
+  the emulation of each tab and its popup windows.
 - **owned-by:** the background page.
 - **joins:** [browser-adapter](browser-adapter.md), [sw-tool-handlers](sw-tool-handlers.md).
 - **looks-like-but-is-not:** `_debuggerAttached` in the service worker, which tracks the same tabs
@@ -79,8 +100,8 @@ answering those commands leaves the tools the same in both browsers.
 
 ## If you change this
 
-- **Hits:** `tests/firefox-cdp-shim.test.mjs`, `tests/firefox-dialogs.test.mjs`; end-to-end groups
-  `capture`, `files` and `dialogs`. Changing the
+- **Hits:** `tests/firefox-cdp-shim.test.mjs`, `tests/firefox-dialogs.test.mjs`,
+  `tests/firefox-emulation.test.mjs`; end-to-end groups `capture`, `files`, `dialogs`, `emulation` and `csp`. Changing the
   expressions in `_stepSnap` or `toolUploadFile` breaks their match in `page-domain.js`.
 - **Does not hit:** Chromium, which never loads these files.
 
@@ -89,9 +110,10 @@ answering those commands leaves the tools the same in both browsers.
 | Surface | Role |
 |---|---|
 | service worker | sends commands, listens to events |
-| pages in AutoDOM's tabs | run `dialog-page.js` and `dialog-hook.js` |
+| pages in AutoDOM's tabs | run `dialog-page.js`, `dialog-hook.js` and, while emulated, `emulation-page.js` |
 
 ## See
 
 - Source: `extension/firefox/cdp-shim.js`, `extension/firefox/page-domain.js`,
-  `extension/firefox/dialogs.js`, `extension/firefox/dialog-hook.js`, `extension/firefox/dialog-page.js`
+  `extension/firefox/dialogs.js`, `extension/firefox/dialog-hook.js`, `extension/firefox/dialog-page.js`,
+  `extension/firefox/emulation-domain.js`, `extension/firefox/emulation-page.js`
