@@ -239,3 +239,20 @@ test("another port while a link is being proven: the old socket is dropped", asy
   two.deliver({ type: "LINK_OK", proof: "E" });
   assert.equal(e.linked(), true);
 });
+
+test("a socket that was dropped before its challenge does not come back as an old server", async () => {
+  const e = env();
+  const s = await e.socket();
+  s.open(); // nothing heard so far
+  await e.ask({ type: "START_MCP", port: 9900 });
+  assert.equal(s.readyState, 3);
+  await pause(1700); // past the wait for an older server
+  assert.equal(e.sw.run("_oldServer"), null);
+  assert.ok(!s.types().includes("BRIDGE_STATUS"));
+  const two = await until(() => e.sockets.find((x) => x.url.endsWith(":9900")), "a socket to the new port");
+  two.open();
+  two.deliver(CHALLENGE);
+  await until(() => two.types().includes("LINK_PROOF"), "our proof");
+  two.deliver({ type: "LINK_OK", proof: "E" });
+  assert.equal(e.linked(), true);
+});

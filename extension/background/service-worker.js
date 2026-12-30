@@ -5314,21 +5314,23 @@ function connectWebSocket(port) {
     // bridge restart/blip on a port that works, not a bad port choice.
     let socketOpened = false;
     let link = null;
+    // A socket that was dropped meanwhile (_dropSocket) has no say any more.
+    const ifCurrent = (fn) => (...args) => void (_linking === socket && fn(...args));
     socket.onopen = () => {
       link = globalThis.AutoDOMLinkProof.openLink({
         port,
         send: (message) => socket.send(JSON.stringify(message)),
         askHelper: _nativeHostRequest,
-        onLinked: linked,
-        onOldServer: () => {
+        onLinked: ifCurrent(linked),
+        onOldServer: ifCurrent(() => {
           _linking = null;
           _oldServer = socket;
           void _updateOldServer();
-        },
-        onRefused: (why, { helper }) => {
+        }),
+        onRefused: ifCurrent((why, { helper }) => {
           _noteLinkRefused(port, why, helper);
           socket.close(4003, "not proven");
-        },
+        }),
       });
     };
 

@@ -66,8 +66,8 @@ lean by default and planned per client when the whole list is asked for.
   2. `TOOLS` in `server/tool-tiers.js` → defaults to `write`; `tests/tool-tiers.test.mjs` fails.
   3. The same line in `TOOLS` of `extension/background/action-gate.js` → defaults to `mutating`,
      so users get asked before a read; the same test fails.
-  4. `TOOL_HANDLERS` entry if it calls the extension (`extension/background/service-worker.js:7081`)
-     → every call returns `Unknown tool: <name>` (`extension/background/service-worker.js:7679`).
+  4. `TOOL_HANDLERS` entry if it calls the extension (`extension/background/service-worker.js:7083`)
+     → every call returns `Unknown tool: <name>` (`extension/background/service-worker.js:7681`).
   5. `CORE_ORDER` (`server/client-profile.js:37`), optional → listed last under
      `AUTODOM_TOOLS=full` and cut from capped clients' lists (Cursor ~40). A tool is in the
      default (lean) list only if it sits in the first `LEAN_BUDGET` names; everything else is

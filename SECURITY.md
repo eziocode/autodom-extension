@@ -36,6 +36,9 @@ is a `Host` that is not a loopback name.
 - *The helper is missing:* the side panel says "Set up AutoDOM" and shows the command.
 - *The server is older:* it may only be asked for its version and told to update.
 - *The extension is older:* it is told once to reload, which loads new files if they are there.
+- *The browser and the server run on different systems,* such as a server in WSL or a container and a
+  browser on Windows: the helper cannot read the token there, so they do not link. Run both on
+  the same system.
 
 **The token ends.** It changes every 12 hours; open links stay. `autodom revoke` (or
 `autodom setup --revoke`) changes it at once for every running server and closes all links.

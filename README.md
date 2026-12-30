@@ -120,7 +120,7 @@ folder current itself, both halves together, so new versions arrive without npm;
 git clone https://github.com/eziocode/autodom-extension.git
 cd autodom-extension
 
-./setup.sh                                               # macOS / Linux / WSL / Git Bash
+./setup.sh                                               # macOS / Linux / Git Bash; WSL only with a browser inside WSL
 powershell -ExecutionPolicy Bypass -File .\setup.ps1     # Windows
 ```
 

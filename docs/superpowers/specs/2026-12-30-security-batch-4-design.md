@@ -59,5 +59,7 @@ that branch is merged.
 
 ## Limits that remain
 
-- A browser in which the helper cannot run (some Snap and Flatpak builds) cannot link.
+- A browser in which the helper cannot run (some Snap and Flatpak builds, or a company policy
+  against it) cannot link.
+- A server in WSL or a container cannot link to a browser outside of it.
 - Whoever holds the token can link, also as a browser. Tests rely on that.

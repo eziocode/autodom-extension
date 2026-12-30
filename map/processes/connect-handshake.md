@@ -33,15 +33,15 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
    a token, or an allowed origin that has to prove itself; `wss.on("connection")` (`:3360`).
 3. Extension: the run flag is always on (`shouldRunMcp` / `autoConnectEnabled` start true; startup
    restore calls `_setShouldRunMcp(true)` whatever `autoConnect` holds,
-   `extension/background/service-worker.js:14030`); `SET_AUTO_CONNECT` / `STOP_MCP` answer
-   `{ ok: true }` and change nothing. `startAutoConnect` (`:13936`) and the 30 s watchdog
+   `extension/background/service-worker.js:14032`); `SET_AUTO_CONNECT` / `STOP_MCP` answer
+   `{ ok: true }` and change nothing. `startAutoConnect` (`:13938`) and the 30 s watchdog
    (`_bridgeWatchdogTick`, `:161`) call `connectWebSocket(port)` (`:5304`); both skip a port in
    its `PORT_BUSY_OTHER_BROWSER` back-off. A refused connect (`ws.onerror` on a socket that never
-   opened) calls `_maybeEnsureBroker` (`:13986`): helper `ensure` from the first refusal, at most
+   opened) calls `_maybeEnsureBroker` (`:13988`): helper `ensure` from the first refusal, at most
    every 30 s. On open the socket waits as `_linking` while both
    sides prove themselves (`openLink`, `extension/background/link-proof.js`; the helper's `link-token`; see
-   [ws-auth](../objects/permissions/ws-auth.md)). Then it becomes `ws`, and `_sendFirstKeepalive` (`:5577`) waits for the per-profile `instanceId`
-   storage read and the window count, then sends `KEEPALIVE` (`_keepaliveMsg`, `:5564`:
+   [ws-auth](../objects/permissions/ws-auth.md)). Then it becomes `ws`, and `_sendFirstKeepalive` (`:5579`) waits for the per-profile `instanceId`
+   storage read and the window count, then sends `KEEPALIVE` (`_keepaliveMsg`, `:5566`:
    `instanceId`, `browser: { name, hasWindow }`, `features: ["domains"]`: what the bridge may
    rely on this extension to check, see [server-tiers](../objects/permissions/server-tiers.md)),
    then `BRIDGE_STATUS`, then starts the keepalive
