@@ -11,7 +11,7 @@ AutoDOM lets the user's own AI tool (an IDE agent or a command-line client) work
 ## Code run in pages
 
 - `execute_code`, `evaluate_script`, `execute_async_script`: JavaScript from the user's AI tool, or from the AI provider chosen in the chat, runs in the page being worked on. This is a stated purpose, in the highest risk class of AutoDOM's approval rules. It never runs in the add-on's pages, whose code is all in this package. `userScripts` is not used, page CSP is not changed; where it forbids such code, the tool returns an error.
-- Packaged scripts wrap page functions: `alert`, `confirm`, `prompt` (all pages while linked, soon undone in tabs that are not AutoDOM's); `console`, `fetch`, `XMLHttpRequest`, `navigator` values and `window.open` only in a tab a tool works in. `session-border.js` marks such tabs.
+- Packaged scripts wrap page functions: `alert`, `confirm`, `prompt` (all pages while linked, soon undone in tabs that are not AutoDOM's); `console`, `fetch`, `XMLHttpRequest`, `navigator` values, `window.open` and pointer capture only in a tab a tool works in. `session-border.js` marks such tabs.
 
 ## Permissions
 

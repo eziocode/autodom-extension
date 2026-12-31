@@ -281,7 +281,7 @@ recordings. It has two permissions of its own:
 - **What AutoDOM puts into pages.** While it is linked, each page starts with a small script that can
   hold its dialogs. In a tab that is not AutoDOM's, the page gets the browser's own functions back a moment
   later. Scripts that see the console, answer mocks or give emulated values are only in the tab that a
-  tool asked for, until that ends. No page's security policy is changed.
+  tool asked for, until that ends. During a drag, the page can also capture AutoDOM's pointer. No page's security policy is changed.
 - **Declared data.** When you install the add-on, Firefox shows which data it handles: website content,
   website activity, browsing activity and authentication information (cookies). That is what the
   tools send to the bridge on your computer and to the AI provider you choose. Nothing goes to AutoDOM's

@@ -171,7 +171,7 @@ option that Firefox does not allow says so:
 
 The main limits:
 
-- no real mouse input (`trusted: true`), so some sliders and lists cannot be dragged, and a click opens
+- no real mouse input (`trusted: true`), so native sliders and some lists cannot be dragged, and a click opens
   no new window: the reply gives its address instead;
 - no PDF, performance trace or accessibility snapshot;
 - no emulation of colour scheme, language, time zone, touch, CPU speed or pixel ratio. Size, user
@@ -421,7 +421,8 @@ drag_and_drop { sourceX: 300, sourceY: 220, via: [{x: 500, y: 220}], targetX: 50
   (`moved: {dx, dy}`), the events the page saw, and `effect`. `effect: false`
   means the gesture was delivered but nothing visibly changed; add
   `requireEffect: true` to make that an error. Events that AutoDOM itself made
-  are no effect: something has to move, or the page has to accept the drop.
+  are no effect: something has to move, or the page has to accept the drop. When
+  the page allows a drop but nothing shows that it took it, the hint says so.
 - Without a real pointer (Firefox, a debugger that cannot attach because
   DevTools is open on the tab, a cross-origin frame), `auto` sends events made by
   script: drag events for a source the browser can drag natively, pointer and
