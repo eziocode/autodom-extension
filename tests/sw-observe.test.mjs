@@ -1841,6 +1841,21 @@ test("a detach that is made up for waits for a call that is running on the tab",
   assert.equal(sw.detached.length, 1);
 });
 
+test("a dialog that opens while a detach waits for a picture: the detach is still made up for", async () => {
+  const sw = await ready();
+  await sw.tool("get_console_logs", {});
+  sw.run("var beforeDetach = _tabSize.beforeDetach; _tabSize.beforeDetach = () => new Promise((r) => (globalThis.goOn = r))");
+  const stopped = sw.tool("get_console_logs", { stop: true });
+  await new Promise((r) => setTimeout(r, 50));
+  dialogEvent(sw, "Opening", { type: "confirm", message: "sure?" });
+  sw.run("_tabSize.beforeDetach = beforeDetach; goOn()");
+  await stopped;
+  assert.equal(sw.detached.length, 0, "only this session can answer");
+  dialogEvent(sw, "Closed", { result: true });
+  await new Promise((r) => setTimeout(r, 900));
+  assert.equal(sw.detached.length, 1);
+});
+
 test("on AutoDOM's own tab the watch keeps the session, as before", async () => {
   const sw = await ready();
   sw.run("AutoDOMTabGroup.isOwnedByAnyClient = () => true");

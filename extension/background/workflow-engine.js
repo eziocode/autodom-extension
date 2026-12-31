@@ -482,7 +482,10 @@
       return /^(checkbox|switch|radio)$/.test(role) ? role : "";
     };
     const isOn = (el) => ("checked" in el ? !!el.checked : el.getAttribute("aria-checked") === "true");
+    const hasState = (el) => "checked" in el || el.hasAttribute("aria-checked");
     const isDisabled = (el) => el.matches(":disabled") || !!el.closest('[aria-disabled="true"]');
+    // Why a field cannot be set now, or "". The page may still change that, so it is waited for.
+    const unusable = (el) => (isDisabled(el) ? "disabled" : el.readOnly && !boxOf(el) ? "read-only" : "");
     const YES = ["true", "on", "yes", "1", "checked"];
     const NO = ["false", "off", "no", "0", "unchecked", ""];
     // true, false, or undefined for a value that is neither. The box's own value stands for it; for
@@ -498,7 +501,8 @@
     const setStepOf = (el, step) => {
       const value = String(step.value == null ? "" : step.value);
       const kind = boxOf(el);
-      if (isDisabled(el)) return { error: `the ${kind || "field"} is disabled` };
+      const why = unusable(el);
+      if (why) return { error: `the ${kind || "field"} is ${why}`, wait: true };
       if (!kind) return { ...step, action: el.tagName === "SELECT" ? "select" : "fill", value };
       const want = wantedOf(el, kind, value.trim());
       if (want !== undefined) return { ...step, action: "check", value: want };
@@ -506,23 +510,37 @@
       return { error: `a ${kind} does not take this value: use ${YES.join(" / ")}, or false / off / no / 0 / unchecked${own ? `, or its own value "${own}"` : ""}` };
     };
     // A page may put a box back, or change one of its own making, a moment after the click. So its
-    // state is read again when the page had its turn. Not a timer: a hidden tab holds those back.
+    // state is read again when the page had its turn.
     const turn = () => new Promise((r) => {
       const c = new MessageChannel();
       c.port1.onmessage = () => { c.port1.close(); r(); };
       c.port2.postMessage(0);
     });
-    const OWN_BOX_MS = 1500; // a box of the page's own may change by a timer, which a hidden tab holds back for 1 s
-    const settled = async (el, step, res) => {
+    // The page may also confirm it only later, after a request for one. A hidden tab holds timers
+    // back for 1 s, the page's and this one's, so there it is read about twice.
+    const BOX_MS = 1500;
+    const BOX_POLL_MS = 50;
+    // mute: a box that had no state to read before the click, but may have one after it. maxMs: what
+    // the call has left for waiting.
+    const settled = async (el, step, res, mute, maxMs = BOX_MS) => {
       if (!res || !res.ok || step.action !== "check") return res;
-      if (!("checked" in el || el.hasAttribute("aria-checked"))) return res; // a label, for one: it has no state
+      if (!hasState(el) && !mute) return res; // a label, for one
       const want = step.value !== false && step.value !== "false";
+      const right = () => !el.isConnected || (hasState(el) && isOn(el) === want);
       const start = Date.now();
       await turn();
       await turn();
-      while (!("checked" in el) && el.isConnected && isOn(el) !== want && Date.now() - start < OWN_BOX_MS) await turn();
-      if (!el.isConnected || isOn(el) === want) return res;
+      while (!right() && Date.now() - start < Math.min(BOX_MS, maxMs)) await sleep(BOX_POLL_MS);
+      if (right() || !hasState(el)) return res;
       return { ok: false, error: `the page did not take it: the ${boxOf(el) || "box"} is ${want ? "not ticked" : "still ticked"}. It may have put it back` };
+    };
+    // Does what setStepOf said, and says what came of it.
+    const setField = async (el, how, maxMs) => {
+      const mute = how.action === "check" && !hasState(el);
+      const notKnown = (then) => ({ ok: false, error: `It is not known whether the ${boxOf(el)} is ticked: it does not say so (no aria-checked). ${then}` });
+      if (mute && !how.value) return notKnown("Nothing was done; use click if it has to change.");
+      const res = await settled(el, how, act(el, how), mute, maxMs);
+      return mute && res.ok && el.isConnected && !hasState(el) ? notKnown("It was clicked once.") : res;
     };
     // Kinds of input that keep only certain values: the browser changes or drops any other.
     const KINDS = {
@@ -593,7 +611,10 @@
           (wantText && opts.find((o) => norm(o.text) === wantText)) ||
           (want !== "" && opts.find((o) => norm(o.text) === norm(want))) ||
           (want === "" && !wantText && step.index == null && opts.find((o) => o.value === ""));
-        if (!opt) return { ok: false, error: "option not found: " + (step.optionText || want) };
+        if (!opt) {
+          const names = opts.slice(0, 8).map((o) => JSON.stringify(norm(o.text).slice(0, 40)));
+          return { ok: false, error: `option not found. The list has ${names.length ? names.join(", ") : "no options"}${opts.length > names.length ? ` and ${opts.length - names.length} more` : ""}` };
+        }
         setNativeValue(el, opt.value);
         fire(el, "input");
         fire(el, "change");
@@ -675,7 +696,8 @@
         }
         if (step.action === "select") return { kind: "value", value: String(el.value == null ? "" : el.value) };
         if (step.action === "check") {
-          if (boxOf(el) === "radio" && !isOn(el)) return { kind: "none", reason: "a radio cannot be unticked, and none was chosen before" };
+          if (!hasState(el)) return { kind: "none", reason: "it does not say whether it was ticked" };
+          if (boxOf(el) === "radio" && !isOn(el)) return { kind: "none", reason: el.type === "radio" ? "a radio cannot be unticked, and none was chosen before" : "a radio cannot be unticked" };
           return { kind: "check", value: isOn(el) };
         }
       } catch (_) {}
@@ -696,12 +718,17 @@
       }
       return h.toString(16) + ":" + str.length;
     };
-    // Undo info for a run_code call: where it acted and what it left behind.
     // Choosing a radio is undone by choosing the one that was chosen before, not by unticking it.
     const chosenBefore = (el, step) => {
       if (step.action !== "check" || el.type !== "radio" || el.checked || !el.name) return null;
       return all(el.form || el.getRootNode(), "input[type=radio]").find((r) => r.checked && r.name === el.name && r.form === el.form) || null;
     };
+    // What undoes a step, read before it is done: prev, and the element to put back when it is not el.
+    const undoOf = (el, step) => {
+      const other = chosenBefore(el, step);
+      return other ? { other, prev: { kind: "check", value: true } } : { other: null, prev: prevOf(el, step) };
+    };
+    // Undo info for a run_code call: where it acted and what it left behind.
     const undoInfoOf = (el, step) => ({
       after: describe(el),
       origin: location.origin,
@@ -809,9 +836,9 @@
     // The question for this element: "yes", "no", or "gone" when the page took the element away
     // meanwhile. The worker then knows that nothing was done.
     const askToAct = async (token, hit, step) => {
-      const prev = prevOf(hit.el, step);
+      const { other, prev } = undoOf(hit.el, step);
       const wasUsable = usable(hit.el);
-      const about = { strategy: hit.strategy, after: describe(hit.el), ...(prev ? { prev, origin: location.origin } : {}) };
+      const about = { strategy: hit.strategy, after: describe(hit.el), ...(other ? { undoAt: describe(other) } : {}), ...(prev ? { prev, origin: location.origin } : {}) };
       if (!(await mayAct(token, about))) return "no";
       if (hit.el.isConnected && (usable(hit.el) || !wasUsable)) return "yes";
       return (await mayAct(token, { gone: true })) ? "gone" : "no";
@@ -844,7 +871,9 @@
           } else {
             hit = resolve(step.locator);
           }
-          if (hit && usable(hit.el)) break;
+          // A box that is still disabled may be enabled within the step's time, unless it is right already.
+          const waits = hit && step.action === "check" && isDisabled(hit.el) && !(hasState(hit.el) && isOn(hit.el) === (step.value !== false && step.value !== "false"));
+          if (hit && usable(hit.el) && !waits) break;
           await sleep(150);
         } while (Date.now() < deadline);
         if (!hit || (wasGone && !usable(hit.el))) return { ok: false, notFound: true, error: "element not found" };
@@ -854,11 +883,12 @@
         wasGone = true;
         if (Date.now() >= deadline) return { ok: false, notFound: true, error: "element not found" };
       }
-      const prev = prevOf(hit.el, step);
+      const { other, prev } = undoOf(hit.el, step);
       const res = await settled(hit.el, step, act(hit.el, step));
       return {
         ...res,
-        ...(prev ? { origin: location.origin, afterHash: hashOf(currentOf(hit.el, step.action)) } : {}),
+        ...(other ? { undoAt: describe(other) } : {}),
+        ...(prev ? { origin: location.origin, afterHash: hashOf(currentOf(other || hit.el, step.action)) } : {}),
         strategy: hit.strategy,
         ambiguous: !!hit.ambiguous,
         matches: hit.count,
@@ -870,9 +900,9 @@
     const actOnRef = (ref, step) => {
       const el = byRef(ref);
       if (!el) return { ok: false, error: "stale or unknown ref: " + ref };
-      const prev = prevOf(el, step);
+      const { other, prev } = undoOf(el, step);
       const res = act(el, step);
-      return { ...res, strategy: "ref", after: describe(el), ...(step.undo ? undoInfoOf(el, step) : {}), ...(prev ? { prev } : {}) };
+      return { ...res, strategy: "ref", after: describe(el), ...(other ? { undoAt: describe(other) } : {}), ...(step.undo ? undoInfoOf(el, step) : {}), ...(prev ? { prev } : {}) };
     };
     // The same for a run, whose step this heals.
     const healOnRef = async (ref, step, token) => {
@@ -1095,18 +1125,22 @@
       };
       return scan(document, 0);
     };
+    // As visible() in pageScan (context-targets.js).
+    const shows = (el) => visible(el) && (!el.checkVisibility || el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }));
     const acceptsAction = (el, action) => {
-      if (!visible(el) || (el.checkVisibility && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }))) return false;
+      if (!shows(el)) return false;
       if (el.closest("[inert]") || (action !== "hover" && el.closest(':disabled,[aria-disabled="true"]'))) return false;
       if (action === "fill") return !el.readOnly && (el.isContentEditable || el.matches("input,textarea,select"));
       return action !== "select" || el.localName === "select" || typeof el.click === "function";
     };
-    // For fill_form: a disabled field is found too, so that the reply can say what it is. A box that is
-    // styled is often drawn by its label, with the input itself invisible.
-    const settable = (el) =>
-      !el.closest("[inert]") && !el.readOnly && (visible(el) || Array.from(el.labels || []).some(visible)) &&
+    // For fill_form. A box that is styled is often drawn by its label, with the input itself invisible.
+    const isShownField = (el) =>
+      !el.closest("[inert]") && (shows(el) || Array.from(el.labels || []).some(shows)) &&
       (el.isContentEditable || el.matches("input,textarea,select") || !!boxOf(el));
-    const accepts = (el, action) => (action === "set" ? settable(el) : acceptsAction(el, action));
+    const settable = (el) => isShownField(el) && !unusable(el);
+    // Component libraries lay a transparent box over what they draw. It counts when nothing else does.
+    const isClearBox = (el) => !!boxOf(el) && !isShownField(el) && !el.closest("[inert]") && visible(el) && (!el.checkVisibility || el.checkVisibility({ checkVisibilityCSS: true }));
+    const accepts = (el, action) => (action === "set" ? settable(el) || (isClearBox(el) && !unusable(el)) : acceptsAction(el, action));
     // The shadow root at the end of these hosts, or { error }. Throws on an invalid selector.
     const rootAt = (hostPath) => {
       if (!Array.isArray(hostPath)) return { error: "hostPath must be an array of host selectors" };
@@ -1236,11 +1270,9 @@
       if (hit.needsContext || hit.error) return { ok: false, ...hit };
       const { el } = hit;
       const how = setStepOf(el, step);
-      if (how.error) return { ok: false, error: how.error };
-      // What undoes it is read before it is done.
-      const other = step.undo ? chosenBefore(el, how) : null;
-      const prev = other ? { kind: "check", value: true } : step.undo ? prevOf(el, how) : null;
-      const res = await settled(el, how, act(el, how));
+      if (how.error) return { ok: false, ...(how.wait ? { miss: true, unusable: how.error } : { error: how.error }) };
+      const { other, prev } = step.undo ? undoOf(el, how) : {};
+      const res = await setField(el, how, step.maxMs);
       return {
         ...res,
         did: how.action,
@@ -1252,19 +1284,30 @@
     };
     // fill_form in a frame or a shadow root: each field by its own selector in that root. A custom
     // element may have a value that only the page's own world sees: `custom`, for the worker.
-    const fillFields = async (hostPath, fields) => {
+    // Fields are done in their order, because later ones may depend on earlier ones. So it stops before a
+    // custom element, before a field that is not ready (`waiting`; the worker, whose clock no hidden tab
+    // holds back, asks again from there), and after one that took its time (`more`), so that a cancelled
+    // call goes no further. giveUp: do not wait for the first one. maxMs: see settled.
+    const ROUND_MS = 100;
+    const fillFields = async (hostPath, fields, giveUp, maxMs) => {
+      const start = Date.now();
       const { root, error } = rootAt(hostPath);
       if (error) return { error };
       const results = [];
       for (const { selector, value } of fields) {
-        const hits = root.querySelectorAll(selector);
-        const el = hits[0];
-        const failed = hits.length > 1 ? "Ambiguous field" : !el ? "Not found" : null;
+        const hits = Array.from(root.querySelectorAll(selector));
+        // The one that can be set, else one that shows but is not ready; a hidden one only when it is alone.
+        const ready = hits.filter(settable);
+        const clear = hits.filter(isClearBox);
+        const el = ready[0] || hits.find(isShownField) || clear[0] || hits[0];
+        const failed = ready.length > 1 || (hits.length > 1 && !isShownField(el) && clear.length !== 1) ? "Ambiguous field" : !el ? "Not found" : null;
         if (failed) { results.push({ selector, error: failed }); continue; }
-        if (el.localName.includes("-") && !el.isContentEditable && !boxOf(el)) { results.push({ selector, custom: true }); continue; }
+        if (el.localName.includes("-") && !el.isContentEditable && !boxOf(el)) return { success: true, results, custom: true };
         const how = setStepOf(el, { action: "set", value });
-        const res = how.error ? how : await settled(el, how, act(el, how));
+        if (how.wait && !(giveUp && !results.length)) return { success: true, results, waiting: true };
+        const res = how.error ? how : await setField(el, how, maxMs);
         results.push({ selector, ...(res.ok ? { success: true } : { error: res.error }) });
+        if (Date.now() - start > ROUND_MS && results.length < fields.length) return { success: true, results, more: true };
       }
       return { success: true, results };
     };
@@ -1532,10 +1575,10 @@
     const L = globalThis.__autodomWfLib;
     return L && L.v === 12 ? (step && step.action === "set" ? L.runSet(target, step) : L.runAction(target, step)) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
-  function _pageWfFillFields(hostPath, fields) {
+  function _pageWfFillFields(hostPath, fields, giveUp, maxMs) {
     const L = globalThis.__autodomWfLib;
     if (!L || L.v !== 12) return { ok: false, needLib: true, error: "workflow lib not loaded" };
-    return L.fillFields(hostPath, fields).catch((e) => ({ error: e.message }));
+    return L.fillFields(hostPath, fields, giveUp, maxMs ?? undefined).catch((e) => ({ error: e.message }));
   }
   function _pageWfRunActions(list) {
     const L = globalThis.__autodomWfLib;
@@ -2813,7 +2856,7 @@
       if (["fill", "select", "check"].includes(step.action) && res && res.prev && res.prev.kind !== "none") {
         ops.push({
           type: "field",
-          step: { action: step.action, locator: (res.after || step.locator), value: res.prev.value },
+          step: { action: step.action, locator: (res.undoAt || res.after || step.locator), value: res.prev.value },
           ...(res.origin ? { origin: res.origin } : {}),
           ...(res.afterHash ? { expectedHash: res.afterHash } : {}),
         });
@@ -2905,7 +2948,7 @@
     // A page asks right before a step acts in it, or tells that the element was gone after the
     // yes: see askToAct.
     function mayAct(message, sender) {
-      const { token, gone, prev, after, origin, strategy } = message || {};
+      const { token, gone, prev, after, undoAt, origin, strategy } = message || {};
       const live = token ? [...runs.values()].find((l) => l.token === token) : null;
       if (!live || !sender || !sender.tab || sender.tab.id !== live.report.tabId) return { go: false };
       if (gone) live.acted = null;
@@ -2914,7 +2957,7 @@
         live.heldBack = true;
         return { go: false };
       }
-      if (!gone) live.acted = { strategy, after, ...(prev ? { prev, origin } : {}), ...(live.healedVia ? { healedVia: live.healedVia } : {}) };
+      if (!gone) live.acted = { strategy, after, ...(undoAt ? { undoAt } : {}), ...(prev ? { prev, origin } : {}), ...(live.healedVia ? { healedVia: live.healedVia } : {}) };
       return { go: true };
     }
 

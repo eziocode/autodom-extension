@@ -141,7 +141,8 @@ const PAGES = {
       `<div id="host"></div><div id="here"></div>
       <iframe id="same" src="/fields-inner?same" width="400" height="200"></iframe><iframe id="cross" src="http://localhost:${port}/fields-inner?cross&nest" width="400" height="200"></iframe>`,
       `window.told = []; window.states = {};
-      addEventListener("message", (e) => (Array.isArray(e.data) ? (states[e.data[1]] = e.data[2]) : e.data !== "state" && told.push(e.data)));
+      addEventListener("message", (e) => (Array.isArray(e.data) ? (states[e.data[1]] = e.data[2]) : !/^(state|slow .*)$/.test(e.data) && told.push(e.data)));
+      window.slow = (name) => { for (const w of [window, same.contentWindow, cross.contentWindow, cross.contentWindow[0]]) w?.postMessage("slow " + name, "*"); };
       window.state = async (name) => {
         states = {};
         for (const w of [window, same.contentWindow, cross.contentWindow, cross.contentWindow[0]]) w?.postMessage("state", "*");
@@ -379,7 +380,7 @@ const FIELDS_SCRIPT = `function fields(root, name) {
   const id = (x) => 'id="' + name + "-" + x + '"';
   box.innerHTML = '<input type="checkbox" ' + id("tick") + '><input type="checkbox" checked ' + id("on") + '><input type="checkbox" checked ' + id("right") + '>' +
     '<input type="radio" name="' + name + '" value="pen" checked ' + id("pen") + '><input type="radio" name="' + name + '" value="ink" ' + id("ink") + '>' +
-    '<input type="checkbox" disabled ' + id("off") + '><input type="checkbox" ' + id("back") + '>' +
+    '<input type="checkbox" disabled ' + id("off") + '><input type="checkbox" style="opacity:0" ' + id("clear") + '><input type="checkbox" ' + id("back") + '>' +
     '<label><input type="checkbox" style="opacity:0;position:absolute" ' + id("styled") + '> Styled</label><span role="switch" aria-checked="false" tabindex="0" ' + id("sw") + '>switch</span>' +
     '<input ' + id("text") + '><input ' + id("framework") + '><input type="date" ' + id("date") + '><input type="number" ' + id("number") + '>' +
     '<input type="range" min="0" max="10" ' + id("range") + '><input type="color" ' + id("colour") + '><input type="file" ' + id("file") + '>' +
@@ -389,13 +390,26 @@ const FIELDS_SCRIPT = `function fields(root, name) {
   const tell = (what) => top.postMessage(what, "*");
   for (const type of ["click", "input", "change"]) box.addEventListener(type, (e) => tell(e.target.id.replace("-", " ") + " " + type));
   get("back").onclick = () => void Promise.resolve().then(() => (get("back").checked = false));
+  // Made ready, or confirmed, by a request, as a list that depends on another field is.
+  const later = (x, ms) => fetch("/api/item?wait=" + ms).then(() => (get(x).disabled = get(x).readOnly = false));
+  addEventListener("message", (e) => {
+    if (e.data === "slow " + name) {
+      get("text").disabled = true; later("text", 400); later("off", 400);
+      get("number").readOnly = true; later("number", 700);
+      get("tick").onclick = (ev) => { if (get("tick").agreed) return; ev.preventDefault(); fetch("/api/item?wait=300").then(() => { get("tick").agreed = get("tick").checked = true; }); };
+    }
+  });
+  // Once the first field was filled, another page with the same fields takes this one's place.
+  addEventListener("message", (e) => {
+    if (e.data === "slow " + name + " leave") get("text").oninput = () => fetch("/api/item?wait=150").then(() => (location.search += "&"));
+  });
   get("sw").onclick = () => setTimeout(() => get("sw").setAttribute("aria-checked", String(get("sw").getAttribute("aria-checked") !== "true")));
   const own = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
   let known = "", noticed = "";
   Object.defineProperty(get("framework"), "value", { configurable: true, get() { return own.get.call(this); }, set(v) { known = String(v); own.set.call(this, v); } });
   get("framework").addEventListener("input", (e) => { const now = own.get.call(e.target); if (now !== known) noticed = known = now; });
   const state = () => ({
-    boxes: ["tick", "on", "right", "pen", "ink", "off", "back", "styled"].filter((x) => get(x).checked), sw: get("sw").getAttribute("aria-checked"), noticed,
+    boxes: ["tick", "on", "right", "pen", "ink", "off", "back", "styled", "clear"].filter((x) => get(x).checked), sw: get("sw").getAttribute("aria-checked"), noticed,
     values: Object.fromEntries(["text", "date", "number", "range", "colour", "list"].map((x) => [x, get(x).value])),
   });
   addEventListener("message", (e) => e.data === "state" && tell(["state", name, state()]));

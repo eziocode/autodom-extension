@@ -159,7 +159,7 @@ function cancelEnv({ page = {}, candidates = [], llmPick, waitForTabComplete, up
   vm.runInContext(src, sandbox);
   const W = sandbox.AutoDOMWorkflow;
   const P = W._page;
-  const log = { acted: [], restored: [], tokens: [], llm: 0 };
+  const log = { acted: [], restored: [], restoredAt: [], tokens: [], llm: 0 };
   let engine;
   const ask = (token, info = {}, tabId = 7) => engine.mayAct({ token, ...info }, { tab: { id: tabId } }).go;
   engine = W.makeEngine({
@@ -182,6 +182,7 @@ function cancelEnv({ page = {}, candidates = [], llmPick, waitForTabComplete, up
           return { ok: true, found: false };
         case P._pageWfRestoreField:
           log.restored.push(args[3].value);
+          log.restoredAt.push(args[1]);
           return page.restore ? page.restore() : { ok: true };
         default:
           return { ok: true };
@@ -671,6 +672,15 @@ test("undo: a page that went away without a word is not known, not 'target not f
   const undone = plain(await env.engine.handlers.run_undo({ runId: run.runId }));
   assert.equal(undone.results[0].status, "failed");
   assert.match(undone.results[0].reason, /^It is not known whether this step acted/);
+});
+
+test("undo of a run: a radio is put back by choosing the one that was chosen before", async () => {
+  const other = { tag: "input", id: "pen" };
+  const env = cancelEnv({ page: { step: async (_s, token, ask) => (ask(token), { ok: true, origin: "https://x.test", afterHash: "h", after: { tag: "input", id: "ink" }, undoAt: other, prev: { kind: "check", value: true } }) } });
+  const run = await runSteps(env, [{ action: "check", value: true, locator: { tag: "input", id: "ink" } }]);
+  assert.deepEqual(run.steps[0].undoable, ["field"], JSON.stringify(run));
+  await env.engine.handlers.run_undo({ runId: run.runId });
+  assert.deepEqual(plain(env.log.restoredAt), [other]);
 });
 
 test("an optional step that may have acted is not called skipped", async () => {

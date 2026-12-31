@@ -44,10 +44,20 @@
         ? el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
         : getComputedStyle(el).visibility !== "hidden");
     }
+    // As isClearBox() there: a transparent box, which gives way to any other match.
+    function isClearBox(el) {
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && !!el.checkVisibility?.({ checkVisibilityCSS: true }) &&
+        el.matches("input[type=checkbox],input[type=radio],[role=checkbox],[role=switch],[role=radio]");
+    }
+    function unusable(el) {
+      if (el.closest(':disabled,[aria-disabled="true"]')) return "disabled";
+      return el.readOnly && !el.matches("[type=checkbox],[type=radio]") ? "read-only" : "";
+    }
     function eligible(el) {
-      // As settable() in the page library (workflow-engine.js): fill_form, which says itself what is disabled.
-      if (action === "set") {
-        return !el.closest("[inert]") && !el.readOnly &&
+      // As settable() in the page library (workflow-engine.js), for fill_form; and what it could not set.
+      if (action === "set" || action === "unusable") {
+        return !el.closest("[inert]") && !unusable(el) === (action === "set") &&
           (el.isContentEditable || el.matches("input,textarea,select,[role=checkbox],[role=switch],[role=radio]"));
       }
       if (el.closest("[inert]")) return false;
@@ -97,7 +107,10 @@
           : mode === "highlights" && sampled < 2 && (isChild || path.length) && el.matches(interactive);
         if (matches) {
           // A styled box is often drawn by its label, with the input itself invisible.
-          const shown = visible(el) || (action === "set" && Array.from(el.labels || []).some(visible));
+          const field = action === "set" || action === "unusable";
+          const plain = visible(el) || (field && Array.from(el.labels || []).some(visible));
+          const faint = !plain && field && isClearBox(el);
+          const shown = plain || faint;
           if (action ? !inactiveHost && shown && eligible(el) : queried || shown) {
             const css = queried && selector && selector.length <= 512 && el.matches(selector) && root.querySelectorAll(selector).length === 1
               ? selector : locator(el, root);
@@ -106,7 +119,7 @@
             const sensitive = el.type === "password" || /password|token|secret|one-time-code|cc-number|cc-csc/i.test([el.name, el.id, el.autocomplete].join(" "));
             rows.push({ tag: el.localName, text: queried ? (el.textContent || "").trim().slice(0, 200) : label,
               ...(queried && { label, value: !sensitive && el.value ? String(el.value).slice(0, 200) : undefined }),
-              id: el.id || undefined, visible: shown,
+              id: el.id || undefined, visible: shown, ...(faint && { faint }), ...(action === "unusable" && { unusable: unusable(el) }),
               hostPath: path, selector: css, ...(css ? {} : { reason: "locator length limit" }) });
             sampled++;
           }
