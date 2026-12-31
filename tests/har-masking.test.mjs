@@ -21,7 +21,7 @@ async function record({ url = "https://shop.test/api", headers = {}, postData, t
   };
   ctx.globalThis = ctx;
   vm.createContext(ctx);
-  for (const f of ["debug-capture.js", "har-recorder.js"]) vm.runInContext(bg(f), ctx);
+  for (const f of ["browser-adapter.js", "debug-capture.js", "har-recorder.js"]) vm.runInContext(bg(f), ctx);
   const sendCommand = async (_tab, method) => {
     if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "MAIN", url: pageUrl } } };
     if (method === "Network.getResponseBody") return { body, base64Encoded: base64 };

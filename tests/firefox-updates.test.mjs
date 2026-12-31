@@ -223,7 +223,7 @@ function publish(version, live) {
   const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.test", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   mkdirSync(join(work, "server"), { recursive: true });
   cpSync(join(REPO, "scripts"), join(work, "scripts"), { recursive: true });
-  cpSync(join(REPO, "server", "update-utils.js"), join(work, "server", "update-utils.js"));
+  for (const file of ["update-utils.js", "cli-resolver.js"]) cpSync(join(REPO, "server", file), join(work, "server", file));
   cpSync(join(REPO, "server", "package.json"), join(work, "server", "package.json"));
   mkdirSync(join(work, "extension"));
   cpSync(join(REPO, "extension", "manifest.json"), join(work, "extension", "manifest.json"));
