@@ -1755,18 +1755,44 @@ function imageSize({ data }) {
     });
   }
   // The agent knows of "sure?". By the time it answers, another question is open.
-  dialogs("handle_dialog", "the tab has moved to a page with another question: that one is named, not answered", {
+  // Somebody else opens another page in that tab, which asks a question of its own.
+  const movedOn = async (t, id) => {
+    await t.extension(`chrome.tabs.update(${id}, { url: ${JSON.stringify(t.url("/dialog-on-load?moved"))} }).then(() => true)`);
+    await sleep(1000);
+  };
+  dialogs("handle_dialog", "the user has opened a page with another question in the tab: it is theirs, and not answered", {
     setup: async (t) => {
       await openWith("#confirm")(t);
       const { json } = await t.must("list_tabs", {});
-      await t.extension(`chrome.tabs.update(${json.tabs.find((x) => x.url.includes(t.key)).id}, { url: ${JSON.stringify(t.url("/dialog-on-load?moved"))} }).then(() => true)`);
-      await sleep(1000);
+      await movedOn(t, json.tabs.find((x) => x.url.includes(t.key)).id);
+    },
+    args: { action: "accept" },
+    expectsError: true,
+    check: async (r, _, t) => {
+      match(String(r.error), /^TAB_NAVIGATED: tab \d+ now shows a page the user opened .*dialog-on-load/);
+      equal(r.json.theirs, true);
+      match(String((await t.call("handle_dialog", { action: "accept" })).error), /^NO_AUTODOM_TAB/);
+      ok(await t.page("dialog-on-load?moved").exists());
+    },
+  });
+  dialogs("handle_dialog", "a lent tab has moved to a page with another question: that one is named, not answered", {
+    browsers: ["chrome"], // in Firefox the dialogs of a lent tab are the user's
+    page: undefined,
+    setup: async (t) => {
+      const id = await t.extension(`chrome.tabs.create({ url: ${JSON.stringify(t.url("/dialogs"))}, active: false }).then((tab) => tab.id)`);
+      await eventually(() => t.page(t.key).eval("document.readyState").catch(() => ""), (now) => now === "complete", "the page did not load");
+      await t.must("pin_tab", { tabId: id });
+      await t.must("get_console_logs", {}); // so AutoDOM hears of the dialogs of a tab that is not its own
+      await openWith("#confirm")(t);
+      await movedOn(t, id);
     },
     run: async (t) => {
+      const told = await t.call("handle_dialog", { action: "accept" });
       const refused = await t.call("handle_dialog", { action: "accept" });
-      return { ...(await t.must("handle_dialog", { action: "dismiss" })), refused };
+      return { ...(await t.must("handle_dialog", { action: "dismiss" })), told, refused };
     },
     check: async (r, _, t) => {
+      match(String(r.told.error), /^TAB_NAVIGATED: something other than this session changed the page/);
       equal(r.refused.error, 'The dialog that was reported is no longer open. Nothing was answered. Another one is open: confirm "early?".');
       equal(r.json.dialog.message, "early?");
       deepEqual(await answers(t.page("dialog-on-load?moved")), ["confirm false"]);
@@ -2002,7 +2028,10 @@ function imageSize({ data }) {
       ok(Date.now() - start < 3000, "the next tool waited");
       // Leaving the page closes it, as an answer of the user's would.
       const { json } = await t.must("list_tabs", {});
-      await t.extension(`chrome.tabs.update(${json.tabs.find((x) => x.url.includes(t.key)).id}, { url: ${JSON.stringify(t.url("/second"))} }).then(() => true)`);
+      const { id } = json.tabs.find((x) => x.url.includes(t.key));
+      await t.extension(`chrome.tabs.update(${id}, { url: ${JSON.stringify(t.url("/second"))} }).then(() => true)`);
+      // It is the user's tab then; they lend it.
+      await eventually(() => t.call("pin_tab", { tabId: id }), (reply) => reply.json?.adopted === true, "the tab did not go to the user");
       await eventually(async () => (await t.call("get_page_info", {})).json.title, (title) => title === "Second", "the tab is still taken for blocked");
     },
   });
