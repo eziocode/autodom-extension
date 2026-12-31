@@ -46,7 +46,8 @@ function scripted(over = {}) {
     _pageDragResolve: ([s]) => (s.side === "source" ? resolved(500, 300) : resolved(500, 100)),
     _pageDragArm: () => ({ ok: true }),
     _pageDragCollect: ([s]) => ({ ...collected(), ...(s?.pointer ? { _autodomPointer: s.pointer } : {}) }),
-    _pageDragHtml5: () => ({ ok: true }),
+    _pageDragHtml5: () => ({ ok: true, accepted: true }),
+    _pageDragSynth: () => ({ ok: true, moves: 8 }),
     ...over,
   };
 }
@@ -145,9 +146,74 @@ test("drag: auto falls back to synthetic events when the debugger cannot attach"
   const sw = await ready({ attachError: "Another debugger is already attached (DevTools)", scripts: scripted() });
   const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", ...FAST });
   assert.equal(result.success, true, JSON.stringify(result));
-  assert.equal(result.path, "html5-synthetic");
+  assert.equal(result.path, "synthetic-mouse", "what a press on a source that is not draggable starts");
   assert.ok(result.warnings.includes("cdp_unavailable"));
   assert.equal(inputs(sw).length, 0);
+});
+
+// ── without a real pointer: the right events, and only effects that were seen ──
+const NO_POINTER = {
+  Firefox: [{ gecko: true }, {}, /add-ons cannot create trusted input.*ask the user/],
+  "no debugger": [{ attachError: "Another debugger is already attached (DevTools)" }, {}, /debugger could not attach.*close DevTools/],
+  "a frame of another site": [{}, { frameOffset: null }, /frame is of another site.*top page/],
+};
+const sent = { pointerdown: 1, mousedown: 1, mousemove: 8, mouseup: 1, dragstart: 0, drop: 0, selectstart: 0 };
+const dragEvents = { pointerdown: 0, mousedown: 0, mousemove: 0, mouseup: 0, dragstart: 1, drop: 1, selectstart: 0 };
+const nothing = { moved: { dx: 0, dy: 0 } };
+for (const [where, [setup, extra, hint]] of Object.entries(NO_POINTER)) {
+  const drag = async ({ source = {}, collect = {}, page = {}, params = {} }) => {
+    const sw = await ready({
+      ...setup,
+      scripts: scripted({
+        _pageDragResolve: ([s]) => (s.side === "source" ? resolved(500, 300, { ...extra, ...source }) : resolved(500, 100, extra)),
+        _pageDragCollect: () => collected(collect),
+        ...page,
+      }),
+    });
+    const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", ...FAST, ...params });
+    assert.equal(inputs(sw).length, 0, "no real input");
+    return result;
+  };
+
+  test(`drag, ${where}: a source that is not draggable gets mouse events, also in a list that looks sortable`, async () => {
+    for (const dragContext of [false, true]) {
+      const result = await drag({ source: { dragContext }, collect: { events: sent } });
+      assert.deepEqual([result.path, result.effect], ["synthetic-mouse", true], JSON.stringify(result));
+    }
+  });
+
+  test(`drag, ${where}: that events were sent is no effect, and the hint says what to do`, async () => {
+    const result = await drag({ collect: { ...nothing, events: sent } });
+    assert.deepEqual([result.success, result.effect], [true, false]);
+    assert.match(result.hint, hint);
+    assert.doesNotMatch(result.hint, /hidden or covered|SortableJS|fill_form/);
+    assert.match((await drag({ collect: { ...nothing, events: sent }, params: { requireEffect: true } })).error, /^NO_EFFECT: /);
+    assert.match((await drag({ collect: { ...nothing, events: sent, isRange: true, rangeChanged: false } })).hint, /fill_form/);
+    assert.match((await drag({ source: { dragContext: true }, collect: { ...nothing, events: sent } })).hint, /draggable when it is pressed/);
+  });
+
+  test(`drag, ${where}: a draggable source gets drag events, and an effect only when the page took part`, async () => {
+    for (const accepted of [true, false]) {
+      const result = await drag({ source: { draggable: true }, collect: { ...nothing, events: dragEvents }, page: { _pageDragHtml5: () => ({ ok: true, accepted }) } });
+      assert.deepEqual([result.path, result.effect], ["html5-synthetic", accepted], JSON.stringify(result));
+      if (!accepted) assert.match(result.hint, hint);
+    }
+  });
+}
+
+test("drag: mode html5 has no effect where the page took no part, and one where something moved", async () => {
+  for (const [collect, effect] of [[nothing, false], [{}, true], [{ ...nothing, sourceConnected: false }, true]]) {
+    const sw = await ready({ scripts: scripted({ _pageDragHtml5: () => ({ ok: true, accepted: false }), _pageDragCollect: () => collected({ events: dragEvents, ...collect }) }) });
+    const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", mode: "html5", ...FAST });
+    assert.equal(result.effect, effect, JSON.stringify(result));
+    if (!effect) assert.match(result.hint, /took no part.*mode:"auto"/);
+  }
+});
+
+test("drag: a native slider that a real pointer set counts as an effect", async () => {
+  const sw = await ready({ scripts: scripted({ _pageDragCollect: () => collected({ ...nothing, isRange: true, rangeChanged: true }) }) });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: "#range", deltaX: 80, ...FAST });
+  assert.deepEqual([result.path, result.effect, result.hint], ["cdp-mouse", true, undefined]);
 });
 
 test("drag: mode mouse does not fall back, it says why", async () => {
@@ -675,7 +741,7 @@ test("drag in a cross-origin frame (offset unknown): auto falls back to in-frame
   const sw = await ready({ scripts: scripted({ _pageDragResolve: () => resolved(500, 300, { frameOffset: null }) }) });
   let { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", frameId: 3, ...FAST });
   assert.equal(result.success, true, JSON.stringify(result));
-  assert.equal(result.path, "html5-synthetic");
+  assert.equal(result.path, "synthetic-mouse");
   assert.ok(result.warnings.includes("frame_offset_unknown"));
   assert.equal(inputs(sw).length, 0, "no pointer aimed at a guess");
   ({ result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", frameId: 3, mode: "mouse", ...FAST }));

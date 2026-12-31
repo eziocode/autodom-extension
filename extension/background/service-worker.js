@@ -13389,10 +13389,13 @@ async function toolCheckElementState(params, ctx) {
 // covers is refused, and the gesture is sent over CDP as trusted input:
 // press, hold, interpolated moves with the button down, dwell, release.
 // Text selection is suppressed for the gesture so a miss can never select
-// the background page. The synthetic HTML5 path stays as mode:"html5" and
-// as the fallback when CDP is unavailable.
+// the background page. Without a real pointer (Firefox, a debugger that does not
+// attach, a frame of another site, a hidden page) mode "auto" sends what the browser
+// would have made of the gesture: HTML5 drag events for a source it can drag natively,
+// pointer and mouse events for any other. mode:"html5" sends only the former.
 const DRAG_STABLE_POLL_MS = 50;
 const DRAG_STABLE_CAP_MS = 500;
+const DRAG_DRAWN_MS = 50; // for the page to show what synthetic events did
 
 // Page functions below are serialized one by one by chrome.scripting, so each
 // is self-contained and named (tests script the page by function name).
@@ -13713,6 +13716,7 @@ function _pageDragArm(spec) {
   const rect0 = source && source.isConnected ? source.getBoundingClientRect() : null;
   const st = {
     src: source,
+    range0: source?.localName === "input" && source.type === "range" ? source.value : null,
     rect0: rect0 ? { x: rect0.x, y: rect0.y } : null,
     sx0: scrollX,
     sy0: scrollY,
@@ -13775,6 +13779,8 @@ function _pageDragCollect(spec) {
     events: st.counts,
     grabbed: st.grabbed,
     sourceConnected: st.src ? connected : null,
+    isRange: st.range0 !== null,
+    rangeChanged: st.range0 !== null && st.src.value !== st.range0,
     selection: { before: st.sel0, after: cleared ? 0 : after, cleared },
   };
   if (spec && spec.pointer) out._autodomPointer = spec.pointer;
@@ -13782,7 +13788,8 @@ function _pageDragCollect(spec) {
 }
 
 // Synthetic HTML5 drag (the old behaviour), dispatched on the resolved
-// elements, or on whatever is at the points.
+// elements, or on whatever is at the points. accepted: the page took part. A place
+// takes a drop only by cancelling dragenter, dragover or drop.
 function _pageDragHtml5(spec) {
   const els = globalThis.__autodomDragEls || {};
   const deref = (r) => (r && typeof r.deref === "function" ? r.deref() : r) || null;
@@ -13794,21 +13801,18 @@ function _pageDragHtml5(spec) {
   const fire = (el, type, p) =>
     el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, composed: true, dataTransfer, clientX: p.x, clientY: p.y, view: window }));
   fire(source, "dragstart", spec.from);
-  fire(target, "dragenter", spec.to);
-  fire(target, "dragover", spec.to);
-  fire(target, "drop", spec.to);
+  const accepted = ["dragenter", "dragover", "drop"].map((type) => !fire(target, type, spec.to)).includes(true);
   fire(source, "dragend", spec.to);
-  return { ok: true };
+  return { ok: true, accepted };
 }
 
-// A drag as synthetic pointer and mouse events, for a page that cannot take
-// real input: while its window is hidden or covered the browser holds a real
-// press back until the page is visible again. Everything is dispatched in one
-// go with no timers (a hidden page's timers wait a second apiece): move onto
-// the source, press, a move per step with the button held, release over the
-// end. A page that checks isTrusted, or runs its drag from requestAnimationFrame
-// (it does not run while hidden), will not respond.
-function _pageDragSynth(spec) {
+// A drag as synthetic pointer and mouse events, for a page that cannot be given
+// real input (see "Drag and drop" above): move onto the source, press, a move per
+// step with the button held, release over the end. Between the events the page gets
+// its turn, since many begin to listen for the moves only after the press; without
+// timers, which wait a second apiece in a hidden page. A page that checks isTrusted,
+// or runs its drag from requestAnimationFrame while hidden, will not respond.
+async function _pageDragSynth(spec) {
   const st = globalThis.__autodomDrag;
   // A real press that did get through must not be followed by a second one.
   if (spec.onlyIfUntouched && st && (st.counts.mousedown || st.counts.pointerdown)) {
@@ -13850,9 +13854,16 @@ function _pageDragSynth(spec) {
     bubbles: true, cancelable: true, composed: true, view: window,
     clientX: p.x, clientY: p.y, screenX: p.x, screenY: p.y, button, buttons, ...keys,
   });
+  const { port1, port2 } = new MessageChannel();
+  const turn = () => new Promise((done) => {
+    port1.onmessage = done;
+    port2.postMessage(0);
+  });
+  const down = at(spec.from) || deref(els.source);
+  if (!down) return { ok: false, error: "No element at the source point" };
   const pointer = (type, el, p, buttons, button) => {
     try {
-      el.dispatchEvent(new PointerEvent(type, { ...init(p, buttons, button), pointerId: 1, pointerType: "mouse", isPrimary: true, width: 1, height: 1, pressure: buttons ? 0.5 : 0 }));
+      return el.dispatchEvent(new PointerEvent(type, { ...init(p, buttons, button), pointerId: 1, pointerType: "mouse", isPrimary: true, width: 1, height: 1, pressure: buttons ? 0.5 : 0 }));
     } catch (_) {}
   };
   const mouse = (type, el, p, buttons, button) => {
@@ -13861,12 +13872,12 @@ function _pageDragSynth(spec) {
     } catch (_) {}
   };
 
-  const down = at(spec.from) || deref(els.source);
-  if (!down) return { ok: false, error: "No element at the source point" };
   pointer("pointermove", down, spec.from, 0, -1);
   mouse("mousemove", down, spec.from, 0, 0);
-  pointer("pointerdown", down, spec.from, 1, 0);
-  mouse("mousedown", down, spec.from, 1, 0);
+  // A page that cancels this one gets no mouse events, as with a real press.
+  const withMouse = pointer("pointerdown", down, spec.from, 1, 0) !== false;
+  if (withMouse) mouse("mousedown", down, spec.from, 1, 0);
+  await turn();
   // A handle that captured the pointer keeps getting the moves, as a real one would.
   let captured = null;
   try {
@@ -13875,11 +13886,12 @@ function _pageDragSynth(spec) {
   for (const p of path) {
     const t = captured || at(p) || down;
     pointer("pointermove", t, p, 1, -1);
-    mouse("mousemove", t, p, 1, 0);
+    if (withMouse) mouse("mousemove", t, p, 1, 0);
+    await turn();
   }
   const end = captured || at(spec.to) || down;
   pointer("pointerup", end, spec.to, 0, 0);
-  mouse("mouseup", end, spec.to, 0, 0);
+  if (withMouse) mouse("mouseup", end, spec.to, 0, 0);
   if (end === down) mouse("click", end, spec.to, 0, 0);
   return { ok: true, moves: path.length, captured: !!captured };
 }
@@ -13969,6 +13981,29 @@ chrome.tabs.onRemoved.addListener((tabId) => _hiddenInputStall.delete(tabId));
 
 const _DRAG_USER_SELECT_CSS = "*,*::before,*::after{user-select:none!important;-webkit-user-select:none!important}";
 
+// Why synthetic events did nothing that could be seen, and what to do instead.
+function _noDragEffectHint({ path, mode, warnings, isRange, inList }) {
+  const [why, instead] = !AutoDOMBrowser.can.trustedInput
+    ? [_whyNot("Input.dispatchMouseEvent"), "ask the user to drag it"]
+    : warnings.includes("frame_offset_unknown")
+    ? ["this frame is of another site, so a real pointer cannot be aimed into it", "drag in coordinates of the top page (sourceX/sourceY, without frameId)"]
+    : warnings.includes("cdp_unavailable")
+    ? ["the debugger could not attach to the tab", "close DevTools on this tab and try again"]
+    : ["the tab's window is hidden or covered", "bring the window forward"];
+  if (path === "html5-synthetic") {
+    return (
+      "The page got HTML5 drag events and took no part: nothing accepted the drop and nothing moved. Check the target (take_snapshot). " +
+      (mode === "html5" ? 'If the page follows the mouse, use mode:"auto".' : `A real pointer was not possible: ${why}. If the target is right, ${instead}.`)
+    );
+  }
+  return (
+    `The drag was done with synthetic mouse events (${why}), and nothing visibly changed. ` +
+    (isRange
+      ? "A native slider does not follow them: set its value with fill_form."
+      : `A page that needs real input (pointer capture, isTrusted checks${inList ? ", lists that make an item draggable when it is pressed" : ""}), or that draws only while its tab is shown, does not follow them: ${instead}.`)
+  );
+}
+
 async function toolDragAndDrop(params, ctx) {
   const tab = await getActiveTab(ctx);
   const scope = AutoDOMContext.scopeOf(params);
@@ -13982,7 +14017,7 @@ async function toolDragAndDrop(params, ctx) {
   const tgt = delta ? null : _dragEndpoint(params, "target", tab.id);
   if (!delta && !tgt) return { error: "NO_ENDPOINT: provide targetSelector, targetRef, targetX/targetY, or deltaX/deltaY" };
   if (tgt?.error) return tgt;
-  if (mode === "mouse" && !AutoDOMBrowser.can.trustedInput) return AutoDOMBrowser.notPossible('drag_and_drop mode:"mouse"', `${_whyNot("Input.dispatchMouseEvent")}. Use mode:"html5".`);
+  if (mode === "mouse" && !AutoDOMBrowser.can.trustedInput) return AutoDOMBrowser.notPossible('drag_and_drop mode:"mouse"', `${_whyNot("Input.dispatchMouseEvent")}. Leave mode out: the page then gets synthetic events.`);
 
   const waitStable = params?.waitStable;
   // mode:"html5" is the old behaviour: dispatch synthetic drag events on the
@@ -14030,10 +14065,9 @@ async function toolDragAndDrop(params, ctx) {
     warnings.push("page_hidden");
     if (a.draggable || _hiddenInputStall.has(tab.id)) useCdp = false;
   }
-  const synthWhenHidden = hidden && mode === "auto" && !a.draggable && _hiddenInputStall.has(tab.id);
   if (useCdp && off === null) {
     if (mode === "mouse") {
-      return { error: 'FRAME_OFFSET_UNKNOWN: this frame is cross-origin, so its position in the page cannot be read and a real pointer cannot be aimed into it. Use mode:"html5" or drag in coordinates of the top page.' };
+      return { error: 'FRAME_OFFSET_UNKNOWN: this frame is cross-origin, so its position in the page cannot be read and a real pointer cannot be aimed into it. Leave mode out (synthetic events), or drag in coordinates of the top page.' };
     }
     useCdp = false;
     warnings.push("frame_offset_unknown");
@@ -14042,11 +14076,14 @@ async function toolDragAndDrop(params, ctx) {
     try {
       await ensureDebugger(tab.id);
     } catch (err) {
-      if (mode === "mouse") return { error: `Trusted drag unavailable: ${err.message}. Close DevTools on this tab, or use mode:"html5".` };
+      if (mode === "mouse") return { error: `Trusted drag unavailable: ${err.message}. Close DevTools on this tab, or leave mode out (synthetic events).` };
       useCdp = false;
       warnings.push("cdp_unavailable");
     }
   }
+  // An item of a list that only looks sortable gets mouse events too: its class is a
+  // guess, and what a press on it starts is up to the page.
+  const synthMouse = !useCdp && mode === "auto" && !a.draggable;
 
   // "Popup handle", or "Alpha → Charlie" when it is dropped onto something named.
   const dragNames = [a.name, b && b.name].filter(Boolean);
@@ -14086,7 +14123,8 @@ async function toolDragAndDrop(params, ctx) {
     } catch (_) {}
   }
 
-  let path = "html5-synthetic";
+  let path = synthMouse ? "synthetic-mouse" : "html5-synthetic";
+  let accepted = false; // the page took part in synthetic HTML5 events
   let gesture = null;
   let gestureError = null;
   let post = null;
@@ -14141,18 +14179,20 @@ async function toolDragAndDrop(params, ctx) {
           }
         }
       }
-    } else if (synthWhenHidden) {
+    } else if (synthMouse) {
       const r = await executeInTab(
         tab.id, _pageDragSynth,
         [{ from, to, via, steps: spec.steps, modifiers: spec.modifiers }],
         "ISOLATED", scope.frameId, scope.documentId,
       );
-      path = "synthetic-mouse";
       if (!r?.ok) gestureError = new Error(r?.error || "synthetic drag failed");
     } else {
       const r = await executeInTab(tab.id, _pageDragHtml5, [{ from, to }], "ISOLATED", scope.frameId, scope.documentId);
       if (!r?.ok) gestureError = new Error(r?.error || "synthetic drag failed");
+      accepted = r?.accepted === true;
     }
+    // These events are over in a moment: the page may still draw what it made of them.
+    if (path.includes("synthetic")) await _sleep(DRAG_DRAWN_MS);
   } finally {
     try {
       injection = await executeInTab(tab.id, _pageDragCollect, [{ pointer }], "ISOLATED", scope.frameId, scope.documentId, (_t, entry) => entry);
@@ -14179,9 +14219,11 @@ async function toolDragAndDrop(params, ctx) {
 
   const mv = post?.moved;
   const events = post?.events || {};
+  // Of synthetic events the counts say only that they were sent.
+  const tookPart = path === "html5-synthetic" ? accepted : path !== "synthetic-mouse" && (events.dragstart || events.drop);
   const effect = !!(
     (mv && (Math.abs(mv.dx) >= 1 || Math.abs(mv.dy) >= 1)) ||
-    events.dragstart || events.drop ||
+    tookPart || post?.rangeChanged ||
     (post?.scrolled && (post.scrolled.dx || post.scrolled.dy)) ||
     post?.sourceConnected === false
   );
@@ -14204,9 +14246,9 @@ async function toolDragAndDrop(params, ctx) {
     ...(warnings.length && { warnings }),
   };
   if (!effect) {
-    out.hint = path === "synthetic-mouse"
-      ? "The tab's window is hidden or covered, so the drag was done with synthetic mouse events and nothing visibly changed. A page that needs real input (pointer capture, isTrusted checks) needs its window visible."
-      : a.draggable && !events.dragstart && path !== "html5-synthetic"
+    out.hint = path.includes("synthetic")
+      ? _noDragEffectHint({ path, mode, warnings, isRange: post?.isRange, inList: a.dragContext })
+      : a.draggable && !events.dragstart
       ? 'The pointer gesture was delivered but nothing moved. The source is draggable="true"; retry with mode:"html5".'
       : "The pointer gesture was delivered but nothing visibly changed. Check the target (take_snapshot), pass via waypoints, or move by deltaX/deltaY." +
         (spec.interceptDrags === false && !events.dragstart && path === "cdp-mouse"

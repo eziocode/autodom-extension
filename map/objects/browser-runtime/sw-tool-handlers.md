@@ -143,6 +143,12 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   `_withSnapshotAfter` (`:7884`) attach the interactive snapshot as `result.__snapshot`.
 - The action cursor is drawn in the background (`_consumeActionPointer` `:8674`); it never
   delays the action's result.
+- `drag_and_drop` without a real pointer (Firefox, no debugger, a frame of another site, a hidden page that
+  held one back): `auto` sends HTML5 drag events (`_pageDragHtml5`) for a source the browser can drag
+  natively, and pointer and mouse events (`_pageDragSynth`) for any other, also in a list that only looks
+  sortable. `effect` never counts events AutoDOM sent: on the HTML5 path the page must have cancelled
+  `dragenter`, `dragover` or `drop`, else something must have moved, scrolled or left. A native slider
+  counts by its value. `_noDragEffectHint` says why nothing happened.
 - `hover` bounds each CDP command (`HOVER_CMD_TIMEOUT_MS`) and falls back to synthetic events when a
   move stalls (`toolHover`). Chromium holds real input back for seconds in a hidden page, also in the
   tab in front of a minimised window, unless the page is told that it has focus: `hover`,

@@ -76,6 +76,40 @@ const PAGES = {
       const pen = canvas.getContext("2d"); pen.fillStyle = "#00ff00"; pen.fillRect(0, 0, 100, 50);
       canvas.onclick = (e) => (window.canvasClick = [Math.round(e.offsetX), Math.round(e.offsetY)]);`,
     ),
+  // What people drag, and how pages listen for it. In a frame the top page gets the state.
+  "/drag": () =>
+    html(
+      "Drag",
+      `<style>div { position: absolute; border: 1px solid; background: #ddd } .top { top: 20px; height: 30px; width: 120px }</style>
+      <div id="titled" class="top" style="left:20px">pointer events</div><div id="late" class="top" style="left:260px">mouse events</div>
+      <div id="deaf" class="top" style="left:20px; top:170px">not listening</div>
+      <div style="left:20px; top:230px; width:300px; height:12px"><div id="thumb" style="left:0; top:-3px; width:16px; height:16px"></div></div>
+      <div id="card" class="top" style="left:20px; top:270px" draggable="true">card</div><div id="slot" class="top" style="left:260px; top:270px">slot</div>
+      <div id="shut" class="top" style="left:260px; top:320px">no slot</div>
+      <div class="sortable" style="left:20px; top:370px; width:120px; height:30px"><div id="item" style="left:0; top:0; width:110px; height:25px">item</div></div>
+      <input id="range" type="range" min="0" max="100" value="0" aria-label="Level" style="position:absolute; left:260px; top:370px; width:200px; margin:0">`,
+      `const place = (el) => [el.offsetLeft, el.offsetTop];
+      window.state = () => ({ titled: place(titled), late: place(late), deaf: place(deaf), thumb: thumb.offsetLeft, item: place(item), slot: slot.textContent, range: Number(range.value) });
+      const tell = () => parent !== window && parent.postMessage(state(), "*");
+      const follow = (el, down, move, up, attach) => el.addEventListener(down, (e) => {
+        const [x, y] = [e.clientX - el.offsetLeft, e.clientY - el.offsetTop];
+        const onMove = (m) => { el.style.left = m.clientX - x + "px"; el.style.top = m.clientY - y + "px"; tell(); };
+        attach(() => { addEventListener(move, onMove); addEventListener(up, () => removeEventListener(move, onMove), { once: true }); });
+      });
+      follow(titled, "pointerdown", "pointermove", "pointerup", (listen) => listen());
+      // As a framework does: the press changes the state, and only then the page listens for the moves.
+      follow(late, "mousedown", "mousemove", "mouseup", (listen) => queueMicrotask(listen));
+      follow(item, "mousedown", "mousemove", "mouseup", (listen) => listen());
+      // A slider of the page's own: it captures the pointer and listens on the thumb alone.
+      thumb.onpointerdown = (e) => { thumb.setPointerCapture(e.pointerId); thumb.held = e.clientX - thumb.offsetLeft; };
+      thumb.onpointermove = (e) => { if (thumb.held !== undefined) thumb.style.left = Math.max(0, Math.min(284, e.clientX - thumb.held)) + "px"; };
+      thumb.onpointerup = () => { thumb.held = undefined; };
+      card.ondragstart = (e) => e.dataTransfer.setData("text/plain", "card");
+      slot.ondragover = (e) => e.preventDefault();
+      slot.ondrop = (e) => { e.preventDefault(); slot.textContent = "dropped " + e.dataTransfer.getData("text/plain"); };`,
+    ),
+  "/drag-frame": ({ port }) =>
+    html("Drag frame", `<iframe id="cross" src="http://localhost:${port}/drag?framed" width="600" height="450"></iframe>`, `addEventListener("message", (e) => (window.framed = e.data));`),
   "/second": () => html("Second", `<h1 id="heading">Second page</h1><a id="back" href="/basic">Back</a>`),
   "/slow-load": () => html("Slow load", `<button id="go">Go</button><script src="/slow.js"></script>`),
   "/busy": () =>

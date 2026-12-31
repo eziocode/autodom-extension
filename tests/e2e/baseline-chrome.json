@@ -432,6 +432,94 @@
   "detail": ""
  },
  {
+  "tool": "drag_and_drop",
+  "case": "a title bar that follows pointer events",
+  "group": "core",
+  "status": "pass",
+  "ms": 644,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a handle that follows mouse events, and listens for them only after the press",
+  "group": "core",
+  "status": "pass",
+  "ms": 616,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "an item of a list, not draggable itself",
+  "group": "core",
+  "status": "pass",
+  "ms": 558,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a slider's thumb that captures the pointer: moved, or an honest no effect",
+  "group": "core",
+  "status": "pass",
+  "ms": 559,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a draggable card drops on its target",
+  "group": "core",
+  "status": "pass",
+  "ms": 133,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a page that does not listen: no effect, and the hint says what to do",
+  "group": "core",
+  "status": "pass",
+  "ms": 593,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a card on a place that takes no drop: no effect",
+  "group": "core",
+  "status": "pass",
+  "ms": 141,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a card on a place that takes no drop, mode html5: no effect",
+  "group": "core",
+  "status": "pass",
+  "ms": 133,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "requireEffect: an error where the page does nothing",
+  "group": "core",
+  "status": "pass",
+  "ms": 512,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a native slider: moved, or an honest no effect with the way to set it",
+  "group": "core",
+  "status": "pass",
+  "ms": 580,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a title bar in a frame of another site",
+  "group": "core",
+  "status": "pass",
+  "ms": 190,
+  "detail": ""
+ },
+ {
   "tool": "wait_for_element",
   "case": "waits until it is visible",
   "group": "core",

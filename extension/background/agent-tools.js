@@ -525,7 +525,7 @@
           targetY: { type: "number" },
           deltaX: { type: "number", description: "Drag this many px right instead of to a target" },
           deltaY: { type: "number", description: "Drag this many px down (negative = up) instead of to a target" },
-          mode: { type: "string", enum: ["auto", "mouse", "html5"], description: "auto (default) = real mouse, synthetic HTML5 fallback" },
+          mode: { type: "string", enum: ["auto", "mouse", "html5"], description: "auto (default) = real mouse, else synthetic events that fit the source" },
         },
       },
       danger: "write",

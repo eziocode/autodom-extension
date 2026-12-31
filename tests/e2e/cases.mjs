@@ -470,6 +470,63 @@ function imageSize({ data }) {
     firefox: notInFirefox("drag_and_drop"),
   });
 
+  // ── without a mode: whatever this browser has, and an effect only where there was one
+  const drags = (name, args, check, more) => core("drag_and_drop", name, { page: "/drag", args: { ...args }, check, ...more });
+  const state = (page) => page.eval("state()");
+  const by = (selector, deltaX, deltaY = 0) => ({ sourceSelector: selector, deltaX, deltaY });
+  const movedBy = (id, was, x, y) => async (r, page) => {
+    deepEqual((await state(page))[id], [was[0] + x, was[1] + y]);
+    deepEqual([r.json.effect, r.json.moved], [true, { dx: x, dy: y }], r.text);
+  };
+  drags("a title bar that follows pointer events", by("#titled", 60, 40), movedBy("titled", [20, 20], 60, 40));
+  drags("a handle that follows mouse events, and listens for them only after the press", by("#late", 60, 40), movedBy("late", [260, 20], 60, 40));
+  drags("an item of a list, not draggable itself", by("#item", 0, 40), movedBy("item", [0, 0], 0, 40));
+  // Firefox: capturing is an error for the page there, since no real pointer is on it.
+  drags("a slider's thumb that captures the pointer: moved, or an honest no effect", by("#thumb", 150), async (r, page, t) => {
+    const works = t.browser === "chrome";
+    deepEqual([(await state(page)).thumb, r.json.effect], works ? [150, true] : [0, false], r.text);
+    if (!works) match(r.json.hint, /add-ons cannot create trusted input.*pointer capture.*ask the user/);
+  });
+  drags("a draggable card drops on its target", { sourceSelector: "#card", targetSelector: "#slot" }, async (r, page) => {
+    equal((await state(page)).slot, "dropped card");
+    equal(r.json.effect, true, r.text);
+  });
+  drags("a page that does not listen: no effect, and the hint says what to do", by("#deaf", 60, 40), async (r, page) => {
+    deepEqual((await state(page)).deaf, [20, 170]);
+    equal(r.json.effect, false, r.text);
+    ok(r.json.hint, r.text);
+  });
+  for (const mode of [undefined, "html5"]) {
+    drags(`a card on a place that takes no drop${mode ? ", mode html5" : ""}: no effect`, { sourceSelector: "#card", targetSelector: "#shut", ...(mode && { mode }) }, (r) => {
+      equal(r.json.effect, false, r.text);
+      match(r.json.hint, /took no part/);
+    });
+  }
+  drags("requireEffect: an error where the page does nothing", { ...by("#deaf", 60, 40), requireEffect: true }, (r) => match(String(r.error), /^NO_EFFECT: /), { expectsError: true });
+  drags("a native slider: moved, or an honest no effect with the way to set it", by("#range", 80), async (r, page, t) => {
+    const { range } = await state(page);
+    if (t.browser === "chrome") {
+      ok(range > 50, `it is at ${range}`);
+      return equal(r.json.effect, true, r.text);
+    }
+    deepEqual([range, r.json.effect], [0, false], r.text);
+    match(r.json.hint, /add-ons cannot create trusted input.*fill_form/);
+    await t.must("fill_form", { fields: [{ selector: "#range", value: "80" }] }); // what the hint says
+    equal((await state(page)).range, 80);
+  });
+  core("drag_and_drop", "a title bar in a frame of another site", {
+    page: "/drag-frame",
+    args: async (t) => {
+      const { json } = await t.must("list_iframes");
+      const { frameId, documentId } = (json.iframes || json.frames).find((f) => (f.url || f.src).includes("?framed"));
+      return { frameId, documentId, ...by("#titled", 60, 40) };
+    },
+    check: async (r, page) => {
+      deepEqual((await page.eval("window.framed || null"))?.titled, [80, 60], r.text);
+      equal(r.json.effect, true, r.text);
+    },
+  });
+
   core("wait_for_element", "waits until it is visible", untilShown("wait_for_element", { selector: "#late", state: "visible", timeout: 6000 }));
   core("wait_for_text", "waits until it appears", untilShown("wait_for_text", { text: "Late text", timeout: 6000 }));
   core("wait_for_navigation", "returns when the page has loaded", {
