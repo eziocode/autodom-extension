@@ -1161,6 +1161,14 @@
  },
  {
   "tool": "close_popup",
+  "case": "isolation off: the user's popup stays, by every tool; AutoDOM's own is closed",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 1358,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
   "case": "a popup the user lent goes back to them and stays open",
   "group": "tabs",
   "status": "pass",
