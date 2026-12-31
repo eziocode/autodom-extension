@@ -561,18 +561,42 @@
  },
  {
   "tool": "drag_and_drop",
-  "case": "a place that cancels every dragover but takes nothing: the hint says that it is not certain",
-  "group": "core",
-  "status": "pass",
-  "ms": 173,
-  "detail": ""
- },
- {
-  "tool": "drag_and_drop",
   "case": "a slider that captures the pointer in a frame of another site",
   "group": "core",
   "status": "pass",
   "ms": 155,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a place that cancels dragover and drop but takes nothing: no effect is claimed",
+  "group": "core",
+  "status": "pass",
+  "ms": 174,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "requireEffect: an error where the page only allowed the drop",
+  "group": "core",
+  "status": "pass",
+  "ms": 105,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a link as a handle, whose own drag the page refuses: it follows the mouse",
+  "group": "core",
+  "status": "pass",
+  "ms": 256,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a link as a handle, mode html5: the page refused the drag",
+  "group": "core",
+  "status": "pass",
+  "ms": 1015,
   "detail": ""
  },
  {

@@ -193,12 +193,24 @@ for (const [where, [setup, extra, hint]] of Object.entries(NO_POINTER)) {
     assert.match((await drag({ source: { dragContext: true }, collect: { ...nothing, events: sent } })).hint, /draggable when it is pressed/);
   });
 
-  test(`drag, ${where}: a draggable source gets drag events, and an effect only when the page took part`, async () => {
+  test(`drag, ${where}: a draggable source gets drag events, and an effect only when one was seen`, async () => {
     for (const accepted of [true, false]) {
-      const result = await drag({ source: { draggable: true }, collect: { ...nothing, events: dragEvents }, page: { _pageDragHtml5: () => ({ ok: true, accepted }) } });
-      assert.deepEqual([result.path, result.effect], ["html5-synthetic", accepted], JSON.stringify(result));
-      if (!accepted) assert.match(result.hint, hint);
+      const page = { _pageDragHtml5: () => ({ ok: true, accepted }) };
+      const result = await drag({ source: { draggable: true }, collect: { ...nothing, events: dragEvents }, page });
+      assert.deepEqual([result.path, result.success, result.effect], ["html5-synthetic", true, false], JSON.stringify(result));
+      assert.match(result.hint, accepted ? /not certain/ : hint);
+      assert.equal((await drag({ source: { draggable: true }, collect: { events: dragEvents }, page })).effect, true, "it moved");
+      assert.match((await drag({ source: { draggable: true }, collect: { ...nothing, events: dragEvents }, page, params: { requireEffect: true } })).error, /^NO_EFFECT: /);
     }
+  });
+
+  test(`drag, ${where}: when the page refuses the drag of a link or picture, it gets mouse events`, async () => {
+    const page = { _pageDragHtml5: () => ({ ok: true, refused: true }) };
+    const result = await drag({ source: { draggable: true }, collect: { events: { ...sent, dragstart: 1 } }, page });
+    assert.deepEqual([result.path, result.effect], ["synthetic-mouse", true], JSON.stringify(result));
+    const html5 = await drag({ source: { draggable: true }, collect: { ...nothing, events: { ...dragEvents, drop: 0 } }, page, params: { mode: "html5" } });
+    assert.deepEqual([html5.path, html5.effect], ["html5-synthetic", false]);
+    assert.match(html5.hint, /refused.*dragstart/);
   });
 }
 
@@ -223,7 +235,7 @@ test("drag: the page may capture AutoDOM's pointer in every synthetic mouse drag
 });
 
 // _pageCaptureStandIn as code of a page.
-function capturePage() {
+function capturePage(key = "k") {
   const body = swSrc.slice(swSrc.indexOf("function _pageCaptureStandIn"));
   const source = body.slice(0, body.indexOf("\n}\n") + 2);
   const calls = [];
@@ -249,9 +261,9 @@ function capturePage() {
     return target;
   };
   hear("document", document);
-  assert.equal(start("k", 99, 1000), true);
+  assert.equal(start(key, 99, 1000, []), true);
   return {
-    Element, calls, timers, log,
+    Element, calls, timers, log, start, window,
     element: (name) => hear(name, new Element()),
     ask: (detail) => (log.length = 0, window.dispatchEvent(new CustomEvent("k", { detail })), log.splice(0)),
     isOwn: () => ["setPointerCapture", "releasePointerCapture", "hasPointerCapture"].map((name) => Element.prototype[name] === own[name].value),
@@ -312,13 +324,75 @@ test("capture: it ends by itself when nobody ends it, and leaves what the page h
   assert.equal(page.Element.prototype.hasPointerCapture, mine);
 });
 
-test("drag: a place that allows the drop but does not take it: an effect, with the hint that it is not certain", async () => {
-  for (const [dropped, collect, hint] of [[false, nothing, /not certain/], [true, nothing, undefined], [false, {}, undefined]]) {
-    const sw = await ready({ scripts: scripted({ _pageDragHtml5: () => ({ ok: true, accepted: true, dropped }), _pageDragCollect: () => collected({ events: dragEvents, ...collect }) }) });
-    const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", mode: "html5", ...FAST });
-    assert.equal(result.effect, true);
-    if (hint) assert.match(result.hint, hint);
-    else assert.equal(result.hint, undefined);
+// The drag events a page is sent, by the real page function.
+test("drag: once the page has refused the drag, no other drag event is sent", () => {
+  const body = swSrc.slice(swSrc.indexOf("function _pageDragHtml5"));
+  const run = (cancels) => {
+    const log = [];
+    const element = { dispatchEvent: (e) => (log.push(e.type), !cancels.includes(e.type)) };
+    class DragEvent { constructor(type) { this.type = type; } }
+    const page = { __autodomDragEls: { source: element, target: element } };
+    const fn = new Function("globalThis", "document", "window", "DataTransfer", "DragEvent", `return ${body.slice(0, body.indexOf("\n}\n") + 2)}`)(page, {}, {}, class {}, DragEvent);
+    return [fn({ from: { x: 1, y: 1 }, to: { x: 2, y: 2 } }), log];
+  };
+  assert.deepEqual(run(["dragstart"]), [{ ok: true, refused: true }, ["dragstart"]]);
+  const all = ["dragstart", "dragenter", "dragover", "drop", "dragend"];
+  assert.deepEqual(run(["dragover"]), [{ ok: true, accepted: true }, all]);
+  assert.deepEqual(run([]), [{ ok: true, accepted: false }, all]);
+});
+
+test("drag: a source that is still moving by itself is said, since its effect may be its own", async () => {
+  const sw = await ready({ gecko: true, scripts: scripted({ _pageDragResolve: ([s]) => resolved(500, s.side === "source" ? 300 : 100, { animating: s.side === "source" }) }) });
+  const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", ...FAST, waitStable: false });
+  assert.ok(result.warnings.includes("source_still_moving"), JSON.stringify(result));
+});
+
+test("drag: a call that is cancelled sends no drop any more", async () => {
+  const cancelled = async (setup, scripts, at, cdp) => {
+    const abort = new AbortController();
+    const stop = (name, then) => (...args) => (at === name && abort.abort("client_cancelled"), then(...args));
+    const sw = await ready({ ...setup, scripts: scripted(Object.fromEntries(Object.entries(scripts).map(([name, fn]) => [name, stop(name, fn)]))), ...(cdp && { cdp: cdp(abort) }) });
+    sw.ctx.__signal = abort.signal;
+    const result = await sw.run(`toolDragAndDrop(${JSON.stringify({ sourceSelector: ".a", targetSelector: ".b", ...FAST })}, _makeCallContext({ origin: "bridge", signal: __signal }))`);
+    assert.equal(result.error, "CANCELLED", JSON.stringify(plain(result)));
+    assert.ok(sw.calls.some((c) => c.name === "_pageDragCollect"), "the page's listeners are gone");
+    return sw;
+  };
+  const arm = { _pageDragArm: () => ({ ok: true }) };
+  let sw = await cancelled({ gecko: true }, arm, "_pageDragArm");
+  assert.equal(sw.calls.some((c) => /Synth|Html5|StandIn/.test(c.name)), false);
+  sw = await cancelled({ gecko: true }, { _pageCaptureStandIn: () => true }, "_pageCaptureStandIn");
+  assert.deepEqual(plain(sw.calls.filter((c) => c.name === "_pageDragSynth").map((c) => c.args[0].giveUp)), [true], "only takes the stand-in out");
+  // A real pointer: let go where it is, not over the target.
+  let moves = 0;
+  sw = await cancelled({}, arm, null, (abort) => ({ "Input.dispatchMouseEvent": (p) => (p.type === "mouseMoved" && p.buttons && ++moves === 2 && abort.abort("client_cancelled"), {}) }));
+  assert.equal(moves, 2);
+  const last = mouse(sw).at(-1);
+  assert.equal(last.type, "mouseReleased");
+  assert.ok(last.y > 200, `released at ${last.y}`);
+});
+
+test("capture: of two drags that overlap neither leaves its functions behind", () => {
+  for (const order of [["a", "b"], ["b", "a"]]) {
+    const page = capturePage("a");
+    page.start("b", 99, 1000, ["a", "gone"]);
+    for (const key of order) page.window.dispatchEvent(new CustomEvent(key, { detail: "off" }));
+    assert.deepEqual(page.isOwn(), [true, true, true], order.join());
+    assert.equal(page.timers.size, 0);
+  }
+});
+
+test("capture: a drag that cannot begin takes the stand-in out at once", async () => {
+  const body = swSrc.slice(swSrc.indexOf("async function _pageDragSynth"));
+  const source = body.slice(0, body.indexOf("\n}\n") + 2);
+  for (const [spec, st] of [[{ onlyIfUntouched: true }, { counts: { mousedown: 1 } }], [{ giveUp: true }], [{}]]) {
+    const said = [];
+    const window = new EventTarget();
+    window.addEventListener("k", (e) => said.push(e.detail));
+    const fn = new Function("globalThis", "window", "document", `return ${source}`)({ __autodomDrag: st }, window, { elementFromPoint: () => null });
+    const result = await fn({ from: { x: 1, y: 1 }, to: { x: 9, y: 9 }, capture: { key: "k", id: 99 }, ...spec });
+    assert.equal(result.ok, false);
+    assert.deepEqual(said, ["off"], JSON.stringify(spec));
   }
 });
 
@@ -370,7 +444,7 @@ test("drag: no visible change is success with a hint, and requireEffect makes it
   let { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", ...FAST });
   assert.equal(result.success, true);
   assert.equal(result.effect, false);
-  assert.match(result.hint, /nothing visibly changed/);
+  assert.match(result.hint, /the source did not move/);
   ({ result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", requireEffect: true, ...FAST }));
   assert.match(result.error, /^NO_EFFECT: /);
   assert.equal(result.success, false);

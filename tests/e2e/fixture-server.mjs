@@ -88,10 +88,11 @@ const PAGES = {
       <div id="shut" class="top" style="left:260px; top:320px">no slot</div>
       <div class="sortable" style="left:20px; top:370px; width:120px; height:30px"><div id="item" style="left:0; top:0; width:110px; height:25px">item</div></div>
       <div id="split" style="left:20px; top:420px; width:16px; height:16px"></div><div id="host" style="left:260px; top:420px; width:300px; height:16px"></div>
+      <a id="grip" href="#grip" style="position:absolute; left:420px; top:20px; width:60px; height:30px; background:#ddd">grip</a>
       <div id="guarded" class="top" style="left:420px; top:270px">refuses files</div>
       <input id="range" type="range" min="0" max="100" value="0" aria-label="Level" style="position:absolute; left:260px; top:370px; width:200px; margin:0">`,
       `const place = (el) => [el.offsetLeft, el.offsetTop];
-      window.state = () => ({ titled: place(titled), late: place(late), deaf: place(deaf), thumb: thumb.offsetLeft, split: split.offsetLeft, deep: deep.offsetLeft, log, item: place(item), slot: slot.textContent, range: Number(range.value) });
+      window.state = () => ({ titled: place(titled), late: place(late), deaf: place(deaf), thumb: thumb.offsetLeft, split: split.offsetLeft, grip: place(grip), deep: deep.offsetLeft, log, item: place(item), slot: slot.textContent, range: Number(range.value) });
       const tell = () => parent !== window && parent.postMessage(state(), "*");
       const follow = (el, down, move, up, attach) => el.addEventListener(down, (e) => {
         const [x, y] = [e.clientX - el.offsetLeft, e.clientY - el.offsetTop];
@@ -131,7 +132,9 @@ const PAGES = {
       window.replaceOne = () => thumb.addEventListener("pointermove", () => { window.mine ??= Element.prototype.hasPointerCapture = function () { return false; }; });
       // An id that no pointer has, neither the browser's nor AutoDOM's.
       window.realId = () => { try { thumb.setPointerCapture(12345); return "taken"; } catch (e) { return e.name; } };
-      guarded.ondragover = (e) => e.preventDefault();
+      guarded.ondragover = guarded.ondrop = (e) => e.preventDefault(); // as pages do to keep files out
+      grip.ondragstart = (e) => e.preventDefault();
+      follow(grip, "mousedown", "mousemove", "mouseup", (listen) => listen());
       card.ondragstart = (e) => e.dataTransfer.setData("text/plain", "card");
       slot.ondragover = (e) => e.preventDefault();
       slot.ondrop = (e) => { e.preventDefault(); slot.textContent = "dropped " + e.dataTransfer.getData("text/plain"); };`,

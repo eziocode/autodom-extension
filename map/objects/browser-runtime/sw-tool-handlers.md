@@ -146,14 +146,14 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
 - `drag_and_drop` without a real pointer (Firefox, no debugger, a frame of another site, a hidden page that
   held one back): `auto` sends HTML5 drag events (`_pageDragHtml5`) for a source the browser can drag
   natively, and pointer and mouse events (`_pageDragSynth`) for any other, also in a list that only looks
-  sortable. `effect` never counts events AutoDOM sent: on the HTML5 path the page must have cancelled
-  `dragenter`, `dragover` or `drop`, else something must have moved, scrolled or left. A native slider
-  counts by its value. `_noDragEffectHint` says why nothing happened. A place that only cancelled
-  `dragover` keeps `effect: true` and gets a hint that the drop is not certain.
+  sortable, and for a link or picture whose `dragstart` the page cancels. `effect` never counts events
+  AutoDOM sent, nor that the page allowed a drop: the source must have moved or left, or the page scrolled.
+  A native slider counts by its value. `_noDragEffectHint` says why nothing was seen. A cancelled call
+  sends no drop (`_throwIfCancelled` between the steps).
   For the length of a synthetic mouse drag `_pageCaptureStandIn` stands in for `setPointerCapture`,
   `releasePointerCapture` and `hasPointerCapture` in the page's own world, for AutoDOM's pointer id only:
   the browser refuses to capture a pointer it does not know, and many sliders stop on that error. It is taken out
-  at the end, or by itself 10 s after the last event; what the page put there meanwhile stays.
+  at the end, by the next drag in that tab (`_captureKeys`), or by itself 10 s after the last event; what the page put there meanwhile stays.
 - `hover` bounds each CDP command (`HOVER_CMD_TIMEOUT_MS`) and falls back to synthetic events when a
   move stalls (`toolHover`). Chromium holds real input back for seconds in a hidden page, also in the
   tab in front of a minimised window, unless the page is told that it has focus: `hover`,

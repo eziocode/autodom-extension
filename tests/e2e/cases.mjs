@@ -516,7 +516,8 @@ function imageSize({ data }) {
   }, { setup: (_, page) => page.eval("void replaceOne()") });
   drags("a draggable card drops on its target", { sourceSelector: "#card", targetSelector: "#slot" }, async (r, page) => {
     equal((await state(page)).slot, "dropped card");
-    deepEqual([r.json.effect, r.json.hint], [true, undefined], r.text);
+    deepEqual([r.json.success, r.json.effect], [true, false], r.text); // only the page knows what it did with it
+    match(r.json.hint, /not certain.*before you repeat/);
   });
   drags("a page that does not listen: no effect, and the hint says what to do", by("#deaf", 60, 40), async (r, page) => {
     deepEqual((await state(page)).deaf, [20, 170]);
@@ -529,9 +530,15 @@ function imageSize({ data }) {
       match(r.json.hint, /took no part/);
     });
   }
-  drags("a place that cancels every dragover but takes nothing: the hint says that it is not certain", { sourceSelector: "#card", targetSelector: "#guarded" }, (r) => {
-    equal(r.json.effect, true, r.text);
+  drags("a place that cancels dragover and drop but takes nothing: no effect is claimed", { sourceSelector: "#card", targetSelector: "#guarded" }, (r) => {
+    equal(r.json.effect, false, r.text);
     match(r.json.hint, /not certain/);
+  });
+  drags("requireEffect: an error where the page only allowed the drop", { sourceSelector: "#card", targetSelector: "#guarded", requireEffect: true }, (r) => match(String(r.error), /^NO_EFFECT: .*not certain/), { expectsError: true });
+  drags("a link as a handle, whose own drag the page refuses: it follows the mouse", by("#grip", 60, 40), movedBy("grip", [420, 20], 60, 40));
+  drags("a link as a handle, mode html5: the page refused the drag", { ...by("#grip", 60, 40), mode: "html5" }, async (r, page) => {
+    deepEqual([(await state(page)).grip, r.json.effect, r.json.events.drop], [[420, 20], false, 0], r.text);
+    match(r.json.hint, /refused/);
   });
   drags("requireEffect: an error where the page does nothing", { ...by("#deaf", 60, 40), requireEffect: true }, (r) => match(String(r.error), /^NO_EFFECT: /), { expectsError: true });
   drags("a native slider: moved, or an honest no effect with the way to set it", by("#range", 80), async (r, page, t) => {
