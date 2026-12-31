@@ -9860,7 +9860,7 @@ function _serverInstructions(env = process.env) {
     (SINGLE_SESSION ? "" : `${SESSION_RULE} task always starts a new session: send it once. `) +
     "AutoDOM works in its own background tab group and never takes over the tab the user is using: only pin_tab {tabId} takes a tab the user has open, when they asked for it. If a call stops with TAB_CLOSED, TAB_MOVED or TAB_NAVIGATED, read what changed before you go on. " +
     "Call finish_session when the task is done: it closes the tabs you opened and puts an adopted tab back. A page the user opened is theirs: never close or leave it. " +
-    "Pass incognito:true only when the user asks for incognito or the task needs a logged-out state." +
+    "incognito:true only when the user asks for incognito or the task needs a logged-out state." +
     PAGE_TEXT_INSTRUCTIONS;
   // Depth lives in the guide, read on demand; this stays short.
   base += ' A short guide: code_api {guide:"start"} (also errors, sessions, incognito, targeting, waits, tools, code-mode), or the autodom://guide resources.';
