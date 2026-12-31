@@ -3,7 +3,8 @@
  *
  * debug-capture.js and har-recorder.js read Network.* and Page.* events; here they are
  * made from chrome.webRequest and webNavigation. Bodies are copied while they pass
- * (filterResponseData), and only for a recording: each piece goes to the page first.
+ * (filterResponseData), and only for a recording: each piece goes to the page first. Without
+ * one, only a cross-site answer is looked at that Firefox may have refused the page.
  *
  * What Firefox does not tell: the time for DNS, connecting and TLS; what caused a request;
  * whether it was fetch or XMLHttpRequest (both are "XHR"); the parts of a multipart form.
@@ -36,6 +37,7 @@
   const RETRIES = 20; // of a page that is not ready to say, or cannot be asked
   const RETRY_MS = 250;
   const PAGE_ANSWER_MS = 1000;
+  const CONTENT_MS = 15000; // it can come after the end of the request, as with an emulated speed
   const TEXT_MIME = /^text\/|json|xml|javascript|ecmascript|graphql|x-www-form-urlencoded/i; // no other body is asked for
 
   const TYPES = {
@@ -151,19 +153,35 @@
   }
 
   // The browser's own question before a call; the page never sees it.
-  const isPreflight = ({ details, headers }) => details.method === "OPTIONS" && Boolean(headerOf(headers, "access-control-request-method"));
+  // Here and below `own` are the headers as the browser made them: it judges by those, whatever
+  // a rule sends.
+  const isPreflight = ({ details, own: headers }) => details.method === "OPTIONS" && Boolean(headerOf(headers, "access-control-request-method"));
 
-  function isCrossSiteCall({ headers }, { url }) {
-    const origin = headerOf(headers, "origin");
-    return headerOf(headers, "sec-fetch-mode") === "cors" && Boolean(origin) && new URL(url).origin !== origin;
+  const NEVER_READ = new Set(["main_frame", "sub_frame", "beacon", "ping", "csp_report"]); // by the page
+  const FORM_TYPES = /^\s*(application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)\s*(;|$)/i;
+
+  // "cors": the page asks to read the answer. Firefox says so only to https and localhost.
+  // Elsewhere the Origin tells: without that mode a GET or HEAD has none, and there is no other
+  // method but POST, with the content types of a form. Such a POST always has one: "maybe".
+  function modeOf({ details, own: headers }) {
+    const said = headerOf(headers, "sec-fetch-mode");
+    if (said || !headerOf(headers, "origin") || NEVER_READ.has(details.type)) return said;
+    // Any other method also has it from the page to its own site, with mode "same-origin" and no referrer.
+    if (headerOf(headers, "origin") === "null" && !["GET", "HEAD"].includes(details.method)) return "maybe";
+    const isFormLike = details.method === "POST" && FORM_TYPES.test(headerOf(headers, "content-type") ?? "text/plain");
+    return isFormLike ? "maybe" : "cors";
   }
 
+  const isToOtherSite = ({ own }, { url }) => new URL(url).origin !== headerOf(own, "origin");
+  const isCrossSiteCall = (request, d) => modeOf(request) === "cors" && Boolean(headerOf(request.own, "origin")) && isToOtherSite(request, d);
+  const mayBeCrossSiteCall = (request, d) => modeOf(request) === "maybe" && isToOtherSite(request, d);
+
   // Firefox reports success although the page gets an error. See also needsPage().
-  function corsError(request, d) {
-    if (!isCrossSiteCall(request, d)) return null;
+  const corsError = (request, d) => (isCrossSiteCall(request, d) ? originError(request, d) : null);
+  function originError(request, d) {
     const allowed = headerOf(d.responseHeaders, "access-control-allow-origin");
     if (!allowed) return "MissingAllowOriginHeader";
-    return allowed === "*" || allowed === headerOf(request.headers, "origin") ? null : "AllowOriginMismatch";
+    return allowed === "*" || allowed === headerOf(request.own, "origin") ? null : "AllowOriginMismatch";
   }
 
   const logFailure = (tabId, url, reason) =>
@@ -192,7 +210,9 @@
     if (isPage && tab.arrived.get(frameId)?.timeStamp >= timeStamp) arrive(tabId, frameId);
     const documentId = isPage && (await Promise.race([arrival, wait(WORKER_MS)]));
     let answer = null;
-    for (let i = 0; i < RETRIES && isOpen() && (documentId || !isPage); i++) {
+    const canAsk = isPage ? documentId : request.details.documentId;
+    if (!isPage && !canAsk) await wait(WORKER_MS); // nobody tells of its end
+    for (let i = 0; i < RETRIES && isOpen() && canAsk; i++) {
       answer = await AutoDOMFirefoxRecords.find(tabId, request.details, { ms: WORKER_MS, ...(isPage && { isPage, documentId }) });
       if (answer || (answer === null && !isPage)) break;
       await wait(RETRY_MS);
@@ -232,13 +252,56 @@
   // status, so that says it too (captureSource.uncertain).
   const uncertain = (response, why) => ({ ...response, uncertain: why, statusText: `${response.statusText} (uncertain: ${why})`.trim() });
 
-  // Whether the page may read an answer of another site also depends on whether it asked with
-  // its cookies, which is not known here: null when the answer allows both.
+  // Whether the page may read an answer of another site can also depend on whether it asked with
+  // its cookies, or, over plain http, asked to read it at all: null when the answer allows that
+  // too. See isAllowed().
   function needsPage(request, d) {
-    if (!isCrossSiteCall(request, d) || isPreflight(request)) return null;
+    if (isPreflight(request)) return null;
+    if (mayBeCrossSiteCall(request, d)) {
+      const error = originError(request, d);
+      if (error) return error;
+    } else if (!isCrossSiteCall(request, d)) return null;
     const allowed = headerOf(d.responseHeaders, "access-control-allow-origin");
     if (allowed === "*") return "WildcardOriginNotAllowed";
     return headerOf(d.responseHeaders, "access-control-allow-credentials") === "true" ? null : "InvalidAllowCredentials";
+  }
+
+  // Made with cookies. That this is not seen says nothing: a worker's call does not have the
+  // first header, nor has one to another host of the same site.
+  const showsCookies = (request, { url, requestHeaders }) =>
+    Boolean(headerOf(requestHeaders, "sec-fetch-storage-access")) || (isCrossSiteCall(request, { url }) && Boolean(headerOf(requestHeaders, "cookie")));
+
+  // Resolves with whether any content of the answer reaches the page. Firefox passes none of an
+  // answer that it refuses the page; an empty one has none either, nor one the page has
+  // stopped. The first piece decides, and the rest goes straight to the page.
+  function passes(requestId) {
+    const filter = chrome.webRequest.filterResponseData(requestId);
+    return new Promise((resolve) => {
+      filter.ondata = ({ data }) => {
+        filter.write(data);
+        filter.disconnect();
+        resolve(true);
+      };
+      filter.onstop = () => {
+        filter.close();
+        resolve(false);
+      };
+      filter.onerror = () => resolve(false);
+    });
+  }
+
+  // Whether the page could read an answer for which needsPage() gives an error. null: not certain.
+  async function isAllowed(tabId, request, isCall) {
+    let timer;
+    const late = new Promise((resolve) => (timer = setTimeout(resolve, CONTENT_MS, false)));
+    const hasPassed = await Promise.race([request.passes, late]);
+    clearTimeout(timer);
+    if (hasPassed) return true;
+    if (request.withCookies) return false;
+    const answer = await AutoDOMFirefoxRecords.find(tabId, request.first, { ms: PAGE_ANSWER_MS, asPage: true });
+    if (answer?.status) return true;
+    // 0 is also what a page sees that did not ask to read it, but an XMLHttpRequest always asks.
+    return answer && (isCall || answer.isXhr) ? false : null;
   }
 
   // ─── Bodies ─────────────────────────────────────────────────
@@ -271,6 +334,8 @@
     body.lost ||= body.bytes < body.max && bodiesBytes >= MAX_BODIES_BYTES;
     return body.bytes < body.max && !body.lost;
   }
+
+  const isRedirect = ({ statusCode }) => statusCode >= 300 && statusCode < 400 && statusCode !== 304;
 
   function copyBody(tabId, { requestId, statusCode, responseHeaders }) {
     const type = headerOf(responseHeaders, "content-type") || "";
@@ -341,6 +406,7 @@
       open.set(details.requestId, {
         details, type: typeOf(details),
         first: before?.first ?? details, // what the page asked for
+        withCookies: before?.withCookies, // a redirect does not always show it again
         ...(redirectResponse && { redirectResponse }),
         ...(before?.viaWorker && { told: before.told }), // the service worker has passed it on
       });
@@ -349,15 +415,36 @@
       open.delete(requestId);
       byRule.delete(requestId);
       offline.delete(requestId);
-      const body = bodies.get(requestId);
-      if (body) setTimeout(body.drop, BODY_KEPT_MS);
-      return body;
+      return bodies.get(requestId);
     };
+
+    const dropLater = (body) => body && setTimeout(body.drop, BODY_KEPT_MS);
+
+    async function complete(request, d, body) {
+      if (!isPreflight(request)) AutoDOMFirefoxRecords.mark(tabId, request.first, "ended");
+      if (request.corsError) return fail(tabId, request, d, { errorText: "net::ERR_FAILED", corsErrorStatus: { corsError: request.corsError } });
+      // Often not told; then the server's own number, or what was copied. HAR writes -1 for unknown.
+      const known = d.responseSize || Number(headerOf(d.responseHeaders, "content-length") ?? NaN);
+      const error = needsPage(request, d);
+      if (error) {
+        const isCall = isCrossSiteCall(request, d);
+        const allowed = await isAllowed(tabId, request, isCall);
+        if (allowed === false) return fail(tabId, request, d, { errorText: "net::ERR_FAILED", corsErrorStatus: { corsError: error } });
+        if (allowed === null) {
+          const response = uncertain(responseOf(request, d), `the page may have got an error instead, if it asked ${isCall ? "with its cookies" : "to read this answer of another site"}`);
+          emit(tabId, "Network.responseReceived", { requestId: d.requestId, type: request.type, response });
+        }
+      }
+      const encodedDataLength = d.fromCache ? 0 : Number.isNaN(known) ? body?.seen ?? (tab.maxPost > 0 ? -1 : undefined) : known;
+      emit(tabId, "Network.loadingFinished", { requestId: d.requestId, timestamp: seconds(d.timeStamp), encodedDataLength });
+      if (d.statusCode >= 400) logFailure(tabId, d.url, `the server responded with a status of ${d.statusCode} (${responseOf(request, d).statusText})`);
+    }
 
     const listeners = {
       onBeforeRequest: [begin, ["requestBody"]],
       onBeforeSendHeaders: [known((request, d) => {
-        request.headers = d.requestHeaders;
+        request.headers = request.own = d.requestHeaders;
+        request.withCookies ||= showsCookies(request, d);
         request.type = typeOf(d);
         if (d.method === "OPTIONS" && !isPreflight(request)) AutoDOMFirefoxRecords.mark(tabId, request.first, null);
         if (request.told) emit(tabId, "Network.requestWillBeSentExtraInfo", { requestId: d.requestId, headers: toObject(d.requestHeaders) });
@@ -388,34 +475,23 @@
       }), ["responseHeaders"]],
       onCompleted: [known(async (request, d) => {
         const body = end(d);
-        if (!isPreflight(request)) AutoDOMFirefoxRecords.mark(tabId, request.first, "ended");
-        if (request.corsError) return fail(tabId, request, d, { errorText: "net::ERR_FAILED", corsErrorStatus: { corsError: request.corsError } });
-        // Often not told; then the server's own number, or what was copied. HAR writes -1 for unknown.
-        const known = d.responseSize || Number(headerOf(d.responseHeaders, "content-length") ?? NaN);
-        const error = needsPage(request, d);
-        if (error) {
-          const answer = await AutoDOMFirefoxRecords.find(tabId, request.first, { ms: PAGE_ANSWER_MS, asPage: true });
-          if (answer?.status === 0) return fail(tabId, request, d, { errorText: "net::ERR_FAILED", corsErrorStatus: { corsError: error } });
-          if (!answer) {
-            const response = uncertain(responseOf(request, d), "the page may have got an error instead, if it asked with its cookies");
-            emit(tabId, "Network.responseReceived", { requestId: d.requestId, type: request.type, response });
-          }
-        }
-        const encodedDataLength = d.fromCache ? 0 : Number.isNaN(known) ? body?.seen ?? (tab.maxPost > 0 ? -1 : undefined) : known;
-        emit(tabId, "Network.loadingFinished", { requestId: d.requestId, timestamp: seconds(d.timeStamp), encodedDataLength });
-        if (d.statusCode >= 400) logFailure(tabId, d.url, `the server responded with a status of ${d.statusCode} (${responseOf(request, d).statusText})`);
+        await complete(request, d, body);
+        dropLater(body); // it can take a while until the end is told
       }), ["responseHeaders"]],
       onErrorOccurred: [known((request, d) => {
         const blockedReason = byRule.get(d.requestId);
         const isOffline = offline.has(d.requestId);
         if (!isPreflight(request)) AutoDOMFirefoxRecords.mark(tabId, request.first, request.isAnswered ? "cut" : "failed");
-        end(d);
+        dropLater(end(d));
         tellStart(tabId, tab, request);
         if (isOffline) return fail(tabId, request, d, { errorText: "net::ERR_INTERNET_DISCONNECTED" });
         if (blockedReason) return fail(tabId, request, d, { errorText: "net::ERR_BLOCKED_BY_CLIENT", blockedReason });
         fail(tabId, request, d, { errorText: ERRORS[d.error] || d.error, ...(ABORTED.has(d.error) && { canceled: true }) });
       })],
-      ...(tab.maxPost > 0 && { onHeadersReceived: [known((_, d) => copyBody(tabId, d)), ["blocking", "responseHeaders"]] }),
+      onHeadersReceived: [known((request, d) => {
+        if (tab.maxPost > 0) copyBody(tabId, d);
+        if (!isRedirect(d) && needsPage(request, d)) request.passes = passes(d.requestId);
+      }), ["blocking", "responseHeaders"]],
     };
     tab.stop = AutoDOMRequests.listen(tabId, listeners);
   }

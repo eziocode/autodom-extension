@@ -212,7 +212,7 @@ function makeFirefox({ tab = {}, more = [], biggest = 5000, unreachable = false,
   }
 
   // ── requests ──
-  const names = ["onBeforeRequest", "onBeforeSendHeaders", "onHeadersReceived", "onErrorOccurred"];
+  const names = ["onBeforeRequest", "onBeforeSendHeaders", "onSendHeaders", "onHeadersReceived", "onErrorOccurred"];
   const listeners = Object.fromEntries(names.map((name) => [name, []]));
   const filters = new Map();
   const webRequest = {
@@ -233,7 +233,7 @@ function makeFirefox({ tab = {}, more = [], biggest = 5000, unreachable = false,
     const replies = [];
     for (const { fn, filter, extra } of [...listeners[name]]) {
       if (filter.tabId == null || filter.tabId !== details.tabId) continue; // the others are not this file's
-      assert.ok(extra.includes("blocking"));
+      assert.ok(name === "onSendHeaders" || extra.includes("blocking"));
       replies.push(await fn(details));
     }
     return Object.assign({}, ...replies);
@@ -247,6 +247,7 @@ function makeFirefox({ tab = {}, more = [], biggest = 5000, unreachable = false,
     if ((await ask("onBeforeRequest", { tabId, requestId, url, type, frameId })).cancel) return { cancelled: true };
     const requestHeaders = [{ name: "User-Agent", value: "OWN" }, { name: "Accept", value: "*/*" }];
     const sent = (await ask("onBeforeSendHeaders", { tabId, requestId, url, type, frameId, requestHeaders })).requestHeaders ?? requestHeaders;
+    await ask("onSendHeaders", { tabId, requestId, url, type, frameId, requestHeaders: sent });
     await ask("onHeadersReceived", { tabId, requestId, url, type, frameId, statusCode: status, responseHeaders: [{ name: "content-type", value: mime }] });
     const out = { agents: plain(sent).filter((h) => h.name.toLowerCase() === "user-agent").map((h) => h.value), ms: performance.now() - started };
     const filter = filters.get(requestId);
@@ -387,6 +388,7 @@ test("offline: requests are cancelled and the page is told, until reset", async 
   assert.deepEqual(await fx.request(1), { cancelled: true });
   assert.equal((await fx.request(2)).cancelled, undefined);
   assert.equal((await fx.request(1, { url: "https://crm.test/__autodom_dialog__?1" })).cancelled, undefined, "dialogs.js answers that one");
+  assert.deepEqual(await fx.request(1, { url: "https://crm.test/a?x=/__autodom_dialog__?1" }), { cancelled: true }, "only its path counts");
   assert.deepEqual([fx.page().run("navigator.onLine"), plain(fx.page().run("heard"))], [false, ["offline"]]);
   await fx.call("emulate", { reset: true });
   assert.equal((await fx.request(1)).cancelled, undefined);

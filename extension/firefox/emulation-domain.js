@@ -32,7 +32,6 @@
   const RESIZE_MS = 400;
   const RESIZE_TRIES = 5;
   const REDIRECTS = [301, 302, 303, 307, 308];
-  const DIALOG_CALL = "/__autodom_dialog__?"; // dialogs.js: not a request of the page
 
   // tabId -> { userAgent, geolocation, network: { offline, latency, download: bytes/s }, viewport, by, kept }.
   // by: the clients whose session ends it, for a tab that belongs to none (no tab isolation).
@@ -277,18 +276,21 @@
     const now = () => tabs.get(tabId) ?? {};
 
     function onBeforeRequest({ requestId, url, type }) {
-      if (!now().network?.offline || url.includes(DIALOG_CALL)) return;
+      if (!now().network?.offline || AutoDOMFirefoxNet.isOwnRequest(url)) return;
       AutoDOMFirefoxNet.offline(tabId, requestId);
       if (type === "main_frame") leaving.get(tabId)?.forEach((lost) => lost());
       return { cancel: true };
     }
     function onBeforeSendHeaders(request) {
-      const { requestId, requestHeaders, frameId } = request;
-      const { userAgent, network } = now();
-      if (network?.latency) sentAt.set(requestId, performance.now());
+      const { requestHeaders, frameId } = request;
+      const { userAgent } = now();
       if (isDocument(request)) agentSent[userAgent ? "add" : "delete"](`${tabId}/${frameId}`);
       if (!userAgent) return;
       return { requestHeaders: [...requestHeaders.filter(({ name }) => name.toLowerCase() !== "user-agent"), { name: "User-Agent", value: userAgent }] };
+    }
+    // Once a `delay` rule has let it go: the two add up.
+    function onSendHeaders({ requestId }) {
+      if (now().network?.latency) sentAt.set(requestId, performance.now());
     }
     async function onHeadersReceived(answer) {
       const { requestId, statusCode } = answer;
@@ -336,12 +338,14 @@
     const { webRequest } = chrome;
     webRequest.onBeforeRequest.addListener(onBeforeRequest, filter, ["blocking"]);
     webRequest.onBeforeSendHeaders.addListener(onBeforeSendHeaders, filter, ["blocking", "requestHeaders"]);
+    webRequest.onSendHeaders.addListener(onSendHeaders, filter);
     webRequest.onHeadersReceived.addListener(onHeadersReceived, filter, ["blocking", "responseHeaders"]);
     webRequest.onErrorOccurred.addListener(onErrorOccurred, filter);
     AutoDOMFirefoxFetch.listenLast(tabId);
     listening.set(tabId, () => {
       webRequest.onBeforeRequest.removeListener(onBeforeRequest);
       webRequest.onBeforeSendHeaders.removeListener(onBeforeSendHeaders);
+      webRequest.onSendHeaders.removeListener(onSendHeaders);
       webRequest.onHeadersReceived.removeListener(onHeadersReceived);
       webRequest.onErrorOccurred.removeListener(onErrorOccurred);
     });

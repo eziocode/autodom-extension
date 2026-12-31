@@ -17539,15 +17539,20 @@ async function toolNetworkRules(params, ctx) {
   const tabId = tab.id;
   const action = params?.action || "list";
   const state = _networkRules.get(tabId) || { rules: [], seq: 0 };
-  if (action === "list") return { ok: true, tabId, rules: state.rules.map(_publicRule) };
+  const reach = async (added = []) => (await AutoDOMBrowser.rulesReach?.(added)) ?? {};
+  if (action === "list") {
+    const { note } = state.rules.length ? await reach() : {};
+    return { ok: true, tabId, rules: state.rules.map(_publicRule), ...(note && { note }) };
+  }
 
   let next = state.rules;
+  let added = [];
   if (action === "clear") next = [];
   else if (action === "remove") {
     const ids = new Set((params?.ids || []).map(String));
     next = state.rules.filter((r) => !ids.has(r.id));
   } else if (action === "add") {
-    const added = (params?.rules || []).map((r) => _normalizeRule(r, ++state.seq));
+    added = (params?.rules || []).map((r) => _normalizeRule(r, ++state.seq));
     const ids = new Set(added.map((r) => r.id));
     next = [...state.rules.filter((r) => !ids.has(r.id)), ...added];
     if (next.length > NETWORK_RULES_MAX) return { error: `At most ${NETWORK_RULES_MAX} rules per tab.` };
@@ -17555,6 +17560,8 @@ async function toolNetworkRules(params, ctx) {
     return { error: `Unknown action "${action}" (add, remove, list, clear)` };
   }
 
+  const { error, note: reachNote } = await reach(added);
+  if (error) return { error };
   const told = AutoDOMBrowser.networkRules(tabId, next);
   if (told?.error) return told;
   const send = (method, p) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, p || {});
@@ -17581,7 +17588,7 @@ async function toolNetworkRules(params, ctx) {
     throw err;
   }
   _holdDebugger(tabId, "network_rules");
-  return { ok: true, tabId, rules: next.map(_publicRule), note: "Rules apply to requests from now on, until removed, cleared, finish_session, or the tab closes." + (told?.note ? ` ${told.note}` : "") };
+  return { ok: true, tabId, rules: next.map(_publicRule), note: "Rules apply to requests from now on, until removed, cleared, finish_session, or the tab closes." + (told?.note ? ` ${told.note}` : "") + (reachNote ? ` ${reachNote}` : "") };
 }
 
 // finish_session: drop the rules of the tabs this client worked on.

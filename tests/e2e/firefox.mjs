@@ -20,6 +20,9 @@ const EXTENSION_ORIGIN = `moz-extension://${EXTENSION_UUID}`;
 // A host the fixture server answers on and Firefox treats like addons.mozilla.org.
 export const RESTRICTED_HOST = "restricted.test";
 
+// Hosts the fixture server answers on over plain http that is not localhost, which Firefox trusts more.
+export const PLAIN_HOSTS = ["www.plain.test", "api.other.test"];
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function preferences({ marionettePort, downloads, addonId }) {
@@ -30,14 +33,14 @@ function preferences({ marionettePort, downloads, addonId }) {
     "extensions.webextensions.keepStorageOnUninstall": true,
     "extensions.webextensions.keepUuidOnUninstall": true,
     "extensions.webextensions.restrictedDomains": `addons.mozilla.org,${RESTRICTED_HOST}`,
-    "network.dns.localDomains": RESTRICTED_HOST,
+    "network.dns.localDomains": [RESTRICTED_HOST, ...PLAIN_HOSTS].join(),
     // Nothing leaves the machine: other hosts go to a proxy that is not there.
     "network.proxy.type": 1,
     "network.proxy.http": "127.0.0.1",
     "network.proxy.http_port": 9,
     "network.proxy.ssl": "127.0.0.1",
     "network.proxy.ssl_port": 9,
-    "network.proxy.no_proxies_on": `localhost, 127.0.0.1, ${RESTRICTED_HOST}`,
+    "network.proxy.no_proxies_on": ["localhost", "127.0.0.1", RESTRICTED_HOST, ...PLAIN_HOSTS].join(", "),
     "browser.download.folderList": 2,
     "browser.download.dir": downloads,
     "browser.download.alwaysOpenPanel": false,

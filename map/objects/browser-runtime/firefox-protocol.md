@@ -133,9 +133,23 @@ answering those commands leaves the tools the same in both browsers.
   - Bodies are copied with `filterResponseData`, only for a recording (`maxPostDataSize` above 0),
     each piece after the page has it; at most 1 MB each, 64 MB in all, for 10 s after the end.
   - A request the page's service worker answers gets its status from the page's performance entries;
-    without one in 60 s it is told with status 0 and as uncertain.
+    without one in 60 s it is told with status 0 and as uncertain. So is, after 60 s, each one without
+    a `documentId` (a worker's, or a page's with `keepalive`).
+  - Firefox sends no `Sec-Fetch-Mode` to plain http (except localhost); there `modeOf` tells a call that
+    wants to read the answer by its `Origin`. A POST with a form's content type has one in any case, and `null` can,
+    except with GET and HEAD, also be sent to the page's own site. If no
+    content reached the page, that is a refused `XMLHttpRequest` (the page's record names it), or, for
+    `fetch`, uncertain: the answer to a `no-cors` call brings none either when it is JSON or empty.
   - Firefox reports a cross-site answer the page may not read as a success. A missing or wrong
-    `Access-Control-Allow-Origin` is seen here; whether cookies were allowed is asked of the page.
+    `Access-Control-Allow-Origin` is seen here. Where it depends on cookies (`*`, or no
+    `Allow-Credentials`), `isAllowed` decides: content that passes a stream filter reached the page, so it
+    was allowed; of a refused answer nothing passes. Else a call that shows cookies (`Cookie` or
+    `Sec-Fetch-Storage-Access`) was refused. Else the page's record. Without cookies to be seen nothing
+    follows: a worker's call never has the second header. A request without `documentId` can be a worker's, so no page's record is used
+    for it. It is judged by the headers as the browser made them, not as a rule sends them. Content is waited
+    for at most 15 s after the end of a request, which a low emulated speed can exceed. What stays uncertain: an empty answer to a
+    worker, and a worker's refused `XMLHttpRequest` with cookies to another site. Shared and service workers belong to no tab
+    and are not captured.
   - `extension/firefox/page-records.js` matches the page's records (no IDs) by address, start and
     document. Preflights have none; a cancelled one can have the answer's status when that had
     begun, and a call cancelled at once has a record though no request is told. The page's clock is
@@ -143,7 +157,9 @@ answering those commands leaves the tools the same in both browsers.
     it stays open whose record it is, the request is uncertain: `uncertain` in the lists, also with `failedOnly`, and the entry's `comment` in a HAR.
     `har_entries` and `wait_for_request` with status `failed` leave them out and say so in `note`.
   - With access to some websites only, `webRequest` leaves out requests to the others. The network tools
-    and a HAR's comment say so (`unseenRequests`).
+    and a HAR's comment say so (`unseenRequests`). `network_rules` do not reach them either: `add` and
+    `list` say so, and a rule that names only such a website is an error (`rulesReach`). A mock of
+    the page's own calls needs no access.
   - Not known: DNS, connect and TLS times, the initiator, fetch or XMLHttpRequest (both "XHR"), the
     parts of a multipart form.
 - `extension/firefox/page-hooks.js` (`AutoDOMFirefoxHooks`): scripts in captured or mocked tabs only.
@@ -167,8 +183,8 @@ answering those commands leaves the tools the same in both browsers.
   The hook goes in first: when the page takes no scripts, `add` is an error and the rules stay as they were.
 - **Emulation, rules and captures on one tab.** Each has listeners and stream filters of its own, and ends
   by itself. A page's text passes all filters in turn; each lets go once its script is in, and none
-  waits for another. Offline comes before the rules, except for a mock, which needs no request. Of a
-  latency and a `delay` rule the longer one counts. A rule's header goes before the emulated user agent
+  waits for another. Offline comes before the rules, except for a mock, which needs no request. A
+  latency and a `delay` rule add up. A rule's header goes before the emulated user agent
   (`listenLast`). `emulate` sends `Network.enable` without parameters, which starts no capture here.
 
 ## Connected to
