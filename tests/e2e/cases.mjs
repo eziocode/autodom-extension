@@ -2949,14 +2949,21 @@ function imageSize({ data }) {
   coming("click", { selector: "#go", timeout: 5000 }, (_, page) => page.eval(`document.getElementById("go").isConnected`));
   coming("fill_form", { fields: [{ selector: "#user", value: "Ada" }] }, async (_, page) => equal(await page.eval("user.value"), "Ada"));
   network("click", "cancelled while the page of a new tab is still coming: nothing is clicked there", {
+    browsers: ["firefox"],
     page: undefined,
-    setup: (t) => t.must("open_new_tab", { url: t.url("/form?wait=1500") }),
     run: async (t) => {
-      // A second call on the tab, that goes on for longer than the click.
-      const click = t.call("click", { selector: "#send" }, { timeout: 500 }).then(() => assert.fail("the call was not cancelled"), () => {});
-      await Promise.all([click, t.call("wait_for_new_tab", { timeout: 2500 })]);
+      await t.driver.panel({ type: "SITE_ACCESS" }); // opens the sidebar
+      const { json } = await t.must("open_new_tab", { url: t.url("/form?wait=2500") });
+      await t.extension(`chrome.tabs.update(${json.tabId}, { active: true }).then(() => 1)`); // the chat works in the tab in front
+      // The chat waits in the same tab, for longer than the click has: some of it begins right after the click.
+      const calls = (n) => `Promise.all(Array.from({ length: ${n} }, (_, i) => new Promise((r) => setTimeout(r, i * 15)).then(() =>
+        window.browser.runtime.sendMessage({ type: "CHAT_TOOL_CALL", tool: "wait_for_new_tab", params: { timeout: 4000 }, requestId: "e2e-" + i })))).then((all) => all.length)`;
+      const chat = t.driver.sidebar.eval(calls(30));
+      await sleep(50);
+      await t.call("click", { selector: "#send" }, { timeout: 1200 }).then(() => assert.fail("the call was not cancelled"), () => {});
+      equal(await chat, 30);
     },
-    check: async (_, page) => equal(await page.eval(`document.readyState + ":" + sent.textContent`), "complete:"),
+    check: async (_, __, t) => equal(await t.page("/form").eval(`document.readyState + ":" + sent.textContent`), "complete:"),
   });
   coming("workflow_run", { workflow: { name: "Coming", steps: [{ action: "click", locator: { css: "#go" } }] }, stepTimeoutMs: 5000 }, (r) => ok(r.json?.ok, r.text));
   coming("extract_text", {}, (r) => ok(r.text.includes("Hello Fixture"), r.text));

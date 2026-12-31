@@ -4086,5 +4086,13 @@
   "status": "pass",
   "ms": 1617,
   "detail": ""
+ },
+ {
+  "tool": "workflow_run",
+  "case": "in a new tab whose page is still coming: waits for that page",
+  "group": "network",
+  "status": "pass",
+  "ms": 2586,
+  "detail": ""
  }
 ]

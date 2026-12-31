@@ -41,9 +41,10 @@ from `extension/firefox/` (`extension/background/service-worker.js`).
 - Chat-agent entry: `executeAgentTool` — rate limit, takeover, ActionGate, then handler.
 - Page work: `executeInTab(tabId, func, args, world)` via `chrome.scripting.executeScript`; target tab
   `getActiveTab(ctx)`.
-- `executeInTab`, `executeInFrames` and `iframe_interact` inject through `AutoDOMContext.inPage`, and `collect` does the same: where the browser refuses a script
-  because the page is still on its way (Firefox), it runs again once the page is there. `whenPageComes` holds
-  it to the call's time and cancel, and asks the tab guard before it goes on. `_waitInPage` retries itself.
+- Where the browser refuses scripts because the page is still on its way (Firefox), nothing was done. So
+  `_oncePageIsThere`, around the handler, waits and runs it again: with the cancel, the time and the tab
+  guard of that very call, whoever made it. No script waits by itself. The waits (`_waitInPage`) and
+  workflow runs (`execLib`, which asks its run before it acts) retry on their own.
 - A page function that still runs when its page is left gives `null`. Chromium does that by itself only for
   a page it throws away; one kept for back and forward would never answer, so `_orPageLeft` ends the call
   half a second after the next page has come.
