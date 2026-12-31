@@ -55,6 +55,7 @@ function startWorker() {
       TMPDIR: ROOT,
       TEMP: ROOT,
       TMP: ROOT,
+      AUTODOM_SESSIONS: "single", // not about sessions
       AUTODOM_BROKER: "1",
       AUTODOM_AUTO_RESTART: "0",
       AUTODOM_INACTIVITY_TIMEOUT: "0",

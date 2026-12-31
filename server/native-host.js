@@ -10,14 +10,15 @@
  *
  * Chrome launches this through the wrapper that setup.sh / setup.ps1
  * generate (native-host.sh / native-host.bat, absolute node path baked in)
- * and talks to it with the native-messaging framing: 4-byte little-endian
+ * (Firefox too) and talks to it with the native-messaging framing: 4-byte little-endian
  * length + UTF-8 JSON, both directions.
  *
- * Requests:  { cmd: "version" | "browser" | "status" | "flush" | "restart", port?, upgrade? }
+ * Requests:  { cmd: "version" | "browser" | "status" | "flush" | "restart" | "link-token", port?, upgrade? }
  *            browser: the name of the browser that launched the helper, or null.
  *            link-token (+ port, challenge, mine): the proofs for a link between the extension that
  *            started the helper and the server on that port (link-auth.js): `proof` answers the
- *            server's challenge, `expect` is what the server has to answer to `mine`.
+ *            server's challenge, `expect` is what the server has to answer to `mine`. Firefox
+ *            does not pass the origin, only which add-on it is: ours says it itself (+ origin).
  *            upgrade:true also restarts bridges that run older code than the
  *            installed server and cannot restart themselves (pre-5.4.0).
  *
@@ -40,7 +41,7 @@ import {
   portFromCommand,
 } from "./bridge-reaper.js";
 import { appDir, ownedInstall, readInstallRecord } from "./app-home.js";
-import { linkProof, openOwnLog, readBridgeSecret } from "./link-auth.js";
+import { isFirefoxOrigin, linkProof, openOwnLog, readBridgeSecret } from "./link-auth.js";
 import { detectBrowserName } from "./browser-name.js";
 import {
   bridgeLockPath as lockPath,
@@ -48,6 +49,7 @@ import {
   openBridge,
   queryBridgeStatus,
 } from "./bridge-client.js";
+import { FIREFOX_EXTENSION_ID } from "./native-host-install.js";
 
 const execFileAsync = promisify(execFile);
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -499,8 +501,16 @@ async function linkProofs(port, { challenge, mine }, origin) {
   return { ok: true, proof, expect };
 }
 
-// origin: the extension that started the helper, as the browser names it; null on the command line.
-async function handle(req, origin = null) {
+// The origin of the extension that started the helper; null for anybody else. Never taken from
+// the request, but in Firefox: there the browser vouches for the add-on and not for its
+// origin, which it makes anew for every install.
+function originOf(caller, req) {
+  if (caller?.origin) return caller.origin;
+  return caller?.isFirefoxAddon && isFirefoxOrigin(req?.origin) ? req.origin : null;
+}
+
+// caller: who started the helper, as the browser names it; null on the command line.
+async function handle(req, caller = null) {
   const cmd = req?.cmd;
   const port = Number.parseInt(req?.port, 10) || undefined;
   try {
@@ -516,7 +526,7 @@ async function handle(req, origin = null) {
           browser: await detectBrowserName({ listProcesses: listProcessesPosix }),
         };
       case "link-token":
-        return { version: VERSION, ...(await linkProofs(port || DEFAULT_PORT, req, origin)) };
+        return { version: VERSION, ...(await linkProofs(port || DEFAULT_PORT, req, originOf(caller, req))) };
       case "status":
         return { ok: true, version: VERSION, ...(await status()) };
       case "flush":
@@ -552,7 +562,7 @@ function writeMessage(obj) {
   });
 }
 
-function serveNativeMessaging(origin) {
+function serveNativeMessaging(caller) {
   let buf = Buffer.alloc(0);
   let pending = 0;
   let ended = false;
@@ -571,8 +581,8 @@ function serveNativeMessaging(origin) {
         req = JSON.parse(body);
       } catch {}
       pending++;
-      log(`request ${body.slice(0, 200).replace(/[0-9a-f]{32,}/gi, "…")}`);
-      handle(req, origin)
+      log(`request ${body.replace(/[0-9a-f]{32,}/gi, "…").slice(0, 200)}`);
+      handle(req, caller)
         .then((res) => writeMessage({ ...res, requestId: req?.requestId }))
         .finally(() => {
           pending--;
@@ -595,7 +605,8 @@ if (argv[0] === "--cli") {
     process.exit(res.ok ? 0 : 1);
   });
 } else {
-  // The browser puts the extension's origin first; on Windows more arguments follow.
-  const caller = argv.find((a) => /^chrome-extension:\/\/[a-p]{32}\/?$/.test(a));
-  serveNativeMessaging(caller ? caller.replace(/\/$/, "") : null);
+  // Chrome puts the extension's origin first; on Windows more arguments follow. Firefox
+  // passes the host manifest's path and the add-on's id.
+  const origin = argv.find((a) => /^chrome-extension:\/\/[a-p]{32}\/?$/.test(a));
+  serveNativeMessaging({ origin: origin ? origin.replace(/\/$/, "") : null, isFirefoxAddon: !origin && argv[1] === FIREFOX_EXTENSION_ID });
 }

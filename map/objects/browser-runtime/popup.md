@@ -43,7 +43,7 @@ so it writes the same normalized key the SW reads (`extension/popup/popup.html:1
   with "Move to the npm install" expanded. Remind me later stores `{ until }` (7 days), Don't
   show again `{ forever: true }` (both under `migrate`), Dismiss `{ version }` (under
   `elsewhere`), all in `chrome.storage.local.noticeDismissals`.
-- Config tab (`extension/popup/popup.html:595-689`): Install (the install line, `installLine(detectPlatform())`, two lines on Windows and copied as
+- Config tab (`extension/popup/popup.html:595-690`): Install (the install line, `installLine(detectPlatform())`, two lines on Windows and copied as
   shown, and
   `GET_INSTALL_INFO` as "Installed" or "Not installed yet"); Connect your tools (a select over
   `AutoDOMSnippets.TOOLS` from `extension/popup/mcp-snippets.js`, snippet by `snippetFor` for the

@@ -3,7 +3,7 @@ import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { join, dirname, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -88,6 +88,8 @@ function throwawayRepo(t) {
   git("config", "user.name", "AutoDOM test");
   git("config", "user.email", "test@example.invalid");
   git("config", "commit.gpgsign", "false");
+  // Else a commit may start a repack in the background, which races with the cleanup above.
+  git("config", "maintenance.auto", "false");
   git("add", "-A");
   git("commit", "-q", "-m", "fixture");
   return { base, repo };
@@ -103,6 +105,17 @@ test("untracked files are never packed", (t) => {
   assert.equal(r.status, 0, r.stderr);
   assert.equal(existsSync(join(out, "server", ".env-test")), false);
   assert.ok(existsSync(join(out, "server", "index.js")));
+});
+
+test("a tracked link named node_modules is not packed", { skip: process.platform === "win32" }, (t) => {
+  const { base, repo } = throwawayRepo(t);
+  symlinkSync(join(base, "elsewhere"), join(repo, "server", "node_modules"));
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" };
+  for (const args of [["add", "-f", "server/node_modules"], ["commit", "-q", "-m", "link"]]) execFileSync("git", args, { cwd: repo, env, stdio: "pipe" });
+  const out = join(base, "pkg");
+  const r = runBuilder("--root", repo, "--out", out);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(lstatSync(join(out, "server", "node_modules"), { throwIfNoEntry: false }), undefined);
 });
 
 test("it refuses to clear a source folder", (t) => {

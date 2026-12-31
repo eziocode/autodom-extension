@@ -15,7 +15,8 @@ not used.
 between them:
 
 1. The browser connects with the extension's Origin. That alone counts for nothing, since
-   any program can send it. Another extension or a web page gets HTTP 401.
+   any program can send it. Another extension or a web page gets HTTP 401. (Firefox gives every
+   install an Origin of its own, so there any add-on may start, and fails at the next step.)
 2. The server sends a one-time challenge. The extension passes it to its native helper,
    which the browser starts for AutoDOM's extension only. The helper reads the token and
    makes the answer.
@@ -35,6 +36,8 @@ is a `Host` that is not a loopback name.
 
 - *The helper is missing:* the side panel says "Set up AutoDOM" and shows the command.
 - *The server is older:* it may only be asked for its version and told to update.
+- Nothing such a server or browser says about an agent's session is acted on: it can end no session and
+  close no tab.
 - *The extension is older:* it is told once to reload, which loads new files if they are there.
 - *The browser and the server run on different systems,* such as a server in WSL or a container and a
   browser on Windows: the helper cannot read the token there, so they do not link. Run both on
@@ -228,7 +231,7 @@ with the feature that needs it.
 | `scripting`       | `chrome.scripting.executeScript` is used by tools (`evaluate_script`, `query_elements`, …) and to show the "Automation running" label during a chat run. |
 | `tabs`            | Tab management tools (`list_tabs`, `switch_tab`, `close_tab`, etc.). |
 | `tabGroups`       | Keeps the tabs AutoDOM opens in a group of their own. |
-| `storage`         | Persisting non-secret user preferences (port, provider choice). |
+| `storage`         | Persisting non-secret user preferences (port, provider choice), and the running agent sessions: their ids, task names and tab ids, and of each page only the site. |
 | `debugger`        | `handle_dialog` and other tools that need CDP-only commands. |
 | `cookies`         | `get_cookies` / `set_cookie` tools. |
 | `clipboardWrite`  | Copy-to-clipboard from the chat panel. |

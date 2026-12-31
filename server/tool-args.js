@@ -242,6 +242,7 @@ const SELECTOR_ALIASES = ["element", "elementSelector", "css", "cssSelector", "l
 const GLOBAL_ALIASES = {
   selector: SELECTOR_ALIASES,
   timeout: ["timeoutMs", "timeout_ms"],
+  session: ["sessionId", "session_id"],
 };
 
 const REF_RE = /^@?e\d+$/i;

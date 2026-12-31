@@ -107,7 +107,7 @@ async function startServer(port, env) {
   rmSync(lock, { force: true });
   const proc = spawn(process.execPath, [join(root, "server/index.js"), "--port", String(port)], {
     stdio: ["pipe", "pipe", "ignore"],
-    env: { ...process.env, AUTODOM_INACTIVITY_TIMEOUT: "0", AUTODOM_AUDIT: "0", AUTODOM_HOME: home, AUTODOM_OUTPUT: "", ...env },
+    env: { ...process.env, AUTODOM_SESSIONS: "single", AUTODOM_INACTIVITY_TIMEOUT: "0", AUTODOM_AUDIT: "0", AUTODOM_HOME: home, AUTODOM_OUTPUT: "", ...env },
   });
   const responses = new Map();
   let buf = "";

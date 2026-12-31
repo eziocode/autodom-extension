@@ -66,7 +66,8 @@ test("a tab that flips between two sites earns no standing yes for the other", a
 });
 
 test("a question about another tab names that tab's site", async () => {
-  const { call, go } = await start({ rules: [{ match: "*", tier: "destructive", policy: "ask" }] });
+  const { sw, call, go } = await start({ rules: [{ match: "*", tier: "destructive", policy: "ask" }] });
+  for (const tabId of [2, 1]) await sw.tool("pin_tab", { tabId }); // both are the client's, 1 is the one it works on
   go("https://two.test/", 2);
   const held = await call("close_tab", { tabId: 2 });
   assert.equal(held.domain, "two.test", JSON.stringify(held));
@@ -133,6 +134,7 @@ test("the same for uploads, approval rules and confirm mode", async () => {
 
 test("the server can ask which page a call would act on: the agent's tab, not the user's", async () => {
   const { sw, call } = await start();
+  for (const tabId of [2, 1]) await sw.tool("pin_tab", { tabId }); // both are the client's
   const page = async (tool, params, client) => (await call("__approval_page", { tool, params }, client)).page;
   assert.deepEqual(await page("set_storage", {}), { site: "one.test", tabId: 1 });
   assert.deepEqual(await page("close_tab", { tabId: 2 }), { site: "one.test", tabId: 2 });

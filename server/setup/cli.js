@@ -260,7 +260,7 @@ export async function runSetup({
   // Installing claims the helper, even from another checkout that registered it.
   try {
     const n = installNativeHost({ serverDir: join(app, "server"), env }).registered.length;
-    log(n > 0 ? `  ✓ Helper registered for ${n} browser${n === 1 ? "" : "s"}` : "  ! No Chromium browser found to register the helper for");
+    log(n > 0 ? `  ✓ Helper registered for ${n} browser${n === 1 ? "" : "s"}` : "  ! No browser found to register the helper for");
   } catch (err) {
     log(`  ! Could not register the helper: ${err && err.message ? err.message : err}`);
   }

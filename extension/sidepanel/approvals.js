@@ -25,8 +25,11 @@
       approval.domain ? ` on ${approval.domain}` : "",
     );
     box.append(title);
+    if (approval.noPage) box.append(el(doc, "p", "approval-reason", "It names no site, and its session has no page open."));
     if (approval.reason) box.append(el(doc, "p", "approval-reason", approval.reason));
     if (approval.params && approval.params !== "{}") box.append(el(doc, "pre", "approval-params", approval.params));
+    // Not in the title: these are the agent's own words, and say nothing about the action.
+    if (approval.label) box.append(el(doc, "p", "approval-label", `The agent calls its task: “${approval.label}”`));
     const row = el(doc, "div", "approval-actions");
     for (const [label, approved, className] of [
       ["Reject", false, "approval-reject"],
@@ -57,9 +60,9 @@
       if (got?.ok) render(area, got.approvals, answer);
     };
     async function answer(approval, approved, box) {
-      const { clientId, confirmId } = approval;
+      const { clientId, confirmId, shown = null } = approval;
       const r = await chrome.runtime
-        .sendMessage({ type: "APPROVAL_DECIDE", clientId, confirmId, approved })
+        .sendMessage({ type: "APPROVAL_DECIDE", clientId, confirmId, shown, approved })
         .catch((err) => ({ error: String(err?.message || err) }));
       if (r?.ok) return refresh();
       box.append(el(doc, "p", "approval-error", r?.error || "Your answer could not be sent."));

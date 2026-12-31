@@ -1,7 +1,7 @@
 ---
 type: process
 status: verified
-verified: 2026-12-19 @ 2f1ae7b
+verified: 2026-12-31 @ 5d57750
 description: "Admin block → user rule → hold → user answers → approved call re-runs with confirmed:true"
 consumes: [../objects/permissions/enterprise-policy.md, ../objects/permissions/action-gate.md, ../objects/permissions/server-tiers.md]
 produces: [../objects/permissions/confirmation-hold.md, ../objects/storage/audit-log.md]
@@ -16,7 +16,8 @@ How an IDE agent's risky call gets blocked, held or allowed.
 A bridge call meets server confirm mode (destructive only) or an extension approval rule. "deny"
 returns `blocked`; "ask" becomes a server hold with a `confirmId`. The user answers through inline
 elicitation or in the browser's side panel; the agent's `confirm_action` waits for that, then re-runs the
-exact held params with `confirmed: true`, which every check honours.
+exact held params with `confirmed: true`. That answers the question that was asked and nothing else: admin
+policy, domain limits, takeover and "deny" rules still refuse, and another page is asked about again.
 
 ## Why this shape
 
@@ -26,22 +27,23 @@ server holds.
 
 ## Steps
 
-1. Server-side gate (confirm mode): `callExtensionTool` holds destructive calls
-   (`server/index.js:5915-5922`).
+1. Server-side gate (confirm mode): `callExtensionTool` holds destructive calls (`server/index.js`).
 2. Extension gate: `_bridgePolicyCheck` — admin policy, takeover, first matching rule
-   (`extension/background/service-worker.js:13541-13591`); applied in
-   `handleToolCallWithRecording` unless `meta.confirmed` (`:13745-13769`).
-3. `approvalRequired` result → `_holdForConfirmation` (`server/index.js:5639-5651`, `:986`).
-4. Answer: inline `_askForApproval` → `_resumeApprovedTool` (`:9360`, `:9420`); or the side panel
-   (`_showApproval` → `APPROVAL_REQUEST` … `APPROVAL_DECISION` → `approvals.decide`), which
-   `confirm_action` waits for.
-5. Re-run: `_runApprovedCall` under `confirmedToolContext` (`:9393-9403`); Code Mode resumes
-   its paused script instead.
-6. Audit: hold, confirm, decline recorded via `_auditToolCall` (`:1153`).
+   (`extension/background/service-worker.js`); applied in `handleToolCallWithRecording`, also to a
+   confirmed call, for which only "ask" is settled.
+3. `approvalRequired` result → `_holdForConfirmation` (`server/index.js`).
+4. The question names the session's page and goes to the session's browser. Answer: inline
+   `_askForApproval` → `_resumeApprovedTool`; or the side panel (`_showApproval` → `APPROVAL_REQUEST` …
+   `APPROVAL_DECISION` → `approvals.decide`), which `confirm_action` waits for.
+5. Re-run: `_runApprovedCall` under `confirmedToolContext`, with `approvedFor`, the page the user was
+   asked about. The extension compares it right before it acts; another page gives `pageChanged` and a
+   new hold ([confirmation-hold](../objects/permissions/confirmation-hold.md)). Code Mode resumes its
+   paused script instead.
+6. Audit: hold, confirm, decline recorded via `_auditToolCall`.
 
 ## If you change this
 
-- **Hits:** `confirmRequired` shape; `meta.confirmed` honoured on the SW side; Code Mode
+- **Hits:** `confirmRequired` shape; `meta.confirmed` and `approvedFor` on the SW side; Code Mode
   suspend/resume; `tests/permission-gating.test.mjs`, `tests/sw-permission-gating.test.mjs`.
 - **Does not hit:** chat-agent prompts (side panel, `requestDecision`).
 
@@ -54,5 +56,6 @@ server holds.
 
 ## See
 
-- Objects: [confirmation-hold](../objects/permissions/confirmation-hold.md), [action-gate](../objects/permissions/action-gate.md)
-- Source: `server/index.js:986`
+- Objects: [confirmation-hold](../objects/permissions/confirmation-hold.md),
+  [action-gate](../objects/permissions/action-gate.md)
+- Source: `server/index.js`

@@ -25,14 +25,14 @@ scheduled script needs an IDE-started bridge and is skipped otherwise.
 
 ## Steps
 
-1. `onAlarm` → `fire(id, "schedule")` (`extension/background/scheduler.js:290-295`); start-up
-   `reconcile` re-arms and fires missed runs once (`:297`).
+1. `onAlarm` → `fire(id, "schedule")` (`extension/background/scheduler.js`); start-up `reconcile`
+   re-arms and fires missed runs once.
 2. Wiring `makeScheduler({...runWorkflow: _scheduledWorkflowRun...})`
-   (`extension/background/service-worker.js:7508-7514`).
-3. Workflow: `_scheduledWorkflowRun` (`:7413`) → `runWorkflow`; tab closed after unless `keepTab`.
-4. Script: `_scheduledScriptRun` (`:7460`) → `RUN_SCRIPT` → `_handleRunScript`
-   (`server/index.js:5423`) → `_runSavedScriptUnattended` (`:10518`; the run's client id is bound to
-   the browser that sent `RUN_SCRIPT`, released when the run ends) → `RUN_SCRIPT_RESULT`.
+   (`extension/background/service-worker.js`).
+3. Workflow: `_scheduledWorkflowRun` → `runWorkflow`; tab closed after unless `keepTab`.
+4. Script: `_scheduledScriptRun` → `RUN_SCRIPT` → `_handleRunScript` (`server/index.js`) →
+   `_runSavedScriptUnattended` (; the run's client id is bound to the browser that sent `RUN_SCRIPT`,
+   released when the run ends) → `RUN_SCRIPT_RESULT`.
 
 ## If you change this
 
@@ -49,4 +49,4 @@ scheduled script needs an IDE-started bridge and is skipped otherwise.
 ## See
 
 - Objects: [schedules](../objects/storage/schedules.md)
-- Source: `extension/background/scheduler.js:290`
+- Source: `extension/background/scheduler.js`

@@ -50,6 +50,19 @@ test("every type the worker handles is listed, and no other", async () => {
   assert.deepEqual([...listed].filter((t) => !handled.has(t)).sort(), [], "listed but not handled");
 });
 
+test("what a page's dialogs send is for the Firefox file alone, and only from a page", async () => {
+  const { send, Senders } = await start();
+  for (const type of plain(Senders.DIALOGS)) assert.equal(await send({ type }, SENDERS.page), undefined, "the worker leaves the answer to it");
+  const sw = loadSw({ gecko: true });
+  await new Promise((r) => setTimeout(r, 25));
+  const ours = (sender) => sw.chrome.runtime.onMessage.listeners.map((fn) => fn({ type: "AUTODOM_DIALOG_HOOK" }, sender, () => {})).filter((r) => r !== undefined && r !== false);
+  const { id } = sw.chrome.runtime;
+  const tab = { id: 1 };
+  assert.equal(ours({ id, url: "https://a.test/", tab }).length, 1);
+  assert.equal(ours({ id, url: sw.chrome.runtime.getURL("sidepanel/index.html"), tab }).length, 0);
+  assert.equal(ours({ id: "someone-else", url: "https://a.test/", tab }).length, 0);
+});
+
 test("who is who", async () => {
   const { Senders } = await start();
   const kind = (s) => Senders.senderKind(s, { extensionId: ID, root: ROOT });

@@ -91,6 +91,15 @@ body {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.approval-label {
+  margin: 0;
+  overflow: hidden;
+  font-size: 11px;
+  font-style: italic;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  unicode-bidi: isolate;
+}
 .approval-actions {
   display: flex;
   justify-content: flex-end;

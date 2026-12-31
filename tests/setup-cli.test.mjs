@@ -356,7 +356,7 @@ test("nothing can be opened", opts, async (t) => {
   assertInOrder(lines, [
     "AutoDOM setup",
     "  ✓ Installed to ~/AutoDOM",
-    "  ! No Chromium browser found to register the helper for",
+    "  ! No browser found to register the helper for",
     `  Open this page in your browser: ${PAGE}`,
     "  1. Turn on Developer mode (top right)",
     '  2. Drag the highlighted "extension" folder onto the page',

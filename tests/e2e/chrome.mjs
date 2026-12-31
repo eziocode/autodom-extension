@@ -1,8 +1,8 @@
 // Drives a Chromium browser over --remote-debugging-pipe, in a throwaway profile.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { EXTENSION_PAGE, NATIVE_HELPER } from "./extension.mjs";
+import { assertTestCopy, EXTENSION_PAGE, NATIVE_HELPER } from "./extension.mjs";
 import { stop, tempDir, track, removeDir } from "./processes.mjs";
 import { installNativeHost } from "../../server/native-host-install.js";
 
@@ -73,6 +73,7 @@ class Pipe {
 // else. home and tmp are the test server's, where the helper finds that server's token; without a helper
 // the extension links to nothing.
 export async function launch({ extensionDir, helper, headed = false, binary = process.env.CHROME_BIN || DEFAULT_BINARY, args = [] }) {
+  assertTestCopy(extensionDir);
   for (const dir of SYSTEM_HELPER_DIRS) {
     if (existsSync(join(dir, `${NATIVE_HELPER}.json`))) throw new Error(`${NATIVE_HELPER} is registered in ${dir}; a test browser would reach it`);
   }
@@ -130,7 +131,7 @@ export async function launch({ extensionDir, helper, headed = false, binary = pr
           detached: true,
           stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
           // CFFIXED_USER_HOME: macOS ignores HOME when it looks for ~/Library.
-          env: { ...process.env, HOME: helper?.home || home, CFFIXED_USER_HOME: home, ...(helper && { TMPDIR: helper.tmp }) },
+          env: { ...process.env, HOME: helper?.home || home, CFFIXED_USER_HOME: home, AUTODOM_TEST_ROOT: process.env.AUTODOM_TEST_ROOT || profile, ...(helper && { TMPDIR: helper.tmp }) },
         },
       ),
     );
@@ -177,6 +178,25 @@ export async function launch({ extensionDir, helper, headed = false, binary = pr
         await evaluate(target.targetId, `document.getElementById(${JSON.stringify(id)}).click()`, 8000, true);
       },
     }),
+    // Real input, which the page sees as the user's (isTrusted). The answer to the
+    // release may never come: the page can be gone by then.
+    async press(urlPart, id, { key, modifiers = 0 } = {}) {
+      const target = await find(urlPart);
+      const { sessionId } = await pipe.send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
+      const [x, y] = await evaluate(target.targetId, `(() => { const e = document.getElementById(${JSON.stringify(id)}); ${key ? "e.focus();" : ""} const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+      const events = key
+        ? ["keyDown", "keyUp"].map((type) => ["Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: 13, text: type === "keyDown" ? "\r" : undefined }])
+        : ["mousePressed", "mouseReleased"].map((type) => ["Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1, modifiers }]);
+      for (const [method, params] of events) await Promise.race([pipe.send(method, params, sessionId).catch(() => {}), sleep(150)]);
+      await pipe.send("Target.detachFromTarget", { sessionId }).catch(() => {});
+    },
+    // As the address bar opens it.
+    async type(urlPart, url) {
+      const target = await find(urlPart);
+      const { sessionId } = await pipe.send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
+      await Promise.race([pipe.send("Page.navigate", { url, transitionType: "address_bar" }, sessionId).catch(() => {}), sleep(1500)]);
+      await pipe.send("Target.detachFromTarget", { sessionId }).catch(() => {});
+    },
     // As for anybody who loaded AutoDOM unpacked. Without it Chrome turns the extension off
     // when it reloads itself.
     async developerMode() {
@@ -207,6 +227,26 @@ export async function launch({ extensionDir, helper, headed = false, binary = pr
         await pipe.send("Target.closeTarget", { targetId }).catch(() => {});
       }
     },
+    // Sends a message as the user's side panel does, the only place that may answer for
+    // the user. The same page in a tab is refused, so the panel itself is opened.
+    async panel(message) {
+      const url = `chrome-extension://${extensionId}/sidepanel/index.html`;
+      const open = async () => (await pipe.send("Target.getTargets")).targetInfos.find((t) => t.url.startsWith(url));
+      if (!(await open())) {
+        const { targetId } = await pipe.send("Target.createTarget", { url: `chrome-extension://${extensionId}/${EXTENSION_PAGE}`, background: true });
+        try {
+          for (let i = 0; i < 50 && !(await evaluate(targetId, "Boolean(globalThis.chrome?.sidePanel)")); i++) await sleep(50);
+          await evaluate(targetId, "chrome.windows.getLastFocused().then(({ id }) => id)").then((windowId) => evaluate(targetId, `chrome.sidePanel.open({ windowId: ${windowId} })`, undefined, true));
+        } finally {
+          await pipe.send("Target.closeTarget", { targetId }).catch(() => {});
+        }
+      }
+      let target;
+      const ready = () => evaluate(target.targetId, "Boolean(globalThis.chrome?.runtime?.id && document.body)").catch(() => false);
+      for (let i = 0; i < 100 && !((target = await open()) && (await ready())); i++) await sleep(50);
+      if (!target) throw new Error("the side panel did not open");
+      return evaluate(target.targetId, `chrome.runtime.sendMessage(${JSON.stringify(message)})`);
+    },
     // Loads the extension again, as its Reload button does. chrome.runtime.reload()
     // leaves it disabled in a throwaway profile.
     async reloadExtension() {
@@ -232,6 +272,10 @@ export async function launch({ extensionDir, helper, headed = false, binary = pr
   async function quit() {
     await pipe.send("Browser.close").catch(() => {});
     await stop(child);
+    // The crash handler, a process group of its own, writes its database in this home
+    // once more after the browser exits: the folder would be back after its removal.
+    const handlerRuns = () => execFileSync("ps", ["-axo", "command="], { encoding: "utf8" }).includes(`--database=${home}`);
+    for (let i = 0; i < 30 && handlerRuns(); i++) await sleep(100);
   }
 
   try {

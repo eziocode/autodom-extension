@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const LIVE_PORT = /(?<!\d)(?:987[6-9]|9880)(?!\d)/g;
+const isLive = (port) => port >= 9876 && port <= 9880;
 
 // A page of the extension's own, for reaching extension APIs from a test.
 export const EXTENSION_PAGE = "e2e-blank.html";
@@ -36,6 +37,7 @@ function* scripts(dir) {
 }
 
 export function copyForPort(source, target, port) {
+  if (!Number.isInteger(port) || port < 1024 || isLive(port)) throw new Error(`port ${port} is not one the system gave for this test`);
   if (!existsSync(join(source, "manifest.json"))) throw new Error(`no built extension in ${source}`);
   cpSync(source, target, { recursive: true });
   for (const file of scripts(target)) {
@@ -46,6 +48,14 @@ export function copyForPort(source, target, port) {
   assertNoLivePorts(target, port);
   writeFileSync(join(target, EXTENSION_PAGE), "<!doctype html><title>e2e</title>\n");
   return target;
+}
+
+/** Before a browser starts: throws unless the folder is a copyForPort() one. */
+export function assertTestCopy(dir) {
+  const live = [...scripts(dir)].filter((file) => readFileSync(file, "utf8").match(LIVE_PORT));
+  if (live.length || !existsSync(join(dir, EXTENSION_PAGE))) {
+    throw new Error(`${dir} is not a copy for a test port, so its AutoDOM could link to the machine's own bridge (9876-9880). Make one with copyForPort().`);
+  }
 }
 
 // The two files that open sockets must name this session's port and no live one.

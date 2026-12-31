@@ -1,23 +1,25 @@
 import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { linkFilePath, linkProof, writeLinkFile } from "../server/link-auth.js";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { installNativeHost } from "../server/native-host-install.js";
 
 const execFileAsync = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const HOST = join(root, "server", "native-host.js");
 
 // Speak Chrome's native-messaging framing: 4-byte LE length + JSON.
-function exchange(request, origin = "chrome-extension://test/") {
+function exchange(request, { args = ["chrome-extension://test/"], command = [process.execPath, HOST], env = process.env } = {}) {
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(process.execPath, [HOST, ...(origin ? [origin] : [])], {
+    const child = spawn(command[0], [...command.slice(1), ...args], {
       stdio: ["pipe", "pipe", "inherit"],
+      env,
     });
     const chunks = [];
     child.stdout.on("data", (c) => chunks.push(c));
@@ -67,7 +69,7 @@ test("a helper inside the AutoDOM folder reports an owned install", async () => 
   const app = join(mkdtempSync(join(tmpdir(), "autodom-app-")), "AutoDOM");
   try {
     mkdirSync(join(app, "server"), { recursive: true });
-    for (const f of ["native-host.js", "bridge-reaper.js", "bridge-client.js", "link-auth.js", "app-home.js", "browser-name.js", "package.json"]) {
+    for (const f of ["native-host.js", "bridge-reaper.js", "bridge-client.js", "link-auth.js", "app-home.js", "browser-name.js", "native-host-install.js", "package.json"]) {
       copyFileSync(join(root, "server", f), join(app, "server", f));
     }
     symlinkSync(join(root, "server", "node_modules"), join(app, "server", "node_modules"), "junction");
@@ -88,10 +90,113 @@ test("native host rejects unknown commands without crashing", async () => {
   assert.match(res.error, /unknown cmd/);
 });
 
+// ─── link-token ──────────────────────────────────────────────
+// Firefox starts the helper with [manifest path, add-on ID]; Chrome with its origin.
+
+const ADDON = "autodom@eziocode.github.io";
+const MANIFEST = "/x/com.autodom.bridge.json";
+const PORT = 19955;
+
+const ORIGIN = "moz-extension://22222222-2222-4222-8222-222222222222";
+const CHALLENGE = "c".repeat(64);
+const MINE = "d".repeat(64);
+
+function bridgeLock(t, { pid = process.pid, token = "a".repeat(64), lock = true } = {}) {
+  const tmp = mkdtempSync(join(tmpdir(), "autodom-link-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  if (lock) writeFileSync(join(tmp, `autodom-bridge-${PORT}.json`), JSON.stringify({ pid, port: PORT, token }));
+  const env = { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp };
+  const ask = (args, { request, ...more } = {}) =>
+    exchange({ cmd: "link-token", port: PORT, origin: ORIGIN, challenge: CHALLENGE, mine: MINE, ...request }, { args, env, ...more });
+  return { tmp, token, env, ask };
+}
+
+test("link-token in Firefox: the add-on gets its proofs, and no reusable secret", async (t) => {
+  const { tmp, token, ask } = bridgeLock(t);
+  const res = await ask([MANIFEST, ADDON]);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const facts = { port: PORT, origin: ORIGIN };
+  assert.equal(res.proof, linkProof(token, "browser", { ...facts, challenge: CHALLENGE }));
+  assert.equal(res.expect, linkProof(token, "server", { ...facts, challenge: MINE }));
+  assert.equal(JSON.stringify(res).includes(token), false);
+  assert.equal("token" in res, false);
+  const log = readFileSync(join(tmp, "autodom-native-host.log"), "utf8");
+  assert.match(log, /link-token/);
+  for (const secret of [token, res.proof, res.expect, CHALLENGE, MINE]) assert.equal(log.includes(secret), false, "no secret in the log");
+});
+
+test("link-token in Firefox answers no other caller", async (t) => {
+  const { token, env, ask } = bridgeLock(t);
+  const callers = [
+    [MANIFEST, "other@example.org"],
+    [MANIFEST, `${ADDON}.evil`],
+    [ADDON],
+    [],
+  ];
+  for (const args of callers) {
+    const res = await ask(args);
+    assert.equal(res.ok, false, args.join(" "));
+    assert.match(res.error, /only for AutoDOM's extension/);
+    assert.equal("proof" in res, false);
+    assert.equal(JSON.stringify(res).includes(token), false);
+  }
+  // A Chrome extension is known by the origin Chrome names, whatever it says itself.
+  const chromes = await ask(["chrome-extension://kpjdffgogiajnkajnjneiboaincnaokf/", "--parent-window=0"]);
+  assert.equal(chromes.proof, linkProof(token, "browser", { port: PORT, origin: "chrome-extension://kpjdffgogiajnkajnjneiboaincnaokf", challenge: CHALLENGE }));
+  const cli = await execFileAsync(process.execPath, [HOST, "--cli", "link-token", "--port", String(PORT)], { env }).catch((e) => e);
+  assert.equal(JSON.parse(cli.stdout).ok, false);
+});
+
+test("link-token in Firefox refuses a missing or malformed origin or challenge", async (t) => {
+  const { tmp, ask } = bridgeLock(t);
+  const bad = [
+    { origin: undefined },
+    { origin: "https://evil.example" },
+    { origin: `${ORIGIN}/` },
+    { origin: "moz-extension://not-a-uuid" },
+    { origin: [ORIGIN] },
+    { challenge: undefined },
+    { challenge: "" },
+    { challenge: "c".repeat(63) },
+    { challenge: `${CHALLENGE}\n` },
+    { challenge: "Z".repeat(64) },
+    { challenge: [CHALLENGE] },
+    { mine: undefined },
+    { mine: "c".repeat(63) },
+  ];
+  for (const request of bad) {
+    const res = await ask([MANIFEST, ADDON], { request });
+    assert.equal(res.ok, false, JSON.stringify([request, res]));
+    assert.match(res.error, /only for AutoDOM's extension|both challenges/);
+    assert.equal("proof" in res, false);
+    assert.equal(JSON.stringify(res).includes("ccc"), false);
+  }
+  assert.equal(readFileSync(join(tmp, "autodom-native-host.log"), "utf8").includes("ccc"), false);
+});
+
+test("link-token gives nothing when no live bridge holds the port", async (t) => {
+  const dead = execFileSync(process.execPath, ["-p", "process.pid"], { encoding: "utf8" });
+  for (const lock of [{ pid: Number(dead) }, { token: "" }, { lock: false }]) {
+    const res = await bridgeLock(t, lock).ask([MANIFEST, ADDON]);
+    assert.equal(res.ok, false);
+    assert.match(res.error, /No AutoDOM server/);
+  }
+});
+
+test("the caller argument reaches the helper through the installed wrapper", { skip: process.platform === "win32" }, async (t) => {
+  const { tmp, env, ask } = bridgeLock(t);
+  const { wrapper } = installNativeHost({
+    serverDir: join(root, "server"),
+    env: { ...env, AUTODOM_NATIVE_HOST_HOME: join(tmp, "host"), AUTODOM_BROWSER_DIRS: "" },
+  });
+  assert.equal((await ask([MANIFEST, ADDON], { command: [wrapper] })).ok, true);
+  assert.equal((await ask([MANIFEST, "other@example.org"], { command: [wrapper] })).ok, false);
+});
+
 test("link-token: proofs for the extension that started the helper, and for nobody else", async () => {
   const id = "chrome-extension://kpjdffgogiajnkajnjneiboaincnaokf";
   const [challenge, mine] = ["a".repeat(64), "b".repeat(64)];
-  const ask = (over = {}, origin = `${id}/`) => exchange({ cmd: "link-token", port: 19790, challenge, mine, ...over }, origin);
+  const ask = (over = {}, origin = `${id}/`) => exchange({ cmd: "link-token", port: 19790, challenge, mine, ...over }, { args: origin ? [origin] : [] });
   assert.match((await ask()).error, /No AutoDOM server/, "no server");
   await writeLinkFile(19790, { pid: process.pid, token: "the-token" });
   const res = await ask();

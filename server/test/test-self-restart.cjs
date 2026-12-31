@@ -8,6 +8,8 @@
 //   3. Ask the primary to restart stale bridges, as the extension's Fix does.
 //   4. The same pipes must keep working and now answer from a NEW process
 //      running 9.0.2, while the process the IDE spawned is still alive.
+//   5. Every session goes on, not only the process's own id: the new process still
+//      asks a call without an id which of them it means.
 require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
 const fs = require("fs");
@@ -37,13 +39,15 @@ for (const f of [
   "automation-store.js",
   "har-export.js",
   "viewer-app.js",
+  "upload-bytes.js",
   "timing-stats.js",
   "browser-registry.js",
-  "step-trail.js", "tool-args.js", "client-profile.js", "guide.js", "site-memory.js", "provider-tuning.js",
+  "step-trail.js", "tool-args.js", "client-profile.js", "guide.js", "site-memory.js", "sessions.js", "waiting-sessions.js", "provider-tuning.js",
   "cli-resolver.js",
   "cli-detector.js",
   "app-home.js",
   "browser-name.js",
+  "native-host-install.js",
   "package.json",
 ]) {
   fs.copyFileSync(path.join(REAL, f), path.join(DIR, f));
@@ -60,7 +64,7 @@ writeVersion("9.0.1");
 
 const proc = cp.spawn("node", [path.join(DIR, "index.js"), "--port", String(PORT)], {
   stdio: ["pipe", "pipe", "pipe"],
-  env: { ...process.env, AUTODOM_HOME, AUTODOM_INACTIVITY_TIMEOUT: "0", AUTODOM_RESTART_IDLE_MS: "200", AUTODOM_BROKER: "0" },
+  env: { ...process.env, AUTODOM_SESSIONS: "strict", AUTODOM_HOME, AUTODOM_INACTIVITY_TIMEOUT: "0", AUTODOM_RESTART_IDLE_MS: "200", AUTODOM_BROKER: "0" },
 });
 const stderrLines = [];
 proc.stderr.on("data", (d) => stderrLines.push(String(d)));
@@ -115,6 +119,23 @@ function cleanup() {
   fs.rmSync(LOCK, { force: true });
 }
 
+async function linkExtension() {
+  const lock = JSON.parse(fs.readFileSync(LOCK, "utf8"));
+  const ext = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${lock.token}` } });
+  ext.calls = [];
+  ext.on("message", (m) => {
+    const msg = JSON.parse(m.toString());
+    if (msg.type !== "TOOL_CALL") return;
+    ext.calls.push(msg);
+    ext.send(JSON.stringify({ type: "TOOL_RESULT", id: msg.id, result: { ok: true } }));
+  });
+  await new Promise((resolve, reject) => ext.on("open", resolve).on("error", reject));
+  ext.send(JSON.stringify({ type: "KEEPALIVE", instanceId: "mock" }));
+  await sleep(200);
+  return ext;
+}
+const click = async (args) => JSON.stringify((await rpc("tools/call", { name: "click", arguments: { selector: "#a", ...args } })).result);
+
 async function main() {
   await sleep(1500);
   // ── legacy (2025-era) stateful handshake ──
@@ -131,16 +152,16 @@ async function main() {
   if (before.version !== "9.0.1") return fail(`unexpected version ${before.version}`);
   if (before.staleOnDisk) return fail("reported stale before the update");
 
+  let ext = await linkExtension();
+  const ids = [];
+  for (const task of ["one", "two"]) ids.push(/session: (ses_[0-9a-f]{16})/.exec(await click({ task }))?.[1]);
+  if (!ids[0] || !ids[1]) return fail(`no session ids: ${ids}`);
+
   // ── an update lands on disk ──
   writeVersion("9.0.2");
-  const lock = JSON.parse(fs.readFileSync(LOCK, "utf8"));
-  const ext = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${lock.token}` } });
   const result = await new Promise((resolve, reject) => {
     const t = setTimeout(() => reject(new Error("no RESTART_STALE_RESULT")), 5000);
-    ext.on("open", () => {
-      ext.send(JSON.stringify({ type: "KEEPALIVE" }));
-      ext.send(JSON.stringify({ type: "RESTART_STALE", id: 7 }));
-    });
+    ext.send(JSON.stringify({ type: "RESTART_STALE", id: 7 }));
     ext.on("message", (m) => {
       const msg = JSON.parse(m.toString());
       if (msg.type === "RESTART_STALE_RESULT") { clearTimeout(t); resolve(msg); }
@@ -161,6 +182,14 @@ async function main() {
   if (after.restartedFrom !== "9.0.1") return fail(`restartedFrom=${after.restartedFrom}`);
   const list2 = await rpc("tools/list", {});
   if (!list2.result?.tools?.length) return fail("tools/list empty after restart");
+
+  ext = await linkExtension();
+  ext.send(JSON.stringify({ type: "SESSIONS", ids }));
+  const nameless = await click({});
+  if (!/SESSION_REQUIRED/.test(nameless)) return fail(`the sessions were forgotten: ${nameless}`);
+  for (const session of ids) await click({ session });
+  const went = ext.calls.map((m) => [m.clientId, m.session?.start]);
+  if (JSON.stringify(went) !== JSON.stringify(ids.map((id) => [id, false]))) return fail(`calls after the restart: ${JSON.stringify(went)}`);
 
   // The replayed initialize must not leak a second reply to the IDE.
   const initReplies = lines.filter((m) => m.id === 1 && m.result?.protocolVersion);

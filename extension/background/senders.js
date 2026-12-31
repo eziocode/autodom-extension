@@ -8,7 +8,9 @@
  *   page       a script of ours in a web page. The page shares that process, so what
  *              it may ask for is what a page could cause anyway.
  *
- * A type that is not listed is refused. Exposed as globalThis.AutoDOMSenders.
+ * A type that is not listed is refused. In Firefox firefox/dialogs.js has a listener of
+ * its own for what a page's dialogs send (DIALOGS); it takes them from a page only.
+ * Exposed as globalThis.AutoDOMSenders.
  */
 (function () {
   const TYPES = {
@@ -17,6 +19,7 @@
       "AUTODOM_TAKEOVER", "AUTODOM_TAKEOVER_QUERY", // the pill on the session border, for its own tab
       "AUTODOM_WF_STEP", "USER_ACTION", // recorders the worker started in that tab
       "STOP_AGENT_RUN", // Stop on the run indicator
+      "AUTODOM_USER_INPUT", // the user acts in a tab AutoDOM created (tab-guard.js)
     ],
     panel: [
       // chat
@@ -37,6 +40,7 @@
       "AUTODOM_SET_PERIODIC_UPDATE_CHECKS", "AUTODOM_APPLY_UPDATE", "AUTODOM_GET_UPDATE_DIAGNOSTICS",
     ],
   };
+  const DIALOGS = ["AUTODOM_DIALOG_HOOK", "AUTODOM_DIALOG_NATIVE", "AUTODOM_DIALOG_CLOSED", "AUTODOM_LEAVING"];
   const PANEL_PAGES = ["sidepanel/index.html", "popup/popup.html"];
   const allowed = new Map(Object.entries(TYPES).map(([kind, types]) => [kind, new Set(types)]));
   const known = new Set(Object.values(TYPES).flat());
@@ -53,5 +57,5 @@
   const isKnown = (type) => known.has(type);
   const mayHandle = (type, kind) => allowed.get(kind)?.has(type) === true;
 
-  globalThis.AutoDOMSenders = { TYPES, senderKind, isKnown, mayHandle };
+  globalThis.AutoDOMSenders = { TYPES, DIALOGS, senderKind, isKnown, mayHandle };
 })();

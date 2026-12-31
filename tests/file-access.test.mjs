@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import vm from "node:vm";
-import { allowedFolders, isPrivateName, readableFile, writableFile, writeUserFile } from "../server/file-access.js";
+import { allowedFolders, isPrivateName, readableFile, within, writableFile, writeUserFile } from "../server/file-access.js";
 import { readRoutineFile, writeExport } from "../server/automation-store.js";
 import { writeArtifact, writeHarFiles } from "../server/har-export.js";
 
@@ -130,4 +130,16 @@ test("workflow imports and exports, HARs and traces all follow it", async (t) =>
   const har = { log: { entries: [], pages: [] } };
   await assert.rejects(writeHarFiles(har, { path: p("outside/a.har"), folders }), /outside the folders/);
   assert.equal(await mode((await writeHarFiles(har, { path: p("project/a.har"), folders })).path), 0o600);
+});
+
+test("a check that never ends is given up after its time, or when the call is cancelled", async () => {
+  const never = new Promise(() => {});
+  assert.equal(await within(Promise.resolve("x"), 1000), "x");
+  await assert.rejects(within(Promise.reject(new Error("no")), 1000), /no/);
+  assert.equal(await within(never, 10), null);
+  const abort = new AbortController();
+  const waits = within(never, 60000, abort.signal);
+  abort.abort();
+  assert.equal(await waits, null);
+  assert.equal(await within(Promise.reject(new Error("late")), 1000, abort.signal), null);
 });

@@ -20,23 +20,22 @@ An update replaces files under `server/`, but running processes keep old code in
 owns those processes (stdio, tracked PID), so killing them drops the MCP connection. Instead the
 old process spawns a fresh one and becomes a relay: `IDE ⇄ old PID (relay) ⇄ new process`. The
 client's MCP `initialize` is replayed so the stateful session survives
-(`server/self-restart.js:1-25`).
+(`server/self-restart.js`).
 
 ## Shape
 
-- Pure helpers: `readDiskVersion` (`server/self-restart.js:38`), `isNewerVersion` (`:50`),
-  `preflightServer` (`:64`), `createHandshakeTap` (`:90`), `startRelay` (`:164`).
+- Pure helpers: `readDiskVersion` (`server/self-restart.js`), `isNewerVersion`, `preflightServer`,
+  `createHandshakeTap`, `startRelay`.
 - The Node for the new process: `nodeToRun` (`server/cli-resolver.js`), the running one unless it was
   deleted meanwhile (`brew upgrade`), then the installed one. A new broker uses it too.
 - Switch: `SELF_RESTART_ENABLED` unless `--no-auto-restart` / `AUTODOM_AUTO_RESTART=0`
-  (`server/index.js:2108`); settle delay `AUTODOM_RESTART_SETTLE_MS` 10 s (`:2118`).
-- Gate: `maybeRestartForUpdate` waits for stale code to settle and the bridge to be idle, retries
-  forced requests: `server/index.js:2249-2273`. `restartInPlace` preflights the new code first
-  and stays on the old version if it is not ready: `:2165-2177`.
-- Fleet: primary sends `BRIDGE_CHECK_STALE` to every proxy, then restarts itself:
-  `requestFleetRestartCheck`, `:2274-2284`.
-- Bridges older than `SELF_RESTART_MIN_VERSION` 5.4.0 cannot do this; the native host restarts
-  them (`server/bridge-reaper.js:164`, `decideLegacyRestart` `:186`).
+  (`server/index.js`); settle delay `AUTODOM_RESTART_SETTLE_MS` 10 s.
+- Gate: `maybeRestartForUpdate` waits for stale code to settle and the bridge to be idle, retries forced
+  requests: `server/index.js`. `restartInPlace` preflights the new code first and stays on the old
+  version if it is not ready.
+- Fleet: primary sends `BRIDGE_CHECK_STALE` to every proxy, then restarts itself: `requestFleetRestartCheck`.
+- Bridges older than `SELF_RESTART_MIN_VERSION` 5.4.0 cannot do this; the native host restarts them
+  (`server/bridge-reaper.js`, `decideLegacyRestart`).
 
 ## Connected to
 
@@ -49,8 +48,8 @@ client's MCP `initialize` is replayed so the stateful session survives
 ## If you change this
 
 - **Hits:** MCP handshake replay (SDK protocol changes); reaper "relay" keep rule; tests
-  `tests/self-restart.test.mjs`, `server/test/test-self-restart.cjs`,
-  `test-self-restart-fleet.cjs`, `test-self-restart-silent.cjs`, `test-server-self-update.cjs`, `test-legacy-upgrade.cjs`.
+  `tests/self-restart.test.mjs`, `server/test/test-self-restart.cjs`, `test-self-restart-fleet.cjs`,
+  `test-self-restart-silent.cjs`, `test-server-self-update.cjs`, `test-legacy-upgrade.cjs`.
 - **Does not hit:** the extension's own update (Chrome reloads the extension separately).
 
 ## Surfaces

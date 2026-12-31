@@ -19,7 +19,7 @@ entity: ../../../extension/background/har-recorder.js
 Built for API testing: a recording splits into named segments (one per test case), and each
 entry names the AutoDOM tool call or user action that likely triggered it. Wire headers come from
 CDP ExtraInfo events. Secrets (auth/cookie headers, sensitive query and body keys) are redacted
-unless `includeSensitive: true` (`extension/background/har-recorder.js:1-23`). `_maskBody` decides by
+unless `includeSensitive: true` (`extension/background/har-recorder.js`). `_maskBody` decides by
 what a body looks like (JSON, multipart, form), its type is a hint; broken JSON that names a secret is
 not saved. Addresses, also in headers: `redactUrl` and `redactAddresses` in `debug-capture.js`, shared with
 `get_network_requests`, `get_console_logs` and `network_rules`. Bodies come from the page: keep every pass linear, no
@@ -27,13 +27,16 @@ recursion they can drive, no throw: `redactUrl` runs while a network rule holds 
 
 ## Shape
 
-- Limits: 5000 entries, 256 KB/body default (1 MB max), 20 MB total default (64 MB max),
-  8 sessions, trigger window 3 s: `extension/background/har-recorder.js:26-39`.
-- Lives in SW memory until stopped; exported as `globalThis.AutoDOMHar` at `:1405`.
-- Disk: `writeHarFiles` (one file or one per segment, optional curl script,
-  `server/har-export.js:97`), `toCurl` (`:47`), `writeArtifact` (`:82`, also perf traces).
-  Where they may write: `server/file-access.js` (allowed folders, `0600`, no overwrite unasked).
-- Tools `har_start`, `har_status`, `har_entries`, `har_stop`: `server/index.js:11430-11510`.
+- Limits: 5000 entries, 256 KB/body default (1 MB max), 20 MB total default (64 MB max), 8 sessions,
+  trigger window 3 s: `extension/background/har-recorder.js`.
+- Lives in SW memory until stopped; exported as `globalThis.AutoDOMHar`.
+- Whose it is: `_harTabs` (`extension/background/service-worker.js`, `startedBy`, null for the user and
+  for a client without a session). A session's recording ends, unsaved, when it gives the tab back or
+  ends (`_endRecordingsOf`); the user's goes on and keeps the debugger.
+- Disk: `writeHarFiles` (one file or one per segment, optional curl script, `server/har-export.js`),
+  `toCurl`, `writeArtifact` (also perf traces). Where they may write: `server/file-access.js` (allowed
+  folders, `0600`, no overwrite unasked).
+- Tools `har_start`, `har_status`, `har_entries`, `har_stop`: `server/index.js`.
 
 ## Connected to
 

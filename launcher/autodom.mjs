@@ -155,8 +155,9 @@ async function runPostinstall() {
       const { installNativeHost } = await importFromApp("native-host-install.js");
       installNativeHost({ serverDir: SERVER_DIR, env: process.env });
     }
-  } catch {
+  } catch (err) {
     // `autodom setup` does the same work and reports problems
+    if (err?.code === "AUTODOM_TEST_GUARD") note(err.message); // a test's mistake must not be silent
   }
   process.exit(0);
 }

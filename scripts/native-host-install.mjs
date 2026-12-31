@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Registers (or removes) the AutoDOM native-messaging helper,
-// "com.autodom.bridge", for every installed Chromium browser.
+// "com.autodom.bridge", for every installed Chromium browser and for Firefox.
 //
 // The helper (server/native-host.js) is what lets the extension's Bridge
 // check / Fix kill stale AutoDOM servers and start a fresh one without a

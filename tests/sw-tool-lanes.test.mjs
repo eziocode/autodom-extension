@@ -340,3 +340,18 @@ test("isolated client without a tab fails closed instead of using the user's tab
   await assert.rejects(sw.run("getActiveTab()"), /NO_AUTODOM_TAB/);
   assert.equal(sw.run("_ctxlessCalls"), 1);
 });
+
+test("another client's tab is TAB_IN_USE for pin_tab and switch_tab, without naming the client", async () => {
+  const sw = await settle(loadSw());
+  await sw.chrome.storage.local.set({ isolationEnabled: true });
+  await pin(sw, "ses_holder", 1, "p1");
+  for (const tool of ["pin_tab", "switch_tab"]) {
+    sw.call({ type: "TOOL_CALL", id: tool, clientId: "ses_other", tool, params: { tabId: 1 } });
+    const r = await sw.waitResult(tool);
+    assert.equal(r.code, "TAB_IN_USE", JSON.stringify(r));
+    assert.equal(r.error, "TAB_IN_USE: tab 1 is in use by another AutoDOM session.");
+    assert.equal(JSON.stringify(r).includes("ses_holder"), false);
+  }
+  sw.call({ type: "TOOL_CALL", id: "mine", clientId: "ses_holder", tool: "get_page_info", params: {} });
+  assert.equal((await sw.waitResult("mine")).error, undefined, "the holder still works");
+});

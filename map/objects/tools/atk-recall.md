@@ -18,19 +18,18 @@ ATK ("AutoDOM Token Killer") in `server/atk/`: shrinks tool results before they 
 
 Snapshots, HTML, console and network dumps are huge. Compact by default, but never lossy: cut
 text goes to a recall store and the output says how to fetch it. The store is memory-only
-because it holds page content (`server/atk/recall-store.js:1-5`).
+because it holds page content (`server/atk/recall-store.js`).
 
 ## Shape
 
-- `compactResult(tool, raw, params)` for heavy tools (`server/atk/index.js:91`);
-  `finalizeResult` generic cap + stats for every tool (`:108`), applied in the registration
-  wrapper (`server/index.js:9237`).
-- Off per call `verbose: true`, globally `AUTODOM_OUTPUT=full` (`server/atk/index.js:39-41`).
-- Filters and budgets: `server/atk/filters.js` (`BUDGETS` `:11`).
-- Recall store: 64 entries, 32 MB, 30 min TTL (`server/atk/recall-store.js:8-12`).
+- `compactResult(tool, raw, params)` for heavy tools (`server/atk/index.js`); `finalizeResult` generic
+  cap + stats for every tool, applied in the registration wrapper (`server/index.js`).
+- Off per call `verbose: true`, globally `AUTODOM_OUTPUT=full` (`server/atk/index.js`).
+- Filters and budgets: `server/atk/filters.js` (`BUDGETS`).
+- Recall store: 64 entries, 32 MB, 30 min TTL (`server/atk/recall-store.js`).
 - User rules: `~/.autodom/filters.json`; project `.autodom/filters.json` only with
-  `AUTODOM_TRUST_PROJECT_FILTERS=1` (`server/atk/rules.js:1-15`).
-- Tools `recall` (`server/index.js:11708`), `token_stats` (`:11721`).
+  `AUTODOM_TRUST_PROJECT_FILTERS=1` (`server/atk/rules.js`).
+- Tools `recall` (`server/index.js`), `token_stats`.
 
 ## Connected to
 

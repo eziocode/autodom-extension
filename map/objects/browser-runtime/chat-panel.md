@@ -25,17 +25,18 @@ The panel is also where ActionGate prompts appear and where the user changes app
 
 - `extension/sidepanel/index.html` loads `approvals.js`, `bootstrap.js`, `common/webext-api.js`,
   `content/chat-panel.js`; the toolbar icon opens it (`setPanelBehavior`; `side_panel` in manifest).
-- Ctrl/Cmd+Shift+K toggles it (`_toggleNativeSidePanelForWindow`); Ctrl/Cmd+Shift+L opens it with the
-  cursor in the prompt (`_openSidePanelPrompt` → `AUTODOM_SIDEPANEL_FOCUS`).
+- Ctrl/Cmd+Shift+K toggles it (`AutoDOMBrowser.panel.toggle`, [browser-adapter](browser-adapter.md));
+  Ctrl/Cmd+Shift+L opens it with the cursor in the prompt (`AutoDOMBrowser.panel.openPrompt` →
+  `AUTODOM_SIDEPANEL_FOCUS`).
 - Prompts: `_askChatUser` in the service worker; with no panel open they wait in `approvals.js`.
-- Talks to SW; SW routes to the chat agent ([agent-tools](agent-tools.md)) or to the IDE agent
-  over the bridge (`get_pending_chat_requests` / `respond_to_chat`).
-- Chat-panel requests act on the user's tab (bypass isolation) under client id
-  `<MY_CLIENT_ID>:chat`: `server/index.js:863-870`.
-- A chat answered by a command-line tool runs in the bridge: `runCliPrompt` (`server/index.js:8637`), arguments from
-  `server/cli-args.js` (AutoDOM's tools or none, the prompt on stdin), Claude and Copilot attached to AutoDOM's
-  tools by `_attachChatMcp` (`server/index.js:8593`). Provider addresses: `server/provider-url.js`, same function in
-  `extension/background/providers.js`.
+- Talks to SW; SW routes to the chat agent ([agent-tools](agent-tools.md)) or to the IDE agent over the
+  bridge (`get_pending_chat_requests` / `respond_to_chat`).
+- Chat-panel requests act on the user's tab (bypass isolation) under client id `<MY_CLIENT_ID>:chat`:
+  `server/index.js`.
+- A chat answered by a command-line tool runs in the bridge: `runCliPrompt` (`server/index.js`),
+  arguments from `server/cli-args.js` (AutoDOM's tools or none, the prompt on stdin), Claude and Copilot
+  attached to AutoDOM's tools by `_attachChatMcp` (`server/index.js`). Provider addresses:
+  `server/provider-url.js`, same function in `extension/background/providers.js`.
 
 ## Connected to
 

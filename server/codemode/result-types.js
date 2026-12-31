@@ -77,7 +77,7 @@ export const RESULT_TYPES = {
   list_tabs: `{
     tabs: Array<{ id: number; listIndex: number; index: number; title: string; url: string; active: boolean;
       status: string; windowId: number; groupId?: number; autodomOwned?: boolean; autodomAdopted?: boolean }>;
-    count: number; isolated?: boolean; scope?: "all" | "autodom-group";
+    count: number; inUseByOtherSessions?: number; isolated?: boolean; scope?: "all" | "autodom-group";
   }`,
   open_new_tab: `{ success: true; tabId: number; url: string; title?: string; status?: string; windowId: number; [k: string]: any }`,
   switch_tab: `{ success: true; tabId: number; title?: string; url?: string; windowId?: number; [k: string]: any }`,

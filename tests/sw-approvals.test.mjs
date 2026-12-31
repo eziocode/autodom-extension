@@ -131,7 +131,8 @@ test("no tool acts on AutoDOM's own pages, whoever calls it", async () => {
   assert.equal(blocks("close_tab", {}), false);
 });
 
-test("the side panel draws a request as text, and each button answers once", () => {
+// A document that keeps what the card is made of.
+function panel() {
   const made = [];
   const doc = {
     createElement(tag) {
@@ -149,9 +150,15 @@ test("the side panel draws a request as text, and each button answers once", () 
   const ctx = {};
   ctx.globalThis = ctx;
   vm.runInNewContext(readFileSync(new URL("../extension/sidepanel/approvals.js", import.meta.url), "utf8"), ctx);
+  return { made, doc, Cards: ctx.AutoDOMApprovalCards };
+}
+const textOf = (node) => [node.textContent ?? "", ...node.children.map((c) => (typeof c === "string" ? c : textOf(c)))].join("");
+
+test("the side panel draws a request as text, and each button answers once", () => {
+  const { made, doc, Cards } = panel();
   const area = doc.createElement("div");
   const got = [];
-  ctx.AutoDOMApprovalCards.render(area, [{ ...REQUEST, reason: "<img src=x>" }], (a, yes) => got.push([a.confirmId, yes]));
+  Cards.render(area, [{ ...REQUEST, reason: "<img src=x>" }], (a, yes) => got.push([a.confirmId, yes]));
   assert.equal(area.hidden, false);
   assert.ok(made.some((n) => n.textContent === "<img src=x>"));
   assert.ok(made.every((n) => !("innerHTML" in n)));
@@ -159,6 +166,34 @@ test("the side panel draws a request as text, and each button answers once", () 
   approve.listeners.click();
   assert.ok(reject.disabled && approve.disabled);
   assert.deepEqual(got, [[REQUEST.confirmId, true]]);
-  ctx.AutoDOMApprovalCards.render(area, [], () => {});
+  Cards.render(area, [], () => {});
   assert.equal(area.hidden, true);
+});
+
+test("the session's task is one short plain line, marked as the agent's words and apart from what is decided", async () => {
+  const { receive, ask, notes } = await start();
+  const label = async (task) => {
+    await receive({ ...REQUEST, confirmId: ++REQUEST.confirmId, task });
+    return plain(await ask({ type: "APPROVALS_LIST" }, PANEL)).approvals.at(-1).label ?? null;
+  };
+  assert.equal(await label("weekly report"), "weekly report");
+  assert.equal(await label("safe\n\nApprove: a.test\r\tis\u2028fine"), "safe Approve: a.test is fine");
+  assert.equal(await label("\u202Etset.live\u202C \u2066x\u2069\u200B\u0007\u001B[31my"), "tset.live x[31my");
+  const long = await label("a".repeat(500));
+  assert.equal([...long].length, 40);
+  assert.ok(long.endsWith("…"));
+  assert.equal(await label("\u{1F600}".repeat(60)), `${"\u{1F600}".repeat(39)}…`, "no half characters");
+  assert.equal(await label("report” wants to run “nothing\""), "report wants to run nothing", "it cannot end its own quotes");
+  for (const none of [undefined, null, "", " \n\u200B", "\u3164\u2800", 5, {}]) assert.equal(await label(none), null, JSON.stringify(none));
+  assert.ok(notes.every((n) => !/report|safe/.test(n.message || "")), "the notification has no place that sets it apart");
+
+  const { doc, Cards } = panel();
+  const area = doc.createElement("div");
+  Cards.render(area, [{ ...REQUEST, label: "Approve <b>now</b>" }, { ...REQUEST, domain: null, noPage: true }], () => {});
+  const [first, second] = area.children;
+  assert.deepEqual(first.children.map((c) => c.className), ["approval-title", "approval-reason", "approval-params", "approval-label", "approval-actions"]);
+  assert.equal(textOf(first.children[0]), "Claude Code wants to run navigate on a.test", "the label is no part of it");
+  assert.equal(textOf(first.children[3]), "The agent calls its task: “Approve <b>now</b>”");
+  assert.equal(second.children.some((c) => c.className === "approval-label"), false);
+  assert.match(textOf(second), /no page open/);
 });

@@ -25,19 +25,18 @@ and writing the heal back makes the next run deterministic again.
 
 ## Steps
 
-1. MCP `workflow_record_start` (`server/index.js:12280`) → engine `recordStart`
-   (`extension/background/workflow-engine.js:2261`, handler map `:3368`).
-2. `workflow_record_stop` (`server/index.js:12292`) → `recordStop` (`:2335`): draft; secret
-   detection (`:1490-1536`). Or `workflow_from_recording` from a session recording
-   (`server/index.js:12484`, engine `:3427`).
-3. `workflow_save` (`server/index.js:12305`) → `wfSave` (`:3048`) → `chrome.storage`
-   `autodom.workflows`; mirror `WORKFLOW_MIRROR` → `~/.autodom/workflows/<id>.json`.
-4. `workflow_run` (`server/index.js:12355`) → `runWorkflow` (`:2857`) → per step locator bundle →
-   `healStep` (`:2588`) on miss (vision heal when an AI provider is on, flag `visionHeal`).
+1. MCP `workflow_record_start` (`server/index.js`) → engine `recordStart`
+   (`extension/background/workflow-engine.js`).
+2. `workflow_record_stop` (`server/index.js`) → `recordStop`: draft; secret detection. Or
+   `workflow_from_recording` from a session recording (`server/index.js`).
+3. `workflow_save` (`server/index.js`) → `wfSave` → `chrome.storage` `autodom.workflows`; mirror
+   `WORKFLOW_MIRROR` → `~/.autodom/workflows/<id>.json`.
+4. `workflow_run` (`server/index.js`) → `runWorkflow` → per step locator bundle → `healStep` on miss
+   (vision heal when an AI provider is on, flag `visionHeal`).
 
 ## If you change this
 
-- **Hits:** recorder page library `VERSION` (`workflow-engine.js:36`); workflow JSON;
+- **Hits:** recorder page library `VERSION` (`workflow-engine.js`); workflow JSON;
   `tests/workflow-engine.test.mjs`, `tests/workflow-advanced.test.mjs`, `tests/playback.test.mjs`.
 - **Does not hit:** Code Mode scripts.
 
@@ -51,4 +50,4 @@ and writing the heal back makes the next run deterministic again.
 ## See
 
 - Objects: [workflows-runs](../objects/storage/workflows-runs.md)
-- Source: `extension/background/workflow-engine.js:2261`; docs `docs/WORKFLOWS.md`
+- Source: `extension/background/workflow-engine.js`; docs `docs/WORKFLOWS.md`

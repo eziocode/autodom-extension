@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
 import {
+  FIREFOX_EXTENSION_ID,
   HOST_NAME,
   browserDirs,
   hostHome,
@@ -32,6 +33,7 @@ import {
   uninstallNativeHost,
   windowsWrapperText,
 } from "../server/native-host-install.js";
+import { FIREFOX_ID } from "../scripts/firefox-manifest.mjs";
 
 const opts = { skip: process.platform === "win32" };
 const DEFAULT_ID = "kpjdffgogiajnkajnjneiboaincnaokf";
@@ -269,4 +271,103 @@ test("an invalid extension id is refused", opts, (t) => {
     () => installNativeHost({ serverDir, extensionIds: ["nope"], env }),
     /Invalid extension ID/,
   );
+});
+
+// ─── Firefox ─────────────────────────────────────────────────
+
+// No override set: the paths a real setup uses, under a temporary home.
+function homeWith(t, ...folders) {
+  const home = mkdtempSync(join(tmpdir(), "autodom-nhi-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  for (const f of folders) mkdirSync(join(home, f), { recursive: true });
+  return { home, serverDir: makeServerDir(home, "server") };
+}
+const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
+const FIREFOX_PLACES = {
+  darwin: ["Library/Application Support/Firefox", "Library/Application Support/Mozilla/NativeMessagingHosts"],
+  linux: [".mozilla/firefox", ".mozilla/native-messaging-hosts"],
+};
+
+test("the add-on ID is the one in the Firefox manifest", () => {
+  assert.equal(FIREFOX_EXTENSION_ID, FIREFOX_ID);
+});
+
+for (const [platform, [profiles, hosts]] of Object.entries(FIREFOX_PLACES)) {
+  test(`Firefox gets its own manifest in ${hosts} (${platform})`, opts, (t) => {
+    const { home, serverDir } = homeWith(t, profiles);
+    const place = { env: {}, home, platform };
+    const { wrapper, registered } = installNativeHost({ serverDir, ...place });
+    const path = join(home, hosts, `${HOST_NAME}.json`);
+    assert.deepEqual(registered, [path]);
+    const manifest = readJson(path);
+    assert.deepEqual(manifest.allowed_extensions, ["autodom@eziocode.github.io"]);
+    assert.equal("allowed_origins" in manifest, false);
+    assert.equal(manifest.name, HOST_NAME);
+    assert.equal(manifest.type, "stdio");
+    assert.equal(manifest.path, wrapper);
+    assert.ok(wrapper.startsWith(home));
+
+    assert.deepEqual(uninstallNativeHost(place).removed, [path]);
+    assert.equal(existsSync(path), false);
+  });
+}
+
+test("without Firefox nothing is made for it", opts, (t) => {
+  for (const platform of ["darwin", "linux"]) {
+    const { home, serverDir } = homeWith(t);
+    assert.deepEqual(installNativeHost({ serverDir, env: {}, home, platform }).registered, []);
+    assert.equal(existsSync(join(home, ".mozilla")), false);
+    assert.equal(existsSync(join(home, "Library", "Application Support", "Mozilla")), false);
+  }
+});
+
+test("a Firefox profile in the newer Linux folder counts too, and the manifest stays in ~/.mozilla", opts, (t) => {
+  const { home, serverDir } = homeWith(t, ".config/mozilla/firefox");
+  const { registered } = installNativeHost({ serverDir, env: {}, home, platform: "linux" });
+  assert.deepEqual(registered, [join(home, ".mozilla", "native-messaging-hosts", `${HOST_NAME}.json`)]);
+});
+
+test("Chromium manifests are unchanged next to Firefox's", opts, (t) => {
+  const { home, serverDir } = homeWith(t, "Library/Application Support/Google/Chrome", "Library/Application Support/Firefox");
+  const { registered, wrapper } = installNativeHost({ serverDir, env: {}, home, platform: "darwin" });
+  assert.equal(registered.length, 2);
+  assert.deepEqual(readJson(registered[0]), {
+    name: HOST_NAME,
+    description: "AutoDOM bridge helper — inspect, flush and restart local AutoDOM servers",
+    path: wrapper,
+    type: "stdio",
+    allowed_origins: [`chrome-extension://${DEFAULT_ID}/`],
+  });
+});
+
+test("a test's redirected folders never reach the real Firefox folder", opts, (t) => {
+  const { root, env } = sandbox(t, { browsers: ["Chrome"] });
+  mkdirSync(join(root, FIREFOX_PLACES.darwin[0]), { recursive: true });
+  const one = (over) => ({ ...env, ...over });
+  const { AUTODOM_BROWSER_DIRS: _dirs, ...homeOnly } = env;
+  for (const e of [one({}), homeOnly]) {
+    const { registered } = installNativeHost({ serverDir: makeServerDir(root, "server"), env: e, home: root, platform: "darwin" });
+    assert.ok(registered.every((p) => !p.includes("Mozilla")), registered.join("\n"));
+  }
+});
+
+test("Windows registers Firefox under HKCU\\Software\\Mozilla, with a manifest of its own", opts, (t) => {
+  const { home, serverDir } = homeWith(t);
+  const calls = [];
+  const place = { env: { LOCALAPPDATA: home }, home, platform: "win32", reg: (args) => calls.push(args) };
+  const { registered, wrapper } = installNativeHost({ serverDir, ...place });
+  const key = `HKCU\\Software\\Mozilla\\NativeMessagingHosts\\${HOST_NAME}`;
+  assert.ok(registered.includes(key), registered.join("\n"));
+  const valueOf = (k) => calls.find((a) => a[0] === "add" && a[1] === k)?.[6];
+  assert.deepEqual(readJson(valueOf(key)).allowed_extensions, ["autodom@eziocode.github.io"]);
+  assert.equal("allowed_origins" in readJson(valueOf(key)), false);
+  const chrome = readJson(valueOf(`HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${HOST_NAME}`));
+  assert.deepEqual(chrome.allowed_origins, [`chrome-extension://${DEFAULT_ID}/`]);
+  assert.equal("allowed_extensions" in chrome, false);
+  assert.match(readFileSync(wrapper, "utf8"), /native-host\.js" %\*\r\n$/, "the caller argument reaches the helper");
+
+  calls.length = 0;
+  assert.ok(uninstallNativeHost(place).removed.includes(key));
+  assert.ok(calls.some((a) => a[0] === "delete" && a[1] === key));
+  assert.equal(existsSync(join(home, "AutoDOM", "native-host")), false);
 });

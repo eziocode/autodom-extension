@@ -6,6 +6,42 @@ All notable changes to AutoDOM are documented in this file.
 
 ## Unreleased
 
+- **After updating from a version before 9.0.0, restart all your AI tools.** A server that was
+  already running keeps its old code, and no longer gets to the browser. Its error may tell the agent
+  to run `node server/index.js --stop`: do not. That stops the new server, which works; restart the
+  tool that shows the error instead. A new server that finds an old one on its port now asks it
+  to leave and takes over as soon as no other AI tool uses it.
+- **Every conversation has its own tabs.** Several conversations, also those of one app that
+  starts a single AutoDOM server for all of them, can use the browser at the same time without
+  seeing or touching each other's tabs. The first browser call starts a session, its reply gives
+  an id, and later calls pass it. New optional parameters on every tool except `code_api` and
+  `recall`: `session`, and `task`, which starts a session and names its tab group.
+- **Changed: a later call without the id is refused** (`SESSION_REQUIRED`), for every client.
+  `AUTODOM_SESSIONS=single` brings back one shared session per server process.
+- **Conversations that are open while the update lands go on as before**, with one shared session for
+  each AI app. Restart the app to give each of its conversations tabs of its own.
+- **Changed: only `pin_tab` takes a tab you have open.** `switch_tab` no longer does.
+- **A script stops when its tab is no longer what it was:** closed (`TAB_CLOSED`), taken by you
+  (`TAB_MOVED`) or on a page something else opened (`TAB_NAVIGATED`). Batches and workflows too.
+  A tab another session holds, or one of yours, answers `TAB_IN_USE`.
+- **A page you opened is never closed or left by an agent.** Open one in a tab the agent created
+  and the tab is yours: it leaves the group and stays open. **Changed:** `close_tab {force:true}` no
+  longer closes a tab you lent with `pin_tab`; it goes back to you.
+- **A tab belongs to the session whose page opened it**, also when another tab was in front. Chrome
+  names the tab in front as the opener; what your own pages open is no longer taken for AutoDOM's.
+- **Sessions last longer and survive restarts.** An idle session ends after 30 minutes (was 5), one
+  whose client is gone after 2 minutes (was at once). An extension or server restart restores them.
+  A tab you are looking at stays open when a session times out, and so does a page that asks
+  "Leave this page?" when the session finishes.
+- **Kept per session:** held actions, diagnostics, recordings, drafts, runs, downloads, step
+  snapshots and dialogs.
+- Isolation also works in a browser without tab groups.
+- **`handle_dialog` answers after a pause.** When the extension had restarted while a dialog was open,
+  it waited for that dialog instead. A dialog that opens just then is now named, no longer called one
+  that only you can answer.
+- **Approvals belong to one conversation.** The question names the page of the conversation that
+  asks, not the one you look at, and shows what the agent calls its task as the agent's own words.
+  No conversation can see, answer or cancel another's, and at most 10 of one wait at a time.
 - **Fixed: AutoDOM stopped working in open apps after a Node update.** Homebrew deletes the old Node when it
   installs a new one. An AutoDOM server that was running on it could no longer move to a new AutoDOM version, so
   its tools failed until you restarted the app. It now takes the Node that is installed.

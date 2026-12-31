@@ -26,7 +26,7 @@ fs.rmSync(LOCK, { force: true });
 
 const REAL = path.resolve(__dirname, "..");
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "autodom-selfupdate-"));
-const SERVER_FILES = ["index.js", "self-restart.js", "update-utils.js", "bridge-reaper.js", "broker-spawn.js", "native-host.js", "bridge-client.js", "link-auth.js", "http-guard.js", "redact.js", "domain-policy.js", "tool-tiers.js", "approvals.js", "file-access.js", "cli-args.js", "page-text.js", "provider-url.js", "automation-store.js", "har-export.js", "viewer-app.js", "timing-stats.js", "browser-registry.js", "step-trail.js", "tool-args.js", "client-profile.js", "guide.js", "site-memory.js", "provider-tuning.js", "cli-resolver.js", "cli-detector.js", "app-home.js", "browser-name.js", "package.json", "package-lock.json"];
+const SERVER_FILES = ["index.js", "self-restart.js", "update-utils.js", "bridge-reaper.js", "broker-spawn.js", "native-host.js", "bridge-client.js", "link-auth.js", "http-guard.js", "redact.js", "domain-policy.js", "tool-tiers.js", "approvals.js", "file-access.js", "cli-args.js", "page-text.js", "provider-url.js", "automation-store.js", "har-export.js", "viewer-app.js", "upload-bytes.js", "timing-stats.js", "browser-registry.js", "step-trail.js", "tool-args.js", "client-profile.js", "guide.js", "site-memory.js", "sessions.js", "waiting-sessions.js", "provider-tuning.js", "cli-resolver.js", "cli-detector.js", "app-home.js", "browser-name.js", "native-host-install.js", "package.json", "package-lock.json"];
 const EXT_ID = "kpjdffgogiajnkajnjneiboaincnaokf";
 const CANON = "https://github.com/eziocode/autodom-extension/releases/download";
 
@@ -155,6 +155,7 @@ async function main() {
     stdio: ["pipe", "pipe", "pipe"],
     env: {
       ...process.env,
+      AUTODOM_SESSIONS: "single",
       AUTODOM_HOME,
       AUTODOM_INACTIVITY_TIMEOUT: "0",
       AUTODOM_RESTART_IDLE_MS: "200",

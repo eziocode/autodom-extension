@@ -6,10 +6,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { startBridge } from "./helpers/fake-bridge.mjs";
-import { GUIDE_TOPIC_NAMES, GUIDE_TOPICS, GUIDE_URI, TOPIC_LIMIT, guideIndex, guideTopic, skillFile, taskPrompt } from "../server/guide.js";
+import { GUIDE_TOPIC_NAMES, GUIDE_TOPICS, GUIDE_URI, SESSION_RULE, TOPIC_LIMIT, guideIndex, guideTopic, skillFile, taskPrompt } from "../server/guide.js";
 
 test("every topic is short enough to read when it is needed", () => {
-  assert.deepEqual(GUIDE_TOPIC_NAMES, ["start", "targeting", "waits", "errors", "tools", "code-mode"]);
+  assert.deepEqual(GUIDE_TOPIC_NAMES, ["start", "targeting", "waits", "errors", "sessions", "tools", "code-mode"]);
   for (const name of GUIDE_TOPIC_NAMES) {
     const text = guideTopic(name);
     assert.ok(text.length <= TOPIC_LIMIT, `${name} is ${text.length} characters`);
@@ -18,7 +18,7 @@ test("every topic is short enough to read when it is needed", () => {
   }
   assert.equal(guideTopic("nope"), null);
   assert.equal(guideTopic(" START "), guideTopic("start"), "names are forgiving");
-  assert.ok(taskPrompt("Book a room").length < 2600);
+  assert.ok(taskPrompt("Book a room").length < 2900);
   assert.match(taskPrompt("Book a room"), /Task: Book a room$/);
   assert.doesNotMatch(taskPrompt(""), /Task:/);
 });
@@ -45,7 +45,7 @@ test("the guide names only tools that exist, and the lean ones without use_tool"
 });
 
 test("served three ways: resources, the autodom_task prompt, and code_api {guide}", async (t) => {
-  const bridge = await startBridge(() => ({ success: true }));
+  const bridge = await startBridge(() => ({ success: true }), { AUTODOM_SESSIONS: "strict" });
   t.after(() => bridge.stop());
 
   const listed = (await bridge.rpc("resources/list", {})).result.resources.map((r) => r.uri);
@@ -65,7 +65,52 @@ test("served three ways: resources, the autodom_task prompt, and code_api {guide
   assert.match(String(await bridge.call("code_api", {})), /autodom\./, "no guide argument: the API, as before");
 
   assert.match(bridge.instructions, /code_api \{guide:"start"\}/);
-  assert.ok(bridge.instructions.length < 1300, `instructions are ${bridge.instructions.length} characters`);
+  assert.ok(bridge.instructions.length < 1500, `instructions are ${bridge.instructions.length} characters`);
+});
+
+test("the rule about sessions is the same sentence everywhere an agent or a person reads it", async (t) => {
+  assert.equal(
+    SESSION_RULE,
+    'Your first browser call: pass task:"2-4 words naming the work" (it names the tab group). The reply gives you a session id; ' +
+      'pass session:"<id>" on every later call, including run_code and finish_session. Never use an id you were not given.',
+  );
+  assert.ok(guideTopic("start").includes(SESSION_RULE));
+  const readme = (await readFile(new URL("../README.md", import.meta.url), "utf8")).replace(/\s+/g, " ");
+  assert.ok(readme.includes(SESSION_RULE), "README");
+  for (const env of [{}, { AUTODOM_CODE_MODE: "only" }, { AUTODOM_TOOLS: "full" }]) {
+    const bridge = await startBridge(() => ({ success: true }), { AUTODOM_SESSIONS: "strict", ...env });
+    t.after(() => bridge.stop());
+    assert.ok(bridge.instructions.includes(SESSION_RULE), JSON.stringify(env));
+    assert.ok(bridge.instructions.length < 1500, `instructions are ${bridge.instructions.length} characters`);
+  }
+  // No reply carries an id there, so nothing asks for one.
+  const single = await startBridge(() => ({ success: true }));
+  t.after(() => single.stop());
+  assert.doesNotMatch(single.instructions, /session:"/);
+  const prompt = (await single.rpc("prompts/get", { name: "autodom_task", arguments: {} })).result.messages[0].content.text;
+  const resource = (await single.rpc("resources/read", { uri: `${GUIDE_URI}/start` })).result.contents[0].text;
+  for (const text of [await single.call("code_api", { guide: "start" }), await single.call("code_api", { guide: "sessions" }), prompt, resource]) {
+    assert.doesNotMatch(String(text), /session id|pass session|\{session\}|, session\}|, task\}/i);
+  }
+});
+
+test("without session ids the guide keeps everything else, and no line about ids is left", () => {
+  for (const name of GUIDE_TOPIC_NAMES) {
+    const text = guideTopic(name, { single: true });
+    assert.doesNotMatch(text, /SESSION_|[{,] ?(session|task)\b[}:]|\bpass an id\b|session id/, name);
+    assert.ok(text.length > guideTopic(name).length * 0.6, name);
+  }
+  assert.match(guideTopic("start", { single: true }), /^# [^\n]+\n\n1\. navigate \{url\} /);
+  assert.match(guideTopic("sessions", { single: true }), /TAB_NAVIGATED/);
+});
+
+test("the guide and the README say what to do for every session error", async () => {
+  const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
+  for (const code of ["SESSION_REQUIRED", "SESSION_UNKNOWN", "TAB_IN_USE", "TAB_CLOSED", "TAB_MOVED", "TAB_NAVIGATED"]) {
+    assert.match(guideTopic("sessions"), new RegExp(`^- ${code}: `, "m"));
+    assert.match(readme, new RegExp(`^\\| \`${code}\` \\|`, "m"));
+  }
+  assert.match(guideTopic("errors"), /guide:"sessions"/, "the errors topic says where they are");
 });
 
 test("the shipped skill file is the guide, not a copy that drifted", async () => {

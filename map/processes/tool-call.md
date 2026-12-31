@@ -1,7 +1,7 @@
 ---
 type: process
 status: verified
-verified: 2026-12-19 @ 2f1ae7b
+verified: 2026-12-31 @ 5d57750
 description: "MCP client → worker → broker → extension SW → handler → page, and back"
 consumes: [../objects/tools/tool-registry.md, ../objects/tools/tool-args.md, ../objects/permissions/server-tiers.md, ../objects/permissions/action-gate.md, ../objects/bridge/tool-lanes.md, ../objects/browser-runtime/sw-tool-handlers.md]
 produces: [../objects/storage/audit-log.md, ../objects/storage/step-trail.md, ../objects/tools/atk-recall.md]
@@ -26,56 +26,67 @@ adds one relay hop so no client owns the port.
 
 ## Steps
 
-1. SDK handler: preprocess args, resume approvals, call `execute`
-   (`server/index.js:9220-9236`).
-2. `execute` → `callExtensionTool(tool, params)` (`server/index.js:5590`); tier, domain guard,
-   confirm mode.
-3. Worker (proxy role): sends `INTERNAL_PROXY_CALL` with its client id to the broker
-   (`server/index.js:5826`); a worker owns no browser socket and binds nothing.
-   Owner of the port binds the frame's client id, `browsers.bind(clientId)` (`:5858`), and sends
-   `TOOL_CALL` to that browser only, `sendToExtension(instanceId, …)` (`:5959`). The client keeps
-   its browser until `SESSION_RELEASED` (`_handleSessionReleased`, `:5302`), `CLIENT_GONE`
-   (`notifyClientGone`, `:1480`) or that browser closes; then exactly one call returns
-   `BROWSER_CLOSED_RESULT` (`code: "browser_closed"`, `:940`) and the next binds to the active
-   browser. A bound browser that is unlinked but not gone is waited for (`RECONNECT_GRACE_MS`);
-   with no browser linked the wait follows the active browser.
-4. Broker: `_handleInternalProxyCall` (`:4239`) → per-client lane `_scheduleOnLane` →
-   `_runInternalProxyCall` (`:4250`): the same bind (`attempt`, `:4354`), tier/domain checks, then
-   `TOOL_CALL` to the bound browser with a fresh id (`:4331`). Every `pendingCalls` entry on the
-   owner keeps the `instanceId` it was sent to; `sendToolCancel` (`:932`) goes there too.
-   A chat-panel request (`_handleAiChatRequest`, `:3680`) and a scheduled script
-   (`_runSavedScriptUnattended`, `:10518`) first pin their client id to the asking browser with
-   `browsers.bindTo`.
-5. Extension: `_onWsConn_TOOL_CALL` (`extension/background/service-worker.js:4713`) →
-   `_runBridgeToolCall` (`:4753`, per-tab lanes) → `_runBridgeTool` (`:4849`) →
-   `handleToolCallWithRecording` (`:13745`, `_bridgePolicyCheck`) → `handleToolCall` (`:7638`,
-   rate limit) → `TOOL_HANDLERS.get(tool)` (`:7715`) → `executeInTab` (`:8762`);
-   what password fields hold is taken out of the result (`_withoutSecrets`).
-   An action tool called with `snapshot` (`_actionWithSnapshot`, `server/index.js:8968`) sends
-   `snapshotAfter: true`; the extension returns the snapshot on the same result
-   (`__snapshot`, removed before the client sees it). An extension that does not return one is
-   asked with a second `take_snapshot` call. Diff baselines are kept per tab and URL
-   (`_snapshotView`, `:8958`).
-6. Extension replies `TOOL_RESULT` (`extension/background/service-worker.js:4820`).
-7. Broker: `_handleToolResult` (`server/index.js:4458`) resolves the pending call only when the
-   result arrived on the socket stored for that call's `instanceId` (another browser's
-   `TOOL_RESULT` for the same id is ignored); for a proxied call `sendResult` forwards
-   `TOOL_RESULT` to the worker.
-8. Worker: `wrappedResolve` turns `approvalRequired` into a hold and audits
-   (`server/index.js:5639-5651`); SDK wrapper applies `finalizeResult` (ATK) (`:9237`), and
-   `withPageNote` (`server/page-text.js`) marks results that carry page text: a field in a JSON object, else a last line.
+1. SDK handler: preprocess args, take `session` and `task` off them, resume approvals, call `execute`
+   (`server/index.js`).
+2. `execute` → `callExtensionTool(tool, params)` (`server/index.js`): which session it is in
+   (`frameClient`, see [sessions](../objects/bridge/sessions.md)), tier, domain guard, confirm mode. A
+   call that cannot be given a session is answered here and not sent.
+3. Worker (proxy role): sends `INTERNAL_PROXY_CALL` with the call's client id to the broker
+   (`server/index.js`); a worker owns no browser socket and binds nothing. The owner of the port binds
+   that id, `browsers.bind(clientId)`, and sends `TOOL_CALL` to that browser only,
+   `sendToExtension(instanceId, …)`. For a session it does not know it first waits for a browser to
+   announce it (`_sessionHome`). The client keeps its browser until `SESSION_RELEASED`
+   (`_handleSessionReleased`) or that browser is gone. Unlinked for a moment: waited for
+   (`RECONNECT_GRACE_MS`; with no browser linked, the active one). A session's browser away for longer:
+   `code: "browser_not_linked"`, try again. Gone: exactly one call returns `BROWSER_CLOSED_RESULT`
+   (`code: "browser_closed"`); a session is over then and the reply says to start a new one, any other
+   client binds to the active browser with its next call.
+4. Broker: `_handleInternalProxyCall` → per-client lane `_scheduleOnLane` → `_runInternalProxyCall`: the
+   same bind (`attempt`), tier/domain checks, then `TOOL_CALL` to the bound browser with a fresh id.
+   Every `pendingCalls` entry on the owner keeps the `instanceId` it was sent to; `sendToolCancel` goes
+   there too. A chat-panel request (`_handleAiChatRequest`) and a scheduled script
+   (`_runSavedScriptUnattended`) first pin their client id to the asking browser with `browsers.bindTo`.
+5. Extension: `_onWsConn_TOOL_CALL` (`extension/background/service-worker.js`) → `_runBridgeToolCall` →
+   `_inClientOrder` (takes its place on arrival; the calls of a session run one after the other, start
+   to end) → `_enterSession` (a frame with a `session` field starts that session or must name a live
+   one, else `SESSION_UNKNOWN` and nothing runs) → `_checkTabParams` (no tab or window of another
+   session or of the user, else `TAB_IN_USE`) → `_runBridgeTool`: once the call has its tab's lane, the
+   [tab guard](../objects/browser-runtime/tab-guard.md)'s `run()` answers for a session's tab that was
+   closed, moved or navigated, with `stop: true` → `handleToolCallWithRecording`
+   (`extension/background/service-worker.js`, `_bridgePolicyCheck`) → `handleToolCall` (rate limit) →
+   `TOOL_HANDLERS.get(tool)` → `executeInTab`; what password fields hold is taken out of the result
+   (`_withoutSecrets`). An action tool called with `snapshot` (`_actionWithSnapshot`, `server/index.js`)
+   sends `snapshotAfter: true`; the extension returns the snapshot on the same result (`__snapshot`,
+   removed before the client sees it). An extension that does not return one is asked with a second
+   `take_snapshot` call. Diff baselines are kept per tab and URL (`_snapshotView`). `upload_file` in
+   Firefox, which cannot open a path: after the gates and its own checks the tool sends
+   `GET_UPLOAD_CONTENTS { id }` (`_uploadContents`, at most 15 s) and holds the tab's lane, so the
+   client's next call on the tab waits. `_handleGetUploadContents` (`server/index.js`) answers
+   `UPLOAD_CONTENTS` with the contents or a reason: only on the socket the call was sent to, while it is
+   pending, once, from the paths kept in its `pendingCalls` entry (`uploadOf`; `server/upload-bytes.js`
+   checks them first, 20 MB together). Contents are in no other message.
+6. Extension replies `TOOL_RESULT` (`extension/background/service-worker.js`).
+7. Broker: `_handleToolResult` (`server/index.js`) resolves the pending call only when the result
+   arrived on the socket stored for that call's `instanceId` (another browser's `TOOL_RESULT` for the
+   same id is ignored); for a proxied call `sendResult` forwards `TOOL_RESULT` to the worker, with
+   `delivery` saying whether the browser gave it.
+8. Worker: `wrappedResolve` turns `approvalRequired` into a hold and audits (`server/index.js`); SDK
+   wrapper applies `finalizeResult` (ATK), and `withPageNote` (`server/page-text.js`) marks results that
+   carry page text: a field in a JSON object, else a last line; the reply that started a session ends
+   with its id, in a block of its own (`_withSessionLine`).
 
-A tool that is not in the client's list is reached with `use_tool` (`server/index.js:10696`): it runs
+A tool that is not in the client's list is reached with `use_tool` (`server/index.js`): it runs
 the named tool's `execute` inside the same request context, with that tool's name, so steps 2-8
 (lenient arguments, tiers, holds, audit, ATK) apply to the inner tool unchanged. A failed result
-is marked `isError` by `normalizeMcpToolResult` (`:8985`).
+is marked `isError` by `normalizeMcpToolResult`.
 
 ## If you change this
 
 - **Hits:** the bind rules live in [active-browser](../objects/bridge/active-browser.md);
-  `server/test/test-multi-browser.cjs` checks 4a-4e, 8, 8a. Any frame field (`clientId`, `isolation`, `captureUndo`, `confirmed`) must be added on
-  worker, broker relay and SW; timeout handling on both sides (`PROXY_RELAY_GRACE_MS`);
-  `server/test/e2e.cjs`, `test-concurrency.cjs`, `test-tool-cancel.cjs`, `tests/sw-tool-lanes.test.mjs`.
+  `server/test/test-multi-browser.cjs` checks 4a-4e, 8, 8a. Any frame field (`clientId`, `session`,
+  `isolation`, `captureUndo`, `confirmed`) must be added on worker, broker relay and SW; timeout
+  handling on both sides (`PROXY_RELAY_GRACE_MS`); `server/test/e2e.cjs`, `test-concurrency.cjs`,
+  `test-tool-cancel.cjs`, `tests/sw-tool-lanes.test.mjs`.
 - **Does not hit:** chat-agent calls (they enter at `executeAgentTool`, not over the bridge).
 
 ## Surfaces
@@ -87,5 +98,6 @@ is marked `isError` by `normalizeMcpToolResult` (`:8985`).
 
 ## See
 
-- Objects: [tool-registry](../objects/tools/tool-registry.md), [sw-tool-handlers](../objects/browser-runtime/sw-tool-handlers.md)
-- Source: `server/index.js:5590`
+- Objects: [tool-registry](../objects/tools/tool-registry.md),
+  [sw-tool-handlers](../objects/browser-runtime/sw-tool-handlers.md)
+- Source: `server/index.js`

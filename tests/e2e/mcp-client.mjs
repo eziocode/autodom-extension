@@ -38,15 +38,29 @@ export function readResult(raw) {
 
 export class ToolTimeout extends Error {}
 
+const SESSION_LINE = /^session: (ses_[0-9a-f]{16}) \(pass session:/;
+// Tools that take no session (server/index.js, TOOLS_WITHOUT_SESSION).
+const WITHOUT_SESSION = new Set(["code_api", "recall"]);
+
+/**
+ * carrySession: one conversation, as an agent holds it: the session id a reply
+ * hands out goes on every later call that names no `session` or `task`, until
+ * finish_session. A browser that no longer knows it is a failure, unless the
+ * caller did something that ends sessions and said so with forgetSession().
+ * false: the caller sees and passes ids itself.
+ */
 export class McpClient {
+  #session = null;
+  #forgotten = false;
   #child;
   #waiting = new Map();
   #id = 0;
   #exited;
 
-  constructor({ port, home, log, env = {}, onSpawn, server = SERVER }) {
+  constructor({ port, home, log, env = {}, onSpawn, carrySession = true, server = SERVER }) {
     if (LIVE_PORTS.includes(port)) throw new Error(`port ${port} belongs to real AutoDOM bridges`);
     this.port = port;
+    this.carrySession = carrySession;
     this.#child = spawn(process.execPath, [server, "--port", String(port)], {
       cwd: home,
       stdio: ["pipe", "pipe", "pipe"],
@@ -54,6 +68,7 @@ export class McpClient {
         PATH: process.env.PATH,
         HOME: home,
         TMPDIR: join(home, "tmp"),
+        AUTODOM_TEST_ROOT: home,
         AUTODOM_BROKER: "0",
         AUTODOM_TOOL_ERROR_LOG: join(home, "tool-errors.log"),
         AUTODOM_SERVER_SELF_UPDATE: "0",
@@ -127,7 +142,30 @@ export class McpClient {
   }
 
   async call(name, args = {}, { timeout = 20000 } = {}) {
-    return readResult(await this.request("tools/call", { name, arguments: args }, timeout));
+    const send = async (args) => this.request("tools/call", { name, arguments: args }, timeout);
+    if (!this.carrySession || args.session || args.task) return readResult(await send(args));
+    const own = this.#session;
+    // The server may still count the forgotten one, so the next call names itself.
+    const extra = WITHOUT_SESSION.has(name) ? {} : own ? { session: own } : this.#forgotten ? { task: "after a restart" } : {};
+    const raw = await send({ ...args, ...extra });
+    const content = (raw.content || []).filter((c) => {
+      const id = c.type === "text" && SESSION_LINE.exec(c.text)?.[1];
+      if (id) {
+        this.#session = id;
+        this.#forgotten = false;
+      }
+      return !id;
+    });
+    const result = readResult({ ...raw, content });
+    if (own && result.text.includes("SESSION_UNKNOWN")) throw new Error(`${name}: the session was lost: ${result.text.slice(0, 300)}`);
+    if (name === "finish_session" && (result.error === undefined || result.json?.closed) && this.#session === own) this.#session = null;
+    return result;
+  }
+
+  // The browser was restarted or the like: the next call starts a new session.
+  forgetSession() {
+    this.#session = null;
+    this.#forgotten = true;
   }
 
   async listTools() {
@@ -150,6 +188,11 @@ export class McpClient {
   async close() {
     this.#child.stdin.end();
     if (await Promise.race([this.#exited.then(() => true), sleep(2000)])) return;
+    await this.kill();
+  }
+
+  // The bridge goes away without a word, so the browser keeps the session's tabs.
+  async kill() {
     this.#child.kill("SIGKILL");
     await this.#exited;
   }

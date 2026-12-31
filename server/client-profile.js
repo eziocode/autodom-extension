@@ -16,7 +16,7 @@
 //   Windsurf   caps tools at 100 across servers.
 //
 // And every model pays for the list in tokens before it does anything: the
-// whole list is about 27k tokens, which a small local model cannot spare and a
+// whole list is about 33k tokens, which a small local model cannot spare and a
 // large one should not have to.
 //
 // So by default every client gets the lean list: the first LEAN_BUDGET tools
@@ -153,6 +153,18 @@ export function detectClient(clientInfo, env = process.env) {
   const hit = name ? CLIENT_PROFILES.find((p) => p.match.test(name)) : null;
   if (hit) return { ...hit, match: undefined, name, version, known: true, source: "clientInfo" };
   return { ...UNKNOWN, name, version, known: false, source: name ? "clientInfo" : "none" };
+}
+
+// `_meta` keys on tools/call that name the conversation a call comes from.
+const CONVERSATION_ID_KEYS = ["claudecode/sessionId", "anthropic/conversationUuid"];
+
+/** The conversation id a client put in `_meta`, or null. */
+export function conversationIdFrom(meta) {
+  for (const key of CONVERSATION_ID_KEYS) {
+    const id = meta?.[key];
+    if (typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id)) return id;
+  }
+  return null;
 }
 
 /** How many tools to offer: a number, or null for all of them. */

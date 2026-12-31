@@ -9,6 +9,7 @@ import {
   LEAN_BUDGET,
   MIN_BUDGET,
   checkListing,
+  conversationIdFrom,
   describeListing,
   detectClient,
   estimateTokens,
@@ -249,4 +250,14 @@ test("AUTODOM_TOOLS=full, a hand-set budget and AUTODOM_CLIENT_PROFILE=off each 
   assert.equal(planListing(c, ALL, { AUTODOM_LISTING_BUDGET: "full" }).tools.length, ALL.length);
   assert.equal(planListing(c, ALL, { AUTODOM_CLIENT_PROFILE: "off" }).tools.length, ALL.length);
   assert.equal(planListing(c, ALL.slice(0, 10), {}).budget, null, "a list already shorter than lean is not cut");
+});
+
+test("a conversation id is read from the _meta keys that carry one, and nothing else", () => {
+  assert.equal(conversationIdFrom({ "claudecode/sessionId": "a1b2-c3" }), "a1b2-c3");
+  assert.equal(conversationIdFrom({ "anthropic/conversationUuid": "c0ffee00-0000-4000-8000-000000000000" }), "c0ffee00-0000-4000-8000-000000000000");
+  assert.equal(conversationIdFrom({ progressToken: 7, "claudecode/toolUseId": "toolu_1" }), null);
+  assert.equal(conversationIdFrom({ "claudecode/sessionId": "x".repeat(300) }), null); // /^[A-Za-z0-9_-]{1,128}$/
+  assert.equal(conversationIdFrom({ "claudecode/sessionId": "two words" }), null);
+  assert.equal(conversationIdFrom({ "claudecode/sessionId": 12345 }), null);
+  assert.equal(conversationIdFrom(undefined), null);
 });

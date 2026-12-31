@@ -9,5 +9,5 @@
 - [Saved scripts and code runs](scripts-coderuns.md) - ~/.autodom/scripts (only copy) and runs/ (newest 50 run records, replay files while paused) (verified)
 - [Site memory](site-memory.md) - Per-origin notes, fixes and misses under ~/.autodom/sites, handed back as one site_notes line (verified)
 - [Step trail](step-trail.md) - Low-res JPEG after each AI action, kept in a 0700 temp dir until the session ends (verified)
-- [Tab group isolation](tab-isolation.md) - Per-client 'AutoDOM' tab group: owned tabs closed, adopted tabs restored; state in chrome.storage.session (verified)
+- [Tab isolation](tab-isolation.md) - Sessions and the tabs they hold: one holder per tab, owned tabs closed, adopted tabs restored; state in chrome.storage.local, restored after a reload (verified)
 - [Workflows and runs](workflows-runs.md) - Taught tasks in chrome.storage (source of truth), one-way mirror to ~/.autodom/workflows (verified)

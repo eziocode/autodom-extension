@@ -12,10 +12,22 @@
 (function () {
   const KEY = "autodom.approvals";
   const MAX = 100;
+  const LABEL_MAX = 40;
 
   /** True for the browser's side panel itself. */
   function isPanel(sender, { extensionId, panelUrl }) {
     return !!sender && sender.id === extensionId && !sender.tab && String(sender.url || "").split(/[?#]/)[0] === panelUrl;
+  }
+
+  // What the agent calls its task, for a prompt it must not be able to imitate: one short
+  // line, without control and direction characters, letters that look like nothing, or quotes.
+  function agentLabel(task) {
+    if (typeof task !== "string") return null;
+    const text = task
+      .replace(/[\s\p{Z}]+/gu, " ")
+      .replace(/[\p{C}\u115F\u1160\u2800\u3164\uFFA0"\u201C-\u201F\u00AB\u00BB]/gu, "");
+    const chars = [...text.replace(/ +/g, " ").trim()];
+    return (chars.length > LABEL_MAX ? `${chars.slice(0, LABEL_MAX - 1).join("")}…` : chars.join("")) || null;
   }
 
   function make({ storage, send, changed = () => {}, now = Date.now, extensionId, panelUrl }) {
@@ -50,7 +62,8 @@
         await ready;
         if (typeof request?.clientId !== "string" || !Number.isSafeInteger(request.confirmId)) return;
         const known = items.has(keyOf(request));
-        const { type: _type, ...rest } = request;
+        const { type: _type, task, ...rest } = request;
+        rest.label = agentLabel(task);
         items.set(keyOf(request), rest);
         await save(known ? null : rest);
       },
@@ -71,9 +84,10 @@
         await ready;
         if (items.delete(keyOf(request || {}))) await save();
       },
+      /** A server process, or one session, is over. */
       async dropClient(clientId) {
         await ready;
-        const mine = [...items].filter(([, r]) => r.clientId === clientId);
+        const mine = [...items].filter(([, r]) => r.clientId === clientId || r.session === clientId);
         for (const [key] of mine) items.delete(key);
         if (mine.length) await save();
       },
@@ -93,6 +107,11 @@
         prune();
         const request = items.get(keyOf(message || {}));
         if (!request) return { ok: false, error: "This request is over: it expired or was cancelled." };
+        // The answer is to what was on screen: the site may be another one since it was asked again.
+        const page = (r) => `${r.shown?.site ?? ""}|${r.shown?.tabId ?? ""}`;
+        if (message.shown !== undefined && page(message) !== page(request)) {
+          return { ok: false, error: "This question has changed. Read it again, then answer." };
+        }
         const onAnswer = local.get(keyOf(request));
         if (onAnswer || request.clientId === "chat") {
           local.delete(keyOf(request));
@@ -107,6 +126,7 @@
           clientId: request.clientId,
           confirmId: request.confirmId,
           approved: message.approved === true,
+          ...(request.shown && { shown: request.shown }),
         });
         if (!sent) return { ok: false, error: "AutoDOM is not connected, so your answer could not be sent. Try again in a moment." };
         items.delete(keyOf(request));
