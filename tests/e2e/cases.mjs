@@ -1794,6 +1794,11 @@ function imageSize({ data }) {
       // It is in that frame only; #inner is in the other one too, so the search is not complete either.
       for (const selector of ["#only", "#inner"]) equal(await act("click", { selector }), `Target search incomplete: ${selector}. ${inFrame.replace("this frame", "a frame in this page")}`);
       await t.must("iframe_interact", { iframeSelector: "#same", ...press });
+      // What Firefox leaves out without a word is said: a frame in media_list, a request of another site.
+      const elsewhere = inFrame.replace("this frame", "a frame in this page");
+      equal((await t.must("media_list")).json.note, elsewhere);
+      equal(await act("media_control", { action: "play" }), elsewhere);
+      match((await t.must("wait_for_network_idle", { idleTime: 100 })).json.note, /a request to another website may still be running/);
       await t.must("navigate", { url: t.url("/form", "localhost") });
       // Judged step by step: it starts on a site without access and works on the one that has it.
       const { json } = await t.call("batch_actions", { actions: [{ tool: "navigate", params: { url: t.url("/basic") } }, { tool: "click", params: { selector: "#go" } }] });

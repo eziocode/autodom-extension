@@ -244,6 +244,21 @@ test("a waiting approval wins the badge, in whatever order the browser answers",
   })));
 });
 
+test("a page that changes its title all the time does not hold the badge back", async () => {
+  const { sw, icon, change, ask } = await recording();
+  await change(1);
+  const slow = sw.chrome.tabs.get;
+  sw.chrome.tabs.get = async (id) => (await tick(20), slow(id));
+  const restless = setInterval(() => sw.chrome.tabs.onUpdated.fire(1, { title: "x" }, { ...sw.tabs.get(1) }), 5);
+  try {
+    await ask(1);
+    await tick(100);
+    assert.equal(icon.text, "1");
+  } finally {
+    clearInterval(restless);
+  }
+});
+
 test("the title is made from what is true now: an update found while recording is not lost", async () => {
   const local = {};
   const { sw, icon, change } = await recording({ local });

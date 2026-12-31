@@ -172,6 +172,54 @@ test("a frame named by its selector, and a search that could not enter one, give
   assert.deepEqual(reasons, [SHOP, SHOP]);
 });
 
+const SHOP_SOMEWHERE = frameOf("a frame in this page (shop.test)");
+
+test("media in a frame that is not allowed: the lack of access is said, not that there is no media", async () => {
+  const player = { provider: "youtube.com", src: "https://shop.test/pay?card=1", visible: true };
+  const inPage = { url: "https://crm.test/", media: [], embeds: [player] };
+  const scripts = { _pageMedia: ([op]) => (op === "list" ? inPage : { ok: false, error: "no <video> or <audio> in this frame" }) };
+  const page = Object.assign(withFrames(), { scripts });
+  const sw = await ready(page);
+  const { result } = await sw.tool("media_list", {});
+  assert.equal(result.count, 0);
+  assert.equal(result.note, SHOP_SOMEWHERE);
+  assert.doesNotMatch(JSON.stringify(result), /no <video> yet|no detected media/);
+  assert.match(result.embeds[0].note, /could not look into/);
+  for (const [tool, params] of [["media_control", { action: "play" }], ["media_get_captions", {}], ["media_capture_frame", {}], ["media_verify_playback", {}]]) {
+    assert.equal((await sw.tool(tool, params)).result.error, SHOP_SOMEWHERE, tool);
+  }
+  // With access, or in Chromium, it is as before.
+  page.siteAccess = undefined;
+  const open = (await sw.tool("media_list", {})).result;
+  assert.equal("note" in open, false);
+  assert.match(open.embeds[0].note, /no <video> yet/);
+  assert.match((await sw.tool("media_control", { action: "play" })).result.error, /no <video> or <audio> in this frame/);
+  const chromium = await ready({ scripts });
+  assert.equal("note" in (await chromium.tool("media_list", {})).result, false);
+});
+
+test("an idle network is told with what Firefox does not report", async () => {
+  const setup = (chrome) => (chrome.webRequest = Object.fromEntries(["onBeforeRequest", "onBeforeRedirect", "onResponseStarted", "onCompleted", "onErrorOccurred"].map((name) => [name, event()])));
+  const idle = async (page) => (await (await ready({ setup, scripts: { _pageNetworkQuiet: () => true }, ...page })).tool("wait_for_network_idle", { idleTime: 1 })).result;
+  const some = await idle({ gecko: true, siteAccess: ["https://crm.test/*"] });
+  assert.equal(some.success, true);
+  assert.match(some.note, /Firefox reports only requests to websites that AutoDOM has access to.*request to another website may still be running/);
+  assert.equal((await idle({ gecko: true })).note, undefined);
+  assert.equal((await idle({})).note, undefined);
+});
+
+test("a long host name does not push the advice out", async () => {
+  const long = `${"a".repeat(60)}.${"b".repeat(60)}.shop.example`;
+  const page = withFrames();
+  const sw = await ready(page);
+  const frames = [[0, -1, "https://crm.test/"], [4, 0, `https://${long}/`]].map(([frameId, parentFrameId, url]) => ({ frameId, parentFrameId, url, documentId: `d${frameId}` }));
+  sw.chrome.webNavigation.getAllFrames = async () => frames;
+  const { contextHighlights } = await sw.run(`AutoDOMContext.collect(1, { mode: "query", selector: "#pay" })`);
+  const [{ reason }] = plain(contextHighlights).filter((h) => h.frameId === 4 && h.kind === "inaccessible");
+  assert.match(reason, /^AutoDOM has no access to the site of this frame \(….*shop\.example\) in Firefox.*"Allow access to websites"\.$/);
+  assert.ok(reason.length < 240, `${reason.length} characters`);
+});
+
 test("a blank tab: navigate first, whatever is allowed, unless nothing is", async () => {
   const BLANK = "Cannot inject script into this page: the tab is blank (about:blank), there is no website in it yet. Call navigate first.";
   for (const [siteAccess, error] of [[undefined, BLANK], [["https://crm.test/*"], BLANK], [false, NO_ACCESS]]) {

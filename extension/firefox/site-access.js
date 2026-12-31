@@ -91,7 +91,8 @@
   }
 
   const isWebsite = (url) => /^https?:/i.test(url ?? "");
-  const hostOf = (url) => URL.parse(url)?.hostname || url;
+  // The end of a host name says whose it is.
+  const hostOf = (url) => (URL.parse(url)?.hostname || url).replace(/^.+(?=.{50}$)/, "…");
   const framesOf = async (tabId) => (tabId == null ? null : await chrome.webNavigation.getAllFrames({ tabId }).catch(() => null)) || [];
 
   // The address that decides about a frame: its own, or that of the frame around it when it
@@ -106,11 +107,15 @@
     return otherFrame(isWebsite(address) ? `this frame (${hostOf(address)})` : "a frame in this page");
   }
 
+  // webRequest reports only requests to the sites that are allowed.
+  const unseenRequests = async () =>
+    (await siteAccess()) ? null : `Firefox reports only requests to websites that AutoDOM has access to, and that is not all of them: a request to another website may still be running. ${ASK}`;
+
   /** That a frame of the page, none of the `open` ones, may not be entered; null when all may. */
   async function closedFrame(tabId, open = []) {
     if (await siteAccess()) return null;
     const frames = await framesOf(tabId);
-    const closed = new Set();
+    const closed = new Set(); // hosts
     for (const frame of frames) {
       if (!frame.frameId || open.includes(frame.frameId)) continue;
       const address = deciding(frames, frame);
@@ -118,7 +123,7 @@
     }
     if (!closed.size) return null;
     if (!(await someAccess())) return NO_ACCESS;
-    return otherFrame(`${closed.size === 1 ? "a frame" : "some frames"} in this page (${[...closed].join(", ")})`);
+    return otherFrame(`${closed.size === 1 ? "a frame" : "some frames"} in this page (${[...closed].slice(0, 3).join(", ")}${closed.size > 3 ? ` and ${closed.size - 3} more` : ""})`);
   }
 
   /** What stands behind Firefox's refusal of a script, or null for any other error. */
@@ -139,5 +144,5 @@
     return `${isRestricted(address) ? RESTRICTED : OWN_PAGE} (${message})`;
   }
 
-  globalThis.AutoDOMFirefoxAccess = { siteAccess, someAccess, captureTab, toolRefusal, pageRefusal, closedFrame, isRestricted, RESTRICTED_HOSTS };
+  globalThis.AutoDOMFirefoxAccess = { siteAccess, someAccess, captureTab, toolRefusal, pageRefusal, closedFrame, unseenRequests, isRestricted, RESTRICTED_HOSTS };
 })();

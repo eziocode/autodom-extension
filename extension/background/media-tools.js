@@ -811,6 +811,7 @@
   // Merge per-frame media_list results: frame-prefixed ids, one primary
   // across all frames, and embeds only when their frame showed no media
   // of its own (a scripted YouTube frame lists its <video> directly).
+  // frames.closed: why a frame is missing in it, where the browser leaves one out.
   function _mergeMediaLists(frames) {
     const media = [];
     const embeds = [];
@@ -837,12 +838,13 @@
       if (m === primary) m.primary = true;
       delete m.score;
     }
+    const isClosed = (e) => !!frames.closed && !frames.some((f) => sameDoc(f.result?.url, e.src));
     const unscanned = embeds
       .filter((e) => !scanned.some((u) => sameDoc(u, e.src)))
-      .map((e) => ({ ...e, note: "player frame shows no <video> yet (it may load on click)" }));
+      .map((e) => ({ ...e, note: isClosed(e) ? "AutoDOM could not look into this player's frame: see note" : "player frame shows no <video> yet (it may load on click)" }));
     const highlights = media.filter(m => m.frameId || m.shadowHostPath?.length)
       .sort((a, b) => Number(!!b.primary) - Number(!!a.primary)).map(mediaHighlight);
-    for (const e of unscanned) highlights.push({ kind: "frame", reason: "Embedded player has no detected media",
+    for (const e of unscanned) highlights.push({ kind: "frame", reason: isClosed(e) ? "Embedded player could not be looked into" : "Embedded player has no detected media",
       provider: e.provider, tool: "list_iframes", target: {} });
     if (frames.some(f => f.result?.truncated) || highlights.length > 8) {
       highlights.splice(8);
@@ -850,6 +852,7 @@
     }
     return {
       count: media.length,
+      ...(frames.closed && { note: frames.closed }),
       primary: primary ? primary.id : null,
       media,
       ...(highlights.length && { contextHighlights: highlights }),
@@ -895,6 +898,7 @@
         const rank = candidate.result.tag === "AUDIO" ? -1 : candidate.result.score;
         if (!best || rank > best.rank) best = { rank, candidate };
       }
+      if (!best && candidates.closed) throw new Error(candidates.closed);
       if (!best) return args;
       const { frameId, documentId, result } = best.candidate;
       return { ...args, id: result.id, frameId, documentId, shadowHostPath: result.shadowHostPath };

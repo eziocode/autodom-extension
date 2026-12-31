@@ -61,6 +61,7 @@
     captureVisible: (tab, options) => AutoDOMFirefoxAccess.captureTab(tab.id, options),
     toolRefusal: (tool, address) => AutoDOMFirefoxAccess.toolRefusal(tool, address),
     pageRefusal: (message, tabId, frame) => AutoDOMFirefoxAccess.pageRefusal(message, tabId, frame),
+    unseenRequests: () => AutoDOMFirefoxAccess.unseenRequests(),
     closedFrame: (tabId, open) => AutoDOMFirefoxAccess.closedFrame(tabId, open),
     recorder: (message) => AutoDOMFirefoxRecorder(message),
     onRecording: (fn) => (AutoDOMFirefoxRecorder.onChange = fn),

@@ -189,7 +189,7 @@
         return { info, page: injected.result };
       } catch (err) {
         const refusal = await globalThis.AutoDOMBrowser?.pageRefusal?.(err.message, tabId, frame);
-        return { info, error: refusal || err.message };
+        return { info, error: refusal || err.message, refusal };
       }
     }));
     const results = [];
@@ -211,11 +211,11 @@
       }
       return false;
     }
-    for (const { info, page, error } of observations) {
+    for (const { info, page, error, refusal } of observations) {
       if (opts.action && hiddenFrame(info.frameId)) continue;
       if (error) {
         searchComplete = false;
-        add({ kind: "inaccessible", ...info, reason: error.slice(0, 180) });
+        add({ kind: "inaccessible", ...info, reason: refusal || error.slice(0, 180) });
         continue;
       }
       if (page.truncated || page.closedHosts?.length) searchComplete = false;

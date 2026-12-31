@@ -5828,15 +5828,25 @@ async function _nameRecording(result) {
 
 // The toolbar icon. Badge: how many actions wait for the user, else a recording, else a dot for
 // an update. Title: the recording and what waits, else the update.
-let _iconDraws = 0;
-async function _drawBadge() {
+let _iconDraw = null;
+let _iconDrawAgain = false;
+// One at a time, and once more when something changed meanwhile.
+function _drawBadge() {
+  if (_iconDraw) _iconDrawAgain = true;
+  return (_iconDraw ??= (async () => {
+    do {
+      _iconDrawAgain = false;
+      await _drawIcon().catch(() => {});
+    } while (_iconDrawAgain);
+    _iconDraw = null;
+  })());
+}
+async function _drawIcon() {
   if (!chrome.action?.setBadgeText) return;
-  const draw = ++_iconDraws;
   const got = await chrome.storage.local.get([UPDATE_STORAGE_KEYS.pending, UPDATE_STORAGE_KEYS.available]).catch(() => null);
   const recorded = _recordedTab != null && (await chrome.tabs.get(_recordedTab).catch(() => null));
   // Last, so that nothing is awaited between the count and the icon.
   const count = (await _approvals?.count()) ?? 0;
-  if (draw !== _iconDraws) return; // a newer draw knows better
   const pending = got?.[UPDATE_STORAGE_KEYS.pending];
   const available = got?.[UPDATE_STORAGE_KEYS.available];
   const recording = _recordedTab != null;
@@ -8805,7 +8815,7 @@ async function getActiveTab(ctx) {
 }
 
 // Like executeInTab, per frame: every frame of the tab, or just frameIds.
-// Frames that cannot be scripted are left out of the result.
+// Frames that cannot be scripted are left out of the result; `closed` on it says why, if known.
 async function executeInFrames(tabId, func, args = [], frameIds = null, world = "MAIN") {
   const results = await chrome.scripting.executeScript({
     target: frameIds ? { tabId, frameIds } : { tabId, allFrames: true },
@@ -8816,7 +8826,10 @@ async function executeInFrames(tabId, func, args = [], frameIds = null, world = 
     const refusal = await AutoDOMBrowser.pageRefusal?.(err.message || "", tabId, { frameId: frameIds?.[0] });
     throw refusal ? new Error(refusal) : err;
   });
-  return (results || []).map((r) => ({ frameId: r.frameId, documentId: r.documentId, result: r.result }));
+  const answered = (results || []).map((r) => ({ frameId: r.frameId, documentId: r.documentId, result: r.result }));
+  // Firefox: a frame of a site that is not allowed is missing without a word. `closed` says so.
+  if (!frameIds) answered.closed = (await AutoDOMBrowser.closedFrame?.(tabId, answered.map((r) => r.frameId))) ?? null;
+  return answered;
 }
 
 // Action results carry a viewport point or DOMRect measured in the document
@@ -9633,7 +9646,8 @@ async function _actOnTarget(ctx, target, step, params = {}) {
         // Firefox: which frame it could not look into, and why.
         const closed = candidates.length > 1 ? null : await AutoDOMBrowser.closedFrame?.(tab.id);
         return { out: { error: reason + ": " + name + (closed ? `. ${closed}` : ""), candidates, contextHighlights,
-          ...(candidates.length > 1 && { hint: "Several elements match. Pass one of `candidates` back as the target, or use a ref from take_snapshot." }) } };
+          ...(candidates.length > 1 && { hint: "Several elements match. Pass one of `candidates` back as the target, or use a ref from take_snapshot." }),
+          ...(candidates.length === 1 && { hint: "One element matches, but not all of the page could be searched. If it is the right one, pass the one in `candidates` back as the target." }) } };
       }
       scope = candidates[0];
       res = await _wfAct(ctx, tab.id, "target", [{ ...scope, actionableOnly: true }, step], scope.frameId, scope.documentId);
@@ -13855,11 +13869,13 @@ async function toolWaitForNetworkIdle(params, ctx) {
         return { success: false, error: "AutoDOM no longer watches this tab: it was closed or given back to the user. Whether its network is idle is not known." };
       }
       if (page.met && !running.length && quietMs >= idleTime) {
+        const unseen = await AutoDOMBrowser.unseenRequests?.();
         return {
           success: true,
           elapsed: Date.now() - start,
+          ...(unseen && { note: unseen }),
           ...(endless.length && {
-            note: `${_requestCount(endless)} still open and not waited for: ${_requestList(endless)}. Event streams, video and audio, and requests open for longer than ${seconds(endlessAfterMs)} count as connections that do not end` +
+            note: `${unseen ? `${unseen} ` : ""}${_requestCount(endless)} still open and not waited for: ${_requestList(endless)}. Event streams, video and audio, and requests open for longer than ${seconds(endlessAfterMs)} count as connections that do not end` +
               `${unansweredAfterMs < endlessAfterMs ? `, and with this timeout also a GET with no answer for longer than ${seconds(unansweredAfterMs)}` : ""} (long polling).`,
           }),
         };
