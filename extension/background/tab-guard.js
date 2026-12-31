@@ -658,7 +658,7 @@
 
     /**
      * A tab opened from one of the session's (openerTabId: whose page did it, not what
-     * tabs.onCreated says) joins it (tab-isolation.js). Not one the
+     * tabs.onCreated says), or from one it was lent, joins it (tab-isolation.js). Not one the
      * user opened there: with a click in the page, or as a new tab beside it. Resolves
      * to true for such a tab.
      */
@@ -671,7 +671,7 @@
 
     async function childIsUsers(tab) {
       const st = states.get(tab.openerTabId);
-      if (!st || !isolation.isCreated(st.tabId)) return false;
+      if (!st) return false;
       const w = { ...whose(st), byPage: true };
       const beside = /^(chrome|edge|about):\/*(newtab|home|new-tab-page)/.test(tab.pendingUrl || tab.url || "");
       if (!beside) {
@@ -679,7 +679,9 @@
         const opener = inFront === null ? await getTab(st.tabId) : null;
         // Not known: a tab opened in front has just taken the place of its opener.
         w.hidden = !(inFront ?? (opener?.active || (tab.active && tab.windowId === opener?.windowId)));
-        if ((await verdict(st, w)).whose !== "user") return false;
+        // In a page they lent the user is at home: there it has to be known that it was not them.
+        const isKnown = w.hidden || w.watched || isolation.isCreated(st.tabId);
+        if (isKnown && (await verdict(st, w)).whose !== "user") return false;
       }
       await isolation.giveToUser(tab.id);
       return true;

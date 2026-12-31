@@ -1434,6 +1434,10 @@ test("wait_for_popup ignores a window another session or the user opened", async
 for (const likeFirefox of [false, true]) {
   test(`wait_for_popup takes a popup of the session's own and of an adopted tab${likeFirefox ? " (opener named as in Firefox)" : ""}`, async () => {
     const w = await world();
+    // As a page does: it says from now on when the user acts there.
+    const { scripting } = w.sw.chrome;
+    const { executeScript } = scripting;
+    scripting.executeScript = async (spec) => (spec.func?.name === "pageWatchInput" ? [{ frameId: 0, result: true }] : executeScript(spec));
     await w.call(A, "pin_tab", { tabId: 1 });
     for (const opener of [w.a, 1]) {
       const waiting = w.call(A, "wait_for_popup", { timeout: 3000 });
@@ -1829,6 +1833,38 @@ test("a page the user opened in a session's tab: no call reaches it, and the ses
   await w.call(A, "finish_session");
   assert.equal(w.tabs.get(w.a)?.url, "https://user.test/mine");
   assert.equal(w.tabs.has(next.tabId), false);
+});
+
+for (const how of ["by itself", "by a click of the session's"]) {
+  test(`a tab that the session's page in front opened ${how}: an address the user types there is never navigated away`, async () => {
+    const w = await world();
+    await w.sw.chrome.tabs.update(w.a, { active: true });
+    w.sw.chrome.tabs.onActivated.fire({ tabId: w.a, windowId: 1 });
+    if (how !== "by itself") await w.call(A, "click", { selector: "#x", observe: false });
+    const { id } = w.addTab({ url: "https://a.test/child", openerTabId: w.a });
+    await sleep(500);
+    assert.equal(w.sw.run(`AutoDOMTabGroup.staysPut(${id})`), true);
+    assert.equal((await w.call(A, "switch_tab", { tabId: id })).error, undefined);
+    userOpens(w, id);
+    const told = await w.call(A, "navigate", { url: "https://a.test/next", waitUntil: "none" });
+    assert.deepEqual([told.code, told.theirs], ["TAB_NAVIGATED", true], JSON.stringify(told));
+    await w.call(A, "navigate", { url: "https://a.test/next", waitUntil: "none" });
+    assert.equal(w.tabs.get(id).url, "https://user.test/mine");
+    assert.equal((await w.call(A, "switch_tab", { tabId: id })).code, "TAB_IN_USE");
+    await w.call(A, "finish_session");
+    assert.equal(w.tabs.get(id).url, "https://user.test/mine");
+  });
+}
+
+test("a tab the user opens from a lent page right after a call is theirs", async () => {
+  const w = await world();
+  await w.call(A, "pin_tab", { tabId: 1 });
+  await w.call(A, "click", { selector: "#x", observe: false });
+  w.sw.run("_tabGuard").userInput(1);
+  const { id } = w.addTab({ url: "https://user.test/theirs", openerTabId: 1 });
+  await sleep(500);
+  assert.equal(w.sw.run(`AutoDOMTabGroup.clientOwning(${id})`), null);
+  assert.equal((await w.call(A, "switch_tab", { tabId: id })).code, "TAB_IN_USE");
 });
 
 test("close_tab right as the user opens a page refuses, and stops nothing", async () => {

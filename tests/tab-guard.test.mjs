@@ -889,6 +889,28 @@ test("an event that woke the worker: what was there before is not known, so what
   assert.deepEqual(w.disowned, [[A, 7]]);
 });
 
+test("a tab opened from a lent one: the session's only when it is known that the user did not open it", async () => {
+  const play = async ({ active = true, watched = true, before = () => {} }) => {
+    const w = await settled();
+    w.tabs.get(7).active = active;
+    w.watched = watched;
+    w.guard.onActivated(7);
+    await tick();
+    w.did("click");
+    w.wait(1000);
+    before(w);
+    w.wait(500);
+    w.tabs.set(8, { id: 8, url: TWO, windowId: 1 });
+    w.holders.set(8, A);
+    await w.pump(w.guard.onChild({ id: 8, openerTabId: 7, windowId: 1 }));
+    return w.disowned.some(([, id]) => id === 8);
+  };
+  assert.equal(await play({}), false, "the session's click");
+  assert.equal(await play({ before: (w) => w.guard.userInput(7) }), true, "the user's click after it");
+  assert.equal(await play({ watched: false }), true, "the page cannot tell");
+  assert.equal(await play({ active: false, watched: false }), false, "nobody can have clicked in the background");
+});
+
 test("a load of the page's that Firefox ends and starts again when its answer comes is still the page's", async () => {
   const w = await inFront();
   const nav = (kind, more) => w.guard.onNavigation(kind, { tabId: 7, frameId: 0, url: TWO, ...more }, { tabActive: true });

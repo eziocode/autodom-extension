@@ -596,6 +596,29 @@ test("a tab the user may have opened is worked in, but never moved, grouped or c
   }
 });
 
+test("a tab the page opened itself counts as created for the guard: a page the user opens there makes it theirs", async () => {
+  const first = await withPages();
+  const { Tab, own, show, pageOpens } = first;
+  show(own);
+  const [taken, open] = [pageOpens(own), pageOpens(own)];
+  await settle();
+  assert.deepEqual([taken, open].map((id) => [Tab.staysPut(id), Tab.isCreated(id)]), [[true, true], [true, true]]);
+  Tab.mark(open, "takeover");
+  assert.equal(Tab.markOf(open), "takeover");
+  let handOver;
+  Tab.onGiveBack(() => new Promise((resolve) => (handOver = resolve)));
+  void Tab.giveToUser(taken);
+  assert.equal(Tab.ownsTab("c1", taken), false, "no call gets it from now on");
+  await Tab.saved();
+  // The worker stops before it was handed over.
+  const { Tab: next, tabs } = restart(first);
+  await next.ready();
+  await settle();
+  assert.deepEqual([next.ownsTab("c1", taken), next.clientOwning(taken), tabs.has(taken)], [false, null, true]);
+  assert.deepEqual([next.markOf(open), next.staysPut(open)], ["takeover", true]);
+  handOver?.();
+});
+
 test("a late word of who opened a tab: the user has moved on since", async () => {
   for (const late of ["a new tab in front", "a new tab behind"]) {
     const { Tab, own, addTab, tabs, show, listeners, isActive } = await withPages();

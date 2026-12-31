@@ -205,6 +205,7 @@
 
   function toStored(s) {
     const pageOf = (id) => [s.sites.get(id) ?? null, s.pages.get(id) ?? null];
+    const handsOf = (id) => ({ ...(s.users.has(id) && { users: true }), ...(s.marks.has(id) && { mark: s.marks.get(id) }) });
     return {
       started: s.started,
       task: s.task,
@@ -214,9 +215,9 @@
       groupId: s.groupId,
       owned: [...s.owned, ...s.closing].map((id) => {
         const [site, page] = pageOf(id);
-        return { id, site, ...(page != null && { page }), ...(s.users.has(id) && { users: true }), ...(s.marks.has(id) && { mark: s.marks.get(id) }) };
+        return { id, site, ...(page != null && { page }), ...handsOf(id) };
       }),
-      adopted: [...s.adopted, ...s.returning].map(([id, origin]) => [id, origin, ...pageOf(id)]),
+      adopted: [...s.adopted, ...s.returning].map(([id, origin]) => [id, origin, ...pageOf(id), handsOf(id)]),
       grouped: [...s.grouped],
       pin: pins.get(s.id),
       idleMs: idleLimit(s),
@@ -394,12 +395,18 @@
       s.sites.set(idNow(tabId), site);
       s.pages.set(idNow(tabId), page);
     };
+    const hands = (tabId, { users, mark } = {}) => {
+      if (users === true) s.users.add(idNow(tabId));
+      if (mark) s.marks.set(idNow(tabId), mark);
+    };
     for (const t of raw.owned || []) {
       typeof t === "number" ? take(t) : take(t.id, t.site, t.page);
-      if (t.users === true) s.users.add(idNow(t.id));
-      if (t.mark) s.marks.set(idNow(t.id), t.mark);
+      hands(t.id, t);
     }
-    for (const [tabId, origin, site, page] of raw.adopted || []) take(tabId, site, page, { origin });
+    for (const [tabId, origin, site, page, theirs] of raw.adopted || []) {
+      take(tabId, site, page, { origin });
+      hands(tabId, theirs);
+    }
     if (leaving) {
       s.released = true;
       s.releasedFor = raw.reason;
@@ -490,7 +497,7 @@
       title: null,
       groupId: null,
       owned: new Set(),
-      users: new Set(), // of the owned: the user's by now, on the way to them
+      users: new Set(), // of those nobody lent: the user's by now, on the way to them
       marks: new Map(), // tabId -> "takeover" (the user's hands are on it) or "opened" (they opened something for the session)
       adopted: new Map(), // tabId -> origin; null while it is being adopted
       closing: new Set(), // owned until release() began on them, for the store only
@@ -836,10 +843,13 @@
     return !!s && !s.released && s.owned.has(tabId) && !s.users.has(tabId);
   }
 
-  /** A client opened this tab, and it is still that client's, also while that is being released. */
+  // Nobody lent it: a client opened it, or a page of a client's did (asIs).
+  const cameWith = (s, tabId) => s.owned.has(tabId) || s.closing.has(tabId) || (s.adopted.get(tabId) ?? s.returning.get(tabId))?.asIs === true;
+
+  /** That, and the tab is still the client's, also while that is being released. A page the user opens there makes it theirs. */
   function isCreated(tabId) {
     const s = holders.get(tabId);
-    return !!s && (s.owned.has(tabId) || s.closing.has(tabId)) && !s.users.has(tabId);
+    return !!s && cameWith(s, tabId) && !s.users.has(tabId);
   }
 
   function clientOwning(tabId) {
@@ -1234,10 +1244,10 @@
     return says || markOf(tabId);
   };
 
-  /** What a release has to know of a created tab the user has their hands in. Null: nothing. */
+  /** What a release has to know of a tab that nobody lent, and the user has their hands in. Null: nothing. */
   function mark(tabId, what) {
     const s = holders.get(tabId);
-    if (!s || !(s.owned.has(tabId) || s.closing.has(tabId)) || markOf(tabId) === what) return;
+    if (!s || !cameWith(s, tabId) || markOf(tabId) === what) return;
     if (what) s.marks.set(tabId, what);
     else s.marks.delete(tabId);
     persist();
