@@ -695,8 +695,8 @@ replaced with `REDACTED`:
 - the values of secret keys (`password`, `token`, `otp`, `code`, ... and your
   `redact.bodyKeys`) in JSON, form and multipart bodies. What the body looks like
   decides, not its type. JSON inside a JSON string or a form field is masked too. A
-  list or an object is masked whole too, but under `code`, `session`, `key`, `auth` and
-  `signature` it is kept and only the secret keys in it are masked.
+  list or an object is masked whole too, but under `code`, `session`, `key`, `auth`,
+  `signature`, `pin` and `pass` it is kept and only the secret keys in it are masked.
 
 A body that is broken JSON and names a secret is not saved, and a comment says so;
 that can also be a script that begins with `{`.

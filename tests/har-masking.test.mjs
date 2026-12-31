@@ -136,10 +136,12 @@ test("a value under a harmless name is kept", async () => {
 });
 
 test("a list or an object is masked whole under a secret's name, and walked under a name that may be one", async () => {
-  for (const name of SECRET_NAMES) {
+  const plainOnly = ["pinCode", "pin", "userpass"];
+  for (const name of SECRET_NAMES.filter((n) => !plainOnly.includes(n))) {
     for (const part of await both(JSON_TYPE, JSON.stringify({ [name]: ["hunter2", { a: "hunter2" }], n: 1 }))) assert.equal(part.text, JSON.stringify({ [name]: "REDACTED", n: 1 }), name);
   }
-  for (const name of ["key", "code", "session", "sid", "sig", "signature", "auth", "authorization"]) {
+  // "pin": {...} can be a marker on a map, "pass": [...] the tests that passed.
+  for (const name of ["key", "code", "session", "sid", "sig", "signature", "auth", "authorization", "pass", "dbpass", "mpin", ...plainOnly]) {
     const walked = (secret) => JSON.stringify({ [name]: { name: "Ada", list: [1, "x"], token: secret }, a: { [name]: secret }, b: { [name]: ["x"] } });
     for (const type of [JSON_TYPE, "text/plain"]) for (const part of await both(type, walked("hunter2"))) assert.equal(part.text, walked("REDACTED"), `${type} ${name}`);
   }
@@ -349,7 +351,7 @@ test("a request with a very long address or header stays in the HAR", async () =
 
 test("an entry stays when something in it cannot be masked", async () => {
   const broken = (what) => ({ before: (_har, ctx) => ctx.vm(`AutoDOMDebugCapture.${what} = () => { throw new RangeError("too much"); }`) });
-  for (const what of ["redactUrl", "redactAddresses", "isSensitiveName", "decodeParam", "hasSecretWord"]) {
+  for (const what of ["redactUrl", "redactAddresses", "isSensitiveName", "decodeParam", "hasSecretWord", "isWholeSecret"]) {
     const { har, text, entry } = await record({ url: "https://shop.test/?token=hunter2", headers: { Referer: "https://shop.test/?token=hunter2", "Content-Type": JSON_TYPE }, postData: '{"password":["hunter2"],"a":"x%20y"}', type: FORM, body: "a%20b=1&token=hunter2", ...broken(what) });
     assert.equal(har.log.entries.length, 1, what);
     assert.doesNotMatch(text, /hunter2/, what);

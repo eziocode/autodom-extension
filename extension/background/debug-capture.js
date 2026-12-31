@@ -31,14 +31,16 @@
 
   // Any other name is judged by its words: accountPassword, csrf_token and user[pin] are secret;
   // passengers and rootPath are not, whatever letters they hold.
-  const SECRET_WORD = /^(pass|pwd|secret|otp|totp|pin|cvv|cvc|csc|ssn|jwt)$|passw|passcode|passphrase|passkey|passhash|otpcode/;
+  const SECRET_WORD = /^(pwd|secret|otp|totp|cvv|cvc|csc|ssn|jwt)$|password|passwd|passcode|passphrase|otpcode|^otp|otp$/;
+  // Secret as a plain value only: "pin": {...} can be a marker on a map, "pass": [...] a list of tests.
+  const VALUE_WORD = /^(pass|pin)$|passw|passkey|passhash|pass$|pin$/;
   const SECRET_WORDS = /\b((api|access|private|secret) ?key|card ?number|security ?code|session ?id)\b/;
   const PLAIN_TOKEN = /\b(page|next|continuation|sync) ?token$/;
-  // Names run together without a sign (dbpass, smsotp, mpin), and the words that only look like one.
-  const RUN_TOGETHER = /pass$|^otp|otp$|pin$/;
+  // Words that only look like dbpass or mpin.
   const HARMLESS_WORD = /^(bypass|compass|encompass|surpass|trespass|overpass|underpass|spin|topspin|unpin|repin|hairpin|pushpin)$/;
 
-  function hasSecretWord(name) {
+  // "whole": also a list or an object under this name is secret. "value": only a plain value.
+  function _secretKind(name) {
     const all = String(name || "");
     const words = (all.length > 1000 ? `${all.slice(0, 500)} ${all.slice(-500)}` : all)
       .replace(/([a-z\d])([A-Z])|([A-Z])([A-Z][a-z])/g, "$1$3 $2$4")
@@ -46,12 +48,12 @@
       .split(/[^\p{L}]+/u)
       .filter(Boolean);
     const text = words.join(" ");
-    return (
-      words.some((w) => SECRET_WORD.test(w) || (RUN_TOGETHER.test(w) && !HARMLESS_WORD.test(w))) ||
-      SECRET_WORDS.test(text) ||
-      (text.endsWith("token") && !PLAIN_TOKEN.test(text))
-    );
+    if (words.some((w) => SECRET_WORD.test(w)) || SECRET_WORDS.test(text) || (text.endsWith("token") && !PLAIN_TOKEN.test(text))) return "whole";
+    return words.some((w) => VALUE_WORD.test(w) && !HARMLESS_WORD.test(w)) ? "value" : "";
   }
+
+  const hasSecretWord = (name) => _secretKind(name) !== "";
+  const isWholeSecret = (name) => _secretKind(name) === "whole";
 
   function isSensitiveName(name) {
     return SENSITIVE_PARAM.test(String(name || "")) || hasSecretWord(name);
@@ -433,6 +435,7 @@
     decodeParam,
     isSensitiveName,
     hasSecretWord,
+    isWholeSecret,
     addObserver,
     _onEvent,
     _noteUrl,

@@ -290,10 +290,10 @@
     return _deps.capture.isSensitiveName(name) || s.opts.redactKeys.has(name.toLowerCase());
   }
 
-  // Under such a name a list or an object is masked whole. Under one that is only secret by itself
-  // (code, session, key) it is walked like any other.
+  // Under such a name a list or an object is masked whole. Under others (code, session, key, pin, pass)
+  // it is walked like any other.
   function _secretWhole(s, k) {
-    return _deps.capture.hasSecretWord(k) || s.opts.redactKeys.has(String(k).trim().toLowerCase());
+    return _deps.capture.isWholeSecret(k) || s.opts.redactKeys.has(String(k).trim().toLowerCase());
   }
 
   function _requestCookies(s, headerValue, associated) {
