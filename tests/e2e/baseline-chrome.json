@@ -704,6 +704,22 @@
   "detail": ""
  },
  {
+  "tool": "drag_and_drop",
+  "case": "a drop on a web component that adds to its normal children: effect true",
+  "group": "core",
+  "status": "pass",
+  "ms": 128,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a drop on a web component that adds to its shadow children: effect true",
+  "group": "core",
+  "status": "pass",
+  "ms": 135,
+  "detail": ""
+ },
+ {
   "tool": "wait_for_element",
   "case": "waits until it is visible",
   "group": "core",

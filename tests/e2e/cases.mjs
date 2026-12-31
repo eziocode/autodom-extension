@@ -550,6 +550,9 @@ function imageSize({ data }) {
       else ok(r.json.hint, r.text);
     }, { setup: ticking(words) });
   }
+  for (const into of ["normal", "shadow"]) {
+    drags(`a drop on a web component that adds to its ${into} children: effect true`, { sourceSelector: "#card", targetSelector: "#part" }, (r) => equal(r.json.effect, true, r.text), { setup: (_, page) => page.eval(`void (window.dropInto = "${into}")`) });
+  }
   // In a tab that shows, Chrome drags the card with a real pointer.
   const inFront = (name, target, check, more = {}) => drags(`in front: ${name}`, { sourceSelector: "#card", targetSelector: target, ...more.args }, async (r, page, t) => {
     if (t.browser === "chrome" && !more.expectsError) equal(r.json.path, "cdp-html5", r.text);

@@ -13410,6 +13410,7 @@ function _pageDragResolve(spec) {
   // reaches _pageDragCollect) must not be pinned by this stash.
   const store = (globalThis.__autodomDragEls = globalThis.__autodomDragEls || {});
   delete store[spec.side];
+  if (spec.side === "source") delete store.target; // of an earlier drag; this one's comes next, if it has one
   const info = (el) => {
     if (!el) return {};
     const c = el.className;
@@ -13730,11 +13731,15 @@ function _pageDragArm(spec) {
   const target = deref(els.target);
   const look = () => {
     if (!target.isConnected) return null;
-    const root = target.shadowRoot || target;
+    let count = 0;
     let text = String((/^(input|textarea)$/.test(target.localName) && target.value) || "");
-    const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let i = 0; i < 2000 && text.length < 20000 && texts.nextNode(); i++) text += `\n${texts.currentNode.data.trim()}`;
-    return `${root.querySelectorAll("*").length} ${text.slice(0, 20000).replace(/\d+/g, "#")}`;
+    for (const root of [target, target.shadowRoot]) {
+      if (!root) continue;
+      count += root.querySelectorAll("*").length;
+      const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let i = 0; i < 2000 && text.length < 20000 && texts.nextNode(); i++) text += `\n${texts.currentNode.data.trim()}`;
+    }
+    return `${count} ${text.slice(0, 20000).replace(/\d+/g, "#")}`;
   };
   if (target) {
     const before = look();
@@ -14129,7 +14134,7 @@ const _DRAG_USER_SELECT_CSS = "*,*::before,*::after{user-select:none!important;-
 
 // Why synthetic events did nothing that could be seen, and what to do instead.
 function _noDragEffectHint({ path, mode, warnings, isRange, inList, accepted, refused }) {
-  if (accepted) return "It is not certain that the drop did something: the page allowed it there, but neither the source nor the target changed, and AutoDOM sees no more than that. Check the page (take_snapshot) before you repeat it.";
+  if (accepted) return "It is not certain that the drop did something: the page allowed it there, but AutoDOM saw no change that it can put down to the drop. Check the page (take_snapshot) before you repeat it.";
   if (refused) return 'The page refused the drag: it cancelled dragstart, so no drop was sent. If the source is a handle that follows the mouse, use mode:"auto".';
   const [why, instead] = !AutoDOMBrowser.can.trustedInput
     ? [_whyNot("Input.dispatchMouseEvent"), "ask the user to drag it"]

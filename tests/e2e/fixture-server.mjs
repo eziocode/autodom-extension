@@ -91,6 +91,7 @@ const PAGES = {
       <a id="grip" href="#grip" style="position:absolute; left:420px; top:20px; width:60px; height:30px; background:#ddd">grip</a>
       <div id="keeps" class="top" style="left:420px; top:320px; height:60px">takes the card in</div>
       <div id="adds" class="top" style="left:420px; top:170px"><i>0 items</i></div>
+      <div id="part" class="top" style="left:560px; top:170px"></div>
       <div id="clock" class="top" style="left:420px; top:220px">12:00:00</div>
       <div id="hovers" class="top" style="left:420px; top:400px">quiet</div>
       <div id="sends" class="top" style="left:420px; top:120px">only sends</div>
@@ -141,6 +142,11 @@ const PAGES = {
       adds.ondragover = clock.ondragover = keeps.ondragover = sends.ondragover = (e) => e.preventDefault();
       keeps.ondrop = (e) => { e.preventDefault(); card.style.cssText = "left:4px; top:22px"; keeps.append(card); };
       adds.ondrop = (e) => { e.preventDefault(); queueMicrotask(() => adds.append(document.createElement("b"))); }; // as a framework draws it
+      // A component of its own: what is dropped goes into its normal children or its shadow root.
+      part.attachShadow({ mode: "open" }).innerHTML = "<p>part</p><slot></slot>";
+      part.ondragover = (e) => e.preventDefault();
+      window.dropInto = "normal";
+      part.ondrop = (e) => { e.preventDefault(); (dropInto === "normal" ? part : part.shadowRoot).append(document.createElement("b")); };
       let ticks = 0;
       window.tick = (words) => setInterval(() => { clock.textContent = words ? ["one", "two", "three"][++ticks % 3] : "12:00:" + String(++ticks).padStart(2, "0"); }, 20);
       // Says something while a card is over it, and takes none.

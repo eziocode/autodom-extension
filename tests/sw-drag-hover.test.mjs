@@ -363,13 +363,25 @@ test("drag: a call that is cancelled sends no drop any more", async () => {
   assert.equal(sw.calls.some((c) => /Synth|Html5|StandIn/.test(c.name)), false);
   sw = await cancelled({ gecko: true }, { _pageCaptureStandIn: () => true }, "_pageCaptureStandIn");
   assert.deepEqual(plain(sw.calls.filter((c) => c.name === "_pageDragSynth").map((c) => c.args[0].giveUp)), [true], "only takes the stand-in out");
-  // A real pointer: let go where it is, not over the target.
+  // A real pointer: back to where it began, and let go there.
   let moves = 0;
   sw = await cancelled({}, arm, null, (abort) => ({ "Input.dispatchMouseEvent": (p) => (p.type === "mouseMoved" && p.buttons && ++moves === 2 && abort.abort("client_cancelled"), {}) }));
-  assert.equal(moves, 2);
-  const last = mouse(sw).at(-1);
-  assert.equal(last.type, "mouseReleased");
-  assert.ok(last.y > 200, `released at ${last.y}`);
+  assert.equal(moves, 3);
+  assert.deepEqual(mouse(sw).slice(-2).map((p) => [p.type, p.x, p.y]), [["mouseMoved", 500, 300], ["mouseReleased", 500, 300]]);
+});
+
+test("drag: the target of an earlier drag is forgotten when the next one begins", () => {
+  const body = swSrc.slice(swSrc.indexOf("function _pageDragResolve"));
+  const old = {};
+  const page = { __autodomDragEls: { source: old, target: old } };
+  const resolveEnd = new Function("globalThis", `return ${body.slice(0, body.indexOf("\n}\n") + 2)}`)(page);
+  const stub = { innerWidth: 1, innerHeight: 1, devicePixelRatio: 1, scrollX: 0, scrollY: 0 };
+  Object.assign(globalThis, stub);
+  try {
+    resolveEnd({ side: "source", selector: "#a" });
+  } catch (_) {} // there is no page to look in
+  for (const name of Object.keys(stub)) delete globalThis[name];
+  assert.deepEqual(page.__autodomDragEls, {});
 });
 
 test("capture: of two drags that overlap neither leaves its functions behind", () => {
@@ -446,7 +458,7 @@ test("drag: a native HTML5 drag the browser intercepts continues as drag events 
   };
   const still = await again({ dx: 0, dy: 0 });
   assert.deepEqual([still.path, still.success, still.effect], ["cdp-html5", true, false]);
-  assert.match(still.hint, /not certain/);
+  assert.match(still.hint, /not certain.*no change that it can put down to the drop/);
   assert.match((await again({ dx: 0, dy: 0 }, { requireEffect: true })).error, /^NO_EFFECT: .*not certain/);
   assert.equal((await again({ dx: 0, dy: 40 })).effect, true);
   outcome = { targetChanged: true };

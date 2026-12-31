@@ -187,6 +187,19 @@ test("runGesture: a throw mid-gesture still releases the button and turns interc
   assert.deepEqual(plain(log[log.length - 1].params), { enabled: false }, "interception goes off");
 });
 
+test("runGesture: a call that is given up goes back to the start before it lets go", async () => {
+  const { log, send } = recorder();
+  let sleeps = 0;
+  const sleep = async () => {
+    if (++sleeps === 4) throw Object.assign(new Error("CANCELLED"), { cancelled: true });
+  };
+  await assert.rejects(P.runGesture({ send, sleep }, { from: { x: 10, y: 10 }, to: { x: 10, y: 210 }, steps: 10 }), /CANCELLED/);
+  const [before, back, release] = mouseLog(log).slice(-3);
+  assert.ok(before.y > 10, "it was on its way");
+  assert.deepEqual([back.type, back.buttons, back.x, back.y], ["mouseMoved", 1, 10, 10]);
+  assert.deepEqual([release.type, release.x, release.y], ["mouseReleased", 10, 10]);
+});
+
 test("runGesture: an open native drag is cancelled when the gesture fails", async () => {
   const dragData = { items: [], dragOperationsMask: 1 };
   let live = false;

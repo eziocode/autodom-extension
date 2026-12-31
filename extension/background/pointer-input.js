@@ -185,6 +185,7 @@
     let down = false;
     let dragOpen = false;
     let at = from;
+    let givenUp = false; // the caller has cancelled the call
     try {
       // Each cleanup flag is raised BEFORE its command: a command that times
       // out (DRAG_STUCK) may still be applied later, e.g. a press held back
@@ -247,6 +248,9 @@
       down = false;
       at = to;
       return result;
+    } catch (err) {
+      givenUp = err?.cancelled === true;
+      throw err;
     } finally {
       // Best effort and bounded: never leave the button down, a native drag
       // open, or interception on.
@@ -256,6 +260,11 @@
         } catch (_) {}
       };
       if (dragOpen) await quiet(() => dragEvent("dragCancel", at, getIntercepted() || undefined));
+      if (down && givenUp) {
+        // Not dropped where it happens to be: back to the start first.
+        await quiet(() => mouse("mouseMoved", from, { button: "left", buttons: 1 }));
+        at = from;
+      }
       if (down) await quiet(() => mouse("mouseReleased", at, { button: "left", buttons: 0, clickCount: 1 }));
       if (interceptOn) await quiet(() => cmd("Input.setInterceptDrags", { enabled: false }));
     }
