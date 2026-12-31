@@ -117,8 +117,9 @@
   const unseenRequests = async (so = "a request to another website may still be running") =>
     (await siteAccess()) ? null : `Firefox reports only requests to websites that AutoDOM has access to, and that is not all of them: ${so}. ${ASK}`;
 
-  // The host that a pattern of network_rules names in full, or none: "https://host/…".
-  const hostIn = (pattern) => /^https?:\/\/([^/:*?#]+)(?::\d+)?\//i.exec(pattern)?.[1].toLowerCase();
+  // The only host that a pattern of network_rules can match, or none: "https://host/…*". Without
+  // a "*" it may be anywhere in an address.
+  const hostIn = (pattern) => (pattern.includes("*") ? /^https?:\/\/([^/:*?#]+)(?::\d+)?\//i.exec(pattern)?.[1].toLowerCase() : undefined);
 
   /**
    * What the rules of network_rules cannot do where the access is partial: { error } when one of

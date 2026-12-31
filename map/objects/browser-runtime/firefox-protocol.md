@@ -143,7 +143,9 @@ answering those commands leaves the tools the same in both browsers.
     `Allow-Credentials`), `isAllowed` decides: content that passes a stream filter reached the page, so it
     was allowed; of a refused answer nothing passes. Else a call that shows cookies (`Cookie` or
     `Sec-Fetch-Storage-Access`) was refused. Else the page's record. Without cookies to be seen nothing
-    follows: a worker's call never has the second header. What stays uncertain: an empty answer to a
+    follows: a worker's call never has the second header. A request without `documentId` can be a worker's, so no page's record is used
+    for it. It is judged by the headers as the browser made them, not as a rule sends them. Content is waited
+    for at most 15 s after the end of a request, which a low emulated speed can exceed. What stays uncertain: an empty answer to a
     worker, and a worker's refused `XMLHttpRequest` with cookies to another site. Shared and service workers belong to no tab
     and are not captured.
   - `extension/firefox/page-records.js` matches the page's records (no IDs) by address, start and

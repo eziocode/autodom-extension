@@ -37,6 +37,7 @@
   const RETRIES = 20; // of a page that is not ready to say, or cannot be asked
   const RETRY_MS = 250;
   const PAGE_ANSWER_MS = 1000;
+  const CONTENT_MS = 15000; // it can come after the end of the request, as with an emulated speed
   const TEXT_MIME = /^text\/|json|xml|javascript|ecmascript|graphql|x-www-form-urlencoded/i; // no other body is asked for
 
   const TYPES = {
@@ -152,7 +153,9 @@
   }
 
   // The browser's own question before a call; the page never sees it.
-  const isPreflight = ({ details, headers }) => details.method === "OPTIONS" && Boolean(headerOf(headers, "access-control-request-method"));
+  // Here and below `own` are the headers as the browser made them: it judges by those, whatever
+  // a rule sends.
+  const isPreflight = ({ details, own: headers }) => details.method === "OPTIONS" && Boolean(headerOf(headers, "access-control-request-method"));
 
   const NEVER_READ = new Set(["main_frame", "sub_frame", "beacon", "ping", "csp_report"]); // by the page
   const FORM_TYPES = /^\s*(application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)\s*(;|$)/i;
@@ -160,15 +163,15 @@
   // "cors": the page asks to read the answer. Firefox says so only to https and localhost.
   // Elsewhere the Origin tells: without that mode a GET or HEAD has none, and there is no other
   // method but POST, with the content types of a form. Such a POST always has one: "maybe".
-  function modeOf({ details, headers }) {
+  function modeOf({ details, own: headers }) {
     const said = headerOf(headers, "sec-fetch-mode");
     if (said || !headerOf(headers, "origin") || NEVER_READ.has(details.type)) return said;
     const isFormLike = details.method === "POST" && FORM_TYPES.test(headerOf(headers, "content-type") ?? "text/plain");
     return isFormLike ? "maybe" : "cors";
   }
 
-  const isToOtherSite = ({ headers }, { url }) => new URL(url).origin !== headerOf(headers, "origin");
-  const isCrossSiteCall = (request, d) => modeOf(request) === "cors" && Boolean(headerOf(request.headers, "origin")) && isToOtherSite(request, d);
+  const isToOtherSite = ({ own }, { url }) => new URL(url).origin !== headerOf(own, "origin");
+  const isCrossSiteCall = (request, d) => modeOf(request) === "cors" && Boolean(headerOf(request.own, "origin")) && isToOtherSite(request, d);
   const mayBeCrossSiteCall = (request, d) => modeOf(request) === "maybe" && isToOtherSite(request, d);
 
   // Firefox reports success although the page gets an error. See also needsPage().
@@ -176,7 +179,7 @@
   function originError(request, d) {
     const allowed = headerOf(d.responseHeaders, "access-control-allow-origin");
     if (!allowed) return "MissingAllowOriginHeader";
-    return allowed === "*" || allowed === headerOf(request.headers, "origin") ? null : "AllowOriginMismatch";
+    return allowed === "*" || allowed === headerOf(request.own, "origin") ? null : "AllowOriginMismatch";
   }
 
   const logFailure = (tabId, url, reason) =>
@@ -205,6 +208,7 @@
     if (isPage && tab.arrived.get(frameId)?.timeStamp >= timeStamp) arrive(tabId, frameId);
     const documentId = isPage && (await Promise.race([arrival, wait(WORKER_MS)]));
     let answer = null;
+    if (!isPage && !request.details.documentId) await wait(WORKER_MS); // nobody tells of its end
     for (let i = 0; i < RETRIES && isOpen() && (documentId || !isPage); i++) {
       answer = await AutoDOMFirefoxRecords.find(tabId, request.details, { ms: WORKER_MS, ...(isPage && { isPage, documentId }) });
       if (answer || (answer === null && !isPage)) break;
@@ -286,7 +290,7 @@
   // Whether the page could read an answer for which needsPage() gives an error. null: not certain.
   async function isAllowed(tabId, request, isCall) {
     let timer;
-    const late = new Promise((resolve) => (timer = setTimeout(resolve, PAGE_ANSWER_MS, false)));
+    const late = new Promise((resolve) => (timer = setTimeout(resolve, CONTENT_MS, false)));
     const hasPassed = await Promise.race([request.passes, late]);
     clearTimeout(timer);
     if (hasPassed) return true;
@@ -416,8 +420,8 @@
     const listeners = {
       onBeforeRequest: [begin, ["requestBody"]],
       onBeforeSendHeaders: [known((request, d) => {
-        request.headers = d.requestHeaders;
-        request.withCookies ||= showsCookies(request, d); // before a rule changes them
+        request.headers = request.own = d.requestHeaders;
+        request.withCookies ||= showsCookies(request, d);
         request.type = typeOf(d);
         if (d.method === "OPTIONS" && !isPreflight(request)) AutoDOMFirefoxRecords.mark(tabId, request.first, null);
         if (request.told) emit(tabId, "Network.requestWillBeSentExtraInfo", { requestId: d.requestId, headers: toObject(d.requestHeaders) });

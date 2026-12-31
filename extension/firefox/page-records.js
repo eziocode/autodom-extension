@@ -17,7 +17,8 @@
  *                                      nobody tells of its end. null: it is running
  *     find(tabId, details, { ms, isPage, documentId, asPage }) -> Promise
  *         { status, mimeType, bytes, ms, isXhr }; null: none within `ms`, or not certain which;
- *         undefined: the page cannot be asked. isPage: the record of the page itself.
+ *         undefined: the page cannot be asked, or the request may be of a worker, which has no
+ *         record there (no documentId; a page's own has none only with keepalive). isPage: the record of the page itself.
  *         asPage: for one that got an answer, with the status the page sees: 0 when it was
  *         refused. For the add-on a record has status 0 only when there was no answer
  *     forget(tabId)
@@ -132,11 +133,12 @@
   }
 
   async function find(tabId, details, { ms, isPage = false, documentId = details.documentId, asPage = false }) {
-    const { url, timeStamp, frameId } = details;
+    if (!documentId) return undefined;
+    const { url, timeStamp } = details;
     const startedAt = Date.now();
     const tab = tabs.get(tabId);
     // Not the frame, if possible: it may show another page by now.
-    const target = { tabId, ...(documentId ? { documentIds: [documentId] } : { frameIds: [frameId] }) };
+    const target = { tabId, documentIds: [documentId] };
     const run = (func, args) =>
       chrome.scripting.executeScript({ target, func, args, injectImmediately: true }).then(([frame]) => frame?.result, () => undefined);
     // Counted here: a page can stop its own timers.
@@ -178,7 +180,7 @@
         const canHaveRecord = (other) => marks.get(other) !== "preflight" && !(asPage && marks.get(other) === "failed") && (marks.has(other) || Date.now() - startedAt < FIRST_LOOK_MS);
         const records = listed.map((record) => ({ ...record, isAnswered: asPage || record.status !== 0, at: record.at + behind }));
         // As it is now: another request may have begun meanwhile.
-        const isNear = (other) => other.url === url && other.documentId === details.documentId && Math.abs(other.timeStamp - timeStamp) <= SPAN_MS;
+        const isNear = (other) => other.url === url && (!other.documentId || other.documentId === details.documentId) && Math.abs(other.timeStamp - timeStamp) <= SPAN_MS;
         const requests = (tab?.asked ?? []).filter((other) => other === details || (isNear(other) && canHaveRecord(other)));
         const found = match(records, requests.includes(details) ? requests : [details, ...requests], details);
         if (found && (asPage || found.status !== 0 || isLate)) return { ...found, isXhr: listed.every(({ isXhr }) => isXhr) };

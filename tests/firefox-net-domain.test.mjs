@@ -666,15 +666,16 @@ test("several requests for one address: the page's record is given to the one it
 test("a cross-site answer whose content reaches the page was allowed, also for a worker, which has no record", async () => {
   const env = await firefox({ speed: 20 });
   await env.tool("get_network_requests");
-  const inWorker = { documentId: undefined, documentUrl: `${SITE}/worker.js`, chunks: ["one", "two"] };
+  const inWorker = { documentId: null, documentUrl: `${SITE}/worker.js`, chunks: ["one", "two"] };
   const ask = (n, more) => env.request({ url: `https://api.test/${n}`, ...CROSS, ...more });
-  const good = await ask(1, inWorker);
+  const offAfter = [];
+  const good = await ask(1, { ...inWorker, onChunk: () => void offAfter.push(env.net.filters.get("r1")[0].off) });
   await settle();
   const early = (await env.tool("get_network_requests")).requests[0];
   assert.deepEqual([outcome(early), early.durationMs >= 0], [200, true], "at once, without asking a page");
   assert.equal(good.got.join(""), "onetwo");
   assert.equal(good.filters.length, 1);
-  assert.equal(good.filters[0].off, true, "after the first piece the rest goes straight to the page");
+  assert.deepEqual(offAfter, [true, true], "after the first piece the rest goes straight to the page");
   await ask(2, { ...inWorker, isRefused: true });
   await ask(3, { ...inWorker, chunks: [] });
   // With an error of the server the page can read it all the same.
@@ -689,7 +690,7 @@ test("a cross-site answer whose content reaches the page was allowed, also for a
 test("a cross-site call that was made with cookies is refused where the answer does not allow them", async () => {
   const env = await firefox({ speed: 20 });
   await env.tool("get_network_requests");
-  const inWorker = { documentId: undefined, chunks: ["x"], isRefused: true };
+  const inWorker = { documentId: null, chunks: ["x"], isRefused: true };
   const ask = (n, headers, more = {}) => env.request({ url: `https://api.test/${n}`, ...CROSS, ...inWorker, headers: { ...CROSS.headers, ...headers }, ...more });
   await ask(1, { "Sec-Fetch-Storage-Access": "none" });
   await ask(2, { Cookie: "secret=1" });
@@ -697,6 +698,7 @@ test("a cross-site call that was made with cookies is refused where the answer d
   const at = Date.now();
   await env.request({ requestId: "r", url: "https://api.test/3", ...CROSS, headers: { ...CROSS.headers, Cookie: "secret=1" }, status: 302, redirectUrl: "https://cdn.test/3", at });
   await env.request({ requestId: "r", url: "https://cdn.test/3", ...CROSS, ...inWorker, at: at + 10 });
+  assert.equal(env.net.filters.get("r").length, 1, "none on the redirect");
   // The page's own site gets its cookies from every call, so there they say nothing.
   await env.request({ requestId: "s", url: "/4", headers: { "Sec-Fetch-Mode": "cors", Cookie: "secret=1" }, status: 302, redirectUrl: "https://api.test/4", at });
   await env.request({ requestId: "s", url: "https://api.test/4", ...CROSS, ...inWorker, at: at + 10 });
@@ -709,6 +711,52 @@ test("a cross-site call that was made with cookies is refused where the answer d
   assert.doesNotMatch(JSON.stringify([reply, await env.tool("get_console_logs")]), /secret/);
 });
 
+test("a worker's call is not given the record of the page's own call to the same address, nor the other way round", async () => {
+  for (const [page, worker] of [[200, 0], [0, 200]]) {
+    const env = await firefox({ speed: 20 });
+    await env.tool("get_network_requests");
+    const url = "https://api.test/same";
+    const at = Date.now();
+    env.page.finish({ name: url, startTime: at - 2 - env.page.finished.timeOrigin, responseStatus: page, ownStatus: 200 });
+    await Promise.all([env.request({ url, ...CROSS, at }), env.request({ url, ...CROSS, at: at + 50, documentId: null, chunks: ["x"], isRefused: !worker })]);
+    await settle(200);
+    const [own, theirs] = (await env.tool("get_network_requests")).requests.map(outcome);
+    assert.equal(theirs, worker || "uncertain", "the worker's");
+    // A call without a document can also be the page's own, with keepalive.
+    assert.ok([page || "WildcardOriginNotAllowed", "uncertain"].includes(own), String(own));
+  }
+});
+
+test("a rule on Origin does not change by what an answer is judged", async () => {
+  const env = await firefox({ speed: 20 });
+  await env.tool("get_network_requests");
+  await add(env,
+    { urlPattern: "/gone", do: "modify", removeRequestHeaders: ["Origin", "Sec-Fetch-Mode"] },
+    { urlPattern: "/set", do: "modify", setRequestHeaders: { Origin: "https://partner.test" } });
+  const ask = (path, allowed, isRefused) => env.request({ url: `https://api.test${path}`, ...CROSS, chunks: ["x"], isRefused, responseHeaders: allowed ? { "access-control-allow-origin": allowed, "access-control-allow-credentials": "true" } : {} });
+  assert.equal((await ask("/gone", null, true)).headers.Origin, undefined);
+  assert.equal((await ask("/set1", "https://partner.test", true)).headers.Origin, "https://partner.test");
+  await ask("/set2", SITE, false);
+  await settle(100);
+  assert.deepEqual((await env.tool("get_network_requests")).requests.map(outcome), ["MissingAllowOriginHeader", "AllowOriginMismatch", 200]);
+});
+
+test("content that is slow to come, and a filter that fails", async () => {
+  const env = await firefox({ speed: 20 });
+  await env.tool("get_network_requests");
+  const filter = { write() {}, disconnect() {}, close() {} };
+  env.net.api.filterResponseData = () => filter;
+  await env.request({ url: "https://api.test/slow", ...CROSS, documentId: null });
+  await settle(120); // more than 2 s
+  filter.ondata({ data: bytes("x") });
+  await settle();
+  await env.request({ url: "https://api.test/broken", ...CROSS, documentId: null });
+  filter.onerror();
+  await settle(100);
+  const { requests } = await env.tool("get_network_requests");
+  assert.deepEqual(requests.map((r) => [outcome(r), r.durationMs >= 0]), [[200, true], ["uncertain", true]]);
+});
+
 // To plain http, except localhost, Firefox sends no Sec-Fetch headers. A GET or HEAD has an Origin only
 // when the page asks to read the answer; a POST has one always.
 test("plain http: a call that the page may not read is a failure there too", async () => {
@@ -716,7 +764,7 @@ test("plain http: a call that the page may not read is a failure there too", asy
   await env.tool("get_network_requests");
   const ask = (n, more = {}) => env.request({ url: `http://api.test/${n}`, chunks: ["x"], ...more, headers: { Origin: SITE, ...more.headers } });
   const star = { responseHeaders: { "access-control-allow-origin": "*" } };
-  const inWorker = { documentId: undefined };
+  const inWorker = { documentId: null };
   await ask("missing", { isRefused: true });
   await ask("other", { isRefused: true, responseHeaders: { "access-control-allow-origin": "https://else.test" } });
   await ask("open", star);
@@ -1774,15 +1822,16 @@ test("with access to some websites only, network_rules say where they do not rea
   const REACH = /do not reach websites that AutoDOM has no access to.*Allow access to websites/;
   const env = await firefox({ siteAccess: [`${SITE}/*`] });
   const before = env.net.count();
-  for (const urlPattern of ["https://api.test/x", "https://api.test:8443/*", "HTTPS://API.test/"]) {
+  for (const urlPattern of ["https://api.test/*", "https://api.test:8443/x*", "HTTPS://API.test/*"]) {
     const { error } = await add(env, { urlPattern: "/fine", do: "block" }, { urlPattern, do: "block" });
     assert.match(error ?? "", /^network_rules: AutoDOM has no access to api\.test in Firefox, so the rule for ".*" would do nothing.*Allow access to websites/, urlPattern);
   }
   assert.deepEqual([(await env.tool("network_rules")).rules, env.net.count()], [[], before], "nothing was applied");
   // It is answered in the page, before there is a request. The others can match on the open site.
   for (const rule of [
-    { urlPattern: "https://api.test/x", do: "mock" }, { urlPattern: `${SITE}/x`, do: "block" }, { urlPattern: "api.test/x", do: "block" },
-    { urlPattern: "https://api.te", do: "block" }, { urlPattern: "https://*.test/", do: "block" }, { urlPattern: "/https:\\/\\/api.test\\//", do: "block" },
+    { urlPattern: "https://api.test/*", do: "mock" }, { urlPattern: `${SITE}/x`, do: "block" }, { urlPattern: "api.test/x", do: "block" },
+    // Without a "*" it can also be in the middle of an address: https://shop.test/proxy/https://api.test/x
+    { urlPattern: "https://api.test/x", do: "block" }, { urlPattern: "https://api.te", do: "block" }, { urlPattern: "https://*.test/", do: "block" }, { urlPattern: "/https:\\/\\/api.test\\//", do: "block" },
   ]) {
     const { ok, note } = await add(env, rule);
     assert.equal(ok, true, rule.urlPattern);
@@ -1792,7 +1841,7 @@ test("with access to some websites only, network_rules say where they do not rea
   assert.match((await env.tool("network_rules", { action: "remove", ids: ["r1"] })).note ?? "", REACH);
   assert.equal((await env.tool("network_rules", { action: "clear" })).note, undefined);
   const all = await firefox();
-  assert.doesNotMatch((await add(all, { urlPattern: "https://api.test/x", do: "block" })).note, REACH);
+  assert.doesNotMatch((await add(all, { urlPattern: "https://api.test/*", do: "block" })).note, REACH);
   assert.equal((await all.tool("network_rules")).note, undefined);
 });
 

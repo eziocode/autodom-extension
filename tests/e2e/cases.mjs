@@ -2534,7 +2534,7 @@ function imageSize({ data }) {
       match((await t.must("har_stop", { path: join(t.dir, "some.har"), overwrite: true })).json.note, missing);
       match(JSON.parse(readFileSync(join(t.dir, "some.har"), "utf8")).log.comment, missing);
       const theirs = t.url("/api/open?ruled", "localhost");
-      match(String(await act("network_rules", { action: "add", rules: [{ urlPattern: theirs, do: "block" }] })), /has no access to localhost in Firefox, so the rule .* would do nothing/);
+      match(String(await act("network_rules", { action: "add", rules: [{ urlPattern: `${theirs}*`, do: "block" }] })), /has no access to localhost in Firefox, so the rule .* would do nothing/);
       match((await t.must("network_rules", { action: "add", rules: [{ urlPattern: "/api/open?ruled", do: "block" }] })).json.note, /Rules do not reach websites/);
       equal(await page.eval(`fetch(${JSON.stringify(theirs)}).then((r) => r.status, () => 0)`), 200, "it is not reached");
       await t.must("network_rules", { action: "clear" }); // the first rule that matches counts
@@ -3190,7 +3190,8 @@ function imageSize({ data }) {
     },
     args: { verbose: true, urlPattern: "plain-" },
     check: (r, _, t) => {
-      ok(!t.requests("/api/open").some((x) => x.url.includes("plain-") && x.headers["sec-fetch-mode"]), "this host is trusted: the case shows nothing");
+      const good = t.session.site.requests.findLast((x) => x.url.includes("plain-good"));
+      deepEqual([good.headers["sec-fetch-mode"], good.headers.origin?.split(":")[1]], [undefined, `//${PLAIN_HOSTS[0]}`], "this host is trusted: the case shows nothing");
       const rows = r.json.requests.filter((x) => x.method !== "OPTIONS").map((x) => [/plain-(\w+)/.exec(x.url)[1], x.uncertain ? "uncertain" : x.failed ? "failed" : "ok"]);
       deepEqual(Object.fromEntries(rows), {
         good: "ok", cookies: "failed", missing: "failed", xhrposted: "failed", asked: "ok", workerfetch: "ok", workerxhr: "ok", quiet: "ok", quietpost: "ok", picture: "ok",
@@ -3200,6 +3201,60 @@ function imageSize({ data }) {
       });
     },
     cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+  network("get_network_requests", "a worker's refused call beside a good one of the page to the same address", {
+    browsers: ["firefox"],
+    setup: async (t, page) => {
+      await t.must("get_network_requests", { clear: true });
+      const url = t.url("/api/open?beside", "localhost");
+      equal(await page.eval(`Promise.all([
+        fetch(${JSON.stringify(url)}).then((r) => r.status),
+        new Promise((done) => { const w = new Worker("/calls-worker.js"); w.onmessage = (e) => done(e.data); w.postMessage([${JSON.stringify(url)}, "xhr", true]); }),
+      ]).then(String)`), "200,0");
+      await sleep(1500);
+    },
+    args: { verbose: true, urlPattern: "beside" },
+    check: (r) => deepEqual(r.json.requests.map((x) => (x.uncertain ? "uncertain" : x.failed ? "failed" : "ok")).sort(), ["ok", "uncertain"]),
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+  network("get_network_requests", "a stylesheet of another site, with and without cookies", {
+    browsers: ["firefox"],
+    setup: async (t, page) => {
+      await t.must("get_network_requests", { clear: true });
+      const [good, refused] = ["anonymous", "use-credentials"].map((how) => t.url(`/api/open?css&sheet-${how}`, "localhost"));
+      equal(await page.eval(`(async () => { const out = []; for (const [url, how] of [[${JSON.stringify(refused)}, "use-credentials"], [${JSON.stringify(good)}, "anonymous"]]) {
+        const l = document.createElement("link"); l.rel = "stylesheet"; l.crossOrigin = how; l.href = url;
+        out.push(await new Promise((done) => { l.onload = () => done("load"); l.onerror = () => done("error"); document.head.append(l); }), getComputedStyle(document.body).textIndent);
+      } return out.join(); })()`), "load,0px,load,7px", "the refused one is loaded, but not applied");
+      await sleep(1500);
+    },
+    args: { verbose: true, urlPattern: "sheet-" },
+    check: (r) => deepEqual(r.json.requests.map((x) => (x.uncertain ? "uncertain" : x.failed ? "failed" : "ok")), ["failed", "ok"]),
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+  network("network_rules", "a rule on Origin: calls are judged as Firefox judges them", {
+    browsers: ["firefox"],
+    setup: (t) => t.must("get_network_requests", { clear: true }),
+    args: { action: "add", rules: [
+      { urlPattern: "judged-gone", do: "modify", removeRequestHeaders: ["Origin"] },
+      { urlPattern: "judged-other", do: "modify", setRequestHeaders: { Origin: "https://partner.test" } },
+    ] },
+    check: async (_, page, t) => {
+      const got = [];
+      for (const [path, name] of [["/api/item", "gone"], ["/api/open?mirror", "other"], ["/api/open?mirror", "plain"]]) {
+        const url = t.url(`${path}${path.includes("?") ? "&" : "?"}judged-${name}`, "localhost");
+        got.push(await page.eval(`fetch(${JSON.stringify(url)}).then((r) => String(r.status), () => "error")`));
+      }
+      deepEqual(got, ["error", "error", "200"]);
+      equal(t.session.site.requests.find((x) => x.url.includes("judged-other")).headers.origin, "https://partner.test");
+      await sleep(300);
+      const { json } = await t.must("get_network_requests", { verbose: true, urlPattern: "judged-" });
+      deepEqual(json.requests.map((x) => x.error ?? x.status), ["MissingAllowOriginHeader", "AllowOriginMismatch", 200]);
+    },
+    cleanup: async (t) => {
+      await t.call("network_rules", { action: "clear" });
+      await t.call("get_network_requests", { stop: true });
+    },
   });
   network("get_network_requests", "a page that is left at once: its last calls are told apart", {
     browsers: ["firefox"],
