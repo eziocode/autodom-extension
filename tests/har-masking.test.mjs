@@ -69,6 +69,20 @@ test("a form sent as text/plain lines is masked to the end of each value", async
   assert.equal((await sent("text/plain", "user=ada&password=hun\nter2&x=1")).post.text, "user=ada&password=REDACTED&x=1");
 });
 
+test("a text form is found whatever its field names look like", async () => {
+  for (const [body, expected] of [
+    ["full name=ada\r\npassword=hunter2\r\n", "full name=ada\r\npassword=REDACTED\r\n"],
+    ["full name=ada\r\npassword=hunter2", "full name=ada\r\npassword=REDACTED"],
+    ["user=ada\r\nnew password=hunter2\r\nx=1\r\n", "user=ada\r\nnew password=REDACTED\r\nx=1\r\n"],
+    ["new password=hunter2\r\n", "new password=REDACTED\r\n"],
+    ["it's {a} \"b\"=ada\r\npassword=hunter2\r\n", "it's {a} \"b\"=ada\r\npassword=REDACTED\r\n"],
+    ["{a}=ada\r\npassword=hunter2\r\n", "{a}=ada\r\npassword=REDACTED\r\n"],
+    ["user name=a&password=hunter2", "user name=a&password=REDACTED"],
+    ["user's=a&password=hunter2", "user's=a&password=REDACTED"],
+    ["user=ada\r\npassword=x&y=hunter2\r\nz=1\r\n", "user=ada\r\npassword=REDACTED\r\nz=1\r\n"],
+  ]) for (const type of ["text/plain", undefined]) assert.equal((await sent(type, body)).post.text, expected, `${type} ${body}`);
+});
+
 test("a request body is masked when its type names the wrong format", async () => {
   const json = await sent(FORM, '{"user":"ada","password":"hunter2"}');
   assert.equal(json.post.text, '{"user":"ada","password":"REDACTED"}');
@@ -262,7 +276,8 @@ test("a body with nothing secret is stored as before", async () => {
     ["text/html", '<form><input name="password" value="x"></form><a href="?token=abc">password: x</a>'],
     ["application/javascript", "token=function(){return password};x=1&token"], ["text/css", "a{color:red}"],
     ["application/xml", "<password>x</password>"], ["application/graphql", '{ login(password: "x") { token } }'],
-    [JSON_TYPE, `)]}'\n{ "a": 1 }`], ["text/plain", '--b\r\nContent-Disposition: form-data; name="a"\r\n\r\n1\r\n--b--'], ["text/plain", "aGVsbG8="], ["text/plain", ""],
+    [JSON_TYPE, `)]}'\n{ "a": 1 }`], ["text/plain", '--b\r\nContent-Disposition: form-data; name="a"\r\n\r\n1\r\n--b--'], ["text/plain", "aGVsbG8="], ["text/plain", "YWFhotpY="], ["text/plain", "YWFhpassY=="], ["text/plain", "a/bpin=\r\n"], ["text/plain", "password="], ["text/plain", "The password=secret is wrong"],
+    ["text/plain", "The password = secret\r\nThe token = abc\r\n"], ["text/plain", ""],
     [JSON_TYPE, "Invalid token: abc"], ["text/plain", "\ud83d\ude00 a=1"],
   ];
   for (const [type, body] of same) {

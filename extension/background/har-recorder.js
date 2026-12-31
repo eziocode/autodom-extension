@@ -512,26 +512,47 @@
     return inner.masked ? inner : null;
   }
 
-  // name=value pairs. A declared form ends a value at "&"; a text form (one pair per line, or joined
-  // with "&") only where another pair begins, because a value may hold either.
-  function _maskForm(s, text, declared) {
+  // Where the pairs of a text form begin: one per line or joined with "&". Its value may hold either, so
+  // only a name and "=" begin one, and an empty value does not (base64 ends in "="). A name with a
+  // space or a quote is as good as any where a browser wrote the form (\r\n after every value) or
+  // a second pair follows; alone it is a sentence. [] when the text is no form.
+  function _textPairs(text) {
+    const byLine = text.endsWith("\r\n");
+    const next = byLine
+      ? /\n(?:[^\r\n=]{0,199}[^\s=])=(?!=*(?:\r?\n|$))|&[^\n=&<>"'{}]{1,200}=(?!=*(?:&|\r?\n|$))/g
+      : /(?:\n[^\s=&<>"'{}]{1,200}|&[^\n=&<>"'{}]{1,200})=(?!=*(?:&|\r?\n|$))/g;
     const starts = [0];
+    for (const m of text.matchAll(next)) starts.push(m.index);
+    if (/^\s*[^\s<>"'`{}=]{1,400}=/.test(text)) return starts;
+    return /^[^\r\n=<>]{0,199}[^\s=<>]=/.test(text) && (byLine || starts.length > 1) ? starts : [];
+  }
+
+  // name=value pairs. A declared form ends a value at "&".
+  function _maskForm(s, text, declared) {
+    const starts = declared ? [0] : _textPairs(text);
     if (declared) for (let i = text.indexOf("&"); i >= 0; i = text.indexOf("&", i + 1)) starts.push(i);
-    else for (const m of text.matchAll(/\n[^\s=&<>"'{}]{1,200}=|&[^\n=&<>"'{}]{1,200}=/g)) starts.push(m.index);
+    const byLine = !declared && text.endsWith("\r\n") && text.indexOf("\n") < text.length - 1;
     const out = [];
     let masked = 0;
+    let secretLine = false; // "&" does not end the value of a form with a pair per line
     for (let k = 0; k < starts.length; k++) {
       const pair = text.slice(starts[k], starts[k + 1]);
+      const end = pair.slice(pair.trimEnd().length);
+      if (pair[0] === "&" && secretLine) {
+        out.push(end);
+        continue;
+      }
+      secretLine = false;
       const eq = pair.indexOf("=");
       const from = k === 0 ? 0 : 1;
       const rawName = pair.slice(from, eq < 0 ? pair.length : eq);
       // The first name may follow an address: https://shop.test/?token=...
       const name = _formDecoded(rawName.slice(Math.max(rawName.lastIndexOf("?"), rawName.lastIndexOf("#")) + 1));
       const value = eq < 0 ? "" : pair.slice(eq + 1);
-      const end = pair.slice(pair.trimEnd().length);
-      if (eq >= 0 && _sensitiveKey(s, name)) {
+      if (eq >= 0 && _sensitiveKey(s, name) && (declared || !/^=*\s*$/.test(value))) {
         out.push(pair.slice(0, eq + 1), "REDACTED", end);
         masked += 1;
+        secretLine = byLine && pair[0] !== "&";
         continue;
       }
       const inner = _maskNested(s, value, _formDecoded, 0);
@@ -596,7 +617,7 @@
     let form = false;
     if (/[[{"]/.test(text.charAt(start))) r = _maskJson(s, text, start, { known: isJson, bareNames: isJson || !/graphql/i.test(mimeType) });
     if (r.text !== null && !r.masked) r = _maskMultipart(s, mimeType, text) || r;
-    if (r.text !== null && !r.masked && (isForm || ((isJson || !NOT_FORM.test(mimeType)) && /^\s*[^\s<>"'`{}=]{1,400}=/.test(text)))) {
+    if (r.text !== null && !r.masked && (isForm || isJson || !NOT_FORM.test(mimeType))) {
       r = _maskForm(s, text, isForm);
       form = isForm;
     }
