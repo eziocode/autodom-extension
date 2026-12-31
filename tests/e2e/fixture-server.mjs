@@ -127,7 +127,9 @@ const PAGES = {
       <div id="plain" contenteditable="plaintext-only" role="textbox" aria-label="Plain">old</div>
       <iframe id="design" srcdoc="<body>old</body>"></iframe><textarea id="area" aria-label="Area">old</textarea>
       <input id="framework" aria-label="Framework" value="">`,
-      `design.onload = () => (design.contentDocument.designMode = "on");
+      `// The frame may have loaded before this script runs.
+      design.onload = () => (design.contentDocument.designMode = "on");
+      if (design.contentDocument.URL === "about:srcdoc" && design.contentDocument.readyState === "complete") design.onload();
       // A framework-style input: only an input event that follows a native value change counts.
       framework.addEventListener("input", () => (window.frameworkValue = framework.value));`,
     ),

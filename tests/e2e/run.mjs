@@ -141,10 +141,14 @@ function testContext(session, id, stub) {
     extension: (js) => session.driver.extension(js),
     call,
     // The same, for steps that must work before the case can mean anything.
-    must: async (tool, args, opts) => {
-      const result = await call(tool, args, opts);
-      if (result.error !== undefined) throw new Error(`setup: ${tool}: ${String(result.error).slice(0, 200)}`);
-      return result;
+    must: (tool, args, opts) => {
+      const done = call(tool, args, opts).then((result) => {
+        if (result.error !== undefined) throw new Error(`setup: ${tool}: ${String(result.error).slice(0, 200)}`);
+        return result;
+      });
+      // A case may await it only later. Until then a failure must not end the whole run.
+      done.catch(() => {});
+      return done;
     },
     // Undoes a step of the case, after its cleanup.
     undo: (step) => undone.push(step),
