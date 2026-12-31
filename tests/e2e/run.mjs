@@ -4,6 +4,7 @@
 //   node tests/e2e/run.mjs --browser chrome|firefox [--group a,b] [--case text]
 //     [--headed] [--extension-dir <built extension>] [--jobs <sessions at once>]
 //     [--idle <seconds>] [--compare <results.json>] [--list] [--verbose] [--noop]
+//     [--incognito]
 //
 // Writes dist/e2e/<browser>.json, or <browser>-<group>.json for a part of the suite.
 // Exits 1 when a case fails or, with --compare, when a case is worse than in that
@@ -12,11 +13,15 @@
 // --noop checks the checks: it replaces the tool under test by one that does
 // nothing and says it worked. A case that still passes proves nothing.
 //
+// --incognito runs the cases in a private window: the user has one in front, so sessions work
+// there. After each lane of cases it looks for the address of the pages, and for what they
+// say, in the extension's storage and in every file of the server and the browser's profile.
+//
 // On an overloaded machine calls run into their timeout: two suites at once need
 // a lower --jobs.
 import "../helpers/isolate.cjs"; // first: own home, temp and data folders
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,6 +52,7 @@ const { values: options } = parseArgs({
     list: { type: "boolean", default: false },
     verbose: { type: "boolean", default: false },
     noop: { type: "boolean", default: false },
+    incognito: { type: "boolean", default: false },
   },
 });
 
@@ -98,10 +104,12 @@ async function openSession(browser, extensionSource, { unlinked = false } = {}) 
     await startServer();
     // No browser links without the native helper. Firefox finds it in `home`, Chrome in its profile.
     const helper = !unlinked && (browser === "chrome" ? { serverDir: SERVER_DIR, home, tmp: join(home, "tmp") } : true);
-    session.driver = await DRIVERS[browser].launch({ extensionDir, addonId: settings?.gecko?.id, home, helper, headed: options.headed });
+    session.driver = await DRIVERS[browser].launch({ extensionDir, addonId: settings?.gecko?.id, home, helper, headed: options.headed, incognito: options.incognito });
+    if (options.incognito) await goPrivate(session);
     const { restart } = session.driver;
     session.driver.restart = async () => {
       await restart();
+      if (options.incognito) await goPrivate(session);
       session.mcp.forgetSession();
     };
     if (!unlinked) await session.mcp.waitForExtension();
@@ -111,6 +119,36 @@ async function openSession(browser, extensionSource, { unlinked = false } = {}) 
     throw new Error(`${error.message} (server: ${tail})`);
   }
   return session;
+}
+
+// The user opens a private window, and is in it from then on.
+async function goPrivate({ driver, site }) {
+  const url = site.url("/second?private-window");
+  await driver.openPrivate(url);
+  await driver.allowPrivateDownloads?.(url);
+}
+
+// Where the pages of a run in a private window are named after all.
+async function leftBehind(session) {
+  const words = [new URL(session.site.url("/")).host, encodeURIComponent(new URL(session.site.url("/")).host)];
+  const found = await session.driver.extension(`(async () => {
+    const found = [];
+    for (const area of ["local", "session"]) for (const [key, value] of Object.entries(await chrome.storage[area].get(null))) {
+      const text = JSON.stringify(value) ?? "";
+      const at = ${JSON.stringify(words)}.map((word) => text.indexOf(word)).find((i) => i >= 0);
+      if (at >= 0) found.push(\`storage.\${area} \${key}: \${text.slice(Math.max(0, at - 80), at + 60)}\`);
+    }
+    return found;
+  })()`);
+  for (const entry of readdirSync(session.home, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const path = join(entry.parentPath, entry.name);
+    const text = readFileSync(path, "latin1");
+    const at = words.map((word) => text.indexOf(word)).find((i) => i >= 0);
+    if (at >= 0) found.push(`${path.slice(session.home.length)}: ${text.slice(Math.max(0, at - 80), at + 60)}`);
+    if (/autodom-steps.*\.jpe?g$/.test(path)) found.push(`a picture: ${path.slice(session.home.length)}`);
+  }
+  return found;
 }
 
 // Stops the bridge the native helper started on this session's port, if any. It is
@@ -243,6 +281,10 @@ async function runLane(lane, extensionSource, report, failedBefore) {
       const failed = failedBefore.has(keyOf({ tool: test.tool, case: test.name }));
       report(await runWithSecondTry(() => attempt(test), { failedBefore: failed || options.noop }));
     }
+    if (options.incognito && session) {
+      const found = await leftBehind(session).catch((error) => [error.message]);
+      report({ tool: "(nothing saved)", case: lane[0].alone ? keyOf({ tool: lane[0].tool, case: lane[0].name }) : lane[0].group, group: lane[0].group, status: found.length ? "fail" : "pass", ms: 0, detail: found.join(" || ").slice(0, 1500) });
+    }
   } finally {
     await session?.close();
   }
@@ -347,7 +389,7 @@ async function main() {
   // The order of the cases, not of the lanes, so two runs can be diffed.
   const order = new Map(cases.map((test, i) => [`${test.tool} | ${test.name}`, i]));
   rows.sort((a, b) => order.get(keyOf(a)) - order.get(keyOf(b)));
-  const part = [options.group?.replaceAll(",", "-"), options.case && "case"].filter(Boolean).map((name) => `-${name}`).join("");
+  const part = [options.incognito && "incognito", options.group?.replaceAll(",", "-"), options.case && "case"].filter(Boolean).map((name) => `-${name}`).join("");
   const out = join(ROOT, "dist", "e2e", `${options.browser}${part}.json`);
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, JSON.stringify(rows, null, 1) + "\n");

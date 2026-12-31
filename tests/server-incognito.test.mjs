@@ -1,0 +1,49 @@
+// What the server may write down (server/incognito.js).
+import test from "node:test";
+import assert from "node:assert/strict";
+import { asksIncognito, createIncognito } from "../server/incognito.js";
+import { createSessionRegistry, incognitoIn } from "../server/sessions.js";
+
+const LIST = { tabs: [{ id: 1, url: "https://user.test/", title: "Open", incognito: false }, { id: 2, url: "https://secret.test/a?b=c d#x", title: 'Say "hi"', incognito: true }], __private: "seen" };
+
+test("the mark is taken off, and kept for the session", () => {
+  let first = 0;
+  const inc = createIncognito({ onFirst: () => first++ });
+  assert.deepEqual(inc.take({ ok: true }, { clientId: "a" }), { ok: true });
+  assert.equal(first, 0);
+  assert.deepEqual(inc.take({ ok: true, __private: true }, { clientId: "a", runId: "r" }), { ok: true });
+  assert.deepEqual([inc.mayWrite({ clientId: "a" }), inc.mayWrite({ runId: "r" }), inc.mayWrite({ clientId: "b" }), first], [false, false, true, 1]);
+});
+
+test("a wish for incognito counts before anybody has answered", () => {
+  assert.equal(asksIncognito({ incognito: true }), true);
+  assert.equal(asksIncognito({ actions: [{ tool: "click" }, { tool: "navigate", args: { incognito: true } }] }), true);
+  assert.equal(asksIncognito({ incognito: false }), false);
+  assert.equal(createIncognito().mayWrite({ clientId: "a", params: { incognito: true, url: "https://a.test/" } }), false);
+});
+
+test("a normal session that was shown incognito tabs: what names one is not kept, the rest is", () => {
+  const inc = createIncognito();
+  inc.take(LIST, { clientId: "a" });
+  const may = (data) => inc.mayWrite({ clientId: "a", data });
+  for (const data of ["https://secret.test/a?b=c d#x", { url: "https://secret.test/a?b=c d" }, ['x Say "hi" y'], encodeURIComponent("https://secret.test/a?b=c d#x")]) assert.equal(may(data), false, JSON.stringify(data));
+  assert.equal(inc.mayWrite({ clientId: "a", params: { text: 'Say "hi"' } }), false);
+  for (const data of ["https://user.test/", "Open", "other"]) assert.equal(may(data), true, data);
+  assert.equal(inc.mayWrite({ clientId: "b", data: "https://secret.test/a?b=c d#x" }), true, "another session found it by itself");
+  assert.equal(inc.isIncognito("a"), false);
+});
+
+test("of a script that read them nothing is kept, whatever it made of them", () => {
+  const inc = createIncognito();
+  inc.take(LIST, { clientId: "a", runId: "code_1" });
+  assert.equal(inc.mayWrite({ clientId: "a", runId: "code_1", data: "tset.terces" }), false);
+  assert.equal(inc.mayWrite({ clientId: "a", runId: "code_2", data: "tset.terces" }), true);
+});
+
+test("a process that takes over knows the incognito sessions, but not their work", () => {
+  const registry = createSessionRegistry({ mode: "multi", isIncognito: () => true });
+  const { id } = registry.resolve({ task: "secret work" });
+  const text = registry.handOver();
+  assert.doesNotMatch(text, /secret/);
+  assert.deepEqual(incognitoIn(text), [id]);
+});
