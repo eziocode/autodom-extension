@@ -37,6 +37,8 @@ the user saw, never the retried request's.
   withdraws a request. A request has two ids: `clientId`, the process its answer goes to, and `session`, the
   owner. The session's own browser asks (`_deliverApproval`), and a worker that asks is from then on the one
   that serves it.
+- In storage and in the notification only what is known to be normal (`mayStore` in
+  `extension/background/approvals.js`): [incognito](incognito.md). The side panel shows the question in full.
 - Site: the one the call names, else the page the call acts on (`_approvalPage`: the tab it names, else its
   session's), else none; never the page the user looks at. The side panel looks the page up again when it
   shows the question, and its answer brings `shown` along (`APPROVAL_DECISION`); an answer to a question

@@ -31,6 +31,8 @@ temp-then-rename, mode 0600.
   another answer as if there were no such run (`_mayUseCodeRun`, `server/index.js`); the id is never in a
   reply. `finish_session` stops its session's running and paused scripts (`cancelSession` in
   `server/codemode/index.js`).
+- A running run is in memory only (`_runningRuns`); the record is written when it ends or pauses, and never of
+  a session in incognito (`_unsavedRuns`): [incognito](../permissions/incognito.md).
 - Tools: `script_save` (`server/index.js`), `script_list`, `run_list`.
 
 ## Connected to

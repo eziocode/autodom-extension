@@ -26,21 +26,28 @@ looked at after.
 
 - **Mode:** `chooseMode(clientId, {incognito, reason})`: once per session, from the call, else from the window
   the user was in when the session started (`frontIsPrivate`, `lastWindow`: never one AutoDOM made itself).
+  Also for clients without a session id, isolation off and the chat (`_modeClient`, `beginWork`). A scheduled script
+  comes with `unattended` and is normal unless it asks. A session restored without a mode is normal; one of 10.0.0
+  with `isPrivate` is private.
   A change needs a reason. `adoptTab` sets it to the kind of the tab. Errors `INCOGNITO_OFF`, `_REASON`,
   `_FAILED`, `_LOST`; `_codedErrorResult` passes them on with `stop`.
 - **Opening:** `openTab(url, {incognito, clientId})`, one after the other. The window of the session's group,
   of its own tab, the last of that kind, or a new one, which closes with its last tab
   (`made`, `mayClose`). `ofKind` closes a tab that landed in the wrong kind. One group per kind (`groupId`,
   `privateGroupId`).
-- **Extension, before a write:** `mayStore({tabId, clientId, data})`. Asked by all that write a tab or session
+- **Default:** only what is known to be normal is written. Unknown tab, session without a mode while the user was in
+  incognito, reader from before a restart (`blindReaders`): no.
+- **Extension, before a write:** `mayStore({tabId, clientId, data})`, for what a call asks to be saved `_mayKeep(ctx)`
+  (workflows, schedules, shortcuts). Asked by all that write a tab or session
   to `chrome.storage`: sessions, sizes, Firefox emulation, takeover, sticky tabs, downloads, playback, approvals,
   workflow drafts, runs and undo (`unsavedUndo` keeps it in memory), step numbers, the activity log.
   ActionGate gets `incognito` and notes the tool only. The side panel: `_keepNothing`.
 - **Lists:** `_showTabs()` in the service worker, for every list of tabs, windows and downloads. The entries get
   `incognito: true`, and `shows()` remembers address and title for `mayStore`.
-- **To the server:** `_markPrivate()` puts `__private` on a reply: `true` (the tab or session is one) or `"seen"`
-  (marked entries are in it). `incognito.take()` takes it off, first thing in `callExtensionTool`.
-- **Server, before a write:** `_mayWrite()` over `server/incognito.js`: audit, tool-error log, run records and
+- **To the server:** `_markPrivate()` puts `__private` on a reply: `true` (the tab or session is one), `"seen"`
+  (marked entries are in it), `false` or `"now"` (known to be normal, for the session or this call), `"unknown"`, or
+  the numbers of private tabs that the call named. `incognito.take()` takes it off, first thing in `callExtensionTool`.
+- **Server, before a write:** `_mayWrite()`, `_maySave()` (asks the browser first) over `server/incognito.js`: audit, tool-error log, run records and
   scripts, site memory, step frames, HAR, trace, PDF, exports. Raw message logs end (`SAYS_INCOGNITO`).
 - After a restart of the extension `hydrate()` knows only the ids; `explainEnd()` says why the session is over.
 
@@ -58,7 +65,8 @@ looked at after.
 - **Hits:** a new `chrome.storage` key or a new file of the server: ask `mayStore` / `_mayWrite` first. A new list
   of tabs: `_showTabs`. A new way to open a tab: `openTab`. Then run `tests/e2e/run.mjs --incognito`, which runs
   every case in a private window and looks for the page's address in storage and files, and
-  `tests/e2e/incognito.mjs --probe works`.
+  `tests/e2e/incognito.mjs --probe works,marker,held`: the last two record every write while it happens, and
+  `--plant <name>` shows that they notice a leak.
 - **Does not hit:** tiers and approvals: the same in both kinds of window.
 - **Outside the tree:** the user's browser setting; `"incognito": "spanning"` in the manifest.
 

@@ -79,8 +79,9 @@ After that it stays. A change needs the other value and a reason, and opens a ne
   unless you have a tab there.
 - Everything on this page holds there too: a tab group of its own (one per kind of window), and no access to
   tabs of other sessions or to yours.
-- With isolation off, `open_new_tab` without the parameters opens in a normal window, unless the client took one
-  of your incognito tabs with `pin_tab`.
+- The same rule holds for clients without a session id, with isolation off (there `navigate` without the
+  parameters stays in the tab in front) and for AutoDOM's own chat. Only scheduled runs never follow you: they
+  work in a normal window unless they ask for incognito themselves.
 - Firefox with "Never remember history" has only private windows. If AutoDOM is allowed there, every session
   counts as incognito, and `incognito: false` cannot change that. Raw fetches then never send your login.
 - **Logins:** all incognito windows share one set of cookies. Two sessions in incognito share their logins, and
@@ -89,15 +90,17 @@ After that it stays. A change needs the other value and a reason, and opens a ne
 
 **What is saved: nothing.** What AutoDOM knows of such a tab is in memory only, so a session is over when
 the extension restarts. The audit log has the time, the tool and "incognito". Undo works until then. There are
-no step snapshots, and a finished `run_code` run is not kept in a file.
+no step snapshots, and a finished `run_code` run is not kept in a file. Where AutoDOM does not know yet which
+window a call belongs to (no answer from the browser, no session id, a server that has just started), it keeps
+the time and the tool only.
 
 | Code | Meaning | What the agent does |
 |---|---|---|
 | `INCOGNITO_OFF` | You have not allowed it. Nothing was opened | Asks you, and names the setting |
 | `INCOGNITO_REASON` | A reason is missing | Passes `incognitoReason` |
-| `INCOGNITO_NOT_SAVED` | Workflows, recordings, scripts, site notes and exports without a file name are not kept | Names a file for a HAR, trace, PDF or export; for the rest uses a session in a normal window |
+| `INCOGNITO_NOT_SAVED` | Workflows, recordings, schedules, shortcuts, scripts, site notes and exports without a file name are not kept | Names a file for a HAR, trace, PDF or export; for the rest uses a session in a normal window |
 | `INCOGNITO_FAILED` | The browser gave no tab in the right kind of window. It was not used | Tries again |
-| `INCOGNITO_LOST` | A client without session id had tabs there before a restart | Says again which window it wants |
+| `INCOGNITO_LOST` | A client without session id had tabs there before a restart | Opens a page and says which window it wants |
 
 **Your private tabs in lists.** With access allowed, every session sees title and address of your incognito
 tabs in `list_tabs {all: true}`, `list_popups` and `autodom_diagnostics`, marked `incognito: true`, as it sees

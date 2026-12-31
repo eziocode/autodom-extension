@@ -31,7 +31,8 @@ script needs an IDE-started bridge and is skipped otherwise.
 3. Workflow: `_scheduledWorkflowRun` → `runWorkflow`; tab closed after unless `keepTab`.
 4. Script: `_scheduledScriptRun` → `RUN_SCRIPT` → `_handleRunScript` (`server/index.js`) →
    `_runSavedScriptUnattended` (the run's client id is bound to the browser that sent `RUN_SCRIPT`,
-   released when the run ends) → `RUN_SCRIPT_RESULT`.
+   released when the run ends) → `RUN_SCRIPT_RESULT`. Its calls say `unattended`: never in incognito unless the
+   script asks for it.
 
 ## If you change this
 

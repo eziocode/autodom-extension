@@ -40,6 +40,7 @@ field called `text` or `value` does not say that it holds a password.
 - Each line has `session`, the tag of the session that made the call (`sessionTag`, `server/sessions.js`),
   never its id. `audit_query` counts the lines of other live sessions (`otherSessionEntries`) and never
   returns an id: whoever has one can act as that session.
+- Of a call that is not known to be in a normal window only time and tool are written (`_whyNotWrite`): [incognito](../permissions/incognito.md).
 - Tool `audit_query`: `server/index.js`.
 - Extension log: `appendAudit` / `getAuditLog`, cap `AUDIT_LIMIT = 500`,
   `extension/background/action-gate.js`.

@@ -30,6 +30,8 @@ once per missed slot (`extension/background/scheduler.js`).
   (needs a direct AI provider); saved script `_scheduledScriptRun` sends `RUN_SCRIPT` to the bridge and is
   skipped if no bridge is connected, waits up to 330 s.
 - Server side: `_handleRunScript` (`server/index.js`, extension socket only).
+- Nothing of incognito: create, update and `shortcut_save` ask `mayStore`; the words of a run are kept and notified
+  only if `mayTell` allows it: [incognito](../permissions/incognito.md).
 
 ## Connected to
 

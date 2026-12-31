@@ -255,16 +255,22 @@ your private tabs in lists of tabs and windows,** marked `incognito: true`, and 
 provider. They cannot act on such a tab unless they take it with `pin_tab`, as with your other tabs. If you do not
 want that, leave the permission off.
 
-AutoDOM itself writes nothing about them, neither to a file nor to the extension's storage:
+AutoDOM itself writes nothing about them, neither to a file nor to the extension's storage. It writes only what it
+knows to be about normal windows. Where that is not known (a call without an answer or without its session id, a
+server that has just started), the logs get the time and the tool, for a refused call also the error's code:
 
 - **Sessions that work in incognito:** the extension's storage holds the session's id and the word "incognito".
   The audit log and the log of failed calls hold the time, the tool and that word. There are no step snapshots,
-  run records, site notes, workflows or saved scripts. A HAR, trace, PDF or export is written only to a file that
+  run records, site notes, workflows, schedules, shortcuts or saved scripts, and the task's name is not stored. A
+  question for your approval is kept in memory only, and the system's notification does not name the site; the
+  side panel does, so that you see what you approve. A HAR, trace, PDF or export is written only to a file that
   was named in the call.
-- **Normal sessions that were shown your private tabs:** a call that names one by its whole address, title or file
-  name is logged as "incognito" only, and is not kept anywhere else. Of a `run_code` script that read such a
+- **Normal sessions that were shown your private tabs:** a call that names one by its whole address, title, file
+  name or tab number is logged as "incognito" only, and is not kept anywhere else. Of a `run_code` script that read such a
   list nothing is kept, whatever it made of it. **Not recognised:** a part of an address, a title of fewer than four
-  characters, or a description in other words, if the agent uses that in a later call.
+  characters, or a description in other words, if the agent uses that in a later call. After a restart of
+  AutoDOM it is not known any more what such a session was shown: then nothing of it is kept.
+- **Scheduled runs** that worked in an incognito tab store and show only whether they passed.
 - **The logs of whole messages** (`wire.log`) end with the first sign of an incognito window. What was sent before
   that is in them.
 - **AutoDOM's chat** keeps no conversation that you have in an incognito window or in which such a tab was listed.

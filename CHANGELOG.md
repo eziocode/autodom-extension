@@ -10,12 +10,18 @@ All notable changes to AutoDOM are documented in this file.
   AutoDOM ([how](INSTALL.md#incognito-and-private-windows)). Say "in incognito", or let the agent choose it for a
   task that needs a logged-out state; the reply gives the reason. Normal windows stay the default.
 - **New parameters** `incognito` and `incognitoReason` on `navigate`, `open_new_tab`, `browser_navigate` and
-  `browser_tabs`. Calls without them work as before, with one difference: if you are in an incognito window when a
-  session starts, and AutoDOM is allowed there, the session works in incognito and says so.
+  `browser_tabs`, also for AutoDOM's own chat. Calls without them work as before, with one difference: if you are in
+  an incognito window when the work starts, and AutoDOM is allowed there, it goes on in incognito and says so.
+  Scheduled runs never do that.
 - **Nothing about incognito tabs is saved,** neither in files nor in the extension's storage
   ([details](SECURITY.md#incognito-windows)).
 - **With access allowed, agents see title and address of your private tabs** when they list tabs, now marked
   `incognito: true`. AutoDOM does not write them down.
+- **The audit log and the log of failed calls say less where AutoDOM does not know which window a call belongs to:**
+  only the time and the tool, for example when the browser did not answer. A refused call without its session id
+  is logged with the tool and the error's code.
+- **The record of a `run_code` run is written when it ends or waits for you,** not while it runs. If the server
+  stops in the middle, there is none.
 
 ## 10.0.0
 
