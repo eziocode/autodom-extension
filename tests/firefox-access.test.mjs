@@ -208,6 +208,15 @@ test("an idle network is told with what Firefox does not report", async () => {
   assert.equal((await idle({})).note, undefined);
 });
 
+test("what is emulated does not reach websites without access, and the note says so", async () => {
+  const note = async (siteAccess) => {
+    const sw = await ready({ gecko: true, siteAccess });
+    return sw.run(`(async () => await AutoDOMBrowser.emulationNote({ network: "offline", clientId: "codex" }))()`);
+  };
+  assert.match(await note(["https://crm.test/*"]), /Websites that AutoDOM has no access to are not affected, also not in frames or for requests of this page\./);
+  assert.doesNotMatch(await note(undefined), /no access/);
+});
+
 test("a long host name does not push the advice out", async () => {
   const long = `${"a".repeat(60)}.${"b".repeat(60)}.shop.example`;
   const page = withFrames();

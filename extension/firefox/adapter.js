@@ -60,7 +60,7 @@
     giveBack: (tabId) => AutoDOMFirefoxEmulation.giveBack(tabId),
     tabSize: null,
     emulating: (getTab, clientId, work) => AutoDOMFirefoxEmulation.emulating(getTab, clientId, work),
-    emulationNote({ userAgent, network, geolocation, clientId }) {
+    async emulationNote({ userAgent, network, geolocation, clientId }) {
       const offline = network === "offline" || network?.offline;
       return [
         `Applied until ${geolocation ? "set_geolocation {clear:true}" : "emulate {reset:true}"}${AutoDOMFirefoxEmulation.hasSession(clientId) ? ", the tab closes or the session ends" : " or the tab closes"}.`,
@@ -68,6 +68,7 @@
         (userAgent || offline || geolocation) && "about:blank and srcdoc frames may read the real values at first.",
         network?.downloadKbps > 0 && "The speed counts unpacked bytes.",
         geolocation && "A page that the site's service worker answers may read the real place at first.",
+        !(await AutoDOMFirefoxAccess.siteAccess()) && "Websites that AutoDOM has no access to are not affected, also not in frames or for requests of this page.",
         geolocation && "A location watch that was already running when the page got its first place keeps the real one.",
       ].filter(Boolean).join(" ");
     },

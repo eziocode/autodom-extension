@@ -17455,7 +17455,7 @@ async function toolEmulate(params, ctx) {
   // Overrides end when the debugger detaches; keep it until reset.
   // (A viewport has a hold of its own, see tab-size.js.)
   if (applied.some((a) => a !== "viewport")) _holdDebugger(tabId, "emulation");
-  return { success: true, applied, note: AutoDOMBrowser.emulationNote({ userAgent, network, clientId: ctx?.clientId }) };
+  return { success: true, applied, note: await AutoDOMBrowser.emulationNote({ userAgent, network, clientId: ctx?.clientId }) };
 }
 
 // The contents of the running upload_file call's files, from the bridge, which kept
@@ -20580,7 +20580,7 @@ async function toolSetGeolocation(params, ctx) {
     "Emulation.setGeolocationOverride",
     { latitude, longitude, accuracy },
   );
-  const note = AutoDOMBrowser.emulationNote({ geolocation: true, clientId: ctx?.clientId });
+  const note = await AutoDOMBrowser.emulationNote({ geolocation: true, clientId: ctx?.clientId });
   return { success: true, latitude, longitude, accuracy, ...(note && { note }) };
 }
 

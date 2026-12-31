@@ -45,8 +45,8 @@
  *                                     tab. Firefox undoes all of it when a part fails, and
  *                                     notes who asked, to end it with that session
  *     noteOnReply(tabId) -> string | undefined   what the next reply about the tab must say
- *     emulationNote({ userAgent, network, geolocation, clientId }) -> string | undefined   how long these
- *                                     last, and what they do not reach
+ *     emulationNote({ userAgent, network, geolocation, clientId }) -> string | undefined   how long
+ *                                     these last, and what they do not reach. Firefox: a Promise
  *     tabSize                         the worker's tab-size.js, which it puts here: Firefox ends a
  *                                     size by itself too, and has to say so there
  *     userIsAway(windowId)            true: that window was made for a tab's size, and the user is
