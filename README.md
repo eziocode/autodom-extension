@@ -689,25 +689,38 @@ CDP responses also consume memory.
 replaced with `REDACTED`:
 
 - `Authorization`, cookie and similar headers, and all cookie values;
-- secret parameters (`token`, `code`, `api_key`, ...) in every address: of the
-  request, the page, a step, and in headers such as `Referer` and `Location`;
-- the values of secret keys (`password`, `token`, `otp`, ... and your
+- secret parameters (`token`, `code`, `api_key`, ...) in the query or the hash of an
+  address: of the request, the page, a step, in headers such as `Referer` and
+  `Location`, and of an address inside such an address;
+- the values of secret keys (`password`, `token`, `otp`, `code`, ... and your
   `redact.bodyKeys`) in JSON, form and multipart bodies. What the body looks like
-  decides, not its type. A list or an object under such a key is masked whole. JSON
-  inside a JSON string or a form field is masked too.
+  decides, not its type. JSON inside a JSON string or a form field is masked too. A
+  list or an object is masked whole under a name that is clearly a secret (a word of
+  it is `password`, `secret`, `token`, `otp`, ...); under others, such as `code` or
+  `session`, it is kept and only the secret keys in it are masked.
 
-A body that is broken JSON and names a secret is not saved; a comment says so.
+A body that is broken JSON and names a secret is not saved, and a comment says so;
+that can also be a script that begins with `{`.
 
 Most names count only as a whole: `token` and `access_token` do, `authToken`,
 `csrf_token`, `clientSecret`, `cvv` or `user[token]` do not. Add those of your site to
 `redact.bodyKeys`.
 
-**What it does not mask:** a secret in the text of a GraphQL query, in XML, HTML,
-a script (also JSONP), an event stream or an uploaded file; JSON that follows other text, as in a line
-of a log; an address or a form inside a string of JSON; `otp`,
-`pin` and your own keys as a parameter of an address; a secret that its key does not name (`{"name": "password", "value": "..."}`); a header or key
-with a name of your own, until you add it to `redact`. Look through a HAR before
-you share it.
+**What it does not mask:**
+
+- a secret in the text of a GraphQL query, in XML, HTML, a script (also JSONP), an
+  event stream or an uploaded file;
+- JSON that follows other text, as in a line of a log;
+- an address or a form inside a string of JSON;
+- in an address: a secret in the path (`/reset/<token>`), and `otp`, `pin` and your own
+  keys as parameters;
+- a secret that its key does not name (`{"name": "password", "value": "..."}`), and a
+  header or key with a name of your own until you add it to `redact`;
+- what you type by hand while it records (`_userActions`), except in fields that look
+  like a password, a code or a card number. `actions: false` leaves it out.
+
+Look through a HAR before you share it. Recordings made with earlier versions may hold
+such values too.
 
 ## Tab isolation
 
