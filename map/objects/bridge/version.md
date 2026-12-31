@@ -11,7 +11,7 @@ entity: ../../../scripts/bump-version.sh
 
 # Version
 
-The AutoDOM version (8.3.4 at 97d8275), stored in four places and kept equal by `scripts/bump-version.sh`.
+The AutoDOM version, stored in four places and kept equal by `scripts/bump-version.sh`.
 
 ## Why this shape
 
@@ -21,13 +21,14 @@ its own at runtime to decide self-restart; release CI refuses a tag whose files 
 ## Shape
 
 - Homes: `extension/manifest.json`, `server/package.json`, `server/package-lock.json` (top-level and
-  `packages[""]`). Listed and checked in `scripts/bump-version.sh`.
+  `packages[""]`). Listed and checked in `scripts/bump-version.sh`. `extension/popup/popup.html` holds a
+  placeholder (`#appVersion`) that `popup.js` overwrites with the manifest's version; the script leaves it.
 - Bump: `scripts/bump-version.sh <X.Y.Z | patch | minor | major> [--commit] [--tag]`; commits "chore: bump
   version to X".
 - Runtime: `SERVER_VERSION` from `server/package.json`, `server/index.js`.
 - Release gate: `.github/workflows/release.yml` compares committed files to the tag.
 - npm package: `scripts/build-npm-package.mjs` writes the package's `package.json` with the `version` (and
-  `engines`, `dependencies`, `license`) of `server/package.json` at build time, so the npm `autodom` version
+  `engines`, `dependencies`, `license`) of `server/package.json` at build time, so the version of `@aswincodes/autodom`
   is the server version, not a fifth home to bump. The launcher reads it back as its own version
   (`launcher/autodom.mjs`), passes it to the server as `AUTODOM_LAUNCHER_VERSION`, records it as
   `install.json` `launcherVersion`, and compares it with the installed app's `autodom.minLauncher`
@@ -40,8 +41,8 @@ its own at runtime to decide self-restart; release CI refuses a tag whose files 
   (`Refusing to build: uncommitted changes under server/, extension/ or launcher/. Commit them, or pass
   --allow-dirty.`), unless `--allow-dirty` is given. The package also carries `npm-shrinkwrap.json` (listed
   in `files`): `server/package-lock.json` with the root `name` and `version`, top level and `packages[""]`,
-  set to the package's, so the version homes there are copied, not a new one to bump. Release CI does not
-  publish to npm.
+  set to the package's, so the version homes there are copied, not a new one to bump. The `npm`
+  job of `release.yml` publishes it ([release](../../processes/release.md)).
 - Dependencies: `server/package-lock.json` decides what every install gets. `overrides` in
   `server/package.json` holds `@hono/node-server` (pulled in by the MCP SDK) on 2.1.x, because
   2.2.0 needs Node.js 22.12. `tests/tool-contract.test.mjs` names the reviewed SDK versions and fails when a

@@ -20,11 +20,7 @@ An Origin is a claim: any local program can send it. And the extension has to kn
 the port. The browser starts the native helper for our extension only, and the helper can read the server's
 token, so it makes the proof. The extension never sees the token. Firefox gives every install a random
 `moz-extension://<uuid>`, so there the origin's form is all the server can ask for before the proof, and
-Firefox tells the helper which add-on calls, not its origin.
-
-Every browser does it the same way. Firefox gives every install a random `moz-extension://<uuid>`, so there
-any well-formed one may try; the browser vouches to the helper for the add-on's id, not for its origin,
-which the add-on therefore says itself.
+Firefox tells the helper which add-on calls, not its origin, which the add-on therefore says itself.
 
 ## Shape
 
@@ -38,7 +34,7 @@ which the add-on therefore says itself.
   outside `AUTODOM_TEST_ROOT` is refused before a write (`guardTest`).
 - Proof: `linkProof(token, role, { port, origin, challenge })`, HMAC-SHA256; role `browser` or `server`.
 - Gate: `verifyClient`: loopback Host, then a Bearer token (`tokenFromRequest`), then an allowed Origin
-  (`DEFAULT_CHROME_EXTENSION_ID`, `ALLOWED_EXTENSION_ORIGINS`), which or any Firefox one, only makes the
+  (`DEFAULT_CHROME_EXTENSION_ID`, `ALLOWED_EXTENSION_ORIGINS`), which only makes the
   socket pending. So does any well-formed `moz-extension://<uuid>` (`isFirefoxOrigin`,
   `server/link-auth.js`), which `isAllowedOrigin` and with it the HTTP ports do not accept.
   `challengeBrowser`: `LINK_CHALLENGE` → `LINK_PROOF` → `LINK_OK`; 10 s, 1 KB, 8 sockets of known origins

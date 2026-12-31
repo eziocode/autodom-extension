@@ -104,11 +104,11 @@ test("without session ids the guide keeps everything else, and no line about ids
   assert.match(guideTopic("sessions", { single: true }), /TAB_NAVIGATED/);
 });
 
-test("the guide and the README say what to do for every session error", async () => {
-  const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
+test("the guide and docs/SESSIONS.md say what to do for every session error", async () => {
+  const page = await readFile(new URL("../docs/SESSIONS.md", import.meta.url), "utf8");
   for (const code of ["SESSION_REQUIRED", "SESSION_UNKNOWN", "TAB_IN_USE", "TAB_CLOSED", "TAB_MOVED", "TAB_NAVIGATED"]) {
     assert.match(guideTopic("sessions"), new RegExp(`^- ${code}: `, "m"));
-    assert.match(readme, new RegExp(`^\\| \`${code}\` \\|`, "m"));
+    assert.match(page, new RegExp(`^\\| \`${code}\` \\|`, "m"));
   }
   assert.match(guideTopic("errors"), /guide:"sessions"/, "the errors topic says where they are");
 });

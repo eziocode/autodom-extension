@@ -1085,9 +1085,9 @@ async function testCliConnection() {
 }
 
 // ─── Mode <-> source mapping ──────────────────────────────────
-// The legacy storage key `aiProviderSource` is the canonical runtime
+// The storage key `aiProviderSource` is the canonical runtime
 // config (read by the service worker, chat panel, server, etc.). The
-// new `Mode` selector is purely a UI grouping that decides which
+// `Mode` selector is purely a UI grouping that decides which
 // fields the user sees; we always keep `providerSelect` (and therefore
 // the persisted `aiProviderSource`) in sync.
 const PROVIDER_MODES = ["api", "cli", "ide"];
@@ -2921,7 +2921,7 @@ DOM.actionBtn.addEventListener("click", () => {
 });
 
 // ─── AI Chat Button ──────────────────────────────────────────
-// Opens the AI chat panel on the active tab. Only works when MCP is connected.
+// Opens the chat in the side panel.
 //
 // "NEW" badge logic — bump this key when shipping a wave of features you
 // want current users to rediscover. We persist the *seen* version so the

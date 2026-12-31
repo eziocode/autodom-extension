@@ -32,6 +32,7 @@ function Write-Fail($msg)    { Write-Host "  [X]  $msg" -ForegroundColor Red }
 if ($Help) {
     @"
 Usage: setup.ps1 [-Name <server-name>] [-Port <port>]
+                 [-NoAutoUpdate] [-ExtensionId <32-char-id>]
 
 Examples:
   .\setup.ps1
@@ -41,6 +42,8 @@ Examples:
 Options:
   -Name   MCP server name registered with each IDE (default: autodom)
   -Port   WebSocket port for this browser target  (default: 9876)
+  -NoAutoUpdate  Skip the policy that installs and updates the extension
+  -ExtensionId   Extension ID of a fork that you signed yourself
   -Help   Show this help
 "@
     exit 0
@@ -174,10 +177,8 @@ if ($missing.Count -gt 0) {
 Pop-Location
 
 # ── 5. Verify server starts ──────────────────────────────────
-# A real MCP handshake, not a grep of the startup banner. The old check
-# fed the server invalid JSON-RPC and matched its stderr text — including
-# the proxy-mode line, so it reported success even when the verified
-# instance never became primary, and it broke whenever wording changed.
+# A real MCP handshake, not a grep of the startup banner. The banner
+# also appears when the instance never became primary.
 Write-Step "Verifying server..."
 $selfTest = Join-Path $ScriptDir "scripts\mcp-selftest.mjs"
 $selfTestArgs = @($selfTest, $ServerPath, "--port", "$Port", "--timeout", "20000")
@@ -262,8 +263,7 @@ if (Test-Path (Split-Path -Parent (Split-Path -Parent $copilotFile))) {
     }
 }
 
-# JetBrains AI Assistant. This branch used to be missing entirely, so
-# Windows IntelliJ users got zero configuration from this installer. The
+# JetBrains AI Assistant. The
 # XML upsert lives in scripts/jetbrains-mcp-upsert.mjs, shared with setup.sh.
 $jetbrainsRoot = Join-Path $env:APPDATA "JetBrains"
 if (Test-Path $jetbrainsRoot) {
@@ -319,7 +319,7 @@ if ($ExtensionId -and $ExtensionId -ne "kpjdffgogiajnkajnjneiboaincnaokf") {
 if ($LASTEXITCODE -eq 0) {
     Write-Ok "Bridge helper registered (restart the browser once so it picks it up)"
 } else {
-    Write-Warn "Bridge helper not registered — no supported Chromium browser found."
+    Write-Warn "Bridge helper not registered — no supported browser found."
 }
 # Reap orphaned / zombie AutoDOM servers, keeping the live primary and its proxies.
 try {

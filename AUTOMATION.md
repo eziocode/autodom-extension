@@ -7,12 +7,12 @@ administrator policy) and is recorded in the audit log.
 | Way | Runs where | Needs | Details |
 |---|---|---|---|
 | **Workflow** (teach once, replay) | the extension | the browser open | [docs/WORKFLOWS.md](docs/WORKFLOWS.md#1-teach-a-task) |
-| **Saved Code Mode script** | the bridge (QuickJS sandbox) | a running bridge, i.e. an MCP client | [README: Code Mode](README.md#code-mode-experimental) |
+| **Saved Code Mode script** | the bridge (QuickJS sandbox) | a running bridge, i.e. an MCP client | [docs/CODE_MODE.md](docs/CODE_MODE.md#saved-and-scheduled-scripts) |
 | **Schedule** of either one | the extension's scheduler | the browser open; a bridge for scripts | [docs/WORKFLOWS.md](docs/WORKFLOWS.md#4-schedules-and-shortcuts) |
 
 ## Workflows
 
-Record a task once (chat panel `/teach`, or `workflow_record_start` /
+Record a task once (`/teach` in the side panel's chat, or `workflow_record_start` /
 `workflow_record_stop`), save it, and replay it with `workflow_run`. Replay is
 deterministic: each step keeps several ways to find its element and repairs a
 step whose element moved. Typed values become `{{variables}}`; passwords

@@ -3507,16 +3507,21 @@ function imageSize({ data }) {
         const get = (path, name, init) => fetch(url(path, name), init).then((r) => r.text().then(() => r.type), () => "error");
         const worker = (name, how, cookies) => new Promise((done) => { const w = new Worker("/calls-worker.js"); w.onmessage = (e) => done(e.data ? "cors" : "error"); w.postMessage([url("/api/open", name), how, cookies]); });
         const include = { credentials: "include" }, post = { method: "POST", body: "a" }, quiet = { mode: "no-cors" };
+        let wait = 3500; // Firefox 153 never ends some of these; all four fit into the driver's time limit
+        const quietly = (path, name, init) => Promise.race([get(path, name, init), new Promise((done) => setTimeout(() => { wait = 1000; done("never"); }, wait))]);
         return [
           await get("/api/open", "good"), await get("/api/open", "cookies", include), await get("/api/item", "missing"), await get("/api/item", "posted", post),
           await new Promise((done) => { const x = new XMLHttpRequest(); x.open("POST", url("/api/item", "xhrposted")); x.onloadend = () => done(x.status ? "cors" : "error"); x.send("a"); }),
           await get("/api/open", "asked", { headers: { "x-mine": "1" } }),
           await worker("workerfetch", "fetch", false), await worker("workerxhr", "xhr", false),
-          await get("/api/item", "quiet", quiet), await get("/picture.png", "quietpost", { ...post, ...quiet }), await get("/api/item", "quietjson", { ...post, ...quiet }), await get("/api/open", "quietempty&empty", { ...post, ...quiet }),
+          await quietly("/api/item", "quiet", quiet), await quietly("/picture.png", "quietpost", { ...post, ...quiet }), await quietly("/api/item", "quietjson", { ...post, ...quiet }), await quietly("/api/open", "quietempty&empty", { ...post, ...quiet }),
           await new Promise((done) => { const i = new Image(); i.onload = () => done("picture"); i.onerror = () => done("error"); i.src = url("/picture.png", "picture"); }),
         ].join();
       })()`);
-      equal(got, "cors,error,error,error,error,cors,cors,cors,opaque,opaque,opaque,opaque,picture");
+      const names = ["good", "cookies", "missing", "posted", "xhrposted", "asked", "workerfetch", "workerxhr", "quiet", "quietpost", "quietjson", "quietempty", "picture"];
+      // A fault of Firefox 153, also without AutoDOM. The other calls are checked all the same.
+      t.stuck = /^Firefox\/153\b/.test(t.session.driver.version) ? names.filter((name, i) => name.startsWith("quiet") && got.split(",")[i] === "never") : [];
+      equal(got.split(",").map((type, i) => (t.stuck.includes(names[i]) ? "opaque" : type)).join(), "cors,error,error,error,error,cors,cors,cors,opaque,opaque,opaque,opaque,picture");
       await sleep(1500);
     },
     args: { verbose: true, urlPattern: "plain-" },
@@ -3524,12 +3529,14 @@ function imageSize({ data }) {
       const good = t.session.site.requests.findLast((x) => x.url.includes("plain-good"));
       deepEqual([good.headers["sec-fetch-mode"], good.headers.origin?.split(":")[1]], [undefined, `//${PLAIN_HOSTS[0]}`], "this host is trusted: the case shows nothing");
       const rows = r.json.requests.filter((x) => x.method !== "OPTIONS").map((x) => [/plain-(\w+)/.exec(x.url)[1], x.uncertain ? "uncertain" : x.failed ? "failed" : "ok"]);
-      deepEqual(Object.fromEntries(rows), {
+      const ended = (all) => Object.fromEntries(all.filter(([name]) => !t.stuck.includes(name)));
+      deepEqual(ended(rows), ended(Object.entries({
         good: "ok", cookies: "failed", missing: "failed", xhrposted: "failed", asked: "ok", workerfetch: "ok", workerxhr: "ok", quiet: "ok", quietpost: "ok", picture: "ok",
         // Firefox does not say whether the page asked to read these, and no content reached it:
         // it keeps JSON from a page that did not.
         posted: "uncertain", quietjson: "uncertain", quietempty: "uncertain",
-      });
+      })));
+      if (t.stuck.length) throw Object.assign(new Error(`Firefox 153 itself never ends a no-cors request for text or JSON to another website over http: ${t.stuck.join(", ")}. The other calls are right`), { limitation: true });
     },
     cleanup: (t) => t.call("get_network_requests", { stop: true }),
   });

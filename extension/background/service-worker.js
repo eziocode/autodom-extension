@@ -1086,8 +1086,6 @@ async function _fetchProviderModels(p) {
 // ─── Activity Log — In-Memory Buffer ─────────────────────────
 // Keeps the in-memory log as the source of truth and batch-flushes
 // to storage instead of doing a get+set on every single log call.
-// This eliminates the high-frequency storage round-trips that the old
-// implementation caused (one get+set per debug log, per tool call, etc.).
 let _activityLog = [];       // In-memory ring buffer (authoritative)
 let _activityLogDirty = false; // True when log has unpersisted entries
 let _activityFlushTimer = null;
@@ -1477,10 +1475,10 @@ async function _callDirectProvider(
 }
 
 // ════════════════════════════════════════════════════════════
-// AGENT LOOP — Playwright-style automation from in-page chat
+// AGENT LOOP: automation from the chat in the side panel
 // ════════════════════════════════════════════════════════════
 //
-// Lets the in-panel AI act on the page using the same TOOL_HANDLERS
+// Lets the chat's AI act on the page using the same TOOL_HANDLERS
 // the MCP bridge uses, without the IDE host. Works for OpenAI,
 // Anthropic, and Ollama (provided the model supports tool calls).
 //
@@ -2120,7 +2118,7 @@ async function _dropLostPin(clientId) {
 }
 
 // Clients whose current call asked to bypass isolation (server flag
-// AUTODOM_ISOLATION=0, or a request typed into the in-page chat panel).
+// AUTODOM_ISOLATION=0, or a request typed into the chat).
 // Refreshed on every TOOL_CALL frame.
 const _isolationOptOut = new Set();
 
@@ -2174,8 +2172,8 @@ function _needsPrecreatedTab(toolName, params) {
   );
 }
 
-// Tools whose success moves the client's working tab (they used to
-// activate/focus it; under isolation they only re-target the pin).
+// Tools whose success moves the client's working tab. Under isolation they
+// only re-target the pin; they do not activate or focus the tab.
 function _repinTargetFromResult(toolName, params, result) {
   if (!result || result.error || result.success === false) return null;
   switch (toolName) {
@@ -4346,11 +4344,9 @@ chrome.tabs.onReplaced?.addListener((addedId, removedId) => {
   _tabGuard?.replaced(addedId, removedId);
 });
 
-// Previously we aborted the agent run on user-initiated navigation
-// (refresh / URL change) of the panel tab. The user explicitly asked
-// for the OPPOSITE behavior: keep the run alive across refresh / new
-// tab / tab close so that long-running automation can't be killed by
-// accident. The chat panel's overlay re-appears on the new page via
+// An agent run goes on when the user navigates (refresh / URL change),
+// opens a new tab or closes one, so that long-running automation can't be
+// killed by accident. The chat panel's overlay re-appears on the new page via
 // PANEL_LOADED_RESET_RUN -> _applyAgentRunState(resp).
 
 // ─── Port-Mismatch Guardrail ─────────────────────────────────
@@ -5439,8 +5435,8 @@ async function _runBridgeTool(message, entry, clientId, toolName, params, isolat
       result.autoCreatedTab = true;
       result.tabId = result.tabId ?? autoCreatedTabId;
     }
-    // Tools that used to activate/focus a tab now only re-target
-    // this client's working tab.
+    // These tools only re-target this client's working tab; they do not
+    // activate or focus it.
     const nextTabId = _repinTargetFromResult(toolName, params, result);
     // Not to a popup that wait_for_popup saw and that is not the client's.
     const isTheirs = nextTabId != null && Tab.ownsTab(clientId, nextTabId);
@@ -6003,7 +5999,7 @@ function connectWebSocket(port) {
 
       // Fall back only when the current port never connected (the user
       // picked a dead port). A working port whose bridge restarted (an
-      // in-place update, Fix) must be retried as-is — falling back used to
+      // in-place update, Fix) must be retried as-is: falling back would
       // move the extension onto another port's bridge and strand the IDEs
       // on this one.
       if (
@@ -6191,7 +6187,7 @@ function startKeepAlive() {
           KEEPALIVE_INTERVAL_MS * 2 + KEEPALIVE_TIMEOUT_MS
       ) {
         // Two missed keepalive rounds: a single slow PONG (throttled
-        // service worker, busy server) used to drop a healthy bridge.
+        // service worker, busy server) must not drop a healthy bridge.
         _debugWarn("[AutoDOM] Server unresponsive, disconnecting...");
         ws.close(4001, "pong_timeout");
         return;
@@ -7323,9 +7319,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     // ─── IDE / MCP Path (requires bridge server) ─────────────
     // Image attachments: the CLI/MCP bridge can't pipe image bytes to
-    // the underlying CLI (Claude Code / Copilot / Codex). We used to
-    // hard-fail the whole turn here — that broke the conversation flow.
-    // Instead, gracefully degrade: drop the binaries, prepend a SHORT
+    // the underlying CLI (Claude Code / Copilot / Codex). Failing the whole
+    // turn would break the conversation, so: drop the binaries, prepend a SHORT
     // hint to the outbound text so the model knows an image existed
     // (and is told NOT to claim it saw it), and continue. The user's
     // chat bubble in the UI still shows the original image. We
@@ -7667,8 +7662,7 @@ async function broadcastMcpStopToAllTabs() {
 
 // ─── Tool Call Router ────────────────────────────────────────
 
-// Tool dispatch map — O(1) lookup instead of a long switch statement.
-// New tools only need one line added here instead of a case block.
+// Tool dispatch map: a new tool needs one line here.
 function _playwrightCompatTarget(params = {}) {
   return String(
     params.target || params.selector || params.element || params.startTarget || "",
@@ -7865,7 +7859,7 @@ const TOOL_HANDLERS = new Map([
   // ─── Download Tools ────────────────────────────────────────
   ["list_downloads", toolListDownloads],
   ["wait_for_download", toolWaitForDownload],
-  // ─── New Interaction Tools ─────────────────────────────────
+  // ─── Interaction Tools ─────────────────────────────────────
   ["double_click", toolDoubleClick],
   ["middle_click", toolMiddleClick],
   ["force_click", toolForceClick],
@@ -10091,8 +10085,7 @@ async function executeInTab(tabId, func, args = [], world = "MAIN", frameId, doc
 }
 
 // ─── In-page waits ───────────────────────────────────────────
-// Wait tools used to poll with one executeScript round trip every
-// 100-250 ms. Instead each round runs one in-page wait (MutationObserver /
+// A wait does not poll with executeScript. Each round runs one in-page wait (MutationObserver /
 // PerformanceObserver) for a slice of at most WAIT_SLICE_MS, so a wait
 // costs a handful of injections and reacts as soon as the page changes.
 // `pageFn(...args, sliceMs)` must resolve true when the condition holds, false when its
@@ -10214,7 +10207,6 @@ async function waitForTabComplete(tabId, timeout = 15000, signal = null) {
 
 // ─── Tool Implementations ────────────────────────────────────
 
-// 1. Navigate
 async function toolNavigate(params, ctx) {
   const tab = await getActiveTab(ctx);
   const go = () => _navigateTab(tab, params, ctx);
@@ -10501,7 +10493,6 @@ function _waitForNextLoad(tabId, timeoutMs, signal, target = null) {
   });
 }
 
-// 2. Click
 async function toolClick(params, ctx) {
   const step = { action: params?.dblClick ? "dblclick" : "click" };
   const ref = _refParam(params);
@@ -10511,7 +10502,6 @@ async function toolClick(params, ctx) {
   return { success: true, tag: res.tag, text: res.text, ..._foundIn(res) };
 }
 
-// 3. Type text
 async function toolTypeText(params, ctx) {
   const clearFirst = params?.clearFirst ?? params?.clear ?? false;
   const ref = _refParam(params);
@@ -11161,7 +11151,7 @@ async function toolWebMcpCallTool(params, ctx) {
   return executeInTab(tab.id, _pageWebMcpCall, [String(params.name), params.arguments || params.args || {}], "MAIN");
 }
 
-// 4. Screenshot
+// Screenshot
 // Capture a tab that is not the visible one in its window. Headed Chrome
 // can leave Page.captureScreenshot pending for a hidden tab, so CDP gets a
 // short deadline; the fallback activates the tab for one capture and puts
@@ -11804,7 +11794,6 @@ async function _captureMediaRegion(rect, params, ctx) {
   return dataUrl && { dataUrl, ...target };
 }
 
-// 5. Take snapshot (DOM/a11y tree)
 async function toolSnapshot(params, ctx) {
   const tab = await getActiveTab(ctx);
   const [result, contextHighlights] = await Promise.all([
@@ -11935,7 +11924,6 @@ async function toolSnapshotMain(params, ctx) {
   );
 }
 
-// 6. Evaluate Script
 async function toolEvaluateScript(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { script } = params;
@@ -11960,7 +11948,7 @@ async function toolEvaluateScript(params, ctx) {
   return _codeResult("evaluate_script", result);
 }
 
-// 7. Fill form
+// Fill form
 // "set": the page library finds out what kind of field it is, and does or says what fits (setStepOf).
 
 const PAGE_LEFT = "the page was left meanwhile";
@@ -12058,7 +12046,7 @@ async function toolFillForm(params, ctx) {
   return form.reply(fields, results);
 }
 
-// 8. Hover
+// Hover
 //
 // Trusted by default when a debugger session is attached: the pointer really
 // moves over whatever is on top, so CSS :hover, mouseenter/mouseleave on the
@@ -12288,7 +12276,6 @@ async function toolHover(params, ctx) {
   };
 }
 
-// 9. Press key
 async function toolPressKey(params, ctx) {
   const key = params?.key || "Enter";
   const ref = _refParam(params);
@@ -12300,7 +12287,6 @@ async function toolPressKey(params, ctx) {
   return { success: true, key, ..._foundIn(res) };
 }
 
-// 10. Get page info
 async function toolGetPageInfo(params, ctx) {
   const tab = await getActiveTab(ctx);
   const moreInfo = await executeInTab(
@@ -12327,7 +12313,7 @@ async function toolGetPageInfo(params, ctx) {
   return { ...moreInfo, tabId: tab.id, windowId: tab.windowId };
 }
 
-// 11. Wait for text
+// Wait for text
 // gone: wait for the text to disappear instead (browser_wait_for textGone).
 async function toolWaitForText(params, ctx) {
   const tab = await getActiveTab(ctx);
@@ -12399,7 +12385,6 @@ async function toolWaitForText(params, ctx) {
   };
 }
 
-// 12. Query elements
 async function toolQueryElements(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { selector, limit } = params;
@@ -12428,7 +12413,6 @@ async function toolQueryElements(params, ctx) {
   );
 }
 
-// 13. Extract text
 async function toolExtractText(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { selector } = params;
@@ -12916,7 +12900,6 @@ async function _getConsoleLogsInPage(tab) {
 
 // ─── Tab Management Tools ────────────────────────────────────
 
-// 16. List all tabs
 async function toolListTabs(params, ctx) {
   const allTabs = await chrome.tabs.query({});
   const listIndexById = new Map(allTabs.map((t, listIndex) => [t.id, listIndex]));
@@ -12977,7 +12960,6 @@ function _isolatedClientId(ctx) {
   return ctx?.isolated ? ctx.clientId || null : null;
 }
 
-// 17. Switch to a tab by ID or index
 async function toolSwitchTab(params, ctx) {
   const { tabId, index } = params;
   const isoClient = _isolatedClientId(ctx);
@@ -13056,7 +13038,7 @@ function _waitForOpened(ctx, timeout, listen, late) {
 // `asked`: the address the page opened it with, for a tab that is not there yet.
 const _newTabUrl = (tab, asked) => tab.pendingUrl || (tab.url === "about:blank" && asked) || tab.url || asked;
 
-// 18. Wait for a new tab to open (e.g. after clicking a link with target=_blank)
+// Wait for a new tab to open (e.g. after clicking a link with target=_blank)
 async function toolWaitForNewTab(params, ctx) {
   const timeout = params?.timeout || 10000;
   const isoClient = _isolatedClientId(ctx);
@@ -13101,7 +13083,7 @@ const _USERS_PAGE = (what) =>
   `${what} shows a page the user opened, so it stays open: only they can close it. It is theirs now. ` +
   "Leave it, and open a tab of your own with open_new_tab or navigate {url}.";
 
-// 19. Close a tab
+// Close a tab
 // A window's last tab may still close, once its page's question is answered. The page
 // runs nothing while the question is open: when it does again, the tab stays.
 _AutoDOMTabGroup()?.configure?.({ pageStays: (tabId) => executeInTab(tabId, _pageIsThere, []).catch(() => false) });
@@ -13176,7 +13158,6 @@ async function toolCloseTab(params, ctx) {
 
 // ─── Additional Tools (20–35) ───────────────────────────────
 
-// 20. Scroll
 async function toolScroll(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { direction, selector, behavior } = params;
@@ -13235,7 +13216,6 @@ async function toolScroll(params, ctx) {
   );
 }
 
-// 21. Select option from <select>
 async function toolSelectOption(params, ctx) {
   const step = {
     action: "select",
@@ -13256,7 +13236,6 @@ async function toolSelectOption(params, ctx) {
   };
 }
 
-// 22. Wait for element (CSS selector)
 async function toolWaitForElement(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { selector, state, timeout } = params;
@@ -13347,7 +13326,6 @@ async function toolWaitForElement(params, ctx) {
   };
 }
 
-// 23. Wait for navigation / page load
 async function toolWaitForNavigation(params, ctx) {
   const tab = await getActiveTab(ctx);
   const timeout = params?.timeout || 15000;
@@ -13367,8 +13345,7 @@ async function toolWaitForNavigation(params, ctx) {
   };
 }
 
-// 24. Handle browser dialog (alert/confirm/prompt)
-// Note: Dialogs in Chrome extensions are tricky. We use the debugger API for this.
+// Dialogs (alert/confirm/prompt) can only be answered through the debugger API.
 async function toolHandleDialog(params, ctx) {
   const refused = _withoutDevTools("handle_dialog", "Page.handleJavaScriptDialog");
   if (refused) return refused;
@@ -13435,7 +13412,6 @@ async function toolHandleDialog(params, ctx) {
 // The cookies of the tab: a tab in a Firefox container has a store of its own.
 const _cookieStore = (tab) => (tab?.cookieStoreId ? { storeId: tab.cookieStoreId } : {});
 
-// 25. Get cookies
 async function toolGetCookies(params, ctx) {
   const tab = await getActiveTab(ctx);
   const url = params?.url || tab.url;
@@ -13456,7 +13432,6 @@ async function toolGetCookies(params, ctx) {
   };
 }
 
-// 26. Set cookie
 async function toolSetCookie(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { name, value, domain, path, secure, httpOnly, expirationDate } =
@@ -13480,7 +13455,7 @@ async function toolSetCookie(params, ctx) {
   }
 }
 
-// 27. Get localStorage/sessionStorage
+// Get localStorage/sessionStorage
 // local / session storage, IndexedDB and Cache Storage of the page's
 // origin. IndexedDB and caches are read in the page, no debugger needed.
 async function toolGetStorage(params, ctx) {
@@ -13653,7 +13628,6 @@ async function _pageWriteDbStorage(type, q) {
   }
 }
 
-// 29. Get HTML (innerHTML/outerHTML)
 async function toolGetHtml(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { selector, outer } = params;
@@ -14199,7 +14173,6 @@ async function toolVerifyArtifactCounts(params = {}, ctx) {
   return response;
 }
 
-// 30. Set attribute on element
 async function toolSetAttribute(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { selector, attribute, value } = params;
@@ -14219,7 +14192,6 @@ async function toolSetAttribute(params, ctx) {
   );
 }
 
-// 31. Check element state (visible, enabled, checked, etc.)
 async function toolCheckElementState(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { selector } = params;
@@ -14250,7 +14222,7 @@ async function toolCheckElementState(params, ctx) {
   );
 }
 
-// 32. Drag and drop
+// Drag and drop
 //
 // Real input by default. A popup handle listens for mousedown, mousemove
 // with buttons=1 and mouseup, which a burst of synthetic HTML5 DragEvents
@@ -14693,7 +14665,7 @@ function _pageDragCollect(spec) {
   return out;
 }
 
-// Synthetic HTML5 drag (the old behaviour), dispatched on the resolved
+// Synthetic HTML5 drag, dispatched on the resolved
 // elements, or on whatever is at the points. refused: the page cancelled dragstart, so
 // there is no such drag. accepted: the page cancelled dragenter, dragover or drop, as a
 // place that takes a drop has to, and as a page does that keeps files out.
@@ -15045,10 +15017,9 @@ async function toolDragAndDrop(params, ctx) {
   if (mode === "mouse" && !AutoDOMBrowser.can.trustedInput) return AutoDOMBrowser.notPossible('drag_and_drop mode:"mouse"', `${_whyNot("Input.dispatchMouseEvent")}. Leave mode out: the page then gets synthetic events.`);
 
   const waitStable = params?.waitStable;
-  // mode:"html5" is the old behaviour: dispatch synthetic drag events on the
-  // elements wherever they are. The old code never required a target to be
-  // visible, on screen or uncovered (a card dragged to a column below the
-  // fold), so it must not start to; only a real pointer has those needs.
+  // mode:"html5": dispatch synthetic drag events on the elements wherever they
+  // are. A target need not be visible, on screen or uncovered (a card dragged to
+  // a column below the fold); only a real pointer has those needs.
   const lenient = mode === "html5";
   const a = await _resolveDragEnd(
     tab.id, src, scope,
@@ -15296,7 +15267,6 @@ async function toolDragAndDrop(params, ctx) {
   return out;
 }
 
-// 33. Right-click (context menu)
 async function toolRightClick(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { selector } = params;
@@ -15321,7 +15291,6 @@ async function toolRightClick(params, ctx) {
   );
 }
 
-// 34. Execute async script (with await support)
 async function toolExecuteAsyncScript(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { script } = params;
@@ -15349,7 +15318,7 @@ async function toolExecuteAsyncScript(params, ctx) {
   return _codeResult("execute_async_script", result);
 }
 
-// 35. Give the page a fixed size. Never by resizing the browser window: that
+// Give the page a fixed size. Never by resizing the browser window: that
 // is the user's, and resizing a maximised one un-maximises it.
 async function toolSetViewport(params, ctx) {
   const refused = _withoutDevTools("set_viewport", globalThis.AutoDOMTabSize?.SIZE_COMMAND);
@@ -15365,7 +15334,6 @@ async function toolSetViewport(params, ctx) {
   }
 }
 
-// 36. Open a new tab
 async function toolOpenNewTab(params, ctx) {
   const { url, active } = params;
   try {
@@ -15400,7 +15368,7 @@ async function toolOpenNewTab(params, ctx) {
   }
 }
 
-// 37. Wait for network idle
+// Wait for network idle
 const ENDLESS_AFTER_MS = 5000; // or half the time the caller allows, if that is more
 const POLL_AFTER_MS = 2000;
 const _requestText = ({ url, method, ms }) => `${method} ${url.split(/[?#]/)[0].slice(0, 120)} (${(ms / 1000).toFixed(1)} s)`;
@@ -15508,7 +15476,6 @@ function _pageNetworkQuiet(idleTime, sliceMs) {
 
 // ─── Session Recording Tools ─────────────────────────────────
 
-// 38. Start recording
 async function toolStartRecording(params, ctx) {
   const recording = {
     active: true,
@@ -15532,7 +15499,6 @@ async function toolStartRecording(params, ctx) {
   return { success: true, startTime: recording.startTime };
 }
 
-// 39. Stop recording
 async function toolStopRecording(params, ctx) {
   const recording = _recordingOf(ctx);
   if (!recording.active)
@@ -15547,7 +15513,6 @@ async function toolStopRecording(params, ctx) {
   };
 }
 
-// 40. Get recording (full action log)
 async function toolGetRecording(params, ctx) {
   const { last } = params || {};
   const recording = _recordingOf(ctx);
@@ -15560,7 +15525,6 @@ async function toolGetRecording(params, ctx) {
   };
 }
 
-// 41. Get session summary (human-readable case summary)
 async function toolGetSessionSummary(params, ctx) {
   const recording = _recordingOf(ctx);
   if (recording.actions.length === 0) {
@@ -16132,7 +16096,7 @@ function startAutoConnect(port, opts) {
   // initialDelayMs: defer the first reconnect attempt. Used right after
   // ws.onclose so a node-server restart finishes binding the port before
   // we hit it — otherwise Chrome logs ERR_CONNECTION_REFUSED for every
-  // attempt that lands during the boot window. Default 0 (legacy behavior).
+  // attempt that lands during the boot window. Default 0.
   const initialDelayMs = Math.max(0, Number(opts?.initialDelayMs) || 0);
   const tryConnect = () => {
     if (!shouldRunMcp || isConnected) return;
@@ -17295,8 +17259,7 @@ try {
 // (BRIDGE_STATUS), and the com.autodom.bridge native-messaging helper that
 // setup.sh registers (every AutoDOM server process on the machine). Fix
 // uses the helper to reap orphans/zombies and start a fresh primary when
-// none is alive, then reconnects — the steps a user previously had to do
-// by re-running setup.sh or restarting the browser.
+// none is alive, then reconnects.
 const NATIVE_HOST_NAME = "com.autodom.bridge";
 const BRIDGE_FIX_CONNECT_TIMEOUT_MS = 8000;
 
@@ -18550,7 +18513,6 @@ async function ensureDebugger(tabId) {
   }
 }
 
-// 42. Emulate device / features
 // ─── network_rules: block, mock, delay or rewrite requests ───
 // CDP Fetch pauses only requests matching a rule's pattern, and every
 // paused request is answered: by the rule, or continued untouched. A
@@ -18954,7 +18916,7 @@ function _onWsConn_UPLOAD_CONTENTS(message) {
   else request.reject(new Error(String(message.error || "the AutoDOM server sent no file contents")));
 }
 
-// 43. Upload File
+// Upload File
 // Sets the files of an <input type=file> chosen by @eN ref, CSS selector
 // or legacy uid. DOM.setFileInputFiles takes the element's objectId.
 async function toolUploadFile(params, ctx) {
@@ -19005,7 +18967,7 @@ async function toolUploadFile(params, ctx) {
   }
 }
 
-// 44. Start Trace
+// Start Trace
 // The trace travels to the bridge over one WebSocket message (32 MB).
 const TRACE_MAX_BYTES = 28 * 1024 * 1024;
 
@@ -21611,14 +21573,13 @@ async function toolWaitForDownload({ timeout, waitForComplete, filenameFilter, l
   });
 }
 
-// ─── New Interaction Tools ──────────────────────────────────
+// ─── Interaction Tools ──────────────────────────────────────
 
-// 49. Double-click
 async function toolDoubleClick(params, ctx) {
   return toolClick({ ...params, dblClick: true }, ctx);
 }
 
-// 50. Middle-click (opens links in new tab, etc.)
+// Middle-click (opens links in new tab, etc.)
 async function toolMiddleClick(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { selector } = params;
@@ -21643,7 +21604,7 @@ async function toolMiddleClick(params, ctx) {
   );
 }
 
-// 51. Force-click — dispatches events without visibility/scroll checks
+// Force-click — dispatches events without visibility/scroll checks
 async function toolForceClick(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { selector } = params;
@@ -21662,7 +21623,7 @@ async function toolForceClick(params, ctx) {
   );
 }
 
-// 52. Click at absolute viewport coordinates
+// Click at absolute viewport coordinates
 // x/y are viewport CSS px, or with from:"screenshot" pixels of the last
 // take_screenshot of this tab (any scale, crop or full page). trusted uses
 // CDP input events (isTrusted, real hover/focus), and is the default when a
@@ -21752,7 +21713,7 @@ async function _sendInput(tabId, method, params) {
   }
 }
 
-// 53. Key down — hold a key (useful for Shift/Ctrl modifier combos)
+// Key down — hold a key (useful for Shift/Ctrl modifier combos)
 async function toolKeyDown(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { key, selector } = params;
@@ -21777,7 +21738,6 @@ async function toolKeyDown(params, ctx) {
   );
 }
 
-// 54. Key up — release a held key
 async function toolKeyUp(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { key, selector } = params;
@@ -21802,7 +21762,7 @@ async function toolKeyUp(params, ctx) {
   );
 }
 
-// 55. Get bounding box — element position and size in viewport
+// Get bounding box — element position and size in viewport
 //
 // Resolved like drag_and_drop's endpoints (ref, selector, frame, shadow path;
 // the visible topmost match), so the rect is the one a pointer would use.
@@ -21860,7 +21820,7 @@ async function toolGetBoundingBox(params, ctx) {
   return out;
 }
 
-// 55b. Get DOM details — structured evidence about a region of the page
+// Get DOM details — structured evidence about a region of the page
 //
 // For when a screenshot or snapshot is not enough to say what a page did:
 //   - nodes: a pruned tree of the notable elements (interactive, landmarks,
@@ -22253,7 +22213,6 @@ async function toolGetDomDetails(params, ctx) {
   return { success: true, ...rest };
 }
 
-// 56. Get computed style — resolved CSS properties for an element
 async function toolGetComputedStyle(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { selector, properties } = params;
@@ -22293,7 +22252,6 @@ async function toolGetComputedStyle(params, ctx) {
   );
 }
 
-// 57. Set geolocation override (CDP)
 async function toolSetGeolocation(params, ctx) {
   const refused = _withoutDevTools("set_geolocation", "Emulation.setGeolocationOverride");
   if (refused) return refused;
@@ -22320,7 +22278,6 @@ async function toolSetGeolocation(params, ctx) {
   return { success: true, latitude, longitude, accuracy, ...(note && { note }) };
 }
 
-// 58. Delete a single cookie
 async function toolDeleteCookie(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { name, url } = params;
@@ -22333,7 +22290,6 @@ async function toolDeleteCookie(params, ctx) {
   }
 }
 
-// 59. Clear all cookies for the current (or given) URL
 async function toolClearCookies(params, ctx) {
   const tab = await getActiveTab(ctx);
   const url = params?.url || tab.url;
@@ -22345,7 +22301,6 @@ async function toolClearCookies(params, ctx) {
   return { success: true, cleared: cookies.length - failed, failed, url };
 }
 
-// 60. Print page to PDF (CDP)
 async function toolPrintToPdf(params, ctx) {
   const refused = _withoutDevTools("print_to_pdf", "Page.printToPDF");
   if (refused) return refused;
@@ -22382,7 +22337,7 @@ async function toolPrintToPdf(params, ctx) {
   }
 }
 
-// 61. Emulate media type and/or CSS media features (CDP)
+// Emulate media type and/or CSS media features (CDP)
 async function toolEmulateMedia(params, ctx) {
   const refused = _withoutDevTools("emulate_media", "Emulation.setEmulatedMedia");
   if (refused) return refused;

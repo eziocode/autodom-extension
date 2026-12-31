@@ -1,6 +1,7 @@
 # AutoDOM
 
-Let AI agents drive your Chromium browser (Chrome, Edge, Brave, Arc, Vivaldi, Ulaa) through MCP.
+Lets AI agents use your browser through MCP: Chrome, Edge, Brave, Arc, Vivaldi, Ulaa and other Chromium
+browsers. AutoDOM also supports Firefox 153 and newer, but no signed Firefox add-on is published yet.
 
 ```sh
 npm install -g @aswincodes/autodom && autodom setup
@@ -18,7 +19,7 @@ skipped the package's install scripts; that is harmless, because `autodom setup`
 
 ## Three steps
 
-1. **Install** with the line above. It needs Node.js 20.19 or newer.
+1. **Install** with the line above. It needs Node.js 20.19+, 22.12+ or 23+.
 2. **Add the extension.** `autodom setup` opens the `extension` folder and your browser's
    extensions page. Turn on Developer mode, then drag the folder onto the page (or click
    Load unpacked and paste the path it copied for you).
@@ -31,6 +32,8 @@ skipped the package's install scripts; that is harmless, because `autodom setup`
    On Windows, Node-based clients cannot start npm's `autodom.cmd` shim directly; use
    `{ "command": "cmd", "args": ["/c", "autodom"] }` there.
 
+   VS Code wants the key `servers` instead of `mcpServers`.
+
    For Claude Code: `claude mcp add --scope user autodom -- autodom` (every project; on Windows `-- cmd /c autodom`).
 
 ## Where it lives
@@ -42,6 +45,10 @@ arrive without npm; run `npm update -g @aswincodes/autodom` only when AutoDOM as
 your login environment rather than one shell, because the helper your browser starts does not
 see a value set only in a terminal.
 
-`autodom --version` shows the launcher and installed versions; `autodom --help` lists the commands.
+`autodom --version` shows the launcher and installed versions; `autodom --help` lists the commands;
+`autodom --stop` stops the server.
+
+Updating to 10.0.0? Agents now have to pass a session id:
+https://github.com/eziocode/autodom-extension/blob/main/CHANGELOG.md#1000
 
 Source, documentation and issues: https://github.com/eziocode/autodom-extension

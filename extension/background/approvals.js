@@ -3,7 +3,7 @@
  *
  * The server holds the call and sends APPROVAL_REQUEST; the side panel lists it
  * and its answer goes back as APPROVAL_DECISION. Only the browser's own side
- * panel may answer: a page, a content script, the in-page chat panel, or the
+ * panel may answer: a page, a content script, or the
  * panel's page opened in a tab all have a sender.tab, and an agent can click there.
  *
  * Exposed as globalThis.AutoDOMApprovals via importScripts() in the SW. No

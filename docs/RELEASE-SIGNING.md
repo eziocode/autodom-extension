@@ -1,14 +1,13 @@
-# Release-Signing Runbook (maintainer-only)
+# Release signing (maintainer only)
 
-This document explains how to mint the credentials the release pipeline needs
-to publish self-hosted updates for AutoDOM. **Do this once, then never again
-unless rotating.** Rotating any of these values changes the extension's
-identity and breaks auto-update for every existing installation.
+How to make the credentials that the release pipeline needs, and how to sign a release.
+**Section 1 is done once.** A new CRX key changes the extension's
+ID and breaks updates for every existing managed installation.
 
-> ⚠ Do **not** commit any private key, PEM file, JWT secret, or `.env` file
-> from this runbook into the repository. All values listed below live as
+> Do **not** commit any private key, PEM file, JWT secret, or `.env` file
+> from this page into the repository. The values of sections 1, 3 and 5 are
 > **GitHub Actions repository secrets** under
-> `Settings → Secrets and variables → Actions`.
+> `Settings → Secrets and variables → Actions`. The update key of section 2 is never on GitHub.
 
 ---
 
@@ -16,9 +15,8 @@ identity and breaks auto-update for every existing installation.
 
 The CRX private key is what makes every release CRX resolve to the *same*
 extension ID. The matching public key is committed to `extension/manifest.json`
-as the `key` field (it's the *public* half — safe to commit) and the release
-workflow re-injects it from `CHROME_EXTENSION_KEY` at build time as a defensive
-double-check.
+as the `key` field (the public half, safe to commit), and the release
+workflow writes it again from `CHROME_EXTENSION_KEY` when it builds.
 
 ### Generate (once)
 
@@ -57,8 +55,7 @@ Record three values:
 gh secret set CHROME_CRX_PRIVATE_KEY < autodom.pem
 gh secret set CHROME_EXTENSION_KEY   < autodom.key.b64
 
-# Then securely delete the local copies — only the secrets and the runbook
-# should ever hold them.
+# Then delete the local copies: only the secrets should hold them.
 #   • Linux:  shred -u autodom.pem autodom.key.b64
 #   • macOS:  rm -P autodom.pem autodom.key.b64   (or `gshred -u …` if coreutils installed)
 #   • Either: srm -m autodom.pem autodom.key.b64  (if `secure-delete` is installed)
@@ -68,7 +65,7 @@ rm -P autodom.pem autodom.key.b64 2>/dev/null || rm -f autodom.pem autodom.key.b
 ### Rotation
 
 Don't. A new key = a new extension ID = a forked, abandoned install base for
-every existing user. If the key is leaked, the only safe path is:
+every existing user. If the key is leaked, the only safe way is:
 1. Mint a new key (new extension ID).
 2. Publish the new version under the new ID.
 3. Ship a one-time uninstall + reinstall guide; old installs cannot be migrated.
@@ -99,7 +96,7 @@ a password manager: without it, installs that know only this key can never be up
 When the release workflow has finished:
 
 ```bash
-git fetch --tags && node scripts/sign-release.mjs 8.8.0
+git fetch --tags && node scripts/sign-release.mjs 10.0.0
 ```
 
 It compares both published archives file by file with the tag in your checkout, checks that the tag on GitHub
@@ -117,22 +114,15 @@ the one that comes second is refused. Then wait until the other has ended, and r
 
 ---
 
-## 3. GitHub Pages publishing token
+## 3. GitHub Pages
 
-The release workflow needs to push a regenerated `updates.xml` to the
-`gh-pages` branch.
-
-Easiest path (no extra secret):
+The release workflow pushes a new `updates.xml` to the
+`gh-pages` branch. It needs no extra secret:
 
 1. `Settings → Pages → Source = Deploy from a branch → gh-pages / root`.
 2. The `release` job in `.github/workflows/release.yml` has `contents: write` and uses the built-in
    `${{ secrets.GITHUB_TOKEN }}`. Besides it only the `firefox` job may write, in a run that signs the
-   Firefox add-on. No `GH_PAGES_TOKEN` secret is needed.
-
-If the repository owner enforces a stricter token scope, mint a fine-grained
-PAT scoped to **this repo only** with `Contents: Read & Write` and store it
-as `GH_PAGES_TOKEN`. The workflow will prefer it over `GITHUB_TOKEN` when
-present.
+   Firefox add-on.
 
 ---
 
@@ -216,7 +206,7 @@ Mozilla may refuse the tools that run code in a page, see the audit in `docs/sup
 ### After the first signed version
 
 - Take out the sentences that no signed add-on is published yet: `README.md`, `INSTALL.md`, `UPDATES.md`,
-  `SECURITY.md`, `enterprise/README.md`, and the paragraph "This has never been run" above.
+  `SECURITY.md`, `enterprise/README.md`, `launcher/README.md`, and the paragraph "This has never been run" above.
 - Install it from the link in a normal Firefox. After the next signed version, check that Firefox updates it.
 
 ---

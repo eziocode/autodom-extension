@@ -201,6 +201,7 @@ async function runCase(test, session, id, stub) {
     await test.check(result, page, t);
     return done("pass");
   } catch (error) {
+    if (error.limitation) return done("limitation", error.message); // a fault of the browser itself
     return { ...done("fail", error.message), hung: error instanceof ToolTimeout || /no answer in|browser exited/.test(error.message) };
   } finally {
     for (const step of [() => test.cleanup?.(t), ...t.undone.reverse()]) {

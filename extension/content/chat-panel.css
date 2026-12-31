@@ -394,7 +394,7 @@
       max-width: 100%;
     }
 
-    /* Status: now a tiny dot + label living UNDER the title */
+    /* Status: a tiny dot + label under the title */
     .autodom-chat-header-status {
       font-size: 11px;
       padding: 0;

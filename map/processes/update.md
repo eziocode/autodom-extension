@@ -20,7 +20,7 @@ restarts itself in place onto the new code.
 ## Why this shape
 
 Chrome's `requestUpdateCheck` is throttled, so a cheap XML poll decides when to call it. Unpacked installs
-cannot be updated by Chrome, so the bridge does it with checksum-verified archives.
+cannot be updated by Chrome, so the bridge does it with archives that the maintainer signed for.
 
 ## Steps
 

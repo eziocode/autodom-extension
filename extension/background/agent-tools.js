@@ -925,7 +925,7 @@
       },
     },
 
-    // ── New Interaction Tools ──
+    // ── Interaction Tools ──
     {
       name: "double_click",
       description: "Double-click an element by CSS selector. Use for inline-rename, expanding nodes, or any UI that requires dblclick.",

@@ -1536,8 +1536,7 @@
   const contextText = document.getElementById("__autodom_context_text");
   const quickActions = document.getElementById("__autodom_quick_actions");
 
-  // Pick a random placeholder for the textarea on each chat reset / first paint. Surfaces the same hints
-  // that used to clutter the welcome panel, one at a time.
+  // Pick a random placeholder for the textarea on each chat reset / first paint: one hint at a time.
   function rotateChatPlaceholder() {
     const text = pickChatPlaceholder();
     if (chatInput) chatInput.setAttribute("placeholder", text);
@@ -2513,10 +2512,8 @@
         _chatSettings.responseStyle = s.responseStyle;
       if (typeof s.completionSound === "boolean")
         _chatSettings.completionSound = s.completionSound;
-      // Mirror the persist-across-sessions flag too, since the popup's
-      // Chat tab is now the only place this is toggled. Apply the
-      // same side effects the legacy in-panel toggle did so flipping
-      // the switch from the popup is observably equivalent.
+      // Mirror the persist-across-sessions flag too: it is toggled only in the
+      // popup's Chat tab, and its side effects belong here.
       if (typeof s.persistAcrossSessions === "boolean") {
         const wasOn = _chatSettings.persistAcrossSessions;
         _chatSettings.persistAcrossSessions = s.persistAcrossSessions;
@@ -2848,8 +2845,7 @@
   // ─── Settings entry point ──────────────────────────────────
   // The header gear opens an inline overlay that hosts popup.html
   // (extension settings, including the Chat tab where verbose /
-  // persist toggles live). The legacy in-panel "settings sheet" was
-  // removed; chrome.storage.onChanged keeps this panel in sync with
+  // persist toggles live). chrome.storage.onChanged keeps this panel in sync with
   // toggle changes made in the popup.
   const settingsBtn = document.getElementById("__autodom_settings_btn");
   const settingsOverlay = document.getElementById("__autodom_settings_overlay");
@@ -4285,7 +4281,7 @@
     // style. Picked once per turn so the phrase doesn't flicker. The
     // label is swapped to "Running automation" the moment a real tool
     // call is observed (see _renderToolEvent / _ensureRunContainer),
-    // so plain Q&A turns no longer lie about doing automation.
+    // so plain Q&A turns do not claim to do automation.
     const _idlePhrases = [
       "Thinking…",
       "Pondering…",
@@ -4408,8 +4404,7 @@
   }
 
   // ─── Scroll-to-bottom helper ─────────────────────────────────
-  // Streaming used to call `list.scrollTop = list.scrollHeight` on every
-  // SSE chunk. That forces a synchronous layout per chunk, fights the
+  // Setting `list.scrollTop = list.scrollHeight` on every SSE chunk forces a synchronous layout per chunk, fights the
   // user when they scroll up to read mid-stream, and causes visible jitter
   // on long replies. The helper coalesces calls via rAF and supports two
   // modes:
@@ -5397,7 +5392,7 @@
           };
         case "click":
           // Must be an explicit run of digits. `!isNaN("")` is true
-          // (Number("") === 0), so a bare `/click` used to route to
+          // (Number("") === 0), so a bare `/click` would go to
           // click_by_index with `index: NaN` instead of falling through
           // to the text matcher.
           if (/^\d+$/.test(rest.trim())) {

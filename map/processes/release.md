@@ -2,7 +2,7 @@
 type: process
 status: verified
 verified: 2026-12-19 @ 2f1ae7b
-description: "prepare-release.yml bumps + tags; release.yml builds, signs, publishes, regenerates the update channel; npm publish is a manual step"
+description: "prepare-release.yml bumps + tags; release.yml builds, signs, publishes, regenerates the update channel and publishes to npm; the maintainer signs"
 consumes: [../objects/bridge/version.md]
 produces: [../objects/bridge/update-manifest.md]
 ---
@@ -22,8 +22,8 @@ take it.
 ## Why this shape
 
 The update channel is what every install reads, so it is regenerated only from verified release assets and
-verified live afterwards. Release is three jobs so that none has everything: `build` runs the dependencies
-and can only read, `sign` holds the CRX key and installs nothing, `release` may write.
+verified live afterwards. Release is split into jobs so that none has everything: `build` runs the dependencies
+and can only read, `sign` holds the CRX key and installs nothing, `release` may write, `npm` publishes.
 
 ## Steps
 
@@ -31,19 +31,15 @@ and can only read, `sign` holds the CRX key and installs nothing, `release` may 
    `bump-version.sh --commit --tag`, push.
 2. `.github/workflows/release.yml` on tag or manual: versions match tag, secrets check, stamp version,
    inject Chrome `key`.
-3. Build (lines in `.github/workflows/release.yml`): `build-chrome.sh` (`.github/workflows/release.yml`),
-   share bundle `pack-release.sh` (`.github/workflows/release.yml`), checksums
-   (`.github/workflows/release.yml`). The `sign` job (`.github/workflows/release.yml`) packs the CRX with
+3. Build: `build-chrome.sh`, share bundle `pack-release.sh`, checksums. The `sign` job packs the CRX with
    `scripts/pack-crx.mjs`.
-4. Publish: GitHub Release (`.github/workflows/release.yml`), verify assets
-   (`.github/workflows/release.yml`), generate update manifests with `build-update-manifests.mjs`
-   (`.github/workflows/release.yml`), push to gh-pages (`.github/workflows/release.yml`), verify live
-   channel with `verify-update-channel.mjs` (`.github/workflows/release.yml`).
-5. npm: the `npm` job (`.github/workflows/release.yml`, `needs: release`, `id-token: write`) checks out the
+4. Publish: GitHub Release, verify assets, generate update manifests with `build-update-manifests.mjs`, push
+   to gh-pages, verify the live channel with `verify-update-channel.mjs`.
+5. npm: the `npm` job (`needs: release`, `id-token: write`) checks out the
    tag clean (no Chrome `key`), builds `@aswincodes/autodom` with `build-npm-package.mjs` and checks the
-   version matches the tag (`.github/workflows/release.yml`). It then runs `npm publish ./dist/npm --access
-   public` by npm trusted publishing (OIDC, no token or 2FA prompt), skipping a version already on npm
-   (`.github/workflows/release.yml`). npm refuses the plain name `autodom` as too similar to `autod`. This
+   version matches the tag. It then runs `npm publish ./dist/npm --access
+   public` by npm trusted publishing (OIDC, no token or 2FA prompt), skipping a version already on npm.
+   npm refuses the plain name `autodom` as too similar to `autod`. This
    needs the one-time Trusted Publisher setting on npmjs.com; the manual fallback is in
    `docs/NPM-PUBLISH.md`. The package version is `server/package.json`'s, so it needs no fifth home in
    `scripts/bump-version.sh`. Existing installs do not need it: the updater keeps `~/AutoDOM` current from

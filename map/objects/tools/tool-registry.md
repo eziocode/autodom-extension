@@ -24,7 +24,7 @@ planned per client when the whole list is asked for.
 
 ## Shape
 
-- `toolDefinitions` + shim `server.addTool`: `server/index.js`; 135 `server.addTool(` sites.
+- `toolDefinitions` + shim `server.addTool`: `server/index.js`; 157 tools (`tests/tool-contract.test.mjs`).
 - `createAutoDomMcpServer`: per tool `registerTool` with lenient input schema; handler runs in
   `mcpRequestContext`, resumes approvals, calls `execute`, then `finalizeResult` (ATK) and
   `normalizeMcpToolResult`: `server/index.js`. It also notes the names (never values) of the call's `_meta`

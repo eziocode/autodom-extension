@@ -17,11 +17,11 @@ entity: ../../../server/index.js
 ## Why this shape
 
 Agents trained on Playwright MCP call `browser_*` names. Keeping them callable avoids failed turns; hiding
-them from `tools/list` saves ~6 KB of schema per session (`server/index.js`).
+them from `tools/list` saves ~14 KB of schema per session (`server/index.js`).
 
 ## Shape
 
-- Catalog: `PLAYWRIGHT_COMPAT_TOOLS`, 20 entries, `server/index.js`; registered by
+- Catalog: `PLAYWRIGHT_COMPAT_TOOLS`, 23 entries, 19 of them aliases, `server/index.js`; registered by
   `_registerPlaywrightCompatTool`, loop.
 - Alias test: any `browser_*` except `browser_fetch_raw`, plus `fetch_page_source` (`_isPlaywrightAlias`).
   `browser_fetch_raw` is a real tool, always listed.

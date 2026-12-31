@@ -32,7 +32,7 @@ MV3 worker under Chrome's 30 s idle limit and detects dead sockets. Firefox coun
    the lockfile token.
 2. Port owner listens: `bindWebSocketServer` with `verifyClient`: a token, or an allowed or Firefox origin
    that has to prove itself (`server/index.js`); `wss.on("connection")`.
-3. Extension: the run flag is always on (`shouldRunMcp` / `autoConnectEnabled` start true; startup restore
+3. Extension: the run flag is always on (`shouldRunMcp` starts true; startup restore
    calls `_setShouldRunMcp(true)` whatever `autoConnect` holds, `extension/background/service-worker.js`);
    `SET_AUTO_CONNECT` / `STOP_MCP` answer `{ ok: true }` and change nothing. `startAutoConnect` and the 30 s
    watchdog (`_bridgeWatchdogTick`) call `connectWebSocket(port)`; both skip a port in its

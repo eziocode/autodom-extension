@@ -1,7 +1,7 @@
-// Phase 4 — Concurrency harness for the AutoDOM bridge.
+// Concurrency harness for the AutoDOM bridge.
 //
 // Repro: simulate multiple IDEs (IntelliJ + Copilot CLI + Codex) sharing
-// a single Chrome extension. We launch N stdio MCP clients (each its own
+// a single extension. We launch N stdio MCP clients (each its own
 // `node index.js` process), connect a fake Chrome extension over WS,
 // fire overlapping tool calls from all clients, and assert:
 //   - Each client gets exactly N responses (one per call) within
@@ -9,11 +9,8 @@
 //   - clientId is preserved end-to-end through the proxy.
 //   - PASS / FAIL printed clearly.
 //
-// This is the canonical regression test for the original bug ("MCP entry
-// goes inactive when multiple agents interfere"). Without Phase 2's
-// reconnect-grace + proxy auto-promotion, killing the primary mid-test
-// would cause every secondary call to error out; with Phase 2 in place
-// the secondaries recover transparently.
+// Reconnect grace and proxy auto-promotion are what it covers: without them,
+// killing the primary would make every call of the secondaries fail.
 //
 // Usage:  node server/test/test-concurrency.cjs
 //

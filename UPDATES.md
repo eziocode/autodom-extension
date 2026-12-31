@@ -1,8 +1,11 @@
-# AutoDOM — Updates
+# Updates
 
-AutoDOM ships outside the Chrome Web Store and AMO public listings. It still
-auto-updates — just over our own update channel hosted on GitHub Pages —
-provided you install it via one of the supported paths below.
+AutoDOM is not in the Chrome Web Store or in Mozilla's catalogue. It updates itself from an update channel
+of its own on GitHub Pages. How depends on the browser and on how it was installed.
+
+**Updating to 10.0.0?** Read [what changes for agents](CHANGELOG.md#1000).
+
+"The popup" means AutoDOM's settings: click AutoDOM's icon, then the gear in the side panel.
 
 | Browser | Install path | Updates? |
 |---|---|---|
@@ -13,28 +16,21 @@ provided you install it via one of the supported paths below.
 | Arc / Ulaa / other Chromium browsers | Vendor-managed policy support is not established by AutoDOM | Use an unpacked share bundle or manual update path |
 | Any supported unpacked browser | `Load unpacked` from a clone or share bundle | Bridge updater, automatically when *Auto-apply updates* is on. Share bundles are replaced from the verified ZIP; clean clones are moved to the release tag with Git. |
 
-> **Why is there a policy install?** Chromium vendors restrict off-store
+> Why is there a policy install? Chromium vendors restrict off-store
 > installs. A policy file is only the enrollment request; the browser and
 > device must meet that vendor's management prerequisites and report the
 > policy as active. AutoDOM cannot bypass those browser restrictions.
 
----
-
 ## Chromium (managed install + auto-update)
 
-This is the default path — `setup.sh` / `setup.ps1` runs the enrollment
-automatically. The standalone scripts below are for fleet rollouts or for
+From a clone, `setup.sh` and `setup.ps1` run the enrollment by themselves. The standalone scripts below are for fleet rollouts or for
 re-enrolling on machines where setup was skipped.
 
 ### One-time setup (per machine, as administrator)
 
 ```bash
-# macOS / Linux — uses the canonical extension ID by default
-sudo ./enterprise/install.sh
-
-# Or override the ID (only needed for self-signed forks):
-export AUTODOM_EXTENSION_ID=<32-char id from docs/RELEASE-SIGNING.md>
-sudo -E ./enterprise/install.sh
+# macOS / Linux
+sudo AUTODOM_EXTENSION_ID=kpjdffgogiajnkajnjneiboaincnaokf ./enterprise/install.sh
 ```
 
 ```powershell
@@ -43,12 +39,15 @@ $env:AUTODOM_EXTENSION_ID = "kpjdffgogiajnkajnjneiboaincnaokf"
 powershell -ExecutionPolicy Bypass -File .\enterprise\install.ps1
 ```
 
+That is the ID of the official extension. A fork that you sign yourself has another one
+([docs/RELEASE-SIGNING.md](docs/RELEASE-SIGNING.md)).
+
 What this does:
 
 - Writes and verifies `ExtensionSettings` policy files for Chrome, Edge, and
   best-effort Brave targets.
 - Pins AutoDOM's `installation_mode` to `force_installed` and points its
-  `update_url` at our update endpoint.
+  `update_url` at AutoDOM's update endpoint.
 
 What you'll see:
 
@@ -86,8 +85,6 @@ powershell -ExecutionPolicy Bypass -File .\enterprise\install.ps1 -Remove # Wind
 
 The next browser launch removes AutoDOM.
 
----
-
 ## Manual / developer install (no policy)
 
 For local development on the extension itself:
@@ -97,8 +94,7 @@ For local development on the extension itself:
 
 The source manifest carries the canonical signing `key`, so an unpacked load
 resolves to the same extension ID as the published CRX. Chromium does not
-install self-hosted CRXs over a development load at all — `onUpdateAvailable`
-never fires for an unpacked extension. AutoDOM therefore updates unpacked
+update an unpacked extension at all. AutoDOM therefore updates unpacked
 installs through its local bridge, and picks the method from what it finds on
 disk:
 
@@ -118,7 +114,7 @@ a refused bundle that leaves every file as it was, a server-only update) in
 
 With **Auto-apply updates** enabled this needs no interaction: the background
 update check notices the new release, the bridge applies it, and the extension
-reloads itself. Otherwise click the ↻ button once in the popup footer.
+reloads itself. Otherwise click the ↻ button at the top of the popup once.
 
 The `bash update.sh` script performs the same update from a terminal, using the
 same rules.
@@ -150,8 +146,6 @@ live); otherwise it reuses the installed `node_modules`. It looks for npm on you
 above the installed launcher's version, which the bridge reports to the
 extension as `install.launcherUpdate`.
 
----
-
 ## Firefox
 
 **No signed add-on is published yet,** so there is nothing to update today: the two addresses below answer
@@ -176,12 +170,10 @@ itself is <https://eziocode.github.io/autodom-extension/autodom-firefox.xpi>.
 - For AutoDOM's own updater an update counts only when its maintainer signed it. For the Firefox add-on
   Mozilla's signature counts instead ([SECURITY.md](SECURITY.md#updates)).
 
----
-
 ## "Check for updates" button
 
-The popup footer shows the running version. Click the small ↻ button next
-to it to ask the browser to run an update check immediately. Possible
+The top of the popup shows the running version. Click the small ↻ button next
+to it to ask the browser to run an update check now. Possible
 results:
 
 | Label | Meaning |
@@ -202,8 +194,8 @@ attempt count. If Chromium restarts but keeps running the old version beyond
 the grace period, AutoDOM marks `reload_did_not_apply`, removes the pending
 reload marker, and stops retrying.
 
-For support diagnostics, open the service-worker console from
-`chrome://extensions` and run:
+For support diagnostics, open AutoDOM's side panel, right-click in it, choose **Inspect**, and run this in
+the console (the service worker answers only the side panel):
 
 ```js
 chrome.runtime.sendMessage(
@@ -212,29 +204,25 @@ chrome.runtime.sendMessage(
 );
 ```
 
-The payload includes manifest preflight/runtime status, pending-event receipt,
+The answer includes manifest preflight/runtime status, pending-event receipt,
 apply attempts, policy/install guidance inputs, bridge connection/status, and
 the last concrete failure.
-
----
 
 ## Popup update controls
 
 The popup's **Updates** panel also includes:
 
-- **Auto-apply updates** — lets downloaded updates apply automatically when the
+- **Auto-apply updates**: lets downloaded updates apply automatically when the
   browser reports one is ready.
-- **Periodic update checks** — keeps the extension's five-hour background update
-  checks enabled; turn it off if you only want manual checks.
-- **Blocked-install prompt** — if Chromium reports that an available update could
+- **Periodic update checks**: the extension looks for a new version every 30 minutes; turn
+  it off if you only want to check by hand.
+- **Blocked-install prompt**: if Chromium reports that an available update could
   not be applied, the popup shows a one-time warning for that version with setup
   and manual-update guidance.
-- **Clear extension cache** — clears cached provider model lists, repeated page
+- **Clear extension cache**: clears cached provider model lists, repeated page
   context fingerprints, stale update availability, and stale bridge-port hints.
   The button asks for a second click and shows a toast for confirmation, success,
   or failure.
-
----
 
 ## How updates flow end-to-end
 
@@ -258,7 +246,7 @@ maintainer pushes git tag vX.Y.Z
             │       └─► https://eziocode.github.io/autodom-extension/updates.xml
             │              ▲
             │              │
-            │     Chromium polls every ~5h
+            │     Chromium reads it on its own schedule
             │              │
             └──► GitHub Release vX.Y.Z
                   • autodom-X.Y.Z.crx ◀───────┘
@@ -266,12 +254,11 @@ maintainer pushes git tag vX.Y.Z
                   • autodom-X.Y.Z-share.zip   (server + extension)
 ```
 
-Stable URL (never changes across releases):
+These addresses stay the same for every release:
 
 - Chromium update manifest: <https://eziocode.github.io/autodom-extension/updates.xml>
-- What a release consists of: <https://eziocode.github.io/autodom-extension/updates.json>
+- What a release consists of, with checksums: <https://eziocode.github.io/autodom-extension/updates.json>
 - The same, signed: <https://eziocode.github.io/autodom-extension/updates-signed.json>
-- Verified share-update metadata: <https://eziocode.github.io/autodom-extension/updates.json>
 - Firefox update manifest: <https://eziocode.github.io/autodom-extension/firefox-updates.json> (from
   the first signed Firefox release on)
 
@@ -289,8 +276,8 @@ out at the signed commit.
 
 ### The server updates itself too
 
-The bridge server is a separate program from the extension, so the browser's
-own update never touched it. Nothing needs `setup.sh` after an update any more:
+The bridge server is a separate program, which the browser does not update. It updates
+itself; no update needs `setup.sh`:
 
 1. **Server catches up to the extension.** When the extension connects to a bridge
    that is older than itself, the bridge downloads the share bundle named in
@@ -306,8 +293,8 @@ own update never touched it. Nothing needs `setup.sh` after an update any more:
    respawn themselves. Other IDEs' bridges are told over their link and do the
    same.
 
-**Bridge check → Fix** does both on demand. Bridges older than this feature
-cannot do either, so the move to the first release that has it needs one manual
+**Bridge check → Fix** does both on demand. Bridges older than 5.4.0
+cannot do either and need one manual
 step: get the new files (`git pull`, or unzip the new share bundle over the old
 folder and run `./setup.sh`) and restart the MCP server in your IDE. From then
 on they take care of themselves.
@@ -316,8 +303,6 @@ Opt out with `AUTODOM_AUTO_RESTART=0` and/or `AUTODOM_SERVER_SELF_UPDATE=0`.
 
 For maintainer-side setup (signing keys, gh-pages bootstrap), see
 [`docs/RELEASE-SIGNING.md`](docs/RELEASE-SIGNING.md).
-
----
 
 ## Troubleshooting
 

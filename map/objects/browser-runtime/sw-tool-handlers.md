@@ -5,7 +5,7 @@ universe: live
 status: verified
 verified: 2026-12-19 @ 2f1ae7b
 title: "Service worker TOOL_HANDLERS"
-description: "Map of tool name → handler in the 19k-line service worker; extended by media, workflow and scheduler modules"
+description: "Map of tool name → handler in the service worker; extended by media, workflow and scheduler modules"
 entity: ../../../extension/background/service-worker.js
 ---
 

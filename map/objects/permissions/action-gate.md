@@ -41,7 +41,7 @@ there is no server enforcement (`extension/background/action-gate.js`).
   `allow` answers for the user; an approval is kept in `_siteGrants` per client and site until the session
   ends.
 - Uploads: `_standingAsk` holds every `upload_file`; `uploadRefusal` refuses hidden and key files for every
-  caller. The server checks folders and links first (`server/file-access.js`, `_callUpload` in
+  caller. The server checks folders and links first (`server/file-access.js`, `_checkUpload` in
   `server/index.js`).
 - Addresses: `_addressBlock` (`extension/background/service-worker.js`), for every caller and for workflow
   steps: a tool that names a URL (`callUrl`) gets http, https or about:blank; `file:` only with Chrome's own
@@ -81,7 +81,7 @@ there is no server enforcement (`extension/background/action-gate.js`).
 
 | Surface | Role |
 |---|---|
-| chat panel (side panel / inline) | shows prompts, writes decisions |
+| chat panel (side panel) | shows prompts, writes decisions |
 | popup "Ask before act" | writes settings and permissions |
 | IDE agent | reads rules via `approval_rules`; cannot write them |
 

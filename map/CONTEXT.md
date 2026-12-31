@@ -28,7 +28,7 @@ One job: say how to read the map, which names collide, and what in the tree is n
 | Teach a task / Routine | `workflow_*`, `AutoDOMWorkflow`, `readRoutineFile` |
 | Step snapshots | `step_trail`, `STEP_FRAME` |
 | Code Mode | `run_code`, `server/codemode/`; saved scripts are `script_*` |
-| Shortcut | `SHORTCUT_KEY` (`extension/background/scheduler.js:26`); a schedule "prompt run" |
+| Shortcut | `SHORTCUT_KEY` (`extension/background/scheduler.js`); a schedule "prompt run" |
 | Hand back / takeover | `_takeoverTabs`, `takeover_set` |
 | Chat side panel, "chat sidebar" | `extension/content/chat-panel.js`, loaded by `sidepanel/index.html` only |
 | bridge / primary / proxy / broker | roles of one `server/index.js` process |
@@ -47,16 +47,12 @@ recorder (`workflow_record_*`), the offscreen video recorder, and HAR capture. S
 | `dist/` | leftover | gitignored local build output; can lag the source version |
 | legacy proxy mode (`AUTODOM_BROKER=0`) | leftover | the first instance owns the port; broker mode is the default |
 
-The map never moves these; cleanup is separate work. Earlier findings (stale `AUTOMATION.md`,
-dead example script, 4.3.0 snapshot, two tests CI skipped, README proxy-mode text, unused
-workflow `TIERS`, two misleading header comments, unpruned audit files) were fixed in the
-follow-up to the map's first version.
+The map never moves these; cleanup is separate work.
 
 ## Broken invariants (on purpose)
 
-- **Entry file is the repo-root `CLAUDE.md`, not `AGENTS.md`.** Root `AGENTS.md` is the owner's
-  local, gitignored file (`.gitignore`: `/AGENTS.md`), so the committed entry imports this map's
-  `AGENTS.md` instead.
+- **Entry file is the repo-root `CLAUDE.md`, not `AGENTS.md`.** There is no `AGENTS.md` at the root;
+  `CLAUDE.md` imports this map's `AGENTS.md` instead.
 - **`entity:` paths point outside the map** (into `extension/`, `server/`). The map cites the
   tree it maps; it holds no copy of it.
 - **`_tools/index.py` differs from upstream icm-architect `8bc2f56` by one line**: it writes with

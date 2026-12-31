@@ -6,9 +6,7 @@
 // open, which a plain `echo | node index.js` does not, so the server's
 // stdin-EOF shutdown does not race the reply.
 //
-// Used both by the installers (as their health check, replacing the old
-// stderr-banner grep, which passed even when the server never became
-// primary) and by tests/mcp-handshake.test.mjs.
+// Used both by the installers (as their health check) and by tests/mcp-handshake.test.mjs.
 //
 // Usage:
 //   node scripts/mcp-selftest.mjs [serverPath] [--port N] [--expect-role primary]

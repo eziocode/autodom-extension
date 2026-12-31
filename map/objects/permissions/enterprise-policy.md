@@ -46,7 +46,7 @@ even with "Ask before act" switched off.
 - **joins:** [action-gate](action-gate.md) (enforces it); [update-manifest](../bridge/update-manifest.md)
   (force-install points at its `update_url`).
 - **looks-like-but-is-not:** server `AUTODOM_BLOCKED_DOMAINS` ([server-tiers](server-tiers.md)): operator
-  env var, domain-only, only for `navigate` / raw fetch.
+  env var, whole domains, set per MCP client; read-only calls pass.
 
 ## If you change this
 

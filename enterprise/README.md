@@ -1,11 +1,11 @@
-# AutoDOM — Enterprise / Internal Auto-Install
+# Installing AutoDOM by browser policy
 
-These templates use **Chromium enterprise policy** to silently force-install
-AutoDOM and keep it auto-updated from our self-hosted update endpoint:
+These templates use Chromium's enterprise policy to install AutoDOM without a
+question to the user, and keep it updated from AutoDOM's own update endpoint:
 
   https://eziocode.github.io/autodom-extension/updates.xml
 
-Run the appropriate installer **once per machine** (admin/root). The scripts
+Run the installer for your system once per machine (admin/root). The scripts
 write and verify policy files for Chrome/Edge and best-effort Brave. Managed
 installation and updates only begin after the browser reports the policy as
 active.
@@ -17,6 +17,7 @@ active.
 | Linux   | yes (`sudo`)              | `enterprise/install.sh` |
 
 Both installers:
+
 - write the known Chrome/Edge/Brave policy targets for the current OS,
 - verify the extension ID and update URL after writing,
 - print the required browser-side verification steps.
@@ -30,30 +31,28 @@ Both installers:
 A single `ExtensionSettings` policy entry, scoped to the AutoDOM extension
 ID, with:
 
-- `installation_mode: force_installed` — silently installed on next launch,
-  cannot be disabled by the user.
-- `update_url` — points at our self-hosted Omaha endpoint.
+- `installation_mode: force_installed`: installed at the next launch; the user
+  cannot turn it off.
+- `update_url`: AutoDOM's own update endpoint.
 
-The policy is **per-extension**, not global. It does not change any other
+The policy is for this one extension. It does not change any other
 extension setting on the machine and does not turn on developer mode.
 
 ## Configuring the extension ID
 
-The CRX private key generated in `docs/RELEASE-SIGNING.md` produces a
-deterministic 32-character extension ID. Before running any installer, set
-`AUTODOM_EXTENSION_ID` in your shell or edit the templates and replace the
-literal `__AUTODOM_EXTENSION_ID__` placeholder. The installers fail loudly
-if the placeholder is still present.
+The installers need the extension's ID in `AUTODOM_EXTENSION_ID` and stop without it. The official
+AutoDOM has the ID `kpjdffgogiajnkajnjneiboaincnaokf`. A fork that you sign with your own key has another one
+([RELEASE-SIGNING.md](../docs/RELEASE-SIGNING.md)). To use a template by hand, replace
+`__AUTODOM_EXTENSION_ID__` in it.
 
 ```bash
 # macOS / Linux
-export AUTODOM_EXTENSION_ID=abcdefghijklmnopabcdefghijklmnop
-sudo -E ./enterprise/install.sh
+sudo AUTODOM_EXTENSION_ID=kpjdffgogiajnkajnjneiboaincnaokf ./enterprise/install.sh
 ```
 
 ```powershell
 # Windows
-$env:AUTODOM_EXTENSION_ID = "abcdefghijklmnopabcdefghijklmnop"
+$env:AUTODOM_EXTENSION_ID = "kpjdffgogiajnkajnjneiboaincnaokf"
 powershell -ExecutionPolicy Bypass -File .\enterprise\install.ps1
 ```
 

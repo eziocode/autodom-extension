@@ -12,7 +12,7 @@
 //   Cursor     sends the first 40 tools across all its servers to the agent
 //              and drops the rest (forum-reported, not in its docs).
 //   VS Code    GitHub Copilot's agent fails a request that has more than 128
-//              tools enabled (documented), and AutoDOM alone lists 135.
+//              tools enabled (documented), and AutoDOM alone has 138.
 //   Windsurf   caps tools at 100 across servers.
 //
 // And every model pays for the list in tokens before it does anything: the
@@ -23,7 +23,7 @@
 // of CORE_ORDER, enough to drive a page. Nothing is taken away: use_tool
 // lists and calls every other tool, and run_code / code_api reach them from a
 // script. AUTODOM_TOOLS=full lists everything again; a client with a hard
-// limit is then cut to its own budget, as before.
+// limit is then cut to its own budget.
 //
 // AUTODOM_LISTING_BUDGET=<n>|full sets the cut by hand and wins over
 // everything; AUTODOM_CLIENT_PROFILE=off turns every automatic cut off;

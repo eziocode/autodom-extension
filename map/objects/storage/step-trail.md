@@ -30,7 +30,7 @@ include typed text or URL queries (`extension/background/step-trail.js`).
   `step_trail`, `token_stats` and `finish_session` read and delete the calling session's frames only
   (`frameClient("existing")`).
 - Deleted on `finish_session`, when the extension ends the session (`_handleStepsDrop`), process exit, idle
-  TTL, "Clear temp". A worker that is gone ends no session: its sessions' frames stay until then.
+  TTL (15 min), **Clear** in Storage & cache. A worker that is gone ends no session: its sessions' frames stay until then.
 - Extension: `shouldCapture` and label rules in `extension/background/step-trail.js`; capture in
   `_withStepCapture` (`extension/background/service-worker.js`).
 - A frame is a plain picture of the viewport from `_tabSize.capture`, shrunk in the worker (`_stepSnap`).

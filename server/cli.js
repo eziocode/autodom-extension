@@ -71,8 +71,7 @@ function getPkgVersion() {
 }
 
 // Both `--port 9876` and `--port=9876` are accepted, matching index.js.
-// The equals form used to be dropped silently, so `--port=9877` bound the
-// default port and then collided with whatever already owned it.
+// A form that is not understood would silently bind the default port.
 function hasArg(flag) {
   return (
     process.argv.includes(flag) ||
@@ -165,9 +164,9 @@ async function runDoctor() {
   const extDir = join(ROOT_DIR, "extension");
   const manifestPath = join(extDir, "manifest.json");
   if (existsSync(manifestPath)) {
-    log(`${ok} Chrome extension found`);
+    log(`${ok} Extension found`);
   } else {
-    log(`${warn} Chrome extension not found at ${extDir}`);
+    log(`${warn} Extension not found at ${extDir}`);
     log(`  ${info} This is needed for browser automation`);
   }
 
@@ -311,7 +310,7 @@ function printConfig() {
   log("");
   log(`${c.bold}Server path:${c.reset} ${c.cyan}${INDEX_JS}${c.reset}`);
   log("");
-  log(`${c.bold}JSON config (VS Code, JetBrains, Claude Desktop, Gemini CLI):${c.reset}`);
+  log(`${c.bold}JSON config (JetBrains, Cursor, Claude Desktop, Gemini CLI; VS Code uses the key "servers"):${c.reset}`);
   log("");
   log(
     `${c.dim}{${c.reset}

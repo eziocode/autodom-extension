@@ -485,9 +485,7 @@
       };
     }
 
-    // Parallelize independent storage reads: previously these awaited
-    // sequentially, doubling the per-tool storage round-trip cost on every
-    // turn of the agent loop.
+    // Read in parallel: this runs for every tool call of the agent loop.
     const [settings, perm] = await Promise.all([
       getSettings(),
       getPermissionFor(origin),

@@ -4,9 +4,32 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
-## Unreleased
+## 10.0.0
 
-AutoDOM works in Firefox. On the way many faults were fixed that Chromium users had too.
+Every conversation now works in tabs of its own, and AutoDOM runs in Firefox. On the way many faults were fixed
+that Chromium users had too. The update itself needs no step in most setups, but three things change for agents.
+
+**What breaks:**
+
+- **Agents have to pass a session id.** The first browser call starts a session and its reply gives an id; a
+  later call without the id is refused with `SESSION_REQUIRED`. Agents that read the server's instructions do
+  this by themselves. **Your own scripts and clients** that call tools over MCP or the REST port have to pass
+  `session`, or set `AUTODOM_SESSIONS=single`, which brings back one shared session per server process.
+- **Agents no longer get at your tabs and popups as before.** Only `pin_tab` takes a tab you have open;
+  `switch_tab` does not. `close_popup` refuses popups you opened, and `close_tab {force:true}` no longer closes
+  a tab you lent.
+- **Some calls that said "success" are errors now,** because nothing had happened: checkboxes, radios and
+  options that `fill_form` could not set, selectors that are not valid, a batch with a failed step, and a
+  workflow whose "check" step did not hold.
+
+**How to update:**
+
+1. Update as usual. If "Update" fails with `spawn npm ENOENT`, your version is older than 9.0.1: follow the
+   steps under [9.0.1](#901).
+2. Restart your AI tools. From a version before 9.0.0 this is required; from 9.0.0 on it gives each
+   conversation that was open its own tabs.
+3. If a client of yours cannot pass a session id, set `AUTODOM_SESSIONS=single` in the `env` block of its MCP
+   entry.
 
 ### Firefox
 
@@ -20,8 +43,9 @@ AutoDOM works in Firefox. On the way many faults were fixed that Chromium users 
 - **You can take away the access to websites.** AutoDOM then says what is missing, and the sidebar has a button
   to allow it again.
 - **`autodom setup` knows Firefox** and registers the native helper for it.
-- Tested with Firefox 153 ESR (153.9) and 162 on macOS. Not tested: Windows, Linux, and an update from one signed version to the
-  next.
+- Tested with Firefox 153 ESR (153.9) and 162 on macOS. Not tested: Windows, Linux, and an update from one
+  signed version to the next. In Firefox 153 itself a `no-cors` request for text or JSON to another website over
+  plain `http://` never ends.
 
 ### Dialogs
 
@@ -142,6 +166,11 @@ AutoDOM works in Firefox. On the way many faults were fixed that Chromium users 
 - When setup finds Firefox next to a Chromium browser, it asks which one you mean.
 - An older extension no longer reloads again and again once a hundred of them were told to reload.
 - The send arrow and the logo in the chat are visible in light mode.
+
+### Documentation
+
+- The README is shorter. The tools, sessions, all variables, and development have pages of their own in
+  [docs](docs/TOOLS.md).
 
 ## 9.0.1
 

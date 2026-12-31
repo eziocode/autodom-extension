@@ -110,7 +110,7 @@ without them is isolated the same way (`extension/background/tab-isolation.js`).
 - `lastNormalWindow()`: the window for a new tab, and the one that gets the focus back. Firefox ignores
   `windowTypes` in `getLastFocused` and may give a popup, so its `type` is checked; `null` when it is not
   known. `newGroup(tabId, look)`: a group in the tab's own window, not in the one used last, which is the
-  browser's default. Tabs of a client are grouped one after the other (`intoGroup`), and a group that is in
+  browser's default. Tabs of a client are grouped one after the other (`groupTab`), and a group that is in
   a popup window takes no more (`groupWindow`).
 - `regroupTab(clientId, tabId)`: back into the client's group after a window of its own for its size
   ([firefox-protocol](../browser-runtime/firefox-protocol.md)).

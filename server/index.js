@@ -4,10 +4,10 @@
  * AutoDOM Bridge Server
  *
  * This server bridges IDE AI agents (via MCP stdio transport) with the
- * AutoDOM Chrome extension (via WebSocket).
+ * AutoDOM browser extension (via WebSocket).
  *
  * Architecture:
- *   IDE Agent ←→ [stdio/MCP] ←→ this server ←→ [WebSocket] ←→ Chrome Extension
+ *   IDE Agent ←→ [stdio/MCP] ←→ this server ←→ [WebSocket] ←→ Extension
  *
  * Usage:
  *   node index.js [--port 9876]
@@ -147,10 +147,8 @@ import {
   scanAllClis,
 } from "./cli-detector.js";
 
-// Local Playwright/Node automation backends were intentionally removed: AutoDOM
-// is a Playwright alternative, not a wrapper, and any server-spawned automation
-// runners interfered with normal MCP tool calls. Scripts now run only in the
-// extension popup against the active tab (browser-extension backend).
+// The server spawns no Playwright or Node automation runners: they interfere with
+// normal MCP tool calls. Scripts run through run_code (codemode/) and in the page.
 
 const ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages";
 // CLI catalog (labels, npm packages, models) lives in cli-detector.js.
@@ -452,7 +450,7 @@ process.on("exit", (code) => {
 //
 // This handler is required, not decorative: Node does NOT ignore SIGHUP
 // on its own when stdin is a pipe (the default action terminates the
-// process), and cli.js used to forward SIGHUP straight into this process.
+// process).
 process.on("SIGHUP", () => {
   process.stderr.write(
     "[AutoDOM] SIGHUP ignored — stdio pipe is still valid\n",
@@ -490,15 +488,11 @@ if (process.platform !== "win32") {
 // without closing stdin, leaving us as an orphan zombie.
 //
 // We deliberately ONLY shut down when `process.kill(ppid, 0)` actually
-// fails (the parent process no longer exists). We used to also shut
-// down whenever `process.ppid` simply changed, but that produced false
-// positives on macOS — JetBrains, VSCode and similar IDEs reparent
+// fails (the parent process no longer exists). A changed `process.ppid`
+// is no sign: on macOS, JetBrains, VSCode and similar IDEs reparent
 // child stdio processes during benign events (daemon refresh, window
 // reload, theme/plugin reloads, even Spotlight indexing on the IDE
-// folder). Each spurious shutdown caused a full restart cycle: the IDE
-// respawned us, the extension briefly saw ERR_CONNECTION_REFUSED, and
-// the chat panel/border state churned. The kill-0 check below is the
-// only reliable orphan signal.
+// folder), and each spurious shutdown costs a full restart cycle.
 // 3s, not 15s: the window between "our launcher was killed" and "we
 // notice" is exactly the window in which we squat the WebSocket port and
 // force the next instance down the slow proxy path. The check itself is
@@ -573,10 +567,8 @@ _heartbeatInterval.unref(); // Don't let the timer alone keep the process alive
 
 // ─── Configuration ───────────────────────────────────────────
 const argv = process.argv.slice(2);
-// Both `--port 9876` and `--port=9876` are accepted. Only the space form
-// used to work, so an IDE config or shell alias written with the equals
-// form silently bound the default port instead of the requested one — and
-// then collided with whatever already owned it.
+// Both `--port 9876` and `--port=9876` are accepted: a form that is
+// not understood would silently bind the default port.
 const getArgValue = (flag) => {
   const index = argv.indexOf(flag);
   if (index >= 0) return argv[index + 1];
@@ -925,7 +917,7 @@ const ISOLATION_IDLE_MS = (() => {
   const n = parseInt(process.env.AUTODOM_ISOLATION_IDLE_MS || "", 10);
   return Number.isFinite(n) && n >= 0 ? n : undefined;
 })();
-// Requests that originate from the user typing in the in-page chat panel
+// Requests that originate from the user typing in the side panel's chat
 // act on the page the user is looking at, so they bypass isolation.
 const userTabRequestContext = new AsyncLocalStorage();
 // Chat-panel requests are a different actor from the IDE agent that owns
@@ -1917,7 +1909,7 @@ function _handleSessions(socket, message) {
   for (const done of [..._homeWaiters]) done();
 }
 
-// ─── WebSocket Server (for Chrome extension) ─────────────────
+// ─── WebSocket Server (for the extension) ────────────────────
 
 const serverPath = fileURLToPath(import.meta.url);
 const SERVER_VERSION = JSON.parse(
@@ -2740,10 +2732,8 @@ let proxyConnectPromise = null;
 // the MCP `initialize` handshake.
 //
 // BOOTSTRAPPING is the honest starting state: we hold neither the port
-// nor a proxy link yet. It used to be spelled `isPrimaryServer = true`,
-// which made a tool call arriving during startup take the primary path
-// and report "Chrome extension is not connected" — a lie, since the
-// bridge had not yet decided whether it even owned the port.
+// nor a proxy link yet. A tool call arriving during startup must not take
+// the primary path and report that no browser is connected.
 const BRIDGE_ROLE = {
   BOOTSTRAPPING: "bootstrapping",
   PRIMARY: "primary",
@@ -3254,15 +3244,14 @@ async function tryBecomePrimary() {
 }
 
 // Bounded election. Each round tries the port first, then the proxy link.
-// Never recurses: the previous implementation had setupProxyClient and
-// tryRecoverSecondaryAsPrimary call each other with no attempt cap, which
-// could spin forever and — because the startup path awaited it — meant the
-// stdio transport was never attached and the client's `initialize` hung.
+// Never recurses: setupProxyClient and tryRecoverSecondaryAsPrimary calling
+// each other without a cap could spin forever. Awaited at start, that once kept
+// the stdio transport from being attached, so the client's `initialize` hung.
 // Broker mode (default): the WebSocket port is owned by a detached
 // `--bridge-only` broker, never by an MCP client's stdio process. Each stdio
 // process is a worker that attaches as a proxy. A client quitting therefore
 // never takes the port (and every other client's tools) down with it.
-// AUTODOM_BROKER=0 restores the legacy "first stdio process is primary".
+// AUTODOM_BROKER=0 makes the first stdio process the primary.
 const BROKER_MODE = !BRIDGE_ONLY && process.env.AUTODOM_BROKER !== "0";
 
 // ── Worker dormancy ──────────────────────────────────────────
@@ -3667,9 +3656,8 @@ async function ensureProxyClientConnected() {
         );
         // Don't immediately reject pending proxy calls. Give the system
         // a RECONNECT_GRACE_MS window during which recoverBridge() tries,
-        // in order, to promote us to primary (the primary is gone for good
-        // — this is the fix for "IntelliJ MCP entry goes inactive after
-        // Copilot CLI was killed") and then to reconnect to a primary that
+        // in order, to promote us to primary (the primary is gone for good,
+        // as when the client that owned it was killed) and then to reconnect to a primary that
         // merely restarted. If it succeeds in time, in-flight calls proceed
         // because they re-resolve readiness on each retry path. If it
         // fails, fall back to reject-pending so the IDE gets a definitive
@@ -3762,11 +3750,10 @@ function setupWssConnection(wss) {
     // Use WebSocket-level pings for faster keepalive detection.
     // Binary pings are ~50 bytes vs ~80+ bytes for JSON keepalive messages,
     // and they're handled at the protocol level without parsing overhead.
-    // Inspired by Playwright's transport ping/pong mechanism.
-    // Any inbound frame (pong or message) proves liveness. A single missed
-    // pong used to terminate the socket, which dropped healthy extensions
-    // whenever the MV3 service worker was briefly throttled. Tolerate
-    // PING_MISS_LIMIT consecutive misses before declaring the peer dead.
+    // Any inbound frame (pong or message) proves liveness. A briefly
+    // throttled MV3 service worker misses a pong and is healthy, so
+    // tolerate PING_MISS_LIMIT consecutive misses before declaring the
+    // peer dead.
     let _wsMissed = 0;
     socket._autodomLastSeen = Date.now();
     const _pingInterval = setInterval(() => {
@@ -3902,7 +3889,7 @@ function _handleAiChatAbort(_socket, message) {
 // ── CHECK_CLI_BINARY / SCAN_CLIS / LIST_CLI_MODELS / TEST_CLI ─
 // CLI presence + connection checks (popup → bridge). Binaries are resolved
 // through cli-resolver.js (login-shell PATH + known install dirs), so the
-// result no longer depends on which process launched the bridge.
+// result does not depend on which process launched the bridge.
 function _wsReply(socket, type, id, payload) {
   try {
     socket.send(JSON.stringify({ type, id, ...payload }));
@@ -4869,8 +4856,7 @@ function _runInternalProxyCall(socket, message, release) {
     // recycle, tab discard) exactly like the primary's own tool path does via
     // _waitForExtensionReady(). Without this, a momentary blip surfaces in a
     // SECONDARY IDE as a hard "Chrome extension is not connected" failure even
-    // though the primary would have waited it out — the asymmetry behind
-    // "secondary can't reach primary after closing the browser".
+    // though the primary would have waited it out.
     // Unbound (no browser linked) waits for whichever browser becomes active.
     (async () => {
       const ready = await _waitForExtensionReady(RECONNECT_GRACE_MS, bound.instanceId ?? undefined);
@@ -10711,8 +10697,7 @@ function screenshotToolResult(result, params = {}) {
 }
 
 // ─── Script Runner Scope ─────────────────────────────────────
-// Legacy RUN_AUTOMATION_SCRIPT / VALIDATE_AUTOMATION_SCRIPT bridge handlers
-// were removed. The server does not register script-runner MCP tools and does
+// The server does not register script-runner MCP tools and does
 // not spawn Playwright/Node child processes; this keeps IDE clients focused on
 // interactive browser tools and avoids background script execution paths.
 
@@ -11741,7 +11726,6 @@ server.addTool({
 
 // ─── Tool Definitions ────────────────────────────────────────
 
-// 1. Navigate
 server.addTool({
   name: "navigate",
   description:
@@ -11764,7 +11748,6 @@ server.addTool({
     _actionWithSnapshot("navigate", { url, action, waitUntil, timeout, snapshot }),
 });
 
-// 2. Click
 server.addTool({
   name: "click",
   description:
@@ -11791,7 +11774,6 @@ server.addTool({
   execute: async (params) => _actionWithSnapshot("click", params),
 });
 
-// 3. Type text
 server.addTool({
   name: "type_text",
   description: "Type text into an input or textarea element (by CSS selector or snapshot ref).",
@@ -11811,7 +11793,6 @@ server.addTool({
   execute: async (params) => _actionWithSnapshot("type_text", params),
 });
 
-// 4. Screenshot
 server.addTool({
   name: "take_screenshot",
   description:
@@ -12002,7 +11983,6 @@ server.addTool({
   execute: async (params) => mediaImagesResult(await callExtensionTool("image_get_data", params)),
 });
 
-// 5. Take snapshot (DOM tree)
 server.addTool({
   name: "take_snapshot",
   description:
@@ -12060,7 +12040,6 @@ server.addTool({
   },
 });
 
-// 6. Evaluate script
 server.addTool({
   name: "evaluate_script",
   description:
@@ -12079,7 +12058,6 @@ server.addTool({
   },
 });
 
-// 7. Fill form
 server.addTool({
   name: "fill_form",
   description: "Fill multiple form fields at once. Efficient batch operation.",
@@ -12102,7 +12080,6 @@ server.addTool({
   },
 });
 
-// 8. Hover
 server.addTool({
   name: "hover",
   description:
@@ -12125,7 +12102,6 @@ server.addTool({
   execute: async (params) => _actionWithSnapshot("hover", params),
 });
 
-// 9. Press key
 server.addTool({
   name: "press_key",
   description:
@@ -12148,7 +12124,6 @@ server.addTool({
   execute: async (params) => _actionWithSnapshot("press_key", params),
 });
 
-// 10. Get page info
 server.addTool({
   name: "get_page_info",
   description:
@@ -12159,7 +12134,6 @@ server.addTool({
   },
 });
 
-// 11. Wait for text
 server.addTool({
   name: "wait_for_text",
   description:
@@ -12178,7 +12152,6 @@ server.addTool({
   },
 });
 
-// 12. Query elements
 server.addTool({
   name: "query_elements",
   description:
@@ -12197,7 +12170,6 @@ server.addTool({
   },
 });
 
-// 13. Extract text
 server.addTool({
   name: "extract_text",
   description: "Extract visible text from the page or a specific element.",
@@ -12214,7 +12186,6 @@ server.addTool({
   },
 });
 
-// 14. Get network requests
 server.addTool({
   name: "get_network_requests",
   description:
@@ -12238,7 +12209,6 @@ server.addTool({
   },
 });
 
-// 15. Get console logs
 server.addTool({
   name: "get_console_logs",
   description:
@@ -12374,7 +12344,6 @@ server.addTool({
   },
 });
 
-// 16. List tabs
 server.addTool({
   name: "list_tabs",
   description:
@@ -12398,7 +12367,7 @@ server.addTool({
   },
 });
 
-// 16a. Pin tab to this MCP client (per-bridge tab pinning)
+// Pin tab to this MCP client (per-bridge tab pinning)
 // When multiple AI agents (IntelliJ AI Assistant, Copilot CLI, Codex,
 // Claude Code) share the same Chrome extension, each MCP bridge process
 // has its own clientId. Pinning the working tab to a clientId means the
@@ -12434,7 +12403,7 @@ server.addTool({
   },
 });
 
-// 16b. Unpin tab — release this client's pin so subsequent calls fall
+// Unpin tab — release this client's pin so subsequent calls fall
 // back to chrome.tabs.query({active:true, currentWindow:true}) again.
 server.addTool({
   name: "unpin_tab",
@@ -12447,7 +12416,7 @@ server.addTool({
   },
 });
 
-// 16c. Get the current pin for this client — useful for debugging when
+// Get the current pin for this client — useful for debugging when
 // a tool returns PINNED_TAB_GONE and the agent wants to know which URL
 // it was working on before the tab was closed.
 server.addTool({
@@ -12486,8 +12455,8 @@ server.addTool({
 
 const DIAGNOSTICS_EXTENSION_TIMEOUT_MS = 3000;
 
-// 16d. Diagnostics — a single-call health snapshot covering both this
-// bridge process and the connected Chrome extension. Designed to be the
+// Diagnostics — a single-call health snapshot covering both this
+// bridge process and the connected extension. Designed to be the
 // first tool an agent calls when AutoDOM is misbehaving (e.g. IntelliJ
 // reports the MCP entry as inactive, tools time out unexpectedly,
 // PINNED_TAB_GONE appears after multi-agent collisions). Returns enough
@@ -12587,7 +12556,6 @@ server.addTool({
   },
 });
 
-// 17. Switch tab
 server.addTool({
   name: "switch_tab",
   description:
@@ -12613,7 +12581,6 @@ server.addTool({
   },
 });
 
-// 18. Wait for new tab
 server.addTool({
   name: "wait_for_new_tab",
   description:
@@ -12636,7 +12603,6 @@ server.addTool({
   },
 });
 
-// 19. Close tab
 server.addTool({
   name: "close_tab",
   description:
@@ -12656,7 +12622,6 @@ server.addTool({
   },
 });
 
-// 20. Scroll
 server.addTool({
   name: "scroll",
   description:
@@ -12684,7 +12649,6 @@ server.addTool({
   },
 });
 
-// 21. Select option
 server.addTool({
   name: "select_option",
   description:
@@ -12702,7 +12666,6 @@ server.addTool({
   execute: async (params) => _actionWithSnapshot("select_option", params),
 });
 
-// 22. Wait for element
 server.addTool({
   name: "wait_for_element",
   description:
@@ -12726,7 +12689,6 @@ server.addTool({
   },
 });
 
-// 23. Wait for navigation
 server.addTool({
   name: "wait_for_navigation",
   description:
@@ -12744,7 +12706,6 @@ server.addTool({
   },
 });
 
-// 24. Handle dialog
 server.addTool({
   name: "handle_dialog",
   description:
@@ -12764,7 +12725,6 @@ server.addTool({
   },
 });
 
-// 25. Get cookies
 server.addTool({
   name: "get_cookies",
   description:
@@ -12782,7 +12742,6 @@ server.addTool({
   },
 });
 
-// 26. Set cookie
 server.addTool({
   name: "set_cookie",
   description: "Set a cookie for the current page or a specific URL.",
@@ -12805,7 +12764,6 @@ server.addTool({
   },
 });
 
-// 27. Get storage
 server.addTool({
   name: "get_storage",
   description:
@@ -12831,7 +12789,6 @@ server.addTool({
   },
 });
 
-// 28. Set storage
 server.addTool({
   name: "set_storage",
   description:
@@ -12863,7 +12820,6 @@ server.addTool({
   },
 });
 
-// 29. Get HTML
 server.addTool({
   name: "get_html",
   description:
@@ -12886,7 +12842,6 @@ server.addTool({
   },
 });
 
-// 30. Set attribute
 server.addTool({
   name: "set_attribute",
   description: "Set or remove an HTML attribute on an element.",
@@ -12905,7 +12860,6 @@ server.addTool({
   },
 });
 
-// 31. Check element state
 server.addTool({
   name: "check_element_state",
   description:
@@ -12919,7 +12873,7 @@ server.addTool({
   },
 });
 
-// 32. Drag and drop
+// Drag and drop
 const _dragXY = (what) => (what ? z.number().optional().describe(what) : z.number().optional());
 server.addTool({
   name: "drag_and_drop",
@@ -12962,7 +12916,6 @@ server.addTool({
   execute: async (params) => _actionWithSnapshot("drag_and_drop", params),
 });
 
-// 33. Right click
 server.addTool({
   name: "right_click",
   description: "Right-click (context menu) on an element.",
@@ -12976,7 +12929,6 @@ server.addTool({
   },
 });
 
-// 34. Execute async script
 server.addTool({
   name: "execute_async_script",
   description:
@@ -12995,7 +12947,6 @@ server.addTool({
   },
 });
 
-// 35. Set viewport
 server.addTool({
   name: "set_viewport",
   description:
@@ -13010,7 +12961,6 @@ server.addTool({
   },
 });
 
-// 36. Open new tab
 server.addTool({
   name: "open_new_tab",
   description:
@@ -13031,7 +12981,6 @@ server.addTool({
   },
 });
 
-// 37. Wait for network idle
 server.addTool({
   name: "wait_for_network_idle",
   description:
@@ -13054,7 +13003,6 @@ server.addTool({
   },
 });
 
-// 38. Start recording
 server.addTool({
   name: "start_recording",
   description:
@@ -13072,7 +13020,6 @@ server.addTool({
   },
 });
 
-// 39. Stop recording
 server.addTool({
   name: "stop_recording",
   description: "Stop the active session recording.",
@@ -13082,7 +13029,6 @@ server.addTool({
   },
 });
 
-// 40. Get recording
 server.addTool({
   name: "get_recording",
   description:
@@ -13096,7 +13042,6 @@ server.addTool({
   },
 });
 
-// 41. Get session summary
 server.addTool({
   name: "get_session_summary",
   description:
@@ -13768,7 +13713,6 @@ server.addTool({
   execute: async (params) => stringifyToolResult(await callExtensionTool("schedule_delete", params)),
 });
 
-// 42. Emulate device / features
 server.addTool({
   name: "emulate",
   description:
@@ -13845,7 +13789,6 @@ server.addTool({
   execute: async (params) => stringifyToolResult(await callExtensionTool("network_rules", params)),
 });
 
-// 43. Upload File
 server.addTool({
   name: "upload_file",
   description: 'Set the files of an input[type="file"], chosen by @eN ref or CSS selector. Paths are absolute, on the machine running the browser, in the user\'s own folders, the project or AUTODOM_FILE_DIRS; no hidden or key files. Each upload asks the user first.',
@@ -13862,7 +13805,6 @@ server.addTool({
   },
 });
 
-// 44. Start Performance Trace
 server.addTool({
   name: "performance_start_trace",
   description:
@@ -13879,7 +13821,6 @@ server.addTool({
   },
 });
 
-// 45. Stop Performance Trace
 server.addTool({
   name: "performance_stop_trace",
   description:
@@ -14244,7 +14185,7 @@ server.addTool({
   },
 });
 
-// ─── New Interaction Tools ────────────────────────────────────
+// ─── Interaction Tools ────────────────────────────────────────
 
 server.addTool({
   name: "double_click",
@@ -14717,14 +14658,11 @@ if (STOP_ONLY) {
   try {
     // ─── stdio transport FIRST ───────────────────────────────
     // serveStdio() is synchronous — it only attaches a `data` listener to
-    // stdin — so nothing here may block on it. This ordering is the whole
-    // fix for "the MCP server does not auto-initiate": port cleanup and
-    // the primary/secondary election used to run *before* this line, so
-    // under any port contention (a restarting predecessor, a second IDE)
-    // the client's `initialize` sat unread in the pipe for 5-11s, past
-    // IntelliJ AI Assistant's and Copilot's handshake deadline. Claude
-    // Code only worked because it usually started first and hit the
-    // port-free fast path.
+    // stdin — so nothing here may block on it. Port cleanup and the
+    // primary/secondary election must come after it: under port contention
+    // (a restarting predecessor, a second IDE) they take 5-11s, and the
+    // client's `initialize` would sit unread past IntelliJ AI Assistant's
+    // and Copilot's handshake deadline.
     if (!BRIDGE_ONLY) {
       // Remember the client's MCP handshake so an in-place restart can
       // replay it to the successor process.

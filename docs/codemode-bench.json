@@ -1,18 +1,18 @@
 {
-  "generatedAt": "2026-10-23T05:43:12.692Z",
+  "generatedAt": "2026-12-31T09:39:54.473Z",
   "rows": [
     {
       "task": "hn_top5",
       "goal": "Top 5 Hacker News stories with points and comment counts",
       "runs": {
         "classic": {
-          "tools": 117,
-          "schemaBytes": 62158,
-          "historyBytes": 14034,
+          "tools": 22,
+          "schemaBytes": 24079,
+          "historyBytes": 14161,
           "turns": 4,
-          "resultBytes": 6806,
+          "resultBytes": 6888,
           "argBytes": 505,
-          "inputBytes": 262666,
+          "inputBytes": 110477,
           "calls": [
             {
               "name": "navigate",
@@ -22,54 +22,54 @@
             {
               "name": "take_snapshot",
               "argBytes": 39,
-              "resultBytes": 6206
+              "resultBytes": 6251
             },
             {
               "name": "execute_code",
               "argBytes": 395,
-              "resultBytes": 432
+              "resultBytes": 469
             }
           ]
         },
         "code (hybrid)": {
-          "tools": 123,
-          "schemaBytes": 65597,
-          "historyBytes": 2968,
+          "tools": 22,
+          "schemaBytes": 23843,
+          "historyBytes": 3141,
           "turns": 3,
-          "resultBytes": 1425,
+          "resultBytes": 1546,
           "argBytes": 543,
-          "inputBytes": 199759,
+          "inputBytes": 74670,
           "calls": [
             {
               "name": "code_api",
               "argBytes": 54,
-              "resultBytes": 946
+              "resultBytes": 998
             },
             {
               "name": "run_code",
               "argBytes": 489,
-              "resultBytes": 479
+              "resultBytes": 548
             }
           ]
         },
         "code": {
           "tools": 14,
-          "schemaBytes": 8115,
-          "historyBytes": 2968,
+          "schemaBytes": 11358,
+          "historyBytes": 3141,
           "turns": 3,
-          "resultBytes": 1425,
+          "resultBytes": 1546,
           "argBytes": 543,
-          "inputBytes": 27313,
+          "inputBytes": 37215,
           "calls": [
             {
               "name": "code_api",
               "argBytes": 54,
-              "resultBytes": 946
+              "resultBytes": 998
             },
             {
               "name": "run_code",
               "argBytes": 489,
-              "resultBytes": 479
+              "resultBytes": 548
             }
           ]
         }
@@ -80,13 +80,13 @@
       "goal": "Outline of a Wikipedia article: title, intro, section headings",
       "runs": {
         "classic": {
-          "tools": 117,
-          "schemaBytes": 62158,
-          "historyBytes": 6300,
+          "tools": 22,
+          "schemaBytes": 24079,
+          "historyBytes": 6345,
           "turns": 3,
-          "resultBytes": 5946,
+          "resultBytes": 5991,
           "argBytes": 121,
-          "inputBytes": 192774,
+          "inputBytes": 78582,
           "calls": [
             {
               "name": "navigate",
@@ -96,18 +96,18 @@
             {
               "name": "extract_text",
               "argBytes": 38,
-              "resultBytes": 5796
+              "resultBytes": 5841
             }
           ]
         },
         "classic+exec": {
-          "tools": 117,
-          "schemaBytes": 62158,
-          "historyBytes": 1254,
+          "tools": 22,
+          "schemaBytes": 24079,
+          "historyBytes": 1291,
           "turns": 3,
-          "resultBytes": 604,
+          "resultBytes": 641,
           "argBytes": 417,
-          "inputBytes": 187728,
+          "inputBytes": 73528,
           "calls": [
             {
               "name": "navigate",
@@ -117,49 +117,49 @@
             {
               "name": "execute_code",
               "argBytes": 334,
-              "resultBytes": 454
+              "resultBytes": 491
             }
           ]
         },
         "code (hybrid)": {
-          "tools": 123,
-          "schemaBytes": 65597,
-          "historyBytes": 2940,
+          "tools": 22,
+          "schemaBytes": 23843,
+          "historyBytes": 3113,
           "turns": 3,
-          "resultBytes": 1446,
+          "resultBytes": 1567,
           "argBytes": 494,
-          "inputBytes": 199731,
+          "inputBytes": 74642,
           "calls": [
             {
               "name": "code_api",
               "argBytes": 54,
-              "resultBytes": 946
+              "resultBytes": 998
             },
             {
               "name": "run_code",
               "argBytes": 440,
-              "resultBytes": 500
+              "resultBytes": 569
             }
           ]
         },
         "code": {
           "tools": 14,
-          "schemaBytes": 8115,
-          "historyBytes": 2940,
+          "schemaBytes": 11358,
+          "historyBytes": 3113,
           "turns": 3,
-          "resultBytes": 1446,
+          "resultBytes": 1567,
           "argBytes": 494,
-          "inputBytes": 27285,
+          "inputBytes": 37187,
           "calls": [
             {
               "name": "code_api",
               "argBytes": 54,
-              "resultBytes": 946
+              "resultBytes": 998
             },
             {
               "name": "run_code",
               "argBytes": 440,
-              "resultBytes": 500
+              "resultBytes": 569
             }
           ]
         }
@@ -170,13 +170,13 @@
       "goal": "Search Wikipedia, open the first result, report its title and URL",
       "runs": {
         "classic": {
-          "tools": 117,
-          "schemaBytes": 62158,
-          "historyBytes": 16256,
+          "tools": 22,
+          "schemaBytes": 24079,
+          "historyBytes": 16367,
           "turns": 5,
-          "resultBytes": 5612,
+          "resultBytes": 5649,
           "argBytes": 250,
-          "inputBytes": 327046,
+          "inputBytes": 136762,
           "calls": [
             {
               "name": "navigate",
@@ -186,7 +186,7 @@
             {
               "name": "get_dom_state",
               "argBytes": 39,
-              "resultBytes": 4593
+              "resultBytes": 4630
             },
             {
               "name": "click_by_index",
@@ -201,13 +201,13 @@
           ]
         },
         "classic+exec": {
-          "tools": 117,
-          "schemaBytes": 62158,
-          "historyBytes": 3458,
+          "tools": 22,
+          "schemaBytes": 24079,
+          "historyBytes": 3569,
           "turns": 5,
-          "resultBytes": 1197,
+          "resultBytes": 1234,
           "argBytes": 436,
-          "inputBytes": 314248,
+          "inputBytes": 123964,
           "calls": [
             {
               "name": "navigate",
@@ -217,7 +217,7 @@
             {
               "name": "execute_code",
               "argBytes": 192,
-              "resultBytes": 100
+              "resultBytes": 137
             },
             {
               "name": "navigate",
@@ -232,44 +232,44 @@
           ]
         },
         "code (hybrid)": {
-          "tools": 123,
-          "schemaBytes": 65597,
-          "historyBytes": 3335,
+          "tools": 22,
+          "schemaBytes": 23843,
+          "historyBytes": 3508,
           "turns": 3,
-          "resultBytes": 1434,
+          "resultBytes": 1555,
           "argBytes": 589,
-          "inputBytes": 200126,
+          "inputBytes": 75037,
           "calls": [
             {
               "name": "code_api",
               "argBytes": 70,
-              "resultBytes": 1242
+              "resultBytes": 1294
             },
             {
               "name": "run_code",
               "argBytes": 519,
-              "resultBytes": 192
+              "resultBytes": 261
             }
           ]
         },
         "code": {
           "tools": 14,
-          "schemaBytes": 8115,
-          "historyBytes": 3335,
+          "schemaBytes": 11358,
+          "historyBytes": 3508,
           "turns": 3,
-          "resultBytes": 1434,
+          "resultBytes": 1555,
           "argBytes": 589,
-          "inputBytes": 27680,
+          "inputBytes": 37582,
           "calls": [
             {
               "name": "code_api",
               "argBytes": 70,
-              "resultBytes": 1242
+              "resultBytes": 1294
             },
             {
               "name": "run_code",
               "argBytes": 519,
-              "resultBytes": 192
+              "resultBytes": 261
             }
           ]
         }
@@ -278,27 +278,27 @@
   ],
   "totals": {
     "classic": {
-      "input": 782486,
-      "history": 36590,
-      "results": 18364,
+      "input": 325821,
+      "history": 36873,
+      "results": 18528,
       "tasks": 3
     },
     "code (hybrid)": {
-      "input": 599616,
-      "history": 9243,
-      "results": 4305,
+      "input": 224349,
+      "history": 9762,
+      "results": 4668,
       "tasks": 3
     },
     "code": {
-      "input": 82278,
-      "history": 9243,
-      "results": 4305,
+      "input": 111984,
+      "history": 9762,
+      "results": 4668,
       "tasks": 3
     },
     "classic+exec": {
-      "input": 501976,
-      "history": 4712,
-      "results": 1801,
+      "input": 197492,
+      "history": 4860,
+      "results": 1875,
       "tasks": 2
     }
   }

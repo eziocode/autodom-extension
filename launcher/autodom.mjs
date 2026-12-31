@@ -170,7 +170,7 @@ function printVersion() {
 function printHelp() {
   process.stdout.write(
     [
-      `autodom ${LAUNCHER_VERSION}: let AI agents drive your Chromium browser.`,
+      `autodom ${LAUNCHER_VERSION}: let AI agents use your browser.`,
       "",
       "Install:",
       // Windows PowerShell 5.1 rejects `&&`: two commands there.
@@ -183,6 +183,7 @@ function printHelp() {
       "  autodom revoke      cut off every program and browser that is linked; yours link again by themselves",
       "  autodom --version   show the launcher and installed app versions",
       "  autodom             start the MCP server over stdio (what your IDE runs)",
+      "  autodom --stop      stop the server (add --port <n> for another port than 9876)",
       "",
       `AutoDOM folder: ${APP_DIR}`,
       "",

@@ -1,7 +1,26 @@
-# AutoDOM — Security Model
+# Security
 
-This document describes how AutoDOM protects the local WebSocket bridge,
-where API keys live, and which extension permissions are granted and why.
+- [Who may link to the server](#who-may-link-to-the-server)
+- [Optional HTTP ports](#optional-http-ports)
+- [Approvals](#approvals)
+- [What a website can reach](#what-a-website-can-reach)
+- [Password fields](#password-fields)
+- [Cookies and other sites](#cookies-and-other-sites)
+- [Files](#files)
+- [Domain limits](#domain-limits)
+- [What the logs hold](#what-the-logs-hold)
+- [API key storage](#api-key-storage)
+- [Browser-extension permissions](#browser-extension-permissions)
+- [Tools that execute arbitrary JavaScript](#tools-that-execute-arbitrary-javascript)
+- [Plans in the chat](#plans-in-the-chat)
+- [What a page says is data](#what-a-page-says-is-data)
+- [Which addresses tools open](#which-addresses-tools-open)
+- [What an AI provider receives](#what-an-ai-provider-receives)
+- [Site memory](#site-memory)
+- [Step snapshots](#step-snapshots)
+- [The npm install and the AutoDOM folder](#the-npm-install-and-the-autodom-folder)
+- [Updates](#updates)
+- [Reporting a vulnerability](#reporting-a-vulnerability)
 
 ## Who may link to the server
 
@@ -71,14 +90,14 @@ The Firefox add-on links with the same challenge and proof. Three things differ:
 3. A server from before Firefox support refuses the add-on with HTTP 401. The side panel
    then names that server and says to run `autodom setup`.
 
-In every browser at most 8 connections wait for a proof at a time, for 10 seconds and
-1024 bytes each. A missing or wrong proof closes the connection with code 1008 and is
+At most 8 connections of known origins and 4 of other Firefox add-ons wait for a proof at a
+time, for 10 seconds and 1024 bytes each. A missing or wrong proof closes the connection with code 1008 and is
 logged; challenge and proof go into no log.
 
 WebSocket messages are capped at 32 MiB by the transport on primary and
 proxy connections, before the complete payload is buffered or parsed.
-Messages are also minimally schema-checked before dispatch. Unknown message types, malformed IDs, and oversized payloads are
-ignored or rejected before they reach tool routing.
+Unknown message types, malformed IDs and oversized payloads are
+ignored or rejected before they reach a tool.
 
 ## Optional HTTP ports
 
@@ -213,6 +232,10 @@ where a redirect or a click has led.
 | `~/.autodom/runs/` | The newest 50 `run_code` runs, including the script as written |
 | `<temp>/autodom-bridge-only-<port>.log` | What the background server prints. A chat request appears with its size, never its text |
 | `~/.autodom/logs/wire.log` | Only with `AUTODOM_WIRE_LOG=1`: every message as it is, typed text included |
+| `~/.autodom/logs/wire-<pid>.log` | Only when an MCP entry starts `server/wrapper.js`: the same |
+
+What was cut from a long result can hold page content. It is kept for 30 minutes in the server's memory
+(`recall`) and never written to a file.
 
 Typed text, form values, cookie and storage values, request bodies and headers,
 workflow variables, dialog answers and secret URL parameters are replaced by
@@ -228,39 +251,37 @@ files in `~/.autodom/audit/`.
 
 When the user configures a direct AI provider (OpenAI / Anthropic /
 Ollama) in the extension popup, the API key is stored in
-`chrome.storage.session`. This is **RAM-only** in MV3 — the key is
-never persisted to disk and is cleared when the browser shuts down.
+`chrome.storage.session`, which is in memory only: the key is
+never written to disk and is gone when the browser closes.
 
-The extension also performs a one-shot migration on startup: any legacy
-plaintext key found in `chrome.storage.local` is moved to
-`chrome.storage.session` and removed from `local`.
+A key that an old version left in `chrome.storage.local` is moved to
+`chrome.storage.session` when the extension starts.
 
 The non-secret provider settings (provider type, model name, base URL)
-remain in `chrome.storage.local` so the user's preferences survive a
-browser restart — only the secret has to be re-entered.
+stay in `chrome.storage.local`; after a
+browser restart only the key has to be entered again.
 
 ## Browser-extension permissions
 
-The Chrome manifest requests the following permissions. Each is paired
-with the feature that needs it.
+The Chromium manifest asks for these permissions:
 
 | Permission        | Why it's needed |
 |-------------------|-----------------|
-| `activeTab`       | Tool calls always operate against the current tab. |
+| `activeTab`       | The tab in front, after you clicked AutoDOM's icon or used its shortcut. Chromium wants that before a tab is recorded. |
 | `alarms`          | Scheduled workflows, update checks and the reconnect to the server. |
 | `scripting`       | `chrome.scripting.executeScript` is used by tools (`evaluate_script`, `query_elements`, …) and to show the "Automation running" label during a chat run. |
 | `tabs`            | Tab management tools (`list_tabs`, `switch_tab`, `close_tab`, etc.). |
 | `tabGroups`       | Keeps the tabs AutoDOM opens in a group of their own. |
 | `storage`         | Your settings; saved workflows with the text that their steps type (fields recognised as secret are left empty when AutoDOM records a workflow and in the normal way of saving one, but not with `workflow_save {parameterize: false}`); the history of runs; schedules and shortcuts; your approval rules; and the running agent sessions: their ids, task names and tab ids, and of each page only the site. |
-| `debugger`        | `handle_dialog` and other tools that need CDP-only commands. |
+| `debugger`        | Real mouse input, dialogs, network and console capture, emulation, PDF, traces, and pictures of tabs in the background. |
 | `cookies`         | `get_cookies` / `set_cookie` tools. |
-| `clipboardWrite`  | Copy-to-clipboard from the chat panel. |
-| `webNavigation`   | `chrome.webNavigation.getAllFrames` for cross-frame tools. |
+| `clipboardWrite`  | The copy buttons in the side panel. |
+| `webNavigation`   | Finds the frames of a page, notices navigations, and tells which page opened a new tab. |
 | `webRequest`      | Sees when the requests that an action started are done, so a tool can wait for them. It changes none. |
 | `notifications`   | Says that an action waits for your approval, and how a scheduled run ended. |
-| `sidePanel`       | Opens the bundled side-panel UI. |
-| `downloads`       | Saves user-requested artifacts such as generated exports. |
-| `offscreen`       | Keeps MV3 service-worker state alive during active sessions. |
+| `sidePanel`       | The side panel with the chat, approvals and settings. |
+| `downloads`       | Lists and waits for downloads (`list_downloads`, `wait_for_download`), and saves recordings and exports. |
+| `offscreen`       | A hidden page that keeps the service worker alive during sessions and records a tab as video. |
 | `nativeMessaging` | Required. Starts and repairs the local bridge through the `com.autodom.bridge` helper. |
 | `tabCapture` (optional) | Records a tab as video. Chrome asks you when it is first used. |
 | `host_permissions: ["<all_urls>"]` | Tools must operate on any page the user opens. |
@@ -295,25 +316,20 @@ recordings. It has two permissions of its own:
 
 ## Tools that execute arbitrary JavaScript
 
-Some tools intentionally accept arbitrary JS strings and run them with
-extension privileges via `eval` / `new Function(script)`:
+Some tools run JavaScript that the agent writes:
 
 - `execute_code`
 - `evaluate_script`
 - `execute_async_script`
 - `browser_evaluate`
+- `page.eval` in a `run_code` script
 
-These exist so AI agents can perform DOM operations the typed tools do
-not cover. Combined with the WebSocket auth layers above, only the
-authenticated extension (or a token-bearing local client) can submit
-them. They are classified as **destructive** in both the server tier map
-and the in-extension ActionGate so site-level write approval is not enough
-to run arbitrary code. If you want to disable these tools entirely, remove
-them from
-`TOOL_HANDLERS` in `extension/background/service-worker.js` — the
-agent will simply lose those capabilities.
+The code runs in the page, with everything the page may do. These tools are
+in the **destructive** level on both sides, so an approval for changes on a site does not
+cover them. To switch them off entirely, remove them from
+`TOOL_HANDLERS` in `extension/background/service-worker.js`.
 
-## Plans in the chat panel
+## Plans in the chat
 
 When the chat agent presents a plan, it goes on only if you approve it. If the
 panel cannot be reached, the plan cannot be shown, or nobody answers within two
@@ -403,8 +419,8 @@ show page content, so:
   write frames. Each frame must be an image (checked by its first bytes), under
   512 KB, and the folder is bounded in frames (default 200 per session) and in
   total size, per session and across all sessions.
-- **How long.** Frames are deleted when the session ends (`finish_session`, the
-  client disconnecting, the bridge exiting, or 15 idle minutes), when
+- **How long.** Frames are deleted when the session ends (`finish_session`, or the
+  client gone for 2 minutes), when the bridge exits, after 15 minutes without a new frame, when
   `step_trail {action: "clear"}` runs, and by **Clear** in *Storage & cache*.
   Leftovers of a crashed process are removed when the next bridge starts.
 - **Control.** *Step snapshots* in the popup's Features tab: `AutoDOM tabs`
@@ -427,8 +443,7 @@ The folder is in your home directory, and the postinstall step never creates it 
 
 - **What the postinstall step does.** `npm install -g` runs `autodom --postinstall`, which
   prepares `~/AutoDOM` and registers the native helper (`com.autodom.bridge`, below) for the
-  Chromium browsers it finds, and for Firefox if it was started before. AutoDOM's step makes no network request, prints nothing, and always exits 0,
-  so it can never fail an install.
+  Chromium browsers it finds, and for Firefox if it was started before. AutoDOM's step makes no network request, prints nothing, and always exits 0.
 - **When it does nothing.** Under `sudo` or as root (a root-owned `~/AutoDOM` and a helper
   registered for root would help nobody), for a local (non-global) install, and when
   `AUTODOM_SKIP_POSTINSTALL` is set. `autodom setup` does the same work on request and reports

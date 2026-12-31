@@ -11,7 +11,8 @@ entity: ../../../extension/popup/popup.js
 
 # Popup
 
-`extension/popup/popup.html` + `popup.js`: the extension's settings and status UI.
+`extension/popup/popup.html` + `popup.js`: the extension's settings and status UI. It is called popup, but it
+is shown inside the side panel, behind the gear (`_openSettingsOverlay` in `content/chat-panel.js`).
 
 ## Why this shape
 

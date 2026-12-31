@@ -76,8 +76,8 @@ the user saw, never the retried request's.
 - **joins:** [server-tiers](server-tiers.md), [action-gate](action-gate.md) (producers);
   [code-mode](../tools/code-mode.md) (suspended runs); [audit-log](../storage/audit-log.md)
   (`held_for_confirmation`, confirmed, declined entries).
-- **looks-like-but-is-not:** the ActionGate chat-panel prompt (`ACTION_GATE_REQUEST`), which is answered in
-  the page and never creates a confirmId.
+- **looks-like-but-is-not:** the ActionGate chat-panel prompt (`ACTION_GATE_REQUEST`), which is about the
+  chat agent's own calls and never creates a confirmId.
 
 ## If you change this
 

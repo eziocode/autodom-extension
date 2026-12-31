@@ -17,7 +17,7 @@ Everything here works from both places:
 
 ## 1. Teach a task
 
-| Chat panel | MCP tool |
+| Side panel's chat | MCP tool |
 | --- | --- |
 | `/teach` (or the record button) | `workflow_record_start { url? }` |
 | *do the task on the page* | *the agent drives the page, or you do* |
@@ -92,7 +92,7 @@ Retrieving reports:
 - `workflow_run` waits up to just under the bridge tool timeout. Longer runs
   return a `runId` that you can poll with `run_get`.
 - `run_cancel` stops a run.
-- `/runs` in the chat panel and `run_list` over MCP show recent reports.
+- `/runs` in the chat and `run_list` over MCP show recent reports.
 
 > Stopping or cancelling a run does not undo the steps that already ran.
 
@@ -203,7 +203,7 @@ days. Times are the browser's local time.
 
 Pause a schedule with `schedule_update { id, enabled: false }`. To start one
 right now, use `schedule_update { id, runNow: true }`. Use `/schedules` in the
-chat panel to see what is scheduled.
+chat to see what is scheduled.
 
 **Shortcuts** are saved prompts that become their own slash commands:
 
@@ -249,8 +249,8 @@ its UI. The compact snapshot header tells you when a page has WebMCP tools.
 
 ### Approval rules
 
-Approval rules apply to IDE agent calls. Only you can edit them, from the
-chat panel:
+Approval rules apply to IDE agent calls. Only you can edit them, in the side
+panel's chat:
 
 ```text
 /rules add deny *.mybank.com any
@@ -281,7 +281,7 @@ While AutoDOM controls a tab, the session border shows a **Take over**
 button.
 
 - Clicking it pauses workflow runs on that tab. Agent calls that would change
-  the tab return `USER_TAKEOVER`, so the agent waits instead of fighting you.
+  the tab return `USER_TAKEOVER`, so the agent waits.
 - Click **Hand back** to let AutoDOM continue from the page as it is now.
 
 ### Audit log
@@ -293,7 +293,7 @@ Every write or destructive tool call is appended to
 - the site
 - the decision: executed, blocked, held, deferred or error
 - whether it was confirmed
-- who made the call: the agent, or the user from the chat panel
+- who made the call: the agent, or the user from the chat
 - the parameters, with secrets redacted
 
 Query it with `audit_query { decision: "blocked" }`. Three environment

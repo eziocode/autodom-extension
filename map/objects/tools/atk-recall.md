@@ -35,7 +35,7 @@ recall store and the output says how to fetch it. The store is memory-only becau
 
 ## Connected to
 
-- **owns:** recall entries, savings stats, snapshot baselines (`snapshot_after: diff`).
+- **owns:** recall entries, savings stats, snapshot baselines (`snapshot: "diff"`).
 - **owned-by:** the bridge process (lost on restart).
 - **joins:** [tool-registry](tool-registry.md); [code-mode](code-mode.md) (`AtkOutput`).
 - **looks-like-but-is-not:** RTK (the user's CLI token proxy) — same idea, separate tool.
