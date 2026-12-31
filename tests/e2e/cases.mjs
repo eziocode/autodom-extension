@@ -1406,8 +1406,9 @@ function imageSize({ data }) {
     await page.eval(`void document.body.insertAdjacentHTML("beforeend", '<button id="save">Save</button><button id="plain">Plain</button>')`);
     await page.eval(`void (save.onclick = () => fetch("/api/item?wait=1500"))`);
     // Frames of every kind, in which the user could click as well.
+    await page.eval(`void (window.framesLoaded = new Set(), document.addEventListener("load", (e) => e.target.localName === "iframe" && framesLoaded.add(e.target), true))`);
     await page.eval(`void document.body.insertAdjacentHTML("beforeend", '<iframe></iframe><iframe srcdoc="<p>x"></iframe><iframe sandbox src="/child?boxed"></iframe><iframe src="' + location.origin.replace("localhost", "127.0.0.1") + '/child?cross"></iframe>')`);
-    await sleep(400);
+    await eventually(() => page.eval("framesLoaded.size"), (size) => size === 4, "the frames did not load");
     await t.must("pin_tab", { tabId: await tabId(t, `/popups?mine&${t.key}`) });
     return page;
   };
@@ -2368,8 +2369,9 @@ function imageSize({ data }) {
 
   // "Leave this page?" comes only once the user has used the page.
   const asksToLeave = async (t, page) => {
-    await page.userClick("touch");
-    // Marionette answers this question by itself in the tab it has selected.
+    // A press: after a click by script, Marionette of Firefox 153 answers the question itself.
+    await page.userPress("touch");
+    // It also does in the tab it has selected.
     await t.session.driver.privileged("");
     t.undo(() => native(t, "accept"));
   };
@@ -3983,7 +3985,7 @@ function imageSize({ data }) {
     page: "/ask-to-leave",
     setup: async (t, page) => {
       await t.must("emulate", { userAgent: "FixtureAgent/1.0", viewport: { width: 420, height: 640 } });
-      await page.userClick("touch");
+      await page.userPress("touch");
       await t.session.driver.privileged("");
     },
     args: {},
