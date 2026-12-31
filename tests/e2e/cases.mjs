@@ -11,7 +11,8 @@
 //   cleanup(t)    runs whatever happened
 //   incognito     with run.mjs --incognito these replace the fields above. Also:
 //                   refused   AutoDOM must answer with this error there
-//                   notThere  the case cannot be there at all: the reason
+//                   notThere  the case cannot be there at all: the reason, or a function of
+//                             the browser's name that gives it
 // `firefox.error` marks an approved limitation: on Firefox the case passes only
 // when the tool returns that error. A check should read the page, not trust the reply.
 import assert from "node:assert/strict";
@@ -385,7 +386,8 @@ function imageSize({ data }) {
   // gives the page real focus with the input, so nothing is lost when AutoDOM stops pretending.
   const leftByUser = async (t) => {
     const { json } = await t.must("list_tabs", { all: true });
-    const other = json.tabs.find((x) => x.active).id;
+    const { windowId } = json.tabs.find((x) => x.url.includes(t.key));
+    const other = json.tabs.find((x) => x.active && x.windowId === windowId).id;
     await toFront(t);
     await sleep(300);
     await t.extension(`chrome.tabs.update(${other}, { active: true }).then(() => true)`);
@@ -3416,8 +3418,9 @@ function imageSize({ data }) {
     check: async (_, page, t) => {
       const get = (path) => page.eval(`fetch(${JSON.stringify(path)}).then((r) => r.status, () => "error")`);
       deepEqual([await get("/api/mocked"), await get("/api/item?off")], [418, "error"]);
-      const { json } = await t.must("get_network_requests", { verbose: true, urlPattern: "off" });
-      equal(json.requests[0].error, "net::ERR_INTERNET_DISCONNECTED");
+      // The browser tells add-ons of a request a moment after the page has its answer.
+      const failed = await eventually(async () => (await t.must("get_network_requests", { verbose: true, urlPattern: "off" })).json.requests[0], Boolean, "the request is not listed");
+      equal(failed.error, "net::ERR_INTERNET_DISCONNECTED");
       await t.must("emulate", { network: { latencyMs: 1 } });
       equal(await get("/api/item?both"), 200);
       await t.must("emulate", { reset: true });
@@ -4144,7 +4147,11 @@ function imageSize({ data }) {
       equal(await page.exists(), false);
     },
   });
+  // macOS gives a test browser no location. Elsewhere DevTools overrides that, which it cannot for
+  // the private windows of Chrome; its setting for the site says "allow" and changes nothing.
+  const noPlace = { incognito: { notThere: (browser) => browser === "chrome" && "not tested: the test cannot give a page in Chrome's incognito window the permission to ask for the location" } };
   emulation("set_geolocation", "with a long latency the page's first script still does not get the real place", {
+    ...noPlace,
     setup: async (t) => {
       await toFront(t);
       await t.must("emulate", { userAgent: "FixtureAgent/1.0", network: { latencyMs: 1600 } });
@@ -4247,7 +4254,7 @@ function imageSize({ data }) {
   }
 
   // Chrome answers a page's location request only once its tab has been shown.
-  const nowhere = { setup: toFront, cleanup: (t) => t.call("set_geolocation", { clear: true }) };
+  const nowhere = { ...noPlace, setup: toFront, cleanup: (t) => t.call("set_geolocation", { clear: true }) };
   emulation("set_geolocation", "the page reads the given place", { ...nowhere, args: { latitude: 12.5, longitude: 77.5 }, check: async (_, page) => deepEqual(await page.eval("where()"), [12.5, 77.5]) });
   emulation("set_geolocation", "survives a navigation", {
     ...nowhere,
@@ -4258,6 +4265,7 @@ function imageSize({ data }) {
     },
   });
   emulation("set_geolocation", "clear ends it", {
+    ...noPlace,
     setup: async (t, page) => {
       await toFront(t);
       await t.must("set_geolocation", { latitude: 12.5, longitude: 77.5 });
@@ -4974,6 +4982,7 @@ function imageSize({ data }) {
       await eventually(() => toolbarIcon(t), ([badge, title]) => badge === "" && !title.includes("recording"), "the icon still says that it records", 10000);
       await eventually(sign, (now) => now !== "REC", "the page still says that it is recorded");
       await t.session.mcp.waitForExtension();
+      if (t.incognito) t.session.mcp.forgetSession(); // AutoDOM kept nothing of it
     },
   });
   chat("tab_recording_start", "stops by itself at the time and the size it was given", {

@@ -128,7 +128,6 @@ async function openSession(browser, extensionSource, { unlinked = false } = {}) 
 async function goPrivate({ driver, site }) {
   const url = site.url("/second?private-window");
   const { windowId } = await driver.openPrivate(url);
-  await driver.allowPrivateLocation?.();
   // Firefox: the only window, as the normal one is in the other runs.
   await driver.closeNormalWindows?.();
   // What the user opens later is there too. Firefox opens it in the window in front.
@@ -272,7 +271,8 @@ async function runCase(test, session, id, stub) {
     tool: test.tool, case: test.name, group: test.group, status, ms: Date.now() - started, detail: oneLine(detail),
   });
   const limitation = session.browser === "firefox" ? test.firefox?.error : undefined;
-  if (options.incognito && test.notThere) return done("limitation", test.notThere);
+  const notThere = options.incognito && (typeof test.notThere === "function" ? test.notThere(session.browser) : test.notThere);
+  if (notThere) return done("limitation", notThere);
   try {
     const page = t.page(t.key);
     if (test.page) {
