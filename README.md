@@ -712,7 +712,7 @@ of your site to `redact.bodyKeys` and `redact.headers`.
   event stream or an uploaded file;
 - JSON that follows other text, as in a line of a log;
 - an address or a form inside a string of JSON;
-- in an address: a secret in the path (`/reset/<token>`), and your own keys as parameters;
+- in an address: a secret in the path (`/reset/<token>`) or after a `;`, and your own keys as parameters;
 - a secret that its key does not name (`{"name": "password", "value": "..."}`), and a
   header or key with a name of your own until you add it to `redact`;
 - what you type by hand while it records (`_userActions`), except in fields that look

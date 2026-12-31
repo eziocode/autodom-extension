@@ -133,7 +133,8 @@
     return text.slice(0, max).replace(/[\ud800-\udbff]$/, "").replace(/:\/\/[^\s/?#"<>]*$/, "://REDACTED");
   }
 
-  // Does a parameter with a secret name stand in this text, however often it is encoded?
+  // Does a parameter with a secret name stand in this text, however often it is encoded? Yes when it is
+  // encoded too often to tell.
   function _namesParam(text) {
     let plain = text;
     for (let i = 0; i < 10; i++) {
@@ -142,27 +143,32 @@
       if (next === plain) return false;
       plain = next;
     }
-    return false;
+    return true;
   }
 
   // Secret parameters in place, also in an address that is the value of a parameter, three deep;
   // below that a value that still names a secret goes whole.
   function _redactIn(text, depth) {
+    const param = (all, sep, name, rest, at, whole) => {
+      // Before a space or the end, ; , and ' belong to the header the address stands in.
+      let end = rest.length;
+      if (/^\s?$/.test(whole.charAt(at + all.length))) while (end && ";,'".includes(rest[end - 1])) end--;
+      const value = rest.slice(0, end);
+      const put = (safe) => `${sep}${name}=${safe}${rest.slice(end)}`;
+      if (isSensitiveName(decodeParam(name))) return put("REDACTED");
+      if (depth === 3) return _namesParam(value) ? put("REDACTED") : all;
+      // As it stands first: decoded, a %26 inside a secret would end it.
+      const raw = /[?#]/.test(value) ? _redactIn(value, depth + 1) : value;
+      const plain = decodeParam(raw);
+      const safe = plain !== raw && /[?#]|\/\//.test(plain) ? _redactIn(plain, depth + 1) : plain;
+      return put(safe === plain ? raw : encodeURIComponent(safe));
+    };
     return text
       .replace(/(?<=[a-z\d+.-]:)\/\/[^\s/?#"<>]*@/gi, (all) => (/^\/\/(REDACTED)?(:REDACTED)?@$/.test(all) ? all : "//REDACTED@"))
-      .replace(/([?&#])([^=&#?\s"'<>]{1,100})=([^&#\s"<>]*)/g, (all, sep, name, rest, at, whole) => {
-        // Before a space or the end, ; , and ' belong to the header the address stands in.
-        let end = rest.length;
-        if (/^\s?$/.test(whole.charAt(at + all.length))) while (end && ";,'".includes(rest[end - 1])) end--;
-        const value = rest.slice(0, end);
-        const put = (safe) => `${sep}${name}=${safe}${rest.slice(end)}`;
-        if (isSensitiveName(decodeParam(name))) return put("REDACTED");
-        if (depth === 3) return _namesParam(value) ? put("REDACTED") : all;
-        const plain = decodeParam(value);
-        if (!/[?#]|\/\//.test(plain)) return all;
-        const safe = _redactIn(plain, depth + 1);
-        return safe === plain ? all : put(plain === value ? safe : encodeURIComponent(safe));
-      });
+      .replace(/(?<=^|[\s"'=])\/\/[^\s/?#"<>:@]*:[^\s/?#"<>]*@/g, "//REDACTED@")
+      // In a hash a value may hold another "#".
+      .replace(/#[^\s"<>]*/g, (hash) => hash.replace(/([?&#])([^=&#?\s"'<>]{1,100})=([^&\s"<>]*)/g, param))
+      .replace(/([?&#])([^=&#?\s"'<>]{1,100})=([^&#\s"<>]*)/g, param);
   }
 
   // For any text with an address in it: a header, a relative address, a hash route.
@@ -199,17 +205,6 @@
     }
     for (const key of [...u.searchParams.keys()]) {
       if (SENSITIVE_PARAM.test(key)) u.searchParams.set(key, "REDACTED");
-    }
-    if (u.hash.includes("=")) {
-      const frag = new URLSearchParams(u.hash.slice(1));
-      let changed = false;
-      for (const key of [...frag.keys()]) {
-        if (SENSITIVE_PARAM.test(key)) {
-          frag.set(key, "REDACTED");
-          changed = true;
-        }
-      }
-      if (changed) u.hash = frag.toString();
     }
     return _redactIn(u.toString(), 0);
   }

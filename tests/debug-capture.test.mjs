@@ -191,6 +191,38 @@ test("only what stands right after the scheme is a login", () => {
   assert.equal(cap.redactAddresses("0; url=https://ada:t0'p@x@b.example/a@b"), "0; url=https://REDACTED@b.example/a@b");
 });
 
+test("a hash keeps its own spelling when a secret in it is masked", () => {
+  const { cap } = loadCapture();
+  for (const [hash, expected] of [
+    ["#/cb?code=t0p&token=t0p&x=a%20b", "#/cb?code=REDACTED&token=REDACTED&x=a%20b"],
+    ["#access_token=t0p&state=a/b", "#access_token=REDACTED&state=a/b"],
+    ["#x=1&token=t0p#t0p?t0p&y=2", "#x=1&token=REDACTED&y=2"],
+    ["#x=1#token=t0p", "#x=1#token=REDACTED"],
+    ["#/a?b=1#c", "#/a?b=1#c"],
+    ["#x=/a?token=t0p%26t0p&y=2", "#x=/a?token=REDACTED&y=2"],
+  ]) assert.equal(cap.redactUrl(`https://a.example/${hash}`), `https://a.example/${expected}`);
+});
+
+test("an address inside an address is read as it stands before it is decoded", () => {
+  const { cap } = loadCapture();
+  assert.equal(cap.redactUrl("https://a.example/?u=/in?token=t0p%26t0p&y=2"), "https://a.example/?u=/in?token=REDACTED&y=2");
+  assert.doesNotMatch(cap.redactUrl("https://a.example/?u=/in?b%3Ftoken%3Dt0p&y=2"), /t0p/);
+});
+
+test("a parameter that is encoded too often to be read is hidden", () => {
+  const { cap } = loadCapture();
+  let inner = "/in?token=t0p";
+  for (let i = 0; i < 16; i++) inner = encodeURIComponent(inner);
+  assert.match(cap.redactUrl(`https://a.example/?a=?b=?c=?d=${inner}&y=2`), /^https:\/\/a\.example\/\?a=[^&]*REDACTED&y=2$/);
+});
+
+test("a login in an address without a scheme is masked, a package version is not", () => {
+  const { cap } = loadCapture();
+  assert.equal(cap.redactAddresses("//ada:t0p@b.example/x"), "//REDACTED@b.example/x");
+  assert.equal(cap.redactAddresses("0; url=//ada:t0p@b.example/x"), "0; url=//REDACTED@b.example/x");
+  for (const same of ["https://unpkg.com//react@18/x.js", "//unpkg.com/react@18", "</lib//a:b@1/x>; rel=preload", "//b.example:8080/@x"]) assert.equal(cap.redactAddresses(same), same);
+});
+
 test("a request whose address cannot be masked is listed without it", async () => {
   const { cap, emit, ctx } = loadCapture();
   await cap.start(3, "https://a.example/");
