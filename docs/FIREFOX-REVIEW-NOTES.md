@@ -28,7 +28,7 @@ AutoDOM lets the user's own AI tool (IDE agent or command-line client) work in t
 
 It goes to the local bridge, which gives it to the user's AI tool, and to the AI provider the user sets up. Nothing goes to the authors.
 
-- `websiteContent`: page text, structure, screenshots.
+- `websiteContent`: page text and pictures.
 - `websiteActivity`: clicks, typing, requests in tabs being worked in.
 - `browsingActivity`: tab addresses and titles.
 - `authenticationInfo`: cookies, for the cookie tools and recordings.
