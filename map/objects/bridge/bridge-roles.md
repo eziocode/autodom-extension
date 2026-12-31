@@ -36,7 +36,7 @@ in between opens a new link instead of losing its answer on the closing one.
   (`ensureBroker`, else in-process primary) → proxy connect → else `degraded`:
   `server/index.js:2848-2897`. Entry `bootstrapBridge` (`:3053`).
 - Spawning the broker once under races: `ensureBroker` with an exclusive `.spawn` lock in tmpdir,
-  `server/broker-spawn.js:98`, `:27`. `spawnBrokerProcess` starts it detached with the parent of
+  `server/broker-spawn.js:99`, `:28`. `spawnBrokerProcess` starts it detached with the parent of
   the server folder as its current folder (Windows cannot rename a folder a process works in).
 - Worker dormancy: idle `AUTODOM_WORKER_IDLE_MS` (5 min) → `CLIENT_IDLE`, close link; next call
   reattaches: `server/index.js:2818-2846`.
@@ -68,7 +68,7 @@ in between opens a new link instead of losing its answer on the closing one.
   `ok: false`. While retiring, `_handleProxyHello` (`:5331`) refuses new workers:
   `PROXY_REFUSED { reason: "retiring", pid }`, close 1013 `bridge_retiring`, not added to
   `proxyPeers`, later frames on that socket dropped (`socket._autodomRefused`). The refused worker
-  runs `_waitForRetiredBridge` (`:3042`): polls `isPortListening` (`server/broker-spawn.js:32`)
+  runs `_waitForRetiredBridge` (`:3042`): polls `isPortListening` (`server/broker-spawn.js:33`)
   and the lock pid every 500 ms for `AUTODOM_RETIRE_WAIT_MS` (60 s, `:2894`), then re-runs
   `establishBridgeRole` (spawning a broker from its own install); still held → `degraded` with a
   detail that an older AutoDOM is still in use and to restart the other AI tools, shown by the

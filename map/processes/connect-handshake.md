@@ -27,7 +27,7 @@ keeps the MV3 worker under Chrome's 30 s idle limit and detects dead sockets.
 ## Steps
 
 1. `bootstrapBridge` (`server/index.js:3053`) → `establishBridgeRole` (`:2863`):
-   `tryAcquireBridge` → `ensureBroker` (`server/broker-spawn.js:98`) → worker connects with
+   `tryAcquireBridge` → `ensureBroker` (`server/broker-spawn.js:99`) → worker connects with
    `ensureProxyClientConnected` (`server/index.js:3105`) using the lockfile token.
 2. Port owner listens: `bindWebSocketServer` with `verifyClient` (`server/index.js:2700-2734`):
    a token, or an allowed origin that has to prove itself; `wss.on("connection")` (`:3406`).

@@ -128,7 +128,7 @@ import { checkListing, describeListing, detectClient, omittedNote, planListing, 
 import { GUIDE_TOPICS, GUIDE_TOPIC_NAMES, GUIDE_URI, guideIndex, guideTopic, taskPrompt } from "./guide.js";
 import { createSiteMemory, originOf } from "./site-memory.js";
 import { applyAnthropicTuning, applyOllamaTuning, applyOpenAiTuning, tuningFromEnv } from "./provider-tuning.js";
-import { buildChildEnv, resolveBinary, splitArgs } from "./cli-resolver.js";
+import { buildChildEnv, nodeToRun, resolveBinary, splitArgs } from "./cli-resolver.js";
 import {
   CLI_CATALOG,
   detectCli,
@@ -2192,7 +2192,7 @@ async function restartInPlace(reason) {
       // No client to serve: free the port, start the successor, leave.
       shutdownStarted = true;
       await closeBridgeResources({ closeStdio: false });
-      const daemon = spawn(process.execPath, [serverPath, ...args], {
+      const daemon = spawn(nodeToRun(), [serverPath, ...args], {
         detached: true,
         stdio: "ignore",
         env,
@@ -2214,7 +2214,7 @@ async function restartInPlace(reason) {
     await closeBridgeResources({ closeStdio: false });
 
     env.AUTODOM_LAUNCHER_PID = String(process.pid);
-    const child = spawn(process.execPath, [serverPath, ...args], {
+    const child = spawn(nodeToRun(), [serverPath, ...args], {
       stdio: ["pipe", "pipe", "inherit"],
       env,
     });

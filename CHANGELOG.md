@@ -4,6 +4,12 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## Unreleased
+
+- **Fixed: AutoDOM stopped working in open apps after a Node update.** Homebrew deletes the old Node when it
+  installs a new one. An AutoDOM server that was running on it could no longer move to a new AutoDOM version, so
+  its tools failed until you restarted the app. It now takes the Node that is installed.
+
 ## 9.0.1
 
 A maintenance release: the updater works again, network recordings (HAR files) mask more secrets, and newer
