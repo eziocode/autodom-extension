@@ -78,6 +78,8 @@ answering those commands leaves the tools the same in both browsers.
   - Three states: all websites, some, none. `tabs.captureTab` needs all of them, whatever the tab
     shows, so with some a picture or a recording is refused in its own words. Tools that run steps
     are not asked about, their steps are.
+  - Access is judged by the frame, not the tab: Firefox refuses a frame of a site that is not
+    allowed with "… for the tab or frames", and leaves it out when others answer.
   - Pictures go through its `captureTab` only: `chrome.tabs.captureTab` read without access stays
     undefined until the background page restarts.
 - `extension/firefox/recorder.js` (`AutoDOMFirefoxRecorder`): tab recording with the messages and
