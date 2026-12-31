@@ -10,7 +10,7 @@ import vm from "node:vm";
 import { jpeg, event, plain, ready } from "./helpers/sw-harness.mjs";
 
 const EXT = join(dirname(fileURLToPath(import.meta.url)), "..", "extension");
-const FILES = ["background/browser-adapter.js", "firefox/adapter.js", "firefox/site-access.js", "firefox/cdp-shim.js", "firefox/page-domain.js"];
+const FILES = ["background/browser-adapter.js", "background/context-targets.js", "firefox/adapter.js", "firefox/site-access.js", "firefox/cdp-shim.js", "firefox/page-domain.js"];
 const b64 = (text) => Buffer.from(text).toString("base64");
 const PNG = "data:image/png;base64,UE5H"; // "PNG"
 
@@ -91,7 +91,7 @@ function imageApis({ width = 10, height = 20 } = {}) {
   };
 }
 
-// Only the Firefox files.
+// Only the Firefox files, and what they stand on.
 function shim({ page = fakePage(), images = {}, ...apis } = {}) {
   const chrome = { runtime: {}, tabs: { onRemoved: event(), get: async (id) => (id === 9 ? Promise.reject(new Error("Invalid tab ID: 9")) : { id }) } };
   const seen = addFirefoxApis(chrome, page, apis);
