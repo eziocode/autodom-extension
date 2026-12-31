@@ -8946,18 +8946,20 @@ async function _observeAction(params, ctx, run, tool) {
 // Run a page action. The first one of an observed call (ctx._observe) also
 // arms the page observer: in the same injection when the action runs in the
 // top document, otherwise with one arm call before it.
-async function _wfAct(ctx, tabId, kind, args, frameId, documentId) {
+// topDocument: act only in this document of the tab, without a frame being meant.
+async function _wfAct(ctx, tabId, kind, args, frameId, documentId, topDocument) {
   const P = globalThis.AutoDOMWorkflow._page;
   const plain = kind === "ref" ? P._pageWfActOnRef : P._pageWfRunAction;
   const o = ctx?._observe;
-  if (!o || o.armed || o.tabId !== tabId) return _callWfPage(tabId, plain, args, frameId, documentId);
+  const pinned = documentId ?? (frameId == null ? topDocument : undefined);
+  if (!o || o.armed || o.tabId !== tabId) return _callWfPage(tabId, plain, args, frameId, pinned);
   o.armed = true;
   if (frameId != null || documentId != null) {
     const armed = await _callWfPage(tabId, P._pageWfObserveArm, []).catch(() => null);
     o.ok = !!armed?.ok;
     return _callWfPage(tabId, plain, args, frameId, documentId);
   }
-  const res = await _callWfPage(tabId, P._pageWfObserveAct, [kind, ...args]);
+  const res = await _callWfPage(tabId, P._pageWfObserveAct, [kind, ...args], undefined, pinned);
   if (!res || typeof res !== "object") return res;
   const { armed, ...rest } = res;
   o.ok = !!armed;
@@ -9972,14 +9974,15 @@ const ACT_AUTOWAIT_MS = 1000;
 const ACT_AUTOWAIT_POLL_MS = 150; // on the worker's clock: hidden tabs throttle page timers
 const _autoWaitMs = (params) =>
   Number.isFinite(Number(params?.timeout)) ? Math.max(0, Math.min(10000, Number(params.timeout))) : ACT_AUTOWAIT_MS;
-async function _actOnTarget(ctx, target, step, params = {}) {
+// form: the fill_form that this field belongs to (_beginFill).
+async function _actOnTarget(ctx, target, step, params = {}, form = null) {
   const P = globalThis.AutoDOMWorkflow?._page;
   if (!P) return { error: "workflow engine not loaded" };
   const tab = await getActiveTab(ctx);
   const undo = ctx?.undo && _UNDO_FIELD_ACTIONS.has(step?.action) ? ctx.undo : null;
   if (undo) step = { ...step, undo: true };
   const name = target.selector || target.text;
-  const wait = _autoWaitMs(params);
+  const wait = form ? form.waitMs(params) : _autoWaitMs(params);
   const started = Date.now();
   let scope = AutoDOMContext.scopeOf(params);
   const qualified = Object.keys(scope).length > 0;
@@ -9995,11 +9998,15 @@ async function _actOnTarget(ctx, target, step, params = {}) {
   };
   // One attempt: { res } when the page answered, { out } for a final error.
   const attempt = async () => {
+    await form?.look();
+    if (form && qualified) scope = form.pin(scope);
     const local = { ...target, ...scope, ...(qualified ? { hostPath: scope.hostPath ?? [] } : { checkContexts: true }) };
-    let res = await _wfAct(ctx, tab.id, "target", [local, step], scope.frameId, scope.documentId);
+    let res = await _wfAct(ctx, tab.id, "target", [local, step], scope.frameId, scope.documentId, form?.topDocument());
     if (res?.needsContext) {
       const { results, contextHighlights, searchComplete } = await AutoDOMContext.collect(tab.id, findBy(step.action));
-      const candidates = (results || []).map(row => row.target).filter(Boolean);
+      const found = (results || []).map(row => row.target).filter(Boolean);
+      const candidates = form ? found.filter((one) => form.isSamePage(one)) : found;
+      if (found.length && !candidates.length) return { out: { error: `not filled: ${FRAME_LEFT}` } };
       if (candidates.length !== 1 || !searchComplete) {
         if (!candidates.length && searchComplete) return { res: { miss: true }, contextHighlights };
         const reason = candidates.length > 1 ? "Ambiguous target" : "Target search incomplete";
@@ -10017,12 +10024,20 @@ async function _actOnTarget(ctx, target, step, params = {}) {
   try {
     let got = await attempt();
     while (got.res?.miss && Date.now() - started < wait && !ctx?.signal?.aborted) {
-      await _sleep(Math.min(ACT_AUTOWAIT_POLL_MS, Math.max(0, wait - (Date.now() - started))));
+      await _sleep(Math.min(ACT_AUTOWAIT_POLL_MS, Math.max(0, wait - (Date.now() - started))), ctx?.signal).catch(() => {});
+      if (ctx?.signal?.aborted) break; // nothing is done any more
       if (!qualified) scope = {};
       got = await attempt();
     }
-    if (got.out) return got.out;
+    if (got.out) {
+      // The frames of a page that is being left go first: then the search is only incomplete.
+      if (form && !got.out.candidates?.length && !got.out.error.startsWith("not filled")) await form.pause(PAGE_LEAVING_MS);
+      const left = await form?.whyLeft();
+      return left ? { error: `not filled: ${left}` } : got.out;
+    }
     const res = got.res;
+    if (form && !res) return { error: (await form.whyLeft(scope)) ? NOT_KNOWN_FILLED : _NO_PAGE_ANSWER };
+    if (!res?.miss) form?.settleOn();
     if (res?.ok) {
       if (undo) {
         undo.add({ action: res.did || step.action, prev: res.prev, after: res.after, origin: res.origin, afterHash: res.afterHash, frameId: scope.frameId ?? null });
@@ -10046,6 +10061,9 @@ async function _actOnTarget(ctx, target, step, params = {}) {
     }
     return { error: res?.error || "Action failed" };
   } catch (err) {
+    const left = await form?.whyLeft(scope);
+    if (form && _mayHaveRun(err)) return { error: NOT_KNOWN_FILLED };
+    if (left) return { error: `not filled: ${left}` };
     return { error: err.message, ...(Object.keys(scope).length && { contextHighlights: [{ kind: "inaccessible", ...scope }] }) };
   }
 }
@@ -11251,14 +11269,92 @@ async function toolEvaluateScript(params, ctx) {
 
 // 7. Fill form
 // "set": the page library finds out what kind of field it is, and does or says what fits (setStepOf).
+
+const PAGE_LEFT = "the page was left meanwhile";
+const FRAME_LEFT = "the frame was left meanwhile";
+const NOT_KNOWN_FILLED = "It is not known whether this field was filled: the page was left meanwhile";
+const FILL_WAIT_MAX_MS = 15000;
+const PAGE_LEAVING_MS = 250;
+// The browser's words for a page that went away while the function was in it, so it may have acted.
+const _mayHaveRun = (err) => /\bwas (removed|closed)\b/i.test(err?.message || "");
+
+// What the fields of one fill_form share, wherever they are.
+//   Time: all waiting together has at most half of what the call has left, so that the reply comes.
+//   Pages: the values are meant for the pages that are there when the call begins. One that is left
+//   while a field is waited for gets nothing more, and neither does the page that comes instead. In a
+//   tab that is still loading it is the page in which the first field is found.
+async function _beginFill(ctx, tab) {
+  const end = Date.now() + Math.min(FILL_WAIT_MAX_MS, Math.max(0, (ctx?.deadline ?? Date.now() + 30000) - Date.now()) / 2);
+  let short = false; // some field had less time than it asked for
+  let pages = null; // frameId → { documentId, url }
+  let fixed = tab.status !== "loading";
+  let stop = "";
+  const read = async () => {
+    const frames = await Promise.resolve(chrome.webNavigation?.getAllFrames?.({ tabId: tab.id })).catch(() => null);
+    return Array.isArray(frames) ? new Map(frames.map((f) => [f.frameId, f])) : new Map();
+  };
+  // A frame that had no page of its own yet may still get its first.
+  const known = (frameId) => {
+    const page = pages?.get(frameId);
+    return page?.documentId && page.url && page.url !== "about:blank" ? page : null;
+  };
+  const isNow = async (frameId, documentId) =>
+    (await Promise.resolve(chrome.webNavigation?.getFrame?.({ tabId: tab.id, frameId })).catch(() => null))?.documentId === documentId;
+  if (fixed) pages = await read();
+  return {
+    left: () => Math.max(0, end - Date.now()),
+    // How long a field is waited for in all, when that took `waited` ms already.
+    waitMs(params, waited = 0) {
+      const asked = _autoWaitMs(params);
+      if (asked > waited + this.left()) short = true;
+      return Math.min(asked, waited + this.left());
+    },
+    pause: (ms) => _sleep(ms, ctx?.signal).catch(() => {}),
+    // Why the call does nothing more, or "".
+    stopped: () => (ctx?.signal?.aborted ? "the call was cancelled" : stop),
+    look: async () => void (fixed || (pages = await read())),
+    settleOn: () => void (fixed = true),
+    topDocument: () => known(0)?.documentId,
+    pin(scope) {
+      const page = scope.documentId === undefined && known(scope.frameId ?? 0);
+      return page ? { ...scope, documentId: page.documentId } : scope;
+    },
+    isSamePage({ frameId = 0, documentId }) {
+      const page = known(frameId);
+      if (!page) pages?.set(frameId, { documentId, url: "seen" });
+      return !page || !documentId || page.documentId === documentId;
+    },
+    async whyLeft(scope = {}) {
+      const top = known(0);
+      if (top && !(await isNow(0, top.documentId))) return (stop = PAGE_LEFT);
+      const { frameId, documentId } = scope;
+      return frameId && documentId && !(await isNow(frameId, documentId)) ? FRAME_LEFT : "";
+    },
+    reply(fields, results) {
+      const why = this.stopped();
+      results = [...results, ...fields.slice(results.length).map(({ selector }) => ({ selector, error: `not filled: ${why || "the page gave no answer"}` }))];
+      if (ctx?.signal?.aborted) {
+        _debugLog("[AutoDOM] fill_form cancelled; filled before:", results.filter((r) => r.success).map((r) => r.selector).join(", ") || "nothing");
+        return { ..._cancelledResult(_abortReason(ctx.signal)), results };
+      }
+      return { success: true, results, ...(short && !this.left() && { note: "The call's time for waiting was used up, so the last fields were not waited for. Fill fewer fields that are not ready in one call." }) };
+    },
+  };
+}
+
 async function toolFillForm(params, ctx) {
+  const fields = params?.fields || [];
+  const form = await _beginFill(ctx, await getActiveTab(ctx));
   const results = [];
-  for (const field of params?.fields || []) {
-    const res = await _actOnTarget(ctx, { selector: field.selector }, { action: "set", value: field.value }, { ...params, ...field });
+  for (const field of fields) {
+    if (form.stopped()) break;
+    const step = { action: "set", value: field.value, maxMs: form.left() };
+    const res = await _actOnTarget(ctx, { selector: field.selector }, step, { ...params, ...field }, form);
+    if (!res.ok && _isCancelled(ctx)) break;
     results.push(res.ok ? { selector: field.selector, success: true, ..._foundIn(res) }
       : { selector: field.selector, ...res });
   }
-  return { success: true, results };
+  return form.reply(fields, results);
 }
 
 // 8. Hover
@@ -19675,40 +19771,58 @@ function _missingValue(action, value, fields, names = "value") {
 
 // fill_form in a frame or a shadow root, by the same rule as in the page itself: the page library's.
 // Returns the injection's entry, as executeScript does.
-async function _fillFieldsInRoot(tabId, { frameId, documentId, hostPath }, fields, params) {
-  const inject = async (func, args, world) =>
-    executeInTab(tabId, func, args, world, frameId, documentId, (_tabId, entry) => entry);
+async function _fillFieldsInRoot(tab, { frameId, documentId, hostPath }, fields, params, ctx) {
   const { _pageWfFillFields, _pageWfLib } = globalThis.AutoDOMWorkflow._page;
-  // A field that is not ready is waited for as in the page itself, then the others follow.
-  const wait = _autoWaitMs(params);
+  const form = await _beginFill(ctx, tab);
   const results = [];
-  let entry;
-  let since = Date.now();
+  let first = null; // round. Every later one goes to the document that this one was in, or nowhere.
+  const inject = (func, args, world) => {
+    const [frame, doc] = first?.documentId ? [undefined, first.documentId] : [frameId, documentId];
+    return executeInTab(tab.id, func, args, world, frame, doc, (_tabId, entry) => entry);
+  };
+  const leftNow = () => form.whyLeft({ frameId: first?.frameId ?? frameId, documentId: first?.documentId });
+  let since = Date.now(); // the next field is waited for
   let giveUp = false;
-  for (;;) {
-    const args = [hostPath, fields.slice(results.length), giveUp];
-    entry = await inject(_pageWfFillFields, args, "ISOLATED");
-    if (entry?.result?.needLib) {
-      await inject(_pageWfLib, [], "ISOLATED");
-      entry = await inject(_pageWfFillFields, args, "ISOLATED");
-    }
-    const got = entry?.result;
-    if (!Array.isArray(got?.results)) break;
-    if (got.results.length) since = Date.now();
-    results.push(...got.results);
-    if (!got.waiting) {
-      entry = { ...entry, result: { success: true, results } };
+  let lost = "";
+  while (results.length < fields.length && !form.stopped()) {
+    const rest = fields.slice(results.length);
+    let entry;
+    try {
+      entry = await inject(_pageWfFillFields, [hostPath, rest, giveUp, form.left()], "ISOLATED");
+      if (entry?.result?.needLib) {
+        first ??= entry;
+        await inject(_pageWfLib, [], "ISOLATED");
+        continue;
+      }
+    } catch (err) {
+      const ran = _mayHaveRun(err);
+      if (!ran && !results.length && !first?.result?.results) throw err;
+      lost = ran ? NOT_KNOWN_FILLED : `not filled: ${(await leftNow()) || err.message}`;
       break;
     }
-    giveUp = Date.now() - since >= wait;
-    if (!giveUp) await _sleep(ACT_AUTOWAIT_POLL_MS);
+    const got = entry?.result;
+    if (!Array.isArray(got?.results)) {
+      if (got?.error && !results.length && !first?.result?.results) return entry; // nothing was done
+      lost = got?.error ? `not filled: ${got.error}` : NOT_KNOWN_FILLED;
+      break;
+    }
+    if (!first?.result?.results) first = entry;
+    results.push(...got.results);
+    if (got.results.length) since = Date.now();
+    giveUp = false;
+    if (got.custom && !form.stopped()) {
+      const [field] = fields.slice(results.length);
+      const own = await inject(_runIframeInteractInPage, ["fill_form", null, null, null, [field], false, null, null, hostPath], "MAIN")
+        .catch(async (err) => ({ result: { error: _mayHaveRun(err) ? NOT_KNOWN_FILLED : `not filled: ${(await leftNow()) || err.message}` } }));
+      results.push(own?.result?.results?.[0] || { selector: field.selector, error: own?.result?.error || NOT_KNOWN_FILLED });
+      since = Date.now();
+    } else if (got.waiting) {
+      giveUp = Date.now() - since >= form.waitMs(params, Date.now() - since);
+      if (!giveUp) await form.pause(ACT_AUTOWAIT_POLL_MS);
+    } else if (!got.results.length) break; // cannot happen; no round without progress
   }
-  const own = results.flatMap((r, i) => (r.custom ? [i] : []));
-  if (own.length) {
-    const { result } = await inject(_runIframeInteractInPage, ["fill_form", null, null, null, own.map((i) => fields[i]), false, null, null, hostPath], "MAIN");
-    own.forEach((at, i) => (results[at] = result?.results?.[i] || { selector: fields[at].selector, error: result?.error || _NO_PAGE_ANSWER }));
-  }
-  return entry;
+  if (lost) while (results.length < fields.length) results.push({ selector: fields[results.length].selector, error: lost });
+  return { ...first, result: form.reply(fields, results) };
 }
 
 async function toolIframeInteract(params, ctx) {
@@ -19752,7 +19866,7 @@ async function toolIframeInteract(params, ctx) {
 
   try {
     const results = action === "fill_form" && fields
-      ? [await _fillFieldsInRoot(tab.id, { frameId: targetFrameId, documentId, hostPath: params.hostPath ?? [] }, fields, params)]
+      ? [await _fillFieldsInRoot(tab, { frameId: targetFrameId, documentId, hostPath: params.hostPath ?? [] }, fields, params, ctx)]
       : await chrome.scripting.executeScript({
       target: await AutoDOMContext.injectionTarget(tab.id, { frameId: targetFrameId, documentId }),
       world: "MAIN",
@@ -19805,7 +19919,8 @@ async function toolShadowInteract(params, ctx) {
   }
 
   const fills = action === "fill_form" && fields;
-  let result = await executePointerInTab(
+  let documentId = params.documentId; // of the look below, for the fields
+  let result = await executeInTab(
     tab.id,
     (parts, action, value, clearFirst, direction, pixels) => {
       // Traverse through shadow boundaries
@@ -19995,9 +20110,10 @@ async function toolShadowInteract(params, ctx) {
     // fill_form: only whether the root and the target are there.
     [parts, fills ? "query" : action || "query", value ?? null, !!clearFirst, params.direction ?? null, params.pixels ?? null],
     "ISOLATED", params.frameId, params.documentId,
+    (tabId, entry) => ((documentId ??= entry.documentId), _consumeActionPointer(tabId, entry)),
   ) ?? { error: _NO_PAGE_ANSWER };
   if (fills && !result.error) {
-    const entry = await _fillFieldsInRoot(tab.id, { frameId: params.frameId, documentId: params.documentId, hostPath: parts.slice(0, -1) }, fields, params);
+    const entry = await _fillFieldsInRoot(tab, { frameId: documentId ? undefined : params.frameId, documentId, hostPath: parts.slice(0, -1) }, fields, params, ctx);
     result = entry?.result ?? { error: _NO_PAGE_ANSWER };
   }
   const target = { ...AutoDOMContext.scopeOf(params), frameId: params.frameId ?? (params.documentId ? undefined : 0), hostPath: parts.slice(0, -1), selector: parts.at(-1) };

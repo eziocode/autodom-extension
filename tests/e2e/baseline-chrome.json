@@ -768,6 +768,22 @@
   "detail": ""
  },
  {
+  "tool": "fill_form",
+  "case": "fill_form, in the page: what is left is not filled into another page that comes meanwhile",
+  "group": "core",
+  "status": "pass",
+  "ms": 608,
+  "detail": ""
+ },
+ {
+  "tool": "fill_form",
+  "case": "fill_form, in the page: a call that is cancelled fills nothing more",
+  "group": "core",
+  "status": "pass",
+  "ms": 3198,
+  "detail": ""
+ },
+ {
   "tool": "iframe_interact",
   "case": "fill_form, same-site frame: boxes, radios and the other kinds of field",
   "group": "frames",
@@ -789,6 +805,22 @@
   "group": "frames",
   "status": "pass",
   "ms": 2012,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, same-site frame: what is left is not filled into another page that comes meanwhile",
+  "group": "frames",
+  "status": "pass",
+  "ms": 631,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, same-site frame: a call that is cancelled fills nothing more",
+  "group": "frames",
+  "status": "pass",
+  "ms": 3136,
   "detail": ""
  },
  {
@@ -825,6 +857,22 @@
  },
  {
   "tool": "iframe_interact",
+  "case": "fill_form, cross-site frame: what is left is not filled into another page that comes meanwhile",
+  "group": "frames",
+  "status": "pass",
+  "ms": 569,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, cross-site frame: a call that is cancelled fills nothing more",
+  "group": "frames",
+  "status": "pass",
+  "ms": 2620,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
   "case": "type, cross-site frame: a checkbox is an error that names fill_form",
   "group": "frames",
   "status": "pass",
@@ -857,6 +905,22 @@
  },
  {
   "tool": "iframe_interact",
+  "case": "fill_form, nested frame: what is left is not filled into another page that comes meanwhile",
+  "group": "frames",
+  "status": "pass",
+  "ms": 553,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, nested frame: a call that is cancelled fills nothing more",
+  "group": "frames",
+  "status": "pass",
+  "ms": 2501,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
   "case": "type, nested frame: a checkbox is an error that names fill_form",
   "group": "frames",
   "status": "pass",
@@ -885,6 +949,22 @@
   "group": "shadow",
   "status": "pass",
   "ms": 2023,
+  "detail": ""
+ },
+ {
+  "tool": "shadow_interact",
+  "case": "fill_form, shadow root: what is left is not filled into another page that comes meanwhile",
+  "group": "shadow",
+  "status": "pass",
+  "ms": 585,
+  "detail": ""
+ },
+ {
+  "tool": "shadow_interact",
+  "case": "fill_form, shadow root: a call that is cancelled fills nothing more",
+  "group": "shadow",
+  "status": "pass",
+  "ms": 2509,
   "detail": ""
  },
  {

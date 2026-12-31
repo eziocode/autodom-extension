@@ -520,8 +520,9 @@
     // back for 1 s, the page's and this one's, so there it is read about twice.
     const BOX_MS = 1500;
     const BOX_POLL_MS = 50;
-    // mute: a box that had no state to read before the click, but may have one after it.
-    const settled = async (el, step, res, mute) => {
+    // mute: a box that had no state to read before the click, but may have one after it. maxMs: what
+    // the call has left for waiting.
+    const settled = async (el, step, res, mute, maxMs = BOX_MS) => {
       if (!res || !res.ok || step.action !== "check") return res;
       if (!hasState(el) && !mute) return res; // a label, for one
       const want = step.value !== false && step.value !== "false";
@@ -529,16 +530,16 @@
       const start = Date.now();
       await turn();
       await turn();
-      while (!right() && Date.now() - start < BOX_MS) await sleep(BOX_POLL_MS);
+      while (!right() && Date.now() - start < Math.min(BOX_MS, maxMs)) await sleep(BOX_POLL_MS);
       if (right() || !hasState(el)) return res;
       return { ok: false, error: `the page did not take it: the ${boxOf(el) || "box"} is ${want ? "not ticked" : "still ticked"}. It may have put it back` };
     };
     // Does what setStepOf said, and says what came of it.
-    const setField = async (el, how) => {
+    const setField = async (el, how, maxMs) => {
       const mute = how.action === "check" && !hasState(el);
       const notKnown = (then) => ({ ok: false, error: `It is not known whether the ${boxOf(el)} is ticked: it does not say so (no aria-checked). ${then}` });
       if (mute && !how.value) return notKnown("Nothing was done; use click if it has to change.");
-      const res = await settled(el, how, act(el, how), mute);
+      const res = await settled(el, how, act(el, how), mute, maxMs);
       return mute && res.ok && el.isConnected && !hasState(el) ? notKnown("It was clicked once.") : res;
     };
     // Kinds of input that keep only certain values: the browser changes or drops any other.
@@ -870,8 +871,9 @@
           } else {
             hit = resolve(step.locator);
           }
-          // A box that is still disabled may be enabled within the step's time.
-          if (hit && usable(hit.el) && !(step.action === "check" && isDisabled(hit.el))) break;
+          // A box that is still disabled may be enabled within the step's time, unless it is right already.
+          const waits = hit && step.action === "check" && isDisabled(hit.el) && !(hasState(hit.el) && isOn(hit.el) === (step.value !== false && step.value !== "false"));
+          if (hit && usable(hit.el) && !waits) break;
           await sleep(150);
         } while (Date.now() < deadline);
         if (!hit || (wasGone && !usable(hit.el))) return { ok: false, notFound: true, error: "element not found" };
@@ -1123,16 +1125,19 @@
       };
       return scan(document, 0);
     };
+    // As visible() in pageScan (context-targets.js).
+    const shows = (el) => visible(el) && (!el.checkVisibility || el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }));
     const acceptsAction = (el, action) => {
-      if (!visible(el) || (el.checkVisibility && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }))) return false;
+      if (!shows(el)) return false;
       if (el.closest("[inert]") || (action !== "hover" && el.closest(':disabled,[aria-disabled="true"]'))) return false;
       if (action === "fill") return !el.readOnly && (el.isContentEditable || el.matches("input,textarea,select"));
       return action !== "select" || el.localName === "select" || typeof el.click === "function";
     };
     // For fill_form. A box that is styled is often drawn by its label, with the input itself invisible.
-    const settable = (el) =>
-      !el.closest("[inert]") && !unusable(el) && (visible(el) || Array.from(el.labels || []).some(visible)) &&
+    const isShownField = (el) =>
+      !el.closest("[inert]") && (shows(el) || Array.from(el.labels || []).some(shows)) &&
       (el.isContentEditable || el.matches("input,textarea,select") || !!boxOf(el));
+    const settable = (el) => isShownField(el) && !unusable(el);
     const accepts = (el, action) => (action === "set" ? settable(el) : acceptsAction(el, action));
     // The shadow root at the end of these hosts, or { error }. Throws on an invalid selector.
     const rootAt = (hostPath) => {
@@ -1265,7 +1270,7 @@
       const how = setStepOf(el, step);
       if (how.error) return { ok: false, ...(how.wait ? { miss: true, unusable: how.error } : { error: how.error }) };
       const { other, prev } = step.undo ? undoOf(el, how) : {};
-      const res = await setField(el, how);
+      const res = await setField(el, how, step.maxMs);
       return {
         ...res,
         did: how.action,
@@ -1277,23 +1282,29 @@
     };
     // fill_form in a frame or a shadow root: each field by its own selector in that root. A custom
     // element may have a value that only the page's own world sees: `custom`, for the worker.
-    // It stops at a field that is not ready (`waiting`), because later ones may depend on it; the worker,
-    // whose clock no hidden tab holds back, asks again from there. giveUp: not for the first one.
-    const fillFields = async (hostPath, fields, giveUp) => {
+    // Fields are done in their order, because later ones may depend on earlier ones. So it stops before a
+    // custom element, before a field that is not ready (`waiting`; the worker, whose clock no hidden tab
+    // holds back, asks again from there), and after one that took its time (`more`), so that a cancelled
+    // call goes no further. giveUp: do not wait for the first one. maxMs: see settled.
+    const ROUND_MS = 100;
+    const fillFields = async (hostPath, fields, giveUp, maxMs) => {
+      const start = Date.now();
       const { root, error } = rootAt(hostPath);
       if (error) return { error };
       const results = [];
       for (const { selector, value } of fields) {
         const hits = Array.from(root.querySelectorAll(selector));
-        const ready = hits.filter((hit) => !unusable(hit));
-        const el = ready[0] || hits[0];
-        const failed = ready.length > 1 ? "Ambiguous field" : !el ? "Not found" : null;
+        // The one that can be set, else one that shows but is not ready; a hidden one only when it is alone.
+        const ready = hits.filter(settable);
+        const el = ready[0] || hits.find(isShownField) || hits[0];
+        const failed = ready.length > 1 || (hits.length > 1 && !isShownField(el)) ? "Ambiguous field" : !el ? "Not found" : null;
         if (failed) { results.push({ selector, error: failed }); continue; }
-        if (el.localName.includes("-") && !el.isContentEditable && !boxOf(el)) { results.push({ selector, custom: true }); continue; }
+        if (el.localName.includes("-") && !el.isContentEditable && !boxOf(el)) return { success: true, results, custom: true };
         const how = setStepOf(el, { action: "set", value });
         if (how.wait && !(giveUp && !results.length)) return { success: true, results, waiting: true };
-        const res = how.error ? how : await setField(el, how);
+        const res = how.error ? how : await setField(el, how, maxMs);
         results.push({ selector, ...(res.ok ? { success: true } : { error: res.error }) });
+        if (Date.now() - start > ROUND_MS && results.length < fields.length) return { success: true, results, more: true };
       }
       return { success: true, results };
     };
@@ -1561,10 +1572,10 @@
     const L = globalThis.__autodomWfLib;
     return L && L.v === 12 ? (step && step.action === "set" ? L.runSet(target, step) : L.runAction(target, step)) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
-  function _pageWfFillFields(hostPath, fields, giveUp) {
+  function _pageWfFillFields(hostPath, fields, giveUp, maxMs) {
     const L = globalThis.__autodomWfLib;
     if (!L || L.v !== 12) return { ok: false, needLib: true, error: "workflow lib not loaded" };
-    return L.fillFields(hostPath, fields, giveUp).catch((e) => ({ error: e.message }));
+    return L.fillFields(hostPath, fields, giveUp, maxMs ?? undefined).catch((e) => ({ error: e.message }));
   }
   function _pageWfRunActions(list) {
     const L = globalThis.__autodomWfLib;

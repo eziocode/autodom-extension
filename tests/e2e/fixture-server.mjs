@@ -397,6 +397,10 @@ const FIELDS_SCRIPT = `function fields(root, name) {
       get("tick").onclick = (ev) => { if (get("tick").agreed) return; ev.preventDefault(); fetch("/api/item?wait=300").then(() => { get("tick").agreed = get("tick").checked = true; }); };
     }
   });
+  // Once the first field was filled, another page with the same fields takes this one's place.
+  addEventListener("message", (e) => {
+    if (e.data === "slow " + name + " leave") get("text").oninput = () => fetch("/api/item?wait=150").then(() => (location.search += "&"));
+  });
   get("sw").onclick = () => setTimeout(() => get("sw").setAttribute("aria-checked", String(get("sw").getAttribute("aria-checked") !== "true")));
   const own = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
   let known = "", noticed = "";

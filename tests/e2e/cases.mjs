@@ -718,6 +718,34 @@ function imageSize({ data }) {
         deepEqual([values.text, values.number, boxes.includes("tick")], ["Ada", "42", true]);
       },
     });
+    // The disabled box holds the call up for a second; in that time the page, or the frame, is replaced by one
+    // with the same fields, as a login that times out is.
+    inPlace(tool, `fill_form, ${where[name]}: what is left is not filled into another page that comes meanwhile`, {
+      setup: ready,
+      run: async (t, page) => {
+        await page.eval(`slow("${name} leave")`);
+        await sleep(100);
+        return t.call(tool, await fill(t, { text: "Ada", off: "true", number: "4242" }));
+      },
+      check: async (r, page) => {
+        const said = errors(r);
+        equal(said.text, null, r.text);
+        for (const id of ["off", "number"]) match(String(said[id]), /^not filled: the (page|frame) was left/, id);
+        const { values } = await eventually(() => page.eval(`state("${name}")`).catch(() => null), (now) => now && now.values.text !== "Ada", "the other page did not come", 8000);
+        deepEqual([values.text, values.number], ["", ""], "a value went into the other page");
+      },
+    });
+    inPlace(tool, `fill_form, ${where[name]}: a call that is cancelled fills nothing more`, {
+      setup: ready,
+      run: async (t) => {
+        await t.call(tool, await fill(t, { text: "Ada", off: "true", number: "4242" }), { timeout: 900 }).then(() => assert.fail("the call was not cancelled"), () => {});
+        await sleep(1500);
+      },
+      check: async (_, page) => {
+        const { values } = await page.eval(`state("${name}")`);
+        deepEqual([values.text, values.number], ["Ada", ""]);
+      },
+    });
     if (name === "page") continue;
     inPlace(tool, `type, ${where[name]}: a checkbox is an error that names fill_form`, {
       setup: ready,

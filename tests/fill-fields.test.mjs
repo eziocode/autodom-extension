@@ -15,7 +15,7 @@ function page(...specs) {
     let value = more.value ?? "";
     let checked = !!more.checked;
     const el = {
-      id, nodeName: tag.toUpperCase(), tagName: tag.toUpperCase(), localName: tag, type, nodeType: 1, className: "", isConnected: true, labels: [], childNodes: [], textContent: "", disabled, readOnly: !!more.readOnly, min: "", max: "", step: "", form: null, seen: [],
+      id, nodeName: tag.toUpperCase(), tagName: tag.toUpperCase(), localName: tag, type, nodeType: 1, className: "", isConnected: true, labels: [], childNodes: [], textContent: "", disabled, readOnly: !!more.readOnly, hidden: !!more.hidden, min: "", max: "", step: "", form: null, seen: [],
       ...(tag === "input" && { name: more.name || "" }),
       getAttribute: (name) => (name === "role" ? role ?? null : name === "value" ? attrs.value ?? null : attrs[name] ?? null),
       hasAttribute: (name) => attrs[name] !== undefined,
@@ -23,7 +23,7 @@ function page(...specs) {
       matches: (sel) => (sel === ":disabled" ? el.disabled : sel.split(",").includes(tag)),
       closest: () => null,
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 10, height: 10, right: 10, bottom: 10 }),
-      checkVisibility: () => true,
+      checkVisibility: () => !el.hidden,
       scrollIntoView() {}, focus() {}, getRootNode: () => document,
       dispatchEvent: (e) => (el.seen.push(e.type), on?.(e.type, el), true),
       click() {
@@ -53,15 +53,17 @@ function page(...specs) {
   vm.runInContext(source, context);
   const P = context.AutoDOMWorkflow._page;
   P._pageWfLib();
-  // As the worker does: a field that is not ready is asked for once more, and then given up.
+  // As the worker does: a field that is not ready is asked for once more, and then given up; a
+  // custom element, which the page's own world has to set, counts as filled.
   const fill = async (values) => {
     const fields = Object.entries(values).map(([id, value]) => ({ selector: "#" + id, value }));
     const results = [];
-    for (let giveUp = false; results.length < fields.length; giveUp = true) {
+    for (let giveUp = false; results.length < fields.length; ) {
       const reply = plain(await P._pageWfFillFields([], fields.slice(results.length), giveUp));
       if (reply.error) return reply;
       results.push(...reply.results);
-      if (!reply.waiting) break;
+      if (reply.custom) results.push({ selector: fields[results.length].selector, custom: true });
+      giveUp = !!reply.waiting;
     }
     return { success: true, results };
   };
@@ -220,6 +222,45 @@ test("of several matches the only one that is enabled is meant", async () => {
   assert.match((await all(page({ id: "a" }, { id: "b" }))).results[0].error, /Ambiguous/);
 });
 
+test("a hidden field never wins over one that shows, also when that is disabled for now", async () => {
+  const ask = async (p, giveUp) => plain(await p.P._pageWfFillFields([], [{ selector: ".all", value: "x" }], giveUp));
+  const p = page({ id: "a", hidden: true }, { id: "b", disabled: true });
+  assert.deepEqual(await ask(p, false), { success: true, results: [], waiting: true });
+  p.elements[1].disabled = false;
+  assert.equal((await ask(p, false)).results[0].success, true);
+  assert.deepEqual(p.elements.map((e) => e.value), ["", "x"]);
+  const never = page({ id: "a", hidden: true }, { id: "b", disabled: true });
+  assert.match((await ask(never, true)).results[0].error, /disabled/);
+  assert.equal(never.elements[0].value, "");
+  assert.match((await ask(page({ id: "a", hidden: true }, { id: "b", hidden: true }), false)).results[0].error, /Ambiguous/);
+  assert.equal((await ask(page({ id: "a", hidden: true }), false)).results[0].success, true, "the only match, as before");
+});
+
+test("a round ends at a custom element, and after a field that took its time", async () => {
+  const p = page({ id: "a" }, { tag: "my-field", id: "f" }, { id: "z" });
+  const list = (...ids) => ids.map((id) => ({ selector: "#" + id, value: "x" }));
+  assert.deepEqual(plain(await p.P._pageWfFillFields([], list("a", "f", "z"), false)), { success: true, results: [{ selector: "#a", success: true }], custom: true });
+  assert.equal(p.elements[2].value, "", "what comes after it waits for it");
+  const slow = page(box({ on: (type, el) => type === "click" && ((el.checked = false), setTimeout(() => (el.checked = true), 150)) }), { id: "z" });
+  const reply = plain(await slow.P._pageWfFillFields([], [{ selector: "#f", value: "true" }, { selector: "#z", value: "x" }], false));
+  assert.deepEqual(reply, { success: true, results: [{ selector: "#f", success: true }], more: true });
+  const start = Date.now();
+  const none = page(box({ on: (type, el) => type === "click" && (el.checked = false) }));
+  assert.match(plain(await none.P._pageWfFillFields([], [{ selector: "#f", value: "true" }], false, 0)).results[0].error, /did not take it/);
+  assert.ok(Date.now() - start < 60, "no time left to wait: it is read once");
+});
+
+test("a check step on a box that is disabled but right already ends at once", async () => {
+  for (const [checked, value] of [[true, true], [false, false]]) {
+    const p = page(box({ checked, disabled: true }));
+    const start = Date.now();
+    const res = plain(await p.P._pageWfRunStep({ action: "check", value, locator: { css: "#f" } }, 2000));
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.ok(Date.now() - start < 500, `${Date.now() - start} ms`);
+    assert.deepEqual(p.f.seen, []);
+  }
+});
+
 test("undo: a box as it was, a radio by the one that was chosen before", async () => {
   const set = async (p, id, value) => plain(await p.P._pageWfRunAction({ hostPath: [], selector: "#" + id }, { action: "set", value, undo: true }));
   const ticked = await set(page(box()), "f", "true");
@@ -232,6 +273,129 @@ test("undo: a box as it was, a radio by the one that was chosen before", async (
 });
 
 // ─── The worker ──────────────────────────────────────────────
+
+// A tab whose frame 0 and frame 7 hold documents that a test can replace.
+function documents(sw) {
+  const now = { 0: "top-1", 7: "frame-1" };
+  const list = () => Object.entries(now).map(([id, documentId]) => ({ frameId: Number(id), documentId, url: `https://crm.test/${documentId}` }));
+  sw.chrome.webNavigation.getAllFrames = async () => list();
+  sw.chrome.webNavigation.getFrame = async ({ frameId }) => list().find((f) => f.frameId === frameId) || null;
+  const run = sw.chrome.scripting.executeScript;
+  sw.chrome.scripting.executeScript = async (spec) => {
+    const [pinned] = spec.target.documentIds || [];
+    if (pinned && !Object.values(now).includes(pinned)) throw new Error(`No document with id ${pinned} in tab with id 1`);
+    const documentId = pinned || now[spec.target.frameIds?.[0] ?? 0];
+    return (await run(spec)).map((entry) => ({ ...entry, documentId }));
+  };
+  return now;
+}
+const PLACES = [["fill_form", {}, 0], ["iframe_interact", { frameId: 7, action: "fill_form" }, 7], ["shadow_interact", { piercingSelector: "#host >>> #a", action: "fill_form" }, 0]];
+const list3 = ["#a", "#b", "#c"].map((selector) => ({ selector, value: "secret" }));
+// A page where #b never becomes ready. filled: what was set, with the document it went to.
+async function stuckAt(place, meanwhile) {
+  const filled = [];
+  const at = (target) => target.documentIds?.[0] ?? "any";
+  let polls = 0;
+  const sw = await ready({ scripts: {
+    _pageWfRunAction: ([target, step], { target: where }) => {
+      if (step.action !== "set") return { ok: true };
+      if (target.selector === "#b") return meanwhile?.(++polls, sw), { ok: false, miss: true };
+      return filled.push(`${target.selector} ${at(where)}`), { ok: true, via: "document" };
+    },
+    _pageWfObserveAct: undefined,
+    _pageWfFillFields: ([, fields, giveUp], { target: where }) => {
+      const results = [];
+      for (const { selector } of fields) {
+        if (selector === "#b") {
+          if (!(giveUp && !results.length)) return meanwhile?.(++polls, sw), { success: true, results, waiting: true };
+          results.push({ selector, error: "the field is disabled" });
+        } else filled.push(`${selector} ${at(where)}`), results.push({ selector, success: true });
+      }
+      return { success: true, results };
+    },
+  } });
+  const now = documents(sw);
+  sw.ctx.AutoDOMContext.collect = async () => ({ results: [{ target: {}, unusable: "disabled" }], searchComplete: true });
+  return { sw, now, filled, call: (more) => sw.tool(place[0], { ...place[1], fields: list3, observe: false, ...more }) };
+}
+
+test("a page that is left during the wait: the rest is not filled anywhere, and the reply says so", async () => {
+  for (const place of PLACES) {
+    let page;
+    page = await stuckAt(place, (n) => n === 2 && (page.now[place[2]] = "another"));
+    const { result, ms } = await page.call();
+    assert.equal(page.filled.length, 1, `${place[0]}: ${page.filled}`);
+    assert.deepEqual(plain(result.results[0]), { selector: "#a", success: true });
+    for (const r of result.results.slice(1)) assert.match(r.error, /^not filled: the (page|frame) was left/, place[0]);
+    assert.equal(result.results.length, 3);
+    assert.ok(ms < 900, `${place[0]}: at once, not when the wait is over (${ms} ms)`);
+  }
+});
+
+test("a page that goes away while a round is in it: what that round did is not known", async () => {
+  for (const place of PLACES) {
+    for (const goes of [() => { throw new Error("Frame with ID 7 was removed."); }, () => null]) {
+      const page = await stuckAt(place, goes);
+      const run = page.sw.chrome.scripting.executeScript;
+      page.sw.chrome.scripting.executeScript = async (spec) => {
+        const [entry] = await run(spec);
+        return spec.args?.[1]?.value || Array.isArray(spec.args?.[1]) ? [{ ...entry, result: goes() }] : [entry];
+      };
+      const { result } = await page.call({ fields: [list3[0]] });
+      assert.match(result.results[0].error, /^It is not known whether this field was filled|gave no answer/, `${place[0]}: ${JSON.stringify(result)}`);
+      assert.equal(result.success, true);
+    }
+  }
+});
+
+test("a cancelled call fills nothing more, and says what it had filled", async () => {
+  for (const place of PLACES) {
+    const page = await stuckAt(place);
+    const aborter = new AbortController();
+    page.sw.ctx.__signal = aborter.signal;
+    page.sw.ctx.__args = { ...place[1], fields: list3 };
+    const running = page.sw.run(`TOOL_HANDLERS.get("${place[0]}")(__args, { ..._makeCallContext({ origin: "bridge", tabId: 1 }), signal: __signal })`);
+    await new Promise((r) => setTimeout(r, 250));
+    aborter.abort("client_cancelled");
+    const start = Date.now();
+    const result = plain(await running);
+    assert.ok(Date.now() - start < 400, `${place[0]}: ${Date.now() - start} ms`);
+    assert.deepEqual([result.error, result.cancelled, page.filled.length], ["CANCELLED", true, 1], place[0]);
+    assert.deepEqual(result.results.map((r) => r.success || r.error), [true, "not filled: the call was cancelled", "not filled: the call was cancelled"], place[0]);
+  }
+});
+
+test("all waiting of a call has one limit, so the reply always comes; ready fields are filled after it", async () => {
+  for (const place of PLACES) {
+    const page = await stuckAt(place);
+    page.sw.ctx.__args = { ...place[1], fields: [list3[1], list3[1], list3[1], list3[2]], timeout: 10000 };
+    const start = Date.now();
+    const result = plain(await page.sw.run(`TOOL_HANDLERS.get("${place[0]}")(__args, { ..._makeCallContext({ origin: "bridge", tabId: 1 }), deadline: Date.now() + 1600 })`));
+    const ms = Date.now() - start;
+    assert.ok(ms > 700 && ms < 1300, `${place[0]}: half of the call's own time, not 30 s (${ms} ms)`);
+    assert.deepEqual(result.results.map((r) => r.success || r.error), ["the field is disabled", "the field is disabled", "the field is disabled", true], place[0]);
+    assert.match(result.note, /time for waiting/, place[0]);
+  }
+});
+
+test("the frame of a field that went to another page is not filled; one that comes later is", async () => {
+  const sw = await ready({ scripts: { _pageWfRunAction: ([target, step], { target: where }) => (target.actionableOnly ? { ok: true, via: "document", at: where } : { ok: false, needsContext: true }) } });
+  const now = documents(sw);
+  let rows = [];
+  sw.ctx.AutoDOMContext.collect = async (_t, q) => ({ results: q.action === "set" ? rows : [], searchComplete: true });
+  const row = (frameId) => ({ target: { frameId, documentId: now[frameId], hostPath: [], selector: "#a" } });
+  const go = (change) => (setTimeout(change, 200), sw.tool("fill_form", { fields: [list3[0]], observe: false }));
+  let { result } = await go(() => { now[7] = "frame-2"; rows = [row(7)]; });
+  assert.match(result.results[0].error, /^not filled: the frame was left/);
+  // The frames of a page that is being left go first, and the search is then only incomplete.
+  sw.ctx.AutoDOMContext.collect = async () => (setTimeout(() => (now[0] = "top-2"), 100), { results: [], searchComplete: false });
+  ({ result } = await sw.tool("fill_form", { fields: [list3[0]], observe: false }));
+  assert.equal(result.results[0].error, "not filled: the page was left meanwhile");
+  sw.ctx.AutoDOMContext.collect = async (_t, q) => ({ results: q.action === "set" ? rows : [], searchComplete: true });
+  rows = [];
+  ({ result } = await go(() => { now[9] = "new"; rows = [row(9)]; }));
+  assert.equal(result.results[0].success, true, JSON.stringify(result));
+});
 
 // The page's answers in turn; the last one stays.
 const inTurn = (...answers) => () => (answers.length > 1 ? answers.shift() : answers[0]);
@@ -270,7 +434,7 @@ for (const [tool, params] of [["iframe_interact", { frameId: 7 }], ["shadow_inte
   });
 }
 
-const fields = [{ selector: "#a", value: "1" }, { selector: "my-field", value: "2" }];
+const fields = [{ selector: "#a", value: "1" }, { selector: "my-field", value: "2" }, { selector: "#z", value: "3" }];
 for (const [tool, params, hostPath] of [
   ["iframe_interact", { frameId: 7 }, []],
   ["shadow_interact", { piercingSelector: "#host >>> #a" }, ["#host"]],
@@ -278,15 +442,16 @@ for (const [tool, params, hostPath] of [
   test(`${tool} fill_form asks the page library in that place, and the page's own world only for custom elements`, async () => {
     const sw = await ready({
       scripts: {
-        _pageWfFillFields: () => ({ success: true, results: [{ selector: "#a", success: true }, { selector: "my-field", custom: true }] }),
+        _pageWfFillFields: ([, [{ selector }]]) => (selector === "#a" ? { success: true, results: [{ selector: "#a", success: true }], custom: true } : { success: true, results: [{ selector, success: true }] }),
         _runIframeInteractInPage: () => ({ success: true, results: [{ selector: "my-field", success: true }] }),
       },
     });
     const { result } = await sw.tool(tool, { ...params, action: "fill_form", fields });
-    assert.deepEqual(plain(result.results), [{ selector: "#a", success: true }, { selector: "my-field", success: true }]);
+    assert.deepEqual(plain(result.results), fields.map(({ selector }) => ({ selector, success: true })));
+    assert.deepEqual(sw.calls.map((c) => c.name).filter((name) => /FillFields|IframeInteract/.test(name)), ["_pageWfFillFields", "_runIframeInteractInPage", "_pageWfFillFields"], "in the given order");
     const [lib, own] = ["_pageWfFillFields", "_runIframeInteractInPage"].map((name) => sw.calls.find((c) => c.name === name));
     assert.deepEqual([lib.world, own.world], ["ISOLATED", "MAIN"]);
-    assert.deepEqual(plain([lib.args, own.args[4], own.args[8]]), [[hostPath, fields, false], [fields[1]], hostPath]);
+    assert.deepEqual(plain([lib.args.slice(0, 3), own.args[4], own.args[8]]), [[hostPath, fields, false], [fields[1]], hostPath]);
     if (params.frameId) assert.deepEqual(plain(lib.target.frameIds), [7]);
   });
 }
