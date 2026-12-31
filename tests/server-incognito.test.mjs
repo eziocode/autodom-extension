@@ -22,7 +22,7 @@ test("nothing is known until the browser has said it", () => {
   inc.take({ error: "no answer" }, { clientId: "b" });
   assert.equal(inc.whyNot({ clientId: "b" }), "unknown");
   inc.take({ ok: true, __private: false }, { clientId: "b" });
-  inc.take({ ok: true }, { clientId: "old", answered: true }); // an extension that does not know the mark
+  inc.take({ ok: true }, { clientId: "old", answered: true, from: "old browser" }); // an extension that does not know the mark
   assert.deepEqual([inc.whyNot({ clientId: "b" }), inc.whyNot({ clientId: "old" })], [null, null]);
   inc.forget("b");
   assert.equal(inc.whyNot({ clientId: "b" }), "unknown");

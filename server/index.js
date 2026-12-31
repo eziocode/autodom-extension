@@ -127,7 +127,7 @@ import { BUDGETS } from "./atk/filters.js";
 import { CODE_MODE_TOOL_NAMES, CODE_ONLY_LISTED, createCodeMode, stricterPageEval } from "./codemode/index.js";
 import { codeModeListing } from "./codemode/listing.js";
 import { createDialogNotes, dialogIn } from "./dialog-notes.js";
-import { asksIncognito, createIncognito, LOG_ENDS, NOT_NAMED, SAYS_INCOGNITO } from "./incognito.js";
+import { asksIncognito, createIncognito, LOG_ENDS, NOT_NAMED, showsIncognito } from "./incognito.js";
 import { failedBatch, failedField, unknownNavigation } from "./unknown-navigation.js";
 import { checkScriptSyntax } from "./codemode/sandbox.js";
 import { createHmac, randomBytes, timingSafeEqual } from "crypto";
@@ -298,7 +298,7 @@ function _endWireLog() {
   _wireLog.write(`[${_wireTs()}] ${LOG_ENDS}\n`);
 }
 function _wire(text, entry) {
-  if (SAYS_INCOGNITO.test(text)) _endWireLog();
+  if (!_wireLogOver && showsIncognito(text)) _endWireLog();
   if (!_wireLogOver) _wireLog.write(entry);
 }
 const _wireTs = () => new Date().toISOString();
@@ -1525,10 +1525,10 @@ function _auditToolCall({ tool, params, tier, result, confirmed, session = _runS
   else if (result?.takeover) decision = "deferred_user_takeover";
   else if (result && typeof result === "object" && "error" in result) decision = "error";
   let domain = result?.domain || null;
-  // Of incognito only the time, the tool and that word. Where it is not known, not even that.
+  // Of incognito only the time, the tool and that word. Where it is not known, what names no page.
   const not = _whyNotWrite({ clientId, runId, params, data: [result?.error, result?.url, domain] });
   if (not) {
-    appendAudit({ tool, ...(not === "incognito" && { incognito: true }) }).catch(() => {});
+    appendAudit({ tool, ...(not === "incognito" ? { incognito: true } : { tier, decision }) }).catch(() => {});
     return;
   }
   if (!domain) {
@@ -4233,6 +4233,8 @@ function _handleAiChatRequest(socket, message) {
     try {
       await dialogNotes.run(notes, () => _runAiChatRequestAsync(socket, message));
     } finally {
+      // The next answer is other work: its kind of window is decided anew.
+      if (_chatClientUsed) sendToExtension(browsers.boundTo(CHAT_CLIENT_ID), { type: "CLIENT_WORK_OVER", clientId: CHAT_CLIENT_ID });
       _inNotes(() => notes.end());
       _brokerLocalRuns--;
     }
@@ -4847,7 +4849,7 @@ function _runInternalProxyCall(socket, message, release) {
     pendingCalls.set(internalId, {
       resolve: (res, extTiming, delivery, dialogState) => {
         forget();
-        incognito.take(res, { clientId, runId: message.captureUndo?.runId, answered: true }); // the pictures of its steps come here
+        incognito.take(res, { clientId, runId: message.captureUndo?.runId, answered: true, from: instanceId ?? "" }); // the pictures of its steps come here
         if (dialogIn(res)) _keepNamingCall(socket, message.id, internalId, instanceId);
         sendResult(res, extTiming, delivery, dialogState);
       },
@@ -4883,6 +4885,7 @@ function _runInternalProxyCall(socket, message, release) {
         : {}),
       ..._domainFrameFields(limits, tier),
       ...(message.isolation === false ? { isolation: false } : {}),
+      ...(message.unattended === true && { unattended: true }),
       ...(Array.isArray(message.toldDialogs) ? { toldDialogs: message.toldDialogs } : {}),
       ...(message.session && typeof message.session === "object"
         ? { session: startLedger.fields(clientId, message.session, instanceId) }
@@ -6313,7 +6316,7 @@ function callExtensionTool(tool, params, options = {}) {
     let carriesStart = false;
     const runId = undoStore?.runId ?? null;
     const wrappedResolve = (rawResult, hopTiming, delivery, dialogState) => {
-      let result = incognito.take(rawResult, { clientId: client.clientId, runId, answered: delivery === "answered" });
+      let result = incognito.take(rawResult, { clientId: client.clientId, runId, answered: delivery === "answered", from: browsers.boundTo(client.clientId) ?? "" });
       // Nobody has said that no incognito window was opened.
       if (asksIncognito(params) && delivery !== "answered") incognito.mark(client.clientId, runId);
       if (client.sessionId && result?.code === BROWSER_CLOSED_RESULT.code) {
@@ -6570,6 +6573,7 @@ function callExtensionTool(tool, params, options = {}) {
               ..._approvalFields(approval, tool, auditTier),
               domains: DOMAIN_LIMITS,
               ...isolationFrameFields(),
+              ...(unattended && { unattended }),
               ...(client.sessionId ? sessions.frameFields(client.sessionId) : {}),
               ...codeUndoFrameFields(undoStore),
               ...toldDialogsFrameField(client.clientId),
@@ -8066,7 +8070,9 @@ const CLI_AGENT_TOOLS = [
   },
   {
     name: "navigate",
-    description: "Navigate the active tab to an absolute URL.",
+    // The words of INCOGNITO_PARAMS, which is defined further down.
+    description:
+      'Navigate the active tab to an absolute URL. Optional incognito: true: incognito window, false: normal. Omit unless the user named one or the task needs a logged-out state. Incognito sessions share logins. incognitoReason: with incognito:true or a later change: "user asked", or what needs it.',
     params: { url: "https://example.com" },
   },
   {
@@ -8176,7 +8182,7 @@ const CLI_AGENT_TOOLS = [
   },
   {
     name: "open_new_tab",
-    description: "Open a URL in a new tab and optionally pin subsequent tool calls to it.",
+    description: "Open a URL in a new tab and optionally pin subsequent tool calls to it. incognito and incognitoReason: as in navigate.",
     params: { url: "https://example.com", active: true },
   },
   {
@@ -11491,7 +11497,7 @@ async function _runSavedScriptUnattended(scriptId, { input = {}, trigger = "sche
     }
     const summary = _scriptRunSummary(out.report);
     // The browser stores and shows what comes back.
-    if (!_mayWrite({ clientId, runId: out.report?.runId, params: { code: script.code }, data: summary })) return { ok: summary.ok, status: summary.status, incognito: true, ms: summary.ms };
+    if (!_mayWrite({ clientId, runId: out.report?.runId, data: summary })) return { ok: summary.ok, status: summary.status, incognito: true, ms: summary.ms };
     await _recordScriptRun(script.id, summary, trigger, out.report?.runId);
     return summary;
   });
@@ -11521,7 +11527,7 @@ server.addTool({
     }
     const syntax = await checkScriptSyntax(code);
     if (syntax) return JSON.stringify({ error: `Script does not parse: ${syntax}` });
-    if (!(await _maySave({ data: [name, description, code], params: { code } }))) return JSON.stringify({ error: NOT_NAMED("Save the script from a session that works in a normal window."), code: "INCOGNITO_NOT_SAVED" });
+    if (!(await _maySave({ data: [name, description, code] }))) return JSON.stringify({ error: NOT_NAMED("Save the script from a session that works in a normal window."), code: "INCOGNITO_NOT_SAVED" });
     const existing = await readScriptFile(scriptId);
     // Policy: after the id and syntax checks, so nobody is asked to approve
     // a script that could not be saved anyway. An approved save runs again

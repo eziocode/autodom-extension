@@ -121,6 +121,8 @@
   const blindReaders = new Set(); // sessions that were shown some before this worker: which is not known any more
   let leftWindows = false; // incognito windows that AutoDOM made before this worker may still be there
   const readers = new Map(); // session -> those of them that it was shown in a list
+  const works = new Map(); // AutoDOM's own chat: "chat:<n>" -> { mode, reason, front } of one answer. No session, never stored
+  let frontKind = null; // of the window the user was in last: "normal", "incognito", null: not looked at yet
   const modes = new Map(); // of clients that need no beginning: id -> { mode, reason }, kept without a tab, until they finish
 
   function api() {
@@ -224,6 +226,7 @@
       sessions: Object.fromEntries([...clients.values()].filter((s) => !isStoredPrivate(s)).map((s) => [s.id, toStored(s)])),
       // Also one that will be: the user was in incognito when it started.
       incognito: [...clients.values()].filter(isStoredPrivate).map(({ id }) => ({ id, incognito: true })),
+      ...((leftWindows || privateSessions.size > 0) && { leftWindows: true }),
       readers: [...new Set([...readers.keys(), ...blindReaders])].filter((id) => clients.has(id) && !privateSessions.has(id)),
       // Kept until every tab is closed or back in place: a worker that stops
       // before that goes on with it when it starts again.
@@ -366,7 +369,7 @@
     const list = (x) => (Array.isArray(x) ? x : []).filter((r) => typeof r?.id === "string");
     for (const { id, reason, at, incognito } of list(data.ended)) ended.set(id, { reason, at, incognito });
     for (const id of Array.isArray(data.readers) ? data.readers : []) blindReaders.add(id);
-    leftWindows = list(data.incognito).length > 0;
+    leftWindows = data.leftWindows === true || list(data.incognito).length > 0;
     for (const { id } of list(data.incognito)) {
       // Only an id of ours can be told that it is over; any other client may come back.
       if (id.startsWith("ses_")) {
@@ -833,9 +836,12 @@
   function isKnownClient(clientId) {
     if (clientId === null) return tabsKnown;
     if (clientId === USER || isNormalSession(clientId)) return true;
-    // A client without a session id says nothing of where it works. It may be anybody's who does so in incognito.
-    return !clientId.startsWith("ses_") && modeOf(clientId) === null && ![...clients.keys()].some(isPrivateSession);
+    // A client without a session id that has opened nothing yet would work where the user is. And it
+    // may be anybody's who works in incognito.
+    return !clientId.startsWith("ses_") && modeOf(clientId) === null && frontKind === "normal" && ![...clients.keys()].some(isPrivateSession);
   }
+
+  let readersNoted = null; // resolves once it is stored who was shown some
 
   /** The client is about to be shown these tabs. True when an incognito one is among them. */
   function shows(clientId, tabs) {
@@ -844,6 +850,7 @@
       const texts = readers.get(clientId) || new Set();
       readers.set(clientId, texts);
       for (const text of some.flatMap(textsOf)) noteText(texts, text);
+      readersNoted = persist();
     }
     return some.length > 0;
   }
@@ -868,19 +875,31 @@
     return (await lastWindow())?.incognito === true;
   }
 
+  // For what cannot wait for the browser's answer.
+  async function lookAtFront() {
+    const kind = (await frontIsPrivate()) ? "incognito" : "normal";
+    const isNews = kind !== frontKind;
+    frontKind = kind;
+    if (isNews && kind === "normal") for (const fn of knownHooks) fn();
+  }
+
+  // Called when more may be known to be normal than before.
+  const knownHooks = new Set();
+  const onKnown = (fn) => void knownHooks.add(fn);
+
   /**
    * In which kind of window does the client open its tabs? Decided once: by `incognito`, else by
    * the window that was used last as the session started. After that it changes only with the
    * other value and a reason. Resolves to { incognito, changed, reason }. Throws before anything
    * is opened: INCOGNITO_OFF, INCOGNITO_REASON, INCOGNITO_LOST.
    */
-  async function chooseMode(clientId, { incognito, reason } = {}) {
+  // keep: false: with isolation off a client has no tabs that would keep its record.
+  async function chooseMode(clientId, { incognito, reason, keep = true } = {}) {
     if (!hydrated) await ready();
-    const s = stateFor(clientId);
+    const s = clientId.startsWith("chat:") ? workOf(clientId) : stateFor(clientId);
     if (!s) throw sessionOver(clientId);
     const asked = typeof incognito === "boolean";
     tellLost(clientId, asked);
-    s.front ??= fronts.get(clientId) ?? null;
     const why = typeof reason === "string" ? [...reason.replace(/\s+/g, " ").trim()].slice(0, REASON_MAX).join("") : "";
     const was = s.mode;
     const next = asked ? (incognito ? "incognito" : "normal") : (was ?? ((await (s.front ?? frontIsPrivate())) ? "incognito" : "normal"));
@@ -893,9 +912,12 @@
     }
     if (next === "incognito") await needAccess();
     // Another call, or a tab the session took over, was quicker.
-    if (s.mode !== was) return chooseMode(clientId, { incognito, reason });
+    if (s.mode !== was) return chooseMode(clientId, { incognito, reason, keep });
     if (was !== next) setMode(s, next, next === "incognito" ? (asked ? why : allPrivate() ? ALL_REASON : FRONT_REASON) : why || null);
-    persist();
+    if (!s.isWork) {
+      if (!keep && next === "normal") forgetIfEmpty(s);
+      persist();
+    }
     return { incognito: next === "incognito", changed, reason: s.reason };
   }
 
@@ -908,14 +930,29 @@
     throw codedError("INCOGNITO_LOST", `Your tabs are gone: ${LOST}. Nothing was done. Open a page with incognito:true and a reason, or with incognito:false.`);
   }
 
-  const fronts = new Map(); // work without a record of its own: id -> frontIsPrivate() as it began
-
   /** Work of AutoDOM's own begins, such as an answer of the chat. unattended: never where the user is. */
   function beginWork(clientId, { unattended = false } = {}) {
     if (modeOf(clientId) !== null) return;
-    if (unattended) keepMode(clientId, "normal", null);
-    else fronts.set(clientId, frontIsPrivate());
-    if (fronts.size > MODES_MAX) fronts.delete(fronts.keys().next().value);
+    if (clientId.startsWith("chat:")) Object.assign(workOf(clientId), unattended ? { mode: "normal" } : { front: frontIsPrivate() });
+    else if (unattended) keepMode(clientId, "normal", null);
+  }
+
+  /** It is over: what the client does next is other work. */
+  function endWork(clientId) {
+    works.delete(clientId);
+    modes.delete(clientId);
+    const s = clients.get(clientId);
+    if (!s || s.started) return;
+    Object.assign(s, { mode: null, reason: null, front: null, frontPrivate: null });
+    forgetIfEmpty(s);
+    persist();
+  }
+
+  function workOf(clientId) {
+    const work = works.get(clientId) || { id: clientId, isWork: true, mode: null, reason: null, front: null };
+    works.set(clientId, work);
+    if (works.size > MODES_MAX) works.delete(works.keys().next().value);
+    return work;
   }
 
   function keepMode(clientId, mode, reason) {
@@ -928,6 +965,8 @@
 
   function setMode(s, mode, reason) {
     Object.assign(s, { mode, reason });
+    if (s.isWork) return;
+    if (mode === "normal") for (const fn of knownHooks) fn();
     // The record of such a client goes with its last tab. Its next tab must not open elsewhere for that.
     if (!s.started) keepMode(s.id, mode, reason);
     if (mode === "incognito") markPrivate(s.id);
@@ -941,8 +980,8 @@
     if (s) forgetIfEmpty(s);
   }
 
-  const modeOf = (clientId) => clients.get(clientId)?.mode ?? modes.get(clientId)?.mode ?? null;
-  const reasonOf = (clientId) => clients.get(clientId)?.reason ?? modes.get(clientId)?.reason ?? (allPrivate() ? ALL_REASON : null);
+  const modeOf = (clientId) => clients.get(clientId)?.mode ?? works.get(clientId)?.mode ?? modes.get(clientId)?.mode ?? null;
+  const reasonOf = (clientId) => clients.get(clientId)?.reason ?? works.get(clientId)?.reason ?? modes.get(clientId)?.reason ?? (allPrivate() ? ALL_REASON : null);
 
   /** Firefox, "Never remember history": there are no other windows, and a new one is private too. */
   const allPrivate = () => api().extension?.inIncognitoContext === true;
@@ -1383,7 +1422,14 @@
     if (!hydrated) return void ready().then(() => onFocusChanged(windowId)); // it may be what woke the worker
     if (made.get(windowId) === false) return;
     if (windowId > 0) frontWindow = windowId; // else the user left the browser
-    if (windowId > 0) leftWindows = false;
+    if (windowId > 0 && leftWindows) {
+      leftWindows = false;
+      persist();
+    }
+    if (windowId > 0) {
+      frontKind = null;
+      lookAtFront().catch(() => {});
+    }
     if (made.get(windowId) !== null) return;
     made.set(windowId, true);
     saveMade();
@@ -1459,7 +1505,15 @@
    */
   async function adoptTab(clientId, tabId) {
     if (!hydrated) await ready();
-    if (ownsTab(clientId, tabId)) return { adopted: false, already: true };
+    if (ownsTab(clientId, tabId)) {
+      const [s, tab] = [clients.get(clientId), await api().tabs.get(tabId)];
+      const mode = tab.incognito ? "incognito" : "normal";
+      if (s && s.mode !== mode) {
+        setMode(s, mode, tab.incognito ? PINNED_REASON : null);
+        persist();
+      }
+      return { adopted: false, already: true };
+    }
     if (!take(clientId, tabId, "adopted")) {
       throw holders.has(tabId) ? tabInUse(`tab ${tabId}`) : sessionOver(clientId);
     }
@@ -2279,6 +2333,7 @@
       })
       .catch(() => {})
       .then(() => (hasFront = true));
+    void ready().then(lookAtFront).catch(() => {});
   }
 
   install();
@@ -2322,6 +2377,11 @@
     isPrivateSession,
     isNormalTab,
     isKnownClient,
+    lookAtFront,
+    onKnown,
+    endWork,
+    tabsRead: () => frontKnown,
+    noted: () => readersNoted,
     seen,
     tellLost,
     beginWork,

@@ -92,6 +92,8 @@
         console.warn("[AutoDOM] Emulation of tab", tabId, err?.message || err);
       }
     }
+    // Not before it is known which of the open tabs are private: it would forget the others.
+    await globalThis.AutoDOMTabGroup?.tabsRead?.();
     if (saved.length) save();
   }
   addEventListener("load", ready);

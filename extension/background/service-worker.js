@@ -1634,6 +1634,7 @@ function _makeCallContext(init = {}) {
     // gave the call (see domainLimits in action-gate.js).
     domainLimits: init.domainLimits ?? null,
     serverTier: init.serverTier ?? null,
+    unattended: init.unattended === true, // a scheduled script
     madeTabId: init.madeTabId ?? null, // the empty tab that was opened for this call
   };
 }
@@ -3873,7 +3874,7 @@ async function runAgentLoop({
       // hides its "Running…" indicator and Stop button regardless.
       endRun(runHandle.aborted);
     }
-  }).then((answer) => (agentCtx.touchedPrivate ? { ...answer, incognito: true } : answer)); // for a schedule: scheduler.js
+  }).finally(() => _AutoDOMTabGroup()?.endWork(_modeClient(agentCtx))).then((answer) => (agentCtx.touchedPrivate ? { ...answer, incognito: true } : answer)); // for a schedule: scheduler.js
 }
 
 // ─── Inactivity Timeout ─────────────────────────────────────
@@ -5097,7 +5098,7 @@ async function _onWsConn_TOOL_CALL(message) {
             JSON.stringify({
               type: "TOOL_RESULT",
               id: message.id,
-              result: { error: `Internal handler error: ${err?.message || err}` },
+              result: { error: `Internal handler error: ${err?.message || err}`, __private: "unknown" },
             }),
           );
         }
@@ -5176,6 +5177,7 @@ async function _runBridgeToolCall(message, entry) {
   if (message.session?.start && message.session.task && /^NO_AUTODOM_TAB/.test(result?.error || "")) {
     result = { ...result, error: `${result.error} \`task\` started a new session with this call: if you have one already, pass its id instead.` };
   }
+  if (entry.ctx?.sawPrivate) await _AutoDOMTabGroup()?.noted();
   _markPrivate(result, clientId, entry.ctx, message.isolation !== false && entry.ctx?.isolated !== false, params);
   if (entry.ctx?.sawPrivate && message.isolation === false) _chatSawPrivate(); // the chat's own calls
   if (entry.state !== "cancelled") entry.state = "done";
@@ -5240,7 +5242,7 @@ function _tabIdsIn(params) {
 // incognito entries are marked with `incognito: true`, and what is known of them is noted so that
 // it is not written down later. Seeing is not touching: the tabs stay the user's.
 function _showTabs(ctx, tabs) {
-  const client = ctx?.isolated || ctx?.session ? ctx.clientId : null;
+  const client = ctx?.origin === "bridge" || ctx?.isolated || ctx?.session ? ctx.clientId : null;
   if (_AutoDOMTabGroup()?.shows(client, tabs) && ctx) ctx.sawPrivate = true;
   return tabs;
 }
@@ -5449,6 +5451,7 @@ async function _runBridgeTool(message, entry, clientId, toolName, params, isolat
 
   const asked = _openingParams(toolName, params);
   if (message.unattended === true) Tab?.beginWork(clientId, { unattended: true });
+  if (clientId && !message.session) await Tab?.lookAtFront().catch(() => {});
   if (result === undefined && clientId && !_worksWithoutTab(toolName)) Tab?.tellLost(clientId, typeof asked.incognito === "boolean");
   // Asked at each use: the user can withdraw it at any time.
   if (result === undefined && pinCtx && Tab?.isPrivateTab(pinCtx.tabId)) await Tab.needAccess();
@@ -5491,6 +5494,7 @@ async function _runBridgeTool(message, entry, clientId, toolName, params, isolat
     signal,
     deadline: entry.deadline,
     madeTabId: autoCreatedTabId,
+    unattended: message.unattended,
     domainLimits: globalThis.AutoDOMActionGate?.domainLimits.normalizeLimits(message.domains),
     serverTier: typeof message.tier === "string" ? message.tier : null,
   });
@@ -5857,6 +5861,7 @@ const _WS_CONN_MESSAGE_HANDLERS = Object.freeze({
   UPLOAD_CONTENTS: _onWsConn_UPLOAD_CONTENTS,
   CLIENT_GONE: _onWsConn_CLIENT_GONE,
   SESSIONS_SERVED: _onWsConn_SESSIONS_SERVED,
+  CLIENT_WORK_OVER: (message) => _AutoDOMTabGroup()?.endWork(String(message.clientId)),
   APPROVAL_REQUEST: _onWsConn_APPROVAL_REQUEST,
   APPROVAL_DONE: (message) => _approvals?.remove(message),
   SERVER_INFO: _onWsConn_SERVER_INFO,
@@ -6457,10 +6462,12 @@ async function _onWsConn_APPROVAL_REQUEST(message) {
   if (_AutoDOMTabGroup()?.sessionState(owner).status === "ended") return;
   // What the hold was made for stays the question. Only one that knows no page is looked up.
   const { target, ...request } = message;
+  await _AutoDOMTabGroup()?.lookAtFront().catch(() => {});
   const page = message.shown ?? (message.domain ? null : (await _approvalPage(owner, { tool: message.tool, params: target })).page ?? null);
   await _approvals?.add({ ...request, domain: message.domain || page?.site || null, shown: page, noPage: page ? !page.site : false });
 }
 
+globalThis.AutoDOMTabGroup?.onKnown?.(() => void _approvals?.keep());
 // What a session asked for goes with it.
 globalThis.AutoDOMTabGroup?.onRelease?.((clientId) => void _approvals?.dropClient(clientId));
 
@@ -10348,7 +10355,7 @@ const _modeClient = (ctx) => (ctx?.origin === "bridge" && ctx.clientId) || (ctx.
 async function _tabToNavigate(params, ctx) {
   const Tab = _AutoDOMTabGroup();
   const isoClient = _isolatedClientId(ctx);
-  const asked = { incognito: params.incognito, reason: params.incognitoReason };
+  const asked = { incognito: params.incognito, reason: params.incognitoReason, keep: !!isoClient };
   const names = typeof params.incognito === "boolean";
   if (!Tab || !params.url || (isoClient && !names)) return getActiveTab(ctx);
   const mode = await Tab.chooseMode(_modeClient(ctx), asked);
@@ -10356,8 +10363,8 @@ async function _tabToNavigate(params, ctx) {
     if (names) return null;
     throw err;
   });
-  // Without a wish it is the tab in front, whichever that is.
-  if (present && (!names || (present.incognito === true) === mode.incognito)) return present;
+  // Without a wish it is the tab in front, whichever that is. Not for work that nobody watches.
+  if (present && ((!names && !ctx.unattended) || (present.incognito === true) === mode.incognito)) return present;
   const tab = isoClient ? await Tab.createOwnedTab(isoClient, { url: "about:blank", ...asked }) : await Tab.openTab("about:blank", { incognito: mode.incognito });
   ctx.tabId = tab.id;
   ctx.windowId = tab.windowId ?? null;
@@ -15559,7 +15566,7 @@ async function toolOpenNewTab(params, ctx) {
     }
     const Tab = _AutoDOMTabGroup();
     const client = _modeClient(ctx);
-    const mode = await Tab?.chooseMode(client, { incognito, reason: incognitoReason });
+    const mode = await Tab?.chooseMode(client, { incognito, reason: incognitoReason, keep: false });
     const tab = await (Tab ? Tab.openTab(url, { incognito: mode.incognito, active: active !== false }) : chrome.tabs.create({ url, active: active !== false }));
     AutoDOMRequests.track(tab.id);
     const reply = {

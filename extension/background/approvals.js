@@ -92,6 +92,11 @@
         await ready;
         if (items.delete(keyOf(request || {}))) await save();
       },
+      /** More may be known to be normal than when it was stored last. */
+      async keep() {
+        await ready;
+        if (items.size) await save();
+      },
       /** A server process, or one session, is over. */
       async dropClient(clientId) {
         await ready;

@@ -2245,7 +2245,7 @@
       code: "INCOGNITO_NOT_SAVED",
       error: `INCOGNITO_NOT_SAVED: ${what} Nothing was saved. For something to keep, use a session that works in a normal window.`,
     });
-    const SAYS_PRIVATE = "This names an incognito tab, or comes from a session that worked in one, and AutoDOM keeps nothing about those.";
+    const SAYS_PRIVATE = "This names an incognito tab, or comes from a session that worked in one, or was shown one before AutoDOM was started again, and AutoDOM keeps nothing about those.";
     const exec = (tabId, fn, args) => ctx.executeInTab(tabId, fn, args || [], "ISOLATED");
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -3892,7 +3892,7 @@
       return tag === (await tagOf(reader)) || !(await (ctx.isSessionLive ? ctx.isSessionLive(tag) : true));
     }
     function publicRun({ session, unsaved, ...report }) {
-      return report;
+      return unsaved ? { ...report, saved: false } : report;
     }
 
     // The session is over: nobody waits for its runs, and its tabs go. At once,

@@ -22,8 +22,30 @@ const TEXTS_MAX = 2000; // per session
 const NAMES = ["url", "title", "filename", "finalUrl"];
 const IDS = /^(id|tabId|windowId)$/;
 
-/** The first sign of an incognito window in a raw message, script text included. The logs of whole messages end there. */
-export const SAYS_INCOGNITO = /incognito\\*["']?\s*:\s*true/;
+const SAYS_INCOGNITO = /incognito\\*["']?\s*:\s*true/; // script text included
+const REPLY_SAYS = /incognito\\*"\s*:\s*true|__private\\*"\s*:\s*(?:true|\\*"seen|\[)/;
+// What the server tells of itself: the lists of tools and prompts, the guide.
+const OWN_TEXTS = ["tools", "instructions", "prompts", "resources", "resourceTemplates", "contents", "messages"];
+
+/**
+ * Is a raw message, one line of JSON, the first sign of an incognito window? The logs of whole
+ * messages end there. Only what a call says and what is answered counts, not the server's own texts.
+ */
+export function showsIncognito(line) {
+  if (!SAYS_INCOGNITO.test(line) && !REPLY_SAYS.test(line)) return false;
+  let message;
+  try {
+    message = JSON.parse(line);
+  } catch {
+    return true; // cannot be read, so it is not known
+  }
+  return [message].flat().some((m) => {
+    if (!m || typeof m !== "object") return false;
+    const { result, ...rest } = m;
+    if (SAYS_INCOGNITO.test(JSON.stringify(rest))) return true;
+    return result !== undefined && !OWN_TEXTS.some((name) => result?.[name] !== undefined) && REPLY_SAYS.test(JSON.stringify(result));
+  });
+}
 export const LOG_ENDS = "An incognito window is in use: nothing more is logged until the next start.";
 
 /** What a call says before anybody has answered it: does it ask for an incognito window? */
@@ -71,6 +93,7 @@ const formsOf = (text) => [text, text.split("#")[0], text.split(/[\\/]/).pop(), 
 export function createIncognito({ known = [], readers = [], onFirst = () => {}, onNormal = () => {}, max = 1000 } = {}) {
   const sessions = new Set(known);
   const normal = new Set(); // sessions the browser has said it of
+  const marking = new Set(); // browsers that have sent a mark
   const once = new Set(); // those of them it said it of for one call only
   const runs = new Set();
   const seen = new Map(); // session → { texts, ids } it was shown
@@ -122,10 +145,13 @@ export function createIncognito({ known = [], readers = [], onFirst = () => {}, 
 
   /**
    * The reply without the extension's mark, which is noted for the session and the script.
-   * answered: it is the browser's. An extension from before the mark existed sends none for a normal tab.
+   * answered: it is the browser's, `from` its id. An extension from before the mark existed sends
+   * none for a normal tab; from any other a reply without one says nothing.
    */
-  function take(result, { clientId = null, runId = null, answered = false } = {}) {
+  function take(result, { clientId = null, runId = null, answered = false, from = "" } = {}) {
     const has = !!result && typeof result === "object" && "__private" in result;
+    if (has) marking.add(from);
+    if (marking.has(from)) answered = false;
     const { __private: is = false, ...rest } = has ? result : {};
     if (is === true) mark(clientId, runId);
     else if (is !== "unknown") {

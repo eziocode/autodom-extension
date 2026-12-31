@@ -373,3 +373,91 @@ test("a call that names a private tab, in a step of a batch too: the server is t
   assert.deepEqual((await w.call("batch_actions", { actions: [{ tool: "click", args: { tabId: 20, selector: "#a" } }] })).__private, [20]);
   assert.equal((await w.call("get_page_info")).__private, false, "the session goes on as a normal one");
 });
+
+test("a session that is shown private tabs is noted before it gets the list", async () => {
+  const w = await world();
+  await w.call("navigate", NAV);
+  await settle(50);
+  w.state.written.length = 0;
+  const seen = w.sw.tool("list_tabs", { all: true }, A, { session: { start: false } }).then(() => w.wrote(/__autodom_sessions .*"readers":\["ses_/).length);
+  assert.ok((await seen) > 0);
+});
+
+test("an error in the worker itself: the reply says that nothing is known", async () => {
+  const w = await world();
+  w.sw.run(`_runBridgeToolCall = async () => { throw new Error("broken") }`);
+  assert.equal((await w.call("get_page_info")).__private, "unknown");
+});
+
+test("a client without a session id that has done nothing yet: normal only if the user is in a normal window", async () => {
+  for (const [last, kept] of [[1, true], [2, false]]) {
+    const w = await world({ isolation: false, last });
+    assert.equal((await w.call("schedule_create", { prompt: "look at https://hidden.test/", every: 60 }, { client: "codex" })).ok === true, kept, `window ${last}`);
+    await w.sw.run(`_onWsConn_APPROVAL_REQUEST(${JSON.stringify({ confirmId: 5, clientId: "codex", tool: "navigate", domain: "hidden.test", params: "{}", expiresAt: Date.now() + 60000 })})`);
+    await settle(50);
+    assert.equal(w.wrote(/hidden/).length > 0, kept);
+  }
+});
+
+test("a held call of a session of which nothing is known is stored once it is known to be normal", async () => {
+  const w = await world();
+  await w.sw.run(`_onWsConn_APPROVAL_REQUEST(${JSON.stringify({ confirmId: 5, clientId: "mcp_1", session: A, tool: "navigate", domain: "hidden.test", params: "{}", expiresAt: Date.now() + 60000 })})`);
+  await settle(50);
+  assert.deepEqual(w.wrote(/hidden/), []);
+  await w.call("navigate", NAV);
+  await settle(50);
+  assert.ok(w.wrote(/autodom\.approvals.*hidden/).length > 0);
+});
+
+test("the chat's work leaves no session behind, and one answer's window is not the next one's", async () => {
+  const w = await world({ last: 2 });
+  await w.sw.run(`(async () => { for (let i = 0; i < 3; i++) await toolOpenNewTab({ url: "https://a.test/" }, _makeCallContext({ origin: "agent" })); })()`);
+  await settle(50);
+  assert.deepEqual(w.wrote(/chat:/), []);
+  assert.equal(w.sw.run(`AutoDOMTabGroup.isKnownClient("other")`) || w.state.last === 2, true);
+  // The chat's agent in the server has one id for every answer.
+  const chat = await world({ isolation: false, last: 2 });
+  assert.equal((await chat.call("open_new_tab", NAV, { client: "mcp_1:chat" })).incognito, true);
+  await chat.sw.run(`_WS_CONN_MESSAGE_HANDLERS.CLIENT_WORK_OVER({ clientId: "mcp_1:chat" })`);
+  chat.state.last = 1;
+  await chat.sw.run(`AutoDOMTabGroup.lookAtFront()`);
+  assert.equal((await chat.call("open_new_tab", NAV, { client: "mcp_1:chat" })).incognito, undefined);
+});
+
+test("isolation off: a scheduled script does not load its page in the user's private tab", async () => {
+  const w = await world({ isolation: false, last: 2 });
+  const { result } = await w.sw.tool("navigate", NAV, "mcp_1:script:1", { unattended: true, isolation: false });
+  assert.equal(result.success, true, JSON.stringify(result));
+  assert.equal(w.tabs.get(20).url, "https://secret.test/page");
+  assert.deepEqual(w.opened().map((t) => t.windowId), [1]);
+});
+
+test("isolation off: a client that was shown a private tab cannot save it", async () => {
+  const w = await world({ isolation: false });
+  await w.call("list_tabs", { currentWindow: false }, { client: "codex" });
+  const r = await w.call("workflow_save", { workflow: { name: "x", steps: [{ action: "navigate", url: "https://secret.test/page" }] } }, { client: "codex" });
+  assert.equal(r.code, "INCOGNITO_NOT_SAVED", JSON.stringify(r));
+});
+
+test("pin_tab on a private tab that a normal session has already: the note is there", async () => {
+  const w = await world();
+  await w.call("navigate", NAV);
+  await w.call("pin_tab", { tabId: 20 });
+  await w.call("navigate", { ...NAV, incognito: false, incognitoReason: "user asked" });
+  assert.match((await w.call("pin_tab", { tabId: 20 })).note, /incognito windows/);
+  assert.equal((await w.call("open_new_tab", { url: "https://b.test/" })).incognito, true, "and it is true");
+});
+
+test("what else is kept of a tab: the activity log, its size, who records it, how to undo a step", async () => {
+  const kept = { size: /tabSize.*"clientId"/, recording: /tabRecordingBy.*"tabId"/, undo: /runUndo.*#hidden/, log: /hidden words/ };
+  for (const [tab, there] of [[10, true], [20, false]]) {
+    const w = await world();
+    await w.call("pin_tab", { tabId: tab });
+    await w.sw.run(`_setTabRecordingBy({ clientId: "${A}", session: "${A}", tabId: ${tab} })`);
+    await w.sw.run(`appendActivityLog("info", "test", "hidden words"); _flushActivityLog();`);
+    await w.call("set_viewport", { width: 500, height: 600 });
+    await w.sw.run(`workflowEngine.recordCodeUndo?.({ runId: "code_1", seq: 1, tabId: ${tab}, session: "${A}", undo: [{ step: { locator: { css: "#hidden" } } }] })`);
+    await settle(1200);
+    for (const [name, pattern] of Object.entries(kept)) if (name !== "undo" || there === false) assert.equal(w.wrote(pattern).length > 0, name === "undo" ? false : there, `${name} of tab ${tab}: ${w.wrote(pattern)[0]?.slice(0, 160)}`);
+  }
+});

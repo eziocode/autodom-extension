@@ -91,7 +91,7 @@ test("no answer to the first call: only the time and the tool are written", asyn
   await settle();
   assert.deepEqual(named(bridge.home, ["secret"]), []);
   const [line] = audit(bridge.home);
-  assert.deepEqual(Object.keys(line).sort(), ["tool", "ts"], JSON.stringify(line));
+  assert.deepEqual([Object.keys(line).sort(), line.decision], [["decision", "tier", "tool", "ts"], "error"], JSON.stringify(line));
 });
 
 test("a call without its session id: the tool and the error code, not what it says", async (t) => {
@@ -127,11 +127,10 @@ test("a process that takes over in place: a session that was shown incognito tab
   assert.deepEqual(named(bridge.home, ["secret"]), []);
 });
 
-test("run_code: no record on disk while the script runs, in case this process ends then", async (t) => {
+test("run_code as the first call: no record on disk before the browser has said where the session works", async (t) => {
   let answer;
-  const bridge = await startBridge(({ tool }) => (tool === "click" ? new Promise((r) => (answer = r)) : { success: true, __private: false }), { AUTODOM_AUDIT: "0" });
+  const bridge = await startBridge(({ tool }) => (tool === "click" ? new Promise((r) => (answer = r)) : { success: true }), { AUTODOM_AUDIT: "0" });
   t.after(() => bridge.stop());
-  await bridge.call("navigate", { url: "https://own.test/" });
   const running = bridge.call("run_code", { code: `await autodom.click({ selector: "#a" }); return "https://written.test/";` });
   while (!answer) await new Promise((r) => setTimeout(r, 20));
   await settle();
@@ -139,7 +138,7 @@ test("run_code: no record on disk while the script runs, in case this process en
   answer({ success: true, __private: false });
   await running;
   await settle();
-  assert.equal(named(bridge.home, ["written.test"]).length, 1, "a normal one is written at its end");
+  assert.equal(named(bridge.home, ["written.test"]).length, 1, "it is a normal one");
 });
 
 test("a trace that turns out to be of an incognito tab is in the reply, not in Downloads", async (t) => {
@@ -183,4 +182,76 @@ test("access is withdrawn while a call runs: it is answered at once, and says wh
   assert.match(r.error, /while this call ran.*INCOGNITO_OFF: ask.*may or may not/s);
   await settle();
   assert.equal(done, false, "another session's goes on");
+});
+
+test("the log of whole messages: goes on over the lists and texts of the server, ends at a call or a reply", async (t) => {
+  const bridge = await startBridge(({ tool }) => (tool === "list_tabs" ? { tabs: [{ id: 5, url: SECRET, title: TITLE, incognito: true }], __private: "seen" } : { success: true, __private: false }), { AUTODOM_WIRE_LOG: "1" });
+  t.after(() => bridge.stop());
+  const log = () => readFileSync(filesOf(bridge.home).find((f) => f.endsWith("wire.log")), "utf8");
+  await bridge.listTools();
+  await bridge.call("code_api", { guide: "incognito" });
+  await bridge.call("click", { selector: "#still-logged" });
+  await settle();
+  assert.match(log(), /still-logged/);
+  await bridge.call("list_tabs", { all: true });
+  await bridge.call("click", { selector: "#not-logged" });
+  await settle();
+  assert.match(log(), /nothing more is logged/);
+  assert.deepEqual(named(bridge.home, ["secret", "not-logged"]), []);
+});
+
+test("a script that opens incognito itself: a normal session can save it", async (t) => {
+  const bridge = await startBridge(() => ({ success: true, __private: false }), { AUTODOM_AUDIT: "0" });
+  t.after(() => bridge.stop());
+  await bridge.call("click", { selector: "#a" });
+  const r = await bridge.call("script_save", { name: "goes there", code: `await autodom.navigate({ url: input.url, incognito: true, incognitoReason: "user asked" });` });
+  assert.equal(r.error, undefined, JSON.stringify(r));
+});
+
+test("a reply without a mark: normal only from an extension that never sends one", async (t) => {
+  let mark = {};
+  const bridge = await startBridge(() => ({ error: "Internal handler error: x", ...mark }), { ...STRICT });
+  t.after(() => bridge.stop());
+  const click = async (n, task) => bridge.callRaw("click", { selector: `#n${n}`, task });
+  await click(1, "a");
+  mark = { __private: "unknown" };
+  await click(2, "b");
+  mark = {};
+  await click(3, "c");
+  await settle();
+  assert.deepEqual(audit(bridge.home).map((l) => l.params?.selector ?? null), ["#n1", null, null]);
+});
+
+test("a call that is refused before a browser hears of it keeps its decision and tier", async (t) => {
+  const bridge = await startBridge(() => ({ success: true }), { ...STRICT, AUTODOM_SCRIPT_SAVE: "deny" });
+  t.after(() => bridge.stop());
+  await bridge.callRaw("script_save", { name: "secret", code: "return 1", task: "a" });
+  await settle();
+  const { ts, ...line } = audit(bridge.home)[0];
+  assert.equal(line.decision, "blocked");
+  assert.deepEqual(Object.keys(line).sort(), ["decision", "tier", "tool"]);
+});
+
+test("a scheduled script that worked in incognito: its words do not go back to the browser", async (t) => {
+  const bridge = await startBridge(({ tool }) => (tool === "navigate" ? { error: `no page ${SECRET}`, __private: true } : { success: true, __private: false }), { AUTODOM_AUDIT: "0" });
+  t.after(() => bridge.stop());
+  await bridge.call("click", { selector: "#a" });
+  await bridge.call("script_save", { name: "goes", code: `await autodom.navigate({ url: "https://x.test/" });` });
+  const result = new Promise((r) => bridge.ws.on("message", (data) => { const m = JSON.parse(String(data)); if (m.type === "RUN_SCRIPT_RESULT") r(m.result); }));
+  bridge.send({ type: "RUN_SCRIPT", id: "s1", scriptId: "goes", input: {} });
+  const { ms, ...rest } = await result;
+  assert.deepEqual(rest, { ok: false, status: "failed", incognito: true });
+  assert.deepEqual(named(bridge.home, ["secret"]), []);
+});
+
+test("notes about a site: none of one that was used in incognito", async (t) => {
+  let kind = true;
+  const bridge = await startBridge(({ tool, params }) => (tool === "navigate" ? { success: true, url: params.url, __private: kind } : { error: "Element not found: #missing", url: SECRET, __private: kind }), { AUTODOM_AUDIT: "0" });
+  t.after(() => bridge.stop());
+  for (let i = 0; i < 2; i++) {
+    await bridge.call("navigate", { url: SECRET });
+    for (let n = 0; n < 4; n++) await bridge.call("click", { selector: "#missing" });
+  }
+  await settle(1500);
+  assert.deepEqual(filesOf(bridge.home).filter((f) => f.includes(`${"sites"}`)), []);
 });

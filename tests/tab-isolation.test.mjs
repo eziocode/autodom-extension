@@ -620,6 +620,19 @@ test("an incognito window left behind by a session from before the restart is no
   assert.equal((await Tab.createOwnedTab("c1", {})).windowId, 1);
 });
 
+test("a window left behind is not where the user is, also after a second restart; the user going there ends that", async () => {
+  const env = withWindows({ 1: {}, 2: { incognito: true } }, 2);
+  env.local.set("__autodom_sessions", { v: 1, sessions: {}, incognito: [{ id: "ses_1", incognito: true }] });
+  const getLast = env.chrome.windows.getLastFocused;
+  env.chrome.windows.getLastFocused = async () => ({ ...(await getLast()), focused: false });
+  const first = restart(env);
+  await first.Tab.ready();
+  await first.Tab.saved();
+  assert.doesNotMatch(JSON.stringify(stored(first).incognito ?? []), /ses_1/);
+  const { Tab } = restart(first);
+  assert.equal((await Tab.createOwnedTab("c1", {})).windowId, 1);
+});
+
 test("the mode is looked at again after the wait for the browser's answer", async () => {
   const { Tab, chrome } = withWindows({ 1: {}, 2: { incognito: true } }, 1);
   const access = gate(chrome.extension, "isAllowedIncognitoAccess");
