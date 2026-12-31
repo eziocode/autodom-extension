@@ -3,7 +3,8 @@
  *
  * debug-capture.js and har-recorder.js read Network.* and Page.* events; here they are
  * made from chrome.webRequest and webNavigation. Bodies are copied while they pass
- * (filterResponseData), and only for a recording: each piece goes to the page first.
+ * (filterResponseData), and only for a recording: each piece goes to the page first. Without
+ * one, only a cross-site answer is looked at that Firefox may have refused the page.
  *
  * What Firefox does not tell: the time for DNS, connecting and TLS; what caused a request;
  * whether it was fetch or XMLHttpRequest (both are "XHR"); the parts of a multipart form.
@@ -232,13 +233,49 @@
   // status, so that says it too (captureSource.uncertain).
   const uncertain = (response, why) => ({ ...response, uncertain: why, statusText: `${response.statusText} (uncertain: ${why})`.trim() });
 
-  // Whether the page may read an answer of another site also depends on whether it asked with
-  // its cookies, which is not known here: null when the answer allows both.
+  // Whether the page may read an answer of another site can also depend on whether it asked with
+  // its cookies: null when the answer allows both. See isAllowed().
   function needsPage(request, d) {
     if (!isCrossSiteCall(request, d) || isPreflight(request)) return null;
     const allowed = headerOf(d.responseHeaders, "access-control-allow-origin");
     if (allowed === "*") return "WildcardOriginNotAllowed";
     return headerOf(d.responseHeaders, "access-control-allow-credentials") === "true" ? null : "InvalidAllowCredentials";
+  }
+
+  // Made with cookies. That this is not seen says nothing: a worker's call does not have the
+  // first header, nor has one to another host of the same site.
+  const showsCookies = (request, { url, requestHeaders }) =>
+    Boolean(headerOf(requestHeaders, "sec-fetch-storage-access")) || (isCrossSiteCall(request, { url }) && Boolean(headerOf(requestHeaders, "cookie")));
+
+  // Resolves with whether any content of the answer reaches the page. Firefox passes none of an
+  // answer that it refuses the page; an empty one has none either, nor one the page has
+  // stopped. The first piece decides, and the rest goes straight to the page.
+  function passes(requestId) {
+    const filter = chrome.webRequest.filterResponseData(requestId);
+    return new Promise((resolve) => {
+      filter.ondata = ({ data }) => {
+        filter.write(data);
+        filter.disconnect();
+        resolve(true);
+      };
+      filter.onstop = () => {
+        filter.close();
+        resolve(false);
+      };
+      filter.onerror = () => resolve(false);
+    });
+  }
+
+  // Whether the page could read an answer for which needsPage() gives an error. null: not certain.
+  async function isAllowed(tabId, request) {
+    let timer;
+    const late = new Promise((resolve) => (timer = setTimeout(resolve, PAGE_ANSWER_MS, false)));
+    const hasPassed = await Promise.race([request.passes, late]);
+    clearTimeout(timer);
+    if (hasPassed) return true;
+    if (request.withCookies) return false;
+    const answer = await AutoDOMFirefoxRecords.find(tabId, request.first, { ms: PAGE_ANSWER_MS, asPage: true });
+    return answer ? answer.status !== 0 : null;
   }
 
   // ─── Bodies ─────────────────────────────────────────────────
@@ -271,6 +308,8 @@
     body.lost ||= body.bytes < body.max && bodiesBytes >= MAX_BODIES_BYTES;
     return body.bytes < body.max && !body.lost;
   }
+
+  const isRedirect = ({ statusCode }) => statusCode >= 300 && statusCode < 400 && statusCode !== 304;
 
   function copyBody(tabId, { requestId, statusCode, responseHeaders }) {
     const type = headerOf(responseHeaders, "content-type") || "";
@@ -341,6 +380,7 @@
       open.set(details.requestId, {
         details, type: typeOf(details),
         first: before?.first ?? details, // what the page asked for
+        withCookies: before?.withCookies, // a redirect does not always show it again
         ...(redirectResponse && { redirectResponse }),
         ...(before?.viaWorker && { told: before.told }), // the service worker has passed it on
       });
@@ -358,6 +398,7 @@
       onBeforeRequest: [begin, ["requestBody"]],
       onBeforeSendHeaders: [known((request, d) => {
         request.headers = d.requestHeaders;
+        request.withCookies ||= showsCookies(request, d); // before a rule changes them
         request.type = typeOf(d);
         if (d.method === "OPTIONS" && !isPreflight(request)) AutoDOMFirefoxRecords.mark(tabId, request.first, null);
         if (request.told) emit(tabId, "Network.requestWillBeSentExtraInfo", { requestId: d.requestId, headers: toObject(d.requestHeaders) });
@@ -394,9 +435,9 @@
         const known = d.responseSize || Number(headerOf(d.responseHeaders, "content-length") ?? NaN);
         const error = needsPage(request, d);
         if (error) {
-          const answer = await AutoDOMFirefoxRecords.find(tabId, request.first, { ms: PAGE_ANSWER_MS, asPage: true });
-          if (answer?.status === 0) return fail(tabId, request, d, { errorText: "net::ERR_FAILED", corsErrorStatus: { corsError: error } });
-          if (!answer) {
+          const allowed = await isAllowed(tabId, request);
+          if (allowed === false) return fail(tabId, request, d, { errorText: "net::ERR_FAILED", corsErrorStatus: { corsError: error } });
+          if (allowed === null) {
             const response = uncertain(responseOf(request, d), "the page may have got an error instead, if it asked with its cookies");
             emit(tabId, "Network.responseReceived", { requestId: d.requestId, type: request.type, response });
           }
@@ -415,7 +456,10 @@
         if (blockedReason) return fail(tabId, request, d, { errorText: "net::ERR_BLOCKED_BY_CLIENT", blockedReason });
         fail(tabId, request, d, { errorText: ERRORS[d.error] || d.error, ...(ABORTED.has(d.error) && { canceled: true }) });
       })],
-      ...(tab.maxPost > 0 && { onHeadersReceived: [known((_, d) => copyBody(tabId, d)), ["blocking", "responseHeaders"]] }),
+      onHeadersReceived: [known((request, d) => {
+        if (tab.maxPost > 0) copyBody(tabId, d);
+        if (!isRedirect(d) && needsPage(request, d)) request.passes = passes(d.requestId);
+      }), ["blocking", "responseHeaders"]],
     };
     tab.stop = AutoDOMRequests.listen(tabId, listeners);
   }

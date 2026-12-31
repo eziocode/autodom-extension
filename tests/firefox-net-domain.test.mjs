@@ -78,7 +78,7 @@ function fakeWebRequest() {
   async function request({
     requestId = `r${++last}`, tabId = 1, frameId = 0, type = "xmlhttprequest", method = "GET", url, at = Date.now(), took = 100,
     headers = {}, requestBody = null, documentId = "doc-1", status = 200, statusLine = `HTTP/1.1 ${status} OK`, responseHeaders = {}, chunks = [],
-    error, isAnswered = false, redirectUrl, onChunk, beforeText, ...more
+    error, isAnswered = false, isRefused = false, redirectUrl, onChunk, beforeText, ...more
   }) {
     const base = { requestId, tabId, frameId, documentId, type, method, url: url.startsWith("/") ? SITE + url : url, ...more };
     const seen = { requestId, got: [], reachedServer: false, headers: null };
@@ -113,7 +113,8 @@ function fakeWebRequest() {
       filter.onstart?.();
     });
     if (beforeText) await beforeText(seen);
-    for (const chunk of chunks) {
+    // Of an answer it refuses the page nothing passes.
+    for (const chunk of isRefused ? [] : chunks) {
       pass(0, bytes(chunk));
       await onChunk?.(seen);
     }
@@ -660,6 +661,52 @@ test("several requests for one address: the page's record is given to the one it
   assert.deepEqual(await rows([0, 0], { together: true, gap: 0 }), [REFUSED, REFUSED]);
   assert.deepEqual(await rows([0, 200], { gap: 1000 }), [REFUSED, 200]);
   assert.deepEqual(await rows([0, 200], { behind: 3600000 }), [REFUSED, 200], "the page's clock is an hour behind");
+});
+
+test("a cross-site answer whose content reaches the page was allowed, also for a worker, which has no record", async () => {
+  const env = await firefox({ speed: 20 });
+  await env.tool("get_network_requests");
+  const inWorker = { documentId: undefined, documentUrl: `${SITE}/worker.js`, chunks: ["one", "two"] };
+  const ask = (n, more) => env.request({ url: `https://api.test/${n}`, ...CROSS, ...more });
+  const good = await ask(1, inWorker);
+  await settle();
+  const early = (await env.tool("get_network_requests")).requests[0];
+  assert.deepEqual([outcome(early), early.durationMs >= 0], [200, true], "at once, without asking a page");
+  assert.equal(good.got.join(""), "onetwo");
+  assert.equal(good.filters.length, 1);
+  assert.equal(good.filters[0].off, true, "after the first piece the rest goes straight to the page");
+  await ask(2, { ...inWorker, isRefused: true });
+  await ask(3, { ...inWorker, chunks: [] });
+  // With an error of the server the page can read it all the same.
+  await ask(4, { ...inWorker, status: 500 });
+  // Another answer that is not in question is left alone.
+  assert.equal((await env.request({ url: "/own", chunks: ["x"] })).filters.length, 0);
+  await settle(120);
+  assert.deepEqual((await env.tool("get_network_requests")).requests.map(outcome), [200, "uncertain", "uncertain", 500, 200]);
+  assert.deepEqual((await env.tool("get_network_requests", { failedOnly: true })).requests.map(outcome), ["uncertain", "uncertain", 500]);
+});
+
+test("a cross-site call that was made with cookies is refused where the answer does not allow them", async () => {
+  const env = await firefox({ speed: 20 });
+  await env.tool("get_network_requests");
+  const inWorker = { documentId: undefined, chunks: ["x"], isRefused: true };
+  const ask = (n, headers, more = {}) => env.request({ url: `https://api.test/${n}`, ...CROSS, ...inWorker, headers: { ...CROSS.headers, ...headers }, ...more });
+  await ask(1, { "Sec-Fetch-Storage-Access": "none" });
+  await ask(2, { Cookie: "secret=1" });
+  // It goes on after a redirect, whose second part does not show it.
+  const at = Date.now();
+  await env.request({ requestId: "r", url: "https://api.test/3", ...CROSS, headers: { ...CROSS.headers, Cookie: "secret=1" }, status: 302, redirectUrl: "https://cdn.test/3", at });
+  await env.request({ requestId: "r", url: "https://cdn.test/3", ...CROSS, ...inWorker, at: at + 10 });
+  // The page's own site gets its cookies from every call, so there they say nothing.
+  await env.request({ requestId: "s", url: "/4", headers: { "Sec-Fetch-Mode": "cors", Cookie: "secret=1" }, status: 302, redirectUrl: "https://api.test/4", at });
+  await env.request({ requestId: "s", url: "https://api.test/4", ...CROSS, ...inWorker, at: at + 10 });
+  // A rule's cookie is not the page's.
+  await add(env, { urlPattern: "api.test/5", do: "modify", setRequestHeaders: { Cookie: "secret=1" } });
+  await ask(5, {});
+  await settle(120);
+  const reply = await env.tool("get_network_requests");
+  assert.deepEqual(reply.requests.filter((r) => r.status !== 302).map(outcome), ["WildcardOriginNotAllowed", "WildcardOriginNotAllowed", "WildcardOriginNotAllowed", "uncertain", "uncertain"]);
+  assert.doesNotMatch(JSON.stringify([reply, await env.tool("get_console_logs")]), /secret/);
 });
 
 test("a preflight has no record in the page, and does not hold up or blur the call it is for", async () => {

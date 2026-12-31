@@ -2661,6 +2661,52 @@ function imageSize({ data }) {
     },
     cleanup: (t) => t.call("get_network_requests", { stop: true }),
   });
+  network("get_network_requests", "a worker's calls to another site: those it could read are plain successes", {
+    browsers: ["firefox"], // Chrome does not tell of a worker's requests
+    setup: async (t, page) => {
+      await t.must("get_network_requests", { clear: true });
+      const got = [];
+      for (const how of ["fetch", "xhr"]) for (const cookies of [false, true]) {
+        const url = t.url(`/api/open?worker-${how}-${cookies}`, "localhost");
+        got.push(await page.eval(`new Promise((done) => { const w = new Worker("/calls-worker.js"); w.onmessage = (e) => done(e.data); w.postMessage(${JSON.stringify([url, how, cookies])}); })`));
+      }
+      deepEqual(got, [200, 0, 200, 0]);
+      await sleep(1500);
+    },
+    args: { verbose: true, urlPattern: "worker-" },
+    check: async (r, _, t) => {
+      // Firefox does not say of the last one that the worker was refused the answer.
+      deepEqual(r.json.requests.map((x) => (x.uncertain ? "uncertain" : x.failed ? "failed" : x.status)), [200, "failed", 200, "uncertain"]);
+      equal((await t.must("get_network_requests", { failedOnly: true, verbose: true, urlPattern: "worker-" })).json.requests.length, 2);
+    },
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+  network("get_network_requests", "a page that is left at once: its last calls are told apart", {
+    browsers: ["firefox"],
+    setup: async (t, page) => {
+      await t.must("get_network_requests", { clear: true });
+      const [omit, include] = ["omit", "include"].map((how) => t.url(`/api/open?wait=500&left-${how}`, "localhost"));
+      await page.eval(`(() => { fetch(${JSON.stringify(omit)}, { keepalive: true, credentials: "omit" }); fetch(${JSON.stringify(include)}, { keepalive: true, credentials: "include" }).catch(() => {}); location.href = "/second"; return true; })()`);
+      await sleep(2500);
+    },
+    args: { verbose: true, urlPattern: "left-" },
+    check: (r) => deepEqual(r.json.requests.map((x) => (x.uncertain ? "uncertain" : x.failed ? "failed" : x.status)), [200, "failed"]),
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+  network("get_network_requests", "another host of the same site: with and without cookies, also an empty answer", {
+    browsers: ["firefox"],
+    setup: async (t) => {
+      await t.must("navigate", { url: t.url("/api/cookie", "api.shop.localhost") });
+      await t.must("navigate", { url: t.url("/network", "www.shop.localhost") });
+      await t.must("get_network_requests", { clear: true });
+      const got = await t.page(t.key).eval(`(async () => { const out = []; for (const method of ["GET", "HEAD"]) for (const credentials of ["omit", "include"]) out.push(await fetch(${JSON.stringify(t.url("/api/open?host-", "api.shop.localhost"))} + method + credentials, { method, credentials }).then((r) => r.text().then(() => r.status), () => 0)); return out.join(); })()`);
+      equal(got, "200,0,200,0");
+      await sleep(1500);
+    },
+    args: { verbose: true, urlPattern: "host-" },
+    check: (r) => deepEqual(r.json.requests.map((x) => (x.uncertain ? "uncertain" : x.failed ? "failed" : x.status)), [200, "failed", 200, "failed"]),
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
   network("get_network_requests", "a picture of another site that a service worker fetched is no failure", {
     setup: async (t, page) => {
       await passWorker(page);

@@ -133,7 +133,13 @@ answering those commands leaves the tools the same in both browsers.
   - A request the page's service worker answers gets its status from the page's performance entries;
     without one in 60 s it is told with status 0 and as uncertain.
   - Firefox reports a cross-site answer the page may not read as a success. A missing or wrong
-    `Access-Control-Allow-Origin` is seen here; whether cookies were allowed is asked of the page.
+    `Access-Control-Allow-Origin` is seen here. Where it depends on cookies (`*`, or no
+    `Allow-Credentials`), `isAllowed` decides: content that passes a stream filter reached the page, so it
+    was allowed; of a refused answer nothing passes. Else a call that shows cookies (`Cookie` or
+    `Sec-Fetch-Storage-Access`) was refused. Else the page's record. Without cookies to be seen nothing
+    follows: a worker's call never has the second header. What stays uncertain: an empty answer to a
+    worker, and a worker's refused `XMLHttpRequest` with cookies to another site. Shared and service workers belong to no tab
+    and are not captured.
   - `extension/firefox/page-records.js` matches the page's records (no IDs) by address, start and
     document. Preflights have none; a cancelled one can have the answer's status when that had
     begun, and a call cancelled at once has a record though no request is told. The page's clock is

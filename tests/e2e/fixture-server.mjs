@@ -446,6 +446,7 @@ export async function startFixtureServer() {
           return send(200, TYPES.json, '{"cached":true}', { "cache-control": "max-age=600" });
         // Allowed for every site, but not with cookies.
         case "/api/open":
+          await new Promise((r) => setTimeout(r, Number(url.searchParams.get("wait"))));
           return send(200, TYPES.json, '{"open":true}', { "access-control-allow-origin": "*", "access-control-allow-headers": "x-mine" });
         // 10 pieces in 2 s. As a page it is text/html.
         case "/pieces": {
@@ -458,6 +459,19 @@ export async function startFixtureServer() {
         }
         case "/pages-worker.js":
           return send(200, TYPES.js, "oninstall = () => skipWaiting(); onactivate = (e) => e.waitUntil(clients.claim()); onfetch = (e) => { if (e.request.url.includes('from=worker')) e.respondWith(new Response('<!doctype html><title>From the worker</title><body><script>fetch(\"/api/item?after\")</script>', { headers: { 'content-type': 'text/html' } })); };");
+        // Sets a cookie for this host.
+        case "/api/cookie":
+          return send(200, TYPES.json, '{"cookie":true}', { "set-cookie": "seen=1; Path=/" });
+        // Asks by the ways a worker has: [address, "fetch" or "xhr", with cookies].
+        case "/calls-worker.js":
+          return send(200, TYPES.js, `onmessage = async ({ data: [url, how, cookies] }) => {
+            if (how === "fetch") return postMessage(await fetch(url, { credentials: cookies ? "include" : "omit" }).then((r) => r.text().then(() => r.status), () => 0));
+            const x = new XMLHttpRequest();
+            x.open("GET", url);
+            x.withCredentials = cookies;
+            x.onloadend = () => postMessage(x.status);
+            x.send();
+          };`);
         case "/pass-worker.js":
           return send(200, TYPES.js, "oninstall = () => skipWaiting(); onactivate = (e) => e.waitUntil(clients.claim()); onmessage = (e) => e.waitUntil(clients.claim()); onfetch = (e) => e.respondWith(fetch(e.request));");
         case "/api/big":
