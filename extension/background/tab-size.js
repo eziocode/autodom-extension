@@ -27,6 +27,7 @@
  *   send(tabId, method, params)  one CDP command
  *   store                        chrome.storage.session, or anything like it
  *   hold(tabId), release(tabId)  keep the debugger attached while a size is set
+ *   pictureChangesSize           false: a picture leaves the tab as it is (Firefox)
  */
 (function () {
   const CAPTURE = "Page.captureScreenshot";
@@ -42,7 +43,7 @@
     return err;
   }
 
-  function make({ send, store = null, hold = () => {}, release = () => {}, log = () => {} }) {
+  function make({ send, store = null, hold = () => {}, release = () => {}, log = () => {}, pictureChangesSize = true }) {
     const lanes = new Map(); // tabId -> { tail, busy, gone, callers: Set<reject> }
 
     function laneFor(tabId) {
@@ -66,10 +67,15 @@
     const save = () => Promise.resolve(store?.set({ [STORAGE_KEY]: [...sizes] })).catch(() => {});
 
     // The size the tab should have: the explicit one, else its real one.
+    // Returns the error when the tab is stuck with the other one (Firefox: `err.stuck`).
     async function restore(tabId) {
       const size = sizes.get(tabId);
-      await send(tabId, size ? SET : CLEAR, size ? size.metrics : {}).catch((err) =>
-        log(`[AutoDOM size] restore failed on tab ${tabId}: ${err?.message || err}`),
+      return send(tabId, size ? SET : CLEAR, size ? size.metrics : {}).then(
+        () => null,
+        (err) => {
+          log(`[AutoDOM size] restore failed on tab ${tabId}: ${err?.message || err}`);
+          return err?.stuck ? err : null;
+        },
       );
     }
 
@@ -82,19 +88,37 @@
       try {
         await send(tabId, SET, metrics);
       } catch (err) {
-        if (!sizes.has(tabId)) release(tabId);
+        if (err?.stuck) remember(tabId, { clientId, metrics }); // so that a reset tries again
+        else if (!sizes.has(tabId)) release(tabId);
         throw err;
       }
       sizes.set(tabId, { clientId, metrics });
       await save();
     }
 
-    /** Back to the real size. Does nothing on a tab without an explicit one. */
+    const sizeOf = (tabId) => sizes.get(tabId);
+
+    /** Note, without asking the browser, which size is in force: for one that put it back itself. */
+    function remember(tabId, size) {
+      if (size) {
+        sizes.set(tabId, size);
+        hold(tabId);
+      } else if (sizes.delete(tabId)) release(tabId);
+      save();
+    }
+
+    /** Back to the real size. Does nothing on a tab without an explicit one. Rejects when the
+     *  tab is stuck with it, and the size then stays on record. */
     async function resetSize(tabId) {
       await loaded;
+      const size = sizes.get(tabId);
       if (!sizes.delete(tabId)) return false;
       await settled(tabId, SETTLE_MS);
-      await restore(tabId);
+      const stuck = await restore(tabId);
+      if (stuck) {
+        if (!sizes.has(tabId)) remember(tabId, size);
+        throw stuck;
+      }
       // Chrome leaves a hidden page at the old size until something draws it: a plain picture does.
       await capture(tabId, { format: "jpeg", quality: 1, timeoutMs: REDRAW_MS, skipIfBusy: true }).catch(() => {});
       if (!sizes.has(tabId)) release(tabId); // else sized again meanwhile
@@ -102,11 +126,11 @@
       return true;
     }
 
-    /** A session ended: reset every tab it sized. Resolves to their ids. */
-    async function releaseClient(clientId) {
+    /** A session ended: reset every tab it sized. Resolves to their ids. onStuck(tabId, err) */
+    async function releaseClient(clientId, onStuck = () => {}) {
       await loaded;
       const mine = [...sizes].filter(([, size]) => size.clientId === clientId).map(([tabId]) => tabId);
-      await Promise.all(mine.map(resetSize));
+      await Promise.all(mine.map((tabId) => resetSize(tabId).catch((err) => onStuck(tabId, err))));
       return mine;
     }
 
@@ -117,7 +141,7 @@
 
     /** Call before detaching the debugger: a full-page picture must not be cut off. */
     async function beforeDetach(tabId, maxMs = SETTLE_MS) {
-      if (!(await settled(tabId, maxMs))) await restore(tabId);
+      if (!(await settled(tabId, maxMs)) && pictureChangesSize) await restore(tabId);
     }
 
     /**
@@ -161,7 +185,7 @@
           } catch (err) {
             answer = () => fail(err);
           } finally {
-            if (answer && fullPage && !lane.gone) await restore(tabId);
+            if (answer && fullPage && pictureChangesSize && !lane.gone) await restore(tabId);
             lane.busy -= 1;
             answer?.();
           }
@@ -184,8 +208,8 @@
     }
 
     /** The tab closed or its debugger detached: nothing will answer any more. */
-    function forget(tabId) {
-      if (sizes.delete(tabId)) save(); // Chrome dropped the override with the debugger
+    function forget(tabId, { sizeStays = false } = {}) {
+      if (!sizeStays && sizes.delete(tabId)) save(); // Chrome dropped the override with the debugger
       const lane = lanes.get(tabId);
       if (!lane) return;
       lanes.delete(tabId);
@@ -193,7 +217,7 @@
       for (const fail of [...lane.callers]) fail(sizeError("CAPTURE_DETACHED", "CAPTURE_DETACHED: the debugger left the tab during the capture"));
     }
 
-    return { capture, isBusy, settled, setSize, resetSize, releaseClient, clients, ready: loaded, beforeDetach, forget };
+    return { capture, isBusy, settled, setSize, sizeOf, remember, resetSize, releaseClient, clients, ready: loaded, beforeDetach, forget };
   }
 
   // SIZE_COMMAND: what a browser has to answer before a tab can be given a size.

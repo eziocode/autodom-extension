@@ -1222,6 +1222,7 @@
         message:
           "Screenshot captured. (Image data not included in tool output to save tokens.)",
         ref: result?.ref || result?.id || null,
+        ...(result.note && { note: result.note }),
       };
     }
     // Clone shallowly and truncate known oversized fields
@@ -1260,6 +1261,7 @@
           truncated: true,
           ...(out.contextHighlights?.length && { contextHighlights: out.contextHighlights }),
           ...namedDialog(out),
+          ...(typeof out.note === "string" && { note: truncateString(out.note, 2000, "note") }),
           ...(out.verificationId && { verificationId: out.verificationId, nextOffset: out.nextOffset }),
           summary: truncateString(json, 12000, "result"),
         };

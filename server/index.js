@@ -36,7 +36,10 @@ import {
   gitUpdateToTag,
   installServerDependencies,
   locateStagedBundle,
+  loadUpdate,
   lockfileHash,
+  notSignedYet,
+  readUpdateKeys,
   prepareStagedServerDependencies,
   validateStagedExtension,
   validateUpdateMetadata,
@@ -60,18 +63,22 @@ import { fileURLToPath } from "url";
 import { execFile, spawn, spawnSync } from "child_process";
 import { promises as fs, readFileSync, rmSync, createWriteStream, mkdtempSync, mkdirSync, writeFileSync } from "fs";
 import { createHttpGuard, isLoopbackHost, readJsonBody, sendJson } from "./http-guard.js";
-import { TOKEN_LIFE_MS, createToken, isFirefoxOrigin, linkFilePath, linkProof, newChallenge, readBridgeSecret, readOwnFile, removeLinkFile, writeLinkFile, writeOwnFile } from "./link-auth.js";
+import { TOKEN_LIFE_MS, createToken, isFirefoxOrigin, linkFilePath, linkProof, newChallenge, openOwnLog, readBridgeSecret, readOwnFile, removeLinkFile, writeLinkFile, writeOwnFile } from "./link-auth.js";
 import { redactParams, redactToolCall } from "./redact.js";
 import { checkCall as checkDomainLimits, limitTarget, limitsActive, limitsCover, limitsFromText, normalizeLimits } from "./domain-policy.js";
 import { TOOL_TIERS, getToolTier } from "./tool-tiers.js";
 import { createApprovals } from "./approvals.js";
 import { readableFile } from "./file-access.js";
+import { providerUrlProblem } from "./provider-url.js";
+import { PAGE_NOTE, PAGE_TEXT_INSTRUCTIONS, withPageNote } from "./page-text.js";
+import { chatToolArguments, cliArguments, ownToolRules } from "./cli-args.js";
 import { homedir, tmpdir, cpus as osCpus, loadavg as osLoadavg } from "os";
 import { join, isAbsolute, resolve as resolvePath } from "path";
 import { promisify } from "util";
 import { AsyncLocalStorage } from "async_hooks";
 import { VIEWER_URI, VIEWER_MIME, VIEWER_HTML } from "./viewer-app.js";
 import { readUploadFiles, uploadPaths } from "./upload-bytes.js";
+import { createCallOrder } from "./call-order.js";
 import {
   saveWorkflowFile,
   deleteWorkflowFile,
@@ -270,9 +277,14 @@ function isNpmGlobalPermissionError(text) {
 // Only enabled when AUTODOM_WIRE_LOG=1 is set, to avoid unnecessary
 // disk I/O and file growth in production use.
 const _wireLogEnabled = process.env.AUTODOM_WIRE_LOG === "1";
-const _wireLog = _wireLogEnabled
-  ? createWriteStream("/tmp/autodom-wire.log", { flags: "a" })
-  : null;
+// Everything that is typed and read goes through here: a file for this user only.
+const _wireLog = (() => {
+  if (!_wireLogEnabled) return null;
+  const dir = join(autodomHome(), "logs");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const fd = openOwnLog(join(dir, "wire.log"));
+  return fd === null ? null : createWriteStream(null, { fd });
+})();
 const _wireTs = () => new Date().toISOString();
 
 if (_wireLog) {
@@ -804,8 +816,9 @@ function challengeBrowser(socket, req, accept) {
 // what makes it stop for five minutes and show its user that an update is needed.
 function _askOldExtensionToReload(socket, message) {
   const id = String(message.instanceId || "legacy").slice(0, 80);
-  const first = !_reloadAsked.has(id);
-  if (_reloadAsked.size < 100) _reloadAsked.add(id);
+  // With the list full nobody is told any more: it could not be told only once.
+  const first = _reloadAsked.size < 100 && !_reloadAsked.has(id);
+  if (first) _reloadAsked.add(id);
   socket.send(
     JSON.stringify(
       first
@@ -866,6 +879,8 @@ let _chatClientUsed = false; // so shutdown only reports it gone when it existed
 // (and the finish_session that closes them) never touch the IDE session's.
 const scriptRunContext = new AsyncLocalStorage();
 let _scriptRunSeq = 0;
+// Who a call belongs to: its tabs, its browser and its place in the queue behind an upload (_callOrder).
+// All clients of the optional HTTP ports count as this server's own client, so they share a queue.
 function frameClientId() {
   const scriptClient = scriptRunContext.getStore()?.clientId;
   if (scriptClient) return scriptClient;
@@ -877,9 +892,24 @@ function frameClientId() {
 // undo data for it, and { undo } is filled with what it reported.
 const codeUndoContext = new AsyncLocalStorage();
 const dialogNotes = createDialogNotes();
+// The notes never decide whether a reply arrives: whatever goes wrong in them stays here.
+function _inNotes(work, otherwise) {
+  try {
+    return work();
+  } catch (err) {
+    diagLog(`dialog notes failed: ${err?.message || err}`);
+    return otherwise?.();
+  }
+}
 
 function codeUndoFrameFields(store = codeUndoContext.getStore()) {
   return store?.runId ? { captureUndo: { runId: store.runId, seq: store.seq } } : {};
+}
+
+// Open dialogs that a note has named to this client: they may be answered.
+function toldDialogsFrameField() {
+  const keys = dialogNotes.toldKeys(frameClientId());
+  return keys.length ? { toldDialogs: keys } : {};
 }
 
 function isolationFrameFields() {
@@ -900,7 +930,8 @@ const CONFIRM_WAIT_MS = Number(process.env.AUTODOM_CONFIRM_WAIT_MS) || 25_000;
 
 // Set while re-running a tool the user already approved (confirm_action after
 // the user's yes, or an MCP inputRequired answer), so every extension call it
-// makes skips the confirmation hold.
+// makes skips the confirmation hold. { confirmed, tool, approvedFor }: approvedFor is the
+// page the user was asked about, { site, tabId }. The extension checks it before it acts.
 const confirmedToolContext = new AsyncLocalStorage();
 
 // The MCP request a tool is running for, so callExtensionTool can pick up
@@ -941,10 +972,43 @@ const CANCELLED_RESULT_ERROR = "CANCELLED";
 // own timeout before giving up on it itself.
 const PROXY_RELAY_GRACE_MS = 1000;
 
+// The page a call would act on now: { site, tabId }, or null when it names its address, acts
+// on none, or the browser did not say in time. Asked before the calls that wait behind that one. The user's yes then counts for no page, so the
+// extension answers the approved call with the page and the user is asked again.
+async function _approvalPage(tool, params) {
+  if (limitTarget(tool, params).kind === "url" || (isPrimaryServer && !_isExtensionReady())) return null;
+  const { url, action, tabId } = params || {};
+  let timer;
+  const late = new Promise((resolve) => (timer = setTimeout(resolve, 3000, null)));
+  const answer = confirmedToolContext.run(undefined, () =>
+    codeUndoContext.run(undefined, () => callExtensionTool("__approval_page", { tool, params: { url, action, tabId } }, { inTurn: true })),
+  );
+  const got = await Promise.race([answer.catch(() => null), late]);
+  clearTimeout(timer);
+  return _page(got?.page);
+}
+const _page = (p) => (typeof p?.site === "string" ? { site: p.site.slice(0, 300), tabId: Number.isInteger(p.tabId) ? p.tabId : null } : null);
+
+// For a hold the extension did not ask for, so that the question names the page.
+async function _holdOnPage(call) {
+  const shown = await _approvalPage(call.tool, call.params);
+  return _holdForConfirmation({ ...call, domain: call.domain || shown?.site || null, shown });
+}
+
+// What tells the extension that the user approved a call, and for which page.
+function _approvalFields(approval, tool, tier) {
+  if (approval?.confirmed !== true) return {};
+  return {
+    confirmed: true,
+    approvedFor: approval.approvedFor ?? null,
+    ...(tier === "destructive" || tool === approval.tool ? { asked: true } : {}),
+  };
+}
+
 // Hold a call until the user approves it. A client that can prompt (elicitation)
 // asks inline when it gets this result (_askForApproval); for the others the
 // side panel of the linked browser asks, and confirm_action waits for the answer.
-function _holdForConfirmation({ tool, params, domain, tier, rule, reason, hint, mcpCall: callerMcp }) {
+function _holdForConfirmation({ tool, params, domain, tier, rule, reason, hint, shown, mcpCall: callerMcp }) {
   // Captured by callExtensionTool at entry: the hold itself is often
   // created from the TOOL_RESULT socket callback, outside the MCP call's
   // async context.
@@ -958,6 +1022,7 @@ function _holdForConfirmation({ tool, params, domain, tier, rule, reason, hint, 
     rule: rule || null,
     reason: reason || null, // for the user
     hint: hint || null, // for the agent
+    shown: _page(shown), // the page the question is about
     client: mcpCall?.clientInfo?.name || null,
     // The MCP tool whose execute made the held extension call.
     mcpTool: runs ? mcpCall.tool : null,
@@ -1111,7 +1176,7 @@ async function _siteAfter(tool, params, result, mcpCall) {
 }
 
 function _auditToolCall({ tool, params, tier, result, confirmed }) {
-  if (/^(0|off|false|no)$/.test(AUDIT_MODE)) return;
+  if (/^(0|off|false|no)$/.test(AUDIT_MODE) || tool === "__approval_page") return;
   if (tier === "read" && AUDIT_MODE !== "all") return;
   let decision = "executed";
   if (result?.blocked) decision = "blocked";
@@ -3243,7 +3308,7 @@ async function ensureProxyClientConnected() {
             if (pending) {
               clearTimeout(pending.timer);
               pendingCalls.delete(message.id);
-              pending.resolve(message.result, message.timing);
+              pending.resolve(message.result, message.timing, message.dialogState);
             } else if (dialogIn(message.result)) {
               ws.send(JSON.stringify({ type: "INTERNAL_PROXY_CANCEL", id: message.id, reason: "late_reply" }));
             }
@@ -3251,6 +3316,8 @@ async function ensureProxyClientConnected() {
             approvals.decide(message.confirmId, message.approved === true);
           } else if (message?.type === "APPROVAL_SHOWN") {
             _shownApprovals.get(message.confirmId)?.({ ok: message.ok === true, why: String(message.why || "") });
+          } else if (message?.type === "DIALOG_OPENED" || message?.type === "DIALOG_CLOSED") {
+            _noteDialog(message);
           } else if (message?.type === "PROXY_REFUSED" && message.reason === "retiring") {
             // The close (1013) that follows starts _waitForRetiredBridge.
             _retiringBridgePid = Number.parseInt(message.pid, 10) > 0 ? Number.parseInt(message.pid, 10) : 0;
@@ -3511,7 +3578,6 @@ async function _handleTestCli(socket, message) {
     cliExtraArgs: String(cfg.cliExtraArgs || ""),
     cliModel: String(cfg.cliModel || "").trim(),
     cliTimeoutMs: 60000,
-    cliPlannerOnly: true,
   };
   if (!providerConfig.cliBinary) {
     providerConfig.cliBinary = CLI_CATALOG[providerConfig.cliKind]?.binary || "";
@@ -3678,17 +3744,10 @@ function _handleAiChatRequest(socket, message) {
     message;
   touchActivity();
 
-  // Debug: log what provider info we received from the extension
+  // Sizes and names only: this log is kept, and the question and the page are the user's.
   process.stderr.write(
-    `[AutoDOM] ━━━ AI_CHAT_REQUEST ━━━\n` +
-      `[AutoDOM]   text: "${(text || "").substring(0, 60)}"\n` +
-      `[AutoDOM]   provider (raw): ${JSON.stringify(provider)}\n` +
-      `[AutoDOM]   providerConfig.provider: ${providerConfig?.provider || "(none)"}\n` +
-      `[AutoDOM]   providerConfig.openaiApiKey: ${providerConfig?.openaiApiKey ? "SET (" + providerConfig.openaiApiKey.length + " chars)" : "EMPTY"}\n` +
-      `[AutoDOM]   providerConfig.anthropicApiKey: ${providerConfig?.anthropicApiKey ? "SET (" + providerConfig.anthropicApiKey.length + " chars)" : "EMPTY"}\n` +
-      `[AutoDOM]   providerConfig.ollamaBaseUrl: ${providerConfig?.ollamaBaseUrl || "EMPTY"}\n` +
-      `[AutoDOM]   providerConfig.ollamaModel: ${providerConfig?.ollamaModel || "EMPTY"}\n` +
-      `[AutoDOM]   providerConfig.openaiBaseUrl: ${providerConfig?.openaiBaseUrl || "EMPTY"}\n`,
+    `[AutoDOM] Chat request: ${String(text || "").length} characters, provider ${providerConfig?.provider || provider?.provider || "none"}` +
+      `${providerConfig?.cliKind ? ` (${providerConfig.cliKind})` : ""}\n`,
   );
 
   // A request from a browser's chat panel needs that browser, not the
@@ -3715,7 +3774,7 @@ function _handleAiChatRequest(socket, message) {
     try {
       await dialogNotes.run(notes, () => _runAiChatRequestAsync(socket, message));
     } finally {
-      notes.end();
+      _inNotes(() => notes.end());
       _brokerLocalRuns--;
     }
   })();
@@ -4256,7 +4315,7 @@ function _runInternalProxyCall(socket, message, release) {
   // Send a TOOL_RESULT back to the secondary, but only if its socket is
   // still open — it may have closed while we were waiting on the extension.
   let relaySentAt = null;
-  const sendResult = (result, extTiming) => {
+  const sendResult = (result, extTiming, dialogState) => {
     release();
     if (!socket || socket.readyState !== 1) return;
     const timing =
@@ -4268,7 +4327,7 @@ function _runInternalProxyCall(socket, message, release) {
         : undefined;
     try {
       socket.send(
-        JSON.stringify({ type: "TOOL_RESULT", id: message.id, result, ...(timing ? { timing } : {}) }),
+        JSON.stringify({ type: "TOOL_RESULT", id: message.id, result, dialogState, ...(timing ? { timing } : {}) }),
       );
     } catch (_) {}
   };
@@ -4310,10 +4369,10 @@ function _runInternalProxyCall(socket, message, release) {
       release();
     };
     pendingCalls.set(internalId, {
-      resolve: (res, extTiming) => {
+      resolve: (res, extTiming, dialogState) => {
         forget();
         if (dialogIn(res)) _keepNamingCall(socket, message.id, internalId, instanceId);
-        sendResult(res, extTiming);
+        sendResult(res, extTiming, dialogState);
       },
       reject: () => {},
       // Backstop only: the secondary times out first and sends
@@ -4342,9 +4401,12 @@ function _runInternalProxyCall(socket, message, release) {
       tool: message.tool,
       params,
       timeoutMs,
-      ...(message.confirmed === true ? { confirmed: true } : {}),
+      ...(message.confirmed === true
+        ? { confirmed: true, approvedFor: _page(message.approvedFor), ...(message.asked === true || tier === "destructive" ? { asked: true } : {}) }
+        : {}),
       ..._domainFrameFields(limits, tier),
       ...(message.isolation === false ? { isolation: false } : {}),
+      ...(Array.isArray(message.toldDialogs) ? { toldDialogs: message.toldDialogs } : {}),
       ...(Number.isFinite(message.isolationIdleMs)
         ? { isolationIdleMs: message.isolationIdleMs }
         : {}),
@@ -4481,11 +4543,24 @@ function _handleToolResult(socket, message) {
     if (extensionSocketFor(pending.instanceId) !== socket) return;
     clearTimeout(pending.timer);
     pendingCalls.delete(message.id);
-    pending.resolve(message.result, message.timing);
+    pending.resolve(message.result, message.timing, message.dialogState);
   } else if (dialogIn(message.result) && isExtensionSocket(socket)) {
     // It crossed our cancel: nobody hears of that dialog.
     sendToolCancel(message.id, "late_reply", socket._autodomInstanceId);
   }
+}
+
+// ── DIALOG_OPENED / DIALOG_CLOSED ────────────────────────────
+// A native dialog in a client's tab. Every secondary hears it: each knows its own clients.
+function _handleDialogEvent(socket, message) {
+  if (!isExtensionSocket(socket)) return;
+  _noteDialog(message);
+  for (const peer of proxyPeers.keys()) if (peer.readyState === 1) peer.send(JSON.stringify(message));
+}
+function _noteDialog({ type, key, dialog, clients }) {
+  if (typeof key !== "string") return;
+  if (type === "DIALOG_CLOSED") dialogNotes.closed(key);
+  else if (dialogIn({ dialog }) && Array.isArray(clients)) dialogNotes.opened(key, dialog, clients);
 }
 
 // ── KEEPALIVE / PONG ─────────────────────────────────────────
@@ -5027,15 +5102,16 @@ async function _runSelfUpdateInBackground(socket, id, { scope = "all" } = {}) {
     }
 
     sendProgress(2, 0, 0, "Fetching latest version info…");
-    const metadataRes = await fetchWithTimeout(
-      UPDATE_METADATA_URL,
-      {},
-      15000,
-    );
-    if (!metadataRes.ok) {
-      throw new Error(`updates.json HTTP ${metadataRes.status}`);
-    }
-    const metadata = await metadataRes.json();
+    const { metadata, waiting } = await loadUpdate({
+      metadataUrl: UPDATE_METADATA_URL,
+      keys: await readUpdateKeys(serverDir),
+      fetchJson: async (url) => {
+        const res = await fetchWithTimeout(url, {}, 15000);
+        if (res.status === 404) return null;
+        if (!res.ok) throw new Error(`${url.split("/").at(-1)} HTTP ${res.status}`);
+        return res.json();
+      },
+    });
     const {
       version: latestVersion,
       url: zipUrl,
@@ -5055,6 +5131,7 @@ async function _runSelfUpdateInBackground(socket, id, { scope = "all" } = {}) {
       scope === "all" && compareExtensionVersions(currentVersion, latestVersion) < 0;
     const needServer = compareExtensionVersions(serverOnDisk, latestVersion) < 0;
 
+    if (!needExtension && !needServer && waiting) throw new Error(notSignedYet(waiting));
     if (!needExtension && !needServer) {
       sendProgress(100, 0, 0, `Already on v${currentVersion}`);
       reply({
@@ -5077,7 +5154,7 @@ async function _runSelfUpdateInBackground(socket, id, { scope = "all" } = {}) {
     if (install.kind === "git") {
       const lockBefore = await lockfileHash(serverDir);
       sendProgress(20, 0, 0, `Fetching v${latestVersion} from Git…`);
-      const { tag, commit } = await gitUpdateToTag(installRoot, latestVersion);
+      const { tag, commit } = await gitUpdateToTag(installRoot, latestVersion, undefined, { commit: metadata.commit });
       _reensureInstallMarker(); // no-op unless this is the owned folder
       if ((await lockfileHash(serverDir)) !== lockBefore) {
         sendProgress(70, 0, 0, "Installing server dependencies…");
@@ -5508,6 +5585,8 @@ const _WS_MESSAGE_HANDLERS = Object.freeze({
   INTERNAL_APPROVAL: _handleInternalApproval,
   APPROVAL_DECISION: _handleApprovalDecision,
   TOOL_RESULT: _handleToolResult,
+  DIALOG_OPENED: _handleDialogEvent,
+  DIALOG_CLOSED: _handleDialogEvent,
   GET_UPLOAD_CONTENTS: _handleGetUploadContents,
   KEEPALIVE: _handleKeepaliveOrPong,
   PONG: _handleKeepaliveOrPong,
@@ -5589,52 +5668,66 @@ function _toolTargetDomain(tool, params) {
 
 // Uploads name files on this machine. Every path is checked (file-access.js) and
 // replaced by where it really leads, so what the user approves is what is sent.
-// The next calls wait behind that check, so an upload keeps its place among them. Not for ever:
-// a network folder may never answer.
-const UPLOAD_CHECK_MS = 5000;
-let _uploadCheck = null;
-function _callUpload(params, options) {
-  let checked;
-  const before = _uploadCheck;
-  const mine = Promise.race([new Promise((resolve) => (checked = resolve)), new Promise((resolve) => setTimeout(resolve, UPLOAD_CHECK_MS).unref())]);
-  _uploadCheck = mine;
-  void mine.then(() => {
-    if (_uploadCheck === mine) _uploadCheck = null;
-  });
-  return _checkAndUpload(params, options, before, checked).finally(checked);
-}
+// The calls after an upload wait behind that check (call-order.js), but not for ever: a network folder may
+// never answer. Then the upload has lost its place and is not sent, as a click on Submit may be next.
+const UPLOAD_CHECK_MS = Number(process.env.AUTODOM_UPLOAD_CHECK_MS) || 5000;
+const _callOrder = createCallOrder();
 
-async function _checkAndUpload(params, options, before, checked) {
+// { files } or { error }, in UPLOAD_CHECK_MS at most.
+async function _checkUpload(params, options) {
   const named = Array.isArray(params?.files) && params.files.length ? params.files : params?.filePath ? [params.filePath] : [];
-  const { filePath: _one, ...rest } = params || {};
   const approved = options?.confirmed === true || confirmedToolContext.getStore()?.confirmed === true;
-  try {
+  let over = false;
+  const check = async () => {
     const files = [];
     for (const path of named) {
+      if (over) return null;
       const real = await readableFile(path);
       if (approved && real !== path) throw new Error(`${path} changed after it was approved.`);
       files.push(real);
     }
-    await before;
-    const sent = callExtensionTool("upload_file", { ...rest, files }, { ...options, filesChecked: true });
-    checked();
-    return await sent;
+    return { files };
+  };
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(resolve, UPLOAD_CHECK_MS, { error: "its files could not be checked in time, and the calls after it went first." });
+  });
+  try {
+    return await Promise.race([check(), late]);
   } catch (err) {
-    const result = { error: `Not uploaded: ${err.message}`, blocked: true };
-    _auditToolCall({ tool: "upload_file", params, tier: getToolTier("upload_file", params), result });
-    return result;
+    return { error: err.message };
+  } finally {
+    over = true;
+    clearTimeout(timer);
   }
 }
 
+// An upload, or a call that came while one of its client waits.
+function _callInTurn(tool, params, options) {
+  const signal = options.signal || mcpRequestContext.getStore()?.signal || null;
+  const send = (upload) => {
+    if (signal?.aborted) return _cancelledToolResult(tool);
+    if (!upload) return callExtensionTool(tool, params, { ...options, inTurn: true });
+    if (upload.error) {
+      const result = { error: `Not uploaded: ${upload.error}`, blocked: true };
+      _auditToolCall({ tool, params, tier: getToolTier(tool, params), result });
+      return result;
+    }
+    const { filePath: _one, ...rest } = params || {};
+    return callExtensionTool(tool, { ...rest, files: upload.files }, { ...options, inTurn: true });
+  };
+  return _callOrder.take(frameClientId(), send, tool === "upload_file" ? _checkUpload(params, options) : undefined);
+}
+
 function callExtensionTool(tool, params, options = {}) {
-  if (tool === "upload_file" && !options.filesChecked) return _callUpload(params, options);
-  if (_uploadCheck && !options.filesChecked) return _uploadCheck.then(() => callExtensionTool(tool, params, options));
+  if (!options.inTurn && (tool === "upload_file" || _callOrder.isWaiting(frameClientId()))) return _callInTurn(tool, params, options);
   // Read now, in the caller's async context: the reply is resolved from the
   // socket's message handler, where codeUndoContext.getStore() is empty.
   const undoStore = codeUndoContext.getStore() || null;
   const notes = dialogNotes.current();
-  const confirmedExecution =
-    options?.confirmed === true || confirmedToolContext.getStore()?.confirmed === true;
+  _inNotes(() => notes?.calls(frameClientId()));
+  const approval = confirmedToolContext.getStore() || (options?.confirmed === true ? { confirmed: true, tool } : null);
+  const confirmedExecution = approval?.confirmed === true;
   // Aborted when the MCP client cancels the request it is waiting on.
   const mcpCall = mcpRequestContext.getStore() || null;
   const clientSignal = options?.signal || mcpCall?.signal || null;
@@ -5654,7 +5747,7 @@ function callExtensionTool(tool, params, options = {}) {
     `toolCall START tool=${tool} isPrimary=${isPrimaryServer} active=${browsers.active() ?? "none"} extReady=${_isExtensionReady()} pendingCalls=${pendingCalls.size}`,
   );
   return new Promise((resolve, reject) => {
-    const wrappedResolve = (rawResult, hopTiming) => {
+    const wrappedResolve = (rawResult, hopTiming, dialogState) => {
       let result = rawResult;
       // Undo summary for a run_code call: into its context, never to callers.
       if (result && typeof result === "object" && !Array.isArray(result) && "__undo" in result) {
@@ -5662,7 +5755,12 @@ function callExtensionTool(tool, params, options = {}) {
         if (undoStore && __undo && typeof __undo === "object") undoStore.undo = __undo;
         result = rest;
       }
-      notes?.heard(tool, result, () => marks.takeBack());
+      // Not heard: then nobody knows whether the agent will hear of its dialog.
+      _inNotes(() => notes?.heard(tool, result, () => marks.takeBack(), { dialogState }), () => dialogIn(result) && marks.takeBack());
+      if (result && typeof result === "object" && "__tell" in result) {
+        const { __tell, ...rest } = result;
+        result = rest;
+      }
       let timingRec = null;
       if (marks.sentAt != null) {
         timingRec = buildTimingRecord({
@@ -5676,8 +5774,9 @@ function callExtensionTool(tool, params, options = {}) {
         timingStats.record(timingRec);
       }
       // The extension's approval rules said "ask" for this tool on this
-      // site: hold it exactly like confirm mode does.
-      if (result?.approvalRequired && !confirmedExecution) {
+      // site: hold it exactly like confirm mode does. Also when the page changed
+      // after the user's yes: that was for another page, so they are asked again.
+      if (result?.approvalRequired && (!confirmedExecution || result.pageChanged)) {
         result = _holdForConfirmation({
           mcpCall,
           tool,
@@ -5687,6 +5786,7 @@ function callExtensionTool(tool, params, options = {}) {
           rule: result.rule,
           reason: result.message,
           hint: result.hint,
+          shown: result.shown,
         });
       }
       _auditToolCall({ tool, params, tier: auditTier, result, confirmed: confirmedExecution });
@@ -5737,7 +5837,7 @@ function callExtensionTool(tool, params, options = {}) {
         }
         // Re-enter with a settled role. Bounded to one extra hop: the role
         // is now primary, proxy, or degraded — never bootstrapping.
-        resolve(await callExtensionTool(tool, params, options));
+        resolve(await callExtensionTool(tool, params, { ...options, inTurn: true }));
       })();
       return;
     }
@@ -5745,7 +5845,7 @@ function callExtensionTool(tool, params, options = {}) {
     if (bridgeRole === BRIDGE_ROLE.DEGRADED) {
       (async () => {
         if (await recoverBridge()) {
-          resolve(await callExtensionTool(tool, params, options));
+          resolve(await callExtensionTool(tool, params, { ...options, inTurn: true }));
           return;
         }
         diagLog(`toolCall FAIL tool=${tool} reason=bridge_degraded`);
@@ -5778,15 +5878,10 @@ function callExtensionTool(tool, params, options = {}) {
         return;
       }
       if (CONFIRM_MODE && proxyTier === "destructive" && !confirmedExecution) {
-        const held = _holdForConfirmation({
-          mcpCall,
-          tool,
-          params,
-          domain: _toolTargetDomain(tool, params),
-          tier: proxyTier,
-        });
-        diagLog(`toolCall CONFIRM_REQUIRED (worker) tool=${tool} confirmId=${held.confirmId}`);
-        wrappedResolve(held);
+        void _holdOnPage({ mcpCall, tool, params, domain: _toolTargetDomain(tool, params), tier: proxyTier }).then((held) => {
+          diagLog(`toolCall CONFIRM_REQUIRED (worker) tool=${tool} confirmId=${held.confirmId}`);
+          wrappedResolve(held);
+        }, reject);
         return;
       }
       (async () => {
@@ -5802,17 +5897,17 @@ function callExtensionTool(tool, params, options = {}) {
           // through the primary path.
           await _waitForProxyReady();
           if (isPrimaryServer) {
-            resolve(await callExtensionTool(tool, params, options));
+            resolve(await callExtensionTool(tool, params, { ...options, inTurn: true }));
             return;
           }
           if (await recoverBridge()) {
-            resolve(await callExtensionTool(tool, params, options));
+            resolve(await callExtensionTool(tool, params, { ...options, inTurn: true }));
             return;
           }
           // Waiting out a retiring broker ended degraded: answer through the
           // degraded path, whose error carries the reason.
           if (_retiringBridgePid != null && bridgeRole === BRIDGE_ROLE.DEGRADED) {
-            resolve(await callExtensionTool(tool, params, options));
+            resolve(await callExtensionTool(tool, params, { ...options, inTurn: true }));
             return;
           }
           connected = await ensureProxyClientConnected();
@@ -5856,9 +5951,9 @@ function callExtensionTool(tool, params, options = {}) {
         });
 
         pendingCalls.set(id, {
-          resolve: (res, hopTiming) => {
+          resolve: (res, hopTiming, dialogState) => {
             detachAbort();
-            wrappedResolve(res, hopTiming);
+            wrappedResolve(res, hopTiming, dialogState);
           },
           reject,
           timer,
@@ -5875,10 +5970,11 @@ function callExtensionTool(tool, params, options = {}) {
               tool,
               params,
               timeoutMs,
-              ...(confirmedExecution ? { confirmed: true } : {}),
+              ..._approvalFields(approval, tool, auditTier),
               domains: DOMAIN_LIMITS,
               ...isolationFrameFields(),
               ...codeUndoFrameFields(undoStore),
+              ...toldDialogsFrameField(),
             }),
           );
         } catch (err) {
@@ -5942,7 +6038,7 @@ function callExtensionTool(tool, params, options = {}) {
         // Re-enter the primary path now that the extension is back. The
         // recursive call goes through the full guardrail / confirm-mode
         // pipeline, so we don't have to duplicate that logic here.
-        resolve(await callExtensionTool(tool, params, options));
+        resolve(await callExtensionTool(tool, params, { ...options, inTurn: true }));
       })();
       return;
     }
@@ -5960,11 +6056,10 @@ function callExtensionTool(tool, params, options = {}) {
       // For destructive tools in confirm mode, return a confirmation request
       if (CONFIRM_MODE && tier === "destructive" && !confirmedExecution) {
         // Auto-expires after 5 minutes.
-        const held = _holdForConfirmation({ mcpCall, tool, params, domain: _toolTargetDomain(tool, params), tier });
-        diagLog(
-          `toolCall CONFIRM_REQUIRED tool=${tool} confirmId=${held.confirmId}`,
-        );
-        wrappedResolve(held);
+        void _holdOnPage({ mcpCall, tool, params, domain: _toolTargetDomain(tool, params), tier }).then((held) => {
+          diagLog(`toolCall CONFIRM_REQUIRED tool=${tool} confirmId=${held.confirmId}`);
+          wrappedResolve(held);
+        }, reject);
         return;
       }
     }
@@ -5991,9 +6086,9 @@ function callExtensionTool(tool, params, options = {}) {
     });
 
     pendingCalls.set(id, {
-      resolve: (res, hopTiming) => {
+      resolve: (res, hopTiming, dialogState) => {
         detachAbort();
-        wrappedResolve(res, hopTiming);
+        wrappedResolve(res, hopTiming, dialogState);
       },
       reject,
       timer,
@@ -6012,10 +6107,11 @@ function callExtensionTool(tool, params, options = {}) {
         tool,
         params,
         timeoutMs,
-        ...(confirmedExecution ? { confirmed: true } : {}),
+        ..._approvalFields(approval, tool, tier),
         ..._domainFrameFields(DOMAIN_LIMITS, tier),
         ...isolationFrameFields(),
         ...codeUndoFrameFields(undoStore),
+        ...toldDialogsFrameField(),
       });
     } catch (err) {
       pendingCalls.delete(id);
@@ -6860,6 +6956,8 @@ async function callOpenAIProvider({
   onTextDelta,
   requestId,
 }) {
+  const problem = providerUrlProblem(providerConfig.openaiBaseUrl);
+  if (problem) throw new Error(problem);
   const baseUrl = (
     providerConfig.openaiBaseUrl || "https://api.openai.com/v1"
   ).replace(/\/+$/, "");
@@ -7083,6 +7181,8 @@ async function callOllamaProvider({
   onTextDelta,
   requestId,
 }) {
+  const problem = providerUrlProblem(providerConfig.ollamaBaseUrl, { key: false });
+  if (problem) throw new Error(problem);
   const baseUrl = (
     providerConfig.ollamaBaseUrl || "http://localhost:11434"
   ).replace(/\/+$/, "");
@@ -7499,8 +7599,7 @@ function shouldUseCliBrowserAgent(text, context, conversationHistory) {
   // Single-action browser intents (e.g. "open settings", "click Save",
   // "navigate to leads", "scroll to bottom"). Routing these through
   // vision-plan is dramatically faster than letting CLI bridges spin up
-  // their own agent loop (`--allow-all-tools` on copilot, full session
-  // for codex/claude). One snapshot + one planner call handles the
+  // their own agent loop (a full session for copilot, codex and claude). One snapshot + one planner call handles the
   // common cases; the chatty loop still exists as a fallback if the
   // planner returns no/invalid steps.
   const singleAction =
@@ -7688,9 +7787,9 @@ async function callCliBrowserAgent({
   // A plan's steps and long results do not reach the CLI in full: add the dialogs.
   const notes = dialogNotes.current();
   const askCli = async ({ prompt, ...options }) => {
-    const missing = notes?.missingFrom(prompt) || [];
-    const answer = await runCliPrompt({ prompt: [prompt, ...missing].join("\n"), ...options });
-    notes?.told();
+    const missing = _inNotes(() => notes?.missingFrom(prompt)) || [];
+    const answer = await runCliPrompt({ prompt: [prompt, ...missing, ...(missing.length ? [PAGE_NOTE] : [])].join("\n"), ...options });
+    _inNotes(() => notes?.told());
     return answer;
   };
 
@@ -7716,12 +7815,8 @@ async function callCliBrowserAgent({
     ]);
     const MAX_PASSES = cliPerf.visionPlanMaxPasses;
     const MAX_REPAIRS_PER_PASS = cliPerf.visionPlanMaxRepairsPerPass;
-    // Planner-only flag tells runCliPrompt to skip CLI agent loops
-    // (copilot's --allow-all-tools etc.) — we want a single LLM reply.
-    const plannerProviderConfig = {
-      ...providerConfig,
-      cliPlannerOnly: true,
-    };
+    // Without mcpTools the CLI has no tools: one LLM reply.
+    const plannerProviderConfig = providerConfig;
     let visionPlanFell = false;
     let totalExecuted = 0;
     let totalRepairs = 0;
@@ -8353,9 +8448,9 @@ function extractCliFinalResponse(stdout) {
 // `claude` or `codex` daily.
 //
 // Supported kinds:
-//   claude  → spawn `<binary> -p` and write prompt to stdin
-//   codex   → spawn `<binary> exec -` and write prompt to stdin
-//   custom  → spawn `<binary> <extraArgs...>` and write prompt to stdin
+//   claude, copilot, codex, gemini → cliArguments (cli-args.js)
+//   custom  → `<binary> <extraArgs...>`
+// The prompt always goes to stdin.
 // Streaming text extractor for CLI stdout. Parses NDJSON / JSON-array
 // stream-json events as they arrive on stdout and emits incremental
 // assistant text via onText(chunk). Handles the same shapes as
@@ -8597,7 +8692,7 @@ async function _codexEnabledMcpServers(binary) {
 }
 
 // ─── AutoDOM tools for the chat's own CLI ────────────────────
-// A chat request answered by the local Claude CLI gets the same tools as
+// A chat request answered by the local Claude or Copilot CLI gets the same tools as
 // any MCP client: the CLI is pointed at a loopback MCP endpoint of this
 // process, as its only MCP server and with its built-in tools off. Calls
 // arriving there run as the chat (client id <id>:chat, the user's tab),
@@ -8608,9 +8703,11 @@ let _chatMcpPort = null;
 
 function _cliMcpToolsEnabled(providerConfig) {
   if (process.env.AUTODOM_CLI_MCP_TOOLS === "0") return false;
-  if ((providerConfig?.cliKind || "claude").trim().toLowerCase() !== "claude") return false;
-  // The user's own MCP flags win.
-  return !/(^|\s)--(strict-)?mcp-config(\s|=|$)/.test(providerConfig?.cliExtraArgs || "");
+  const kind = (providerConfig?.cliKind || "claude").trim().toLowerCase();
+  if (kind !== "claude" && kind !== "copilot") return false;
+  const extra = splitArgs(providerConfig?.cliExtraArgs || "");
+  // The user's own MCP flags win, and for Copilot any flag about tools.
+  return kind === "claude" ? !extra.some((a) => /^--(strict-)?mcp-config(=|$)/.test(a)) : !ownToolRules(kind, extra);
 }
 
 async function _ensureChatMcpEndpoint() {
@@ -8646,7 +8743,7 @@ async function _ensureChatMcpEndpoint() {
 // CLI arguments that attach the endpoint for one chat request, and a
 // release() that revokes its token. The token goes in a 0600 file, not on
 // the command line, so it is not visible in the process list.
-async function _attachChatMcp() {
+async function _attachChatMcp(kind) {
   const port = await _ensureChatMcpEndpoint();
   const token = randomBytes(32).toString("hex");
   _chatMcpTokens.add(token);
@@ -8656,14 +8753,18 @@ async function _attachChatMcp() {
     file,
     JSON.stringify({
       mcpServers: {
-        autodom: { type: "http", url: `http://127.0.0.1:${port}/mcp`, headers: { Authorization: `Bearer ${token}` } },
+        autodom: {
+          type: "http",
+          url: `http://127.0.0.1:${port}/mcp`,
+          headers: { Authorization: `Bearer ${token}` },
+          ...(kind === "copilot" && { tools: ["*"] }),
+        },
       },
     }),
     { mode: 0o600 },
   );
   return {
-    // Each of these flags takes a list; the next flag ends it.
-    args: ["--mcp-config", file, "--strict-mcp-config", "--tools", "", "--allowedTools", "mcp__autodom"],
+    args: chatToolArguments(kind, { file, tools: toolListPayload().map((t) => t.name) }),
     release() {
       _chatMcpTokens.delete(token);
       rmSync(dir, { recursive: true, force: true });
@@ -8723,53 +8824,31 @@ async function runCliPrompt({ prompt, providerConfig, requestId, onTextDelta, mc
     );
   }
 
-  // Vision-plan/planner-only callers ask for a single-shot LLM reply with
-  // no tool/agent loop. CLI-bridges otherwise drag in their own
-  // copilot-style agent (slow, multi-turn) which defeats the point.
-  const plannerOnly = !!providerConfig.cliPlannerOnly;
   const userPickedJsonCodex =
     /\s--json(\s|$)/.test(userArgsJoined) ||
     /\s--output-format(\s|=)/.test(userArgsJoined);
   const wantCodexJson = kind === "codex" && !userPickedJsonCodex;
   const codexJsonArgs = wantCodexJson ? ["--json"] : [];
 
-  const chatMcp = mcpTools && _cliMcpToolsEnabled(providerConfig) ? await _attachChatMcp() : null;
-  const mcpIsolationArgs = chatMcp ? chatMcp.args : await _cliMcpIsolationArgs(kind, binary, userArgsJoined);
+  const chatMcp = mcpTools && _cliMcpToolsEnabled(providerConfig) ? await _attachChatMcp(kind) : null;
+  const mcpIsolationArgs = chatMcp ? [] : await _cliMcpIsolationArgs(kind, binary, userArgsJoined);
   if (_isAborted(requestId)) {
     chatMcp?.release();
     throw new AiAbortError(requestId);
   }
 
-  let args;
-  let writePromptToStdin = true;
-  if (kind === "claude") {
-    args = ["-p", ...mcpIsolationArgs, ...claudeJsonArgs, ...modelArgs, ...extraArgs];
-  } else if (kind === "codex") {
-    // Newer codex CLI accepts the prompt as a positional arg. Stdin mode
-    // (`-`) silently truncated long prompts on 0.125+, so prefer arg form.
-    args = [
-      "exec",
-      "--skip-git-repo-check",
-      ...mcpIsolationArgs,
-      ...codexJsonArgs,
-      ...modelArgs,
-      ...extraArgs,
-      prompt,
-    ];
-    writePromptToStdin = false;
-  } else if (kind === "copilot") {
-    const copilotToolArgs = plannerOnly ? [] : ["--allow-all-tools"];
-    args = [...copilotToolArgs, ...modelArgs, "-p", prompt, ...extraArgs];
-    writePromptToStdin = false;
-  } else if (kind === "gemini") {
-    args = [...modelArgs, ...extraArgs, "-p", prompt];
-    writePromptToStdin = false;
-  } else {
-    args = [...modelArgs, ...extraArgs];
-  }
+  const args = cliArguments({
+    kind,
+    extraArgs,
+    modelArgs,
+    jsonArgs: [...claudeJsonArgs, ...codexJsonArgs],
+    isolationArgs: mcpIsolationArgs,
+    chat: chatMcp?.args ?? null,
+  });
 
+  // Never the prompt or the arguments: this log is kept.
   process.stderr.write(
-    `[AutoDOM] CLI provider: spawning '${binary}' kind=${kind} args=${JSON.stringify(args)} timeout=${timeoutMs ? timeoutMs + "ms" : "disabled"}\n`,
+    `[AutoDOM] CLI provider: starting ${kind} (${prompt.length} characters, timeout ${timeoutMs ? timeoutMs + "ms" : "off"})\n`,
   );
 
   return await new Promise((resolve, reject) => {
@@ -8913,11 +8992,9 @@ async function runCliPrompt({ prompt, providerConfig, requestId, onTextDelta, mc
     });
 
     try {
-      if (writePromptToStdin) {
-        proc.stdin.end(prompt);
-      } else {
-        proc.stdin.end();
-      }
+      // A CLI that quits early closes the pipe; its exit says what went wrong.
+      proc.stdin.on("error", () => {});
+      proc.stdin.end(prompt);
     } catch (writeErr) {
       finish(
         reject,
@@ -8950,7 +9027,7 @@ async function callCliProvider({
   const systemPreamble = buildProviderSystemPrompt(context, { responseStyle: providerConfig?.responseStyle });
   const historyText = conversationToProviderText(conversationHistory);
   const toolNote = mcpTools
-    ? "You have the AutoDOM browser tools (mcp__autodom__*) and they act on the user's current tab. " +
+    ? "You have the AutoDOM browser tools and they act on the user's current tab. " +
       "Use them to read the page and to do what is asked; take_screenshot shows you the page. " +
       "After each action read page_changes in the result and deal with any dialog it reports before going on.\n\n"
     : "";
@@ -9026,9 +9103,11 @@ function _withoutAtkParams(params = {}) {
 // changed since the last snapshot of the same page; anything else records
 // the baseline so a later diff has one.
 function snapshotWithHighlights(snap, text = snap.snapshot) {
-  return snap.contextHighlights?.length
-    ? "contextHighlights " + JSON.stringify(snap.contextHighlights) + "\n" + text
-    : text;
+  return [
+    snap.contextHighlights?.length && "contextHighlights " + JSON.stringify(snap.contextHighlights),
+    text,
+    snap.note && `note: ${snap.note}`,
+  ].filter(Boolean).join("\n");
 }
 
 function _snapshotView(snap, mode) {
@@ -9160,7 +9239,8 @@ function _serverInstructions(env = process.env) {
   let base =
     "Inspect page state before UI actions. Use explicit identifiers returned by tools across calls; MCP transport sessions are not application state. " +
     "Results of click, type and other action tools carry page_changes when the page reacted: a dialog or toast that opened (with @eN refs for its buttons), a navigation, a new tab, a native dialog, validation errors. Read it and deal with it before the next action. " +
-    "AutoDOM works in its own background tab group and never takes over the tab the user is using: navigate/open_new_tab open tabs in that group, and a user's tab is only touched when you adopt it explicitly with pin_tab {tabId}. Call finish_session when the task is done to close the tabs AutoDOM opened and put any adopted tab back.";
+    "AutoDOM works in its own background tab group and never takes over the tab the user is using: navigate/open_new_tab open tabs in that group, and a user's tab is only touched when you adopt it explicitly with pin_tab {tabId}. Call finish_session when the task is done to close the tabs AutoDOM opened and put any adopted tab back." +
+    PAGE_TEXT_INSTRUCTIONS;
   // Depth lives in the guide, read on demand; this stays short.
   base += ' A short guide is one call away: code_api {guide:"start"} (also errors, targeting, waits, tools, code-mode), or the autodom://guide resources.';
   const codeMode = _codeModeListing(env);
@@ -9267,22 +9347,25 @@ function _withArgNotes(result, notes) {
 async function _namingDialogs(signal, call) {
   const notes = dialogNotes.start();
   // At once: the client's next call may be on its way.
-  const detachAbort = _onClientAbort(signal, () => notes.end());
+  const end = () => _inNotes(() => notes.end());
+  const detachAbort = _onClientAbort(signal, end);
   try {
-    let result = await dialogNotes.run(notes, call);
+    const result = await dialogNotes.run(notes, call);
     if (signal?.aborted) return result;
     if (!Array.isArray(result?.content)) {
       // The user is asked for an approval first. A paused script goes on after that.
       notes.reportsOn(null);
       return result;
     }
-    const missing = notes.missingFrom(result.content.map((block) => block.text || "").join("\n"));
-    if (missing.length) result = { ...result, content: [...result.content, { type: "text", text: missing.join("\n") }] };
-    notes.told();
-    return result;
+    const missing = _inNotes(() => notes.missingFrom(result.content.map((block) => block.text || ""))) || [];
+    // Whatever comes of this, the note goes along: its dialog may have been passed on.
+    _inNotes(() => notes.told());
+    if (!missing.length) return result;
+    // What the dialog says is the page's text.
+    return { ...result, content: [...result.content, { type: "text", text: [...missing, PAGE_NOTE].join("\n") }] };
   } finally {
     detachAbort();
-    notes.end();
+    end();
   }
 }
 
@@ -9332,10 +9415,10 @@ function createAutoDomMcpServer() {
           const resumed = await _resumeApprovedTool(name, params, context, execute);
           // A resumed run_code script can pause at its next held call.
           if (resumed !== undefined) {
-            return _askForApproval(name, resumed, context) || say(normalizeMcpToolResult(finalizeResult(name, resumed, params)));
+            return _askForApproval(name, resumed, context) || say(withPageNote(name, normalizeMcpToolResult(finalizeResult(name, resumed, params))));
           }
           const value = await execute(params, context);
-          return _askForApproval(name, value, context) || say(normalizeMcpToolResult(finalizeResult(name, value, params)));
+          return _askForApproval(name, value, context) || say(withPageNote(name, normalizeMcpToolResult(finalizeResult(name, value, params))));
         }));
       },
     );
@@ -9424,6 +9507,7 @@ function _clientSupportsInlineApproval(context) {
 }
 
 function _parseHeld(value) {
+  if (value instanceof AtkOutput) value = value.text;
   if (value && typeof value === "object" && value.confirmRequired) return value;
   if (typeof value === "string" && value.startsWith('{"confirmRequired":true')) {
     try {
@@ -9492,10 +9576,14 @@ async function _resumeApprovedTool(tool, params, context, execute) {
 // the raw extension call that was held.
 function _runApprovedCall(pending, context, execute) {
   const run = typeof execute === "function" ? execute : pending.execute;
-  return confirmedToolContext.run({ confirmed: true }, () =>
-    typeof run === "function" && pending.mcpParams !== undefined
-      ? run(_cloneParams(pending.mcpParams), context)
-      : callExtensionTool(pending.tool, pending.params, { confirmed: true }),
+  // Its own tool, not confirm_action: a call that is held again must re-run this one.
+  const mcpCall = { ...mcpRequestContext.getStore(), tool: pending.mcpTool, params: pending.mcpParams, execute: run };
+  return mcpRequestContext.run(mcpCall, () =>
+    confirmedToolContext.run({ confirmed: true, tool: pending.tool, approvedFor: pending.shown || null }, () =>
+      typeof run === "function" && pending.mcpParams !== undefined
+        ? run(_cloneParams(pending.mcpParams), context)
+        : callExtensionTool(pending.tool, pending.params),
+    ),
   );
 }
 
@@ -10016,6 +10104,7 @@ function screenshotToolResult(result, params = {}) {
   if (result.truncated) lines.push(`Page is ${result.pageHeight}px tall; the image stops at 12000px.`);
   if (result.legend?.length) lines.push("Marked elements (click {ref}):", ...result.legend);
   if (result.diff) lines.push(`diff: ${JSON.stringify(result.diff)}`);
+  if (result.note) lines.push(`note: ${result.note}`);
   if (lines.length) content.push({ type: "text", text: lines.join("\n") });
   return { content };
 }
@@ -10336,7 +10425,7 @@ const _callerOf = (context) => ({
 const codeMode = createCodeMode({
   pageEvalPolicy: _pageEvalPolicy,
   holdPageEval: (def, params, context) =>
-    _holdForConfirmation({
+    _holdOnPage({
       tool: def.name,
       params,
       domain: null,
@@ -10842,7 +10931,7 @@ server.addTool({
       const value = await def.execute(params, context);
       // Held: hand the hold back untouched so the caller can approve it.
       if (_parseHeld(value)) return value;
-      const shaped = normalizeMcpToolResult(finalizeResult(name, value, params));
+      const shaped = withPageNote(name, normalizeMcpToolResult(finalizeResult(name, value, params)));
       return _withArgNotes(shaped, argNotes);
     });
   },
@@ -10930,7 +11019,10 @@ server.addTool({
     audit({ confirmed: true });
     if (paused) return _resumeCodeModeRun(confirmId, pending, context);
     try {
-      const result = _parseToolValue(await _runApprovedCall(pending, context, null));
+      const value = await _runApprovedCall(pending, context, null);
+      const again = _parseHeld(value);
+      if (again) return JSON.stringify(again); // the page changed: the user is asked again
+      const result = _parseToolValue(value);
       return JSON.stringify(
         {
           confirmed: true,

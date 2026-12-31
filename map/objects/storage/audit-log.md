@@ -24,7 +24,7 @@ and field, because a field called `text` or `value` does not say that it holds a
 
 - Server writer `_auditToolCall`: decision `executed` / `blocked` / `held_for_confirmation` /
   `deferred_user_takeover` / `error`, actor `agent` or `chat-user`; read-tier calls skipped unless
-  `AUTODOM_AUDIT=all`; `AUTODOM_AUDIT=0` off: `server/index.js:1048-1131`.
+  `AUTODOM_AUDIT=all`; `AUTODOM_AUDIT=0` off: `server/index.js:1094-1177`.
 - File: `auditFileFor` (`server/automation-store.js:261`), `appendAudit` (`:272`), `queryAudit`
   (`:350`, max 1000). Files are `0600` in a `0700` folder; `secureAudit` (`:281`)
   tightens older ones at start-up and changes nothing in them.
@@ -37,8 +37,8 @@ and field, because a field called `text` or `value` does not say that it holds a
   (`:303`), rotated to `.1` at 1 MiB. Shown in the popup's Logs tab.
 - Retention: `pruneAudit` deletes daily files older than `AUTODOM_AUDIT_RETENTION_DAYS`
   (default 90, `0` keeps forever) (`server/automation-store.js:312-348`); run at bridge
-  start-up and daily (`server/index.js:1050-1060`). Test `tests/audit-retention.test.mjs`.
-- Tool `audit_query`: `server/index.js:12641`.
+  start-up and daily (`server/index.js:1096-1106`). Test `tests/audit-retention.test.mjs`.
+- Tool `audit_query`: `server/index.js:12669`.
 - Extension log: `appendAudit` / `getAuditLog`, cap `AUDIT_LIMIT = 500`,
   `extension/background/action-gate.js:42`, `:417-424`.
 

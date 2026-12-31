@@ -1,9 +1,13 @@
 #!/usr/bin/env node
 
+// node scripts/verify-update-channel.mjs [base URL] [expected version] [--firefox]
+// --firefox checks the Firefox channel instead of the Chromium one.
 import { createHash } from "node:crypto";
+import { FIREFOX_ID } from "./firefox-manifest.mjs";
 
-const baseUrl = (process.argv[2] || "https://eziocode.github.io/autodom-extension").replace(/\/$/, "");
-const expectedVersion = process.argv[3] || "";
+const positional = process.argv.slice(2).filter((arg) => !arg.startsWith("--"));
+const baseUrl = (positional[0] || "https://eziocode.github.io/autodom-extension").replace(/\/$/, "");
+const expectedVersion = positional[1] || "";
 const MAX_ARTIFACT_BYTES = 50 * 1024 * 1024;
 
 function fail(message) {
@@ -29,6 +33,31 @@ async function sha256Response(response, label) {
     hash.update(value);
   }
   return { sha256: hash.digest("hex"), bytes };
+}
+
+async function verifyFirefox() {
+  const channel = await (await fetchOk(`${baseUrl}/firefox-updates.json`)).json();
+  const update = channel?.addons?.[FIREFOX_ID]?.updates?.at(-1);
+  if (!update) fail(`firefox-updates.json has no update for ${FIREFOX_ID}`);
+  if (expectedVersion && update.version !== expectedVersion) {
+    fail(`published Firefox version ${update.version} != expected ${expectedVersion}`);
+  }
+  if (!/^https:\/\//.test(update.update_link || "")) fail("invalid Firefox update_link");
+  if (!/^sha256:[a-f0-9]{64}$/.test(update.update_hash || "")) fail("invalid Firefox update_hash");
+  // The copy that `autodom setup` links to for a first install is the same file.
+  for (const url of [update.update_link, `${baseUrl}/autodom-firefox.xpi`]) {
+    const actual = await sha256Response(await fetchOk(url), url);
+    if (`sha256:${actual.sha256}` !== update.update_hash) {
+      fail(`${url} SHA-256 mismatch: ${actual.sha256} != ${update.update_hash.slice(7)}`);
+    }
+    console.log(`[verify-update-channel] ${url}: ${actual.bytes} bytes, sha256=${actual.sha256}`);
+  }
+  console.log(`[verify-update-channel] OK Firefox v${update.version} (${FIREFOX_ID})`);
+}
+
+if (process.argv.includes("--firefox")) {
+  await verifyFirefox();
+  process.exit(0);
 }
 
 const metadataResponse = await fetchOk(`${baseUrl}/updates.json`);

@@ -613,7 +613,7 @@
       transition,
     });
 
-    return decision;
+    return { ...decision, asked: true };
   }
 
   function _safeParamsPreview(params) {
@@ -791,6 +791,15 @@
   // ── Calls that reach a site through the user's login ────────
   const COOKIE_TOOLS = new Set(["get_cookies", "set_cookie", "delete_cookie", "clear_cookies"]);
 
+  /** Does a call act on whatever page is there, rather than on a URL it names or on none? */
+  const PAGE_TOOLS = new Set(["close_tab", "browser_close", "close_popup", "browser_navigate_back"]);
+  function actsOnPage(tool, params) {
+    if (PAGE_TOOLS.has(tool)) return true;
+    if (/^(script|schedule)_/.test(tool)) return false; // files of the server, not the page
+    if (tool === "navigate" || tool === "browser_navigate") return limitTarget(tool, params).kind !== "url";
+    return ["tab", "steps"].includes(limitTarget(tool, params).kind);
+  }
+
   /** The URL a call acts on when it names one, else null (it acts on the page). */
   function callUrl(tool, params) {
     const t = limitTarget(tool, params);
@@ -849,11 +858,16 @@
     return Array.isArray(params?.files) && params.files.length ? params.files.map(String) : params?.filePath ? [String(params.filePath)] : [];
   }
 
+  /** A hidden file or folder in the path, or a name that a key or a login has. */
+  function privateFile(path) {
+    const parts = String(path).split(/[\\/]+/).filter(Boolean);
+    return parts.some((p) => /^\.[^.]/.test(p)) || PRIVATE_NAME.test(parts.at(-1) || "");
+  }
+
   /** Why these files may not be uploaded, or null. */
   function uploadRefusal(params) {
     for (const file of uploadFiles(params)) {
-      const parts = file.split(/[\\/]+/).filter(Boolean);
-      if (parts.some((p) => /^\.[^.]/.test(p)) || PRIVATE_NAME.test(parts.at(-1) || "")) {
+      if (privateFile(file)) {
         return `${file} is hidden or looks like a private file (a key or a login), so AutoDOM does not upload it.`;
       }
     }
@@ -861,9 +875,10 @@
   }
 
   globalThis.AutoDOMActionGate = {
+    privateFile,
     uploadFiles,
     uploadRefusal,
-    domainLimits: { limitTarget, normalizeLimits, limitsActive, limitsCover, checkCall },
+    domainLimits: { limitTarget, actsOnPage, normalizeLimits, limitsActive, limitsCover, checkCall },
     siteDataNeed,
     callUrl,
     toolRisk: { TOOLS, toolRisk },

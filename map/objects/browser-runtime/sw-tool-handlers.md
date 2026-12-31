@@ -27,7 +27,10 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   ([browser-adapter](browser-adapter.md)), never of the user agent. A tool that needs a DevTools
   protocol command starts with `_withoutDevTools("<tool>", "<command>")`, which refuses only where
   that command is not answered ([firefox-protocol](firefox-protocol.md)). `emulate` checks one
-  command per option before it applies any.
+  command per option, and the parts of an option (`_emulateParts`), before it applies any.
+- `execute_code`, `evaluate_script` and `execute_async_script` end in `_codeResult`: where the page's
+  policy blocks code and the browser has no way around it (`can.cspEval` false), the "not possible" error.
+- The cookie tools and undo pass the tab's `cookieStoreId` (Firefox containers) as `storeId`.
 - Module load order (adapter first, then flags, `media-tools` before `agent-tools`):
   `extension/background/service-worker.js:14-69`.
 - `TOOL_HANDLERS = new Map([...])`, 105 literal entries: `:7097-7246`. Added later:
@@ -35,9 +38,9 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   (`:7514`).
 - Bridge calls enter at `_onWsConn_TOOL_CALL` (`:4671`) and reach `handleToolCall` (`:7630`);
   full hop list in [tool-call](../../processes/tool-call.md). `handleToolCall` applies a
-  per-domain rate limit (off by default, `rateLimitConfig` `:3621`), then looks up the handler;
-  a missing one returns `Unknown tool` (`:7681`).
-- Chat-agent entry: `executeAgentTool` (`:1703`) — rate limit, takeover, ActionGate, then handler.
+  per-domain rate limit (off by default, `rateLimitConfig` `:3648`), then looks up the handler;
+  a missing one returns `Unknown tool` (`:7716`).
+- Chat-agent entry: `executeAgentTool` (`:1729`) — rate limit, takeover, ActionGate, then handler.
 - Page work: `executeInTab(tabId, func, args, world)` via `chrome.scripting.executeScript`
   (`:8727`); target tab `getActiveTab(ctx)` (`:8403`).
 - A page function that still runs when its page is left gives `null`. Chromium does that by itself only for a
@@ -55,9 +58,20 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   (`:8262`). For click, type_text, press_key, select_option and fill_form the page observer is
   armed inside the action's own injection (`_wfAct` `:8318`, page entry `_pageWfObserveAct`
   `extension/background/workflow-engine.js:1370`); other tools arm with a call of their own.
-  `_settleAndCollect` (`extension/background/service-worker.js:8339`) probes and collects in one
+  `_settleAndCollect` (`extension/background/service-worker.js:8374`) probes and collects in one
   injection once the DOM is quiet. The 50 ms quiet window (`OBSERVE_QUIET_MS`) is the floor of
   every observed action: `docs/action-bench.json`, `scripts/action-bench.mjs`.
+- A window the browser blocked: `page_changes.popup_blocked: { url }` and a `hint`. No browser tells an
+  extension, so `extension/background/blocked-popups.js` (`AutoDOMBlockedPopups.watch`) wraps `window.open` in
+  the page's own world, in every frame, while an observed action runs, and takes it off afterwards. `null`
+  from it means blocked; a page's own function in its place is left alone. A `target=_blank` link or form
+  and `noopener` tell nothing: there a tab that has not come within a second (`_watchOpens`) means blocked.
+  Each try is told at once, because the page may go on to another address. When a dialog interrupts the
+  action the watch goes on (`_opensAfterDialog`), and the reply to `handle_dialog` has the result. When the
+  dialog goes in another way, the watch ends. A tab has one watch at a time: a new one ends the last first.
+  `observe:false` and steps of a workflow run are not watched.
+- `wait_for_new_tab` and `wait_for_popup` answer `DIALOG_OPEN` when a dialog is open or opens meanwhile, and
+  leave the target alone when the client chose another tab while they waited.
 - `wait_for_network_idle` waits for the requests a tab has open. `extension/background/request-watch.js`
   (`AutoDOMRequests`) follows them with `webRequest` from the moment a tab becomes AutoDOM's
   (`onTabTaken`) or is first used, because a page tells only about finished ones; it stops when the tab is
@@ -113,16 +127,21 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   only "ok" is looked at that is not ok (`_whyNotOk`, `failedField` in `server/unknown-navigation.js`).
 - `handle_dialog` answers only a dialog the agent was told about (`_namedDialogs`, kept until the tab
   closes; a restart of the worker loses it, and the tab then counts as new). If another one is open it
-  names that one and answers nothing. Only in a tab where none was ever named is one answered without
+  names that one and answers nothing: "no longer open" when the named one went away unanswered, "not
+  been reported yet" after an answered one or one that the agent never heard of (`_nameNextDialog`). Only in a tab where none was ever named is one answered without
   that. A dialog counts as named where a reply with it leaves for the agent (`_nameDialogs`): when a
   bridge call is answered and was not cancelled, and in `runAgentLoop` when the model has answered a
-  request that shows it. `TOOL_CANCEL` for a finished call takes it back (`_takeBackReply`). The steps
-  of the worker's own `batch_actions` may answer what an earlier step has named. Chromium's protocol has no ID for a dialog, so one that is
+  request that shows it. `TOOL_CANCEL` for a finished call takes it back (`_takeBackReply`). For the
+  server's notes, `DIALOG_OPENED` and `DIALOG_CLOSED` report the dialogs in a client's tab by a key
+  (`_tellOpened`, `_dialogClosed`), and a `TOOL_RESULT` that names one says which and whether it is open
+  (`dialogState`). `toldDialogs` in a `TOOL_CALL` are those that only a note has named to the agent. The steps
+  of the worker's own `batch_actions` may answer what an earlier step has named, and the calls of one
+  model turn (or the steps of one vision plan) what an earlier one opened (`_dialogOfThisTurn`). Chromium's protocol has no ID for a dialog, so one that is
   replaced in the milliseconds after the check cannot be told apart. Firefox holds several dialogs at
   once and binds the answer to an ID instead.
 - `snapshotAfter: true` (sent by the server for an action's `snapshot` parameter) makes
-  `_withSnapshotAfter` (`:7891`) attach the interactive snapshot as `result.__snapshot`.
-- The action cursor is drawn in the background (`_consumeActionPointer` `:8681`); it never
+  `_withSnapshotAfter` (`:7873`) attach the interactive snapshot as `result.__snapshot`.
+- The action cursor is drawn in the background (`_consumeActionPointer` `:8663`); it never
   delays the action's result.
 - `hover` bounds each CDP command (`HOVER_CMD_TIMEOUT_MS`) and falls back to synthetic events when a
   move stalls (`toolHover`). Chromium holds real input back for seconds in a hidden page, also in the
@@ -132,7 +151,7 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
 - The policy check hands the tab it read to the rate limit (`ctx._preTab`, `:13518`), and a
   page loaded in AutoDOM's own tab group gets the page library at once (`tabs.onUpdated`
   listener above `_contextHighlights`). Time spent settling and waiting on the step barrier is
-  counted in `_swCostTotals` (`:4396`) and shown by `autodom_diagnostics`.
+  counted in `_swCostTotals` (`:4378`) and shown by `autodom_diagnostics`.
 
 ## Connected to
 
@@ -160,4 +179,4 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
 
 ## See
 
-- Source: `extension/background/service-worker.js:7083`
+- Source: `extension/background/service-worker.js:7117`

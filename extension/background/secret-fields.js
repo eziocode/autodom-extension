@@ -63,13 +63,13 @@
     });
   }
 
-  // Rebuilds only what changes; anything else is returned as it is.
-  function walk(value, key, change) {
+  // Rebuilds only what changes; anything else is returned as it is. keep(object): leave it out.
+  function walk(value, key, change, keep) {
     if (typeof value === "string") return change(value, key);
-    if (!value || typeof value !== "object") return value;
+    if (!value || typeof value !== "object" || keep?.(value)) return value;
     let copy = null;
     for (const [k, v] of Object.entries(value)) {
-      const next = walk(v, Array.isArray(value) ? key : k, change);
+      const next = walk(v, Array.isArray(value) ? key : k, change, keep);
       if (next === v) continue;
       copy ??= Array.isArray(value) ? [...value] : { ...value };
       copy[k] = next;
@@ -77,31 +77,42 @@
     return copy ?? value;
   }
 
-  function hideValues(result, secrets) {
+  // For the text of an error, which may quote what `keep` names: changes the rest of it.
+  function aroundQuotes(result, keep, change) {
+    const quotes = new Set();
+    if (keep) walk(result, null, (text) => text, (value) => keep(value) && (value.message && quotes.add(value.message), true));
+    const around = (text, key, [quote, ...more]) =>
+      quote === undefined ? change(text, key) : text.split(quote).map((part) => around(part, key, more)).join(quote);
+    return (text, key) => (key === "error" && quotes.size ? around(text, key, [...quotes]) : change(text, key));
+  }
+
+  /** keep(object): true for one that holds no field's value, such as a native dialog. */
+  function hideValues(result, secrets, keep) {
     const real = secrets.filter(Boolean);
     if (!real.length) return result;
-    return walk(result, null, (text, key) => {
+    const change = (text, key) => {
       const secret = PLAIN.has(key) ? undefined : match(text, real);
       return secret !== undefined ? hidden(secret) : inAttributes(text, real);
-    });
+    };
+    return walk(result, null, aroundQuotes(result, keep, change), keep);
   }
 
   /** False when no string in the result can be a field's value. */
-  function mayHoldValue(result) {
+  function mayHoldValue(result, keep) {
     let may = false;
     walk(result, null, (text, key) => {
       may ||= text !== "" && (!PLAIN.has(key) || (/\bvalue\s*=/i.test(text) && !text.startsWith("data:")));
       return text;
-    });
+    }, keep);
     return may;
   }
 
   /** For a page that could not be asked: no field value leaves unchecked. */
-  function hideUnchecked(result) {
+  function hideUnchecked(result, keep) {
     const why = "[hidden: the page did not answer]";
-    return walk(result, null, (text, key) =>
-      text && (key === "value" || key === "selectedValue") ? why : text.replace(ATTRIBUTE, (_all, before) => `${before}"${why}"`),
-    );
+    const change = (text, key) =>
+      text && (key === "value" || key === "selectedValue") ? why : text.replace(ATTRIBUTE, (_all, before) => `${before}"${why}"`);
+    return walk(result, null, aroundQuotes(result, keep, change), keep);
   }
 
   globalThis.AutoDOMSecretFields = { collectSecrets, hideValues, hideUnchecked, mayHoldValue };

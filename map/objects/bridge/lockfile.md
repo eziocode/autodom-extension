@@ -23,16 +23,16 @@ only the same OS user can read the token. Written to a temp file and renamed, be
 
 ## Shape
 
-- Path: `lockFilePath`, `server/index.js:1451`; same path in `brokerLockPath`,
-  `server/broker-spawn.js:22`, and `bridgeLockPath`, `server/link-auth.js` (read by
+- Path: `lockFilePath`, `server/index.js:1497`; same path in `brokerLockPath`,
+  `server/broker-spawn.js:23`, and `bridgeLockPath`, `server/link-auth.js` (read by
   `readBridgeLock`, `:12`, for the native host and `autodom setup`).
 - Fields `pid`, `port`, `httpPort?`, `mcpHttpPort?`, `serverPath`, `startedAt`, `token`:
-  `writeLockFile`, `server/index.js:1728-1749`; `readLockFile`, `:1712` (null for a file of another user).
-- Removed only by its owner (`pid` + `serverPath` match): `:1751-1768`.
+  `writeLockFile`, `server/index.js:1774-1795`; `readLockFile`, `:1758` (null for a file of another user).
+- Removed only by its owner (`pid` + `serverPath` match): `:1797-1814`.
 - Primary re-asserts it every 5 s (30 s when idle) if missing or owned by someone else, because
-  peers delete locks with dead pids and can race a fresh primary: `:1560-1579`.
+  peers delete locks with dead pids and can race a fresh primary: `:1606-1625`.
 - Spawn race guard is a separate file, `autodom-bridge-<port>.spawn`
-  (`server/broker-spawn.js:26`).
+  (`server/broker-spawn.js:27`).
 
 ## Connected to
 
@@ -46,7 +46,7 @@ only the same OS user can read the token. Written to a temp file and renamed, be
 ## If you change this
 
 - **Hits:** file name or fields → `broker-spawn.js`, `bridge-client.js` (native host, setup), proxy token lookup
-  (`readProxyAuthToken`, `server/index.js:3031`), stale-lock cleanup (`decideReap`, `server/index.js:4826`); mode 0600 is a security property
+  (`readProxyAuthToken`, `server/index.js:3077`), stale-lock cleanup (`decideReap`, `server/index.js:4866`); mode 0600 is a security property
   (`SECURITY.md`).
 - **Does not hit:** extension (it never reads the lockfile; its helper reads the token, [native-host](native-host.md)).
 
@@ -59,4 +59,4 @@ only the same OS user can read the token. Written to a temp file and renamed, be
 
 ## See
 
-- Source: `server/index.js:1728`
+- Source: `server/index.js:1774`

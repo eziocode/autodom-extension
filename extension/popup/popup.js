@@ -29,6 +29,8 @@ const DOM = {
   browsersList: $("#browsersList"),
   autoUpdateToggle: $("#autoUpdateToggle"),
   periodicUpdateCheckToggle: $("#periodicUpdateCheckToggle"),
+  periodicUpdateCheckRow: $("#periodicUpdateCheckRow"),
+  updateHint: $("#updateHint"),
   updatePolicyNotice: $("#updatePolicyNotice"),
   updatePolicyNoticeText: $("#updatePolicyNoticeText"),
   updatePolicyCommand: $("#updatePolicyCommand"),
@@ -525,6 +527,12 @@ async function _applyOrExplainDiscoveredUpdate(result) {
   showUpdatePolicyNotice(version, "Chrome did not download a pending CRX");
 }
 
+// Where the browser alone updates AutoDOM (Firefox), the worker says so in a note.
+function showUpdateNote(note) {
+  if (DOM.updateHint) DOM.updateHint.textContent = note;
+  if (DOM.periodicUpdateCheckRow) DOM.periodicUpdateCheckRow.style.display = "none";
+}
+
 function _updateCheckStatusLabel(result) {
   const status = result?.status || "unknown";
   if (status === "no_update") return "up to date";
@@ -586,6 +594,13 @@ async function runUpdateCheck() {
       return;
     }
 
+    if (result?.status === "browser_updates") {
+      paintUpdateButton(null, null);
+      showUpdateNote(result.note);
+      showPopupToast(result.note, "info", 9000);
+      return;
+    }
+
     // Pending means Chrome has downloaded the CRX and a reload can apply it.
     // Available means the published manifest is newer, so clicking Update
     // should keep asking Chrome to fetch/install it rather than reloading.
@@ -613,6 +628,7 @@ async function requestDueUpdateCheck(source) {
       force: false,
       source,
     });
+    if (result?.note) showUpdateNote(result.note);
     if (result?.pendingUpdate || result?.availableUpdate) {
       paintUpdateButton(result.pendingUpdate, result.availableUpdate);
     }
@@ -4124,6 +4140,8 @@ function initBridgeCheck() {
     fixBtn.disabled = !res.rows.some((r) => r.status !== "ok" && r.fixable);
     if (helperHint && helperCmd) {
       helperCmd.textContent = res.helperCommand || "autodom setup";
+      const helperText = $("#bridgeHelperText");
+      if (helperText && res.helperHint) helperText.textContent = res.helperHint;
       helperHint.hidden = res.helper;
     }
     if (meta) {

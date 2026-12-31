@@ -109,6 +109,8 @@ async function startServer(port, env) {
       ext.send(JSON.stringify({ type: 'APPROVAL_DECISION', clientId: msg.clientId, confirmId: msg.confirmId, approved: true }));
     }
     if (msg.type !== 'TOOL_CALL') return;
+    // Which page a call would act on: asked before it is held, and does nothing.
+    if (msg.tool === '__approval_page') return ext.send(JSON.stringify({ type: 'TOOL_RESULT', id: msg.id, result: { page: { site: 'a.test', tabId: 1 } } }));
     extCalls.push({ tool: msg.tool, confirmed: msg.confirmed === true, clientId: msg.clientId });
     ext.send(JSON.stringify({ type: 'TOOL_RESULT', id: msg.id, result: fakeExtension(msg) }));
   });

@@ -34,7 +34,7 @@ It cites source; source wins when they disagree.
 | Need | Go to |
 |---|---|
 | tests | `tests/*.test.mjs` (`node --test tests/*.test.mjs`), process tests in `server/test/` (list in `.github/workflows/build.yml`), real Chrome and Firefox in `tests/e2e/` (`node tests/e2e/run.mjs --browser chrome\|firefox`, not in CI) |
-| build / release | `scripts/build-extensions.mjs` (Chrome + Firefox packages), `scripts/build-chrome.sh`, `scripts/bump-version.sh`, `.github/workflows/release.yml` |
+| build / release | `scripts/build-extensions.mjs` (Chrome + Firefox packages), `scripts/dev-firefox.mjs` (try the Firefox one), `scripts/build-chrome.sh`, `scripts/bump-version.sh`, `.github/workflows/release.yml` |
 | user docs | `README.md`, `INSTALL.md`, `UPDATES.md`, `SECURITY.md`, `docs/WORKFLOWS.md` |
 
 ## Test isolation

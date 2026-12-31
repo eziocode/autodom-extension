@@ -196,6 +196,8 @@ export async function launch({ extensionDir, helper, headed = false, binary = pr
       if (!target) throw new Error("the service worker is not running");
       return evaluate(target.targetId, js);
     },
+    // A tab the user opens with the browser's own means, in front.
+    openTab: async (url) => void (await pipe.send("Target.createTarget", { url })),
     // Runs an expression in a page of the extension, where chrome.* works.
     async extension(js) {
       const url = `chrome-extension://${extensionId}/${EXTENSION_PAGE}`;

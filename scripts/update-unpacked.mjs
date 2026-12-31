@@ -21,8 +21,11 @@ import {
   gitUpdateToTag,
   installServerDependencies,
   locateStagedBundle,
+  loadUpdate,
   lockfileHash,
+  notSignedYet,
   prepareStagedServerDependencies,
+  readUpdateKeys,
   validateStagedExtension,
   validateUpdateMetadata,
 } from "../server/update-utils.js";
@@ -73,13 +76,16 @@ try {
   const currentVersion = String(currentManifest.version || "0.0.0");
   process.stdout.write(`Current version: v${currentVersion}\n`);
 
-  const metadataResponse = await fetch(METADATA_URL, {
-    signal: AbortSignal.timeout(15_000),
+  const { metadata, waiting } = await loadUpdate({
+    metadataUrl: METADATA_URL,
+    keys: await readUpdateKeys(serverDir),
+    fetchJson: async (url) => {
+      const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error(`${url.split("/").at(-1)} HTTP ${res.status}`);
+      return res.json();
+    },
   });
-  if (!metadataResponse.ok) {
-    throw new Error(`updates.json HTTP ${metadataResponse.status}`);
-  }
-  const metadata = await metadataResponse.json();
   const { version, url, sha256 } = validateUpdateMetadata(metadata, EXTENSION_ID);
   const bundle = bundleArtifact(metadata);
   let serverVersion = "0.0.0";
@@ -92,13 +98,14 @@ try {
   const needServer = compareExtensionVersions(serverVersion, version) < 0;
   if (!needExtension && !needServer) {
     process.stdout.write(`Already up to date (v${currentVersion}).\n`);
+    if (waiting) process.stdout.write(`${notSignedYet(waiting)}\n`);
     process.exit(0);
   }
 
   if (install.kind === "git") {
     process.stdout.write(`Fetching v${version} from Git…\n`);
     const lockBefore = await lockfileHash(serverDir);
-    const { tag } = await gitUpdateToTag(root, version);
+    const { tag } = await gitUpdateToTag(root, version, undefined, { commit: metadata.commit });
     if ((await lockfileHash(serverDir)) !== lockBefore) {
       process.stdout.write("Installing server dependencies…\n");
       await installServerDependencies(serverDir);

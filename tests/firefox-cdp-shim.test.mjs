@@ -260,6 +260,7 @@ test("no other code is run in the page", async () => {
 // ─── Under the real worker ───────────────────────────────────
 
 // The bridge's side of an upload: answer(request) is its reply, or null for none yet.
+const SHOWN = { site: "crm.test", tabId: 1 }; // the page of the question
 async function firefox({ page = fakePage(), active = true, globals, local, ...apis } = {}) {
   let seen;
   const sw = await ready({
@@ -285,10 +286,10 @@ async function firefox({ page = fakePage(), active = true, globals, local, ...ap
     const reply = bridge.answer(message);
     if (reply) setTimeout(deliver, 0, { id: message.id, ...reply });
   };
-  // Each upload asks the user first: approved, unless the test says otherwise.
+  // Each upload asks the user first: approved for this page, unless the test says otherwise.
   const upload = async (params, fileData, { confirmed = true } = {}) => {
     if (fileData) bridge.answer = () => ({ fileData });
-    return (await sw.tool("upload_file", params, { confirmed })).result;
+    return (await sw.tool("upload_file", params, { confirmed, approvedFor: SHOWN })).result;
   };
   return { sw, page, upload, asked, bridge, deliver, ...seen };
 }
@@ -365,7 +366,7 @@ test("a later call waits on the tab until the upload has its contents, as in Chr
     const one = page.input("one");
     bridge.answer = () => null;
     const done = [];
-    const upload = sw.tool("upload_file", { selector: "#one", filePath: "/x/a.txt" }, { confirmed: true }).then((r) => done.push("upload") && r.result);
+    const upload = sw.tool("upload_file", { selector: "#one", filePath: "/x/a.txt" }, { confirmed: true, approvedFor: SHOWN }).then((r) => done.push("upload") && r.result);
     const click = sw.tool("click", { selector: "#go", observe: false }).then(() => done.push("click"));
     for (let i = 0; i < 100 && !asked.length; i++) await new Promise((r) => setTimeout(r, 5));
     await new Promise((r) => setTimeout(r, 60));
@@ -526,25 +527,20 @@ test("the tools' own page expressions are matched whole, with the options they u
   await assert.rejects(sendCommand({ tabId: 1 }, "DOM.setFileInputFiles", { objectId: "{}", fileData: [], nodeId: 3 }), /DOM\.setFileInputFiles nodeId is not possible in Firefox: \S/);
 });
 
-test("commands of a later task: the tool still refuses, by name, before it does anything", async () => {
+test("commands nobody answers: the tool refuses, by name, before it does anything", async () => {
   const { sw } = await firefox();
-  const emulate = {
-    userAgent: "x", viewport: { width: 300, height: 300 }, colorScheme: "dark", network: "offline",
-    cpuThrottle: 2, locale: "de-DE", timezone: "Asia/Kolkata", touch: true,
-  };
+  const emulate = { colorScheme: "dark", cpuThrottle: 2, locale: "de-DE", timezone: "Asia/Kolkata", touch: true };
   for (const [option, value] of Object.entries(emulate)) {
     const { result } = await sw.tool("emulate", { [option]: value });
     assert.match(String(result.error), new RegExp(`^emulate ${option} is not possible in Firefox: \\S`));
   }
-  // It ignores the failure of each command it sends, so this used to look like a success.
-  assert.match(String((await sw.tool("emulate", { reset: true })).result.error), /^emulate is not possible in Firefox: \S/);
   for (const action of ["list", "clear"]) {
     assert.match(String((await sw.tool("network_rules", { action })).result.error), /^network_rules is not possible in Firefox: \S/);
   }
   const mixed = await sw.tool("emulate", { userAgent: "x", timezone: "Asia/Kolkata" });
-  assert.match(mixed.result.error, /^emulate/);
+  assert.match(mixed.result.error, /^emulate timezone is not possible/);
   assert.equal(sw.run("_debuggerAttached.size"), 0);
-  // Once a command is there, only the others are refused.
+  // Only what is not answered is refused.
   const sent = [];
   sw.ctx.AutoDOMFirefoxCdp.registerDomain("Emulation", { setUserAgentOverride: async (_, p) => void sent.push(p.userAgent) });
   assert.deepEqual(plain((await sw.tool("emulate", { userAgent: "x" })).result.applied), ["userAgent"]);

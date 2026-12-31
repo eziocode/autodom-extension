@@ -8,6 +8,8 @@
 //   5. Behind a broker each session gets its own request and its own answer.
 //   6. A browser that cannot ask, or none at all: refused, with the reason.
 //   7. A client that can prompt (elicitation) asks inline and the browser stays quiet.
+//   8. The answer counts for the page the question named: that page goes with the approved
+//      call, and when the browser says the page changed, the user is asked anew.
 //
 // Usage:  node server/test/test-approvals.cjs
 const fs = require("fs");
@@ -112,6 +114,89 @@ async function brokered() {
   }
 }
 
+const ONE = { site: "one.test", tabId: 7 };
+const TWO = { site: "two.test", tabId: 7 };
+// The browser as it answers an approved call: only when the yes was for the page it shows.
+const pageKeeper = (h) => (m) => {
+  if (m.confirmed && m.approvedFor?.site === h.page.site && m.approvedFor?.tabId === h.page.tabId) return { success: true, ranOn: h.page.site };
+  return { approvalRequired: true, ...(m.confirmed && { pageChanged: true }), tool: m.tool, tier: "destructive", domain: h.page.site, shown: h.page, message: `asks for ${h.page.site}` };
+};
+
+async function followsPage(who, asker, h) {
+  h.page = ONE;
+  h.reply = pageKeeper(h);
+  const mark = h.frames.length;
+  const held = await asker.call("set_storage", { key: "k", value: "v" });
+  const req = await until(() => h.approvals.find((r) => r.confirmId === held.confirmId));
+  check(`${who}: the question names the page`, held.domain === "one.test" && req?.domain === "one.test", { held, req });
+  h.page = TWO; // the tab moves on while the user thinks
+  h.decide(req, true);
+  await sleep(100);
+  const again = await asker.call("confirm_action", { confirmId: held.confirmId });
+  const sent = h.frames.slice(mark);
+  check(`${who}: the call says what the yes was for`, sent.length === 1 && sent[0].confirmed === true && sent[0].asked === true && JSON.stringify(sent[0].approvedFor) === JSON.stringify(ONE), sent);
+  check(`${who}: for another page it is held again`, again.confirmRequired === true && again.confirmId !== held.confirmId && again.domain === "two.test" && again.tool === "set_storage", again);
+  const alone = await asker.call("confirm_action", { confirmId: again.confirmId });
+  check(`${who}: and waits for a new answer`, alone.waitingForUser === true && h.frames.length === mark + 1, alone);
+  h.decide(await until(() => h.approvals.find((r) => r.confirmId === again.confirmId)), true);
+  await sleep(100);
+  const ran = await asker.call("confirm_action", { confirmId: again.confirmId });
+  check(`${who}: which runs it there, once`, ran.confirmed === true && ran.result?.ranOn === "two.test" && h.frames.length === mark + 2, ran);
+}
+
+async function pages() {
+  const h = await startBridge({ port: 19873, env });
+  try {
+    await followsPage("owner", h, h);
+
+    // A tool whose answer is text.
+    h.page = ONE;
+    const code = await h.call("execute_code", { code: "return 1" });
+    h.page = TWO;
+    h.decide(await until(() => h.approvals.find((r) => r.confirmId === code.confirmId)), true);
+    await sleep(100);
+    const codeAgain = await h.call("confirm_action", { confirmId: code.confirmId });
+    check("execute_code is held again too", codeAgain.confirmRequired === true && codeAgain.confirmId !== code.confirmId, codeAgain);
+    await h.call("cancel_action", { confirmId: codeAgain.confirmId });
+
+    // A script that waits at such a call is asked again as well, and then goes on.
+    h.page = ONE;
+    const paused = await h.call("run_code", { code: 'const r = await autodom.set_storage({ key: "k", value: "v" }); return { ranOn: r.ranOn, after: 1 };' });
+    h.page = TWO;
+    h.decide(await until(() => h.approvals.find((r) => r.confirmId === paused.confirmId)), true);
+    await sleep(100);
+    const second = await h.call("confirm_action", { confirmId: paused.confirmId });
+    check("a script: held again on the new page", second.confirmRequired === true && second.confirmId !== paused.confirmId, second);
+    h.decide(await until(() => h.approvals.find((r) => r.confirmId === second.confirmId)), true);
+    await sleep(100);
+    const end = await h.call("confirm_action", { confirmId: second.confirmId });
+    check("a script: goes on after the new answer", /two\.test/.test(JSON.stringify(end)) && !end.confirmRequired, end);
+
+    // The browser asked (a rule, or a call that always asks), not the server.
+    h.page = ONE;
+    const byBrowser = await h.call("type_text", { selector: "#a", text: "x" });
+    check("the browser's own question keeps its page too", byBrowser.confirmRequired === true && byBrowser.domain === "one.test", byBrowser);
+    h.decide(await until(() => h.approvals.find((r) => r.confirmId === byBrowser.confirmId)), true);
+    await sleep(100);
+    const typed = await h.call("confirm_action", { confirmId: byBrowser.confirmId });
+    check("and runs on it", typed.result?.ranOn === "one.test" && h.frames.at(-1).asked === true, typed);
+  } finally {
+    await h.stop();
+  }
+
+  const root = makeRoot();
+  const port = 19874;
+  const broker = { ...env, AUTODOM_BROKER: "1" };
+  const a = await startBridge({ port, root, env: broker });
+  const b = await startBridge({ port, root, env: broker, link: false });
+  try {
+    await followsPage("worker", b, a);
+  } finally {
+    await b.stop({ keepRoot: true });
+    await a.stop();
+  }
+}
+
 async function cannotAsk() {
   const old = await startBridge({ port: 19863, env, features: ["domains"] });
   try {
@@ -139,12 +224,15 @@ async function inline() {
     check("a client that can prompt is asked inline", /inputRequests|input_required|Allow it/i.test(JSON.stringify(r)), r);
     await sleep(150);
     check("and the browser is not asked as well", h.approvals.length === 0 && h.frames.length === 0, h.approvals);
+    h.page = { site: "one.test", tabId: 7 };
+    const here = await h.call("set_storage", { key: "k", value: "v" });
+    check("the inline question names the page as well", /on one\.test/.test(JSON.stringify(here)), here);
   } finally {
     await h.stop();
   }
 }
 
-Promise.all([owner(), brokered(), cannotAsk(), inline()]).then(done, (err) => {
+Promise.all([owner(), brokered(), pages(), cannotAsk(), inline()]).then(done, (err) => {
   console.error(err);
   process.exit(1);
 });

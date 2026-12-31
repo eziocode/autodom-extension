@@ -8,7 +8,11 @@ import { posix, win32 } from "node:path";
 
 export const EXTENSIONS_PAGE = "chrome://extensions";
 
-// Chromium browsers, in the order setup lists them. macApp: the app name under /Applications
+// The newest add-on signed for Firefox: release.yml puts it there when signing is turned on.
+export const FIREFOX_ADDON_URL = "https://eziocode.github.io/autodom-extension/autodom-firefox.xpi";
+
+// The browsers, in the order setup lists them. addonUrl: installs AutoDOM from this link instead
+// of the extensions page (Firefox, which has no such page). macApp: the app name under /Applications
 // (and for `open -a`); winPath: the executable under %LOCALAPPDATA%, %ProgramFiles% or
 // %ProgramFiles(x86)%; winExe: its name, tried on PATH when it is in none of those; linuxBins:
 // the commands that start it, first found wins.
@@ -61,6 +65,15 @@ export const BROWSERS = [
     linuxBins: ["chromium", "chromium-browser"],
   },
   { id: "arc", name: "Arc", macApp: "Arc" },
+  {
+    id: "firefox",
+    name: "Firefox",
+    macApp: "Firefox",
+    winPath: "Mozilla Firefox\\firefox.exe",
+    winExe: "firefox.exe",
+    linuxBins: ["firefox"],
+    addonUrl: FIREFOX_ADDON_URL,
+  },
 ];
 
 const WINDOWS_ROOTS = ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"];
@@ -120,7 +133,7 @@ export function clipboardInput(platform, text) {
  * else by name when it is on PATH.
  */
 export function extensionsPageCommand(platform, browser, has, { env = {}, exists = null } = {}) {
-  if (!browser) return null;
+  if (!browser || browser.addonUrl) return null;
   if (platform === "darwin") {
     return browser.macApp ? { cmd: "open", args: ["-a", browser.macApp, EXTENSIONS_PAGE] } : null;
   }

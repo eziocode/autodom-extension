@@ -24,7 +24,7 @@ because it holds page content (`server/atk/recall-store.js:1-5`).
 
 - `compactResult(tool, raw, params)` for heavy tools (`server/atk/index.js:91`);
   `finalizeResult` generic cap + stats for every tool (`:108`), applied in the registration
-  wrapper (`server/index.js:9217`).
+  wrapper (`server/index.js:9237`).
 - Off per call `verbose: true`, globally `AUTODOM_OUTPUT=full` (`server/atk/index.js:39-41`).
 - A cut reply is no use when it is a file: `print_to_pdf` asks `_replyIsCut` first and writes a larger PDF
   with `writeArtifact` (default `~/Downloads/autodom-pdf/`). A `run_code` script gets every reply whole.
@@ -32,7 +32,7 @@ because it holds page content (`server/atk/recall-store.js:1-5`).
 - Recall store: 64 entries, 32 MB, 30 min TTL (`server/atk/recall-store.js:8-12`).
 - User rules: `~/.autodom/filters.json`; project `.autodom/filters.json` only with
   `AUTODOM_TRUST_PROJECT_FILTERS=1` (`server/atk/rules.js:1-15`).
-- Tools `recall` (`server/index.js:11680`), `token_stats` (`:11693`).
+- Tools `recall` (`server/index.js:11708`), `token_stats` (`:11721`).
 
 ## Connected to
 

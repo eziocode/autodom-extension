@@ -52,7 +52,7 @@ answering those commands leaves the tools the same in both browsers.
     answering it is the "not possible" error.
   - An answer goes to the dialog the agent was told about, by its ID (`dialogId` in the opening event;
     the worker says when a reply with it has left). When that one is gone, `handle_dialog`
-    is an error that names the next one, and nothing is answered. This holds until the tab closes. Only
+    is an error that names the next one, with the texts of the worker, and nothing is answered. This holds until the tab closes. Only
     in a tab where no dialog was named or answered yet is one answered without having been named.
   - With `dialogWatch: off` nothing is registered; a tab AutoDOM works in gets the scripts at each
     navigation instead, so that its native dialogs are still reported.
@@ -69,9 +69,47 @@ answering those commands leaves the tools the same in both browsers.
   - `leavePage`: the "leave this page?" question cannot be seen or answered, so the page is asked to
     tell just before `navigate`, `close_tab` and `finish_session`.
 
+- `extension/firefox/emulation-domain.js` with `extension/firefox/emulation-page.js`: user agent,
+  location, network conditions and page size of one tab.
+  - Header, offline, latency and download speed: `webRequest` listeners with that `tabId`, there only
+    while something is emulated. Speed counts unpacked bytes. Upload speed is not possible, so the
+    3G/4G presets are refused.
+  - What a page asks its window (`navigator.userAgent`, `appVersion`, `onLine`, location) comes from
+    `emulation-page.js`. An HTML answer's content is held with `filterResponseData` until
+    `webNavigation.onCommitted` has put it into the document, so it is there before the
+    page's first script, whatever the page's policy, the latency and how busy the page is. The content
+    is let go when the document goes away, or will not begin: the tab is not loading any more (looked at
+    every second), or after 15 s. A document that begins only then gets its values late. So does one
+    that nothing held: one from the site's service worker, for which Firefox reports no request, or an
+    earlier one that begins while the next is held (told apart by address). The next reply on the tab
+    then says that it may have read the real values (`noteOnReply`); not for a page from the history. The values are read right before each call into the page:
+    its tab may be given back meanwhile. Frames with no request of their own (`about:blank`,
+    `srcdoc`) get it a moment late. Firefox itself makes `navigator.userAgent` follow the request's
+    header, so after a reset the open page is told the browser's own.
+  - Size: the tab moves to a popup window, which is resized until the page has exactly that size, and
+    back to its window and group on reset. The user's window keeps its size and gets the focus back. A
+    popup of the site that AutoDOM owns is resized itself; a popup of the user's is refused, and so is a tab
+    the user may have opened (`staysPut`), which AutoDOM never moves. Asked for by
+    `extension/background/tab-size.js` in both browsers; an error with `stuck` keeps the size on its record.
+  - It ends on reset, when the tab closes or when the session ends, not on a detach. An adopted tab is
+    given back through `onGiveBack`; without tab isolation the last client that asked ends it
+    (`onRelease`, or 30 s without the server). Every page call has a limit of 2 s, tabs do not wait for
+    each other, and `finish_session` says what could not be put back.
+  - What a chat or the panel set (`kept`, by name) stays when the clients' sessions end. Reset, closing
+    the tab and giving an adopted tab back end it all, and the one who set a value last counts.
+  - The background page is kept awake while something is emulated: listeners for one tab cannot wake
+    it. Kept in `chrome.storage.session` too (`__autodom_firefox_emulation`), in case it starts anew.
+  - `emulating` runs `emulate`, `set_viewport` and `set_geolocation`: after an error it puts back what
+    was set before the call, and the error names what it could not.
+  - Offline, Firefox stays on the page before; `leavePage` makes that an error when the call itself
+    lost the page. Closing never fails because of it.
+  - Parts of an option have their own reason in `NOT_POSSIBLE`, as
+    `Emulation.setDeviceMetricsOverride.mobile`; `_emulateParts` in the service worker asks for them.
+
 ## Connected to
 
-- **owns:** the set of attached tabs, the command table, the held dialogs, the hook's registration.
+- **owns:** the set of attached tabs, the command table, the held dialogs, the hook's registration,
+  the emulation of each tab and its popup windows.
 - **owned-by:** the background page.
 - **joins:** [browser-adapter](browser-adapter.md), [sw-tool-handlers](sw-tool-handlers.md).
 - **looks-like-but-is-not:** `_debuggerAttached` in the service worker, which tracks the same tabs
@@ -79,8 +117,8 @@ answering those commands leaves the tools the same in both browsers.
 
 ## If you change this
 
-- **Hits:** `tests/firefox-cdp-shim.test.mjs`, `tests/firefox-dialogs.test.mjs`; end-to-end groups
-  `capture`, `files` and `dialogs`. Changing the
+- **Hits:** `tests/firefox-cdp-shim.test.mjs`, `tests/firefox-dialogs.test.mjs`,
+  `tests/firefox-emulation.test.mjs`; end-to-end groups `capture`, `files`, `dialogs`, `emulation` and `csp`. Changing the
   expressions in `_stepSnap` or `toolUploadFile` breaks their match in `page-domain.js`.
 - **Does not hit:** Chromium, which never loads these files.
 
@@ -89,9 +127,10 @@ answering those commands leaves the tools the same in both browsers.
 | Surface | Role |
 |---|---|
 | service worker | sends commands, listens to events |
-| pages in AutoDOM's tabs | run `dialog-page.js` and `dialog-hook.js` |
+| pages in AutoDOM's tabs | run `dialog-page.js`, `dialog-hook.js` and, while emulated, `emulation-page.js` |
 
 ## See
 
 - Source: `extension/firefox/cdp-shim.js`, `extension/firefox/page-domain.js`,
-  `extension/firefox/dialogs.js`, `extension/firefox/dialog-hook.js`, `extension/firefox/dialog-page.js`
+  `extension/firefox/dialogs.js`, `extension/firefox/dialog-hook.js`, `extension/firefox/dialog-page.js`,
+  `extension/firefox/emulation-domain.js`, `extension/firefox/emulation-page.js`

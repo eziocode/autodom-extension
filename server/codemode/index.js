@@ -877,8 +877,11 @@ export function createCodeMode({
     }
     let ms = Date.now() - t0;
 
-    const held = parseHeld(raw) || parseHeld(tryParseJson(raw instanceof AtkOutput ? raw.text : raw));
-    if (held) {
+    const heldIn = (value) => parseHeld(value) || parseHeld(tryParseJson(value instanceof AtkOutput ? value.text : value));
+    let held = null;
+    // More than once when the page changed before the user's answer was used.
+    for (let next = heldIn(raw); next; next = heldIn(raw)) {
+      held = next;
       if (state.unattended) {
         // Nobody to ask. The hold must not outlive the run either.
         state.callLog.push(`${op} held ${ms}ms`);
@@ -920,11 +923,7 @@ export function createCodeMode({
       raw = decided.approvedValue;
       ms = 0;
       // Approved calls are logged as their own entry when they come back.
-      state.callLog.push(`${op} approved`);
-      if (parseHeld(raw) || parseHeld(tryParseJson(raw instanceof AtkOutput ? raw.text : raw))) {
-        Object.assign(entry, { state: "held", error: "approved but held again; not run" });
-        throw new ToolCallError("ToolError", `${op} was approved but held again; not run.`);
-      }
+      state.callLog.push(heldIn(raw) ? `${op} approved for another page` : `${op} approved`);
     }
 
     const value = normalize(state, raw);

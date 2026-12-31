@@ -69,12 +69,16 @@ const writeJson = (file, value) => fs.writeFileSync(file, JSON.stringify(value, 
 
 // server/ and extension/ as the release packs them (scripts/pack-release.sh): no node_modules,
 // no .DS_Store, no marker file.
+// These releases carry checksums only: signatures are test-server-self-update.cjs's subject.
+const withoutKeys = (serverDir) => fs.writeFileSync(path.join(serverDir, "update-keys.json"), JSON.stringify({ keys: [] }));
+
 function copyServer(dest) {
   const src = path.join(REPO, "server");
   fs.cpSync(src, dest, {
     recursive: true,
     filter: (p) => p !== path.join(src, "node_modules") && path.basename(p) !== ".DS_Store",
   });
+  withoutKeys(dest);
 }
 function copyExtension(dest) {
   const src = path.join(REPO, "extension");
@@ -369,6 +373,7 @@ async function main() {
     recursive: true,
     verbatimSymlinks: true,
   });
+  withoutKeys(path.join(D.app, "server"));
   writeJson(path.join(D.app, "install.json"), { launcherVersion: LAUNCHER_VERSION, source: "npm", marker: MARKER });
 
   const releases = { new: buildRelease(V_NEW), bad: buildRelease(V_BAD), newer: buildRelease(V_NEWER) };

@@ -27,7 +27,7 @@
  */
 
 import { execFile, spawn } from "child_process";
-import { promises as fs, openSync, readFileSync } from "fs";
+import { closeSync, promises as fs, readFileSync, writeSync } from "fs";
 import net from "net";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
@@ -41,7 +41,7 @@ import {
   portFromCommand,
 } from "./bridge-reaper.js";
 import { appDir, ownedInstall, readInstallRecord } from "./app-home.js";
-import { isFirefoxOrigin, linkProof, readBridgeSecret } from "./link-auth.js";
+import { isFirefoxOrigin, linkProof, openOwnLog, readBridgeSecret } from "./link-auth.js";
 import { detectBrowserName } from "./browser-name.js";
 import {
   bridgeLockPath as lockPath,
@@ -65,9 +65,12 @@ const LOG_PATH = join(tmpdir(), "autodom-native-host.log");
 const IS_WIN = process.platform === "win32";
 
 function log(msg) {
-  fs.appendFile(LOG_PATH, `[${new Date().toISOString()}] ${msg}\n`).catch(
-    () => {},
-  );
+  const fd = openOwnLog(LOG_PATH);
+  if (fd === null) return;
+  try {
+    writeSync(fd, `[${new Date().toISOString()}] ${msg}\n`);
+  } catch {}
+  closeSync(fd);
 }
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -419,7 +422,7 @@ async function startBridgeOnly(port) {
     return Number.parseInt(stdout.trim(), 10) || null;
   }
   // stdout MUST NOT be inherited: it is Chrome's native-messaging pipe.
-  const fd = openSync(logFile, "a");
+  const fd = openOwnLog(logFile) ?? "ignore";
   const child = spawn(process.execPath, args, {
     cwd: workDir,
     detached: true,

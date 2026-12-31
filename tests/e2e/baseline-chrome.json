@@ -1147,17 +1147,49 @@
   "tool": "wait_for_new_tab",
   "case": "opened from AutoDOM's tab in the background",
   "group": "tabs",
-  "status": "fail",
-  "ms": 4019,
-  "detail": "wait_for_new_tab: No new tab opened within 4000ms"
+  "status": "pass",
+  "ms": 500,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_new_tab",
+  "case": "opened by AutoDOM's own click while it waits",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 460,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_new_tab",
+  "case": "tabs the user opens meanwhile are not taken for it",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 3351,
+  "detail": ""
+ },
+ {
+  "tool": "finish_session",
+  "case": "leaves a tab the user may have opened from the page in front",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 774,
+  "detail": ""
+ },
+ {
+  "tool": "finish_session",
+  "case": "leaves the tabs the user opened from AutoDOM's page, or beside it",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 1321,
+  "detail": ""
  },
  {
   "tool": "click",
   "case": "window.open: opens a tab, or says it was blocked",
   "group": "tabs",
-  "status": "fail",
-  "ms": 137,
-  "detail": "the window was blocked and the reply does not say so: {\"success\":true,\"tag\":\"BUTTON\",\"text\":\"Open tab\",\"step\":13}"
+  "status": "pass",
+  "ms": 205,
+  "detail": ""
  },
  {
   "tool": "click",
@@ -1165,6 +1197,70 @@
   "group": "tabs",
   "status": "pass",
   "ms": 178,
+  "detail": ""
+ },
+ {
+  "tool": "click",
+  "case": "no word of a blocked window when none was blocked",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 375,
+  "detail": ""
+ },
+ {
+  "tool": "click",
+  "case": "a page's own window.open that shows a box in the page is no blocked window",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 198,
+  "detail": ""
+ },
+ {
+  "tool": "click",
+  "case": "a window that was blocked before the page went on is reported",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 168,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
+  "case": "a window that is blocked once a dialog was answered is in the reply",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 248,
+  "detail": ""
+ },
+ {
+  "tool": "browser_click",
+  "case": "a window that was blocked is reported",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 253,
+  "detail": ""
+ },
+ {
+  "tool": "browser_press_key",
+  "case": "a window that was blocked is reported",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 304,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "window.open in a frame that is blocked is reported",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 193,
+  "detail": ""
+ },
+ {
+  "tool": "click_at_coordinates",
+  "case": "trusted: the window opens where a click was blocked",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 5451,
   "detail": ""
  },
  {
@@ -1235,25 +1331,49 @@
   "tool": "wait_for_popup",
   "case": "a popup of AutoDOM's page",
   "group": "tabs",
-  "status": "fail",
-  "ms": 8019,
-  "detail": "failed twice; the first: wait_for_popup: no answer in 8000 ms; the second: wait_for_popup: no answer in 8000 ms"
+  "status": "pass",
+  "ms": 474,
+  "detail": ""
  },
  {
   "tool": "list_popups",
   "case": "a popup of AutoDOM's page",
   "group": "tabs",
-  "status": "fail",
-  "ms": 168,
-  "detail": "Expected values to be strictly equal: 0 !== 1"
+  "status": "pass",
+  "ms": 182,
+  "detail": ""
  },
  {
   "tool": "switch_to_popup",
   "case": "later calls act on the popup",
   "group": "tabs",
-  "status": "fail",
-  "ms": 124,
-  "detail": "Expected values to be strictly equal: + actual - expected + \"NO_AUTODOM_TAB: AutoDOM has no tab for this client yet (tab isolation is on, so it never uses the tab you are looking at). Call navigate or open_new_tab to work in a new background tab in the AutoDOM group, or pin_tab with a tabId (see lis"
+  "status": "pass",
+  "ms": 308,
+  "detail": ""
+ },
+ {
+  "tool": "switch_to_popup",
+  "case": "another page's popup is refused, and pin_tab is the way to it",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 459,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_popup",
+  "case": "answers within its time when nothing opens",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 1121,
+  "detail": ""
+ },
+ {
+  "tool": "finish_session",
+  "case": "closes AutoDOM's popup and leaves another page's",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 362,
+  "detail": ""
  },
  {
   "tool": "close_popup",
@@ -1264,12 +1384,20 @@
   "detail": ""
  },
  {
+  "tool": "close_tab",
+  "case": "closes AutoDOM's popup with its window, and leaves no blank tab",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 343,
+  "detail": ""
+ },
+ {
   "tool": "click",
   "case": "window.open with a size: opens a popup, or says it was blocked",
   "group": "tabs",
-  "status": "fail",
-  "ms": 130,
-  "detail": "the window was blocked and the reply does not say so: {\"success\":true,\"tag\":\"BUTTON\",\"text\":\"Open popup\",\"step\":5}"
+  "status": "pass",
+  "ms": 147,
+  "detail": ""
  },
  {
   "tool": "handle_dialog",
@@ -1384,6 +1512,14 @@
   "detail": ""
  },
  {
+  "tool": "handle_dialog",
+  "case": "a question that opens after its click has replied, and after an answered one: called not reported yet",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 4668,
+  "detail": ""
+ },
+ {
   "tool": "batch_actions",
   "case": "a click that opens a dialog and its answer, also after an earlier one",
   "group": "dialogs",
@@ -1429,6 +1565,46 @@
   "group": "dialogs",
   "status": "pass",
   "ms": 268,
+  "detail": ""
+ },
+ {
+  "tool": "run_code",
+  "case": "no note about a dialog when the tab was closed",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 1937,
+  "detail": ""
+ },
+ {
+  "tool": "run_code",
+  "case": "no note about a dialog when the page was left",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 2187,
+  "detail": ""
+ },
+ {
+  "tool": "run_code",
+  "case": "no note about a dialog when the script returns the click's result as text",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 169,
+  "detail": ""
+ },
+ {
+  "tool": "run_code",
+  "case": "a question that the page asks by itself after an answered one: the reply names it, and it can be answered",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 2250,
+  "detail": ""
+ },
+ {
+  "tool": "run_code",
+  "case": "a script that returns only the words of the open question: the reply names it",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 572,
   "detail": ""
  },
  {
@@ -1525,6 +1701,14 @@
   "group": "dialogs",
   "status": "pass",
   "ms": 474,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
+  "case": "one dialog after the other, answered at once: each is named before it is answered",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 588,
   "detail": ""
  },
  {
@@ -1637,6 +1821,30 @@
   "group": "csp",
   "status": "pass",
   "ms": 204,
+  "detail": ""
+ },
+ {
+  "tool": "execute_code",
+  "case": "a page that allows code",
+  "group": "csp",
+  "status": "pass",
+  "ms": 269,
+  "detail": ""
+ },
+ {
+  "tool": "evaluate_script",
+  "case": "a page that allows code",
+  "group": "csp",
+  "status": "pass",
+  "ms": 308,
+  "detail": ""
+ },
+ {
+  "tool": "execute_async_script",
+  "case": "a page that allows code",
+  "group": "csp",
+  "status": "pass",
+  "ms": 68,
   "detail": ""
  },
  {
@@ -1888,6 +2096,22 @@
   "detail": ""
  },
  {
+  "tool": "set_viewport",
+  "case": "the user's window keeps its size and the focus, and reset puts the tab back into its group",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 482,
+  "detail": ""
+ },
+ {
+  "tool": "emulate",
+  "case": "viewport: closing the tab leaves nothing behind",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 330,
+  "detail": ""
+ },
+ {
   "tool": "emulate",
   "case": "viewport",
   "group": "emulation",
@@ -1921,10 +2145,58 @@
  },
  {
   "tool": "emulate",
+  "case": "userAgent: before the first script of /device, and gone after reset",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 846,
+  "detail": ""
+ },
+ {
+  "tool": "emulate",
+  "case": "userAgent: before the first script of /csp, and gone after reset",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 309,
+  "detail": ""
+ },
+ {
+  "tool": "emulate",
+  "case": "network: a preset",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 2188,
+  "detail": ""
+ },
+ {
+  "tool": "emulate",
+  "case": "network: download speed",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 1054,
+  "detail": ""
+ },
+ {
+  "tool": "emulate",
+  "case": "network: online again after reset",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 70,
+  "detail": ""
+ },
+ {
+  "tool": "emulate",
   "case": "network: offline",
   "group": "emulation",
   "status": "pass",
   "ms": 58,
+  "detail": ""
+ },
+ {
+  "tool": "set_geolocation",
+  "case": "with a long latency the page's first script still does not get the real place",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 1738,
   "detail": ""
  },
  {
@@ -2053,6 +2325,14 @@
   "group": "emulation",
   "status": "pass",
   "ms": 114,
+  "detail": ""
+ },
+ {
+  "tool": "set_geolocation",
+  "case": "clear ends it",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 4048,
   "detail": ""
  },
  {

@@ -27,8 +27,8 @@ disagree.
   `:118-135`.
 - Bump: `scripts/bump-version.sh <X.Y.Z | patch | minor | major> [--commit] [--tag]`; commits
   "chore: bump version to X".
-- Runtime: `SERVER_VERSION` from `server/package.json`, `server/index.js:1448`.
-- Release gate: `.github/workflows/release.yml` compares committed files to the tag (`:101`).
+- Runtime: `SERVER_VERSION` from `server/package.json`, `server/index.js:1494`.
+- Release gate: `.github/workflows/release.yml` compares committed files to the tag (`:107`).
 - npm package: `scripts/build-npm-package.mjs` writes the package's `package.json` with the
   `version` (and `engines`, `dependencies`, `license`) of `server/package.json` at build time, so
   the npm `autodom` version is the server version, not a fifth home to bump. The launcher reads it
