@@ -449,15 +449,15 @@ test("pin_tab on a private tab that a normal session has already: the note is th
 });
 
 test("what else is kept of a tab: the activity log, its size, who records it, how to undo a step", async () => {
-  const kept = { size: /tabSize.*"clientId"/, recording: /tabRecordingBy.*"tabId"/, undo: /runUndo.*#hidden/, log: /hidden words/ };
+  const kept = { size: /tabSize.*"clientId"/, recording: /tabRecordingBy.*"tabId"/, undo: /[uU]ndo.*#hidden/, log: /hidden words/ };
   for (const [tab, there] of [[10, true], [20, false]]) {
     const w = await world();
     await w.call("pin_tab", { tabId: tab });
     await w.sw.run(`_setTabRecordingBy({ clientId: "${A}", session: "${A}", tabId: ${tab} })`);
     await w.sw.run(`appendActivityLog("info", "test", "hidden words"); _flushActivityLog();`);
     await w.call("set_viewport", { width: 500, height: 600 });
-    await w.sw.run(`workflowEngine.recordCodeUndo?.({ runId: "code_1", seq: 1, tabId: ${tab}, session: "${A}", undo: [{ step: { locator: { css: "#hidden" } } }] })`);
+    await w.sw.run(`workflowEngine.appendCodeUndo("code_a_b", { index: 1, tabId: ${tab}, locator: { css: "#hidden" } }, "${A}")`);
     await settle(1200);
-    for (const [name, pattern] of Object.entries(kept)) if (name !== "undo" || there === false) assert.equal(w.wrote(pattern).length > 0, name === "undo" ? false : there, `${name} of tab ${tab}: ${w.wrote(pattern)[0]?.slice(0, 160)}`);
+    for (const [name, pattern] of Object.entries(kept)) assert.equal(w.wrote(pattern).length > 0, there, `${name} of tab ${tab}: ${w.wrote(pattern)[0]?.slice(0, 160)}`);
   }
 });

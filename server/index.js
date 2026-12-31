@@ -11182,9 +11182,11 @@ function _persistCodeRun(record, replay, clientId = codeMode.sessionOf(record.ru
   if (process.env.AUTODOM_CODE_RUNS === "0") return;
   const { runId } = record;
   const prev = _codeRunWrites.get(runId) || Promise.resolve();
+  const ask = () => _whyNotWrite({ clientId, runId, data: [record, replay] });
+  const isNormal = ask() === null; // its client may have finished before its turn comes
   const next = prev
     .then(async () => {
-      let not = _whyNotWrite({ clientId, runId, data: [record, replay] });
+      let not = isNormal ? null : ask();
       // One on disk was known to be normal.
       if (not === "unknown" && (await hasCodeRun(runId))) not = null;
       if (not) {
@@ -11461,7 +11463,11 @@ function _scriptRunSummary(report) {
 }
 
 async function _recordScriptRun(scriptId, summary, trigger, runId) {
-  if (!_mayWrite({ runId, data: summary })) return;
+  if (_whyNotWrite({ runId, data: summary }) === "incognito") return;
+  await _keepScriptRun(scriptId, summary, trigger);
+}
+
+async function _keepScriptRun(scriptId, summary, trigger) {
   try {
     const s = await readScriptFile(scriptId);
     if (!s) return;
@@ -11479,6 +11485,8 @@ async function _runSavedScriptUnattended(scriptId, { input = {}, trigger = "sche
   if (instanceId) browsers.bindTo(clientId, instanceId);
   return scriptRunContext.run({ clientId }, async () => {
     let out;
+    let summary;
+    let isPrivate = false;
     try {
       out = await codeMode.run({
         code: script.code,
@@ -11489,16 +11497,18 @@ async function _runSavedScriptUnattended(scriptId, { input = {}, trigger = "sche
         unattended: true,
         meta: { scriptId: script.id, trigger },
       });
+      // While its client is still known. A script that got no answer has seen no private page.
+      summary = _scriptRunSummary(out.report);
+      isPrivate = _whyNotWrite({ clientId, runId: out.report?.runId, data: summary }) === "incognito";
     } finally {
       // Close what the run opened (its own isolation client only).
       if (!keepTab) await callExtensionTool("__finish_session", {}).catch(() => {});
       // Each run has its own client id: drop its binding.
       browsers.release(clientId);
     }
-    const summary = _scriptRunSummary(out.report);
     // The browser stores and shows what comes back.
-    if (!_mayWrite({ clientId, runId: out.report?.runId, data: summary })) return { ok: summary.ok, status: summary.status, incognito: true, ms: summary.ms };
-    await _recordScriptRun(script.id, summary, trigger, out.report?.runId);
+    if (isPrivate) return { ok: summary.ok, status: summary.status, incognito: true, ms: summary.ms };
+    await _keepScriptRun(script.id, summary, trigger);
     return summary;
   });
 }

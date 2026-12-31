@@ -244,14 +244,28 @@ test("a scheduled script that worked in incognito: its words do not go back to t
   assert.deepEqual(named(bridge.home, ["secret"]), []);
 });
 
+test("a scheduled script in a normal window: its words go back and are kept, also when it asked nothing of the browser", async (t) => {
+  const bridge = await startBridge(({ tool }) => (tool === "hover" ? { error: "NO_AUTODOM_TAB: plain words", __private: false } : { success: true, __private: false }), { AUTODOM_AUDIT: "0" });
+  t.after(() => bridge.stop());
+  await bridge.call("click", { selector: "#a" });
+  await bridge.call("script_save", { name: "asks", code: `await autodom.hover({ selector: "#a" });` });
+  await bridge.call("script_save", { name: "alone", code: `throw new Error("plain words");` });
+  for (const scriptId of ["asks", "alone"]) {
+    const result = new Promise((r) => bridge.ws.on("message", (data) => { const m = JSON.parse(String(data)); if (m.type === "RUN_SCRIPT_RESULT" && m.id === scriptId) r(m.result); }));
+    bridge.send({ type: "RUN_SCRIPT", id: scriptId, scriptId, input: {} });
+    assert.match((await result).detail ?? "", /plain words/, scriptId);
+    assert.match(readFileSync(filesOf(bridge.home).find((f) => f.endsWith(`${scriptId}.json`)), "utf8"), /"detail": ".*plain words/, scriptId);
+  }
+});
+
 test("notes about a site: none of one that was used in incognito", async (t) => {
   let kind = true;
-  const bridge = await startBridge(({ tool, params }) => (tool === "navigate" ? { success: true, url: params.url, __private: kind } : { error: "Element not found: #missing", url: SECRET, __private: kind }), { AUTODOM_AUDIT: "0" });
+  const bridge = await startBridge(({ tool, params }) => (params.selector === "#missing" ? { error: "Element not found: #missing", __private: kind } : { success: true, url: params.url ?? SECRET, __private: kind }), { AUTODOM_AUDIT: "0" });
   t.after(() => bridge.stop());
   for (let i = 0; i < 2; i++) {
     await bridge.call("navigate", { url: SECRET });
-    for (let n = 0; n < 4; n++) await bridge.call("click", { selector: "#missing" });
+    for (const selector of ["#missing", "#there"]) await bridge.call("click", { selector });
   }
-  await settle(1500);
-  assert.deepEqual(filesOf(bridge.home).filter((f) => f.includes(`${"sites"}`)), []);
+  await new Promise((r) => setTimeout(r, 2500));
+  assert.deepEqual(filesOf(bridge.home).filter((f) => f.includes("sites")), []);
 });
