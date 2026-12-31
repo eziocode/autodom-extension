@@ -1546,7 +1546,7 @@
   // Thin entry points. They answer { needLib: true } when the library is
   // missing (new document) or from another build, and the engine injects
   // _pageWfLib and retries once — so the library is injected once per
-  // document instead of before every step. The literal 11 must match
+  // document instead of before every step. The number they compare with must be
   // VERSION in _pageWfLib (each function is serialized on its own).
   function _pageWfStartRecording(nonce, opts) {
     const L = globalThis.__autodomWfLib;
