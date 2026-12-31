@@ -1,6 +1,6 @@
 // What a real browser does with an extension around private windows: the facts the
 // incognito support rests on. It reports, one JSON line per point, and judges nothing, but
-// for the probes `works`, `marker` and `held`, which check AutoDOM itself: a line has `ok`,
+// for the probes `scenarios`, `works`, `marker` and `held`, which check AutoDOM itself: a line has `ok`,
 // and the run exits 1. `marker` and `held` record every write while it happens. With
 // --plant <name> a leak is put into the test's copy first (LEAKS): they must notice it.
 //
@@ -51,7 +51,9 @@ async function startSite() {
     if (who) r.setHeader("set-cookie", `who=${who}; path=/; max-age=3600`);
     if (url.pathname === "/file") return r.setHeader("content-disposition", 'attachment; filename="probe.txt"').end("x");
     r.end(`<!doctype html><title>${who || "page"}</title><h1>${who || "page"}</h1><a id=blank target=_blank href="/child">child</a>
-      <button id=pop onclick="open('/popup','','width=320,height=240')">pop</button><a id=file href="/file">file</a>`);
+      <button id=pop onclick="open('/popup','','width=320,height=240')">pop</button><a id=file href="/file">file</a>
+      <input id=text><input id=up type=file><button id=save onclick="fetch('/saved?' + (document.cookie || 'nobody'))">save</button>
+      <button id=busy onclick="setTimeout(() => { const end = Date.now() + 9000; while (Date.now() < end); }, 300)">busy</button>`);
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   return { base: `http://127.0.0.1:${server.address().port}`, seen, recorded, close: () => server.close() };
@@ -566,6 +568,129 @@ const PROBES = {
   },
 
   // AutoDOM's own behaviour. Each agent is a session of its own.
+  // The ten scenarios the owner asked for; the tenth is run.mjs --incognito. "I ask" and "the model
+  // chooses" are the parameters an agent passes: what a model picks is not checked here.
+  async scenarios(w, say) {
+    const row = (scenario, expected, ok, actual) => {
+      if (!ok) process.exitCode = 1;
+      console.log(JSON.stringify({ probe: "scenarios", scenario, expected, actual: String(actual).slice(0, 400), ok: !!ok }));
+    };
+    const agent = (task) => {
+      const me = async (tool, args = {}) => {
+        const { raw } = await w.mcp.call(tool, { ...args, ...(me.id ? { session: me.id } : { task }) }, { timeout: 60000 });
+        const text = raw.content?.map((c) => c.text ?? "").join("\n") ?? "";
+        me.id ??= /^session: (ses_[0-9a-f]{16})/m.exec(text)?.[1];
+        let json = {};
+        try { json = JSON.parse(raw.content.find((c) => c.type === "text").text); } catch {}
+        return { text, json, error: json.error ?? (raw.isError ? text : undefined) };
+      };
+      return me;
+    };
+    const tabs = () => inExtension(w, async () => (await chrome.tabs.query({})).filter((t) => !t.url.includes("e2e-blank")).map((t) => ({ ...brief(t), title: t.title })));
+    const at = async (part) => (await tabs()).find((t) => t.url?.includes(part));
+    const page = (who) => ({ url: `${w.base}/?who=${who}` });
+    const asked = { incognito: true, incognitoReason: "user asked" };
+    const kind = (tab) => (tab ? `${tab.incognito ? "incognito" : "normal"} window` : "no tab");
+    const normalWindow = (await tabs()).find((t) => !t.incognito).windowId;
+
+    const a = agent("asked");
+    let r = await a("navigate", { ...page("s1"), ...asked });
+    const typed = await a("type_text", { selector: "#text", text: "one" });
+    await a("click", { selector: "#save" });
+    await sleep(300);
+    row(1, "access on, I ask for incognito: opens and works there", (await at("s1"))?.incognito && r.json.incognito === true && !typed.error && w.seen.some((x) => x.path === "/saved?who=s1"), `${kind(await at("s1"))}, typed: ${typed.error ?? "yes"}, clicked: ${w.seen.some((x) => x.path === "/saved?who=s1")}`);
+
+    // An incognito window is open now, behind the normal one.
+    await w.driver.focusWindow(normalWindow);
+    const n = agent("nothing said");
+    r = await n("navigate", page("s4"));
+    row(4, "normal tab active, nothing said: normal window, with an incognito one behind", (await at("s4"))?.incognito === false && r.json.incognito === undefined, kind(await at("s4")));
+
+    const m = agent("own choice");
+    r = await m("navigate", { ...page("s6"), incognito: true, incognitoReason: "the login page must show no account" });
+    row(6, "the model chooses incognito: the result has its reason", r.json.incognitoReason === "the login page must show no account" && (await at("s6"))?.incognito, `${kind(await at("s6"))}, incognitoReason: ${r.json.incognitoReason}`);
+    await m("finish_session");
+
+    // a works in incognito, n in the normal window, both at once.
+    const [before, them] = [await tabs(), { a: (await at("s1")).id, n: (await at("s4")).id }];
+    const same = [];
+    for (let i = 0; i < 5; i++) {
+      const [x, y] = await Promise.all([a("execute_code", { code: "return document.cookie" }), n("execute_code", { code: "return document.cookie" })]);
+      const [p, q] = await Promise.all([a("extract_text", { selector: "h1" }), n("extract_text", { selector: "h1" })]);
+      // The other incognito session set who=s6 for all of them: they share their logins.
+      same.push(/who=s6/.test(x.text) && !/s4/.test(x.text) && /who=s4/.test(y.text) && !/s1|s6/.test(y.text) && /s1/.test(p.text) && /s4/.test(q.text));
+    }
+    const taken = [await n("switch_tab", { tabId: them.a }), await a("switch_tab", { tabId: them.n }), await n("pin_tab", { tabId: them.a }), await n("close_tab", { tabId: them.a })];
+    const place = (list) => JSON.stringify(list.map(({ id, windowId, url, groupId, incognito }) => [id, windowId, url, groupId, incognito]));
+    row(7, "a normal and an incognito session at once: neither reads or changes the other's", same.every(Boolean) && taken.every((x) => /TAB_IN_USE/.test(x.error)) && place(await tabs()) === place(before), `own cookies and text ${same.filter(Boolean).length} of 5 times; the other's tab: ${taken.map((x) => /^[A-Z_]+/.exec(x.error ?? "taken")?.[0])}; tabs unchanged: ${place(await tabs()) === place(before)}`);
+
+    // The user goes to an incognito window of theirs.
+    const own = await w.driver.openPrivate(`${w.base}/?who=users`);
+    await sleep(500);
+    const inFront = agent("this tab");
+    r = await inFront("pin_tab", { tabId: own.tabId });
+    const read = await inFront("click", { selector: "#save" });
+    const on = await inFront("navigate", page("s3"));
+    const now = (await tabs()).find((t) => t.id === own.tabId);
+    const fresh = agent("work there");
+    const there = await fresh("navigate", page("t3"));
+    row(3, "incognito tab active, I ask for work in it: it stays there", !read.error && now?.url.includes("s3") && now.incognito && (await at("t3"))?.incognito && there.json.incognito === true, `its tab: ${kind(now)}, ${on.error ?? "went on in it"}; new work: ${kind(await at("t3"))}, said: ${there.json.incognitoReason}`);
+    await inFront("finish_session");
+
+    const wants = agent("the normal one");
+    r = await wants("navigate", { ...page("s5"), incognito: false });
+    row(5, "incognito tab active, I ask for the normal window: normal", (await at("s5"))?.incognito === false && r.json.incognito === false, kind(await at("s5")));
+
+    const ids = async () => (await tabs()).map((t) => t.id);
+    const mine = (await at("s1")).id;
+    await a("open_new_tab", { url: `${w.base}/child` });
+    const child = (await at("/child")).id;
+    const kept = (await ids()).filter((id) => id !== mine && id !== child);
+    await a("finish_session");
+    await sleep(300);
+    const left = await ids();
+    row(8, "finish_session closes only its own incognito tabs", !left.includes(mine) && !left.includes(child) && kept.every((id) => left.includes(id)), `its 2 tabs: ${[mine, child].filter((id) => left.includes(id)).length} left; ${kept.length} others: ${kept.filter((id) => left.includes(id)).length} left, the user's and another session's in incognito among them`);
+
+    // Access is withdrawn while calls run: one waits, a script is between steps, an upload hangs in
+    // a page that is busy. And one session is idle.
+    const [waits, scripts, uploads, idle] = ["waits", "scripts", "uploads", "idle"].map(agent);
+    for (const [who, work] of Object.entries({ waits, scripts, uploads, idle })) await work("navigate", { ...page(`${who}9`), ...asked });
+    const file = join(w.home, "Documents", "up.txt");
+    mkdirSync(dirname(file), { recursive: true });
+    await inExtension(w, () => chrome.storage.local.set({ "autodom.approvalRules": [{ match: "*", tier: "any", policy: "allow", tools: ["upload_file"] }] }).then(() => 1));
+    writeFileSync(file, "x");
+    const settled = (call) => { const from = Date.now(); return call.catch((e) => ({ error: `no answer: ${e.message}` })).then((x) => ({ ms: Date.now() - from, error: typeof x.error === "string" ? x.error : x.text, text: x.text })); };
+    await w.driver.page("uploads9").eval(`document.getElementById("busy").click()`);
+    const running = {
+      wait: settled(waits("wait_for_element", { selector: "#never", timeout: 25000 })),
+      run_code: settled(scripts("run_code", { timeoutMs: 40000, code: `for (let i = 0; i < 20; i++) { await sleep(500); await autodom.click({ selector: "#save" }); } await autodom.navigate({ url: "${w.base}/?who=after9" }); return "finished";` })),
+      upload: sleep(1600).then(() => settled(uploads("upload_file", { selector: "#up", filePath: file }))),
+    };
+    await sleep(2500);
+    const normalBefore = (await tabs()).filter((t) => !t.incognito);
+    await switchTo(w, false, () => {});
+    const [asOff, requests] = [Date.now(), w.seen.length];
+    const got = {};
+    for (const [name, call] of Object.entries(running)) got[name] = await call;
+    await sleep(1500);
+    const next = {};
+    for (const [name, work] of Object.entries({ waits, scripts, uploads, idle })) next[name] = (await work("navigate", page(`next9-${name}`))).text;
+    const normalAfter = (await tabs()).filter((t) => !t.incognito);
+    const asBefore = normalBefore.every((t) => normalAfter.some((x) => x.id === t.id && x.url === t.url)) && normalAfter.length === normalBefore.length;
+    const late = w.seen.slice(requests).map((x) => x.path);
+    for (const [name, { ms, error }] of Object.entries(got)) say(`9: the running ${name}`, { ms, error: String(error).slice(0, 700) });
+    say("9: the next call of each", next);
+    // The second: a script's step that comes while the extension starts again.
+    const clear = /INCOGNITO_OFF|not linked to AutoDOM right now. Nothing was done/;
+    row("9, running", "access withdrawn while calls run: each gets an error, nothing is done in a normal tab", Object.values(got).every((x) => clear.test(x.error)) && asBefore && !late.some((p) => /after9/.test(p)), `${Object.entries(got).map(([name, x]) => `${name}: ${clear.exec(x.error)?.[0] ?? String(x.error).slice(0, 60)}`).join("; ")}; normal tabs unchanged: ${asBefore}; requests after it: ${late.join(" ") || "none"}`);
+    row(9, "access withdrawn: the next call gets a clear error, no fallback", Object.values(next).every((t) => /INCOGNITO_OFF/.test(t)) && !(await at("next9")), `${Object.values(next).filter((t) => /INCOGNITO_OFF/.test(t)).length} of 4 say INCOGNITO_OFF and the setting; a tab: ${kind(await at("next9"))}`);
+
+    const count = (await tabs()).length;
+    const off = agent("asked, off");
+    r = await off("navigate", { ...page("s2"), ...asked });
+    row(2, "access off: a clear error, and no normal tab", /INCOGNITO_OFF/.test(r.error) && /Allow in Incognito|Run in Private Windows/.test(r.error) && (await tabs()).length === count, `${String(r.error).slice(0, 200)}; new tabs: ${(await tabs()).length - count}`);
+  },
+
   async works(w, say) {
     const check = (point, ok, saw) => {
       if (!ok) process.exitCode = 1;
@@ -841,7 +966,7 @@ if (isChrome) {
   };
 }
 for (const name of ["marker", "held"]) PROBES[name].world = { incognito: true, record: true, env: { AUTODOM_AUDIT: "all", ...(name === "held" && { AUTODOM_CONFIRM_MODE: "true" }) } };
-PROBES.withdrawn.world = PROBES.works.world = PROBES.leaks.world = PROBES.onlyPrivate.world = PROBES.cookies.world = PROBES.children.world = PROBES.apis.world = PROBES.focus.world = { incognito: true };
+PROBES.withdrawn.world = PROBES.scenarios.world = PROBES.works.world = PROBES.leaks.world = PROBES.onlyPrivate.world = PROBES.cookies.world = PROBES.children.world = PROBES.apis.world = PROBES.focus.world = { incognito: true };
 if (!isChrome) PROBES.containers.world = PROBES.size.world = { incognito: true };
 if (isChrome) for (const name of ["recording", "split"]) PROBES[name].world.incognito = true;
 

@@ -1954,7 +1954,19 @@ function _handleSessions(socket, message) {
   if (!isExtensionSocket(socket) || !Array.isArray(message.ids)) return;
   const idsOf = (list) => (Array.isArray(list) ? list : []).filter((id) => typeof id === "string").slice(0, 1000);
   const ids = idsOf(message.ids);
-  browsers.announce(socket._autodomInstanceId, ids, idsOf(message.over));
+  const over = idsOf(message.over);
+  browsers.announce(socket._autodomInstanceId, ids, over);
+  // Nobody answers a call that ran as the extension was started anew.
+  for (const [id, pending] of [...pendingCalls]) {
+    if (!pending.clientId || !over.includes(pending.clientId) || pending.instanceId !== socket._autodomInstanceId) continue;
+    clearTimeout(pending.timer);
+    pendingCalls.delete(id);
+    const why = message.why?.[pending.clientId];
+    pending.resolve({
+      error: `SESSION_UNKNOWN: this session ended while this call ran (${typeof why === "string" ? why.slice(0, 500) : "the extension was started again"}). It may or may not have been done. Start a new session with task:"<2-4 words naming the work>".`,
+      code: "SESSION_UNKNOWN",
+    });
+  }
   // It may still count the two minutes of a worker that is back.
   notifySessionsServed(ids.filter((id) => sessionWorkers.has(id) || _usedHere.has(id)));
   for (const done of [..._homeWaiters]) done();

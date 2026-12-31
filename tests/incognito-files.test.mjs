@@ -168,3 +168,19 @@ test("the ids of listed incognito tabs, a file by its bare name, and script text
   await settle();
   assert.deepEqual(named(bridge.home, ["secret", "77123"]), []);
 });
+
+test("access is withdrawn while a call runs: it is answered at once, and says why", async (t) => {
+  const bridge = await startBridge(({ tool }) => (tool === "click" ? new Promise(() => {}) : { success: true, __private: true }), STRICT);
+  t.after(() => bridge.stop());
+  const [mine, other] = [sessionIn(await bridge.callRaw("navigate", { url: SECRET, task: "a" })), sessionIn(await bridge.callRaw("navigate", { url: SECRET, task: "b" }))];
+  let done = false;
+  const running = bridge.call("click", { selector: "#a", session: mine });
+  void bridge.call("click", { selector: "#b", session: other }).then(() => (done = true), () => {});
+  await settle();
+  bridge.send({ type: "SESSIONS", ids: [], over: [mine], why: { [mine]: "access was turned off. INCOGNITO_OFF: ask" } });
+  const r = await running;
+  assert.equal(r.code, "SESSION_UNKNOWN");
+  assert.match(r.error, /while this call ran.*INCOGNITO_OFF: ask.*may or may not/s);
+  await settle();
+  assert.equal(done, false, "another session's goes on");
+});

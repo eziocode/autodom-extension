@@ -49,7 +49,8 @@ looked at after.
   the numbers of private tabs that the call named. `incognito.take()` takes it off, first thing in `callExtensionTool`.
 - **Server, before a write:** `_mayWrite()`, `_maySave()` (asks the browser first) over `server/incognito.js`: audit, tool-error log, run records and
   scripts, site memory, step frames, HAR, trace, PDF, exports. Raw message logs end (`SAYS_INCOGNITO`).
-- After a restart of the extension `hydrate()` knows only the ids; `explainEnd()` says why the session is over.
+- After a restart of the extension `hydrate()` knows only the ids; `explainEnd()` says why the session is over. The
+  server gets that with `SESSIONS` (`over`, `why`) and answers the calls that still ran (`_handleSessions`).
 
 ## Connected to
 
@@ -65,7 +66,7 @@ looked at after.
 - **Hits:** a new `chrome.storage` key or a new file of the server: ask `mayStore` / `_mayWrite` first. A new list
   of tabs: `_showTabs`. A new way to open a tab: `openTab`. Then run `tests/e2e/run.mjs --incognito`, which runs
   every case in a private window and looks for the page's address in storage and files, and
-  `tests/e2e/incognito.mjs --probe works,marker,held`: the last two record every write while it happens, and
+  `tests/e2e/incognito.mjs --probe scenarios,works,marker,held`: the last two record every write while it happens, and
   `--plant <name>` shows that they notice a leak.
 - **Does not hit:** tiers and approvals: the same in both kinds of window.
 - **Outside the tree:** the user's browser setting; `"incognito": "spanning"` in the manifest.

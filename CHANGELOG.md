@@ -20,6 +20,8 @@ All notable changes to AutoDOM are documented in this file.
 - **The audit log and the log of failed calls say less where AutoDOM does not know which window a call belongs to:**
   only the time and the tool, for example when the browser did not answer. A refused call without its session id
   is logged with the tool and the error's code.
+- **A call that runs while the extension is started again is answered as soon as its session is known to be over,**
+  with the reason, and no longer only after 30 seconds.
 - **The record of a `run_code` run is written when it ends or waits for you,** not while it runs. If the server
   stops in the middle, there is none.
 

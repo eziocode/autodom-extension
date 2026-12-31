@@ -1034,7 +1034,9 @@
   /** The clients that need a server, for the server to know that they are here, and the sessions that are over. */
   async function announced() {
     await ready();
-    return { ids: [...clients.keys()].filter((id) => !standalone.has(id)), over: [...ended.keys()] };
+    const lost = [...ended.keys()].filter((id) => ended.get(id).incognito);
+    await Promise.all(lost.map(explainEnd));
+    return { ...(lost.length && { why: Object.fromEntries(lost.map((id) => [id, ended.get(id).reason])) }), ids: [...clients.keys()].filter((id) => !standalone.has(id)), over: [...ended.keys()] };
   }
 
   // What an agent is told, from the reason release() was given.

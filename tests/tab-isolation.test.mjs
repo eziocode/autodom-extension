@@ -592,6 +592,17 @@ test("after an update or a restart: a session without a mode is a normal one, an
   }
 });
 
+test("the server is told why a session in incognito is over", async () => {
+  const env = withWindows({ 1: {}, 2: { incognito: true } }, 2);
+  await env.Tab.startSession("ses_1", {});
+  await env.Tab.createOwnedTab("ses_1", {});
+  await env.Tab.saved();
+  env.chrome.extension.isAllowedIncognitoAccess = async () => false;
+  const { over, why } = plain(await restart(env).Tab.announced());
+  assert.deepEqual(over, ["ses_1"]);
+  assert.match(why.ses_1, /INCOGNITO_OFF/);
+});
+
 test("a session that began while the user was in incognito is not taken for a normal one after a restart", async () => {
   const env = withWindows({ 1: {}, 2: { incognito: true } }, 2);
   await env.Tab.startSession("ses_1", { task: "secret work" });
