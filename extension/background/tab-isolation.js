@@ -56,6 +56,7 @@
   const DISCONNECT_MS = 120000;
   const STARTUP_WAIT_MS = 1000; // for runtime.onStartup, which tells a browser start from a reload
   const USER = "user"; // in mayStore(): what the user themselves saves or runs
+  const READERS_MAX = 500;
   const MODES_MAX = 500;
   const KNOWN_TABS_MAX = 5000;
   const PRIVATE_TEXTS_MAX = 2000;
@@ -226,8 +227,8 @@
       sessions: Object.fromEntries([...clients.values()].filter((s) => !isStoredPrivate(s)).map((s) => [s.id, toStored(s)])),
       // Also one that will be: the user was in incognito when it started.
       incognito: [...clients.values()].filter(isStoredPrivate).map(({ id }) => ({ id, incognito: true })),
-      ...((leftWindows || privateSessions.size > 0) && { leftWindows: true }),
-      readers: [...new Set([...readers.keys(), ...blindReaders])].filter((id) => clients.has(id) && !privateSessions.has(id)),
+      ...((leftWindows || privateWindows.size > 0) && { leftWindows: true }),
+      readers: [...new Set([...readers.keys(), ...blindReaders])].filter((id) => !ended.has(id) && !privateSessions.has(id)).slice(-READERS_MAX),
       // Kept until every tab is closed or back in place: a worker that stops
       // before that goes on with it when it starts again.
       releasing: [...releasing].filter((s) => !privateSessions.has(s.id)).map((s) => ({ id: s.id, reason: s.releasedFor, ...toStored(s) })),
@@ -528,7 +529,7 @@
         .catch(() => {})
         .then(() => {
           hydrated = true;
-          lookAtFront().catch(() => {});
+          lookForLeft().then(lookAtFront).catch(() => {});
           for (const tabId of expectedPages.keys()) if (holders.has(tabId)) onRestored(tabId, restoredPage(tabId));
           // A worker that stopped before it had handed these over.
           for (const [tabId, s] of holders) if (s.users.has(tabId)) void giveToUser(tabId).catch(() => {});
@@ -943,7 +944,10 @@
     works.delete(clientId);
     modes.delete(clientId);
     const s = clients.get(clientId);
-    if (!s || s.started) return;
+    if (s?.started) return;
+    // Without an incognito tab nothing ties it to those.
+    if (![...managedTabIds(clientId)].some(isPrivateTab)) privateSessions.delete(clientId);
+    if (!s) return void persist();
     Object.assign(s, { mode: null, reason: null, front: null, frontPrivate: null });
     forgetIfEmpty(s);
     persist();
@@ -1366,7 +1370,10 @@
       const win = await windows.create({ url, incognito, focused: active });
       // Chromium answers null when it may not show the window. It can be there all the same.
       if (!win) throw notOpened(incognito);
-      if (win.incognito) privateWindows.add(win.id);
+      if (win.incognito) {
+        privateWindows.add(win.id);
+        persist();
+      }
       noteMade(win.id, active);
       // Firefox shows it in front all the same.
       if (!active && last?.focused) await windows.update(last.id, { focused: true }).catch(() => {});
@@ -1440,8 +1447,16 @@
     front.delete(windowId);
     closing.delete(windowId);
     if (!hydrated) return void ready().then(() => onWindowRemoved(windowId)); // the stored list may name it
-    privateWindows.delete(windowId);
+    if (privateWindows.delete(windowId)) persist();
+    if (leftWindows) void lookForLeft().catch(() => {});
     if (made.delete(windowId)) saveMade();
+  }
+
+  // Without an incognito window there is none that was left behind.
+  async function lookForLeft() {
+    if (!leftWindows || (await api().windows.getAll({ windowTypes: ["normal", "popup"] })).some((win) => win.incognito)) return;
+    leftWindows = false;
+    await persist();
   }
 
   /** AutoDOM made that window and the user is not in it, though a tab is in front there. */
@@ -1910,7 +1925,10 @@
     if (!hydrated) await ready();
     const s = clients.get(clientId);
     modes.delete(clientId);
-    if (!s && !clientId?.startsWith?.("ses_")) privateSessions.delete(clientId);
+    if (!s && !clientId?.startsWith?.("ses_")) {
+      const known = [privateSessions, readers, blindReaders].map((ids) => ids.delete(clientId));
+      if (known.includes(true)) persist();
+    }
     if (!s) return { closed: [], restored: [], ...problemsOf(await said) };
     // First, so nothing new starts on it. `holders` keeps each tab until it is
     // closed or back in place, so no other session takes one halfway.

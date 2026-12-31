@@ -10,7 +10,7 @@ All notable changes to AutoDOM are documented in this file.
   AutoDOM ([how](INSTALL.md#incognito-and-private-windows)). Say "in incognito", or let the agent choose it for a
   task that needs a logged-out state; the reply gives the reason. Normal windows stay the default.
 - **New parameters** `incognito` and `incognitoReason` on `navigate`, `open_new_tab`, `browser_navigate` and
-  `browser_tabs`, also for AutoDOM's own chat. Calls without them work as before, with one difference: if you are in
+  `browser_tabs`, also for AutoDOM's own chat ("open example.com in incognito"). Calls without them work as before, with one difference: if you are in
   an incognito window when the work starts, and AutoDOM is allowed there, it goes on in incognito and says so.
   Scheduled runs never do that.
 - **Nothing about incognito tabs is saved,** neither in files nor in the extension's storage
@@ -25,8 +25,9 @@ All notable changes to AutoDOM are documented in this file.
   with the reason, and no longer only after 30 seconds.
 - **The record of a `run_code` run that comes before a session's first call to the browser is written after that
   call.** If the session never makes one, there is no record.
-- **After a crash, `run_code {resume}` never repeats an approved call.** The run's record says that it goes on
-  before the call is made. Until now that was so only after the call.
+- **If the server stops while an approved call runs, `run_code {resume}` does not make that call again.** It says
+  that the last call may or may not have been done. Until now it asked for the same approval once more. A script
+  that still waited for approval can be resumed as before.
 - **The task's name is not kept if the extension restarts before the session's first tab.**
 
 ## 10.0.0

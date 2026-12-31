@@ -53,7 +53,8 @@ looked at after.
 - **Server, before a write:** `_mayWrite()`, `_maySave()` (asks the browser first) over `server/incognito.js`: audit, tool-error log, run records and
   scripts, site memory, step frames, HAR, trace, PDF, exports. Raw message logs end (`showsIncognito`).
 - After a restart of the extension `hydrate()` knows only the ids; `explainEnd()` says why the session is over. The
-  server gets that with `SESSIONS` (`over`, `why`) and answers the calls that still ran (`_handleSessions`).
+  server gets that with `SESSIONS` (`over`, `why`, `boot`) and answers the calls that still ran, if `boot` says that
+  it is another start of the extension, never a `finish_session` (`_handleSessions`).
 
 ## Connected to
 

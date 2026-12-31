@@ -27,7 +27,7 @@ function makeChrome({ withGroups = true, sessionSeed, firstTab = 100, tellsSourc
   const session = new Map(Object.entries(sessionSeed || {}));
   const created = [];
   const removed = [];
-  const listeners = { tabRemoved: [], tabReplaced: [], tabCreated: [], tabUpdated: [], groupRemoved: [], startup: [], activated: [], target: [], focus: [] };
+  const listeners = { tabRemoved: [], tabReplaced: [], tabCreated: [], tabUpdated: [], groupRemoved: [], startup: [], activated: [], target: [], focus: [], windowRemoved: [] };
   const windows = new Map(); // id -> { type }, for windows that are not normal ones
   const hears = (name) => ({ addListener: (fn) => listeners[name].push(fn) });
 
@@ -92,6 +92,7 @@ function makeChrome({ withGroups = true, sessionSeed, firstTab = 100, tellsSourc
     runtime: { onStartup: hears("startup") },
     windows: {
       onFocusChanged: hears("focus"),
+      onRemoved: hears("windowRemoved"),
       async getLastFocused() { return { id: 1 }; },
       async get(id) { return { id, type: "normal", ...windows.get(id) }; },
       async getAll({ windowTypes }) {
@@ -631,6 +632,31 @@ test("a window left behind is not where the user is, also after a second restart
   assert.doesNotMatch(JSON.stringify(stored(first).incognito ?? []), /ses_1/);
   const { Tab } = restart(first);
   assert.equal((await Tab.createOwnedTab("c1", {})).windowId, 1);
+});
+
+test("a window left behind counts only while there is one", async () => {
+  const env = withWindows({ 1: {}, 2: { incognito: true } }, 2);
+  env.local.set("__autodom_sessions", { v: 1, sessions: {}, leftWindows: true });
+  const getLast = env.chrome.windows.getLastFocused;
+  env.chrome.windows.getLastFocused = async () => ({ ...(await getLast()), focused: false });
+  const { Tab, local, listeners } = restart(env);
+  await Tab.ready();
+  const left = env.chrome.windows.getAll;
+  env.chrome.windows.getAll = async (...a) => (await left(...a)).filter((x) => x.id !== 2);
+  listeners.windowRemoved.forEach((fn) => fn(2));
+  await new Promise((r) => setTimeout(r, 20));
+  await Tab.saved();
+  assert.equal(local.get("__autodom_sessions").leftWindows, undefined);
+  // An incognito window that the user opens later is where they are.
+  env.chrome.windows.getLastFocused = async () => ({ id: 3, incognito: true, focused: false });
+  assert.equal((await Tab.chooseMode("c1")).incognito, true);
+});
+
+test("a normal session that worked in no incognito window leaves no such mark", async () => {
+  const env = withWindows({ 1: {}, 2: { incognito: true } }, 1);
+  await env.Tab.createOwnedTab("c1", { incognito: true, reason: "user asked" }); // in the user's window, none is made
+  await env.Tab.saved();
+  assert.equal(stored(env).leftWindows, undefined);
 });
 
 test("the stored sessions are not taken up before somebody asks: the worker has not said yet what to do with their tabs", async () => {

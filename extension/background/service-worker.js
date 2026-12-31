@@ -2189,7 +2189,7 @@ function _sayKind(result, clientId, tabId, { incognito } = {}) {
   if (!result || typeof result !== "object" || result.error) return;
   if (_AutoDOMTabGroup()?.isPrivateTab(tabId)) {
     result.incognito = true;
-    const reason = _AutoDOMTabGroup().reasonOf(clientId);
+    const reason = _AutoDOMTabGroup().reasonOf(clientId) ?? (/^chat:|:chat$/.test(clientId) ? "this chat's tab is an incognito one" : null);
     if (reason) result.incognitoReason = reason;
   } else if (incognito === false) result.incognito = false;
 }
@@ -5866,7 +5866,10 @@ const _WS_CONN_MESSAGE_HANDLERS = Object.freeze({
   SESSIONS_SERVED: _onWsConn_SESSIONS_SERVED,
   CLIENT_WORK_OVER: (message) => _AutoDOMTabGroup()?.endWork(String(message.clientId)),
   APPROVAL_REQUEST: _onWsConn_APPROVAL_REQUEST,
-  APPROVAL_DONE: (message) => _approvals?.remove(message),
+  APPROVAL_DONE(message) {
+    _lookedUp.delete(message.confirmId);
+    return _approvals?.remove(message);
+  },
   SERVER_INFO: _onWsConn_SERVER_INFO,
   BRIDGE_STATUS_RESPONSE: _onWsConn_BRIDGE_STATUS_RESPONSE,
   RESTART_STALE_RESULT: _onWsConn_RESTART_STALE_RESULT,
@@ -6463,6 +6466,7 @@ async function _drawIcon() {
 
 // The server names the site when the call names a URL, and else the page the call was held
 // for (shown). Never the page the user looks at: the user would approve for the wrong one.
+const _lookedUp = new Map(); // confirmId → the question whose page is being looked up
 async function _onWsConn_APPROVAL_REQUEST(message) {
   const owner = message.session ?? message.clientId;
   if (_AutoDOMTabGroup()?.sessionState(owner).status === "ended") return;
@@ -6470,7 +6474,14 @@ async function _onWsConn_APPROVAL_REQUEST(message) {
   const { target, ...request } = message;
   // Not waited for: an APPROVAL_DONE that comes meanwhile would find nothing to withdraw.
   void _AutoDOMTabGroup()?.lookAtFront().catch(() => {});
-  const page = message.shown ?? (message.domain ? null : (await _approvalPage(owner, { tool: message.tool, params: target })).page ?? null);
+  let page = message.shown ?? null;
+  if (!page && !message.domain) {
+    const mine = {};
+    _lookedUp.set(message.confirmId, mine);
+    page = (await _approvalPage(owner, { tool: message.tool, params: target })).page ?? null;
+    if (_lookedUp.get(message.confirmId) !== mine) return; // withdrawn meanwhile, or asked once more
+    _lookedUp.delete(message.confirmId);
+  }
   await _approvals?.add({ ...request, domain: message.domain || page?.site || null, shown: page, noPage: page ? !page.site : false });
 }
 
@@ -10370,8 +10381,10 @@ async function _tabToNavigate(params, ctx) {
     if (names) return null;
     throw err;
   });
-  // Without a wish it is the tab in front, whichever that is. Not for work that nobody watches.
-  if (present && ((!names && !ctx.unattended) || (present.incognito === true) === mode.incognito)) return present;
+  // Without a wish it is the tab in front, whichever that is. Not for work that nobody watches: that
+  // never takes the user's own incognito tab.
+  const isUsers = ctx.unattended && present?.incognito && _getClientPin(ctx.clientId)?.tabId !== present.id;
+  if (present && !isUsers && ((!names && !ctx.unattended) || (present.incognito === true) === mode.incognito)) return present;
   const tab = isoClient ? await Tab.createOwnedTab(isoClient, { url: "about:blank", ...asked }) : await Tab.openTab("about:blank", { incognito: mode.incognito });
   ctx.tabId = tab.id;
   ctx.windowId = tab.windowId ?? null;

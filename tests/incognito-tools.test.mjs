@@ -497,3 +497,84 @@ test("the report of a workflow run in incognito says that it is not kept; that o
     assert.equal(w.wrote(new RegExp(`workflowRuns .*${runId}`)).length > 0, saved === undefined);
   }
 });
+
+test("isolation off: a scheduled script that asks for incognito gets a tab of its own, not the user's private one", async () => {
+  const w = await world({ isolation: false, last: 2 });
+  const go = async (url) => (await w.sw.tool("navigate", { url, waitUntil: "none", ...WHY }, "mcp_1:script:1", { unattended: true, isolation: false })).result;
+  assert.equal((await go("https://a.test/")).incognito, true);
+  assert.equal(w.tabs.get(20).url, "https://secret.test/page");
+  assert.deepEqual(w.opened().map((t) => t.windowId), [2]);
+  await go("https://b.test/");
+  assert.equal(w.opened().length, 1, "and goes on in it");
+});
+
+test("isolation off: who was shown a private tab is known after a restart too, until that client finishes", async () => {
+  const w = await world({ isolation: false });
+  await w.call("list_tabs", { currentWindow: false }, { client: "codex" });
+  await settle(50);
+  const kept = w.state.stored["local __autodom_sessions"];
+  assert.deepEqual(kept.readers, ["codex"]);
+  const again = await world({ isolation: false, local: { __autodom_sessions: kept } });
+  const save = () => again.call("workflow_save", { workflow: { name: "x", steps: [{ action: "navigate", url: "https://secret.test/page" }] } }, { client: "codex" });
+  assert.equal((await save()).code, "INCOGNITO_NOT_SAVED");
+  await again.sw.run(`AutoDOMTabGroup.release("codex", "finish_session")`);
+  await settle(50);
+  assert.deepEqual(again.state.stored["local __autodom_sessions"].readers, []);
+});
+
+test("the chat's next answer in its incognito tab says why, and without such a tab the chat is no private client any more", async () => {
+  const w = await world();
+  const chat = { client: "mcp_1:chat" };
+  const first = await w.call("navigate", { ...NAV, ...WHY }, chat);
+  assert.equal(first.incognitoReason, "user asked");
+  await w.sw.run(`_WS_CONN_MESSAGE_HANDLERS.CLIENT_WORK_OVER({ clientId: "mcp_1:chat" })`);
+  const next = await w.call("navigate", { url: "https://b.test/", waitUntil: "none" }, chat);
+  assert.deepEqual([next.incognito, next.incognitoReason], [true, "this chat's tab is an incognito one"]);
+  const closed = await w.call("close_tab", { tabId: first.tabId }, chat);
+  assert.equal(closed.success, true, JSON.stringify(closed));
+  w.sw.ctx.chrome.tabs.onRemoved.fire(first.tabId, { windowId: 2 });
+  await settle(30);
+  await w.sw.run(`_WS_CONN_MESSAGE_HANDLERS.CLIENT_WORK_OVER({ clientId: "mcp_1:chat" })`);
+  assert.equal(w.sw.run(`AutoDOMTabGroup.isPrivateSession("mcp_1:chat")`), false);
+});
+
+test("a recorded workflow that is not kept says so, also without save", async () => {
+  const w = await world();
+  await w.call("navigate", NAV);
+  await w.call("workflow_record_start");
+  await w.call("list_tabs", { all: true });
+  await w.sw.run(`(async () => { const g = await chrome.tabs.get(20); void g; })()`);
+  const r = await w.call("workflow_record_stop", { name: "Secret page" });
+  assert.match(r.note ?? "", /INCOGNITO_NOT_SAVED/, JSON.stringify(r).slice(0, 300));
+});
+
+test("a question without a page that is answered while its page is looked up does not appear", async () => {
+  const w = await world();
+  await w.call("navigate", NAV);
+  w.sw.run(`_approvalPage = () => new Promise((r) => (globalThis.__page = () => r({ page: { site: "a.test", tabId: 10 } })))`);
+  const request = { confirmId: 5, clientId: "mcp_1", session: A, tool: "click", params: "{}", expiresAt: Date.now() + 60000 };
+  w.sw.run(`void _onWsConn_APPROVAL_REQUEST(${JSON.stringify(request)}); void _WS_CONN_MESSAGE_HANDLERS.APPROVAL_DONE({ clientId: "mcp_1", confirmId: 5 });`);
+  await settle(30);
+  w.sw.run(`__page()`);
+  await settle(30);
+  assert.equal(await w.sw.run(`_approvals.count()`), 0);
+  // Asked once more later, it is there.
+  w.sw.run(`void _onWsConn_APPROVAL_REQUEST(${JSON.stringify(request)})`);
+  await settle(30);
+  w.sw.run(`__page()`);
+  await settle(30);
+  assert.equal(await w.sw.run(`_approvals.count()`), 1);
+});
+
+test("how to undo the steps of a workflow is stored for a normal tab only", async () => {
+  for (const [how, stored] of [[{}, true], [WHY, false]]) {
+    const w = await world();
+    await w.call("navigate", { ...NAV, ...how });
+    const { executeScript } = w.sw.ctx.chrome.scripting;
+    w.sw.ctx.chrome.scripting.executeScript = async (spec) => (/[dD]igest/.test(spec.func?.name) ? [{ frameId: 0, result: { url: w.tabs.get(spec.target.tabId).url, title: "", hash: 1, count: 1, elements: 1, text: "", dialogs: [], toasts: [], errors: [] } }] : executeScript(spec));
+    const { runId } = await w.call("workflow_run", { workflow: { name: "x", steps: [{ action: "navigate", url: "https://b.test/" }] }, wait: false });
+    for (let i = 0; i < 60; i++, await settle(100)) if (["passed", "failed"].includes((await w.call("run_get", { runId })).status)) break;
+    await settle(300);
+    assert.equal(w.wrote(/autodom\.runUndo/).length > 0, stored, JSON.stringify(await w.call("run_get", { runId })).slice(0, 500));
+  }
+});

@@ -4238,6 +4238,7 @@ function _handleAiChatRequest(socket, message) {
       await dialogNotes.run(notes, () => _runAiChatRequestAsync(socket, message));
     } finally {
       // The next answer is other work: its kind of window is decided anew.
+      incognito.forget(CHAT_CLIENT_ID);
       if (_chatClientUsed) sendToExtension(browsers.boundTo(CHAT_CLIENT_ID), { type: "CLIENT_WORK_OVER", clientId: CHAT_CLIENT_ID });
       _inNotes(() => notes.end());
       _brokerLocalRuns--;
@@ -11320,7 +11321,7 @@ function _codeModeOutput(out) {
   if (!out) return JSON.stringify({ error: "That script is no longer paused (finished, expired or already resumed)." });
   dialogNotes.report(out.report.runId);
   if (out.suspended) return JSON.stringify(out.report);
-  if (out.meta?.scriptId) _recordScriptRun(out.meta.scriptId, _scriptRunSummary(out.report), "manual", out.report?.runId);
+  if (out.meta?.scriptId) _recordScriptRun(out.meta.scriptId, _scriptRunSummary(out.report), "manual", { runId: out.report?.runId, calls: out.report?.calls?.length });
   if (out.images.length) {
     return { content: [{ type: "text", text: stringifyToolResult(out.report) }, ...out.images] };
   }
@@ -11490,10 +11491,14 @@ function _scriptRunSummary(report) {
   return { ok: !!report?.ok, status, detail: String(detail).slice(0, 500), ms: report?.ms, ...(result !== undefined ? { result } : {}) };
 }
 
-async function _recordScriptRun(scriptId, summary, trigger, runId) {
-  if (_whyNotWrite({ runId, data: summary }) === "incognito") return;
-  await _keepScriptRun(scriptId, summary, trigger);
+async function _recordScriptRun(scriptId, summary, trigger, { runId, calls } = {}) {
+  const not = _whyNotWrite({ runId, data: summary });
+  if (not === "incognito") return;
+  await _keepScriptRun(scriptId, not === "unknown" && calls ? _withoutWords(summary) : summary, trigger);
 }
+
+// No answer of the browser says where it worked.
+const _withoutWords = ({ ok, status, ms }) => ({ ok, status, ms, detail: "The browser gave no answer, so it is not known whether this was in a normal window. No more is kept." });
 
 async function _keepScriptRun(scriptId, summary, trigger) {
   try {
@@ -11527,7 +11532,9 @@ async function _runSavedScriptUnattended(scriptId, { input = {}, trigger = "sche
       });
       // While its client is still known. A script that got no answer has seen no private page.
       summary = _scriptRunSummary(out.report);
-      isPrivate = _whyNotWrite({ clientId, runId: out.report?.runId, data: summary }) === "incognito";
+      const not = _whyNotWrite({ clientId, runId: out.report?.runId, data: summary });
+      isPrivate = not === "incognito";
+      if (not === "unknown" && out.report?.calls?.length) summary = _withoutWords(summary);
     } finally {
       // Close what the run opened (its own isolation client only).
       if (!keepTab) await callExtensionTool("__finish_session", {}).catch(() => {});

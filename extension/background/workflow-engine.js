@@ -2635,7 +2635,7 @@
       await Promise.race([exec(r.tabId, _pageWfStopRecording, []).catch(() => {}), sleep(PAGE_TIDY_MS)]);
       const draft = await storeDraft(r, params, callCtx);
       let saved = false;
-      const may = !(params && params.save) || mayKeep(callCtx, { tabId: r.tabId, data: draft });
+      const may = mayKeep(callCtx, { tabId: r.tabId, data: draft });
       if (params && params.save && may) {
         await putWorkflow(draft);
         saved = true;

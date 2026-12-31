@@ -355,3 +355,18 @@ test("the link breaks and comes back while finish_session runs: its own answer c
   assert.match(text, /"closed":\s*\[\s*7\s*\]/);
   assert.doesNotMatch(text, /SESSION_UNKNOWN/);
 });
+
+test("a scheduled script whose call got no answer: its status is kept, its words are not", async (t) => {
+  const bridge = await startBridge(({ tool }) => (tool === "hover" ? new Promise(() => {}) : { success: true, __private: false }), { AUTODOM_AUDIT: "0", AUTODOM_TOOL_TIMEOUT: "1000" });
+  t.after(() => bridge.stop());
+  await bridge.call("click", { selector: "#a" });
+  await bridge.call("script_save", { name: "asks", code: `try { await autodom.hover({ selector: "#a" }); } catch (e) {} throw new Error("hidden words");` });
+  const result = new Promise((r) => bridge.ws.on("message", (data) => { const m = JSON.parse(String(data)); if (m.type === "RUN_SCRIPT_RESULT") r(m.result); }));
+  bridge.send({ type: "RUN_SCRIPT", id: "s", scriptId: "asks", input: {} });
+  const said = await result;
+  assert.equal(said.status, "failed");
+  assert.doesNotMatch(JSON.stringify(said), /hidden words/);
+  const file = JSON.parse(readFileSync(filesOf(bridge.home).find((f) => f.endsWith("asks.json")), "utf8"));
+  assert.equal(file.lastRun.status, "failed");
+  assert.doesNotMatch(JSON.stringify(file.lastRun), /hidden words/);
+});
