@@ -93,6 +93,25 @@
     if (list.length > max) list.splice(0, list.length - max);
   }
 
+  function decodeParam(raw) {
+    return /[%+]/.test(raw) ? new URLSearchParams("v=" + raw.replace(/&/g, "%26")).get("v") : raw;
+  }
+
+  // The same parameters in any text with an address in it (a header, a relative address, a hash
+  // route), in place, also in an address that is the value of a parameter. A value may hold ; , and '
+  // but does not end with them.
+  function redactAddresses(text, depth = 0) {
+    return text
+      .replace(/\/\/[^\s/?#@"'<>]{1,500}@/g, (all) => (/^\/\/(REDACTED)?(:REDACTED)?@$/.test(all) ? all : "//REDACTED@"))
+      .replace(/([?&#])([^=&#?\s"'<>]{1,100})=((?:[^&#\s"'<>;,]|[;,'](?!\s|$))*)/g, (all, sep, name, value) => {
+        if (isSensitiveName(decodeParam(name))) return `${sep}${name}=REDACTED`;
+        const plain = depth < 3 ? decodeParam(value) : value;
+        if (!/[?#]|\/\//.test(plain)) return all;
+        const safe = redactAddresses(plain, depth + 1);
+        return safe === plain ? all : `${sep}${name}=${plain === value ? safe : encodeURIComponent(safe)}`;
+      });
+  }
+
   function redactUrl(url) {
     let u;
     try {
@@ -118,7 +137,7 @@
       }
       if (changed) u.hash = frag.toString();
     }
-    return _clip(u.toString());
+    return _clip(redactAddresses(u.toString()));
   }
 
   function _remoteObjectText(arg) {
@@ -338,6 +357,8 @@
     getConsole,
     getNetwork,
     redactUrl,
+    redactAddresses,
+    decodeParam,
     isSensitiveName,
     addObserver,
     _onEvent,

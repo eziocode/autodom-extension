@@ -12,7 +12,7 @@ const FORM = "application/x-www-form-urlencoded";
 const JSON_TYPE = "application/json";
 
 // One recording of one request; `extra` are more CDP events for it.
-async function record({ url = "https://shop.test/api", headers = {}, postData, type, body, base64 = false, options = {}, extra = [], pageUrl = "https://shop.test/", stop = {}, before } = {}) {
+async function record({ url = "https://shop.test/api", headers = {}, postData, type, body, base64 = false, responseHeaders = {}, options = {}, extra = [], pageUrl = "https://shop.test/", stop = {}, before } = {}) {
   const listeners = [];
   const ev = { addListener() {} };
   const ctx = {
@@ -36,7 +36,7 @@ async function record({ url = "https://shop.test/api", headers = {}, postData, t
   emit("Network.requestWillBeSent", { type: "XHR", timestamp: 1000, wallTime: Date.now() / 1000, request: { url, method: postData == null ? "GET" : "POST", headers, postData } });
   for (const [method, params] of extra) emit(method, params);
   if (type !== undefined) {
-    emit("Network.responseReceived", { response: { status: 200, mimeType: type, headers: {} } });
+    emit("Network.responseReceived", { response: { status: 200, mimeType: type, headers: responseHeaders } });
     emit("Network.loadingFinished", { timestamp: 1000.1, encodedDataLength: 10 });
   }
   const { har, summary } = JSON.parse(JSON.stringify(await ctx.AutoDOMHar.stop(1, stop)));
@@ -267,6 +267,31 @@ test("a header that holds an address keeps no secret in it", async () => {
   assert.equal(value(entry.response.headers, "Location"), "/cb?token=REDACTED");
   assert.equal(value(entry.response.headers, "ETag"), 'W/"a?b"');
   assert.ok(summary.redactions >= 5);
+});
+
+test("an address inside an address is masked too, and so is a hash route", async () => {
+  const inner = "https://b.test/in?token=hunter2&x=1";
+  const deep = `https://c.test/?u=${encodeURIComponent(`${inner}&n=${encodeURIComponent("/z?sid=hunter2")}`)}`;
+  for (const [url, expected] of [
+    [`https://shop.test/?next=${encodeURIComponent(inner)}&y=2`, `https://shop.test/?next=${encodeURIComponent(inner.replace("hunter2", "REDACTED"))}&y=2`],
+    [`https://shop.test/?next=${inner}`, `https://shop.test/?next=${inner.replace("hunter2", "REDACTED")}`],
+    ["https://shop.test/#/route?token=hunter2&x=1", "https://shop.test/#/route?token=REDACTED&x=1"],
+    ["https://shop.test/#access_token=hunter2&next=%2Fa%3Fcode%3Dhunter2", "https://shop.test/#access_token=REDACTED&next=%2Fa%3Fcode%3DREDACTED"],
+    [`https://shop.test/?next=${encodeURIComponent(deep)}`, null],
+  ]) {
+    const { entry, text } = await record({ url, headers: { Referer: url } });
+    assert.doesNotMatch(text, /hunter2/, url);
+    if (expected) assert.equal(entry.request.url, expected);
+    if (expected) assert.equal(entry.request.headers[0].value, expected);
+  }
+  const plain = "https://shop.test/?next=https%3A%2F%2Fb.test%2F%3Fx%3D1#/route?y=2";
+  assert.equal((await record({ url: plain })).entry.request.url, plain);
+});
+
+test("a quote does not end a secret in a header, and the header keeps its own punctuation", async () => {
+  const headers = { Location: "/cb#access_token=hun'hunter2", "Content-Security-Policy": "report-uri /csp?token=hunter2; default-src 'self'", Refresh: "0; url='/a?sid=hunter2'", Link: "</a?key=hunter2>; rel=next, </b?key=hunter2>; rel=prev" };
+  const { entry } = await record({ type: "text/plain", body: "", responseHeaders: headers });
+  assert.deepEqual(entry.response.headers.map((h) => h.value), ["/cb#access_token=REDACTED", "report-uri /csp?token=REDACTED; default-src 'self'", "0; url='/a?sid=REDACTED'", "</a?key=REDACTED>; rel=next, </b?key=REDACTED>; rel=prev"]);
 });
 
 test("a body with nothing secret is stored as before", async () => {

@@ -273,7 +273,7 @@
   function _redactHeaders(s, list) {
     if (s.opts.includeSensitive) return list;
     return list.map((h) => {
-      const value = s.opts.redactHeaders.has(h.name.toLowerCase()) ? "REDACTED" : _maskAddresses(h.value);
+      const value = s.opts.redactHeaders.has(h.name.toLowerCase()) ? "REDACTED" : _deps.capture.redactAddresses(h.value); // Referer, Location, :path, ...
       if (value === h.value) return h;
       s.redactions += 1;
       return { name: h.name, value };
@@ -358,9 +358,7 @@
     return raw.replace(/\\(?:u([0-9a-f]{4})|([\s\S]))/gi, (_, hex, c) => (hex ? String.fromCharCode(parseInt(hex, 16)) : JSON_ESCAPES[c] ?? c));
   }
 
-  function _formDecoded(raw) {
-    return /[%+]/.test(raw) ? new URLSearchParams("v=" + raw.replace(/&/g, "%26")).get("v") : raw;
-  }
+  const _formDecoded = (raw) => _deps.capture.decodeParam(raw);
 
   // Does a secret name stand before a colon anywhere? For text that cannot be read as JSON.
   function _namesSecret(s, raw, quotedOnly = false) {
