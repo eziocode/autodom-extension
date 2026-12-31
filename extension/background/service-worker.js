@@ -20979,7 +20979,11 @@ async function _fillFieldsInRoot(tab, { frameId, documentId, hostPath }, fields,
       lost = got?.error ? `not filled: ${got.error}` : NOT_KNOWN_FILLED;
       break;
     }
-    if (!first?.result?.results) first = entry;
+    if (!first?.result?.results) {
+      first = entry;
+      await form.look();
+      form.settleOn();
+    }
     results.push(...got.results);
     if (got.results.length) since = Date.now();
     giveUp = false;

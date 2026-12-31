@@ -867,9 +867,14 @@ function imageSize({ data }) {
       check: async (r, page) => {
         const said = errors(r);
         equal(said.text, null, r.text);
-        for (const id of ["off", "number"]) match(String(said[id]), /^not filled: the (page|frame) was left/, id);
+        // The box is asked again and again whether it is ready; a page that goes in the middle of that
+        // does not say whether it was.
+        match(String(said.off), /^(not filled: the (page|frame) was left|It is not known whether this field was filled: the page was left)/, r.text);
+        match(String(said.number), /^not filled: the (page|frame) was left/, r.text);
         const { values } = await eventually(() => page.eval(`state("${name}")`).catch(() => null), (now) => now && now.values.text !== "Ada", "the other page did not come", 8000);
         deepEqual([values.text, values.number], ["", ""], "a value went into the other page");
+        const { boxes } = await page.eval(`state("${name}")`);
+        ok(!boxes.includes("off"), "the box of the other page was ticked");
       },
     });
     inPlace(tool, `fill_form, ${where[name]}: a call that is cancelled fills nothing more`, {

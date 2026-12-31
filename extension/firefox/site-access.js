@@ -25,6 +25,7 @@
   const BLANK = "Cannot inject script into this page: the tab is blank (about:blank), there is no website in it yet. Call navigate first.";
   // No "Cannot inject": the waits go on.
   const COMING = "The website has not answered yet: this tab is still loading its page. Wait for it with wait_for_element or wait_for_text.";
+  const CAME = "The page of this tab came only now. Call the tool again.";
   // "… for the tab", or "… for the tab or frames" when frames or documents were named.
   const FIREFOX_REFUSED = /Missing host permission/;
 
@@ -214,8 +215,10 @@
     }
     const isBlank = address === "about:blank" && (await someAccess());
     if (!isBlank && !isRestricted(address) && !(await mayEnter(address))) return noPage();
-    // It may also have come since.
-    if (tab && isTop && !isRestricted(address) && (tab.status === "loading" || (await isThere(tabId)))) return COMING;
+    if (tab && isTop && !isRestricted(address)) {
+      if (tab.status === "loading") return `${COMING} (${message})`;
+      if (await isThere(tabId)) return `${CAME} (${message})`;
+    }
     if (isBlank) return BLANK;
     return `${isRestricted(address) ? RESTRICTED : OWN_PAGE} (${message})`;
   }

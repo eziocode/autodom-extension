@@ -404,6 +404,16 @@ test("a page that is left during the wait: the rest is not filled anywhere, and 
   }
 });
 
+test("a frame that is replaced in a tab that is still loading: told as the frame's going", async () => {
+  let page;
+  const place = PLACES[1];
+  page = await stuckAt(place, (n) => n === 2 && (page.now[7] = "another"));
+  page.sw.tabs.get(1).status = "loading";
+  const { result } = await page.call();
+  assert.equal(page.filled.length, 1);
+  assert.deepEqual(result.results.map((r) => r.success || r.error), [true, "not filled: the frame was left meanwhile", "not filled: the frame was left meanwhile"]);
+});
+
 test("a page that goes away while a round is in it: what that round did is not known", async () => {
   for (const place of PLACES) {
     for (const goes of [() => { throw new Error("Frame with ID 7 was removed."); }, () => null]) {

@@ -190,7 +190,7 @@ test("in the page: its own request counts, so a page that has just come is not i
   const sw = await load();
   let now = 1520;
   const performance = { now: () => now, getEntriesByType: (type) => (type === "navigation" ? [{ responseEnd: 1500 }] : []) };
-  const quiet = (idle) => vm.runInNewContext(`(${sw.run("_pageNetworkQuiet.toString()")})(${idle}, 40)`, { performance, setTimeout: (fn) => void setTimeout(() => ((now += 20), fn())), clearTimeout() {} });
+  const quiet = (idle) => vm.runInNewContext(`(${sw.sw.run("_pageNetworkQuiet.toString()")})(${idle}, 40)`, { performance, setTimeout: (fn) => void setTimeout(() => ((now += 20), fn())), clearTimeout() {} });
   assert.equal(await quiet(300), false);
   now = 1801;
   assert.equal(await quiet(300), true);
