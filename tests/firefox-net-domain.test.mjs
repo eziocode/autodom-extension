@@ -742,6 +742,26 @@ test("a rule on Origin does not change by what an answer is judged", async () =>
   assert.deepEqual((await env.tool("get_network_requests")).requests.map(outcome), ["MissingAllowOriginHeader", "AllowOriginMismatch", 200]);
 });
 
+test("an answer the page is refused has the same reason when Firefox ends the request with an error", async () => {
+  const env = await firefox({ speed: 20 });
+  await env.tool("get_network_requests");
+  const ask = (path, error, headers) => env.request({ url: `https://api.test${path}`, ...CROSS, error, isAnswered: Boolean(headers), responseHeaders: headers ?? {} });
+  await ask("/other", "NS_ERROR_DOM_BAD_URI", { "access-control-allow-origin": "https://partner.test" });
+  await ask("/early", "NS_ERROR_DOM_BAD_URI");
+  await ask("/lost", "NS_ERROR_NET_RESET", { "access-control-allow-origin": "https://partner.test" });
+  assert.deepEqual((await env.tool("get_network_requests")).requests.map(outcome), ["AllowOriginMismatch", "net::ERR_FAILED", "net::ERR_CONNECTION_RESET"]);
+});
+
+test("reasons of blocked requests are kept only for a tab that is captured", async () => {
+  const env = await firefox();
+  await add(env, { urlPattern: "/block", do: "block" });
+  await env.request({ requestId: "same", url: "/block" });
+  await env.tool("get_network_requests");
+  await env.request({ url: "/block?seen" });
+  await env.request({ requestId: "same", url: "/other", error: "NS_ERROR_NET_RESET" }); // it would show a reason that was kept
+  assert.deepEqual((await env.tool("get_network_requests")).requests.map(outcome), ["inspector", "net::ERR_CONNECTION_RESET"]);
+});
+
 test("content that is slow to come, and a filter that fails", async () => {
   const env = await firefox({ speed: 20 });
   await env.tool("get_network_requests");

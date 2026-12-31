@@ -161,7 +161,7 @@
 
     async failRequest(tabId, { requestId }) {
       const { networkId, settle } = take(tabId, requestId);
-      AutoDOMFirefoxNet.blocked(networkId, "inspector"); // Chromium's word for it
+      AutoDOMFirefoxNet.blocked(tabId, networkId, "inspector"); // Chromium's word for it
       settle({ cancel: true });
     },
 
@@ -169,7 +169,7 @@
     async fulfillRequest(tabId, { requestId, responseCode, responseHeaders, body }) {
       const { networkId, type, request, settle } = take(tabId, requestId);
       if (!request) {
-        AutoDOMFirefoxNet.blocked(networkId, NOT_MOCKED);
+        AutoDOMFirefoxNet.blocked(tabId, networkId, NOT_MOCKED);
         settle({ cancel: true });
         return { notDelivered: notPossible(`mock of ${type}`, ONLY_CALLS).error };
       }

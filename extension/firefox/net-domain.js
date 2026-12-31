@@ -486,9 +486,12 @@
         tellStart(tabId, tab, request);
         if (isOffline) return fail(tabId, request, d, { errorText: "net::ERR_INTERNET_DISCONNECTED" });
         if (blockedReason) return fail(tabId, request, d, { errorText: "net::ERR_BLOCKED_BY_CLIENT", blockedReason });
+        // A refused answer can end so too, in place of onCompleted.
+        if (d.error === "NS_ERROR_DOM_BAD_URI" && request.corsError) return fail(tabId, request, d, { errorText: "net::ERR_FAILED", corsErrorStatus: { corsError: request.corsError } });
         fail(tabId, request, d, { errorText: ERRORS[d.error] || d.error, ...(ABORTED.has(d.error) && { canceled: true }) });
       })],
       onHeadersReceived: [known((request, d) => {
+        request.corsError = corsError(request, d);
         if (tab.maxPost > 0) copyBody(tabId, d);
         if (!isRedirect(d) && needsPage(request, d)) request.passes = passes(d.requestId);
       }), ["blocking", "responseHeaders"]],
@@ -528,6 +531,7 @@
     const tab = tabs.get(tabId);
     if (!tabs.delete(tabId)) return;
     tab.stop();
+    for (const requestId of tab.open.keys()) byRule.delete(requestId), offline.delete(requestId); // nobody tells of their end
     AutoDOMFirefoxRecords.forget(tabId);
     for (const body of [...bodies.values()]) if (body.tabId === tabId) body.drop();
   }
@@ -583,7 +587,7 @@
       return isIt;
     },
     typeOf,
-    blocked: (requestId, reason) => void byRule.set(requestId, reason),
+    blocked: (tabId, requestId, reason) => void (tabs.has(tabId) && byRule.set(requestId, reason)),
     offline: (tabId, requestId) => void (tabs.has(tabId) && offline.add(requestId)),
     mocked,
   };
