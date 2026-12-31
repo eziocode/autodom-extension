@@ -17,13 +17,17 @@ All notable changes to AutoDOM are documented in this file.
   ([details](SECURITY.md#incognito-windows)).
 - **With access allowed, agents see title and address of your private tabs** when they list tabs, now marked
   `incognito: true`. AutoDOM does not write them down.
-- **The audit log and the log of failed calls say less where AutoDOM does not know which window a call belongs to:**
-  only the time and the tool, for example when the browser did not answer. A refused call without its session id
-  is logged with the tool and the error's code.
+- **The logs say less where AutoDOM does not know yet which window a call belongs to:** time, tool, tier and
+  decision in the audit log, time and tool in the log of failed calls. That is so for the first call of a session
+  if the browser does not answer it, or if it is refused before. A call without its session id is logged with the
+  tool and the error's code. Everything else about normal windows is logged as before.
 - **A call that runs while the extension is started again is answered as soon as its session is known to be over,**
   with the reason, and no longer only after 30 seconds.
-- **The record of a `run_code` run is written when it ends or waits for you,** not while it runs. If the server
-  stops in the middle, there is none.
+- **The record of a `run_code` run that comes before a session's first call to the browser is written after that
+  call.** If the session never makes one, there is no record.
+- **After a crash, `run_code {resume}` never repeats an approved call.** The run's record says that it goes on
+  before the call is made. Until now that was so only after the call.
+- **The task's name is not kept if the extension restarts before the session's first tab.**
 
 ## 10.0.0
 

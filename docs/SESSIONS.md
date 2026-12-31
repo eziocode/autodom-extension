@@ -91,8 +91,8 @@ After that it stays. A change needs the other value and a reason, and opens a ne
 **What is saved: nothing.** What AutoDOM knows of such a tab is in memory only, so a session is over when
 the extension restarts. The audit log has the time, the tool and "incognito". Undo works until then. There are
 no step snapshots, and a finished `run_code` run is not kept in a file. Where AutoDOM does not know yet which
-window a call belongs to (no answer from the browser, no session id, a server that has just started), it keeps
-the time and the tool only.
+window a call belongs to (no answer from the browser, no session id, a server that has just started), it logs
+the time, the tool, its tier and the decision only.
 
 | Code | Meaning | What the agent does |
 |---|---|---|

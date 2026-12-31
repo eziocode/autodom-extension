@@ -257,7 +257,8 @@ want that, leave the permission off.
 
 AutoDOM itself writes nothing about them, neither to a file nor to the extension's storage. It writes only what it
 knows to be about normal windows. Where that is not known (a call without an answer or without its session id, a
-server that has just started), the logs get the time and the tool, for a refused call also the error's code:
+server that has just started), the logs get the time, the tool, its tier and the decision, for a call without a
+session id the error's code:
 
 - **Sessions that work in incognito:** the extension's storage holds the session's id and the word "incognito".
   The audit log and the log of failed calls hold the time, the tool and that word. There are no step snapshots,
@@ -270,9 +271,10 @@ server that has just started), the logs get the time and the tool, for a refused
   list nothing is kept, whatever it made of it. **Not recognised:** a part of an address, a title of fewer than four
   characters, or a description in other words, if the agent uses that in a later call. After a restart of
   AutoDOM it is not known any more what such a session was shown: then nothing of it is kept.
-- **Scheduled runs** that worked in an incognito tab store and show only whether they passed.
-- **The logs of whole messages** (`wire.log`) end with the first sign of an incognito window. What was sent before
-  that is in them.
+- **Scheduled runs** that worked in an incognito tab store and show only whether they passed. The saved script or
+  prompt itself is kept as it was written, also if it names a page for an incognito window.
+- **The logs of whole messages** (`wire.log`) end with the first call or reply that has to do with an incognito
+  window. What was sent before that is in them.
 - **AutoDOM's chat** keeps no conversation that you have in an incognito window or in which such a tab was listed.
 - Your AI tool keeps its own history. AutoDOM has no say in that.
 
