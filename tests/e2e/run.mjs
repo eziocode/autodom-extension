@@ -139,7 +139,7 @@ async function goPrivate({ driver, site }) {
 }
 
 // Files that a case named itself: those may hold what the page says.
-const NAMED = /^(cleanup\.har|trace\.json)$/;
+const NAMED = /\.har$|^trace\.json$/;
 
 // Where the pages of a run in a private window are named after all.
 async function leftBehind(session) {
