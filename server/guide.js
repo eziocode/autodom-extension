@@ -80,7 +80,7 @@ Never loop on take_screenshot to wait, and do not retry the same failing call un
 
 What is there: tabs (open_new_tab, close_tab, pin_tab to adopt a tab the user has open), cookies and storage, console logs and network requests, downloads and uploads, iframes and shadow DOM, drag and drop, double/right click and coordinates, device and network emulation, PDF, recordings, saved workflows and scripts, schedules.
 
-In Firefox, emulate and set_geolocation do not reach a site's service worker, and about:blank or srcdoc frames may read the real values at first. The result's note says what applies.
+In Firefox some options are not possible: the error says why, and what to use. drag_and_drop sends only HTML5 drag events there, so a slider or title bar does not move. emulate and set_geolocation do not reach a site's service worker, and about:blank or srcdoc frames may read the real values at first; the result's note says what applies.
 
 Keep what you learn about a site: use_tool {name:"site_notes", args:{action:"write", text:"Login is behind the SSO button"}}. The note comes back as site_notes on your next navigate to that site, in any later session. A result's site_notes line is such a memory: read it before you retry.
 
