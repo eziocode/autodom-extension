@@ -449,6 +449,35 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
           });
         }),
     }),
+    // As page().userPress, also with a key: Enter on the focused element, or with modifiers
+    // held (as in Chrome's protocol: 2 Ctrl, 4 Cmd, 8 Shift).
+    press: (urlPart, id, { key, modifiers = 0 } = {}) =>
+      marionette.exclusive(async () => {
+        await selectPage(urlPart);
+        const { x, y } = await execute(`const e = document.getElementById(${JSON.stringify(id)}); ${key ? "e.focus();" : ""} const r = e.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };`);
+        const held = [[2, "\uE009"], [4, "\uE03D"], [8, "\uE008"]].filter(([bit]) => modifiers & bit).map(([, value]) => value);
+        const keys = (type) => held.map((value) => ({ type, value }));
+        const wait = (n) => Array.from({ length: n }, () => ({ type: "pause", duration: 0 }));
+        const actions = key
+          ? [{ type: "key", id: "keys", actions: [{ type: "keyDown", value: "\uE007" }, { type: "keyUp", value: "\uE007" }] }]
+          : [
+              { type: "key", id: "keys", actions: [...keys("keyDown"), ...wait(3), ...keys("keyUp")] },
+              { type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions: [...wait(held.length), { type: "pointerMove", x, y, duration: 0, origin: "viewport" }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }] },
+            ];
+        await marionette.send("WebDriver:PerformActions", { actions });
+      }),
+    // The user types this address into the address bar of the tab in front.
+    type: (_urlPart, url) =>
+      privileged(`const win = Services.wm.getMostRecentWindow("navigator:browser");
+        win.gURLBar.focus();
+        win.gURLBar.value = ${JSON.stringify(url)};
+        win.gURLBar.setPageProxyState("invalid");
+        win.gURLBar.handleCommand();`),
+    stopWorker: () => driver.restartBackground(),
+    // As the Reload button in about:debugging.
+    reloadExtension: () =>
+      privileged(`const { AddonManager } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
+        await (await AddonManager.getAddonByID(${JSON.stringify(addonId)})).reload();`),
     // As a user who lets this site open windows.
     allowPopups: (origin) =>
       privileged(`Services.perms.addFromPrincipal(Services.scriptSecurityManager.createContentPrincipalFromOrigin(${JSON.stringify(origin)}), "popup", Services.perms.ALLOW_ACTION);`),

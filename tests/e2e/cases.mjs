@@ -1772,7 +1772,7 @@ function imageSize({ data }) {
       match(String(r.error), /^TAB_NAVIGATED: tab \d+ now shows a page the user opened .*dialog-on-load/);
       equal(r.json.theirs, true);
       match(String((await t.call("handle_dialog", { action: "accept" })).error), /^NO_AUTODOM_TAB/);
-      ok(await t.page("dialog-on-load?moved").exists());
+      ok(await t.extension(`chrome.tabs.query({}).then((all) => all.some((x) => x.url.includes("dialog-on-load?moved")))`), "it was closed");
     },
   });
   dialogs("handle_dialog", "a lent tab has moved to a page with another question: that one is named, not answered", {
@@ -4336,7 +4336,7 @@ function imageSize({ data }) {
     args: {},
     expectsError: true,
     check: async (r, page, t) => {
-      match(String(r.error), /^finish_session is not possible in Firefox: .*only the user can answer/);
+      match(String(r.error), /^The session has ended\. Tab \d+ is still open and was left to the user: its page asks before it is left/);
       await eventually(() => t.session.driver.nativeDialogs(t.key), (open) => open.length === 1, "the question did not open");
       await t.session.driver.nativeDialogs(t.key, "dismiss");
       await eventually(() => page.eval("navigator.userAgent").catch(() => ""), (now) => /^Mozilla/.test(now), "it is still emulated");

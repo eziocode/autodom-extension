@@ -779,6 +779,8 @@
 
   // A tab of AutoDOM's that will not close without the user stays, as an ordinary one.
   async function closeAtEnd(tabId, leave) {
+    // Back to its window first: a move later would take away the page's question to the user.
+    if (tabs.get(tabId)?.viewport) await giveBack(tabId);
     const reply = await leave();
     if (!reply?.error) return reply;
     const left = await giveBack(tabId);

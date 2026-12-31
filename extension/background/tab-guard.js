@@ -852,7 +852,11 @@
       }
       if (tabId != null && (looks || acted) && !result?.stop) {
         // The page may have changed meanwhile: a read saw the other one then, and
-        // an action may have been done to it.
+        // an action may have been done to it. Or is about to: Firefox ends a load at once
+        // when the user begins another.
+        const st = acted ? states.get(tabId) : null;
+        if (st?.begun?.failed) await sleep(EVENT_LAG_MS);
+        if (st) await arrival(st);
         await decided(states.get(tabId));
         // Without a result there is nothing better to say, whatever the tool.
         const why = tellTaken(sessionId, tabId, { acted }) || tellNavigated(sessionId, tabId, { ...(result !== undefined && call), acted }) || ((failure || result?.error) && looks && (await check(sessionId, tabId, call)));

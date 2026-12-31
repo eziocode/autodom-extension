@@ -1,20 +1,21 @@
 // Several conversations on one browser: does each keep its own tabs, held
 // actions and results? Real server, extension and pages, as in run.mjs.
 //
-//   node tests/e2e/sessions.mjs [--case <name>]
+//   node tests/e2e/sessions.mjs [--browser chrome|firefox] [--case <name>]
 //
 // One JSON line per case: {case, expected, actual, ok}. Exits 1 if any case is
-// not ok. Each case has its own browser; CHROME_BIN chooses it.
+// not ok. Each case has its own browser; CHROME_BIN or FIREFOX_BIN chooses it.
 import "../helpers/isolate.cjs"; // first: own home, temp and data folders
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import * as chrome from "./chrome.mjs";
 import { buildExtensions, copyForPort } from "./extension.mjs";
+import * as firefox from "./firefox.mjs";
 import { freePort, McpClient, readResult } from "./mcp-client.mjs";
 import { removeDir, tempDir, track } from "./processes.mjs";
 
@@ -205,7 +206,11 @@ async function openWorld(extensionSource, site) {
     // The first server and the browser whose extension links to it.
     async start(env = {}) {
       const client = await server(env);
-      driver = await chrome.launch({ extensionDir, helper: { serverDir: SERVER_DIR, home, tmp: join(home, "tmp") } });
+      const { browser_specific_settings: settings } = JSON.parse(readFileSync(join(extensionDir, "manifest.json"), "utf8"));
+      driver = options.browser === "firefox"
+        ? await firefox.launch({ extensionDir, addonId: settings.gecko.id, home })
+        : await chrome.launch({ extensionDir, helper: { serverDir: SERVER_DIR, home, tmp: join(home, "tmp") } });
+      await driver.allowPopups(site.base); // Firefox blocks what a click by script opens
       await client.waitForExtension();
       return client;
     },
@@ -631,7 +636,8 @@ const CASES = {
         ["presses Enter on a link", "/flows", (p) => w.driver.press(p, "link", { key: "Enter" })],
         ["clicks a button of an app", "/flows", (p) => w.driver.press(p, "route")],
         ["logs in, 4 s until it moves on", "/flows", (p) => w.driver.press(p, "login")],
-        ["clicks in a frame of another site", "/framed", (p) => w.driver.press(p, "frame")],
+        // The driver of Firefox does not reach into a frame of another process.
+        ...(options.browser === "firefox" ? [] : [["clicks in a frame of another site", "/framed", (p) => w.driver.press(p, "frame")]]),
       ]) {
         await A.call("extract_text");
         const tabId = await A.open(`${w.base}${path}`);
@@ -739,7 +745,7 @@ const CASES = {
       const app = await w.start();
       const A = new Conversation(app, "alpha");
       // Not the page this very question is asked from.
-      const openTabs = () => w.driver.extension(`chrome.tabs.query({}).then((all) => all.filter((t) => !(t.pendingUrl || t.url).startsWith("chrome-extension:")).map((t) => t.id))`);
+      const openTabs = () => w.driver.extension(`chrome.tabs.query({}).then((all) => all.filter((t) => !(t.pendingUrl || t.url).includes("-extension://")).map((t) => t.id))`);
       const before = await openTabs();
       await A.open(`${w.base}/opener`);
       await w.driver.page("/opener").userClick("open");
@@ -753,6 +759,7 @@ const CASES = {
   },
 
   "asks-to-leave": {
+    browsers: ["chrome"], // in Firefox only the user can answer that question; see finish_session in cases.mjs
     expected: "A's page asks before it is left: finish_session closes A's other tab, leaves this one to the user with its question open and no debugger, and B finishes at once",
     async run(w) {
       const app = await w.start();
@@ -1022,14 +1029,14 @@ const CASES = {
 
 // ── the run ─────────────────────────────────────────────────────────────
 
-const { values: options } = parseArgs({ options: { case: { type: "string" } } });
+const { values: options } = parseArgs({ options: { browser: { type: "string", default: "chrome" }, case: { type: "string" } } });
 if (options.case && !CASES[options.case]) {
   console.error(`no case "${options.case}"; one of: ${Object.keys(CASES).join(", ")}`);
   process.exit(2);
 }
 
 const work = tempDir("autodom-sessions-build-");
-const extension = buildExtensions(work).chrome;
+const extension = buildExtensions(work)[options.browser];
 const site = await startSite();
 
 async function runCase(name) {
@@ -1051,7 +1058,7 @@ async function runCase(name) {
   }
 }
 
-const queue = options.case ? [options.case] : Object.keys(CASES);
+const queue = options.case ? [options.case] : Object.keys(CASES).filter((name) => CASES[name].browsers?.includes(options.browser) ?? true);
 let failed = 0;
 await Promise.all(
   Array.from({ length: AT_ONCE }, async () => {

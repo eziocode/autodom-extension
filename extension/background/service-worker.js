@@ -2098,7 +2098,7 @@ if (_tabGuard) {
 
 // These neither use the session's tab nor say anything about it.
 function _worksWithoutTab(toolName) {
-  return _LANE_FREE_TOOLS.has(toolName) && !/^(list_tabs|(browser_)?handle_dialog)$/.test(toolName);
+  return _LANE_FREE_TOOLS.has(toolName) && !/^(list_tabs|(browser_)?handle_dialog|wait_for_new_tab|wait_for_popup)$/.test(toolName);
 }
 
 function _closesTab(toolName, params) {
@@ -21358,7 +21358,8 @@ function _noteRequestEnd({ requestId }) {
 async function _ownerOfNewDownload(item) {
   const urls = [item.url, item.finalUrl].filter(Boolean).map(_withoutHash);
   const Tab = _AutoDOMTabGroup();
-  const holderOf = (r) => r.holder ?? Tab?.clientOwning(r.tabId) ?? null;
+  // In Firefox a tab that was opened only for the file is gone by now.
+  const holderOf = async (r) => r.holder ?? Tab?.clientOwning(r.tabId) ?? (await Tab?.briefTabOf(r.tabId)) ?? null;
   const asked = () => _requestTabs.filter((r) => urls.includes(r.url));
   let requests = asked(); // before any await: they do not stay
   // Firefox tells of the download first, and of its request right after.
@@ -21366,7 +21367,7 @@ async function _ownerOfNewDownload(item) {
   await Tab?.ready();
   if (requests.length) {
     // Two that ask for one address at once cannot be told apart: nobody's.
-    const holders = new Set(requests.map(holderOf));
+    const holders = new Set(await Promise.all(requests.map(holderOf)));
     if (holders.size > 1) return null;
     _forgetRequest((r) => r === requests[0]);
     return [...holders][0];

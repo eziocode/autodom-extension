@@ -1150,6 +1150,8 @@
         windowId: origin.windowId,
         index: origin.index,
       });
+      // Firefox takes a tab that lands between those of a group into it.
+      if (origin.groupId === NO_GROUP && ((await getTab(tabId))?.groupId ?? NO_GROUP) !== NO_GROUP) await api().tabs.ungroup([tabId]);
     } catch (_) {}
     if (origin.groupId != null && origin.groupId !== NO_GROUP) {
       try {
@@ -1591,14 +1593,17 @@
   const acting = new Map(); // tabId -> Map(caller -> { calls, endedAt })
   const front = new Map(); // windowId -> the tab in front; the events of a new tab come before its onActivated
   const leftAt = new Map(); // tabId -> when it was last in front, for those that no longer are
-  // tabId -> { at, inFront, replaced, source, child, actors, touched } of the last new tabs, also when they have
+  // tabId -> { at, inFront, replaced, source, child, actors, touched, byUser } of the last new tabs, also when they have
   // closed: one made for a download closes at once. at, inFront and replaced are from when it
   // came, and missing when this worker did not see that; source, child and actors from when a page's
   // opening of it was told, which can be later.
   const newTabs = new Map();
   const NEW_TABS_MAX = 200;
   let frontKnown = null; // once settled, `front` has every window
-  let started = false;
+  let hasFront = false;
+  // Not ready() before somebody asks for it: in Firefox the worker's own file, which configures
+  // this module, loads later.
+  const isStarted = () => hasFront && hydrated;
 
   const WAITS = "waits"; // no reason for a page to open anything
 
@@ -1637,7 +1642,7 @@
   // Before its onActivated, so what is in front is still what the user looked at.
   // In a window that AutoDOM made for a page's size, the page is in front without the user.
   function onNewTab({ id, windowId }) {
-    if (!started) return;
+    if (!isStarted()) return;
     const watched = [...front].filter(([win]) => !globalThis.AutoDOMBrowser?.userIsAway?.(win)).map(([, tabId]) => tabId);
     noteNewTab(id, { at: Date.now(), inFront: new Set(watched), replaced: front.get(windowId) });
   }
@@ -1695,6 +1700,16 @@
     return actors?.length === 1 ? { caller: actors[0], touched: (await touched) ?? null } : null;
   }
 
+  /**
+   * Whose a tab was that closed again at once, as one made for a download does: the client's
+   * whose page opened it, unless the user did it there. Else null.
+   */
+  async function briefTabOf(tabId) {
+    await openedFrom({ id: tabId });
+    const { child, byUser } = newTabs.get(tabId) || {};
+    return child && !(await byUser) ? child.clientId : null;
+  }
+
   // Called with (clientId, { tabId, url }) when a tab that a session's page opened is the session's.
   const childHooks = new Set();
   function onChildTab(fn) {
@@ -1721,7 +1736,7 @@
   async function onTabOpened(tab) {
     const opener = tab?.openerTabId;
     if (opener == null) return;
-    if (!started) {
+    if (!isStarted()) {
       await Promise.all([ready(), frontKnown]);
       if (!(await getTab(tab.id))) return noteNewTab(tab.id, { source: opener }); // it closed again
     }
@@ -1734,11 +1749,15 @@
     // Before any await. The record may be on its way out: then the new tab goes with it.
     const s = holders.get(opener);
     const joined = join(s, tab.id, child.asIs);
+    let decide;
+    noteNewTab(tab.id, { byUser: new Promise((resolve) => (decide = resolve)) });
     if (wasInFront(opener, tab.id) === false) await backToFront(tab.id);
     await joined;
     const now = await getTab(tab.id);
+    const byUser = await childIsUsers({ ...now, id: tab.id, url: tab.url ?? now?.url, openerTabId: opener }).catch(() => false);
+    decide(byUser);
     if (!now) return onTabRemoved(tab.id); // closed again at once
-    if (await childIsUsers({ ...now, url: tab.url ?? now.url, openerTabId: opener }).catch(() => false)) return;
+    if (byUser) return;
     if (!ownsTab(child.clientId, tab.id)) return;
     for (const fn of [...childHooks]) fn(child.clientId, { tabId: tab.id, url: tab.url });
   }
@@ -1789,8 +1808,7 @@
         for (const t of tabs || []) if (!front.has(t.windowId)) front.set(t.windowId, t.id);
       })
       .catch(() => {})
-      .then(() => ready())
-      .then(() => (started = true));
+      .then(() => (hasFront = true));
   }
 
   install();
@@ -1838,6 +1856,7 @@
     openerOf,
     openedFrom,
     openedFor,
+    briefTabOf,
     onChildTab,
     wasInFront,
     refuseWindow,
