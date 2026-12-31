@@ -22,14 +22,14 @@ bridge restarts. Writes are temp-then-rename, mode 0600.
 
 ## Shape
 
-- Layout: `server/automation-store.js:1-15`; `autodomHome`, `:22`; id rule `SAFE_ID` 1–80 of
-  `[A-Za-z0-9_-]`, `:26`.
-- Scripts: `saveScriptFile` (`:60`, 0600, atomic), `readScriptFile` (`:71`), `listScriptFiles`
-  (`:86`), `deleteScriptFile` (`:105`).
-- Runs: `CODE_RUNS_KEEP = 50` (`:116`), `saveCodeRun` (`:126`), replay files
-  `saveCodeRunReplay` / `readCodeRunReplay` / `deleteCodeRunReplay` (`:141-160`),
-  `listCodeRuns` (`:194`), `pruneCodeRuns` (`:210`).
-- Tools: `script_save` (`server/index.js:10576`), `script_list` (`:10650`), `run_list` (`:12492`).
+- Layout: `server/automation-store.js:1-16`; `autodomHome`, `:27`; id rule `SAFE_ID` 1–80 of
+  `[A-Za-z0-9_-]`, `:31`.
+- Scripts: `saveScriptFile` (`:65`, 0600, atomic), `readScriptFile` (`:76`), `listScriptFiles`
+  (`:91`), `deleteScriptFile` (`:110`).
+- Runs: `CODE_RUNS_KEEP = 50` (`:121`), `saveCodeRun` (`:131`), replay files
+  `saveCodeRunReplay` / `readCodeRunReplay` / `deleteCodeRunReplay` (`:146-165`),
+  `listCodeRuns` (`:199`), `pruneCodeRuns` (`:215`).
+- Tools: `script_save` (`server/index.js:10548`), `script_list` (`:10622`), `run_list` (`:12497`).
 
 ## Connected to
 
@@ -56,4 +56,4 @@ bridge restarts. Writes are temp-then-rename, mode 0600.
 
 ## See
 
-- Source: `server/automation-store.js:60`
+- Source: `server/automation-store.js:65`

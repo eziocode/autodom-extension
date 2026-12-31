@@ -23,6 +23,7 @@ function snapshot({ listenerPid = 15954, lockAlive = false, primary = false, lis
 
 async function check(helperStatus, { connected = true } = {}) {
   const context = {
+    AutoDOMBrowser: { restartAfterSetup: true, setupTakesId: true },
     _requestedPort: 9876,
     getCurrentPort: () => 9876,
     chrome: { runtime: { id: "test", getManifest: () => ({ version: "6.2.0" }) } },

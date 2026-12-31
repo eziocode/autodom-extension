@@ -10,7 +10,7 @@
 //
 // Usage:
 //   node scripts/native-host-install.mjs [--server-dir DIR]
-//        [--extension-id ID]... [--uninstall] [--json]
+//        [--extension-id ID]... [--browser-dir DIR]... [--uninstall] [--json]
 
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,6 +27,7 @@ function parseArgs(argv) {
   const opts = {
     serverDir: join(ROOT, "server"),
     extensionIds: [],
+    browserDirs: [],
     uninstall: false,
     json: false,
   };
@@ -34,6 +35,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === "--server-dir") opts.serverDir = resolve(argv[++i]);
     else if (a === "--extension-id") opts.extensionIds.push(argv[++i]);
+    else if (a === "--browser-dir") opts.browserDirs.push(argv[++i]);
     else if (a === "--uninstall") opts.uninstall = true;
     else if (a === "--json") opts.json = true;
     else throw new Error(`Unknown argument: ${a}`);
@@ -45,7 +47,7 @@ try {
   const opts = parseArgs(process.argv.slice(2));
   const result = opts.uninstall
     ? uninstallNativeHost()
-    : installNativeHost({ serverDir: opts.serverDir, extensionIds: opts.extensionIds });
+    : installNativeHost({ serverDir: opts.serverDir, extensionIds: opts.extensionIds, browserDirs: opts.browserDirs });
   if (opts.json) {
     process.stdout.write(JSON.stringify(result, null, 2) + "\n");
   } else if (opts.uninstall) {

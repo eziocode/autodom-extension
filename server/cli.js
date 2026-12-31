@@ -327,8 +327,8 @@ ${c.dim}}${c.reset}`,
   log(`${c.bold}HTTP REST API (scripts, CI, curl — no AI agent required):${c.reset}`);
   log("");
   const displayHttpPort = httpPort > 0 ? httpPort : 9877;
-  log(`  ${c.cyan}node cli.js --http-port ${displayHttpPort}${c.reset}`);
-  log(`  ${c.dim}# or:  AUTODOM_HTTP_PORT=${displayHttpPort} node cli.js${c.reset}`);
+  log(`  ${c.cyan}AUTODOM_HTTP_TOKEN=<long random value> node cli.js --http-port ${displayHttpPort}${c.reset}`);
+  log(`  ${c.dim}# The port refuses every call until AUTODOM_HTTP_TOKEN is set.${c.reset}`);
   log("");
   log(`  ${c.bold}Endpoints:${c.reset}`);
   log(`  ${c.green}GET ${c.reset} http://127.0.0.1:${displayHttpPort}/health`);
@@ -337,6 +337,7 @@ ${c.dim}}${c.reset}`,
   log("");
   log(`  ${c.bold}Example:${c.reset}`);
   log(`  ${c.dim}curl -s -X POST http://127.0.0.1:${displayHttpPort}/tools/navigate \\${c.reset}`);
+  log(`  ${c.dim}     -H "Authorization: Bearer $AUTODOM_HTTP_TOKEN" \\${c.reset}`);
   log(`  ${c.dim}     -H 'Content-Type: application/json' \\${c.reset}`);
   log(`  ${c.dim}     -d '{"url":"https://example.com"}'${c.reset}`);
   log("");
@@ -373,7 +374,7 @@ async function main() {
     log(`  AUTODOM_INACTIVITY_TIMEOUT=600000  Auto-shutdown after idle (ms, 0=disable)`);
     log(`  AUTODOM_MCP_HTTP_PORT=9879      Enable stateless MCP HTTP at /mcp`);
     log(`  AUTODOM_HTTP_PORT=9878          Enable HTTP REST API on that port`);
-    log(`  AUTODOM_HTTP_TOKEN=<secret>     Require Bearer token on REST API calls`);
+    log(`  AUTODOM_HTTP_TOKEN=<secret>     Bearer token for both HTTP ports (required)`);
     log(`  AUTODOM_DEBUG=1                 Enable diagnostic logging`);
     log(`  AUTODOM_WIRE_LOG=1              Log all MCP wire traffic`);
     log("");

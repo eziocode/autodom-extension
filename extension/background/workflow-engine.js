@@ -712,20 +712,33 @@
       return { ok: true, removed };
     };
 
-    // Resolve the step's target (polling until timeout) and act on it. A run gives a token:
-    // the worker is asked right before the page is touched, so that a cancelled run never
-    // acts late, and a step that did act is known even when the page cannot answer any more.
+    // Asks the worker, right before a step of a run touches the page, whether it still may. So a
+    // cancelled run never acts late, and a step that did act is known even when the page cannot
+    // answer any more. token: the run's step; without one there is no run to ask.
+    const mayAct = async (token, about) => {
+      if (!token) return true;
+      try {
+        return (await chrome.runtime.sendMessage({ type: "AUTODOM_WF_ACT", token, ...about }))?.go === true;
+      } catch (_) {
+        return false; // the worker, and the run with it, is gone
+      }
+    };
+    const REFUSED = { ok: false, cancelled: true, error: "the run was cancelled" };
+    const usable = (el) => visible(el) || isField(el);
+    // The question for this element: "yes", "no", or "gone" when the page took the element away
+    // meanwhile. The worker then knows that nothing was done.
+    const askToAct = async (token, hit, step) => {
+      const prev = prevOf(hit.el, step);
+      const wasUsable = usable(hit.el);
+      const about = { strategy: hit.strategy, after: describe(hit.el), ...(prev ? { prev, origin: location.origin } : {}) };
+      if (!(await mayAct(token, about))) return "no";
+      if (hit.el.isConnected && (usable(hit.el) || !wasUsable)) return "yes";
+      return (await mayAct(token, { gone: true })) ? "gone" : "no";
+    };
+
+    // Resolve the step's target (polling until timeout) and act on it.
     const runStep = async (step, timeoutMs, token) => {
       const deadline = Date.now() + Math.max(200, timeoutMs || 5000);
-      const mayAct = async (about) => {
-        if (!token) return true;
-        try {
-          return (await chrome.runtime.sendMessage({ type: "AUTODOM_WF_ACT", token, ...about }))?.go === true;
-        } catch (_) {
-          return false; // the worker, and the run with it, is gone
-        }
-      };
-      const refused = { ok: false, cancelled: true, error: "the run was cancelled" };
       if (step.action === "assert") {
         let res;
         do {
@@ -736,26 +749,30 @@
         return res.ok ? { ok: true } : { ok: false, error: res.error || "assertion failed: " + JSON.stringify(step.assert) };
       }
       if (step.action === "scroll") {
-        if (!(await mayAct({}))) return refused;
+        if (!(await mayAct(token, {}))) return REFUSED;
         globalThis.scrollTo(step.x || 0, step.y || 0);
         return { ok: true };
       }
-      const target = () => {
-        if (!step.ref) return resolve(step.locator);
-        const el = byRef(step.ref);
-        return el ? { el, strategy: "ref", count: 1 } : null;
-      };
-      let hit = null;
-      do {
-        hit = target();
-        if (hit && (visible(hit.el) || isField(hit.el))) break;
-        await sleep(150);
-      } while (Date.now() < deadline);
-      if (!hit) return { ok: false, notFound: true, error: "element not found" };
-      const before = prevOf(hit.el, step);
-      const about = { strategy: hit.strategy, after: describe(hit.el), ...(before ? { prev: before, origin: location.origin } : {}) };
-      if (!(await mayAct(about))) return refused;
-      if (!hit.el.isConnected) hit = target() || hit; // replaced while the worker was asked
+      let hit;
+      let wasGone = false; // then only one that can be used will do, also when the time is up
+      for (;;) {
+        do {
+          if (step.ref) {
+            const el = byRef(step.ref);
+            hit = el ? { el, strategy: "ref", count: 1 } : null;
+          } else {
+            hit = resolve(step.locator);
+          }
+          if (hit && usable(hit.el)) break;
+          await sleep(150);
+        } while (Date.now() < deadline);
+        if (!hit || (wasGone && !usable(hit.el))) return { ok: false, notFound: true, error: "element not found" };
+        const answer = await askToAct(token, hit, step);
+        if (answer === "no") return REFUSED;
+        if (answer === "yes") break;
+        wasGone = true;
+        if (Date.now() >= deadline) return { ok: false, notFound: true, error: "element not found" };
+      }
       const prev = prevOf(hit.el, step);
       const res = act(hit.el, step);
       return {
@@ -775,6 +792,13 @@
       const prev = prevOf(el, step);
       const res = act(el, step);
       return { ...res, strategy: "ref", after: describe(el), ...(step.undo ? undoInfoOf(el, step) : {}), ...(prev ? { prev } : {}) };
+    };
+    // The same for a run, whose step this heals.
+    const healOnRef = async (ref, step, token) => {
+      const el = byRef(ref);
+      const answer = el && (await askToAct(token, { el, strategy: "ref" }, step));
+      if (answer === "no") return REFUSED;
+      return answer === "yes" ? actOnRef(ref, step) : { ok: false, notFound: true, error: "stale or unknown ref: " + ref };
     };
 
     // Cheap page digest for before/after step diffs.
@@ -1317,6 +1341,7 @@
       byRef,
       act,
       actOnRef,
+      healOnRef,
       runAction,
       runActions,
       adoptAx,
@@ -1359,9 +1384,10 @@
       ? L.restoreField(origin, locator, expectedHash, step)
       : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
-  function _pageWfActOnRef(ref, step) {
+  // token: only for a step of a run (healing).
+  function _pageWfActOnRef(ref, step, token) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 11 ? L.actOnRef(ref, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 11 ? (token ? L.healOnRef(ref, step, token) : L.actOnRef(ref, step)) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfRunAction(target, step) {
     const L = globalThis.__autodomWfLib;
@@ -1741,7 +1767,8 @@
         ...(f.afterHash ? { expectedHash: f.afterHash } : {}),
       });
     }
-    for (const c of (pre && pre.cookies) || []) ops.push({ type: "cookie", url: c.url, name: c.name, previous: c.previous || null });
+    const store = pre && pre.storeId ? { storeId: pre.storeId } : {}; // the tab's cookie store, where it has one
+    for (const c of (pre && pre.cookies) || []) ops.push({ type: "cookie", url: c.url, name: c.name, previous: c.previous || null, ...store });
     if (pre && pre.storage) ops.push({ type: "storage_value", ...pre.storage });
     if (pre && pre.attribute) ops.push({ type: "attribute", ...pre.attribute });
     const diff = diffDigest(before, after);
@@ -1757,7 +1784,7 @@
       // path change makes existing cookies look new: infer nothing then.
       const samePath = pathOf(before.url) === pathOf(after.url);
       const names = skipCookies || !samePath ? [] : (diff.cookies && diff.cookies.added) || [];
-      if (names.length) ops.push({ type: "cookies", url: after.url, names });
+      if (names.length) ops.push({ type: "cookies", url: after.url, names, ...store });
     }
     if (diff && diff.url) {
       const action = params && params.action;
@@ -2591,10 +2618,10 @@
         if (viaVision) chosen = { candidate: viaVision, via: "vision" };
       }
       if (!chosen || live.cancel) return null;
-      live.acted = { strategy: "ref", healedVia: chosen.via };
-      const acted = await execLib(tabId, _pageWfActOnRef, [chosen.candidate.ref, step]);
+      live.healedVia = chosen.via;
+      const acted = await execLib(tabId, _pageWfActOnRef, [chosen.candidate.ref, step, live.token]);
       if (!acted || !acted.ok) {
-        live.acted = null;
+        if (acted) live.acted = null; // it answered that nothing was done
         return null;
       }
       return { ...acted, healedVia: chosen.via, score: chosen.score };
@@ -2612,7 +2639,7 @@
 
     // What would reverse this step. Storage and cookie deltas only count when
     // the page stayed on the same origin (a new origin's keys are not ours).
-    function undoOpsFor(step, res, before, after, diff) {
+    function undoOpsFor(step, res, before, after, diff, storeId) {
       const ops = [];
       if (["fill", "select", "check"].includes(step.action) && res && res.prev && res.prev.kind !== "none") {
         ops.push({
@@ -2629,7 +2656,7 @@
         if (local.length || session.length) ops.push({ type: "storage", origin: originOf(after.url), local, session });
         const pathOf = (u) => { try { return new URL(u).pathname; } catch (_) { return ""; } };
         const names = pathOf(before.url) === pathOf(after.url) ? (diff.cookies && diff.cookies.added) || [] : [];
-        if (names.length) ops.push({ type: "cookies", url: after.url, names });
+        if (names.length) ops.push({ type: "cookies", url: after.url, names, ...(storeId && { storeId }) });
       }
       if (diff && diff.url) ops.push({ type: "navigation", from: diff.url.from, to: diff.url.to });
       return ops;
@@ -2681,7 +2708,7 @@
     const ANSWER_MS = 500; // how long a cancelled run still waits for the page
 
     function newLive(report, wf) {
-      const live = { report, cancel: false, paused: false, wf, token: null, acted: null };
+      const live = { report, cancel: false, paused: false, wf, token: null, acted: null, healedVia: null };
       live.whenCancelled = new Promise((resolve) => { live.onCancel = resolve; });
       return live;
     }
@@ -2695,20 +2722,26 @@
 
     // The result of a step's work in the page.
     async function stepResult(live, work) {
-      const res = await unlessCancelled(live, work);
-      if (res != null || !live.cancel) return res;
-      if (!live.acted) return { ok: false, error: "cancelled before it did anything" };
-      const late = await unlessCancelled(live, work, ANSWER_MS);
-      if (late || !live.acted) return late;
-      return { ok: true, ...live.acted, note: "The page had not answered yet when the run was cancelled." };
+      let res = await unlessCancelled(live, work);
+      if (res == null && live.cancel) {
+        if (live.acted) res = await unlessCancelled(live, work, ANSWER_MS);
+        // Asked again: the page may have told meanwhile that the element was gone.
+        if (res == null && live.acted) return { ok: true, ...live.acted, note: "The page had not answered yet when the run was cancelled." };
+      }
+      if (live.cancel && (res == null || res.cancelled)) res = { ok: false, error: "cancelled before it did anything" };
+      if (res && !res.ok) live.acted = null;
+      return res;
     }
 
-    // A page asks right before a step acts in it: see runStep.
+    // A page asks right before a step acts in it, or tells that the element was gone after the
+    // yes: see askToAct.
     function mayAct(message, sender) {
-      const { token, prev, after, origin, strategy } = message || {};
+      const { token, gone, prev, after, origin, strategy } = message || {};
       const live = token ? [...runs.values()].find((l) => l.token === token) : null;
-      if (!live || live.cancel || live.report.status !== "running" || !sender || !sender.tab || sender.tab.id !== live.report.tabId) return { go: false };
-      live.acted = { strategy, after, ...(prev ? { prev, origin } : {}) };
+      if (!live || !sender || !sender.tab || sender.tab.id !== live.report.tabId) return { go: false };
+      if (gone) live.acted = null;
+      if (live.cancel || live.report.status !== "running") return { go: false };
+      if (!gone) live.acted = { strategy, after, ...(prev ? { prev, origin } : {}), ...(live.healedVia ? { healedVia: live.healedVia } : {}) };
       return { go: true };
     }
 
@@ -2755,7 +2788,7 @@
     // Dry run: resolve every step against the page without acting. Stops
     // checking once a step could change the page (click / key press) because
     // later targets may not exist yet; checkAll:true keeps going best-effort.
-    async function runDry(wf, params, tab, values, closeIfOwned, flags) {
+    async function runDry(wf, params, tab, values, closeIfOwned, flags, guard) {
       const runId = newId("run");
       const report = {
         runId,
@@ -2793,6 +2826,9 @@
             report.steps.push(entry);
             if (step.action === "navigate") {
               if (canCheck && leading && params.load !== false) {
+                const refused = guard && (await guard(tab.id, step));
+                if (refused) throw new Error(refused);
+                if (live.cancel) { report.status = "cancelled"; break; }
                 await unlessCancelled(live, navigateAndWait(tab.id, step.url));
                 entry.note = live.cancel ? "the page was still loading when the run was cancelled" : "page loaded";
               } else {
@@ -2914,7 +2950,9 @@
           try { await ctx.closeRunTab(tab.id); } catch (_) {}
         }
       };
-      if (mode === "dry") return runDry(wf, params, tab, values, closeIfOwned, flags);
+      // Domain limits of the caller, checked before each step (null: none).
+      const guard = typeof ctx.stepGuard === "function" ? ctx.stepGuard(callCtx) : null;
+      if (mode === "dry") return runDry(wf, params, tab, values, closeIfOwned, flags, guard);
       const fast = flags.perfMode !== "balanced";
       const vision = mode === "heal" && (await visionAllowed(params, flags));
       const undoTracking = flags.undoTracking !== false;
@@ -2975,9 +3013,13 @@
             carried = null;
             live.token = `${runId}:${i}`;
             live.acted = null;
+            live.healedVia = null;
             let res;
             try {
-              if (live.cancel) {
+              const refused = guard && (await guard(tab.id, step));
+              if (refused) {
+                res = { ok: false, error: refused };
+              } else if (live.cancel) {
                 res = { ok: false, error: "cancelled before it did anything" };
               } else if (step.action === "navigate") {
                 // Once begun it is done: the browser goes there whatever becomes of the run.
@@ -3020,7 +3062,7 @@
             const diff = diffDigest(before, after);
             if (diff) entry.diff = diff;
             if (entry.ok && !entry.skipped && undoTracking) {
-              const ops = undoOpsFor(step, res, before, after, diff);
+              const ops = undoOpsFor(step, res, before, after, diff, tab.cookieStoreId);
               if (ops.length) {
                 undoSteps.push({ index: i, label: stepSentence(raw), ops });
                 entry.undoable = ops.map((o) => o.type);
@@ -3219,7 +3261,7 @@
             keepTab: params.keepTabs === true,
             trigger: "parallel",
             batchId: batch.batchId,
-          });
+          }, callCtx);
           if (!started.ok) { item.status = "failed"; item.error = started.error; return; }
           item.runId = started.runId;
           item.status = "running";
@@ -3309,19 +3351,19 @@
             } else if (op.type === "cookies") {
               let removed = 0;
               for (const name of op.names) {
-                try { if (await chrome.cookies.remove({ url: op.url, name })) removed++; } catch (_) {}
+                try { if (await chrome.cookies.remove({ url: op.url, name, ...(op.storeId && { storeId: op.storeId }) })) removed++; } catch (_) {}
               }
               results.push({ ...item, status: removed ? "undone" : "failed", detail: `${removed}/${op.names.length} cookie(s) removed` });
             } else if (op.type === "navigation") {
               const direction = op.direction === "forward" ? "forward" : "back";
               const r = await ctx.stepHistory(tabId, direction);
-              if (r.error || r.interrupted) { results.push({ ...item, status: "failed", reason: r.hint || r.error }); continue; }
+              if (!r.success || r.interrupted) { results.push({ ...item, status: "failed", reason: r.hint || r.error || r.note }); continue; }
               await settle(tabId, 300);
               results.push({ ...item, status: "undone", detail: `${direction} from ${op.to}` });
             } else if (op.type === "cookie") {
               const p = op.previous;
               if (!p) {
-                await chrome.cookies.remove({ url: op.url, name: op.name });
+                await chrome.cookies.remove({ url: op.url, name: op.name, ...(op.storeId && { storeId: op.storeId }) });
                 results.push({ ...item, status: "undone", detail: `cookie ${op.name} removed` });
               } else {
                 const host = String(p.domain || "").replace(/^\./, "");

@@ -1,14 +1,15 @@
 // A Firefox add-on cannot open a path. For a pending upload_file call it asks the bridge
 // for the contents (GET_UPLOAD_CONTENTS, by the call's ID), and the bridge reads the paths
 // it kept from that call (server/upload-bytes.js). The call frame is the same everywhere.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createRequire } from "node:module";
 import { startBridge } from "./helpers/fake-bridge.mjs";
+import { linkBrowser } from "./helpers/link.cjs";
 import { readUploadFiles, uploadPaths, UPLOAD_MAX_BYTES } from "../server/upload-bytes.js";
 
 const dir = mkdtempSync(join(tmpdir(), "autodom-upload-"));
@@ -70,7 +71,6 @@ test("the paths are the ones the extension would use", () => {
 
 // ─── Through the real server ─────────────────────────────────
 
-const WebSocket = createRequire(new URL("../server/package.json", import.meta.url))("ws");
 const ORIGIN = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -90,10 +90,13 @@ function askContents(socket, id) {
   });
 }
 
+// On a busy machine a slow check must not reach the server's own limit of 5 s.
+const PATIENT = { AUTODOM_UPLOAD_CHECK_MS: "60000" };
+
 // The server with a fake extension that treats uploads as `upload(frame, ask)` says.
 async function withUploads(t, upload, env) {
   let bridge;
-  bridge = await startBridge((m) => (m.tool === "upload_file" ? upload(m, () => askContents(bridge.ws, m.id)) : { success: true }), env);
+  bridge = await startBridge((m) => (m.tool === "upload_file" ? upload(m, () => askContents(bridge.ws, m.id)) : { success: true }), { ...PATIENT, ...env });
   t.after(() => bridge.stop());
   return bridge;
 }
@@ -118,11 +121,11 @@ test("the call goes out with its paths; the contents come on request, and are in
     sent = await ask();
     return m.params.selector === "#gone" ? { error: "Upload failed: File input not found: #gone" } : { success: true };
   }, { AUTODOM_AUDIT: "all" });
-  const secret = file("secret.txt", "the secret contents");
+  const secret = file("minutes.txt", "the secret contents");
   const params = { selector: "#f", files: [secret, file("b.json", "{}")] };
   assert.deepEqual(await bridge.call("upload_file", params), { success: true });
   assert.deepEqual(sent.fileData, [
-    { name: "secret.txt", type: "text/plain", base64: b64("the secret contents") },
+    { name: "minutes.txt", type: "text/plain", base64: b64("the secret contents") },
     { name: "b.json", type: "application/json", base64: b64("{}") },
   ]);
   assert.match(JSON.stringify(await bridge.call("upload_file", { selector: "#gone", filePath: secret })), /File input not found/);
@@ -148,34 +151,121 @@ test("an upload keeps its place before the next call, whatever its size", async 
   }
 });
 
+// Enough paths that their check takes a while.
+const slowly = (path, times = 4000) => Array(times).fill(path);
+
+test("calls keep their order around two uploads, the second one slow", async (t) => {
+  const bridge = await withUploads(t, () => ({ success: true }));
+  const one = file("one.txt", "x");
+  const upload = (files) => bridge.call("upload_file", { selector: "#f", files });
+  const click = (selector) => bridge.call("click", { selector });
+  await Promise.all([upload(slowly(one, 500)), click("#1"), upload(slowly(one)), click("#2")]);
+  assert.deepEqual(bridge.frames.map((f) => f.params.files?.length ?? f.params.selector), [500, "#1", 4000, "#2"]);
+});
+
+test("a call that waits for the browser to link again keeps its place before a later upload", async (t) => {
+  const bridge = await withUploads(t, () => ({ success: true }));
+  bridge.ws.close();
+  await pause(200);
+  const files = slowly(file("one.txt", "x"), 1000);
+  const calls = [bridge.call("click", { selector: "#go" }), bridge.call("upload_file", { selector: "#f", files })];
+  await pause(20);
+  const again = await linkBrowser(bridge.port, { origin: ORIGIN });
+  t.after(() => again.close());
+  const tools = [];
+  again.on("message", (data) => {
+    const m = JSON.parse(String(data));
+    if (m.type !== "TOOL_CALL") return;
+    tools.push(m.tool);
+    again.send(JSON.stringify({ type: "TOOL_RESULT", id: m.id, result: { success: true } }));
+  });
+  again.send(JSON.stringify({ type: "KEEPALIVE", instanceId: "undo-e2e", features: ["domains", "approvals"] }));
+  await Promise.all(calls);
+  assert.deepEqual(tools, ["click", "upload_file"]);
+});
+
+test("the page of a held upload is asked for before the next call can change it", async (t) => {
+  const bridge = await withUploads(t, () => ({ success: true }), { AUTODOM_CONFIRM_MODE: "true" });
+  const tools = [];
+  bridge.ws.on("message", (data) => {
+    const m = JSON.parse(String(data));
+    if (m.type === "TOOL_CALL") tools.push(m.tool);
+  });
+  const [held, click] = await Promise.all([
+    bridge.call("upload_file", { selector: "#f", files: slowly(file("one.txt", "x"), 1000) }),
+    bridge.call("click", { selector: "#next" }),
+  ]);
+  assert.equal(click.success, true);
+  assert.match(JSON.stringify(held), /confirmRequired/);
+  assert.deepEqual(tools, ["__approval_page", "click"]);
+});
+
+test("an upload whose check takes too long is an error and is not sent; the others go on", async (t) => {
+  const bridge = await withUploads(t, () => ({ success: true }), { AUTODOM_UPLOAD_CHECK_MS: "5" });
+  const [late, click] = await Promise.all([
+    bridge.call("upload_file", { selector: "#f", files: slowly(file("one.txt", "x"), 20000) }),
+    bridge.call("click", { selector: "#submit" }),
+  ]);
+  assert.match(late.error, /Not uploaded: .*in time.*went first/);
+  assert.equal(late.success, undefined);
+  assert.equal(click.success, true);
+  await pause(1500); // the check goes on, but sends nothing
+  assert.deepEqual(bridge.frames.map((f) => f.tool), ["click"]);
+});
+
+test("a call that is cancelled while it waits behind an upload is not sent", async (t) => {
+  const bridge = await withUploads(t, () => ({ success: true }));
+  const upload = bridge.call("upload_file", { selector: "#f", files: slowly(file("one.txt", "x")) });
+  const click = bridge.rpc("tools/call", { name: "click", arguments: { selector: "#go" } });
+  await bridge.rpc.cancelLast();
+  assert.equal((await click).cancelled, true);
+  assert.equal((await upload).success, true);
+  const cancelled = bridge.rpc("tools/call", { name: "upload_file", arguments: { selector: "#f", files: slowly(file("one.txt", "x")) } });
+  await bridge.rpc.cancelLast();
+  await cancelled;
+  await bridge.call("get_page_info", {});
+  assert.deepEqual(bridge.frames.map((f) => f.tool), ["upload_file", "get_page_info"]);
+});
+
+test("an upload that is refused does not hold up the next calls", async (t) => {
+  const bridge = await withUploads(t, () => ({ success: true }));
+  const upload = (path) => bridge.call("upload_file", { selector: "#f", files: [path] });
+  const [gone, good, click] = await Promise.all([upload(join(dir, "nowhere.txt")), upload(file("good.txt", "x")), bridge.call("click", { selector: "#go" })]);
+  assert.match(gone.error, /Not uploaded/);
+  assert.equal(good.success && click.success, true);
+  assert.deepEqual(bridge.frames.map((f) => f.tool), ["upload_file", "click"]);
+});
+
 test("a file that cannot be sent: the reason comes back, and no contents", async (t) => {
   const bridge = await withUploads(t, asFirefox);
   const error = async (files) => JSON.stringify(await bridge.call("upload_file", { selector: "#f", files }));
-  assert.match(await error([join(dir, "nowhere.txt")]), /Upload failed: there is no file at .*nowhere\.txt/);
-  assert.match(await error([dir]), /Upload failed: .* is a folder/);
+  assert.match(await error([join(dir, "nowhere.txt")]), /Not uploaded: .*nowhere\.txt does not exist or cannot be read/);
+  assert.match(await error([dir]), /Not uploaded: .* is not a file/);
   assert.match(await error([sized("big.bin", UPLOAD_MAX_BYTES + 1)]), /Upload failed: the files are 20\.1 MB together; .* at most 20 MB/);
 });
 
-test("a call the rules refuse gives the rule's text and is audited as blocked, also when the file is missing", async (t) => {
+test("a call the rules refuse gives the rule's text and is audited as blocked", async (t) => {
   const refusal = "Blocked by your approval rule (deny destructive on x.test): upload_file on x.test.";
   const bridge = await withUploads(t, () => ({ error: refusal, blocked: true }), { AUTODOM_AUDIT: "all" });
-  const reply = await bridge.call("upload_file", { selector: "#f", files: [join(dir, "nowhere.txt")] });
+  const reply = await bridge.call("upload_file", { selector: "#f", files: [file("plain.txt", "x")] });
   assert.match(JSON.stringify(reply), /Blocked by your approval rule/);
-  assert.doesNotMatch(JSON.stringify(reply), /no file at/);
   await pause(200);
   assert.deepEqual(uploadsAudited(bridge), ["blocked"]);
 });
 
 test("a call held for approval reads nothing until it is approved", async (t) => {
-  const late = join(dir, "late.txt");
-  const bridge = await withUploads(t, (m, ask) =>
-    m.confirmed ? asFirefox(m, ask) : { approvalRequired: true, tool: "upload_file", tier: "destructive", domain: "x.test", message: "ask" });
+  const late = file("late.txt", "early");
+  let sent;
+  const bridge = await withUploads(t, async (m, ask) =>
+    m.confirmed ? ((sent = await ask()), { success: true, files: sent.fileData.length }) : { approvalRequired: true, tool: "upload_file", tier: "destructive", domain: "x.test", message: "ask" });
   const held = await bridge.call("upload_file", { selector: "#f", files: [late] });
-  assert.equal(held.confirmRequired, true, JSON.stringify(held)); // the file is not there yet, and nobody noticed
+  assert.equal(held.confirmRequired, true, JSON.stringify(held));
   assert.equal((await askContents(bridge.ws, bridge.frames[0].id)).error, REFUSED, "a held call is over");
   writeFileSync(late, "now");
+  await bridge.approve(held.confirmId);
   const approved = await bridge.call("confirm_action", { confirmId: held.confirmId });
   assert.deepEqual(approved.result, { success: true, files: 1 });
+  assert.equal(sent.fileData[0].base64, b64("now"), "read after the user's yes");
 });
 
 test("no contents for an unknown call, a finished call, a second request, another tool or another browser", async (t) => {
@@ -195,8 +285,7 @@ test("no contents for an unknown call, a finished call, a second request, anothe
     return { success: true };
   });
   t.after(() => bridge.stop());
-  other = new WebSocket(`ws://127.0.0.1:${bridge.port}`, { origin: ORIGIN });
-  await new Promise((resolve) => other.once("open", resolve));
+  other = await linkBrowser(bridge.port, { origin: ORIGIN });
   other.send(JSON.stringify({ type: "KEEPALIVE", instanceId: "other-browser" }));
   await pause(100);
   assert.deepEqual(await bridge.call("upload_file", { selector: "#f", files: [small] }), { success: true });

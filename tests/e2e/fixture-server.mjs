@@ -147,9 +147,10 @@ const PAGES = {
   "/dialogs-late": () =>
     html(
       "Dialogs, late",
-      `<button id="alert">Alert</button><button id="slow">Slow</button><input id="asks" value="before">`,
+      `<button id="alert">Alert</button><button id="slow">Slow</button><button id="after">After</button><input id="asks" value="before">`,
       `window.answers = [];
       document.getElementById("alert").onclick = () => { alert("hello alert"); answers.push("alert done"); };
+      document.getElementById("after").onclick = () => setTimeout(() => answers.push("after " + confirm("after?")), 400);
       document.getElementById("slow").onclick = () => fetch("/api/item?wait=1500").then(() => answers.push("slow " + confirm("slow?")));
       document.getElementById("asks").onchange = (e) => { if (e.target.value === "new") answers.push("asks " + confirm("keep it?")); };`,
     ),
@@ -225,6 +226,15 @@ const PAGES = {
       if (/frame|run/.test(location.search)) many().then((n) => (parent === window ? (window.done = n) : parent.postMessage("done", "*")));
       onmessage = () => (window.frameDone = true);`,
     ),
+  // Its first script tells the console who it is. Then 40 numbered lines.
+  "/lines": () => `<!doctype html><html lang="en"><head><script>console.log("first " + navigator.userAgent);</script><title>Lines</title></head><body>${Array.from({ length: 40 }, (_, i) => `<p>${i}:${"x".repeat(500)}</p>`).join("")}</body></html>`,
+  // Its service worker answers with a page of its own, without asking the server.
+  "/worker-page": () =>
+    html(
+      "Worker page",
+      "<p>From the server</p>",
+      `navigator.serviceWorker.register("/page-worker.js", { scope: "/worker-page" }).then(() => navigator.serviceWorker.ready).then(() => (window.isReady = true));`,
+    ),
   // What a page sees of the three functions; "own" are the same calls on a page without AutoDOM.
   "/dialog-values": () =>
     html(
@@ -294,7 +304,8 @@ const PAGES = {
     html(
       "Device",
       `<style>#probe { width: 10px } @media print { #probe { width: 20px } } @media (prefers-color-scheme: dark) { #probe { height: 30px } }</style><div id="probe"></div>`,
-      `window.where = () => new Promise((done) => navigator.geolocation.getCurrentPosition((p) => done([p.coords.latitude, p.coords.longitude]), (e) => done("error " + e.message), { timeout: 4000, maximumAge: 0 }));`,
+      `window.firstAgent = navigator.userAgent; window.where = () => new Promise((done) => navigator.geolocation.getCurrentPosition((p) => done([p.coords.latitude, p.coords.longitude]), (e) => done("error " + e.message), { timeout: 4000, maximumAge: 0 }));
+      if (location.search.includes("slow")) window.firstPlace = where();`,
     ),
   "/popups": () =>
     html(
@@ -333,6 +344,7 @@ const PAGES = {
 };
 
 const STRICT_SCRIPT = `${RECORDER}
+window.firstAgent = navigator.userAgent;
 addEventListener("DOMContentLoaded", () => { document.getElementById("ask").onclick = () => (window.answer = confirm("strict?")); });`;
 
 // How a page sees its requests: `calls` is what came of each button.
@@ -412,6 +424,8 @@ export async function startFixtureServer() {
           );
         case "/api/save":
           return send(201, TYPES.json, '{"saved":true}', api);
+        case "/api/bytes":
+          return send(200, "application/octet-stream", Buffer.alloc(Number(url.searchParams.get("n"))));
         case "/api/slow":
           return void setTimeout(() => send(200, TYPES.json, '{"slow":true}', api), 600);
         // Four pieces, 250 ms apart.
@@ -460,6 +474,9 @@ export async function startFixtureServer() {
           return send(200, TYPES.js, STRICT_SCRIPT);
         case "/worker.js":
           return send(200, TYPES.js, "onactivate = (e) => e.waitUntil(clients.claim()); onfetch = (e) => e.respondWith(new Response('{\"accept\":true}'));");
+        case "/page-worker.js":
+          return send(200, TYPES.js, `onactivate = (e) => e.waitUntil(clients.claim());
+            onfetch = (e) => e.respondWith(new Response("<!doctype html><title>From the worker</title><script>window.first = navigator.userAgent; window.where = () => new Promise((done) => navigator.geolocation.getCurrentPosition((p) => done([p.coords.latitude, p.coords.longitude]), (e) => done('error ' + e.message), { timeout: 4000 }));</script>", { headers: { "content-type": "text/html" } }));`);
         case "/report.csv":
           return send(200, TYPES.csv, "a,b\n1,2\n", { "content-disposition": 'attachment; filename="report.csv"' });
         case "/captions.vtt":

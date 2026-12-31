@@ -24,6 +24,7 @@
 // Usage: node scripts/codemode-bench/bench.mjs [--json out.json] [--check]
 //   --check  exit 1 if the approaches disagree on an answer, or Code Mode
 //            reads more than classic+exec on any task
+import "../../tests/helpers/isolate.cjs"; // first: own home, temp and data folders
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -124,7 +125,7 @@ async function startServer(port, env) {
   });
   for (let i = 0; i < 60 && !existsSync(lock); i++) await sleep(100);
   const { token } = JSON.parse(readFileSync(lock, "utf8"));
-  const ext = new WebSocket(`ws://127.0.0.1:${port}/?token=${encodeURIComponent(token)}`);
+  const ext = new WebSocket(`ws://127.0.0.1:${port}`, { headers: { Authorization: `Bearer ${token}` } });
   await new Promise((r, j) => (ext.once("open", r), ext.once("error", j)));
   ext.send(JSON.stringify({ type: "KEEPALIVE" }));
   const fake = makeExtension();

@@ -15,6 +15,7 @@
  *                                       load events only. True once
  *     typeOf(details)                   the protocol's resource type
  *     blocked(requestId, reason)        a rule is about to cancel it
+ *     offline(tabId, requestId)         the same, because the tab is emulated offline
  *     mocked(tabId, id, request, answer)   a call answered in the page, without a request
  *   }
  */
@@ -66,6 +67,7 @@
   const bodies = new Map(); // requestId -> { tabId, chunks, bytes, seen, charset, done, finish, drop }
   let bodiesBytes = 0;
   const byRule = new Map(); // requestId -> what the lists show as the reason
+  const offline = new Set(); // requestIds
 
   const isOwnRequest = (url) => new URL(url).pathname === "/__autodom_dialog__";
   const headerOf = (headers, name) => headers?.find((h) => h.name.toLowerCase() === name)?.value;
@@ -346,6 +348,7 @@
     const end = ({ requestId }) => {
       open.delete(requestId);
       byRule.delete(requestId);
+      offline.delete(requestId);
       const body = bodies.get(requestId);
       if (body) setTimeout(body.drop, BODY_KEPT_MS);
       return body;
@@ -403,9 +406,11 @@
       }), ["responseHeaders"]],
       onErrorOccurred: [known((request, d) => {
         const blockedReason = byRule.get(d.requestId);
+        const isOffline = offline.has(d.requestId);
         if (!isPreflight(request)) AutoDOMFirefoxRecords.mark(tabId, request.first, "failed");
         end(d);
         tellStart(tabId, tab, request);
+        if (isOffline) return fail(tabId, request, d, { errorText: "net::ERR_INTERNET_DISCONNECTED" });
         if (blockedReason) return fail(tabId, request, d, { errorText: "net::ERR_BLOCKED_BY_CLIENT", blockedReason });
         fail(tabId, request, d, { errorText: ERRORS[d.error] || d.error, ...(ABORTED.has(d.error) && { canceled: true }) });
       })],
@@ -450,12 +455,14 @@
     for (const body of [...bodies.values()]) if (body.tabId === tabId) body.drop();
   }
 
-  // maxPostDataSize above 0: a recording, which wants bodies. Left out: as it is.
+  // maxPostDataSize above 0: a recording, which wants bodies. Left out: `emulate`, for which only
+  // Chromium has to turn this on; nobody listens.
   async function enable(tabId, { maxPostDataSize }) {
+    if (maxPostDataSize === undefined) return;
     const before = tabs.get(tabId);
     before?.stop();
     const tab = before || { open: new Map(), arrivals: new Map(), arrived: new Map(), loaderId: "" };
-    tab.maxPost = maxPostDataSize ?? before?.maxPost ?? 0;
+    tab.maxPost = maxPostDataSize;
     if (maxPostDataSize > 0) tab.startingHar = true;
     tabs.set(tabId, tab);
     watch(tabId, tab);
@@ -500,6 +507,7 @@
     },
     typeOf,
     blocked: (requestId, reason) => void byRule.set(requestId, reason),
+    offline: (tabId, requestId) => void (tabs.has(tabId) && offline.add(requestId)),
     mocked,
   };
 })();

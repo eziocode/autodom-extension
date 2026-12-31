@@ -1,3 +1,4 @@
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile, mkdtemp, mkdir, writeFile, copyFile, rm } from "node:fs/promises";
@@ -29,10 +30,51 @@ test("GitHub Actions use reviewed immutable revisions", async () => {
   }
 });
 
-test("release workflow pins the CRX packer version", async () => {
+// The jobs of a workflow by name, as text.
+function jobs(source) {
+  const text = source.slice(source.indexOf("\njobs:\n") + 7);
+  const parts = text.split(/^  (?=[a-z][\w-]*:\s*$)/m).slice(1);
+  return Object.fromEntries(parts.map((p) => [p.slice(0, p.indexOf(":")), p]));
+}
+
+test("the job that holds the signing key runs nothing but our own packer", async () => {
+  const all = jobs(await workflow("release.yml"));
+  const holders = Object.entries(all).filter(([, job]) => job.includes("secrets.CHROME_CRX_PRIVATE_KEY"));
+  assert.deepEqual(holders.map(([name]) => name), ["sign"]);
+  const sign = all.sign;
+  assert.match(sign, /node scripts\/pack-crx\.mjs/);
+  assert.doesNotMatch(sign, /\bnpm\b|\bnpx\b|\bpnpm\b|\byarn\b|curl|wget/, "installs and downloads no code");
+  assert.match(sign, /permissions:\s*\n\s+contents: read/);
+  assert.match(sign, /needs: build/);
+  // The key reaches one step only.
+  assert.equal(sign.match(/CHROME_CRX_PRIVATE_KEY/g).length, 1);
+});
+
+test("the job that holds Mozilla's keys installs nothing, runs our own script and can only read", async () => {
+  const all = jobs(await workflow("release.yml"));
+  const holders = Object.entries(all).filter(([, job]) => job.includes("secrets.AMO_"));
+  assert.deepEqual(holders.map(([name]) => name), ["firefox-sign"]);
+  const sign = all["firefox-sign"];
+  assert.match(sign, /node scripts\/sign-firefox\.mjs/);
+  assert.doesNotMatch(sign, /\bnpm\b|\bnpx\b|\bpnpm\b|\byarn\b|curl|wget|web-ext/, "installs and downloads no code");
+  assert.match(sign, /permissions:\s*\n\s+contents: read/);
+  for (const key of ["AMO_JWT_ISSUER", "AMO_JWT_SECRET"]) assert.equal(sign.match(new RegExp(`secrets\\.${key}`, "g")).length, 1, "one step only");
+});
+
+test("a job may write to the repository only where it has to", async () => {
+  const release = await workflow("release.yml");
+  assert.match(release.slice(0, release.indexOf("\njobs:")), /\npermissions:\s*\n\s+contents: read/);
+  const all = jobs(release);
+  assert.deepEqual(Object.keys(all).filter((n) => /contents: write/.test(all[n])), ["release", "firefox"]);
+  for (const name of ["release", "firefox"]) assert.doesNotMatch(all[name], /npm (?:ci|i|install)\b|npx/, `${name}: no dependency runs with that right`);
+  const build = await workflow("build.yml");
+  assert.match(build.slice(0, build.indexOf("\njobs:")), /\npermissions:\s*\n\s+contents: read/);
+  assert.doesNotMatch(build, /contents: write/);
+});
+
+test("files pass between the jobs by pinned actions", async () => {
   const source = await workflow("release.yml");
-  assert.match(source, /npx --yes crx3@2\.0\.0/);
-  assert.doesNotMatch(source, /npx --yes crx3@\d+\s/);
+  for (const [, action, ref] of source.matchAll(/uses: (actions\/[\w-]+)@(\S+)/g)) assert.match(ref, /^[0-9a-f]{40}$/, action);
 });
 
 test("the npm job publishes with trusted publishing and never holds a token", async () => {
@@ -46,6 +88,7 @@ test("the npm job publishes with trusted publishing and never holds a token", as
   assert.match(job, /needs: release/);
   assert.match(job, /needs\.release\.outputs\.version/);
   assert.match(release, /outputs:\s*\n\s+version: \$\{\{ steps\.ver\.outputs\.version \}\}/);
+  assert.match(release, /outputs:\s*\n\s+version: \$\{\{ needs\.build\.outputs\.version \}\}/);
 
   // OIDC trusted publishing: id-token for this job only, read-only contents, npm 11.5.1+ via Node 24.
   assert.match(job, /id-token: write/);
@@ -109,7 +152,9 @@ test("release inputs and signing secrets stay outside executable shell source", 
     assert.doesNotMatch(run, /\$\{\{\s*(?:inputs\.|secrets\.)/);
   }
   assert.match(source, /INPUT_VERSION: \$\{\{ inputs\.version \}\}/);
-  assert.match(source, /trap 'shred -u "\$KEY_FILE"' EXIT/);
+  // The key goes from the environment into the packer: no file, no command line.
+  assert.match(source, /PEM: \$\{\{ secrets\.CHROME_CRX_PRIVATE_KEY \}\}/);
+  assert.doesNotMatch(source, /KEY_FILE|keyPath/);
   assert.match(await workflow("prepare-release.yml"), /npm audit --audit-level=high/);
 });
 

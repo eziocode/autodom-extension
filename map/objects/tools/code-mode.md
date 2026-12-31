@@ -24,18 +24,20 @@ because vm is not a security boundary (`server/codemode/sandbox.js:10-13`).
 
 ## Shape
 
-- Engine: `createCodeMode`, `server/codemode/index.js:204`; behaviour (holds pause the script,
+- Engine: `createCodeMode`, `server/codemode/index.js:205`; behaviour (holds pause the script,
   run records, replay of paused runs) in header `:1-32`.
-- Not callable from scripts: `CODE_MODE_EXCLUDED` (`:43-62`), incl. `use_tool`, `confirm_action`,
+- Not callable from scripts: `CODE_MODE_EXCLUDED` (`:44-63`), incl. `use_tool`, `confirm_action`,
   `batch_actions`, `evaluate_script`, `recall`, `script_*`.
+- A call whose reply is an error throws `ToolError`; so does a step back or forward that is not known
+  to have worked (`server/unknown-navigation.js`), with its `note` as the message.
 - Sandbox: `runInSandbox`, `server/codemode/sandbox.js:94`; limits `SANDBOX_DEFAULTS` 60 s,
   32 MB heap, 200 host calls, 4 MB result (`:18-26`); guest has no fetch/require/timers/fs.
 - API generation: `buildApi` (`server/codemode/api-gen.js:116`), `schemaToTs` (`:31`),
   tier ceiling `tierAllows` (`:9`) for `run_code {allow}`.
 - Listing: `codeModeListing` hybrid / only / off from `AUTODOM_CODE_MODE`,
   `server/codemode/listing.js`.
-- Tools: `run_code` (`server/index.js:10407`), `script_save` (`:10576`), `code_api` (`:10678`),
-  `run_list` / `run_get` / `run_undo` (`:12492`, `:12525`, `:12410`); instance `codeMode` (`:10261`).
+- Tools: `run_code` (`server/index.js:10379`), `script_save` (`:10548`), `code_api` (`:10650`),
+  `run_list` / `run_get` / `run_undo` (`:12497`, `:12530`, `:12414`); instance `codeMode` (`:10233`).
 
 ## Connected to
 

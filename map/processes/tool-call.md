@@ -27,30 +27,31 @@ adds one relay hop so no client owns the port.
 ## Steps
 
 1. SDK handler: preprocess args, resume approvals, call `execute`
-   (`server/index.js:9258-9274`).
-2. `execute` → `callExtensionTool(tool, params)` (`server/index.js:5575`); tier, domain guard,
+   (`server/index.js:9220-9236`).
+2. `execute` → `callExtensionTool(tool, params)` (`server/index.js:5590`); tier, domain guard,
    confirm mode.
 3. Worker (proxy role): sends `INTERNAL_PROXY_CALL` with its client id to the broker
-   (`server/index.js:5806`); a worker owns no browser socket and binds nothing.
-   Owner of the port binds the frame's client id, `browsers.bind(clientId)` (`:5837`), and sends
-   `TOOL_CALL` to that browser only, `sendToExtension(instanceId, …)` (`:5980`). The client keeps
-   its browser until `SESSION_RELEASED` (`_handleSessionReleased`, `:5336`), `CLIENT_GONE`
-   (`notifyClientGone`, `:1518`) or that browser closes; then exactly one call returns
-   `BROWSER_CLOSED_RESULT` (`code: "browser_closed"`, `:873`) and the next binds to the active
+   (`server/index.js:5826`); a worker owns no browser socket and binds nothing.
+   Owner of the port binds the frame's client id, `browsers.bind(clientId)` (`:5858`), and sends
+   `TOOL_CALL` to that browser only, `sendToExtension(instanceId, …)` (`:5959`). The client keeps
+   its browser until `SESSION_RELEASED` (`_handleSessionReleased`, `:5302`), `CLIENT_GONE`
+   (`notifyClientGone`, `:1480`) or that browser closes; then exactly one call returns
+   `BROWSER_CLOSED_RESULT` (`code: "browser_closed"`, `:940`) and the next binds to the active
    browser. A bound browser that is unlinked but not gone is waited for (`RECONNECT_GRACE_MS`);
    with no browser linked the wait follows the active browser.
-4. Broker: `_handleInternalProxyCall` (`:4302`) → per-client lane `_scheduleOnLane` →
-   `_runInternalProxyCall` (`:4313`): the same bind (`attempt`, `:4435`), tier/domain checks, then
-   `TOOL_CALL` to the bound browser with a fresh id (`:4415`). Every `pendingCalls` entry on the
-   owner keeps the `instanceId` it was sent to; `sendToolCancel` (`:865`) goes there too.
-   A chat-panel request (`_handleAiChatRequest`, `:3736`) and a scheduled script
-   (`_runSavedScriptUnattended`, `:10546`) first pin their client id to the asking browser with
+4. Broker: `_handleInternalProxyCall` (`:4239`) → per-client lane `_scheduleOnLane` →
+   `_runInternalProxyCall` (`:4250`): the same bind (`attempt`, `:4354`), tier/domain checks, then
+   `TOOL_CALL` to the bound browser with a fresh id (`:4331`). Every `pendingCalls` entry on the
+   owner keeps the `instanceId` it was sent to; `sendToolCancel` (`:932`) goes there too.
+   A chat-panel request (`_handleAiChatRequest`, `:3680`) and a scheduled script
+   (`_runSavedScriptUnattended`, `:10518`) first pin their client id to the asking browser with
    `browsers.bindTo`.
-5. Extension: `_onWsConn_TOOL_CALL` (`extension/background/service-worker.js:4671`) →
-   `_runBridgeToolCall` (`:4711`, per-tab lanes) → `_runBridgeTool` (`:4805`) →
-   `handleToolCallWithRecording` (`:13796`, `_bridgePolicyCheck`) → `handleToolCall` (`:7630`,
-   rate limit) → `TOOL_HANDLERS.get(tool)` (`:7693`) → `executeInTab` (`:8727`).
-   An action tool called with `snapshot` (`_actionWithSnapshot`, `server/index.js:9007`) sends
+5. Extension: `_onWsConn_TOOL_CALL` (`extension/background/service-worker.js:4713`) →
+   `_runBridgeToolCall` (`:4753`, per-tab lanes) → `_runBridgeTool` (`:4849`) →
+   `handleToolCallWithRecording` (`:13745`, `_bridgePolicyCheck`) → `handleToolCall` (`:7638`,
+   rate limit) → `TOOL_HANDLERS.get(tool)` (`:7715`) → `executeInTab` (`:8762`);
+   what password fields hold is taken out of the result (`_withoutSecrets`).
+   An action tool called with `snapshot` (`_actionWithSnapshot`, `server/index.js:8968`) sends
    `snapshotAfter: true`; the extension returns the snapshot on the same result
    (`__snapshot`, removed before the client sees it). An extension that does not return one is
    asked with a second `take_snapshot` call. Diff baselines are kept per tab and URL
@@ -67,20 +68,34 @@ adds one relay hop so no client owns the port.
    `TOOL_RESULT` for the same id is ignored); for a proxied call `sendResult` forwards
    `TOOL_RESULT` to the worker.
 8. Worker: `wrappedResolve` turns `approvalRequired` into a hold and audits
-   (`server/index.js:5622-5633`); SDK wrapper applies `finalizeResult` (ATK) (`:9275`).
+   (`server/index.js:5639-5651`); SDK wrapper applies `finalizeResult` (ATK) (`:9237`), and
+   `withPageNote` (`server/page-text.js`) marks results that carry page text: a field in a JSON object, else a last line.
 
 A reply that names a native dialog must reach the agent, since `handle_dialog` answers only a dialog
 that was named ([sw-tool-handlers](../objects/browser-runtime/sw-tool-handlers.md)).
 `server/dialog-notes.js` keeps, per MCP call, `run_code` script and chat request, the dialogs that were
 named and not answered. `_namingDialogs` adds those the final text does not show as a last text block.
+A dialog that opens by itself while a call or script of its client runs is noted too, and one that has
+closed is not: the extension reports both (`DIALOG_OPENED`, `DIALOG_CLOSED`; `_handleDialogEvent` passes
+them on to every worker). Each call of the client names to the extension the open dialogs that
+only a note has told (`toldDialogs`; filled by `Notes.told()` alone, from the notes of a text that has left). Two dialogs with the same text cannot be told apart in a reply; then the note is added.
+The notes never decide whether a reply arrives: what they do with a result or a reply runs in `_inNotes`, and page
+text is looked through with a limit.
 If nobody gets the text (the client gave up, the script ended alone), it sends `TOOL_CANCEL` for the
 finished call, and the extension takes the name back; `_keepNamingCall` lets a worker do that through
 the broker. A late `TOOL_RESULT` that names a dialog is answered the same way.
+What the extension marks as must be told (`__tell`, also in the result's `note`) is added the same way
+where the text leaves it out; the mark itself is taken off.
 
 A tool that is not in the client's list is reached with `use_tool` (`server/index.js:10724`): it runs
 the named tool's `execute` inside the same request context, with that tool's name, so steps 2-8
 (lenient arguments, tiers, holds, audit, ATK) apply to the inner tool unchanged. A failed result
-is marked `isError` by `normalizeMcpToolResult` (`:9024`).
+is marked `isError` by `normalizeMcpToolResult` (`:8985`).
+
+A step back or forward of which nobody knows whether it worked is answered with `{ action, loaded: false,
+note }`, without `success` and without `error`. Every place that makes "ok" or "not ok" of a reply takes it
+for not ok and passes the note on: `_whyNotOk` in the SW, `unknownNavigation` (`server/unknown-navigation.js`)
+in the server.
 
 ## If you change this
 
@@ -100,4 +115,4 @@ is marked `isError` by `normalizeMcpToolResult` (`:9024`).
 ## See
 
 - Objects: [tool-registry](../objects/tools/tool-registry.md), [sw-tool-handlers](../objects/browser-runtime/sw-tool-handlers.md)
-- Source: `server/index.js:5575`
+- Source: `server/index.js:5590`

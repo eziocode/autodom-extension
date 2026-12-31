@@ -3,7 +3,7 @@
 //   - one run_code script fans out into several extension TOOL_CALLs and
 //     returns only the script's value
 //   - with confirm mode on, each destructive inner call pauses the script:
-//     confirm_action runs the call (confirmed:true) and resumes the script,
+//     the user's yes lets confirm_action run the call (confirmed:true) and resume the script,
 //     cancel_action makes the call throw ApprovalDenied inside it
 //   - clients that support elicitation get inputRequired for each pause and
 //     the signed retry resumes the same script
@@ -93,18 +93,24 @@ async function startServer(port, env) {
   });
   for (let i = 0; i < 50 && !fs.existsSync(lockFile); i++) await sleep(100);
   const lock = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
-  const ext = new WebSocket(`ws://127.0.0.1:${port}/?token=${encodeURIComponent(lock.token)}`);
+  const ext = new WebSocket(`ws://127.0.0.1:${port}`, { headers: { Authorization: `Bearer ${lock.token}` } });
   await new Promise((r, j) => {
     ext.once('open', r);
     ext.once('error', j);
   });
-  ext.send(JSON.stringify({ type: 'KEEPALIVE' }));
+  ext.send(JSON.stringify({ type: 'KEEPALIVE', features: ['domains', 'approvals'] }));
   const extCalls = [];
   const extMessages = [];
   ext.on('message', (m) => {
     const msg = JSON.parse(m.toString());
     extMessages.push(msg);
+    // The user says yes in the side panel to everything it is asked.
+    if (msg.type === 'APPROVAL_REQUEST') {
+      ext.send(JSON.stringify({ type: 'APPROVAL_DECISION', clientId: msg.clientId, confirmId: msg.confirmId, approved: true }));
+    }
     if (msg.type !== 'TOOL_CALL') return;
+    // Which page a call would act on: asked before it is held, and does nothing.
+    if (msg.tool === '__approval_page') return ext.send(JSON.stringify({ type: 'TOOL_RESULT', id: msg.id, result: { page: { site: 'a.test', tabId: 1 } } }));
     extCalls.push({ tool: msg.tool, confirmed: msg.confirmed === true, clientId: msg.clientId });
     ext.send(JSON.stringify({ type: 'TOOL_RESULT', id: msg.id, result: fakeExtension(msg) }));
   });
@@ -202,7 +208,7 @@ async function confirmModeRun() {
 // confirm_action first. An unconfirmed one is refused by the primary.
 async function proxyConfirmGuard() {
   const s = await startServer(19927, { AUTODOM_CONFIRM_MODE: 'true' });
-  const peer = new WebSocket(`ws://127.0.0.1:${s.port}/?token=${encodeURIComponent(s.lock.token)}`);
+  const peer = new WebSocket(`ws://127.0.0.1:${s.port}`, { headers: { Authorization: `Bearer ${s.lock.token}` } });
   try {
     await new Promise((r, j) => {
       peer.once('open', r);

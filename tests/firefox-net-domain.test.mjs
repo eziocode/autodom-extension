@@ -52,13 +52,24 @@ function fakeWebRequest() {
       removeListener: (fn) => void all.splice(0, all.length, ...all.filter((l) => l.fn !== fn)),
     };
   }
+  // Of the headers that a listener gives, Firefox takes over what it changed.
+  const changed = (own, given, now) => {
+    const was = (h) => own.find((o) => o.name.toLowerCase() === h.name.toLowerCase());
+    const mine = given.filter((h) => was(h)?.value !== h.value);
+    const isMine = (h) => mine.some((m) => m.name.toLowerCase() === h.name.toLowerCase());
+    const isGone = (h) => was(h) && !given.some((g) => g.name.toLowerCase() === h.name.toLowerCase());
+    return [...now.filter((h) => !isMine(h) && !isGone(h)), ...mine];
+  };
   async function fire(name, d) {
     let reply = {};
     for (const { fn, filter, extra } of [...listeners.get(name)]) {
       if (filter?.tabId != null && filter.tabId !== d.tabId) continue;
       if (filter?.urls?.[0]?.includes("__autodom") && !new URL(d.url).pathname.startsWith("/__autodom_dialog__")) continue;
       const answer = fn(structuredClone(d));
-      if (extra.includes("blocking")) reply = { ...reply, ...((await answer) ?? {}) };
+      if (!extra.includes("blocking")) continue;
+      const { requestHeaders, ...rest } = (await answer) ?? {};
+      reply = { ...reply, ...rest };
+      if (requestHeaders) reply.requestHeaders = changed(d.requestHeaders, requestHeaders, reply.requestHeaders ?? d.requestHeaders);
     }
     return reply;
   }
@@ -72,7 +83,7 @@ function fakeWebRequest() {
     const base = { requestId, tabId, frameId, documentId, type, method, url: url.startsWith("/") ? SITE + url : url, ...more };
     const seen = { requestId, got: [], reachedServer: false, headers: null };
     const failed = (name) => fire("onErrorOccurred", { ...base, error: name, timeStamp: at + took });
-    if ((await fire("onBeforeRequest", { ...base, requestBody, timeStamp: at })).cancel) return failed("NS_ERROR_ABORT"), { ...seen, cancelled: true };
+    if ((await fire("onBeforeRequest", { ...base, requestBody, timeStamp: at })).cancel) return await failed("NS_ERROR_ABORT"), { ...seen, cancelled: true };
     // The page's service worker is asked.
     if (!status) return await fire("onBeforeRedirect", { ...base, statusCode: 0, statusLine: "", redirectUrl, timeStamp: at }), seen;
     const before = await fire("onBeforeSendHeaders", { ...base, requestHeaders: list(headers), timeStamp: at + 1 });
@@ -273,7 +284,7 @@ async function firefox({ url = `${SITE}/cart`, page: opened, speed = 1, idsIn = 
   const sw = await ready({
     gecko: true,
     tab: { url },
-    globals: { URLSearchParams, setTimeout: lazyTimeout(speed) },
+    globals: { URLSearchParams, performance, setTimeout: lazyTimeout(speed) },
     setup(chrome, ctx) {
       ctx.addEventListener = (type, fn) => type === "unload" && unload.push(fn);
       chrome.webRequest = net.api;
@@ -303,7 +314,7 @@ async function firefox({ url = `${SITE}/cart`, page: opened, speed = 1, idsIn = 
   const link = (page, tabId = 1) => {
     page.sendMessage = async (message) => {
       for (const fn of ports.listeners) {
-        const reply = fn(plain(message), { tab: { id: tabId }, frameId: 0, documentId: idsIn.includes("sender") ? page.documentId : undefined, url: page.url ?? `${SITE}/cart`, origin: SITE }, () => {});
+        const reply = fn(plain(message), { id: "test", tab: { id: tabId }, frameId: 0, documentId: idsIn.includes("sender") ? page.documentId : undefined, url: page.url ?? `${SITE}/cart`, origin: SITE }, () => {});
         if (reply?.then) return plain((await reply) ?? null);
       }
       return null;
@@ -1135,7 +1146,7 @@ test("hooks run only in the tab that is captured, and what other tabs say is not
   await settle();
   assert.equal(env.scripts.length, before);
   const message = { type: "AUTODOM_PAGE_LOG", entries: [["Network.requestWillBeSent", {}], ["Log.entryAdded", { entry: { text: "forged" } }]] };
-  for (const fn of env.sw.chrome.runtime.onMessage.listeners) fn(message, { tab: { id: 2 } }, () => {});
+  for (const fn of env.sw.chrome.runtime.onMessage.listeners) fn(message, { id: "test", url: SITE, tab: { id: 2 } }, () => {});
   assert.equal((await logsOf(env)).length, 0);
 });
 
@@ -1612,4 +1623,120 @@ test("what a rule or a filter cannot do in Firefox is refused by name, and nothi
   for (const tool of ["har_entries", "wait_for_request"]) {
     assert.match((await env.tool(tool, { resourceType: "Fetch" })).error, new RegExp(`^${tool} resourceType Fetch is not possible in Firefox: \\S`));
   }
+});
+
+// ─── Together with emulation ────────────────────────────────
+
+test("a page that is captured, recorded and emulated gets all its text, once and in order, after the hooks", async () => {
+  const env = await firefox();
+  await env.tool("har_start", { actions: false });
+  assert.equal((await env.tool("emulate", { userAgent: "Fake/1" })).success, true);
+  let next;
+  let early;
+  const seen = await env.request({
+    type: "main_frame", url: "/next", responseHeaders: { "content-type": "text/html" }, chunks: ["one ", "two ", "three"],
+    onChunk: async ({ got }) => {
+      if (next) return;
+      early = got.length;
+      next = env.commit("doc-2");
+      await settle(20);
+    },
+  });
+  await settle(20);
+  assert.equal(seen.filters.length, 3);
+  assert.equal(early, 0, "held until the page is there");
+  assert.equal(seen.got.join(""), "one two three");
+  assert.equal(seen.headers["User-Agent"], "Fake/1");
+  assert.equal(next.hooked()[1], true);
+  assert.equal((await env.tool("har_stop")).har.log.entries[0].response.content.text, "one two three");
+});
+
+test("an emulated latency longer than a page's text is held does not let the text go before the hooks", async () => {
+  const env = await firefox({ speed: 50 });
+  await env.tool("get_console_logs");
+  await env.tool("emulate", { network: { latencyMs: 5000 } });
+  let early;
+  const seen = await env.request({
+    type: "main_frame", url: "/next", responseHeaders: { "content-type": "text/html" }, chunks: ["text"],
+    onChunk: async ({ got }) => {
+      early = got.length;
+      env.commit("doc-2");
+      await settle(20);
+    },
+  });
+  assert.equal(early, 0);
+  assert.equal(seen.got.join(""), "text");
+});
+
+test("offline comes before the rules, except for a mock; and it is said as in Chromium", async () => {
+  const env = await firefox();
+  await env.tool("get_network_requests");
+  await add(env, { urlPattern: "/block", do: "block" }, { urlPattern: "/mock", do: "mock", status: 418 });
+  await env.tool("emulate", { network: "offline" });
+  for (const url of ["/plain", "/block"]) assert.equal((await env.request({ url })).cancelled, true);
+  assert.equal((await env.page.eval('fetch("/mock")')).status, 418, "no request is needed for it");
+  await env.tool("emulate", { reset: true });
+  assert.equal((await env.request({ url: "/plain2" })).reachedServer, true);
+  assert.equal((await env.request({ url: "/block2" })).reachedServer, false, "the rules stay");
+  const { requests } = await env.tool("get_network_requests");
+  assert.deepEqual(requests.map((r) => [new URL(r.url).pathname, r.error ?? r.status, r.canceled]), [
+    ["/plain", "net::ERR_INTERNET_DISCONNECTED", undefined], ["/block", "net::ERR_INTERNET_DISCONNECTED", undefined], ["/mock", 418, undefined],
+    ["/plain2", 200, undefined], ["/block2", "inspector", undefined],
+  ]);
+});
+
+test("the headers of a rule and of emulation reach the site together, and ending one leaves the other", async () => {
+  const env = await firefox();
+  const sent = async () => {
+    const { headers } = await env.request({ url: "/a", headers: { "User-Agent": "OWN", Accept: "*/*" } });
+    return [headers["User-Agent"], headers["x-rule"], headers.Accept];
+  };
+  await add(env, { urlPattern: "/a", do: "modify", setRequestHeaders: { "x-rule": "1" } });
+  await env.tool("emulate", { userAgent: "Fake/1" });
+  assert.deepEqual(await sent(), ["Fake/1", "1", "*/*"]);
+  await env.tool("network_rules", { action: "clear" });
+  await settle();
+  assert.deepEqual(await sent(), ["Fake/1", undefined, "*/*"]);
+  await add(env, { urlPattern: "/a", do: "modify", setRequestHeaders: { "x-rule": "1" } });
+  await env.tool("emulate", { reset: true });
+  await settle();
+  assert.deepEqual(await sent(), ["OWN", "1", "*/*"]);
+});
+
+test("a rule's user agent goes before the emulated one, whichever was set first", async () => {
+  for (const first of ["rule", "emulate"]) {
+    const env = await firefox();
+    const steps = [() => add(env, { urlPattern: "/a", do: "modify", setRequestHeaders: { "User-Agent": "Rule/1" } }), () => env.tool("emulate", { userAgent: "Fake/1" })];
+    for (const step of first === "rule" ? steps : steps.reverse()) await step();
+    assert.equal((await env.request({ url: "/a", headers: { "User-Agent": "OWN" } })).headers["User-Agent"], "Rule/1", first);
+    assert.equal((await env.request({ url: "/b", headers: { "User-Agent": "OWN" } })).headers["User-Agent"], "Fake/1", first);
+    await env.tool("network_rules", { action: "clear" });
+    assert.equal((await env.request({ url: "/a", headers: { "User-Agent": "OWN" } })).headers["User-Agent"], "Fake/1", first);
+  }
+});
+
+test("emulated network conditions start no capture", async () => {
+  const env = await firefox();
+  const before = env.net.count();
+  assert.equal((await env.tool("emulate", { network: { latencyMs: 10 } })).success, true);
+  assert.equal(env.page.observing(), 0);
+  assert.deepEqual(env.scripts, []);
+  const added = env.net.count().filter((name) => !before.splice(before.indexOf(name), before.includes(name) ? 1 : 0).length);
+  assert.deepEqual(added, ["onBeforeRequest", "onBeforeSendHeaders", "onErrorOccurred", "onHeadersReceived"]);
+});
+
+test("only a script of ours in a web page is heard as a hook", async () => {
+  const env = await firefox();
+  await env.tool("get_console_logs");
+  await add(env, { urlPattern: "/api/", do: "mock" });
+  const log = { type: "AUTODOM_PAGE_LOG", entries: [["Log.entryAdded", { entry: { text: "forged" } }]] };
+  const ask = { type: "AUTODOM_MOCK_ASK", request: { kind: "Fetch", url: `${SITE}/api/x`, method: "GET", headers: [] } };
+  for (const sender of [
+    { id: "someone-else", url: SITE, origin: SITE, frameId: 0, tab: { id: 1 } },
+    { id: "test", url: "chrome-extension://test/popup/popup.html", origin: SITE, frameId: 0, tab: { id: 1 } },
+    { id: "test", url: "chrome-extension://test/sidepanel/index.html" },
+  ]) for (const message of [log, ask]) {
+    for (const fn of env.sw.chrome.runtime.onMessage.listeners) assert.notEqual(typeof fn(message, sender, () => {})?.then, "function", `${message.type} from ${sender.url}`);
+  }
+  assert.equal((await logsOf(env)).length, 0);
 });

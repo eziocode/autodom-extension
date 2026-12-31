@@ -31,6 +31,9 @@ const PORT = 19895;
 const LOCK = path.join(os.tmpdir(), `autodom-bridge-${PORT}.json`);
 fs.rmSync(LOCK, { force: true });
 const SERVER_CWD = path.resolve(__dirname, "..");
+// The broker owns the port and logs to a file; an older version left it readable by everybody.
+const brokerLog = path.join(os.tmpdir(), `autodom-bridge-only-${PORT}.log`);
+fs.writeFileSync(brokerLog, "", { mode: 0o644 });
 const procs = [];
 const servers = [];
 
@@ -141,14 +144,16 @@ async function main() {
   });
   let out = "";
   p.stdout.on("data", (d) => (out += d.toString()));
+  let stderr = "";
   p.stderr.on("data", (d) => {
+    stderr += d;
     if (process.env.AUTODOM_TEST_VERBOSE) process.stderr.write(`[primary] ${d}`);
   });
   procs.push(p);
   await new Promise((r) => setTimeout(r, 1800));
 
   const lock = readLock(LOCK);
-  const ext = new WebSocket(`ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(lock.token)}`);
+  const ext = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${lock.token}` } });
   await new Promise((r) => ext.on("open", r));
   const frames = [];
   ext.on("message", (data) => {
@@ -174,8 +179,8 @@ async function main() {
   ext.send(JSON.stringify({ type: "KEEPALIVE" }));
   await new Promise((r) => setTimeout(r, 300));
 
-  const chat = (id, text, provider, providerConfig) =>
-    ext.send(JSON.stringify({ type: "AI_CHAT_REQUEST", id, text, provider, providerConfig, context: {} }));
+  const chat = (id, text, provider, providerConfig, context = {}) =>
+    ext.send(JSON.stringify({ type: "AI_CHAT_REQUEST", id, text, provider, providerConfig, context }));
   const deltasFor = (id) => frames.filter((f) => f.type === "AI_CHAT_DELTA" && f.id === id);
   const finalFor = (id) => frames.find((f) => f.type === "AI_CHAT_RESPONSE" && f.id === id);
 
@@ -266,6 +271,8 @@ async function main() {
       `#!${process.execPath}\n` +
         `const args = process.argv.slice(2);\n` +
         `require("fs").appendFileSync(${JSON.stringify(argvLog)}, JSON.stringify({ name: ${JSON.stringify(name)}, args }) + "\\n");\n` +
+        // What came on stdin, for the CLIs that do nothing else with it.
+        `const asked = () => { const text = require("fs").readFileSync(0, "utf8"); require("fs").appendFileSync(${JSON.stringify(argvLog)}, JSON.stringify({ name: ${JSON.stringify(name)} + "-asked", text }) + "\\n"); };\n` +
         extra,
     );
     fs.chmodSync(file, 0o755);
@@ -288,7 +295,13 @@ async function main() {
   const codexBin = fakeCli(
     "codex",
     `if (args[0] === "mcp") { console.log(JSON.stringify([{ name: "autodom", enabled: true }, { name: "weird.name", enabled: true }, { name: "off", enabled: false }])); process.exit(0); }\n` +
-      `console.log("codex ok");\n`,
+      `asked(); console.log("codex ok");\n`,
+  );
+  const copilotBin = fakeCli(
+    "copilot",
+    `const cfg = JSON.parse(require("fs").readFileSync(args[args.indexOf("--additional-mcp-config") + 1].slice(1), "utf8")).mcpServers;\n` +
+      `require("fs").appendFileSync(${JSON.stringify(argvLog)}, JSON.stringify({ name: "copilot-mcp", servers: Object.keys(cfg), tools: cfg.autodom.tools }) + "\\n");\n` +
+      `asked(); console.log("copilot ok");\n`,
   );
   const beforeCli = frames.length;
   chat("c5", "Explain how rainbows form", "cli", { provider: "cli", cliBinary: claudeBin, cliKind: "claude" });
@@ -296,6 +309,9 @@ async function main() {
   const cliToolCalls = frames.slice(beforeCli).filter((f) => f.type === "TOOL_CALL");
   chat("c6", "Explain how tides work", "cli", { provider: "cli", cliBinary: codexBin, cliKind: "codex" });
   const f6 = await waitFor(() => finalFor("c6"), 8000);
+  const PAGE_SECRET = "PAGE-TEXT-7f3a", ASKED = "What does the QUESTION-91c2 mean?";
+  chat("c7", ASKED, "cli", { provider: "cli", cliBinary: copilotBin, cliKind: "copilot" }, { url: "https://a.test/", title: PAGE_SECRET });
+  const f7 = await waitFor(() => finalFor("c7"), 8000);
   const runs = fs.existsSync(argvLog)
     ? fs.readFileSync(argvLog, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l))
     : [];
@@ -339,6 +355,29 @@ async function main() {
       !codexRun.args.join(" ").includes("mcp_servers.off."),
     JSON.stringify(codexRun),
   );
+  const serverLog = stderr + (fs.existsSync(brokerLog) ? fs.readFileSync(brokerLog, "utf8") : "");
+  const copilotRun = runs.find((r) => r.name === "copilot");
+  const copilotMcp = runs.find((r) => r.name === "copilot-mcp");
+  check("copilot CLI reply delivered", f7 && /copilot ok/.test(f7.response || ""), JSON.stringify(f7));
+  check(
+    "copilot gets AutoDOM's tools, no others, and may not run everything",
+    copilotRun &&
+      copilotRun.args.includes("autodom-click") &&
+      copilotRun.args.join(" ").includes("--allow-tool autodom ") &&
+      copilotRun.args.join(" ").includes("--deny-tool shell") &&
+      !copilotRun.args.some((a) => /allow-all/.test(a)) &&
+      JSON.stringify(copilotMcp?.servers) === '["autodom"]',
+    JSON.stringify(copilotRun),
+  );
+  for (const [name, question] of [["codex", "Explain how tides work"], ["copilot", ASKED]]) {
+    const run = runs.find((r) => r.name === name && r.args[0] !== "mcp");
+    const asked = runs.find((r) => r.name === `${name}-asked`);
+    check(`${name} is asked on stdin, not on the command line`, asked?.text.includes(question) && !run.args.some((a) => a.includes(question)), JSON.stringify({ run, asked }));
+  }
+  check("the question and the page are in the prompt", runs.find((r) => r.name === "copilot-asked")?.text.includes(PAGE_SECRET));
+  check("neither is in the server's log", !serverLog.includes("QUESTION-91c2") && !serverLog.includes(PAGE_SECRET) && !serverLog.includes("tides"), serverLog.slice(-1500));
+  if (process.platform !== "win32") check("the server's log is for its user only, also one from before", (fs.statSync(brokerLog).mode & 0o777) === 0o600, (fs.statSync(brokerLog).mode & 0o777).toString(8));
+  check("the log says that a chat request came, and its size", new RegExp(`Chat request: ${ASKED.length} characters`).test(serverLog));
   fs.rmSync(binDir, { recursive: true, force: true });
 
   try {

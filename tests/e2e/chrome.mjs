@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { EXTENSION_PAGE, NATIVE_HELPER } from "./extension.mjs";
 import { stop, tempDir, track, removeDir } from "./processes.mjs";
+import { installNativeHost } from "../../server/native-host-install.js";
 
 const DEFAULT_BINARY = {
   darwin: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -68,7 +69,10 @@ class Pipe {
   }
 }
 
-export async function launch({ extensionDir, headed = false, binary = process.env.CHROME_BIN || DEFAULT_BINARY }) {
+// helper: { serverDir, home, tmp } registers the native helper in the throwaway profile and nowhere
+// else. home and tmp are the test server's, where the helper finds that server's token; without a helper
+// the extension links to nothing.
+export async function launch({ extensionDir, helper, headed = false, binary = process.env.CHROME_BIN || DEFAULT_BINARY, args = [] }) {
   for (const dir of SYSTEM_HELPER_DIRS) {
     if (existsSync(join(dir, `${NATIVE_HELPER}.json`))) throw new Error(`${NATIVE_HELPER} is registered in ${dir}; a test browser would reach it`);
   }
@@ -86,6 +90,15 @@ export async function launch({ extensionDir, headed = false, binary = process.en
       profile: { default_content_setting_values: { automatic_downloads: 1 } },
     }),
   );
+
+  if (helper) {
+    const host = join(profile, "native-host");
+    mkdirSync(host);
+    installNativeHost({
+      serverDir: helper.serverDir,
+      env: { ...process.env, AUTODOM_TEST_ROOT: process.env.AUTODOM_TEST_ROOT || profile, AUTODOM_NATIVE_HOST_HOME: host, AUTODOM_BROWSER_DIRS: profile },
+    });
+  }
 
   let child;
   let pipe;
@@ -110,13 +123,14 @@ export async function launch({ extensionDir, headed = false, binary = process.en
           // Nothing leaves the machine.
           "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost",
           ...(headed ? [] : ["--headless=new"]),
+          ...args,
           "about:blank",
         ],
         {
           detached: true,
           stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
           // CFFIXED_USER_HOME: macOS ignores HOME when it looks for ~/Library.
-          env: { ...process.env, HOME: home, CFFIXED_USER_HOME: home },
+          env: { ...process.env, HOME: helper?.home || home, CFFIXED_USER_HOME: home, ...(helper && { TMPDIR: helper.tmp }) },
         },
       ),
     );
@@ -163,6 +177,27 @@ export async function launch({ extensionDir, headed = false, binary = process.en
         await evaluate(target.targetId, `document.getElementById(${JSON.stringify(id)}).click()`, 8000, true);
       },
     }),
+    // As for anybody who loaded AutoDOM unpacked. Without it Chrome turns the extension off
+    // when it reloads itself.
+    async developerMode() {
+      const { targetId } = await pipe.send("Target.createTarget", { url: "chrome://extensions/", background: true });
+      const on = `new Promise((r) => chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }, () => r(true)))`;
+      try {
+        for (let i = 0; i < 40 && !(await evaluate(targetId, "Boolean(globalThis.chrome?.developerPrivate)")); i++) await sleep(50);
+        await evaluate(targetId, on);
+      } finally {
+        await pipe.send("Target.closeTarget", { targetId }).catch(() => {});
+      }
+    },
+    // Runs an expression in the extension's service worker.
+    async worker(js) {
+      const { targetInfos } = await pipe.send("Target.getTargets");
+      const target = targetInfos.find((t) => t.type === "service_worker" && t.url.includes(extensionId));
+      if (!target) throw new Error("the service worker is not running");
+      return evaluate(target.targetId, js);
+    },
+    // A tab the user opens with the browser's own means, in front.
+    openTab: async (url) => void (await pipe.send("Target.createTarget", { url })),
     // Runs an expression in a page of the extension, where chrome.* works.
     async extension(js) {
       const url = `chrome-extension://${extensionId}/${EXTENSION_PAGE}`;
@@ -173,6 +208,39 @@ export async function launch({ extensionDir, headed = false, binary = process.en
       } finally {
         await pipe.send("Target.closeTarget", { targetId }).catch(() => {});
       }
+    },
+    // Sends a message as the user's side panel does, the only place that may answer for
+    // the user. The same page in a tab is refused, so the panel itself is opened.
+    async panel(message) {
+      const url = `chrome-extension://${extensionId}/sidepanel/index.html`;
+      const open = async () => (await pipe.send("Target.getTargets")).targetInfos.find((t) => t.url.startsWith(url));
+      if (!(await open())) {
+        const { targetId } = await pipe.send("Target.createTarget", { url: `chrome-extension://${extensionId}/${EXTENSION_PAGE}`, background: true });
+        try {
+          for (let i = 0; i < 50 && !(await evaluate(targetId, "Boolean(globalThis.chrome?.sidePanel)")); i++) await sleep(50);
+          const windowId = await evaluate(targetId, "chrome.windows.getLastFocused().then(({ id }) => id)");
+          await evaluate(targetId, `chrome.sidePanel.open({ windowId: ${windowId} })`, undefined, true);
+        } finally {
+          await pipe.send("Target.closeTarget", { targetId }).catch(() => {});
+        }
+      }
+      let target;
+      const ready = () => evaluate(target.targetId, "Boolean(globalThis.chrome?.runtime?.id && document.body)").catch(() => false);
+      for (let i = 0; i < 100 && !((target = await open()) && (await ready())); i++) await sleep(50);
+      if (!target) throw new Error("the side panel did not open");
+      return evaluate(target.targetId, `chrome.runtime.sendMessage(${JSON.stringify(message)})`);
+    },
+    // Loads the extension again, as its Reload button does. chrome.runtime.reload()
+    // leaves it disabled in a throwaway profile.
+    async reloadExtension() {
+      extensionId = (await pipe.send("Extensions.loadUnpacked", { path: extensionDir }, undefined, 20000)).id;
+    },
+    // Stops the extension's service worker, as Chrome does when it is idle.
+    async stopWorker() {
+      const { targetInfos } = await pipe.send("Target.getTargets");
+      const worker = targetInfos.find((t) => t.type === "service_worker" && t.url.includes(extensionId));
+      if (!worker) throw new Error("the extension has no running worker");
+      await pipe.send("Target.closeTarget", { targetId: worker.targetId });
     },
     async restart() {
       await quit();

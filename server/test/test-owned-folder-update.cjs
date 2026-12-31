@@ -31,10 +31,9 @@ const http = require("http");
 const net = require("net");
 const os = require("os");
 const path = require("path");
-const WebSocket = require("ws");
+const { linkBrowser } = require("../../tests/helpers/link.cjs");
 
 const PORT = 19923;
-const ORIGIN = "chrome-extension://kpjdffgogiajnkajnjneiboaincnaokf";
 const EXT_ID = "kpjdffgogiajnkajnjneiboaincnaokf";
 const CANON = "https://github.com/eziocode/autodom-extension/releases/download";
 const REPO = path.resolve(__dirname, "..", "..");
@@ -70,12 +69,16 @@ const writeJson = (file, value) => fs.writeFileSync(file, JSON.stringify(value, 
 
 // server/ and extension/ as the release packs them (scripts/pack-release.sh): no node_modules,
 // no .DS_Store, no marker file.
+// These releases carry checksums only: signatures are test-server-self-update.cjs's subject.
+const withoutKeys = (serverDir) => fs.writeFileSync(path.join(serverDir, "update-keys.json"), JSON.stringify({ keys: [] }));
+
 function copyServer(dest) {
   const src = path.join(REPO, "server");
   fs.cpSync(src, dest, {
     recursive: true,
     filter: (p) => p !== path.join(src, "node_modules") && path.basename(p) !== ".DS_Store",
   });
+  withoutKeys(dest);
 }
 function copyExtension(dest) {
   const src = path.join(REPO, "extension");
@@ -282,8 +285,8 @@ async function stopBridge() {
 }
 
 // A fake browser: links with the extension's Origin, answers TOOL_CALLs, records every frame.
-function fakeBrowser(name) {
-  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/`, { headers: { Origin: ORIGIN } });
+async function fakeBrowser(name) {
+  const ws = await linkBrowser(PORT, { token: JSON.parse(fs.readFileSync(LOCK, "utf8")).token });
   sockets.push(ws);
   const fb = { ws, seen: [] };
   ws.on("message", (data) => {
@@ -300,13 +303,8 @@ function fakeBrowser(name) {
       if (m.type === "TOOL_CALL") ws.send(JSON.stringify({ type: "TOOL_RESULT", id: m.id, result: {} }));
     }
   });
-  return new Promise((resolve, reject) => {
-    ws.on("open", () => {
-      ws.send(JSON.stringify({ type: "KEEPALIVE", instanceId: `inst-${name}`, browser: { name: "Chrome", hasWindow: true } }));
-      resolve(fb);
-    });
-    ws.on("error", reject);
-  });
+  ws.send(JSON.stringify({ type: "KEEPALIVE", instanceId: `inst-${name}`, browser: { name: "Chrome", hasWindow: true } }));
+  return fb;
 }
 
 async function serverInfo(fb) {
@@ -375,6 +373,7 @@ async function main() {
     recursive: true,
     verbatimSymlinks: true,
   });
+  withoutKeys(path.join(D.app, "server"));
   writeJson(path.join(D.app, "install.json"), { launcherVersion: LAUNCHER_VERSION, source: "npm", marker: MARKER });
 
   const releases = { new: buildRelease(V_NEW), bad: buildRelease(V_BAD), newer: buildRelease(V_NEWER) };

@@ -92,9 +92,11 @@
   }
 
   // A call that mock-page.js holds. Any rule but a mock is for the request it then makes.
+  // Taken only from a script of ours in a web page (background/senders.js, which loads after this file).
+  const isFromPage = (sender) => AutoDOMSenders.senderKind(sender, { extensionId: chrome.runtime.id, root: chrome.runtime.getURL("") }) === "page";
   chrome.runtime.onMessage.addListener((message, sender) => {
-    if (message?.type !== "AUTODOM_MOCK_ASK") return;
-    if (!mocks.has(sender.tab?.id)) return Promise.resolve(false); // from before a restart
+    if (message?.type !== AutoDOMSenders.HOOKS.mock || !isFromPage(sender)) return;
+    if (!mocks.has(sender.tab.id)) return Promise.resolve(false); // from before a restart
     return askRules(sender, message.request);
   });
 
@@ -113,6 +115,15 @@
     return entry;
   }
 
+  // Of two listeners that change a header Firefox takes the last one's. That is the rule's, as in
+  // Chromium, so emulation-domain.js calls this once it listens too.
+  function listenLast(tabId) {
+    const tab = tabs.get(tabId);
+    if (!tab) return;
+    tab.stop?.();
+    tab.stop = AutoDOMRequests.listen(tabId, { onBeforeSendHeaders: [(d) => onRequest(tabId, d), ["blocking", "requestHeaders"]] });
+  }
+
   async function enable(tabId, { patterns }) {
     // First, because it can fail; what was there before then stays.
     const wanted = mocks.get(tabId);
@@ -127,8 +138,8 @@
     }
     const tab = tabs.get(tabId) ?? {};
     tab.patterns = patterns.map(({ urlPattern }) => new RegExp(globOf(urlPattern)));
-    tab.stop ??= AutoDOMRequests.listen(tabId, { onBeforeSendHeaders: [(d) => onRequest(tabId, d), ["blocking", "requestHeaders"]] });
     tabs.set(tabId, tab);
+    if (!tab.stop) listenLast(tabId);
   }
 
   async function disable(tabId) {
@@ -170,5 +181,5 @@
 
   onDetach.addListener(({ tabId }) => disable(tabId));
 
-  globalThis.AutoDOMFirefoxFetch = { setRules, whyNotType };
+  globalThis.AutoDOMFirefoxFetch = { setRules, whyNotType, listenLast };
 })();

@@ -28,7 +28,7 @@ setTimeout(() => {
   const lock = readLock(LOCK);
   setTimeout(finish, 3000); // counts from here: the start takes longer on a busy machine
   const extension = new ws(
-    `ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(lock.token)}`,
+    `ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${lock.token}` } },
   );
   extension.on('open', () => {
     console.log('Ext connected');

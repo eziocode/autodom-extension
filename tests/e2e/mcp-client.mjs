@@ -30,7 +30,8 @@ export function readResult(raw) {
   const text = content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
   let json;
   try {
-    json = JSON.parse(text);
+    // The result is the first block; a note about a dialog can follow in one of its own.
+    json = JSON.parse(content.find((c) => c.type === "text").text);
   } catch (_) {}
   const error = json?.error ?? (raw?.isError ? text : undefined);
   return { raw, text, json, images: content.filter((c) => c.type === "image"), error };
@@ -44,10 +45,10 @@ export class McpClient {
   #id = 0;
   #exited;
 
-  constructor({ port, home, log, env = {}, onSpawn }) {
+  constructor({ port, home, log, env = {}, onSpawn, server = SERVER }) {
     if (LIVE_PORTS.includes(port)) throw new Error(`port ${port} belongs to real AutoDOM bridges`);
     this.port = port;
-    this.#child = spawn(process.execPath, [SERVER, "--port", String(port)], {
+    this.#child = spawn(process.execPath, [server, "--port", String(port)], {
       cwd: home,
       stdio: ["pipe", "pipe", "pipe"],
       env: {
@@ -55,7 +56,6 @@ export class McpClient {
         HOME: home,
         TMPDIR: join(home, "tmp"),
         AUTODOM_BROKER: "0",
-        AUTODOM_TOOL_ERROR_LOG: join(home, "tool-errors.log"),
         AUTODOM_SERVER_SELF_UPDATE: "0",
         AUTODOM_AUTO_RESTART: "0",
         AUTODOM_TOOLS: "full",

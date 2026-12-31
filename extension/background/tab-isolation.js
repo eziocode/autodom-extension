@@ -255,19 +255,51 @@
     }
   }
 
-  // Put a tab into this client's group, creating the group on first use.
-  // Grouping is best-effort: pinned tabs and popup windows can't be
-  // grouped, but the tab stays tracked so release() still cleans it up.
-  async function groupTab(s, tabId) {
+  async function isPopup(windowId) {
     try {
-      if (!(await groupIsAlive(s.groupId))) s.groupId = null;
+      return (await api().windows.get(windowId)).type === "popup";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // A new group for the tab, in the tab's own window: the default is the window used last,
+  // and the tab would move there.
+  async function newGroup(tabId, look) {
+    const { windowId } = await api().tabs.get(tabId);
+    const groupId = await api().tabs.group({ tabIds: [tabId], createProperties: { windowId } });
+    await api().tabGroups.update(groupId, look).catch(() => {}); // it is there all the same
+    return groupId;
+  }
+
+  // The window of the client's group. null: it has none, or one in a popup window, which
+  // would take the next tab there.
+  async function groupWindow(s) {
+    if (s?.groupId == null) return null;
+    try {
+      const { windowId } = await api().tabGroups.get(s.groupId);
+      return (await isPopup(windowId)) ? null : windowId;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // Put a tab into this client's group, creating the group on first use.
+  // Grouping is best-effort: pinned tabs can't be grouped, and one of a popup
+  // window would leave it, which closes the window. The tab stays tracked, so
+  // release() still cleans it up.
+  // One tab after the other, or two opened at the same time would each make a group.
+  function groupTab(s, tabId) {
+    const mine = (s.grouping ?? Promise.resolve()).then(() => intoGroup(s, tabId));
+    s.grouping = mine;
+    return mine;
+  }
+  async function intoGroup(s, tabId) {
+    try {
+      if (await isPopup((await api().tabs.get(tabId)).windowId)) return false;
+      if ((await groupWindow(s)) == null) s.groupId = null;
       if (s.groupId == null) {
-        s.groupId = await api().tabs.group({ tabIds: [tabId] });
-        await api().tabGroups.update(s.groupId, {
-          title: GROUP_TITLE,
-          color: GROUP_COLOR,
-          collapsed: false,
-        });
+        s.groupId = await newGroup(tabId, { title: GROUP_TITLE, color: GROUP_COLOR, collapsed: false });
       } else {
         await api().tabs.group({ groupId: s.groupId, tabIds: [tabId] });
       }
@@ -278,18 +310,21 @@
   }
 
   async function pickWindowId(s) {
-    if (await groupIsAlive(s.groupId)) {
-      try {
-        return (await api().tabGroups.get(s.groupId)).windowId;
-      } catch (_) {}
-    }
+    return (await groupWindow(s)) ?? (await lastNormalWindow())?.id;
+  }
+
+  // The normal window used last, or null when that is not known: Firefox ignores windowTypes
+  // here and may give a popup. Without a windowId, tabs.create takes the right one by itself.
+  async function lastNormalWindow() {
+    const { windows } = api();
+    const isNormal = (win) => win && (win.type ?? "normal") === "normal";
     try {
-      const win = await api().windows.getLastFocused({
-        windowTypes: ["normal"],
-      });
-      return win?.id;
+      const last = await windows.getLastFocused({ windowTypes: ["normal"] });
+      if (isNormal(last)) return last;
+      const all = (await windows.getAll({ windowTypes: ["normal"] })).filter(isNormal);
+      return all.length === 1 ? all[0] : null;
     } catch (_) {
-      return undefined;
+      return null;
     }
   }
 
@@ -303,11 +338,11 @@
 
   async function createOwnedTab(clientId, { url } = {}) {
     await ready();
-    const s = stateFor(clientId);
     const props = { url: url || "about:blank", active: false };
-    const windowId = await pickWindowId(s);
+    const windowId = await pickWindowId(clients.get(clientId));
     if (windowId != null) props.windowId = windowId;
     const tab = await api().tabs.create(props);
+    const s = stateFor(clientId); // only now: the session may have ended meanwhile
     s.owned.add(tab.id);
     taken(tab.id);
     s.lastActivity = Date.now();
@@ -322,10 +357,7 @@
    */
   async function adoptTab(clientId, tabId) {
     await ready();
-    const s = stateFor(clientId);
-    if (s.owned.has(tabId) || s.adopted.has(tabId)) {
-      return { adopted: false, already: true };
-    }
+    if (ownsTab(clientId, tabId)) return { adopted: false, already: true };
     const tab = await api().tabs.get(tabId);
     const origin = {
       windowId: tab.windowId,
@@ -341,6 +373,7 @@
         origin.group = { title: g.title, color: g.color, collapsed: !!g.collapsed };
       } catch (_) {}
     }
+    const s = stateFor(clientId);
     s.adopted.set(tabId, origin);
     taken(tabId);
     s.lastActivity = Date.now();
@@ -349,35 +382,79 @@
     return { adopted: true };
   }
 
-  /** Treat a tab opened by one of our tabs as ours. */
-  async function claimTab(clientId, tabId) {
+  /**
+   * Take in a tab that one of our pages opened. asIs: the user may have opened it, so it is
+   * adopted, but it stays where it is, also when the session ends.
+   */
+  async function claimTab(clientId, tabId, { asIs = false } = {}) {
     await ready();
+    if (ownsTab(clientId, tabId)) return;
     const s = stateFor(clientId);
-    if (s.owned.has(tabId) || s.adopted.has(tabId)) return;
-    s.owned.add(tabId);
+    if (asIs) s.adopted.set(tabId, { asIs });
+    else s.owned.add(tabId);
     taken(tabId);
     s.lastActivity = Date.now();
+    if (!asIs) await groupTab(s, tabId);
+    await persist();
+  }
+
+  /** A tab AutoDOM works in but never moves: the user may have opened it. */
+  function staysPut(tabId) {
+    return [...clients.values()].some((s) => s.adopted.get(tabId)?.asIs === true);
+  }
+
+  /** Back into the client's group, for a managed tab that was in another window. */
+  async function regroupTab(clientId, tabId) {
+    const s = clients.get(clientId);
+    if (!s || !ownsTab(clientId, tabId)) return;
     await groupTab(s, tabId);
     await persist();
   }
 
   // ── release ─────────────────────────────────────────────────
 
+  // A hook may return a promise, which is waited for up to HOOK_MS, and its word on what it
+  // could not put back. Nobody else may have to wait for it, or lose their tabs to it.
+  const HOOK_MS = 10000;
+  async function wordOf(out, whose) {
+    if (typeof out?.then !== "function") return null;
+    let timer;
+    const late = new Promise((resolve) => {
+      timer = setTimeout(resolve, HOOK_MS, `${whose}: putting it back took too long and may not be complete.`);
+    });
+    try {
+      const word = await Promise.race([out, late]);
+      return typeof word === "string" ? word : null;
+    } catch (err) {
+      return `${whose}: ${err?.message || err}.`;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   // Called with the tabId when a tab the user opened is theirs again.
   const tabHooks = new Set();
   const onTabReleased = (fn) => void tabHooks.add(fn);
 
-  async function restoreAdopted(tabId, origin) {
+  async function restoreAdopted(tabId, origin, problems = []) {
     for (const fn of tabHooks) {
       try {
         fn(tabId);
       } catch (_) {}
     }
-    let tab;
+    if (!(await tabExists(tabId))) return false; // user closed it — nothing to restore
+    for (const fn of giveBackHooks) {
+      try {
+        const word = await wordOf(fn(tabId), `Tab ${tabId}`);
+        if (word) problems.push(word);
+      } catch (_) {}
+    }
+    if (origin.asIs) return true;
+    let tab; // only now: in Firefox it may have come back from a window of its own
     try {
       tab = await api().tabs.get(tabId);
     } catch (_) {
-      return false; // user closed it — nothing to restore
+      return false;
     }
     try {
       if ((tab.groupId ?? NO_GROUP) !== NO_GROUP) {
@@ -396,8 +473,7 @@
           await api().tabs.group({ groupId: origin.groupId, tabIds: [tabId] });
         } else if (origin.group) {
           // The user's group vanished when this tab left it — rebuild it.
-          const gid = await api().tabs.group({ tabIds: [tabId] });
-          await api().tabGroups.update(gid, origin.group);
+          await newGroup(tabId, origin.group);
         }
         await api()
           .tabs.move(tabId, { windowId: origin.windowId, index: origin.index })
@@ -407,10 +483,24 @@
     return true;
   }
 
-  // Close tabs, but never leave a window empty (that would close the
-  // window and look like the browser quit): open a background about:blank
-  // replacement first, same guard close_tab has. A tab the browser will not
-  // close without the user stays open; `refused` is then the { error } for the tool.
+  /**
+   * To be called before closing `closing` tabs of a window: never leave one empty, that would
+   * close it and look like the browser quit. Opens a blank tab there when it has no other, and
+   * returns its ID, else null. A popup may go, as long as the browser has a normal window.
+   */
+  async function keepWindow(windowId, { closing = 1, active = false } = {}) {
+    const { tabs, windows } = api();
+    const inWindow = await tabs.query({ windowId }).catch(() => []);
+    if (inWindow.length > closing) return null;
+    if (await isPopup(windowId)) {
+      const normal = await windows.getAll({ windowTypes: ["normal"] }).catch(() => []);
+      if (normal.length) return null;
+    }
+    return (await tabs.create({ windowId, url: "about:blank", active })).id;
+  }
+
+  // Close tabs. One the browser will not close without the user stays open;
+  // `refused` is then the { error } for the tool.
   async function closeTabs(tabIds) {
     const closed = [];
     const alive = [];
@@ -427,23 +517,13 @@
       byWindow.set(t.windowId, (byWindow.get(t.windowId) || 0) + 1);
     }
     for (const [windowId, count] of byWindow) {
-      let total = count;
       try {
-        total = (await api().tabs.query({ windowId })).length;
-      } catch (_) {}
-      if (total <= count) {
-        try {
-          const blank = await api().tabs.create({
-            windowId,
-            url: "about:blank",
-            active: false,
-          });
-          blanks.set(windowId, blank?.id);
-        } catch (_) {
-          // Can't guarantee the window survives — leave its tabs alone.
-          for (const t of tabs.filter((x) => x.windowId === windowId)) {
-            alive.splice(alive.indexOf(t.id), 1);
-          }
+        const blank = await keepWindow(windowId, { closing: count });
+        if (blank != null) blanks.set(windowId, blank);
+      } catch (_) {
+        // Can't guarantee the window survives — leave its tabs alone.
+        for (const t of tabs.filter((x) => x.windowId === windowId)) {
+          alive.splice(alive.indexOf(t.id), 1);
         }
       }
     }
@@ -474,28 +554,43 @@
     return () => releaseHooks.delete(fn);
   }
 
+  // Awaited with the tab id before an adopted tab goes back to the user, on
+  // every path: whatever AutoDOM changed about the tab itself is undone here.
+  // A hook may return what it could not undo.
+  const giveBackHooks = new Set();
+  function onGiveBack(fn) {
+    giveBackHooks.add(fn);
+    return () => giveBackHooks.delete(fn);
+  }
+
   /** End a client's session: close owned tabs, restore adopted ones. */
   async function release(clientId, _reason) {
     // Before the early return below: a client whose last tab was closed is no
     // longer in `clients`, but it can still have state worth dropping.
+    const words = [];
     for (const fn of releaseHooks) {
       try {
-        const out = fn(clientId, _reason);
-        if (out && typeof out.catch === "function") out.catch(() => {});
+        words.push(wordOf(fn(clientId, _reason), "The session"));
       } catch (_) {}
     }
+    const problems = [];
+    const said = async () => {
+      problems.unshift(...(await Promise.all(words)).filter(Boolean));
+      return problems.length ? { problems } : {};
+    };
     await ready();
     const s = clients.get(clientId);
-    if (!s) return { closed: [], restored: [] };
+    if (!s) return { closed: [], restored: [], ...(await said()) };
     clients.delete(clientId); // first, so re-entrant onRemoved is a no-op
     clientIdleMs.delete(clientId);
     const restored = [];
+    const leftOpen = []; // tabs of our pages that the user may have opened
     for (const [tabId, origin] of s.adopted) {
-      if (await restoreAdopted(tabId, origin)) restored.push(tabId);
+      if (await restoreAdopted(tabId, origin, problems)) (origin.asIs ? leftOpen : restored).push(tabId);
     }
     const { closed, refused } = await closeTabs([...s.owned]);
     await persist();
-    return { closed, restored, ...(refused && { refused }) };
+    return { closed, restored, ...(leftOpen.length && { leftOpen }), ...(refused && { refused }), ...(await said()) };
   }
 
   async function releaseAll(reason) {
@@ -509,13 +604,14 @@
   }
 
   /** Release a single tab: adopted → restored, owned → left in group. */
-  async function releaseAdopted(clientId, tabId) {
+  async function releaseAdopted(clientId, tabId, problems) {
     await ready();
     const s = clients.get(clientId);
     const origin = s?.adopted.get(tabId);
     if (!s || !origin) return false;
     s.adopted.delete(tabId);
-    const ok = await restoreAdopted(tabId, origin);
+    if (!s.owned.size && !s.adopted.size) clients.delete(clientId);
+    const ok = await restoreAdopted(tabId, origin, problems);
     await persist();
     return ok;
   }
@@ -526,8 +622,9 @@
     const s = clients.get(clientId);
     if (!s) return { handled: false };
     if (s.adopted.has(tabId) && !force) {
-      await releaseAdopted(clientId, tabId);
-      return { handled: true, restored: true };
+      const problems = [];
+      await releaseAdopted(clientId, tabId, problems);
+      return { handled: true, restored: true, problems };
     }
     const origin = s.adopted.get(tabId);
     s.adopted.delete(tabId);
@@ -579,27 +676,159 @@
     }
   }
 
+  // ── tabs that pages open ────────────────────────────────────
+
+  // So long after a call that acted on a page, a tab it opens is still that call's doing.
+  const ACTED_MS = 1000;
+  // A page may open a window for so long after the user's click (transient activation).
+  const USER_CLICK_MS = 5000;
+  const acting = new Map(); // tabId -> { calls, endedAt }
+  const front = new Map(); // windowId -> tabId of the tab in front
+  const leftAt = new Map(); // tabId -> when it was last in front, for those that no longer are
+  // tabId -> { at, inFront, replaced, source, child } of the last new tabs, also when they have
+  // closed: one made for a download closes at once. at, inFront and replaced are from when it
+  // came, and missing when this worker did not see that; source and child from when a page's
+  // opening of it was told, which can be later.
+  const newTabs = new Map();
+  const NEW_TABS_KEPT = 100;
+  let frontKnown = null; // once settled, `front` has every window
+  let started = false;
+
+  /** A call begins to act on this tab's page, or waits for what it opens. Returns how to say it ended. */
+  function actsOn(tabId) {
+    if (tabId == null) return () => {};
+    const entry = acting.get(tabId) || { calls: 0, endedAt: -Infinity };
+    acting.set(tabId, entry);
+    entry.calls += 1;
+    return () => {
+      entry.calls -= 1;
+      entry.endedAt = Date.now();
+    };
+  }
+
+  function hasActed(tabId) {
+    const entry = acting.get(tabId);
+    return !!entry && (entry.calls > 0 || Date.now() - entry.endedAt <= ACTED_MS);
+  }
+
+  function onTabActivated({ tabId, windowId }) {
+    const was = front.get(windowId);
+    if (was !== undefined && was !== tabId) leftAt.set(was, Date.now());
+    front.set(windowId, tabId);
+  }
+
+  function noteNewTab(tabId, what) {
+    newTabs.set(tabId, { ...newTabs.get(tabId), ...what });
+    if (newTabs.size > NEW_TABS_KEPT) newTabs.delete(newTabs.keys().next().value);
+  }
+
+  // Before its onActivated, so what is in front is still what the user looked at.
+  // In a window that AutoDOM made for a page's size, the page is in front without the user.
+  function onNewTab({ id, windowId }) {
+    if (!started) return;
+    const watched = [...front].filter(([win]) => !globalThis.AutoDOMBrowser?.userIsAway?.(win)).map(([, tabId]) => tabId);
+    noteNewTab(id, { at: Date.now(), inFront: new Set(watched), replaced: front.get(windowId) });
+  }
+
+  // Could the user have clicked in that page for this new tab? Also when it is not known.
+  function userWasThere(source, tabId) {
+    const { at, inFront } = newTabs.get(tabId) || {};
+    return !inFront || inFront.has(source) || at - (leftAt.get(source) ?? -Infinity) <= USER_CLICK_MS;
+  }
+
+  /**
+   * Whose is this new tab? The one place that decides it: { clientId, asIs } for a session's,
+   * null for the user's. `openerTabId` is the tab whose page opened it.
+   *
+   * A page in the background opens tabs only by itself or because AutoDOM acted on it: those
+   * are AutoDOM's own. One in front the user can use as well, and a tab they lent is theirs.
+   * There it counts only while a call acts on that page or waits for what it opens, and shortly
+   * after. If the user was there, they may still be who opened it: asIs, so AutoDOM works in
+   * the tab but never moves or closes it.
+   */
+  function childOf({ id, openerTabId }) {
+    const known = newTabs.get(id);
+    if (known?.child !== undefined) return known.child;
+    const clientId = openerTabId == null ? null : clientOwning(openerTabId);
+    if (!clientId) return null;
+    const asIs = userWasThere(openerTabId, id);
+    const mayBeTheirs = asIs || !isOwnedByAnyClient(openerTabId);
+    return mayBeTheirs && !hasActed(openerTabId) ? null : { clientId, asIs };
+  }
+
+  /** The tab whose page opened this one, null when none did. */
+  function openedFrom(tab) {
+    return newTabs.get(tab.id)?.source ?? (tellsOpener() ? null : (tab.openerTabId ?? null));
+  }
+
+  // Called with (clientId, { tabId, url }) when a tab that a session's page opened is the session's.
+  const childHooks = new Set();
+  function onChildTab(fn) {
+    childHooks.add(fn);
+    return () => childHooks.delete(fn);
+  }
+
+  // The browser shows what a page in the background opens. Put back the tab that a new tab
+  // replaced, and the user's window that a popup came in front of.
+  async function backToFront(newTabId) {
+    const { tabs, windows } = api();
+    const { replaced } = newTabs.get(newTabId);
+    if (replaced !== undefined && [...front.values()].includes(newTabId)) await tabs.update(replaced, { active: true }).catch(() => {});
+    try {
+      const { type, focused } = await windows.get((await tabs.get(newTabId)).windowId);
+      if (type !== "popup" || !focused) return;
+      const users = await lastNormalWindow();
+      if (users) await windows.update(users.id, { focused: true });
+    } catch (_) {}
+  }
+
   // Pages our tabs open (target=_blank, window.open) belong to the session
   // too, otherwise they'd outlive release().
-  function onTabCreated(tab) {
-    const opener = tab?.openerTabId;
-    if (opener == null) return;
-    for (const [clientId, s] of clients) {
-      if (s.owned.has(opener) && !s.owned.has(tab.id)) {
-        claimTab(clientId, tab.id).catch(() => {});
-        return;
-      }
-    }
+  async function onTabCreated(tab) {
+    if (tab?.openerTabId == null) return;
+    if (!started) await Promise.all([ready(), frontKnown]);
+    const child = childOf(tab);
+    noteNewTab(tab.id, { source: tab.openerTabId, child });
+    if (!child || ownsTab(child.clientId, tab.id)) return;
+    const { inFront } = newTabs.get(tab.id);
+    if (!(await tabExists(tab.id))) return; // closed again at once
+    if (inFront && !inFront.has(tab.openerTabId)) await backToFront(tab.id);
+    await claimTab(child.clientId, tab.id, child);
+    for (const fn of [...childHooks]) fn(child.clientId, { tabId: tab.id, url: tab.url });
   }
+
+  const tellsOpener = () => !!api()?.webNavigation?.onCreatedNavigationTarget;
 
   function install() {
     const c = api();
-    if (!c || !supported()) return;
+    if (!c?.tabs) return;
+    const onOpened = (tab) => void onTabCreated(tab).catch(() => {});
     try {
-      c.tabs.onRemoved?.addListener(onTabRemoved);
-      c.tabs.onCreated?.addListener(onTabCreated);
-      c.tabGroups.onRemoved?.addListener((g) => onGroupRemoved(g.id));
+      c.tabs.onRemoved?.addListener((tabId) => {
+        onTabRemoved(tabId);
+        acting.delete(tabId);
+        leftAt.delete(tabId);
+      });
+      c.tabs.onCreated?.addListener(onNewTab);
+      c.tabs.onActivated?.addListener(onTabActivated);
+      c.windows?.onRemoved?.addListener((windowId) => front.delete(windowId));
+      // tabs.onCreated is no proof of who opened a tab. Chromium names the tab in front as the
+      // opener, also of one the user opens with Cmd+T, and of one a page in the background
+      // opens; Firefox names none for a popup. This event comes only when a page opened it.
+      if (tellsOpener()) {
+        c.webNavigation.onCreatedNavigationTarget.addListener((d) => onOpened({ id: d.tabId, openerTabId: d.sourceTabId, url: d.url }));
+      } else {
+        c.tabs.onCreated?.addListener(onOpened);
+      }
+      c.tabGroups?.onRemoved?.addListener((g) => onGroupRemoved(g.id));
     } catch (_) {}
+    frontKnown = Promise.resolve(c.tabs.query?.({ active: true }))
+      .then((tabs) => {
+        for (const t of tabs || []) if (!front.has(t.windowId)) front.set(t.windowId, t.id);
+      })
+      .catch(() => {})
+      .then(() => ready())
+      .then(() => (started = true));
   }
 
   install();
@@ -616,6 +845,10 @@
     createOwnedTab,
     adoptTab,
     claimTab,
+    regroupTab,
+    staysPut,
+    lastNormalWindow,
+    newGroup,
     ownsTab,
     isOwnedByAnyClient,
     clientOwning,
@@ -629,6 +862,7 @@
     onRelease,
     onTabTaken,
     onTabReleased,
+    onGiveBack,
     releaseAll,
     releaseAdopted,
     closeManagedTab,
@@ -636,6 +870,13 @@
     sweepIdle,
     onTabRemoved,
     onTabCreated,
+    keepWindow,
+    ACTED_MS,
+    USER_CLICK_MS,
+    actsOn,
+    childOf,
+    openedFrom,
+    onChildTab,
     onGroupRemoved,
   };
 })();

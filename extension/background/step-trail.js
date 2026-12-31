@@ -116,9 +116,12 @@
     return ellipsize(String(out || ""), 200);
   }
 
-  // The step failed if the tool said so.
+  // The step failed if the tool said so, or if nobody knows whether a step back or forward
+  // worked (_whyNotOk in service-worker.js).
   function resultOk(result) {
-    return !(result && typeof result === "object" && (result.error || result.success === false));
+    if (!result || typeof result !== "object") return true;
+    const unknown = /^(back|forward)$/.test(result.action) && result.loaded === false && !result.success;
+    return !(result.error || result.success === false || unknown);
   }
 
   /** The STEP_FRAME the server stores. `snap` is { data (base64 jpeg), w, h }. */

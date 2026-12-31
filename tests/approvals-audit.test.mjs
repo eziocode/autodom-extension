@@ -1,3 +1,4 @@
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -133,7 +134,7 @@ test("MCP approval state is HMAC-bound to the confirmId and tool", () => {
     assert.notEqual(end, -1, name + " end");
     return src.slice(start, end + 2);
   };
-  const ctx = { createHmac, Buffer, timingSafeEqual, APPROVAL_STATE_KEY: randomBytes(32), Number };
+  const ctx = { createHmac, Buffer, timingSafeEqual, APPROVAL_STATE_KEY: randomBytes(32), Number, AtkOutput: class {} };
   vm.createContext(ctx);
   vm.runInContext(
     [grab("safeTokenEqual"), grab("_signApprovalState"), grab("_verifyApprovalState"), grab("_clientSupportsInlineApproval"), grab("_parseHeld")].join("\n"),

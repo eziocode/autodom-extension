@@ -10,7 +10,7 @@
 
   // Runs in the page, in the extension's own world.
   function _pageGeometry() {
-    return [innerWidth, innerHeight, devicePixelRatio, scrollX, scrollY];
+    return [innerWidth, innerHeight, devicePixelRatio];
   }
 
   // Runs in the page, in the extension's own world. What the file input is and,
@@ -88,11 +88,13 @@
       const { x, y, width, height, scale = 1 } = clip;
       const [geometry, zoom] = await Promise.all([inPage(tabId, _pageGeometry), chrome.tabs.getZoom(tabId)]);
       const dpr = geometry.value[2];
-      options.rect = { x, y, width, height };
+      // The protocol counts in CSS px at 100% page zoom, captureTab in the page's own.
+      const own = (v) => Math.round((v / zoom) * 100) / 100;
+      options.rect = { x: own(x), y: own(y), width: own(width), height: own(height) };
       // The protocol scales device pixels. Firefox replaces the screen's factor by
       // this one and still multiplies by the page zoom, which dpr already contains.
       options.scale = (scale * dpr) / zoom;
-      size = ` of ${Math.round(width * scale * dpr)}×${Math.round(height * scale * dpr)} px`;
+      size = ` of ${Math.round(width * scale * (dpr / zoom))}×${Math.round(height * scale * (dpr / zoom))} px`;
     }
     let url;
     try {
@@ -113,7 +115,7 @@
   // allows none in its world. So the tools' own expressions, and nothing else, have
   // a function here. tests/firefox-cdp-shim.test.mjs runs the tools against these.
 
-  const GEOMETRY = "[innerWidth, innerHeight, devicePixelRatio, scrollX, scrollY]";
+  const VIEWPORT = "[innerWidth, innerHeight]";
   const FIND_BY_REF = /^document\.querySelector\('\[data-autodom-ref="(e\d+)"\]'\)$/;
   const FIRST_STRING = /"(?:[^"\\]|\\.)*"/;
   const findBySelector = (text) =>
@@ -130,7 +132,7 @@
   async function evaluate(tabId, params) {
     onlyOptions("Runtime.evaluate", params, ["expression", "returnByValue"]);
     const { expression } = params;
-    if (expression === GEOMETRY) return { result: { type: "object", value: (await inPage(tabId, _pageGeometry)).value } };
+    if (expression === VIEWPORT) return { result: { type: "object", value: (await inPage(tabId, _pageGeometry)).value.slice(0, 2) } };
     const target = fileInputTarget(expression);
     if (!target) throw refusal("Runtime.evaluate");
     const { value, documentId } = await inPage(tabId, _pageFileInput, [target]);

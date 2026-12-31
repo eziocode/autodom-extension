@@ -128,6 +128,7 @@
     if (!/html|xml/i.test(header("content-type") || "html") || /^attachment/i.test(header("content-disposition") || "")) return;
 
     const held = [];
+    let timer;
     let started = false;
     let released = false;
     let ended = false;
@@ -143,8 +144,10 @@
         else filter.disconnect(); // the rest goes straight to the page
       } catch (_) {} // the page is already gone
     };
+    // From here on: what delays the answer, as an emulated latency, does not count.
     filter.onstart = () => {
       started = true;
+      if (!released) timer = setTimeout(letGo, HOLD_MS);
       flush();
     };
     filter.ondata = ({ data }) => held.push(data);
@@ -155,7 +158,6 @@
       released = true;
       flush();
     };
-    const timer = setTimeout(letGo, HOLD_MS);
     tab.waiting.set(frameId, letGo);
   }
 
@@ -191,10 +193,11 @@
 
   const EVENTS = ["Runtime.consoleAPICalled", "Runtime.exceptionThrown", "Log.entryAdded"];
 
+  // Only from a script of ours in a web page (background/senders.js, which loads after this file).
+  const isFromPage = (sender) => AutoDOMSenders.senderKind(sender, { extensionId: chrome.runtime.id, root: chrome.runtime.getURL("") }) === "page";
   chrome.runtime.onMessage.addListener((message, sender) => {
-    if (message?.type !== "AUTODOM_PAGE_LOG") return;
-    const tabId = sender.tab?.id;
-    if (tabId == null) return;
+    if (message?.type !== AutoDOMSenders.HOOKS.log || !isFromPage(sender)) return;
+    const tabId = sender.tab.id;
     const tab = tabs.get(tabId);
     if (!tab?.hooks.has("console")) return Promise.resolve(false); // from before a restart
     // debug-capture.js empties its lists for a new site. A frame of the page before, in

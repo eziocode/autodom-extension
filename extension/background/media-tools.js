@@ -22,7 +22,7 @@
  *     - tab_recording_status  query current recording state
  *
  * Exposed via globalThis.AutoDOMMediaTools = { makeHandlers, catalog }.
- * Risk tiers for these tools live in action-gate.js (SAFE_READ/DESTRUCTIVE).
+ * Risk tiers for these tools live in action-gate.js (TOOLS).
  *
  * Frame sampling returns images once. Playback verification retains bounded
  * evidence in the target's isolated world until expiry or session cleanup.

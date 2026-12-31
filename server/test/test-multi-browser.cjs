@@ -36,11 +36,11 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const WebSocket = require("ws");
+const { ORIGIN, linkBrowser } = require("../../tests/helpers/link.cjs");
 
 const PORT = 19911;
 const LOCK = path.join(os.tmpdir(), `autodom-bridge-${PORT}.json`);
 const SERVER_CWD = path.resolve(__dirname, "..");
-const ORIGIN = "chrome-extension://kpjdffgogiajnkajnjneiboaincnaokf";
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "autodom-multi-browser-"));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -126,9 +126,8 @@ function codeOf(resp) {
 
 // A fake browser: records every frame, answers TOOL_CALL with its name.
 // Setting holdNext delays the answer to the next TOOL_CALL by that many ms.
-// prove(challenge): for a browser the bridge challenges first; it links once accepted.
-function fakeBrowser(name, keepalive, { prove = null, origin = ORIGIN } = {}) {
-  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/`, { headers: { Origin: origin } });
+async function fakeBrowser(name, keepalive, { origin = ORIGIN } = {}) {
+  const ws = await linkBrowser(PORT, { origin });
   sockets.push(ws);
   const fb = { name, ws, seen: [], holdNext: 0 };
   ws.on("message", (data) => {
@@ -142,8 +141,6 @@ function fakeBrowser(name, keepalive, { prove = null, origin = ORIGIN } = {}) {
     for (const m of frames) {
       if (!m) continue;
       fb.seen.push(m);
-      if (m.type === "LINK_CHALLENGE") ws.send(JSON.stringify({ type: "LINK_PROOF", proof: prove(m.challenge) }));
-      if (m.type === "LINK_ACCEPTED") fb.link();
       if (m.type === "UPLOAD_CONTENTS" && fb.asksContents) {
         ws.send(JSON.stringify({ type: "TOOL_RESULT", id: m.id, result: { from: name } }));
       }
@@ -160,14 +157,8 @@ function fakeBrowser(name, keepalive, { prove = null, origin = ORIGIN } = {}) {
       }
     }
   });
-  return new Promise((resolve, reject) => {
-    fb.link = () => {
-      ws.send(JSON.stringify({ type: "KEEPALIVE", ...keepalive }));
-      resolve(fb);
-    };
-    ws.on("open", () => prove || fb.link());
-    ws.on("error", reject);
-  });
+  ws.send(JSON.stringify({ type: "KEEPALIVE", ...keepalive }));
+  return fb;
 }
 
 const toolCalls = (fb) => fb.seen.filter((m) => m.type === "TOOL_CALL");
@@ -391,14 +382,12 @@ async function main() {
   ok(10, "early keepalive without an id is re-registered (D shows as Edge, both sockets open)");
 
   // 11 ── Chrome and Firefox together
-  const { firefoxProof } = await import("../bridge-client.js");
-  const { token } = JSON.parse(fs.readFileSync(LOCK, "utf8"));
   const fxOrigin = "moz-extension://22222222-2222-4222-8222-222222222222";
   const chrome = await fakeBrowser("chrome", { instanceId: "inst-chrome", browser: { name: "Chrome", hasWindow: true } });
   const firefox = await fakeBrowser(
     "firefox",
     { instanceId: "inst-firefox", browser: { name: "Firefox", hasWindow: true } },
-    { prove: (challenge) => firefoxProof(token, fxOrigin, challenge), origin: fxOrigin },
+    { origin: fxOrigin },
   );
   const bindTo = async (fb, worker) => {
     await waitState(fb, 0, () => true, 3000, "linked");

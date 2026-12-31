@@ -11,6 +11,7 @@
 //   sw.cdp      -> every chrome.debugger.sendCommand
 //   sw.calls    -> every executeScript { name, args, target, world }
 //   sw.css      -> insertCSS / removeCSS calls
+//   sw.images   -> every image cropped or shrunk in the worker { crop, width, height, quality }
 //
 // { gecko: true } loads the Firefox build's background scripts in the order its
 // manifest lists them, with the chrome.* APIs Firefox does not have removed.
@@ -75,7 +76,57 @@ export class FakeWebSocket extends EventTarget {
   close() {}
 }
 
+// The smallest JPEG that says its size (a start-of-frame header), and back.
+export function jpeg(width, height) {
+  return Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, height >> 8, height & 255, width >> 8, width & 255, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xd9]).toString("base64");
+}
+export function jpegSize(base64) {
+  const b = Buffer.from(base64, "base64");
+  return { width: b.readUInt16BE(9), height: b.readUInt16BE(7) };
+}
+
+// Enough of the worker's image API to crop and shrink: the result is a JPEG
+// of the canvas's size.
+function imageApi(images) {
+  return {
+    createImageBitmap: async (_blob, ...rest) => {
+      const opts = rest.at(-1);
+      return { crop: rest.length > 1 ? rest.slice(0, 4) : null, width: opts?.resizeWidth, height: opts?.resizeHeight, close() {} };
+    },
+    OffscreenCanvas: class {
+      constructor(width, height) {
+        Object.assign(this, { width, height });
+      }
+      getContext() {
+        return { drawImage: (bitmap) => (this.crop = bitmap.crop), getImageData: () => ({ data: new Uint8ClampedArray(this.width * this.height * 4) }) };
+      }
+      async convertToBlob({ type, quality }) {
+        images.push({ crop: this.crop, width: this.width, height: this.height, quality });
+        return new Blob([Buffer.from(jpeg(this.width, this.height), "base64")], { type });
+      }
+    },
+  };
+}
+
+// The side panel, as chrome.runtime.onMessage reports it: the sender that may use the chat
+// and the settings (extension/background/senders.js).
+// For a scripted socket: a server that proves itself as the real one does. Call opened() at the end
+// of open(), took() first in send() (true: it was our proof, not a message to record), and let
+// the native helper answer with helper(msg) ?? its usual reply.
+export const provenServer = {
+  opened: (socket) => socket.deliver({ type: "LINK_CHALLENGE", challenge: "c".repeat(64) }),
+  took(socket, message) {
+    if (message.type !== "LINK_PROOF") return false;
+    queueMicrotask(() => socket.deliver({ type: "LINK_OK", proof: "E" }));
+    return true;
+  },
+  helper: (msg) => (msg?.cmd === "link-token" ? { ok: true, proof: "P", expect: "E" } : undefined),
+};
+
+export const panelSender = (chrome) => ({ id: chrome.runtime.id, url: chrome.runtime.getURL("sidepanel/index.html") });
+
 export function loadSw(page = {}) {
+  const images = [];
   const tabs = new Map([
     [1, { id: 1, windowId: 1, active: true, url: "https://crm.test/lead/7", title: "Lead", status: "complete", ...(page.tab || {}) }],
   ]);
@@ -102,7 +153,8 @@ export function loadSw(page = {}) {
   chrome.storage = { local: area(page.local), session: area(page.session), onChanged: event() };
   chrome.runtime = autoStub();
   chrome.runtime.getManifest = () => ({ version: "8.0.1", manifest_version: 3 });
-  chrome.runtime.getURL = (p) => `chrome-extension://test/${p}`;
+  chrome.runtime.id = "test";
+  chrome.runtime.getURL = (p) => `chrome-extension://${chrome.runtime.id}/${p}`;
   chrome.runtime.lastError = undefined;
   chrome.runtime.onMessage = event();
   chrome.webRequest = { onBeforeRequest: event(), onCompleted: event(), onErrorOccurred: event() };
@@ -126,6 +178,9 @@ export function loadSw(page = {}) {
       detached.push(Date.now());
     },
     sendCommand: async (_target, method, params) => {
+      // Another extension's debugger refuses our commands too. With `inherited`
+      // the attachment is our own, from before the worker restarted.
+      if (page.attachError && !page.inherited) throw new Error("Debugger is not attached to the tab with id: 1.");
       cdp.push({ method, params });
       order.push(`cdp:${method}${params?.type ? ":" + params.type : ""}`);
       if (page.cdp?.[method]) return page.cdp[method](params, chrome, cdp);
@@ -197,7 +252,8 @@ export function loadSw(page = {}) {
     TextDecoder,
     structuredClone,
     crypto: globalThis.crypto,
-    fetch: () => Promise.reject(new Error("no network in tests")),
+    fetch: (url) => (String(url).startsWith("data:") ? fetch(url) : Promise.reject(new Error("no network in tests"))),
+    ...imageApi(images),
     navigator: { userAgent: "node", ...(page.navigator || {}) },
     WebSocket: page.WebSocket || FakeWebSocket,
     Blob,
@@ -228,10 +284,12 @@ export function loadSw(page = {}) {
   const ws = new FakeWebSocket();
   if (!page.noSocket) vm.runInContext("ws = __ws; isConnected = true;", Object.assign(ctx, { __ws: ws }));
   let seq = 0;
-  const tool = async (name, params, clientId = "codex") => {
+  // The third argument is a client id, or extra fields of the TOOL_CALL frame.
+  const tool = async (name, params, extra = "codex") => {
     const id = `c${++seq}`;
+    const frame = typeof extra === "object" && extra ? { clientId: "codex", ...extra } : { clientId: extra };
     const t0 = Date.now();
-    vm.runInContext("_onWsConn_TOOL_CALL(__msg)", Object.assign(ctx, { __msg: { type: "TOOL_CALL", id, clientId, tool: name, params } }));
+    vm.runInContext("_onWsConn_TOOL_CALL(__msg)", Object.assign(ctx, { __msg: { type: "TOOL_CALL", id, tool: name, params, ...frame } }));
     const end = Date.now() + 8000;
     while (Date.now() < end) {
       const r = ws.sent.find((m) => m.type === "TOOL_RESULT" && m.id === id);
@@ -241,7 +299,7 @@ export function loadSw(page = {}) {
     throw new Error(`no TOOL_RESULT for ${name}`);
   };
   const run = (code) => vm.runInContext(code, ctx);
-  return { chrome, tabs, calls, cdp, css, order, detached, ws, tool, run, ctx };
+  return { chrome, tabs, calls, cdp, css, order, detached, images, ws, tool, run, ctx };
 }
 
 // Load, pin tab 1 to the client, and clear the call logs.
@@ -254,6 +312,7 @@ export async function ready(page) {
   sw.cdp.length = 0;
   sw.css.length = 0;
   sw.order.length = 0;
+  sw.images.length = 0;
   return sw;
 }
 

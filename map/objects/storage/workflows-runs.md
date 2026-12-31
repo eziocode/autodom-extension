@@ -38,15 +38,18 @@ with no bridge; the disk mirror exists so routines can be reviewed and checked i
   `runWorkflow` (`:2831`), `wfSave` (`:3022`), `hydrate` (`:2213`).
 - `run_cancel` ends a run within about a second, also in the middle of a step: every wait of a run goes
   through `unlessCancelled`. A step asks the worker right before it acts in the page (`AUTODOM_WF_ACT`,
-  answered by `mayAct`), so a cancelled run never acts late, and a step that did act is reported as done
-  with its undo data even when a dialog keeps the page from answering.
+  answered by `mayAct`), healed ones too, so a cancelled run never acts late, and a step that did act is
+  reported as done with its undo data even when a dialog keeps the page from answering. An element that
+  the page took away during the question is looked for again, and asked about again (`askToAct`);
+  from then on a hidden one is not used, and the step ends in `notFound`.
 - Disk mirror (one-way, extension → server): SW sends `WORKFLOW_MIRROR`
-  (`extension/background/service-worker.js:7342`) → `_handleWorkflowMirror`
-  (`server/index.js:5417`, extension socket only) → `saveWorkflowFile` writes
-  `~/.autodom/workflows/<id>.json` without `lastRun` (`server/automation-store.js:29-39`).
-  MCP saves mirror via `_mirrorWorkflow` (`server/index.js:12262`).
+  (`extension/background/service-worker.js:7350`) → `_handleWorkflowMirror`
+  (`server/index.js:5413`, extension socket only) → `saveWorkflowFile` writes
+  `~/.autodom/workflows/<id>.json` without `lastRun` (`server/automation-store.js:34-44`).
+  MCP saves mirror via `_mirrorWorkflow` (`server/index.js:12266`).
 - Back from disk only on explicit import: `workflow_save {path}` → `readRoutineFile`
-  (`server/index.js:12315`, `server/automation-store.js:226`).
+  (`server/index.js:12319`, `server/automation-store.js:233`), only from the folders in
+  `server/file-access.js`.
 
 ## Connected to
 
@@ -62,7 +65,7 @@ with no bridge; the disk mirror exists so routines can be reviewed and checked i
 
 - **Hits:** workflow JSON shape → disk mirror, exports (`toPlaywright`, `toMarkdown`),
   `parseRoutine`, saved workflows of every user (no migration layer seen); page library
-  `VERSION` (`:36`) when page-side code changes; tests `tests/workflow-*.test.mjs`,
+  `VERSION` (`:40`) when page-side code changes; tests `tests/workflow-*.test.mjs`,
   `tests/playback.test.mjs`, `server/test/test-automation-e2e.cjs`; docs `docs/WORKFLOWS.md`.
 - **Does not hit:** Code Mode scripts; server tiers (workflow tools are tiered there separately).
 - **Outside the tree:** `~/.autodom/workflows/*.json` copies users review or check into git. See [effects](../../effects/CONTEXT.md).

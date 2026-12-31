@@ -63,9 +63,7 @@ async function main() {
 
   // Fake extension connects to the primary.
   const connectExt = () => {
-    const ext = new WebSocket(
-      `ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(lock.token)}`,
-    );
+    const ext = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${lock.token}` } });
     ext.on("message", (data) => {
       let m;
       try {

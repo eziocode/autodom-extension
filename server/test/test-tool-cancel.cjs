@@ -113,7 +113,7 @@ async function main() {
   await new Promise((r) => setTimeout(r, 1500));
 
   const lock = readLock(LOCK);
-  const ext = new WebSocket(`ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(lock.token)}`);
+  const ext = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${lock.token}` } });
   await new Promise((r) => ext.on("open", r));
   ext.send(JSON.stringify({ type: "KEEPALIVE" }));
 

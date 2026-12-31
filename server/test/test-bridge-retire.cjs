@@ -29,6 +29,7 @@ const os = require("os");
 const path = require("path");
 const { pathToFileURL } = require("url");
 const WebSocket = require("ws");
+const { linkBrowser, linkProgram } = require("../../tests/helpers/link.cjs");
 
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), "autodom-retire-"));
 const HOME = path.join(SANDBOX, "home");
@@ -124,11 +125,10 @@ function readLock() {
   }
 }
 
-// A socket to the bridge: by extension origin or by token. With instanceId it
+// A socket to the bridge: as the extension does it, or by token. With instanceId it
 // links as a browser (KEEPALIVE) and answers every TOOL_CALL.
-function connect({ token, origin, instanceId }) {
-  const url = token ? `ws://127.0.0.1:${PORT}/?token=${encodeURIComponent(token)}` : `ws://127.0.0.1:${PORT}/`;
-  const ws = new WebSocket(url, origin ? { origin } : {});
+async function connect({ token, origin, instanceId }) {
+  const ws = origin ? await linkBrowser(PORT, { origin }) : await linkProgram(PORT, { token });
   const b = { ws, seen: [], closeCode: null, closedAt: 0 };
   sockets.push(ws);
   ws.on("message", (data) => {
@@ -146,13 +146,8 @@ function connect({ token, origin, instanceId }) {
     b.closeCode = code;
     b.closedAt = Date.now();
   });
-  return new Promise((resolve, reject) => {
-    ws.on("open", () => {
-      if (instanceId) ws.send(JSON.stringify({ type: "KEEPALIVE", instanceId }));
-      resolve(b);
-    });
-    ws.on("error", reject);
-  });
+  if (instanceId) ws.send(JSON.stringify({ type: "KEEPALIVE", instanceId }));
+  return b;
 }
 
 function cleanup() {
