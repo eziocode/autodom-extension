@@ -205,7 +205,7 @@
 
   function toStored(s) {
     const pageOf = (id) => [s.sites.get(id) ?? null, s.pages.get(id) ?? null];
-    const handsOf = (id) => ({ ...(s.users.has(id) && { users: true }), ...(s.marks.has(id) && { mark: s.marks.get(id) }) });
+    const handsOf = (id) => ({ ...(s.users.has(id) && { users: true }), ...(s.marks.has(id) && { mark: s.marks.get(id) }), ...(s.windows.has(id) && { window: s.windows.get(id) }) });
     return {
       started: s.started,
       task: s.task,
@@ -395,7 +395,8 @@
       s.sites.set(idNow(tabId), site);
       s.pages.set(idNow(tabId), page);
     };
-    const hands = (tabId, { users, mark } = {}) => {
+    const hands = (tabId, { users, mark, window } = {}) => {
+      if (window != null) s.windows.set(idNow(tabId), window);
       if (users === true) s.users.add(idNow(tabId));
       if (mark) s.marks.set(idNow(tabId), mark);
     };
@@ -503,6 +504,7 @@
       closing: new Set(), // owned until release() began on them, for the store only
       returning: new Map(), // the same for adopted ones on their way back
       grouped: new Map(), // tabId -> the group it was put in
+      windows: new Map(), // tabId -> the window made for it, see movedOut()
       sites: new Map(), // tabId -> siteOf() it
       pages: new Map(), // tabId -> pageMark() of it
       isPrivate: false, // has had a tab in a private window: nothing about sites is stored
@@ -553,6 +555,7 @@
     s.users.delete(tabId);
     s.marks.delete(tabId);
     s.grouped.delete(tabId);
+    s.windows.delete(tabId);
     s.sites.delete(tabId);
     s.pages.delete(tabId);
     expectedPages.delete(tabId);
@@ -1101,10 +1104,22 @@
 
   /**
    * AutoDOM itself moves this tab to a window of its own (Firefox, for its size). It leaves its
-   * group with that, and it was not the user who took it out.
+   * group with that, and it was not the user who took it out. windowId: that window, once it is
+   * there; null before, and when the tab is about to come back.
    */
-  function movedOut(tabId) {
-    holders.get(tabId)?.grouped.delete(tabId);
+  function movedOut(tabId, windowId = null) {
+    const s = holders.get(tabId);
+    if (!s) return;
+    s.grouped.delete(tabId);
+    if (windowId === null) s.windows.delete(tabId);
+    else s.windows.set(tabId, windowId);
+    persist();
+  }
+
+  /** The user took this tab out of the window that AutoDOM made for it. */
+  function leftWindow(tab) {
+    const own = holders.get(tab.id)?.windows.get(tab.id);
+    return own !== undefined && own !== tab.windowId;
   }
 
   /** Back into the session's group, for a tab that was in another window. */
@@ -1232,9 +1247,9 @@
     if ((await pageStays(tabId)) && (await getTab(tabId))) await removeBlank(blankId);
   }
 
-  // An agent never closes these: the user took the tab out of the group it was put in,
+  // An agent never closes these: the user took the tab out of the group or window it was put in,
   // pinned it, or opened a page in it. Not known: theirs as well.
-  const isTaken = (s, tab) => s.grouped.has(tab.id) && (tab.pinned === true || tab.groupId !== s.grouped.get(tab.id));
+  const isTaken = (s, tab) => leftWindow(tab) || (s.grouped.has(tab.id) && (tab.pinned === true || tab.groupId !== s.grouped.get(tab.id)));
   // "page", "takeover" (no more than that) or null.
   const isUsersPage = async (tabId) => {
     const s = holders.get(tabId);
@@ -1576,7 +1591,7 @@
     holders.delete(removedId);
     holders.set(addedId, s);
     for (const ids of [s.owned, s.closing, s.users]) if (ids.delete(removedId)) ids.add(addedId);
-    for (const byId of [s.adopted, s.returning, s.grouped, s.sites, s.pages, s.marks, expectedPages]) {
+    for (const byId of [s.adopted, s.returning, s.grouped, s.windows, s.sites, s.pages, s.marks, expectedPages]) {
       if (!byId.has(removedId)) continue;
       byId.set(addedId, byId.get(removedId));
       byId.delete(removedId);
@@ -1852,6 +1867,7 @@
     claimTab,
     regroupTab,
     movedOut,
+    leftWindow,
     staysPut,
     lastNormalWindow,
     newGroup,

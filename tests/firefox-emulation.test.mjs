@@ -711,6 +711,68 @@ test("closing the tab closes its window, and leaves no blank tab in it", async (
   assert.deepEqual([[...fx.tabs.keys()], [...fx.windows.keys()]], [[2], [1]]);
 });
 
+// The client's own tabs, in place of the one it was lent.
+async function ownTabs(fx, ids) {
+  await fx.call("finish_session", {});
+  for (const id of ids) fx.sw.run(`AutoDOMTabGroup.claim("codex", ${id}, "owned")`);
+  fx.sw.run("delete AutoDOMTabGroup.isOwnedByAnyClient");
+}
+
+for (const [mine, sized] of [[[1], [1]], [[1, 2], [1]], [[1, 2], [1, 2]], [[1, 2], [2]], [[1, 2], []]]) {
+  test(`finish_session never closes the browser's last window: tabs ${mine} of AutoDOM's in it, with a size: ${sized.join() || "none"}`, async () => {
+    const fx = await firefox({ owned: false, more: mine.length > 1 ? [{ id: 2, active: false }] : [] });
+    await ownTabs(fx, mine);
+    for (const tabId of sized) {
+      await fx.call("pin_tab", { tabId });
+      assert.equal((await fx.call("set_viewport", { width: 400, height: 500 })).success, true);
+    }
+    const { closed } = await fx.call("finish_session", {});
+    assert.deepEqual(closed.sort(), mine);
+    assert.deepEqual([...fx.windows.keys()], [1], "the user's window is still there");
+    assert.deepEqual([...fx.tabs.values()].map((t) => t.url), ["about:blank"]);
+  });
+}
+
+test("a last tab that would not close at the end keeps its window, without a blank one beside it", async () => {
+  const fx = await firefox({ owned: false });
+  await ownTabs(fx, [1]);
+  await fx.call("pin_tab", { tabId: 1 });
+  await fx.call("set_viewport", { width: 400, height: 500 });
+  fx.sw.ctx.chrome.tabs.remove = ((remove) => async (id) => (id === 1 ? new Promise(() => {}) : remove(id)))(fx.sw.ctx.chrome.tabs.remove);
+  const { leavePage } = fx.sw.ctx.AutoDOMFirefoxDialogs;
+  fx.sw.ctx.AutoDOMFirefoxDialogs.leavePage = async (what, tabId, leave) => (tabId === 1 ? { error: "asks" } : leavePage(what, tabId, leave));
+  assert.match((await fx.call("finish_session", {})).error, /still open/);
+  await settle(50);
+  assert.deepEqual([[...fx.tabs.keys()], [...fx.windows.keys()]], [[1], [1]]);
+});
+
+test("a window that cannot be kept keeps its last tab", async () => {
+  const fx = await firefox({ owned: false });
+  await ownTabs(fx, [1]);
+  await fx.call("pin_tab", { tabId: 1 });
+  await fx.call("set_viewport", { width: 400, height: 500 });
+  const { create } = fx.api.tabs;
+  fx.sw.ctx.chrome.tabs.create = async () => { throw new Error("no"); };
+  const { closed, error } = await fx.call("finish_session", {});
+  fx.sw.ctx.chrome.tabs.create = create;
+  assert.deepEqual([closed, fx.tabs.has(1), fx.windows.size], [[], true, 1]);
+  assert.match(error, /still open/);
+});
+
+test("a sized tab that the user moved into their window is theirs: told, and not closed", async () => {
+  for (const back of [false, true]) {
+    const fx = await firefox({ owned: false, more: [{ id: 2, active: true }] });
+    await ownTabs(fx, [1]);
+    await fx.call("pin_tab", { tabId: 1 });
+    await fx.call("set_viewport", { width: 400, height: 500 });
+    // By AutoDOM it stays AutoDOM's, by the user it is theirs.
+    if (back) await fx.call("emulate", { reset: true });
+    else await fx.api.tabs.move(1, { windowId: 1, index: -1 });
+    const { closed } = await fx.call("finish_session", {});
+    assert.deepEqual([closed, fx.tabs.has(1), [...fx.windows.keys()]], [back ? [1] : [], !back, [1]]);
+  }
+});
+
 test("the way back is kept while Firefox suspends the background page", async () => {
   const fx = await withGroup();
   await fx.call("emulate", { viewport: { width: 400, height: 500 } });

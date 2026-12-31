@@ -596,6 +596,23 @@ test("a tab the user may have opened is worked in, but never moved, grouped or c
   }
 });
 
+test("a tab in a window that AutoDOM made for it, once it is in another, is the user's, also after a restart", async () => {
+  const first = load();
+  const { Tab, tabs } = first;
+  const [a, b] = [await Tab.createOwnedTab("c1", {}), await Tab.createOwnedTab("c1", {})];
+  for (const { id } of [a, b]) {
+    Tab.movedOut(id);
+    Object.assign(tabs.get(id), { windowId: 9, groupId: -1 });
+    Tab.movedOut(id, 9);
+  }
+  assert.equal(Tab.leftWindow({ id: a.id, windowId: 9 }), false);
+  await Tab.save();
+  tabs.get(a.id).windowId = 1;
+  const next = restart(first).Tab;
+  assert.deepEqual(plain((await next.release("c1")).closed), [b.id]);
+  assert.equal(tabs.has(a.id), true);
+});
+
 test("a tab the page opened itself counts as created for the guard: a page the user opens there makes it theirs", async () => {
   const first = await withPages();
   const { Tab, own, show, pageOpens } = first;

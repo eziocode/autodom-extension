@@ -705,6 +705,7 @@
 
     // Null without tab groups, and for a tab that never was in one.
     function hasMoved(sessionId, tab) {
+      if (isolation.leftWindow?.(tab)) return true;
       const expected = isolation.expectedGroupId(sessionId, tab.id);
       return expected != null && (tab.pinned === true || tab.groupId !== expected);
     }

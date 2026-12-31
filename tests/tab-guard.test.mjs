@@ -32,6 +32,7 @@ function world({ created = false } = {}) {
     mark: (id, what) => void (what ? marks.set(id, what) : marks.delete(id)),
     markOf: (id) => marks.get(id) ?? null,
     giveToUser: (id) => isolation.disown(holders.get(id), id),
+    leftWindow: ({ id }) => w.left.has(id),
     isSession: (id) => /^ses_/.test(id) && !ended.has(id),
     ownsTab: (s, id) => holders.get(id) === s && !ended.has(s),
     managedTabIds: (s) => new Set([...holders].filter(([, h]) => h === s).map(([id]) => id)),
@@ -69,6 +70,7 @@ function world({ created = false } = {}) {
     guard, marks, tabs, holders, expected, ended, disowned,
     guardModule: ctx.AutoDOMTabGuard,
     driven: false,
+    left: new Set(), // tabs taken out of a window AutoDOM made for them
     watched: false, // does the page tell of the user's input?
     wait: (ms) => (time += ms),
     timersRun: () => Promise.all(timers.splice(0).map((fn) => fn())),
@@ -886,6 +888,15 @@ test("an event that woke the worker: what was there before is not known, so what
   w.tabs.get(7).url = TWO;
   w.guard.onNavigation("committed", { tabId: 7, frameId: 0, url: TWO, transitionType: "typed", transitionQualifiers: ["from_address_bar"] }, { early: true });
   await tick();
+  assert.deepEqual(w.disowned, [[A, 7]]);
+});
+
+test("a tab that is no longer in the window AutoDOM made for it was taken by the user", async () => {
+  const w = await settled({ created: true });
+  w.expected.delete(7); // it left its group with that window
+  assert.equal(await w.check(), null);
+  w.left.add(7);
+  assert.equal((await w.check()).code, "TAB_MOVED");
   assert.deepEqual(w.disowned, [[A, 7]]);
 });
 

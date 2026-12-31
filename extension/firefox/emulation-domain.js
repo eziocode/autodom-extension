@@ -611,6 +611,7 @@
     AutoDOMTabGroup.movedOut(tab.id); // or tab-guard.js takes it for the user's doing
     try {
       const popup = await toNewWindow(tab.id, { type: "popup", width, height }, userLooksAtIt);
+      AutoDOMTabGroup.movedOut(tab.id, popup.id);
       if (tab.active) home.shownInstead = (await shownIn(windowId))?.id;
       return { windowId: popup.id, home };
     } catch (err) {
@@ -628,6 +629,7 @@
     const tab = await chrome.tabs.get(tabId).catch(() => null);
     if (!tab || tab.windowId !== windowId) return removeBlank(home); // closed, or the user has moved it
     if (!home) return void (await chrome.windows.update(windowId, was));
+    AutoDOMTabGroup.movedOut(tabId); // by AutoDOM
 
     const alive = (id) => (id == null || id === -1 ? null : chrome.tabGroups.get(id).catch(() => null));
     const holder = AutoDOMTabGroup.clientOwning(tabId);
@@ -777,14 +779,45 @@
     if (left.length) return `Tab ${tabId}: ${left.join("; ")}.`;
   }
 
+  // The tabs that are about to close. tab-isolation.js made sure of the windows they were in, but
+  // one that comes back from a window of its own can be the last in its old one, where others
+  // close as well. Returns the blank tab that keeps the window, if it takes one.
+  const ending = new Set();
+  let lastKept = Promise.resolve();
+  function keepHome(tabId) {
+    const kept = lastKept.then(async () => {
+      const { windowId } = await chrome.tabs.get(tabId);
+      // It could not come back; that window may go while the browser has another.
+      if ((await chrome.windows.get(windowId)).type === "popup" && (await chrome.windows.getAll({ windowTypes: ["normal"] })).length) return null;
+      const others = (await chrome.tabs.query({ windowId })).filter(({ id }) => !ending.has(id));
+      return others.length ? null : (await chrome.tabs.create({ windowId, url: "about:blank", active: false })).id;
+    });
+    lastKept = kept.catch(() => {});
+    return kept;
+  }
+
   // A tab of AutoDOM's that will not close without the user stays, as an ordinary one.
   async function closeAtEnd(tabId, leave) {
-    // Back to its window first: a move later would take away the page's question to the user.
-    if (tabs.get(tabId)?.viewport) await giveBack(tabId);
-    const reply = await leave();
-    if (!reply?.error) return reply;
-    const left = await giveBack(tabId);
-    return left ? { ...reply, error: `${reply.error} ${left}` } : reply;
+    ending.add(tabId);
+    try {
+      let blankId = null;
+      if (tabs.get(tabId)?.viewport) {
+        // Back to its window first: a move later would take away the page's question to the user.
+        await giveBack(tabId);
+        try {
+          blankId = await keepHome(tabId);
+        } catch (err) {
+          return { error: `Tab ${tabId} stays open, because its window might close with it: ${err.message}.` };
+        }
+      }
+      const reply = await leave();
+      if (!reply?.error) return reply;
+      if (blankId != null) void AutoDOMTabGroup.removeBlankIfStays(tabId, blankId);
+      const left = await giveBack(tabId);
+      return left ? { ...reply, error: `${reply.error} ${left}` } : reply;
+    } finally {
+      ending.delete(tabId);
+    }
   }
 
   // What clients of the server set ends; what a chat or the panel set stays.
