@@ -12,6 +12,7 @@ import {
   readDiskVersion,
   startRelay,
 } from "../server/self-restart.js";
+import { nodeToRun } from "../server/cli-resolver.js";
 
 const line = (obj) => JSON.stringify(obj) + "\n";
 const tick = () => new Promise((r) => setImmediate(r));
@@ -49,8 +50,21 @@ test("preflightServer refuses a server that cannot start yet", async (t) => {
     await mkdir(join(dir, "node_modules", dep), { recursive: true });
   }
   assert.equal(preflightServer(index).ok, true);
+  // `brew upgrade` deletes the Node that this process was started with.
+  assert.equal(preflightServer(index, undefined, nodeToRun({ execPath: join(dir, "gone", "node") })).ok, true);
   await writeFile(index, "export const = ;\n");
   assert.match(preflightServer(index).reason, /syntax check failed/);
+});
+
+test("nodeToRun keeps the running Node while it is there, and else takes the installed one", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "autodom-node-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const gone = join(dir, "gone", "node");
+  assert.equal(nodeToRun({ env: { PATH: dir } }), process.execPath);
+  const name = process.platform === "win32" ? "node.exe" : "node";
+  await writeFile(join(dir, name), "", { mode: 0o755 });
+  assert.equal(nodeToRun({ execPath: gone, env: { PATH: dir } }), join(dir, name));
+  assert.equal(nodeToRun({ execPath: gone, env: { PATH: "" }, dirs: [] }), gone, "nothing found: the error names the missing file");
 });
 
 test("handshake tap captures a 2025-style initialize handshake, split across chunks", () => {

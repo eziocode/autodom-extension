@@ -6,6 +6,9 @@ All notable changes to AutoDOM are documented in this file.
 
 ## Unreleased
 
+- **Fixed: AutoDOM stopped working in open apps after a Node update.** Homebrew deletes the old Node when it
+  installs a new one. An AutoDOM server that was running on it could no longer move to a new AutoDOM version, so
+  its tools failed until you restarted the app. It now takes the Node that is installed.
 - **`close_popup` closes AutoDOM's own popups only.** Until now it closed any popup window, also one
   you had opened. Yours are refused now, and the error says how to let AutoDOM work in one. One you
   lent, or may have opened yourself, is given back to you and stays open. With tab isolation off,

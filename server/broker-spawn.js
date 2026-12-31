@@ -16,6 +16,7 @@ import { spawn } from "node:child_process";
 import { promises as fs, closeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { nodeToRun } from "./cli-resolver.js";
 import { openOwnLog } from "./link-auth.js";
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -68,7 +69,7 @@ async function readJson(path) {
  * parent of the server folder: Windows will not rename a folder that is a
  * running process's current folder, and the updater renames server/.
  */
-export function spawnBrokerProcess({ indexJs, port, execPath = process.execPath, env = process.env }) {
+export function spawnBrokerProcess({ indexJs, port, execPath = nodeToRun(), env = process.env }) {
   const logFile = join(tmpdir(), `autodom-bridge-only-${port}.log`);
   const fd = openOwnLog(logFile);
   try {

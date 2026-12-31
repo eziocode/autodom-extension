@@ -32,7 +32,7 @@ only the same OS user can read the token. Written to a temp file and renamed, be
 - Primary re-asserts it every 5 s (30 s when idle) if missing or owned by someone else, because
   peers delete locks with dead pids and can race a fresh primary: `:1625-1644`.
 - Spawn race guard is a separate file, `autodom-bridge-<port>.spawn`
-  (`server/broker-spawn.js:27`).
+  (`server/broker-spawn.js:28`).
 
 ## Connected to
 

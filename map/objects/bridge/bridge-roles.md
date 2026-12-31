@@ -36,7 +36,7 @@ in between opens a new link instead of losing its answer on the closing one.
   (`ensureBroker`, else in-process primary) → proxy connect → else `degraded`:
   `server/index.js:2867-2916`. Entry `bootstrapBridge` (`:3072`).
 - Spawning the broker once under races: `ensureBroker` with an exclusive `.spawn` lock in tmpdir,
-  `server/broker-spawn.js:98`, `:27`. `spawnBrokerProcess` starts it detached with the parent of
+  `server/broker-spawn.js:99`, `:28`. `spawnBrokerProcess` starts it detached with the parent of
   the server folder as its current folder (Windows cannot rename a folder a process works in).
 - Worker dormancy: idle `AUTODOM_WORKER_IDLE_MS` (5 min) → `CLIENT_IDLE`, close link; next call
   reattaches: `server/index.js:2837-2865`.

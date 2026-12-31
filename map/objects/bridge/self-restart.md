@@ -24,8 +24,10 @@ client's MCP `initialize` is replayed so the stateful session survives
 
 ## Shape
 
-- Pure helpers: `readDiskVersion` (`server/self-restart.js:37`), `isNewerVersion` (`:49`),
-  `preflightServer` (`:63`), `createHandshakeTap` (`:89`), `startRelay` (`:163`).
+- Pure helpers: `readDiskVersion` (`server/self-restart.js:38`), `isNewerVersion` (`:50`),
+  `preflightServer` (`:64`), `createHandshakeTap` (`:90`), `startRelay` (`:164`).
+- The Node for the new process: `nodeToRun` (`server/cli-resolver.js`), the running one unless it was
+  deleted meanwhile (`brew upgrade`), then the installed one. A new broker uses it too.
 - Switch: `SELF_RESTART_ENABLED` unless `--no-auto-restart` / `AUTODOM_AUTO_RESTART=0`
   (`server/index.js:2127`); settle delay `AUTODOM_RESTART_SETTLE_MS` 10 s (`:2137`).
 - Gate: `maybeRestartForUpdate` waits for stale code to settle and the bridge to be idle, retries

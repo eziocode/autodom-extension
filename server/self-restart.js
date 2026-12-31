@@ -29,6 +29,7 @@ import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join, dirname } from "node:path";
+import { nodeToRun } from "./cli-resolver.js";
 import { compareExtensionVersions } from "./update-utils.js";
 
 const SEMVER = /^\d+\.\d+\.\d+(\.\d+)?$/;
@@ -60,7 +61,7 @@ export function isNewerVersion(diskVersion, runningVersion) {
  * checkout in progress, npm still installing) fails here and is retried on
  * the next check instead of killing a working bridge.
  */
-export function preflightServer(indexPath, spawn = spawnSync) {
+export function preflightServer(indexPath, spawn = spawnSync, node = nodeToRun()) {
   const serverDir = dirname(indexPath);
   if (!existsSync(indexPath)) return { ok: false, reason: "index.js missing" };
   for (const dep of ["ws", "zod", "@modelcontextprotocol/server"]) {
@@ -68,7 +69,7 @@ export function preflightServer(indexPath, spawn = spawnSync) {
       return { ok: false, reason: `dependency ${dep} not installed` };
     }
   }
-  const res = spawn(process.execPath, ["--check", indexPath], {
+  const res = spawn(node, ["--check", indexPath], {
     encoding: "utf8",
     timeout: 15000,
   });
