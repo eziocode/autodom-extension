@@ -177,7 +177,10 @@ test("access is withdrawn while a call runs: it is answered at once, and says wh
   const running = bridge.call("click", { selector: "#a", session: mine });
   void bridge.call("click", { selector: "#b", session: other }).then(() => (done = true), () => {});
   await settle();
-  bridge.send({ type: "SESSIONS", ids: [], over: [mine], why: { [mine]: "access was turned off. INCOGNITO_OFF: ask" } });
+  const over = { type: "SESSIONS", ids: [], over: [mine] };
+  bridge.send({ ...over, boot: "first" }); // the link broke and is back: the same extension may still answer
+  await settle();
+  bridge.send({ type: "SESSIONS", boot: "second", ids: [], over: [mine], why: { [mine]: "access was turned off. INCOGNITO_OFF: ask" } });
   const r = await running;
   assert.equal(r.code, "SESSION_UNKNOWN");
   assert.match(r.error, /while this call ran.*INCOGNITO_OFF: ask.*may or may not/s);
@@ -333,4 +336,22 @@ test("a scheduled script that comes through a second server is unattended for th
     await reply;
     assert.equal(bridge.frames.at(-1).unattended, unattended);
   }
+});
+
+test("the link breaks and comes back while finish_session runs: its own answer counts, not that the session is over", async (t) => {
+  let finish;
+  const reply = { finished: true, closed: [7], restored: [] };
+  const bridge = await startBridge(({ tool }) => (tool === "__finish_session" || tool === "finish_session" ? new Promise((r) => (finish = r)) : { success: true, __private: false }), STRICT);
+  t.after(() => bridge.stop());
+  const id = sessionIn(await bridge.callRaw("click", { selector: "#a", task: "a" }));
+  bridge.send({ type: "SESSIONS", boot: "first", ids: [id], over: [] });
+  const running = bridge.callRaw("finish_session", { session: id });
+  while (!finish) await new Promise((r) => setTimeout(r, 20));
+  for (const boot of ["first", "second", undefined]) bridge.send({ type: "SESSIONS", boot, ids: [], over: [id] });
+  await settle();
+  finish(reply);
+  const text = (await running).content.map((c) => c.text).join("\n");
+  assert.match(text, /"finished":\s*true/);
+  assert.match(text, /"closed":\s*\[\s*7\s*\]/);
+  assert.doesNotMatch(text, /SESSION_UNKNOWN/);
 });

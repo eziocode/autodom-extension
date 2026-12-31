@@ -1953,15 +1953,20 @@ async function _sessionHome(sessionId) {
 // ── SESSIONS ─────────────────────────────────────────────────
 // Every client id a browser keeps something for, and the sessions that are over there,
 // on each new link.
+const _browserBoots = new Map(); // instanceId → which start of the extension it was
 function _handleSessions(socket, message) {
   if (!isExtensionSocket(socket) || !Array.isArray(message.ids)) return;
   const idsOf = (list) => (Array.isArray(list) ? list : []).filter((id) => typeof id === "string").slice(0, 1000);
   const ids = idsOf(message.ids);
   const over = idsOf(message.over);
   browsers.announce(socket._autodomInstanceId, ids, over);
-  // Nobody answers a call that ran as the extension was started anew.
-  for (const [id, pending] of [...pendingCalls]) {
-    if (!pending.clientId || !over.includes(pending.clientId) || pending.instanceId !== socket._autodomInstanceId) continue;
+  // Nobody answers a call that ran as the extension was started anew. After a mere break of the
+  // link the same worker still does. One that finishes a session is over by its own doing.
+  const before = _browserBoots.get(socket._autodomInstanceId);
+  if (typeof message.boot === "string") _browserBoots.set(socket._autodomInstanceId, message.boot);
+  const isAnother = typeof message.boot === "string" && before !== undefined && before !== message.boot;
+  for (const [id, pending] of isAnother ? [...pendingCalls] : []) {
+    if (FINISH_CALLS.has(pending.tool) || !pending.clientId || !over.includes(pending.clientId) || pending.instanceId !== socket._autodomInstanceId) continue;
     clearTimeout(pending.timer);
     pendingCalls.delete(id);
     const why = message.why?.[pending.clientId];
@@ -4870,6 +4875,7 @@ function _runInternalProxyCall(socket, message, release) {
       release,
       instanceId,
       clientId,
+      tool: message.tool,
       ...uploadOf(message.tool, params, instanceId),
     });
 
@@ -6725,6 +6731,7 @@ function callExtensionTool(tool, params, options = {}) {
       timer,
       instanceId,
       clientId,
+      tool,
       ...uploadOf(tool, params, instanceId),
     });
 

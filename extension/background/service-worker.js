@@ -6295,12 +6295,13 @@ function _sendFirstKeepalive(socket) {
   });
 }
 
+const _boot = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`; // this start of the worker
 // A bridge that was started again does not know in which browser a session is.
 async function _announceSessions(socket) {
   const mine = await _AutoDOMTabGroup()?.announced();
   if (ws !== socket || socket.readyState !== WebSocket.OPEN) return;
   try {
-    socket.send(JSON.stringify({ type: "SESSIONS", ids: [], ...mine }));
+    socket.send(JSON.stringify({ type: "SESSIONS", boot: _boot, ids: [], ...mine }));
   } catch (_) {}
 }
 
