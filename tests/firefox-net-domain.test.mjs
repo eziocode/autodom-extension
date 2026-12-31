@@ -984,6 +984,20 @@ test("a page cannot make a refused call look like a success", async () => {
   }
 });
 
+test("a refused call is not given the status of one beside it that was cancelled while its answer came", async () => {
+  const env = await firefox({ speed: 20 });
+  await env.tool("get_network_requests");
+  const url = "https://api.test/x";
+  const at = Date.now();
+  const note = (ms, responseStatus) => env.page.finish({ name: url, startTime: at + ms - env.page.finished.timeOrigin, responseStatus, ownStatus: 200 });
+  note(2, 200);
+  await Promise.all([env.request({ url, ...CROSS, at }), env.request({ url, ...CROSS, at: at + 3, error: "NS_BINDING_ABORTED" })]);
+  await settle(5);
+  note(-1, 0);
+  await settle(100);
+  assert.deepEqual((await env.tool("get_network_requests")).requests.map(outcome), ["WildcardOriginNotAllowed", "net::ERR_ABORTED"]);
+});
+
 test("a picture of another site that a service worker answers is no uncertain request", async () => {
   const env = await firefox();
   await env.tool("get_network_requests");

@@ -107,8 +107,11 @@
     // Of the rest it is enough that all have the same status. One that failed has 0.
     const mineToo = records.filter((record) => fits(record, mine));
     const answered = mineToo.filter(({ status }) => status !== 0);
-    const notFailed = requests.filter((request) => marks.get(request) !== "failed");
-    if (agree(answered) && answered.length >= notFailed.length) return closest(answered, mine);
+    const hasFailed = (request) => marks.get(request) === "failed";
+    // One that was cancelled while its answer came has the answer's status.
+    const canBeOfFailed = answered.some((record) => requests.some((request) => hasFailed(request) && fits(record, request)));
+    const notFailed = requests.filter((request) => !hasFailed(request));
+    if (agree(answered) && !canBeOfFailed && answered.length >= notFailed.length) return closest(answered, mine);
     if (agree(mineToo) && mineToo.length >= requests.length) return closest(mineToo, mine);
     // Or all are there: they are told of in the order in which the page began them. Only
     // records of the same millisecond have no order.
