@@ -21,7 +21,7 @@ AutoDOM lets the user's own AI tool (an IDE agent or a command-line client) work
 - `webRequestFilterResponse`: copy bodies for a recording; hold a new page's text until our script is in it (console, mocks, emulation); slow a download for an emulated speed. Content is not altered.
 - `cookies`: cookie tools. `downloads`: list, wait for and save files.
 - `storage`: settings, workflows. `alarms`: schedules, reconnecting.
-- `notifications`: an action waits for approval. `clipboardWrite`: copy buttons.
+- `notifications`: waiting approvals, scheduled runs. `clipboardWrite`: copy buttons.
 - `nativeMessaging`: start the bridge, make the proofs.
 
 ## Declared data

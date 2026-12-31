@@ -254,7 +254,7 @@ with the feature that needs it.
 | `clipboardWrite`  | Copy-to-clipboard from the chat panel. |
 | `webNavigation`   | `chrome.webNavigation.getAllFrames` for cross-frame tools. |
 | `webRequest`      | Sees when the requests that an action started are done, so a tool can wait for them. It changes none. |
-| `notifications`   | Says that an action waits for your approval. |
+| `notifications`   | Says that an action waits for your approval, and how a scheduled run ended. |
 | `sidePanel`       | Opens the bundled side-panel UI. |
 | `downloads`       | Saves user-requested artifacts such as generated exports. |
 | `offscreen`       | Keeps MV3 service-worker state alive during active sessions. |
