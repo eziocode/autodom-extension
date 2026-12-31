@@ -3,7 +3,7 @@
 import box from "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, createPrivateKey } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -31,6 +31,41 @@ const run = (script, args, input, extra = {}) =>
     p.stderr.on("data", (d) => (out += d));
     p.on("exit", (code) => done({ code, out }));
     p.stdin.end(input);
+  });
+
+// The same in a terminal, as the maintainer runs it: each answer is typed once its question is on screen.
+const TERMINAL = `
+import json, os, pty, select, sys, time
+argv, steps = json.loads(sys.argv[1])
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(argv[0], argv)
+out, seen, end = b"", 0, time.time() + 60
+while time.time() < end:
+    if steps and steps[0][0].encode() in out[seen:]:
+        seen = len(out)
+        os.write(fd, steps.pop(0)[1].encode())
+    if not select.select([fd], [], [], 0.2)[0]:
+        continue
+    try:
+        data = os.read(fd, 65536)
+    except OSError:
+        break
+    if not data:
+        break
+    out += data
+else:
+    os.kill(pid, 9)
+sys.stdout.write(out.decode("utf8", "replace"))
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) & 255)
+`;
+const terminal = { skip: spawnSync("python3", ["-I", "-c", "import os, pty; os.waitstatus_to_exitcode"]).status !== 0 };
+const type = (script, args, steps, extra = {}) =>
+  new Promise((done) => {
+    const p = spawn("python3", ["-I", "-c", TERMINAL, JSON.stringify([[process.execPath, join(repo, "scripts", script), ...args], steps])], { env: { ...env, TERM: "xterm", ...extra }, stdio: ["ignore", "pipe", "inherit"] });
+    let out = "";
+    p.stdout.on("data", (d) => (out += d));
+    p.on("exit", (code) => done({ code, out }));
   });
 
 const write = (path, content) => {
@@ -82,7 +117,8 @@ test("a key, then a signed release", posix, async (t) => {
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   t.after(() => server.close());
   const base = `http://127.0.0.1:${server.address().port}/`;
-  const sign = (version, input = `${version}\n${PASS}\n`) => run("sign-release.mjs", [version], input, { AUTODOM_UPDATE_METADATA_URL: `${base}updates.json`, AUTODOM_UPDATE_DOWNLOAD_BASE: base });
+  const local = { AUTODOM_UPDATE_METADATA_URL: `${base}updates.json`, AUTODOM_UPDATE_DOWNLOAD_BASE: base };
+  const sign = (version, input = `${version}\n${PASS}\n`) => run("sign-release.mjs", [version], input, local);
 
   mkdirSync(work, { recursive: true });
   git(["init", "-q", "-b", "main"]);
@@ -132,7 +168,8 @@ test("a key, then a signed release", posix, async (t) => {
   assert.match((await sign("9.0.0")).out, /extension\/manifest\.json differs/);
   release("9.0.0");
   assert.match((await sign("9.0.0", `no\n${PASS}\n`)).out, /Not signed/);
-  assert.match((await sign("9.0.0", "9.0.0\nwrong passphrase\n")).out, /passphrase is wrong/);
+  assert.match((await sign("9.0.0", `9.0\n${PASS}\n`)).out, /Not signed\. .*9\.0\.0/, "says what to type");
+  for (const typed of ["9.0.0", "v9.0.0"]) assert.match((await sign("9.0.0", `${typed}\nwrong passphrase\n`)).out, /passphrase is wrong/, typed);
   assert.match((await sign("9.1.0")).out, /published version is 9\.0\.0/);
   // The tag was moved on GitHub.
   write("server/index.js", "// evil\n");
@@ -143,9 +180,20 @@ test("a key, then a signed release", posix, async (t) => {
   git(["reset", "-q", "--hard", commit]);
   assert.equal(signed(), null, "nothing was published so far");
 
+  // In a terminal the question names the answer, and stays when the line is drawn again after a correction.
+  const question = "Type 9.0.0 to sign this release: ";
+  if (!terminal.skip) {
+    r = await type("sign-release.mjs", ["9.0.0"], [[question, "9.0\r"]], local);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /Not signed/);
+    assert.ok(!r.out.includes("Passphrase"), r.out);
+    assert.equal(signed(), null);
+  }
+
   // The signature.
-  r = await sign("9.0.0");
+  r = terminal.skip ? await sign("9.0.0") : await type("sign-release.mjs", ["9.0.0"], [[question, "v9.0.1\x7f0\r"], ["Passphrase: ", `${PASS}\r`]], local);
   assert.equal(r.code, 0, r.out);
+  if (!terminal.skip) assert.ok(r.out.split(question).length > 2, "the question is still there after a correction");
   assert.match(r.out, /release: 9\.0\.0/, "shows what is signed");
   assert.ok(!r.out.includes(PASS));
   const update = verifyUpdate(signed(), keys);
