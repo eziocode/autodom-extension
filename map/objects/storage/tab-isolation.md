@@ -107,7 +107,10 @@ without them is isolated the same way (`extension/background/tab-isolation.js`).
 - Tools `pin_tab` (`server/index.js`), `finish_session`.
 - `onTabTaken(fn)` / `onTabReleased(fn)`: a tab becomes AutoDOM's to work in (opened, adopted, claimed), or
   an adopted one is given back.
-- `lastNormalWindow()`: the window for a new tab, and the one that gets the focus back. Firefox ignores
+- `openTab(url, windowId)`, used by `createOwnedTab()`: without a window it takes the normal one used last
+  that is not private (`publicWindowId()`), and makes one when only private ones are open. So a session is
+  never in an incognito window unless it took the user's tab there with `pin_tab`.
+- `lastNormalWindow()`: the window used last, private or not: the one that gets the focus back. Firefox ignores
   `windowTypes` in `getLastFocused` and may give a popup, so its `type` is checked; `null` when it is not
   known. `newGroup(tabId, look)`: a group in the tab's own window, not in the one used last, which is the
   browser's default. Tabs of a client are grouped one after the other (`groupTab`), and a group that is in

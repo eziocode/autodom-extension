@@ -988,15 +988,42 @@
     } catch (_) {}
   }
 
-  async function pickWindowId(s) {
-    return (await groupWindow(s)) ?? (await lastNormalWindow())?.id;
+  const isNormal = (win) => !!win && (win.type ?? "normal") === "normal";
+
+  /**
+   * The window for a tab that nobody asked to have in a private one: the normal, not private
+   * window used last. null: only private ones are open. undefined: not known, and there is no
+   * private one, so the browser may pick it.
+   */
+  async function publicWindowId() {
+    const last = await lastNormalWindow();
+    if (last && !last.incognito) return last.id;
+    const { tabs, windows } = api();
+    const all = (await windows.getAll({ windowTypes: ["normal"] })).filter(isNormal);
+    const open = all.filter((win) => !win.incognito).map((win) => win.id);
+    if (open.length < 2) return open[0] ?? (all.length ? null : undefined);
+    if (open.length === all.length) return undefined;
+    // The tab in front of a window was used when the window was.
+    const inFront = (await tabs.query({ active: true })).filter((tab) => open.includes(tab.windowId));
+    return inFront.sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0))[0]?.windowId ?? open[0];
+  }
+
+  /** A tab in the background, never in a private window unless `windowId` is one. */
+  async function openTab(url, windowId) {
+    windowId ??= await publicWindowId();
+    if (windowId !== null) return api().tabs.create({ url, active: false, ...(windowId != null && { windowId }) });
+    const { tabs, windows } = api();
+    const last = await windows.getLastFocused().catch(() => null);
+    const win = await windows.create({ url, incognito: false, focused: false });
+    // Firefox shows it in front all the same.
+    if (last?.focused) await windows.update(last.id, { focused: true }).catch(() => {});
+    return win.tabs?.[0] ?? (await tabs.query({ windowId: win.id }))[0];
   }
 
   // The normal window used last, or null when that is not known: Firefox ignores windowTypes
   // here and may give a popup. Without a windowId, tabs.create takes the right one by itself.
   async function lastNormalWindow() {
     const { windows } = api();
-    const isNormal = (win) => win && (win.type ?? "normal") === "normal";
     try {
       const last = await windows.getLastFocused({ windowTypes: ["normal"] });
       if (isNormal(last)) return last;
@@ -1007,17 +1034,17 @@
     }
   }
 
-  /** Open a background tab for the session, in its group if there are groups. */
+  /**
+   * Open a background tab for the session, in its group if there are groups. Its first one is
+   * in a normal window; a session that has the user's private tab goes on in that window.
+   */
   async function createOwnedTab(clientId, { url } = {}) {
     if (!hydrated) await ready();
     const s = stateFor(clientId);
     if (!s) throw sessionOver(clientId);
     nameBySite(s, url);
     return track(s, async () => {
-      const props = { url: url || "about:blank", active: false };
-      const windowId = await pickWindowId(s);
-      if (windowId != null) props.windowId = windowId;
-      const tab = await api().tabs.create(props);
+      const tab = await openTab(url || "about:blank", await groupWindow(s));
       // On the record itself: a release may be waiting to close it. Another
       // session can have adopted the tab before we heard of it.
       if (!hold(s, tab.id)) throw tabInUse(`tab ${tab.id}`);
@@ -1863,6 +1890,7 @@
     endSession,
     claim,
     createOwnedTab,
+    openTab,
     adoptTab,
     claimTab,
     regroupTab,
