@@ -461,3 +461,16 @@ test("what else is kept of a tab: the activity log, its size, who records it, ho
     for (const [name, pattern] of Object.entries(kept)) assert.equal(w.wrote(pattern).length > 0, there, `${name} of tab ${tab}: ${w.wrote(pattern)[0]?.slice(0, 160)}`);
   }
 });
+
+test("an open side panel hears of a question about a private page too, and is not drawn anew for what it shows already", async () => {
+  const w = await world();
+  await w.call("navigate", { ...NAV, ...WHY });
+  const told = [];
+  w.sw.ctx.chrome.runtime.sendMessage = async (m) => void told.push(m.type);
+  await w.sw.run(`_onWsConn_APPROVAL_REQUEST(${JSON.stringify({ confirmId: 5, clientId: "mcp_1", session: A, tool: "navigate", domain: "hidden.test", params: "{}", expiresAt: Date.now() + 60000 })})`);
+  assert.deepEqual(told.filter((t) => t === "APPROVALS_CHANGED").length, 1);
+  await w.sw.run(`_approvals.keep()`);
+  assert.deepEqual(told.filter((t) => t === "APPROVALS_CHANGED").length, 1, "only stored");
+  await w.sw.run(`_approvals.dropClient("mcp_1")`);
+  assert.deepEqual(told.filter((t) => t === "APPROVALS_CHANGED").length, 2);
+});

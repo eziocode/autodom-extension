@@ -6350,6 +6350,8 @@ const _approvals = globalThis.AutoDOMApprovals?.make({
     return true;
   },
   changed(list, added) {
+    // The open side panel. Not by the storage: a question about a private page is not in it.
+    chrome.runtime.sendMessage({ type: "APPROVALS_CHANGED" })?.catch?.(() => {});
     void _drawBadge();
     if (added) {
       _noteApproval(`${added.client || "An AI tool"} wants to run ${added.via || added.tool}${added.domain && globalThis.AutoDOMApprovals.mayStore(added) ? ` on ${added.domain}` : ""}. Click the AutoDOM icon in the toolbar to answer.`);

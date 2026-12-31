@@ -55,12 +55,15 @@
       for (const [key, r] of items) if (!(r.expiresAt > now())) items.delete(key);
       while (items.size > MAX) items.delete(items.keys().next().value);
     }
+    async function store() {
+      try {
+        await storage?.set({ [KEY]: [...items.values()].filter(mayStore) });
+      } catch (_) {}
+    }
     async function save(added = null) {
       prune();
       const list = [...items.values()];
-      try {
-        await storage?.set({ [KEY]: list.filter(mayStore) });
-      } catch (_) {}
+      await store();
       changed(list, added);
     }
 
@@ -95,7 +98,7 @@
       /** More may be known to be normal than when it was stored last. */
       async keep() {
         await ready;
-        if (items.size) await save();
+        if (items.size) await store();
       },
       /** A server process, or one session, is over. */
       async dropClient(clientId) {
