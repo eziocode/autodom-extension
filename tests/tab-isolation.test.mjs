@@ -611,6 +611,8 @@ test("mayStore: not for an incognito tab or session, nor for what a session was 
   assert.equal(Tab.shows("normal", [{ id: 2000, incognito: true, url: "https://secret.test/page", title: 'Say "hi"' }]), true);
   for (const data of [{ url: "https://secret.test/page" }, ["x Secret page x"], 'Say "hi"', { t: 'Say "hi"' }]) assert.equal(Tab.mayStore({ clientId: "normal", data }), false, JSON.stringify(data));
   assert.equal(Tab.mayStore({ clientId: "normal", data: { url: "https://other.test/" } }), true);
+  Tab.shows(null, [{ id: 2001, incognito: true, url: "https://unseen.test/", title: "Unseen" }]);
+  assert.equal(Tab.mayStore({ clientId: "normal", data: "https://unseen.test/" }), true, "a tab this session was not shown");
   assert.equal(Tab.mayStore({ data: "Secret page" }), false, "nobody's: looked at in any case");
 });
 

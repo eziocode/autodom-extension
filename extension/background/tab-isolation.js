@@ -113,7 +113,7 @@
   const privateTexts = new Set(); // their addresses and titles
   const privateSessions = new Set(); // ids that worked in incognito, for good
   const lostSessions = new Set(); // clients without a session id that did, before this worker
-  const readers = new Set(); // sessions that were shown address or title of such a tab
+  const readers = new Map(); // session -> those of them that it was shown in a list
   const modes = new Map(); // of clients that need no beginning: id -> { mode, reason }, kept without a tab, until they finish
 
   function api() {
@@ -748,21 +748,21 @@
   function seen(tab) {
     if (!tab?.incognito) return false;
     if (tab.id != null) privateTabs.add(tab.id);
-    // The browser's own pages have the same title and address everywhere.
-    const pages = [tab.url, tab.pendingUrl].filter((url) => /^(https?|file|ftp):/.test(url || ""));
-    for (const url of pages) {
-      noteText(url);
-      noteText(url.split("#")[0]);
-    }
-    if (pages.length) noteText(tab.title);
+    for (const text of textsOf(tab)) noteText(privateTexts, text);
     return true;
   }
 
-  function noteText(text) {
+  function textsOf({ url, pendingUrl, title }) {
+    // The browser's own pages have the same title and address everywhere.
+    const pages = [url, pendingUrl].filter((page) => /^(https?|file|ftp):/.test(page || ""));
+    return pages.length ? [...pages.flatMap((page) => [page, page.split("#")[0]]), title] : [];
+  }
+
+  function noteText(texts, text) {
     if (typeof text !== "string" || text.length < PRIVATE_TEXT_MIN) return;
-    privateTexts.delete(text); // to the end
-    privateTexts.add(text);
-    if (privateTexts.size > PRIVATE_TEXTS_MAX) privateTexts.delete(privateTexts.values().next().value);
+    texts.delete(text); // to the end
+    texts.add(text);
+    if (texts.size > PRIVATE_TEXTS_MAX) texts.delete(texts.values().next().value);
   }
 
   const isPrivateTab = (tabId) => tabId != null && privateTabs.has(tabId);
@@ -782,10 +782,10 @@
     persist();
   }
 
-  function saysPrivate(data) {
+  function says(texts, data) {
     const text = typeof data === "string" ? data : JSON.stringify(data) || "";
     // As it is, and as it looks inside of JSON.
-    return [...privateTexts].some((part) => text.includes(part) || text.includes(JSON.stringify(part).slice(1, -1)));
+    return [...texts].some((part) => text.includes(part) || text.includes(JSON.stringify(part).slice(1, -1)));
   }
 
   /**
@@ -796,16 +796,20 @@
    */
   function mayStore({ tabId = null, clientId = null, data } = {}) {
     if (isPrivateTab(tabId) || isPrivateSession(clientId)) return false;
-    if (data === undefined || !privateTexts.size) return true;
-    if (clientId !== null && !readers.has(clientId)) return true;
-    return !saysPrivate(data);
+    const texts = clientId === null ? privateTexts : readers.get(clientId);
+    if (data === undefined || !texts?.size) return true;
+    return !says(texts, data);
   }
 
   /** The client is about to be shown these tabs. True when an incognito one is among them. */
   function shows(clientId, tabs) {
-    const some = tabs.filter(seen).length > 0;
-    if (some && clientId) readers.add(clientId);
-    return some;
+    const some = tabs.filter(seen);
+    if (some.length && clientId) {
+      const texts = readers.get(clientId) || new Set();
+      readers.set(clientId, texts);
+      for (const text of some.flatMap(textsOf)) noteText(texts, text);
+    }
+    return some.length > 0;
   }
 
   // Asked at every use: the user can change it at any time.
