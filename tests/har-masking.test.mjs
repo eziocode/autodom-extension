@@ -212,6 +212,7 @@ test("JSON that does not parse is masked, or not saved with a comment", async ()
       if (masked.includes(body)) assert.match(r.content.text, /REDACTED/, body);
       else {
         assert.match(s.post.comment, /not saved/, body);
+        assert.equal(s.summary.bodiesSkipped, 1);
         assert.match(r.content.comment, /not saved/, body);
         assert.equal(r.summary.bodiesSkipped, 1);
       }

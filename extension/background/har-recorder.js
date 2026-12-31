@@ -638,7 +638,10 @@
     if (text == null) return { mimeType, text: "", comment: "Body not delivered by the browser (too large or binary)." };
     if (s.opts.includeSensitive) return { mimeType, text };
     const body = _maskBody(s, mimeType, text);
-    if (body.text === null) return { mimeType, text: "", comment: UNSAFE };
+    if (body.text === null) {
+      s.bodySkipped += 1;
+      return { mimeType, text: "", comment: UNSAFE };
+    }
     s.redactions += body.masked;
     if (!body.form) return { mimeType, text: body.text };
     const params = new URLSearchParams(body.text);
