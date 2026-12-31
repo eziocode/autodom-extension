@@ -30,6 +30,9 @@
     return (chars.length > LABEL_MAX ? `${chars.slice(0, LABEL_MAX - 1).join("")}…` : chars.join("")) || null;
   }
 
+  // Not of an incognito tab or session: see mayStore() in tab-isolation.js.
+  const mayStore = (about) => globalThis.AutoDOMTabGroup?.mayStore?.(about) ?? true;
+
   function make({ storage, send, changed = () => {}, now = Date.now, extensionId, panelUrl }) {
     const items = new Map(); // "client|id" -> request
     const local = new Map(); // the same key -> who asked, for questions of this worker's own
@@ -51,7 +54,7 @@
       prune();
       const list = [...items.values()];
       try {
-        await storage?.set({ [KEY]: list });
+        await storage?.set({ [KEY]: list.filter((r) => mayStore({ clientId: r.session ?? r.clientId, tabId: r.shown?.tabId, data: r })) });
       } catch (_) {}
       changed(list, added);
     }

@@ -66,7 +66,7 @@
         hold(tabId);
       }
     })().catch(() => {});
-    const save = () => Promise.resolve(store?.set({ [STORAGE_KEY]: [...sizes] })).catch(() => {});
+    const save = () => Promise.resolve(store?.set({ [STORAGE_KEY]: [...sizes].filter(([tabId, size]) => globalThis.AutoDOMTabGroup?.mayStore?.({ tabId, clientId: size?.clientId }) ?? true) })).catch(() => {});
 
     // The size the tab should have: the explicit one, else its real one.
     // Returns the error when the tab is stuck with the other one (Firefox: `err.stuck`).

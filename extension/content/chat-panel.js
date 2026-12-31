@@ -16,9 +16,12 @@
 
   // The side panel has no tab; the service worker addresses it by window.
   let _sidePanelWindowId = null;
+  // This conversation is about an incognito window, or names a tab of one: it is not stored.
+  let _keepNothing = false;
   try {
     chrome.windows.getCurrent((w) => {
       if (!chrome.runtime.lastError && w) _sidePanelWindowId = w.id;
+      if (w?.incognito) _keepNothing = true;
     });
   } catch (_) {}
 
@@ -908,7 +911,7 @@
 
   function _archiveCurrentThread(callback) {
     const done = (saved) => { if (callback) callback(!!saved); };
-    if (!_chatSettings.persistAcrossSessions) {
+    if (_keepNothing || !_chatSettings.persistAcrossSessions) {
       done(false);
       return;
     }
@@ -942,6 +945,7 @@
   }
 
   function _writeSessionChatState(snapshot) {
+    if (_keepNothing) return;
     sessionStorage.setItem(
       STORAGE_KEY_MESSAGES,
       JSON.stringify(snapshot.messages),
@@ -958,7 +962,7 @@
     _longLivedPersistTimer = null;
     const snapshot = _pendingLongLivedSnapshot;
     _pendingLongLivedSnapshot = null;
-    if (!_chatSettings.persistAcrossSessions || !snapshot) return;
+    if (_keepNothing || !_chatSettings.persistAcrossSessions || !snapshot) return;
     try {
       chrome.storage?.local?.set?.({
         [PERSIST_KEY_MESSAGES]: _sanitizePersistedMessages(snapshot.messages),
@@ -1024,6 +1028,16 @@
     _clearLongLivedPersist();
     _activeThreadId = "";
     try { chrome.storage?.local?.remove?.([PERSIST_KEY_THREADS]); } catch (_) {}
+  }
+
+  // What is stored of this conversation up to now goes too.
+  function _forgetStoredChat() {
+    if (_keepNothing) return;
+    _keepNothing = true;
+    _clearLongLivedPersist();
+    for (const key of [STORAGE_KEY_MESSAGES, STORAGE_KEY_HISTORY]) try { sessionStorage.removeItem(key); } catch (_) {}
+    const id = _activeThreadId;
+    if (id) _loadPersistedThreads((threads) => _savePersistedThreads(threads.filter((t) => t?.id !== id)));
   }
 
   function restoreChatState() {
@@ -8040,6 +8054,10 @@
     // Addressed to the side panel of another window.
     if (message.panelWindowId != null && message.panelWindowId !== _sidePanelWindowId) return;
     // ─── Agent loop activity (live tool chips) ──────────────
+    if (message.type === "AUTODOM_CHAT_PRIVATE") {
+      _forgetStoredChat();
+      return;
+    }
     if (message.type === "AGENT_TOOL_EVENT" && message.event) {
       try {
         appendAgentToolChip(message.event);

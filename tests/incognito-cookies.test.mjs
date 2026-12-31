@@ -22,6 +22,7 @@ async function start({ incognito = true, stores, scripts } = {}) {
       },
     },
     setup(chrome) {
+      chrome.extension.isAllowedIncognitoAccess = async () => true;
       chrome.cookies = {
         getAllCookieStores: async () => stores ?? [{ id: "0", tabIds: incognito ? [] : [1] }, { id: "1", tabIds: incognito ? [1] : [] }],
         getAll: async (q) => jar.filter(matches(q)).map((c) => ({ ...c })),

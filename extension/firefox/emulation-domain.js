@@ -62,7 +62,7 @@
   // Kept in case this page starts anew: a tab must find the way back to its window.
   function save() {
     stayAwake();
-    return chrome.storage.session.set({ [STORAGE_KEY]: [...tabs] }).catch(() => {});
+    return chrome.storage.session.set({ [STORAGE_KEY]: [...tabs].filter(([tabId]) => globalThis.AutoDOMTabGroup?.mayStore({ tabId }) ?? true) }).catch(() => {});
   }
 
   // Listeners for one tab cannot wake a suspended page, and the tab's next page would then

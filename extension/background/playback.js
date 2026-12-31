@@ -12,7 +12,7 @@
     const storage = globalThis.chrome?.storage?.session;
     if (!storage) return Promise.resolve();
     writing = writing.catch(() => {}).then(() => {
-      const routes = [...entries.values()].filter(e => e.expiresAt).map(
+      const routes = [...entries.values()].filter(e => e.expiresAt && (globalThis.AutoDOMTabGroup?.mayStore?.({ tabId: e.tabId, clientId: e.owner?.clientId }) ?? true)).map(
         ({ id, owner, tabId, frameId, documentId, expiresAt }) =>
           ({ id, owner, tabId, frameId, ...(documentId && { documentId }), expiresAt })
       );

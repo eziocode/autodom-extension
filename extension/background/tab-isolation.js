@@ -769,6 +769,9 @@
     return [...managedTabIds(clientId)].some((id) => privateTabs.has(id));
   }
 
+  /** Does anybody work in an incognito tab now? */
+  const worksPrivately = () => [...holders.keys()].some((id) => privateTabs.has(id));
+
   function markPrivate(clientId) {
     if (privateSessions.has(clientId)) return;
     privateSessions.add(clientId);
@@ -1192,7 +1195,7 @@
       if (incognito) await needAccess();
       const { tabs, windows } = api();
       const s = clientId === null ? null : clients.get(clientId);
-      const windowId = (s && (await groupWindow(s, incognito ? "privateGroupId" : "groupId"))) ?? (await windowOfKind(incognito));
+      const windowId = (s && ((await groupWindow(s, incognito ? "privateGroupId" : "groupId")) ?? (await heldWindow(s, incognito)))) ?? (await windowOfKind(incognito));
       if (windowId !== null) return ofKind(incognito, await tabs.create({ url, active: false, ...(windowId !== undefined && { windowId }) }));
       const last = await windows.getLastFocused().catch(() => null);
       const win = await windows.create({ url, incognito, focused: false });
@@ -1203,6 +1206,15 @@
       if (last?.focused) await windows.update(last.id, { focused: true }).catch(() => {});
       return ofKind(incognito, win.tabs?.[0] ?? (await tabs.query({ windowId: win.id }))[0]);
     });
+  }
+
+  // Where the session's own tab of that kind is, the one it works on first: that may be in no group.
+  async function heldWindow(s, incognito) {
+    for (const id of [pins.get(s.id), ...managedTabIds(s.id)]) {
+      const tab = id != null && isPrivateTab(id) === incognito && ownsTab(s.id, id) ? await getTab(id) : null;
+      if (tab && !(await isPopup(tab.windowId)) && !globalThis.AutoDOMBrowser?.isViewportWindow?.(tab.windowId)) return tab.windowId;
+    }
+    return null;
   }
 
   const notOpened = (incognito) =>
@@ -2125,6 +2137,8 @@
     openTab,
     chooseMode,
     explainEnd,
+    reasonOf: (clientId) => clients.get(clientId)?.reason ?? null,
+    worksPrivately,
     mayStore,
     shows,
     isPrivateTab,

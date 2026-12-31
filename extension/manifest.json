@@ -43,6 +43,7 @@
     },
     "default_title": "AutoDOM — open chat side panel"
   },
+  "incognito": "spanning",
   "side_panel": {
     "default_path": "sidepanel/index.html"
   },

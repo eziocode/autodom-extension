@@ -2237,6 +2237,14 @@
   function makeEngine(ctx) {
     const storage = ctx.storage || (globalThis.chrome && chrome.storage);
     const log = ctx.log || (() => {});
+    // Not of an incognito tab or session: see mayStore() in tab-isolation.js.
+    const mayStore = ctx.mayStore || (() => true);
+    const notSaved = (what) => ({
+      ok: false,
+      code: "INCOGNITO_NOT_SAVED",
+      error: `INCOGNITO_NOT_SAVED: ${what} Nothing was saved. For something to keep, use a session that works in a normal window.`,
+    });
+    const SAYS_PRIVATE = "This names an incognito tab, or comes from a session that worked in one, and AutoDOM keeps nothing about those.";
     const exec = (tabId, fn, args) => ctx.executeInTab(tabId, fn, args || [], "ISOLATED");
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -2336,7 +2344,7 @@
       clearTimeout(runsWriteTimer);
       runsWriteTimer = null;
       if (!runsCache) return runsWriteChain;
-      const snapshot = runsCache.slice();
+      const snapshot = runsCache.filter((r) => !r.unsaved);
       runsWrittenSig = runsSig(snapshot);
       runsWriteChain = runsWriteChain
         .then(() => storage.local.set({ [RUNS_KEY]: snapshot }))
@@ -2351,6 +2359,7 @@
       const list = await loadRuns();
       const limit = Math.max(1, Math.min(MAX_RUNS, Number((flags || {}).runHistoryLimit) || FEATURE_DEFAULTS.runHistoryLimit));
       const slim = { ...report, ...(session ? { session } : {}), steps: report.steps.map(({ screenshot, ...s }) => s) };
+      if (!mayStore({ tabId: report.tabId, clientId: owner || "user", data: slim })) slim.unsaved = true; // in memory only
       runsCache = [slim, ...list.filter((r) => r.runId !== report.runId)].slice(0, limit);
       clearTimeout(runsWriteTimer);
       runsWriteTimer = setTimeout(flushRuns, RUNS_WRITE_DEBOUNCE_MS);
@@ -2389,7 +2398,8 @@
     async function storeDrafts() {
       try {
         if (!storage.session) return;
-        const { null: user = null, ...ofSessions } = Object.fromEntries(drafts);
+        const kept = [...drafts].filter(([owner, draft]) => mayStore({ clientId: owner, data: draft }));
+        const { null: user = null, ...ofSessions } = Object.fromEntries(kept);
         await storage.session.set({ [DRAFT_KEY]: user, [SESSION_DRAFTS_KEY]: ofSessions });
       } catch (_) {}
     }
@@ -2430,7 +2440,7 @@
       recLastWrite = Date.now();
       try {
         if (!storage.session) return Promise.resolve();
-        const value = rec ? { ...rec, steps: rec.steps.slice() } : null;
+        const value = rec && mayStore({ tabId: rec.tabId, clientId: rec.startedBy, data: rec.steps }) ? { ...rec, steps: rec.steps.slice() } : null;
         return Promise.resolve(storage.session.set({ [REC_KEY]: value })).catch(() => {});
       } catch (_) {
         return Promise.resolve();
@@ -2564,6 +2574,7 @@
         };
       }
       const tab = params && params.tabId != null ? await chrome.tabs.get(params.tabId) : await ctx.getActiveTab(callCtx);
+      if (!mayStore({ tabId: tab.id, clientId: sessionOf(callCtx) ?? "user" })) return notSaved("A recording is written down as it goes, and AutoDOM keeps nothing about incognito tabs.");
       if (params && params.url) {
         await chrome.tabs.update(tab.id, { url: params.url });
         await ctx.waitForTabComplete(tab.id);
@@ -2622,7 +2633,8 @@
       await Promise.race([exec(r.tabId, _pageWfStopRecording, []).catch(() => {}), sleep(PAGE_TIDY_MS)]);
       const draft = await storeDraft(r, params, callCtx);
       let saved = false;
-      if (params && params.save) {
+      const may = !(params && params.save) || mayStore({ tabId: r.tabId, clientId: sessionOf(callCtx) ?? "user", data: draft });
+      if (params && params.save && may) {
         await putWorkflow(draft);
         saved = true;
         emitSaved(draft, "record", callCtx);
@@ -2632,6 +2644,7 @@
         saved,
         workflow: draft,
         markdown: toMarkdown(draft),
+        ...(!may && { note: `INCOGNITO_NOT_SAVED: ${SAYS_PRIVATE}` }),
         hint: saved
           ? `Saved as ${draft.id}. Run it with workflow_run { id: "${draft.id}" }.`
           : "Review the draft, then call workflow_save (optionally with name/description or an edited workflow) to keep it.",
@@ -2946,8 +2959,16 @@
       return ops;
     }
 
-    // Undo data is RAM-only (session storage): it can hold earlier field values.
+    // Undo data is RAM-only (session storage): it can hold earlier field values. That of an
+    // incognito tab or session is only here, and gone when this worker stops.
+    const unsavedUndo = new Map(); // runId → info
+    function keepUndoHere(runId, info) {
+      unsavedUndo.delete(runId);
+      unsavedUndo.set(runId, info);
+      if (unsavedUndo.size > MAX_UNDO_RUNS) unsavedUndo.delete(unsavedUndo.keys().next().value);
+    }
     async function saveUndo(runId, info) {
+      if (!mayStore({ tabId: info.tabId, clientId: info.session ?? "user", data: info })) return keepUndoHere(runId, info);
       if (!storage.session) return;
       const got = await storage.session.get(UNDO_KEY);
       const map = (got && got[UNDO_KEY]) || {};
@@ -2957,6 +2978,8 @@
     }
     // `reader`: a call context that may not see it gets null.
     async function getUndo(runId, reader) {
+      const here = unsavedUndo.get(runId);
+      if (here) return (await mayRead(here.session, reader)) ? here : null;
       if (!storage.session) return null;
       const key = isCodeRun(runId) ? CODE_UNDO_KEY : UNDO_KEY;
       const got = await storage.session.get(key);
@@ -2979,11 +3002,15 @@
       const write = async () => {
         const got = await storage.session.get(CODE_UNDO_KEY);
         const map = (got && got[CODE_UNDO_KEY]) || {};
-        const info = map[runId] || { kind: "code", steps: [], createdAt: Date.now() };
+        const info = unsavedUndo.get(runId) || map[runId] || { kind: "code", steps: [], createdAt: Date.now() };
         if (session) info.session = session;
         info.steps = info.steps.filter((st) => st.index !== step.index).concat([step]).sort((a, b) => a.index - b.index);
         info.tabId = step.tabId;
-        map[runId] = info;
+        if (unsavedUndo.has(runId) || !mayStore({ tabId: step.tabId, clientId: session ?? "user", data: step })) {
+          keepUndoHere(runId, info);
+          if (!map[runId]) return true;
+          delete map[runId]; // its earlier steps
+        } else map[runId] = info;
         const keep = Object.entries(map).sort((a, b) => b[1].createdAt - a[1].createdAt).slice(0, MAX_UNDO_RUNS);
         await storage.session.set({ [CODE_UNDO_KEY]: Object.fromEntries(keep) });
         return true;
@@ -3450,7 +3477,8 @@
           report.durationMs = report.finishedAt - report.startedAt;
           try {
             await serialized(async () => {
-              const stored = wf.id ? await getWorkflow(wf.id) : null;
+              const may = mayStore({ tabId: tab.id, clientId: live.session, data: dirty ? wf.steps : "" });
+              const stored = wf.id && may ? await getWorkflow(wf.id) : null;
               if (stored) {
                 stored.stats = stored.stats || { runs: 0, passes: 0, heals: 0 };
                 stored.stats.runs++;
@@ -3499,6 +3527,7 @@
         if (!wf) return { ok: false, error: "Nothing to save: record a workflow first or pass `workflow`." };
       }
       wf = JSON.parse(JSON.stringify(wf));
+      if (!mayStore({ clientId: session ?? "user", data: [wf, params.name, params.description] })) return notSaved(SAYS_PRIVATE);
       if (!wf.id) wf.id = newId("wf");
       if (params.name) wf.name = params.name;
       if (params.description != null) wf.description = params.description;
@@ -3856,7 +3885,7 @@
       const tag = await tagOf(session);
       return tag === (await tagOf(reader)) || !(await (ctx.isSessionLive ? ctx.isSessionLive(tag) : true));
     }
-    function publicRun({ session, ...report }) {
+    function publicRun({ session, unsaved, ...report }) {
       return report;
     }
 
@@ -3932,6 +3961,7 @@
         const draft = fromSessionRecording(recording.actions || [], params || {});
         if (!draft.steps.length) return { ok: false, error: "The session recording has no replayable agent actions (navigate/click/type/select/press)." };
         await keepDraft([sessionOf(callCtx)], draft);
+        if (params && params.save && !mayStore({ clientId: sessionOf(callCtx), data: draft })) return notSaved(SAYS_PRIVATE);
         if (params && params.save) {
           await putWorkflow(draft);
           emitSaved(draft, "from_recording", callCtx);

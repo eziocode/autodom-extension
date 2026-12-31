@@ -468,7 +468,9 @@
     params,
     category,
     batchOrigin,
+    incognito = false, // the tab is: then only the tool's name is noted, and no answer is kept
   }) {
+    const audit = (entry) => appendAudit(incognito ? { toolName, incognito: true } : entry);
     // Cookie values and other sites' logged-in data: always asked, never remembered.
     const cat = category || (siteDataNeed(toolName, params, pageUrl || origin) ? "destructive" : classify(toolName, params));
     const target = targetUrl === undefined ? navigationTarget(toolName, params) : targetUrl;
@@ -477,7 +479,7 @@
     //    master toggle.
     const blockedBy = await policyBlockFor(pageUrl || origin, target, callUrl(toolName, params));
     if (blockedBy) {
-      await appendAudit({ origin, toolName, category: cat, decision: "deny-policy", reason: blockedBy });
+      await audit({ origin, toolName, category: cat, decision: "deny-policy", reason: blockedBy });
       return {
         allowed: false,
         policyBlocked: true,
@@ -491,7 +493,7 @@
       getPermissionFor(origin),
     ]);
     if (!settings.enabled) {
-      await appendAudit({ origin, toolName, category: cat, decision: "allow-preapproved" });
+      await audit({ origin, toolName, category: cat, decision: "allow-preapproved" });
       return { allowed: true, reason: "pre-approved" };
     }
 
@@ -500,23 +502,23 @@
     if (transition) {
       const grant = await getTransitionFor(transition.from, transition.to);
       if (grant?.action === "deny") {
-        await appendAudit({ origin, toolName, category: cat, decision: "deny-transition", transition });
+        await audit({ origin, toolName, category: cat, decision: "deny-transition", transition });
         return {
           allowed: false,
           reason: `Navigation from ${transition.from} to ${transition.to} is blocked by your site rule`,
         };
       }
       if (grant?.action === "allow") {
-        await appendAudit({ origin, toolName, category: cat, decision: "allow-transition", transition });
+        await audit({ origin, toolName, category: cat, decision: "allow-transition", transition });
         return { allowed: true, reason: "pre-approved transition" };
       }
-      return _promptAndRecord({ notify, origin, toolName, params, category: cat, transition });
+      return _promptAndRecord({ audit, incognito, notify, origin, toolName, params, category: cat, transition });
     }
 
     // 3. Steps of an approved batch run on that batch's origin. A step on
     //    any other origin (the batch navigated away) is decided below.
     if (batchOrigin && batchOrigin === origin) {
-      await appendAudit({ origin, toolName, category: cat, decision: "allow-batch" });
+      await audit({ origin, toolName, category: cat, decision: "allow-batch" });
       return { allowed: true, reason: "approved batch" };
     }
 
@@ -524,23 +526,23 @@
     const policy = resolveDecision(perm, cat, settings);
 
     if (policy === "allow") {
-      await appendAudit({ origin, toolName, category: cat, decision: "allow-preapproved" });
+      await audit({ origin, toolName, category: cat, decision: "allow-preapproved" });
       return { allowed: true, reason: "pre-approved" };
     }
     if (policy === "deny") {
-      await appendAudit({ origin, toolName, category: cat, decision: "deny-preset" });
+      await audit({ origin, toolName, category: cat, decision: "deny-preset" });
       return { allowed: false, reason: `Blocked by site rule on ${origin}` };
     }
 
-    return _promptAndRecord({ notify, origin, toolName, params, category: cat });
+    return _promptAndRecord({ audit, incognito, notify, origin, toolName, params, category: cat });
   }
 
   // policy === "ask" → prompt in the side panel, persist what the
   // user chose, audit, and return the decision.
-  async function _promptAndRecord({ notify, origin, toolName, params, category: cat, transition }) {
+  async function _promptAndRecord({ audit, incognito, notify, origin, toolName, params, category: cat, transition }) {
     if (!notify) {
       // No UI available — fail closed.
-      await appendAudit({ origin, toolName, category: cat, decision: "deny-no-ui", transition });
+      await audit({ origin, toolName, category: cat, decision: "deny-no-ui", transition });
       return { allowed: false, reason: "No chat panel available to confirm action" };
     }
 
@@ -581,7 +583,9 @@
     });
 
     // Persist "Allow on origin" / "Always allow from → to" decisions.
-    if (transition) {
+    if (incognito) {
+      // Not kept: it would name the site.
+    } else if (transition) {
       if (decision.allowed && decision.persist === "transition") {
         await setTransition(transition.from, transition.to, "allow");
       }
@@ -599,7 +603,7 @@
 
     const persisted = ["origin", "transition"].includes(decision.persist);
     const persistedDeny = ["origin-deny", "transition-deny"].includes(decision.persist);
-    await appendAudit({
+    await audit({
       origin,
       toolName,
       category: cat,
