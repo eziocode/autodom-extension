@@ -32,6 +32,10 @@
  * used again after a browser start, so then nothing is; the stored sessions only
  * serve to say why they are over.
  *
+ * Incognito (Firefox: private) windows: a session works in one kind of window, decided once
+ * (chooseMode). Whatever was in one is kept in memory only: mayStore() is what everything
+ * that writes to extension storage asks.
+ *
  * When the user turned isolation off, isEnabled() is false and callers keep the
  * legacy "follow the active tab" behaviour.
  *
@@ -50,6 +54,12 @@
   const DEFAULT_IDLE_MS = 1800000;
   const DISCONNECT_MS = 120000;
   const STARTUP_WAIT_MS = 1000; // for runtime.onStartup, which tells a browser start from a reload
+  const WINDOW_MS = 1500; // the browser may give a new window the focus for so long
+  const PRIVATE_TEXTS_MAX = 2000;
+  const PRIVATE_TEXT_MIN = 4; // a shorter title would be found everywhere
+  const REASON_MAX = 200;
+  const FRONT_REASON = "the window used last was incognito when the session started";
+  const LOST = "it worked in an incognito window, and AutoDOM keeps nothing about those over a restart of the extension; its tabs there were left open";
   const FORMAT = 1; // of what is stored
   const WRITE_RETRY_MS = 5000;
   const SWEEP_EVERY_MS = 30000; // more between two sweeps is a sleep of the machine
@@ -95,6 +105,13 @@
   let standalone = new Set(); // clients of the extension's own, which need no server
   let linked = null; // to a server? null: not known yet
   let unlinkedAt = null;
+
+  const privateTabs = new Set(); // every incognito tab seen since this worker started, also when it has closed
+  const privateTexts = new Set(); // their addresses and titles
+  const privateSessions = new Set(); // ids that worked in incognito, for good
+  const lostSessions = new Set(); // clients without a session id that did, before this worker
+  const readers = new Set(); // sessions that were shown address or title of such a tab
+  const madeWindows = new Map(); // windowId -> { quietUntil, visited }, of the windows opened here
 
   function api() {
     return typeof chrome !== "undefined" ? chrome : null;
@@ -161,10 +178,9 @@
     return api()?.storage?.session || null;
   }
 
-  // Where a tab is, as far as it is stored: never the address. Null for a private
-  // window's tab and for what has no site; such a tab is known by its group only.
+  // Where a tab is, as far as it is stored: never the address. Null for what has no
+  // site; such a tab is known by its group only.
   function siteOf(tab) {
-    if (tab.incognito) return null;
     try {
       const { protocol, origin } = new URL(tab.url || tab.pendingUrl);
       return protocol === "http:" || protocol === "https:" ? origin : null;
@@ -195,11 +211,12 @@
       run,
       unlinkedAt,
       sweptAt,
-      sessions: Object.fromEntries([...clients.values()].map((s) => [s.id, toStored(s)])),
+      sessions: Object.fromEntries([...clients.values()].filter((s) => !privateSessions.has(s.id)).map((s) => [s.id, toStored(s)])),
+      incognito: [...clients.keys()].filter((id) => privateSessions.has(id)).map((id) => ({ id, incognito: true })),
       // Kept until every tab is closed or back in place: a worker that stops
       // before that goes on with it when it starts again.
-      releasing: [...releasing].map((s) => ({ id: s.id, reason: s.releasedFor, ...toStored(s) })),
-      ended: [...ended].map(([id, { reason, at }]) => ({ id, reason, at })),
+      releasing: [...releasing].filter((s) => !privateSessions.has(s.id)).map((s) => ({ id: s.id, reason: s.releasedFor, ...toStored(s) })),
+      ended: [...ended].map(([id, { reason, at, incognito }]) => ({ id, reason, at, ...(incognito && { incognito }) })),
     };
   }
 
@@ -209,9 +226,9 @@
     return {
       started: s.started,
       task: s.task,
-      site: s.isPrivate ? null : s.site,
-      title: s.isPrivate && !s.task ? null : s.title,
-      isPrivate: s.isPrivate,
+      site: s.site,
+      title: s.title,
+      mode: s.mode,
       groupId: s.groupId,
       owned: [...s.owned, ...s.closing].map((id) => {
         const [site, page] = pageOf(id);
@@ -269,6 +286,8 @@
     if (!hydrated) await ready();
     await (nextWrite || writing);
   }
+
+  const getWindow = (windowId) => Promise.resolve(api().windows?.get?.(windowId)).catch(() => null);
 
   async function getTab(tabId) {
     try {
@@ -329,7 +348,15 @@
   async function hydrate() {
     const { data, sameRun } = await readStored();
     const list = (x) => (Array.isArray(x) ? x : []).filter((r) => typeof r?.id === "string");
-    for (const { id, reason, at } of list(data.ended)) ended.set(id, { reason, at });
+    for (const { id, reason, at, incognito } of list(data.ended)) ended.set(id, { reason, at, incognito });
+    for (const { id } of list(data.incognito)) {
+      // Only an id of ours can be told that it is over; any other client may come back.
+      if (id.startsWith("ses_")) {
+        recordEnd(id, LOST);
+        ended.get(id).incognito = true;
+      } else lostSessions.add(id);
+      privateSessions.add(id);
+    }
     const records = [
       ...Object.entries(data.sessions || {}).map(([id, raw]) => ({ id, raw })),
       ...list(data.releasing).map((raw) => ({ id: raw.id, raw, leaving: true })),
@@ -377,7 +404,7 @@
       task: raw.task || null,
       site: raw.site || null,
       title: raw.title || null,
-      isPrivate: raw.isPrivate === true,
+      mode: raw.mode === "normal" ? "normal" : null,
       groupId: raw.groupId ?? null,
       grouped: new Map((raw.grouped || []).map(([tabId, groupId]) => [idNow(tabId), groupId])),
       pin: idNow(raw.pin),
@@ -496,7 +523,8 @@
       task: null,
       site: null, // host of the first page, for the title when there is no task
       title: null,
-      groupId: null,
+      groupId: null, // of its tabs in normal windows
+      privateGroupId: null, // and in incognito ones: no group spans both
       owned: new Set(),
       users: new Set(), // of those nobody lent: the user's by now, on the way to them
       marks: new Map(), // tabId -> "takeover" (the user's hands are on it) or "opened" (they opened something for the session)
@@ -507,7 +535,9 @@
       windows: new Map(), // tabId -> the window made for it, see movedOut()
       sites: new Map(), // tabId -> siteOf() it
       pages: new Map(), // tabId -> pageMark() of it
-      isPrivate: false, // has had a tab in a private window: nothing about sites is stored
+      mode: null, // "normal" or "incognito" once decided, see chooseMode()
+      reason: null, // for incognito: why
+      front: null, // was an incognito window used last when the session started? A promise
       idleMs: null, // a session's own limit
       lastActivity: Date.now(),
       savedActivity: Date.now(),
@@ -593,7 +623,8 @@
   // Which page the tab is on, for the restore. True when that is news.
   function noteSite(s, tab) {
     if (holders.get(tab.id) !== s) return false;
-    if (tab.incognito) s.isPrivate = true;
+    seen(tab);
+    if (tab.incognito) markPrivate(s.id);
     const [site, page] = [siteOf(tab), pageMark(tab)];
     const isNews = s.sites.get(tab.id) !== site || s.pages.get(tab.id) !== page;
     s.sites.set(tab.id, site);
@@ -703,7 +734,138 @@
     s.started = true;
     s.task = oneLine(task);
     s.lastActivity = Date.now();
+    s.front = frontIsPrivate();
     await persist();
+  }
+
+  // ── incognito ───────────────────────────────────────────────
+
+  // Notes an incognito tab and what may not be written down of it. True for such a tab.
+  function seen(tab) {
+    if (!tab?.incognito) return false;
+    if (tab.id != null) privateTabs.add(tab.id);
+    // The browser's own pages have the same title and address everywhere.
+    const pages = [tab.url, tab.pendingUrl].filter((url) => /^(https?|file|ftp):/.test(url || ""));
+    for (const url of pages) {
+      noteText(url);
+      noteText(url.split("#")[0]);
+    }
+    if (pages.length) noteText(tab.title);
+    return true;
+  }
+
+  function noteText(text) {
+    if (typeof text !== "string" || text.length < PRIVATE_TEXT_MIN) return;
+    privateTexts.delete(text); // to the end
+    privateTexts.add(text);
+    if (privateTexts.size > PRIVATE_TEXTS_MAX) privateTexts.delete(privateTexts.values().next().value);
+  }
+
+  const isPrivateTab = (tabId) => tabId != null && privateTabs.has(tabId);
+  const isPrivateSession = (clientId) => privateSessions.has(clientId);
+
+  /** Has the session an incognito tab now? */
+  function holdsPrivate(clientId) {
+    return [...managedTabIds(clientId)].some((id) => privateTabs.has(id));
+  }
+
+  function markPrivate(clientId) {
+    if (privateSessions.has(clientId)) return;
+    privateSessions.add(clientId);
+    persist();
+  }
+
+  function saysPrivate(data) {
+    const text = typeof data === "string" ? data : JSON.stringify(data) || "";
+    // As it is, and as it looks inside of JSON.
+    return [...privateTexts].some((part) => text.includes(part) || text.includes(JSON.stringify(part).slice(1, -1)));
+  }
+
+  /**
+   * May this be written to extension storage, session storage included? Everything that is
+   * about a tab or a session asks here first. No for an incognito tab, for a session that worked
+   * in one, and for `data` with the address or title of one where the session was shown them.
+   * Without tab and session, `data` is looked at in any case.
+   */
+  function mayStore({ tabId = null, clientId = null, data } = {}) {
+    if (isPrivateTab(tabId) || isPrivateSession(clientId)) return false;
+    if (data === undefined || !privateTexts.size) return true;
+    if (clientId !== null && !readers.has(clientId)) return true;
+    return !saysPrivate(data);
+  }
+
+  /** The client is about to be shown these tabs. True when an incognito one is among them. */
+  function shows(clientId, tabs) {
+    const some = tabs.filter(seen).length > 0;
+    if (some && clientId) readers.add(clientId);
+    return some;
+  }
+
+  // Asked at every use: the user can change it at any time.
+  async function privateAllowed() {
+    try {
+      return (await api().extension.isAllowedIncognitoAccess()) === true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  const howToAllow = () => globalThis.AutoDOMBrowser?.incognitoSetting ?? "";
+
+  async function needAccess() {
+    if (await privateAllowed()) return;
+    throw codedError("INCOGNITO_OFF", `AutoDOM may not work in incognito windows. No tab was opened. Ask the user to allow it: ${howToAllow()} AutoDOM then restarts.`);
+  }
+
+  async function frontIsPrivate() {
+    try {
+      const win = await api().windows.getLastFocused();
+      return win?.incognito === true;
+    } catch (_) {
+      return false; // Firefox: it is one AutoDOM may not see
+    }
+  }
+
+  /**
+   * In which kind of window does the client open its tabs? Decided once: by `incognito`, else by
+   * the window that was used last as the session started. After that it changes only with the
+   * other value and a reason. Resolves to { incognito, changed, reason }. Throws before anything
+   * is opened: INCOGNITO_OFF, INCOGNITO_REASON, INCOGNITO_LOST.
+   */
+  async function chooseMode(clientId, { incognito, reason } = {}) {
+    if (!hydrated) await ready();
+    const s = stateFor(clientId);
+    if (!s) throw sessionOver(clientId);
+    const asked = typeof incognito === "boolean";
+    if (!asked && lostSessions.has(clientId)) {
+      lostSessions.delete(clientId);
+      throw codedError("INCOGNITO_LOST", `Your tabs are gone: ${LOST}. Nothing was opened. Call again with incognito:true or incognito:false.`);
+    }
+    lostSessions.delete(clientId);
+    const why = typeof reason === "string" ? [...reason.replace(/\s+/g, " ").trim()].slice(0, REASON_MAX).join("") : "";
+    const was = s.mode;
+    const next = asked ? (incognito ? "incognito" : "normal") : (was ?? ((await (s.front ?? frontIsPrivate())) ? "incognito" : "normal"));
+    const changed = was !== null && was !== next;
+    if (asked && !why && (changed || (was === null && incognito))) {
+      throw codedError(
+        "INCOGNITO_REASON",
+        `${changed ? `This session works in ${was === "normal" ? "a normal" : "an incognito"} window. To change that, pass` : "incognito:true needs"} incognitoReason: "user asked", or why the task needs it. No tab was opened.`,
+      );
+    }
+    if (next === "incognito") await needAccess();
+    if (was !== next) {
+      s.mode = next;
+      s.reason = next === "incognito" ? (asked ? why : FRONT_REASON) : why || null;
+    }
+    if (next === "incognito") markPrivate(clientId);
+    persist();
+    return { incognito: next === "incognito", changed, reason: s.reason };
+  }
+
+  /** Before a session is told that it is over: is it because access was withdrawn? */
+  async function explainEnd(sessionId) {
+    const end = ended.get(sessionId);
+    if (end?.incognito) end.reason = (await privateAllowed()) ? LOST : `it worked in an incognito window, and the user has turned off AutoDOM's access to those; its tabs there were left open. INCOGNITO_OFF: to allow it again: ${howToAllow()}`;
   }
 
   function sessionState(sessionId) {
@@ -869,10 +1031,16 @@
     return s ? new Set([...s.owned, ...s.adopted.keys()].filter((id) => !s.users.has(id))) : new Set();
   }
 
+  /** The group of the client's tabs in the kind of window this tab is in. */
+  function groupFor(clientId, tabId) {
+    const s = clients.get(clientId);
+    return s ? s[groupKey(tabId)] : null;
+  }
+
   function list(clientId) {
     const s = clients.get(clientId);
     return {
-      groupId: s?.groupId ?? null,
+      groupId: (s?.mode === "incognito" ? s.privateGroupId : s?.groupId) ?? null,
       owned: s ? [...s.owned].filter((id) => !s.users.has(id)) : [],
       adopted: s ? [...s.adopted.keys()] : [],
     };
@@ -931,9 +1099,10 @@
     } catch (_) {}
     if (!s.site) return;
     s.title = null; // groupNow() picks it, unless the group is already there
-    if (s.groupId == null) return;
+    const groups = [s.groupId, s.privateGroupId].filter((id) => id != null);
+    if (!groups.length) return;
     s.title = pickTitle(s);
-    api().tabGroups.update(s.groupId, { title: s.title }).catch(() => {});
+    for (const id of groups) api().tabGroups.update(id, { title: s.title }).catch(() => {});
   }
 
   // Put a tab into this session's group, creating the group on first use.
@@ -963,12 +1132,14 @@
     return groupId;
   }
 
-  // The window of the session's group. Null: it has none, or one in a popup window, which
-  // would take the next tab there.
-  async function groupWindow(s) {
-    if (s.groupId == null) return null;
+  const groupKey = (tabId) => (isPrivateTab(tabId) ? "privateGroupId" : "groupId");
+
+  // The window of the session's group of that kind. Null: it has none, or one in a popup window,
+  // which would take the next tab there.
+  async function groupWindow(s, key) {
+    if (s[key] == null) return null;
     try {
-      const { windowId } = await api().tabGroups.get(s.groupId);
+      const { windowId } = await api().tabGroups.get(s[key]);
       return (await isPopup(windowId)) ? null : windowId;
     } catch (_) {
       return null;
@@ -977,47 +1148,91 @@
 
   async function groupNow(s, tabId) {
     // That would move a popup's tab to a normal window, and close its own.
-    if (await isPopup((await getTab(tabId))?.windowId)) return;
+    const tab = await getTab(tabId);
+    if (await isPopup(tab?.windowId)) return;
+    seen(tab);
+    const key = groupKey(tabId);
     try {
-      if ((await groupWindow(s)) == null) s.groupId = null;
-      if (s.groupId == null) {
+      if ((await groupWindow(s, key)) == null) s[key] = null;
+      if (s[key] == null) {
         s.title = s.title || pickTitle(s);
-        s.groupId = await newGroup(tabId, { title: s.title, color: GROUP_COLOR, collapsed: false });
-      } else await api().tabs.group({ groupId: s.groupId, tabIds: [tabId] });
-      if (holds(s, tabId)) s.grouped.set(tabId, s.groupId);
+        s[key] = await newGroup(tabId, { title: s.title, color: GROUP_COLOR, collapsed: false });
+      } else await api().tabs.group({ groupId: s[key], tabIds: [tabId] });
+      if (holds(s, tabId)) s.grouped.set(tabId, s[key]);
     } catch (_) {}
   }
 
   const isNormal = (win) => !!win && (win.type ?? "normal") === "normal";
 
   /**
-   * The window for a tab that nobody asked to have in a private one: the normal, not private
-   * window used last. null: only private ones are open. undefined: not known, and there is no
-   * private one, so the browser may pick it.
+   * The normal (no popup) window of that kind used last. null: only ones of the other kind are
+   * open. undefined: not known, and there is none of the other kind, so the browser may pick it.
    */
-  async function publicWindowId() {
+  async function windowOfKind(incognito) {
     const last = await lastNormalWindow();
-    if (last && !last.incognito) return last.id;
+    if (last && !!last.incognito === incognito) return last.id;
     const { tabs, windows } = api();
     const all = (await windows.getAll({ windowTypes: ["normal"] })).filter(isNormal);
-    const open = all.filter((win) => !win.incognito).map((win) => win.id);
-    if (open.length < 2) return open[0] ?? (all.length ? null : undefined);
-    if (open.length === all.length) return undefined;
+    const open = all.filter((win) => !!win.incognito === incognito).map((win) => win.id);
+    if (open.length < 2) return open[0] ?? (all.length || incognito ? null : undefined);
+    if (open.length === all.length && !incognito) return undefined;
     // The tab in front of a window was used when the window was.
     const inFront = (await tabs.query({ active: true })).filter((tab) => open.includes(tab.windowId));
     return inFront.sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0))[0]?.windowId ?? open[0];
   }
 
-  /** A tab in the background, never in a private window unless `windowId` is one. */
-  async function openTab(url, windowId) {
-    windowId ??= await publicWindowId();
-    if (windowId !== null) return api().tabs.create({ url, active: false, ...(windowId != null && { windowId }) });
-    const { tabs, windows } = api();
-    const last = await windows.getLastFocused().catch(() => null);
-    const win = await windows.create({ url, incognito: false, focused: false });
-    // Firefox shows it in front all the same.
-    if (last?.focused) await windows.update(last.id, { focused: true }).catch(() => {});
-    return win.tabs?.[0] ?? (await tabs.query({ windowId: win.id }))[0];
+  /**
+   * A tab in the background, in `windowId`, else in a window of the kind asked for: an open one,
+   * or a new one behind the user's. Never in one of the other kind, also when the browser says
+   * it worked. `clientId`: that session's tabs of the kind stay together.
+   */
+  function openTab(url, { incognito = false, clientId = null } = {}) {
+    // One after the other: two at once would each make a window.
+    return inWindowTurn(async () => {
+      if (incognito) await needAccess();
+      const { tabs, windows } = api();
+      const s = clientId === null ? null : clients.get(clientId);
+      const windowId = (s && (await groupWindow(s, incognito ? "privateGroupId" : "groupId"))) ?? (await windowOfKind(incognito));
+      if (windowId !== null) return ofKind(incognito, await tabs.create({ url, active: false, ...(windowId !== undefined && { windowId }) }));
+      const last = await windows.getLastFocused().catch(() => null);
+      const win = await windows.create({ url, incognito, focused: false });
+      // Chromium answers null when it may not show the window. It can be there all the same.
+      if (!win) throw notOpened(incognito);
+      madeWindows.set(win.id, { quietUntil: Date.now() + WINDOW_MS, visited: false });
+      // Firefox shows it in front all the same.
+      if (last?.focused) await windows.update(last.id, { focused: true }).catch(() => {});
+      return ofKind(incognito, win.tabs?.[0] ?? (await tabs.query({ windowId: win.id }))[0]);
+    });
+  }
+
+  const notOpened = (incognito) =>
+    codedError("INCOGNITO_FAILED", `The browser did not open the tab in ${incognito ? "an incognito" : "a normal"} window, so AutoDOM does not use it. Try again; if it stays so, tell the user.`);
+
+  // The tab, if it is where it should be. The browser puts some pages in a normal window only.
+  async function ofKind(incognito, tab) {
+    seen(tab);
+    if (tab && !!tab.incognito === incognito) return tab;
+    // Where every window is private ("Never remember history"), there is no normal one.
+    if (tab && !incognito && !(await api().windows.getAll()).some((win) => !win.incognito)) return tab;
+    if (tab) await api().tabs.remove(tab.id).catch(() => {});
+    throw notOpened(incognito);
+  }
+
+  let windowTurn = Promise.resolve();
+  function inWindowTurn(fn) {
+    const turn = windowTurn.then(fn);
+    windowTurn = turn.catch(() => {});
+    return turn;
+  }
+
+  /** The user is not in this window, though a tab is in front there: AutoDOM made it. */
+  function userIsAway(windowId) {
+    return madeWindows.get(windowId)?.visited === false || globalThis.AutoDOMBrowser?.userIsAway?.(windowId) === true;
+  }
+
+  function onFocusChanged(windowId) {
+    const made = madeWindows.get(windowId);
+    if (made && Date.now() > made.quietUntil) made.visited = true;
   }
 
   // The normal window used last, or null when that is not known: Firefox ignores windowTypes
@@ -1035,16 +1250,17 @@
   }
 
   /**
-   * Open a background tab for the session, in its group if there are groups. Its first one is
-   * in a normal window; a session that has the user's private tab goes on in that window.
+   * Open a background tab for the session, in its group if there are groups, in the kind of
+   * window the session works in. incognito, reason: see chooseMode().
    */
-  async function createOwnedTab(clientId, { url } = {}) {
+  async function createOwnedTab(clientId, { url, incognito, reason } = {}) {
     if (!hydrated) await ready();
     const s = stateFor(clientId);
     if (!s) throw sessionOver(clientId);
     nameBySite(s, url);
     return track(s, async () => {
-      const tab = await openTab(url || "about:blank", await groupWindow(s));
+      const mode = await chooseMode(clientId, { incognito, reason });
+      const tab = await openTab(url || "about:blank", { incognito: mode.incognito, clientId });
       // On the record itself: a release may be waiting to close it. Another
       // session can have adopted the tab before we heard of it.
       if (!hold(s, tab.id)) throw tabInUse(`tab ${tab.id}`);
@@ -1092,6 +1308,9 @@
       }
       if (s.adopted.has(tabId)) {
         s.adopted.set(tabId, origin);
+        // The tab decides where the session works from now on.
+        s.mode = tab.incognito ? "incognito" : "normal";
+        s.reason = tab.incognito ? "it took over an incognito tab" : null;
         noteSite(s, tab);
         nameBySite(s, tab.url);
         if (!tab.pinned) await groupTab(s, tabId);
@@ -1169,7 +1388,7 @@
   async function handBack(s, tabId, { toOrigin = false, problems = [] } = {}) {
     if (holders.get(tabId) !== s) return false; // see forgetEarlierRun()
     const origin = toOrigin ? s.adopted.get(tabId) : null;
-    const groupId = s.grouped.get(tabId) ?? s.groupId;
+    const groupId = s.grouped.get(tabId) ?? s[groupKey(tabId)];
     if (s.adopted.has(tabId)) s.returning.set(tabId, s.adopted.get(tabId));
     s.closing.delete(tabId); // it stays open
     s.owned.delete(tabId); // the session's no more, but held until it is in place
@@ -1177,7 +1396,12 @@
     const words = await runGiveBack(tabId);
     const tab = await getTab(tabId); // null: the user closed it
     if (tab) problems.push(...words);
-    if (tab && origin && !origin.asIs) await restoreAdopted(tab, origin);
+    if (tab && origin && !origin.asIs) {
+      await restoreAdopted(tab, origin);
+      const now = await getTab(tabId);
+      // Firefox moves nothing between the two kinds of window, and says nothing.
+      if (now && now.windowId !== origin.windowId && !!(await getWindow(origin.windowId))) problems.push(`Tab ${tabId}: the browser did not put it back into its window.`);
+    }
     else if (tab) await leaveGroup(tab, groupId);
     unhold(s, tabId);
     forgetIfEmpty(s);
@@ -1247,6 +1471,8 @@
     const { tabs, windows } = api();
     const inWindow = await tabs.query({ windowId }).catch(() => []);
     if (inWindow.length > closing) return null;
+    // One that was made for a session goes with its last tab, unless the browser would go too.
+    if (madeWindows.has(windowId) && (await windows.getAll({ windowTypes: ["normal"] }).catch(() => [])).length > 1) return null;
     if (await isPopup(windowId)) {
       const normal = await windows.getAll({ windowTypes: ["normal"] }).catch(() => []);
       if (normal.length) return null;
@@ -1317,7 +1543,7 @@
     for (const id of ids) {
       const tab = await getTab(id);
       if (!tab) unhold(s, id);
-      else if ((keepActive && tab.active) || isTaken(s, tab)) await handBack(s, id, { problems });
+      else if ((keepActive && tab.active && !userIsAway(tab.windowId)) || isTaken(s, tab)) await handBack(s, id, { problems });
       else byWindow.set(tab.windowId, [...(byWindow.get(tab.windowId) || []), id]);
     }
     // Close it or hand it to the user.
@@ -1328,7 +1554,7 @@
       const tab = await getTab(id);
       if (holders.get(id) !== s) return;
       if (theirs && tab) (theirs === "page" ? users : takenOver).push(id);
-      if (!windowStays || theirs || (tab && ((keepActive && tab.active) || isTaken(s, tab)))) return handBack(s, id, { problems });
+      if (!windowStays || theirs || (tab && ((keepActive && tab.active && !userIsAway(tab.windowId)) || isTaken(s, tab)))) return handBack(s, id, { problems });
       const reply = await closeTab(id).catch((err) => ({ error: err?.message || String(err) }));
       if (reply && (await handBack(s, id, { problems }))) {
         refused = reply;
@@ -1617,6 +1843,7 @@
     if (!s) return;
     holders.delete(removedId);
     holders.set(addedId, s);
+    if (privateTabs.has(removedId)) privateTabs.add(addedId);
     for (const ids of [s.owned, s.closing, s.users]) if (ids.delete(removedId)) ids.add(addedId);
     for (const byId of [s.adopted, s.returning, s.grouped, s.windows, s.sites, s.pages, s.marks, expectedPages]) {
       if (!byId.has(removedId)) continue;
@@ -1628,7 +1855,7 @@
 
   function onGroupRemoved(groupId) {
     for (const s of clients.values()) {
-      if (s.groupId === groupId) s.groupId = null;
+      for (const key of ["groupId", "privateGroupId"]) if (s[key] === groupId) s[key] = null;
     }
   }
 
@@ -1695,7 +1922,7 @@
   // In a window that AutoDOM made for a page's size, the page is in front without the user.
   function onNewTab({ id, windowId }) {
     if (!isStarted()) return;
-    const watched = [...front].filter(([win]) => !globalThis.AutoDOMBrowser?.userIsAway?.(win)).map(([, tabId]) => tabId);
+    const watched = [...front].filter(([win]) => !userIsAway(win)).map(([, tabId]) => tabId);
     noteNewTab(id, { at: Date.now(), inFront: new Set(watched), replaced: front.get(windowId) });
   }
 
@@ -1819,10 +2046,11 @@
   async function leaveGroupsOfSessions(tabId) {
     const groupId = (await getTab(tabId))?.groupId ?? NO_GROUP;
     if (groupId === NO_GROUP || holders.has(tabId)) return;
-    if ([...clients.values()].some((s) => s.groupId === groupId)) await api().tabs.ungroup([tabId]);
+    if ([...clients.values()].some((s) => s.groupId === groupId || s.privateGroupId === groupId)) await api().tabs.ungroup([tabId]);
   }
 
   function onTabUpdated(tabId, info, tab) {
+    if (info && tab) seen({ ...tab, ...info, id: tabId });
     if (!info?.url) return;
     const s = holders.get(tabId);
     if (!s) return;
@@ -1844,7 +2072,10 @@
         acting.delete(tabId);
         leftAt.delete(tabId);
       });
+      c.tabs.onCreated?.addListener((tab) => void seen(tab));
       c.tabs.onCreated?.addListener(onNewTab);
+      c.windows?.onFocusChanged?.addListener(onFocusChanged);
+      c.windows?.onRemoved?.addListener((windowId) => madeWindows.delete(windowId));
       c.tabs.onActivated?.addListener(onTabActivated);
       c.windows?.onRemoved?.addListener((windowId) => front.delete(windowId));
       if (tellsSource()) {
@@ -1855,9 +2086,10 @@
       c.tabs.onUpdated?.addListener(onTabUpdated);
       c.tabGroups?.onRemoved?.addListener((g) => onGroupRemoved(g.id));
     } catch (_) {}
-    frontKnown = Promise.resolve(c.tabs.query?.({ active: true }))
+    frontKnown = Promise.resolve(c.tabs.query?.({}))
       .then((tabs) => {
-        for (const t of tabs || []) if (!front.has(t.windowId)) front.set(t.windowId, t.id);
+        for (const t of tabs || []) seen(t);
+        for (const t of tabs || []) if (t.active && !front.has(t.windowId)) front.set(t.windowId, t.id);
       })
       .catch(() => {})
       .then(() => (hasFront = true));
@@ -1891,6 +2123,17 @@
     claim,
     createOwnedTab,
     openTab,
+    chooseMode,
+    explainEnd,
+    mayStore,
+    shows,
+    isPrivateTab,
+    isPrivateSession,
+    holdsPrivate,
+    privateAllowed,
+    needAccess,
+    groupFor,
+    userIsAway,
     adoptTab,
     claimTab,
     regroupTab,

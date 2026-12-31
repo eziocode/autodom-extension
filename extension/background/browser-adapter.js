@@ -62,7 +62,8 @@
  *     tabSize                         the worker's tab-size.js, which it puts here: Firefox ends a
  *                                     size by itself too, and has to say so there
  *     userIsAway(windowId)            true: that window was made for a tab's size, and the user is
- *                                     not in it, though the tab is in front there
+ *                                     not in it, though the tab is in front there. Ask
+ *                                     AutoDOMTabGroup.userIsAway, which knows all such windows
  *     isViewportWindow(windowId)      AutoDOM made this window to give one tab its size, so it
  *                                     may close with that tab
  *     setupHint: string | null        what to do when the helper is missing
@@ -72,6 +73,7 @@
  *     cookieStoreOf(tab) -> Promise<storeId | undefined>   the cookie store of the tab, for
  *                                     chrome.cookies; undefined: the normal one. Throws when it is
  *                                     not known: chrome.cookies would then take the normal one
+ *     incognitoSetting: string        how the user lets AutoDOM work in private windows
  *     captureVisible(tab, options) -> Promise<data URL>   a picture of a tab that is in front
  *     noAccess(address) -> Promise<string | null>   that the user has not given AutoDOM access to
  *                                     that website. Chromium has none: its own errors say it
@@ -257,6 +259,10 @@
     setupTakesId: true,
     siteAccess: () => chrome.permissions.contains({ origins: ["<all_urls>"] }),
     cookieStoreOf,
+    get incognitoSetting() {
+      const word = { "Microsoft Edge": "InPrivate", Brave: "Private" }[name()] || "Incognito";
+      return `open the browser's extensions page (chrome://extensions), press Details at AutoDOM and turn on "Allow in ${word}".`;
+    },
     captureVisible: (tab, options) => chrome.tabs.captureVisibleTab(tab.windowId, options),
     noAccess: null,
     toolRefusal: null,

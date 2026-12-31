@@ -313,58 +313,196 @@ test("the last normal window: never a popup, whatever the browser makes of the f
 
 // ── private windows ─────────────────────────────────────────
 
-// Windows by id: { incognito, type, shownAt }, each with a tab in front. `last`: the one used last.
-function withWindows(list, last) {
-  const env = load();
+// Windows by id: { incognito, type, shownAt }, each with a tab in front. `last`: the one used
+// last. state: allowed, and what windows.create answers in place of the window.
+function withWindows(list, last, env = makeChrome()) {
   const { chrome, tabs } = env;
   const windows = new Map(Object.entries(list).map(([id, w]) => [Number(id), { id: Number(id), type: "normal", incognito: false, ...w }]));
-  for (const { id, incognito, shownAt } of windows.values()) tabs.set(id * 1000, { id: id * 1000, windowId: id, active: true, incognito, lastAccessed: shownAt, url: "https://user.test/", groupId: -1 });
-  const made = [];
+  for (const { id, incognito, shownAt } of windows.values()) tabs.set(id * 1000, { id: id * 1000, windowId: id, active: true, incognito, lastAccessed: shownAt, url: incognito ? "https://secret.test/page" : "https://user.test/", title: incognito ? "Secret page" : "User", groupId: -1 });
+  const state = { allowed: true, last, made: [], focused: [] };
+  const create = chrome.tabs.create;
+  const kindOf = (tab) => ({ ...tab, incognito: windows.get(tab.windowId)?.incognito === true });
+  chrome.tabs.create = async (props) => {
+    const tab = await create({ windowId: state.last, ...props });
+    tabs.get(tab.id).incognito = windows.get(tab.windowId)?.incognito === true;
+    return kindOf(tab);
+  };
+  // As both browsers: a group stays in one kind of window.
+  const group = chrome.tabs.group;
+  chrome.tabs.group = async (props) => {
+    const of = props.groupId == null ? props.createProperties?.windowId : env.groups.get(props.groupId)?.windowId;
+    if (of != null && windows.get(of)?.incognito !== windows.get(tabs.get(props.tabIds[0]).windowId)?.incognito) throw new Error("Tabs can only be moved between windows in the same profile.");
+    return group(props);
+  };
+  chrome.extension = { isAllowedIncognitoAccess: async () => state.allowed };
   Object.assign(chrome.windows, {
-    getLastFocused: async () => ({ ...windows.get(last), focused: true }),
-    get: async (id) => ({ ...windows.get(id) }),
-    getAll: async ({ windowTypes }) => [...windows.values()].filter((w) => windowTypes.includes(w.type)),
-    create: async (props) => {
-      made.push(props);
-      windows.set(77, { id: 77, type: "normal", incognito: props.incognito === true });
-      const tab = { id: 7700, windowId: 77, active: true, incognito: false, url: props.url, groupId: -1 };
-      tabs.set(tab.id, tab);
-      return { id: 77, tabs: [{ ...tab }] };
+    getLastFocused: async () => ({ ...windows.get(state.last), focused: true }),
+    get: async (id) => {
+      if (!windows.has(id)) throw new Error("No window");
+      return { ...windows.get(id) };
     },
-    update: async (id, props) => void made.push([id, props]),
+    getAll: async ({ windowTypes } = {}) => [...windows.values()].filter((w) => (!windowTypes || windowTypes.includes(w.type)) && [...tabs.values()].some((t) => t.windowId === w.id)),
+    create: async (props) => {
+      state.made.push(props);
+      if ("answer" in state) return state.answer;
+      const id = 70 + state.made.length;
+      windows.set(id, { id, type: "normal", incognito: props.incognito === true });
+      const tab = { id: id * 100, windowId: id, active: true, incognito: props.incognito === true, url: props.url, groupId: -1 };
+      tabs.set(tab.id, tab);
+      return { id, incognito: props.incognito === true, tabs: [{ ...tab }] };
+    },
+    update: async (id, props) => void state.focused.push([id, props]),
   });
-  return { ...env, made };
+  return Object.assign(start(env), { state });
 }
+const USER = { reason: "user asked" };
 
-test("a new session opens in a normal window, also when a private one was used last", async () => {
-  for (const [list, last, expected] of [
-    [{ 1: {}, 2: { incognito: true } }, 2, 1],
-    [{ 1: { shownAt: 5 }, 2: { incognito: true, shownAt: 9 }, 3: { shownAt: 7 } }, 2, 3], // the normal one used last
-    [{ 1: { shownAt: 5 }, 3: { shownAt: 7 } }, 1, 1], // no private window: as the browser says
-    [{ 1: {}, 2: { incognito: true }, 4: { type: "popup" } }, 4, 1], // Firefox may name a popup
-    [{ 1: { shownAt: 8 }, 2: { incognito: true, shownAt: 9 }, 3: { shownAt: 7 }, 4: { type: "popup" } }, 4, 1],
+test("which window a new session opens in: what the call says, else the one used last", async () => {
+  const both = { 1: { shownAt: 5 }, 2: { incognito: true, shownAt: 9 }, 3: { shownAt: 7 } };
+  for (const [last, opts, expected] of [
+    [1, {}, 1],
+    [2, {}, 2],
+    [2, { incognito: false }, 3], // the normal one used last
+    [1, { incognito: true, ...USER }, 2],
   ]) {
-    const { Tab, created } = withWindows(list, last);
-    const tab = await Tab.createOwnedTab("c1", {});
-    assert.equal(created[0].windowId, expected, JSON.stringify(list));
-    assert.equal(tab.windowId, expected);
+    const { Tab, tabs } = withWindows(both, last);
+    const tab = await Tab.createOwnedTab("c1", opts);
+    assert.equal(tab.windowId, expected, `${last} ${JSON.stringify(opts)}`);
+    assert.equal(tabs.get(tab.id).active, false);
   }
+  // Firefox may name a popup.
+  const { Tab } = withWindows({ 1: { shownAt: 8 }, 2: { incognito: true, shownAt: 9 }, 3: { shownAt: 7 }, 4: { type: "popup" } }, 4);
+  assert.equal((await Tab.createOwnedTab("c1", {})).windowId, 1);
 });
 
-test("only private windows are open: the new session gets a normal window, behind the user's", async () => {
-  const { Tab, created, made } = withWindows({ 2: { incognito: true } }, 2);
-  const tab = await Tab.createOwnedTab("c1", { url: "https://a.test/" });
+test("the kind of window is decided once, by the window used last as the session started", async () => {
+  const { Tab, state } = withWindows({ 1: {}, 2: { incognito: true } }, 1);
+  await Tab.startSession("s1", {});
+  state.last = 2;
+  assert.equal((await Tab.createOwnedTab("s1", {})).windowId, 1, "the user went to incognito only later");
+  assert.deepEqual(plain(await Tab.chooseMode("s1")), { incognito: false, changed: false, reason: null });
+});
+
+test("a change needs the other value and a reason; incognito needs one from the start", async () => {
+  const { Tab, created } = withWindows({ 1: {}, 2: { incognito: true } }, 1);
+  await assert.rejects(Tab.createOwnedTab("c1", { incognito: true }), { code: "INCOGNITO_REASON" });
+  await assert.rejects(Tab.createOwnedTab("c1", { incognito: true, reason: "  " }), { code: "INCOGNITO_REASON" });
+  assert.equal(created.length, 0);
+  await Tab.createOwnedTab("c1", {});
+  await assert.rejects(Tab.createOwnedTab("c1", { incognito: true }), /works in a normal window/);
+  assert.deepEqual(plain(await Tab.chooseMode("c1", { incognito: true, reason: "a second account" })), { incognito: true, changed: true, reason: "a second account" });
+  assert.equal((await Tab.createOwnedTab("c1", {})).windowId, 2, "and it stays");
+  await assert.rejects(Tab.createOwnedTab("c1", { incognito: false }), /works in an incognito window/);
+  assert.equal((await Tab.createOwnedTab("c1", { incognito: false, ...USER })).windowId, 1);
+});
+
+test("access off: an error with the setting's name, no tab and no window; asked for at every use", async () => {
+  const { Tab, created, state, ctx } = withWindows({ 1: {}, 2: { incognito: true } }, 1);
+  ctx.AutoDOMBrowser = { incognitoSetting: 'turn on "Allow in Incognito".' };
+  await Tab.createOwnedTab("c1", { incognito: true, ...USER });
+  state.allowed = false;
+  await assert.rejects(Tab.createOwnedTab("c1", {}), (err) => err.code === "INCOGNITO_OFF" && /Allow in Incognito/.test(err.message));
+  await assert.rejects(Tab.createOwnedTab("c2", { incognito: true, ...USER }), { code: "INCOGNITO_OFF" });
+  assert.deepEqual([created.length, state.made.length], [1, 0]);
+  assert.equal((await Tab.createOwnedTab("c2", {})).windowId, 1, "the refused wish has left nothing behind");
+});
+
+test("no incognito window is open: one is made in the background, and what is not one is a failure", async () => {
+  const { Tab, tabs, state } = withWindows({ 1: {} }, 1);
+  const tab = await Tab.createOwnedTab("c1", { url: "https://a.test/", incognito: true, ...USER });
+  assert.deepEqual(plain(state.made), [{ url: "https://a.test/", incognito: true, focused: false }]);
+  assert.deepEqual(plain(state.focused), [[1, { focused: true }]], "Firefox brings it to the front");
+  assert.equal(tab.incognito, true);
+  const [a, b] = await Promise.all([Tab.createOwnedTab("c1", {}), Tab.createOwnedTab("c2", { incognito: true, ...USER })]);
+  assert.deepEqual([a.windowId, b.windowId, state.made.length], [tab.windowId, tab.windowId, 1], "used again");
+  await Tab.release("c1", "finish_session");
+  assert.equal(tabs.has(b.id), true, "another session's stays");
+
+  for (const answer of [null, undefined]) {
+    const none = withWindows({ 1: {} }, 1);
+    none.state.answer = answer; // Chromium, when it may not show the window
+    await assert.rejects(none.Tab.createOwnedTab("c1", { incognito: true, ...USER }), { code: "INCOGNITO_FAILED" });
+    assert.equal(none.tabs.size, 1);
+  }
+  const wrong = withWindows({ 1: {}, 2: { incognito: true } }, 1);
+  const create = wrong.chrome.tabs.create;
+  wrong.chrome.tabs.create = (props) => create({ ...props, windowId: 1 }); // the browser's own pages
+  await assert.rejects(wrong.Tab.createOwnedTab("c1", { incognito: true, ...USER }), { code: "INCOGNITO_FAILED" });
+  assert.equal(wrong.tabs.size, 2, "the tab in the normal window is closed again");
+});
+
+test("only private windows are open: false gets a normal one behind the user's", async () => {
+  const { Tab, created, state } = withWindows({ 2: { incognito: true } }, 2);
+  const tab = await Tab.createOwnedTab("c1", { url: "https://a.test/", incognito: false });
   assert.equal(created.length, 0, "no tab in the private window");
-  assert.deepEqual(plain(made), [{ url: "https://a.test/", incognito: false, focused: false }, [2, { focused: true }]]);
-  assert.equal(tab.windowId, 77);
+  assert.deepEqual(plain(state.made), [{ url: "https://a.test/", incognito: false, focused: false }]);
+  assert.deepEqual(plain(state.focused), [[2, { focused: true }]]);
   assert.deepEqual(plain(Tab.list("c1").owned), [tab.id]);
 });
 
-test("a session that has the user's private tab goes on in that window", async () => {
-  const { Tab, created } = withWindows({ 1: {}, 2: { incognito: true } }, 1);
+test("a window made for a session goes with it, unless the user has a tab there or it is the last", async () => {
+  for (const [users, last, stays] of [[false, false, false], [true, false, true], [false, true, true]]) {
+    const { Tab, tabs, addTab, created } = withWindows({ 1: {} }, 1);
+    const { id, windowId } = await Tab.createOwnedTab("c1", { incognito: true, ...USER });
+    if (users) addTab({ windowId, url: "https://mine.test/" });
+    if (last) tabs.delete(1000);
+    await Tab.release("c1", "idle"); // the tab is in front there, but the user has not been
+    assert.equal(tabs.has(id), false);
+    assert.equal([...tabs.values()].some((t) => t.windowId === windowId), stays, `${users} ${last}`);
+    assert.equal(created.length, last ? 1 : 0);
+  }
+});
+
+test("a session that has the user's private tab goes on in that window; groups per kind of window", async () => {
+  const { Tab, tabs, groups } = withWindows({ 1: {}, 2: { incognito: true } }, 1);
+  const normal = await Tab.createOwnedTab("c1", {});
   await Tab.adoptTab("c1", 2000);
-  await Tab.createOwnedTab("c1", {});
-  assert.equal(created[0].windowId, 2);
+  const second = await Tab.createOwnedTab("c1", {});
+  assert.equal(second.windowId, 2);
+  const group = (id) => tabs.get(id).groupId;
+  assert.equal(group(second.id), group(2000));
+  assert.notEqual(group(normal.id), group(2000));
+  assert.deepEqual([groups.get(group(normal.id)).windowId, groups.get(group(2000)).windowId], [1, 2]);
+  assert.equal(Tab.groupFor("c1", normal.id), group(normal.id));
+  await Tab.release("c1", "finish_session");
+  assert.deepEqual([tabs.has(normal.id), tabs.has(second.id), tabs.get(2000)?.groupId], [false, false, -1]);
+});
+
+test("of an incognito session only the id is stored, and after a restart it is told so", async () => {
+  const env = withWindows({ 1: {}, 2: { incognito: true } }, 1);
+  const { Tab, state } = env;
+  await Tab.startSession("ses_0123456789abcdef", { task: "secret work" });
+  await Tab.createOwnedTab("ses_0123456789abcdef", { url: "https://a.test/", incognito: true, ...USER });
+  await Tab.createOwnedTab("plain", { incognito: true, ...USER });
+  await Tab.saved();
+  assert.deepEqual(plain(stored(env)).incognito, [{ id: "ses_0123456789abcdef", incognito: true }, { id: "plain", incognito: true }]);
+  assert.deepEqual(plain(stored(env)).sessions, {});
+  assert.doesNotMatch(JSON.stringify([...env.local, ...env.session]), /secret|a\.test/);
+
+  const next = reload(env);
+  next.ctx.AutoDOMBrowser = { incognitoSetting: "THE SETTING" };
+  await next.Tab.ready();
+  await next.Tab.explainEnd("ses_0123456789abcdef");
+  assert.throws(() => next.Tab.assertLive("ses_0123456789abcdef"), (err) => err.code === "SESSION_UNKNOWN" && /keeps nothing/.test(err.message));
+  state.allowed = false;
+  await next.Tab.explainEnd("ses_0123456789abcdef");
+  assert.throws(() => next.Tab.assertLive("ses_0123456789abcdef"), /INCOGNITO_OFF.*THE SETTING/);
+  // A client without a session id may come back, but not into another tab without a word.
+  await assert.rejects(next.Tab.createOwnedTab("plain", {}), { code: "INCOGNITO_LOST" });
+  assert.equal((await next.Tab.createOwnedTab("plain", { incognito: false })).windowId, 1);
+});
+
+test("mayStore: not for an incognito tab or session, nor for what a session was shown of one", async () => {
+  const { Tab } = withWindows({ 1: {}, 2: { incognito: true } }, 1);
+  await Tab.createOwnedTab("normal", {});
+  await Tab.createOwnedTab("private", { incognito: true, ...USER });
+  assert.equal(Tab.mayStore({ tabId: 2000 }), false);
+  assert.equal(Tab.mayStore({ clientId: "private" }), false);
+  assert.equal(Tab.mayStore({ tabId: 1000, clientId: "normal", data: { url: "https://secret.test/page" } }), true, "it opened that page itself");
+  assert.equal(Tab.shows("normal", [{ id: 2000, incognito: true, url: "https://secret.test/page", title: 'Say "hi"' }]), true);
+  for (const data of [{ url: "https://secret.test/page" }, ["x Secret page x"], 'Say "hi"', { t: 'Say "hi"' }]) assert.equal(Tab.mayStore({ clientId: "normal", data }), false, JSON.stringify(data));
+  assert.equal(Tab.mayStore({ clientId: "normal", data: { url: "https://other.test/" } }), true);
+  assert.equal(Tab.mayStore({ data: "Secret page" }), false, "nobody's: looked at in any case");
 });
 
 test("two tabs opened at the same time share one group", async () => {

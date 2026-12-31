@@ -634,8 +634,9 @@
     const alive = (id) => (id == null || id === -1 ? null : chrome.tabGroups.get(id).catch(() => null));
     const holder = AutoDOMTabGroup.clientOwning(tabId);
     const client = AutoDOMTabGroup.ownsTab(holder, tabId) ? holder : null; // null too when it is on its way to the user
-    const group = await alive(client ? AutoDOMTabGroup.list(client).groupId : home.groupId);
-    const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
+    const group = await alive(client ? AutoDOMTabGroup.groupFor(client, tabId) : home.groupId);
+    // Firefox does not move a tab between private and other windows, and says nothing.
+    const windows = (await chrome.windows.getAll({ windowTypes: ["normal"] })).filter((win) => !!win.incognito === !!tab.incognito);
     const last = await AutoDOMTabGroup.lastNormalWindow();
     const place = [group?.windowId, home.windowId, last?.id, windows[0]?.id].find((id) => windows.some((win) => win.id === id));
     if (place == null) await toNewWindow(tabId, { type: "normal" });
