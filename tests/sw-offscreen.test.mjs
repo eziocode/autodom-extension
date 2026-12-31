@@ -79,7 +79,6 @@ test("after the idle page was closed a start makes a new one", async () => {
 
 test("the idle page is not closed under a start", async () => {
   const { sw, seen } = browser();
-  await sw.run("_bridgeActivityLoaded");
   await sw.run('_ensureOffscreenKeepalive("t")');
   sw.run("isConnected = false; _lastBridgeActivityAt = Date.now() - OFFSCREEN_IDLE_CLOSE_MS - 1");
   const start = sw.run(START);

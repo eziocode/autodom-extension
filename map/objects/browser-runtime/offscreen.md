@@ -27,9 +27,6 @@ keeps long MCP sessions warm (optional heartbeat) and owns the tab-capture strea
   keepalive and the recorder alike; it is never made anew while it is there. The first order to the
   recorder waits until the page answers (`_ensureOffscreenRecorder`), and an idle page is not closed under
   one. Needs `offscreen` permission, `tabCapture` is optional.
-- Closed after 10 minutes without a link or a tool call (`_bridgeLongIdle`). The time of the last
-  activity is in session storage (`autodom.bridgeActivityAt`), so a worker that restarts meanwhile does not
-  count as active again.
 - Saved through SW `DOWNLOAD_LAST_RECORDING` (chrome.downloads), which then releases the blob.
 
 ## Connected to
