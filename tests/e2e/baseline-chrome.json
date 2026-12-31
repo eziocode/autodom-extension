@@ -2033,10 +2033,18 @@
  },
  {
   "tool": "handle_dialog",
-  "case": "the tab has moved to a page with another question: that one is named, not answered",
+  "case": "the user has opened a page with another question in the tab: it is theirs, and not answered",
   "group": "dialogs",
   "status": "pass",
-  "ms": 1326,
+  "ms": 1452,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
+  "case": "a lent tab has moved to a page with another question: that one is named, not answered",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 1304,
   "detail": ""
  },
  {
