@@ -632,6 +632,78 @@
   "detail": ""
  },
  {
+  "tool": "drag_and_drop",
+  "case": "a drop adds an item to its target: effect true",
+  "group": "core",
+  "status": "pass",
+  "ms": 172,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a drop on a target that is a clock and does nothing: effect false",
+  "group": "core",
+  "status": "pass",
+  "ms": 160,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a drop on a target that says something only while the card is over it: effect false",
+  "group": "core",
+  "status": "pass",
+  "ms": 143,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a drop on a target that does not change, with a clock beside it: effect false",
+  "group": "core",
+  "status": "pass",
+  "ms": 131,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a drop adds an item to its target: effect true",
+  "group": "core",
+  "status": "pass",
+  "ms": 842,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a drop on a target that is a clock and does nothing: effect false",
+  "group": "core",
+  "status": "pass",
+  "ms": 1100,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a drop on a target that says something only while the card is over it: effect false",
+  "group": "core",
+  "status": "pass",
+  "ms": 692,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a drop on a target that does not change, with a clock beside it: effect false",
+  "group": "core",
+  "status": "pass",
+  "ms": 1065,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a target that changes its words by itself and does nothing",
+  "group": "core",
+  "status": "pass",
+  "ms": 1104,
+  "detail": ""
+ },
+ {
   "tool": "wait_for_element",
   "case": "waits until it is visible",
   "group": "core",

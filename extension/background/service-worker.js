@@ -13725,7 +13725,33 @@ function _pageDragArm(spec) {
     grabbed: null,
     block: !spec.selectText,
   };
+  // What the drop target holds, to see whether the drop changed it. It stays in the page.
+  // Numbers do not count: a clock or a counter changes by itself.
+  const target = deref(els.target);
+  const look = () => {
+    if (!target.isConnected) return null;
+    const root = target.shadowRoot || target;
+    let text = String((/^(input|textarea)$/.test(target.localName) && target.value) || "");
+    const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let i = 0; i < 2000 && text.length < 20000 && texts.nextNode(); i++) text += `\n${texts.currentNode.data.trim()}`;
+    return `${root.querySelectorAll("*").length} ${text.slice(0, 20000).replace(/\d+/g, "#")}`;
+  };
+  if (target) {
+    const before = look();
+    let reached; // as the drag gets there, before the page hears of it
+    let released; // right before the drop
+    st.onWay = (e) => {
+      if (e.type === "drop" || e.type === "pointerup" || e.type === "mouseup") released ??= { is: look() };
+      else if (reached === undefined && e.composedPath().includes(target)) reached = look();
+    };
+    // Changed by the drop, and not already on the way there or only while the drag was over it.
+    st.targetChanged = () => {
+      const now = look();
+      return now !== before && (reached === undefined || reached === before) && now !== released?.is;
+    };
+  }
   const types = ["pointerdown", "mousedown", "mousemove", "mouseup", "dragstart", "drop"];
+  const overTypes = ["dragenter", "dragover", "pointermove", "mousemove", "pointerup", "mouseup", "drop"];
   const onEvent = (e) => {
     st.counts[e.type]++;
     if ((e.type === "mousedown" || e.type === "pointerdown") && !st.grabbed) {
@@ -13741,9 +13767,11 @@ function _pageDragArm(spec) {
     if (st.block) e.preventDefault();
   };
   for (const t of types) window.addEventListener(t, onEvent, true);
+  if (st.onWay) for (const t of overTypes) window.addEventListener(t, st.onWay, true);
   window.addEventListener("selectstart", onSelect, true);
   st.stop = () => {
     for (const t of types) window.removeEventListener(t, onEvent, true);
+    if (st.onWay) for (const t of overTypes) window.removeEventListener(t, st.onWay, true);
     window.removeEventListener("selectstart", onSelect, true);
   };
   globalThis.__autodomDrag = st;
@@ -13780,6 +13808,7 @@ function _pageDragCollect(spec) {
     grabbed: st.grabbed,
     sourceConnected: st.src ? connected : null,
     isRange: st.range0 !== null,
+    targetChanged: st.targetChanged?.() === true,
     rangeChanged: st.range0 !== null && st.src.value !== st.range0,
     selection: { before: st.sel0, after: cleared ? 0 : after, cleared },
   };
@@ -14100,7 +14129,7 @@ const _DRAG_USER_SELECT_CSS = "*,*::before,*::after{user-select:none!important;-
 
 // Why synthetic events did nothing that could be seen, and what to do instead.
 function _noDragEffectHint({ path, mode, warnings, isRange, inList, accepted, refused }) {
-  if (accepted) return "It is not certain that the drop did something: the page allowed it there, but the source did not move, and AutoDOM sees no more than that. Check the page (take_snapshot) before you repeat it.";
+  if (accepted) return "It is not certain that the drop did something: the page allowed it there, but neither the source nor the target changed, and AutoDOM sees no more than that. Check the page (take_snapshot) before you repeat it.";
   if (refused) return 'The page refused the drag: it cancelled dragstart, so no drop was sent. If the source is a handle that follows the mouse, use mode:"auto".';
   const [why, instead] = !AutoDOMBrowser.can.trustedInput
     ? [_whyNot("Input.dispatchMouseEvent"), "ask the user to drag it"]
@@ -14316,8 +14345,8 @@ async function toolDragAndDrop(params, ctx) {
       }
       if (!r?.ok) gestureError = new Error(r?.error || "synthetic drag failed");
     }
-    // These events are over in a moment: the page may still draw what it made of them.
-    if (path.includes("synthetic")) await _sleep(DRAG_DRAWN_MS);
+    // These events are over in a moment, and a drop is just made: the page may still draw what it made of them.
+    if (path.includes("synthetic") || tgt) await _sleep(DRAG_DRAWN_MS);
   } catch (err) {
     if (!err?.cancelled) throw err;
     gestureError = err;
@@ -14352,7 +14381,7 @@ async function toolDragAndDrop(params, ctx) {
   // some do so everywhere, to keep files out.
   const effect = !!(
     (mv && (Math.abs(mv.dx) >= 1 || Math.abs(mv.dy) >= 1)) ||
-    post?.rangeChanged ||
+    post?.rangeChanged || post?.targetChanged ||
     (post?.scrolled && (post.scrolled.dx || post.scrolled.dy)) ||
     post?.sourceConnected === false
   );

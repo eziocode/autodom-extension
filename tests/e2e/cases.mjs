@@ -516,8 +516,8 @@ function imageSize({ data }) {
   }, { setup: (_, page) => page.eval("void replaceOne()") });
   drags("a draggable card drops on its target", { sourceSelector: "#card", targetSelector: "#slot" }, async (r, page) => {
     equal((await state(page)).slot, "dropped card");
-    deepEqual([r.json.success, r.json.effect], [true, false], r.text); // only the page knows what it did with it
-    match(r.json.hint, /not certain.*before you repeat/);
+    deepEqual([r.json.effect, r.json.hint], [true, undefined], r.text);
+    ok(!/"target(Text|Changed)|fingerprint/.test(r.text), r.text);
   });
   drags("a page that does not listen: no effect, and the hint says what to do", by("#deaf", 60, 40), async (r, page) => {
     deepEqual((await state(page)).deaf, [20, 170]);
@@ -535,16 +535,34 @@ function imageSize({ data }) {
     match(r.json.hint, /not certain/);
   });
   drags("requireEffect: an error where the page only allowed the drop", { sourceSelector: "#card", targetSelector: "#guarded", requireEffect: true }, (r) => match(String(r.error), /^NO_EFFECT: .*not certain/), { expectsError: true });
+  // What a drop did to its target: [what, target, effect, ticking].
+  const drops = [
+    ["adds an item to its target", "#adds", true],
+    ["on a target that is a clock and does nothing", "#clock", false, false],
+    ["on a target that says something only while the card is over it", "#hovers", false],
+    ["on a target that does not change, with a clock beside it", "#sends", false, false],
+  ];
+  const ticking = (words) => async (t, page) => void (words !== undefined && (await page.eval(`void tick(${words})`)));
+  for (const [what, target, effect, words] of drops) {
+    drags(`a drop ${what}: effect ${effect}`, { sourceSelector: "#card", targetSelector: target }, (r) => {
+      equal(r.json.effect, effect, r.text);
+      if (effect) equal(r.json.hint, undefined);
+      else ok(r.json.hint, r.text);
+    }, { setup: ticking(words) });
+  }
   // In a tab that shows, Chrome drags the card with a real pointer.
   const inFront = (name, target, check, more = {}) => drags(`in front: ${name}`, { sourceSelector: "#card", targetSelector: target, ...more.args }, async (r, page, t) => {
     if (t.browser === "chrome" && !more.expectsError) equal(r.json.path, "cdp-html5", r.text);
     await check(r, page, t);
-  }, { setup: toFront, expectsError: more.expectsError });
+  }, { setup: async (t, page) => { await toFront(t); await ticking(more.words)(t, page); }, browsers: more.browsers, expectsError: more.expectsError });
   inFront("a place that cancels dragover and drop but takes nothing: no effect is claimed", "#guarded", (r) => {
     deepEqual([r.json.success, r.json.effect], [true, false], r.text);
     match(r.json.hint, /not certain/);
   });
   inFront("requireEffect: an error where the page only allowed the drop", "#guarded", (r) => match(String(r.error), /^NO_EFFECT: .*not certain/), { args: { requireEffect: true }, expectsError: true });
+  for (const [what, target, effect, words] of drops) inFront(`a drop ${what}: effect ${effect}`, target, (r) => equal(r.json.effect, effect, r.text), { words });
+  // Told from the changes before the card gets there; a drag made by script is there too soon for that.
+  inFront("a target that changes its words by itself and does nothing", "#clock", (r) => equal(r.json.effect, false, r.text), { words: true, browsers: ["chrome"] });
   inFront("a place that takes the card in: an effect", "#keeps", async (r, page) => {
     equal(await page.eval(`document.getElementById("card").parentElement.id`), "keeps");
     deepEqual([r.json.effect, r.json.hint], [true, undefined], r.text);

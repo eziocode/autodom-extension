@@ -147,7 +147,9 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   held one back): `auto` sends HTML5 drag events (`_pageDragHtml5`) for a source the browser can drag
   natively, and pointer and mouse events (`_pageDragSynth`) for any other, also in a list that only looks
   sortable, and for a link or picture whose `dragstart` the page cancels. `effect` never counts events
-  AutoDOM or the browser sent, nor that the page allowed a drop, on any path: the source must have moved or left, or the page scrolled.
+  AutoDOM or the browser sent, nor that the page allowed a drop, on any path: the source must have moved or left, the drop
+  target have changed (`look` in `_pageDragArm`: elements and text without numbers, compared before the press, as
+  the drag gets there, right before the drop and after it; it stays in the page), or the page scrolled.
   A native slider counts by its value. `_noDragEffectHint` says why nothing was seen. A cancelled call
   sends no drop (`_throwIfCancelled` between the steps).
   For the length of a synthetic mouse drag `_pageCaptureStandIn` stands in for `setPointerCapture`,

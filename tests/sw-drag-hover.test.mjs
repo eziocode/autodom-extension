@@ -449,6 +449,10 @@ test("drag: a native HTML5 drag the browser intercepts continues as drag events 
   assert.match(still.hint, /not certain/);
   assert.match((await again({ dx: 0, dy: 0 }, { requireEffect: true })).error, /^NO_EFFECT: .*not certain/);
   assert.equal((await again({ dx: 0, dy: 40 })).effect, true);
+  outcome = { targetChanged: true };
+  held = 0;
+  const { result: changed } = await sw.tool("drag_and_drop", { sourceSelector: ".row", targetSelector: ".slot", ...FAST, requireEffect: true });
+  assert.deepEqual([changed.effect, changed.hint, "targetChanged" in changed], [true, undefined, false], "what the drop did to its target");
 });
 
 test("drag: no visible change is success with a hint, and requireEffect makes it an error", async () => {

@@ -90,6 +90,9 @@ const PAGES = {
       <div id="split" style="left:20px; top:420px; width:16px; height:16px"></div><div id="host" style="left:260px; top:420px; width:300px; height:16px"></div>
       <a id="grip" href="#grip" style="position:absolute; left:420px; top:20px; width:60px; height:30px; background:#ddd">grip</a>
       <div id="keeps" class="top" style="left:420px; top:320px; height:60px">takes the card in</div>
+      <div id="adds" class="top" style="left:420px; top:170px"><i>0 items</i></div>
+      <div id="clock" class="top" style="left:420px; top:220px">12:00:00</div>
+      <div id="hovers" class="top" style="left:420px; top:400px">quiet</div>
       <div id="sends" class="top" style="left:420px; top:120px">only sends</div>
       <div id="guarded" class="top" style="left:420px; top:270px">refuses files</div>
       <input id="range" type="range" min="0" max="100" value="0" aria-label="Level" style="position:absolute; left:260px; top:370px; width:200px; margin:0">`,
@@ -135,8 +138,13 @@ const PAGES = {
       // An id that no pointer has, neither the browser's nor AutoDOM's.
       window.realId = () => { try { thumb.setPointerCapture(12345); return "taken"; } catch (e) { return e.name; } };
       guarded.ondragover = guarded.ondrop = (e) => e.preventDefault(); // as pages do to keep files out
-      keeps.ondragover = sends.ondragover = (e) => e.preventDefault();
+      adds.ondragover = clock.ondragover = keeps.ondragover = sends.ondragover = (e) => e.preventDefault();
       keeps.ondrop = (e) => { e.preventDefault(); card.style.cssText = "left:4px; top:22px"; keeps.append(card); };
+      adds.ondrop = (e) => { e.preventDefault(); queueMicrotask(() => adds.append(document.createElement("b"))); }; // as a framework draws it
+      let ticks = 0;
+      window.tick = (words) => setInterval(() => { clock.textContent = words ? ["one", "two", "three"][++ticks % 3] : "12:00:" + String(++ticks).padStart(2, "0"); }, 20);
+      // Says something while a card is over it, and takes none.
+      hovers.ondragenter = () => { hovers.textContent = "not here"; };
       sends.ondrop = (e) => { e.preventDefault(); fetch("/api/save?drop", { method: "POST", body: "card" }); };
       grip.ondragstart = (e) => e.preventDefault();
       follow(grip, "mousedown", "mousemove", "mouseup", (listen) => listen());
