@@ -39,7 +39,11 @@
     if (!entries.length) return;
     try {
       // false: the background page has been restarted and captures nothing here.
-      chrome.runtime.sendMessage({ type: "AUTODOM_PAGE_LOG", entries }).then((known) => known === false && hooks.console.stop(), () => {});
+      chrome.runtime.sendMessage({ type: "AUTODOM_PAGE_LOG", entries }).then((known) => {
+        if (known !== false) return;
+        hooks.console.stop();
+        hooks.records?.stop();
+      }, () => {});
     } catch (_) {} // the add-on or the frame is gone
   }
 

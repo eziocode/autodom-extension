@@ -172,18 +172,34 @@ function fakePage(network, documentId = "doc-1", speed = 1) {
   };
   class ErrorEvent {}
   // The page's list of finished requests: finish(entry). A full list tells only its observers.
+  // A record shows the page another status than the add-on (ownStatus) where the page may not
+  // read the answer. silent: observers are told nothing, but can ask.
   const observers = new Set();
   const finished = {
     // behind: ms that the page's clock has lost, as when the computer slept.
-    timeOrigin: Date.now(), now: () => Date.now() - finished.timeOrigin - finished.behind, entries: [], full: false, behind: 0,
+    timeOrigin: Date.now(), now: () => Date.now() - finished.timeOrigin - finished.behind, entries: [], full: false, silent: false, behind: 0,
     getEntriesByType: (type) => finished.entries.filter((e) => e.entryType === type),
     getEntriesByName: (name, type) => finished.entries.filter((e) => e.name === name && (!type || e.entryType === type)),
   };
   class PerformanceObserver {
+    pending = [];
     constructor(fn) { this.fn = fn; }
-    observe() { observers.add(this); }
-    disconnect() { observers.delete(this); }
+    observe({ buffered = false }) {
+      observers.add(this);
+      if (buffered) this.tell(finished.getEntriesByType("resource"));
+    }
+    tell(entries) {
+      this.pending.push(...entries);
+      if (!finished.silent) setImmediate(() => this.pending.length && observers.has(this) && this.fn({ getEntries: () => this.takeRecords() }, this));
+    }
+    takeRecords() { return this.pending.splice(0); }
+    disconnect() { this.pending = []; observers.delete(this); }
   }
+  const RECORD = `(class PerformanceResourceTiming {
+    #status;
+    constructor(fields, status) { Object.assign(this, fields); this.#status = status; }
+    get responseStatus() { return this.#status; }
+  })`;
   const own = {
     wrappedJSObject: window,
     exportFunction: (fn, target, { defineAs }) => (target[defineAs] = fn),
@@ -202,15 +218,25 @@ function fakePage(network, documentId = "doc-1", speed = 1) {
     chrome: { runtime: { sendMessage: (message) => page.sendMessage(structuredClone(message)) } },
   };
   own.window = own;
-  Object.assign(window, { performance: finished, PerformanceObserver, clearTimeout, setTimeout: lazyTimeout(speed) }); // the same list for both worlds
+  // The same list for the page, as the page sees it.
+  const pageViews = (records) => records.map((record) => record.wrappedJSObject);
+  const pagePerformance = Object.create(finished, { getEntriesByType: { value: (type) => pageViews(finished.getEntriesByType(type)) } });
+  class PageObserver extends PerformanceObserver {
+    constructor(fn) { super((list, self) => fn({ getEntries: () => pageViews(list.getEntries()) }, self)); }
+  }
+  Object.assign(window, { performance: pagePerformance, PerformanceObserver: PageObserver, clearTimeout, setTimeout: lazyTimeout(speed) });
   const world = vm.createContext(own);
+  for (const context of [window, world]) context.PerformanceResourceTiming = vm.runInContext(RECORD, context);
+  const forPage = window.PerformanceResourceTiming;
   const page = {
     window, world, printed, documentId, finished, dead: false,
-    finish(entry) {
-      const full = { entryType: "resource", startTime: Date.now() - finished.timeOrigin, duration: 30, decodedBodySize: 7, contentType: "text/plain", ...entry };
-      full.startTime -= finished.behind;
-      if (!finished.full) finished.entries.push(full);
-      for (const o of [...observers]) o.fn({ getEntries: () => [full] }, o);
+    finish({ responseStatus, ownStatus = responseStatus, ...entry }) {
+      const fields = { entryType: "resource", startTime: Date.now() - finished.timeOrigin, duration: 30, decodedBodySize: 7, contentType: "text/plain", ...entry };
+      fields.startTime -= finished.behind;
+      const record = new world.PerformanceResourceTiming(fields, ownStatus);
+      record.wrappedJSObject = new forPage(fields, responseStatus);
+      if (!finished.full) finished.entries.push(record);
+      if (fields.entryType === "resource") for (const o of [...observers]) o.tell([record]);
     },
     observing: () => observers.size,
     sendMessage: async () => null,
@@ -254,7 +280,7 @@ async function firefox({ url = `${SITE}/cart`, page: opened, speed = 1, idsIn = 
       chrome.webNavigation = { ...nav, getFrame: async () => null };
       const { executeScript } = chrome.scripting;
       chrome.scripting.executeScript = async (spec) => {
-        const ours = spec.files?.some((file) => /console|mock/.test(file)) || ["_startHook", "_stopHook", "_pageRecords", "_pageClock"].includes(spec.func?.name);
+        const ours = spec.files?.some((file) => /console|mock|records/.test(file)) || ["_startHook", "_stopHook", "_pageRecords", "_pageClock"].includes(spec.func?.name);
         if (!ours) return executeScript(spec);
         scripts.push(plain({ target: spec.target, what: spec.files ?? spec.func.name }));
         if (control.refuse) throw new Error(control.refuse);
@@ -401,7 +427,7 @@ test("har_start alone, and get_console_logs alone, turn on all they need; stop a
   await env.request({ url: "/a", chunks: ["x"], responseHeaders: { "content-type": "text/plain" } });
   assert.equal((await tool("har_stop")).har.log.entries.length, 1);
   await settle();
-  assert.deepEqual([net.count(), page.hooked(), page.listening()], [before, [false, false], []]);
+  assert.deepEqual([net.count(), page.hooked(), page.listening(), page.observing()], [before, [false, false], [], 0]);
 
   const first = await tool("get_console_logs");
   assert.equal(first.source, "page");
@@ -411,14 +437,15 @@ test("har_start alone, and get_console_logs alone, turn on all they need; stop a
   await settle();
   assert.equal((await tool("get_console_logs", { stop: true })).logs.length, 1);
   await settle();
-  assert.deepEqual([net.count(), page.hooked(), page.listening()], [before, [false, false], []]);
+  assert.deepEqual([net.count(), page.hooked(), page.listening(), page.observing()], [before, [false, false], [], 0]);
   page.eval('console.log("two")');
   assert.equal(page.printed.length, 2, "the page's own console got both");
 
   await tool("get_console_logs");
+  assert.equal(page.observing(), 1);
   await sw.ctx.AutoDOMFirefoxCdp.detach({ tabId: 1 });
   await settle();
-  assert.deepEqual([net.count(), page.hooked()], [before, [false, false]]);
+  assert.deepEqual([net.count(), page.hooked(), page.observing()], [before, [false, false], 0]);
 });
 
 test("a recording starts on a page that has its own alert, confirm and prompt", async () => {
@@ -575,7 +602,7 @@ test("an answer the page may not read with its cookies is a failure, when the pa
   await env.tool("get_network_requests");
   const ask = (n, responseHeaders, status) => {
     const url = `https://api.test/${n}`;
-    if (status != null) env.page.finish({ name: url, responseStatus: status });
+    if (status != null) env.page.finish({ name: url, responseStatus: status, ownStatus: 200 });
     return env.request({ url, headers: { Origin: SITE, "Sec-Fetch-Mode": "cors" }, responseHeaders });
   };
   await ask(1, { "access-control-allow-origin": "*" }, 200);
@@ -640,8 +667,8 @@ test("a preflight has no record in the page, and does not hold up or blur the ca
   assert.equal(outcome((await env.tool("get_network_requests")).requests[2]), "WildcardOriginNotAllowed");
 });
 
-test("a request beside one that failed or was cancelled is not held up, whether that one has a record or not", async () => {
-  for (const hasRecord of [true, false]) {
+test("a request beside one that failed or was cancelled is not held up", async () => {
+  for (const status of [0, 203]) {
     const env = await firefox();
     await env.tool("get_network_requests");
     const at = Date.now();
@@ -650,12 +677,12 @@ test("a request beside one that failed or was cancelled is not held up, whether 
     await env.net.fire("onBeforeRequest", { requestId: "gone", tabId: 1, frameId: 0, documentId: "doc-1", type: "xmlhttprequest", method: "GET", url, timeStamp: at + 1 });
     const note = (ms, responseStatus) => env.page.finish({ name: url, startTime: at + ms - env.page.finished.timeOrigin, responseStatus });
     note(-1, 203);
-    if (hasRecord) note(0, 0);
+    note(0, status);
     await settle(20);
     await env.net.fire("onErrorOccurred", { requestId: "gone", tabId: 1, frameId: 0, documentId: "doc-1", type: "xmlhttprequest", method: "GET", url, error: "NS_BINDING_ABORTED", timeStamp: at + 5 });
     await settle(20);
     const { requests } = await env.tool("get_network_requests");
-    assert.deepEqual(requests.map(outcome).sort(), [203, "net::ERR_ABORTED"], `record: ${hasRecord}`);
+    assert.deepEqual(requests.map(outcome).sort(), [203, "net::ERR_ABORTED"], `its record: ${status}`);
   }
 });
 
@@ -759,7 +786,7 @@ test("the record of a request that ended just now is not taken for that of its n
 
 test("a page whose observers stay silent is still read", async () => {
   const env = await firefox({ speed: 20 });
-  env.page.window.PerformanceObserver = env.page.world.PerformanceObserver = class { observe() {} disconnect() {} };
+  env.page.finished.silent = env.page.finished.full = true;
   await env.tool("get_network_requests");
   const at = Date.now();
   const url = `${SITE}/app`;
@@ -827,7 +854,7 @@ test("a request the page's service worker answers gets its status from the page,
     await settle(20);
     const [row] = (await env.tool("get_network_requests")).requests;
     assert.deepEqual([row.status, row.fromCache, row.bytes, row.durationMs, row.statusText], [203, true, 7, 30, undefined]);
-    assert.equal(env.page.observing(), 0);
+    assert.equal(env.page.observing(), 1);
   }
 });
 
@@ -873,6 +900,100 @@ test("a service worker's answer that never shows up is reported, and marked as u
   const [entry] = (await env.tool("har_stop")).har.log.entries;
   assert.match(entry.comment, /service worker/);
   assert.equal(entry._incomplete, undefined);
+});
+
+// ─── The page's records are there when they are needed ──────
+
+test("a page with a full list, open before the capture: cross-site calls are told apart, and at once", async () => {
+  const env = await firefox();
+  for (let i = 0; i < 250; i++) env.page.finish({ name: `${SITE}/file${i}`, responseStatus: 200 });
+  env.page.finished.full = true;
+  await env.tool("get_network_requests");
+  for (const [n, status] of [200, 200, 0, 200, 200].entries()) {
+    const url = `https://api.test/${n}`;
+    // The record comes before the add-on hears of the end.
+    env.page.finish({ name: url, responseStatus: status, ownStatus: 200 });
+    await settle();
+    await env.request({ url, ...CROSS });
+  }
+  await settle(50); // well below the limit of 1 s
+  const { requests } = await env.tool("get_network_requests");
+  assert.deepEqual(requests.map(outcome), [200, 200, "WildcardOriginNotAllowed", 200, 200]);
+  assert.ok(requests.every((r) => r.durationMs >= 0), "all have ended");
+  assert.equal((await env.tool("get_network_requests", { failedOnly: true })).requests.length, 1);
+});
+
+test("the records are kept from the start of each new page and frame", async () => {
+  const env = await firefox();
+  await env.tool("get_network_requests");
+  for (const [documentId, frameId] of [["doc-2", 0], ["frame-1", 7]]) {
+    const page = env.commit(documentId, { frameId });
+    page.finished.full = true;
+    await settle();
+    assert.equal(page.observing(), 1, documentId);
+    const url = `https://api.test/${documentId}`;
+    page.finish({ name: url, responseStatus: 0, ownStatus: 200 });
+    await settle();
+    await env.request({ url, ...CROSS, documentId, frameId });
+    await settle(30);
+    assert.equal(outcome((await env.tool("get_network_requests")).requests.at(-1)), "WildcardOriginNotAllowed", documentId);
+  }
+});
+
+test("what a page's records take is bounded, and nothing of it stays after the capture", async () => {
+  const env = await firefox();
+  await env.tool("get_network_requests");
+  env.page.finished.full = true;
+  for (let i = 0; i < 5000; i++) env.page.finish({ name: `${SITE}/${i}`, responseStatus: 200 });
+  await settle();
+  const { records } = env.page.world.__autodomHooks;
+  const kept = [...records.all()];
+  assert.equal(kept.length, 2000);
+  assert.equal(kept.at(-1).name, `${SITE}/4999`, "the last ones");
+  await env.tool("get_network_requests", { stop: true });
+  await settle();
+  assert.deepEqual([[...records.all()].length, env.page.observing(), env.page.listening()], [0, 0, []]);
+});
+
+test("a page that the browser keeps for the way back is not watched meanwhile, and is again after it", async () => {
+  const env = await firefox();
+  await env.tool("get_network_requests");
+  const { page } = env;
+  page.finish({ name: `${SITE}/a`, responseStatus: 200 });
+  await settle();
+  page.fire("pagehide", { persisted: true });
+  assert.equal(page.observing(), 0);
+  page.finish({ name: `${SITE}/b`, responseStatus: 200 });
+  env.nav.onCommitted.fire({ tabId: 1, frameId: 0, documentId: "doc-1", url: `${SITE}/cart`, timeStamp: Date.now() });
+  await settle();
+  assert.equal(page.observing(), 1);
+  assert.deepEqual([...page.world.__autodomHooks.records.all()].map((e) => e.name), [`${SITE}/a`, `${SITE}/b`], "each once");
+});
+
+test("a page cannot make a refused call look like a success", async () => {
+  const forge = `Object.defineProperty(PerformanceResourceTiming.prototype, "responseStatus", { get() { return 200; } })`;
+  for (const [when, expected] of [["before", "uncertain"], ["after", "WildcardOriginNotAllowed"]]) {
+    const env = await firefox({ speed: 20 });
+    if (when === "before") env.page.eval(forge);
+    await env.tool("get_network_requests");
+    if (when === "after") env.page.eval(`${forge}; performance = null; PerformanceObserver = null; Function.prototype.call = Function.prototype.apply = Reflect.apply = () => 200;`);
+    env.page.finish({ name: "https://api.test/x", responseStatus: 0, ownStatus: 200 });
+    await env.request({ url: "https://api.test/x", ...CROSS });
+    await settle(100);
+    assert.equal(outcome((await env.tool("get_network_requests")).requests[0]), expected, `forged ${when} the capture`);
+  }
+});
+
+test("a picture of another site that a service worker answers is no uncertain request", async () => {
+  const env = await firefox();
+  await env.tool("get_network_requests");
+  const url = "https://cdn.test/a.png";
+  await env.request({ url, type: "image", status: 0, statusLine: "", redirectUrl: url });
+  env.page.finish({ name: url, responseStatus: 0, ownStatus: 200, contentType: "image/png" });
+  await settle(30);
+  const [row] = (await env.tool("get_network_requests")).requests;
+  assert.deepEqual([row.status, row.uncertain], [200, undefined]);
+  assert.equal((await env.tool("get_network_requests", { failedOnly: true })).requests.length, 0);
 });
 
 // ─── The console ────────────────────────────────────────────
@@ -939,7 +1060,7 @@ test("the text of a new page waits until the hooks are in it, so its first scrip
   assert.equal(seen.got.join(""), "<script>more");
   assert.equal(seen.filters[0].off, true);
   assert.deepEqual(next.hooked(), [true, true]);
-  assert.equal(env.scripts.filter((s) => s.target.documentIds?.[0] === "doc-2").length, 6);
+  assert.equal(env.scripts.filter((s) => s.target.documentIds?.[0] === "doc-2").length, 8);
   next.eval('console.log("first line")');
   assert.equal((await logsOf(env)).at(-1).text, "first line");
 });
@@ -1006,7 +1127,7 @@ test("after a restart of the background page the hooks leave the page when they 
   page.eval('console.log("anybody?")');
   assert.equal((await page.eval('fetch("/api/item")')).status, 200);
   await settle(20);
-  assert.deepEqual([page.hooked(), page.listening()], [[false, false], []]);
+  assert.deepEqual([page.hooked(), page.listening(), page.observing()], [[false, false], [], 0]);
   await after.tool("get_console_logs");
   page.eval('console.log("again")');
   assert.deepEqual((await logsOf(after)).map((l) => l.text), ["again"]);
@@ -1090,6 +1211,18 @@ test("a script that fails in the page is an error, not a capture that stays empt
   const result = await env.tool("get_console_logs");
   assert.notEqual(result.source, "page", JSON.stringify(result));
   assert.equal(env.page.listening().length, 0);
+});
+
+test("a page that does not take the script for its records: an error, and nothing listens on", async () => {
+  const env = await firefox();
+  const before = env.net.count();
+  env.control.slow = async (what) => {
+    if (what === "firefox/records-hook.js") throw new Error("no scripts here");
+  };
+  const result = await env.tool("get_network_requests");
+  assert.equal(result.source, "performance-api");
+  assert.match(result.note, /no scripts here/);
+  assert.deepEqual(env.net.count(), before);
 });
 
 test("a capture that is stopped while its hooks go in leaves none behind", async () => {

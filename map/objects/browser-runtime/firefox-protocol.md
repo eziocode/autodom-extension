@@ -79,7 +79,7 @@ answering those commands leaves the tools the same in both browsers.
   - Firefox reports a cross-site answer the page may not read as a success. A missing or wrong
     `Access-Control-Allow-Origin` is seen here; whether cookies were allowed is asked of the page.
   - `extension/firefox/page-records.js` matches the page's records (no IDs) by address, start and
-    document. Preflights have none. The page's clock is compared with the add-on's each time, because
+    document. Preflights have none; a cancelled one can have the answer's status. The page's clock is compared with the add-on's each time, because
     it can stand still while the computer sleeps. Where it stays open whose record it is, the request is
     uncertain: `uncertain` in the lists, also with `failedOnly`, and the entry's `comment` in a HAR.
   - Not known: DNS, connect and TLS times, the initiator, fetch or XMLHttpRequest (both "XHR"), the
@@ -92,6 +92,10 @@ answering those commands leaves the tools the same in both browsers.
   the background page no longer knows, after a restart, gets `false` and leaves. Console messages
   of documents from before the tab's host changed are dropped: a frame in another process can send
   some after `debug-capture.js` has emptied its lists.
+  - `records-hook.js`, with `Network.enable`: an observer in the add-on's own world that keeps the
+    page's last 2000 records from the start of the capture, because the browser's own list stops at
+    250. It also reads what the page sees (status 0 for an answer it was refused) with the page's own
+    getter; if the page replaced that before the capture, such a request is uncertain.
   - `console-hook.js` hears errors, rejections and policy violations and describes values;
     `console-page.js` wraps the console methods in the page.
 - `extension/firefox/fetch-domain.js`: `Fetch.*` for `network_rules`, in a blocking
@@ -122,7 +126,7 @@ answering those commands leaves the tools the same in both browsers.
 |---|---|
 | service worker | sends commands, listens to events |
 | pages in AutoDOM's tabs | run `dialog-page.js` and `dialog-hook.js` |
-| pages in captured or mocked tabs | run `console-hook.js`, `console-page.js`, `mock-hook.js`, `mock-page.js` |
+| pages in captured or mocked tabs | run `console-hook.js`, `console-page.js`, `records-hook.js`, `mock-hook.js`, `mock-page.js` |
 
 ## See
 
@@ -130,4 +134,4 @@ answering those commands leaves the tools the same in both browsers.
   `extension/firefox/dialogs.js`, `extension/firefox/dialog-hook.js`, `extension/firefox/dialog-page.js`,
   `extension/firefox/net-domain.js`, `extension/firefox/page-records.js`, `extension/firefox/fetch-domain.js`, `extension/firefox/page-hooks.js`,
   `extension/firefox/console-hook.js`, `extension/firefox/console-page.js`,
-  `extension/firefox/mock-hook.js`, `extension/firefox/mock-page.js`
+  `extension/firefox/records-hook.js`, `extension/firefox/mock-hook.js`, `extension/firefox/mock-page.js`

@@ -390,7 +390,7 @@
         const known = d.responseSize || Number(headerOf(d.responseHeaders, "content-length") ?? NaN);
         const error = needsPage(request, d);
         if (error) {
-          const answer = await AutoDOMFirefoxRecords.find(tabId, request.first, { ms: PAGE_ANSWER_MS, world: "MAIN" });
+          const answer = await AutoDOMFirefoxRecords.find(tabId, request.first, { ms: PAGE_ANSWER_MS, asPage: true });
           if (answer?.status === 0) return fail(tabId, request, d, { errorText: "net::ERR_FAILED", corsErrorStatus: { corsError: error } });
           if (!answer) {
             const response = uncertain(responseOf(request, d), "the page may have got an error instead, if it asked with its cookies");
@@ -459,9 +459,18 @@
     if (maxPostDataSize > 0) tab.startingHar = true;
     tabs.set(tabId, tab);
     watch(tabId, tab);
+    if (before) return;
+    try {
+      await AutoDOMFirefoxHooks.install(tabId, "records");
+    } catch (err) {
+      disable(tabId);
+      // debug-capture.js has turned the console on just before, and now gives up.
+      await AutoDOMFirefoxHooks.remove(tabId, "console");
+      throw err;
+    }
   }
 
-  registerDomain("Network", { enable, disable: async (tabId) => disable(tabId), getResponseBody });
+  registerDomain("Network", { enable, disable: (tabId) => (disable(tabId), AutoDOMFirefoxHooks.remove(tabId, "records")), getResponseBody });
   onDetach.addListener(({ tabId }) => disable(tabId));
 
   // ─── The page ───────────────────────────────────────────────

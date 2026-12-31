@@ -1,10 +1,10 @@
 /**
  * AutoDOM — scripts that watch or answer inside a page, in Firefox
  *
- * console-hook.js and mock-hook.js run only in the tabs whose console is captured or
- * whose requests are mocked, and leave when that ends. Each has a part in the add-on's
- * own world (…-hook.js) and one that runs as code of the page (…-page.js); see
- * dialog-page.js for why.
+ * console-hook.js, records-hook.js and mock-hook.js run only in the tabs whose console or
+ * requests are captured or whose requests are mocked, and leave when that ends. They run in
+ * the add-on's own world (…-hook.js); two have a part that runs as code of the page
+ * (…-page.js); see dialog-page.js for why.
  *
  * They must be there before the page's first script. Firefox can register a script only
  * for all tabs, so instead the text of a new page is held back, for some milliseconds,
@@ -26,6 +26,7 @@
   const FILES = {
     console: ["firefox/console-hook.js", "firefox/console-page.js"],
     mock: ["firefox/mock-hook.js", "firefox/mock-page.js"],
+    records: ["firefox/records-hook.js"],
   };
   const INSTALL_MS = 5000; // a page in an endless loop runs no script
   const REMOVE_MS = 1000; // the script then runs when the page can again
@@ -68,7 +69,7 @@
       else if (tab && !target.documentIds) tab.isBlind = true;
     }
     const second = await run({ func: _startHook, args: [name, config] });
-    const third = await run({ files: [pageFile], world: "MAIN" });
+    const third = pageFile ? await run({ files: [pageFile], world: "MAIN" }) : { top: {} };
     // The capture may have ended meanwhile, or have another config.
     const now = tabs.get(tabId)?.hooks;
     if (!now?.has(name)) return void (await run({ func: _stopHook, args: [name] }));
