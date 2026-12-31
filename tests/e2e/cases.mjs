@@ -647,6 +647,78 @@ function imageSize({ data }) {
   });
 }
 
+// ─── fill_form: every kind of field, wherever it is ──────────
+{
+  const YES = "true / on / yes / 1 / checked";
+  const places = {
+    page: ["core", "fill_form", (fields) => ({ fields })],
+    same: ["frames", "iframe_interact", (fields) => ({ iframeSelector: "#same", action: "fill_form", fields })],
+    cross: ["frames", "iframe_interact", (fields) => ({ iframeSelector: "#cross", action: "fill_form", fields })],
+    nested: ["frames", "iframe_interact", async (fields, t) => {
+      const { json } = await t.must("list_iframes");
+      return { frameId: (json.iframes || json.frames).find((f) => String(f.url || f.src).includes("?nested")).frameId, action: "fill_form", fields };
+    }],
+    shadow: ["shadow", "shadow_interact", (fields) => ({ piercingSelector: "#host >>> #shadow-tick", action: "fill_form", fields })],
+  };
+  const where = { page: "in the page", same: "same-site frame", cross: "cross-site frame", nested: "nested frame", shadow: "shadow root" };
+  for (const [name, [group, tool, argsFor]] of Object.entries(places)) {
+    const fill = async (t, values) => argsFor(Object.entries(values).map(([id, value]) => ({ selector: `#${name}-${id}`, value })), t);
+    const ready = (_, page) => eventually(() => page.eval(`state("${name}")`), Boolean, "the fields did not come", 8000);
+    const errors = (r) => Object.fromEntries(r.json.results.map((x) => [x.selector.slice(name.length + 2), x.error ?? null]));
+    const inPlace = inGroup(group, { page: "/fields" });
+    inPlace(tool, `fill_form, ${where[name]}: boxes, radios and the other kinds of field`, {
+      setup: ready,
+      args: (t) => fill(t, { tick: "true", on: "Off", right: "YES", ink: "ink", styled: "1", sw: "on", text: "Ada", framework: "Ada", date: "2026-12-31", number: "42", range: "7", colour: "#00FF00", list: "Blue" }),
+      check: async (r, page) => {
+        deepEqual(Object.values(errors(r)).filter(Boolean), []);
+        const { boxes, sw, noticed, values } = await page.eval(`state("${name}")`);
+        deepEqual([boxes, sw, noticed], [["tick", "right", "ink", "styled"], "true", "Ada"]);
+        deepEqual(values, { text: "Ada", date: "2026-12-31", number: "42", range: "7", colour: "#00ff00", list: "b" });
+        const told = await page.eval("told.slice()");
+        const saw = (id) => told.filter((e) => e.startsWith(`${name} ${id} `)).map((e) => e.split(" ")[2]);
+        for (const id of ["tick", "on", "ink"]) deepEqual(saw(id), ["click", "input", "change"], id);
+        deepEqual(saw("right"), [], "a box that is right already is left alone");
+      },
+    });
+    inPlace(tool, `fill_form, ${where[name]}: what cannot be set is an error of that field`, {
+      setup: ready,
+      args: (t) => fill(t, { off: "true", back: "true", tick: "maybe", pen: "false", date: "31.12.2026", number: "many", range: "99", colour: "green", file: "a.txt", list: "Grey", text: "still set" }),
+      check: async (r, page) => {
+        const said = errors(r);
+        for (const [id, what] of Object.entries({ off: /disabled/, back: /put it back|did not take/, tick: new RegExp(YES), pen: /choose another/, date: /YYYY-MM-DD/, number: /number/, range: /0 to 10/, colour: /#rrggbb/, file: /upload_file/, list: /option/ })) match(String(said[id]), what, id);
+        equal(said.text, null);
+        const { boxes, values } = await page.eval(`state("${name}")`);
+        deepEqual(boxes, ["on", "right", "pen"]);
+        deepEqual(values, { text: "still set", date: "", number: "", range: "5", colour: "#000000", list: "r" });
+      },
+    });
+    if (name === "page") continue;
+    inPlace(tool, `type, ${where[name]}: a checkbox is an error that names fill_form`, {
+      setup: ready,
+      args: async (t) => {
+        const { fields, piercingSelector, ...rest } = await fill(t, { tick: "true" });
+        return { ...rest, action: "type", value: "true", ...(piercingSelector ? { piercingSelector } : { selector: `#${name}-tick` }) };
+      },
+      expectsError: true,
+      check: (r) => match(String(r.error), /checkbox.*fill_form/),
+    });
+  }
+  const page = inGroup("core", { page: "/fields" });
+  page("type_text", "a checkbox is an error that names fill_form", { args: { selector: "#page-tick", text: "true" }, expectsError: true, check: (r) => match(String(r.error), /checkbox.*fill_form/) });
+  page("run_undo", "puts boxes and radios of a script back", {
+    run: async (t) => {
+      await eventually(() => t.page(t.key).eval(`state("page")`), Boolean, "the fields did not come", 8000);
+      const { json } = await t.must("run_code", { code: `return await autodom.fill_form({ fields: [{ selector: "#page-tick", value: "true" }, { selector: "#page-on", value: "false" }, { selector: "#page-ink", value: "true" }] });` });
+      deepEqual((await t.page(t.key).eval(`state("page")`)).boxes, ["tick", "right", "ink"]);
+      return t.call("run_undo", { runId: json.runId });
+    },
+    check: async (r, p) => {
+      equal(r.json.results.filter((x) => x.type === "field" && x.status === "undone").length, 3, r.text);
+      deepEqual((await p.eval(`state("page")`)).boxes, ["on", "right", "pen"]);
+    },
+  });
+}
+
 // ─── shadow ──────────────────────────────────────────────────
 {
   const shadow = inGroup("shadow", { page: "/shadow" });

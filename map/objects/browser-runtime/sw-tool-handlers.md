@@ -105,6 +105,12 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
 - A selector or text target that is not on the page yet is retried on the worker's clock for
   `params.timeout` ms (default `ACT_AUTOWAIT_MS`, `:9076`; 0 fails at once) in `_actOnTarget`
   (`:9078`); a miss carries `hint` and `waited_ms`.
+- `fill_form` has one rule for every kind of field, in the page, in frames and in shadow roots: the page
+  library's `setStepOf` (`extension/background/workflow-engine.js`) turns the action "set" into check, select or
+  fill. It names what a field accepts, never the value that was given, and reads a box again after the page
+  had its turn (`settled`). Frames and roots go through `_fillFieldsInRoot`; only custom elements are set in the
+  page's own world, which alone sees their value. The reply has `success: true` also when a field failed; where
+  only "ok" is looked at that is not ok (`_whyNotOk`, `failedField` in `server/unknown-navigation.js`).
 - `handle_dialog` answers only a dialog the agent was told about (`_namedDialogs`, kept until the tab
   closes; a restart of the worker loses it, and the tab then counts as new). If another one is open it
   names that one and answers nothing. Only in a tab where none was ever named is one answered without

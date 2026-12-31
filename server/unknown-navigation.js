@@ -14,3 +14,11 @@ export function unknownNavigation(result) {
 export function failedBatch(result) {
   return result?.ok === false && result.executed > 0 && Array.isArray(result.results);
 }
+
+// The error of the first field that a fill_form could not set, else "". Its reply has
+// `success: true` all the same: the other fields are filled.
+export function failedField(result) {
+  if (result?.success !== true || !Array.isArray(result.results)) return "";
+  const field = result.results.find((r) => r?.selector !== undefined && r.error);
+  return field ? `Field ${field.selector}: ${field.error}` : "";
+}

@@ -95,33 +95,18 @@ test("iframe_interact type: an element that takes no text is an error", () => {
   assert.match(inFrame(fakeElement({ tagName: "SELECT", isContentEditable: false, value: "r" }), "type", { value: "a" }).error, /select_option/);
 });
 
-// The page function of shadow_interact, on a shadow root with one element.
-function inShadow(el, action) {
-  const source = /^async function toolShadowInteract[\s\S]*?^}/m.exec(swSrc)[0];
-  const start = source.indexOf("(parts, action,");
-  const root = { querySelectorAll: () => [el] };
-  const document = { querySelectorAll: () => [{ shadowRoot: root }] };
-  const run = vm.runInNewContext(`(${source.slice(start, source.indexOf("\n    },", start) + 6)})`, { document, window: {}, Event: class { constructor(type) { this.type = type; } } });
-  return run(["#host", "x"], action, null, false, [{ selector: "x", value: "1" }]);
-}
+test("fill_form of a custom element in the page's own world: its value and events, or an error", () => {
+  const own = fakeElement({ tagName: "MY-FIELD", isContentEditable: false, value: "a" });
+  assert.deepEqual(plain(inFrame(own, "fill_form")), { success: true, results: [{ selector: "x", success: true }] });
+  assert.deepEqual([own.value, own.seen], ["1", ["input", "change"]]);
+  assert.match(inFrame(fakeElement({ tagName: "MY-BOX", isContentEditable: false }), "fill_form").results[0].error, /^Cannot type into <my-box>/);
+});
 
-test("fill_form in a frame or a shadow root fills editable content, and what takes no text is an error", () => {
-  for (const fill of [(el) => inFrame(el, "fill_form"), (el) => inShadow(el, "fill_form")]) {
-    const rich = fakeElement({ tagName: "DIV", isContentEditable: true });
-    assert.deepEqual(plain(fill(rich)), { success: true, results: [{ selector: "x", success: true }] });
-    assert.deepEqual([rich.textContent, rich.value, rich.seen], ["1", undefined, ["input"]]);
-    const box = fakeElement({ tagName: "DIV", isContentEditable: false });
-    assert.match(fill(box).results[0].error, /^Cannot type into <div>/);
-    assert.deepEqual([box.textContent, box.value, box.seen], ["old", undefined, []]);
-    const own = fakeElement({ tagName: "MY-FIELD", isContentEditable: false, value: "a" });
-    fill(own);
-    assert.deepEqual([own.value, own.seen], ["1", ["input", "change"]]);
-    const list = (values) => fakeElement({ tagName: "SELECT", value: "r", options: values.map((value) => ({ value, textContent: `no. ${value}` })) });
-    const [known, unknown] = [list(["r", "1"]), list(["r"])];
-    fill(known);
-    assert.deepEqual([known.value, known.seen], ["1", ["change"]]);
-    assert.match(fill(unknown).results[0].error, /no option "1"/i);
-    assert.deepEqual([unknown.value, unknown.seen], ["r", []]);
+test("iframe_interact type: a checkbox, radio or file field names the tool to use", () => {
+  for (const [type, tool] of [["checkbox", /fill_form/], ["radio", /fill_form/], ["file", /upload_file/]]) {
+    const el = fakeElement({ tagName: "INPUT", type, value: "on" });
+    assert.match(inFrame(el, "type", { value: "true" }).error, tool);
+    assert.deepEqual([el.value, el.seen], ["on", []]);
   }
 });
 

@@ -33,7 +33,7 @@
   // globalThis.__autodomWfLib once per document (idempotent).
   function _pageWfLib() {
     // Keep in sync with WF_LIB_VERSION checks in the entry points below.
-    const VERSION = 11;
+    const VERSION = 12;
     if (globalThis.__autodomWfLib && globalThis.__autodomWfLib.v === VERSION) {
       return { ok: true, cached: true };
     }
@@ -474,6 +474,67 @@
       return { x: r.x + r.width / 2, y: r.y + r.height / 2, action, label: cursorName(el, action), ...(extra || {}) };
     };
 
+    // ─── Fields: what fill_form does with each kind, wherever it is ───
+    // A checkbox, radio or switch, also one that is only made to look like it.
+    const boxOf = (el) => {
+      if (el.tagName === "INPUT") return /^(checkbox|radio)$/.test(el.type) ? el.type : "";
+      const role = (el.getAttribute("role") || "").toLowerCase();
+      return /^(checkbox|switch|radio)$/.test(role) ? role : "";
+    };
+    const isOn = (el) => ("checked" in el ? !!el.checked : el.getAttribute("aria-checked") === "true");
+    const isDisabled = (el) => el.matches(":disabled") || !!el.closest('[aria-disabled="true"]');
+    const YES = ["true", "on", "yes", "1", "checked"];
+    const NO = ["false", "off", "no", "0", "unchecked", ""];
+    // true, false, or undefined for a value that is neither. The box's own value stands for it; for
+    // a radio before anything else ("no" may be the name of a choice).
+    const wantedOf = (el, kind, value) => {
+      const word = value.toLowerCase();
+      const own = value !== "" && el.getAttribute("value") === value;
+      if (own && kind === "radio") return true;
+      return YES.includes(word) || (NO.includes(word) ? false : own || undefined);
+    };
+    // The step that sets this field: check, select or fill; or why there is none. Errors never
+    // repeat the value: it may have been meant for a password field.
+    const setStepOf = (el, step) => {
+      const value = String(step.value == null ? "" : step.value);
+      const kind = boxOf(el);
+      if (isDisabled(el)) return { error: `the ${kind || "field"} is disabled` };
+      if (!kind) return { ...step, action: el.tagName === "SELECT" ? "select" : "fill", value };
+      const want = wantedOf(el, kind, value.trim());
+      if (want !== undefined) return { ...step, action: "check", value: want };
+      const own = kind !== "switch" && el.getAttribute("value");
+      return { error: `a ${kind} does not take this value: use ${YES.join(" / ")}, or false / off / no / 0 / unchecked${own ? `, or its own value "${own}"` : ""}` };
+    };
+    // A page may put a box back, or change one of its own making, a moment after the click. So its
+    // state is read again when the page had its turn. Not a timer: a hidden tab holds those back.
+    const turn = () => new Promise((r) => {
+      const c = new MessageChannel();
+      c.port1.onmessage = () => { c.port1.close(); r(); };
+      c.port2.postMessage(0);
+    });
+    const OWN_BOX_MS = 1500; // a box of the page's own may change by a timer, which a hidden tab holds back for 1 s
+    const settled = async (el, step, res) => {
+      if (!res || !res.ok || step.action !== "check") return res;
+      if (!("checked" in el || el.hasAttribute("aria-checked"))) return res; // a label, for one: it has no state
+      const want = step.value !== false && step.value !== "false";
+      const start = Date.now();
+      await turn();
+      await turn();
+      while (!("checked" in el) && el.isConnected && isOn(el) !== want && Date.now() - start < OWN_BOX_MS) await turn();
+      if (!el.isConnected || isOn(el) === want) return res;
+      return { ok: false, error: `the page did not take it: the ${boxOf(el) || "box"} is ${want ? "not ticked" : "still ticked"}. It may have put it back` };
+    };
+    // Kinds of input that keep only certain values: the browser changes or drops any other.
+    const KINDS = {
+      date: "YYYY-MM-DD", time: "HH:MM", month: "YYYY-MM", week: "YYYY-Www", "datetime-local": "YYYY-MM-DDTHH:MM",
+      color: "#rrggbb", number: "a number", range: "a number",
+    };
+    const took = (type, now, value) => {
+      if (type === "color") return now.toLowerCase() === value.toLowerCase();
+      if (type === "range" || type === "number") return value === "" ? now === "" : now !== "" && Number(now) === Number(value);
+      return value === "" || now !== "";
+    };
+
     const act = (el, step) => {
       try { if (!centreInView(el)) el.scrollIntoView({ block: "center", inline: "nearest" }); } catch (_) {}
       const action = step.action;
@@ -502,8 +563,18 @@
           fire(el, "input");
           return { ok: true, _autodomPointer: ptr(el, "fill") };
         }
-        if (!("value" in el)) return { ok: false, error: "target is not fillable" };
-        setNativeValue(el, step.append ? String(el.value || "") + value : value);
+        const type = el.tagName === "INPUT" ? el.type : "";
+        if (boxOf(el)) return { ok: false, error: `a ${boxOf(el)} takes no text: use fill_form with true or false, or click` };
+        if (type === "file") return { ok: false, error: "a file field takes no text: use upload_file" };
+        if (/^(button|submit|reset|image)$/.test(type)) return { ok: false, error: "a button takes no text: use click" };
+        if (!("value" in el)) return { ok: false, error: `Cannot type into <${el.tagName.toLowerCase()}>: it is not a text field` };
+        const before = el.value;
+        const next = step.append ? String(el.value || "") + value : value;
+        setNativeValue(el, next);
+        if (KINDS[type] && !took(type, el.value, next)) {
+          setNativeValue(el, before);
+          return { ok: false, error: `a field of type ${type} does not take this value: use ${KINDS[type]}${type === "range" ? ` from ${el.min || 0} to ${el.max || 100}, in steps of ${el.step || 1}` : ""}` };
+        }
         fire(el, "input");
         fire(el, "change");
         return { ok: true, _autodomPointer: ptr(el, "fill") };
@@ -530,8 +601,12 @@
       }
       if (action === "check") {
         const want = step.value !== false && step.value !== "false";
-        const cur = "checked" in el ? !!el.checked : el.getAttribute("aria-checked") === "true";
-        if (cur !== want) el.click();
+        const kind = boxOf(el);
+        if (isOn(el) !== want) {
+          if (isDisabled(el)) return { ok: false, error: `the ${kind || "box"} is disabled` };
+          if (kind === "radio" && !want) return { ok: false, error: "a radio cannot be unticked: choose another one of its group" };
+          el.click();
+        }
         return { ok: true, _autodomPointer: ptr(el, "check") };
       }
       if (action === "press") {
@@ -600,7 +675,8 @@
         }
         if (step.action === "select") return { kind: "value", value: String(el.value == null ? "" : el.value) };
         if (step.action === "check") {
-          return { kind: "check", value: "checked" in el ? !!el.checked : el.getAttribute("aria-checked") === "true" };
+          if (boxOf(el) === "radio" && !isOn(el)) return { kind: "none", reason: "a radio cannot be unticked, and none was chosen before" };
+          return { kind: "check", value: isOn(el) };
         }
       } catch (_) {}
       return null;
@@ -608,7 +684,7 @@
 
     // What a field holds now, as compared by undo (value, or checked state).
     const currentOf = (el, action) => {
-      if (action === "check") return "checked" in el ? String(!!el.checked) : String(el.getAttribute("aria-checked") === "true");
+      if (action === "check") return String(isOn(el));
       return el.isContentEditable && !isField(el) ? el.textContent || "" : String(el.value == null ? "" : el.value);
     };
     // FNV-1a: lets undo check "still what the call wrote" without keeping it.
@@ -621,6 +697,11 @@
       return h.toString(16) + ":" + str.length;
     };
     // Undo info for a run_code call: where it acted and what it left behind.
+    // Choosing a radio is undone by choosing the one that was chosen before, not by unticking it.
+    const chosenBefore = (el, step) => {
+      if (step.action !== "check" || el.type !== "radio" || el.checked || !el.name) return null;
+      return all(el.form || el.getRootNode(), "input[type=radio]").find((r) => r.checked && r.name === el.name && r.form === el.form) || null;
+    };
     const undoInfoOf = (el, step) => ({
       after: describe(el),
       origin: location.origin,
@@ -628,14 +709,14 @@
     });
     // Put a field back, but only on the same origin and only when it still
     // holds what the call wrote (otherwise the user or page changed it).
-    const restoreField = (origin, locator, expectedHash, step) => {
+    const restoreField = async (origin, locator, expectedHash, step) => {
       if (origin && location.origin !== origin) return { ok: false, conflict: true, error: "page origin changed (" + location.origin + "); not restored" };
       const hit = resolve(locator);
       if (!hit) return { ok: false, error: "element not found" };
       if (expectedHash && hashOf(currentOf(hit.el, step.action)) !== expectedHash) {
         return { ok: false, conflict: true, error: "the field changed after the call; not restored" };
       }
-      const res = act(hit.el, step);
+      const res = await settled(hit.el, step, act(hit.el, step));
       return { ...res, strategy: hit.strategy };
     };
 
@@ -774,7 +855,7 @@
         if (Date.now() >= deadline) return { ok: false, notFound: true, error: "element not found" };
       }
       const prev = prevOf(hit.el, step);
-      const res = act(hit.el, step);
+      const res = await settled(hit.el, step, act(hit.el, step));
       return {
         ...res,
         ...(prev ? { origin: location.origin, afterHash: hashOf(currentOf(hit.el, step.action)) } : {}),
@@ -798,7 +879,7 @@
       const el = byRef(ref);
       const answer = el && (await askToAct(token, { el, strategy: "ref" }, step));
       if (answer === "no") return REFUSED;
-      return answer === "yes" ? actOnRef(ref, step) : { ok: false, notFound: true, error: "stale or unknown ref: " + ref };
+      return answer === "yes" ? settled(el, step, actOnRef(ref, step)) : { ok: false, notFound: true, error: "stale or unknown ref: " + ref };
     };
 
     // Cheap page digest for before/after step diffs.
@@ -1020,18 +1101,30 @@
       if (action === "fill") return !el.readOnly && (el.isContentEditable || el.matches("input,textarea,select"));
       return action !== "select" || el.localName === "select" || typeof el.click === "function";
     };
+    // For fill_form: a disabled field is found too, so that the reply can say what it is. A box that is
+    // styled is often drawn by its label, with the input itself invisible.
+    const settable = (el) =>
+      !el.closest("[inert]") && !el.readOnly && (visible(el) || Array.from(el.labels || []).some(visible)) &&
+      (el.isContentEditable || el.matches("input,textarea,select") || !!boxOf(el));
+    const accepts = (el, action) => (action === "set" ? settable(el) : acceptsAction(el, action));
+    // The shadow root at the end of these hosts, or { error }. Throws on an invalid selector.
+    const rootAt = (hostPath) => {
+      if (!Array.isArray(hostPath)) return { error: "hostPath must be an array of host selectors" };
+      let root = document;
+      for (const hostSelector of hostPath) {
+        const hosts = root.querySelectorAll(hostSelector);
+        if (hosts.length !== 1) return { error: "Missing or ambiguous shadow host: " + hostSelector };
+        root = hosts[0].shadowRoot;
+        if (!root) return { error: "Shadow root inaccessible or closed: " + hostSelector };
+      }
+      return { root };
+    };
     // Throws on an invalid selector; runAction reports it.
     const find = (target, step) => {
       const t = target || {};
       if (t.hostPath !== undefined) {
-        if (!Array.isArray(t.hostPath)) return { error: "hostPath must be an array of host selectors" };
-        let root = document;
-        for (const hostSelector of t.hostPath) {
-          const hosts = root.querySelectorAll(hostSelector);
-          if (hosts.length !== 1) return { error: "Missing or ambiguous shadow host: " + hostSelector };
-          root = hosts[0].shadowRoot;
-          if (!root) return { error: "Shadow root inaccessible or closed: " + hostSelector };
-        }
+        const { root, error } = rootAt(t.hostPath);
+        if (error) return { error };
         let el;
         if (t.ref) {
           el = byRef(t.ref);
@@ -1051,7 +1144,7 @@
             el = parent;
           }
         }
-        if (el && t.actionableOnly && !acceptsAction(el, step?.action)) return { error: "Target no longer actionable" };
+        if (el && t.actionableOnly && !accepts(el, step?.action)) return { error: "Target no longer actionable" };
         return el ? { el, via: root === document ? "document" : "shadow" } : null;
       }
       if (t.checkContexts && !t.ref && !t.active) {
@@ -1068,7 +1161,7 @@
         }
         const hits = document.querySelectorAll(t.selector);
         if (hits.length > 1) return { needsContext: true };
-        return hits.length && acceptsAction(hits[0], step?.action) ? { el: hits[0], via: "document" } : null;
+        return hits.length && accepts(hits[0], step?.action) ? { el: hits[0], via: "document" } : null;
       }
       if (t.ref) {
         const el = byRef(t.ref);
@@ -1130,6 +1223,50 @@
         ...(el.tagName === "SELECT" && el.selectedIndex >= 0 ? { selectedText: el.options[el.selectedIndex].text } : {}),
         ...(hit.via === "shadow" ? { hosts: shadowHosts(el) } : {}),
       };
+    };
+    // The action "set": what fill_form does to one field. `did` is the action it came to.
+    const runSet = async (target, step) => {
+      let hit;
+      try {
+        hit = find(target, step);
+      } catch (e) {
+        return { ok: false, error: "Invalid selector: " + ((target && target.selector) || "") };
+      }
+      if (!hit) return { ok: false, miss: true };
+      if (hit.needsContext || hit.error) return { ok: false, ...hit };
+      const { el } = hit;
+      const how = setStepOf(el, step);
+      if (how.error) return { ok: false, error: how.error };
+      // What undoes it is read before it is done.
+      const other = step.undo ? chosenBefore(el, how) : null;
+      const prev = other ? { kind: "check", value: true } : step.undo ? prevOf(el, how) : null;
+      const res = await settled(el, how, act(el, how));
+      return {
+        ...res,
+        did: how.action,
+        ...(step.undo ? { ...undoInfoOf(other || el, how), ...(prev ? { prev } : {}) } : {}),
+        via: hit.via,
+        tag: el.tagName,
+        ...(hit.via === "shadow" ? { hosts: shadowHosts(el) } : {}),
+      };
+    };
+    // fill_form in a frame or a shadow root: each field by its own selector in that root. A custom
+    // element may have a value that only the page's own world sees: `custom`, for the worker.
+    const fillFields = async (hostPath, fields) => {
+      const { root, error } = rootAt(hostPath);
+      if (error) return { error };
+      const results = [];
+      for (const { selector, value } of fields) {
+        const hits = root.querySelectorAll(selector);
+        const el = hits[0];
+        const failed = hits.length > 1 ? "Ambiguous field" : !el ? "Not found" : null;
+        if (failed) { results.push({ selector, error: failed }); continue; }
+        if (el.localName.includes("-") && !el.isContentEditable && !boxOf(el)) { results.push({ selector, custom: true }); continue; }
+        const how = setStepOf(el, { action: "set", value });
+        const res = how.error ? how : await settled(el, how, act(el, how));
+        results.push({ selector, ...(res.ok ? { success: true } : { error: res.error }) });
+      }
+      return { success: true, results };
     };
     const runActions = (list) => list.map(([target, step]) => runAction(target, step));
 
@@ -1319,7 +1456,7 @@
       };
       let res;
       try {
-        res = await (kind === "ref" ? actOnRef(a, step) : runAction(a, step));
+        res = await (kind === "ref" ? actOnRef(a, step) : step && step.action === "set" ? runSet(a, step) : runAction(a, step));
       } catch (err) {
         drop();
         throw err;
@@ -1340,6 +1477,8 @@
       candidates,
       byRef,
       act,
+      runSet,
+      fillFields,
       actOnRef,
       healOnRef,
       runAction,
@@ -1368,7 +1507,7 @@
   // VERSION in _pageWfLib (each function is serialized on its own).
   function _pageWfStartRecording(nonce, opts) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 11 ? L.startRecording(nonce, opts) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 12 ? L.startRecording(nonce, opts) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfStopRecording() {
     const L = globalThis.__autodomWfLib;
@@ -1376,54 +1515,59 @@
   }
   function _pageWfRunStep(step, timeoutMs, token) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 11 ? L.runStep(step, timeoutMs, token) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 12 ? L.runStep(step, timeoutMs, token) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfRestoreField(origin, locator, expectedHash, step) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 11 && L.restoreField
+    return L && L.v === 12 && L.restoreField
       ? L.restoreField(origin, locator, expectedHash, step)
       : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   // token: only for a step of a run (healing).
   function _pageWfActOnRef(ref, step, token) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 11 ? (token ? L.healOnRef(ref, step, token) : L.actOnRef(ref, step)) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 12 ? (token ? L.healOnRef(ref, step, token) : L.actOnRef(ref, step)) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfRunAction(target, step) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 11 ? L.runAction(target, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 12 ? (step && step.action === "set" ? L.runSet(target, step) : L.runAction(target, step)) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+  }
+  function _pageWfFillFields(hostPath, fields) {
+    const L = globalThis.__autodomWfLib;
+    if (!L || L.v !== 12) return { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L.fillFields(hostPath, fields).catch((e) => ({ error: e.message }));
   }
   function _pageWfRunActions(list) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 11 ? L.runActions(list) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 12 ? L.runActions(list) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfAdoptAx() {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 11 ? L.adoptAx() : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 12 ? L.adoptAx() : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfObserveArm() {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 11 ? L.observeArm() : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 12 ? L.observeArm() : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfObserveCollect(final, quietMs) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 11 ? L.observeCollect(final, quietMs) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 12 ? L.observeCollect(final, quietMs) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfObserveAct(kind, a, step) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 11 ? L.observeAct(kind, a, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 12 ? L.observeAct(kind, a, step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfCandidates(limit) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 11 ? { ok: true, candidates: L.candidates(limit) } : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 12 ? { ok: true, candidates: L.candidates(limit) } : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfResolveOnly(step) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 11 ? L.resolveOnly(step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 12 ? L.resolveOnly(step) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfMark(limit, nearBbox, opts) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 11 ? L.markCandidates(limit, nearBbox, opts) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 12 ? L.markCandidates(limit, nearBbox, opts) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   function _pageWfClearMarks() {
     const L = globalThis.__autodomWfLib;
@@ -1431,7 +1575,7 @@
   }
   function _pageWfRemoveStorage(origin, local, session) {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 11 ? L.removeStorage(origin, local, session) : { ok: false, needLib: true, error: "workflow lib not loaded" };
+    return L && L.v === 12 ? L.removeStorage(origin, local, session) : { ok: false, needLib: true, error: "workflow lib not loaded" };
   }
   // Undo of a run_code set_storage call. Self-contained (no page library).
   function _pageWfRestoreStorageValue(origin, area, key, previous) {
@@ -1457,7 +1601,7 @@
   }
   function _pageWfDigest() {
     const L = globalThis.__autodomWfLib;
-    return L && L.v === 11 ? L.digest() : { needLib: true };
+    return L && L.v === 12 ? L.digest() : { needLib: true };
   }
   // Fast-mode settle: resolve once the DOM has been quiet for idleMs (no
   // mutations), or after capMs at the latest. Self-contained, no library.
@@ -3677,6 +3821,7 @@
       _pageWfActOnRef,
       _pageWfRunAction,
       _pageWfRunActions,
+      _pageWfFillFields,
       _pageWfAdoptAx,
       _pageWfObserveArm,
       _pageWfObserveCollect,

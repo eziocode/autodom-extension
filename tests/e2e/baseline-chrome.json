@@ -744,6 +744,134 @@
   "detail": ""
  },
  {
+  "tool": "fill_form",
+  "case": "fill_form, in the page: boxes, radios and the other kinds of field",
+  "group": "core",
+  "status": "pass",
+  "ms": 505,
+  "detail": ""
+ },
+ {
+  "tool": "fill_form",
+  "case": "fill_form, in the page: what cannot be set is an error of that field",
+  "group": "core",
+  "status": "pass",
+  "ms": 432,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, same-site frame: boxes, radios and the other kinds of field",
+  "group": "frames",
+  "status": "pass",
+  "ms": 508,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, same-site frame: what cannot be set is an error of that field",
+  "group": "frames",
+  "status": "pass",
+  "ms": 342,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "type, same-site frame: a checkbox is an error that names fill_form",
+  "group": "frames",
+  "status": "pass",
+  "ms": 391,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, cross-site frame: boxes, radios and the other kinds of field",
+  "group": "frames",
+  "status": "pass",
+  "ms": 876,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, cross-site frame: what cannot be set is an error of that field",
+  "group": "frames",
+  "status": "pass",
+  "ms": 278,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "type, cross-site frame: a checkbox is an error that names fill_form",
+  "group": "frames",
+  "status": "pass",
+  "ms": 352,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, nested frame: boxes, radios and the other kinds of field",
+  "group": "frames",
+  "status": "pass",
+  "ms": 282,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, nested frame: what cannot be set is an error of that field",
+  "group": "frames",
+  "status": "pass",
+  "ms": 372,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "type, nested frame: a checkbox is an error that names fill_form",
+  "group": "frames",
+  "status": "pass",
+  "ms": 299,
+  "detail": ""
+ },
+ {
+  "tool": "shadow_interact",
+  "case": "fill_form, shadow root: boxes, radios and the other kinds of field",
+  "group": "shadow",
+  "status": "pass",
+  "ms": 376,
+  "detail": ""
+ },
+ {
+  "tool": "shadow_interact",
+  "case": "fill_form, shadow root: what cannot be set is an error of that field",
+  "group": "shadow",
+  "status": "pass",
+  "ms": 397,
+  "detail": ""
+ },
+ {
+  "tool": "shadow_interact",
+  "case": "type, shadow root: a checkbox is an error that names fill_form",
+  "group": "shadow",
+  "status": "pass",
+  "ms": 311,
+  "detail": ""
+ },
+ {
+  "tool": "type_text",
+  "case": "a checkbox is an error that names fill_form",
+  "group": "core",
+  "status": "pass",
+  "ms": 413,
+  "detail": ""
+ },
+ {
+  "tool": "run_undo",
+  "case": "puts boxes and radios of a script back",
+  "group": "core",
+  "status": "pass",
+  "ms": 497,
+  "detail": ""
+ },
+ {
   "tool": "list_shadow_roots",
   "case": "lists open roots",
   "group": "shadow",

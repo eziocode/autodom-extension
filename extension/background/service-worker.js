@@ -1704,8 +1704,12 @@ function _withCallContext(ctx, fn) {
     });
 }
 
-// Why a tool result is not "ok", else undefined: its error, the first failed step of a batch, or
-// the note of a step back or forward of which nobody knows whether it worked (_stepHistory). For
+// The first field that a fill_form could not set. The reply itself has `success: true` all the same.
+const _failedField = (result) =>
+  result?.success === true && Array.isArray(result.results) ? result.results.find((r) => r?.selector !== undefined && r.error) : undefined;
+
+// Why a tool result is not "ok", else undefined: its error, the first failed step of a batch or
+// field of a form, or the note of a step back or forward of which nobody knows whether it worked (_stepHistory). For
 // every place that makes "ok" or "not ok" of a result. The server has the same rules:
 // server/unknown-navigation.js.
 function _whyNotOk(result) {
@@ -1714,6 +1718,8 @@ function _whyNotOk(result) {
     const at = result.results.find((item) => !item.result?.ok || item.result.error);
     if (at) return `Step ${at.step} (${at.tool}) failed: ${_whyNotOk(at.result) || at.result?.reason || "it was not done"}`;
   }
+  const field = _failedField(result);
+  if (field) return `Field ${field.selector}: ${field.error}`;
   const unknown = /^(back|forward)$/.test(result?.action) && result.loaded === false && !result.success;
   return unknown ? result.note : undefined;
 }
@@ -9596,7 +9602,7 @@ async function _actOnTarget(ctx, target, step, params = {}) {
     const res = got.res;
     if (res?.ok) {
       if (undo) {
-        undo.add({ action: step.action, prev: res.prev, after: res.after, origin: res.origin, afterHash: res.afterHash, frameId: scope.frameId ?? null });
+        undo.add({ action: res.did || step.action, prev: res.prev, after: res.after, origin: res.origin, afterHash: res.afterHash, frameId: scope.frameId ?? null });
         for (const k of ["prev", "after", "origin", "afterHash"]) delete res[k];
       }
       return { ...res, ..._actionContext({ ...target, ...scope }) };
@@ -9622,7 +9628,7 @@ async function _actOnTarget(ctx, target, step, params = {}) {
 // overwrote, storage keys and cookies it added, navigation) in the
 // workflow engine's RAM-only undo store, and tells the script's run
 // record what can be undone (result.__undo, stripped by the server).
-const _UNDO_FIELD_ACTIONS = new Set(["fill", "select", "check"]);
+const _UNDO_FIELD_ACTIONS = new Set(["set", "fill", "select", "check"]);
 const _UNDO_TOOLS = new Set([
   "click", "double_click", "type_text", "type_by_index", "fill_form", "select_option", "press_key",
   "navigate", "set_storage", "set_attribute", "set_cookie", "delete_cookie", "clear_cookies",
@@ -10808,10 +10814,11 @@ async function toolEvaluateScript(params, ctx) {
 }
 
 // 7. Fill form
+// "set": the page library finds out what kind of field it is, and does or says what fits (setStepOf).
 async function toolFillForm(params, ctx) {
   const results = [];
   for (const field of params?.fields || []) {
-    const res = await _actOnTarget(ctx, { selector: field.selector }, { action: "fill", value: field.value }, { ...params, ...field });
+    const res = await _actOnTarget(ctx, { selector: field.selector }, { action: "set", value: field.value }, { ...params, ...field });
     results.push(res.ok ? { selector: field.selector, success: true, ..._foundIn(res) }
       : { selector: field.selector, ...res });
   }
@@ -18292,6 +18299,8 @@ async function toolTypeByIndex(params, ctx) {
       }
 
       function typeIntoElement(el) {
+        const box = el.tagName === "INPUT" && /^(checkbox|radio|file)$/.exec(el.type)?.[0];
+        if (box) return { error: `Cannot type into a ${box}: use ${box === "file" ? "upload_file" : "fill_form with true or false, or click"}` };
         el.focus();
         if (clearFirst) {
           el.value = "";
@@ -18824,7 +18833,8 @@ function _runIframeInteractInPage(action, selector, text, value, fields, clearFi
       const el = one(selector);
       if (!el)
         return { error: `Element not found in iframe: ${selector}` };
-      const why = el.tagName === "SELECT" ? "use select_option" : takesNoText(el);
+      const box = isField(el) && /^(checkbox|radio|file)$/.exec(el.type)?.[0];
+      const why = el.tagName === "SELECT" ? "use select_option" : box ? `a ${box} takes no text, use ${box === "file" ? "upload_file" : "fill_form with true or false, or click"}` : takesNoText(el);
       if (why) return { error: `Cannot type into <${el.tagName.toLowerCase()}>: ${why}` };
       el.focus();
       // Also every element of a document in designMode.
@@ -18885,34 +18895,19 @@ function _runIframeInteractInPage(action, selector, text, value, fields, clearFi
       return { text: (root.body || root).innerText ?? root.textContent };
     }
 
-    // fill_form
+    // fill_form: only custom elements come here (_fillFieldsInRoot); the page's world sees their value.
     if (action === "fill_form" && fields) {
       const results = [];
       for (const field of fields) {
         const el = one(field.selector);
-        if (!el) {
-          results.push({ selector: field.selector, error: "Not found" });
-          continue;
-        }
-        const isSelect = el.tagName === "SELECT";
-        const why = !isSelect && takesNoText(el);
-        const option = isSelect && Array.from(el.options || []).find((o) => o.value === String(field.value) || o.textContent.trim() === String(field.value));
-        if (why || (isSelect && !option)) {
-          results.push({ selector: field.selector, error: why ? `Cannot type into <${el.tagName.toLowerCase()}>: ${why}` : `The list has no option "${field.value}"` });
+        const why = !el ? "Not found" : takesNoText(el) && `Cannot type into <${el.tagName.toLowerCase()}>: it is not a text field`;
+        if (why) {
+          results.push({ selector: field.selector, error: why });
           continue;
         }
         el.focus();
-        if (isSelect) {
-          el.value = option.value;
-          el.dispatchEvent(new Event("change", { bubbles: true }));
-        } else if (el.isContentEditable && !isField(el)) {
-          el.textContent = field.value;
-          el.dispatchEvent(new Event("input", { bubbles: true }));
-        } else {
-          el.value = field.value;
-          el.dispatchEvent(new Event("input", { bubbles: true }));
-          el.dispatchEvent(new Event("change", { bubbles: true }));
-        }
+        el.value = field.value;
+        for (const type of ["input", "change"]) el.dispatchEvent(new Event(type, { bubbles: true, composed: true }));
         results.push({ selector: field.selector, success: true });
       }
       return { success: true, results };
@@ -19036,6 +19031,26 @@ function _missingValue(action, value, fields, names = "value") {
   return empty ? { error: `fill_form needs a value for every field; ${empty.selector || "one"} has none` } : null;
 }
 
+// fill_form in a frame or a shadow root, by the same rule as in the page itself: the page library's.
+// Returns the injection's entry, as executeScript does.
+async function _fillFieldsInRoot(tabId, { frameId, documentId, hostPath }, fields) {
+  const inject = async (func, args, world) =>
+    executeInTab(tabId, func, args, world, frameId, documentId, (_tabId, entry) => entry);
+  const { _pageWfFillFields, _pageWfLib } = globalThis.AutoDOMWorkflow._page;
+  let entry = await inject(_pageWfFillFields, [hostPath, fields], "ISOLATED");
+  if (entry?.result?.needLib) {
+    await inject(_pageWfLib, [], "ISOLATED");
+    entry = await inject(_pageWfFillFields, [hostPath, fields], "ISOLATED");
+  }
+  const results = entry?.result?.results || [];
+  const own = results.flatMap((r, i) => (r.custom ? [i] : []));
+  if (own.length) {
+    const { result } = await inject(_runIframeInteractInPage, ["fill_form", null, null, null, own.map((i) => fields[i]), false, null, null, hostPath], "MAIN");
+    own.forEach((at, i) => (results[at] = result?.results?.[i] || { selector: fields[at].selector, error: result?.error || _NO_PAGE_ANSWER }));
+  }
+  return entry;
+}
+
 async function toolIframeInteract(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { frameId, action, selector, text, fields, clearFirst } = params;
@@ -19073,7 +19088,9 @@ async function toolIframeInteract(params, ctx) {
   }
 
   try {
-    const results = await chrome.scripting.executeScript({
+    const results = action === "fill_form" && fields
+      ? [await _fillFieldsInRoot(tab.id, { frameId: targetFrameId, documentId, hostPath: params.hostPath ?? [] }, fields)]
+      : await chrome.scripting.executeScript({
       target: await AutoDOMContext.injectionTarget(tab.id, { frameId: targetFrameId, documentId }),
       world: "MAIN",
       func: _runIframeInteractInPage,
@@ -19123,9 +19140,10 @@ async function toolShadowInteract(params, ctx) {
     return { error: "piercingSelector is required (e.g. 'my-component >>> .inner-button')" };
   }
 
-  const result = await executePointerInTab(
+  const fills = action === "fill_form" && fields;
+  let result = await executePointerInTab(
     tab.id,
-    (parts, action, value, clearFirst, fields, direction, pixels) => {
+    (parts, action, value, clearFirst, direction, pixels) => {
       // Traverse through shadow boundaries
       let currentRoot = document;
       for (let i = 0; i < parts.length - 1; i++) {
@@ -19187,7 +19205,8 @@ async function toolShadowInteract(params, ctx) {
       }
 
       if (action === "type") {
-        const why = el.tagName === "SELECT" ? "use select_option" : takesNoText(el);
+        const box = isField(el) && /^(checkbox|radio|file)$/.exec(el.type)?.[0];
+        const why = el.tagName === "SELECT" ? "use select_option" : box ? `a ${box} takes no text, use ${box === "file" ? "upload_file" : "fill_form with true or false, or click"}` : takesNoText(el);
         if (why) return { error: `Cannot type into <${el.tagName.toLowerCase()}>: ${why}` };
         el.focus();
         if (el.isContentEditable && !isField(el)) {
@@ -19233,46 +19252,6 @@ async function toolShadowInteract(params, ctx) {
           });
         }
         return { success: true, count: els.length, items };
-      }
-
-      if (action === "fill_form" && fields) {
-        const results = [];
-        for (const field of fields) {
-          const matches = currentRoot.querySelectorAll(field.selector);
-          if (matches.length > 1) { results.push({ selector: field.selector, error: "Ambiguous field" }); continue; }
-          const fieldEl = matches[0];
-          if (!fieldEl) {
-            results.push({ selector: field.selector, error: "Not found" });
-            continue;
-          }
-          const isSelect = fieldEl.tagName === "SELECT";
-          const why = !isSelect && takesNoText(fieldEl);
-          const option = isSelect && Array.from(fieldEl.options || []).find((o) => o.value === String(field.value) || o.textContent.trim() === String(field.value));
-          if (why || (isSelect && !option)) {
-            results.push({ selector: field.selector, error: why ? `Cannot type into <${fieldEl.tagName.toLowerCase()}>: ${why}` : `The list has no option "${field.value}"` });
-            continue;
-          }
-          fieldEl.focus();
-          if (isSelect) {
-            fieldEl.value = option.value;
-            fieldEl.dispatchEvent(
-              new Event("change", { bubbles: true, composed: true }),
-            );
-          } else if (fieldEl.isContentEditable && !isField(fieldEl)) {
-            fieldEl.textContent = field.value;
-            fieldEl.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-          } else {
-            fieldEl.value = field.value;
-            fieldEl.dispatchEvent(
-              new Event("input", { bubbles: true, composed: true }),
-            );
-            fieldEl.dispatchEvent(
-              new Event("change", { bubbles: true, composed: true }),
-            );
-          }
-          results.push({ selector: field.selector, success: true });
-        }
-        return { success: true, results };
       }
 
       if (action === "get_dom_state") {
@@ -19349,9 +19328,14 @@ async function toolShadowInteract(params, ctx) {
 
       return { error: `Unknown shadow action: ${action}` };
     },
-    [parts, action || "query", value ?? null, !!clearFirst, fields ?? null, params.direction ?? null, params.pixels ?? null],
+    // fill_form: only whether the root and the target are there.
+    [parts, fills ? "query" : action || "query", value ?? null, !!clearFirst, params.direction ?? null, params.pixels ?? null],
     "ISOLATED", params.frameId, params.documentId,
   ) ?? { error: _NO_PAGE_ANSWER };
+  if (fills && !result.error) {
+    const entry = await _fillFieldsInRoot(tab.id, { frameId: params.frameId, documentId: params.documentId, hostPath: parts.slice(0, -1) }, fields);
+    result = entry?.result ?? { error: _NO_PAGE_ANSWER };
+  }
   const target = { ...AutoDOMContext.scopeOf(params), frameId: params.frameId ?? (params.documentId ? undefined : 0), hostPath: parts.slice(0, -1), selector: parts.at(-1) };
   return { ...result, contextHighlights: [{ kind: "shadow", target }] };
 }
