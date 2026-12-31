@@ -6464,7 +6464,8 @@ async function _onWsConn_APPROVAL_REQUEST(message) {
   if (_AutoDOMTabGroup()?.sessionState(owner).status === "ended") return;
   // What the hold was made for stays the question. Only one that knows no page is looked up.
   const { target, ...request } = message;
-  await _AutoDOMTabGroup()?.lookAtFront().catch(() => {});
+  // Not waited for: an APPROVAL_DONE that comes meanwhile would find nothing to withdraw.
+  void _AutoDOMTabGroup()?.lookAtFront().catch(() => {});
   const page = message.shown ?? (message.domain ? null : (await _approvalPage(owner, { tool: message.tool, params: target })).page ?? null);
   await _approvals?.add({ ...request, domain: message.domain || page?.site || null, shown: page, noPage: page ? !page.site : false });
 }

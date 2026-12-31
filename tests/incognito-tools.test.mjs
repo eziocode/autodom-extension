@@ -474,3 +474,12 @@ test("an open side panel hears of a question about a private page too, and is no
   await w.sw.run(`_approvals.dropClient("mcp_1")`);
   assert.deepEqual(told.filter((t) => t === "APPROVALS_CHANGED").length, 2);
 });
+
+test("a question that is withdrawn right after it was asked again does not come back", async () => {
+  const w = await world();
+  await w.call("navigate", NAV);
+  const request = { confirmId: 5, clientId: "mcp_1", session: A, tool: "click", domain: "a.test", shown: { site: "a.test", tabId: 10 }, params: "{}", expiresAt: Date.now() + 60000 };
+  w.sw.run(`void _onWsConn_APPROVAL_REQUEST(${JSON.stringify(request)}); void _approvals.remove({ clientId: "mcp_1", confirmId: 5 });`);
+  await settle(50);
+  assert.equal(await w.sw.run(`_approvals.count()`), 0);
+});
