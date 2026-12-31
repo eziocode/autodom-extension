@@ -81,6 +81,7 @@
   const ready = () => (readyPromise ??= start());
   async function start() {
     AutoDOMTabGroup.onRelease(sessionEnded);
+    askForFocus().catch(() => {}); // nothing waits for it
     const saved = (await chrome.storage.session.get(STORAGE_KEY).catch(() => null))?.[STORAGE_KEY] ?? [];
     for (const [tabId, state] of saved) {
       try {
@@ -691,7 +692,7 @@
   let focusedAt = null; // { windowId, since }
   const leftAt = new Map(); // windowId -> { since, at } of the last time it had the focus
   const givenBackAt = new Map(); // windowId -> when AutoDOM, having made it, gave the focus back
-  const TOLD_MS = 1000; // Firefox tells of the focus a moment later
+  const TOLD_MS = 250; // Firefox tells of the focus a moment later
 
   chrome.windows.onFocusChanged?.addListener((windowId) => {
     if (focusedAt) leftAt.set(focusedAt.windowId, { since: focusedAt.since, at: Date.now() });
@@ -699,13 +700,19 @@
   });
   chrome.windows.onRemoved?.addListener((windowId) => [leftAt, givenBackAt].forEach((map) => map.delete(windowId)));
 
+  // Firefox tells only of changes, and this page may have started anew.
+  async function askForFocus() {
+    const last = await chrome.windows.getLastFocused();
+    if (last.focused) focusedAt ??= { windowId: last.id, since: Date.now() };
+  }
+
   // For tab-isolation.js. false for every other window.
   function userIsAway(windowId) {
     if (!isViewportWindow(windowId) || focusedAt?.windowId === windowId) return false;
     const last = leftAt.get(windowId);
     if (!last || Date.now() - last.at > AutoDOMTabGroup.USER_CLICK_MS) return true;
-    // It had the focus only because AutoDOM made it.
-    return last.at <= (givenBackAt.get(windowId) ?? -Infinity) + TOLD_MS;
+    // It got the focus only because AutoDOM made it.
+    return last.since <= (givenBackAt.get(windowId) ?? -Infinity) + TOLD_MS;
   }
 
   // ─── The end ────────────────────────────────────────────────

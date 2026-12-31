@@ -1045,6 +1045,41 @@ test("a page in its own window: the user counts as being there only while they a
   assert.equal(userIsAway(windowId), true);
 });
 
+test("a short visit right after the window was made is the user's", async () => {
+  let now = 1_000_000;
+  const fx = await withGroup({ globals: { Date: class extends Date { static now() { return now; } } } });
+  await fx.call("set_viewport", { width: 400, height: 500 });
+  await settle(20);
+  const { windowId } = fx.tabs.get(1);
+  now += 400;
+  fx.focus(windowId);
+  await settle(20);
+  now += 200;
+  fx.focus(1);
+  await settle(20);
+  assert.equal(fx.sw.ctx.AutoDOMBrowser.userIsAway(windowId), false);
+  now += 5100;
+  assert.equal(fx.sw.ctx.AutoDOMBrowser.userIsAway(windowId), true);
+});
+
+test("after a restart: the window that has the focus is known, unless another application has it", async () => {
+  const viewport = { windowId: 9, width: 400, height: 500, home: { windowId: 1, index: 0, pinned: false, groupId: -1 } };
+  for (const otherApp of [false, true]) {
+    const fx = await firefox({
+      more: [{ id: 2 }],
+      session: { __autodom_firefox_emulation: [[1, { viewport }]] },
+      prepare: ({ windows, tabs, state }) => {
+        windows.set(9, { id: 9, type: "popup", width: 400, height: 501, state: "normal" });
+        Object.assign(tabs.get(1), { windowId: 9, index: 0 });
+        Object.assign(state, { focused: 9, otherApp });
+      },
+    });
+    await fx.call("set_geolocation", { clear: true }); // the saved state is read
+    await settle(20);
+    assert.equal(fx.sw.ctx.AutoDOMBrowser.userIsAway(9), otherApp);
+  }
+});
+
 test("a chat's size stays also when a client had set the same one, and an ended size is off the record", async () => {
   const fx = await withChat();
   const phone = { width: 400, height: 500 };
