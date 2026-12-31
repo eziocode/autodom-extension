@@ -233,6 +233,32 @@ test("a page that cannot be loaded: a session knows, else it is said that nobody
   assert.ok(ms < 1500, `nothing more to wait for, it took ${ms} ms`);
 });
 
+test("an address or a reload in a tab without a session, on a page that then blocks: PAGE_BLOCKED, no success", async () => {
+  for (const params of [{ url: "https://crm.test/new" }, { action: "reload" }]) {
+    const go = (c) => async (id) => ((c.scripting.executeScript = () => new Promise(() => {})), { id, status: "loading" });
+    const sw = await load({ setup: (c) => (c.tabs.update = c.tabs.reload = go(c)) });
+    sw.tabs.set(1, { ...sw.tabs.get(1), status: "loading" });
+    const { result } = await sw.tool("navigate", { ...params, timeout: 400 });
+    assert.equal(result.error, "PAGE_BLOCKED", JSON.stringify(result));
+    assert.match(result.hint, /busy, or ask in a dialog whether to leave it: ask the user/);
+    assert.equal(result.success, undefined);
+    assert.equal(sw.asked.attach, 0, "no session is opened for it");
+  }
+});
+
+test("a page that is only slow to load is still loading, not blocked", async () => {
+  for (const session of [false, true]) {
+    const sw = await load({ session, setup: (c) => (c.tabs.update = async (id) => ({ id, status: "loading" })) });
+    sw.tabs.set(1, { ...sw.tabs.get(1), status: "loading" });
+    const run = sw.chrome.scripting.executeScript;
+    // A script that waits for the page to be ready gets no answer while it loads.
+    sw.chrome.scripting.executeScript = (call) => (call.injectImmediately ? run(call) : new Promise(() => {}));
+    const { result } = await sw.tool("navigate", { url: "https://crm.test/new", timeout: 400 });
+    assert.deepEqual([result.error, result.success, result.loaded], [undefined, true, false], JSON.stringify(result));
+    assert.match(result.note, /still loading/);
+  }
+});
+
 // ─── Where only "ok" is looked at ────────────────────────────
 
 // Nobody knows whether the page that cannot be loaded is the previous one.

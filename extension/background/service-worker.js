@@ -9200,6 +9200,11 @@ async function _navigateTab(tab, params, ctx) {
   // The page may ask before it is left, or the next one open a dialog while it loads.
   const afterLoad = async (loaded, reply) => {
     const load = await _orDialog(tab.id, loaded);
+    // Nobody watches this tab for dialogs, and no session is opened to find out: one shows only in
+    // that nothing runs in the page.
+    if (load !== _DIALOG && !load.loaded && !_dialogWatchTabs.has(tab.id) && (await _isPageBlocked(tab.id, { injectImmediately: true }))) {
+      return { error: "PAGE_BLOCKED", hint: `The tab was told to ${url ? `go to ${url}` : "reload"}, but the page does not respond. It may be busy, or ask in a dialog whether to leave it: ask the user to answer that one.` };
+    }
     if (load !== _DIALOG) return { ...reply, ...load };
     const dialog = _pendingDialogs.get(tab.id);
     return { ...reply, interrupted: "dialog", hint: _dialogHint(dialog), page_changes: { dialog } };
