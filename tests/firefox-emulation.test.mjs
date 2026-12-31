@@ -663,6 +663,21 @@ test("the only tab of the user's window: the window stays", async () => {
   assert.equal(fx.tabs.get(1).windowId, 1);
 });
 
+test("a private tab goes back to its own window, not to the session's group in a normal one", async () => {
+  const win = { type: "normal", width: 1200, height: 800, state: "normal", incognito: true };
+  const fx = await firefox({
+    tab: { active: false, index: 1, windowId: 5, incognito: true },
+    more: [{ id: 2, active: true, groupId: GROUP }, { id: 3, index: 0, windowId: 5, incognito: true, active: true }],
+    groups: [{ id: GROUP, windowId: 1, title: "AutoDOM", color: "blue" }],
+    prepare: ({ windows }) => windows.set(5, { id: 5, ...win }),
+  });
+  fx.sw.run(`AutoDOMTabGroup.list = () => ({ groupId: ${GROUP}, owned: [1], adopted: [] }); AutoDOMTabGroup.regroupTab = async () => {}`); // Firefox refuses that
+  await fx.call("set_viewport", { width: 400, height: 500 });
+  assert.deepEqual(size(fx), [400, 500]);
+  assert.equal((await fx.call("emulate", { reset: true })).success, true);
+  assert.equal(fx.tabs.get(1).windowId, 5);
+});
+
 test("two tabs at once: the focus goes back to the user's window, not to the other tab's", async () => {
   const fx = await withGroup({ tabs: [{ id: 3, index: 2 }] });
   await fx.sw.tool("set_viewport", { width: 300, height: 300 }); // the domain is ready

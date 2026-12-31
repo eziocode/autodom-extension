@@ -107,9 +107,16 @@ without them is isolated the same way (`extension/background/tab-isolation.js`).
 - Tools `pin_tab` (`server/index.js`), `finish_session`.
 - `onTabTaken(fn)` / `onTabReleased(fn)`: a tab becomes AutoDOM's to work in (opened, adopted, claimed), or
   an adopted one is given back.
-- `openTab(url, windowId)`, used by `createOwnedTab()`: without a window it takes the normal one used last
-  that is not private (`publicWindowId()`), and makes one when only private ones are open. So a session is
-  never in an incognito window unless it took the user's tab there with `pin_tab`.
+- `openTab(url, { windowId, active })`, used by `createOwnedTab()`, and by `open_new_tab` without isolation:
+  without a window it takes the normal one used last that is not private (`publicWindowId()`), and makes one
+  when only private ones are open. Where Firefox makes every window private ("Never remember history",
+  `extension.inIncognitoContext`), it takes the last one. So a session is never in an incognito window unless
+  it took the user's tab there with `pin_tab`.
+- From then on (`isPrivate`, also after that tab has closed) its next tabs are in private windows only: in that
+  tab's, else in another that is open, else an error (`nextWindow()`).
+- `made`, kept in `storage.session`: the windows AutoDOM made. One closes with its last tab while the browser
+  has another (`mayClose()`), and until the user turns to it the tab in front there counts as in the
+  background (`userIsAway()`).
 - `lastNormalWindow()`: the window used last, private or not: the one that gets the focus back. Firefox ignores
   `windowTypes` in `getLastFocused` and may give a popup, so its `type` is checked; `null` when it is not
   known. `newGroup(tabId, look)`: a group in the tab's own window, not in the one used last, which is the
@@ -130,7 +137,8 @@ without them is isolated the same way (`extension/background/tab-isolation.js`).
     the service worker, each step of a workflow run), for `ACTED_MS` after, or when the guard's
     `actedRecently` says so. Then `childIsUsers` is asked too, and here "not known" means the user's.
   - A page in a window made for its size (Firefox) is in front there without the user, so it counts as in
-    the background unless that window has the focus or had it up to `USER_CLICK_MS` ago (`userIsAway`).
+    the background unless that window has the focus or had it up to `USER_CLICK_MS` ago (`userIsAway`). The
+    same in a window made because only private ones were open, until the user turns to it.
   - `asIs`: the user was at that page when the tab came, or up to `USER_CLICK_MS` before, or it is not
     known. It is adopted: AutoDOM works in it but never moves, groups or closes it (`staysPut`; in Firefox
     `set_viewport` is an error there). `finish_session` names it in `leftOpen`. A page the user opens in it

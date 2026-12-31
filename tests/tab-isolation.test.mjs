@@ -27,7 +27,7 @@ function makeChrome({ withGroups = true, sessionSeed, firstTab = 100, tellsSourc
   const session = new Map(Object.entries(sessionSeed || {}));
   const created = [];
   const removed = [];
-  const listeners = { tabRemoved: [], tabReplaced: [], tabCreated: [], tabUpdated: [], groupRemoved: [], startup: [], activated: [], target: [] };
+  const listeners = { tabRemoved: [], tabReplaced: [], tabCreated: [], tabUpdated: [], groupRemoved: [], startup: [], activated: [], target: [], focus: [] };
   const windows = new Map(); // id -> { type }, for windows that are not normal ones
   const hears = (name) => ({ addListener: (fn) => listeners[name].push(fn) });
 
@@ -91,6 +91,7 @@ function makeChrome({ withGroups = true, sessionSeed, firstTab = 100, tellsSourc
     storage: { local: store(local), session: store(session) },
     runtime: { onStartup: hears("startup") },
     windows: {
+      onFocusChanged: hears("focus"),
       async getLastFocused() { return { id: 1 }; },
       async get(id) { return { id, type: "normal", ...windows.get(id) }; },
       async getAll({ windowTypes }) {
@@ -314,15 +315,19 @@ test("the last normal window: never a popup, whatever the browser makes of the f
 // ── private windows ─────────────────────────────────────────
 
 // Windows by id: { incognito, type, shownAt }, each with a tab in front. `last`: the one used last.
-function withWindows(list, last) {
-  const env = load();
+function withWindows(list, last, env = load()) {
   const { chrome, tabs } = env;
   const windows = new Map(Object.entries(list).map(([id, w]) => [Number(id), { id: Number(id), type: "normal", incognito: false, ...w }]));
   for (const { id, incognito, shownAt } of windows.values()) tabs.set(id * 1000, { id: id * 1000, windowId: id, active: true, incognito, lastAccessed: shownAt, url: "https://user.test/", groupId: -1 });
   const made = [];
+  const { create } = chrome.tabs;
+  chrome.tabs.create = async (props) => {
+    const { id } = await create({ windowId: last, ...props });
+    return { ...Object.assign(tabs.get(id), { incognito: windows.get(tabs.get(id).windowId).incognito }) };
+  };
   Object.assign(chrome.windows, {
     getLastFocused: async () => ({ ...windows.get(last), focused: true }),
-    get: async (id) => ({ ...windows.get(id) }),
+    get: async (id) => ({ ...windows.get(id), focused: id === last }),
     getAll: async ({ windowTypes }) => [...windows.values()].filter((w) => windowTypes.includes(w.type)),
     create: async (props) => {
       made.push(props);
@@ -333,7 +338,11 @@ function withWindows(list, last) {
     },
     update: async (id, props) => void made.push([id, props]),
   });
-  return { ...env, made };
+  const focus = (id) => {
+    last = id;
+    env.listeners.focus.forEach((fn) => fn(id));
+  };
+  return { ...env, made, focus };
 }
 
 test("a new session opens in a normal window, also when a private one was used last", async () => {
@@ -361,10 +370,100 @@ test("only private windows are open: the new session gets a normal window, behin
 });
 
 test("a session that has the user's private tab goes on in that window", async () => {
-  const { Tab, created } = withWindows({ 1: {}, 2: { incognito: true } }, 1);
-  await Tab.adoptTab("c1", 2000);
-  await Tab.createOwnedTab("c1", {});
-  assert.equal(created[0].windowId, 2);
+  const list = { 1: {}, 2: { incognito: true }, 3: { incognito: true } };
+  const next = async (env) => {
+    env.created.length = 0;
+    const tab = await env.Tab.createOwnedTab("c1", { url: "https://a.test/" });
+    assert.deepEqual([env.created[0].windowId, tab.incognito], [3, true]);
+  };
+  const simple = withWindows(list, 1);
+  await simple.Tab.adoptTab("c1", 3000);
+  await next(simple);
+  // A tab that is pinned in the strip is in no group.
+  const pinned = withWindows(list, 1);
+  pinned.tabs.get(3000).pinned = true;
+  await pinned.Tab.adoptTab("c1", 3000);
+  await next(pinned);
+  // The session's group is in a normal window.
+  const grouped = withWindows(list, 1);
+  await grouped.Tab.createOwnedTab("c1", {});
+  await grouped.Tab.adoptTab("c1", 3000);
+  await next(grouped);
+  const without = load({ withGroups: false });
+  const noGroups = withWindows(list, 1, without);
+  await noGroups.Tab.adoptTab("c1", 3000);
+  await next(noGroups);
+});
+
+test("a session with a private tab gets no normal one when no private window can take it", async () => {
+  // In a private popup: a private window that takes tabs, or none.
+  for (const [list, windowId] of [
+    [{ 1: {}, 2: { incognito: true, type: "popup" } }, null],
+    [{ 1: {}, 2: { incognito: true, type: "popup" }, 3: { incognito: true } }, 3],
+  ]) {
+    const { Tab, created, made } = withWindows(list, 1);
+    await Tab.adoptTab("c1", 2000);
+    const opened = Tab.createOwnedTab("c1", { url: "https://a.test/" });
+    if (windowId === null) await assert.rejects(opened, /incognito[^]*Nothing was opened/);
+    else await opened;
+    assert.deepEqual([created.map((t) => t.windowId), made.length], [windowId === null ? [] : [windowId], 0]);
+  }
+  // Its private tab has closed, and the window with it.
+  const env = withWindows({ 1: {}, 2: { incognito: true } }, 1);
+  env.Tab.startSession("ses_1", {});
+  await env.Tab.adoptTab("ses_1", 2000);
+  assert.equal(env.Tab.isPrivateSession("ses_1"), true);
+  env.chrome.windows.getAll = async () => [{ id: 1, type: "normal", incognito: false }];
+  await env.chrome.tabs.remove(2000);
+  await assert.rejects(env.Tab.createOwnedTab("ses_1", {}), /Nothing was opened/);
+  assert.equal(env.created.length, 0);
+  // The browser puts some pages in a normal window whatever it is told.
+  const other = withWindows({ 1: {}, 2: { incognito: true } }, 1);
+  await other.Tab.adoptTab("c1", 2000);
+  const { create } = other.chrome.tabs;
+  other.chrome.tabs.create = (props) => create({ ...props, windowId: 1 });
+  await assert.rejects(other.Tab.createOwnedTab("c1", {}), /Nothing was opened/);
+  assert.equal(other.removed.length, 1);
+});
+
+test("where every window is private, a new session gets a tab in the last one", async () => {
+  const env = makeChrome();
+  env.chrome.extension = { inIncognitoContext: true };
+  const { Tab, created, made } = withWindows({ 2: { incognito: true }, 3: { incognito: true } }, 3, start(env));
+  const tab = await Tab.createOwnedTab("c1", {});
+  assert.deepEqual([created.length, tab.windowId, made.length], [1, 3, 0]);
+});
+
+test("a window made for a session closes with its last tab, also after the worker restarts", async () => {
+  for (const again of [(env) => env, restart]) {
+    const first = withWindows({ 2: { incognito: true } }, 2);
+    const { id } = await first.Tab.createOwnedTab("c1", {});
+    const env = again(first);
+    await env.Tab.ready();
+    env.created.length = 0;
+    await env.Tab.release("c1", "finish_session");
+    assert.deepEqual([env.removed.includes(id), env.created.length], [true, 0]);
+  }
+});
+
+test("in a window made for a session the tab is in front without the user, until they turn to it", async () => {
+  for (const visited of [false, true]) {
+    const { Tab, tabs, focus } = withWindows({ 2: { incognito: true } }, 2);
+    const { id } = await Tab.createOwnedTab("c1", {});
+    assert.equal(Tab.userIsAway(77), true);
+    assert.equal(Tab.userIsAway(2), false);
+    focus(77); // as it is made
+    focus(2);
+    assert.equal(Tab.userIsAway(77), true);
+    if (visited) {
+      await new Promise((r) => setTimeout(r, 1700));
+      focus(77);
+      focus(2);
+    }
+    assert.equal(Tab.userIsAway(77), !visited);
+    await Tab.release("c1", "idle");
+    assert.equal(tabs.has(id), visited);
+  }
 });
 
 test("two tabs opened at the same time share one group", async () => {

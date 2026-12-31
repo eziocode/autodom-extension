@@ -2073,8 +2073,8 @@ if (_tabGuard) {
   _noteUserInput = (tabId, how) => soon(() => _tabGuard.userInput(tabId, how));
   chrome.tabs.onRemoved.addListener((tabId) => _tabGuard.forget(tabId, { closed: true }));
   chrome.tabs.onUpdated.addListener((tabId, info) => _tabGuard.onTabUpdated(tabId, info || {}));
-  // Not in a window that AutoDOM made for a page's size, unless the user is in it.
-  const inFront = (tabId) => chrome.tabs.get(tabId).then((t) => t.active && !AutoDOMBrowser.userIsAway(t.windowId), () => true);
+  // Not in a window that AutoDOM made, unless the user is in it.
+  const inFront = (tabId) => chrome.tabs.get(tabId).then((t) => t.active && !_AutoDOMTabGroup().userIsAway(t.windowId), () => true);
   nav?.onBeforeNavigate?.addListener((d) => soon((early) => _tabGuard.onNavigation("started", d, { early })));
   nav?.onCommitted?.addListener((d) => soon((early) => _tabGuard.onNavigation("committed", d, { early })));
   nav?.onErrorOccurred?.addListener((d) => soon((early) => _tabGuard.onNavigation("failed", d, { early })));
@@ -10213,7 +10213,10 @@ async function toolNavigate(params, ctx) {
   const tab = await getActiveTab(ctx);
   const go = () => _navigateTab(tab, params, ctx);
   const leaves = params.action || !_sameDocumentUrl(tab.url, params.url);
-  return leaves ? AutoDOMBrowser.leavePage("navigate", tab.id, go) : go();
+  const reply = await (leaves ? AutoDOMBrowser.leavePage("navigate", tab.id, go) : go());
+  // Without isolation it is the tab in front, whichever that is.
+  if (ctx?.isolated || !tab.incognito || !reply?.success) return reply;
+  return { ...reply, note: [reply.note, "This tab is in an incognito window."].filter(Boolean).join(" ") };
 }
 
 async function _navigateTab(tab, params, ctx) {
@@ -15368,7 +15371,8 @@ async function toolOpenNewTab(params, ctx) {
         isolated: true,
       };
     }
-    const tab = await chrome.tabs.create({ url, active: active !== false });
+    const Tab = _AutoDOMTabGroup();
+    const tab = await (Tab ? Tab.openTab(url, { active: active !== false }) : chrome.tabs.create({ url, active: active !== false }));
     AutoDOMRequests.track(tab.id);
     return {
       success: true,

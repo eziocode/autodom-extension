@@ -635,7 +635,8 @@
     const holder = AutoDOMTabGroup.clientOwning(tabId);
     const client = AutoDOMTabGroup.ownsTab(holder, tabId) ? holder : null; // null too when it is on its way to the user
     const group = await alive(client ? AutoDOMTabGroup.list(client).groupId : home.groupId);
-    const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
+    // Firefox moves nothing between a private and a normal window, and does not say so.
+    const windows = (await chrome.windows.getAll({ windowTypes: ["normal"] })).filter((win) => !!win.incognito === !!tab.incognito);
     const last = await AutoDOMTabGroup.lastNormalWindow();
     const place = [group?.windowId, home.windowId, last?.id, windows[0]?.id].find((id) => windows.some((win) => win.id === id));
     if (place == null) await toNewWindow(tabId, { type: "normal" });
@@ -663,7 +664,7 @@
     const { blankId, windowId } = home ?? {};
     const blank = blankId != null && (await chrome.tabs.get(blankId).catch(() => null));
     if (!blank || blank.url !== "about:blank" || blank.windowId !== windowId) return;
-    if ((await chrome.tabs.query({ windowId })).length > 1) await chrome.tabs.remove(blankId).catch(() => {});
+    if ((await chrome.tabs.query({ windowId })).length > 1 || (await AutoDOMTabGroup.mayClose(windowId))) await chrome.tabs.remove(blankId).catch(() => {});
   }
 
   // For tab-size.js: the size is still there, and a reset can try again.
@@ -790,7 +791,7 @@
       // It could not come back; that window may go while the browser has another.
       if ((await chrome.windows.get(windowId)).type === "popup" && (await chrome.windows.getAll({ windowTypes: ["normal"] })).length) return null;
       const others = (await chrome.tabs.query({ windowId })).filter(({ id }) => !ending.has(id));
-      return others.length ? null : (await chrome.tabs.create({ windowId, url: "about:blank", active: false })).id;
+      return others.length || (await AutoDOMTabGroup.mayClose(windowId)) ? null : (await chrome.tabs.create({ windowId, url: "about:blank", active: false })).id;
     });
     lastKept = kept.catch(() => {});
     return kept;
