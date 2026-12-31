@@ -56,6 +56,9 @@
   const MAX_NESTED = 4;
   // More of a body than this is never looked at; at most MAX_BODY_BYTES of it is stored.
   const MAX_MASKED = 4 * MAX_BODY_BYTES;
+  // A list or an object is masked whole only under a name with one of these words in it. Under the other
+  // secret names (code, session, key, "pass" in passengers) it is walked like any other.
+  const SECRET_WORD = /^(password|passwd|pwd|passcode|passphrase|secret|token|otp)s?$/i;
   const UNSAFE = "Body not saved (it is not well formed and may hold a secret).";
   const TEXT_MIME = /^(text\/|application\/(json|javascript|ecmascript|xml|xhtml\+xml|x-www-form-urlencoded|graphql|ld\+json|manifest\+json)|[^;]*\+(json|xml))/i;
 
@@ -290,6 +293,11 @@
     return _deps.capture.isSensitiveName(name) || SENSITIVE_KEY.test(name) || s.opts.redactKeys.has(name.toLowerCase());
   }
 
+  function _secretWhole(s, k) {
+    const words = String(k).replace(/([a-z\d])([A-Z])|([A-Z])([A-Z][a-z])/g, "$1$3 $2$4").split(/[^A-Za-z]+/);
+    return words.some((w) => SECRET_WORD.test(w)) || s.opts.redactKeys.has(String(k).trim().toLowerCase());
+  }
+
   function _requestCookies(s, headerValue, associated) {
     let list = [];
     if (Array.isArray(associated) && associated.length) {
@@ -391,6 +399,7 @@
     let masked = 0;
     let keyed = false; // an object with a key, or "key": "value", was seen: this is no ordinary text
     let secret = false; // the value that comes next has a secret name
+    let whole = false; // and is masked also when it is a list or an object
     let hiddenAt = -1; // the list or object being masked: its depth and start
     let hiddenFrom = 0;
     let open = false;
@@ -399,6 +408,10 @@
       out.push(text.slice(kept, from), value);
       kept = to;
       masked += count;
+    };
+    const named = (key) => {
+      secret = _sensitiveKey(s, key);
+      whole = secret && _secretWhole(s, key);
     };
     const unsafe = () => ((known || keyed) && (masked || secret || hiddenAt >= 0 || _namesSecret(s, text))) || (object && _namesSecret(s, text, true));
     const unread = () => ({ text: unsafe() ? null : text, masked: 0 });
@@ -412,7 +425,7 @@
       const value = want === "value" || want === "named" || (want === "next" && !parent);
       if (c === "{" || c === "[") {
         if (!value) return unread();
-        if (secret && hiddenAt < 0) {
+        if (secret && whole && hiddenAt < 0) {
           hiddenAt = stack.length;
           hiddenFrom = i;
         }
@@ -448,7 +461,7 @@
         if (want === "key" || (!parent && value && text[space.lastIndex] === ":")) {
           if (stray()) return { text: null, masked: 0 };
           keyed ||= !!parent;
-          secret = _sensitiveKey(s, _jsonDecoded(raw));
+          named(_jsonDecoded(raw));
           want = "colon";
         } else if (value) {
           keyed ||= want === "named";
@@ -470,7 +483,7 @@
         if (!word) return unread();
         if (want === "key" && loose && /^[\w$-]+$/.test(word)) {
           keyed = true;
-          secret = _sensitiveKey(s, word);
+          named(word);
           want = "colon";
         } else if (want === "named" || (want === "value" && parent)) {
           if (secret && hiddenAt < 0) put(i, i + word.length, '"REDACTED"');

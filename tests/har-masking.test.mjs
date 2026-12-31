@@ -88,6 +88,16 @@ test("JSON is masked under every type that says JSON, and in a body with a Graph
   assert.doesNotMatch((await sent("application/graphql+json", "user=ada&password=hunter2")).text, /hunter2/);
 });
 
+test("a list or an object is masked whole only under a name that is clearly a secret", async () => {
+  for (const name of ["password", "userPassword", "user_password", "new-passwd", "passcode", "client_secret", "access_token", "refreshToken", "OTPCodes", "passwords", "otp"]) {
+    for (const part of await both(JSON_TYPE, JSON.stringify({ [name]: ["hunter2", { a: "hunter2" }], n: 1 }))) assert.equal(part.text, JSON.stringify({ [name]: "REDACTED", n: 1 }), name);
+  }
+  for (const name of ["key", "code", "session", "sid", "auth", "authorization", "api_key", "signature", "passengers", "compass"]) {
+    const walked = (secret, plain) => JSON.stringify({ [name]: { name: "Ada", list: [1, "x"], token: secret }, a: { [name]: plain }, b: { [name]: ["x"] } });
+    for (const type of [JSON_TYPE, "text/plain"]) for (const part of await both(type, walked("hunter2", "hunter2"))) assert.equal(part.text, walked("REDACTED", "REDACTED"), `${type} ${name}`);
+  }
+});
+
 test("an object or a list under a secret key is masked whole", async () => {
   const body = '{"token":{"value":"hunter2","n":[1]},"otp":["hunter2",["x"]],"ok":{"a":[1]}}';
   for (const part of await both(JSON_TYPE, body)) assert.equal(part.text, '{"token":"REDACTED","otp":"REDACTED","ok":{"a":[1]}}');
