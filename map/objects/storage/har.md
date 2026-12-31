@@ -22,13 +22,14 @@ CDP ExtraInfo events. Secrets (auth/cookie headers, sensitive query and body key
 unless `includeSensitive: true` (`extension/background/har-recorder.js:1-23`). `_maskBody` decides by
 what a body looks like (JSON, multipart, form), its type is a hint; broken JSON that names a secret is
 not saved. Addresses, also in headers: `redactUrl` and `redactAddresses` in `debug-capture.js`, shared with
-`get_network_requests`, `get_console_logs` and `network_rules`. Bodies come from the page: keep every pass linear. Not masked: GraphQL text, XML, HTML, scripts.
+`get_network_requests`, `get_console_logs` and `network_rules`. Bodies come from the page: keep every pass linear, no
+recursion they can drive, no throw: `redactUrl` runs while a network rule holds the request (`_answerPaused`). Not masked: GraphQL text, XML, HTML, scripts.
 
 ## Shape
 
 - Limits: 5000 entries, 256 KB/body default (1 MB max), 20 MB total default (64 MB max),
   8 sessions, trigger window 3 s: `extension/background/har-recorder.js:26-39`.
-- Lives in SW memory until stopped; exported as `globalThis.AutoDOMHar` at `:1374`.
+- Lives in SW memory until stopped; exported as `globalThis.AutoDOMHar` at `:1405`.
 - Disk: `writeHarFiles` (one file or one per segment, optional curl script,
   `server/har-export.js:97`), `toCurl` (`:47`), `writeArtifact` (`:82`, also perf traces).
   Where they may write: `server/file-access.js` (allowed folders, `0600`, no overwrite unasked).
