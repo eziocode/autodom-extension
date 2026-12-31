@@ -1138,6 +1138,33 @@ function imageSize({ data }) {
       equal((await tabNow(t, `/second?popup&${t.key}`))?.type, "popup", "it was closed");
     },
   });
+  popups("close_popup", "isolation off: the user's popup stays, by every tool; AutoDOM's own is closed", {
+    alone: true, // a setting of the whole browser
+    run: async (t, page) => {
+      await t.extension("chrome.storage.local.set({ isolationEnabled: false }).then(() => 1)");
+      const own = await tabId(t, `/popups?${t.key}`);
+      await t.must("unpin_tab");
+      const windowId = await foreignPopup(t); // in front, and no tab is chosen
+      const theirTab = await tabId(t, `/second?popup&${t.key}`);
+      for (const [tool, args] of [["close_popup", { windowId }], ["close_tab", { tabId: theirTab }], ["browser_tabs", { action: "close", tabId: theirTab }]]) {
+        match(String((await t.call(tool, args)).error), /was not opened by AutoDOM's page, so it is protected.*pin_tab/, tool);
+        equal((await tabNow(t, `/second?popup&${t.key}`))?.type, "popup", `${tool} closed it`);
+      }
+      await t.must("pin_tab", { tabId: own });
+      const waiting = t.must("wait_for_popup", { timeout: 4000, switchTo: false }, { timeout: 8000 });
+      await sleep(300);
+      await page.eval(`void (document.getElementById("open").onclick = () => window.open("/basic?mine", "mine", "width=320,height=240"))`);
+      await t.page(`/popups?${t.key}`).userClick("open");
+      const mine = (await waiting).json.window.windowId;
+      notEqual(mine, windowId);
+      return { ...(await t.call("close_popup", { windowId: mine })), mine };
+    },
+    check: async (r, _, t) => {
+      equal(r.json.closedWindowId, r.mine, r.text);
+      await eventually(() => t.page("/basic?mine").exists(), (there) => !there, "AutoDOM's own popup is still open");
+      equal(await t.page(`/second?popup&${t.key}`).exists(), true);
+    },
+  });
   popups("close_popup", "a popup the user lent goes back to them and stays open", {
     args: async (t) => {
       const windowId = await foreignPopup(t);

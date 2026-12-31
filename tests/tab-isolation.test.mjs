@@ -520,6 +520,20 @@ test("keepWindow opens a blank tab only for a window that would close and must s
   assert.deepEqual(plain(created), [{ windowId: 1, url: "about:blank", active: false }]);
 });
 
+test("whose call a tab was opened for: only the one caller that was acting on that page", async () => {
+  const { Tab, own, show, pageOpens } = await withPages();
+  show(own);
+  const byNobody = pageOpens(own);
+  const a = Tab.actsOn(own, "a");
+  const forA = pageOpens(own);
+  const b = Tab.actsOn(own, "b");
+  const forBoth = pageOpens(own);
+  a();
+  b();
+  await settle();
+  assert.deepEqual([byNobody, forA, forBoth, 999].map((id) => Tab.openedFor(id)), [null, "a", null, null]);
+});
+
 test("so long after the action a tab in front is the user's again", async () => {
   const { ctx, Tab, own, show, pageOpens } = await withPages();
   let now = 1000;
