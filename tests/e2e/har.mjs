@@ -4,6 +4,7 @@
 //
 // A page in a throwaway Chrome sends each body with fetch() while AutoDOM
 // records. Prints `case | result` rows; exits 1 when the .har file has a secret.
+// Last, a block rule: a request with a very long address must not reach the site.
 import { mkdirSync, readFileSync } from "node:fs";
 import http from "node:http";
 import { dirname, join, resolve } from "node:path";
@@ -49,8 +50,10 @@ const answers = {
   "/big": ["application/json", big],
 };
 
+const reached = [];
 const site = http.createServer((req, res) => {
   const path = req.url.split("?")[0];
+  reached.push(path);
   req.resume().on("end", () => {
     if (path === "/go") res.writeHead(302, { location: "/a?token=hunter2" });
     else if (answers[path]) res.writeHead(200, { "content-type": answers[path][0] });
@@ -85,6 +88,9 @@ try {
     ok("new segment", await mcp.call("har_start", { label: name }));
     await driver.page("/page").eval(`${js}.then((r) => r.text()).then(() => true)`);
   }
+  ok("new segment", await mcp.call("har_start", { label: "blocked" }));
+  ok("network_rules", await mcp.call("network_rules", { action: "add", rules: [{ urlPattern: "/blocked", do: "block" }] }));
+  const blockedCalls = await driver.page("/page").eval(`Promise.all(["", "?a=".repeat(2700), "?token=hunter2&" + "a=?".repeat(1700)].map((q) => fetch("/blocked" + q).then(() => "reached", () => "blocked")))`);
   const stopped = ok("har_stop", await mcp.call("har_stop", { path: join(home, "Downloads", "e2e.har"), split: "none" }));
   const { log } = JSON.parse(readFileSync(stopped.path, "utf8"));
   const row = (name, good, text) => {
@@ -97,6 +103,9 @@ try {
     const plain = text.replace(/"text":"([A-Za-z0-9+/=]{16,})"/g, (_, b) => Buffer.from(b, "base64").toString());
     row(name, entries.length > 0 && !/hunter2/.test(plain) && text.replaceAll('\\"', '"').includes(keeps.replaceAll('\\"', '"')), text);
   });
+  const blocked = log.entries.filter((e) => e._autodom.segment === Object.keys(cases).length + 1);
+  row("block rule with a long address", String(blockedCalls) === "blocked,blocked,blocked" && !reached.includes("/blocked"), JSON.stringify(blockedCalls));
+  row("blocked requests in the HAR", blocked.length === 3 && blocked.every((e) => e._autodom.intercept?.do === "block") && !/hunter2/.test(JSON.stringify(blocked)), JSON.stringify(blocked));
   const rest = JSON.stringify({ pages: log.pages, steps: log._autodom.steps, actions: log._userActions, first: log.entries.filter((e) => e._autodom.segment === 0) });
   row("addresses of pages, steps and actions", log.pages.length > 0 && !/hunter2/.test(rest), rest);
 } finally {
