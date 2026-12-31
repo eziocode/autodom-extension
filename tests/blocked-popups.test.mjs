@@ -87,6 +87,14 @@ test("a page that was in use as it opened a window says so, when the user's inpu
   }
 });
 
+test("a page whose CustomEvent throws still gets its window", async () => {
+  const opened = {};
+  const page = makePage({ active: true, opens: () => opened });
+  await page.watch({ input: true });
+  page.window.CustomEvent = class { constructor() { throw new Error("the page's own"); } };
+  assert.equal(page.window.open("/a"), opened);
+});
+
 test("a page's own window.open is left alone: its null says nothing of the browser", async () => {
   const page = makePage({ own: true });
   const { open } = page.window;

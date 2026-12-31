@@ -71,7 +71,7 @@ async function load(page = {}) {
   const { result } = await sw.tool("open_new_tab", { url: "https://crm.test/own" });
   const own = result.tabId;
   // What the browser tells when the page in `source` opens a tab, or a window.
-  const opens = (source, { url = "https://crm.test/child", type } = {}) => {
+  const opens = (source, { url = "https://crm.test/child", type, frameId = 0 } = {}) => {
     const inFront = [...tabs.values()].find((t) => t.windowId === 1 && t.active);
     const windowId = type ? ids++ : 1;
     if (type) windows.set(windowId, { id: windowId, type, state: "normal", focused: true, width: 300, height: 200 });
@@ -79,7 +79,7 @@ async function load(page = {}) {
     const tab = add({ id: ids++, windowId, openerTabId: type ? source : inFront.id, url: "", pendingUrl: url });
     chrome.tabs.onCreated.fire({ ...tab });
     show(tab.id);
-    if (source) chrome.webNavigation.onCreatedNavigationTarget.fire({ tabId: tab.id, sourceTabId: source, sourceFrameId: 0, url });
+    if (source) chrome.webNavigation.onCreatedNavigationTarget.fire({ tabId: tab.id, sourceTabId: source, sourceFrameId: frameId, url });
     return { tabId: tab.id, windowId };
   };
   return { ...sw, own, add, show, opens, windows, focused, grouped, front: () => [...tabs.values()].find((t) => t.windowId === 1 && t.active).id };
@@ -382,16 +382,21 @@ test("close_popup: a normal window and one that is not there answer as before", 
   assert.match((await sw.tool("close_popup", { windowId: 777 })).result.error, /^Failed to close window: No window with id: 777/);
 });
 
-// Isolation off. A click of the caller's opens a popup from the page in tab own. The page tells of input
-// through input(); `more` are frames that take no script.
-async function plainly({ more = [] } = {}) {
+// Isolation off. A click of the caller's opens a popup from the page in tab own. The page tells
+// of input through input(), and when it is asked. from: the frame that opens the popup.
+async function plainly({ from = 0 } = {}) {
   let popup;
   let during = () => {};
   const sw = await load({
     local: { isolationEnabled: false },
-    setup: (chrome) => (chrome.webNavigation.getAllFrames = async () => [{ frameId: 0 }, ...more]),
-    scripts: { _pageWfRunAction: () => (during(), (popup = sw.opens(sw.own, POPUP)), { ok: true, tag: "BUTTON" }) },
+    scripts: {
+      _pageWfRunAction: () => (during(), (popup = sw.opens(sw.own, { ...POPUP, frameId: from })), { ok: true, tag: "BUTTON" }),
+      _pageTellOpens: () => void (since ??= Date.now()),
+      _pageLastInputs: () => since && { began: 0, since, inputs },
+    },
   });
+  let since;
+  const inputs = [];
   const { executeScript } = sw.chrome.scripting;
   sw.chrome.scripting.executeScript = async (call) => (await executeScript(call)).map((entry) => ({ frameId: 0, ...entry }));
   await sw.tool("unpin_tab");
@@ -402,8 +407,8 @@ async function plainly({ more = [] } = {}) {
     return popup;
   };
   // What the script in the page says of a trusted event.
-  const input = (kind, at = Date.now(), place = {}) =>
-    sw.chrome.runtime.onMessage.fire({ type: "AUTODOM_USER_INPUT", kind, at, ...place }, { id: sw.chrome.runtime.id, url: "https://crm.test/", tab: { id: sw.own } }, () => {});
+  const input = (kind, at = Date.now(), place = {}, id = Math.random()) =>
+    inputs.push({ id, kind, at, ...place }) && sw.chrome.runtime.onMessage.fire({ type: "AUTODOM_USER_INPUT", id, kind, at, ...place }, { id: sw.chrome.runtime.id, url: "https://crm.test/", tab: { id: sw.own } }, () => {});
   // The user turns to a window: the browser then calls its tab the active one.
   const looksAt = (tabId) => {
     const { query } = sw.chrome.tabs;
@@ -558,11 +563,10 @@ test("a click sent while wait_for_popup waits makes the popup AutoDOM's", async 
   assert.equal(await sw.closes(await sw.click()), true);
 });
 
-test("a frame that could not be asked: not known, so refused", async () => {
-  const sw = await plainly({ more: [{ frameId: 7 }] });
-  assert.equal(await sw.closes(await sw.click()), false);
-  const broken = await plainly({ more: [{ frameId: 7, errorOccurred: true }] });
-  assert.equal(await broken.closes(await broken.click()), true, "an error page opens nothing");
+test("a popup from a frame that takes no script: not known, so refused, and the refusal says so", async () => {
+  const sw = await plainly({ from: 7 });
+  const { windowId, tabId } = await sw.click();
+  assert.match((await sw.tool("close_popup", { windowId })).result.error, new RegExp(`^It is not known who opened window ${windowId}, so it is protected\\. .*pin_tab \\{tabId: ${tabId}\\}`));
 });
 
 test("a page that did not answer when it was asked to listen: refused", async () => {

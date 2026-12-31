@@ -22,18 +22,17 @@
 
   const USER_CLICK_MS = 5000; // a page may open a window for so long after a click
   const DELIVERY_MS = 2000; // what is sent over the debugger is in the page by then
-  const ARRIVAL_MS = 500; // so long the page's word of input may be on its way
   const LAG_MS = 50; // between two clocks that are read one after the other
   const KEPT_MS = 10000;
   const NEAR_PX = 3; // two places are the same
   const IN_PAGE = { mousePressed: ["pointerdown"], mouseReleased: ["pointerup", "click"] };
 
-  // tabId -> { from, until, frames, seen, sent }: from when to when the page is watched, in
-  // which documents, what it saw, and what AutoDOM sent there itself
+  // tabId -> { from, until, seen, sent }: from when to when the page is watched, what it told us
+  // that it saw, and what AutoDOM sent there itself
   const tabs = new Map();
 
   function noted(tabId) {
-    if (!tabs.has(tabId)) tabs.set(tabId, { from: Infinity, until: -Infinity, frames: [], seen: [], sent: [] });
+    if (!tabs.has(tabId)) tabs.set(tabId, { from: Infinity, until: -Infinity, seen: [], sent: [] });
     return tabs.get(tabId);
   }
   const keep = (list, entry) => {
@@ -41,19 +40,12 @@
     while (list[0].at < entry.at - KEPT_MS) list.shift();
   };
 
-  /**
-   * The watch has begun in these documents: { frameId, documentId } of each that answered.
-   * They were asked at askedAt to listen for listenMs: none stops before that.
-   */
-  function begun(tabId, frames, askedAt, listenMs) {
+  /** The page was asked at askedAt to listen for listenMs. */
+  function begun(tabId, askedAt, listenMs) {
     const t = noted(tabId);
     if (t.until < Date.now()) t.from = Date.now();
     t.until = askedAt + listenMs;
-    // One that did not answer again may have stopped; one that came meanwhile was not asked.
-    t.frames = frames.length ? [...frames, ...t.frames.filter((frame) => frame.at >= askedAt)] : [];
   }
-  /** A document that came while the tab is watched is watched as well. */
-  const joined = (tabId, frame) => void tabs.get(tabId)?.frames.push({ ...frame, at: Date.now() });
 
   /**
    * The action is over; toldAt: when the page is told so. The watch goes on for what the action
@@ -65,7 +57,7 @@
   /** How long the tab is still watched, in ms. 0: it is not. */
   const left = (tabId) => Math.max(0, (tabs.get(tabId)?.until ?? 0) - Date.now());
 
-  const seen = (tabId, { at, kind, x, y }) => keep(noted(tabId).seen, { at, kind, x, y });
+  const seen = (tabId, { id, at, kind, x, y }) => keep(noted(tabId).seen, { id, at, kind, x, y });
 
   /** To be called before a mouse event goes out over the debugger. */
   function sent(tabId, { type, x, y }) {
@@ -86,23 +78,31 @@
     });
   }
 
-  const isWatched = (frame, { frames }) =>
-    frame.errorOccurred || frames.some((f) => (f.documentId && frame.documentId ? f.documentId === frame.documentId : f.frameId === frame.frameId));
+  // The page tells of its input at once, and lists it when it is asked: the same id both times.
+  const together = (lists) =>
+    [...new Map(lists.flat().map((s) => [s.id, s])).values()].sort((a, b) => a.at - b.at);
 
   /**
-   * Had the user done something on that tab's page when it opened a window at `at`? true, false,
-   * or null when that is not known: it was not watched then, or not in every frame.
+   * Had the user done something on that tab's page when its frame opened a window at `at`? true,
+   * false, or null when that is not known. Every document is asked: it answers after all that it
+   * had handled by then, and says since when it listens. One that came only after `at` answers
+   * for the document before it, which told us of its input as long as we watched.
+   *
+   * A frame that takes no script (of another extension, or a site we have no access to) counts
+   * only when it opened the window itself. A click in it that makes another frame open one is
+   * noticed there: that puts the frames above it in use, too.
    */
-  async function touched(tabId, at) {
-    const t = tabs.get(tabId);
-    if (!t || !(at >= t.from && at <= t.until)) return null;
-    await new Promise((resolve) => setTimeout(resolve, ARRIVAL_MS));
-    if (usersInput(t).some((s) => s.at >= at - USER_CLICK_MS && s.at <= at + LAG_MS)) return true;
-    const frames = await chrome.webNavigation.getAllFrames({ tabId }).catch(() => null);
-    return frames?.length && frames.every((frame) => isWatched(frame, t)) ? false : null;
+  async function touched(tabId, at, frameId) {
+    const { from, until, seen, sent } = noted(tabId);
+    const watched = at >= from && at <= until;
+    const answers = await AutoDOMBlockedPopups.lastInputs(tabId);
+    const input = usersInput({ sent, seen: together([seen, ...(answers || []).map(({ result }) => result?.inputs || [])]) });
+    if (input.some((s) => s.at >= at - USER_CLICK_MS && s.at <= at + LAG_MS)) return true;
+    const listened = ({ result }) => !!result && (result.since <= at || (result.began > at && watched));
+    return answers?.some((frame) => frame.frameId === frameId) && answers.every(listened) ? false : null;
   }
 
   chrome.tabs?.onRemoved?.addListener((tabId) => tabs.delete(tabId));
 
-  globalThis.AutoDOMUserInput = { begun, joined, ended, left, seen, sent, touched };
+  globalThis.AutoDOMUserInput = { begun, ended, left, seen, sent, touched };
 })();

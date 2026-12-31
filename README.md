@@ -780,6 +780,11 @@ Chrome shows a "started debugging this browser" bar in the window, which takes
 about 56 px of height from every tab in it. It goes away a few seconds after the
 session ends. Starting Chrome with `--silent-debugger-extension-api` hides it.
 
+With tab isolation off, `close_popup` and `close_tab` leave a popup open that you
+opened by a click or key while AutoDOM worked on the same page. A page that keeps
+such events to itself can hide yours: a popup from its links or from a script AutoDOM
+runs there, or in the second after an action, may then count as AutoDOM's.
+
 ## Configuration reference
 
 The server port is a flag, not an environment variable: `--port N`.

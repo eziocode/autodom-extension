@@ -484,7 +484,7 @@ nothing. When a call has several options and one of them is refused, none is app
 | A screenshot of a tab in the background | Takes about a second | Firefox slows down timers in hidden tabs | Nothing to do |
 | `webmcp_list_tools` | Answers `supported: false` | Firefox has no WebMCP, so no page offers tools of its own | The normal tools |
 | **Size and emulation** | | | |
-| `set_viewport`, `browser_resize`, `emulate {viewport}` | The tab moves into a small window of its own, and back with `emulate {reset: true}` or at the end of the session. That window has no sidebar | An add-on cannot give a page a size inside a tab | Nothing to do. Open the sidebar in the window with your other tabs |
+| `set_viewport`, `browser_resize`, `emulate {viewport}` | The tab moves into a small window of its own, and back with `emulate {reset: true}` or at the end of the session. That window has no sidebar | An add-on cannot give a page a size inside a tab | Nothing to do. Press the sidebar's shortcut in the window with your other tabs; pressed in the small one, it brings that window forward and says so |
 | The same for a tab you may have opened yourself, or for a popup of yours | Error with the reason | AutoDOM moves and resizes only what is its own | `open_new_tab`, and set the size there |
 | The same with a size that does not fit | Error with the size that Firefox made | The window may be too large for the screen or too small for Firefox | Another size |
 | `emulate {viewport: {deviceScaleFactor}}` and `{isMobile}` | Refused | An add-on cannot change a page's pixel ratio, or make it behave as in a mobile browser | Leave them out: that sets only the size |

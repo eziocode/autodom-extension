@@ -5846,7 +5846,7 @@ chrome.notifications?.onClicked?.addListener((id) => {
   // what is, with the window that has the icon in front.
   chrome.windows.getLastFocused((win) => void AutoDOMBrowser.panel.open(win?.id).catch(async (err) => {
     _debugWarn("[AutoDOM] The notification could not open the panel:", err?.message || err);
-    if (win?.id != null) chrome.windows.update(win.id, { focused: true }).catch(() => {});
+    await _showBrowserWindow(win);
     if (!(await _approvals?.count())) return; // answered meanwhile
     _noteApproval("AutoDOM's side panel did not open from here. Click the AutoDOM icon in the toolbar to answer.");
   }));
@@ -8413,7 +8413,7 @@ async function _runToolHandler(tool, handler, params, ctx) {
   const tab = ctx?.tabId != null ? await chrome.tabs.get(ctx.tabId).catch(() => null) : await getActiveTab(ctx).catch(() => null);
   const named = globalThis.AutoDOMActionGate?.domainLimits.limitTarget(tool, params).url;
   // Without a tab the tool says itself what to do first.
-  const refusal = named || tab ? await AutoDOMBrowser.toolRefusal(tool, named ?? tab.url) : null;
+  const refusal = named || tab ? await AutoDOMBrowser.toolRefusal(tool, named ?? tab.url, params) : null;
   if (refusal) return { error: refusal };
   const inWords = async (message) => (await AutoDOMBrowser.pageRefusal(String(message), tab?.id, { frameId: params?.frameId, documentId: params?.documentId })) ?? message;
   let result;
@@ -8931,7 +8931,7 @@ async function _observeAction(params, ctx, run, tool) {
     if (changes === _DIALOG) {
       const dialog = _pendingDialogs.get(tab.id);
       _opensAfterDialog.set(tab.id, opens);
-      return { ...result, hint: _dialogHint(dialog), page_changes: { dialog } };
+      return { ...result, hint: [_dialogHint(dialog), result?.hint].filter(Boolean).join(" "), page_changes: { dialog } };
     }
     if (changes === _BLOCKED) return { ...result, page_changes: { blocked: true, settled: false } };
     if (blocked) return _withBlocked(result, blocked, changes);
@@ -9698,6 +9698,7 @@ async function _stepHistory(tabId, action, { signal = null, loadMs = 15000 } = {
     }
     if (asked.unsure) return { error: `It is not known whether the tab went ${action}: ${asked.unsure} See where it is with get_page_info.` };
     if (asked.entry) return { error: `The tab was told to go ${action}, but nothing happened within ${HISTORY_STEP_MS / 1000} s. It may still: see where it is with get_page_info.` };
+    if (asked.noAccess) return { error: `The tab did not go ${action}. Whether there is a ${which} page is not known: ${asked.noAccess}` };
     return { error: `The tab did not go ${action}. Most likely there is no ${which} page in its history.` };
   } finally {
     seen.stop();
@@ -9750,11 +9751,13 @@ async function _stepHistoryInPage(tabId, step) {
   try {
     entries = await _orBlocked(tabId, executeInTab(tabId, _pageHistoryLength, [], "ISOLATED"));
   } catch (_) {
+    const noAccess = await AutoDOMBrowser.noAccess?.((await chrome.tabs.get(tabId)).url);
     // The browser's own pages, error pages and the like take no script.
     try {
       await (step < 0 ? chrome.tabs.goBack(tabId) : chrome.tabs.goForward(tabId));
-      return {};
+      return { noAccess };
     } catch (refused) {
+      if (noAccess) throw new Error(`The browser cannot go ${step < 0 ? "back" : "forward"} from this page: ${refused.message} ${noAccess}`);
       throw new Error(`The browser cannot go ${step < 0 ? "back" : "forward"} from this page: ${refused.message} AutoDOM cannot act on this page, and the browser itself skips pages that no user has used. Open the address with navigate {url}.`);
     }
   }
@@ -14958,6 +14961,7 @@ chrome.commands.onCommand.addListener(async (command, pressedOn) => {
     // The side panel is the only place the chat lives.
     if (command === "toggle-chat-panel") await AutoDOMBrowser.panel.toggle(tab.windowId);
     if (command === "toggle-inline-ai") await AutoDOMBrowser.panel.openPrompt(tab.windowId);
+    if (AutoDOMBrowser.panel.needsGesture) await _sayNoSidebarIn(tab.windowId);
   } catch (err) {
     _panelNotOpened(err);
   }
@@ -14966,13 +14970,29 @@ chrome.commands.onCommand.addListener(async (command, pressedOn) => {
 function _panelNotOpened(err) {
   _debugError("[AutoDOM] The panel did not open:", err);
   const { otherWay } = AutoDOMBrowser.panel;
-  if (!otherWay) return;
+  if (otherWay) _notePanel(`${err?.message || err}. ${otherWay}`);
+}
+const _notePanel = (message) =>
   chrome.notifications?.create?.("autodom.panel", {
     type: "basic",
     iconUrl: chrome.runtime.getURL("icons/icon128.png"),
     title: "AutoDOM's sidebar did not open",
-    message: `${err?.message || err}. ${otherWay}`,
+    message,
   });
+
+// The window with the user's tabs and the toolbar, not a popup. `last`: where that is not known.
+async function _showBrowserWindow(last) {
+  const id = (await _AutoDOMTabGroup()?.lastNormalWindow?.())?.id ?? (last?.type === "popup" ? null : last?.id);
+  if (id != null) await chrome.windows.update(id, { focused: true }).catch(() => {});
+}
+
+// Firefox: a popup window has no sidebar, and the shortcut does nothing there without a word.
+// The one that gives a tab its size is such a window.
+async function _sayNoSidebarIn(windowId) {
+  const win = windowId != null && (await chrome.windows.get(windowId).catch(() => null));
+  if (win?.type !== "popup") return;
+  await _showBrowserWindow(null);
+  _notePanel("This window has no sidebar. To open AutoDOM, press the shortcut again in the browser window with your tabs, or click the AutoDOM icon in its toolbar.");
 }
 
 // The toolbar icon. Chromium opens the panel by itself (setPanelBehavior, below).
@@ -19145,7 +19165,7 @@ const _sessionOf = (ctx) => (ctx?.origin === "schedule" ? WORKFLOW_RUNNER_CLIENT
 
 // Whose is this tab, for a tool that closes or enters a popup: "own"; "lent" by the user, who
 // may also have opened it (asIs); another "client"'s; "maybe" the user's, who did something on
-// the page just before; or null, the user's or not known. What pages opened was decided when
+// the page just before; "unknown" when nobody can say if they did; or null, the user's or not known. What pages opened was decided when
 // it came (childOf in tab-isolation.js). Without isolation, and
 // for the chat, nobody owns tabs: there it is the tab the caller chose, never just the one in
 // front, and what a page opened because only this caller was acting on it, not the user.
@@ -19157,8 +19177,8 @@ async function _whoseTab(tab, ctx) {
   if (tab.id === ctx?.chosenTabId) return "own";
   const caller = _callerOf(ctx);
   const opened = caller && (await Tab.openedFor(tab.id));
-  if (opened?.caller !== caller || opened.touched === null) return null;
-  return opened.touched ? "maybe" : "own";
+  if (!opened || opened.caller !== caller) return null;
+  return { true: "maybe", false: "own" }[opened.touched] || "unknown";
 }
 
 // The error for a window that is not the caller's.
@@ -19166,6 +19186,7 @@ function _protectedWindow(windowId, tab, whose, ctx) {
   if (whose === "client") return { error: `Window ${windowId} belongs to another AutoDOM client, so it is protected.` };
   const hint = tab ? ` ${_adoptHint(tab.id, ctx)}` : "";
   if (whose === "maybe") return { error: `Window ${windowId} may be the user's: they clicked or typed on that page just before it opened. It is protected.${hint}` };
+  if (whose === "unknown") return { error: `It is not known who opened window ${windowId}, so it is protected.${hint}` };
   return { error: `Window ${windowId} was not opened by AutoDOM's page, so it is protected.${hint}` };
 }
 
