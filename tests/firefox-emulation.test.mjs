@@ -813,6 +813,70 @@ test("reset says so when the page does not answer", async () => {
   assert.equal(fx.own(), 0);
 });
 
+// The user takes the access to websites away: all of it, or all but `left`.
+function takeAccess(fx, left = []) {
+  const { chrome } = fx.sw;
+  const enter = chrome.scripting.executeScript;
+  const may = (origin) => left.includes(origin);
+  chrome.permissions = { ...chrome.permissions, contains: async ({ origins: [origin] }) => may(origin), getAll: async () => ({ origins: left }) };
+  chrome.scripting.executeScript = async (spec) => {
+    const url = fx.tabs.get(spec.target.tabId).url;
+    if (!may(`${new URL(url).origin}/*`)) throw new Error("Missing host permission for the tab");
+    return enter(spec);
+  };
+}
+
+test("without access to websites a reset still ends everything, and says what the page keeps", async () => {
+  const fx = await firefox();
+  await fx.call("set_viewport", { width: 500, height: 400 });
+  await fx.call("emulate", { userAgent: "Fake/1" });
+  assert.equal(fx.tabs.get(1).windowId === 1, false);
+  takeAccess(fx);
+  const { error } = await fx.call("emulate", { reset: true });
+  assert.match(error, /AutoDOM has no access to websites in Firefox, so it may keep the emulated user agent until it is reloaded/);
+  assert.match(error, /Allow access to websites/);
+  assert.equal(fx.tabs.get(1).windowId, 1, "the tab is back in the user's window");
+  assert.equal(fx.own(), 0, "no request is changed any more");
+  assert.equal((await fx.open(1)).first, "OWN");
+  // Nothing the page could keep: that is a plain success.
+  assert.deepEqual(await fx.call("emulate", { reset: true }), { success: true, reset: true });
+});
+
+test("without access set_geolocation clear works, and a size alone goes back without a word", async () => {
+  const fx = await firefox();
+  await fx.call("set_viewport", { width: 500, height: 400 });
+  takeAccess(fx);
+  assert.deepEqual(await fx.call("emulate", { reset: true }), { success: true, reset: true });
+  assert.equal(fx.tabs.get(1).windowId, 1);
+  assert.equal((await fx.call("set_geolocation", { clear: true })).success, true);
+  assert.match((await fx.call("set_geolocation", { latitude: 1, longitude: 2 })).error, /^AutoDOM has no access to websites/);
+  assert.match((await fx.call("emulate", { userAgent: "Fake/1" })).error, /^AutoDOM has no access to websites/);
+});
+
+test("a frame of a website without access: the note names that, once for the tab", async () => {
+  const fx = await firefox();
+  await fx.call("emulate", { userAgent: "Fake/1" });
+  takeAccess(fx, ["https://crm.test/*"]);
+  const enter = fx.sw.chrome.scripting.executeScript;
+  fx.sw.chrome.scripting.executeScript = async (spec) => {
+    if (/^ad/.test(spec.target.documentIds?.[0])) throw new Error("Missing host permission for the tab or frames");
+    return enter(spec);
+  };
+  fx.webNavigation.getFrame = async ({ frameId }) => ({ frameId, documentId: `ad${frameId}`, errorOccurred: false });
+  const frame = async (frameId, url) => {
+    fx.webNavigation.onCommitted.fire({ tabId: 1, frameId, documentId: `ad${frameId}`, url });
+    await settle(20);
+  };
+  await frame(7, "https://ads.test/banner");
+  await frame(8, "https://more-ads.test/banner");
+  const { note } = await fx.call("get_page_info", {});
+  assert.match(note, /AutoDOM has no access to ads\.test, so a frame from there has the real user agent\./);
+  assert.match(note, /Allow access to websites/);
+  assert.doesNotMatch(note, /began before/);
+  await frame(9, "https://ads.test/another");
+  assert.equal((await fx.call("get_page_info", {})).note, undefined, "said once");
+});
+
 test("without tab isolation: the end of the session ends the emulation too", async () => {
   const fx = await firefox({ owned: false, more: [{ id: 2 }] });
   await fx.call("finish_session", {});

@@ -444,6 +444,21 @@ test("a dialog that opens while the page settles is reported on the same result"
   assert.equal(result.page_changes.dialog.message, "Saved with warnings");
 });
 
+test("a dialog's hint does not take the place of the tool's own", async () => {
+  const sw = await ready({
+    duringAction: ({ chrome }) => {
+      chrome.webRequest.onBeforeRequest.fire({ requestId: "save" });
+      setTimeout(() => openDialog(chrome, "alert", "Saved"), 120);
+    },
+  });
+  sw.run("_debuggerAttached.add(1)");
+  sw.run(`TOOL_HANDLERS.set("click", ((click) => async (...args) => ({ ...(await click(...args)), hint: "The element is covered." }))(TOOL_HANDLERS.get("click")))`);
+  const { result } = await sw.tool("click", { selector: "#save" });
+  assert.equal(result.page_changes.dialog?.message, "Saved", JSON.stringify(result));
+  assert.match(result.hint, /A native dialog is open.*The element is covered\./);
+
+});
+
 // chrome.debugger as Chromium 159 has it: Page.enable gets no answer while a dialog
 // is open, and only a session that enabled Page before knows the dialog.
 function dialogBrowser() {

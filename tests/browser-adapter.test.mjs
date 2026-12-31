@@ -209,6 +209,23 @@ test("on Firefox the toolbar button and both shortcuts open the sidebar before a
   assert.deepEqual(calls.splice(0), [["toggle"]]);
 });
 
+test("in a window that can have no sidebar the user is told where the shortcut works", async () => {
+  const { sw, calls, notes, command } = await withPanel({ gecko: true });
+  sw.chrome.windows.get = async (id) => ({ id, type: id === 5 ? "popup" : "normal" });
+  sw.chrome.windows.getLastFocused = async () => ({ id: 5, type: "popup" });
+  sw.chrome.windows.getAll = async () => [{ id: 5, type: "popup" }, { id: 1, type: "normal" }];
+  for (const name of ["toggle-chat-panel", "toggle-inline-ai"]) {
+    command.fire(name, { id: 9, windowId: 5 });
+    await tick(20);
+    const [note] = notes.splice(0);
+    assert.match(note?.message ?? "", /This window has no sidebar\. .*press the shortcut again.*browser window/);
+    assert.deepEqual(calls.splice(0).filter(([what]) => what === "focus"), [["focus", 1, { focused: true }]]);
+  }
+  command.fire("toggle-chat-panel", { id: 1, windowId: 1 });
+  await tick(20);
+  assert.deepEqual([notes, calls], [[], [["toggle"]]]);
+});
+
 test("on Chromium the toolbar button stays the browser's, and the shortcuts ask for the window first", async () => {
   const { calls, clicked, command } = await withPanel({});
   assert.deepEqual(calls.splice(0), [["behavior", { openPanelOnActionClick: true }]]);
@@ -248,6 +265,13 @@ test("a click on the approval notification that cannot open the panel says what 
     note.fire("something else");
     await tick(5);
     assert.equal(notes.length, 1);
+    // The window used last may be a popup, which has no toolbar.
+    calls.length = 0;
+    sw.chrome.windows.getLastFocused = (_what, cb) => (typeof _what === "function" ? _what({ id: 5, type: "popup" }) : cb ? cb({ id: 5, type: "popup" }) : Promise.resolve({ id: 5, type: "popup" }));
+    sw.chrome.windows.getAll = async () => [{ id: 5, type: "popup" }, { id: 1, type: "normal" }];
+    note.fire("autodom.approval");
+    await tick(20);
+    assert.deepEqual(calls.filter(([name]) => name === "focus"), [["focus", 1, { focused: true }]]);
   }
 });
 

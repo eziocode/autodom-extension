@@ -118,13 +118,18 @@
     return Boolean(window.__autodomEmulate);
   }
 
+  const inOpenPage = new Set(); // tabs whose page of now was given emulated values
+  const saidNoAccess = new Set(); // tabs with a frame AutoDOM may not enter, once that was said
+
   // Tells the documents of `target` what holds for the tab at the moment of each call: it may
   // be given back meanwhile. install: also a document that knows nothing yet, though nothing
   // is emulated, because it says what its request said. Returns whether one knew nothing.
   async function tellPage(target, { install = false, run = runInPage } = {}) {
     const { tabId } = target;
     const tell = (to) => run(to, { func: _emulateInPage, args: [JSON.stringify({ ...pageValues(tabId), own: navigator.userAgent })] });
-    const without = (await tell(target)).filter((frame) => frame.result === false).map((frame) => frame.documentId);
+    const told = await tell(target);
+    if (told.some((frame) => frame.frameId === 0) && pageValues(tabId)) inOpenPage.add(tabId);
+    const without = told.filter((frame) => frame.result === false).map((frame) => frame.documentId);
     if (!without.length || !(install || pageValues(tabId))) return without.length > 0;
     const documents = { tabId, documentIds: without };
     await run(documents, { files: [PAGE_FILE], world: "MAIN" });
@@ -150,6 +155,7 @@
     // What the frame showed is gone, and with a page all its frames.
     letGo(beginning, tabId, frameId);
     if (frameId === 0) letGo(coming, tabId, 0, next);
+    if (frameId === 0) inOpenPage.delete(tabId);
     if (document) {
       coming.delete(key);
       document.begins();
@@ -168,7 +174,16 @@
       // A page from the history ran before anything was emulated.
       const ranFirst = document ? document.isLate : !runsNone && /^https?:/.test(url) && !transitionQualifiers?.includes("forward_back");
       if (names.length && (knewNothing === null ? ranFirst !== false && (await isShown(tabId, frameId, documentId)) : ranFirst && knewNothing)) {
-        exposed.set(tabId, `The page began before its emulated values were set, so it may have read the real ${names.join(" and ")}.`);
+        const values = names.join(" and ");
+        if (knewNothing === null && (await AutoDOMFirefoxAccess.noAccess(url))) {
+          if (!saidNoAccess.has(tabId) && !exposed.has(tabId)) {
+            saidNoAccess.add(tabId);
+            const host = AutoDOMFirefoxAccess.hostOf(url);
+            exposed.set(tabId, `AutoDOM has no access to ${host}, so ${frameId === 0 ? "the page" : "a frame from there"} has the real ${values}. ${AutoDOMFirefoxAccess.ASK}`);
+          }
+        } else {
+          exposed.set(tabId, `The page began before its emulated values were set, so it may have read the real ${values}.`);
+        }
       }
     }
     if (beginning.get(key) === document) beginning.delete(key);
@@ -374,14 +389,18 @@
       if (!tab && !sets) return;
       // A page no add-on reaches never had the values. One that is just coming gets them when
       // it begins, and a blank one has no scripts.
-      if (!err.late && (!sets || tab?.status === "loading" || tab?.url === "about:blank")) return;
+      // One that has them, and that the user has closed to AutoDOM since, keeps them.
+      const noAccess = !sets && inOpenPage.has(tabId) && (await AutoDOMFirefoxAccess.noAccess(tab?.url));
+      if (!err.late && !noAccess && (!sets || tab?.status === "loading" || tab?.url === "about:blank")) return;
       if (sets && !force) {
         put(Object.fromEntries(Object.keys(changes).map((name) => [name, before?.[name]])));
         tell().catch(() => {}); // for a page that only answers late: this comes after the first
         throw err.late ? err : new Error(`the page cannot be reached: ${err.message}`);
       }
       const names = Object.keys(changes).filter((name) => before?.[name]).map((name) => VALUES[name]);
-      const left = `${err.late ? err.message : `the page cannot be reached: ${err.message}`}, so it may keep the emulated ${names.join(" and ")} until it is reloaded`;
+      const { ASK } = AutoDOMFirefoxAccess;
+      const why = noAccess ? noAccess.replace(`. ${ASK}`, "") : err.late ? err.message : `the page cannot be reached: ${err.message}`;
+      const left = `${why}, so it may keep the emulated ${names.join(" and ")} until it is reloaded${noAccess ? `. ${ASK.slice(0, -1)}` : ""}`;
       leftovers.get(tabId)?.push(left);
       throw Object.assign(new Error(left), { left: true });
     }
@@ -726,6 +745,8 @@
     letGo(coming, tabId);
     letGo(beginning, tabId);
     exposed.delete(tabId);
+    inOpenPage.delete(tabId);
+    saidNoAccess.delete(tabId);
     for (const keys of [agentSent, noScripts]) for (const key of [...keys.keys()]) if (key.startsWith(`${tabId}/`)) keys.delete(key);
     await ready();
     const { viewport } = tabs.get(tabId) ?? {};
