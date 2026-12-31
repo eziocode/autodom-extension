@@ -164,6 +164,15 @@ test("a response the browser hands over as base64 is masked as text", async () =
   assert.deepEqual([plain.entry.response.content.text, plain.entry.response.content.encoding], [b64("scope=repo"), "base64"]);
 });
 
+test("base64 is read in the charset of the response", async () => {
+  const latin = await record({ type: FORM, body: Buffer.from("access_token=hunter2&name=\u00e9", "latin1").toString("base64"), base64: true, responseHeaders: { "Content-Type": `${FORM}; charset="ISO-8859-1"` } });
+  assert.equal(latin.entry.response.content.text, "access_token=REDACTED&name=\u00e9");
+  const wide = await record({ type: JSON_TYPE, body: Buffer.from('{"token":"hunter2"}', "utf16le").toString("base64"), base64: true, responseHeaders: { "content-type": "application/json;charset=utf-16le" } });
+  assert.equal(wide.entry.response.content.text, '{"token":"REDACTED"}');
+  const unknown = await record({ type: FORM, body: Buffer.from("token=hunter2").toString("base64"), base64: true, responseHeaders: { "content-type": `${FORM};charset=nonsense` } });
+  assert.equal(unknown.entry.response.content.text, "token=REDACTED");
+});
+
 test("a body far over the limit is cut before it is masked, and the cut leaks nothing", async () => {
   const b64 = (t) => Buffer.from(t).toString("base64");
   for (let limit = 8; limit < 48; limit++) {

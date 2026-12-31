@@ -278,14 +278,6 @@
     });
   }
 
-  // Referer, Location, Link, :path, ...: the parameters _url() masks, in place, also in a relative address.
-  function _maskAddresses(value) {
-    return value
-      .replace(/\/\/[^\s/?#@"'<>]{1,500}@/g, "//REDACTED@")
-      .replace(/([?&#])([^=&#?\s"'<>]{1,100})=[^&#\s"'<>]*/g, (all, sep, name) =>
-        _deps.capture.isSensitiveName(_formDecoded(name)) ? `${sep}${name}=REDACTED` : all);
-  }
-
   function _sensitiveKey(s, k) {
     const name = String(k).trim();
     return _deps.capture.isSensitiveName(name) || SENSITIVE_KEY.test(name) || s.opts.redactKeys.has(name.toLowerCase());
