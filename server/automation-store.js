@@ -168,6 +168,13 @@ export async function readCodeRunReplay(runId, home = autodomHome()) {
   }
 }
 
+/** The same, but throws when it is still there. */
+export async function dropCodeRunReplay(runId, home = autodomHome()) {
+  await fs.rm(codeRunReplayFile(runId, home), { force: true });
+}
+export async function hasCodeRun(runId, home = autodomHome()) {
+  return fs.access(codeRunFile(runId, home)).then(() => true, () => false);
+}
 export async function deleteCodeRunReplay(runId, home = autodomHome()) {
   try {
     await fs.unlink(codeRunReplayFile(runId, home));

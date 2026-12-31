@@ -106,6 +106,8 @@ import {
   saveCodeRunReplay,
   readCodeRunReplay,
   deleteCodeRunReplay,
+  dropCodeRunReplay,
+  hasCodeRun,
 } from "./automation-store.js";
 import { decideReap } from "./bridge-reaper.js";
 import { createBrowserRegistry, loadState, saveStateTo, TAKEOVER_GRACE_MS, BINDING_IDLE_MS, SESSION_AWAY_MS } from "./browser-registry.js";
@@ -967,6 +969,7 @@ const incognito = createIncognito({
   known: incognitoIn(process.env.AUTODOM_SESSION_HANDOVER),
   readers: incognitoIn(process.env.AUTODOM_SESSION_HANDOVER, "seen"),
   onFirst: _endWireLog,
+  onNormal: _writeHeldRuns,
 });
 const sessions = createSessionRegistry({
   isIncognito: incognito.isIncognito,
@@ -1486,7 +1489,8 @@ async function _siteAfter(tool, params, result, mcpCall, isPrivate) {
 
 // The one question before anything about a call is written to a file; see incognito.js.
 // Without a client: that of the request being served.
-function _whyNotWrite({ clientId = _runSession() ?? frameClient("none")?.clientId ?? null, runId = codeUndoContext.getStore()?.runId ?? null, params, data } = {}) {
+const _callersId = () => _runSession() ?? frameClient("none")?.clientId ?? null;
+function _whyNotWrite({ clientId = _callersId(), runId = codeUndoContext.getStore()?.runId ?? null, params, data } = {}) {
   // Whoever leaves out the session id may be one that works in incognito.
   if (_namesNoSession(clientId) && _hasIncognitoSession()) return "unknown";
   return incognito.whyNot({ clientId, runId, params, data });
@@ -11133,6 +11137,7 @@ const codeMode = createCodeMode({
   tierOf: getToolTier,
   parseHeld: _parseHeld,
   hidden: PLAYWRIGHT_COMPAT_NAMES,
+  beforeGoingOn: _markGoingOn,
   onHoldDiscarded: (confirmId) => approvals.drop(confirmId),
   onRunUpdate: (record, replay) => {
     if (!codeMode.isLive(record.runId)) dialogNotes.scriptEnded(record.runId);
@@ -11161,42 +11166,57 @@ const codeMode = createCodeMode({
 // chained so a later snapshot never lands before an earlier one.
 const _codeRunWrites = new Map(); // runId -> last write promise
 // The records that are written to no file: only this process has them, the newest few.
-const _unsavedRuns = new Map(); // runId → record
-const _runningRuns = new Map(); // the same, of those that have not ended
+// A run of a session in incognito, or of one of which that is not known yet, is in this process
+// only. The last few of them. What was held back is written once its session is known to be normal.
+const _unsavedRuns = new Map(); // runId → { record, replay, clientId, held }
 const UNSAVED_RUNS_MAX = 20;
 const CODE_RUN_TERMINAL = new Set(["completed", "error", "stopped", "cancelled"]);
 
-function _persistCodeRun(record, replay) {
+function _persistCodeRun(record, replay, clientId = codeMode.sessionOf(record.runId) ?? _callersId()) {
   if (process.env.AUTODOM_CODE_RUNS === "0") return;
-  const prev = _codeRunWrites.get(record.runId) || Promise.resolve();
-  // Where its session works is known only once the browser has answered, and the script may still
-  // open or read an incognito tab. Until it ends or pauses only this process has the record.
-  if (record.status === "running") return void _runningRuns.set(record.runId, record);
-  _runningRuns.delete(record.runId);
-  const runs = codeMode.sessionOf(record.runId);
-  if (_unsavedRuns.has(record.runId) || !_mayWrite({ clientId: runs ?? undefined, runId: record.runId, params: { code: record.code }, data: [record, replay] })) {
-    const known = _unsavedRuns.has(record.runId);
-    _unsavedRuns.set(record.runId, record);
-    if (_unsavedRuns.size > UNSAVED_RUNS_MAX) _unsavedRuns.delete(_unsavedRuns.keys().next().value);
-    // It may have begun as any other run.
-    if (!known) _codeRunWrites.set(record.runId, prev.then(() => deleteCodeRun(record.runId)).catch((err) => diagLog(`code run record not removed id=${record.runId}: ${err.message}`)));
-    return;
-  }
+  const { runId } = record;
+  const prev = _codeRunWrites.get(runId) || Promise.resolve();
   const next = prev
-    // Replay state first: a record that says resumable must have it.
-    .then(() => {
-      if (replay) return saveCodeRunReplay(record.runId, replay);
-      if (replay === null) return deleteCodeRunReplay(record.runId);
+    .then(async () => {
+      let not = _whyNotWrite({ clientId, runId, data: [record, replay] });
+      // One on disk was known to be normal.
+      if (not === "unknown" && (await hasCodeRun(runId))) not = null;
+      if (not) {
+        const before = _unsavedRuns.get(runId);
+        _unsavedRuns.delete(runId); // to the end
+        _unsavedRuns.set(runId, { record, replay: replay === undefined ? before?.replay : replay, clientId, held: not === "unknown" });
+        if (_unsavedRuns.size > UNSAVED_RUNS_MAX) _unsavedRuns.delete(_unsavedRuns.keys().next().value);
+        if (not === "incognito") await deleteCodeRun(runId); // it may have begun as any other run
+        return;
+      }
+      _unsavedRuns.delete(runId);
+      // Replay state first: a record that says resumable must have it.
+      if (replay) await saveCodeRunReplay(runId, replay);
+      if (replay === null) await deleteCodeRunReplay(runId);
+      await saveCodeRun(record);
+      if (CODE_RUN_TERMINAL.has(record.status)) await pruneCodeRuns(undefined, { isLive: codeMode.isLive });
     })
-    .then(() => saveCodeRun(record))
-    .then(() => {
-      if (CODE_RUN_TERMINAL.has(record.status)) return pruneCodeRuns(undefined, { isLive: codeMode.isLive });
-    })
-    .catch((err) => diagLog(`code run record write failed id=${record.runId}: ${err.message}`))
+    .catch((err) => diagLog(`code run record write failed id=${runId}: ${err.message}`))
     .finally(() => {
-      if (_codeRunWrites.get(record.runId) === next) _codeRunWrites.delete(record.runId);
+      if (_codeRunWrites.get(runId) === next) _codeRunWrites.delete(runId);
     });
-  _codeRunWrites.set(record.runId, next);
+  _codeRunWrites.set(runId, next);
+}
+
+// The session is known to be in a normal window from now on.
+function _writeHeldRuns(clientId) {
+  for (const { record, replay, clientId: owner, held } of [..._unsavedRuns.values()]) if (held && owner === clientId) _persistCodeRun(record, replay, owner);
+}
+
+// See goOn() in codemode/index.js. Throws when the files still say "paused" and cannot be changed.
+async function _markGoingOn(runId) {
+  if (process.env.AUTODOM_CODE_RUNS === "0") return;
+  await _codeRunWrites.get(runId);
+  const record = await readCodeRun(runId);
+  if (!record) return;
+  await dropCodeRunReplay(runId);
+  const { resumable, pending, ...rest } = record;
+  await saveCodeRun({ ...rest, status: "running", updatedAt: new Date().toISOString() });
 }
 
 // A record left running/paused by a bridge that has since exited. A
@@ -11221,7 +11241,7 @@ async function _mayUseCodeRun(runId, record, mayUse = _sessionFilter()) {
 // The record without its session's id: whoever has that can act as the session.
 async function _readCodeRunNow(runId) {
   await _codeRunWrites.get(runId);
-  const record = _liveCodeRun(_runningRuns.get(runId) ?? _unsavedRuns.get(runId) ?? (await readCodeRun(runId)));
+  const record = _liveCodeRun(_unsavedRuns.get(runId)?.record ?? (await readCodeRun(runId)));
   if (!record || !(await _mayUseCodeRun(runId, record))) return null;
   const { session, ...report } = record;
   return report;
@@ -11282,6 +11302,11 @@ async function _resumeCodeModeRun(confirmId, pending, context) {
   const store = at ? { runId: at.runId, seq: at.seq } : {};
   let value;
   let error;
+  const why = at && (await codeMode.goOn(at.runId));
+  if (why) {
+    codeMode.cancel(at.runId);
+    return JSON.stringify({ error: `Nothing was done, and the script was stopped. ${why}` });
+  }
   try {
     const approved = () => codeUndoContext.run(store, () => _runApprovedCall(pending, context, null));
     value = await (at ? dialogNotes.run(dialogNotes.script(at.runId), approved) : approved());
@@ -13443,7 +13468,7 @@ server.addTool({
     }
     if (wantCode) {
       const mayUse = _sessionFilter();
-      const unsaved = [..._unsavedRuns.values(), ..._runningRuns.values()].filter((r) => !scriptId || r.scriptId === scriptId).reverse();
+      const unsaved = [..._unsavedRuns.values()].map((r) => r.record).filter((r) => !scriptId || r.scriptId === scriptId).reverse();
       const records = [...unsaved, ...(await listCodeRuns({ limit: 200, scriptId }))];
       const may = await Promise.all(records.map((r) => _mayUseCodeRun(r.runId, r, mayUse)));
       const mine = records.filter((_, i) => may[i]);

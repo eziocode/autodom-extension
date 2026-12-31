@@ -116,6 +116,13 @@ export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
     clearTimeout(force);
     if (!opts.join) await rm(home, { recursive: true, force: true });
   };
+  // The server crashes: its folder stays, for the next one with { AUTODOM_HOME: home }.
+  const kill = async () => {
+    const exited = new Promise((r) => child.once("exit", r));
+    child.kill("SIGKILL");
+    await exited;
+    try { ws.close(); } catch {}
+  };
   const tools = async () => (await rpc("tools/list", {})).result.tools.map((t) => t.name);
   // The whole tools/list payload (schemas and descriptions), as a client receives it.
   const listTools = async () => (await rpc("tools/list", {})).result.tools;
@@ -125,6 +132,6 @@ export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
   const send = (frame) => ws.send(JSON.stringify(frame));
   // A second browser, proven, before its first KEEPALIVE.
   const linkOther = () => linkBrowser(PORT, { origin: EXT_ORIGIN });
-  return { call, approve, callRaw, rpc, send, ws, linkOther, home, port: PORT, frames, stop, tools, listTools, instructions: init.result?.instructions || "" };
+  return { call, approve, callRaw, rpc, send, ws, linkOther, home, port: PORT, frames, stop, kill, tools, listTools, instructions: init.result?.instructions || "" };
 }
 

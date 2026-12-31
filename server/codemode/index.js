@@ -193,6 +193,7 @@ function deferred() {
  * @param {(value: any) => object|null} deps.parseHeld  held-for-approval detector
  * @param {Set<string>} [deps.hidden]                 extra names to leave unbound (e.g. Playwright aliases)
  * @param {number} [deps.suspendTtlMs]
+ * @param {(runId: string) => Promise<void>} [deps.beforeGoingOn]  a paused run is about to go on; throws when it may not
  * @param {(confirmId: number) => void} [deps.onHoldDiscarded]  a paused run ended with this hold undecided
  * @param {() => string} [deps.pageEvalPolicy]  server-wide page.eval policy: allow | ask | deny
  * @param {(def: object, params: object, context: object) => object} [deps.holdPageEval]  hold a page.eval call for approval
@@ -214,6 +215,7 @@ export function createCodeMode({
   parseHeld,
   hidden = new Set(),
   suspendTtlMs = SUSPEND_TTL_MS,
+  beforeGoingOn,
   onHoldDiscarded,
   onRunUpdate,
 }) {
@@ -345,6 +347,8 @@ export function createCodeMode({
       return { error: `That run is ${record.status}${record.unresumableReason ? ` (${record.unresumableReason})` : ""}; only a resumable paused run can be resumed.` };
     }
     if (record.calls.some((c) => c.state === "running")) return { error: "A call was still running when the run paused, so it cannot be replayed safely." };
+    const why = await goOn(record.runId);
+    if (why) return { error: `Not resumed. ${why}` };
     const outcomes = new Map(Object.entries(saved.outcomes || {}).map(([k, v]) => [Number(k), v]));
     return start(
       {
@@ -360,6 +364,17 @@ export function createCodeMode({
       },
       { record, calls: record.calls, outcomes },
     );
+  }
+
+  // A paused run goes on. First the record on disk must no longer say that it can be resumed: after
+  // a crash a resume would do again what has been done by then. Returns why it may not go on, or null.
+  async function goOn(runId) {
+    try {
+      await beforeGoingOn?.(runId);
+      return null;
+    } catch (err) {
+      return `Its record could not be updated (${err?.message || err}), so after a crash it could run twice.`;
+    }
   }
 
   async function start({ code, allow, timeoutMs, signal, context, meta, input, unattended = false, pageEval, sessionOf = () => null }, resumeFrom = null) {
@@ -626,6 +641,8 @@ export function createCodeMode({
     const { state, hold } = taken;
     state.callLog.push(`${hold.tool} declined`);
     if (hold.entry) hold.entry.state = "declined";
+    const why = await goOn(state.record.runId);
+    if (why) state.ctl?.stop(why);
     emitRecord(state);
     hold.waiter.reject(
       new ToolCallError("ApprovalDenied", reason || `${hold.tool} was not approved; it did not run.`, { confirmId }),
@@ -990,6 +1007,7 @@ export function createCodeMode({
     run,
     replay,
     resume,
+    goOn,
     deny,
     /** True when confirmId is the hold a paused script is waiting on. */
     isSuspended: (confirmId) => suspended.get(confirmId)?.active?.confirmId === confirmId,

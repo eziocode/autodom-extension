@@ -66,9 +66,9 @@ const formsOf = (text) => [text, text.split("#")[0], text.split(/[\\/]/).pop(), 
 
 /**
  * known, readers: ids of sessions that worked in incognito, or were shown incognito tabs, in the
- * process this one replaces. onFirst: called once, with the first of them or the first sign of one.
+ * process this one replaces. onNormal: called with a session once it is known to be normal. onFirst: called once, with the first of them or the first sign of one.
  */
-export function createIncognito({ known = [], readers = [], onFirst = () => {}, max = 1000 } = {}) {
+export function createIncognito({ known = [], readers = [], onFirst = () => {}, onNormal = () => {}, max = 1000 } = {}) {
   const sessions = new Set(known);
   const normal = new Set(); // sessions the browser has said it of
   const once = new Set(); // those of them it said it of for one call only
@@ -130,10 +130,12 @@ export function createIncognito({ known = [], readers = [], onFirst = () => {}, 
     if (is === true) mark(clientId, runId);
     else if (is !== "unknown") {
       if (is === "now" && clientId && !normal.has(clientId)) once.add(clientId);
-      if ((has || answered) && clientId && !sessions.has(clientId)) normal.add(clientId);
+      const isNews = (has || answered) && clientId && !sessions.has(clientId) && !normal.has(clientId);
+      if (isNews) normal.add(clientId);
       cap(normal);
       if (is === "seen") saw(clientId, runId, rest);
       if (Array.isArray(is)) named(clientId, { ids: is });
+      if (isNews) onNormal(clientId);
     }
     return has ? rest : result;
   }
