@@ -170,10 +170,10 @@
     if (!tab) return;
     const host = hostOf(url);
     if (frameId === 0 && host && host !== tab.host) {
+      tab.hasMoved ||= Boolean(tab.host); // the first site of an empty tab is no move
       tab.host = host;
       tab.documents.clear();
       tab.isBlind = false;
-      tab.hasMoved = true;
       tab.mayMix = false;
     }
     tab.documents.add(documentId);

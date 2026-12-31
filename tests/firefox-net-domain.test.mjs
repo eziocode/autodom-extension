@@ -1010,6 +1010,18 @@ test("a picture of another site that a service worker answers is no uncertain re
   assert.equal((await env.tool("get_network_requests", { failedOnly: true })).requests.length, 0);
 });
 
+test("the first site of an empty tab is no change of site", async () => {
+  const env = await firefox({ url: "about:blank", idsIn: [] });
+  await env.tool("get_console_logs");
+  const page = env.commit("doc-2", { url: `${SITE}/cart` });
+  await settle(20);
+  page.eval('console.log("one")');
+  await settle();
+  const { logs, note = "" } = await env.tool("get_console_logs");
+  assert.deepEqual(logs.map((l) => l.text), ["one"]);
+  assert.doesNotMatch(note, /page before/);
+});
+
 // ─── The console ────────────────────────────────────────────
 
 const logsOf = async (env) => (await settle(), (await env.tool("get_console_logs", { limit: 100 })).logs);
