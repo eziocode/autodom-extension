@@ -207,6 +207,15 @@ export function findInDirs(name, dirs) {
   return null;
 }
 
+/**
+ * The Node to start a server with: the one we run on, unless it was deleted meanwhile, as `brew upgrade`
+ * does with the old version's folder. Then the first one on PATH or in the usual install folders.
+ */
+export function nodeToRun({ execPath = process.execPath, env = process.env, dirs = extraPathDirs() } = {}) {
+  if (isExecutableFile(execPath)) return execPath;
+  return findInDirs("node", mergePathDirs(env.PATH, dirs)) || execPath;
+}
+
 // Resolve a configured binary (absolute path or bare name) to an absolute
 // executable path. Returns { path, searchPath } — path is null when the
 // binary can't be found (or the name is unsafe).
