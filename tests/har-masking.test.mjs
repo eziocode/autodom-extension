@@ -31,7 +31,7 @@ async function record({ url = "https://shop.test/api", headers = {}, postData, t
   ctx.AutoDOMHar.init({ capture: ctx.AutoDOMDebugCapture, sendCommand });
   await ctx.AutoDOMDebugCapture.start(1, "https://shop.test/");
   await ctx.AutoDOMHar.start(1, options);
-  before?.(ctx.AutoDOMHar);
+  before?.(ctx.AutoDOMHar, { vm: (js) => vm.runInContext(js, ctx) });
   const emit = (method, params) => listeners.forEach((fn) => fn({ tabId: 1 }, method, { requestId: "r", ...params }));
   emit("Network.requestWillBeSent", { type: "XHR", timestamp: 1000, wallTime: Date.now() / 1000, request: { url, method: postData == null ? "GET" : "POST", headers, postData } });
   for (const [method, params] of extra) emit(method, params);
@@ -331,6 +331,30 @@ test("a header that holds an address keeps no secret in it", async () => {
   assert.equal(value(entry.response.headers, "Location"), "/cb?token=REDACTED");
   assert.equal(value(entry.response.headers, "ETag"), 'W/"a?b"');
   assert.ok(summary.redactions >= 5);
+});
+
+test("a request with a very long address or header stays in the HAR", async () => {
+  const MB = 1024 * 1024;
+  for (const [name, url] of Object.entries({ long: `https://shop.test/?a=${"?a=".repeat(2700)}&token=hunter2`, longest: `https://shop.test/${"?a=".repeat(MB / 3)}`, data: `data:text/html,?a=${"x;".repeat(4 * MB)}` })) {
+    const start = performance.now();
+    const { har, text } = await record({ url, headers: { Referer: url, "Content-Type": "text/plain" }, postData: "password=hunter2", responseHeaders: { Location: url }, type: "text/plain", body: "" });
+    if (process.env.HAR_TIMES) console.log(`address and two headers, ${name}: response ${(performance.now() - start).toFixed(0)} ms, request 0 ms`);
+    assert.equal(har.log.entries.length, 1, name);
+    assert.doesNotMatch(text, /hunter2/, name);
+  }
+  // An ordinary long header is stored whole.
+  const csp = `default-src 'self'; img-src ${"https://img.test/ ".repeat(600)}; report-uri /r?x=1`;
+  assert.equal((await record({ headers: { "Content-Security-Policy": csp } })).entry.request.headers[0].value, csp);
+});
+
+test("an entry stays when something in it cannot be masked", async () => {
+  const broken = (what) => ({ before: (_har, ctx) => ctx.vm(`AutoDOMDebugCapture.${what} = () => { throw new RangeError("too much"); }`) });
+  for (const what of ["redactUrl", "redactAddresses", "isSensitiveName", "decodeParam", "hasSecretWord"]) {
+    const { har, text, entry } = await record({ url: "https://shop.test/?token=hunter2", headers: { Referer: "https://shop.test/?token=hunter2", "Content-Type": JSON_TYPE }, postData: '{"password":["hunter2"],"a":"x%20y"}', type: FORM, body: "a%20b=1&token=hunter2", ...broken(what) });
+    assert.equal(har.log.entries.length, 1, what);
+    assert.doesNotMatch(text, /hunter2/, what);
+    assert.equal(entry.response.status, 200);
+  }
 });
 
 test("an address inside an address is masked too, and so is a hash route", async () => {

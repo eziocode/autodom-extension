@@ -15,6 +15,8 @@
   const MAX_CONSOLE_PER_TAB = 2000;
   const MAX_REQUESTS_PER_TAB = 1000;
   const MAX_TEXT = 4000;
+  const MAX_HEADER = 65536;
+  const NOT_MASKED = "[address not shown: it could not be masked]";
 
   // Names whose values are replaced: parameters of an address before it is returned to a
   // caller, and keys, fields and headers in a HAR. These are secret as they stand, whole; some
@@ -37,7 +39,8 @@
   const HARMLESS_WORD = /^(bypass|compass|encompass|surpass|trespass|overpass|underpass|spin|topspin|unpin|repin|hairpin|pushpin)$/;
 
   function hasSecretWord(name) {
-    const words = String(name || "")
+    const all = String(name || "");
+    const words = (all.length > 1000 ? `${all.slice(0, 500)} ${all.slice(-500)}` : all)
       .replace(/([a-z\d])([A-Z])|([A-Z])([A-Z][a-z])/g, "$1$3 $2$4")
       .toLowerCase()
       .split(/[^\p{L}]+/u)
@@ -121,27 +124,72 @@
     return /[%+]/.test(raw) ? new URLSearchParams("v=" + raw.replace(/&/g, "%26")).get("v") : raw;
   }
 
-  // The same parameters in any text with an address in it (a header, a relative address, a hash
-  // route), in place, also in an address that is the value of a parameter. A value may hold ; , and '
-  // but does not end with them.
-  function redactAddresses(text, depth = 0) {
+  // A page decides how long an address is and what it nests, so both are bounded before anything
+  // is read, and a login that the cut splits is hidden.
+  function _cut(text, max) {
+    if (text.length <= max) return text;
+    return text.slice(0, max).replace(/[\ud800-\udbff]$/, "").replace(/:\/\/[^\s/?#"<>]*$/, "://REDACTED");
+  }
+
+  // Does a parameter with a secret name stand in this text, however often it is encoded?
+  function _namesParam(text) {
+    let plain = text;
+    for (let i = 0; i < 10; i++) {
+      for (const m of plain.matchAll(/[?&#]([^=&#?\s"'<>]{1,100})=/g)) if (isSensitiveName(decodeParam(m[1]))) return true;
+      const next = decodeParam(plain);
+      if (next === plain) return false;
+      plain = next;
+    }
+    return false;
+  }
+
+  // Secret parameters in place, also in an address that is the value of a parameter, three deep;
+  // below that a value that still names a secret goes whole.
+  function _redactIn(text, depth) {
     return text
-      .replace(/\/\/[^\s/?#@"'<>]{1,500}@/g, (all) => (/^\/\/(REDACTED)?(:REDACTED)?@$/.test(all) ? all : "//REDACTED@"))
-      .replace(/([?&#])([^=&#?\s"'<>]{1,100})=((?:[^&#\s"'<>;,]|[;,'](?!\s|$))*)/g, (all, sep, name, value) => {
-        if (isSensitiveName(decodeParam(name))) return `${sep}${name}=REDACTED`;
-        const plain = depth < 3 ? decodeParam(value) : value;
+      .replace(/(?<=[a-z\d+.-]:)\/\/[^\s/?#"<>]*@/gi, (all) => (/^\/\/(REDACTED)?(:REDACTED)?@$/.test(all) ? all : "//REDACTED@"))
+      .replace(/([?&#])([^=&#?\s"'<>]{1,100})=([^&#\s"<>]*)/g, (all, sep, name, rest, at, whole) => {
+        // Before a space or the end, ; , and ' belong to the header the address stands in.
+        let end = rest.length;
+        if (/^\s?$/.test(whole.charAt(at + all.length))) while (end && ";,'".includes(rest[end - 1])) end--;
+        const value = rest.slice(0, end);
+        const put = (safe) => `${sep}${name}=${safe}${rest.slice(end)}`;
+        if (isSensitiveName(decodeParam(name))) return put("REDACTED");
+        if (depth === 3) return _namesParam(value) ? put("REDACTED") : all;
+        const plain = decodeParam(value);
         if (!/[?#]|\/\//.test(plain)) return all;
-        const safe = redactAddresses(plain, depth + 1);
-        return safe === plain ? all : `${sep}${name}=${plain === value ? safe : encodeURIComponent(safe)}`;
+        const safe = _redactIn(plain, depth + 1);
+        return safe === plain ? all : put(plain === value ? safe : encodeURIComponent(safe));
       });
   }
 
+  // For any text with an address in it: a header, a relative address, a hash route.
+  function redactAddresses(text) {
+    try {
+      return _redactIn(text.length > MAX_HEADER ? `${_cut(text, MAX_HEADER)}…` : text, 0);
+    } catch (_) {
+      return NOT_MASKED;
+    }
+  }
+
+  // Never throws: whoever notes an address must not lose the request over it.
   function redactUrl(url) {
+    try {
+      const whole = String(url ?? "");
+      const text = _cut(whole, MAX_TEXT);
+      const safe = _redactUrl(text);
+      return text === whole ? _clip(safe) : `${safe.slice(0, MAX_TEXT)}…`;
+    } catch (_) {
+      return NOT_MASKED;
+    }
+  }
+
+  function _redactUrl(url) {
     let u;
     try {
       u = new URL(url);
     } catch (_) {
-      return _clip(url);
+      return _redactIn(url, 0);
     }
     if (u.username || u.password) {
       u.username = u.username ? "REDACTED" : "";
@@ -161,7 +209,7 @@
       }
       if (changed) u.hash = frag.toString();
     }
-    return _clip(redactAddresses(u.toString()));
+    return _redactIn(u.toString(), 0);
   }
 
   function _remoteObjectText(arg) {

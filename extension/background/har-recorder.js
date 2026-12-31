@@ -267,11 +267,22 @@
   function _redactHeaders(s, list) {
     if (s.opts.includeSensitive) return list;
     return list.map((h) => {
-      const value = s.opts.redactHeaders.has(h.name.toLowerCase()) || _deps.capture.hasSecretWord(h.name) ? "REDACTED" : _deps.capture.redactAddresses(h.value); // Referer, Location, :path, ...
+      const secret = () => s.opts.redactHeaders.has(h.name.toLowerCase()) || _deps.capture.hasSecretWord(h.name);
+      // An address can stand in Referer, Location, :path, ...
+      const value = _orNote(() => (secret() ? "REDACTED" : _deps.capture.redactAddresses(h.value)));
       if (value === h.value) return h;
       s.redactions += 1;
       return { name: h.name, value };
     });
+  }
+
+  // What cannot be masked is not shown. The entry it belongs to stays.
+  function _orNote(mask) {
+    try {
+      return mask();
+    } catch (_) {
+      return "[not shown: it could not be masked]";
+    }
   }
 
   function _sensitiveKey(s, k) {
@@ -322,7 +333,7 @@
   }
 
   function _url(s, url) {
-    return s.opts.includeSensitive ? url : _deps.capture.redactUrl(url);
+    return s.opts.includeSensitive ? url : _orNote(() => _deps.capture.redactUrl(url));
   }
 
   function _queryString(url) {
@@ -592,8 +603,16 @@
     return { text: masked ? parts.join(`\n--${boundary}`) : text, masked };
   }
 
-  // form: the text was read as the form its type declares.
   function _maskBody(s, mimeType, text) {
+    try {
+      return _maskAny(s, mimeType, text);
+    } catch (_) {
+      return { text: null, masked: 0 };
+    }
+  }
+
+  // form: the text was read as the form its type declares.
+  function _maskAny(s, mimeType, text) {
     const isJson = /json/i.test(mimeType);
     const isForm = /x-www-form-urlencoded/i.test(mimeType);
     // Servers put )]}' or a loop before JSON so that no other site can run it as a script.
