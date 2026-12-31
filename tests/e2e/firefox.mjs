@@ -444,6 +444,8 @@ export async function launch({ extensionDir, addonId, home, helper = true, incog
         throw new Error(`not in the sidebar: ${find}`);
       },
     },
+    /** A picture of the browser's window, its own parts and the sidebar included: base64 PNG. Also without a visible window. */
+    windowPicture: () => inWindow(async () => (await marionette.send("WebDriver:TakeScreenshot", { full: false, hash: false })).value),
     // Turns the add-on off, for good: there is no driver.extension() afterwards.
     disable: () =>
       privileged(`const { AddonManager } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");

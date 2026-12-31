@@ -691,6 +691,33 @@ const PROBES = {
     row(2, "access off: a clear error, and no normal tab", /INCOGNITO_OFF/.test(r.error) && /Allow in Incognito|Run in Private Windows/.test(r.error) && (await tabs()).length === count, `${String(r.error).slice(0, 200)}; new tabs: ${(await tabs()).length - count}`);
   },
 
+  // Firefox: the sidebar in a private window, with no other window there. Does it open, does it show
+  // a question about the page, and does the user's click answer it? SIDEBAR_PICTURE: a file for a picture.
+  async sidebar(w, say) {
+    if (isChrome) return say("not here", "Chrome's side panel is not part of a window that a test can click in");
+    const { check, look } = searcher(w, "sidebar");
+    const secret = w.base.replace("127.0.0.1", "xyzzy.localhost");
+    await w.driver.openPrivate(`${secret}/own`);
+    await w.driver.closeNormalWindows();
+    await inExtension(w, () => chrome.storage.local.set({ "autodom.approvalRules": [{ match: "*", tier: "any", policy: "ask", tools: ["click"] }] }).then(() => 1));
+    const opened = await w.mcp.call("navigate", { url: `${secret}/ours`, incognito: true, incognitoReason: "user asked" });
+    check("it works there", opened.json?.incognito === true, opened.text.slice(0, 300));
+    await w.driver.clickBrowser("#autodom_eziocode_github_io-BAP");
+    for (let i = 0; i < 40 && !(await w.driver.sidebar.isOpen()); i++) await sleep(100);
+    check("the toolbar icon opens the sidebar in the private window", await w.driver.sidebar.isOpen());
+    const area = () => w.driver.sidebar.eval(`document.getElementById("approvalArea").textContent`);
+    for (const [label, expected] of [["Reject", /rejected/], ["Approve", /"success":\s*true/]]) {
+      const held = await w.mcp.call("click", { selector: "#go" });
+      for (let i = 0; i < 40 && !/xyzzy/.test(await area()); i++) await sleep(100);
+      check(`the open sidebar shows the question and names the site (${label})`, /xyzzy/.test(await area()), await area());
+      if (label === "Approve" && process.env.SIDEBAR_PICTURE) writeFileSync(process.env.SIDEBAR_PICTURE, Buffer.from(await w.driver.windowPicture(), "base64"));
+      await w.driver.sidebar.click(`[...document.querySelectorAll("#approvalArea button")].find((b) => b.textContent === "${label}")`);
+      const answer = await w.mcp.call("confirm_action", { confirmId: held.json?.confirmId });
+      check(`the user's click on ${label} is the answer`, expected.test(answer.text), answer.text.slice(0, 300));
+    }
+    await look("nothing of it is stored");
+  },
+
   async works(w, say) {
     const check = (point, ok, saw) => {
       if (!ok) process.exitCode = 1;
@@ -965,7 +992,7 @@ if (isChrome) {
     say("windows", await inExtension(w, async () => (await chrome.windows.getAll({ populate: true })).map((x) => ({ id: x.id, type: x.type, incognito: x.incognito, tabs: x.tabs.map(brief) }))));
   };
 }
-for (const name of ["marker", "held"]) PROBES[name].world = { incognito: true, record: true, env: { AUTODOM_AUDIT: "all", ...(name === "held" && { AUTODOM_CONFIRM_MODE: "true" }) } };
+for (const name of ["marker", "held", "sidebar"]) PROBES[name].world = { incognito: true, record: true, env: { AUTODOM_AUDIT: "all", ...(name === "held" && { AUTODOM_CONFIRM_MODE: "true" }) } };
 PROBES.withdrawn.world = PROBES.scenarios.world = PROBES.works.world = PROBES.leaks.world = PROBES.onlyPrivate.world = PROBES.cookies.world = PROBES.children.world = PROBES.apis.world = PROBES.focus.world = { incognito: true };
 if (!isChrome) PROBES.containers.world = PROBES.size.world = { incognito: true };
 if (isChrome) for (const name of ["recording", "split"]) PROBES[name].world.incognito = true;
