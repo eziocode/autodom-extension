@@ -283,6 +283,12 @@ export function loadSw(page = {}) {
   // Last chance to replace chrome.* stubs before the worker's top level runs.
   if (typeof page.setup === "function") page.setup(chrome, ctx);
   vm.createContext(ctx);
+  // Every supported browser has these; Node only from 25 on.
+  const Bytes = vm.runInContext("Uint8Array", ctx);
+  Bytes.fromBase64 ??= (text) => new Bytes(Buffer.from(text, "base64"));
+  Bytes.prototype.toBase64 ??= function () {
+    return Buffer.from(this).toString("base64");
+  };
   if (page.gecko) {
     delete ctx.importScripts;
     const manifest = JSON.parse(readFileSync(resolve(extensionDir, "manifest.json"), "utf8"));

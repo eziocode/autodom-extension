@@ -55,7 +55,8 @@ function load({ capture = async () => "data:image/jpeg;base64,AAAA", tabs = [7] 
     // Only the timer that keeps the page awake is an interval.
     setInterval: () => (seen.awake.add(++sleepId), sleepId),
     clearInterval: (id) => seen.awake.delete(id),
-    setTimeout: (fn, ms, ...args) => setTimeout(fn, ms >= 60000 ? 2 ** 30 : Math.min(ms, ms >= 1000 ? 40 : 1), ...args).unref(),
+    // Only the long ones may not keep Node running: a test that waits for a short one needs it.
+    setTimeout: (fn, ms, ...args) => (ms >= 60000 ? setTimeout(fn, 2 ** 30, ...args).unref() : setTimeout(fn, Math.min(ms, ms >= 1000 ? 40 : 1), ...args)),
     clearTimeout,
     Date,
     performance,
