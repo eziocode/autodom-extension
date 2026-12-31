@@ -600,6 +600,38 @@
   "detail": ""
  },
  {
+  "tool": "drag_and_drop",
+  "case": "in front: a place that cancels dragover and drop but takes nothing: no effect is claimed",
+  "group": "core",
+  "status": "pass",
+  "ms": 642,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: requireEffect: an error where the page only allowed the drop",
+  "group": "core",
+  "status": "pass",
+  "ms": 576,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a place that takes the card in: an effect",
+  "group": "core",
+  "status": "pass",
+  "ms": 648,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a drop that only sends a request: it is sent once, and the hint says to check",
+  "group": "core",
+  "status": "pass",
+  "ms": 657,
+  "detail": ""
+ },
+ {
   "tool": "wait_for_element",
   "case": "waits until it is visible",
   "group": "core",

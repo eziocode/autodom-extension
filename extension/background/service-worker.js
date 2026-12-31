@@ -14348,10 +14348,9 @@ async function toolDragAndDrop(params, ctx) {
 
   const mv = post?.moved;
   const events = post?.events || {};
-  // Of synthetic events the counts say only that they were sent. That the page allowed a
-  // drop is no effect either: some do so everywhere, to keep files out.
+  // Not a dragstart or drop, whoever sent it: that a page allows a drop is no effect, since
+  // some do so everywhere, to keep files out.
   const effect = !!(
-    (!path.includes("synthetic") && (events.dragstart || events.drop)) ||
     (mv && (Math.abs(mv.dx) >= 1 || Math.abs(mv.dy) >= 1)) ||
     post?.rangeChanged ||
     (post?.scrolled && (post.scrolled.dx || post.scrolled.dy)) ||
@@ -14378,6 +14377,8 @@ async function toolDragAndDrop(params, ctx) {
   if (!effect) {
     out.hint = path.includes("synthetic")
       ? _noDragEffectHint({ path, mode, warnings, isRange: post?.isRange, inList: a.dragContext, accepted, refused: refused && mode === "html5" })
+      : events.drop // which the browser sends only where the page allowed it
+      ? _noDragEffectHint({ accepted: true })
       : a.draggable && !events.dragstart
       ? 'The pointer gesture was delivered but nothing moved. The source is draggable="true"; retry with mode:"html5".'
       : "The pointer gesture was delivered but the source did not move. If it moves something else, such as a map, check the page (take_screenshot). Else check the target (take_snapshot), pass via waypoints, or move by deltaX/deltaY." +

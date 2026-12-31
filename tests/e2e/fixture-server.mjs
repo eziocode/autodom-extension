@@ -89,6 +89,8 @@ const PAGES = {
       <div class="sortable" style="left:20px; top:370px; width:120px; height:30px"><div id="item" style="left:0; top:0; width:110px; height:25px">item</div></div>
       <div id="split" style="left:20px; top:420px; width:16px; height:16px"></div><div id="host" style="left:260px; top:420px; width:300px; height:16px"></div>
       <a id="grip" href="#grip" style="position:absolute; left:420px; top:20px; width:60px; height:30px; background:#ddd">grip</a>
+      <div id="keeps" class="top" style="left:420px; top:320px; height:60px">takes the card in</div>
+      <div id="sends" class="top" style="left:420px; top:120px">only sends</div>
       <div id="guarded" class="top" style="left:420px; top:270px">refuses files</div>
       <input id="range" type="range" min="0" max="100" value="0" aria-label="Level" style="position:absolute; left:260px; top:370px; width:200px; margin:0">`,
       `const place = (el) => [el.offsetLeft, el.offsetTop];
@@ -133,6 +135,9 @@ const PAGES = {
       // An id that no pointer has, neither the browser's nor AutoDOM's.
       window.realId = () => { try { thumb.setPointerCapture(12345); return "taken"; } catch (e) { return e.name; } };
       guarded.ondragover = guarded.ondrop = (e) => e.preventDefault(); // as pages do to keep files out
+      keeps.ondragover = sends.ondragover = (e) => e.preventDefault();
+      keeps.ondrop = (e) => { e.preventDefault(); card.style.cssText = "left:4px; top:22px"; keeps.append(card); };
+      sends.ondrop = (e) => { e.preventDefault(); fetch("/api/save?drop", { method: "POST", body: "card" }); };
       grip.ondragstart = (e) => e.preventDefault();
       follow(grip, "mousedown", "mousemove", "mouseup", (listen) => listen());
       card.ondragstart = (e) => e.dataTransfer.setData("text/plain", "card");

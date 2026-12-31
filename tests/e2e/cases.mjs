@@ -535,6 +535,25 @@ function imageSize({ data }) {
     match(r.json.hint, /not certain/);
   });
   drags("requireEffect: an error where the page only allowed the drop", { sourceSelector: "#card", targetSelector: "#guarded", requireEffect: true }, (r) => match(String(r.error), /^NO_EFFECT: .*not certain/), { expectsError: true });
+  // In a tab that shows, Chrome drags the card with a real pointer.
+  const inFront = (name, target, check, more = {}) => drags(`in front: ${name}`, { sourceSelector: "#card", targetSelector: target, ...more.args }, async (r, page, t) => {
+    if (t.browser === "chrome" && !more.expectsError) equal(r.json.path, "cdp-html5", r.text);
+    await check(r, page, t);
+  }, { setup: toFront, expectsError: more.expectsError });
+  inFront("a place that cancels dragover and drop but takes nothing: no effect is claimed", "#guarded", (r) => {
+    deepEqual([r.json.success, r.json.effect], [true, false], r.text);
+    match(r.json.hint, /not certain/);
+  });
+  inFront("requireEffect: an error where the page only allowed the drop", "#guarded", (r) => match(String(r.error), /^NO_EFFECT: .*not certain/), { args: { requireEffect: true }, expectsError: true });
+  inFront("a place that takes the card in: an effect", "#keeps", async (r, page) => {
+    equal(await page.eval(`document.getElementById("card").parentElement.id`), "keeps");
+    deepEqual([r.json.effect, r.json.hint], [true, undefined], r.text);
+  });
+  inFront("a drop that only sends a request: it is sent once, and the hint says to check", "#sends", (r, _, t) => {
+    equal(t.requests("/api/save").filter((x) => x.url.includes("?drop")).length, 1);
+    deepEqual([r.json.success, r.json.effect], [true, false], r.text);
+    match(r.json.hint, /not certain.*before you repeat/);
+  });
   drags("a link as a handle, whose own drag the page refuses: it follows the mouse", by("#grip", 60, 40), movedBy("grip", [420, 20], 60, 40));
   drags("a link as a handle, mode html5: the page refused the drag", { ...by("#grip", 60, 40), mode: "html5" }, async (r, page) => {
     deepEqual([(await state(page)).grip, r.json.effect, r.json.events.drop], [[420, 20], false, 0], r.text);

@@ -421,8 +421,9 @@ test("drag: mode mouse does not fall back, it says why", async () => {
 test("drag: a native HTML5 drag the browser intercepts continues as drag events and drops", async () => {
   const data = { items: [{ mimeType: "text/plain", data: "row-3" }], dragOperationsMask: 1 };
   let held = 0;
+  let outcome = { sourceConnected: false }; // the page took the row out
   const sw = await ready({
-    scripts: scripted({ _pageDragCollect: () => collected({ moved: null, events: { dragstart: 1, drop: 1, mousedown: 1 } }) }),
+    scripts: scripted({ _pageDragCollect: () => collected({ moved: null, events: { dragstart: 1, drop: 1, mousedown: 1 }, ...outcome }) }),
     cdp: {
       "Input.dispatchMouseEvent": (p, chrome) => {
         if (p.type === "mouseMoved" && p.buttons === 1 && ++held === 2) chrome.debugger.onEvent.fire({ tabId: 1 }, "Input.dragIntercepted", { data });
@@ -436,6 +437,18 @@ test("drag: a native HTML5 drag the browser intercepts continues as drag events 
   const o = sw.order.filter((e) => /dragEnter|drop|mouseReleased/.test(e));
   assert.deepEqual(o, ["cdp:Input.dispatchDragEvent:dragEnter", "cdp:Input.dispatchDragEvent:drop", "cdp:Input.dispatchMouseEvent:mouseReleased"]);
   assert.equal(result.effect, true);
+
+  // The browser's own dragstart and drop say only that the page allowed it.
+  const again = async (moved, params) => {
+    outcome = { moved };
+    held = 0;
+    return (await sw.tool("drag_and_drop", { sourceSelector: ".row", targetSelector: ".slot", ...FAST, ...params })).result;
+  };
+  const still = await again({ dx: 0, dy: 0 });
+  assert.deepEqual([still.path, still.success, still.effect], ["cdp-html5", true, false]);
+  assert.match(still.hint, /not certain/);
+  assert.match((await again({ dx: 0, dy: 0 }, { requireEffect: true })).error, /^NO_EFFECT: .*not certain/);
+  assert.equal((await again({ dx: 0, dy: 40 })).effect, true);
 });
 
 test("drag: no visible change is success with a hint, and requireEffect makes it an error", async () => {
