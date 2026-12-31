@@ -212,7 +212,7 @@ function makeFirefox({ tab = {}, more = [], biggest = 5000, unreachable = false,
   }
 
   // ── requests ──
-  const names = ["onBeforeRequest", "onBeforeSendHeaders", "onHeadersReceived", "onErrorOccurred"];
+  const names = ["onBeforeRequest", "onBeforeSendHeaders", "onSendHeaders", "onHeadersReceived", "onErrorOccurred"];
   const listeners = Object.fromEntries(names.map((name) => [name, []]));
   const filters = new Map();
   const webRequest = {
@@ -233,7 +233,7 @@ function makeFirefox({ tab = {}, more = [], biggest = 5000, unreachable = false,
     const replies = [];
     for (const { fn, filter, extra } of [...listeners[name]]) {
       if (filter.tabId == null || filter.tabId !== details.tabId) continue; // the others are not this file's
-      assert.ok(extra.includes("blocking"));
+      assert.ok(name === "onSendHeaders" || extra.includes("blocking"));
       replies.push(await fn(details));
     }
     return Object.assign({}, ...replies);
@@ -247,6 +247,7 @@ function makeFirefox({ tab = {}, more = [], biggest = 5000, unreachable = false,
     if ((await ask("onBeforeRequest", { tabId, requestId, url, type, frameId })).cancel) return { cancelled: true };
     const requestHeaders = [{ name: "User-Agent", value: "OWN" }, { name: "Accept", value: "*/*" }];
     const sent = (await ask("onBeforeSendHeaders", { tabId, requestId, url, type, frameId, requestHeaders })).requestHeaders ?? requestHeaders;
+    await ask("onSendHeaders", { tabId, requestId, url, type, frameId, requestHeaders: sent });
     await ask("onHeadersReceived", { tabId, requestId, url, type, frameId, statusCode: status, responseHeaders: [{ name: "content-type", value: mime }] });
     const out = { agents: plain(sent).filter((h) => h.name.toLowerCase() === "user-agent").map((h) => h.value), ms: performance.now() - started };
     const filter = filters.get(requestId);

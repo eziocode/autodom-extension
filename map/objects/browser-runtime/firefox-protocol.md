@@ -171,8 +171,8 @@ answering those commands leaves the tools the same in both browsers.
   The hook goes in first: when the page takes no scripts, `add` is an error and the rules stay as they were.
 - **Emulation, rules and captures on one tab.** Each has listeners and stream filters of its own, and ends
   by itself. A page's text passes all filters in turn; each lets go once its script is in, and none
-  waits for another. Offline comes before the rules, except for a mock, which needs no request. Of a
-  latency and a `delay` rule the longer one counts. A rule's header goes before the emulated user agent
+  waits for another. Offline comes before the rules, except for a mock, which needs no request. A
+  latency and a `delay` rule add up. A rule's header goes before the emulated user agent
   (`listenLast`). `emulate` sends `Network.enable` without parameters, which starts no capture here.
 
 ## Connected to

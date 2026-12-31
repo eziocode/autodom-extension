@@ -2595,6 +2595,12 @@ function imageSize({ data }) {
         return [headers["user-agent"] === "Fake/1", headers["x-rule"]];
       };
       deepEqual(["both", "rule", "agent"].map(sent), [[true, "1"], [false, "1"], [true, undefined]]);
+      // A delay and a latency add up.
+      await t.must("network_rules", { action: "add", rules: [{ urlPattern: "/api/item?slow", do: "delay", delayMs: 600 }] });
+      await t.must("emulate", { network: { latencyMs: 600 } });
+      const took = await page.eval(`(async () => { const at = performance.now(); await (await fetch("/api/item?slow")).text(); return performance.now() - at; })()`);
+      ok(took >= 1190 && took < 3000, `${took} ms`);
+      await t.must("emulate", { reset: true });
       // As in Chromium the rule's own user agent goes first.
       await t.must("network_rules", { action: "add", rules: [{ urlPattern: "/api/item", do: "modify", setRequestHeaders: { "User-Agent": "Rule/1" } }] });
       await t.must("emulate", { userAgent: "Fake/2" });

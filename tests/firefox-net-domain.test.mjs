@@ -1832,6 +1832,15 @@ test("a rule's user agent goes before the emulated one, whichever was set first"
   }
 });
 
+test("a delay rule and an emulated latency add up, as in Chromium", async () => {
+  const env = await firefox();
+  await add(env, { urlPattern: "/a", do: "delay", delayMs: 150 });
+  await env.tool("emulate", { network: { latencyMs: 150 } });
+  const started = Date.now();
+  await env.request({ url: "/a" });
+  assert.ok(Date.now() - started >= 290, `${Date.now() - started} ms`);
+});
+
 test("emulated network conditions start no capture", async () => {
   const env = await firefox();
   const before = env.net.count();
@@ -1839,7 +1848,7 @@ test("emulated network conditions start no capture", async () => {
   assert.equal(env.page.observing(), 0);
   assert.deepEqual(env.scripts, []);
   const added = env.net.count().filter((name) => !before.splice(before.indexOf(name), before.includes(name) ? 1 : 0).length);
-  assert.deepEqual(added, ["onBeforeRequest", "onBeforeSendHeaders", "onErrorOccurred", "onHeadersReceived"]);
+  assert.deepEqual(added, ["onBeforeRequest", "onBeforeSendHeaders", "onErrorOccurred", "onHeadersReceived", "onSendHeaders"]);
 });
 
 test("only a script of ours in a web page is heard as a hook", async () => {
