@@ -760,6 +760,14 @@
   "detail": ""
  },
  {
+  "tool": "fill_form",
+  "case": "fill_form, in the page: waits for fields that become ready, and for a box the page confirms later",
+  "group": "core",
+  "status": "pass",
+  "ms": 2095,
+  "detail": ""
+ },
+ {
   "tool": "iframe_interact",
   "case": "fill_form, same-site frame: boxes, radios and the other kinds of field",
   "group": "frames",
@@ -773,6 +781,14 @@
   "group": "frames",
   "status": "pass",
   "ms": 342,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, same-site frame: waits for fields that become ready, and for a box the page confirms later",
+  "group": "frames",
+  "status": "pass",
+  "ms": 2012,
   "detail": ""
  },
  {
@@ -801,6 +817,14 @@
  },
  {
   "tool": "iframe_interact",
+  "case": "fill_form, cross-site frame: waits for fields that become ready, and for a box the page confirms later",
+  "group": "frames",
+  "status": "pass",
+  "ms": 1489,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
   "case": "type, cross-site frame: a checkbox is an error that names fill_form",
   "group": "frames",
   "status": "pass",
@@ -821,6 +845,14 @@
   "group": "frames",
   "status": "pass",
   "ms": 372,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, nested frame: waits for fields that become ready, and for a box the page confirms later",
+  "group": "frames",
+  "status": "pass",
+  "ms": 1904,
   "detail": ""
  },
  {
@@ -849,6 +881,14 @@
  },
  {
   "tool": "shadow_interact",
+  "case": "fill_form, shadow root: waits for fields that become ready, and for a box the page confirms later",
+  "group": "shadow",
+  "status": "pass",
+  "ms": 2023,
+  "detail": ""
+ },
+ {
+  "tool": "shadow_interact",
   "case": "type, shadow root: a checkbox is an error that names fill_form",
   "group": "shadow",
   "status": "pass",
@@ -861,6 +901,22 @@
   "group": "core",
   "status": "pass",
   "ms": 413,
+  "detail": ""
+ },
+ {
+  "tool": "workflow_run",
+  "case": "check: waits for a box that is enabled, or confirmed by the page, a moment later",
+  "group": "core",
+  "status": "pass",
+  "ms": 4796,
+  "detail": ""
+ },
+ {
+  "tool": "run_undo",
+  "case": "a run that chose a radio: the one chosen before is chosen again",
+  "group": "core",
+  "status": "pass",
+  "ms": 2511,
   "detail": ""
  },
  {

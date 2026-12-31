@@ -392,6 +392,7 @@ function imageSize({ data }) {
             document.getElementById("name").addEventListener("focus", () => (list.hidden = false)),
             document.getElementById("handle").addEventListener("pointerdown", () => (list.hidden = false)))`);
           if (tool === "hover") await page.eval(`document.getElementById("name").focus()`);
+          equal(await page.eval("document.hasFocus()"), false, "the page has the focus already");
         },
         args: async (t, page) =>
           tool === "hover" ? { selector: "#go", trusted: true } : tool === "drag_and_drop" ? { sourceSelector: "#handle", deltaX: 40, deltaY: 20, mode: "mouse" } : { ...(await centre("name")(t, page)), trusted: true },
@@ -704,6 +705,19 @@ function imageSize({ data }) {
         deepEqual(values, { text: "still set", date: "", number: "", range: "5", colour: "#000000", list: "r" });
       },
     });
+    inPlace(tool, `fill_form, ${where[name]}: waits for fields that become ready, and for a box the page confirms later`, {
+      setup: async (t, page) => {
+        await ready(t, page);
+        await page.eval(`slow("${name}")`);
+        await sleep(100);
+      },
+      args: (t) => fill(t, { text: "Ada", number: "42", tick: "true" }),
+      check: async (r, page) => {
+        deepEqual(errors(r), { text: null, number: null, tick: null });
+        const { boxes, values } = await page.eval(`state("${name}")`);
+        deepEqual([values.text, values.number, boxes.includes("tick")], ["Ada", "42", true]);
+      },
+    });
     if (name === "page") continue;
     inPlace(tool, `type, ${where[name]}: a checkbox is an error that names fill_form`, {
       setup: ready,
@@ -717,6 +731,31 @@ function imageSize({ data }) {
   }
   const page = inGroup("core", { page: "/fields" });
   page("type_text", "a checkbox is an error that names fill_form", { args: { selector: "#page-tick", text: "true" }, expectsError: true, check: (r) => match(String(r.error), /checkbox.*fill_form/) });
+  const checks = (t, ...ids) => ({ workflow: { name: `boxes ${t.key}`, steps: ids.map((id) => ({ action: "check", value: true, locator: { css: `#page-${id}` } })) }, stepTimeoutMs: 5000 });
+  const boxesOf = async (p) => (await p.eval(`state("page")`)).boxes;
+  page("workflow_run", "check: waits for a box that is enabled, or confirmed by the page, a moment later", {
+    setup: async (t, p) => {
+      await eventually(() => p.eval(`state("page")`), Boolean, "the fields did not come", 8000);
+      await p.eval(`slow("page")`);
+    },
+    args: (t) => checks(t, "off", "tick"),
+    check: async (r, p) => {
+      equal(r.json.status, "passed", r.text);
+      deepEqual(await boxesOf(p), ["tick", "on", "right", "pen", "off"]);
+    },
+  });
+  page("run_undo", "a run that chose a radio: the one chosen before is chosen again", {
+    run: async (t, p) => {
+      await eventually(() => p.eval(`state("page")`), Boolean, "the fields did not come", 8000);
+      const { json } = await t.must("workflow_run", checks(t, "ink", "tick"));
+      deepEqual(await boxesOf(p), ["tick", "on", "right", "ink"]);
+      return t.call("run_undo", { runId: json.runId });
+    },
+    check: async (r, p) => {
+      equal(r.json.undone, 2, r.text);
+      deepEqual(await boxesOf(p), ["on", "right", "pen"]);
+    },
+  });
   page("run_undo", "puts boxes and radios of a script back", {
     run: async (t) => {
       await eventually(() => t.page(t.key).eval(`state("page")`), Boolean, "the fields did not come", 8000);

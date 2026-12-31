@@ -139,7 +139,8 @@ const PAGES = {
       `<div id="host"></div><div id="here"></div>
       <iframe id="same" src="/fields-inner?same" width="400" height="200"></iframe><iframe id="cross" src="http://localhost:${port}/fields-inner?cross&nest" width="400" height="200"></iframe>`,
       `window.told = []; window.states = {};
-      addEventListener("message", (e) => (Array.isArray(e.data) ? (states[e.data[1]] = e.data[2]) : e.data !== "state" && told.push(e.data)));
+      addEventListener("message", (e) => (Array.isArray(e.data) ? (states[e.data[1]] = e.data[2]) : !/^(state|slow .*)$/.test(e.data) && told.push(e.data)));
+      window.slow = (name) => { for (const w of [window, same.contentWindow, cross.contentWindow, cross.contentWindow[0]]) w?.postMessage("slow " + name, "*"); };
       window.state = async (name) => {
         states = {};
         for (const w of [window, same.contentWindow, cross.contentWindow, cross.contentWindow[0]]) w?.postMessage("state", "*");
@@ -387,6 +388,15 @@ const FIELDS_SCRIPT = `function fields(root, name) {
   const tell = (what) => top.postMessage(what, "*");
   for (const type of ["click", "input", "change"]) box.addEventListener(type, (e) => tell(e.target.id.replace("-", " ") + " " + type));
   get("back").onclick = () => void Promise.resolve().then(() => (get("back").checked = false));
+  // Made ready, or confirmed, by a request, as a list that depends on another field is.
+  const later = (x, ms) => fetch("/api/item?wait=" + ms).then(() => (get(x).disabled = get(x).readOnly = false));
+  addEventListener("message", (e) => {
+    if (e.data === "slow " + name) {
+      get("text").disabled = true; later("text", 400); later("off", 400);
+      get("number").readOnly = true; later("number", 700);
+      get("tick").onclick = (ev) => { if (get("tick").agreed) return; ev.preventDefault(); fetch("/api/item?wait=300").then(() => { get("tick").agreed = get("tick").checked = true; }); };
+    }
+  });
   get("sw").onclick = () => setTimeout(() => get("sw").setAttribute("aria-checked", String(get("sw").getAttribute("aria-checked") !== "true")));
   const own = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
   let known = "", noticed = "";

@@ -121,8 +121,11 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   (`:9089`); a miss carries `hint` and `waited_ms`.
 - `fill_form` has one rule for every kind of field, in the page, in frames and in shadow roots: the page
   library's `setStepOf` (`extension/background/workflow-engine.js`) turns the action "set" into check, select or
-  fill. It names what a field accepts, never the value that was given, and reads a box again after the page
-  had its turn (`settled`). Frames and roots go through `_fillFieldsInRoot`; only custom elements are set in the
+  fill. It names what a field accepts, never the value that was given. A field that is disabled or read-only is
+  waited for (`timeout`, else 1 s) and named only then; of several matches the one that can be set is meant. A
+  box is read again for up to 1.5 s, because a page may put it back or confirm it later (`settled`); one that
+  does not say whether it is ticked is "not known". Frames and roots go through `_fillFieldsInRoot`, which waits
+  on the worker's clock and keeps the order of the fields; only custom elements are set in the
   page's own world, which alone sees their value. The reply has `success: true` also when a field failed; where
   only "ok" is looked at that is not ok (`_whyNotOk`, `failedField` in `server/unknown-navigation.js`).
 - `handle_dialog` answers only a dialog the agent was told about (`_namedDialogs`, kept until the tab

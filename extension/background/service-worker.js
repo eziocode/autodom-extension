@@ -9970,6 +9970,8 @@ function _actionContext(target) {
 // moment after the previous action no longer needs a wait_for_element call.
 const ACT_AUTOWAIT_MS = 1000;
 const ACT_AUTOWAIT_POLL_MS = 150; // on the worker's clock: hidden tabs throttle page timers
+const _autoWaitMs = (params) =>
+  Number.isFinite(Number(params?.timeout)) ? Math.max(0, Math.min(10000, Number(params.timeout))) : ACT_AUTOWAIT_MS;
 async function _actOnTarget(ctx, target, step, params = {}) {
   const P = globalThis.AutoDOMWorkflow?._page;
   if (!P) return { error: "workflow engine not loaded" };
@@ -9977,22 +9979,26 @@ async function _actOnTarget(ctx, target, step, params = {}) {
   const undo = ctx?.undo && _UNDO_FIELD_ACTIONS.has(step?.action) ? ctx.undo : null;
   if (undo) step = { ...step, undo: true };
   const name = target.selector || target.text;
-  const wait = Number.isFinite(Number(params?.timeout)) ? Math.max(0, Math.min(10000, Number(params.timeout))) : ACT_AUTOWAIT_MS;
+  const wait = _autoWaitMs(params);
   const started = Date.now();
   let scope = AutoDOMContext.scopeOf(params);
   const qualified = Object.keys(scope).length > 0;
+  // The search in all frames and roots, for elements that take this action.
+  const findBy = (action) => {
+    const query = { mode: "query", action, selector: target.selector, text: target.selector ? "" : target.text, limit: 6 };
+    if (target.selector?.includes(">>>")) {
+      const path = target.selector.split(">>>").map(s => s.trim());
+      query.selector = path.pop();
+      query.hostPath = path;
+    }
+    return query;
+  };
   // One attempt: { res } when the page answered, { out } for a final error.
   const attempt = async () => {
     const local = { ...target, ...scope, ...(qualified ? { hostPath: scope.hostPath ?? [] } : { checkContexts: true }) };
     let res = await _wfAct(ctx, tab.id, "target", [local, step], scope.frameId, scope.documentId);
     if (res?.needsContext) {
-      const query = { mode: "query", action: step.action, selector: target.selector, text: target.selector ? "" : target.text, limit: 6 };
-      if (target.selector?.includes(">>>")) {
-        const path = target.selector.split(">>>").map(s => s.trim());
-        query.selector = path.pop();
-        query.hostPath = path;
-      }
-      const { results, contextHighlights, searchComplete } = await AutoDOMContext.collect(tab.id, query);
+      const { results, contextHighlights, searchComplete } = await AutoDOMContext.collect(tab.id, findBy(step.action));
       const candidates = (results || []).map(row => row.target).filter(Boolean);
       if (candidates.length !== 1 || !searchComplete) {
         if (!candidates.length && searchComplete) return { res: { miss: true }, contextHighlights };
@@ -10023,6 +10029,12 @@ async function _actOnTarget(ctx, target, step, params = {}) {
         for (const k of ["prev", "after", "origin", "afterHash"]) delete res[k];
       }
       return { ...res, ..._actionContext({ ...target, ...scope }) };
+    }
+    if (res?.miss && step.action === "set") {
+      // fill_form: is it there, but not to be set?
+      const { results } = res.unusable ? {} : await AutoDOMContext.collect(tab.id, { ...findBy("unusable"), ...(qualified && scope) });
+      const why = res.unusable || (results?.[0]?.unusable && `the field is ${results[0].unusable}`);
+      if (why) return { error: why, waited_ms: Date.now() - started };
     }
     if (res?.miss) {
       return {
@@ -17277,11 +17289,14 @@ async function detachDebuggerSafe(tabId, { force = false } = {}) {
     (force
       ? holds().some((owner) => owner !== "dialog" && !owner.startsWith("steps:"))
       : holds().length || globalThis.AutoDOMDebugCapture?.isActive(tabId));
-  if (_pendingDialogs.has(tabId)) _detachDue.add(tabId);
-  if (held()) return;
+  const keep = () => {
+    if (_pendingDialogs.has(tabId)) _detachDue.add(tabId);
+    return held();
+  };
+  if (keep()) return;
   _detachDue.delete(tabId);
   await _tabSize?.beforeDetach(tabId);
-  if (held()) return; // taken again while a capture ended
+  if (keep()) return; // taken again while a capture ended, or a dialog has opened
   try {
     await AutoDOMBrowser.cdp.detach({ tabId });
   } catch (_) {
@@ -19660,16 +19675,34 @@ function _missingValue(action, value, fields, names = "value") {
 
 // fill_form in a frame or a shadow root, by the same rule as in the page itself: the page library's.
 // Returns the injection's entry, as executeScript does.
-async function _fillFieldsInRoot(tabId, { frameId, documentId, hostPath }, fields) {
+async function _fillFieldsInRoot(tabId, { frameId, documentId, hostPath }, fields, params) {
   const inject = async (func, args, world) =>
     executeInTab(tabId, func, args, world, frameId, documentId, (_tabId, entry) => entry);
   const { _pageWfFillFields, _pageWfLib } = globalThis.AutoDOMWorkflow._page;
-  let entry = await inject(_pageWfFillFields, [hostPath, fields], "ISOLATED");
-  if (entry?.result?.needLib) {
-    await inject(_pageWfLib, [], "ISOLATED");
-    entry = await inject(_pageWfFillFields, [hostPath, fields], "ISOLATED");
+  // A field that is not ready is waited for as in the page itself, then the others follow.
+  const wait = _autoWaitMs(params);
+  const results = [];
+  let entry;
+  let since = Date.now();
+  let giveUp = false;
+  for (;;) {
+    const args = [hostPath, fields.slice(results.length), giveUp];
+    entry = await inject(_pageWfFillFields, args, "ISOLATED");
+    if (entry?.result?.needLib) {
+      await inject(_pageWfLib, [], "ISOLATED");
+      entry = await inject(_pageWfFillFields, args, "ISOLATED");
+    }
+    const got = entry?.result;
+    if (!Array.isArray(got?.results)) break;
+    if (got.results.length) since = Date.now();
+    results.push(...got.results);
+    if (!got.waiting) {
+      entry = { ...entry, result: { success: true, results } };
+      break;
+    }
+    giveUp = Date.now() - since >= wait;
+    if (!giveUp) await _sleep(ACT_AUTOWAIT_POLL_MS);
   }
-  const results = entry?.result?.results || [];
   const own = results.flatMap((r, i) => (r.custom ? [i] : []));
   if (own.length) {
     const { result } = await inject(_runIframeInteractInPage, ["fill_form", null, null, null, own.map((i) => fields[i]), false, null, null, hostPath], "MAIN");
@@ -19719,7 +19752,7 @@ async function toolIframeInteract(params, ctx) {
 
   try {
     const results = action === "fill_form" && fields
-      ? [await _fillFieldsInRoot(tab.id, { frameId: targetFrameId, documentId, hostPath: params.hostPath ?? [] }, fields)]
+      ? [await _fillFieldsInRoot(tab.id, { frameId: targetFrameId, documentId, hostPath: params.hostPath ?? [] }, fields, params)]
       : await chrome.scripting.executeScript({
       target: await AutoDOMContext.injectionTarget(tab.id, { frameId: targetFrameId, documentId }),
       world: "MAIN",
@@ -19964,7 +19997,7 @@ async function toolShadowInteract(params, ctx) {
     "ISOLATED", params.frameId, params.documentId,
   ) ?? { error: _NO_PAGE_ANSWER };
   if (fills && !result.error) {
-    const entry = await _fillFieldsInRoot(tab.id, { frameId: params.frameId, documentId: params.documentId, hostPath: parts.slice(0, -1) }, fields);
+    const entry = await _fillFieldsInRoot(tab.id, { frameId: params.frameId, documentId: params.documentId, hostPath: parts.slice(0, -1) }, fields, params);
     result = entry?.result ?? { error: _NO_PAGE_ANSWER };
   }
   const target = { ...AutoDOMContext.scopeOf(params), frameId: params.frameId ?? (params.documentId ? undefined : 0), hostPath: parts.slice(0, -1), selector: parts.at(-1) };
