@@ -167,30 +167,7 @@
     }
   }
 
-  /**
-   * `put` puts scripts into the tab's page. Chromium holds them until a page that is on its way is
-   * there; where a browser refuses them meanwhile, whenPageComes waits for the page and `put`
-   * runs again. whenPageComes(tabId, message, tries) is the service worker's.
-   */
-  async function inPage(tabId, put) {
-    for (let tries = 0; ; tries++) {
-      try {
-        return await put();
-      } catch (err) {
-        if (!(await api.whenPageComes?.(tabId, err.message || "", tries))) throw err;
-      }
-    }
-  }
-
   async function collect(tabId, opts = {}) {
-    for (let tries = 0; ; tries++) {
-      const { refused, ...found } = await collectNow(tabId, opts);
-      if (refused === undefined || !(await api.whenPageComes?.(tabId, refused, tries))) return found;
-    }
-  }
-
-  // refused: the browser's error about the page itself, if any.
-  async function collectNow(tabId, opts) {
     const mode = opts.mode || "highlights";
     const limit = Math.min(200, Math.max(1, Number(opts.limit) || 24));
     const frameLimit = mode === "highlights" ? 8 : 24;
@@ -231,7 +208,7 @@
         return { info, page: injected.result };
       } catch (err) {
         const refusal = await globalThis.AutoDOMBrowser?.pageRefusal?.(err.message, tabId, frame);
-        return { info, error: refusal || err.message, refusal, message: err.message };
+        return { info, error: refusal || err.message, refusal };
       }
     }));
     const results = [];
@@ -300,9 +277,7 @@
     }
     if (highlightsClipped) contextHighlights.push({ kind: "truncated", reason: "Highlight limit" });
     const failed = (scoped || observations.every(o => o.error)) && observations.find(o => o.error);
-    const refused = observations.find((o) => o.info.frameId === 0)?.message;
-    return { results, hosts, contextHighlights, searchComplete, ...(failed && { error: failed.error }), refused };
+    return { results, hosts, contextHighlights, searchComplete, ...(failed && { error: failed.error }) };
   }
-  const api = { collect, pageScan, scopeOf, injectionTarget, inPage, whenPageComes: null };
-  globalThis.AutoDOMContext = api;
+  globalThis.AutoDOMContext = { collect, pageScan, scopeOf, injectionTarget };
 })();

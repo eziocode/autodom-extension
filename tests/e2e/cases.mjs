@@ -2948,6 +2948,17 @@ function imageSize({ data }) {
   coming("wait_for_network_idle", { idleTime: 300, timeout: 5000 });
   coming("click", { selector: "#go", timeout: 5000 }, (_, page) => page.eval(`document.getElementById("go").isConnected`));
   coming("fill_form", { fields: [{ selector: "#user", value: "Ada" }] }, async (_, page) => equal(await page.eval("user.value"), "Ada"));
+  network("click", "cancelled while the page of a new tab is still coming: nothing is clicked there", {
+    page: undefined,
+    setup: (t) => t.must("open_new_tab", { url: t.url("/form?wait=1500") }),
+    run: async (t) => {
+      // A second call on the tab, that goes on for longer than the click.
+      const click = t.call("click", { selector: "#send" }, { timeout: 500 }).then(() => assert.fail("the call was not cancelled"), () => {});
+      await Promise.all([click, t.call("wait_for_new_tab", { timeout: 2500 })]);
+    },
+    check: async (_, page) => equal(await page.eval(`document.readyState + ":" + sent.textContent`), "complete:"),
+  });
+  coming("workflow_run", { workflow: { name: "Coming", steps: [{ action: "click", locator: { css: "#go" } }] }, stepTimeoutMs: 5000 }, (r) => ok(r.json?.ok, r.text));
   coming("extract_text", {}, (r) => ok(r.text.includes("Hello Fixture"), r.text));
   coming("take_snapshot", {}, (r) => ok(r.text.includes("Go"), r.text));
 

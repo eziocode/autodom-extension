@@ -164,8 +164,8 @@
    * Firefox refuses a script while the page of a new tab is on its way: the tab still has its first
    * blank document. See browser-adapter.js.
    */
-  async function pageComes(message, tabId, { tries = 0, until = 0, signal } = {}) {
-    if (!isRefusal(message)) return false;
+  async function pageComes(message, tabId, { tool, tries = 0, until = 0, signal } = {}) {
+    if (!isRefusal(message) || !needsPage(tool)) return false;
     let tell = () => {};
     const changed = (id) => id === tabId && tell();
     const committed = (details) => details.frameId === 0 && changed(details.tabId);
@@ -177,17 +177,27 @@
     try {
       for (let looks = 0; ; looks++) {
         const change = new Promise((resolve) => (tell = resolve));
+        const left = until - Date.now();
+        let timer;
+        const orLate = (promise) =>
+          Promise.race([promise, change, new Promise((resolve) => (timer = setTimeout(resolve, left)))]).finally(() => clearTimeout(timer));
         const tab = await chrome.tabs.get(tabId).catch(() => null);
         if (!tab || signal?.aborted) return false;
         const mayCome = tab.url === "about:blank" ? await someAccess() : !isRestricted(tab.url) && (await mayEnter(tab.url));
         if (!mayCome) return false;
         // There at the first look: it came just now, or it was not the page that was refused.
-        if (await isThere(tabId)) return !signal?.aborted && (looks > 0 || tries === 0);
-        const left = until - Date.now();
-        if (tab.status !== "loading" || left <= 0) return false;
-        let timer;
-        await Promise.race([change, new Promise((resolve) => (timer = setTimeout(resolve, left)))]);
-        clearTimeout(timer);
+        if (await isThere(tabId)) {
+          if (looks === 0 && tries > 0) return false;
+          // Firefox keeps a script until the page is parsed, and then runs it whatever happened since.
+          // So that time is waited here.
+          const isParsed = await orLate(chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: () => 1 }).then(() => true, () => false));
+          if (signal?.aborted || Date.now() >= until) return false;
+          if (isParsed) return true;
+          continue; // it was left, or something changed: look again
+        }
+        if (tab.status !== "loading") return looks > 0; // it never came: another try says what is there
+        if (left <= 0) return false;
+        await orLate(change);
       }
     } finally {
       chrome.tabs.onUpdated.removeListener(changed);
@@ -199,7 +209,7 @@
 
   /** What stands behind Firefox's refusal of a script, or null for any other error. */
   async function pageRefusal(message, tabId, { frameId, documentId } = {}) {
-    if (!isRefusal(message)) return null;
+    if (!isRefusal(message) || message.includes(COMING)) return null;
     const tab = tabId == null ? null : await chrome.tabs.get(tabId).catch(() => null);
     let address = tab?.url;
     let isTop = true;

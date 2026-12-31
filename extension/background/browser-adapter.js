@@ -77,9 +77,9 @@
  *     toolRefusal(tool, address, params, status) -> Promise<string | null>   why the tool cannot run
  *                                     on that page. status: the tab's. null: this browser says it
  *                                     by itself (Chromium)
- *     pageComes(message, tabId, { tries, until, signal }) -> Promise<boolean>   the browser refused a
- *                                     script with that error. true: only because the page was still
- *                                     on its way, and now it is there: try again. tries: how often
+ *     pageComes(message, tabId, { tool, tries, until, signal }) -> Promise<boolean>   the browser
+ *                                     refused the tool with that error. true: only because the page was still
+ *                                     on its way, and now it is there, or never comes: try again. tries: how often
  *                                     that was done; until: the time to give up at. null: such a
  *                                     script waits by itself (Chromium)
  *     pageRefusal(message, tabId, frame) -> Promise<string | null>   what the browser's error about

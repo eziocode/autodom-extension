@@ -253,6 +253,7 @@ async function newTab(ms, { more = {}, fails = false, page = {} } = {}) {
     scripts: { _pageNetworkQuiet: () => true, _pageWaitForText: () => true, _pageWaitForElement: () => true, ...more },
   }));
   sw.chrome.webNavigation.getAllFrames = async () => [{ frameId: 0, parentFrameId: -1, url: sw.tabs.get(1).url, documentId: sw.tabs.get(1).url }];
+  sw.chrome.webNavigation.getFrame = async () => (await sw.chrome.webNavigation.getAllFrames())[0];
   const begun = Date.now();
   if (ms != null) setTimeout(() => {
     Object.assign(sw.tabs.get(1), { url: fails ? "https://down.test/" : "https://crm.test/" });
@@ -297,6 +298,8 @@ test("a page that never comes, or not as a website: told as what it is, within t
   const down = await newTab(100, { fails: true });
   assert.equal((await down.tool("click", { selector: "#go" })).result.error.startsWith(OWN_PAGE), true);
   assert.ok(down.since() >= 120, "not said before it had loaded");
+  const form = await newTab(100, { fails: true });
+  assert.match((await form.tool("fill_form", { fields: [{ selector: "#a", value: "x" }] })).result.results[0].error, /page of its own/);
 });
 
 test("a cancelled call does nothing in the page that comes later", async () => {
@@ -309,11 +312,100 @@ test("a cancelled call does nothing in the page that comes later", async () => {
   assert.equal(sw.clicks(), 0);
 });
 
-test("a page that came is the session's only as the guard says: the user may have opened it", async () => {
+// Two calls at once in such a tab. cancel: "click" is cancelled after 150 ms.
+const CALLERS = {
+  "an agent without a session": (sw, tool, params) => sw.tool(tool, params),
+  "a session": async (sw, tool, params) => {
+    sw.run(`AutoDOMTabGroup.ownsTab = () => true; _tabGuard.check = async () => globalThis.__stop ?? null`);
+    return { result: await direct(sw, tool, params, { origin: "bridge", clientId: "ses_a", session: true, isolated: true }) };
+  },
+  "the chat": async (sw, tool, params) => ({ result: await direct(sw, tool, params, { origin: "panel" }) }),
+  "a scheduled prompt": async (sw, tool, params) => ({ result: await direct(sw, tool, params, { origin: "schedule" }) }),
+  "a batch step": (sw, tool, params) => (tool === "click" ? sw.tool("batch_actions", { actions: [{ tool, params }] }) : sw.tool(tool, params)),
+};
+let calls = 0;
+// As the caller's own entry makes it, with its signal in __calls.
+function direct(sw, tool, params, init) {
+  const key = `c${++calls}`;
+  Object.assign((sw.ctx.__calls ??= {}), { [key]: { params, aborter: new AbortController(), tool } });
+  return sw.run(`(async () => { const c = __calls.${key};
+    try { return await _runToolHandler(c.tool, TOOL_HANDLERS.get(c.tool), c.params, _makeCallContext({ tabId: 1, ...${JSON.stringify(init)}, signal: c.aborter.signal, deadline: Date.now() + 20000 })); }
+    catch (err) { return { error: err.message }; } })()`);
+}
+// Begins the other call while Firefox is about to refuse the click's first script.
+function atFirstScript(sw, begin) {
+  const run = sw.chrome.scripting.executeScript;
+  return new Promise((resolve) => {
+    let isFirst = true;
+    sw.chrome.scripting.executeScript = async (spec) => {
+      if (isFirst && spec.func?.name === "_pageWfObserveAct") {
+        isFirst = false;
+        resolve(begin());
+        await tick(20);
+      }
+      return run(spec);
+    };
+  });
+}
+const cancelClick = (sw) => {
+  for (const c of Object.values(sw.ctx.__calls ?? {})) if (c.tool === "click") c.aborter.abort("stop");
+  sw.run(`for (const e of _inflightBridgeCalls.values()) if (/click|batch/.test(e.tool)) _cancelBridgeCall(e, "stop")`);
+};
+
+for (const [caller, call] of Object.entries(CALLERS)) {
+  test(`a page that is coming, two calls at once: each has its own time and its own cancel (${caller})`, async () => {
+    const click = ["click", { selector: "#go", timeout: 5000 }];
+    const other = ["wait_for_new_tab", { timeout: 200 }];
+    const sw = await newTab(600);
+    const second = atFirstScript(sw, () => call(sw, ...other));
+    const clicked = await call(sw, ...click);
+    await second;
+    assert.equal(clicked.result.error, undefined, JSON.stringify(clicked.result));
+    assert.deepEqual([sw.clicks(), sw.since() >= 590], [1, true]);
+
+    const again = await newTab(500);
+    const waits = atFirstScript(again, () => call(again, "wait_for_new_tab", { timeout: 1200 }));
+    setTimeout(() => cancelClick(again), 150);
+    await call(again, ...click);
+    assert.ok(again.since() < 400, `${again.since()} ms`);
+    await tick(600);
+    assert.equal(again.clicks(), 0);
+    await waits;
+  });
+}
+
+test("a cancel after the page came, but before it takes the click, still counts", async () => {
+  const sw = await newTab(100);
+  const run = sw.chrome.scripting.executeScript;
+  sw.chrome.scripting.executeScript = async (spec) => {
+    const out = await run(spec);
+    if (spec.func?.name !== "_pageWfObserveAct" && sw.since() > 100) cancelClick(sw);
+    return out;
+  };
+  await sw.tool("click", { selector: "#go" });
+  await tick(100);
+  assert.equal(sw.clicks(), 0);
+});
+
+test("a page that came is the call's only as the guard says: the user may have opened it", async () => {
   const sw = await newTab(150);
-  sw.run(`globalThis.__over = _callInPage(1, {}, { session: true, isolated: true, clientId: "ses_a" }); _tabGuard.check = async (session, tab) => ({ error: \`TAB_NAVIGATED: \${session} \${tab}\`, stop: true })`);
-  await assert.rejects(sw.run(`executeInTab(1, function mine() {})`), /TAB_NAVIGATED: ses_a 1/);
-  assert.equal(sw.calls.some((c) => c.name === "mine"), false);
+  sw.ctx.__stop = { error: "TAB_NAVIGATED: theirs", stop: true };
+  const { result } = await CALLERS["a session"](sw, "click", { selector: "#go" });
+  assert.match(result.error, /TAB_NAVIGATED: theirs/);
+  assert.equal(sw.clicks(), 0);
+  // One that had it on loan has been told at once, and asks no more.
+  const lent = await newTab(150);
+  lent.run(`_tabGuard.whileOurs = async (tabId, work) => (await Promise.race([work, _sleep(50)]))`);
+  await CALLERS["a session"](lent, "click", { selector: "#go" });
+  await tick(300);
+  assert.equal(lent.clicks(), 0);
+  // The user's tab in front is another one by now.
+  const chat = await newTab(150);
+  chat.tabs.set(2, { id: 2, url: "https://user.test/", status: "complete", active: true });
+  chat.chrome.tabs.query = async () => [{ ...chat.tabs.get(chat.since() < 100 ? 1 : 2) }];
+  const moved = await direct(chat, "click", { selector: "#go" }, { origin: "panel", tabId: null });
+  assert.match(moved.error, /Another tab is in front now/);
+  assert.equal(chat.clicks(), 0);
 });
 
 test("the steps of a batch are judged one by one, not by the tab it starts from", async () => {
