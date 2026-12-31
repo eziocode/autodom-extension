@@ -138,7 +138,7 @@ function recordExtension(dir, manifest, base) {
 const LEAKS = {
   "session-ignored": ["background/tab-isolation.js", "    if (isPrivateSession(clientId)) return false;\n    if (tabId !== null ? !isNormalTab(tabId) : !isKnownClient(clientId)) return false;", ""],
   "step-pictures": ["background/service-worker.js", "  if (!_mayStore({ tabId, clientId: ctx.clientId })) return; // no pictures of incognito pages", ""],
-  approvals: ["background/approvals.js", "list.filter(mayStore)", "list"],
+  approvals: ["background/approvals.js", ".filter(mayStore)", ""],
   "server-writes": ["server/index.js", "const _mayWrite = (about) => _whyNotWrite(about) === null;", "const _mayWrite = () => true;"],
 };
 function plant(name, dir, extensionDir) {
