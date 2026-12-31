@@ -11498,7 +11498,13 @@ async function _recordScriptRun(scriptId, summary, trigger, { runId, calls } = {
 }
 
 // No answer of the browser says where it worked.
-const _withoutWords = ({ ok, status, ms }) => ({ ok, status, ms, detail: "The browser gave no answer, so it is not known whether this was in a normal window. No more is kept." });
+const _withoutWords = ({ ok, status, ms }, stopped) => ({
+  ok,
+  status,
+  ms,
+  // The tool's name says nothing of a page.
+  detail: `${status === "held" && stopped?.reason ? `${stopped.reason}, so this unattended run stopped there. ` : ""}The browser gave no answer, so it is not known whether this was in a normal window. No more is kept.`,
+});
 
 async function _keepScriptRun(scriptId, summary, trigger) {
   try {
@@ -11534,7 +11540,7 @@ async function _runSavedScriptUnattended(scriptId, { input = {}, trigger = "sche
       summary = _scriptRunSummary(out.report);
       const not = _whyNotWrite({ clientId, runId: out.report?.runId, data: summary });
       isPrivate = not === "incognito";
-      if (not === "unknown" && out.report?.calls?.length) summary = _withoutWords(summary);
+      if (not === "unknown" && out.report?.calls?.length) summary = _withoutWords(summary, out.report.stopped);
     } finally {
       // Close what the run opened (its own isolation client only).
       if (!keepTab) await callExtensionTool("__finish_session", {}).catch(() => {});
