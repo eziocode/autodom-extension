@@ -3785,7 +3785,7 @@ function imageSize({ data }) {
       equal(json.rows[0].status, 418);
       deepEqual((await t.must("har_entries", { seq: json.rows[0].seq })).json.rows[0].responseBody, '{"mock":[1,2]}');
       await stopHar(t);
-      const { log } = JSON.parse(readFileSync(join(t.dir, "cleanup.har"), "utf8"));
+      const { log } = JSON.parse(readFileSync(join(t.home, "tmp", "cleanup.har"), "utf8"));
       deepEqual(log.entries.find((e) => e.request.url.includes("/api/item"))._autodom.intercept, { rule: "r1", do: "mock" });
     },
   });
@@ -3899,7 +3899,7 @@ function imageSize({ data }) {
     args: { width: 420, height: 640 },
     check: async (_, page, t) => {
       const { before } = t.session.state;
-      equal(before.tab.group, "AutoDOM");
+      match(String(before.tab.group), /^127\.0\.0\.1 · [0-9a-f]{4}/); // the session's own group
       await becomes(page, [420, 640]);
       deepEqual((await places(t)).user, before.user);
       await t.must("navigate", { url: t.url("/device?again") });
@@ -5035,12 +5035,10 @@ function imageSize({ data }) {
   flows("workflow_run", "the page changes while a step waits: the step goes on in the new page", {
     page: "/basic",
     run: async (t, page) => {
-      const { json } = await t.must("list_tabs", {});
-      const tabId = json.tabs.find((x) => x.url.includes(t.key)).id;
       const workflow = { name: `leaves ${t.key}`, steps: [{ action: "fill", value: "Ada", locator: { css: "#user" } }] };
       const running = t.call("workflow_run", { workflow, stepTimeoutMs: 6000 });
       await sleep(700);
-      await t.extension(`chrome.tabs.update(${tabId}, { url: ${JSON.stringify(t.url("/form"))} }).then(() => true)`);
+      await page.eval(`void setTimeout(() => (location.href = ${JSON.stringify(t.url("/form"))}))`); // by itself
       return running;
     },
     check: async (r, page) => {

@@ -180,7 +180,7 @@
   const SILENT = "The tab did not close in time. Its page may be asking the user before it is left; then only they can answer.";
   async function leavePage(what, tabId, leave) {
     // On the way to another page the question is a dialog as any other.
-    if (what === "navigate") return leave();
+    if (what === "navigate" || what === "run_undo") return leave();
     const { onEvent } = chrome.debugger ?? {};
     let onDialog;
     let timer;

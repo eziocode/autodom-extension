@@ -664,7 +664,7 @@ test("on Chromium a page that asks before it is left ends the wait for its close
   assert.equal(await browser.leavePage("close_tab", 5, async () => {}), undefined);
   await assert.rejects(browser.leavePage("close_tab", 5, async () => Promise.reject(new Error("no tab"))), /no tab/);
   // A question on the way to another page is the agent's to answer, as any dialog.
-  assert.equal(await browser.leavePage("navigate", 5, async () => (asks(5), "went")), "went");
+  for (const what of ["navigate", "run_undo"]) assert.equal(await browser.leavePage(what, 5, async () => (asks(5), "went")), "went", what);
   let limit;
   ctx.setTimeout = (fn, ms) => (limit = { fn, ms });
   const silent = browser.leavePage("finish_session", 5, never);
