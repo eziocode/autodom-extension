@@ -150,7 +150,7 @@ test("step tools list, read and clear only the calling session's frames", async 
   const { bridge, a, b } = await two(t, { env: { AUTODOM_STEPS_DIR: steps } });
   const data = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(40, 7)]).toString("base64");
   for (const [clientId, url] of [[a.id, "https://a.test/"], [b.id, "https://b.test/"]]) {
-    bridge.send({ type: "STEP_FRAME", clientId, n: 1, tool: "click", target: "#x", ok: true, ts: Date.now(), url, mime: "image/jpeg", data, w: 480, h: 300, max: 200 });
+    bridge.send({ type: "STEP_FRAME", incognito: false, clientId, n: 1, tool: "click", target: "#x", ok: true, ts: Date.now(), url, mime: "image/jpeg", data, w: 480, h: 300, max: 200 });
   }
   await sleep(200);
   assert.match(texts(await b("step_trail"))[0], /b\.test/);
@@ -173,7 +173,7 @@ test("finish_session keeps the chat panel's frames", async (t) => {
   assert.ok(chat, "the panel's request made a call of its own");
   const data = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(40, 7)]).toString("base64");
   for (const clientId of [a.id, chat]) {
-    bridge.send({ type: "STEP_FRAME", clientId, n: 1, tool: "click", target: "#x", ok: true, ts: Date.now(), url: "https://a.test/", mime: "image/jpeg", data, w: 480, h: 300, max: 200 });
+    bridge.send({ type: "STEP_FRAME", incognito: false, clientId, n: 1, tool: "click", target: "#x", ok: true, ts: Date.now(), url: "https://a.test/", mime: "image/jpeg", data, w: 480, h: 300, max: 200 });
   }
   await sleep(200);
   const kept = () => readdirSync(steps, { recursive: true }).filter((name) => name.endsWith(".jpg")).map((name) => name.split("/").at(-2)).sort();
