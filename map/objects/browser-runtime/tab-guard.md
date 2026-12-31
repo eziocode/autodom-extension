@@ -69,6 +69,9 @@ page. The guard infers it, in one place, and when it does not know, the page is 
   | `TAB_NAVIGATED` | something else opened a page (`from`, `to`). Also in place of a read's result, and after an action during which it happened |
   | `TAB_IN_USE`, `SESSION_UNKNOWN` | from tab isolation |
 
+- Every address in a stop's text, `from` and `to` goes through `redactUrl` (`debug-capture.js`, `shown`).
+  A masked one is not offered for going back.
+
   Only the session's own navigation settles a finding before it is told. `_actOnTarget` checks again
   before each try.
 - A stop holds for every call the session had sent by the time it was answered, and for all later calls of

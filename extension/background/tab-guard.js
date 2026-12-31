@@ -183,8 +183,21 @@
     return (globalThis.__autodomWatchesInput = true);
   }
 
+  // An address as a session may be told it: a page can carry a login in it.
+  // Looked up at each use, debug-capture.js is loaded after this file.
+  function shown(url) {
+    const masked = globalThis.AutoDOMDebugCapture?.redactUrl(url) ?? String(url).split(/[?#]/)[0];
+    // With nothing to hide it stays as it was: the masker also adds a "/" to a bare address.
+    try {
+      return masked === new URL(url).href ? String(url) : masked;
+    } catch (_) {
+      return masked;
+    }
+  }
+
   /** What a session is told whose tab is gone. `from`: the page that was on it. */
-  function tabClosed(from) {
+  function tabClosed(url) {
+    const from = url && shown(url);
     return stopWith(
       "TAB_CLOSED",
       `this session's tab${from ? ` (${from})` : ""} was closed. Nothing was done. ${NEW_TAB}`,
@@ -691,11 +704,12 @@
 
     async function giveUp(sessionId, tab) {
       await isolation.disown(sessionId, tab.id);
+      const url = shown(tab.url);
       return stopWith(
         "TAB_MOVED",
-        `the user took tab ${tab.id} (${tab.url}) out of this session's tab group. It is the user's now and stays open. ` +
+        `the user took tab ${tab.id} (${url}) out of this session's tab group. It is the user's now and stays open. ` +
           `Nothing was done. ${NEW_TAB} Take it back with pin_tab {tabId:${tab.id}} only if the user asks for it.`,
-        { from: tab.url },
+        { from: url },
       );
     }
 
@@ -770,7 +784,10 @@
     function tellNavigated(sessionId, tabId, { tool, params, keep, acted } = {}) {
       const st = states.get(tabId);
       if (!st?.finding || st.holder !== sessionId || skipsNavigation(tool, params)) return null;
-      const { from, to, reload } = st.finding;
+      const { reload } = st.finding;
+      const [from, to] = [st.finding.from && shown(st.finding.from), shown(st.finding.to)];
+      // The masked address does not lead back.
+      const back = from && !reload && from === st.finding.from;
       if (!keep) st.finding = null;
       const what = reload ? `reloaded the page of its tab ${tabId} (${to})` : `changed the page of its tab ${tabId}${from ? ` from ${from}` : ""} to ${to}`;
       return stopWith(
@@ -778,7 +795,7 @@
         `something other than this session ${what}. ` +
           (acted ? "That was while this action ran, so the action may have reached the new page. " : "Nothing was done on the new page. ") +
           "Look at it first (take_snapshot or extract_text)" +
-          `${from && !reload ? `, or go back with navigate {url:"${from}"}` : ""}; the next call works on it.`,
+          `${back ? `, or go back with navigate {url:"${from}"}` : ""}; the next call works on it.`,
         { ...(from && { from }), to },
       );
     }
@@ -789,7 +806,7 @@
       if (t?.sessionId !== sessionId) return null;
       if (!keep) taken.delete(tabId);
       if (t.result) return t.result;
-      const { from, to } = t.finding;
+      const [from, to] = [t.finding.from && shown(t.finding.from), shown(t.finding.to)];
       return stopWith(
         "TAB_NAVIGATED",
         `tab ${tabId} now shows a page the user opened (${to}${from ? `, it was ${from}` : ""}). The tab is theirs now and stays open. ` +

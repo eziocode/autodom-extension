@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const src = readFileSync(new URL("../extension/background/tab-guard.js", import.meta.url), "utf8");
+const masker = readFileSync(new URL("../extension/background/debug-capture.js", import.meta.url), "utf8");
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
 const A = "ses_a";
@@ -47,9 +48,11 @@ function world({ created = false } = {}) {
   };
   let time = 1000;
   // Timers wait until pump() or timersRun() fires them.
-  const ctx = { setTimeout: (fn) => timers.push(fn), clearTimeout: () => {}, URL };
+  const ctx = { setTimeout: (fn) => timers.push(fn), clearTimeout: () => {}, URL, URLSearchParams, TextEncoder, TextDecoder, atob };
   ctx.globalThis = ctx;
-  vm.runInNewContext(src, ctx);
+  vm.createContext(ctx);
+  vm.runInContext(masker, ctx);
+  vm.runInContext(src, ctx);
   const guard = ctx.AutoDOMTabGuard.makeGuard({
     tabs: {
       async get(id) {
@@ -1251,4 +1254,36 @@ test("run() never answers undefined: a lent tab where the user types an address 
   for (const tool of ["click", "navigate", "extract_text", "execute_code", "list_tabs"]) {
     assert.match((await w.run(tool, async () => undefined, { url: ONE })).error, /no answer/, tool);
   }
+});
+
+test("no stop message passes on a secret of an address", async () => {
+  const before = "https://example.com/one?token=s3cret-a";
+  const after = "https://example.com/two#access_token=s3cret-b&tab=1";
+  const clean = (r) => assert.ok(r && !JSON.stringify(r).includes("s3cret") && r.error.includes("REDACTED"), JSON.stringify(r));
+  const on = async (options) => {
+    const w = world(options);
+    w.tabs.get(7).url = before;
+    assert.equal(await w.check(), null);
+    w.did("click");
+    w.wait(5000);
+    return w;
+  };
+  let w = await on();
+  w.load(after);
+  const moved = await w.check();
+  clean(moved);
+  assert.equal(moved.code, "TAB_NAVIGATED");
+  assert.ok(!moved.error.includes("go back with navigate"), "a masked address cannot be gone back to by url");
+
+  w = await on({ created: true });
+  w.load(after);
+  clean(await w.check());
+
+  w = await on();
+  w.tabs.get(7).groupId = -1;
+  clean(await w.check());
+
+  w = await on();
+  w.tabs.delete(7);
+  clean(await w.check());
 });
