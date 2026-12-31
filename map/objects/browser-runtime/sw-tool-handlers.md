@@ -123,9 +123,13 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   library's `setStepOf` (`extension/background/workflow-engine.js`) turns the action "set" into check, select or
   fill. It names what a field accepts, never the value that was given. A field that is disabled or read-only is
   waited for (`timeout`, else 1 s) and named only then; of several matches the one that can be set is meant. A
+  transparent box or radio with a size, without a label that shows, counts only when no field that shows matches,
+  ready or not (`isClearBox` in the library and in `pageScan`, whose rows say `faint`). A
   box is read again for up to 1.5 s, because a page may put it back or confirm it later (`settled`); one that
   does not say whether it is ticked is "not known". What the fields of a call share is in `_beginFill`: at most
-  half of the call's own time for all waiting together, and the documents that were there when it began. A
+  half of the call's own time for all waiting together, and the documents that were there when it began. In a tab
+  that is still loading it is the page in which the first field is found: until then a page that gives way to
+  another is only "not there yet" (`arriving`), unless something may have run in it. After that, a
   page or frame that is left meanwhile gets nothing more, nor does the one that comes instead (a password
   could reach another site); a cancelled call stops too. The reply names every field as filled, not filled and
   why, or not known. Frames and roots go through `_fillFieldsInRoot`, which waits

@@ -9996,15 +9996,43 @@ async function _actOnTarget(ctx, target, step, params = {}, form = null) {
     }
     return query;
   };
-  // One attempt: { res } when the page answered, { out } for a final error.
   const attempt = async () => {
+    if (!form) return attemptNow();
+    const given = scope;
+    let got;
+    try {
+      got = await attemptNow();
+    } catch (err) {
+      // Refused, so nothing ran; or nobody knows, and then no other page may get the value.
+      if (_mayHaveRun(err)) form.settleOn();
+      if (!(await form.arriving(scope))) throw err;
+      got = { res: { miss: true } };
+    }
+    if (got.out && !got.out.candidates?.length) {
+      // The frames of a page that is being left go first: then the search is only incomplete.
+      if (!got.out.error.startsWith("not filled")) await form.pause(PAGE_LEAVING_MS);
+      if (await form.arriving()) got = { res: { miss: true } };
+    }
+    if (got.res?.miss && qualified) scope = given; // not the document that is gone
+    return got;
+  };
+  // One attempt: { res } when the page answered, { out } for a final error.
+  const attemptNow = async () => {
     await form?.look();
     if (form && qualified) scope = form.pin(scope);
     const local = { ...target, ...scope, ...(qualified ? { hostPath: scope.hostPath ?? [] } : { checkContexts: true }) };
     let res = await _wfAct(ctx, tab.id, "target", [local, step], scope.frameId, scope.documentId, form?.topDocument());
     if (res?.needsContext) {
       const { results, contextHighlights, searchComplete } = await AutoDOMContext.collect(tab.id, findBy(step.action));
-      const found = (results || []).map(row => row.target).filter(Boolean);
+      let rows = results || [];
+      if (form && rows.some((row) => row.faint)) {
+        // Transparent boxes: only when nothing that shows matches, also nothing that is not ready.
+        const shown = rows.filter((row) => !row.faint);
+        const later = shown.length ? [] : (await AutoDOMContext.collect(tab.id, findBy("unusable"))).results || [];
+        if (later.some((row) => !row.faint)) return { res: { miss: true }, contextHighlights };
+        if (shown.length) rows = shown;
+      }
+      const found = rows.map(row => row.target).filter(Boolean);
       const candidates = form ? found.filter((one) => form.isSamePage(one)) : found;
       if (found.length && !candidates.length) return { out: { error: `not filled: ${FRAME_LEFT}` } };
       if (candidates.length !== 1 || !searchComplete) {
@@ -10030,12 +10058,11 @@ async function _actOnTarget(ctx, target, step, params = {}, form = null) {
       got = await attempt();
     }
     if (got.out) {
-      // The frames of a page that is being left go first: then the search is only incomplete.
-      if (form && !got.out.candidates?.length && !got.out.error.startsWith("not filled")) await form.pause(PAGE_LEAVING_MS);
       const left = await form?.whyLeft();
       return left ? { error: `not filled: ${left}` } : got.out;
     }
     const res = got.res;
+    if (!res) form?.settleOn(); // it may have run
     if (form && !res) return { error: (await form.whyLeft(scope)) ? NOT_KNOWN_FILLED : _NO_PAGE_ANSWER };
     if (!res?.miss) form?.settleOn();
     if (res?.ok) {
@@ -11314,6 +11341,12 @@ async function _beginFill(ctx, tab) {
     stopped: () => (ctx?.signal?.aborted ? "the call was cancelled" : stop),
     look: async () => void (fixed || (pages = await read())),
     settleOn: () => void (fixed = true),
+    // No field was found yet, and the page looked at has just given way to the one that is coming.
+    async arriving({ frameId, documentId } = {}) {
+      if (fixed) return false;
+      const top = known(0);
+      return (!!top && !(await isNow(0, top.documentId))) || (!!frameId && !!documentId && !(await isNow(frameId, documentId)));
+    },
     topDocument: () => known(0)?.documentId,
     pin(scope) {
       const page = scope.documentId === undefined && known(scope.frameId ?? 0);
@@ -11325,6 +11358,7 @@ async function _beginFill(ctx, tab) {
       return !page || !documentId || page.documentId === documentId;
     },
     async whyLeft(scope = {}) {
+      if (!fixed) return "";
       const top = known(0);
       if (top && !(await isNow(0, top.documentId))) return (stop = PAGE_LEFT);
       const { frameId, documentId } = scope;
@@ -19784,12 +19818,13 @@ async function _fillFieldsInRoot(tab, { frameId, documentId, hostPath }, fields,
   let since = Date.now(); // the next field is waited for
   let giveUp = false;
   let lost = "";
+  let libs = 0;
   while (results.length < fields.length && !form.stopped()) {
     const rest = fields.slice(results.length);
     let entry;
     try {
       entry = await inject(_pageWfFillFields, [hostPath, rest, giveUp, form.left()], "ISOLATED");
-      if (entry?.result?.needLib) {
+      if (entry?.result?.needLib && !libs++) {
         first ??= entry;
         await inject(_pageWfLib, [], "ISOLATED");
         continue;

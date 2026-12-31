@@ -681,11 +681,11 @@ function imageSize({ data }) {
     const inPlace = inGroup(group, { page: "/fields" });
     inPlace(tool, `fill_form, ${where[name]}: boxes, radios and the other kinds of field`, {
       setup: ready,
-      args: (t) => fill(t, { tick: "true", on: "Off", right: "YES", ink: "ink", styled: "1", sw: "on", text: "Ada", framework: "Ada", date: "2026-12-31", number: "42", range: "7", colour: "#00FF00", list: "Blue" }),
+      args: (t) => fill(t, { tick: "true", on: "Off", right: "YES", ink: "ink", styled: "1", clear: "true", sw: "on", text: "Ada", framework: "Ada", date: "2026-12-31", number: "42", range: "7", colour: "#00FF00", list: "Blue" }),
       check: async (r, page) => {
         deepEqual(Object.values(errors(r)).filter(Boolean), []);
         const { boxes, sw, noticed, values } = await page.eval(`state("${name}")`);
-        deepEqual([boxes, sw, noticed], [["tick", "right", "ink", "styled"], "true", "Ada"]);
+        deepEqual([boxes, sw, noticed], [["tick", "right", "ink", "styled", "clear"], "true", "Ada"]);
         deepEqual(values, { text: "Ada", date: "2026-12-31", number: "42", range: "7", colour: "#00ff00", list: "b" });
         const told = await page.eval("told.slice()");
         const saw = (id) => told.filter((e) => e.startsWith(`${name} ${id} `)).map((e) => e.split(" ")[2]);
@@ -759,6 +759,22 @@ function imageSize({ data }) {
   }
   const page = inGroup("core", { page: "/fields" });
   page("type_text", "a checkbox is an error that names fill_form", { args: { selector: "#page-tick", text: "true" }, expectsError: true, check: (r) => match(String(r.error), /checkbox.*fill_form/) });
+  // The moment between the look at the tab and the act is too short to be hit here on purpose:
+  // tests/fill-fields.test.mjs has that one.
+  page("fill_form", "a page that is just arriving is filled, whenever it comes", {
+    run: async (t, page) => {
+      const seen = [];
+      for (let i = 0; i < 5; i++) {
+        await t.must("navigate", { url: t.url("/basic") });
+        await t.must("navigate", { url: t.url(`/fields?wait=${150 + i * 31}`), waitUntil: "none" });
+        const r = await t.call("fill_form", { timeout: 5000, fields: [{ selector: "#page-text", value: "Ada" }, { selector: "#page-number", value: "42" }] });
+        const there = await page.eval(`[document.getElementById("page-text")?.value, document.getElementById("page-number")?.value]`);
+        seen.push([...r.json.results.map((x) => x.error || "filled"), ...there].join());
+      }
+      return seen;
+    },
+    check: (seen) => equal(seen.filter((one) => one !== "filled,filled,Ada,42").join("; "), ""),
+  });
   const checks = (t, ...ids) => ({ workflow: { name: `boxes ${t.key}`, steps: ids.map((id) => ({ action: "check", value: true, locator: { css: `#page-${id}` } })) }, stepTimeoutMs: 5000 });
   const boxesOf = async (p) => (await p.eval(`state("page")`)).boxes;
   page("workflow_run", "check: waits for a box that is enabled, or confirmed by the page, a moment later", {

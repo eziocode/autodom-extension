@@ -378,7 +378,7 @@ const FIELDS_SCRIPT = `function fields(root, name) {
   const id = (x) => 'id="' + name + "-" + x + '"';
   box.innerHTML = '<input type="checkbox" ' + id("tick") + '><input type="checkbox" checked ' + id("on") + '><input type="checkbox" checked ' + id("right") + '>' +
     '<input type="radio" name="' + name + '" value="pen" checked ' + id("pen") + '><input type="radio" name="' + name + '" value="ink" ' + id("ink") + '>' +
-    '<input type="checkbox" disabled ' + id("off") + '><input type="checkbox" ' + id("back") + '>' +
+    '<input type="checkbox" disabled ' + id("off") + '><input type="checkbox" style="opacity:0" ' + id("clear") + '><input type="checkbox" ' + id("back") + '>' +
     '<label><input type="checkbox" style="opacity:0;position:absolute" ' + id("styled") + '> Styled</label><span role="switch" aria-checked="false" tabindex="0" ' + id("sw") + '>switch</span>' +
     '<input ' + id("text") + '><input ' + id("framework") + '><input type="date" ' + id("date") + '><input type="number" ' + id("number") + '>' +
     '<input type="range" min="0" max="10" ' + id("range") + '><input type="color" ' + id("colour") + '><input type="file" ' + id("file") + '>' +
@@ -407,7 +407,7 @@ const FIELDS_SCRIPT = `function fields(root, name) {
   Object.defineProperty(get("framework"), "value", { configurable: true, get() { return own.get.call(this); }, set(v) { known = String(v); own.set.call(this, v); } });
   get("framework").addEventListener("input", (e) => { const now = own.get.call(e.target); if (now !== known) noticed = known = now; });
   const state = () => ({
-    boxes: ["tick", "on", "right", "pen", "ink", "off", "back", "styled"].filter((x) => get(x).checked), sw: get("sw").getAttribute("aria-checked"), noticed,
+    boxes: ["tick", "on", "right", "pen", "ink", "off", "back", "styled", "clear"].filter((x) => get(x).checked), sw: get("sw").getAttribute("aria-checked"), noticed,
     values: Object.fromEntries(["text", "date", "number", "range", "colour", "list"].map((x) => [x, get(x).value])),
   });
   addEventListener("message", (e) => e.data === "state" && tell(["state", name, state()]));

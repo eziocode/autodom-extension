@@ -15,7 +15,7 @@ function page(...specs) {
     let value = more.value ?? "";
     let checked = !!more.checked;
     const el = {
-      id, nodeName: tag.toUpperCase(), tagName: tag.toUpperCase(), localName: tag, type, nodeType: 1, className: "", isConnected: true, labels: [], childNodes: [], textContent: "", disabled, readOnly: !!more.readOnly, hidden: !!more.hidden, min: "", max: "", step: "", form: null, seen: [],
+      id, nodeName: tag.toUpperCase(), tagName: tag.toUpperCase(), localName: tag, type, nodeType: 1, className: "", isConnected: true, labels: [], childNodes: [], textContent: "", disabled, readOnly: !!more.readOnly, hidden: !!more.hidden, clear: !!more.clear, min: "", max: "", step: "", form: null, seen: [],
       ...(tag === "input" && { name: more.name || "" }),
       getAttribute: (name) => (name === "role" ? role ?? null : name === "value" ? attrs.value ?? null : attrs[name] ?? null),
       hasAttribute: (name) => attrs[name] !== undefined,
@@ -23,7 +23,7 @@ function page(...specs) {
       matches: (sel) => (sel === ":disabled" ? el.disabled : sel.split(",").includes(tag)),
       closest: () => null,
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 10, height: 10, right: 10, bottom: 10 }),
-      checkVisibility: () => !el.hidden,
+      checkVisibility: (opts) => !el.hidden && !(el.clear && opts?.checkOpacity),
       scrollIntoView() {}, focus() {}, getRootNode: () => document,
       dispatchEvent: (e) => (el.seen.push(e.type), on?.(e.type, el), true),
       click() {
@@ -234,6 +234,78 @@ test("a hidden field never wins over one that shows, also when that is disabled 
   assert.equal(never.elements[0].value, "");
   assert.match((await ask(page({ id: "a", hidden: true }, { id: "b", hidden: true }), false)).results[0].error, /Ambiguous/);
   assert.equal((await ask(page({ id: "a", hidden: true }), false)).results[0].success, true, "the only match, as before");
+});
+
+test("a transparent box without a label counts when nothing that shows matches", async () => {
+  const ask = async (p, value = "true") => plain(await p.P._pageWfFillFields([], [{ selector: ".all", value }], true)).results[0];
+  const drawn = page(box({ clear: true }));
+  drawn.P._pageWfLib();
+  const alone = plain(await drawn.P._pageWfRunAction({ selector: "#f", hostPath: [], actionableOnly: true }, { action: "set", value: "true" }));
+  assert.equal(alone.ok, true, JSON.stringify(alone));
+  assert.equal(drawn.f.checked, true);
+  assert.equal((await ask(page(box({ clear: true }), { id: "b", hidden: true }))).success, true, "a hidden twin does not matter");
+  const twins = page(box({ clear: true }), box({ id: "b" }));
+  assert.equal((await ask(twins)).success, true);
+  assert.deepEqual(twins.elements.map((e) => e.checked), [false, true], "one that shows wins");
+  const waits = page(box({ clear: true }), box({ id: "b", disabled: true }));
+  assert.match((await ask(waits)).error, /disabled/);
+  assert.equal(waits.f.checked, false);
+  assert.match((await ask(page(box({ clear: true }), box({ id: "b", clear: true })))).error, /Ambiguous/);
+  const text = page({ id: "f", clear: true });
+  assert.equal(plain(await text.P._pageWfRunAction({ selector: "#f", hostPath: [], actionableOnly: true }, { action: "set", value: "x" })).ok, false, "only boxes are drawn that way");
+});
+
+test("the search in all frames: a transparent box gives way to a field that shows, ready or not", async () => {
+  const target = (selector) => ({ frameId: 0, documentId: "top-1", hostPath: [], selector });
+  const clear = { target: target("#clear"), faint: true };
+  for (const [set, unusable, chosen] of [
+    [[clear], [], "#clear"],
+    [[clear, { target: target("#shown") }], [], "#shown"],
+    [[clear], [{ target: target("#off"), unusable: "disabled" }], null],
+    [[clear], [{ target: target("#off"), unusable: "disabled", faint: true }], "#clear"],
+  ]) {
+    const done = [];
+    const sw = await ready({ scripts: { _pageWfRunAction: ([t]) => (t.actionableOnly ? (done.push(t.selector), { ok: true, via: "document" }) : { ok: false, needsContext: true }) } });
+    documents(sw);
+    sw.ctx.AutoDOMContext.collect = async (_t, q) => ({ results: q.action === "set" ? set : unusable, searchComplete: true });
+    const { result } = await sw.tool("fill_form", { fields: [list3[0]], observe: false, timeout: 200 });
+    assert.deepEqual(done, chosen ? [chosen] : [], JSON.stringify(result));
+    if (!chosen) assert.equal(result.results[0].error, "the field is disabled");
+  }
+});
+
+test("a page that arrives while the first field is looked for is the one to fill; after it, no other", async () => {
+  const filled = [];
+  const sw = await ready({ tab: { status: "loading" }, scripts: { _pageWfRunAction: ([t], { target }) => (filled.push(`${t.selector} ${target.documentIds?.[0]}`), { ok: true, via: "document" }) } });
+  const now = documents(sw);
+  const all = sw.chrome.webNavigation.getAllFrames;
+  let looks = 0;
+  // Between the look at the tab and the act the new page comes, twice.
+  sw.chrome.webNavigation.getAllFrames = async () => { const list = await all(); if (++looks < 3) now[0] = `top-${looks + 1}`; return list; };
+  let { result } = await sw.tool("fill_form", { fields: list3.slice(0, 2), observe: false });
+  assert.deepEqual(filled, ["#a top-3", "#b top-3"], JSON.stringify(result));
+  assert.deepEqual(result.results.map((r) => r.success), [true, true]);
+  // H2 holds from the first field on.
+  filled.length = 0;
+  const run = sw.chrome.scripting.executeScript;
+  sw.chrome.scripting.executeScript = async (spec) => { const out = await run(spec); if (filled.length === 1) now[0] = "other"; return out; };
+  ({ result } = await sw.tool("fill_form", { fields: list3.slice(0, 2), observe: false }));
+  assert.equal(filled.length, 1);
+  assert.match(result.results[1].error, /^not filled: the page was left/);
+  // An act that may have run in the old page settles it as well.
+  filled.length = 0;
+  now[0] = "top-9";
+  sw.chrome.scripting.executeScript = async (spec) => { if (spec.args?.[1]?.value) { filled.push("maybe"); now[0] = "top-10"; throw new Error("Frame with ID 0 was removed."); } return run(spec); };
+  ({ result } = await sw.tool("fill_form", { fields: list3.slice(0, 2), observe: false }));
+  assert.equal(filled.length, 1, "nothing goes into the page that came");
+  assert.match(result.results[0].error, /^It is not known/);
+});
+
+test("the page library is put in once more at most", async () => {
+  const sw = await ready({ scripts: { _pageWfFillFields: () => ({ ok: false, needLib: true, error: "workflow lib not loaded" }) } });
+  const { result } = await sw.tool("iframe_interact", { frameId: 7, action: "fill_form", fields: [list3[0]] });
+  assert.match(JSON.stringify(result), /not loaded/);
+  assert.equal(sw.calls.filter((c) => c.name === "_pageWfFillFields").length, 2);
 });
 
 test("a round ends at a custom element, and after a field that took its time", async () => {

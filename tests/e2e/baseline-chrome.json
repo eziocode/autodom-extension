@@ -984,6 +984,14 @@
   "detail": ""
  },
  {
+  "tool": "fill_form",
+  "case": "a page that is just arriving is filled, whenever it comes",
+  "group": "core",
+  "status": "pass",
+  "ms": 2714,
+  "detail": ""
+ },
+ {
   "tool": "workflow_run",
   "case": "check: waits for a box that is enabled, or confirmed by the page, a moment later",
   "group": "core",

@@ -1138,7 +1138,9 @@
       !el.closest("[inert]") && (shows(el) || Array.from(el.labels || []).some(shows)) &&
       (el.isContentEditable || el.matches("input,textarea,select") || !!boxOf(el));
     const settable = (el) => isShownField(el) && !unusable(el);
-    const accepts = (el, action) => (action === "set" ? settable(el) : acceptsAction(el, action));
+    // Component libraries lay a transparent box over what they draw. It counts when nothing else does.
+    const isClearBox = (el) => !!boxOf(el) && !isShownField(el) && !el.closest("[inert]") && visible(el) && (!el.checkVisibility || el.checkVisibility({ checkVisibilityCSS: true }));
+    const accepts = (el, action) => (action === "set" ? settable(el) || (isClearBox(el) && !unusable(el)) : acceptsAction(el, action));
     // The shadow root at the end of these hosts, or { error }. Throws on an invalid selector.
     const rootAt = (hostPath) => {
       if (!Array.isArray(hostPath)) return { error: "hostPath must be an array of host selectors" };
@@ -1296,8 +1298,9 @@
         const hits = Array.from(root.querySelectorAll(selector));
         // The one that can be set, else one that shows but is not ready; a hidden one only when it is alone.
         const ready = hits.filter(settable);
-        const el = ready[0] || hits.find(isShownField) || hits[0];
-        const failed = ready.length > 1 || (hits.length > 1 && !isShownField(el)) ? "Ambiguous field" : !el ? "Not found" : null;
+        const clear = hits.filter(isClearBox);
+        const el = ready[0] || hits.find(isShownField) || clear[0] || hits[0];
+        const failed = ready.length > 1 || (hits.length > 1 && !isShownField(el) && clear.length !== 1) ? "Ambiguous field" : !el ? "Not found" : null;
         if (failed) { results.push({ selector, error: failed }); continue; }
         if (el.localName.includes("-") && !el.isContentEditable && !boxOf(el)) return { success: true, results, custom: true };
         const how = setStepOf(el, { action: "set", value });
