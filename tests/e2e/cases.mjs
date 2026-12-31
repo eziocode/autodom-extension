@@ -358,6 +358,39 @@ function imageSize({ data }) {
     },
   });
 
+  // A list that opens on click or focus and closes on blur, as menus and autocompletes do. Chrome
+  // gives the page real focus with the input, so nothing is lost when AutoDOM stops pretending.
+  const leftByUser = async (t) => {
+    const { json } = await t.must("list_tabs", { all: true });
+    const other = json.tabs.find((x) => x.active).id;
+    await toFront(t);
+    await sleep(300);
+    await t.extension(`chrome.tabs.update(${other}, { active: true }).then(() => true)`);
+    await eventually(() => t.page(t.key).eval("[document.visibilityState, document.hasFocus()].join()"), (now) => now === "hidden,false", "the user has not left the page");
+  };
+  for (const [where, prepare] of [["a tab never shown", async () => {}], ["a tab the user has left", leftByUser], ["a minimized window", minimized]]) {
+    for (const tool of ["click_at_coordinates", "hover", "drag_and_drop"]) {
+      core(tool, `trusted, ${where}: the page gets no blur after it`, {
+        browsers: ["chrome"],
+        setup: async (t, page) => {
+          await prepare(t);
+          await page.eval(`void (document.body.insertAdjacentHTML("beforeend", '<ul id="list" hidden><li>one</li></ul>'),
+            window.blurs = [], document.addEventListener("pointerdown", () => blurs.push("down"), true),
+            ["blur", "focusout"].forEach((e) => addEventListener(e, () => ((list.hidden = true), blurs.push(e)), true)),
+            document.getElementById("name").addEventListener("focus", () => (list.hidden = false)),
+            document.getElementById("handle").addEventListener("pointerdown", () => (list.hidden = false)))`);
+          if (tool === "hover") await page.eval(`document.getElementById("name").focus()`);
+        },
+        args: async (t, page) =>
+          tool === "hover" ? { selector: "#go", trusted: true } : tool === "drag_and_drop" ? { sourceSelector: "#handle", deltaX: 40, deltaY: 20, mode: "mouse" } : { ...(await centre("name")(t, page)), trusted: true },
+        check: async (_, page) => {
+          await sleep(500);
+          deepEqual(await page.eval("[!list.hidden, document.hasFocus(), blurs.filter((e) => e !== 'down')]"), [true, true, []]);
+        },
+      });
+    }
+  }
+
   core("type_text", "replaces a field's text", {
     setup: (_, page) => page.eval(`void (document.getElementById("name").value = "old")`),
     args: { selector: "#name", text: "Ada", clearFirst: true },
