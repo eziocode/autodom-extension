@@ -2281,7 +2281,7 @@ function imageSize({ data }) {
   const restricted = inGroup("restricted", { expectsError: true });
   const browserPage = { chrome: "chrome://version/", firefox: "about:config" };
   // The reason must be the page itself, not a missing element or tab.
-  const refusesPage = (r) => match(String(r.error), /restricted|cannot (?:access|inject)|illegal url|host permission|chrome:\/\/|about:/i);
+  const refusesPage = (r) => match(String(r.error), /restricted|takes http:\/\/ and https:\/\/ addresses|cannot (?:access|inject)|illegal url|host permission|chrome:\/\/|about:/i);
   restricted("navigate", "browser page: acting on it is refused", {
     run: async (t) => {
       const opened = await t.call("navigate", { url: browserPage[t.browser] });

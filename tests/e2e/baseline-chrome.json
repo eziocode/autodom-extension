@@ -1073,6 +1073,14 @@
  },
  {
   "tool": "upload_file",
+  "case": "asks the user, and gives the file once they approve it",
+  "group": "files",
+  "status": "pass",
+  "ms": 148,
+  "detail": ""
+ },
+ {
+  "tool": "upload_file",
   "case": "a rule that denies it is the answer, and the audit log says so",
   "group": "files",
   "status": "pass",
@@ -2485,6 +2493,14 @@
   "group": "storage",
   "status": "pass",
   "ms": 272,
+  "detail": ""
+ },
+ {
+  "tool": "get_cookies",
+  "case": "gives the value once the user approves it",
+  "group": "storage",
+  "status": "pass",
+  "ms": 183,
   "detail": ""
  },
  {
