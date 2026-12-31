@@ -757,6 +757,43 @@ test("content that is slow to come, and a filter that fails", async () => {
   assert.deepEqual(requests.map((r) => [outcome(r), r.durationMs >= 0]), [[200, true], ["uncertain", true]]);
 });
 
+test("a recorded body is still there when the end of its request is told late", async () => {
+  const env = await firefox({ speed: 20 });
+  await env.tool("har_start", { actions: false });
+  const { filterResponseData } = env.net.api;
+  const looks = { write() {}, disconnect() {}, close() {} };
+  let calls = 0;
+  env.net.api.filterResponseData = (id) => (++calls === 1 ? filterResponseData(id) : looks); // the first copies the body
+  await env.request({ url: "https://api.test/late", ...CROSS, documentId: null, chunks: ["the body"], responseHeaders: { ...CROSS.responseHeaders, "content-type": "text/plain" } });
+  await settle(600); // 12 s
+  looks.ondata({ data: bytes("x") });
+  await settle();
+  assert.equal(calls, 2);
+  assert.equal((await env.tool("har_stop")).har.log.entries[0].response.content.text, "the body");
+});
+
+test("a call without a document that a service worker answers is told as unknown after a minute, not later", async () => {
+  const env = await firefox({ speed: 100 });
+  await env.tool("get_network_requests");
+  await env.request({ url: "/app", documentId: null, status: 0, statusLine: "", redirectUrl: `${SITE}/app` });
+  await settle(900); // the minute is 600 ms
+  assert.equal(outcome((await env.tool("get_network_requests")).requests[0]), "uncertain");
+});
+
+test("plain http: Origin null is also what the page's own site gets from it", async () => {
+  const env = await firefox({ speed: 20 });
+  await env.tool("get_network_requests");
+  const headers = { Origin: "null", "Content-Type": "application/json" };
+  await env.request({ url: "http://own.test/a", method: "POST", headers, chunks: ["{}"] });
+  env.page.finish({ name: "http://own.test/b", responseStatus: 204 });
+  await env.request({ url: "http://own.test/b", method: "DELETE", headers, status: 204 });
+  // A frame without an origin of its own, refused.
+  env.page.finish({ name: "http://own.test/c", responseStatus: 0, ownStatus: 200 });
+  await env.request({ url: "http://own.test/c", method: "PUT", headers, chunks: ["{}"], isRefused: true });
+  await settle(100);
+  assert.deepEqual((await env.tool("get_network_requests")).requests.map(outcome), [200, 204, "uncertain"]);
+});
+
 // To plain http, except localhost, Firefox sends no Sec-Fetch headers. A GET or HEAD has an Origin only
 // when the page asks to read the answer; a POST has one always.
 test("plain http: a call that the page may not read is a failure there too", async () => {

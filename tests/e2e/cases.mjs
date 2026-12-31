@@ -3202,6 +3202,21 @@ function imageSize({ data }) {
     },
     cleanup: (t) => t.call("get_network_requests", { stop: true }),
   });
+  network("get_network_requests", "plain http: a call to the page's own site that sends no referrer is a success", {
+    browsers: ["firefox"],
+    setup: async (t) => {
+      await t.must("navigate", { url: t.url("/network", PLAIN_HOSTS[0]) });
+      await t.must("get_network_requests", { clear: true });
+      equal(await t.page(t.key).eval(`(async () => { const out = []; for (const method of ["POST", "PUT", "DELETE"]) out.push((await fetch("/api/save?mine-" + method, { method, mode: "same-origin", referrerPolicy: "no-referrer", headers: { "content-type": "application/json" }, body: "{}" })).status); return out.join(); })()`), "201,201,201");
+      await sleep(1500);
+    },
+    args: { verbose: true, urlPattern: "mine-" },
+    check: (r, _, t) => {
+      deepEqual(t.session.site.requests.filter((x) => x.url.includes("mine-")).slice(-3).map((x) => x.headers.origin), ["null", "null", "null"], "the case shows nothing");
+      deepEqual(r.json.requests.map((x) => x.uncertain ?? x.error ?? x.status), [201, 201, 201]);
+    },
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
   network("get_network_requests", "a worker's refused call beside a good one of the page to the same address", {
     browsers: ["firefox"],
     setup: async (t, page) => {

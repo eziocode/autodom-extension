@@ -166,6 +166,7 @@
   function modeOf({ details, own: headers }) {
     const said = headerOf(headers, "sec-fetch-mode");
     if (said || !headerOf(headers, "origin") || NEVER_READ.has(details.type)) return said;
+    if (headerOf(headers, "origin") === "null") return "maybe"; // also from the page to its own site, with mode "same-origin" and no referrer
     const isFormLike = details.method === "POST" && FORM_TYPES.test(headerOf(headers, "content-type") ?? "text/plain");
     return isFormLike ? "maybe" : "cors";
   }
@@ -208,8 +209,9 @@
     if (isPage && tab.arrived.get(frameId)?.timeStamp >= timeStamp) arrive(tabId, frameId);
     const documentId = isPage && (await Promise.race([arrival, wait(WORKER_MS)]));
     let answer = null;
-    if (!isPage && !request.details.documentId) await wait(WORKER_MS); // nobody tells of its end
-    for (let i = 0; i < RETRIES && isOpen() && (documentId || !isPage); i++) {
+    const canAsk = isPage ? documentId : request.details.documentId;
+    if (!isPage && !canAsk) await wait(WORKER_MS); // nobody tells of its end
+    for (let i = 0; i < RETRIES && isOpen() && canAsk; i++) {
       answer = await AutoDOMFirefoxRecords.find(tabId, request.details, { ms: WORKER_MS, ...(isPage && { isPage, documentId }) });
       if (answer || (answer === null && !isPage)) break;
       await wait(RETRY_MS);
@@ -412,10 +414,30 @@
       open.delete(requestId);
       byRule.delete(requestId);
       offline.delete(requestId);
-      const body = bodies.get(requestId);
-      if (body) setTimeout(body.drop, BODY_KEPT_MS);
-      return body;
+      return bodies.get(requestId);
     };
+
+    const dropLater = (body) => body && setTimeout(body.drop, BODY_KEPT_MS);
+
+    async function complete(request, d, body) {
+      if (!isPreflight(request)) AutoDOMFirefoxRecords.mark(tabId, request.first, "ended");
+      if (request.corsError) return fail(tabId, request, d, { errorText: "net::ERR_FAILED", corsErrorStatus: { corsError: request.corsError } });
+      // Often not told; then the server's own number, or what was copied. HAR writes -1 for unknown.
+      const known = d.responseSize || Number(headerOf(d.responseHeaders, "content-length") ?? NaN);
+      const error = needsPage(request, d);
+      if (error) {
+        const isCall = isCrossSiteCall(request, d);
+        const allowed = await isAllowed(tabId, request, isCall);
+        if (allowed === false) return fail(tabId, request, d, { errorText: "net::ERR_FAILED", corsErrorStatus: { corsError: error } });
+        if (allowed === null) {
+          const response = uncertain(responseOf(request, d), `the page may have got an error instead, if it asked ${isCall ? "with its cookies" : "to read this answer of another site"}`);
+          emit(tabId, "Network.responseReceived", { requestId: d.requestId, type: request.type, response });
+        }
+      }
+      const encodedDataLength = d.fromCache ? 0 : Number.isNaN(known) ? body?.seen ?? (tab.maxPost > 0 ? -1 : undefined) : known;
+      emit(tabId, "Network.loadingFinished", { requestId: d.requestId, timestamp: seconds(d.timeStamp), encodedDataLength });
+      if (d.statusCode >= 400) logFailure(tabId, d.url, `the server responded with a status of ${d.statusCode} (${responseOf(request, d).statusText})`);
+    }
 
     const listeners = {
       onBeforeRequest: [begin, ["requestBody"]],
@@ -452,29 +474,14 @@
       }), ["responseHeaders"]],
       onCompleted: [known(async (request, d) => {
         const body = end(d);
-        if (!isPreflight(request)) AutoDOMFirefoxRecords.mark(tabId, request.first, "ended");
-        if (request.corsError) return fail(tabId, request, d, { errorText: "net::ERR_FAILED", corsErrorStatus: { corsError: request.corsError } });
-        // Often not told; then the server's own number, or what was copied. HAR writes -1 for unknown.
-        const known = d.responseSize || Number(headerOf(d.responseHeaders, "content-length") ?? NaN);
-        const error = needsPage(request, d);
-        if (error) {
-          const isCall = isCrossSiteCall(request, d);
-          const allowed = await isAllowed(tabId, request, isCall);
-          if (allowed === false) return fail(tabId, request, d, { errorText: "net::ERR_FAILED", corsErrorStatus: { corsError: error } });
-          if (allowed === null) {
-            const response = uncertain(responseOf(request, d), `the page may have got an error instead, if it asked ${isCall ? "with its cookies" : "to read this answer of another site"}`);
-            emit(tabId, "Network.responseReceived", { requestId: d.requestId, type: request.type, response });
-          }
-        }
-        const encodedDataLength = d.fromCache ? 0 : Number.isNaN(known) ? body?.seen ?? (tab.maxPost > 0 ? -1 : undefined) : known;
-        emit(tabId, "Network.loadingFinished", { requestId: d.requestId, timestamp: seconds(d.timeStamp), encodedDataLength });
-        if (d.statusCode >= 400) logFailure(tabId, d.url, `the server responded with a status of ${d.statusCode} (${responseOf(request, d).statusText})`);
+        await complete(request, d, body);
+        dropLater(body); // it can take a while until the end is told
       }), ["responseHeaders"]],
       onErrorOccurred: [known((request, d) => {
         const blockedReason = byRule.get(d.requestId);
         const isOffline = offline.has(d.requestId);
         if (!isPreflight(request)) AutoDOMFirefoxRecords.mark(tabId, request.first, request.isAnswered ? "cut" : "failed");
-        end(d);
+        dropLater(end(d));
         tellStart(tabId, tab, request);
         if (isOffline) return fail(tabId, request, d, { errorText: "net::ERR_INTERNET_DISCONNECTED" });
         if (blockedReason) return fail(tabId, request, d, { errorText: "net::ERR_BLOCKED_BY_CLIENT", blockedReason });

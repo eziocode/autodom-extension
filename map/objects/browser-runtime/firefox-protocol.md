@@ -133,9 +133,11 @@ answering those commands leaves the tools the same in both browsers.
   - Bodies are copied with `filterResponseData`, only for a recording (`maxPostDataSize` above 0),
     each piece after the page has it; at most 1 MB each, 64 MB in all, for 10 s after the end.
   - A request the page's service worker answers gets its status from the page's performance entries;
-    without one in 60 s it is told with status 0 and as uncertain.
+    without one in 60 s it is told with status 0 and as uncertain. So is, after 60 s, each one without
+    a `documentId` (a worker's, or a page's with `keepalive`).
   - Firefox sends no `Sec-Fetch-Mode` to plain http (except localhost); there `modeOf` tells a call that
-    wants to read the answer by its `Origin`. A POST with a form's content type has one in any case. If no
+    wants to read the answer by its `Origin`. A POST with a form's content type has one in any case, and `null` can also
+    be sent to the page's own site. If no
     content reached the page, that is a refused `XMLHttpRequest` (the page's record names it), or, for
     `fetch`, uncertain: the answer to a `no-cors` call brings none either when it is JSON or empty.
   - Firefox reports a cross-site answer the page may not read as a success. A missing or wrong
