@@ -11,7 +11,11 @@ async function ask(questions, { hidden }) {
   const lines = rl[Symbol.asyncIterator]();
   const answers = [];
   for (const question of questions) {
-    if (tty) process.stderr.write(question);
+    if (tty) {
+      // As the prompt of readline, which draws the whole line again after a correction.
+      rl.setPrompt(question);
+      rl.prompt();
+    }
     quiet = hidden;
     const { value = "" } = await lines.next();
     quiet = false;

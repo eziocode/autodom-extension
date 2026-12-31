@@ -136,14 +136,17 @@ async function main() {
 
   console.error(`v${version}: every published file is the one in your checkout.\n\n${text(["log", "-1", "--format=%h  %an, %ad%n    %s", commit])}\n`);
   // One reader for all answers, since stdin may be a pipe.
+  const approve = (typed) => {
+    if (typed.trim().replace(/^v/i, "") !== version) throw new Error(`Not signed. To sign, type the version: ${version}`);
+  };
   let passphrase;
   if (process.stdin.isTTY) {
-    const [yes] = await askAll(["Sign this release? Type the version: "]);
-    if (yes.trim() !== version) throw new Error("Not signed.");
+    const [yes] = await askAll([`Type ${version} to sign this release: `]);
+    approve(yes);
     [passphrase] = await askPassphrase(["Passphrase: "]);
   } else {
     const [yes, secret] = await askPassphrase(["", ""]);
-    if (yes.trim() !== version) throw new Error("Not signed.");
+    approve(yes);
     passphrase = secret;
   }
   let key;
