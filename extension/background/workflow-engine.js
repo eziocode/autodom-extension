@@ -2775,8 +2775,9 @@
 
     // The user took the tab over (or the run was paused) during a step that has not acted, by
     // its result or before it began: once the tab is handed back, the step is done from its start.
-    const heldBack = (live, res) =>
-      !live.cancel && !live.acted && (live.paused || live.heldBack) && (!res || (!res.ok && (res.cancelled || res.notFound)));
+    // A check never acts.
+    const heldBack = (live, step, res) =>
+      !live.cancel && !live.acted && (live.paused || live.heldBack) && (!res || (!res.ok && (res.cancelled || res.notFound || step.action === "assert")));
 
     // ── live run bookkeeping ──
     function trackRun(live) {
@@ -3056,7 +3057,7 @@
                 res = { ok: false, error: refused };
               } else if (live.cancel) {
                 res = { ok: false, error: "cancelled before it did anything" };
-              } else if (heldBack(live)) {
+              } else if (heldBack(live, step)) {
                 again = true;
               } else if (step.action === "navigate") {
                 // Once begun it is done: the browser goes there whatever becomes of the run.
@@ -3069,10 +3070,10 @@
                 res = { ok: true, skipped: true, note: raw.note || "file upload steps are not replayed" };
               } else {
                 res = await stepResult(live, actInPage(live, tab.id, _pageWfRunStep, [step, step.timeoutMs || stepTimeoutMs]));
-                again = heldBack(live, res);
+                again = heldBack(live, step, res);
                 if (!again && !live.cancel && (!res || !res.ok) && res && res.notFound && mode === "heal" && step.locator) {
                   const healed = await stepResult(live, healStep(tab.id, step, { vision, showMarks: flags.overlayVisionMarks !== false }, live));
-                  again = heldBack(live, healed || res);
+                  again = heldBack(live, step, healed || res);
                   if (healed && !healed.ok) {
                     res = healed;
                   } else if (healed) {
@@ -3123,7 +3124,7 @@
                 break;
               }
               if (step.optional) {
-                entry.skipped = true;
+                if (!(res && res.unknown)) entry.skipped = true;
                 continue;
               }
               if (typeof ctx.captureScreenshot === "function") {
@@ -3388,7 +3389,7 @@
               results.push({
                 ...item,
                 status: r && r.ok ? "undone" : r && r.conflict ? "conflict" : "failed",
-                ...(r && r.ok ? {} : { reason: (r && r.error) || "target not found" }),
+                ...(r && r.ok ? {} : { reason: (r || notKnown()).error || "target not found" }),
               });
             } else if (op.type === "storage") {
               const r = await execLib(tabId, _pageWfRemoveStorage, [op.origin, op.local, op.session]);

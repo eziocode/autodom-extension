@@ -665,6 +665,37 @@ test("undo: a field is set a second time only when the first try cannot have rea
   }
 });
 
+test("undo: a page that went away without a word is not known, not 'target not found'", async () => {
+  const env = cancelEnv({ page: { step: async (_s, token, ask) => (ask(token), { ok: true, origin: "https://x.test", afterHash: "h", prev: { kind: "value", value: "old" } }), restore: () => null } });
+  const run = await runSteps(env, [fill]);
+  const undone = plain(await env.engine.handlers.run_undo({ runId: run.runId }));
+  assert.equal(undone.results[0].status, "failed");
+  assert.match(undone.results[0].reason, /^It is not known whether this step acted/);
+});
+
+test("an optional step that may have acted is not called skipped", async () => {
+  const optional = (step) => cancelEnv({ page: { step } });
+  const unknown = await runSteps(optional(async (_s, token, ask) => (ask(token), null)), [{ ...click, optional: true }], { mode: "strict" });
+  assert.deepEqual([unknown.status, unknown.steps[0].ok, unknown.steps[0].skipped], ["passed", false, undefined]);
+  assert.match(unknown.steps[0].error, /not known whether this step acted/);
+  const missing = await runSteps(optional(async () => ({ ok: false, notFound: true, error: "element not found" })), [{ ...click, optional: true }], { mode: "strict" });
+  assert.equal(missing.steps[0].skipped, true);
+});
+
+test("taken over: a check whose time runs out meanwhile is made again after the hand back", async () => {
+  let tries = 0;
+  const env = cancelEnv({ page: { step: async () => (++tries === 1 ? (await sleep(150), { ok: false, error: "assertion failed: {}" }) : { ok: true }) } });
+  const run = await takenOver(env, [{ action: "assert", assert: { type: "text", value: "Saved" } }], async (now) => {
+    pause(env, true);
+    await sleep(400);
+    assert.equal((await now()).status, "running");
+    pause(env, false);
+  });
+  assert.deepEqual([run.status, tries], ["passed", 2], JSON.stringify(run));
+  const failing = cancelEnv({ page: { step: async () => ({ ok: false, error: "assertion failed: {}" }) } });
+  assert.equal((await runSteps(failing, [{ action: "assert", assert: { type: "text", value: "Saved" } }])).status, "failed", "on its own it still fails the run");
+});
+
 test("a dry run and a batch are cancelled as fast", async () => {
   const dry = await cancelled(cancelEnv(), [{ action: "click", locator: btn("a") }], { mode: "dry", stepTimeoutMs: 15000 });
   assert.equal(dry.mode, "dry");
