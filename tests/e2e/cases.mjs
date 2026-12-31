@@ -2552,6 +2552,32 @@ function imageSize({ data }) {
     },
     check: (r) => equal(r.images.length, 1),
   });
+  restricted("set_viewport", "without access a size still comes and goes, and its window says that it has no sidebar", {
+    browsers: ["firefox"],
+    alone: true,
+    expectsError: false,
+    timeout: 30000,
+    run: async (t) => {
+      const page = t.page(t.key);
+      const popups = () => t.extension(`chrome.windows.getAll().then((all) => all.filter((win) => win.type === "popup").length)`);
+      await t.must("navigate", { url: t.url("/basic") });
+      await t.must("emulate", { userAgent: "Fake/1" });
+      await t.driver.revokeSiteAccess();
+      await t.must("set_viewport", { width: 520, height: 420 });
+      deepEqual(await page.eval("[innerWidth, innerHeight]"), [520, 420]);
+      equal(await popups(), 1);
+      const { error } = await t.call("emulate", { reset: true });
+      match(String(error), /AutoDOM has no access to websites in Firefox, so it may keep the emulated user agent until it is reloaded/);
+      equal(await popups(), 0);
+      await t.must("set_viewport", { width: 520, height: 420 });
+      // Last: the key press gives AutoDOM this tab until it goes to another page.
+      await t.driver.pressKeysIn(t.key, "Alt+Shift+K");
+      await eventually(() => t.driver.notifications(), (notes) => /This window has no sidebar/.test(notes["autodom.panel"] ?? ""), "nothing tells the user");
+      equal(await t.driver.sidebar.isOpen(), false);
+      return t.call("emulate", { reset: true });
+    },
+    check: (r) => equal(r.json.reset, true),
+  });
   restricted("click", "AutoDOM knows the sites this Firefox closes to add-ons", {
     browsers: ["firefox"],
     expectsError: false,

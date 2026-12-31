@@ -67,7 +67,9 @@
  *     setupTakesId: boolean           setup can add this extension's ID to the helper's callers
  *     siteAccess() -> Promise<boolean>   may AutoDOM work on every website?
  *     captureVisible(tab, options) -> Promise<data URL>   a picture of a tab that is in front
- *     toolRefusal(tool, address) -> Promise<string | null>   why the tool cannot run on that
+ *     noAccess(address) -> Promise<string | null>   that the user has not given AutoDOM access to
+ *                                     that website. Chromium has none: its own errors say it
+ *     toolRefusal(tool, address, params) -> Promise<string | null>   why the tool cannot run on that
  *                                     page. null: this browser says it by itself (Chromium)
  *     pageRefusal(message, tabId, frame) -> Promise<string | null>   what the browser's error about
  *                                     a page means, in words for the agent. null: it is clear.
@@ -198,6 +200,7 @@
     setupTakesId: true,
     siteAccess: () => chrome.permissions.contains({ origins: ["<all_urls>"] }),
     captureVisible: (tab, options) => chrome.tabs.captureVisibleTab(tab.windowId, options),
+    noAccess: null,
     toolRefusal: null,
     pageRefusal: null,
     closedFrame: null,
