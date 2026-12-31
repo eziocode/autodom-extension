@@ -671,7 +671,7 @@ test("a private tab goes back to its own window, not to the session's group in a
     groups: [{ id: GROUP, windowId: 1, title: "AutoDOM", color: "blue" }],
     prepare: ({ windows }) => windows.set(5, { id: 5, ...win }),
   });
-  fx.sw.run(`AutoDOMTabGroup.list = () => ({ groupId: ${GROUP}, owned: [1], adopted: [] }); AutoDOMTabGroup.regroupTab = async () => {}`); // Firefox refuses that
+  fx.sw.run(`AutoDOMTabGroup.groupFor = () => ${GROUP}; AutoDOMTabGroup.regroupTab = async () => {}`); // Firefox refuses that
   await fx.call("set_viewport", { width: 400, height: 500 });
   assert.deepEqual(size(fx), [400, 500]);
   assert.equal((await fx.call("emulate", { reset: true })).success, true);

@@ -154,6 +154,7 @@ export function loadSw(page = {}) {
   });
   const chrome = autoStub();
   chrome.storage = { local: area(page.local), session: area(page.session), onChanged: event() };
+  chrome.extension.isAllowedIncognitoAccess = async () => true;
   chrome.runtime = autoStub();
   chrome.runtime.getManifest = () => ({ version: "8.0.1", manifest_version: 3 });
   chrome.runtime.id = "test";
