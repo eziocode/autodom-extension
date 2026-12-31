@@ -889,6 +889,20 @@ test("an event that woke the worker: what was there before is not known, so what
   assert.deepEqual(w.disowned, [[A, 7]]);
 });
 
+test("a load of the page's that Firefox ends and starts again when its answer comes is still the page's", async () => {
+  const w = await inFront();
+  const nav = (kind, more) => w.guard.onNavigation(kind, { tabId: 7, frameId: 0, url: TWO, ...more }, { tabActive: true });
+  nav("started");
+  nav("request", { requestId: "9", originUrl: "https://one.test/" });
+  await w.pump(new Promise((r) => setTimeout(r, 20)));
+  nav("failed", { error: "NS_BINDING_ABORTED" });
+  nav("started");
+  w.tabs.get(7).url = TWO;
+  nav("committed", { transitionType: "link", transitionQualifiers: [] });
+  await w.pump(new Promise((r) => setTimeout(r, 300)));
+  assert.deepEqual(w.disowned, []);
+});
+
 test("a tab opened from a created tab: the page's or the session's joins, the user's does not", async () => {
   const play = async ({ active = false, watched = true, tab = {}, before = () => {} }) => {
     const w = await settled({ created: true });

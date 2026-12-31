@@ -670,7 +670,7 @@ const CASES = {
         "4 s after the click, over a page that hops on at once": ["/p", "hop", "DASHBOARD"],
         "4 s after the click, to a page that takes 4.5 s": ["/p", "crawl", "ANSWERED"],
       });
-      assert.deepEqual(Object.values(taken), Object.values(taken).map(() => false), JSON.stringify(taken));
+      assert.deepEqual(Object.keys(taken).filter((name) => taken[name]), [], "taken for the user's");
       return JSON.stringify(taken);
     },
   },

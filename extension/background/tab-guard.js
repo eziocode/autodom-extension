@@ -482,7 +482,11 @@
       const isLate = (load, id) =>
         !!load && now() - load.landedAt < SAME_LOAD_MS && (load.requestId === null ? isThis(load) || samePage(load.first, url) : load.requestId === id);
       if (kind === "started") {
-        if (!isThis(b)) replaceBegun(st, url);
+        // Firefox ends a load whose answer needs another process, and starts it again at once.
+        if (b?.failed && now() - b.failedAt < EVENT_LAG_MS && samePage(b.url, url)) {
+          b.failed = false;
+          b.done = new Promise((resolve) => (b.over = resolve));
+        } else if (!isThis(b)) replaceBegun(st, url);
       } else if (kind === "request") {
         const id = details.requestId ?? null;
         let load;
@@ -504,6 +508,7 @@
         // Not the end of an older one that this one replaced.
         if (!b || (url && !samePage(b.url, url))) return;
         b.failed = true;
+        b.failedAt = now();
         b.over();
         // Kept: Firefox may commit it all the same, and an address shown later is its doing.
         st.deciding = st.deciding.then(() => getTab(tabId)).then((tab) => {
