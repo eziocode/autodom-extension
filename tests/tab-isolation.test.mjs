@@ -543,7 +543,9 @@ test("keepWindow opens a blank tab only for a window that would close and must s
 });
 
 test("whose call a tab was opened for: only the one caller that was acting on that page", async () => {
-  const { Tab, own, show, pageOpens } = await withPages();
+  const { ctx, Tab, own, show, pageOpens } = await withPages();
+  let touched = false; // had the user done something there? user-input.js says
+  ctx.AutoDOMUserInput = { touched: async (tabId, at) => (assert.deepEqual([tabId, typeof at], [own, "number"]), touched) };
   show(own);
   const byNobody = pageOpens(own);
   const a = Tab.actsOn(own, "a");
@@ -553,7 +555,19 @@ test("whose call a tab was opened for: only the one caller that was acting on th
   a();
   b();
   await settle();
-  assert.deepEqual([byNobody, forA, forBoth, 999].map((id) => Tab.openedFor(id)), [null, "a", null, null]);
+  const whileWaiting = await withPages();
+  whileWaiting.ctx.AutoDOMUserInput = ctx.AutoDOMUserInput;
+  whileWaiting.Tab.actsOn(whileWaiting.own, whileWaiting.Tab.WAITS);
+  const waited = whileWaiting.pageOpens(whileWaiting.own);
+  await settle();
+  assert.equal(await whileWaiting.Tab.openedFor(waited), null, "waiting is not acting");
+  assert.deepEqual(await Promise.all([byNobody, forA, forBoth, 999].map((id) => Tab.openedFor(id))), [null, "a", null, null]);
+  for (touched of [true, null]) {
+    const done = Tab.actsOn(own, "a");
+    const id = pageOpens(own);
+    done();
+    assert.equal(await Tab.openedFor(id), null, `touched: ${touched}`);
+  }
 });
 
 test("so long after the action a tab in front is the user's again", async () => {

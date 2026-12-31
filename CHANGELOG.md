@@ -10,8 +10,9 @@ All notable changes to AutoDOM are documented in this file.
   you had opened. Yours are refused now, and the error says how to let AutoDOM work in one. One you
   lent, or may have opened yourself, is given back to you and stays open. With tab isolation off,
   `close_tab`, `browser_tabs` and `browser_close` follow the same rule for the tab of a popup. There
-  AutoDOM's own means: a popup that opened while AutoDOM was acting on that page, or one it was told
-  to work in (`pin_tab`, `switch_tab`). Being in front is not enough.
+  AutoDOM's own means: a popup that its action opened, or one it was told to work in (`pin_tab`,
+  `switch_tab`). Being in front is not enough, and one you open with a click or key while AutoDOM works
+  on the same page is yours.
 
 ## 9.0.0
 

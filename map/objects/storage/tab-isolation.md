@@ -67,8 +67,13 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
     worker, which `switch_to_popup` asks too). One the user lent, or an `asIs` one, goes back to them and
     stays open; the user's, an unknown one and another client's are refused. Without isolation, and for the
     chat, own is the tab the caller chose (`ctx.chosenTabId`: a pin that was asked for, `switch_tab`), never
-    just the one in front, and what a page opened while only this caller acted on it (`actsOn(tabId,
-    caller)`, `openedFor`). `close_tab` asks the same for the tab of a popup.
+    just the one in front, and what a page opened because only this caller acted on it (`actsOn(tabId,
+    caller)`, `openedFor`; waiting is not acting). `close_tab` asks the same for the tab of a popup.
+  - Because, not while: `touched(tabId, at)` in `extension/background/user-input.js` says whether the user
+    had done something on that page (null: not known, then refused). While an action without isolation runs
+    and up to 5 s after, `blocked-popups.js` listens in every frame for trusted input. Real input that
+    AutoDOM sends itself goes through `_sendInput`, which notes it, so that a press can be matched by kind,
+    number and place. With isolation on nothing listens; there `asIs` still goes by who was in front.
   - `onChildTab(fn)` tells the tools (`wait_for_new_tab`, `wait_for_popup`), `openedFrom(tab)` gives the page it came from
     (`page_changes.new_tabs`).
 

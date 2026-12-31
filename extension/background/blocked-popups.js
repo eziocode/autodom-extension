@@ -13,6 +13,9 @@
  * The page may go on to another address right after, so each try is told at once, through the
  * extension's own world.
  *
+ * The same script in the extension's own world listens for the user's input, when asked to
+ * (user-input.js says what for). That goes on for a moment after the action.
+ *
  * Not seen: what a page opens with a window.open of its own, whose null can mean anything,
  * form.submit(), a link with a target of its own name, and a window that the page
  * tries to open after the action's end.
@@ -77,14 +80,62 @@
     Object.defineProperty(window, key, { value: stop, configurable: true });
   }
 
-  // In the extension's own world, which can talk to the worker.
-  function _pageTellOpens(key) {
-    addEventListener(key, function tell(e) {
-      if (!e.detail) return removeEventListener(key, tell);
+  // In the extension's own world, which the page does not see and which can talk to the worker.
+  // key: of the watch whose words it passes on, or null. inputMs: how long to listen for input
+  // at most, 0 for not at all.
+  function _pageTellOpens(key, inputMs) {
+    const say = (message) => {
       try {
-        chrome.runtime.sendMessage({ type: "AUTODOM_BLOCKED_OPENS", key, told: String(e.detail) }).catch(() => {});
+        chrome.runtime.sendMessage(message).catch(() => {});
       } catch (_) {} // the extension was reloaded
-    });
+    };
+    if (key) {
+      addEventListener(key, function tell(e) {
+        if (e.detail) return say({ type: "AUTODOM_BLOCKED_OPENS", key, told: String(e.detail) });
+        removeEventListener(key, tell);
+        globalThis.__autodomInput?.end();
+      });
+    }
+    if (!inputMs) return;
+    if (globalThis.__autodomInput) return void globalThis.__autodomInput.goOn(inputMs);
+    const TYPES = ["pointerdown", "pointerup", "click", "keydown"];
+    let until = Date.now() + inputMs;
+    let last = -Infinity;
+    let timer;
+    const tellInput = (e) => {
+      if (!e.isTrusted) return;
+      last = Date.now();
+      const place = e.type !== "keydown" && window.top === window ? { x: e.clientX, y: e.clientY } : {};
+      say({ type: "AUTODOM_USER_INPUT", at: last, kind: e.type, ...place });
+    };
+    const stop = () => {
+      for (const type of TYPES) removeEventListener(type, tellInput, true);
+      delete globalThis.__autodomInput;
+    };
+    const wait = () => {
+      clearTimeout(timer);
+      const left = until - Date.now();
+      if (left > 0) timer = setTimeout(wait, left);
+      else stop();
+    };
+    globalThis.__autodomInput = {
+      goOn(ms) {
+        until = Math.max(until, Date.now() + ms);
+        wait();
+      },
+      // A little longer than the worker counts on it (ended in user-input.js).
+      end() {
+        until = Math.max(Date.now() + 1000, last + 5000) + 500;
+        wait();
+      },
+    };
+    for (const type of TYPES) addEventListener(type, tellInput, { capture: true, passive: true });
+    if (navigator.userActivation?.isActive) say({ type: "AUTODOM_USER_INPUT", at: Date.now(), kind: "before" });
+    wait();
+  }
+
+  function _pageEndInput() {
+    globalThis.__autodomInput?.end();
   }
 
   function _pageStopWatchingOpens(key) {
@@ -106,6 +157,7 @@
   // Only from a script of ours in a page of the tab that is watched (senders.js).
   const isFromPage = (sender) => AutoDOMSenders.senderKind(sender, { extensionId: chrome.runtime.id, root: chrome.runtime.getURL("") }) === "page";
   chrome.runtime.onMessage.addListener((message, sender) => {
+    if (message?.type === AutoDOMSenders.INPUT && isFromPage(sender)) AutoDOMUserInput.seen(sender.tab.id, message);
     if (message?.type !== AutoDOMSenders.OPENS || !isFromPage(sender)) return;
     const watched = told.get(message.key);
     if (watched?.tabId !== sender.tab.id) return;
@@ -119,33 +171,65 @@
   /**
    * Watches a tab's page, and ends the last watch there first: taken off in another order, one
    * would put back the other's window.open. Resolves to a function that ends it and gives what the page tried
-   * to open and may not have got: [{ url, sure }], the sure ones first.
+   * to open and may not have got: [{ url, sure }], the sure ones first. input: also listen for
+   * the user's input.
    */
-  function watch(tabId) {
+  function watch(tabId, { input = false } = {}) {
     const before = live.get(tabId);
-    const mine = begin(tabId, before);
+    const mine = begin(tabId, before, input);
     live.set(tabId, mine);
     mine.catch(() => live.get(tabId) === mine && live.delete(tabId));
     return mine;
   }
 
-  async function begin(tabId, before) {
+  // In every frame. null when they do not all answer in time.
+  function inPage(tabId, func, args, world = "MAIN") {
+    let timer;
+    const late = new Promise((resolve) => (timer = setTimeout(resolve, ANSWER_MS, null)));
+    const run = chrome.scripting.executeScript({ target: { tabId, allFrames: true }, world, injectImmediately: true, func, args });
+    return Promise.race([run, late]).catch(() => null).finally(() => clearTimeout(timer));
+  }
+
+  // key: of a watch for blocked windows that goes on beside it, or null.
+  async function listen(tabId, key, input) {
+    const frames = await inPage(tabId, _pageTellOpens, [key, input ? LONGEST_MS : 0], "ISOLATED");
+    if (input) AutoDOMUserInput.begun(tabId, frames || []);
+  }
+
+  const joiners = new Set(); // tabs where a document came while they were watched
+  function endInput(tabId, inEveryFrame) {
+    AutoDOMUserInput.ended(tabId);
+    if (joiners.delete(tabId) || inEveryFrame) void inPage(tabId, _pageEndInput, [], "ISOLATED");
+  }
+
+  /** Only listens for the user's input. Resolves to how to end that. */
+  async function watchInput(tabId) {
+    await listen(tabId, null, true);
+    return () => endInput(tabId, true);
+  }
+
+  // The user can click in a document that came since the watch began, too.
+  chrome.webNavigation?.onCommitted?.addListener(({ tabId, frameId }) => {
+    const ms = Math.min(AutoDOMUserInput.left(tabId), LONGEST_MS);
+    if (!ms) return;
+    joiners.add(tabId);
+    chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, world: "ISOLATED", injectImmediately: true, func: _pageTellOpens, args: [null, ms] })
+      .then(([frame]) => frame && AutoDOMUserInput.joined(tabId, frame))
+      .catch(() => {}); // not watched, so not known
+  });
+
+  async function begin(tabId, before, input) {
     try {
       if (before) await (await before)();
     } catch (_) {} // the last one failed: nothing of it is left to end
     const key = crypto.randomUUID(); // a fixed name would let a page recognise AutoDOM
     const byDocument = new Map();
     told.set(key, { tabId, byDocument });
-    const inPage = (func, args, world = "MAIN") => {
-      let timer;
-      const late = new Promise((resolve) => (timer = setTimeout(resolve, ANSWER_MS)));
-      const run = chrome.scripting.executeScript({ target: { tabId, allFrames: true }, world, injectImmediately: true, func, args });
-      return Promise.race([run, late]).catch(() => null).finally(() => clearTimeout(timer));
-    };
-    await Promise.all([inPage(_pageTellOpens, [key], "ISOLATED"), inPage(_pageWatchOpens, [key, LONGEST_MS])]);
+    await Promise.all([listen(tabId, key, input), inPage(tabId, _pageWatchOpens, [key, LONGEST_MS])]);
     let answer = null;
     const stop = async () => {
-      const frames = (await inPage(_pageStopWatchingOpens, [key])) || [];
+      const frames = (await inPage(tabId, _pageStopWatchingOpens, [key])) || [];
+      if (input) endInput(tabId);
       told.delete(key);
       for (const { result } of frames) note(byDocument, result ?? undefined);
       const tried = [...byDocument.values()].flat();
@@ -154,7 +238,10 @@
     return () => (answer ??= stop());
   }
 
-  chrome.tabs?.onRemoved?.addListener((tabId) => live.delete(tabId));
+  chrome.tabs?.onRemoved?.addListener((tabId) => {
+    live.delete(tabId);
+    joiners.delete(tabId);
+  });
 
-  globalThis.AutoDOMBlockedPopups = { watch };
+  globalThis.AutoDOMBlockedPopups = { watch, watchInput };
 })();

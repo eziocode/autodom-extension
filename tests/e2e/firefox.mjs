@@ -308,7 +308,20 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
             { sandbox: "system" },
           );
         }),
+      // The user's mouse: real input, which the page sees as trusted.
+      userPress: (id) =>
+        marionette.exclusive(async () => {
+          await selectPage(urlPart);
+          const { x, y } = await execute(`const r = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };`);
+          const move = { type: "pointerMove", x, y, duration: 0, origin: "viewport" };
+          await marionette.send("WebDriver:PerformActions", {
+            actions: [{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions: [move, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }] }],
+          });
+        }),
     }),
+    // As a user who lets this site open windows.
+    allowPopups: (origin) =>
+      privileged(`Services.perms.addFromPrincipal(Services.scriptSecurityManager.createContentPrincipalFromOrigin(${JSON.stringify(origin)}), "popup", Services.perms.ALLOW_ACTION);`),
     // A tab the user opens with the browser's own means, in front.
     openTab: (url) =>
       privileged(`const win = Services.wm.getMostRecentWindow("navigator:browser");

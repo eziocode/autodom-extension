@@ -382,22 +382,35 @@ test("close_popup: a normal window and one that is not there answer as before", 
   assert.match((await sw.tool("close_popup", { windowId: 777 })).result.error, /^Failed to close window: No window with id: 777/);
 });
 
-// Isolation off. A click of the caller's opens `popup` from the page in tab own.
-async function plainly() {
+// Isolation off. A click of the caller's opens a popup from the page in tab own. The page tells of input
+// through input(); `more` are frames that take no script.
+async function plainly({ more = [] } = {}) {
   let popup;
-  const sw = await load({ local: { isolationEnabled: false }, scripts: { _pageWfRunAction: () => ((popup = sw.opens(sw.own, POPUP)), { ok: true, tag: "BUTTON" }) } });
+  let during = () => {};
+  const sw = await load({
+    local: { isolationEnabled: false },
+    setup: (chrome) => (chrome.webNavigation.getAllFrames = async () => [{ frameId: 0 }, ...more]),
+    scripts: { _pageWfRunAction: () => (during(), (popup = sw.opens(sw.own, POPUP)), { ok: true, tag: "BUTTON" }) },
+  });
+  const { executeScript } = sw.chrome.scripting;
+  sw.chrome.scripting.executeScript = async (call) => (await executeScript(call)).map((entry) => ({ frameId: 0, ...entry }));
   await sw.tool("unpin_tab");
-  const click = async (client) => {
+  const click = async (client, what = () => {}) => {
+    during = what;
     await sw.tool("pin_tab", { tabId: sw.own }, client);
     await sw.tool("click", { selector: "#open" }, client);
     return popup;
   };
+  // What the script in the page says of a trusted event.
+  const input = (kind, at = Date.now(), place = {}) =>
+    sw.chrome.runtime.onMessage.fire({ type: "AUTODOM_USER_INPUT", kind, at, ...place }, { id: sw.chrome.runtime.id, url: "https://crm.test/", tab: { id: sw.own } }, () => {});
   // The user turns to a window: the browser then calls its tab the active one.
   const looksAt = (tabId) => {
     const { query } = sw.chrome.tabs;
     sw.chrome.tabs.query = async (q = {}) => (q.active && q.currentWindow ? [{ ...sw.tabs.get(tabId) }] : query(q));
   };
-  return { ...sw, click, looksAt };
+  const closes = async ({ windowId }) => (await sw.tool("close_popup", { windowId })).result.closedWindowId === windowId;
+  return { ...sw, click, input, looksAt, closes };
 }
 // Each tool that can close a tab, told to close that popup.
 const CLOSERS = ({ tabId, windowId }) => [["close_popup", { windowId }], ["close_tab", { tabId }], ["browser_tabs", { action: "close", tabId }], ["browser_close", {}]];
@@ -503,4 +516,116 @@ test("close_tab with isolation takes no popup of the user's either, and without 
   const plainly = await load({ local: { isolationEnabled: false } });
   plainly.add({ id: 90 });
   assert.equal((await plainly.tool("close_tab", { tabId: 90 })).result.closedTabId, 90);
+});
+
+// ── The user's popup in the same moment ─────────────────────
+
+test("a click of the user's while AutoDOM clicks: the popup is theirs; an old one says nothing", async () => {
+  for (const kind of ["pointerdown", "keydown", "before"]) {
+    const sw = await plainly();
+    assert.equal(await sw.closes(await sw.click(undefined, () => sw.input(kind))), false, kind);
+    const later = await plainly();
+    assert.equal(await later.closes(await later.click(undefined, () => later.input(kind, Date.now() - 5100))), true, `${kind}, long ago`);
+  }
+});
+
+test("a click of the user's right after AutoDOM's, and while it only waits", async () => {
+  const sw = await plainly();
+  await sw.click();
+  await sleep(300);
+  sw.input("pointerdown");
+  assert.equal(await sw.closes(sw.opens(sw.own, POPUP)), false);
+  const waiting = await plainly();
+  await waiting.tool("pin_tab", { tabId: waiting.own });
+  const wait = waiting.tool("wait_for_popup", { timeout: 1500 });
+  await sleep(20);
+  const popup = waiting.opens(waiting.own, POPUP);
+  await wait;
+  assert.equal(await waiting.closes(popup), false);
+});
+
+test("a popup that the page opens by itself after AutoDOM's click is AutoDOM's", async () => {
+  const sw = await plainly();
+  await sw.click();
+  await sleep(300);
+  assert.equal(await sw.closes(sw.opens(sw.own, POPUP)), true);
+});
+
+test("a click sent while wait_for_popup waits makes the popup AutoDOM's", async () => {
+  const sw = await plainly();
+  await sw.tool("pin_tab", { tabId: sw.own });
+  sw.run(`AutoDOMTabGroup.actsOn(${sw.own}, AutoDOMTabGroup.WAITS)`);
+  assert.equal(await sw.closes(await sw.click()), true);
+});
+
+test("a frame that could not be asked: not known, so refused", async () => {
+  const sw = await plainly({ more: [{ frameId: 7 }] });
+  assert.equal(await sw.closes(await sw.click()), false);
+  const broken = await plainly({ more: [{ frameId: 7, errorOccurred: true }] });
+  assert.equal(await broken.closes(await broken.click()), true, "an error page opens nothing");
+});
+
+test("a page that did not answer when it was asked to listen: refused", async () => {
+  const sw = await plainly();
+  const { executeScript } = sw.chrome.scripting;
+  sw.chrome.scripting.executeScript = (call) => (call.func.name === "_pageTellOpens" ? Promise.reject(new Error("busy")) : executeScript(call));
+  assert.equal(await sw.closes(await sw.click()), false);
+});
+
+test("AutoDOM's own real input is told from the user's by kind, number and place", async () => {
+  const press = (sw, x, y) => ["pointerdown", "pointerup", "click"].forEach((kind) => sw.input(kind, Date.now(), { x, y }));
+  for (const [what, more, own] of [
+    ["its own press", () => {}, true],
+    ["and one of the user's elsewhere", (sw) => press(sw, 300, 200), false],
+    ["and one of the user's at the same place", (sw) => press(sw, 10, 20), false],
+    ["and one in a frame", (sw) => sw.input("pointerdown"), false],
+    ["and a key", (sw) => sw.input("keydown"), false],
+  ]) {
+    const sw = await plainly();
+    let popup;
+    sw.chrome.debugger.sendCommand = async (_target, method, { type, x, y } = {}) => {
+      if (type === "mousePressed") sw.input("pointerdown", Date.now(), { x, y });
+      if (type !== "mouseReleased") return {};
+      sw.input("pointerup", Date.now(), { x, y });
+      sw.input("click", Date.now(), { x, y });
+      more(sw);
+      popup = sw.opens(sw.own, POPUP);
+      return {};
+    };
+    const { executeScript } = sw.chrome.scripting;
+    sw.chrome.scripting.executeScript = async (call) => (call.args?.[0] === 10 ? [{ frameId: 0, result: { x: 10, y: 20, tag: "BUTTON" } }] : executeScript(call));
+    await sw.tool("pin_tab", { tabId: sw.own });
+    const { result } = await sw.tool("click_at_coordinates", { x: 10, y: 20, trusted: true });
+    assert.equal(result.success, true, JSON.stringify(result));
+    assert.equal(await sw.closes(popup), own, what);
+  }
+});
+
+test("with isolation on nothing listens for input", async () => {
+  const sw = await load();
+  await sw.tool("click", { selector: "#open" });
+  await sw.tool("evaluate_script", { script: "1" });
+  assert.deepEqual(sw.calls.filter((c) => c.name === "_pageTellOpens").map((c) => c.args[1]), [0]);
+});
+
+test("a popup window that also holds a lent tab: close_tab is not said to close it", async () => {
+  const sw = await load();
+  const lent = sw.opens(2, POPUP);
+  await sw.tool("pin_tab", { tabId: lent.tabId });
+  sw.add({ id: 95, windowId: lent.windowId });
+  const { error } = (await sw.tool("close_popup", { windowId: lent.windowId })).result;
+  assert.match(error, new RegExp(`close_tab \\{tabId: ${lent.tabId}\\} gives the tab .* back to them`));
+  assert.doesNotMatch(error, /closes only/);
+});
+
+test("without isolation, a window the browser says nothing of: close_tab closes nothing", async () => {
+  const sw = await plainly();
+  const { get } = sw.chrome.windows;
+  for (const answer of [async () => { throw new Error("gone"); }, async () => undefined]) {
+    sw.chrome.windows.get = answer;
+    assert.match((await sw.tool("close_tab", { tabId: 2 })).result.error, /does not say what window 1 is/);
+    assert.equal(sw.tabs.has(2), true);
+  }
+  sw.chrome.windows.get = get;
+  assert.equal((await sw.tool("close_tab", { tabId: 2 })).result.success, true);
 });

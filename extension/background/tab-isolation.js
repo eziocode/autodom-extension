@@ -685,7 +685,7 @@
   const acting = new Map(); // tabId -> Map(caller -> { calls, endedAt })
   const front = new Map(); // windowId -> tabId of the tab in front
   const leftAt = new Map(); // tabId -> when it was last in front, for those that no longer are
-  // tabId -> { at, inFront, replaced, source, child, actors } of the last new tabs, also when they have
+  // tabId -> { at, inFront, replaced, source, child, actors, touched } of the last new tabs, also when they have
   // closed: one made for a download closes at once. at, inFront and replaced are from when it
   // came, and missing when this worker did not see that; source, child and actors from when a page's
   // opening of it was told, which can be later.
@@ -694,9 +694,11 @@
   let frontKnown = null; // once settled, `front` has every window
   let started = false;
 
+  const WAITS = "waits"; // no reason for a page to open anything
+
   /**
    * A call begins to act on this tab's page, or waits for what it opens. Returns how to say it
-   * ended. `caller` says whose call, null when that is not known.
+   * ended. `caller` says whose call, null when that is not known, WAITS when it only waits.
    */
   function actsOn(tabId, caller = null) {
     if (tabId == null) return () => {};
@@ -766,10 +768,14 @@
     return newTabs.get(tab.id)?.source ?? (tellsOpener() ? null : (tab.openerTabId ?? null));
   }
 
-  /** The one caller, as actsOn was told, that was acting on the page as it opened this tab; else null. */
-  function openedFor(tabId) {
-    const actors = newTabs.get(tabId)?.actors;
-    return actors?.length === 1 ? actors[0] : null;
+  /**
+   * The one caller, as actsOn was told, whose action made a page open this tab. null when there
+   * was none, or more than one, when the user had done something there (touched in
+   * user-input.js), or when that is not known.
+   */
+  async function openedFor(tabId) {
+    const { actors, touched } = newTabs.get(tabId) || {};
+    return actors?.length === 1 && (await touched) === false ? actors[0] : null;
   }
 
   // Called with (clientId, { tabId, url }) when a tab that a session's page opened is the session's.
@@ -799,8 +805,9 @@
     if (tab?.openerTabId == null) return;
     if (!started) await Promise.all([ready(), frontKnown]);
     const child = childOf(tab);
-    const actors = actorsOn(tab.openerTabId);
-    noteNewTab(tab.id, { source: tab.openerTabId, child, actors });
+    const actors = actorsOn(tab.openerTabId).filter((caller) => caller !== WAITS);
+    const touched = actors.length ? globalThis.AutoDOMUserInput?.touched(tab.openerTabId, newTabs.get(tab.id)?.at) : null;
+    noteNewTab(tab.id, { source: tab.openerTabId, child, actors, touched });
     if (!child || ownsTab(child.clientId, tab.id)) return;
     const { inFront } = newTabs.get(tab.id);
     if (!(await tabExists(tab.id))) return; // closed again at once
@@ -884,6 +891,7 @@
     onTabCreated,
     keepWindow,
     ACTED_MS,
+    WAITS,
     USER_CLICK_MS,
     actsOn,
     childOf,

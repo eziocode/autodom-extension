@@ -28,6 +28,7 @@ const IMPORTED_SCRIPTS = [
   "debug-capture.js",
   "har-recorder.js",
   "request-watch.js",
+  "user-input.js",
   "blocked-popups.js",
 ].map((name) => `background/${name}`);
 
