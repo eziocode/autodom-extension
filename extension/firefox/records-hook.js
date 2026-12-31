@@ -9,6 +9,10 @@
  * the page. What the page sees is read with the page's own getter, taken before the page's
  * first script. In a page that was open already it can have been replaced; then its text is
  * not the browser's, and the page's view is unknown.
+ *
+ * After a restart of the background page it leaves with console-hook.js, which hears of that at
+ * the page's next word to the console. On a page that says nothing there it stays until the page
+ * goes: it keeps no more than MAX_KEPT records, sends nothing, and the page cannot see it.
  */
 (function () {
   "use strict";
