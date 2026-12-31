@@ -4,7 +4,18 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
-## Unreleased
+## 9.0.1
+
+A maintenance release: the updater works again, and newer dependencies. Most setups update without any step.
+
+**If "Update" fails with `spawn npm ENOENT`,** your version cannot install this release by itself. Do it once by
+hand; your settings stay:
+
+1. Close the browser and the apps that use AutoDOM.
+2. For the npm install, run `npm install -g @aswincodes/autodom@latest`, rename the folder `~/AutoDOM` to
+   `AutoDOM-old`, and run `autodom setup`. For a clone or a share bundle, run `bash update.sh` in its folder.
+3. Open the browser again. If the popup still shows the old version, press Reload on the extensions page. Then you
+   can delete `AutoDOM-old`.
 
 - **Fixed: "Update" failed with `spawn npm ENOENT`.** A bridge that the browser started could not find npm, so
   an update that changes the server's packages, as 9.0.0 does, stopped before anything was replaced. The
