@@ -82,6 +82,7 @@ answering those commands leaves the tools the same in both browsers.
     document. Preflights have none; a cancelled one can have the answer's status. The page's clock is compared with the add-on's each time, because
     it can stand still while the computer sleeps. Where it stays open whose record it is, the request is
     uncertain: `uncertain` in the lists, also with `failedOnly`, and the entry's `comment` in a HAR.
+    `har_entries` and `wait_for_request` with status `failed` leave them out and say so in `note`.
   - Not known: DNS, connect and TLS times, the initiator, fetch or XMLHttpRequest (both "XHR"), the
     parts of a multipart form.
 - `extension/firefox/page-hooks.js` (`AutoDOMFirefoxHooks`): scripts in captured or mocked tabs only.

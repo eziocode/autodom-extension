@@ -1010,6 +1010,23 @@ test("a picture of another site that a service worker answers is no uncertain re
   assert.equal((await env.tool("get_network_requests", { failedOnly: true })).requests.length, 0);
 });
 
+test("status failed says how many uncertain requests it leaves out", async () => {
+  const env = await firefox({ speed: 1000 });
+  await env.tool("har_start", { actions: false });
+  await env.request({ url: "https://api.test/x", ...CROSS });
+  await env.request({ url: "/fine" });
+  await settle(60);
+  const listed = await env.tool("har_entries", { status: "failed" });
+  assert.equal(listed.rows.length, 0);
+  assert.match(listed.note ?? "", /^1 request .*uncertain.*not in this list/);
+  assert.equal((await env.tool("har_entries", { status: "failed", urlPattern: "/fine" })).note, undefined);
+  const waited = await env.tool("wait_for_request", { status: "failed", since: "segment", timeout: 1000 });
+  assert.equal(waited.matched, false);
+  assert.match(waited.note ?? "", /^1 request .*uncertain/);
+  await env.request({ url: "/broken", error: "NS_ERROR_UNKNOWN_HOST" });
+  assert.match((await env.tool("har_entries", { status: "failed" })).note, /^1 request .*uncertain.* In Firefox fetch/);
+});
+
 test("the first site of an empty tab is no change of site", async () => {
   const env = await firefox({ url: "about:blank", idsIn: [] });
   await env.tool("get_console_logs");

@@ -11339,6 +11339,15 @@ function _requestsNote(rows, first = "") {
   return [first, note && (first || rows.some((r) => r?.type === "XHR")) ? note : ""].filter(Boolean).join(" ");
 }
 
+// What to know about a list of failed requests: the uncertain ones are not in it (Firefox).
+async function _uncertainNote(har, tabId, q) {
+  if (q.status !== "failed" || q.seq != null || !AutoDOMBrowser.captureSource.uncertain) return "";
+  const all = await har.waitFor(tabId, { ...q, status: null }, { count: Infinity, timeoutMs: 0 }); // those there are
+  const count = (all?.entries || []).filter((e) => _takeUncertain({ ...e.response })).length;
+  if (!count) return "";
+  return `${count} request${count === 1 ? "" : "s"} may have failed, which is uncertain in Firefox, and ${count === 1 ? "is" : "are"} not in this list; without status they are listed, with the field uncertain.`;
+}
+
 // For a tool that picks requests by type: the error where this browser cannot, else null.
 function _typeRefused(tool, type) {
   const reason = type ? AutoDOMBrowser.whyNotType(type) : null;
@@ -11353,7 +11362,7 @@ async function toolHarEntries(params, ctx) {
   const tabId = har ? await _harTabId(har, params, ctx) : null;
   const res = tabId != null ? har.query(tabId, params || {}) : null;
   if (!res) return { error: _NO_HAR };
-  const note = _requestsNote(res.rows);
+  const note = [await _uncertainNote(har, tabId, params || {}), _requestsNote(res.rows)].filter(Boolean).join(" ");
   for (const row of res.rows) {
     const entry = har._sessions.get(tabId).entries.find((e) => e._autodom.seq === row.seq);
     const uncertain = _takeUncertain({ ...entry?.response });
@@ -11391,7 +11400,7 @@ async function toolWaitForRequest(params, ctx) {
     const uncertain = _takeUncertain({ ...e.response });
     rows.push({ ...har.row(await har.bodyOf(e), opts), ...(uncertain && { uncertain }) });
   }
-  const note = _requestsNote(rows);
+  const note = [!res?.matched && (await _uncertainNote(har, tabId, q)), _requestsNote(rows)].filter(Boolean).join(" ");
   if (res?.matched) return { ok: true, matched: true, elapsedMs: Date.now() - started, ...(rows.length === 1 ? { request: rows[0] } : { requests: rows }), ...(note && { note }) };
   return {
     ok: true,
@@ -11399,6 +11408,7 @@ async function toolWaitForRequest(params, ctx) {
     error: `No ${params?.method || ""} request matching "${params?.urlPattern || "*"}"${params?.status ? ` with status ${params.status}` : ""} within ${timeoutMs} ms${res?.stopped ? " (the recording was stopped)" : ""}`,
     ...(rows.length && { partial: rows }),
     nearMisses: har.nearMisses(tabId, q),
+    ...(note && { note }),
   };
 }
 
