@@ -65,6 +65,9 @@ AutoDOM works in Firefox. On the way many faults were fixed that Chromium users 
   success and changed nothing. A box that the page puts back, a list without that option, a disabled field and a
   date or number that the browser would change are errors now.
 - **`fill_form` and `iframe_interact` fill editable content** in frames and shadow roots, and never type "null".
+- **`drag_and_drop` says `effect: true` only when something happened.** When the debugger could not attach, or in a
+  frame of another site, it sent the wrong events for title bars and sliders and still reported an effect. It
+  now sends mouse events there, and the hint says why a page did not follow. A native slider that moved counts.
 - **`click_at_coordinates` and `hover` no longer wait for seconds** in a background tab or a minimised window.
 - A selector that is not valid is an error at once, instead of an empty answer or a wait until the time is up.
 - `canvas_interact`, `set_storage {clear: true}` and `set_attribute` work with their optional arguments left out.

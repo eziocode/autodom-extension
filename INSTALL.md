@@ -469,8 +469,8 @@ nothing. When a call has several options and one of them is refused, none is app
 | **Mouse and windows** | | | |
 | `hover` with `trusted: true`, or at `x`/`y` | Refused | An add-on cannot make real input | Pass a selector or ref. The page gets the mouse events, but its `:hover` styles do not show |
 | `click_at_coordinates` with `trusted: true` | Refused | The same | Leave `trusted` out. The page then gets a click made by script |
-| `drag_and_drop` with `mode: "mouse"` | Refused | The same | `mode: "html5"`, for lists and drop zones that use the browser's drag and drop |
-| `drag_and_drop` without a mode | Sends only HTML5 drag events. A slider, title bar or resize handle does not move, although the reply says `success` and `effect: true` | The same | Look at `moved` in the reply, or at the page. Set a native slider with `fill_form`; do other drags by hand |
+| `drag_and_drop` with `mode: "mouse"` | Refused | The same | Leave `mode` out, see the next row |
+| `drag_and_drop` without a mode | Works with events made by script: drag events for a source that is draggable, mouse events for a title bar, a handle or an item of a list. Some pages do not follow them: one that checks for real input, a slider that captures the pointer, a native slider, a list that makes an item draggable only when it is pressed. The reply then says `effect: false` with a hint | The same | `requireEffect: true` makes that an error. Set a native slider with `fill_form`; do the other drags by hand |
 | A click that opens a window or tab | Firefox blocks it, links with `target="_blank"` included. The reply has `page_changes.popup_blocked` with the address, and a hint | Firefox opens a window only after a click of yours | `open_new_tab` with that address. If the page needs the window itself, such as a sign-in, click there yourself |
 | Full screen, clipboard, the page's file picker | The page may refuse them | They also need a click of yours | Do that step by hand. For files, `upload_file` works |
 | **Pages** | | | |

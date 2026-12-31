@@ -171,7 +171,7 @@ option that Firefox does not allow says so:
 
 The main limits:
 
-- no real mouse input (`trusted: true`), so sliders and title bars cannot be dragged, and a click opens
+- no real mouse input (`trusted: true`), so some sliders and lists cannot be dragged, and a click opens
   no new window: the reply gives its address instead;
 - no PDF, performance trace or accessibility snapshot;
 - no emulation of colour scheme, language, time zone, touch, CPU speed or pixel ratio. Size, user
@@ -412,7 +412,7 @@ drag_and_drop { sourceX: 300, sourceY: 220, via: [{x: 500, y: 220}], targetX: 50
   with `SOURCE_OCCLUDED` before any input is sent.
 - Inside an iframe, pass its `frameId`: the pointer is aimed using the frame's
   position in the page. If that position cannot be read (a cross-origin
-  frame), `auto` falls back to in-frame events and `mode: "mouse"` fails with
+  frame), `auto` sends events made by script in the frame and `mode: "mouse"` fails with
   `FRAME_OFFSET_UNKNOWN`.
 - A popup that is still sliding in is measured again until it settles.
 - Text selection is blocked for the length of the drag, so a gesture that
@@ -420,11 +420,15 @@ drag_and_drop { sourceX: 300, sourceY: 220, via: [{x: 500, y: 220}], targetX: 50
 - The result reports the `path` used, how far the source moved
   (`moved: {dx, dy}`), the events the page saw, and `effect`. `effect: false`
   means the gesture was delivered but nothing visibly changed; add
-  `requireEffect: true` to make that an error.
-- `mode: "html5"` sends the older synthetic drag events instead, on the
-  elements wherever they are (they need not be visible or on screen); `auto`
-  (the default) uses them when the debugger cannot attach (DevTools open on
-  the tab).
+  `requireEffect: true` to make that an error. Events that AutoDOM itself made
+  are no effect: something has to move, or the page has to accept the drop.
+- Without a real pointer (Firefox, a debugger that cannot attach because
+  DevTools is open on the tab, a cross-origin frame), `auto` sends events made by
+  script: drag events for a source the browser can drag natively, pointer and
+  mouse events for any other. A page that needs real input does not follow them;
+  the hint then says why, and what to do.
+- `mode: "html5"` sends only the browser's drag events, made by script, on the
+  elements wherever they are (they need not be visible or on screen).
 - A source the browser can drag natively (`draggable="true"`, links, images),
   the list around one, and a container whose class says it is sortable
   (`sortable`, `draggable`, `dnd`, `kanban`, ...) have their native drag
