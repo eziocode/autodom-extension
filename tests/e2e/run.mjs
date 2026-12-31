@@ -124,7 +124,17 @@ async function openSession(browser, extensionSource, { unlinked = false } = {}) 
 // The user opens a private window, and is in it from then on.
 async function goPrivate({ driver, site }) {
   const url = site.url("/second?private-window");
-  await driver.openPrivate(url);
+  const { windowId } = await driver.openPrivate(url);
+  // What the user opens later is there too. Firefox opens it in the window in front.
+  if (driver.asUser) driver.openTab = (address) => driver.asUser(`chrome.tabs.create({ windowId: ${windowId}, url: ${JSON.stringify(address)} }).then(() => 1)`);
+  const { extension } = driver;
+  driver.extension = (js) => extension(`(() => {
+    const { tabs, windows } = chrome;
+    const [tab, win] = [tabs.create.bind(tabs), windows.create.bind(windows)];
+    tabs.create = (props) => tab({ windowId: ${windowId}, ...props });
+    windows.create = (props) => win({ incognito: true, ...props });
+    return (${js});
+  })()`);
   await driver.allowPrivateDownloads?.(url);
 }
 

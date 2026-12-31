@@ -10351,13 +10351,17 @@ function _registerPlaywrightCompatTool({ name, description, parameters }) {
 }
 
 // On the tools that open a tab. The extension decides once per session (chooseMode in
-// tab-isolation.js); every word here is listed once per tool.
+// tab-isolation.js). Every word here is listed once per tool, so only navigate says it all.
 const INCOGNITO_PARAMS = {
   incognito: z
     .boolean()
     .optional()
-    .describe("true: incognito (private) window; false: normal window. Omit it unless the user named one or the task needs a clean, logged-out state. Incognito sessions share logins with each other"),
-  incognitoReason: z.string().optional().describe('With incognito:true, or to change windows midway: "user asked", or why the task needs it'),
+    .describe("true: incognito window, false: normal. Omit unless the user named one or the task needs a logged-out state. Incognito sessions share logins"),
+  incognitoReason: z.string().optional().describe('With incognito:true or a later change: "user asked", or what needs it'),
+};
+const INCOGNITO_AS_NAVIGATE = {
+  incognito: z.boolean().optional().describe("As in navigate"),
+  incognitoReason: z.string().optional().describe("As in navigate"),
 };
 
 const PLAYWRIGHT_TARGET_PARAM = z
@@ -10571,7 +10575,7 @@ const PLAYWRIGHT_COMPAT_TOOLS = [
   {
     name: "browser_navigate",
     description: "Navigate the active tab to a URL.",
-    parameters: z.object({ url: z.string().describe("URL to load"), ...INCOGNITO_PARAMS }),
+    parameters: z.object({ url: z.string().describe("URL to load"), ...INCOGNITO_AS_NAVIGATE }),
   },
   {
     name: "browser_navigate_back",
@@ -10666,7 +10670,7 @@ const PLAYWRIGHT_COMPAT_TOOLS = [
       index: z.number().optional().describe("Window-local tab index; pair with windowId or currentWindow=true"),
       windowId: z.number().optional().describe("Window id for window-local index select/close"),
       currentWindow: z.boolean().optional().describe("When listing, restrict results to the current window"),
-      ...INCOGNITO_PARAMS,
+      ...INCOGNITO_AS_NAVIGATE,
     }),
   },
   {
@@ -11802,7 +11806,7 @@ server.addTool({
       .describe('"none" returns as soon as the navigation starts (default "load")'),
     timeout: z.number().optional().describe("Max ms to wait for the load (default 15000)"),
     snapshot: SNAPSHOT_AFTER_PARAM,
-    ...INCOGNITO_PARAMS,
+    ...INCOGNITO_AS_NAVIGATE,
   }),
   execute: async ({ url, action, waitUntil, timeout, snapshot, incognito, incognitoReason }) =>
     _actionWithSnapshot("navigate", { url, action, waitUntil, timeout, snapshot, incognito, incognitoReason }),
@@ -12410,7 +12414,7 @@ server.addTool({
 server.addTool({
   name: "list_tabs",
   description:
-    "List your session's tabs (id, title, URL, active). all:true also shows the user's tabs (read-only) so one can be adopted with pin_tab; tabs of other sessions are only counted (inUseByOtherSessions).",
+    "List your session's tabs (id, title, URL, active). all:true also shows the user's tabs (read-only; incognito:true marks private ones) so one can be adopted with pin_tab; tabs of other sessions are only counted (inUseByOtherSessions).",
   parameters: z.object({
     currentWindow: z
       .boolean()
