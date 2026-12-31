@@ -29,8 +29,8 @@ server holds.
 1. Server-side gate (confirm mode): `callExtensionTool` holds destructive calls
    (`server/index.js:5971-5979`).
 2. Extension gate: `_bridgePolicyCheck` — admin policy, takeover, first matching rule
-   (`extension/background/service-worker.js:13914-13964`); applied in
-   `handleToolCallWithRecording` unless `meta.confirmed` (`:14124-14150`).
+   (`extension/background/service-worker.js:13917-13967`); applied in
+   `handleToolCallWithRecording` unless `meta.confirmed` (`:14127-14153`).
 3. `approvalRequired` result → `_holdForConfirmation` (`server/index.js:5674-5678`, `:1005`).
 4. Answer: inline `_askForApproval` → `_resumeApprovedTool` (`:9422`, `:9482`); or the side panel
    (`_showApproval` → `APPROVAL_REQUEST` … `APPROVAL_DECISION` → `approvals.decide`), which

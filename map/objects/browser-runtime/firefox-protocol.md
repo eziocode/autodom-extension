@@ -83,6 +83,8 @@ answering those commands leaves the tools the same in both browsers.
     says so (`executeInFrames` puts it on its result as `closed`, for the media tools).
   - `webRequest` reports only requests to allowed websites: `unseenRequests` is the note of
     `wait_for_network_idle`, and `emulationNote` says what emulation does not reach.
+  - Without access the resets of an emulation and `set_viewport` still run; a reset says what the open
+    page may keep. `noAccess(address)` is the reason other files give.
   - Pictures go through its `captureTab` only: `chrome.tabs.captureTab` read without access stays
     undefined until the background page restarts.
 - `extension/firefox/recorder.js` (`AutoDOMFirefoxRecorder`): tab recording with the messages and
