@@ -223,6 +223,8 @@ test("schedules and shortcuts: not from a session in incognito, nor with what on
   await w.call("navigate", { ...NAV, ...WHY });
   for (const [tool, params] of saves) assert.equal((await w.call(tool, params)).code, "INCOGNITO_NOT_SAVED", tool);
   assert.deepEqual(w.wrote(/hidden/), []);
+  // Only the id, as the server sends it for runNow: nothing of the session is stored.
+  assert.equal((await w.call("schedule_update", { id: "none" })).error, "Schedule not found");
 
   const normal = await world();
   await normal.call("navigate", NAV);

@@ -170,7 +170,8 @@
     }
 
     async function update(params, callCtx) {
-      const refused = notSaved(params, callCtx);
+      // Nothing to save with only the id, as in runNow.
+      const refused = Object.keys(params || {}).some((key) => key !== "id" && params[key] !== undefined) && notSaved(params, callCtx);
       if (refused) return refused;
       const map = await loadSchedules();
       const cur = map[params && params.id];

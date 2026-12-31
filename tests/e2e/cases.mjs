@@ -5003,7 +5003,7 @@ function imageSize({ data }) {
   const definition = (t, path = "/form", name = `flow ${t.key}`, how) => ({
     name,
     steps: [
-      { action: "navigate", url: t.url(path) + t.elsewhereMark(how) },
+      { action: "navigate", url: t.elsewhereUrl(path, how) },
       { action: "fill", locator: { css: "#user" }, value: "Ada" },
       { action: "select", locator: { css: "#plan" }, value: "pro" },
       { action: "click", locator: { css: "#send" } },
@@ -5234,7 +5234,7 @@ function imageSize({ data }) {
   });
 
   const schedule = async (t) => {
-    const { json } = await t.must("schedule_create", { workflowId: await save(t, undefined, "-by-schedule"), name: `plan ${t.key}`, every: 60 });
+    const { json } = await t.elsewhere("schedule_create", { workflowId: await save(t, undefined, "-by-schedule"), name: `plan ${t.key}`, every: 60 });
     return (json.schedule || json).id;
   };
   const schedules = async (t) => (await t.must("schedule_list")).text;
@@ -5245,6 +5245,7 @@ function imageSize({ data }) {
       const { id } = r.json.schedule || r.json;
       ok((await alarms(t)).some((name) => name.includes(id)), `no alarm for ${id}`);
     },
+    incognito: notSaved,
   });
   flows("schedule_list", "lists it with its next run", { setup: schedule, check: (r, _, t) => match(r.text, new RegExp(`plan ${t.key}[\\s\\S]*next|next[\\s\\S]*plan ${t.key}`, "i")) });
   flows("schedule_update", "runNow does the steps", {
@@ -5586,9 +5587,9 @@ function imageSize({ data }) {
   });
   lifecycle("schedule_list", "a schedule and its alarm survive a browser restart", {
     run: async (t) => {
-      const workflow = { name: "kept", steps: [{ action: "navigate", url: t.url("/second") + t.elsewhereMark("-by-schedule") }] };
+      const workflow = { name: "kept", steps: [{ action: "navigate", url: t.elsewhereUrl("/second", "-by-schedule") }] };
       const { json: saved } = await t.elsewhere("workflow_save", { workflow });
-      const { json: created } = await t.must("schedule_create", { workflowId: saved.workflow.id, name: "kept plan", every: 60 });
+      const { json: created } = await t.elsewhere("schedule_create", { workflowId: saved.workflow.id, name: "kept plan", every: 60 });
       t.session.state.schedule = created.schedule.id;
       await t.driver.restart();
       await t.session.mcp.waitForExtension(40000);

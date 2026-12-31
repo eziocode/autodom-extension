@@ -32,6 +32,7 @@ import * as chrome from "./chrome.mjs";
 import { buildExtensions, copyForPort } from "./extension.mjs";
 import * as firefox from "./firefox.mjs";
 import { startFixtureServer } from "./fixture-server.mjs";
+import { sessionTag } from "../../server/sessions.js";
 import { freePort, McpClient, readResult, ToolTimeout } from "./mcp-client.mjs";
 import { removeDir, tempDir, track } from "./processes.mjs";
 import { compareRuns, isUnstable, keyOf, runWithSecondTry } from "./results.mjs";
@@ -144,7 +145,7 @@ async function goPrivate({ driver, site }) {
 }
 
 // Files that a case named itself: those may hold what the page says.
-const NAMED = /\.har$|^trace\.json$/;
+const NAMED = /\.har$|^trace\.json$|^flow\.spec\.ts$/;
 
 // Where the pages of a run in a private window are named after all. What another session, in a
 // normal window, saved for the case is no find: its addresses end in `elsewhere`.
@@ -157,7 +158,7 @@ async function leftBehind(session) {
     return session.driver.extension(js);
   });
   const found = await inStorage(`(async () => {
-    const mine = { "autodom.workflows": /\\S*elsewhere/g, "autodom.schedules": /\\S*elsewhere/g, "autodom.workflowRuns": /\\S*elsewhere-by-schedule/g };
+    const mine = { "autodom.workflows": /\\S*elsewhere/g, "autodom.schedules": /\\S*elsewhere/g };
     const found = [];
     for (const area of ["local", "session"]) for (const [key, value] of Object.entries(await chrome.storage[area].get(null))) {
       const text = (JSON.stringify(value) ?? "").replace(/"/g, " ").replace(mine[key] ?? /$^/g, "");
@@ -173,7 +174,7 @@ async function leftBehind(session) {
     const text = lines.replace(/\/\.autodom\/workflows\//.test(path) ? /[^\s"]*elsewhere/g : /$^/g, "");
     const at = words.map((word) => text.indexOf(word)).find((i) => i >= 0);
     if (at >= 0) found.push(`${path.slice(session.home.length)}: ${text.slice(Math.max(0, at - 80), at + 60)}`);
-    if (/autodom-steps.*\.jpe?g$/.test(path)) found.push(`a picture: ${path.slice(session.home.length)}`);
+    if (/autodom-steps.*\.jpe?g$/.test(path) && !(session.otherSteps && path.includes(session.otherSteps))) found.push(`a picture: ${path.slice(session.home.length)}`);
   }
   return found;
 }
@@ -215,14 +216,24 @@ function testContext(session, id, stub) {
     // private session may use but not make, such as a saved workflow. Else the case's own.
     elsewhere: async (tool, args) => {
       if (!options.incognito) return t.must(tool, args);
-      const { raw } = await session.mcp.call(tool, { ...args, ...(session.other ? { session: session.other } : { task: "elsewhere" }) });
-      const blocks = raw.content.map((c) => c.text);
-      session.other ??= /ses_[0-9a-f]{16}/.exec(blocks.find((text) => /^session: /.test(text)) ?? "")?.[0];
+      if (!session.other) {
+        const { raw } = await session.mcp.call("navigate", { url: session.site.url("/second?elsewhere").replace("127.0.0.1", "localhost"), incognito: false, task: "elsewhere" });
+        session.other = /^session: (ses_[0-9a-f]{16})/m.exec(raw.content.map((c) => c.text).join("\n"))?.[1];
+        session.otherSteps = sessionTag(session.other);
+        await session.mcp.call("close_tab", { tabId: JSON.parse(raw.content[0].text).tabId, session: session.other });
+      }
+      const { raw } = await session.mcp.call(tool, { ...args, session: session.other });
       const result = readResult({ ...raw, content: raw.content.filter((c) => !/^session: /.test(c.text)) });
       if (result.error !== undefined) throw new Error(`setup: ${tool}: ${String(result.error).slice(0, 200)}`);
       return result;
     },
-    elsewhereMark: (how = "") => (options.incognito && how !== null ? `&elsewhere${how}` : ""),
+// The address of a page in a saved workflow. One that a schedule opens, in a normal window,
+    // has another host than the pages of the run, so it is no find.
+    elsewhereUrl: (path, how = "") => {
+      const url = t.url(path);
+      if (!options.incognito || how === null) return url;
+      return `${how === "-by-schedule" ? url.replace("127.0.0.1", "localhost") : url}&elsewhere${how}`;
+    },
     incognito: options.incognito,
     // The same, for steps that must work before the case can mean anything.
     must: (tool, args, opts) => {

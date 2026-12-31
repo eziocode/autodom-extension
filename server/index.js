@@ -6276,7 +6276,7 @@ function callExtensionTool(tool, params, options = {}) {
     return Promise.resolve({ error: client.error, code: client.code });
   }
   if (SAVING_CALLS.has(tool) && _namesNoSession(client.clientId) && _hasIncognitoSession()) {
-    return Promise.resolve({ error: NOT_NAMED("Pass the session id of a session that works in a normal window."), code: "INCOGNITO_NOT_SAVED" });
+    return Promise.resolve({ error: "INCOGNITO_NOT_SAVED: a session works in an incognito window, and this call does not say whose it is, so nothing was saved. Pass the id of a session that has opened a page in a normal window.", code: "INCOGNITO_NOT_SAVED" });
   }
   _inNotes(() => notes?.calls(client.clientId));
   incognito.begin(client.clientId);
