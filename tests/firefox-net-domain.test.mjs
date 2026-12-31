@@ -794,6 +794,14 @@ test("plain http: Origin null is also what the page's own site gets from it", as
   assert.deepEqual((await env.tool("get_network_requests")).requests.map(outcome), [200, 204, "uncertain"]);
 });
 
+test("plain http: a refused GET or HEAD with Origin null is a failure", async () => {
+  const env = await firefox({ speed: 20 });
+  await env.tool("get_network_requests");
+  for (const method of ["GET", "HEAD"]) await env.request({ url: `http://api.test/${method}`, method, headers: { Origin: "null" }, chunks: ["x"], isRefused: true });
+  await settle(100);
+  assert.deepEqual((await env.tool("get_network_requests")).requests.map(outcome), ["MissingAllowOriginHeader", "MissingAllowOriginHeader"]);
+});
+
 // To plain http, except localhost, Firefox sends no Sec-Fetch headers. A GET or HEAD has an Origin only
 // when the page asks to read the answer; a POST has one always.
 test("plain http: a call that the page may not read is a failure there too", async () => {

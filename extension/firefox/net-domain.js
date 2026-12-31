@@ -166,7 +166,8 @@
   function modeOf({ details, own: headers }) {
     const said = headerOf(headers, "sec-fetch-mode");
     if (said || !headerOf(headers, "origin") || NEVER_READ.has(details.type)) return said;
-    if (headerOf(headers, "origin") === "null") return "maybe"; // also from the page to its own site, with mode "same-origin" and no referrer
+    // Any other method also has it from the page to its own site, with mode "same-origin" and no referrer.
+    if (headerOf(headers, "origin") === "null" && !["GET", "HEAD"].includes(details.method)) return "maybe";
     const isFormLike = details.method === "POST" && FORM_TYPES.test(headerOf(headers, "content-type") ?? "text/plain");
     return isFormLike ? "maybe" : "cors";
   }
