@@ -4094,5 +4094,21 @@
   "status": "pass",
   "ms": 2586,
   "detail": ""
+ },
+ {
+  "tool": "execute_code",
+  "case": "a script that throws the browser's own words runs once, and they are told as they are",
+  "group": "network",
+  "status": "pass",
+  "ms": 343,
+  "detail": ""
+ },
+ {
+  "tool": "click",
+  "case": "cancelled while the page is still being parsed: nothing is clicked",
+  "group": "network",
+  "status": "pass",
+  "ms": 2312,
+  "detail": ""
  }
 ]
