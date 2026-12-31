@@ -222,11 +222,14 @@ test("a body far over the limit is cut before it is masked, and the cut leaks no
         const { entry } = await record({ type, body: base64 ? b64(body) : body, base64, options: { maxBodyBytes: limit } });
         const { text, encoding, comment } = entry.response.content;
         assert.doesNotMatch(encoding ? Buffer.from(text, "base64").toString("latin1") : text, /hun|\ufffd/, `${limit} ${base64} ${body}`);
-        assert.match(comment, /truncated/);
+        if (type === FORM) assert.match(comment, /truncated/); // JSON is masked whole and may fit then
         assert.ok(Buffer.byteLength(text) <= limit);
       }
     }
   }
+  const { content } = await received(JSON_TYPE, `{"a":1,"password":"${"hunter2".repeat(700_000)}"}`);
+  assert.equal(content.text, '{"a":1,"password":"REDACTED"');
+  assert.match(content.comment, /truncated/);
 });
 
 test("JSON that is cut off keeps no secret", async () => {
@@ -384,6 +387,21 @@ test("a quote does not end a secret in a header, and the header keeps its own pu
   assert.deepEqual(entry.response.headers.map((h) => h.value), ["/cb#access_token=REDACTED", "report-uri /csp?token=REDACTED; default-src 'self'", "0; url='/a?sid=REDACTED'", "</a?key=REDACTED>; rel=next, </b?key=REDACTED>; rel=prev"]);
 });
 
+test("a large indented JSON response is stored whole and valid", async () => {
+  const items = Array.from({ length: 9000 }, (_, i) => ({ id: i, name: "ada", nested: { list: [i, null] }, token: "hunter2" }));
+  const body = JSON.stringify(items, null, 8);
+  const { content } = await received(JSON_TYPE, body, { maxBodyBytes: 1024 * 1024 });
+  assert.ok(body.length > 2 * 1024 * 1024 && body.length < 4 * 1024 * 1024, String(body.length));
+  assert.equal(content.comment, undefined);
+  assert.equal(content.text, JSON.stringify(items.map((x) => ({ ...x, token: "REDACTED" }))));
+});
+
+test("a text form that is cut off is still one", async () => {
+  const body = `full name=ada\r\nnew password=hunter2\r\nnote=${"x".repeat(400)}\r\n`;
+  const { content } = await received("text/plain", body, { maxBodyBytes: 100 });
+  assert.match(content.text, /^full name=ada\r\nnew password=REDACTED\r\nnote=xxx/);
+});
+
 test("a body with nothing secret is stored as before", async () => {
   const same = [
     ["text/plain", '{ "a": 1.0, "b": [ ] }'], ["text/plain", "[INFO] password: changed for ada"], ["text/plain", "[12:30:01] token: abc"],
@@ -440,6 +458,8 @@ test("a megabyte of anything is masked in bounded time", async () => {
     spaces: ["text/plain", fill(" ")], "spaces in JSON": [JSON_TYPE, `{${fill(" ")}`], ampersands: ["text/plain", `a=${fill("&")}`], equals: ["text/plain", `a${fill("=")}`], percents: [FORM, fill("%")],
     "JSON in JSON": [JSON_TYPE, nested()], "short strings": [JSON_TYPE, `[${fill('"{",')}`], "JSON fields": [FORM, fill("a=%7B%22token%22:1&")],
     parts: ["text/plain", `--b\r\nContent-Type: x\r\n\r\n${fill("\n--b")}`], "part names": ["text/plain", `--b\r\nContent-Disposition: x${fill(';name="')}`], "long boundary": ["text/plain", `--${"-".repeat(190)}\r\nContent-Type: x\r\n\r\n${fill("\n-----------")}`],
+    "4 MB of JSON": [JSON_TYPE, `[${'{"name": "ada", "token": "hunter2"},\n'.repeat((4 * MB) / 37)}{}]`],
+    "4 MB of open objects": [JSON_TYPE, '{"a":'.repeat((4 * MB) / 5)],
     "4 MB of closed lists": [JSON_TYPE, "[".repeat(2 * MB) + "]".repeat(2 * MB)],
     dashes: ["text/plain", `--${fill(" ")}`], letters: ["text/plain", fill("a")], newlines: ["text/plain", `a=1${fill("\n")}`],
   };

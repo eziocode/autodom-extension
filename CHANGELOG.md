@@ -12,7 +12,8 @@ All notable changes to AutoDOM are documented in this file.
   that is clearly a secret. JSON that is broken and names a secret is not saved, and a comment says so.
   Secret parameters are masked in the title of a page, in headers that hold an address (`Referer`,
   `Location`, ...), in the addresses of steps and user actions, in an address inside another one, and in
-  a hash route; the last two also in `get_network_requests` and `get_console_logs`. A step no longer
+  a hash route; the last two also in the addresses in `get_network_requests` and in the source addresses
+  in `get_console_logs` (the text of a console message is not masked). A step no longer
   holds the text that was typed. Not masked: secrets in GraphQL text, XML, HTML and scripts, and
   names that do not say so. The README lists both. Recordings made with earlier versions may hold
   such values: look through them before you share them.

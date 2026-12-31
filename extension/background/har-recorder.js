@@ -53,6 +53,8 @@
   const NOT_FORM = /html|javascript|ecmascript|css|xml|graphql|event-stream/i;
   // JSON in a string of JSON is followed this deep; below, a string that names a secret is masked whole.
   const MAX_NESTED = 4;
+  // JSON nested deeper than this is stored as it is spelled: to rewrite it takes too long.
+  const MAX_DEPTH = 1000;
   const UNSAFE = "Body not saved (it is not well formed and may hold a secret).";
   const TEXT_MIME = /^(text\/|application\/(json|javascript|ecmascript|xml|xhtml\+xml|x-www-form-urlencoded|graphql|ld\+json|manifest\+json)|[^;]*\+(json|xml))/i;
 
@@ -399,6 +401,7 @@
     let hiddenAt = -1; // the list or object being masked: its depth and start
     let hiddenFrom = 0;
     let open = false;
+    let deep = false;
     let want = "value"; // key, colon, named (the value of a key), value, next (a comma or the end)
     const put = (from, to, value, count = 1) => {
       out.push(text.slice(kept, from), value);
@@ -427,6 +430,7 @@
         }
         secret = false;
         stack.push(c);
+        deep ||= stack.length > MAX_DEPTH;
         want = c === "{" ? "key" : "value";
         i += 1;
       } else if (c === "}" || c === "]") {
@@ -493,7 +497,7 @@
       put(hiddenFrom, text.length, '"REDACTED"');
       open = true;
     }
-    return { text: masked ? out.join("") + text.slice(kept) : text, masked, open };
+    return { text: masked ? out.join("") + text.slice(kept) : text, masked, open, deep };
   }
 
   // JSON inside a string of JSON or a form field: { text, masked, open } when something in it was masked.
@@ -512,8 +516,7 @@
   // only a name and "=" begin one, and an empty value does not (base64 ends in "="). A name with a
   // space or a quote is as good as any where a browser wrote the form (\r\n after every value) or
   // a second pair follows; alone it is a sentence. [] when the text is no form.
-  function _textPairs(text) {
-    const byLine = text.endsWith("\r\n");
+  function _textPairs(text, byLine) {
     const next = byLine
       ? /\n(?:[^\r\n=]{0,199}[^\s=])=(?!=*(?:\r?\n|$))|&[^\n=&<>"'{}]{1,200}=(?!=*(?:&|\r?\n|$))/g
       : /(?:\n[^\s=&<>"'{}]{1,200}|&[^\n=&<>"'{}]{1,200})=(?!=*(?:&|\r?\n|$))/g;
@@ -524,10 +527,12 @@
   }
 
   // name=value pairs. A declared form ends a value at "&".
-  function _maskForm(s, text, declared) {
-    const starts = declared ? [0] : _textPairs(text);
+  function _maskForm(s, text, declared, cut) {
+    // The last line end of a form that was cut off is gone.
+    const browserForm = text.endsWith("\r\n") || (cut && text.includes("\r\n"));
+    const starts = declared ? [0] : _textPairs(text, browserForm);
     if (declared) for (let i = text.indexOf("&"); i >= 0; i = text.indexOf("&", i + 1)) starts.push(i);
-    const byLine = !declared && text.endsWith("\r\n") && text.indexOf("\n") < text.length - 1;
+    const byLine = !declared && browserForm && text.indexOf("\n") < text.length - 1;
     const out = [];
     let masked = 0;
     let secretLine = false; // "&" does not end the value of a form with a pair per line
@@ -603,33 +608,38 @@
     return { text: masked ? parts.join(`\n--${boundary}`) : text, masked };
   }
 
-  function _maskBody(s, mimeType, text) {
+  // cut: the text goes on in the body.
+  function _maskBody(s, mimeType, text, cut = false) {
     try {
-      return _maskAny(s, mimeType, text);
+      return _maskAny(s, mimeType, text, cut);
     } catch (_) {
       return { text: null, masked: 0 };
     }
   }
 
   // form: the text was read as the form its type declares.
-  function _maskAny(s, mimeType, text) {
+  function _maskAny(s, mimeType, text, cut) {
     const isJson = /json/i.test(mimeType);
     const isForm = /x-www-form-urlencoded/i.test(mimeType);
     // Servers put )]}' or a loop before JSON so that no other site can run it as a script.
     const start = /^\s*(?:(?:\)\]\}'?,?|while\(1\);|for\(;;\);)\s*)?/.exec(text)[0].length;
     let r = { text, masked: 0 };
     let form = false;
-    if (/[[{"]/.test(text.charAt(start))) r = _maskJson(s, text, start, { known: isJson, bareNames: isJson || !/graphql/i.test(mimeType) });
+    let deep = false;
+    if (/[[{"]/.test(text.charAt(start))) {
+      r = _maskJson(s, text, start, { known: isJson, bareNames: isJson || !/graphql/i.test(mimeType) });
+      deep = r.deep;
+    }
     if (r.text !== null && !r.masked) r = _maskMultipart(s, mimeType, text) || r;
     if (r.text !== null && !r.masked && (isForm || isJson || !NOT_FORM.test(mimeType))) {
-      r = _maskForm(s, text, isForm);
+      r = _maskForm(s, text, isForm, cut);
       form = isForm;
     }
     if (r.text === null) return r;
     if (isJson) {
       if (!r.masked && !/[[{]/.test(text.charAt(start)) && _namesSecret(s, text, true)) return { text: null, masked: 0 };
       try {
-        r.text = JSON.stringify(JSON.parse(r.text)); // JSON is stored without its white space
+        if (!deep) r.text = JSON.stringify(JSON.parse(r.text)); // JSON is stored without its white space
       } catch (_) {}
     }
     return { text: r.text, masked: r.masked, form };
@@ -670,8 +680,10 @@
     const whole = res.body || "";
     const base64 = !!res.base64Encoded;
     if (s.opts.includeSensitive || !whole) return { text: whole, base64 };
-    // No more is looked at than twice what may be stored (JSON shrinks when its white space goes).
-    const limit = Math.ceil((2 * s.opts.maxBodyBytes) / 4) * 4;
+    // No more is looked at than twice what may be stored. JSON gets more room, because it shrinks when
+    // its white space goes and is only valid when it is whole.
+    const isJson = /json/i.test(response.content.mimeType);
+    const limit = isJson ? 4 * MAX_BODY_BYTES : Math.ceil((2 * s.opts.maxBodyBytes) / 4) * 4;
     const cut = whole.length > limit;
     let body = cut ? whole.slice(0, limit) : whole;
     if (cut && !base64) body = body.replace(/[\ud800-\udbff]$/, "");
@@ -684,7 +696,7 @@
         return { text: body, base64, cut };
       }
     }
-    const r = _maskBody(s, response.content.mimeType, plain);
+    const r = _maskBody(s, response.content.mimeType, plain, cut);
     s.redactions += r.masked;
     return base64 && r.text !== null && !r.masked ? { text: body, base64, cut } : { text: r.text, base64: false, cut };
   }
