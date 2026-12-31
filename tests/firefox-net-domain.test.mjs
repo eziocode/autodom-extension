@@ -1534,10 +1534,14 @@ test("clear lets the tab go at once, also when its page is stuck", async () => {
   await add(env, { urlPattern: "/api/", do: "mock" }, { urlPattern: "/slow", do: "delay", delayMs: 9000 });
   const waiting = env.request({ url: "/slow" });
   await settle();
+  let isTold = false;
+  waiting.then(() => (isTold = true));
   env.control.slow = () => new Promise(() => {}); // no script runs in it any more
-  const cleared = env.tool("network_rules", { action: "clear" });
-  await settle();
-  assert.equal((await waiting).reachedServer, true, "a paused request goes on");
+  const cleared = env.tool("network_rules", { action: "clear" }).then((result) => ((clearedAfter = isTold), result));
+  let clearedAfter;
+  await settle(15); // the hook's removal is given up after 50 ms
+  assert.equal(isTold, true, "a paused request goes on before that");
+  assert.equal(clearedAfter, undefined);
   assert.equal((await env.request({ url: "/api/next", type: "main_frame" })).reachedServer, true, "and the page can be left");
   assert.deepEqual((await cleared).rules, []);
 });
