@@ -528,6 +528,7 @@
         .catch(() => {})
         .then(() => {
           hydrated = true;
+          lookAtFront().catch(() => {});
           for (const tabId of expectedPages.keys()) if (holders.has(tabId)) onRestored(tabId, restoredPage(tabId));
           // A worker that stopped before it had handed these over.
           for (const [tabId, s] of holders) if (s.users.has(tabId)) void giveToUser(tabId).catch(() => {});
@@ -2333,7 +2334,6 @@
       })
       .catch(() => {})
       .then(() => (hasFront = true));
-    void ready().then(lookAtFront).catch(() => {});
   }
 
   install();

@@ -633,6 +633,19 @@ test("a window left behind is not where the user is, also after a second restart
   assert.equal((await Tab.createOwnedTab("c1", {})).windowId, 1);
 });
 
+test("the stored sessions are not taken up before somebody asks: the worker has not said yet what to do with their tabs", async () => {
+  const env = withWindows({ 1: {} }, 1);
+  await env.Tab.startSession("ses_1", {});
+  await env.Tab.createOwnedTab("ses_1", {});
+  await env.Tab.saved();
+  const next = restart(env);
+  await new Promise((r) => setTimeout(r, 50));
+  const restored = [];
+  next.Tab.configure({ onRestored: (tabId) => restored.push(tabId) });
+  await next.Tab.ready();
+  assert.equal(restored.length, 1);
+});
+
 test("the mode is looked at again after the wait for the browser's answer", async () => {
   const { Tab, chrome } = withWindows({ 1: {}, 2: { incognito: true } }, 1);
   const access = gate(chrome.extension, "isAllowedIncognitoAccess");
