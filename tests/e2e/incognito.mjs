@@ -6,7 +6,7 @@
 // Each probe has its own browser and server, as in sessions.mjs. CHROME_BIN and
 // FIREFOX_BIN choose the browsers.
 import "../helpers/isolate.cjs"; // first: own home, temp and data folders
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -74,7 +74,7 @@ async function openWorld(source, site, { incognito = false, change, args, prefs 
     await close();
     throw error;
   }
-  return { base: site.base, seen: site.seen, driver, mcp, close, log: () => readFileSync(log, "utf8") };
+  return { base: site.base, seen: site.seen, home, driver, mcp, close, log: () => readFileSync(log, "utf8") };
 }
 
 // A function run where chrome.* works: in Chrome's worker itself, as any other page is a tab
@@ -314,6 +314,48 @@ const PROBES = {
     say("windows", await inExtension(w, async () => (await chrome.windows.getAll({ populate: true })).map((x) => ({ incognito: x.incognito, tabs: x.tabs.map((t) => t.url) }))));
   },
 
+  // Where a word of a private page ends up: the extension's storage and the server's files.
+  async leaks(w, say) {
+    const word = "xyzzyprivate";
+    const own = await w.driver.openPrivate(`${w.base}/${word}?who=${word}`);
+    await sleep(500);
+    const call = async (tool, args = {}) => {
+      const r = await w.mcp.call(tool, args).catch((error) => ({ error: error.message }));
+      say(`(${tool})`, String(r.error ?? "ok").slice(0, 160));
+      return r;
+    };
+    await call("pin_tab", { tabId: own.tabId });
+    await call("workflow_record_start");
+    await call("click", { selector: "h1" });
+    await call("set_cookie", { name: word, value: "1" });
+    await call("workflow_record_stop");
+    await call("click", { selector: `#${word}` }); // fails
+    await call("run_code", { code: `await autodom.set_attribute({ selector: "h1", attribute: "title", value: "${word}" }); return (await autodom.extract_text({})).text;` });
+    await call("har_start");
+    await call("navigate", { url: `${w.base}/${word}/2?who=${word}` });
+    await call("har_stop");
+    await call("set_viewport", { width: 500, height: 600 });
+    await call("take_screenshot");
+    await sleep(1500);
+    say("extension storage", await inExtension(w, async (word) => {
+      const found = {};
+      for (const area of ["local", "session"]) for (const [key, value] of Object.entries(await chrome.storage[area].get(null))) {
+        const text = JSON.stringify(value) ?? "";
+        const at = text.indexOf(word);
+        if (at >= 0) found[`${area}: ${key}`] = text.slice(Math.max(0, at - 60), at + 40);
+      }
+      return found;
+    }, word));
+    say("extension storage that names the tab's id", await inExtension(w, async (id) => {
+      const found = [];
+      for (const area of ["local", "session"]) for (const [key, value] of Object.entries(await chrome.storage[area].get(null))) if (new RegExp(`\\b${id}\\b`).test(JSON.stringify(value))) found.push(`${area}: ${key}`);
+      return found;
+    }, own.tabId));
+    const files = readdirSync(w.home, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name));
+    say("files of the server", files.filter((f) => readFileSync(f).includes(word)).map((f) => f.slice(w.home.length)));
+    say("pictures of steps", files.filter((f) => /\.jpe?g$/.test(f)).map((f) => f.slice(w.home.length)));
+  },
+
   // AutoDOM's own cookie and fetch tools on a private tab: whose cookies do they touch?
   async cookies(w, say) {
     await w.mcp.call("navigate", { url: `${w.base}/?who=normal` });
@@ -439,7 +481,7 @@ if (isChrome) {
     say("windows", await inExtension(w, async () => (await chrome.windows.getAll({ populate: true })).map((x) => ({ id: x.id, type: x.type, incognito: x.incognito, tabs: x.tabs.map(brief) }))));
   };
 }
-PROBES.withdrawn.world = PROBES.onlyPrivate.world = PROBES.cookies.world = PROBES.children.world = PROBES.apis.world = PROBES.focus.world = { incognito: true };
+PROBES.withdrawn.world = PROBES.leaks.world = PROBES.onlyPrivate.world = PROBES.cookies.world = PROBES.children.world = PROBES.apis.world = PROBES.focus.world = { incognito: true };
 if (!isChrome) PROBES.containers.world = PROBES.size.world = { incognito: true };
 if (isChrome) for (const name of ["recording", "split"]) PROBES[name].world.incognito = true;
 
