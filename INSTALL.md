@@ -7,7 +7,7 @@
 | **Node.js** | v20.19+, v22.12+, or v23+ | `node -v` |
 | **npm** | (bundled with Node.js) | `npm -v` |
 | **Chromium-based browser** | Chrome/Edge for managed installs; Brave best-effort; other MV3 browsers use unpacked/manual installation | Browser-specific policy support varies |
-| **Firefox** (instead of a Chromium browser) | 153 | See [Firefox](#firefox) |
+| **Firefox** (instead of a Chromium browser, or next to one) | 153 | See [Firefox](#firefox) |
 | **IDE with MCP support** | See supported IDEs below | — |
 
 ### Supported IDEs
@@ -376,59 +376,186 @@ copy `skills/autodom/` into the agent's skills folder (Claude Code:
 
 ## Firefox
 
-Needs Firefox 153 or newer. Start Firefox at least once before `autodom setup`, so that setup
-finds its folder and can register the native helper there.
+One build makes both packages, and the tools have the same names and answers in both browsers. What
+Firefox does not let an add-on do is listed under [Limits in Firefox](#limits-in-firefox).
 
-### Install the signed add-on
+**Firefox 153 or newer.** 153 is the first version in which an add-on can aim an action at one exact
+page, so a click cannot land on a page that the tab went to in the meantime. It is also the current
+long-term version (ESR). Firefox refuses to install AutoDOM in an older one.
 
-1. Run `autodom setup` and choose Firefox (or `autodom setup --browser firefox`). It prints the
-   link of the add-on:
-   <https://eziocode.github.io/autodom-extension/autodom-firefox.xpi>
-2. Open the link in Firefox and confirm the install. The popup should say **Ready** (see
-   [Status words](#status-words)).
+**Tried so far:** Firefox 162 on macOS. **Not tried:** Firefox on Windows and Linux, and an update from
+one signed version to the next.
 
-Release versions of Firefox install only add-ons signed by Mozilla, so the link works from the first
-AutoDOM version whose add-on was signed. Until then it answers "page not found". When you choose
-Firefox, setup looks whether the link works, and says so when nothing is published yet. The
-temporary install below is then the only way.
+### Install for users: the signed add-on
 
-Firefox updates the installed add-on by itself ([UPDATES.md](UPDATES.md#firefox)).
+> **No signed add-on is published yet.** Release versions of Firefox install only add-ons that Mozilla
+> has signed, and none has been sent to Mozilla so far. The link below answers "page not found" until
+> then, and `autodom setup` says so. The [temporary install](#install-for-development-the-temporary-add-on)
+> is the only way today.
 
-### Temporary install (development)
+Once there is one:
 
-From a clone:
+1. Start Firefox at least once, so that setup finds its folder and can register the native helper there.
+2. Run `autodom setup` and choose Firefox (or `autodom setup --browser firefox`). It prints the link of
+   the add-on: <https://eziocode.github.io/autodom-extension/autodom-firefox.xpi>
+3. Open the link in Firefox and confirm the install. Firefox lists what the add-on may do and which data
+   it handles; [SECURITY.md](SECURITY.md#browser-extension-permissions) explains both.
+4. The popup should say **Ready** (see [Status words](#status-words)). Firefox needs no restart. If it
+   says **Set up AutoDOM**, run `autodom setup` once more.
+
+For many machines, see [enterprise/README.md](enterprise/README.md#firefox).
+
+### Install for development: the temporary add-on
+
+Start Firefox once and then run `autodom setup` or `setup.sh`, so that the native helper is registered for
+Firefox. This is needed only once. Then, from a clone:
 
 ```bash
 node scripts/dev-firefox.mjs
 ```
 
 This builds the add-on and starts Firefox with it, in a new profile that is removed when Firefox
-closes. `FIREFOX_BIN` names another Firefox. Both scripts in this section need `bash`, `rsync` and
-`zip`.
+closes. `FIREFOX_BIN` names another Firefox.
 
-To load it into your own profile instead, run `node scripts/build-extensions.mjs`, open
-`about:debugging#/runtime/this-firefox`, press **Load Temporary Add-on…** and pick
-`dist/firefox/manifest.json`.
+To load it into your own profile instead:
+
+1. Run `node scripts/build-extensions.mjs`. This one command builds both packages: `dist/chrome` and
+   `dist/firefox`, each also as a zip in `dist/`.
+2. Open `about:debugging#/runtime/this-firefox`, press **Load Temporary Add-on…** and pick
+   `dist/firefox/manifest.json`.
+
+Both scripts need `bash`, `rsync` and `zip`.
 
 **A temporary add-on is gone after a restart of Firefox.** Load it again each time. Firefox does
 not update it.
 
+### Access to websites
+
+AutoDOM needs access to the websites it works on. In Firefox you can take it away at any time, for all
+websites or all but a few, on AutoDOM's page in `about:addons`.
+
+- **No access:** tools that need a page answer `AutoDOM has no access to websites in Firefox. Open the
+  AutoDOM panel and choose "Allow access to websites".` Tools for tabs, navigation, downloads and saved
+  workflows still work.
+- **Some websites only:** AutoDOM works on those. It takes no screenshots and records no tab, because
+  Firefox allows both only with access to every website.
+- **To give it back,** open the sidebar and press **Allow access to websites**. The next call works;
+  nothing has to be restarted.
+
+### The sidebar, and approving actions
+
+The chat, the settings and the questions that need your answer are in AutoDOM's sidebar.
+
+- Click AutoDOM's icon in the toolbar, or press **Alt+Shift+K**, to open or close it. If you moved the
+  icon away, the shortcut and Firefox's menu View → Sidebar still work.
+- **Alt+Shift+L** opens it too, but Firefox leaves the keyboard with the page: click the prompt before
+  you type.
+- When an action waits for you, the icon shows how many. Open the sidebar and press **Approve** or
+  **Reject**. A click on AutoDOM's notification cannot open the sidebar in Firefox; it tells you to use
+  the icon.
+
+### Updates in Firefox
+
+Firefox updates a signed add-on by itself. An add-on cannot ask it to look for an update, so the ↻
+button in the popup says how to do that in `about:addons`. See [UPDATES.md](UPDATES.md#firefox).
+
 ### Limits in Firefox
 
-- **`upload_file` takes at most 20 MB per call**, all files together. Firefox does not let an
-  add-on open a file by its path, so the bridge reads the files and sends their contents. A larger
-  upload fails with an error that names the limit. Chromium browsers have no such limit.
-- **The chat is a sidebar.** Click AutoDOM's icon in the toolbar, or press Alt+Shift+K, to open or
-  close it. Alt+Shift+L opens it too, but Firefox leaves the keyboard with the page: click the prompt
-  before you type. A click on an AutoDOM notification cannot open the sidebar; it tells you to use the icon.
-- **You can take away AutoDOM's access to websites**, in `about:addons`. Page tools then answer that
-  it is missing, and the sidebar shows **Allow access to websites**. With access to some websites
-  only, AutoDOM works on those, but cannot take screenshots or record a tab. Nothing has to be
-  restarted after you allow it.
-- **A tab recording has no sound** and takes about 10 pictures a second. It needs no permission, and
-  goes on while the tab is in the background. Meanwhile AutoDOM's icon and the page show **REC**.
-- Some tools and options do not exist in Firefox. They return
-  `<tool or option> is not possible in Firefox: <reason>`.
+"Refused" means that the tool answers `<tool or option> is not possible in Firefox: <reason>` and did
+nothing. When a call has several options and one of them is refused, none is applied.
+
+| Feature | What happens | Why | What to do instead |
+|---|---|---|---|
+| **Mouse and windows** | | | |
+| `hover` with `trusted: true`, or at `x`/`y` | Refused | An add-on cannot make real input | Pass a selector or ref. The page gets the mouse events, but its `:hover` styles do not show |
+| `click_at_coordinates` with `trusted: true` | Refused | The same | Leave `trusted` out. The page then gets a click made by script |
+| `drag_and_drop` with `mode: "mouse"` | Refused | The same | `mode: "html5"`, for lists and drop zones that use the browser's drag and drop |
+| `drag_and_drop` without a mode | Sends only HTML5 drag events. A slider, title bar or resize handle does not move, although the reply says `success` and `effect: true` | The same | Look at `moved` in the reply, or at the page. Set a native slider with `fill_form`; do other drags by hand |
+| A click that opens a window or tab | Firefox blocks it, links with `target="_blank"` included. The reply has `page_changes.popup_blocked` with the address, and a hint | Firefox opens a window only after a click of yours | `open_new_tab` with that address. If the page needs the window itself, such as a sign-in, click there yourself |
+| Full screen, clipboard, the page's file picker | The page may refuse them | They also need a click of yours | Do that step by hand. For files, `upload_file` works |
+| **Pages** | | | |
+| `about:` and `view-source:` pages, Mozilla's add-on and account sites, PDFs in Firefox's viewer, error pages | Error: `Cannot inject script into this page: it is restricted. …` | Firefox closes them to every add-on | Open a website first |
+| A file on your computer (`file://`) | Refused, by `navigate` and all tools that open an address | An add-on cannot open local files | Serve it on `http://localhost` |
+| `execute_code`, `evaluate_script`, `execute_async_script`, and `page.eval` in a script, on a page whose security policy forbids such code | Refused | An add-on cannot run code outside that policy | The tools with a purpose of their own work there: `click`, `extract_text`, `get_html`, `query_elements` and so on |
+| `take_snapshot` with `mode: "ax"` | Refused | An add-on cannot read the accessibility tree | `mode: "interactive"`, which is the default |
+| `print_to_pdf` | Refused | An add-on can only open a save dialog and never gets the PDF | `take_screenshot {fullPage: true}`, or print to a PDF by hand |
+| `performance_start_trace`, `performance_stop_trace` | Refused | Add-ons have no tracing | Use a Chromium browser, or Firefox's own Profiler |
+| A very large screenshot | An error, never a cut picture: in WebP above 16,383 pixels on a side, in PNG and JPEG above about 65,000 | The limits of WebP and of Firefox | PNG or JPEG, or one element at a time (`selector`) |
+| A screenshot of a tab in the background | Takes about a second | Firefox slows down timers in hidden tabs | Nothing to do |
+| `webmcp_list_tools` | Answers `supported: false` | Firefox has no WebMCP, so no page offers tools of its own | The normal tools |
+| **Size and emulation** | | | |
+| `set_viewport`, `browser_resize`, `emulate {viewport}` | The tab moves into a small window of its own, and back with `emulate {reset: true}` or at the end of the session. That window has no sidebar | An add-on cannot give a page a size inside a tab | Nothing to do. Open the sidebar in the window with your other tabs |
+| The same for a tab you may have opened yourself, or for a popup of yours | Error with the reason | AutoDOM moves and resizes only what is its own | `open_new_tab`, and set the size there |
+| The same with a size that does not fit | Error with the size that Firefox made | The window may be too large for the screen or too small for Firefox | Another size |
+| `emulate {viewport: {deviceScaleFactor}}` and `{isMobile}` | Refused | An add-on cannot change a page's pixel ratio, or make it behave as in a mobile browser | Leave them out: that sets only the size |
+| `emulate` with `colorScheme`, `locale`, `timezone`, `touch` or `cpuThrottle`; all of `emulate_media` | Refused | Firefox has no way to do it for one tab only | Use a Chromium browser |
+| `emulate {network}` with `uploadKbps`, or a preset such as `"slow-3g"` | Refused | An add-on cannot slow down what a page sends, and each preset does | `network: {latencyMs, downloadKbps}`. The error names the numbers for the preset. `"offline"` works |
+| `emulate {network: {downloadKbps}}` | Counts unpacked bytes, so compressed answers come slower than in Chromium | Firefox gives an add-on only the unpacked ones | Take a higher number |
+| `emulate` and `set_geolocation`: the site's service worker | Its requests keep the real user agent and network | Firefox does not count them to the tab | The reply's `note` says so |
+| `emulate` and `set_geolocation`: `about:blank` and `srcdoc` frames, and a page from a service worker | May read the real values for a moment at first | They begin before AutoDOM can reach them | The `note` says when a page may have read the real values. Reload before you rely on them |
+| `set_geolocation`: a page that already watches the location | That watch keeps the real place | It began before | Reload the page |
+| `navigate` while the tab is emulated offline | Error; the page before stays | The request is stopped, so Firefox never leaves the page | `emulate {reset: true}` first |
+| **Dialogs** | | | |
+| `alert`, `confirm`, `prompt` that AutoDOM cannot answer | Firefox shows its own dialog, the action's reply says that only you can answer, and `handle_dialog` is refused with the reason: the page's security policy prevents it; AutoDOM did not open the tab; the setting is off; you have taken over the tab; no link to the server; nobody answered for 5 minutes; more than 5 dialogs in a tab or 50 in all; the page did not wait; the session has ended | AutoDOM holds a dialog by stopping a request of the page, and only in its own tabs | Answer it yourself. For tabs you lent: popup → Features → **Alert and confirm detection** → All tabs |
+| "Leave this page?" | `navigate`, `close_tab` and `finish_session` are refused; the question stays open for you | An add-on can neither see nor answer it | Answer it yourself. Do not call `close_tab` again: Firefox then closes the tab without your answer |
+| Dialogs in a tab that was open while the add-on was reloaded or updated | Firefox shows its own, and AutoDOM does not hear of it | The page still has what the earlier copy put there | Reload the page |
+| **Network** | | | |
+| `resourceType: "XHR"` or `"Fetch"` in `network_rules`, `har_entries`, `wait_for_request` | Refused | An add-on cannot tell `fetch` from `XMLHttpRequest`; both have the type XHR | Leave it out and use `urlPattern` |
+| `network_rules` with `do: "mock"` | Answers only the `fetch` and asynchronous `XMLHttpRequest` calls of the page. Any other request that matches is cancelled, and the rule then shows `notDelivered`: a picture, a script, a page, an event stream, a request of a worker, a call by the first script of an `about:blank` frame. The server never gets it | An add-on cannot answer a request itself, so the answer is made in the page | Make the pattern match calls only, or use `block`, `delay` or `modify` |
+| A mock with a `resourceType`, with a redirect (301, 302, 303, 307, 308), with a status outside 200 to 599, or with `Set-Cookie` | Refused | The answer is made in the page, which cannot do these | Mock the address that a redirect leads to; set cookies with `set_cookie` |
+| A mock on a page that takes no scripts | Error, and no rule is applied | It needs a script in the page | Open a website first |
+| What requests show, also in a HAR | `fetch` has the type XHR. Missing are what started a request, the times for DNS, connecting and TLS, the content of a multipart form, and the size when neither Firefox nor the server gives it (`-1` in a HAR) | Firefox does not tell | A Chromium browser, when you need them |
+| Requests marked `uncertain` | The request may have failed. The field says why. `failedOnly` lists them; `har_entries` and `wait_for_request` with status `failed` leave them out and say so in `note` | For some answers of other websites, and of a service worker, Firefox does not say what the page got | Look at the page, or repeat the call by itself |
+| Requests that a service worker answers | Can stay pending for up to 60 seconds, then `uncertain`. A cancelled one can show as `uncertain` | Firefox reports only that the worker was asked | Wait, or unregister the worker for the test |
+| Calls refused by CORS | Shown as failed when `Access-Control-Allow-Origin` or the permission for cookies is missing. Other CORS failures show the server's status | Firefox reports the server's answer, not what the page got | Firefox's own console names the reason |
+| **Console** | | | |
+| `get_console_logs`: what came before | Messages from before the first call are missing, and so is what a page writes while it is being left | Firefox does not repeat them | Call it once, then `navigate {action: "reload"}` |
+| `get_console_logs`: what the browser says | Deprecations and similar messages are missing. Failed loads and policy violations are there | Add-ons do not get them | Firefox's own console |
+| `get_console_logs`: details | An object of a page's own class shows as "Object". An error in a script of another website shows only "Script error." A page that locked its console is not captured; the first entry says so | AutoDOM reads values without running code of the page | `evaluate_script` for one value |
+| **Access to websites** | | | |
+| With access to some websites only | Screenshots and recordings are refused with an error. Requests to other websites are missing in the network tools and in `wait_for_network_idle`, and `network_rules` and `emulate` do not reach them. Frames of other websites cannot be entered | Firefox hides those websites from the add-on | Allow access to all websites, see [above](#access-to-websites) |
+| A PDF without access to websites | The error names the missing access, not the PDF viewer | Without access nothing tells the two apart | Allow access |
+| **Recording and files** | | | |
+| Tab recording | No sound, about 10 pictures a second, one pixel per CSS pixel. AutoDOM's icon and the page show **REC**, and the sign on the page is in the video too. It needs no permission of its own, works in the background and goes on after `finish_session`, which says so | Firefox gives an add-on no video or sound of a tab, so AutoDOM takes pictures | A screen recorder, when you need sound |
+| `upload_file` | At most 20 MB per call, all files together; more is an error that names the limit | An add-on cannot open a file by its path, so the server reads the files and sends their contents | Several calls, or a Chromium browser, which has no such limit |
+| `upload_file` asked for by the chat in the sidebar, when the chat uses an AI provider directly | Refused | No server takes part in that call | Choose the file by hand, or ask from your IDE or command-line tool |
+| **Sidebar and updates** | | | |
+| Alt+Shift+L | Opens the sidebar without the keyboard in it | Firefox leaves the keyboard with the page | Click the prompt |
+| A click on a notification | Does not open the sidebar | Firefox does not count it as a click of yours | Click AutoDOM's icon |
+| Chat answers by the browser's built-in model | Not available | The model is a feature of Chrome | Set up an AI provider in the settings |
+| The ↻ button in the popup | Says how to look for an update | An add-on cannot ask Firefox to look | `about:addons` → gear button → **Check for Updates** |
+| A temporary add-on | Gone after a restart, never updated | Firefox keeps only signed add-ons | Load it again |
+
+**What a page can notice.** While AutoDOM answers a page's dialogs, or captures or mocks its requests, the
+page can tell: `String(confirm)`, `String(console.log)` and `String(fetch)` print without the function's
+name, and each dialog leaves an entry with a random address in the page's list of requests. That request
+never reaches the site, but a page with a strict policy can find the address in its policy report.
+
+## Limits in every browser
+
+- **Clicks are made by script.** A page that checks `isTrusted` can tell. In Chromium browsers
+  `trusted: true` sends real input instead.
+- **Blocked windows.** A browser may block a window that a page opens on such a click. The reply then
+  names it in `page_changes.popup_blocked`. It is not noticed when the page uses a `window.open` of its own,
+  submits a form by script, uses a link with a named target, or opens the window after the action has
+  ended.
+- **A dialog from before AutoDOM worked in the tab** can only be answered by you.
+- **Going back or forward** cannot always be proven. The reply then has `loaded: false` and a `note`, and
+  counts as failed in a batch or script.
+- **`wait_for_network_idle`** does not see the requests of a site's service worker. It does not wait for
+  event streams, video, sockets, or requests that stay open for longer than 5 seconds (half of
+  `timeout`, if that is more), and names those in `note`. With a short `timeout` a slow GET counts as one of them.
+- **A tab that you may have opened yourself** from AutoDOM's page stays open at the end of the session.
+  `finish_session` names it in `leftOpen`.
+- **Checkboxes.** `fill_form` reports a box that the page puts back at once, but not one that the page
+  puts back later with a timer.
+- **With tab isolation off,** a page that keeps mouse and key events to itself can hide that a popup was
+  opened by you. `close_popup` may then take it for AutoDOM's.
+- **What a HAR does not mask** is in the [README](README.md#output-compaction-atk).
+
+In Chromium browsers only: when two frames of a page ask in a dialog at the same time, the browser
+answers the first with Cancel, and only you can answer the second. And the first capture on a page that is
+busy for longer than 15 seconds takes it for blocked.
 
 ---
 
@@ -646,7 +773,7 @@ Make sure you selected the `extension/` folder (the one containing `manifest.jso
 
 ### Tools fail on chrome:// pages
 
-Chrome extensions cannot inject scripts into `chrome://` URLs, `chrome-extension://` pages, or the Chrome Web Store. Navigate to a regular `http://` or `https://` page first.
+Chrome extensions cannot inject scripts into `chrome://` URLs, `chrome-extension://` pages, or the Chrome Web Store. Navigate to a regular `http://` or `https://` page first. Firefox closes its own pages (`about:`) and Mozilla's add-on site in the same way.
 
 ---
 

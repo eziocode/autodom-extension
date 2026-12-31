@@ -1,14 +1,16 @@
 # AutoDOM
 
-AutoDOM lets an MCP client (an IDE agent or CLI) drive a real Chromium browser.
+AutoDOM lets an MCP client (an IDE agent or CLI) drive a real browser: a Chromium
+browser or [Firefox](#firefox).
 It is two programs that talk over a local WebSocket:
 
 - `server/`: a Node.js MCP server. Speaks MCP over stdio (optionally HTTP) to
   the client, and runs a WebSocket bridge on `127.0.0.1`.
 - `extension/`: a Manifest V3 extension. Executes the tool calls in the
-  browser through `chrome.scripting`, `chrome.tabs` and the DevTools protocol.
+  browser through `chrome.scripting`, `chrome.tabs` and the DevTools protocol. In
+  Firefox, which gives add-ons no DevTools protocol, Firefox's own APIs do that part.
 
-Current release: **7.7.1** ([changelog](CHANGELOG.md)). License: MIT.
+Releases: [CHANGELOG.md](CHANGELOG.md). License: MIT.
 
 Targeted clients: GitHub Copilot, JetBrains AI Assistant, Claude (Desktop and
 Code), Cursor and Gemini CLI. Anything that speaks MCP over stdio should work.
@@ -62,7 +64,7 @@ itself in place (`AUTODOM_AUTO_RESTART=0` disables this).
 | Item | Requirement |
 |---|---|
 | Node.js | 20.19+, 22.12+ or 23+ (`node -v`) |
-| Browser | Chrome or Edge for managed install; Brave best effort; Arc, Ulaa, and other browsers use the unpacked/manual path. Firefox 153+: see [INSTALL.md](INSTALL.md#firefox) |
+| Browser | Chrome or Edge for managed install; Brave best effort; Arc, Ulaa, and other browsers use the unpacked/manual path. Firefox 153 or newer: see [Firefox](#firefox) |
 | Client | Any MCP client; the installer configures IntelliJ-family IDEs, VS Code, Cursor, Claude Desktop and Gemini CLI |
 | Port | `9876` on `127.0.0.1`, changeable with `--port` |
 | Privileges | None for the npm install; one-time admin prompt for managed browser policy from a clone (skippable) |
@@ -149,6 +151,38 @@ rewrite, and asks the old bridge to stop once nothing is using it. Without a ter
 changes nothing and lists the entries. Your clone is left as it is. Details are in
 [INSTALL.md](INSTALL.md). The popup's **Config** tab shows snippets for Claude Code, Claude
 Desktop, Codex, Cursor, VS Code, JetBrains (Copilot and AI Assistant), Gemini CLI and Windsurf.
+
+### Firefox
+
+The Firefox add-on has the same tools, with the same names and answers, as the Chromium extension.
+Navigation, reading, clicking, forms, tabs, dialogs, screenshots, uploads, network and console
+capture, HAR files, network rules, workflows, schedules, Code Mode and the chat work. A tool or
+option that Firefox does not allow says so:
+`<tool or option> is not possible in Firefox: <reason>`.
+
+- **Version:** Firefox 153 or newer. It is the first version in which an add-on can aim an action at
+  one exact page, so a click cannot land on a page the tab went to meanwhile, and it is the current
+  long-term version (ESR).
+- **For users:** `autodom setup --browser firefox` prints the link of the add-on. **No signed add-on is
+  published yet**, and release versions of Firefox install only signed ones. Setup says so until then.
+- **For development:** `node scripts/dev-firefox.mjs` starts Firefox with the add-on for one session.
+- **Tried with** Firefox 162 on macOS. Not tried: Windows, Linux, and an update from one signed
+  version to the next.
+
+The main limits:
+
+- no real mouse input (`trusted: true`), so sliders and title bars cannot be dragged, and a click opens
+  no new window: the reply gives its address instead;
+- no PDF, performance trace or accessibility snapshot;
+- no emulation of colour scheme, language, time zone, touch, CPU speed or pixel ratio. Size, user
+  agent, location, offline, latency and download speed work;
+- no script tools (`execute_code`, `evaluate_script`) on pages whose security policy forbids such code;
+- a mock answers only the page's own `fetch` and `XMLHttpRequest` calls;
+- recordings have no sound, and uploads take at most 20 MB per call;
+- you approve actions in the sidebar (Alt+Shift+K, or AutoDOM's icon).
+
+[INSTALL.md](INSTALL.md#firefox) has every step, access to websites, and
+[all limits](INSTALL.md#limits-in-firefox) with the reason and what to do instead.
 
 ### Status words
 
@@ -324,8 +358,8 @@ name) and `AUTODOM_CODE_MODE=only` lists just them.
 | Output | `recall`, `token_stats` |
 | Page-provided | `webmcp_list_tools`, `webmcp_call_tool` (tools a page registers through WebMCP) |
 
-In Firefox, `upload_file` takes at most 20 MB per call, all files together; Chromium browsers have
-no such limit. See [INSTALL.md](INSTALL.md#limits-in-firefox).
+In Firefox some tools and options are not possible, and others work differently: see
+[Limits in Firefox](INSTALL.md#limits-in-firefox).
 
 To analyse a video, go cheapest first and stop when you have the answer:
 `media_list` finds every video (frames, shadow roots, YouTube/Vimeo iframes)
@@ -738,10 +772,10 @@ ends. `finish_session`, an IDE disconnect, or the idle timeout
 resizes or un-maximises a browser window. The size of the page changes only
 when a call asks for it (`set_viewport`, `emulate {viewport}`), only in that
 session's own tab, and the real size returns with `emulate {reset:true}` or when
-the session ends. A full-page screenshot enlarges the page for a moment and puts
+the session ends. In Firefox the tab sits in a small window of its own meanwhile. A full-page screenshot enlarges the page for a moment and puts
 it back.
 
-One thing AutoDOM cannot prevent: while its debugger is attached to a tab,
+One thing AutoDOM cannot prevent (Firefox has no such bar): while its debugger is attached to a tab,
 Chrome shows a "started debugging this browser" bar in the window, which takes
 about 56 px of height from every tab in it. It goes away a few seconds after the
 session ends. Starting Chrome with `--silent-debugger-extension-api` hides it.
@@ -850,7 +884,9 @@ Details and extension permissions: [SECURITY.md](SECURITY.md).
 | Popup shows Standby | Another browser is the active one; press **Use this browser** |
 | Forked or dev extension cannot connect | Add its ID to `AUTODOM_ALLOWED_EXTENSION_IDS` |
 | IDE lists no tools | Use an absolute path in the MCP config; run `node -v` (needs 20.19+); restart the IDE |
-| Tool calls fail on `chrome://` or Web Store pages | Extensions cannot inject there |
+| Tool calls fail on `chrome://` or Web Store pages, or in Firefox on `about:` pages or Mozilla's add-on site | Extensions cannot inject there |
+| Firefox: "AutoDOM has no access to websites" | Open the sidebar and press **Allow access to websites** |
+| "... is not possible in Firefox" | The error says why; [INSTALL.md](INSTALL.md#limits-in-firefox) says what to do instead |
 | Console or network tools prompt for permission | They ask once per site, by design |
 | Output looks truncated | Follow the `recall {id:"..."}` hint, or pass `verbose: true` |
 | Port in use | `node server/index.js --stop`, or run a second instance with `--port 9877` |
@@ -871,6 +907,7 @@ extension/
   popup/         connection and settings UI
   sidepanel/     side panel
   common/        shared helpers
+  firefox/       what only the Firefox add-on loads
   offscreen.js   keeps the MV3 service worker alive
   manifest.json
 server/
@@ -882,7 +919,7 @@ server/
 launcher/        the npm `autodom` command (autodom.mjs, bootstrap.mjs)
 enterprise/      managed-policy templates (macOS plist, Windows registry, Linux JSON)
 scripts/         build, pack, build-npm-package, version bump, update manifests, mcp-selftest
-tests/           unit tests (node:test)
+tests/           unit tests (node:test); e2e/ runs the tools in a real Chrome or Firefox
 docs/            workflow guide, Code Mode benchmark, release signing runbook, npm publishing guide
 map/             map of the code for agents and editors (start at map/AGENTS.md)
 setup.sh, setup.ps1, update.sh
@@ -909,6 +946,16 @@ node test/e2e.cjs
 # before a release or any dependency change
 cd server && npm audit --audit-level=high
 ```
+
+One command builds both packages, `dist/chrome` and `dist/firefox`, each also as a zip:
+
+```bash
+node scripts/build-extensions.mjs      # needs bash, rsync and zip
+```
+
+The Firefox `manifest.json` is made from `extension/manifest.json` by
+`scripts/firefox-manifest.mjs`; there is no second one to edit. The end-to-end suite takes either
+browser and uses a throwaway profile: `node tests/e2e/run.mjs --browser firefox` (or `chrome`).
 
 Run the playback benchmark from the repo root with `node scripts/playback-bench.mjs`.
 It needs FFmpeg with libx264, Playwright, and an extension-capable Chromium
@@ -943,7 +990,7 @@ in a throwaway profile, for that session only. It needs `bash`, `rsync` and `zip
 
 | Document | Contents |
 |---|---|
-| [INSTALL.md](INSTALL.md) | npm install, manual install, per-IDE setup, ports, uninstall |
+| [INSTALL.md](INSTALL.md) | npm install, manual install, Firefox and its limits, per-IDE setup, ports, uninstall |
 | [docs/NPM-PUBLISH.md](docs/NPM-PUBLISH.md) | Publishing the `autodom` npm package (owner) |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 | [docs/WORKFLOWS.md](docs/WORKFLOWS.md) | Record, replay, self-heal, export, schedule; approvals, take-over, audit log |
@@ -951,6 +998,7 @@ in a throwaway profile, for that session only. It needs `bash`, `rsync` and `zip
 | [UPDATES.md](UPDATES.md) | Update channel, popup controls, enterprise rollout |
 | [SECURITY.md](SECURITY.md) | Authentication, secret storage, permissions |
 | [enterprise/README.md](enterprise/README.md) | Force-install policy for managed fleets |
+| [docs/FIREFOX-REVIEW-NOTES.md](docs/FIREFOX-REVIEW-NOTES.md) | What Mozilla's reviewers are told about the Firefox add-on |
 
 ## License
 
