@@ -76,9 +76,11 @@ the adapter.
 - `networkRules(tabId, rules)`: told the rules of a tab before they apply; an error when the browser cannot
   do one, or a note for the reply. `whyNotType(resourceType)`: why requests cannot be picked by that type
   (Firefox: XHR and Fetch).
-- `siteAccess()`, `toolRefusal(tool, address)`, `pageRefusal(message, tabId, frame)`, `closedFrame(tabId,
-  open)`: may AutoDOM work on websites, why a tool cannot run on that page, what the browser's own refusal
-  of a page or frame means, and which frame's site it may not enter. The last three are null on Chromium
+- `siteAccess()`, `someAccess()`, `toolRefusal(tool, address, params, status)`, `pageComes(message, tabId,
+  …)`, `pageRefusal(message, tabId, frame)`, `closedFrame(tabId, open)`: may AutoDOM work on all or some
+  websites, why a tool cannot run on that page, whether a refused page was only still on its way (and now
+  is there), what the browser's own refusal of a page or frame means, and which frame's site it may not
+  enter. All but the first are missing or null on Chromium
   ([firefox-protocol](firefox-protocol.md)).
 - `captureVisible(tab, options)`: `captureVisibleTab`, in Firefox the guarded `captureTab`.
 - `recorder(message)`: takes the `AUTODOM_REC_*` messages in Firefox. Null on Chromium, where the

@@ -76,6 +76,9 @@ answering those commands leaves the tools the same in both browsers.
   Firefox's text for both cases, into "no access" or "restricted page". `RESTRICTED_HOSTS` copies a
   Firefox preference that an add-on cannot read. The button is in the side panel
   (`extension/sidepanel/site-access.js`, message `SITE_ACCESS`).
+  - The first blank document of a new tab takes no script while its page is on the way (Chromium holds the
+    script). `pageComes` waits for that page: until the call's own time is up, or it is cancelled. Until
+    then `pageRefusal` says "not answered yet", and "blank" or "restricted" only of a tab that has loaded.
   - Three states: all websites, some, none. `tabs.captureTab` needs all of them, whatever the tab
     shows, so with some a picture or a recording is refused in its own words. Tools that run steps
     are not asked about, their steps are.
@@ -117,7 +120,8 @@ answering those commands leaves the tools the same in both browsers.
   - It ends on reset, when the tab closes or when the session ends, not on a detach. An adopted tab is
     given back through `onGiveBack`; without tab isolation the last client that asked ends it
     (`onRelease`, or 2 min without the server). Every page call has a limit of 2 s, tabs do not wait for
-    each other, and `finish_session` says what could not be put back.
+    each other, and `finish_session` says what could not be put back. A tab that closes comes back to its
+    window first; when nothing else stays there, `keepHome` opens a blank tab, so that the window stays.
   - What a chat or the panel set (`kept`, by name) stays when the clients' sessions end. Reset, closing
     the tab and giving an adopted tab back end it all, and the one who set a value last counts.
   - The background page is kept awake while something is emulated: listeners for one tab cannot wake

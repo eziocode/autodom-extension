@@ -117,19 +117,21 @@ without them is isolated the same way (`extension/background/tab-isolation.js`).
 - What a hook of `onGiveBack`, `onBeforeRelease` or `onRelease` could not put back is in `problems` of
   `release()`, and in the reply of `finish_session`, `unpin_tab` and `close_tab`. In Firefox
   `AutoDOMBrowser.giveBack` ends all emulation there. `movedOut(tabId)` and `regroupTab()`: AutoDOM itself
-  moved a tab to a window of its own for its size, so the guard does not take it for the user's doing.
+  moved a tab to a window of its own for its size, so the guard does not take it for the user's doing. The
+  window is remembered: once the tab is in another, `leftWindow` says that the user took it, and it is theirs.
 - **Tabs that pages open.** `childOf(tab)` is the one place that decides whose a new tab is; tools never
   check it themselves. It gives `{ clientId, asIs }`, or null for the user's.
   - A page of a tab the session created: its tab joins the session at once. Then `childIsUsers` (the guard's
     `onChild()`) finds out whether the user opened it; if so it goes to them, and no tool is given it.
   - A page of a lent tab: only while a call acts there or waits for it (`actsOn`, `_TAB_OPENING_TOOLS` in
     the service worker, each step of a workflow run), for `ACTED_MS` after, or when the guard's
-    `actedRecently` says so.
+    `actedRecently` says so. Then `childIsUsers` is asked too, and here "not known" means the user's.
   - A page in a window made for its size (Firefox) is in front there without the user, so it counts as in
     the background unless that window has the focus or had it up to `USER_CLICK_MS` ago (`userIsAway`).
   - `asIs`: the user was at that page when the tab came, or up to `USER_CLICK_MS` before, or it is not
     known. It is adopted: AutoDOM works in it but never moves, groups or closes it (`staysPut`; in Firefox
-    `set_viewport` is an error there). `finish_session` names it in `leftOpen`.
+    `set_viewport` is an error there). `finish_session` names it in `leftOpen`. A page the user opens in it
+    makes it theirs, as in a tab the session created.
   - The browser shows a tab that a background page opens; the user's tab is put back in front.
   - `keepWindow` is the one guard that keeps a window from closing with its last tab. A popup may go, as
     long as the browser has a normal window.

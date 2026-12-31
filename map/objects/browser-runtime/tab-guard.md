@@ -47,7 +47,7 @@ The guard infers it, in one place, and when it does not know, the page is the us
   it found its target (`_wfAct()` → `acted()`), so what the user does while it looks is theirs. A page can
   stop an event before the watcher gets it, or make a message up: the first is "not known", the second can
   only leave the page's own tab to the user.
-- Hand-over, in a tab a client created: `found()` → `giveToUser()` as soon as the page is noticed. From then
+- Hand-over, in a tab a client or its page opened (`isCreated`, so an `asIs` one too): `found()` → `giveToUser()` as soon as the page is noticed. From then
   on no call gets the tab and no release closes it; the mark (`users`) is stored until it is handed over. A
   session is told once (`TAB_NAVIGATED` with `theirs: true`). Clients without a session are not told. A lent
   tab (`pin_tab`) stays with the session, which is only told. A reload by the user is told, and the page
