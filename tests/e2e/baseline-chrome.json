@@ -4030,5 +4030,61 @@
   "status": "pass",
   "ms": 840,
   "detail": ""
+ },
+ {
+  "tool": "wait_for_text",
+  "case": "in a new tab whose page is still coming: waits for that page",
+  "group": "network",
+  "status": "pass",
+  "ms": 1628,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_element",
+  "case": "in a new tab whose page is still coming: waits for that page",
+  "group": "network",
+  "status": "pass",
+  "ms": 1620,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_network_idle",
+  "case": "in a new tab whose page is still coming: waits for that page",
+  "group": "network",
+  "status": "pass",
+  "ms": 2720,
+  "detail": ""
+ },
+ {
+  "tool": "click",
+  "case": "in a new tab whose page is still coming: waits for that page",
+  "group": "network",
+  "status": "pass",
+  "ms": 1676,
+  "detail": ""
+ },
+ {
+  "tool": "fill_form",
+  "case": "in a new tab whose page is still coming: waits for that page",
+  "group": "network",
+  "status": "pass",
+  "ms": 1722,
+  "detail": ""
+ },
+ {
+  "tool": "extract_text",
+  "case": "in a new tab whose page is still coming: waits for that page",
+  "group": "network",
+  "status": "pass",
+  "ms": 1669,
+  "detail": ""
+ },
+ {
+  "tool": "take_snapshot",
+  "case": "in a new tab whose page is still coming: waits for that page",
+  "group": "network",
+  "status": "pass",
+  "ms": 1617,
+  "detail": ""
  }
 ]
