@@ -44,7 +44,7 @@ const textOf = (value) => (typeof value === "string" ? value.trim() : "");
  *   session, whatever it says, and frames carry no `session` field
  * @param {number} [options.idleMs]  unused for this long, a session no longer counts as live; 0: never
  * @param {() => string} [options.newId]  in single mode, the one id
- * @param {(id: string) => boolean} [options.isIncognito]  see incognito.js
+ * @param {(id: string) => boolean} [options.isIncognito]  see incognito.js, as isReader
  * @param {string} [options.handedOver]  what handOver() gave in the process this one replaces
  */
 export function createSessionRegistry({
@@ -54,6 +54,7 @@ export function createSessionRegistry({
   newId = () => "ses_" + randomBytes(8).toString("hex"),
   handedOver = "",
   isIncognito = () => false,
+  isReader = () => false,
 }) {
   if (mode === "single") {
     const id = newId();
@@ -173,7 +174,7 @@ export function createSessionRegistry({
   function handOver() {
     forgetIdle();
     // Of an incognito session not what it is about.
-    const kept = [...live].slice(-HANDOVER_MAX).map(([id, s]) => (isIncognito(id) ? [id, { ...s, task: "", incognito: true }] : [id, s]));
+    const kept = [...live].slice(-HANDOVER_MAX).map(([id, s]) => (isIncognito(id) ? [id, { ...s, task: "", incognito: true }] : [id, { ...s, ...(isReader(id) && { seen: true }) }]));
     return JSON.stringify(kept);
   }
 
@@ -181,7 +182,7 @@ export function createSessionRegistry({
 }
 
 /** The sessions among these that worked in incognito. */
-export const incognitoIn = (handedOver) => readHandover(handedOver).filter(([, s]) => s.incognito === true).map(([id]) => id);
+export const incognitoIn = (handedOver, field = "incognito") => readHandover(handedOver).filter(([, s]) => s[field] === true).map(([id]) => id);
 
 function readHandover(text) {
   try {

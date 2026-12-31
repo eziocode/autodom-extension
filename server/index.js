@@ -349,7 +349,8 @@ const _toolErrorBuf = [];
 // `client`: whose call it was. Not for whoever reads the log: see _withoutClient.
 function _logToolError(tool, error, params, client = null, runId = null) {
   const text = typeof error === "string" ? error : (error?.message || String(error));
-  const may = _mayWrite({ clientId: client, runId, params, data: text });
+  // A bare code of ours says nothing of any page.
+  const not = params === undefined && /^[A-Z_]+$/.test(text) ? null : _whyNotWrite({ clientId: client, runId, params, data: text });
   const safe = redactToolCall(tool, params, text);
   const entry = {
     client,
@@ -361,7 +362,7 @@ function _logToolError(tool, error, params, client = null, runId = null) {
   if (_toolErrorBuf.length >= TOOL_ERROR_LOG_MAX) _toolErrorBuf.shift();
   _toolErrorBuf.push(entry);
   const line = `[${entry.ts}] [${tool}] ${entry.error}${entry.params ? " | params=" + entry.params : ""}\n`;
-  appendToolError(may ? line : `[${entry.ts}] [${tool}] incognito\n`).catch(() => {});
+  appendToolError(not ? `[${entry.ts}] [${tool}] ${not === "incognito" ? "incognito" : "(it is not known whether this was in a normal window, so no more is kept)"}\n` : line).catch(() => {});
 }
 
 async function _clearToolErrorLog() {
@@ -962,9 +963,14 @@ const SESSIONS_MODE =
 delete process.env.AUTODOM_RESTARTED_FROM; // about this process, not the programs it starts
 const SINGLE_SESSION = ISOLATION_DISABLED || /^single$/i.test(SESSIONS_MODE);
 const GUIDE_MODE = { single: SINGLE_SESSION }; // no reply gives an id then, so the guide asks for none
-const incognito = createIncognito({ known: incognitoIn(process.env.AUTODOM_SESSION_HANDOVER), onFirst: _endWireLog });
+const incognito = createIncognito({
+  known: incognitoIn(process.env.AUTODOM_SESSION_HANDOVER),
+  readers: incognitoIn(process.env.AUTODOM_SESSION_HANDOVER, "seen"),
+  onFirst: _endWireLog,
+});
 const sessions = createSessionRegistry({
   isIncognito: incognito.isIncognito,
+  isReader: incognito.isReader,
   mode: SINGLE_SESSION ? "single" : "strict",
   idleMs: ISOLATION_IDLE_MS,
   handedOver: process.env.AUTODOM_SESSION_HANDOVER,
@@ -1480,9 +1486,30 @@ async function _siteAfter(tool, params, result, mcpCall, isPrivate) {
 
 // The one question before anything about a call is written to a file; see incognito.js.
 // Without a client: that of the request being served.
-function _mayWrite({ clientId = _runSession() ?? frameClient("none")?.clientId ?? null, runId = codeUndoContext.getStore()?.runId ?? null, params, data } = {}) {
-  return incognito.mayWrite({ clientId, runId, params, data });
+function _whyNotWrite({ clientId = _runSession() ?? frameClient("none")?.clientId ?? null, runId = codeUndoContext.getStore()?.runId ?? null, params, data } = {}) {
+  // Whoever leaves out the session id may be one that works in incognito.
+  if (_namesNoSession(clientId) && _hasIncognitoSession()) return "unknown";
+  return incognito.whyNot({ clientId, runId, params, data });
 }
+const _mayWrite = (about) => _whyNotWrite(about) === null;
+let _anySent = false; // has this process sent a call to a browser?
+const _namesNoSession = (clientId) => !SINGLE_SESSION && clientId === MY_CLIENT_ID;
+const _hasIncognitoSession = () => sessions.liveIds().some(incognito.isIncognito);
+
+// For what an agent asks to be saved: the browser is asked when it is not known where the session
+// works. One that no browser has heard of yet has seen none.
+async function _maySave(about) {
+  const clientId = _runSession() ?? frameClient("none")?.clientId ?? null;
+  let not = _whyNotWrite({ clientId, ...about });
+  if (not === "unknown" && !_hasIncognitoSession() && (_namesNoSession(clientId) || sessions.neverSent(clientId) || (SINGLE_SESSION && !_anySent))) return true;
+  if (not === "unknown" && !_namesNoSession(clientId)) { // this process may have started anew
+    await callExtensionTool("get_pinned_tab", {}).catch(() => {});
+    not = _whyNotWrite({ clientId, ...about });
+  }
+  return not === null;
+}
+// Tools of the extension that save what they are given.
+const SAVING_CALLS = new Set(["workflow_save", "workflow_from_recording", "schedule_create", "schedule_update", "shortcut_save"]);
 
 function _auditToolCall({ tool, params, tier, result, confirmed, session = _runSession(), clientId = session ?? undefined, runId }) {
   if (/^(0|off|false|no)$/.test(AUDIT_MODE)) return;
@@ -1494,9 +1521,10 @@ function _auditToolCall({ tool, params, tier, result, confirmed, session = _runS
   else if (result?.takeover) decision = "deferred_user_takeover";
   else if (result && typeof result === "object" && "error" in result) decision = "error";
   let domain = result?.domain || null;
-  // Of incognito only the time, the tool and that word.
-  if (!_mayWrite({ clientId, runId, params, data: [result?.error, result?.url, domain] })) {
-    appendAudit({ tool, incognito: true }).catch(() => {});
+  // Of incognito only the time, the tool and that word. Where it is not known, not even that.
+  const not = _whyNotWrite({ clientId, runId, params, data: [result?.error, result?.url, domain] });
+  if (not) {
+    appendAudit({ tool, ...(not === "incognito" && { incognito: true }) }).catch(() => {});
     return;
   }
   if (!domain) {
@@ -4803,7 +4831,7 @@ function _runInternalProxyCall(socket, message, release) {
     pendingCalls.set(internalId, {
       resolve: (res, extTiming, delivery, dialogState) => {
         forget();
-        incognito.take(res, { clientId, runId: message.captureUndo?.runId }); // the pictures of its steps come here
+        incognito.take(res, { clientId, runId: message.captureUndo?.runId, answered: true }); // the pictures of its steps come here
         if (dialogIn(res)) _keepNamingCall(socket, message.id, internalId, instanceId);
         sendResult(res, extTiming, delivery, dialogState);
       },
@@ -6028,6 +6056,8 @@ async function _handleRunScript(socket, message) {
 function _handleStepFrame(socket, message) {
   if (!isExtensionSocket(socket)) return;
   const { clientId, target, title, url } = message || {};
+  // The extension takes none in incognito, and says so: its frame can be here before the call's reply.
+  if (message?.incognito === false) incognito.take({ __private: false }, { clientId });
   if (!_mayWrite({ clientId, runId: null, data: [target, title, url] })) return;
   const r = stepTrail.write(message);
   if (!r.ok) diagLog(`step frame rejected: ${r.error}`);
@@ -6241,8 +6271,11 @@ function callExtensionTool(tool, params, options = {}) {
   if (!client) return Promise.resolve({ finished: true, closed: [], restored: [] });
   if (client.error) {
     diagLog(`toolCall REFUSED tool=${tool} reason=${client.code}`);
-    _logToolError(tool, client.error, params); // nobody's: it is not known who called
+    _logToolError(tool, client.code || "SESSION_ERROR", undefined); // nobody's: it is not known who called
     return Promise.resolve({ error: client.error, code: client.code });
+  }
+  if (SAVING_CALLS.has(tool) && _namesNoSession(client.clientId) && _hasIncognitoSession()) {
+    return Promise.resolve({ error: NOT_NAMED("Pass the session id of a session that works in a normal window."), code: "INCOGNITO_NOT_SAVED" });
   }
   _inNotes(() => notes?.calls(client.clientId));
   // Nothing in the browser to finish.
@@ -6262,7 +6295,7 @@ function callExtensionTool(tool, params, options = {}) {
     let carriesStart = false;
     const runId = undoStore?.runId ?? null;
     const wrappedResolve = (rawResult, hopTiming, delivery, dialogState) => {
-      let result = incognito.take(rawResult, { clientId: client.clientId, runId });
+      let result = incognito.take(rawResult, { clientId: client.clientId, runId, answered: delivery === "answered" });
       // Nobody has said that no incognito window was opened.
       if (asksIncognito(params) && delivery !== "answered") incognito.mark(client.clientId, runId);
       if (client.sessionId && result?.code === BROWSER_CLOSED_RESULT.code) {
@@ -6504,6 +6537,7 @@ function callExtensionTool(tool, params, options = {}) {
           timer,
         });
         marks.sentAt = performance.now();
+        _anySent = true;
         marks.proxied = true;
         marks.takeBack = () => cancelOnPrimary("not_delivered");
         try {
@@ -6672,6 +6706,7 @@ function callExtensionTool(tool, params, options = {}) {
     });
 
     marks.sentAt = performance.now();
+    _anySent = true;
     marks.takeBack = () => sendToolCancel(id, "not_delivered", instanceId);
     try {
       sendToExtension(instanceId, {
@@ -11111,14 +11146,19 @@ const codeMode = createCodeMode({
 const _codeRunWrites = new Map(); // runId -> last write promise
 // The records that are written to no file: only this process has them, the newest few.
 const _unsavedRuns = new Map(); // runId → record
+const _runningRuns = new Map(); // the same, of those that have not ended
 const UNSAVED_RUNS_MAX = 20;
 const CODE_RUN_TERMINAL = new Set(["completed", "error", "stopped", "cancelled"]);
 
 function _persistCodeRun(record, replay) {
   if (process.env.AUTODOM_CODE_RUNS === "0") return;
   const prev = _codeRunWrites.get(record.runId) || Promise.resolve();
+  // Where its session works is known only once the browser has answered, and the script may still
+  // open or read an incognito tab. Until it ends or pauses only this process has the record.
+  if (record.status === "running") return void _runningRuns.set(record.runId, record);
+  _runningRuns.delete(record.runId);
   const runs = codeMode.sessionOf(record.runId);
-  if (_unsavedRuns.has(record.runId) || !_mayWrite({ clientId: runs ?? undefined, runId: record.runId, data: [record, replay] })) {
+  if (_unsavedRuns.has(record.runId) || !_mayWrite({ clientId: runs ?? undefined, runId: record.runId, params: { code: record.code }, data: [record, replay] })) {
     const known = _unsavedRuns.has(record.runId);
     _unsavedRuns.set(record.runId, record);
     if (_unsavedRuns.size > UNSAVED_RUNS_MAX) _unsavedRuns.delete(_unsavedRuns.keys().next().value);
@@ -11165,7 +11205,7 @@ async function _mayUseCodeRun(runId, record, mayUse = _sessionFilter()) {
 // The record without its session's id: whoever has that can act as the session.
 async function _readCodeRunNow(runId) {
   await _codeRunWrites.get(runId);
-  const record = _liveCodeRun(_unsavedRuns.get(runId) ?? (await readCodeRun(runId)));
+  const record = _liveCodeRun(_runningRuns.get(runId) ?? _unsavedRuns.get(runId) ?? (await readCodeRun(runId)));
   if (!record || !(await _mayUseCodeRun(runId, record))) return null;
   const { session, ...report } = record;
   return report;
@@ -11409,6 +11449,8 @@ async function _runSavedScriptUnattended(scriptId, { input = {}, trigger = "sche
       browsers.release(clientId);
     }
     const summary = _scriptRunSummary(out.report);
+    // The browser stores and shows what comes back.
+    if (!_mayWrite({ clientId, runId: out.report?.runId, params: { code: script.code }, data: summary })) return { ok: summary.ok, status: summary.status, incognito: true, ms: summary.ms };
     await _recordScriptRun(script.id, summary, trigger, out.report?.runId);
     return summary;
   });
@@ -11438,7 +11480,7 @@ server.addTool({
     }
     const syntax = await checkScriptSyntax(code);
     if (syntax) return JSON.stringify({ error: `Script does not parse: ${syntax}` });
-    if (!_mayWrite({ data: [name, description, code] })) return JSON.stringify({ error: NOT_NAMED("Save the script from a session that works in a normal window."), code: "INCOGNITO_NOT_SAVED" });
+    if (!(await _maySave({ data: [name, description, code], params: { code } }))) return JSON.stringify({ error: NOT_NAMED("Save the script from a session that works in a normal window."), code: "INCOGNITO_NOT_SAVED" });
     const existing = await readScriptFile(scriptId);
     // Policy: after the id and syntax checks, so nobody is asked to approve
     // a script that could not be saved anyway. An approved save runs again
@@ -11638,7 +11680,7 @@ server.addTool({
     }
     if (action === "write") {
       if (typeof text !== "string" || !text.trim()) return { error: "write needs text." };
-      if (!_mayWrite({ data: [where, text] })) return { error: NOT_NAMED("Notes about a site can be added from a session that works in a normal window."), code: "INCOGNITO_NOT_SAVED" };
+      if (!(await _maySave({ data: [where, text] }))) return { error: NOT_NAMED("Notes about a site can be added from a session that works in a normal window."), code: "INCOGNITO_NOT_SAVED" };
       const count = await siteMemory.addNote(where, text);
       return { ok: true, origin: where, notes: count };
     }
@@ -12391,7 +12433,7 @@ server.addTool({
   }),
   execute: async (params) => {
     // Before it stops: the recording would be lost.
-    if (!params.path && !params.inline && !_mayWrite()) return stringifyToolResult({ error: NOT_NAMED("The recording goes on. Call again with path, or with inline:true."), code: "INCOGNITO_NOT_SAVED" });
+    if (!params.path && !params.inline && !(await _maySave())) return stringifyToolResult({ error: NOT_NAMED("The recording goes on. Call again with path, or with inline:true."), code: "INCOGNITO_NOT_SAVED" });
     const result = await callExtensionTool("har_stop", { tabId: params.tabId });
     if (!result?.har) return stringifyToolResult(result);
     const { har, ...rest } = result;
@@ -13335,7 +13377,7 @@ server.addTool({
     const result = await callExtensionTool("workflow_export", { id: params.id, format: params.format });
     if (result?.ok && (params.save || params.path)) {
       try {
-        if (!params.path && !_mayWrite()) throw new Error(NOT_NAMED("Call again with path."));
+        if (!params.path && !(await _maySave())) throw new Error(NOT_NAMED("Call again with path."));
         result.file = await writeExport({ filename: result.filename, content: result.content, path: params.path, overwrite: params.overwrite === true });
       } catch (err) {
         result.fileError = err.message;
@@ -13385,7 +13427,7 @@ server.addTool({
     }
     if (wantCode) {
       const mayUse = _sessionFilter();
-      const unsaved = [..._unsavedRuns.values()].filter((r) => !scriptId || r.scriptId === scriptId).reverse();
+      const unsaved = [..._unsavedRuns.values(), ..._runningRuns.values()].filter((r) => !scriptId || r.scriptId === scriptId).reverse();
       const records = [...unsaved, ...(await listCodeRuns({ limit: 200, scriptId }))];
       const may = await Promise.all(records.map((r) => _mayUseCodeRun(r.runId, r, mayUse)));
       const mine = records.filter((_, i) => may[i]);
@@ -13903,10 +13945,11 @@ server.addTool({
     overwrite: z.boolean().optional().describe("Replace an existing file at filePath"),
   }),
   execute: async (params) => {
-    if (!params.filePath && !_mayWrite()) return stringifyToolResult({ error: NOT_NAMED("The trace goes on. Call again with filePath."), code: "INCOGNITO_NOT_SAVED" });
+    if (!params.filePath && !(await _maySave())) return stringifyToolResult({ error: NOT_NAMED("The trace goes on. Call again with filePath."), code: "INCOGNITO_NOT_SAVED" });
     const result = await callExtensionTool("performance_stop_trace", {});
     if (typeof result?.trace !== "string") return stringifyToolResult(result);
     const { trace, ...rest } = result;
+    if (!params.filePath && !_mayWrite({ data: trace })) return stringifyToolResult({ ...rest, trace, note: NOT_NAMED("Without a filePath the trace is only in this reply.") });
     try {
       const file = await writeArtifact("traces", trace, { path: params.filePath, ext: ".json", overwrite: params.overwrite === true });
       return stringifyToolResult({ ...rest, path: file, bytes: Buffer.byteLength(trace) });

@@ -59,7 +59,7 @@ test("a normal session that lists the user's incognito tabs: what names one is n
   const bridge = await startBridge(({ tool, params }) => {
     if (tool === "list_tabs") return { ...LIST, __private: "seen" };
     if (tool === "click") return { error: `Element not found: ${params.selector}` };
-    return { success: true, url: params.url ?? "https://own.test/" };
+    return { success: true, url: params.url ?? "https://own.test/", __private: false };
   }, { AUTODOM_AUDIT: "all" });
   t.after(() => bridge.stop());
   await bridge.call("navigate", { url: "https://own.test/" });
@@ -77,4 +77,94 @@ test("a normal session that lists the user's incognito tabs: what names one is n
   assert.deepEqual(named(bridge.home, ["kept"]).length, 1, "another run is kept as ever");
   const clicks = audit(bridge.home).filter((l) => l.tool === "click");
   assert.deepEqual(clicks.map((l) => l.incognito ?? l.params.selector), ["#normal", true, "#other"]);
+});
+
+// ── written only when it is known to be normal ──────────────────────────
+
+const STRICT = { AUTODOM_SESSIONS: "strict", AUTODOM_AUDIT: "all" };
+const sessionIn = (raw) => /ses_[0-9a-f]{16}/.exec(JSON.stringify(raw))?.[0];
+
+test("no answer to the first call: only the time and the tool are written", async (t) => {
+  const bridge = await startBridge(() => new Promise(() => {}), { AUTODOM_AUDIT: "all", AUTODOM_TOOL_TIMEOUT: "1000" });
+  t.after(() => bridge.stop());
+  await bridge.call("navigate", { url: SECRET });
+  await settle();
+  assert.deepEqual(named(bridge.home, ["secret"]), []);
+  const [line] = audit(bridge.home);
+  assert.deepEqual(Object.keys(line).sort(), ["tool", "ts"], JSON.stringify(line));
+});
+
+test("a call without its session id: the tool and the error code, not what it says", async (t) => {
+  const bridge = await startBridge(({ params }) => ({ success: true, url: params.url, __private: params.url?.includes("secret") ?? false }), STRICT);
+  t.after(() => bridge.stop());
+  await bridge.callRaw("navigate", { url: SECRET, task: "secret work", incognito: true, incognitoReason: "user asked" });
+  assert.equal((await bridge.call("type_text", { selector: "#a", text: "secret words" })).code, "SESSION_REQUIRED");
+  // It may belong to the session in incognito.
+  assert.match((await bridge.call("script_save", { name: "secret", code: "return 1" })).error, /INCOGNITO_NOT_SAVED|SESSION_REQUIRED/);
+  assert.match((await bridge.call("workflow_save", { workflow: { name: "secret flow", steps: [{ action: "navigate", url: SECRET }] } })).error, /INCOGNITO_NOT_SAVED|SESSION_REQUIRED/);
+  await settle();
+  assert.deepEqual(named(bridge.home, ["secret"]), []);
+  assert.match(readFileSync(filesOf(bridge.home).find((f) => f.endsWith("tool-errors.log")), "utf8"), /\[type_text\] SESSION_REQUIRED/);
+});
+
+test("a server that starts again does not know its sessions: nothing of them is written before the browser has answered", async (t) => {
+  const bridge = await startBridge(({ tool }) => (tool === "click" ? new Promise(() => {}) : { success: true }), { ...STRICT, AUTODOM_TOOL_TIMEOUT: "1000" });
+  t.after(() => bridge.stop());
+  await bridge.call("click", { selector: "#secret", session: "ses_0123456789abcdef" });
+  await settle();
+  assert.deepEqual(named(bridge.home, ["secret"]), []);
+});
+
+test("a process that takes over in place: a session that was shown incognito tabs, and one that worked there", async (t) => {
+  const [reader, incognito] = ["ses_00000000000000aa", "ses_00000000000000bb"];
+  const at = Date.now();
+  const handover = JSON.stringify([[reader, { usedAt: at, start: "done", seen: true }], [incognito, { usedAt: at, start: "done", incognito: true }]]);
+  const bridge = await startBridge(() => ({ success: true, __private: false }), { ...STRICT, AUTODOM_WIRE_LOG: "1", AUTODOM_SESSION_HANDOVER: handover });
+  t.after(() => bridge.stop());
+  await bridge.call("click", { selector: "#secret-a", session: reader });
+  await bridge.call("click", { selector: "#secret-b", session: incognito });
+  await settle();
+  assert.deepEqual(named(bridge.home, ["secret"]), []);
+});
+
+test("run_code: no record on disk while the script runs, in case this process ends then", async (t) => {
+  let answer;
+  const bridge = await startBridge(({ tool }) => (tool === "click" ? new Promise((r) => (answer = r)) : { success: true, __private: false }), { AUTODOM_AUDIT: "0" });
+  t.after(() => bridge.stop());
+  await bridge.call("navigate", { url: "https://own.test/" });
+  const running = bridge.call("run_code", { code: `await autodom.click({ selector: "#a" }); return "https://written.test/";` });
+  while (!answer) await new Promise((r) => setTimeout(r, 20));
+  await settle();
+  assert.deepEqual(named(bridge.home, ["written.test"]), []);
+  answer({ success: true, __private: false });
+  await running;
+  await settle();
+  assert.equal(named(bridge.home, ["written.test"]).length, 1, "a normal one is written at its end");
+});
+
+test("a trace that turns out to be of an incognito tab is in the reply, not in Downloads", async (t) => {
+  const bridge = await startBridge(({ tool }) => (tool === "performance_stop_trace" ? { trace: `{"url":"${SECRET}"}`, __private: true } : { success: true, __private: false }));
+  t.after(() => bridge.stop());
+  await bridge.call("navigate", { url: "https://own.test/" });
+  const r = await bridge.call("performance_stop_trace", {});
+  assert.match(r.note, /INCOGNITO_NOT_SAVED/);
+  assert.equal(r.path, undefined);
+  assert.match(r.trace, /secret/);
+});
+
+test("the ids of listed incognito tabs, a file by its bare name, and script text with incognito:true", async (t) => {
+  const bridge = await startBridge(({ tool, params }) => {
+    if (tool === "list_tabs") return { tabs: [{ id: 77123, windowId: 5, url: SECRET, title: TITLE, incognito: true }], __private: "seen" };
+    if (tool === "list_downloads") return { downloads: [{ id: 3, filename: "/home/me/Downloads/statement-secret.pdf", url: "https://x.test/f", incognito: true }], __private: "seen" };
+    if (params.tabId === 77123) return { error: "TAB_IN_USE: tab 77123 is the user's.", code: "TAB_IN_USE", __private: false };
+    return { success: true, __private: false };
+  }, { AUTODOM_AUDIT: "all", AUTODOM_WIRE_LOG: "1" });
+  t.after(() => bridge.stop());
+  await bridge.call("run_code", { code: `return "secret start" // autodom.navigate({ url: "${SECRET}", incognito: true })` });
+  await bridge.call("list_tabs", { all: true });
+  await bridge.call("list_downloads", {});
+  await bridge.call("switch_tab", { tabId: 77123 });
+  await bridge.call("click", { text: "statement-secret.pdf" });
+  await settle();
+  assert.deepEqual(named(bridge.home, ["secret", "77123"]), []);
 });

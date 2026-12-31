@@ -12,12 +12,27 @@ test("the mark is taken off, and kept for the session", () => {
   assert.deepEqual(inc.take({ ok: true }, { clientId: "a" }), { ok: true });
   assert.equal(first, 0);
   assert.deepEqual(inc.take({ ok: true, __private: true }, { clientId: "a", runId: "r" }), { ok: true });
-  assert.deepEqual([inc.mayWrite({ clientId: "a" }), inc.mayWrite({ runId: "r" }), inc.mayWrite({ clientId: "b" }), first], [false, false, true, 1]);
+  inc.take({ ok: true, __private: false }, { clientId: "a" }); // a later call, once it is one it stays one
+  assert.deepEqual([inc.mayWrite({ clientId: "a" }), inc.mayWrite({ runId: "r" }), first], [false, false, 1]);
+});
+
+test("nothing is known until the browser has said it", () => {
+  const inc = createIncognito();
+  assert.deepEqual([inc.whyNot({}), inc.whyNot({ clientId: "b" })], ["unknown", "unknown"]);
+  inc.take({ error: "no answer" }, { clientId: "b" });
+  assert.equal(inc.whyNot({ clientId: "b" }), "unknown");
+  inc.take({ ok: true, __private: false }, { clientId: "b" });
+  inc.take({ ok: true }, { clientId: "old", answered: true }); // an extension that does not know the mark
+  assert.deepEqual([inc.whyNot({ clientId: "b" }), inc.whyNot({ clientId: "old" })], [null, null]);
+  inc.forget("b");
+  assert.equal(inc.whyNot({ clientId: "b" }), "unknown");
 });
 
 test("a wish for incognito counts before anybody has answered", () => {
   assert.equal(asksIncognito({ incognito: true }), true);
   assert.equal(asksIncognito({ actions: [{ tool: "click" }, { tool: "navigate", args: { incognito: true } }] }), true);
+  assert.equal(asksIncognito({ code: "autodom.navigate({ incognito: true })" }), true);
+  assert.equal(asksIncognito({ name: "navigate", args: { incognito: true } }), true);
   assert.equal(asksIncognito({ incognito: false }), false);
   assert.equal(createIncognito().mayWrite({ clientId: "a", params: { incognito: true, url: "https://a.test/" } }), false);
 });
@@ -25,6 +40,7 @@ test("a wish for incognito counts before anybody has answered", () => {
 test("a normal session that was shown incognito tabs: what names one is not kept, the rest is", () => {
   const inc = createIncognito();
   inc.take(LIST, { clientId: "a" });
+  inc.take({ __private: false }, { clientId: "b" });
   const may = (data) => inc.mayWrite({ clientId: "a", data });
   for (const data of ["https://secret.test/a?b=c d#x", { url: "https://secret.test/a?b=c d" }, ['x Say "hi" y'], encodeURIComponent("https://secret.test/a?b=c d#x")]) assert.equal(may(data), false, JSON.stringify(data));
   assert.equal(inc.mayWrite({ clientId: "a", params: { text: 'Say "hi"' } }), false);
