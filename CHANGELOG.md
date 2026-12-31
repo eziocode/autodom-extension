@@ -4,6 +4,13 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## Unreleased
+
+- **`close_popup` closes AutoDOM's own popups only.** Until now it closed any popup window, also one
+  you had opened. Yours are refused now, and the error says how to lend one to AutoDOM (`pin_tab`). One
+  you lent, or may have opened yourself, is given back to you and stays open. With tab isolation off,
+  `close_tab` and `browser_tabs` follow the same rule for the tab of a popup.
+
 ## 9.0.0
 
 A security release. Most setups update without any step. **Check these before you update:**

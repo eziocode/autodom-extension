@@ -1060,10 +1060,7 @@ function imageSize({ data }) {
     await page.userClick("open");
     await eventually(() => t.page(`/second?popup&${t.key}`).exists(), Boolean, "the user's click opened no popup");
   };
-  const closePopups = async (t) => {
-    const { json } = await t.call("list_popups", { popupsOnly: true });
-    for (const w of json?.windows || []) await t.call("close_popup", { windowId: w.windowId });
-  };
+  const closePopups = (t) => t.extension(`chrome.windows.getAll().then((all) => Promise.all(all.filter((w) => w.type === "popup").map((w) => chrome.windows.remove(w.id)))).then(() => 1)`);
   const popups = (tool, name, test) => tabs(tool, name, { page: "/popups", cleanup: closePopups, ...test });
   const onePopup = (r) => {
     equal(r.json.popupCount, 1);
@@ -1128,9 +1125,32 @@ function imageSize({ data }) {
       equal(await t.page(`/basic?theirs&${t.key}`).exists(), true);
     },
   });
-  popups("close_popup", "closes it", {
-    args: async (t) => ({ windowId: await foreignPopup(t) }),
+  popups("close_popup", "closes AutoDOM's own popup", {
+    args: async (t, page) => (await ownPopup(t, page), { windowId: await windowOf(t, `/second?popup&${t.key}`) }),
     check: (_, __, t) => eventually(() => t.page(`/second?popup&${t.key}`).exists(), (there) => !there, "the popup is still open"),
+  });
+  popups("close_popup", "another page's popup is refused and stays open", {
+    args: async (t) => ({ windowId: await foreignPopup(t) }),
+    expectsError: true,
+    check: async (r, _, t) => {
+      match(r.json.error, /^Window \d+ was not opened by AutoDOM's page, so it is protected\. .*pin_tab \{tabId: \d+\}/);
+      await sleep(300);
+      equal((await tabNow(t, `/second?popup&${t.key}`))?.type, "popup", "it was closed");
+    },
+  });
+  popups("close_popup", "a popup the user lent goes back to them and stays open", {
+    args: async (t) => {
+      const windowId = await foreignPopup(t);
+      await t.must("pin_tab", { tabId: await tabId(t, `/second?popup&${t.key}`) });
+      return { windowId };
+    },
+    check: async (r, _, t) => {
+      equal(r.json.released, true, r.text);
+      match(r.json.note, /was not closed/);
+      await sleep(300);
+      equal((await tabNow(t, `/second?popup&${t.key}`))?.type, "popup", "it was closed");
+      equal((await t.must("list_tabs", { all: true })).json.tabs.find((x) => x.url.includes(`/second?popup&${t.key}`)).autodomAdopted, false);
+    },
   });
   popups("close_tab", "closes AutoDOM's popup with its window, and leaves no blank tab", {
     setup: ownPopup,

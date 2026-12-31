@@ -13385,8 +13385,8 @@ server.addTool({
 server.addTool({
   name: "close_popup",
   description:
-    "Close a browser popup window by its windowId. " +
-    "Use list_popups to find the popup windowId. AutoDOM refuses to close normal browser windows via this tool.",
+    "Close a popup window that AutoDOM's page opened, by its windowId (from list_popups). " +
+    "The user's own popups and normal browser windows are refused; a popup the user lent, or may have opened, goes back to them.",
   parameters: z.object({
     windowId: z.number().describe("Window ID of the popup/window to close"),
   }),

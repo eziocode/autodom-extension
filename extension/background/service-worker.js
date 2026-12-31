@@ -11953,6 +11953,9 @@ async function toolCloseTab(params, ctx) {
     } catch (_) {
       return { error: `Tab not found: ${tabId}` };
     }
+    // Under isolation that was asked above. Closing the tab of a popup closes the popup.
+    const theirs = isoClient ? null : await _protectedPopup(targetTab, ctx);
+    if (theirs) return theirs;
 
     let blankId = null;
     try {
@@ -18764,19 +18767,47 @@ const _notAPopup = (windowId) =>
     ? { error: `Window ${windowId} is no popup of the page: it gives AutoDOM's tab its size. emulate {reset:true} puts the tab back.` }
     : null;
 
-const _adoptHint = (tabId) => `If the user wants AutoDOM to work there, adopt it with pin_tab {tabId: ${tabId}}.`;
+// pin_tab is only there for the clients of the bridge. The others follow the window they switch to.
+const _adoptHint = (windowId, tabId, ctx) =>
+  ctx?.origin === "bridge"
+    ? `If the user wants AutoDOM to work there, adopt it with pin_tab {tabId: ${tabId}}.`
+    : `If the user wants AutoDOM to work there, call switch_to_popup {windowId: ${windowId}} first.`;
+
+// Whose is this tab, for a popup tool: "own"; "lent" by the user, who may also have opened it
+// (asIs); another "client"'s; or null, the user's or not known. What pages opened was decided
+// when it came (childOf in tab-isolation.js). A caller without isolation, or the chat in the
+// panel, owns no tabs: there it is the tab the caller works in, and what its page opened.
+async function _whoseTab(tab, ctx) {
+  const Tab = _AutoDOMTabGroup();
+  const clientId = Tab.clientOwning(tab.id);
+  if (clientId) return clientId !== ctx?.clientId ? "client" : Tab.isOwnedByAnyClient(tab.id) ? "own" : "lent";
+  if (_isolatedClientId(ctx)) return null;
+  const target = await getActiveTab(ctx).catch(() => null);
+  return target && (tab.id === target.id || Tab.openedFrom(tab) === target.id) ? "own" : null;
+}
+
+// The error for a window that is not the caller's.
+function _protectedWindow(windowId, tab, whose, ctx) {
+  if (whose === "client") return { error: `Window ${windowId} belongs to another AutoDOM client, so it is protected.` };
+  const hint = tab ? ` ${_adoptHint(windowId, tab.id, ctx)}` : "";
+  return { error: `Window ${windowId} was not opened by AutoDOM's page, so it is protected.${hint}` };
+}
+
+// The same for a tab that would take its popup along, null when it may be closed.
+async function _protectedPopup(tab, ctx) {
+  const win = await chrome.windows.get(tab.windowId);
+  if (win?.type !== "popup" || AutoDOMBrowser.isViewportWindow(tab.windowId)) return null;
+  const whose = await _whoseTab(tab, ctx);
+  return whose === "own" ? null : _protectedWindow(tab.windowId, tab, whose, ctx);
+}
 
 // Under isolation: the tab the client's later calls work in, if it is the client's.
-async function _targetWindow(clientId, windowId, tabId) {
+async function _targetWindow(ctx, windowId, tabId) {
   const { type, tabs = [] } = await chrome.windows.get(windowId, { populate: true });
   const tab = tabs.find((t) => (tabId ? t.id === tabId : t.active));
   if (!tab) return { error: `Window ${windowId} has ${tabId ? `no tab ${tabId}` : "no tab in front"}.` };
-  if (!_AutoDOMTabGroup().ownsTab(clientId, tab.id)) {
-    return {
-      error:
-        `Window ${windowId} was not opened by AutoDOM's page, so it is protected. ${_adoptHint(tab.id)}`,
-    };
-  }
+  const whose = await _whoseTab(tab, ctx);
+  if (whose !== "own" && whose !== "lent") return _protectedWindow(windowId, tab, whose, ctx);
   return { success: true, windowId, type, activeTab: { id: tab.id, title: tab.title, url: tab.url } };
 }
 
@@ -18790,7 +18821,7 @@ async function toolSwitchToPopup(params, ctx) {
     // Isolation: re-target only. The popup is not raised over the user's
     // window and no tab is activated.
     const isoClient = _isolatedClientId(ctx);
-    if (isoClient) return await _targetWindow(isoClient, windowId, tabId);
+    if (isoClient) return await _targetWindow(ctx, windowId, tabId);
     await chrome.windows.update(windowId, { focused: true });
     if (tabId) {
       await chrome.tabs.update(tabId, { active: true });
@@ -18816,19 +18847,30 @@ async function toolSwitchToPopup(params, ctx) {
   }
 }
 
-// Close a popup window by windowId
+// Close a popup window by windowId, when all of it is the caller's own
 async function toolClosePopup(params, ctx) {
   const { windowId } = params;
   if (!windowId) return { error: "windowId is required" };
   const other = _notAPopup(windowId);
   if (other) return other;
   try {
-    const win = await chrome.windows.get(windowId);
+    const win = await chrome.windows.get(windowId, { populate: true });
     if (!win || win.type !== "popup") {
       return {
         error:
           `Refusing to close window ${windowId}: not a popup window. Use close_tab for regular browser windows.`,
       };
+    }
+    const { tabs = [] } = win;
+    const whose = await Promise.all(tabs.map((tab) => _whoseTab(tab, ctx)));
+    const other = whose.findIndex((owner) => owner !== "own" && owner !== "lent");
+    if (other >= 0 || !tabs.length) return _protectedWindow(windowId, tabs[other], whose[other], ctx);
+    const lent = tabs.filter((_, i) => whose[i] === "lent");
+    if (lent.length) {
+      // As close_tab does: the user has it back.
+      const notes = [`Window ${windowId} was not closed: the user lent it, or may have opened it. It is theirs again.`];
+      for (const tab of lent) notes.push(...((await _AutoDOMTabGroup().closeManagedTab(ctx.clientId, tab.id)).problems || []));
+      return { success: true, released: true, restoredTabId: lent[0].id, note: notes.join(" ") };
     }
     await chrome.windows.remove(windowId);
     return { success: true, closedWindowId: windowId };
@@ -18896,7 +18938,7 @@ async function toolWaitForPopup(params, ctx) {
       if (!answer) continue;
       const tabId = answer.activeTab?.id;
       if (!isoClient || _AutoDOMTabGroup().ownsTab(isoClient, tabId)) return answer;
-      return { ...answer, hint: `This window was not opened by AutoDOM's page, so it was not switched to. ${_adoptHint(tabId)}` };
+      return { ...answer, hint: `This window was not opened by AutoDOM's page, so it was not switched to. ${_adoptHint(answer.window.windowId, tabId, ctx)}` };
     }
     return { success: false, error: `No new popup/window opened within ${timeout}ms` };
   };

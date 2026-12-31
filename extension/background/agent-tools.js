@@ -690,7 +690,7 @@
     },
     {
       name: "close_popup",
-      description: "Close a popup/window by windowId.",
+      description: "Close a popup window that your page opened, by windowId. Other windows are refused.",
       parameters: {
         type: "object",
         properties: { windowId: { type: "integer" } },

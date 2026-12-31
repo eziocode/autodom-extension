@@ -1145,10 +1145,26 @@
  },
  {
   "tool": "close_popup",
-  "case": "closes it",
+  "case": "closes AutoDOM's own popup",
   "group": "tabs",
   "status": "pass",
-  "ms": 143,
+  "ms": 200,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "another page's popup is refused and stays open",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 480,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "a popup the user lent goes back to them and stays open",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 484,
   "detail": ""
  },
  {

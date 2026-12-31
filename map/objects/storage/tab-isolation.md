@@ -61,6 +61,11 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
     `keepWindow` is the one guard that keeps a window from closing with its last tab. `switch_to_popup` refuses
     a window whose tab is not the client's; `wait_for_popup` names such a one only when its time is up, with
     a `hint`, and does not switch to it.
+  - `close_popup` closes a popup only when every tab in it is the caller's own (`_whoseTab` in the service
+    worker, which `switch_to_popup` asks too). One the user lent, or an `asIs` one, goes back to them and
+    stays open; the user's, an unknown one and another client's are refused. Without isolation, and for the
+    chat in the panel, own is the tab the caller works in and what its page opened (`openedFrom`), also for
+    `close_tab` on the tab of a popup.
   - `onChildTab(fn)` tells the tools (`wait_for_new_tab`, `wait_for_popup`), `openedFrom(tab)` gives the page it came from
     (`page_changes.new_tabs`).
 
