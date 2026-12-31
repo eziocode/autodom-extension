@@ -25,15 +25,15 @@ and writing the heal back makes the next run deterministic again.
 
 ## Steps
 
-1. MCP `workflow_record_start` (`server/index.js:12280`) → engine `recordStart`
-   (`extension/background/workflow-engine.js:2261`, handler map `:3368`).
-2. `workflow_record_stop` (`server/index.js:12292`) → `recordStop` (`:2335`): draft; secret
-   detection (`:1490-1536`). Or `workflow_from_recording` from a session recording
-   (`server/index.js:12484`, engine `:3427`).
-3. `workflow_save` (`server/index.js:12305`) → `wfSave` (`:3048`) → `chrome.storage`
+1. MCP `workflow_record_start` (`server/index.js:12343`) → engine `recordStart`
+   (`extension/background/workflow-engine.js:2262`, handler map `:3369`).
+2. `workflow_record_stop` (`server/index.js:12355`) → `recordStop` (`:2354`): draft; secret
+   detection (`:1509-1555`). Or `workflow_from_recording` from a session recording
+   (`server/index.js:12547`, engine `:3448`).
+3. `workflow_save` (`server/index.js:12368`) → `wfSave` (`:3067`) → `chrome.storage`
    `autodom.workflows`; mirror `WORKFLOW_MIRROR` → `~/.autodom/workflows/<id>.json`.
-4. `workflow_run` (`server/index.js:12355`) → `runWorkflow` (`:2857`) → per step locator bundle →
-   `healStep` (`:2588`) on miss (vision heal when an AI provider is on, flag `visionHeal`).
+4. `workflow_run` (`server/index.js:12418`) → `runWorkflow` (`:2876`) → per step locator bundle →
+   `healStep` (`:2607`) on miss (vision heal when an AI provider is on, flag `visionHeal`).
 
 ## If you change this
 
@@ -51,4 +51,4 @@ and writing the heal back makes the next run deterministic again.
 ## See
 
 - Objects: [workflows-runs](../objects/storage/workflows-runs.md)
-- Source: `extension/background/workflow-engine.js:2261`; docs `docs/WORKFLOWS.md`
+- Source: `extension/background/workflow-engine.js:2262`; docs `docs/WORKFLOWS.md`

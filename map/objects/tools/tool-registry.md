@@ -25,27 +25,27 @@ lean by default and planned per client when the whole list is asked for.
 
 ## Shape
 
-- `toolDefinitions` + shim `server.addTool`: `server/index.js:8908-8919`; 135 `server.addTool(`
+- `toolDefinitions` + shim `server.addTool`: `server/index.js:8966-8977`; 135 `server.addTool(`
   sites.
 - `createAutoDomMcpServer`: per tool `registerTool` with lenient input schema; handler runs in
   `mcpRequestContext`, resumes approvals, calls `execute`, then `finalizeResult` (ATK) and
-  `normalizeMcpToolResult`: `server/index.js:9190-9241`.
-- `tools/list` overridden to `toolListFor(clientInfo)` after registration: `:9287-9289`.
-- Listing: `listingFor` / `toolListFor` (`:9127-9161`); `_listedToolDefinitions` hides Playwright
-  aliases unless `AUTODOM_PLAYWRIGHT_COMPAT=1` and applies `AUTODOM_CODE_MODE` (`:9072-9080`).
+  `normalizeMcpToolResult`: `server/index.js:9250-9301`.
+- `tools/list` overridden to `toolListFor(clientInfo)` after registration: `:9347-9349`.
+- Listing: `listingFor` / `toolListFor` (`:9187-9221`); `_listedToolDefinitions` hides Playwright
+  aliases unless `AUTODOM_PLAYWRIGHT_COMPAT=1` and applies `AUTODOM_CODE_MODE` (`:9132-9140`).
 - Listing plan: `server/client-profile.js` — `CORE_ORDER` (`:37`), `LEAN_BUDGET` (`:101`),
   `resolveBudget` (`:159`), `CLIENT_PROFILES` (`:120`), `detectClient` (`:145`), `planListing`
   (`:182`). Default is the lean list: the first `LEAN_BUDGET` (22) names of `CORE_ORDER`, for
   every client. `AUTODOM_TOOLS=full` lists everything, cut per client as before. Env, in order of
   precedence: `AUTODOM_LISTING_BUDGET`, `AUTODOM_CLIENT_PROFILE=off`, `AUTODOM_TOOLS`,
   the client's own budget; `AUTODOM_CLIENT` names the client.
-- `use_tool` (`server/index.js:10696`): lists, describes and calls any tool the list leaves out,
+- `use_tool` (`server/index.js:10759`): lists, describes and calls any tool the list leaves out,
   through that tool's own `execute` in the same request context, so holds and audit name the
   inner tool. `normalizeMcpToolResult` sets `isError` on a failed result, and on a
   step back or forward that is not known to have worked (`server/unknown-navigation.js`).
-- Server instructions text sent at `initialize`: `_serverInstructions`, `server/index.js:9063`.
+- Server instructions text sent at `initialize`: `_serverInstructions`, `server/index.js:9123`.
 - Agent guide: topics in `server/guide.js`, served as resources `autodom://guide[/<topic>]`
-  (`server/index.js:9244`), the `autodom_task` prompt (`:9253`) and `code_api {guide}` (`:10650`).
+  (`server/index.js:9304`), the `autodom_task` prompt (`:9313`) and `code_api {guide}` (`:10713`).
   `skills/autodom/SKILL.md` is generated from it by `scripts/build-skill.mjs`;
   `tests/guide.test.mjs` fails when the file is stale or a topic names a tool that does not exist.
 
@@ -67,8 +67,8 @@ lean by default and planned per client when the whole list is asked for.
   2. `TOOLS` in `server/tool-tiers.js` → defaults to `write`; `tests/tool-tiers.test.mjs` fails.
   3. The same line in `TOOLS` of `extension/background/action-gate.js` → defaults to `mutating`,
      so users get asked before a read; the same test fails.
-  4. `TOOL_HANDLERS` entry if it calls the extension (`extension/background/service-worker.js:7117`)
-     → every call returns `Unknown tool: <name>` (`extension/background/service-worker.js:7716`).
+  4. `TOOL_HANDLERS` entry if it calls the extension (`extension/background/service-worker.js:7242`)
+     → every call returns `Unknown tool: <name>` (`extension/background/service-worker.js:7848`).
   5. `CORE_ORDER` (`server/client-profile.js:37`), optional → listed last under
      `AUTODOM_TOOLS=full` and cut from capped clients' lists (Cursor ~40). A tool is in the
      default (lean) list only if it sits in the first `LEAN_BUDGET` names; everything else is
@@ -76,7 +76,7 @@ lean by default and planned per client when the whole list is asked for.
   6. `CODE_MODE_EXCLUDED` (`server/codemode/index.js:44`) if it is a meta tool → callable from
      `run_code` scripts.
   7. Agent catalog (`extension/background/agent-tools.js:29`), optional → chat AI cannot use it.
-  8. `AREAS` (`server/codemode/result-types.js:122`) unless the tool is in `CODE_MODE_EXCLUDED` →
+  8. `AREAS` (`server/codemode/result-types.js:123`) unless the tool is in `CODE_MODE_EXCLUDED` →
      it lands in "other" and `server/test/test-codemode-e2e.cjs` fails (not part of
      `node --test tests/*.test.mjs`).
 - **Hits — renaming a tool:** saved Code Mode scripts (`autodom.<tool>`) and `CORE_ORDER`;
@@ -94,4 +94,4 @@ lean by default and planned per client when the whole list is asked for.
 
 ## See
 
-- Source: `server/index.js:9190`
+- Source: `server/index.js:9250`

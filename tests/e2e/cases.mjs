@@ -2008,7 +2008,7 @@ function imageSize({ data }) {
   const restricted = inGroup("restricted", { expectsError: true });
   const browserPage = { chrome: "chrome://version/", firefox: "about:config" };
   // The reason must be the page itself, not a missing element or tab.
-  const refusesPage = (r) => match(String(r.error), /restricted|cannot (?:access|inject)|illegal url|host permission|chrome:\/\/|about:/i);
+  const refusesPage = (r) => match(String(r.error), /restricted|cannot (?:access|inject)|illegal url|host permission|chrome:|about:/i);
   restricted("navigate", "browser page: acting on it is refused", {
     run: async (t) => {
       const opened = await t.call("navigate", { url: browserPage[t.browser] });
@@ -2029,7 +2029,117 @@ function imageSize({ data }) {
       await t.call("navigate", { url: t.url("/basic", RESTRICTED_HOST) });
       return t.call("take_snapshot", {});
     },
-    check: refusesPage,
+    check: (r) => equal(r.error, "Cannot inject script into this page: it is restricted. Firefox shows a page of its own at this address, on which no add-on may act: an error page because the address could not be opened, a blank page, or its PDF viewer. (Missing host permission for the tab)"),
+  });
+  const NO_ACCESS = 'AutoDOM has no access to websites in Firefox. Open the AutoDOM panel and choose "Allow access to websites".';
+  const ASK = 'Open the AutoDOM panel and choose "Allow access to websites".';
+  const SOME_SITES = `AutoDOM has access to some websites only, and Firefox lets it take a picture of a tab or record one only with access to all of them. ${ASK}`;
+  const OTHER_SITE = `AutoDOM has no access to this website in Firefox, only to some others. ${ASK}`;
+  const RESTRICTED_PAGE = "Cannot inject script into this page: it is restricted. Firefox lets no add-on act on its own pages (about:, view-source:) or on Mozilla's add-on and account sites. (Missing host permission for the tab)";
+  restricted("click", "the user took the access to websites away: says so, and works once they give it back", {
+    browsers: ["firefox"],
+    alone: true,
+    expectsError: false,
+    timeout: 30000,
+    run: async (t) => {
+      const act = async (tool, args) => (await t.call(tool, args)).error;
+      await t.must("navigate", { url: t.url("/basic") });
+      await t.driver.revokeSiteAccess();
+      equal(await act("click", { selector: "#go" }), NO_ACCESS);
+      equal(await act("take_snapshot", {}), NO_ACCESS);
+      equal(await act("take_screenshot", {}), NO_ACCESS);
+      equal(await act("get_cookies", {}), NO_ACCESS);
+      match((await t.must("autodom_diagnostics")).text, /"siteAccess":\s*false/);
+      // Not this error where no add-on may act anyway.
+      await t.call("navigate", { url: "https://addons.mozilla.org/" });
+      await eventually(() => t.must("list_tabs").then((r) => r.text), (text) => text.includes("addons.mozilla.org"), "the tab did not go there");
+      equal(await act("click", { selector: "body" }), RESTRICTED_PAGE);
+      await t.must("navigate", { url: t.url("/basic") });
+
+      const { sidebar } = t.driver;
+      const button = `document.querySelector("#siteAccessArea:not([hidden]) button")`;
+      await t.driver.clickBrowser("#autodom_eziocode_github_io-BAP");
+      await eventually(sidebar.isOpen, Boolean, "the sidebar did not open");
+      await sidebar.click(button);
+      await t.driver.answerPermissionPrompt(false);
+      await eventually(() => sidebar.eval(`document.getElementById("siteAccessArea").textContent`), (text) => text.includes("Access was not given"), "the panel does not say that it was refused");
+      equal(await act("click", { selector: "#go" }), NO_ACCESS);
+      await sidebar.click(button);
+      await t.driver.answerPermissionPrompt(true);
+      await eventually(() => sidebar.eval(`document.getElementById("siteAccessArea").hidden`), Boolean, "the button is still there");
+      return t.call("click", { selector: "#go" });
+    },
+    check: async (_, page, t) => {
+      await sawEvent(page, "click:go");
+      equal((await t.must("take_screenshot", {})).images.length, 1);
+      // The dialog watch of a page opened from now on is back too.
+      await t.must("navigate", { url: t.url("/dialogs") });
+      match((await t.must("click", { selector: "#confirm" })).text, /sure\?/);
+      await t.must("handle_dialog", { action: "accept" });
+    },
+  });
+  restricted("take_screenshot", "with access to one website only: that site works, and a picture asks for all", {
+    browsers: ["firefox"],
+    alone: true,
+    expectsError: false,
+    timeout: 30000,
+    run: async (t) => {
+      const act = async (tool, args) => (await t.call(tool, args)).error;
+      const page = t.page(t.key);
+      await t.must("navigate", { url: t.url("/basic") });
+      await t.driver.revokeSiteAccess(["http://127.0.0.1/*"]);
+      await t.must("click", { selector: "#go" });
+      await sawEvent(page, "click:go");
+      equal(await act("take_screenshot", {}), SOME_SITES);
+      equal((await fromPanel(t, "tab_recording_start")).error, SOME_SITES);
+      await t.must("navigate", { url: t.url("/form", "localhost") });
+      equal(await act("click", { selector: "#send" }), OTHER_SITE);
+      // A frame of a site without access, in a page of the one that has it.
+      await t.must("navigate", { url: t.url("/frames") });
+      const inFrame = `AutoDOM has no access to the site of this frame (localhost) in Firefox, only to some others. ${ASK}`;
+      const { json: listed } = await t.must("list_iframes");
+      const { frameId, documentId } = (listed.iframes || listed.frames).find((f) => (f.url || f.src).includes("?cross"));
+      const press = { action: "click", selector: "#inner" };
+      equal(await act("iframe_interact", { frameId, documentId, ...press }), `iframe interaction failed: ${inFrame}`);
+      equal(await act("iframe_interact", { iframeSelector: "#cross", ...press }), inFrame.replace("this frame", "a frame in this page"));
+      equal(await act("click", { frameId, selector: "#inner" }), inFrame);
+      // It is in that frame only; #inner is in the other one too, so the search is not complete either.
+      for (const selector of ["#only", "#inner"]) equal(await act("click", { selector }), `Target search incomplete: ${selector}. ${inFrame.replace("this frame", "a frame in this page")}`);
+      await t.must("iframe_interact", { iframeSelector: "#same", ...press });
+      // What Firefox leaves out without a word is said: a frame in media_list, a request of another site.
+      const elsewhere = inFrame.replace("this frame", "a frame in this page");
+      equal((await t.must("media_list")).json.note, elsewhere);
+      equal(await act("media_control", { action: "play" }), elsewhere);
+      match((await t.must("wait_for_network_idle", { idleTime: 100 })).json.note, /a request to another website may still be running/);
+      await t.must("navigate", { url: t.url("/form", "localhost") });
+      // Judged step by step: it starts on a site without access and works on the one that has it.
+      const { json } = await t.call("batch_actions", { actions: [{ tool: "navigate", params: { url: t.url("/basic") } }, { tool: "click", params: { selector: "#go" } }] });
+      deepEqual(json.map((step) => step.result.success), [true, true], JSON.stringify(json));
+      await sawEvent(page, "click:go");
+      const blank = await t.extension(`chrome.tabs.create({ url: "about:blank", active: false }).then(({ id }) => id)`);
+      await t.must("pin_tab", { tabId: blank });
+      match(String(await act("click", { selector: "body" })), /the tab is blank \(about:blank\).*Call navigate first/);
+      await t.must("navigate", { url: t.url("/basic") });
+
+      const { sidebar } = t.driver;
+      if (!(await sidebar.isOpen())) await t.driver.clickBrowser("#autodom_eziocode_github_io-BAP");
+      await eventually(() => sidebar.eval(`document.getElementById("siteAccessArea").textContent`).catch(() => ""), (text) => /access to some websites only/.test(text), "the panel does not say what is missing");
+      await sidebar.click(`document.querySelector("#siteAccessArea:not([hidden]) button")`);
+      await t.driver.answerPermissionPrompt(true);
+      await eventually(() => sidebar.eval(`document.getElementById("siteAccessArea").hidden`), Boolean, "the button is still there");
+      return t.call("take_screenshot", {});
+    },
+    check: (r) => equal(r.images.length, 1),
+  });
+  restricted("click", "AutoDOM knows the sites this Firefox closes to add-ons", {
+    browsers: ["firefox"],
+    expectsError: false,
+    run: async (t) => {
+      const theirs = await t.driver.privileged(`return Services.prefs.getDefaultBranch("").getStringPref("extensions.webextensions.restrictedDomains").split(",").sort()`);
+      const ours = [...new Function("globalThis", "chrome", readFileSync(new URL("../../extension/firefox/site-access.js", import.meta.url), "utf8") + ";return globalThis.AutoDOMFirefoxAccess.RESTRICTED_HOSTS")({}, {})].sort();
+      return { json: { theirs, ours }, text: "" };
+    },
+    check: ({ json }) => deepEqual(json.ours, json.theirs),
   });
   restricted("click", "works again on the next normal page", {
     page: undefined,
@@ -3101,12 +3211,140 @@ function imageSize({ data }) {
     call: (t) => fromPanel(t, "tab_recording_start"),
     check: (r) => equal(r.json.permissionRequired, "tabCapture"),
   });
-  chat("tab_recording_start", "records video", {
+  // Firefox needs no permission. The page turns red, then blue: the video has to show both.
+  const paint = (page, color) => page.eval(`void (document.body.replaceChildren(), document.documentElement.style.background = document.body.style.background = "${color}")`);
+  const record = {
     browsers: ["firefox"],
+    timeout: 40000,
+    setup: (_, page) => paint(page, "rgb(255, 0, 0)"),
+    cleanup: (t) => t.driver.panel({ type: "CHAT_TOOL_CALL", tool: "tab_recording_stop", params: {}, requestId: "e2e" }),
+  };
+  const toolbarIcon = (t) => t.extension("Promise.all([chrome.action.getBadgeText({}), chrome.action.getTitle({})])");
+  const stopped = async (t) => {
+    const reply = await t.driver.panel({ type: "CHAT_TOOL_CALL", tool: "tab_recording_stop", params: {}, requestId: "e2e" });
+    equal(reply.ok, true, JSON.stringify(reply));
+    ok(reply.sizeBytes > 0 && reply.durationMs > 0, JSON.stringify(reply));
+    match(reply.mimeType, /^video\/webm/);
+    return reply;
+  };
+  // Saved as the panel saves it, then played in the page.
+  async function played(t, page, { objectUrl, sizeBytes }) {
+    const filename = `recording-${t.key.replace("=", "")}.webm`;
+    const saved = await t.driver.panel({ type: "DOWNLOAD_LAST_RECORDING", objectUrl, filename });
+    equal(saved.ok, true, JSON.stringify(saved));
+    const file = join(t.driver.downloads, filename);
+    await eventually(() => existsSync(file) && readFileSync(file).length, (size) => size === sizeBytes, "the video was not saved whole", 8000);
+    return page.eval(`(async () => {
+      const video = document.createElement("video");
+      video.muted = true;
+      const on = (name) => new Promise((r, no) => (video.addEventListener(name, r, { once: true }), video.addEventListener("error", () => no(new Error("the video does not play: " + video.error?.message)), { once: true })));
+      const ready = on("loadeddata");
+      video.src = URL.createObjectURL(new Blob([Uint8Array.fromBase64("${readFileSync(file).toString("base64")}")], { type: "video/webm" }));
+      await ready;
+      const canvas = Object.assign(document.createElement("canvas"), { width: 8, height: 8 });
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      const colors = [];
+      const look = () => {
+        context.drawImage(video, 0, 0, 8, 8);
+        const [r, g, b] = context.getImageData(4, 4, 1, 1).data;
+        const color = r > 180 && b < 80 ? "red" : b > 180 && r < 80 ? "blue" : [r, g, b].join();
+        if (colors.at(-1) !== color) colors.push(color);
+      };
+      look();
+      const ended = on("ended");
+      const timer = setInterval(look, 30);
+      await video.play();
+      await ended;
+      look();
+      clearInterval(timer);
+      return { colors, width: video.videoWidth, height: video.videoHeight, seconds: video.currentTime, sound: video.mozHasAudio };
+    })()`, { timeout: 8000 });
+  }
+  chat("tab_recording_start", "records video", {
+    ...record,
     call: (t) => fromPanel(t, "tab_recording_start"),
-    check: async (_, __, t) => {
+    check: async (r, page, t) => {
+      match(r.json.note, /has no sound/);
       equal((await fromPanel(t, "tab_recording_status")).recording, true);
-      equal((await fromPanel(t, "tab_recording_stop")).ok, true);
+      await sleep(1200);
+      await paint(page, "rgb(0, 0, 255)");
+      await sleep(1200);
+      const reply = await stopped(t);
+      const video = await played(t, page, reply);
+      deepEqual(video.colors, ["red", "blue"]);
+      equal(video.sound, false);
+      ok(video.seconds > 1.8 && video.seconds < 6, `it lasts ${video.seconds} s`);
+      const [width, height] = await page.eval("[innerWidth, innerHeight]");
+      ok(Math.abs(video.width - width) <= 1 && Math.abs(video.height - height) <= 1, `the video is ${video.width}×${video.height}, the page ${width}×${height}`);
+      // Freed once it is saved.
+      await eventually(() => fromPanel(t, "tab_recording_status"), (now) => now.heldBytes === 0, "the recording is still in memory");
+    },
+  });
+  chat("tab_recording_start", "goes on while the tab is in the background", {
+    ...record,
+    call: (t) => fromPanel(t, "tab_recording_start"),
+    check: async (_, page, t) => {
+      const { json } = await t.must("list_tabs", { all: true });
+      const other = json.tabs.find((tab) => !tab.url.includes(t.key));
+      await t.extension(`chrome.tabs.update(${other.id}, { active: true }).then(() => true)`);
+      await eventually(() => page.eval("document.visibilityState"), (now) => now === "hidden", "the tab is still in front");
+      // The user sees it outside the panel: on the toolbar icon and on the page.
+      deepEqual(await toolbarIcon(t), ["REC", 'AutoDOM is recording the tab "Basic"']);
+      const sign = () => page.eval(`document.getElementById("__bmcp_session_border_badge")?.textContent`);
+      equal(await sign(), "REC");
+      await sleep(600);
+      await paint(page, "rgb(0, 0, 255)");
+      await sleep(1200);
+      const video = await stopped(t);
+      await eventually(() => toolbarIcon(t), ([badge, title]) => badge === "" && !title.includes("recording"), "the icon still says that it records");
+      equal(await sign(), "MCP");
+      deepEqual((await played(t, page, video)).colors, ["red", "blue"]);
+    },
+  });
+  media("finish_session", "a recording of the user's tab goes on, and the reply names it", {
+    ...record,
+    page: undefined,
+    setup: undefined,
+    alone: true,
+    run: async (t) => {
+      await t.must("navigate", { url: t.url("/form") });
+      const url = t.url("/basic");
+      await t.extension(`chrome.tabs.create({ url: ${JSON.stringify(url)}, active: true }).then(() => true)`);
+      await eventually(() => t.page("/basic").eval("document.readyState").catch(() => ""), (now) => now === "complete", "the tab did not open");
+      const { ok: started, error } = await t.driver.panel({ type: "CHAT_TOOL_CALL", tool: "tab_recording_start", params: {}, requestId: "e2e" });
+      equal(started, true, error);
+      return t.call("finish_session", {});
+    },
+    check: async (r, _, t) => {
+      equal(r.json.stillRecording?.title, "Basic", r.text);
+      equal((await stopped(t)).stopReason, undefined);
+    },
+  });
+  chat("tab_recording_start", "a background page that starts again takes the signs away", {
+    ...record,
+    call: (t) => fromPanel(t, "tab_recording_start"),
+    check: async (_, page, t) => {
+      const sign = () => page.eval(`document.getElementById("__bmcp_session_border_badge")?.textContent`);
+      equal((await toolbarIcon(t))[0], "REC");
+      equal(await sign(), "REC");
+      await t.driver.restartBackground();
+      await eventually(() => toolbarIcon(t), ([badge, title]) => badge === "" && !title.includes("recording"), "the icon still says that it records", 10000);
+      await eventually(sign, (now) => now !== "REC", "the page still says that it is recorded");
+      await t.session.mcp.waitForExtension();
+    },
+  });
+  chat("tab_recording_start", "stops by itself at the time and the size it was given", {
+    ...record,
+    call: (t) => fromPanel(t, "tab_recording_start", { maxDurationSec: 1 }),
+    check: async (_, page, t) => {
+      const over = () => eventually(() => t.driver.panel({ type: "CHAT_TOOL_CALL", tool: "tab_recording_status", params: {}, requestId: "e2e" }), (now) => now.recording === false, "it still records", 8000);
+      await over();
+      equal((await stopped(t)).stopReason, "duration cap");
+      await fromPanel(t, "tab_recording_start", { maxBytes: 1000 });
+      await over();
+      const reply = await stopped(t);
+      equal(reply.stopReason, "size cap");
+      ok((await played(t, page, reply)).seconds >= 0);
     },
   });
   chat("tab_recording_stop", "when nothing is recorded: says so", {
@@ -3413,6 +3651,72 @@ function imageSize({ data }) {
       await sleep(300);
       ok(!(await events(page)).includes("click:go"));
     },
+  });
+  // As the user is told: they open the sidebar themselves, read the question and press a button.
+  const TOOLBAR_ICON = "#autodom_eziocode_github_io-BAP";
+  const inQuestion = (label) => `[...document.querySelectorAll("#approvalArea button")].find((b) => b.textContent === "${label}")`;
+  const userOpens = {
+    "the toolbar icon": (t) => t.driver.clickBrowser(TOOLBAR_ICON),
+    "Alt+Shift+K": (t) => t.driver.pressKeys("Alt+Shift+K"),
+    "Alt+Shift+L": (t) => t.driver.pressKeys("Alt+Shift+L"),
+  };
+  for (const [way, open] of Object.entries(userOpens)) {
+    approval("confirm_action", `the user opens the sidebar with ${way}, and only their answer runs the click`, {
+      browsers: ["firefox"],
+      alone: true,
+      run: async (t) => {
+        const page = t.page(t.key);
+        const refused = await held(t, page);
+        equal(await t.driver.sidebar.isOpen(), false);
+        await open(t);
+        await eventually(t.driver.sidebar.isOpen, Boolean, `${way} did not open the sidebar`);
+        if (way === "Alt+Shift+L") {
+          const prompt = () => t.driver.sidebar.eval(`document.getElementById("__autodom_chat_input")?.value`);
+          await eventually(() => t.driver.sidebar.eval("document.activeElement?.id"), (id) => id === "__autodom_chat_input", "the cursor is not in the prompt");
+          // Firefox leaves the keyboard with the page: no add-on can move it into a sidebar.
+          await t.driver.sidebar.click(`document.getElementById("__autodom_chat_input")`);
+          const tips = await t.driver.sidebar.eval(`document.querySelector(".welcome-tips-body").textContent.replace(/\\s+/g, " ")`);
+          match(tips, /Toggle panel Alt\+Shift\+K Go to the prompt Alt\+Shift\+L, then click it/);
+          ok(!tips.includes("Ctrl"), tips);
+          for (const key of "/help") await t.driver.pressKeys(key);
+          await eventually(prompt, (value) => value === "/help", "what the user types does not reach the prompt");
+          await t.driver.pressKeys("Enter");
+          await eventually(() => t.driver.sidebar.eval("document.body.textContent"), (text) => text.includes("Alt+Shift+K — Toggle sidebar") && !text.includes("Ctrl+Shift+K"), "/help names other shortcuts");
+        }
+        await t.driver.sidebar.click(inQuestion("Reject"));
+        match((await t.call("confirm_action", refused)).json.message, /The user rejected click; it did not run/);
+        ok(!(await events(page)).includes("click:go"), "the click ran although the user rejected it");
+        const wanted = await held(t, page);
+        match(await t.driver.sidebar.eval(`document.getElementById("approvalArea").textContent`), /wants to run click on localhost/);
+        await t.driver.sidebar.click(inQuestion("Approve"));
+        return t.call("confirm_action", wanted);
+      },
+      check: async (_, page, t) => {
+        await sawEvent(page, "click:go");
+        if (way === "Alt+Shift+L") return;
+        await open(t);
+        await eventually(t.driver.sidebar.isOpen, (now) => now === false, `${way} did not close the sidebar`);
+      },
+    });
+  }
+  approval("confirm_action", "a click on the notification says how to open the sidebar, which Firefox refuses it", {
+    browsers: ["firefox"],
+    alone: true,
+    run: async (t) => {
+      const wanted = await held(t, t.page(t.key));
+      const note = (accept, what) => eventually(() => t.driver.notifications(), (now) => accept.test(now["autodom.approval"] ?? ""), what);
+      await note(/wants to run click on localhost\. Click the AutoDOM icon in the toolbar to answer/, "no notification");
+      await t.driver.notifications("autodom.approval");
+      await note(/did not open from here\. Click the AutoDOM icon in the toolbar to answer/, "the refusal was not told");
+      equal(await t.driver.sidebar.isOpen(), false);
+      await t.driver.clickBrowser(TOOLBAR_ICON);
+      await eventually(t.driver.sidebar.isOpen, Boolean, "the icon did not open the sidebar");
+      await t.driver.sidebar.click(inQuestion("Approve"));
+      const reply = await t.call("confirm_action", wanted);
+      equal((await t.driver.notifications())["autodom.approval"], undefined);
+      return reply;
+    },
+    check: (_, page) => sawEvent(page, "click:go"),
   });
   approval("approval_rules", "shows the user's rule", { check: (r) => match(r.text, /localhost/) });
   // The panel's side of it, which no agent may call.

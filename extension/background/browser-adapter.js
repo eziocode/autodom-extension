@@ -25,6 +25,9 @@
  *     panel.open(windowId) -> Promise              needs the user's click or key press
  *     panel.openPrompt(windowId) -> Promise        the same, with the cursor in the prompt
  *     panel.isOpen() -> boolean                    is one open in any window?
+ *     panel.needsGesture: boolean     it opens only in the user's click or key press itself,
+ *                                     before anything is awaited, and the toolbar icon is ours
+ *     panel.otherWay: string | null   how the user opens it when that failed
  *     linkChanged(on)                 the link to the bridge began or ended
  *     takeoverChanged(tabId, on)      the user took a tab over, or gave it back
  *     isDialogOpen(tabId) -> Promise<boolean>   whether the dialog last reported for the
@@ -42,8 +45,8 @@
  *                                     tab. Firefox undoes all of it when a part fails, and
  *                                     notes who asked, to end it with that session
  *     noteOnReply(tabId) -> string | undefined   what the next reply about the tab must say
- *     emulationNote({ userAgent, network, geolocation, clientId }) -> string | undefined   how long these
- *                                     last, and what they do not reach
+ *     emulationNote({ userAgent, network, geolocation, clientId }) -> string | undefined   how long
+ *                                     these last, and what they do not reach. Firefox: a Promise
  *     tabSize                         the worker's tab-size.js, which it puts here: Firefox ends a
  *                                     size by itself too, and has to say so there
  *     userIsAway(windowId)            true: that window was made for a tab's size, and the user is
@@ -53,6 +56,21 @@
  *     setupHint: string | null        what to do when the helper is missing
  *     restartAfterSetup: boolean      the browser sees a newly installed helper only after a restart
  *     setupTakesId: boolean           setup can add this extension's ID to the helper's callers
+ *     siteAccess() -> Promise<boolean>   may AutoDOM work on every website?
+ *     captureVisible(tab, options) -> Promise<data URL>   a picture of a tab that is in front
+ *     toolRefusal(tool, address) -> Promise<string | null>   why the tool cannot run on that
+ *                                     page. null: this browser says it by itself (Chromium)
+ *     pageRefusal(message, tabId, frame) -> Promise<string | null>   what the browser's error about
+ *                                     a page means, in words for the agent. null: it is clear.
+ *                                     frame: { frameId?, documentId? }, where the script was to run
+ *     closedFrame(tabId, open) -> Promise<string | null>   that AutoDOM may not enter a frame of
+ *                                     the page, by its site. open: frames that did answer
+ *     recorder(message) -> Promise   takes the AUTODOM_REC_* messages, with a tabId in place of a
+ *                                     stream. null: the offscreen page does (Chromium)
+ *     onRecording(fn)                 fn(tabId | null) when a recording began or ended. Only where
+ *                                     the browser itself does not mark the tab. Chromium has none
+ *     unseenRequests() -> Promise<string | null>   that chrome.webRequest does not report every
+ *                                     request of a page right now, and which it leaves out
  *     updateNote(installType) -> string   only where the browser alone updates AutoDOM and
  *                                     cannot be asked to look: what to tell the user.
  *                                     Chromium has none
@@ -108,7 +126,12 @@
     const port = sidePanelPorts.get(windowId);
     if (port) return port.postMessage({ type: "AUTODOM_SIDEPANEL_FOCUS" });
     focusPrompt.add(windowId);
-    await open(windowId);
+    try {
+      await open(windowId);
+    } catch (err) {
+      focusPrompt.delete(windowId); // or a panel opened later would take the cursor
+      throw err;
+    }
   }
 
   // Listens in every browser: a panel page nobody answers reconnects for ever.
@@ -141,7 +164,7 @@
     },
     can: { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true, watchQuietly: false, sizeInCssPx: false, sizeOutlivesDebugger: false },
     keepAwake() {}, // the socket and the offscreen page do it
-    panel: { toggle: togglePanel, open: openPanel, openPrompt, isOpen: () => sidePanelPorts.size > 0 },
+    panel: { toggle: togglePanel, open: openPanel, openPrompt, isOpen: () => sidePanelPorts.size > 0, needsGesture: false, otherWay: null },
     linkChanged() {},
     takeoverChanged() {},
     isDialogOpen: async () => true,
@@ -159,6 +182,14 @@
     setupHint: null,
     restartAfterSetup: true,
     setupTakesId: true,
+    siteAccess: () => chrome.permissions.contains({ origins: ["<all_urls>"] }),
+    captureVisible: (tab, options) => chrome.tabs.captureVisibleTab(tab.windowId, options),
+    toolRefusal: null,
+    pageRefusal: null,
+    closedFrame: null,
+    unseenRequests: null,
+    recorder: null,
+    onRecording: null,
     updateNote: null,
     notPossible: (what, reason) => ({ error: `${what} is not possible in ${name()}: ${reason}` }),
   };

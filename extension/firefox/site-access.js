@@ -1,0 +1,148 @@
+/**
+ * AutoDOM on Firefox: may the add-on work on websites?
+ *
+ * The user can take the access away, for every site or for one, and give it back at any
+ * time, so it is asked before each call that needs a page. Firefox's own refusal is the
+ * same text for "no access" and for a page no add-on may touch; pageRefusal() tells them apart.
+ */
+(function () {
+  "use strict";
+
+  const ALL = "<all_urls>";
+  const ASK = 'Open the AutoDOM panel and choose "Allow access to websites".';
+  const NO_ACCESS = `AutoDOM has no access to websites in Firefox. ${ASK}`;
+  const OTHER_SITE = `AutoDOM has no access to this website in Firefox, only to some others. ${ASK}`;
+  const otherFrame = (where) => `AutoDOM has no access to the site of ${where} in Firefox, only to some others. ${ASK}`;
+  // tabs.captureTab needs <all_urls> itself, whatever site the tab shows.
+  const SOME_SITES =
+    `AutoDOM has access to some websites only, and Firefox lets it take a picture of a tab or record one only with access to all of them. ${ASK}`;
+  // "Cannot inject" is what the waits look for to stop at once.
+  const SAID = "Cannot inject script into this page: it is restricted";
+  const RESTRICTED =
+    "Cannot inject script into this page: it is restricted. Firefox lets no add-on act on its own pages (about:, view-source:) or on Mozilla's add-on and account sites.";
+  const OWN_PAGE =
+    "Cannot inject script into this page: it is restricted. Firefox shows a page of its own at this address, on which no add-on may act: an error page because the address could not be opened, a blank page, or its PDF viewer.";
+  const BLANK = "Cannot inject script into this page: the tab is blank (about:blank), there is no website in it yet. Call navigate first.";
+  // "… for the tab", or "… for the tab or frames" when frames or documents were named.
+  const FIREFOX_REFUSED = /Missing host permission/;
+
+  // The browser's own work, what AutoDOM keeps itself, or steps that are asked about one by one.
+  const NEEDS_NO_PAGE = new Set(
+    `navigate open_new_tab list_tabs switch_tab close_tab wait_for_new_tab pin_tab unpin_tab get_pinned_tab finish_session
+     list_popups switch_to_popup close_popup wait_for_popup handle_dialog list_downloads wait_for_download
+     browser_navigate browser_navigate_back browser_tabs browser_close browser_handle_dialog
+     har_status har_stop har_entries start_recording stop_recording get_recording get_session_summary
+     workflow_list workflow_get workflow_save workflow_delete workflow_export workflow_from_recording workflow_record_stop
+     batch_actions workflow_run workflow_run_many
+     tab_recording_status tab_recording_stop approval_rules_get approval_rules_set takeover_set autodom_diagnostics`.split(/\s+/),
+  );
+  const NEEDS_PICTURE = new Set(["take_screenshot", "browser_take_screenshot", "tab_recording_start"]);
+  const needsPage = (tool) => !NEEDS_NO_PAGE.has(tool) && !/^(__|run_|schedule_|shortcut_)/.test(tool);
+
+  // extensions.webextensions.restrictedDomains, which an add-on cannot read.
+  // The end-to-end suite compares this list with the one of the Firefox it runs.
+  const RESTRICTED_HOSTS = new Set([
+    "accounts-static.cdn.mozilla.net", "accounts.firefox.com", "addons.cdn.mozilla.net", "addons.mozilla.org",
+    "api.accounts.firefox.com", "content.cdn.mozilla.net", "discovery.addons.mozilla.org", "oauth.accounts.firefox.com",
+    "profile.accounts.firefox.com", "support.mozilla.org", "sync.services.mozilla.com",
+  ]);
+
+  function isRestricted(address) {
+    let url;
+    try {
+      url = new URL(address);
+    } catch (_) {
+      return false;
+    }
+    if (url.protocol === "about:") return url.href !== "about:blank";
+    if (["chrome:", "resource:", "moz-extension:", "view-source:"].includes(url.protocol)) return true;
+    return RESTRICTED_HOSTS.has(url.hostname);
+  }
+
+  const has = (origin) => chrome.permissions.contains({ origins: [origin] }).catch(() => false);
+  const siteAccess = () => has(ALL);
+  const someAccess = async () => ((await chrome.permissions.getAll().catch(() => null))?.origins?.length ?? 0) > 0;
+  const noPicture = async () => ((await someAccess()) ? SOME_SITES : NO_ACCESS);
+  const noPage = async () => ((await someAccess()) ? OTHER_SITE : NO_ACCESS);
+
+  /**
+   * tabs.captureTab. Use this one only: when an add-on without site access as much as reads
+   * chrome.tabs.captureTab, Firefox leaves it undefined until the background page restarts,
+   * also when the access is back. Read before, it goes on working without access.
+   */
+  async function captureTab(tabId, options) {
+    if (!(await siteAccess())) throw Object.assign(new Error(await noPicture()), { noAccess: true });
+    return chrome.tabs.captureTab(tabId, options);
+  }
+
+  async function mayEnter(address) {
+    if (await siteAccess()) return true;
+    const { protocol, hostname } = URL.parse(address ?? "") ?? {};
+    return /^https?:$/.test(protocol ?? "") && has(`${protocol}//${hostname}/*`);
+  }
+
+  const addressOf = async (tabId) => (tabId == null ? undefined : (await chrome.tabs.get(tabId).catch(() => null))?.url);
+
+  /** Before a tool runs: why it cannot, or null. On a restricted page the tool says so itself. */
+  async function toolRefusal(tool, address) {
+    if (NEEDS_PICTURE.has(tool)) return (await siteAccess()) ? null : noPicture();
+    if (!needsPage(tool) || isRestricted(address) || (await mayEnter(address))) return null;
+    return address === "about:blank" && (await someAccess()) ? BLANK : noPage();
+  }
+
+  const isWebsite = (url) => /^https?:/i.test(url ?? "");
+  // The end of a host name says whose it is.
+  const hostOf = (url) => (URL.parse(url)?.hostname || url).replace(/^.+(?=.{50}$)/, "…");
+  const framesOf = async (tabId) => (tabId == null ? null : await chrome.webNavigation.getAllFrames({ tabId }).catch(() => null)) || [];
+
+  // The address that decides about a frame: its own, or that of the frame around it when it
+  // has none (about:blank, srcdoc). undefined: not known.
+  function deciding(frames, frame) {
+    while (frame && /^about:/i.test(frame.url)) frame = frames.find((f) => f.frameId === frame.parentFrameId);
+    return frame?.url;
+  }
+
+  async function noFrame(address) {
+    if (!(await someAccess())) return NO_ACCESS;
+    return otherFrame(isWebsite(address) ? `this frame (${hostOf(address)})` : "a frame in this page");
+  }
+
+  // webRequest reports only requests to the sites that are allowed.
+  const unseenRequests = async () =>
+    (await siteAccess()) ? null : `Firefox reports only requests to websites that AutoDOM has access to, and that is not all of them: a request to another website may still be running. ${ASK}`;
+
+  /** That a frame of the page, none of the `open` ones, may not be entered; null when all may. */
+  async function closedFrame(tabId, open = []) {
+    if (await siteAccess()) return null;
+    const frames = await framesOf(tabId);
+    const closed = new Set(); // hosts
+    for (const frame of frames) {
+      if (!frame.frameId || open.includes(frame.frameId)) continue;
+      const address = deciding(frames, frame);
+      if (isWebsite(address) && !(await mayEnter(address))) closed.add(hostOf(address));
+    }
+    if (!closed.size) return null;
+    if (!(await someAccess())) return NO_ACCESS;
+    return otherFrame(`${closed.size === 1 ? "a frame" : "some frames"} in this page (${[...closed].slice(0, 3).join(", ")}${closed.size > 3 ? ` and ${closed.size - 3} more` : ""})`);
+  }
+
+  /** What stands behind Firefox's refusal of a script, or null for any other error. */
+  async function pageRefusal(message, tabId, { frameId, documentId } = {}) {
+    if (!FIREFOX_REFUSED.test(message) || message.includes(SAID)) return null;
+    let address = await addressOf(tabId);
+    if (/or frames/.test(message)) {
+      const frames = await framesOf(tabId);
+      const frame = frames.find((f) => (documentId !== undefined ? f.documentId === documentId : f.frameId === frameId));
+      if (!frame && !(await siteAccess()) && (await mayEnter(address))) return noFrame();
+      if (frame?.frameId) {
+        address = deciding(frames, frame) ?? frame.url;
+        if (!isRestricted(address) && !(await mayEnter(address))) return noFrame(address);
+      }
+    }
+    if (address === "about:blank" && (await someAccess())) return BLANK;
+    if (!isRestricted(address) && !(await mayEnter(address))) return noPage();
+    return `${isRestricted(address) ? RESTRICTED : OWN_PAGE} (${message})`;
+  }
+
+  globalThis.AutoDOMFirefoxAccess = { siteAccess, someAccess, captureTab, toolRefusal, pageRefusal, closedFrame, unseenRequests, isRestricted, RESTRICTED_HOSTS };
+})();

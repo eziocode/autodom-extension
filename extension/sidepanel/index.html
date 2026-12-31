@@ -19,7 +19,11 @@
       (there is no host page in this context — we live inside Chrome's
       native side panel).
     -->
-    <div id="approvalArea" role="alert" hidden></div>
+    <div id="panelNotices">
+      <div id="siteAccessArea" role="alert" hidden></div>
+      <div id="approvalArea" role="alert" hidden></div>
+    </div>
+    <script src="site-access.js"></script>
     <script src="approvals.js"></script>
     <script src="bootstrap.js"></script>
     <script src="../common/webext-api.js"></script>

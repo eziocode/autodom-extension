@@ -784,7 +784,8 @@ In-browser chat panel providers (not used by IDE agents):
 Keys entered in the popup are held in `chrome.storage.session` (memory only).
 
 Keyboard shortcuts: Cmd/Ctrl+Shift+K toggles the side panel with the chat,
-Cmd/Ctrl+Shift+L opens it with the cursor in the prompt. The chat is never part of a web page.
+Cmd/Ctrl+Shift+L opens it with the cursor in the prompt. In Firefox they are Alt+Shift+K and
+Alt+Shift+L, and you click the prompt before you type. The chat is never part of a web page.
 
 ## Security model
 
@@ -817,7 +818,7 @@ Details and extension permissions: [SECURITY.md](SECURITY.md).
 | Console or network tools prompt for permission | They ask once per site, by design |
 | Output looks truncated | Follow the `recall {id:"..."}` hint, or pass `verbose: true` |
 | Port in use | `node server/index.js --stop`, or run a second instance with `--port 9877` |
-| Chat panel: `Ollama 403` | Start Ollama with `OLLAMA_ORIGINS="chrome-extension://*,http://localhost,http://127.0.0.1"` |
+| Chat panel: `Ollama 403` | Start Ollama with `OLLAMA_ORIGINS="chrome-extension://*,moz-extension://*,http://localhost,http://127.0.0.1"` |
 | Chat panel: model not found | Pick an installed model in the provider settings |
 | Update status looks stale | Popup, Updates, Clear extension cache |
 

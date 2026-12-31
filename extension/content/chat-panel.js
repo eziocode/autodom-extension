@@ -204,6 +204,12 @@
     ];
   }
 
+  // The manifest says them: Firefox has its own.
+  const shortcut = (name) => chrome.runtime.getManifest().commands[name].suggested_key.default;
+  const shortcutKeys = (name) => shortcut(name).split("+").map((key) => `<kbd>${key}</kbd>`).join("+");
+  // Firefox leaves the keyboard with the page when a sidebar opens.
+  const promptNeedsClick = () => !!chrome.runtime.getManifest().sidebar_action;
+
   function getWelcomeMarkup(options = {}) {
     const {
       subtitle,
@@ -228,11 +234,11 @@
           <div class="welcome-tips-body">
             <div class="welcome-tips-row">
               <span class="tip-label">Toggle panel</span>
-              <span><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd></span>
+              <span>${shortcutKeys("toggle-chat-panel")}</span>
             </div>
             <div class="welcome-tips-row">
               <span class="tip-label">Go to the prompt</span>
-              <span><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd></span>
+              <span>${shortcutKeys("toggle-inline-ai")}${promptNeedsClick() ? ", then click it" : ""}</span>
             </div>
             <div class="welcome-tips-row">
               <span class="tip-label">Send</span>
@@ -1142,7 +1148,7 @@
     <div class="autodom-chat-header" role="banner">
       <div class="autodom-chat-header-left">
         <div class="autodom-chat-header-logo" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><polygon points="12 2 14 9 22 12 14 15 12 22 10 15 2 12 10 9" fill="white" stroke="none"/></svg>
+          <svg viewBox="0 0 24 24"><polygon points="12 2 14 9 22 12 14 15 12 22 10 15 2 12 10 9" stroke="none"/></svg>
         </div>
         <div class="autodom-chat-header-titlebox">
           <span class="autodom-chat-header-title">AutoDOM AI</span>
@@ -6291,6 +6297,7 @@
   }
 
   function _handleHelpCommand() {
+    const keys = (name) => shortcut(name).replace(/^Ctrl/, "Cmd/Ctrl");
     // Help is always available regardless of connection status
     const helpText =
       "\u{1F4D6} AutoDOM AI Chat Commands\n\n" +
@@ -6324,8 +6331,8 @@
       "  /rules \u2014 Approval rules for IDE agents (add deny|ask|allow <site> [write|destructive|any] [tool,tool], rm <n>, clear)\n" +
       "  /extract \u2014 Extract page text\n\n" +
       "Shortcuts:\n" +
-      "  Cmd/Ctrl+Shift+K \u2014 Toggle sidebar\n" +
-      "  Cmd/Ctrl+Shift+L \u2014 Go to the prompt";
+      `  ${keys("toggle-chat-panel")} \u2014 Toggle sidebar\n` +
+      `  ${keys("toggle-inline-ai")} \u2014 Go to the prompt${promptNeedsClick() ? ", then click it" : ""}`;
     addMessage("assistant", helpText);
     _pushHistory({ role: "assistant", content: helpText });
   }
@@ -6771,7 +6778,7 @@
         const r = await callTool("tab_recording_start", {});
         if (r && r.ok) {
           _setToolbarState({ tabRecording: true });
-          _showChatToast("🔴 Recording this tab… click again to stop");
+          _showChatToast("🔴 Recording this tab… click again to stop" + (r.note ? `. ${r.note}` : ""));
         } else {
           _showChatToast("Could not start recording: " + (r && (r.error || r.reason) || "unknown"));
         }

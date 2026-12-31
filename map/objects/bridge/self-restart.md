@@ -27,12 +27,12 @@ client's MCP `initialize` is replayed so the stateful session survives
 - Pure helpers: `readDiskVersion` (`server/self-restart.js:37`), `isNewerVersion` (`:49`),
   `preflightServer` (`:63`), `createHandshakeTap` (`:89`), `startRelay` (`:163`).
 - Switch: `SELF_RESTART_ENABLED` unless `--no-auto-restart` / `AUTODOM_AUTO_RESTART=0`
-  (`server/index.js:2108`); settle delay `AUTODOM_RESTART_SETTLE_MS` 10 s (`:2118`).
+  (`server/index.js:2127`); settle delay `AUTODOM_RESTART_SETTLE_MS` 10 s (`:2137`).
 - Gate: `maybeRestartForUpdate` waits for stale code to settle and the bridge to be idle, retries
-  forced requests: `server/index.js:2249-2273`. `restartInPlace` preflights the new code first
-  and stays on the old version if it is not ready: `:2165-2177`.
+  forced requests: `server/index.js:2268-2292`. `restartInPlace` preflights the new code first
+  and stays on the old version if it is not ready: `:2184-2196`.
 - Fleet: primary sends `BRIDGE_CHECK_STALE` to every proxy, then restarts itself:
-  `requestFleetRestartCheck`, `:2274-2284`.
+  `requestFleetRestartCheck`, `:2293-2303`.
 - Bridges older than `SELF_RESTART_MIN_VERSION` 5.4.0 cannot do this; the native host restarts
   them (`server/bridge-reaper.js:164`, `decideLegacyRestart` `:186`).
 
