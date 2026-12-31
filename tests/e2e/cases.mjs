@@ -1060,10 +1060,7 @@ function imageSize({ data }) {
     await page.userClick("open");
     await eventually(() => t.page(`/second?popup&${t.key}`).exists(), Boolean, "the user's click opened no popup");
   };
-  const closePopups = async (t) => {
-    const { json } = await t.call("list_popups", { popupsOnly: true });
-    for (const w of json?.windows || []) await t.call("close_popup", { windowId: w.windowId });
-  };
+  const closePopups = (t) => t.extension(`chrome.windows.getAll().then((all) => Promise.all(all.filter((w) => w.type === "popup").map((w) => chrome.windows.remove(w.id)))).then(() => 1)`);
   const popups = (tool, name, test) => tabs(tool, name, { page: "/popups", cleanup: closePopups, ...test });
   const onePopup = (r) => {
     equal(r.json.popupCount, 1);
@@ -1128,9 +1125,150 @@ function imageSize({ data }) {
       equal(await t.page(`/basic?theirs&${t.key}`).exists(), true);
     },
   });
-  popups("close_popup", "closes it", {
-    args: async (t) => ({ windowId: await foreignPopup(t) }),
+  popups("close_popup", "closes AutoDOM's own popup", {
+    args: async (t, page) => (await ownPopup(t, page), { windowId: await windowOf(t, `/second?popup&${t.key}`) }),
     check: (_, __, t) => eventually(() => t.page(`/second?popup&${t.key}`).exists(), (there) => !there, "the popup is still open"),
+  });
+  popups("close_popup", "another page's popup is refused and stays open", {
+    args: async (t) => ({ windowId: await foreignPopup(t) }),
+    expectsError: true,
+    check: async (r, _, t) => {
+      match(r.json.error, /^Window \d+ was not opened by AutoDOM's page, so it is protected\. .*pin_tab \{tabId: \d+\}/);
+      await sleep(300);
+      equal((await tabNow(t, `/second?popup&${t.key}`))?.type, "popup", "it was closed");
+    },
+  });
+  popups("close_popup", "isolation off: the user's popup stays, by every tool", {
+    alone: true, // a setting of the whole browser
+    run: async (t) => {
+      await t.extension("chrome.storage.local.set({ isolationEnabled: false }).then(() => 1)");
+      await t.must("unpin_tab");
+      const windowId = await foreignPopup(t); // in front, and no tab is chosen
+      const theirTab = await tabId(t, `/second?popup&${t.key}`);
+      for (const [tool, args] of [["close_popup", { windowId }], ["close_tab", { tabId: theirTab }], ["browser_tabs", { action: "close", tabId: theirTab }]]) {
+        match(String((await t.call(tool, args)).error), /was not opened by AutoDOM's page, so it is protected.*pin_tab/, tool);
+        equal((await tabNow(t, `/second?popup&${t.key}`))?.type, "popup", `${tool} closed it`);
+      }
+      return { json: {}, text: "" };
+    },
+    check: async (_, __, t) => equal(await t.page(`/second?popup&${t.key}`).exists(), true),
+  });
+  // Isolation off, on a site that may open windows, with its tab in front and chosen. A press
+  // on "open" opens a popup, whoever presses.
+  const inFrontWithoutIsolation = async (t) => {
+    await t.extension("chrome.storage.local.set({ isolationEnabled: false }).then(() => 1)");
+    await t.driver.allowPopups(new URL(t.url("/", "localhost")).origin);
+    const page = t.page(`/popups?mine&${t.key}`);
+    await t.extension(`chrome.tabs.create({ url: ${JSON.stringify(t.url("/popups?mine", "localhost"))}, active: true }).then(() => 1)`);
+    await titled(page, "Popups");
+    await page.eval(`void document.body.insertAdjacentHTML("beforeend", '<button id="save">Save</button><button id="plain">Plain</button>')`);
+    await page.eval(`void (save.onclick = () => fetch("/api/item?wait=1500"))`);
+    // Frames of every kind, in which the user could click as well.
+    await page.eval(`void document.body.insertAdjacentHTML("beforeend", '<iframe></iframe><iframe srcdoc="<p>x"></iframe><iframe sandbox src="/child?boxed"></iframe><iframe src="' + location.origin.replace("localhost", "127.0.0.1") + '/child?cross"></iframe>')`);
+    await sleep(400);
+    await t.must("pin_tab", { tabId: await tabId(t, `/popups?mine&${t.key}`) });
+    return page;
+  };
+  const isOpen = (t) => t.page(`/second?popup&mine&${t.key}`).exists();
+  const usersPress = {
+    "while an action runs": async (t, page) => {
+      const saving = t.must("click", { selector: "#save" });
+      await sleep(500);
+      await page.userPress("open");
+      await saving;
+    },
+    "from a page that keeps the event to itself": async (t, page) => {
+      await page.eval(`void (window.uses = [], ["pointerdown", "pointerup", "mousedown", "mouseup", "click"].forEach((type) => addEventListener(type, (e) => {
+        if (!e.isTrusted || !e.target.closest?.("#open")) return;
+        e.stopImmediatePropagation();
+        if (type === "click") uses.push(navigator.userActivation.isActive), document.getElementById("open").onclick(), uses.push(navigator.userActivation.isActive);
+      }, true)))`);
+      // Before AutoDOM listens, as a page's own script is.
+      await page.eval(`void (save.onclick = () => fetch("/api/item?wait=6000"))`);
+      let saved = false;
+      const saving = t.must("click", { selector: "#save", observe: 8000 }).then(() => (saved = true));
+      await sleep(500);
+      await page.userPress("open");
+      equal(saved, false, "the press came after the action");
+      await saving;
+      deepEqual(await page.eval("uses"), [true, false], "in use before it opens a window, and not after");
+    },
+    "right after an action": async (t, page) => {
+      await t.must("click", { selector: "#plain" });
+      await page.userPress("open");
+    },
+    "right before an action": async (t, page) => {
+      await page.eval(`void (plain.onclick = () => setTimeout(() => document.getElementById("open").onclick(), 300))`);
+      await page.userPress("save");
+      await t.must("click", { selector: "#plain" });
+    },
+    "during wait_for_popup": async (t, page) => {
+      const waiting = t.must("wait_for_popup", { timeout: 4000, switchTo: false }, { timeout: 8000 });
+      await sleep(300);
+      await page.userPress("open");
+      await waiting;
+    },
+  };
+  for (const [when, open] of Object.entries(usersPress)) {
+    popups("close_popup", `isolation off: a popup the user opens ${when} stays`, {
+      alone: true,
+      page: undefined,
+      run: async (t) => {
+        await open(t, await inFrontWithoutIsolation(t));
+        await eventually(() => isOpen(t), Boolean, "the press opened no popup");
+        return t.call("close_popup", { windowId: await windowOf(t, `/second?popup&mine&${t.key}`) });
+      },
+      expectsError: true,
+      check: async (r, _, t) => {
+        match(String(r.error), when === "during wait_for_popup" ? /was not opened by AutoDOM's page, so it is protected/ : /may be the user's: they clicked or typed on that page/);
+        await sleep(300);
+        equal(await isOpen(t), true, "it was closed");
+      },
+    });
+  }
+  const itsOwn = {
+    "AutoDOM's click opens": (t) => t.must("click", { selector: "#open" }),
+    "AutoDOM's click opens while wait_for_popup waits": async (t) => {
+      const waiting = t.must("wait_for_popup", { timeout: 4000, switchTo: false }, { timeout: 8000 });
+      await sleep(300);
+      await Promise.all([t.must("click", { selector: "#open" }), waiting]);
+    },
+    "AutoDOM's script opens": (t) => t.must("evaluate_script", { script: `document.getElementById("open").click(); return 1;` }),
+    "AutoDOM's real click opens": async (t, page) => {
+      const [x, y] = await page.eval(`(({ x, y, width, height }) => [x + width / 2, y + height / 2])(document.getElementById("open").getBoundingClientRect())`);
+      await t.must("click_at_coordinates", { x: 200, y: 300, trusted: true }); // one that opens nothing
+      await t.must("click_at_coordinates", { x, y, trusted: true });
+    },
+  };
+  for (const [what, open] of Object.entries(itsOwn)) {
+    popups("close_popup", `isolation off: a popup that ${what} is closed`, {
+      alone: true,
+      page: undefined,
+      ...(/real/.test(what) && { browsers: ["chrome"] }), // Firefox has no real input for add-ons
+      run: async (t) => {
+        await open(t, await inFrontWithoutIsolation(t));
+        await eventually(() => isOpen(t), Boolean, "it opened no popup");
+        return t.call("close_popup", { windowId: await windowOf(t, `/second?popup&mine&${t.key}`) });
+      },
+      check: async (r, _, t) => {
+        equal(typeof r.json.closedWindowId, "number", r.text);
+        await eventually(() => isOpen(t), (there) => !there, "it is still open");
+      },
+    });
+  }
+  popups("close_popup", "a popup the user lent goes back to them and stays open", {
+    args: async (t) => {
+      const windowId = await foreignPopup(t);
+      await t.must("pin_tab", { tabId: await tabId(t, `/second?popup&${t.key}`) });
+      return { windowId };
+    },
+    check: async (r, _, t) => {
+      equal(r.json.released, true, r.text);
+      match(r.json.note, /was not closed/);
+      await sleep(300);
+      equal((await tabNow(t, `/second?popup&${t.key}`))?.type, "popup", "it was closed");
+      equal((await t.must("list_tabs", { all: true })).json.tabs.find((x) => x.url.includes(`/second?popup&${t.key}`)).autodomAdopted, false);
+    },
   });
   popups("close_tab", "closes AutoDOM's popup with its window, and leaves no blank tab", {
     setup: ownPopup,

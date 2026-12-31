@@ -91,6 +91,9 @@ try {
   if (typeof importScripts === "function" && !globalThis.AutoDOMRequests) {
     importScripts("request-watch.js");
   }
+  if (typeof importScripts === "function" && !globalThis.AutoDOMUserInput) {
+    importScripts("user-input.js");
+  }
   if (typeof importScripts === "function" && !globalThis.AutoDOMBlockedPopups) {
     importScripts("blocked-popups.js");
   }
@@ -1598,6 +1601,7 @@ function _makeCallContext(init = {}) {
     isolated: init.isolated === true,
     tabId: init.tabId ?? null,
     windowId: init.windowId ?? null,
+    chosenTabId: init.chosenTabId ?? null, // the tab it was told to work in; tabId can be the one in front
     signal: init.signal ?? null,
     deadline: init.deadline ?? null,
     batchDepth: 0,
@@ -1945,6 +1949,7 @@ function _maybeRepinAgentTab(toolName, rawResult, params, ctx) {
   }
   if (newTabId != null) {
     ctx.tabId = newTabId;
+    ctx.chosenTabId = newTabId;
     ctx.windowId = newWindowId;
   }
 }
@@ -5017,6 +5022,7 @@ async function _runBridgeTool(message, entry, clientId, toolName, params) {
       isolated,
       tabId: pinCtx?.tabId ?? null,
       windowId: pinCtx?.windowId ?? null,
+      chosenTabId: _clientPins.get(clientId)?.automatic ? null : pinCtx?.tabId,
       signal,
       deadline: entry.deadline,
       domainLimits: globalThis.AutoDOMActionGate?.domainLimits.normalizeLimits(message.domains),
@@ -5112,6 +5118,8 @@ async function _runBridgeTool(message, entry, clientId, toolName, params) {
           }
           if (candidate) {
             const pinEntry = _setClientPin(clientId, candidate);
+            // navigate takes the tab in front: nobody chose it.
+            if (pinEntry) pinEntry.automatic = /navigate$/.test(toolName);
             if (pinEntry && result && typeof result === "object") {
               result.autoPinned = true;
               result.pinnedTabId = pinEntry.tabId;
@@ -6682,6 +6690,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           result ? (result.error ? "ERROR" : "OK") : "null",
         );
         if (result && result.error) _swLogToolError(tool, result.error);
+        if (tool === "switch_tab" && result?.success) _panelChosenTabId = result.tabId;
         _nameDialogs(result); // here the user has asked, and may answer next
         sendResponse(result);
       } catch (err) {
@@ -7920,6 +7929,7 @@ async function handleToolCall(tool, params, id, ctx) {
             isolated: ctx.isolated,
             tabId: ctx.tabId,
             windowId: ctx.windowId,
+            chosenTabId: ctx.chosenTabId,
           }
         : null,
       reason: sensitiveCheck.reason,
@@ -8400,7 +8410,7 @@ function _runToolHandlerRaw(tool, handler, params, ctx) {
   const exec = () => {
     const run = () => _callHandler(handler, params, ctx);
     const observed = () => (_isObservedCall(tool, params) ? _observeAction(params, ctx, run, tool) : run());
-    const res = _TAB_OPENING_TOOLS.has(tool) ? _whileActing(ctx?.tabId, observed) : observed();
+    const res = _TAB_OPENING_TOOLS.has(tool) ? _whileActing(ctx, tool, observed, _isObservedCall(tool, params)) : observed();
     return _HAR_ACTION_TOOLS.has(tool) ? _withHarStep(tool, params, ctx, res) : res;
   };
   const stepped = _stepWanted(tool, ctx) ? _withStepCapture(tool, params, ctx, exec) : exec();
@@ -8737,13 +8747,23 @@ const _TAB_OPENING_TOOLS = new Set([
   "wait_for_new_tab", "wait_for_popup",
 ]);
 
+// Whose call it is: an MCP client's, or the browser's own chat's. null: not known.
+const _callerOf = (ctx) => (["agent", "panel", "schedule"].includes(ctx?.origin) ? "chat" : (ctx?.clientId ?? null));
+
 // What the page opens meanwhile is this call's doing (childOf in tab-isolation.js).
-async function _whileActing(tabId, work) {
-  const ended = _AutoDOMTabGroup()?.actsOn(tabId);
+// Without isolation it also matters whether the user did something there: an observed action
+// watches for that itself, and handle_dialog goes on with the watch of the action it answers.
+async function _whileActing(ctx, tool, work, isObserved) {
+  const Tab = _AutoDOMTabGroup();
+  const waits = _OPENED_WAITS.has(tool);
+  const watchInput = !isObserved && !waits && tool !== "handle_dialog" && !ctx?.isolated && ctx?.tabId != null;
+  const endInput = watchInput ? await AutoDOMBlockedPopups.watchInput(ctx.tabId) : null;
+  const ended = Tab?.actsOn(ctx?.tabId, waits ? Tab.WAITS : _callerOf(ctx));
   try {
     return await work();
   } finally {
     ended?.();
+    endInput?.();
   }
 }
 
@@ -8819,7 +8839,7 @@ async function _observeAction(params, ctx, run, tool) {
     : OBSERVE_CAP_MS;
   const watch = _watchTabRequests(tab.id);
   _takeOpens(tab.id)?.stop();
-  const opens = _watchOpens(tab.id);
+  const opens = _watchOpens(tab.id, { input: !ctx?.isolated });
   const fused = ctx && _FUSED_OBSERVE_TOOLS.has(tool) ? (ctx._observe = { tabId: tab.id, armed: false, ok: false }) : null;
   try {
     // Both wait for a page that is loading or busy, and for ever while a dialog
@@ -8899,11 +8919,11 @@ const POPUP_LATE_MS = 1000; // a tab that opens comes sooner than this
 
 // Watches what the tab's page opens, from `ready` until stop(). blocked() ends it too and gives
 // { url } of a window that the page tried to open and the browser blocked, else null.
-function _watchOpens(tabId) {
+function _watchOpens(tabId, more) {
   const created = [];
   const onCreated = (t) => created.push(t);
   chrome.tabs.onCreated.addListener(onCreated);
-  const ready = AutoDOMBlockedPopups.watch(tabId);
+  const ready = AutoDOMBlockedPopups.watch(tabId, more);
   const opened = () => created.some((t) => _AutoDOMTabGroup().openedFrom(t) === tabId);
   return {
     created,
@@ -12039,9 +12059,10 @@ async function toolCloseTab(params, ctx) {
   const { tabId } = params;
   if (!tabId) return { error: "tabId is required" };
   const isoClient = _isolatedClientId(ctx);
+  const Tab = _AutoDOMTabGroup();
+  let holder = isoClient; // the session the tab is noted in, if any
   let origin; // of a tab of the user's
   if (isoClient) {
-    const Tab = _AutoDOMTabGroup();
     if (!Tab.ownsTab(isoClient, tabId)) {
       return {
         error:
@@ -12049,7 +12070,14 @@ async function toolCloseTab(params, ctx) {
           "Adopt it first with pin_tab {tabId}, then close_tab {tabId, force:true} if the user really wants it closed.",
       };
     }
-    const r = await Tab.closeManagedTab(isoClient, tabId, {
+  } else {
+    // Closing the tab of a popup closes the popup.
+    const popup = await _popupOwner(tabId, ctx);
+    if (popup?.error) return popup;
+    if (popup?.whose === "lent") holder = _sessionOf(ctx); // since before isolation was switched off
+  }
+  if (holder) {
+    const r = await Tab.closeManagedTab(holder, tabId, {
       force: params.force === true,
     });
     if (r.restored) {
@@ -12071,7 +12099,7 @@ async function toolCloseTab(params, ctx) {
 
     let blankId = null;
     try {
-      blankId = await _AutoDOMTabGroup().keepWindow(targetTab.windowId, { active: !isoClient });
+      blankId = await Tab.keepWindow(targetTab.windowId, { active: !isoClient });
     } catch (createErr) {
       return {
         error:
@@ -12081,7 +12109,7 @@ async function toolCloseTab(params, ctx) {
 
     const refused = await AutoDOMBrowser.leavePage("close_tab", tabId, () => chrome.tabs.remove(tabId));
     if (refused?.error) {
-      if (isoClient) await _AutoDOMTabGroup().keepManagedTab(isoClient, tabId, origin);
+      if (holder) await Tab.keepManagedTab(holder, tabId, origin);
       if (blankId != null) await chrome.tabs.remove(blankId).catch(() => {});
       return refused;
     }
@@ -13892,7 +13920,7 @@ async function toolDragAndDrop(params, ctx) {
       try {
         gesture = await AutoDOMPointer.runGesture(
           {
-            send: (method, p) => AutoDOMBrowser.cdp.sendCommand({ tabId: tab.id }, method, p),
+            send: (method, p) => _sendInput(tab.id, method, p),
             sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
             getIntercepted: () => _dragIntercepts.get(tab.id) || null,
           },
@@ -14387,9 +14415,10 @@ async function injectInteractionTracker(tabId) {
 // ─── Record tool calls into session ──────────────────────────
 // Call context for a tool call typed into the side panel: the sticky tab if one is
 // set, else the tab the user looks at.
+let _panelChosenTabId = null; // by its last switch_tab
 async function _panelCallContext() {
   const tab = await getActiveTab(_makeCallContext({ origin: "panel" })).catch(() => null);
-  return _makeCallContext({ origin: "panel", clientId: "panel:popup", tabId: tab?.id ?? null, windowId: tab?.windowId ?? null });
+  return _makeCallContext({ origin: "panel", clientId: "panel:popup", tabId: tab?.id ?? null, windowId: tab?.windowId ?? null, chosenTabId: _panelChosenTabId });
 }
 
 // Wrap handleToolCall to also record agent actions
@@ -18882,19 +18911,60 @@ const _notAPopup = (windowId) =>
     ? { error: `Window ${windowId} is no popup of the page: it gives AutoDOM's tab its size. emulate {reset:true} puts the tab back.` }
     : null;
 
-const _adoptHint = (tabId) => `If the user wants AutoDOM to work there, adopt it with pin_tab {tabId: ${tabId}}.`;
+// pin_tab is only there for the clients of the bridge. The chat works in the tab it switches to.
+const _adoptHint = (tabId, ctx) =>
+  ctx?.origin === "bridge"
+    ? `If the user wants AutoDOM to work there, adopt it with pin_tab {tabId: ${tabId}}.`
+    : `If the user wants AutoDOM to work there, call switch_tab {tabId: ${tabId}} first.`;
+
+// The session that has the tabs of this call. A scheduled prompt runs in a tab of the runner's.
+const _sessionOf = (ctx) => (ctx?.origin === "schedule" ? WORKFLOW_RUNNER_CLIENT_ID : ctx?.clientId);
+
+// Whose is this tab, for a tool that closes or enters a popup: "own"; "lent" by the user, who
+// may also have opened it (asIs); another "client"'s; "maybe" the user's, who did something on
+// the page just before; or null, the user's or not known. What pages opened was decided when
+// it came (childOf in tab-isolation.js). Without isolation, and
+// for the chat, nobody owns tabs: there it is the tab the caller chose, never just the one in
+// front, and what a page opened because only this caller was acting on it, not the user.
+async function _whoseTab(tab, ctx) {
+  const Tab = _AutoDOMTabGroup();
+  const clientId = Tab.clientOwning(tab.id);
+  if (clientId) return clientId !== _sessionOf(ctx) ? "client" : Tab.isOwnedByAnyClient(tab.id) ? "own" : "lent";
+  if (_isolatedClientId(ctx)) return null;
+  if (tab.id === ctx?.chosenTabId) return "own";
+  const caller = _callerOf(ctx);
+  const opened = caller && (await Tab.openedFor(tab.id));
+  if (opened?.caller !== caller || opened.touched === null) return null;
+  return opened.touched ? "maybe" : "own";
+}
+
+// The error for a window that is not the caller's.
+function _protectedWindow(windowId, tab, whose, ctx) {
+  if (whose === "client") return { error: `Window ${windowId} belongs to another AutoDOM client, so it is protected.` };
+  const hint = tab ? ` ${_adoptHint(tab.id, ctx)}` : "";
+  if (whose === "maybe") return { error: `Window ${windowId} may be the user's: they clicked or typed on that page just before it opened. It is protected.${hint}` };
+  return { error: `Window ${windowId} was not opened by AutoDOM's page, so it is protected.${hint}` };
+}
+
+// For a tab that takes its popup along when it closes: { whose } it is, or { error } when that
+// is not the caller's. null: it is in no popup.
+async function _popupOwner(tabId, ctx) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab) return null; // close_tab says so
+  const win = await chrome.windows.get(tab.windowId).catch(() => null);
+  if (!win?.type) return { error: `The browser does not say what window ${tab.windowId} is, so tab ${tabId} was not closed: it may be a popup of the user's. Try again.` };
+  if (win.type !== "popup" || AutoDOMBrowser.isViewportWindow(win.id)) return null;
+  const whose = await _whoseTab(tab, ctx);
+  return whose === "own" || whose === "lent" ? { whose } : _protectedWindow(win.id, tab, whose, ctx);
+}
 
 // Under isolation: the tab the client's later calls work in, if it is the client's.
-async function _targetWindow(clientId, windowId, tabId) {
+async function _targetWindow(ctx, windowId, tabId) {
   const { type, tabs = [] } = await chrome.windows.get(windowId, { populate: true });
   const tab = tabs.find((t) => (tabId ? t.id === tabId : t.active));
   if (!tab) return { error: `Window ${windowId} has ${tabId ? `no tab ${tabId}` : "no tab in front"}.` };
-  if (!_AutoDOMTabGroup().ownsTab(clientId, tab.id)) {
-    return {
-      error:
-        `Window ${windowId} was not opened by AutoDOM's page, so it is protected. ${_adoptHint(tab.id)}`,
-    };
-  }
+  const whose = await _whoseTab(tab, ctx);
+  if (whose !== "own" && whose !== "lent") return _protectedWindow(windowId, tab, whose, ctx);
   return { success: true, windowId, type, activeTab: { id: tab.id, title: tab.title, url: tab.url } };
 }
 
@@ -18908,7 +18978,7 @@ async function toolSwitchToPopup(params, ctx) {
     // Isolation: re-target only. The popup is not raised over the user's
     // window and no tab is activated.
     const isoClient = _isolatedClientId(ctx);
-    if (isoClient) return await _targetWindow(isoClient, windowId, tabId);
+    if (isoClient) return await _targetWindow(ctx, windowId, tabId);
     await chrome.windows.update(windowId, { focused: true });
     if (tabId) {
       await chrome.tabs.update(tabId, { active: true });
@@ -18934,19 +19004,35 @@ async function toolSwitchToPopup(params, ctx) {
   }
 }
 
-// Close a popup window by windowId
+// Close a popup window by windowId, when all of it is the caller's own
 async function toolClosePopup(params, ctx) {
   const { windowId } = params;
   if (!windowId) return { error: "windowId is required" };
   const other = _notAPopup(windowId);
   if (other) return other;
   try {
-    const win = await chrome.windows.get(windowId);
+    const win = await chrome.windows.get(windowId, { populate: true });
     if (!win || win.type !== "popup") {
       return {
         error:
           `Refusing to close window ${windowId}: not a popup window. Use close_tab for regular browser windows.`,
       };
+    }
+    const { tabs = [] } = win;
+    const whose = await Promise.all(tabs.map((tab) => _whoseTab(tab, ctx)));
+    const other = whose.findIndex((owner) => owner !== "own" && owner !== "lent");
+    const ours = whose.findIndex((owner) => owner === "own" || owner === "lent");
+    if (other >= 0 && ours >= 0) {
+      const owner = { client: "another AutoDOM client's", maybe: "perhaps the user's" }[whose[other]] || "not AutoDOM's";
+      return { error: `Window ${windowId} also holds tab ${tabs[other].id}, which is ${owner}, so it is protected. close_tab {tabId: ${tabs[ours].id}} ${whose[ours] === "own" ? "closes only AutoDOM's tab in it" : "gives the tab that the user lent, or may have opened, back to them"}.` };
+    }
+    if (other >= 0 || !tabs.length) return _protectedWindow(windowId, tabs[other], whose[other], ctx);
+    const lent = tabs.filter((_, i) => whose[i] === "lent");
+    if (lent.length) {
+      // As close_tab does: the user has it back.
+      const notes = [`Window ${windowId} was not closed: the user lent it, or may have opened it. It is theirs again.`];
+      for (const tab of lent) notes.push(...((await _AutoDOMTabGroup().closeManagedTab(_sessionOf(ctx), tab.id)).problems || []));
+      return { success: true, released: true, restoredTabId: lent[0].id, note: notes.join(" ") };
     }
     await chrome.windows.remove(windowId);
     return { success: true, closedWindowId: windowId };
@@ -19014,7 +19100,7 @@ async function toolWaitForPopup(params, ctx) {
       if (!answer) continue;
       const tabId = answer.activeTab?.id;
       if (!isoClient || _AutoDOMTabGroup().ownsTab(isoClient, tabId)) return answer;
-      return { ...answer, hint: `This window was not opened by AutoDOM's page, so it was not switched to. ${_adoptHint(tabId)}` };
+      return { ...answer, hint: `This window was not opened by AutoDOM's page, so it was not switched to. ${_adoptHint(tabId, ctx)}` };
     }
     return { success: false, error: `No new popup/window opened within ${timeout}ms` };
   };
@@ -20001,8 +20087,7 @@ async function toolClickAtCoordinates(params, ctx) {
   if (trusted) {
     try {
       await ensureDebugger(tab.id);
-      const send = (type, extra) =>
-        AutoDOMBrowser.cdp.sendCommand({ tabId: tab.id }, "Input.dispatchMouseEvent", { type, x: hit.x, y: hit.y, ...extra });
+      const send = (type, extra) => _sendInput(tab.id, "Input.dispatchMouseEvent", { type, x: hit.x, y: hit.y, ...extra });
       await send("mouseMoved", { button: "none" });
       for (let n = 1; n <= (double ? 2 : 1); n++) {
         await send("mousePressed", { button, clickCount: n });
@@ -20017,6 +20102,12 @@ async function toolClickAtCoordinates(params, ctx) {
   hit._autodomPointer = { x: hit.x, y: hit.y, action: double ? "dblclick" : button === "right" ? "rightclick" : button === "middle" ? "middle" : "click" };
   await _consumeActionPointer(tab.id, injection);
   return { success: true, ...hit, trusted: !!trusted };
+}
+
+// Real input to a page. It looks like the user's there, so it is noted first.
+function _sendInput(tabId, method, params) {
+  if (method === "Input.dispatchMouseEvent") AutoDOMUserInput.sent(tabId, params);
+  return AutoDOMBrowser.cdp.sendCommand({ tabId }, method, params);
 }
 
 // 53. Key down — hold a key (useful for Shift/Ctrl modifier combos)

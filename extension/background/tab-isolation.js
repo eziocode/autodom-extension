@@ -682,23 +682,30 @@
   const ACTED_MS = 1000;
   // A page may open a window for so long after the user's click (transient activation).
   const USER_CLICK_MS = 5000;
-  const acting = new Map(); // tabId -> { calls, endedAt }
+  const acting = new Map(); // tabId -> Map(caller -> { calls, endedAt })
   const front = new Map(); // windowId -> tabId of the tab in front
   const leftAt = new Map(); // tabId -> when it was last in front, for those that no longer are
-  // tabId -> { at, inFront, replaced, source, child } of the last new tabs, also when they have
+  // tabId -> { at, inFront, replaced, source, child, actors, touched } of the last new tabs, also when they have
   // closed: one made for a download closes at once. at, inFront and replaced are from when it
-  // came, and missing when this worker did not see that; source and child from when a page's
+  // came, and missing when this worker did not see that; source, child and actors from when a page's
   // opening of it was told, which can be later.
   const newTabs = new Map();
   const NEW_TABS_KEPT = 100;
   let frontKnown = null; // once settled, `front` has every window
   let started = false;
 
-  /** A call begins to act on this tab's page, or waits for what it opens. Returns how to say it ended. */
-  function actsOn(tabId) {
+  const WAITS = "waits"; // no reason for a page to open anything
+
+  /**
+   * A call begins to act on this tab's page, or waits for what it opens. Returns how to say it
+   * ended. `caller` says whose call, null when that is not known, WAITS when it only waits.
+   */
+  function actsOn(tabId, caller = null) {
     if (tabId == null) return () => {};
-    const entry = acting.get(tabId) || { calls: 0, endedAt: -Infinity };
-    acting.set(tabId, entry);
+    if (!acting.has(tabId)) acting.set(tabId, new Map());
+    const callers = acting.get(tabId);
+    const entry = callers.get(caller) || { calls: 0, endedAt: -Infinity };
+    callers.set(caller, entry);
     entry.calls += 1;
     return () => {
       entry.calls -= 1;
@@ -706,10 +713,10 @@
     };
   }
 
-  function hasActed(tabId) {
-    const entry = acting.get(tabId);
-    return !!entry && (entry.calls > 0 || Date.now() - entry.endedAt <= ACTED_MS);
-  }
+  // Who acts on that page now, or did a moment ago.
+  const actorsOn = (tabId) =>
+    [...(acting.get(tabId) || [])].filter(([, { calls, endedAt }]) => calls > 0 || Date.now() - endedAt <= ACTED_MS).map(([caller]) => caller);
+  const hasActed = (tabId) => actorsOn(tabId).length > 0;
 
   function onTabActivated({ tabId, windowId }) {
     const was = front.get(windowId);
@@ -761,6 +768,16 @@
     return newTabs.get(tab.id)?.source ?? (tellsOpener() ? null : (tab.openerTabId ?? null));
   }
 
+  /**
+   * { caller, touched }: the one caller, as actsOn was told, that was acting on the page as it
+   * opened this tab, and whether the user had done something there (true, false, or null for not
+   * known: user-input.js). null when no caller was acting, or more than one.
+   */
+  async function openedFor(tabId) {
+    const { actors, touched } = newTabs.get(tabId) || {};
+    return actors?.length === 1 ? { caller: actors[0], touched: (await touched) ?? null } : null;
+  }
+
   // Called with (clientId, { tabId, url }) when a tab that a session's page opened is the session's.
   const childHooks = new Set();
   function onChildTab(fn) {
@@ -788,7 +805,9 @@
     if (tab?.openerTabId == null) return;
     if (!started) await Promise.all([ready(), frontKnown]);
     const child = childOf(tab);
-    noteNewTab(tab.id, { source: tab.openerTabId, child });
+    const actors = actorsOn(tab.openerTabId).filter((caller) => caller !== WAITS);
+    const touched = actors.length ? globalThis.AutoDOMUserInput?.touched(tab.openerTabId, newTabs.get(tab.id)?.at) : null;
+    noteNewTab(tab.id, { source: tab.openerTabId, child, actors, touched });
     if (!child || ownsTab(child.clientId, tab.id)) return;
     const { inFront } = newTabs.get(tab.id);
     if (!(await tabExists(tab.id))) return; // closed again at once
@@ -872,10 +891,12 @@
     onTabCreated,
     keepWindow,
     ACTED_MS,
+    WAITS,
     USER_CLICK_MS,
     actsOn,
     childOf,
     openedFrom,
+    openedFor,
     onChildTab,
     onGroupRemoved,
   };

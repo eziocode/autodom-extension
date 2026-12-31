@@ -1145,10 +1145,106 @@
  },
  {
   "tool": "close_popup",
-  "case": "closes it",
+  "case": "closes AutoDOM's own popup",
   "group": "tabs",
   "status": "pass",
-  "ms": 143,
+  "ms": 200,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "another page's popup is refused and stays open",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 480,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "isolation off: the user's popup stays, by every tool",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 1266,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "isolation off: a popup the user opens while an action runs stays",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 2809,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "isolation off: a popup the user opens from a page that keeps the event to itself stays",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 7079,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "isolation off: a popup the user opens right after an action stays",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 1761,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "isolation off: a popup the user opens right before an action stays",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 1616,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "isolation off: a popup the user opens during wait_for_popup stays",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 1865,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "isolation off: a popup that AutoDOM's click opens is closed",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 1179,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "isolation off: a popup that AutoDOM's click opens while wait_for_popup waits is closed",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 1969,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "isolation off: a popup that AutoDOM's script opens is closed",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 1372,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "isolation off: a popup that AutoDOM's real click opens is closed",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 1157,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "a popup the user lent goes back to them and stays open",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 484,
   "detail": ""
  },
  {
