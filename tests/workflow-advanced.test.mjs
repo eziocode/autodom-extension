@@ -156,6 +156,7 @@ function makeEnv(opts = {}) {
       return { success: true, action };
     },
     ...(opts.cookieStoreOf ? { cookieStoreOf: opts.cookieStoreOf } : {}),
+    ...(opts.isPrivateStore ? { isPrivateStore: opts.isPrivateStore } : {}),
     ...(opts.checkUndoTarget ? { checkUndoTarget: opts.checkUndoTarget } : {}),
     ...(opts.checkTab ? { checkTab: opts.checkTab } : {}),
     ...(opts.stepGuard ? { stepGuard: opts.stepGuard } : {}),
@@ -301,6 +302,27 @@ test("undo of cookies a step added: in the store of its tab, and not at all when
     assert.equal(run.status, "passed");
     await env.engine.handlers.run_undo({ runId: run.runId });
     assert.deepEqual(plain(env.log.cookies), expected);
+  }
+});
+
+// The next private window has the same store ID, and cookies of its own.
+test("no undo of cookies in a private store once the tab they are from is gone", async () => {
+  for (const [storeId, status] of [["1", "failed"], ["0", "undone"], [undefined, "undone"]]) {
+    const env = makeEnv({ isPrivateStore: (id) => id === "1" });
+    env.tabs[8] = { id: 8, url: "https://x.test/", status: "complete" };
+    const store = storeId ? { storeId } : {};
+    const previous = { name: "sid", value: "old", domain: "x.test", path: "/", hostOnly: true, ...store };
+    await env.engine.appendCodeUndo("code_a_1", { index: 1, label: "a", tabId: 99, ops: [
+      { type: "cookies", url: "https://x.test/", names: ["new"], ...store },
+      { type: "cookie", url: "https://x.test/", name: "added", previous: null, ...store },
+      { type: "cookie", url: "https://x.test/", name: "sid", previous },
+    ] });
+    // Another tab of the caller's is no reason to do it.
+    for (const more of [{}, { tabId: 8 }]) {
+      const r = plain(await env.engine.handlers.run_undo({ runId: "code_a_1", ...more }));
+      assert.deepEqual(r.results.map((x) => x.status), [status, status, status], JSON.stringify(r));
+      if (status === "failed") assert.deepEqual(env.log.cookies, []);
+    }
   }
 });
 

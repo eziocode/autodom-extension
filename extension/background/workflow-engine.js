@@ -3690,6 +3690,11 @@
           if (refused) { results.push({ ...item, status: "refused", reason: refused }); continue; }
           if (params.dryRun === true) { results.push({ ...item, status: "would_undo" }); continue; }
           const tabId = stTab;
+          // A private store is emptied with its windows, and the next ones have the same ID.
+          if (/^cookies?$/.test(op.type) && ctx.isPrivateStore?.(op.storeId ?? op.previous?.storeId) && !(await tabAlive(st.tabId ?? info.tabId))) {
+            results.push({ ...item, status: "failed", reason: "the incognito tab these cookies were from is gone" });
+            continue;
+          }
           if (!alive && op.type !== "cookie" && op.type !== "cookies") { results.push({ ...item, status: "failed", reason: "the tab this call used is gone" }); continue; }
           try {
             if (op.type === "field") {

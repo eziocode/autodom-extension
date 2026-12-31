@@ -8049,6 +8049,7 @@ try {
   if (globalThis.AutoDOMWorkflow?.makeEngine) {
     workflowEngine = globalThis.AutoDOMWorkflow.makeEngine({
       cookieStoreOf: (tab) => AutoDOMBrowser.cookieStoreOf(tab),
+      isPrivateStore: AutoDOMBrowser.isPrivateStore,
       getActiveTab,
       executeInTab: executePointerInTab,
       isRefusal: AutoDOMBrowser.isRefusal,
