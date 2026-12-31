@@ -309,7 +309,7 @@ const PROBES = {
     else await w.driver.privileged(`const { PrivateBrowsingUtils } = ChromeUtils.importESModule("resource://gre/modules/PrivateBrowsingUtils.sys.mjs");
       for (const win of [...Services.wm.getEnumerator("navigator:browser")]) if (!PrivateBrowsingUtils.isWindowPrivate(win)) win.close();`);
     await sleep(500);
-    say("a new session", await openedBy(w, own));
+    say("a new session that wants a normal window", await openedBy(w, own, { incognito: false }));
     say("windows", await inExtension(w, async () => (await chrome.windows.getAll({ populate: true })).map((x) => ({ incognito: x.incognito, focused: x.focused, tabs: x.tabs.map((t) => t.url) }))));
     say("finish_session", (await w.mcp.call("finish_session", { session: w.another })).text.slice(0, 200));
     say("windows", await inExtension(w, async () => (await chrome.windows.getAll({ populate: true })).map((x) => ({ incognito: x.incognito, tabs: x.tabs.map((t) => t.url) }))));
@@ -595,9 +595,9 @@ if (!isChrome) PROBES.containers.world = PROBES.size.world = { incognito: true }
 if (isChrome) for (const name of ["recording", "split"]) PROBES[name].world.incognito = true;
 
 // Where a second agent's first tab lands.
-async function openedBy(w, own) {
+async function openedBy(w, own, args = {}) {
   const marker = `/?new=${Date.now()}`;
-  const { raw } = await w.mcp.call("navigate", { url: w.base + marker, task: "another" });
+  const { raw } = await w.mcp.call("navigate", { url: w.base + marker, task: "another", ...args });
   const text = raw.content?.map((c) => c.text).join(" ") ?? "";
   w.another = /ses_[0-9a-f]{16}/.exec(text)?.[0];
   const tabs = await inExtension(w, async () => (await chrome.tabs.query({})).map(brief));
