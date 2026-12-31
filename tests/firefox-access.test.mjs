@@ -400,6 +400,17 @@ for (const [tool, params] of THROWERS) {
   });
 }
 
+test("two scripts of one tool, the second refused a moment after the first: the tool still waits for the page", async () => {
+  const sw = await newTab(300);
+  const run = sw.chrome.scripting.executeScript;
+  sw.chrome.scripting.executeScript = async (spec) => {
+    if (spec.func?.name === "pageScan" && sw.since() < 200) await tick(30);
+    return run(spec);
+  };
+  const { result } = await sw.tool("take_snapshot", {});
+  assert.equal(result.error, undefined, JSON.stringify(result));
+});
+
 test("a tool that has been in the page is not run again when a later script of it is refused", async () => {
   const sw = await newTab(30);
   sw.run(`TOOL_HANDLERS.set("extract_text", async () => { globalThis.__n = (globalThis.__n || 0) + 1; await executeInTab(1, function first() {}).catch(() => {}); await _sleep(80); await executeInTab(1, function second() {}); })`);

@@ -8983,13 +8983,14 @@ async function _oncePageIsThere(tabId, tool, params, ctx, act) {
     try {
       result = await act(params);
     } catch (err) {
-      if (err?.cancelled) throw err;
       failure = err;
-    } finally {
-      scripts.stop();
     }
     // fill_form says it of each field.
     const failed = failure || result?.error || (result?.results?.[0]?.error && !result.results.some((r) => r?.success));
+    // Of two scripts at once the second can be refused a moment after the first has ended the tool.
+    for (let i = 0; i < 10 && failed && mayCome && scripts.refused && scripts.begun; i++) await _sleep(20);
+    scripts.stop();
+    if (failure?.cancelled) throw failure;
     const comes = failed && mayCome && scripts.refused && !scripts.begun ? AutoDOMBrowser.pageComes(tabId, { tool, tries, until, signal: ctx?.signal }) : false;
     const came = await (_tabGuard && comes ? _tabGuard.whileOurs(tabId, comes) : comes);
     _throwIfCancelled(ctx);
