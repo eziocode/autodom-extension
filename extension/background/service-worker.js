@@ -8751,7 +8751,7 @@ async function _withHarStep(tool, params, ctx, pending) {
   const har = globalThis.AutoDOMHar;
   const tabId = ctx?.tabId;
   if (!har || tabId == null || !har.isActive(tabId)) return pending;
-  const target = params?.ref || params?.selector || params?.url || params?.text || (params?.index != null ? `#${params.index}` : undefined);
+  const target = params?.ref || params?.selector || params?.url || (/click|hover/.test(tool) && params?.text) || (params?.index != null ? `#${params.index}` : undefined);
   const step = har.noteAction(tabId, { callId: ctx.callId, tool, target });
   try {
     return await pending;
@@ -17191,8 +17191,11 @@ async function _answerPaused(tabId, p) {
   const rule = _ruleFor(tabId, p.request, p.resourceType);
   if (!rule) return send("Fetch.continueRequest");
   rule.hits += 1;
-  rule.lastUrl = p.request.url.slice(0, 300);
-  globalThis.AutoDOMHar?.noteIntercept?.(tabId, p.networkId, { rule: rule.id, do: rule.do });
+  // Notes about the request. Whatever goes wrong here, the rule still applies: a throw would let it through.
+  try {
+    globalThis.AutoDOMHar?.noteIntercept?.(tabId, p.networkId, { rule: rule.id, do: rule.do });
+    rule.lastUrl = AutoDOMDebugCapture.redactUrl(p.request.url).slice(0, 300);
+  } catch (_) {}
   if (rule.do === "block") return send("Fetch.failRequest", { errorReason: "BlockedByClient" });
   if (rule.do === "delay") {
     await _sleep(rule.delayMs);

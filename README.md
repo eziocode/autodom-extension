@@ -688,6 +688,42 @@ is truncated at character boundaries, base64 at complete encoding groups.
 payload limits, not a total heap ceiling: headers, request bodies and temporary
 CDP responses also consume memory.
 
+**What a HAR masks.** Unless you approve `includeSensitive`, these values are
+replaced with `REDACTED`:
+
+- `Authorization`, cookie and similar headers, and all cookie values;
+- secret parameters (`token`, `code`, `api_key`, ...) in the query or the hash of an
+  address: of the request, the page, a step, in headers such as `Referer` and
+  `Location`, and of an address inside such an address;
+- the values of secret keys (`password`, `token`, `otp`, `code`, ... and your
+  `redact.bodyKeys`) in JSON, form and multipart bodies. What the body looks like
+  decides, not its type. JSON inside a JSON string or a form field is masked too. A
+  list or an object is masked whole too, but under `code`, `session`, `key`, `auth`,
+  `signature`, `pin` and `pass` it is kept and only the secret keys in it are masked.
+
+A body that is broken JSON and names a secret is not saved, and a comment says so;
+that can also be a script that begins with `{`.
+
+A name is judged by its words: `authToken`, `csrf_token`, `clientSecret`, `cardNumber`,
+`cvv` and `user[pin]` are masked; `passengers`, `rootPath` and `nextPageToken` are not.
+`code`, `session`, `key`, `auth` and `signature` count only by themselves. Add other names
+of your site to `redact.bodyKeys` and `redact.headers`.
+
+**What it does not mask:**
+
+- a secret in the text of a GraphQL query, in XML, HTML, a script (also JSONP), an
+  event stream or an uploaded file;
+- JSON that follows other text, as in a line of a log;
+- an address or a form inside a string of JSON;
+- in an address: a secret in the path (`/reset/<token>`) or after a `;`, and your own keys as parameters;
+- a secret that its key does not name (`{"name": "password", "value": "..."}`), and a
+  header or key with a name of your own until you add it to `redact`;
+- what you type by hand while it records (`_userActions`), except in fields that look
+  like a password, a code or a card number. `actions: false` leaves it out.
+
+Look through a HAR before you share it. Recordings made with earlier versions may hold
+such values too.
+
 ## Tab isolation
 
 On by default. Automation runs in its own tab group named AutoDOM, in

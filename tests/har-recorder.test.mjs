@@ -74,6 +74,17 @@ async function started(opts) {
   return env;
 }
 
+test("a request body is redacted however the page spells the name of the header", async () => {
+  for (const name of ["Content-Type", "content-type", "Content-type", "CONTENT-TYPE"]) {
+    const { har, emit } = await started();
+    const send = (requestId, type, postData) => emit("Network.requestWillBeSent", { requestId, type: "XHR", timestamp: T0, wallTime: W0, request: { url: "https://shop.test/login", method: "POST", headers: { [name]: type }, postData } });
+    send("form", "application/x-www-form-urlencoded", "user=ada&password=hunter2");
+    send("json", "application/json", '{"password":"hunter2"}');
+    const { entries } = (await har.stop(1)).har.log;
+    deq(entries.map((e) => [e.request.postData.mimeType, e.request.postData.text]), [["application/x-www-form-urlencoded", "user=ada&password=REDACTED"], ["application/json", '{"password":"REDACTED"}']], name);
+  }
+});
+
 test("start re-enables Network with request bodies and reads the main frame", async () => {
   const { sent, har } = await started();
   const enable = sent.filter((s) => s.method === "Network.enable").pop();

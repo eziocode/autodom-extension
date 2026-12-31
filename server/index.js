@@ -11628,7 +11628,7 @@ const HAR_TAB_PARAM = z.number().optional().describe("Tab of the recording (defa
 server.addTool({
   name: "har_start",
   description:
-    "Record a HAR of the active tab over CDP, for API testing or a flow the user performs by hand. Each entry says which AutoDOM tool call (or user action) triggered it. Call again with a new label to start the next test case in the same recording. Credentials, cookies and sensitive body keys are redacted; includeSensitive keeps them and asks the user first.",
+    "Record a HAR of the active tab over CDP, for API testing or a flow the user performs by hand. Each entry says which AutoDOM tool call (or user action) triggered it. Call again with a new label to start the next test case in the same recording. Credentials, cookies and sensitive body keys are redacted, except inside GraphQL text, XML, HTML and scripts; includeSensitive keeps them and asks the user first.",
   parameters: z.object({
     url: z.string().optional().describe("Open this URL first (its load is recorded)"),
     label: z.string().optional().describe("Test-case name; while recording, starts the next segment"),

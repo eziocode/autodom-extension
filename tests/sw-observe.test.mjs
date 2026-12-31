@@ -1223,6 +1223,17 @@ test("a HAR test case: tool calls are linked to their requests and asserted on",
   assert.equal((await sw.run(`toolHarEntries({}, __ctx)`)).error.startsWith("No HAR recording"), true);
 });
 
+test("a step of a HAR names where text was typed, never the text", async () => {
+  const sw = await ready();
+  sw.run(`globalThis.__ctx = _makeCallContext({ tabId: 1, callId: "c1" })`);
+  await sw.run(`toolHarStart({ actions: false }, __ctx)`);
+  for (const [tool, params] of [["type_by_index", { index: 3, text: "hunter2" }], ["type_text", { text: "hunter2" }], ["click", { text: "Save" }]]) {
+    await sw.run(`_withHarStep(${JSON.stringify(tool)}, ${JSON.stringify(params)}, __ctx, Promise.resolve())`);
+  }
+  const { har } = await sw.run(`toolHarStop({}, __ctx)`);
+  assert.deepEqual(JSON.parse(JSON.stringify(har.log._autodom.steps.map((s) => s.target ?? null))), ["#3", null, "Save"]);
+});
+
 // ─── Vision: screenshot geometry, diff, coordinate clicks ───────────
 test("grid diff merges changed cells into regions, largest first", async () => {
   const sw = await ready();
@@ -1326,6 +1337,16 @@ const paused = (chrome, requestId, url, extra = {}) =>
   });
 const answers = (sw) => sw.cdp.filter((c) => /^Fetch\.(continue|fail|fulfill)/.test(c.method)).map((c) => [c.method, c.params.requestId]);
 
+test("network_rules list shows no secret of the last address", async () => {
+  const sw = await ready();
+  await sw.tool("network_rules", { action: "add", rules: [{ urlPattern: "/api", do: "block" }] });
+  paused(sw.chrome, "1", "https://ada:pw@crm.test/api?access_token=t0p&page=2");
+  await new Promise((r) => setTimeout(r, 20));
+  const [{ lastUrl }] = (await sw.tool("network_rules", {})).result.rules;
+  assert.match(lastUrl, /access_token=REDACTED&page=2/);
+  assert.doesNotMatch(lastUrl, /t0p|pw@/);
+});
+
 test("network_rules answers every paused request: block, mock, modify, pass through", async () => {
   const sw = await ready();
   const added = await sw.tool("network_rules", {
@@ -1365,6 +1386,34 @@ test("network_rules answers every paused request: block, mock, modify, pass thro
   const cleared = await sw.tool("network_rules", { action: "clear" });
   assert.deepEqual(cleared.result.rules, []);
   assert.ok(sw.cdp.some((c) => c.method === "Fetch.disable"));
+});
+
+test("network_rules applies a rule whatever the address looks like, and lists the request", async () => {
+  const urls = { long: `https://crm.test/api?a=${"?a=".repeat(2700)}`, longer: `https://crm.test/api${"?a=".repeat(300000)}`, "not an address": "?a=".repeat(3000) + "/api" };
+  for (const [name, url] of Object.entries(urls)) {
+    for (const [rule, expected] of [[{ do: "block" }, "Fetch.failRequest"], [{ do: "mock", json: {} }, "Fetch.fulfillRequest"], [{ do: "delay", delayMs: 1 }, "Fetch.continueRequest"], [{ do: "modify", setRequestHeaders: { "X-A": "1" } }, "Fetch.continueRequest"]]) {
+      const sw = await ready();
+      await sw.tool("network_rules", { action: "add", rules: [{ urlPattern: "/api", ...rule }] });
+      paused(sw.chrome, "1", url);
+      await new Promise((r) => setTimeout(r, 60));
+      assert.deepEqual(answers(sw), [[expected, "1"]], `${name} ${rule.do}`);
+      const [listed] = (await sw.tool("network_rules", {})).result.rules;
+      assert.equal(listed.hits, 1);
+      assert.ok(listed.lastUrl.length > 0 && listed.lastUrl.length <= 300);
+      if (rule.do === "modify") assert.ok(sw.cdp.find((c) => c.method === "Fetch.continueRequest").params.headers.some((h) => h.name === "X-A"));
+    }
+  }
+});
+
+test("network_rules applies a rule when what is noted about the request fails", async () => {
+  for (const broken of ["AutoDOMDebugCapture.redactUrl", "AutoDOMHar.noteIntercept"]) {
+    const sw = await ready();
+    await sw.tool("network_rules", { action: "add", rules: [{ urlPattern: "/api", do: "block" }] });
+    sw.run(`${broken} = () => { throw new RangeError("too much"); }`);
+    paused(sw.chrome, "1", "https://crm.test/api");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(answers(sw), [["Fetch.failRequest", "1"]], broken);
+  }
 });
 
 test("network_rules: times limits a rule and bad rules are refused", async () => {

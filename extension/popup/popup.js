@@ -196,6 +196,10 @@ function showUpdatePolicyNotice(version, reason = "", mode = "policy") {
   if (DOM.updatePolicyCommand) {
     DOM.updatePolicyCommand.textContent =
       mode === "bridge" ? "bash update.sh" : getUpdatePolicyInstallCommand();
+    // Only a clone or a share bundle has update.sh; the npm install's folder does not.
+    const none = mode === "bridge" && !setupIsScript;
+    DOM.updatePolicyCommand.style.display = none ? "none" : "";
+    if (DOM.copyUpdatePolicyCommandBtn) DOM.copyUpdatePolicyCommandBtn.style.display = none ? "none" : "";
   }
   DOM.updatePolicyNotice.style.display = "";
 }
