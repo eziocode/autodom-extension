@@ -218,6 +218,20 @@ test("a slow page that has begun to load is no error, and only a session knows i
   assert.ok(ms >= 2200);
 });
 
+test("the address of a page that came instead, or could not be loaded, shows no secret", async () => {
+  const url = "https://crm.test/own?access_token=s3cret-value-1234567890";
+  let sw;
+  for (const goes of [
+    (c) => (fire(c, "onBeforeNavigate", { url }), fire(c, "onCommitted", { url })),
+    (c) => (fire(c, "onBeforeNavigate", { url }), sw.tabs.set(1, { ...sw.tabs.get(1), url }), fire(c, "onErrorOccurred", { url, error: "net::ERR_FAILED" })),
+  ]) {
+    sw = await load({ goes });
+    const text = JSON.stringify((await sw.tool("navigate", back)).result);
+    assert.match(text, /crm\.test\/own/);
+    assert.doesNotMatch(text, /s3cret/);
+  }
+});
+
 test("a page that cannot be loaded: a session knows, else it is said that nobody does", async () => {
   const fails = (sw) => (c) => {
     fire(c, "onBeforeNavigate");

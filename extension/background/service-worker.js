@@ -5211,8 +5211,10 @@ async function _runAdmittedCall(message, entry, clientId, toolName, params, letN
     case "__unpin_tab":
       return _handleUnpinTabTool(clientId);
     case "finish_session":
-    case "__finish_session":
-      return _handleFinishSessionTool(clientId).then((done) => _nameRecording(done, clientId));
+    case "__finish_session": {
+      const held = _recordedTab != null && (_getClientPin(clientId)?.tabId === _recordedTab || !!_AutoDOMTabGroup()?.ownsTab(clientId, _recordedTab));
+      return _handleFinishSessionTool(clientId).then((done) => _nameRecording(done, clientId, held));
+    }
     case "get_pinned_tab":
     case "__get_pinned_tab":
       return _handleGetPinnedTabTool(clientId);
@@ -6272,15 +6274,19 @@ if (AutoDOMBrowser.onRecording) {
     for (const { id } of await chrome.tabs.query({})) if (id !== _recordedTab) _tellRecorded(id, false);
   })().catch(() => {});
 }
+// An address as an agent may be told it: a page can carry a login in it.
+const _shownUrl = (url) => (url ? (globalThis.AutoDOMTabGuard?.shown(url) ?? String(url).split(/[?#]/)[0]) : url);
+
 // finish_session leaves a recording of the user's alone; the agent has to know that it goes on.
-// One of another session is not its business.
-async function _nameRecording(result, clientId) {
+// One of another session is not its business. held: the session had that tab, so it may be told
+// what is in it.
+async function _nameRecording(result, clientId, held = false) {
   if (_tabRecordingBy?.session && _tabRecordingBy.session !== clientId) return result;
   const tab = _recordedTab != null && (await chrome.tabs.get(_recordedTab).catch(() => null));
   if (!tab) return result;
   return {
     ...result,
-    stillRecording: { tabId: tab.id, title: tab.title, url: tab.url },
+    stillRecording: { tabId: tab.id, ...(held && { title: tab.title, url: _shownUrl(tab.url) }) },
     note: [result.note, "The recording of this tab goes on. The user stops it in AutoDOM's panel."].filter(Boolean).join(" "),
   };
 }
@@ -10268,9 +10274,9 @@ async function _stepHistory(tabId, action, { signal = null, loadMs = 15000 } = {
       return { action, loaded: false, note: `${loading}. It is not known whether that is the ${which} one: call wait_for_navigation, then get_page_info.` };
     }
     if (seen.failed && (await chrome.tabs.get(tabId)).url === seen.failed.url) {
-      return { action, loaded: false, note: `${seen.failed.url} could not be loaded. It is not known whether that is the ${which} page.` };
+      return { action, loaded: false, note: `${_shownUrl(seen.failed.url)} could not be loaded. It is not known whether that is the ${which} page.` };
     }
-    if (seen.elsewhere) return { error: `The tab did not go ${action}: the page went by itself to ${seen.elsewhere}.` };
+    if (seen.elsewhere) return { error: `The tab did not go ${action}: the page went by itself to ${_shownUrl(seen.elsewhere)}.` };
     if (await _isPageBlocked(tabId)) {
       return { error: "PAGE_BLOCKED", hint: `The tab was told to go ${action}, but the page does not respond. It may be busy, or ask in a dialog whether to leave it: ask the user to answer that one.` };
     }

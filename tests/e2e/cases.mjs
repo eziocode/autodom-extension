@@ -4845,7 +4845,8 @@ function imageSize({ data }) {
       return t.call("finish_session", {});
     },
     check: async (r, _, t) => {
-      equal(r.json.stillRecording?.title, "Basic", r.text);
+      deepEqual(Object.keys(r.json.stillRecording ?? {}), ["tabId"], r.text); // the user's own tab: no more than that
+      ok(!r.text.includes("Basic"), r.text);
       equal((await stopped(t)).stopReason, undefined);
     },
   });

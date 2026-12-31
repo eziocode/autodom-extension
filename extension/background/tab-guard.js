@@ -923,5 +923,5 @@
     return { begin, ownInput, acted, whileOurs, endedWhileDriven, onHeld, expect, handedOver, wasGiven, onNavigation, onTabUpdated, onActivated, onChild, userInput, usersPage, check, run, tellTaken, untold, actedRecently, replaced, forget };
   }
 
-  globalThis.AutoDOMTabGuard = { makeGuard, makeStops, tabClosed, closesTab, pageWatchInput, judge };
+  globalThis.AutoDOMTabGuard = { makeGuard, makeStops, tabClosed, closesTab, pageWatchInput, judge, shown };
 })();
