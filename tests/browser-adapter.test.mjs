@@ -295,6 +295,11 @@ test("tools that need the DevTools protocol say so on Firefox, at once", async (
     assert.match(String(result.error), new RegExp(`^${tool}\\b.* is not possible in Firefox: \\S`), tool);
     assert.ok(ms < 2000, `${tool} took ${ms} ms`);
   }
+  // Not "use trusted:true", which the next call would refuse.
+  assert.equal(
+    (await sw.tool("hover", { x: 1, y: 1 })).result.error,
+    "hover x/y is not possible in Firefox: add-ons cannot create trusted input. Pass a selector or ref.",
+  );
 });
 
 // A Firefox (or, with gecko: false, a Chromium) worker with scripted sockets and helper.

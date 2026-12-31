@@ -9,7 +9,7 @@ provided you install it via one of the supported paths below.
 | Chrome / Edge | Managed enterprise policy, when the browser/device accepts externally hosted force-installed extensions | Silent background updates after the policy is confirmed active |
 | Brave | Existing Chromium-style policy templates | Best-effort; verify `ExtensionSettings` on `brave://policy` before relying on it |
 | Any supported browser, npm install | `npm install -g @aswincodes/autodom && autodom setup` (Windows PowerShell 5.1: run `npm install -g @aswincodes/autodom` and `autodom setup` as two commands); the extension is loaded from `~/AutoDOM/extension` | Bridge updater: server and extension update together from `~/AutoDOM`. npm is for the first install; `npm update -g @aswincodes/autodom` is needed only when a release must change the launcher itself. |
-| Firefox | The signed add-on, see [INSTALL.md](INSTALL.md#firefox) | Firefox updates it by itself, see [Firefox](#firefox). An add-on loaded temporarily is never updated and is gone after a restart. |
+| Firefox | The signed add-on, once one is published, see [INSTALL.md](INSTALL.md#firefox) | Firefox updates it by itself, see [Firefox](#firefox). An add-on loaded temporarily is never updated and is gone after a restart. |
 | Arc / Ulaa / other Chromium browsers | Vendor-managed policy support is not established by AutoDOM | Use an unpacked share bundle or manual update path |
 | Any supported unpacked browser | `Load unpacked` from a clone or share bundle | Bridge updater, automatically when *Auto-apply updates* is on. Share bundles are replaced from the verified ZIP; clean clones are moved to the release tag with Git. |
 
@@ -154,17 +154,27 @@ extension as `install.launcherUpdate`.
 
 ## Firefox
 
+**No signed add-on is published yet,** so there is nothing to update today: the two addresses below answer
+"page not found". What follows holds from the first signed version on. An update from one signed version to
+the next has not been tried yet.
+
 Firefox updates the signed add-on by itself. It reads
 <https://eziocode.github.io/autodom-extension/firefox-updates.json>, which names the newest signed
 version with its SHA-256, and installs only an add-on signed by Mozilla. That file changes only in
-a release whose add-on was signed, so Firefox can stay behind the Chromium version for a while.
+a release whose add-on was signed, so Firefox can stay behind the Chromium version for a while. The add-on
+itself is <https://eziocode.github.io/autodom-extension/autodom-firefox.xpi>.
 
 - An add-on cannot ask Firefox to look for updates. The ↻ button in the popup says so; to look now,
   open `about:addons`, press the gear button and choose **Check for Updates**.
 - Once Firefox has downloaded a new version, the popup offers **Update**, and *Auto-apply updates*
   applies it without a click. Otherwise it is applied when Firefox restarts.
 - *Periodic update checks* is not shown: Firefox has its own schedule.
-- The bridge never replaces the add-on. It still updates its own `server/` when the add-on is newer.
+- The bridge never replaces the add-on. It still updates its own `server/` when the add-on is newer. If the
+  server is too old to know Firefox, the sidebar names it and says to run `autodom setup`.
+- An add-on loaded temporarily is never updated. Get the new files, build again and load it again
+  ([INSTALL.md](INSTALL.md#install-for-development-the-temporary-add-on)).
+- For AutoDOM's own updater an update counts only when its maintainer signed it. For the Firefox add-on
+  Mozilla's signature counts instead ([SECURITY.md](SECURITY.md#updates)).
 
 ---
 
@@ -180,6 +190,7 @@ results:
 | `update → vX.Y.Z` | A newer release exists. It is not ready to apply until Chromium reports a downloaded pending update. |
 | `auto-install blocked` warning | A newer version was found, but the browser did not apply it. Re-run `./setup.sh` to refresh policy enrollment or update manually from the browser extensions page. |
 | `rate-limited` | The browser throttles update checks. Try again in a few minutes. |
+| In Firefox: a message, no label | Firefox updates the add-on by itself. The message says how to look for an update in `about:addons`. |
 | `not supported` | This browser does not expose a programmatic update check. Use the browser's built-in flow instead (`chrome://extensions` → *Update*). |
 | `error: …` | Update endpoint unreachable, or the browser refused the request. |
 

@@ -432,6 +432,294 @@
   "detail": ""
  },
  {
+  "tool": "drag_and_drop",
+  "case": "a title bar that follows pointer events",
+  "group": "core",
+  "status": "pass",
+  "ms": 644,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a handle that follows mouse events, and listens for them only after the press",
+  "group": "core",
+  "status": "pass",
+  "ms": 616,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "an item of a list, not draggable itself",
+  "group": "core",
+  "status": "pass",
+  "ms": 558,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a draggable card drops on its target",
+  "group": "core",
+  "status": "pass",
+  "ms": 133,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a page that does not listen: no effect, and the hint says what to do",
+  "group": "core",
+  "status": "pass",
+  "ms": 593,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a card on a place that takes no drop: no effect",
+  "group": "core",
+  "status": "pass",
+  "ms": 141,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a card on a place that takes no drop, mode html5: no effect",
+  "group": "core",
+  "status": "pass",
+  "ms": 133,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "requireEffect: an error where the page does nothing",
+  "group": "core",
+  "status": "pass",
+  "ms": 512,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a native slider: moved, or an honest no effect with the way to set it",
+  "group": "core",
+  "status": "pass",
+  "ms": 580,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a title bar in a frame of another site",
+  "group": "core",
+  "status": "pass",
+  "ms": 190,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a slider's thumb that captures the pointer",
+  "group": "core",
+  "status": "pass",
+  "ms": 554,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a slider's thumb that captures the pointer, on a page with a strict policy",
+  "group": "core",
+  "status": "pass",
+  "ms": 575,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a slider in a shadow root that asks whether it has the pointer",
+  "group": "core",
+  "status": "pass",
+  "ms": 555,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a splitter that lets go of the pointer by itself",
+  "group": "core",
+  "status": "pass",
+  "ms": 592,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a page that is left in the middle of the drag, and the next page has the browser's own functions",
+  "group": "core",
+  "status": "pass",
+  "ms": 943,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a function that the page itself replaces during the drag stays the page's",
+  "group": "core",
+  "status": "pass",
+  "ms": 562,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a slider that captures the pointer in a frame of another site",
+  "group": "core",
+  "status": "pass",
+  "ms": 155,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a place that cancels dragover and drop but takes nothing: no effect is claimed",
+  "group": "core",
+  "status": "pass",
+  "ms": 174,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "requireEffect: an error where the page only allowed the drop",
+  "group": "core",
+  "status": "pass",
+  "ms": 105,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a link as a handle, whose own drag the page refuses: it follows the mouse",
+  "group": "core",
+  "status": "pass",
+  "ms": 256,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a link as a handle, mode html5: the page refused the drag",
+  "group": "core",
+  "status": "pass",
+  "ms": 1015,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a place that cancels dragover and drop but takes nothing: no effect is claimed",
+  "group": "core",
+  "status": "pass",
+  "ms": 642,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: requireEffect: an error where the page only allowed the drop",
+  "group": "core",
+  "status": "pass",
+  "ms": 576,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a place that takes the card in: an effect",
+  "group": "core",
+  "status": "pass",
+  "ms": 648,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a drop that only sends a request: it is sent once, and the hint says to check",
+  "group": "core",
+  "status": "pass",
+  "ms": 657,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a drop adds an item to its target: effect true",
+  "group": "core",
+  "status": "pass",
+  "ms": 172,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a drop on a target that is a clock and does nothing: effect false",
+  "group": "core",
+  "status": "pass",
+  "ms": 160,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a drop on a target that says something only while the card is over it: effect false",
+  "group": "core",
+  "status": "pass",
+  "ms": 143,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a drop on a target that does not change, with a clock beside it: effect false",
+  "group": "core",
+  "status": "pass",
+  "ms": 131,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a drop adds an item to its target: effect true",
+  "group": "core",
+  "status": "pass",
+  "ms": 842,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a drop on a target that is a clock and does nothing: effect false",
+  "group": "core",
+  "status": "pass",
+  "ms": 1100,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a drop on a target that says something only while the card is over it: effect false",
+  "group": "core",
+  "status": "pass",
+  "ms": 692,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a drop on a target that does not change, with a clock beside it: effect false",
+  "group": "core",
+  "status": "pass",
+  "ms": 1065,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a target that changes its words by itself and does nothing",
+  "group": "core",
+  "status": "pass",
+  "ms": 1104,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a drop on a web component that adds to its normal children: effect true",
+  "group": "core",
+  "status": "pass",
+  "ms": 128,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a drop on a web component that adds to its shadow children: effect true",
+  "group": "core",
+  "status": "pass",
+  "ms": 135,
+  "detail": ""
+ },
+ {
   "tool": "wait_for_element",
   "case": "waits until it is visible",
   "group": "core",

@@ -35,6 +35,10 @@ for every caller, even with "Ask before act" switched off.
 - Force-install: `enterprise/common/extension-settings.json` (`force_installed`,
   `update_url` = gh-pages `updates.xml`), per-OS templates in `enterprise/{macos,windows,linux}`,
   installers `enterprise/install.sh` / `install.ps1`. Docs: `enterprise/README.md`, `UPDATES.md`.
+- Firefox: no installer. `enterprise/README.md` shows the `policies.json` entries: `ExtensionSettings` with the
+  add-on's link, `3rdparty` for `blockedUrlPatterns`. The Firefox manifest has no `storage` key, since Firefox
+  has no schema for it; `chrome.storage.managed` throws there without a policy, which counts as no blocklist.
+  Not tried yet.
 
 ## Connected to
 

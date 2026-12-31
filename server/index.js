@@ -12275,7 +12275,7 @@ server.addTool({
     "Drag with a real pointer: popup and dialog title bars, sliders, resize handles, sortable lists. " +
     "Each end is a selector, an @eN ref or x/y; or drag by an offset: sourceSelector + deltaY:-80 moves a popup 80px up. " +
     "The topmost visible match is grabbed; a covered source fails with SOURCE_OCCLUDED. Text selection is suppressed. " +
-    "In a hidden window it falls back to synthetic events. Result: path, moved:{dx,dy}, effect.",
+    "Without a real pointer it sends synthetic events. Result: path, moved:{dx,dy}, effect.",
   parameters: z.object({
     ...CONTEXT_TARGET,
     observe: OBSERVE_PARAM,
@@ -12296,7 +12296,7 @@ server.addTool({
     deltaY: _dragXY("Drag by this many px down (negative = up)"),
     via: z.array(z.object({ x: z.number(), y: z.number() })).optional().describe("Waypoints (viewport px) to pass through"),
     from: z.enum(["viewport", "screenshot"]).optional().describe("What x/y are (default viewport)"),
-    mode: z.enum(["auto", "mouse", "html5"]).optional().describe("auto: real mouse, else synthetic HTML5 events. mouse: real only. html5: synthetic only"),
+    mode: z.enum(["auto", "mouse", "html5"]).optional().describe("auto: real mouse, else synthetic events. mouse: real only. html5: synthetic drag events only"),
     steps: z.number().int().min(1).max(120).optional().describe("Mouse moves (default 1 per ~20px)"),
     holdMs: z.number().min(0).max(2000).optional().describe("Hold after pressing (default 80)"),
     stepDelayMs: z.number().min(0).max(200).optional().describe("Delay between moves (default 8)"),
