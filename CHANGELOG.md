@@ -4,7 +4,9 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
-## Unreleased
+## 9.0.1
+
+A maintenance release: newer dependencies, nothing to do or to set up.
 
 - **Dependencies:** `ws` 8.23.1 to 8.23.4, which fixes four denial-of-service flaws. The MCP SDK
   (`@modelcontextprotocol/client` and `/server` 2.3.1 to 2.6.0, `/node` 2.1.1 to 2.1.3) and
