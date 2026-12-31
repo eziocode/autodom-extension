@@ -11347,6 +11347,7 @@ async function toolHover(params, ctx) {
     const res = await _hoverSynthetic(params, ctx);
     return stalled && params?.trusted == null && !res.error ? { ...res, warnings: ["page_hidden"] } : res;
   }
+  if (hasPoint && !AutoDOMBrowser.can.trustedInput) return AutoDOMBrowser.notPossible("hover x/y", `${_whyNot("Input.dispatchMouseEvent")}. Pass a selector or ref.`);
   if (!trusted && hasPoint) return { error: "Hovering at x/y needs a real pointer: use trusted:true, or pass a selector or ref." };
 
   const scope = AutoDOMContext.scopeOf(params);
