@@ -84,6 +84,8 @@ Look at what will be published before you publish it (the list includes `npm-shr
 
 If you change a dependency, run `npm install` in `server/` and commit the updated
 `server/package-lock.json` before building: the shrinkwrap is made from it.
+`overrides` in `server/package.json` keeps `@hono/node-server` on 2.1.x as long as AutoDOM supports
+Node.js 20; drop it when that ends.
 
 ## 3. Publish by hand (fallback)
 

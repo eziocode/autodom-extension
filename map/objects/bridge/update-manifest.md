@@ -30,13 +30,15 @@ version.
 - Extension `update_url`: `extension/manifest.json:7`; SW polls it
   (`extension/background/service-worker.js:503`, reads at `:14499`).
 - Signature: Ed25519 over the text of `updates.json` plus `commit`; `verifyUpdate`
-  (`server/update-utils.js:41`), `loadUpdate` (`:80`, also names a version that is not signed yet),
-  `readUpdateKeys`. All in `update-utils.js`, since `scripts/update-unpacked.mjs` loads only that file.
+  (`server/update-utils.js:42`), `loadUpdate` (`:81`, also names a version that is not signed yet),
+  `readUpdateKeys`. All in `update-utils.js`, since `scripts/update-unpacked.mjs` loads only that
+  file (and what it imports, `cli-resolver.js`).
   The maintainer's side: `scripts/release-key.mjs`, `scripts/sign-release.mjs` (`docs/RELEASE-SIGNING.md`).
-- Server helpers: `compareExtensionVersions` (`server/update-utils.js:9`),
-  `validateUpdateMetadata` (canonical URL pinned, `:100-123`), `downloadVerifiedArchive` (`:313`),
-  `atomicReplaceDirectories` (`:257`), `gitUpdateToTag` for git checkouts (`:464`),
-  `MAX_UPDATE_BYTES` 50 MB (`:7`).
+- Server helpers: `compareExtensionVersions` (`server/update-utils.js:10`),
+  `validateUpdateMetadata` (canonical URL pinned, `:101-124`), `downloadVerifiedArchive` (`:319`),
+  `atomicReplaceDirectories` (`:263`), `gitUpdateToTag` for git checkouts (`:470`),
+  `MAX_UPDATE_BYTES` 50 MB (`:8`). `defaultRunCommand` (`:196`) runs npm with the search path of
+  `cli-resolver.js`, since a bridge started by the browser has only the system folders on its `PATH`.
 - Server self-update entry: `_runSelfUpdateInBackground`, `server/index.js:4956`.
 - Share bundle (`autodom-<v>-share.zip`, packed by `scripts/pack-release.sh`): `server/` without
   `node_modules` and `extension/` without `install-marker.json`, so a swap never carries one

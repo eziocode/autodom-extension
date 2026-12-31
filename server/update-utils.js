@@ -3,6 +3,7 @@ import { createHash, createPublicKey, sign, verify } from "node:crypto";
 import { access, cp, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve as resolvePath } from "node:path";
 import { inflateRawSync } from "node:zlib";
+import { buildChildEnv } from "./cli-resolver.js";
 
 export const MAX_UPDATE_BYTES = 50 * 1024 * 1024;
 
@@ -192,15 +193,20 @@ export async function dependenciesUnchanged(oldServerDir, newServerDir) {
   return !!oldLock && oldLock === newLock;
 }
 
-export function defaultRunCommand(command, args, { cwd, timeout = 180_000 } = {}) {
+export async function defaultRunCommand(command, args, { cwd, timeout = 180_000 } = {}) {
+  // A bridge that the browser started has only the system folders on its PATH, and npm is not in them.
+  const env = await buildChildEnv();
   return new Promise((resolve, reject) => {
     const win = process.platform === "win32";
     execFile(
       win && command === "npm" ? "npm.cmd" : command,
       args,
-      { cwd, timeout, shell: win, windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
+      { cwd, env, timeout, shell: win, windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
       (error, stdout, stderr) => {
-        if (error) {
+        if (error?.code === "ENOENT") {
+          error.message = `${command} was not found on this computer, and this update needs it. Install Node.js (it brings npm), then try again.`;
+          reject(error);
+        } else if (error) {
           error.message = `${command} ${args.join(" ")}: ${String(stderr || error.message).trim().split("\n").slice(-3).join(" | ")}`;
           reject(error);
         } else {

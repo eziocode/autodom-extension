@@ -20,6 +20,14 @@ All notable changes to AutoDOM are documented in this file.
 - **More names count as secret, a few harmless ones no longer do.** In HAR recordings and in addresses a
   name is now judged by its words: `authToken`, `csrf_token`, `clientSecret`, `cardNumber`, `cvv` and others
   are masked too, `passengers` or `compass` no longer are.
+- **Fixed: "Update" failed with `spawn npm ENOENT`.** A bridge that the browser started could not find npm, so
+  an update that changes the server's packages, as 9.0.0 does, stopped before anything was replaced. The
+  updater now looks where your terminal does. The message no longer names `update.sh` when your install has none.
+- **Dependencies:** `ws` 8.23.1 to 8.23.4, which fixes four denial-of-service flaws. The MCP SDK
+  (`@modelcontextprotocol/client` and `/server` 2.3.1 to 2.6.0, `/node` 2.1.1 to 2.1.3) and
+  `@hono/node-server` 1.19.20 to 2.1.13, whose affected part AutoDOM never used. `npm audit` reports nothing.
+  The tool list and the tools' answers are the same. A malformed request such as `resources/read` without a
+  `uri` is now answered with error code `-32602` instead of `-32603`.
 
 ## 9.0.0
 

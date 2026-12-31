@@ -312,6 +312,20 @@ test("paintUpdateButton shows persistent policy command for non-pending update",
   );
 });
 
+test("a failed bridge update names update.sh only where there is one", () => {
+  const { sandbox, elements } = loadPopup();
+  const command = elements.get("#updatePolicyCommand");
+  const copy = elements.get("#copyUpdatePolicyCommandBtn");
+  sandbox.showUpdatePolicyNotice("99.0.0", "npm was not found", "bridge");
+  assert.equal(command.style.display, "none", "an npm install has no update.sh");
+  assert.equal(copy.style.display, "none");
+  assert.match(elements.get("#updatePolicyNoticeText").textContent, /npm was not found/);
+  vm.runInContext("setupIsScript = true", sandbox);
+  sandbox.showUpdatePolicyNotice("99.0.0", "", "bridge");
+  assert.equal(command.style.display, "");
+  assert.equal(copy.style.display, "");
+});
+
 test("runUpdateCheck shows bridge guidance, not policy advice, for unpacked install", async () => {
   const versionParts = manifest.version.split(".");
   const futureVersion = [
