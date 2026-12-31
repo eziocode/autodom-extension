@@ -633,6 +633,24 @@ async function _hasOffscreenDocumentOpen() {
   }
 }
 
+// The extension's one offscreen document, for the keepalive and the tab recorder alike. Made
+// once, whoever needs it first: Chrome refuses a second one, also while the first still loads.
+// Resolves when it has loaded, unless a worker that is gone had begun it.
+let _offscreenOpening = null;
+function _openOffscreenDocument() {
+  const { USER_MEDIA, WORKERS } = chrome.offscreen.Reason || {};
+  return (_offscreenOpening ??= chrome.offscreen
+    .createDocument({
+      url: OFFSCREEN_DOCUMENT_PATH,
+      reasons: [WORKERS, USER_MEDIA].filter(Boolean),
+      justification: "Keep the MV3 service worker warm and host tab recording getUserMedia calls.",
+    })
+    .catch((err) => {
+      if (!/Only a single offscreen document|already exists/.test(String(err?.message || err))) throw err;
+    })
+    .finally(() => (_offscreenOpening = null)));
+}
+
 async function _ensureOffscreenKeepalive(reason = "unknown") {
   if (!_supportsOffscreenKeepalive()) return false;
   if (_offscreenEnsureInFlight) return _offscreenEnsureInFlight;
@@ -643,7 +661,6 @@ async function _ensureOffscreenKeepalive(reason = "unknown") {
     if (await _hasOffscreenDocumentOpen()) return true;
 
     const workerReason = chrome.offscreen?.Reason?.WORKERS;
-    const userMediaReason = chrome.offscreen?.Reason?.USER_MEDIA;
     if (!workerReason) {
       _debugWarn(
         "[AutoDOM SW] Offscreen keepalive unavailable: missing WORKERS reason enum",
@@ -652,25 +669,13 @@ async function _ensureOffscreenKeepalive(reason = "unknown") {
     }
 
     try {
-      await chrome.offscreen.createDocument({
-        url: OFFSCREEN_DOCUMENT_PATH,
-        reasons: [workerReason, userMediaReason].filter(Boolean),
-        justification:
-          "Keep the MV3 service worker warm and host tab recording getUserMedia calls.",
-      });
+      await _openOffscreenDocument();
       _debugLog("[AutoDOM SW] Offscreen keepalive document created:", reason);
       return true;
     } catch (err) {
-      const msg = String(err?.message || err || "");
-      if (
-        msg.includes("Only a single offscreen document") ||
-        msg.includes("already exists")
-      ) {
-        return true;
-      }
       _debugWarn(
         "[AutoDOM SW] Failed to create offscreen keepalive document:",
-        msg,
+        String(err?.message || err || ""),
       );
       return false;
     }
@@ -687,6 +692,7 @@ async function _closeOffscreenKeepalive(reason = "unknown") {
   if (!_supportsOffscreenKeepalive()) return false;
   try {
     if (!(await _hasOffscreenDocumentOpen())) return true;
+    _offscreenRecorderReady = false;
     await chrome.offscreen.closeDocument();
     _debugLog("[AutoDOM SW] Offscreen keepalive document closed:", reason);
     return true;
@@ -706,10 +712,10 @@ async function _syncOffscreenKeepalive(reason = "sync") {
       await _ensureOffscreenKeepalive(reason);
       return;
     }
-    // The same document hosts tab recording: never close it mid-recording.
+    // The same document hosts tab recording: never close it mid-recording, or under an order to it.
     if (await _hasOffscreenDocumentOpen()) {
       const rec = await _sendRawOffscreenRecorderMessage({ type: "AUTODOM_REC_STATUS" });
-      if (rec?.recording) return;
+      if (rec?.recording || _offscreenRecorderOrders) return;
     }
     await _closeOffscreenKeepalive(shouldRunMcp ? `${reason}:idle` : reason);
   } catch (_) {}
@@ -1734,11 +1740,22 @@ function _withCallContext(ctx, fn) {
     });
 }
 
-// Why a tool result is not "ok", else undefined: its error, or the note of a step back or
-// forward of which nobody knows whether it worked (_stepHistory). For every place that makes
-// "ok" or "not ok" of a result. The server has the same rule: server/unknown-navigation.js.
+// The first field that a fill_form could not set. The reply itself has `success: true` all the same.
+const _failedField = (result) =>
+  result?.success === true && Array.isArray(result.results) ? result.results.find((r) => r?.selector !== undefined && r.error) : undefined;
+
+// Why a tool result is not "ok", else undefined: its error, the first failed step of a batch or
+// field of a form, or the note of a step back or forward of which nobody knows whether it worked (_stepHistory). For
+// every place that makes "ok" or "not ok" of a result. The server has the same rules:
+// server/unknown-navigation.js.
 function _whyNotOk(result) {
   if (result?.error) return result.error;
+  if (result?.ok === false && result.executed && Array.isArray(result.results)) {
+    const at = result.results.find((item) => !item.result?.ok || item.result.error);
+    if (at) return `Step ${at.step} (${at.tool}) failed: ${_whyNotOk(at.result) || at.result?.reason || "it was not done"}`;
+  }
+  const field = _failedField(result);
+  if (field) return `Field ${field.selector}: ${field.error}`;
   const unknown = /^(back|forward)$/.test(result?.action) && result.loaded === false && !result.success;
   return unknown ? result.note : undefined;
 }
@@ -7802,6 +7819,8 @@ if (chrome.webNavigation?.onCommitted) {
 // waits for the response. Chrome requires the offscreen document to be
 // created with USER_MEDIA before it can call navigator.mediaDevices.getUserMedia.
 let _offscreenRecorderReady = false;
+let _offscreenRecorderOrders = 0; // on their way to it
+const OFFSCREEN_READY_MS = 5000;
 
 // A recording saved through DOWNLOAD_LAST_RECORDING is freed from the
 // offscreen document once the file is complete. (Lost on SW restart; the
@@ -7820,32 +7839,17 @@ async function _ensureOffscreenRecorder() {
   }
 
   const userMediaReason = chrome.offscreen.Reason?.USER_MEDIA;
-  const workerReason = chrome.offscreen.Reason?.WORKERS;
   if (!userMediaReason) {
     throw new Error("chrome.offscreen USER_MEDIA reason unavailable in this Chrome build");
   }
-  const createRecorderDocument = () =>
-    chrome.offscreen.createDocument({
-      url: OFFSCREEN_DOCUMENT_PATH,
-      reasons: [userMediaReason, workerReason].filter(Boolean),
-      justification: "Capture MediaStream from chrome.tabCapture for AutoDOM tab recording.",
-    });
-
-  try {
-    await createRecorderDocument();
-  } catch (err) {
-    const msg = String(err?.message || err || "");
-    if (!msg.includes("Only a single offscreen document") && !msg.includes("already exists")) {
-      throw err;
-    }
-    // A keepalive-only offscreen document from an older run cannot be upgraded
-    // in-place. Preserve an active recording if there is one; otherwise recreate
-    // the document with USER_MEDIA so tabCapture getUserMedia will succeed.
+  await _openOffscreenDocument();
+  // One that was there already may still be loading, and hears nothing until it has.
+  const deadline = Date.now() + OFFSCREEN_READY_MS;
+  for (;;) {
     const status = await _sendRawOffscreenRecorderMessage({ type: "AUTODOM_REC_STATUS" });
-    if (!status?.recording) {
-      await chrome.offscreen.closeDocument();
-      await createRecorderDocument();
-    }
+    if (status.ok) break;
+    if (Date.now() > deadline) throw new Error(`The recorder page did not start: ${status.error}`);
+    await _sleep(50);
   }
   _offscreenRecorderReady = true;
   return true;
@@ -7870,8 +7874,13 @@ async function _sendRawOffscreenRecorderMessage(message) {
 }
 
 async function _sendToOffscreenRecorder(message) {
-  await _ensureOffscreenRecorder();
-  return await _sendRawOffscreenRecorderMessage(message);
+  _offscreenRecorderOrders++;
+  try {
+    await _ensureOffscreenRecorder();
+    return await _sendRawOffscreenRecorderMessage(message);
+  } finally {
+    _offscreenRecorderOrders--;
+  }
 }
 
 async function handleToolCall(tool, params, id, ctx) {
@@ -7983,7 +7992,11 @@ const PAGE_BLOCKED_AFTER_MS = 1500;
 const PAGE_BLOCKED_PROBE_MS = 1000;
 const _UNKNOWN_DIALOG = "Dialog handling failed: the page is blocked, but not by a dialog AutoDOM can answer. It may have opened before AutoDOM watched this tab. Only the user can answer that one.";
 const _DIALOG_HINT = 'A native dialog is open and blocks the page. Call handle_dialog {action:"accept"|"dismiss"} first.';
-const _onlyUser = new WeakMap(); // pending dialog → why only the user can answer it (Firefox)
+const _onlyUser = new WeakMap(); // pending dialog → why only the user can answer it
+// Chromium shows one dialog in a tab. When another frame asks meanwhile it closes the first with
+// Cancel, and that takes from the protocol the means to answer the second: tab → the first.
+const _crowdedOut = new Map();
+const _lostToUser = new WeakSet(); // such second dialogs
 const _dialogForReply = (params) => ({
   type: params?.type || "alert",
   message: String(params?.message || "").slice(0, 500),
@@ -8010,10 +8023,13 @@ const _dragIntercepts = new Map();
 
 function _dialogGone(tabId) {
   _pendingDialogs.delete(tabId);
+  _crowdedOut.delete(tabId);
   _takeOpens(tabId)?.stop();
+  if (_detachDue.has(tabId)) setTimeout(_makeUpDetach, DETACH_AFTER_DIALOG_MS, tabId);
 }
 
 function _forgetDialogTab(tabId) {
+  _detachDue.delete(tabId);
   _dialogGone(tabId);
   _dialogWatchTabs.delete(tabId);
   _dialogWaiters.delete(tabId);
@@ -8038,6 +8054,8 @@ if (AutoDOMBrowser.cdp?.onEvent) {
       _dragIntercepts.set(tabId, params?.data || null);
     } else if (method === "Page.javascriptDialogOpening") {
       const dialog = _dialogForReply(params);
+      const before = _pendingDialogs.get(tabId);
+      if (before && !params?.dialogId) _crowdedOut.set(tabId, before);
       _recordDialog(tabId, dialog, params?.dialogId);
       _pendingDialogs.set(tabId, dialog);
       _tellOpened(dialog);
@@ -8045,8 +8063,19 @@ if (AutoDOMBrowser.cdp?.onEvent) {
       if (params?.type === "prompt") _promptDefaults.set(_pendingDialogs.get(tabId), String(params.defaultPrompt ?? ""));
       for (const wake of [...(_dialogWaiters.get(tabId) || [])]) wake();
     } else if (method === "Page.javascriptDialogClosed") {
-      _dialogClosed(_openDialog(tabId));
-      _dialogGone(tabId);
+      const dialog = _pendingDialogs.get(tabId);
+      const first = _crowdedOut.get(tabId);
+      if (dialog && first) {
+        // The first one's end. The second stays open, for the user.
+        _crowdedOut.delete(tabId);
+        _takeOpens(tabId)?.stop();
+        _dialogClosed(_dialogRecords.get(first));
+        _lostToUser.add(dialog);
+        _onlyUser.set(dialog, `another frame had asked "${first.message}": the browser answered that with Cancel when this one opened, and AutoDOM cannot reach this one any more`);
+      } else {
+        _dialogClosed(_openDialog(tabId));
+        _dialogGone(tabId);
+      }
     }
   });
   AutoDOMBrowser.cdp.onDetach.addListener((source) => {
@@ -8057,20 +8086,19 @@ if (AutoDOMBrowser.cdp?.onEvent) {
 
 // Keep a debugger session on the tab for dialog events, when the
 // dialogWatch setting allows it. A session that is already attached
-// (console capture, HAR) is shared at no extra cost.
+// (console capture, HAR) is shared at no extra cost, and then goes when its
+// owner is done with it: on a tab of the user's the watch alone keeps no session.
 async function _armDialogWatch(tabId) {
   if (_whyNot("Page.handleJavaScriptDialog") || _dialogWatchTabs.has(tabId)) return;
   const mode = (await _getFeatures()).dialogWatch || "owned";
-  const shared = _debuggerAttached.has(tabId);
-  if (!shared && !AutoDOMBrowser.can.watchQuietly) {
-    if (mode === "off") return;
-    if (mode !== "always" && !_AutoDOMTabGroup()?.isOwnedByAnyClient?.(tabId)) return;
-  }
+  const wanted = AutoDOMBrowser.can.watchQuietly || mode === "always" ||
+    (mode !== "off" && !!_AutoDOMTabGroup()?.isOwnedByAnyClient?.(tabId));
+  if (!wanted && !_debuggerAttached.has(tabId)) return;
   try {
     await ensureDebugger(tabId);
     await AutoDOMBrowser.cdp.sendCommand({ tabId }, "Page.enable");
     _dialogWatchTabs.add(tabId);
-    _holdDebugger(tabId, "dialog");
+    if (wanted) _holdDebugger(tabId, "dialog");
   } catch (_) {
     // No session (DevTools open on the tab, restricted page): the
     // blocked-page check below still applies.
@@ -8275,6 +8303,30 @@ const _isPageBlocked = (tabId, extra) =>
     chrome.scripting.executeScript({ target: { tabId }, func: () => 1, ...extra }).then(() => false, () => false),
     _sleep(PAGE_BLOCKED_PROBE_MS).then(() => true),
   ]);
+
+// `promise` (a command to the page's session), or _BLOCKED when a dialog that nobody watched
+// for blocks the page. A page that runs a script for long answers Performance.getMetrics all
+// the same, because Chromium interrupts the script for it, and is waited for. One that shows a
+// dialog does not. The silence is long enough for a big layout, which no command interrupts.
+// A session that has just been opened (`fresh`) gets no answer from a busy page either; it has
+// the 15 s after which Chromium itself says that a page does not respond.
+let PAGE_SILENT_MS = 4000;
+let PAGE_SILENT_FRESH_MS = 14000;
+async function _orSilent(tabId, promise, { fresh = false } = {}) {
+  if (_whyNot("Performance.getMetrics")) return promise;
+  let open = true;
+  const done = promise.finally(() => (open = false));
+  const after = (ms) => _sleep(ms).then(() => _BLOCKED);
+  while (open) {
+    if ((await Promise.race([done, after(1000)])) !== _BLOCKED) break;
+    const probe = AutoDOMBrowser.cdp.sendCommand({ tabId }, "Performance.getMetrics").catch(() => {});
+    if ((await Promise.race([done, probe, after(fresh ? PAGE_SILENT_FRESH_MS : PAGE_SILENT_MS)])) === _BLOCKED) {
+      done.catch(() => {}); // it may still fail, once the dialog is answered
+      return _BLOCKED;
+    }
+  }
+  return done;
+}
 
 // `promise`, or _BLOCKED a second before the call itself times out; with less than
 // two seconds left, halfway.
@@ -9362,17 +9414,44 @@ function executePointerInTab(tabId, func, args, world = "MAIN", frameId, documen
   return executeInTab(tabId, func, args, world, frameId, documentId, _consumeActionPointer);
 }
 
+// `promise` (a function that runs in a page), or null once its page was left. A page that goes
+// into the back/forward cache is kept as it stood, so what was still running in it would never
+// answer; for one that is thrown away Chromium gives null by itself.
+const PAGE_LEFT_GRACE_MS = 500; // for an answer that is on its way
+const _runningInPage = new Map(); // tabId → Set<{ inPage, end }>
+function _orPageLeft(tabId, promise) {
+  return new Promise((resolve, reject) => {
+    const call = { inPage: false, end: () => setTimeout(finish, PAGE_LEFT_GRACE_MS, resolve, null) };
+    // A tab just opened with an address has no page, and no url, yet: Chromium runs the function
+    // in the page that comes. The tab is asked, since a worker knows nothing from before its start.
+    chrome.tabs.get(tabId).then((tab) => (call.inPage ||= !!tab?.url), () => {});
+    const calls = _runningInPage.get(tabId) || new Set();
+    _runningInPage.set(tabId, calls.add(call));
+    const finish = (settle, value) => {
+      calls.delete(call);
+      if (!calls.size && _runningInPage.get(tabId) === calls) _runningInPage.delete(tabId);
+      settle(value);
+    };
+    promise.then((value) => finish(resolve, value), (err) => finish(reject, err));
+  });
+}
+try {
+  chrome.webNavigation?.onCommitted?.addListener(({ tabId, frameId }) => {
+    if (frameId !== 0) return;
+    for (const call of _runningInPage.get(tabId) || []) {
+      if (call.inPage) call.end();
+      call.inPage = true;
+    }
+  });
+} catch (_) {}
+
 // Inject and execute a function in the active tab's content script context
 async function executeInTab(tabId, func, args = [], world = "MAIN", frameId, documentId, onResult) {
   const injectStart = _swNow();
   try {
-    const results = await chrome.scripting.executeScript({
-      target: documentId !== undefined || frameId !== undefined
-        ? await AutoDOMContext.injectionTarget(tabId, { frameId, documentId }) : { tabId },
-      func,
-      args,
-      world,
-    });
+    const target = documentId !== undefined || frameId !== undefined
+      ? await AutoDOMContext.injectionTarget(tabId, { frameId, documentId }) : { tabId };
+    const results = await _orPageLeft(tabId, chrome.scripting.executeScript({ target, func, args, world }));
     _noteSwCost("inject", _swNow() - injectStart);
     if (results && results[0]) {
       if (results[0].error) {
@@ -9538,11 +9617,23 @@ async function _navigateTab(tab, params, ctx) {
   // the extra call), unless waitUntil:"none".
   const waitMs = params?.waitUntil === "none" ? 0 : Number(params?.timeout) || 15000;
   if (action === "back" || action === "forward") return _stepHistory(tab.id, action, { signal: ctx?.signal, loadMs: waitMs || HISTORY_STEP_MS });
+  // The page may ask before it is left, or the next one open a dialog while it loads.
+  const afterLoad = async (loaded, reply) => {
+    const load = await _orDialog(tab.id, loaded);
+    // Nobody watches this tab for dialogs, and no session is opened to find out: one shows only in
+    // that nothing runs in the page.
+    if (load !== _DIALOG && !load.loaded && !_dialogWatchTabs.has(tab.id) && (await _isPageBlocked(tab.id, { injectImmediately: true }))) {
+      return { error: "PAGE_BLOCKED", hint: `The tab was told to ${url ? `go to ${url}` : "reload"}, but the page does not respond. It may be busy, or ask in a dialog whether to leave it: ask the user to answer that one.` };
+    }
+    if (load !== _DIALOG) return { ...reply, ...load };
+    const dialog = _pendingDialogs.get(tab.id);
+    return { ...reply, interrupted: "dialog", hint: _dialogHint(dialog), page_changes: { dialog } };
+  };
   if (action === "reload") {
     const loaded = waitMs ? _waitForNextLoad(tab.id, waitMs, ctx?.signal) : null;
     await chrome.tabs.reload(tab.id);
     if (!loaded) return { success: true, action: "reload" };
-    return { success: true, action: "reload", ...(await loaded) };
+    return afterLoad(loaded, { success: true, action: "reload" });
   }
   if (url) {
     // Same-document (#hash) navigations fire no load.
@@ -9557,7 +9648,7 @@ async function _navigateTab(tab, params, ctx) {
         status: updatedTab.status,
       };
     }
-    return { success: true, ...(await loaded) };
+    return afterLoad(loaded, { success: true });
   }
   return { error: "Provide url or action (back/forward/reload)" };
 }
@@ -9928,7 +10019,7 @@ async function _actOnTarget(ctx, target, step, params = {}) {
     const res = got.res;
     if (res?.ok) {
       if (undo) {
-        undo.add({ action: step.action, prev: res.prev, after: res.after, origin: res.origin, afterHash: res.afterHash, frameId: scope.frameId ?? null });
+        undo.add({ action: res.did || step.action, prev: res.prev, after: res.after, origin: res.origin, afterHash: res.afterHash, frameId: scope.frameId ?? null });
         for (const k of ["prev", "after", "origin", "afterHash"]) delete res[k];
       }
       return { ...res, ..._actionContext({ ...target, ...scope }) };
@@ -9954,7 +10045,7 @@ async function _actOnTarget(ctx, target, step, params = {}) {
 // overwrote, storage keys and cookies it added, navigation) in the
 // workflow engine's RAM-only undo store, and tells the script's run
 // record what can be undone (result.__undo, stripped by the server).
-const _UNDO_FIELD_ACTIONS = new Set(["fill", "select", "check"]);
+const _UNDO_FIELD_ACTIONS = new Set(["set", "fill", "select", "check"]);
 const _UNDO_TOOLS = new Set([
   "click", "double_click", "type_text", "type_by_index", "fill_form", "select_option", "press_key",
   "navigate", "set_storage", "set_attribute", "set_cookie", "delete_cookie", "clear_cookies",
@@ -11147,10 +11238,11 @@ async function toolEvaluateScript(params, ctx) {
 }
 
 // 7. Fill form
+// "set": the page library finds out what kind of field it is, and does or says what fits (setStepOf).
 async function toolFillForm(params, ctx) {
   const results = [];
   for (const field of params?.fields || []) {
-    const res = await _actOnTarget(ctx, { selector: field.selector }, { action: "fill", value: field.value }, { ...params, ...field });
+    const res = await _actOnTarget(ctx, { selector: field.selector }, { action: "set", value: field.value }, { ...params, ...field });
     results.push(res.ok ? { selector: field.selector, success: true, ..._foundIn(res) }
       : { selector: field.selector, ...res });
   }
@@ -11248,10 +11340,13 @@ async function toolHover(params, ctx) {
   // A tab Chrome is not showing can hold real input back until it is shown
   // again. Once a hover has stalled there, synthetic events are the default
   // for that tab while it stays hidden (as drag_and_drop does).
-  const hiddenTab = tab.active === false;
-  if (!hiddenTab) _hiddenInputStall.delete(tab.id);
-  const trusted = params?.trusted ?? (AutoDOMBrowser.can.trustedInput && _debuggerAttached.has(tab.id) && !_hiddenInputStall.has(tab.id));
-  if (!trusted && !hasPoint) return _hoverSynthetic(params, ctx);
+  if (tab.active !== false) _hiddenInputStall.delete(tab.id);
+  const stalled = _hiddenInputStall.has(tab.id);
+  const trusted = params?.trusted ?? (AutoDOMBrowser.can.trustedInput && _debuggerAttached.has(tab.id) && !stalled);
+  if (!trusted && !hasPoint) {
+    const res = await _hoverSynthetic(params, ctx);
+    return stalled && params?.trusted == null && !res.error ? { ...res, warnings: ["page_hidden"] } : res;
+  }
   if (!trusted && hasPoint) return { error: "Hovering at x/y needs a real pointer: use trusted:true, or pass a selector or ref." };
 
   const scope = AutoDOMContext.scopeOf(params);
@@ -11301,7 +11396,9 @@ async function toolHover(params, ctx) {
   let report = null;
   let injection = null;
   let attempts = 0;
-  let focusOn = false;
+  // The tab in front of a minimised or covered window is hidden too.
+  const hiddenPage = res.pageVisible === false;
+  const warnings = hiddenPage ? ["page_hidden"] : [];
   // Every command is bounded: a stalled move must not hold the call until
   // the bridge deadline.
   const cmd = (method, p) => {
@@ -11313,11 +11410,7 @@ async function toolHover(params, ctx) {
       }),
     ]);
   };
-  try {
-    // A hidden page does not see itself as focused and may drop pointer input.
-    if (hiddenTab) {
-      focusOn = await cmd("Emulation.setFocusEmulationEnabled", { enabled: true }).then(() => true, () => false);
-    }
+  const movePointer = async () => {
     const send = (pt) =>
       cmd("Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y, button: "none", buttons: 0 });
     // A second try only when the page says the element is not hovered and
@@ -11350,19 +11443,20 @@ async function toolHover(params, ctx) {
       report = injection?.result;
       if (hasPoint || report?.hovered !== false || report.covered) break;
     }
+  };
+  try {
+    await _withFocusIfPossible(tab.id, tab.active === false || hiddenPage, movePointer, HOVER_CMD_TIMEOUT_MS);
   } catch (err) {
-    if (err?.code === "HOVER_STUCK") {
+    if (err?.code === "HOVER_STUCK" || err?.code === "DRAG_STUCK") {
       _hiddenInputStall.add(tab.id);
-      if (!forced && !hasPoint) return { ...(await _hoverSynthetic(params, ctx)), warnings: ["trusted_input_stalled"] };
+      if (!forced && !hasPoint) return { ...(await _hoverSynthetic(params, ctx)), warnings: [...warnings, "trusted_input_stalled"] };
       return { error: `HOVER_STUCK: ${err.message}. Chrome is holding real input back on this tab (it is not the visible one). Show the tab with switch_tab {focus:true}, or use trusted:false with a selector.` };
     }
     return { error: `Trusted hover failed: ${err.message}. Retry with trusted:false for synthetic events.` };
   } finally {
-    if (focusOn) AutoDOMBrowser.cdp.sendCommand({ tabId: tab.id }, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => {});
     detachDebuggerSafe(tab.id).catch(() => {});
   }
   if (injection) await _consumeActionPointer(tab.id, injection);
-  const warnings = [];
   if (res.ambiguous) warnings.push(`matched_${res.ambiguous}_visible_elements`);
   if (res.hit?.ok === false) warnings.push("target_covered");
   return {
@@ -11556,6 +11650,7 @@ function _debugCapture() {
       ensureDebugger,
       sendCommand: (tabId, method, commandParams) =>
         AutoDOMBrowser.cdp.sendCommand({ tabId }, method, commandParams || {}),
+      emulatesNetwork: (tabId) => !!_debuggerHolds.get(tabId)?.has("emulation"),
       detach: (tabId) => detachDebuggerSafe(tabId, { force: true }),
     });
     _debugCaptureReady = true;
@@ -11563,16 +11658,34 @@ function _debugCapture() {
   return cap;
 }
 
-// Starts capture on the tab. Returns { cap, started } or { fallback: reason }.
+const _captureBlocked = () => ({
+  error: "PAGE_BLOCKED",
+  hint: "The page does not respond, so nothing can be captured on it. It may be busy, or show a dialog from before AutoDOM watched this tab; only the user can answer that one.",
+});
+
+// Starts capture on the tab. Returns { cap, started }, { fallback: reason }, or { blocked: the
+// tool's reply }.
 async function _startDebugCapture(tab) {
   const cap = _debugCapture();
   if (!cap) return { fallback: "CDP capture is not available in this browser" };
   try {
-    const { started } = await cap.start(tab.id, tab.url);
-    return { cap, started };
+    const fresh = !_debuggerAttached.has(tab.id);
+    const begun = await _orSilent(tab.id, cap.start(tab.id, tab.url), { fresh });
+    if (begun === _BLOCKED) {
+      await cap.stop(tab.id);
+      return { blocked: _captureBlocked() };
+    }
+    return { cap, started: begun.started };
   } catch (err) {
     return { fallback: err?.message || String(err) };
   }
+}
+
+// A HAR recording on the tab reads the same capture, so it goes on until har_stop, which ends it.
+async function _stopConsoleCapture(cap, tabId) {
+  const har = _harTabs.get(tabId);
+  if (har) har.captureStarted = true;
+  else await cap.stop(tabId);
 }
 
 const _CAPTURE_STARTED_NOTE =
@@ -11581,6 +11694,7 @@ const _CAPTURE_STARTED_NOTE =
 async function toolGetNetworkRequests(params, ctx) {
   const tab = await getActiveTab(ctx);
   const capture = await _startDebugCapture(tab);
+  if (capture.blocked) return capture.blocked;
   if (capture.fallback) {
     const result = await _getNetworkRequestsInPage(tab, params);
     return { ...result, source: "performance-api", note: `CDP capture unavailable (${capture.fallback}); showing Performance API entries (no method, status or failures).` };
@@ -11596,7 +11710,7 @@ async function toolGetNetworkRequests(params, ctx) {
   const marked = requests.map((r) => ({ ...r, artifactCandidate: artifactRe.test(r.url) }));
   marked.forEach(_takeUncertain);
   const out = params?.artifactOnly === true ? marked.filter((r) => r.artifactCandidate) : marked;
-  if (params?.stop === true) await capture.cap.stop(tab.id);
+  if (params?.stop === true) await _stopConsoleCapture(capture.cap, tab.id);
   const note = await _requestsNote(out, capture.started ? _CAPTURE_STARTED_NOTE : "");
   return {
     source: AutoDOMBrowser.captureSource.network,
@@ -11612,6 +11726,7 @@ async function toolGetNetworkRequests(params, ctx) {
 async function toolGetConsoleLogs(params, ctx) {
   const tab = await getActiveTab(ctx);
   const capture = await _startDebugCapture(tab);
+  if (capture.blocked) return capture.blocked;
   if (capture.fallback) {
     const result = await _getConsoleLogsInPage(tab);
     return { ...result, source: "in-page", note: result.note || `CDP capture unavailable (${capture.fallback}); showing console.* calls captured in the page (no exceptions or browser messages).` };
@@ -11624,7 +11739,7 @@ async function toolGetConsoleLogs(params, ctx) {
     clear: params?.clear === true,
   });
   const note = [capture.started && _CAPTURE_STARTED_NOTE, AutoDOMBrowser.consoleNote(tab.id)].filter(Boolean).join(" ");
-  if (params?.stop === true) await capture.cap.stop(tab.id);
+  if (params?.stop === true) await _stopConsoleCapture(capture.cap, tab.id);
   return {
     source: AutoDOMBrowser.captureSource.console,
     logs: messages,
@@ -11679,8 +11794,13 @@ async function toolHarStart(params, ctx) {
     return { ok: true, recording: true, tabId: tab.id, ...(await har.start(tab.id, params)) };
   }
   const capture = await _startDebugCapture(tab);
+  if (capture.blocked) return capture.blocked;
   if (capture.fallback) return { error: `Could not attach to the tab: ${capture.fallback}` };
-  await har.start(tab.id, params || {});
+  if ((await _orSilent(tab.id, har.start(tab.id, params || {}))) === _BLOCKED) {
+    await har.stop(tab.id, { waitForBodiesMs: 0 });
+    if (capture.started) await capture.cap.stop(tab.id);
+    return _captureBlocked();
+  }
 
   let actions = params?.actions !== false;
   let note;
@@ -12379,6 +12499,7 @@ async function toolHandleDialog(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { action, promptText } = params; // action: accept | dismiss
   const dialog = _pendingDialogs.get(tab.id);
+  if (_lostToUser.has(dialog)) return { error: `Dialog handling failed. ${_dialogHint(dialog)}`, dialog };
   const asked = _dialogRecords.get(dialog);
   const ofThisTurn = _dialogOfThisTurn(ctx, tab.id, asked);
   const dialogId = ofThisTurn ? ofThisTurn.id : AutoDOMBrowser.dialogToAnswer(tab.id);
@@ -13832,6 +13953,14 @@ const DRAG_CURSOR_SETTLE_MS = 150;
 // Tabs whose hidden window held a real press back. Forgotten when the tab is
 // seen visible again or closed.
 const _hiddenInputStall = new Set();
+// For hover, drag_and_drop and click_at_coordinates: see makeFocusEmulation in pointer-input.js.
+const _withPageFocus = globalThis.AutoDOMPointer?.makeFocusEmulation((tabId, method, params) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, params));
+// The same for input that also works, only later, when the browser refuses focus emulation.
+const _withFocusIfPossible = (tabId, needed, work, timeoutMs) =>
+  _withPageFocus(tabId, needed, work, timeoutMs).catch((err) => {
+    if (!err?.focusRefused) throw err;
+    return work();
+  });
 chrome.tabs.onRemoved.addListener((tabId) => _hiddenInputStall.delete(tabId));
 
 const _DRAG_USER_SELECT_CSS = "*,*::before,*::after{user-select:none!important;-webkit-user-select:none!important}";
@@ -13928,9 +14057,6 @@ async function toolDragAndDrop(params, ctx) {
     stepDelayMs: num(params?.stepDelayMs, 0, 200, 8),
     dropDelayMs: num(params?.dropDelayMs, 0, 2000, 100),
     modifiers: params?.modifiers,
-    // A page that does not have focus (another app in front, a hidden window)
-    // does not start a native drag, so it is told it is focused for the gesture.
-    emulateFocus: tab.active === false || hidden || a.pageFocused === false,
     // A source the browser can drag natively (draggable="true", links, images),
     // the lists around one and sortable-looking containers need their drag
     // intercepted. For anything else interception only gets in the way: a
@@ -13977,7 +14103,7 @@ async function toolDragAndDrop(params, ctx) {
       _dragIntercepts.delete(tab.id);
       path = "cdp-mouse";
       try {
-        gesture = await AutoDOMPointer.runGesture(
+        const drag = () => AutoDOMPointer.runGesture(
           {
             send: (method, p) => _sendInput(tab.id, method, p),
             sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -13985,6 +14111,9 @@ async function toolDragAndDrop(params, ctx) {
           },
           spec,
         );
+        // A page that does not have focus (another app in front, a hidden window)
+        // does not start a native drag, so it is told it is focused for the gesture.
+        gesture = await _withPageFocus(tab.id, tab.active === false || hidden || a.pageFocused === false, drag, spec.commandTimeoutMs);
         if (gesture.intercepted) path = "cdp-html5";
       } catch (err) {
         gestureError = err;
@@ -14505,8 +14634,9 @@ async function _setTakeover(tabId, on) {
   if (on) _takeoverTabs.add(tabId);
   else _takeoverTabs.delete(tabId);
   AutoDOMBrowser.takeoverChanged(tabId, on);
-  try { await chrome.storage.session?.set({ [TAKEOVER_KEY]: [..._takeoverTabs] }); } catch (_) {}
+  // First, so that no step acts while the rest is still being written.
   const affected = on ? workflowEngine?.pauseRuns(tabId) : workflowEngine?.resumeRuns(tabId);
+  try { await chrome.storage.session?.set({ [TAKEOVER_KEY]: [..._takeoverTabs] }); } catch (_) {}
   try {
     chrome.tabs.sendMessage(tabId, { type: "AUTODOM_TAKEOVER_STATE", on, pausedRuns: affected || [] }).catch(() => {});
   } catch (_) {}
@@ -17133,17 +17263,23 @@ globalThis.AutoDOMTabGroup?.onGiveBack?.(async (tabId) => {
 // (execute_code CSP fallback, file upload) so Chrome's permanent
 // "AutoDOM started debugging this browser" banner doesn't linger on
 // top of our session-border MCP overlay.
+//
+// force, for a capture that was stopped: watching for dialogs and step pictures alone do not
+// keep the session, and with it the bar. The next action opens another one for them.
 async function detachDebuggerSafe(tabId, { force = false } = {}) {
   if (!_debuggerAttached.has(tabId)) return;
+  const holds = () => [...(_debuggerHolds.get(tabId) || [])];
   // Console/network capture holds the session open between tool calls;
   // one-shot CDP users must not tear it down underneath it.
   const held = () =>
     // Only the session that saw the dialog open can answer it, so it stays, forced or not.
     _pendingDialogs.has(tabId) ||
     (force
-      ? _debuggerHolds.get(tabId)?.has("size")
-      : _debuggerHolds.get(tabId)?.size || globalThis.AutoDOMDebugCapture?.isActive(tabId));
+      ? holds().some((owner) => owner !== "dialog" && !owner.startsWith("steps:"))
+      : holds().length || globalThis.AutoDOMDebugCapture?.isActive(tabId));
+  if (_pendingDialogs.has(tabId)) _detachDue.add(tabId);
   if (held()) return;
+  _detachDue.delete(tabId);
   await _tabSize?.beforeDetach(tabId);
   if (held()) return; // taken again while a capture ended
   try {
@@ -17156,6 +17292,17 @@ async function detachDebuggerSafe(tabId, { force = false } = {}) {
     _debuggerHolds.delete(tabId);
     _dialogWatchTabs.delete(tabId);
   }
+}
+
+// Tabs whose session was to end while a dialog was open. When the dialog has gone that is made
+// up for, but not between two dialogs of the page or in the middle of a call.
+const _detachDue = new Set();
+const DETACH_AFTER_DIALOG_MS = 500;
+function _makeUpDetach(tabId) {
+  if (!_detachDue.has(tabId) || _pendingDialogs.has(tabId)) return; // the next dialog's end comes here too
+  if ([..._inflightCallContexts].some((ctx) => ctx.tabId === tabId)) return void setTimeout(_makeUpDetach, DETACH_AFTER_DIALOG_MS, tabId);
+  _detachDue.delete(tabId);
+  void detachDebuggerSafe(tabId);
 }
 
 function trackDebuggerAttachment(tabId) {
@@ -17209,13 +17356,12 @@ async function ensureDebugger(tabId) {
   } catch (err) {
     // Already attached: ours, from before the worker restarted, unless the browser says at
     // once that it is not. An open dialog holds back every other answer (Chromium 159).
-    const inherited = /already attached/i.test(err?.message || "") && (await _debuggerIsOurs(tabId));
-    if (inherited) {
+    const taken = /already attached/i.test(err?.message || "");
+    if (taken && (await _debuggerIsOurs(tabId))) {
       trackDebuggerAttachment(tabId);
     } else {
-      throw new Error(
-        `Failed to attach debugger to tab ${tabId}: ${err.message}`,
-      );
+      const whose = taken ? " It belongs to another program (DevTools or another extension), not AutoDOM: close it there, then try again." : "";
+      throw new Error(`Failed to attach debugger to tab ${tabId}: ${err.message}${whose}`);
     }
   }
 }
@@ -18693,6 +18839,8 @@ async function toolTypeByIndex(params, ctx) {
       }
 
       function typeIntoElement(el) {
+        const box = el.tagName === "INPUT" && /^(checkbox|radio|file)$/.exec(el.type)?.[0];
+        if (box) return { error: `Cannot type into a ${box}: use ${box === "file" ? "upload_file" : "fill_form with true or false, or click"}` };
         el.focus();
         if (clearFirst) {
           el.value = "";
@@ -19271,6 +19419,9 @@ function _runIframeInteractInPage(action, selector, text, value, fields, clearFi
       if (hits.length > 1) throw new Error("Ambiguous selector in frame: " + sel);
       return hits[0];
     };
+    const isField = el => el.tagName === "INPUT" || el.tagName === "TEXTAREA";
+    // Why the element takes no text, or false. A custom element may have a value of its own.
+    const takesNoText = el => !isField(el) && !el.isContentEditable && !(el.tagName.includes("-") && "value" in el) && "it is not a text field";
 
     // click
     if (action === "click") {
@@ -19309,13 +19460,12 @@ function _runIframeInteractInPage(action, selector, text, value, fields, clearFi
       const el = one(selector);
       if (!el)
         return { error: `Element not found in iframe: ${selector}` };
-      const isField = el.tagName === "INPUT" || el.tagName === "TEXTAREA";
-      const isCustom = el.tagName.includes("-") && "value" in el;
-      const takesNoText = el.tagName === "SELECT" ? "use select_option" : !isField && !el.isContentEditable && !isCustom && "it is not a text field";
-      if (takesNoText) return { error: `Cannot type into <${el.tagName.toLowerCase()}>: ${takesNoText}` };
+      const box = isField(el) && /^(checkbox|radio|file)$/.exec(el.type)?.[0];
+      const why = el.tagName === "SELECT" ? "use select_option" : box ? `a ${box} takes no text, use ${box === "file" ? "upload_file" : "fill_form with true or false, or click"}` : takesNoText(el);
+      if (why) return { error: `Cannot type into <${el.tagName.toLowerCase()}>: ${why}` };
       el.focus();
       // Also every element of a document in designMode.
-      if (el.isContentEditable && !isField) {
+      if (el.isContentEditable && !isField(el)) {
         if (clearFirst) el.textContent = value;
         else el.append(value);
         el.dispatchEvent(new Event("input", { bubbles: true }));
@@ -19325,7 +19475,7 @@ function _runIframeInteractInPage(action, selector, text, value, fields, clearFi
         el.value = "";
         el.dispatchEvent(new Event("input", { bubbles: true }));
       }
-      const nativeSetter = isField &&
+      const nativeSetter = isField(el) &&
         Object.getOwnPropertyDescriptor(
           el.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype,
           "value",
@@ -19372,24 +19522,19 @@ function _runIframeInteractInPage(action, selector, text, value, fields, clearFi
       return { text: (root.body || root).innerText ?? root.textContent };
     }
 
-    // fill_form
+    // fill_form: only custom elements come here (_fillFieldsInRoot); the page's world sees their value.
     if (action === "fill_form" && fields) {
       const results = [];
       for (const field of fields) {
         const el = one(field.selector);
-        if (!el) {
-          results.push({ selector: field.selector, error: "Not found" });
+        const why = !el ? "Not found" : takesNoText(el) && `Cannot type into <${el.tagName.toLowerCase()}>: it is not a text field`;
+        if (why) {
+          results.push({ selector: field.selector, error: why });
           continue;
         }
         el.focus();
-        if (el.tagName === "SELECT") {
-          el.value = field.value;
-          el.dispatchEvent(new Event("change", { bubbles: true }));
-        } else {
-          el.value = field.value;
-          el.dispatchEvent(new Event("input", { bubbles: true }));
-          el.dispatchEvent(new Event("change", { bubbles: true }));
-        }
+        el.value = field.value;
+        for (const type of ["input", "change"]) el.dispatchEvent(new Event(type, { bubbles: true, composed: true }));
         results.push({ selector: field.selector, success: true });
       }
       return { success: true, results };
@@ -19513,6 +19658,26 @@ function _missingValue(action, value, fields, names = "value") {
   return empty ? { error: `fill_form needs a value for every field; ${empty.selector || "one"} has none` } : null;
 }
 
+// fill_form in a frame or a shadow root, by the same rule as in the page itself: the page library's.
+// Returns the injection's entry, as executeScript does.
+async function _fillFieldsInRoot(tabId, { frameId, documentId, hostPath }, fields) {
+  const inject = async (func, args, world) =>
+    executeInTab(tabId, func, args, world, frameId, documentId, (_tabId, entry) => entry);
+  const { _pageWfFillFields, _pageWfLib } = globalThis.AutoDOMWorkflow._page;
+  let entry = await inject(_pageWfFillFields, [hostPath, fields], "ISOLATED");
+  if (entry?.result?.needLib) {
+    await inject(_pageWfLib, [], "ISOLATED");
+    entry = await inject(_pageWfFillFields, [hostPath, fields], "ISOLATED");
+  }
+  const results = entry?.result?.results || [];
+  const own = results.flatMap((r, i) => (r.custom ? [i] : []));
+  if (own.length) {
+    const { result } = await inject(_runIframeInteractInPage, ["fill_form", null, null, null, own.map((i) => fields[i]), false, null, null, hostPath], "MAIN");
+    own.forEach((at, i) => (results[at] = result?.results?.[i] || { selector: fields[at].selector, error: result?.error || _NO_PAGE_ANSWER }));
+  }
+  return entry;
+}
+
 async function toolIframeInteract(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { frameId, action, selector, text, fields, clearFirst } = params;
@@ -19553,7 +19718,9 @@ async function toolIframeInteract(params, ctx) {
   }
 
   try {
-    const results = await chrome.scripting.executeScript({
+    const results = action === "fill_form" && fields
+      ? [await _fillFieldsInRoot(tab.id, { frameId: targetFrameId, documentId, hostPath: params.hostPath ?? [] }, fields)]
+      : await chrome.scripting.executeScript({
       target: await AutoDOMContext.injectionTarget(tab.id, { frameId: targetFrameId, documentId }),
       world: "MAIN",
       func: _runIframeInteractInPage,
@@ -19604,9 +19771,10 @@ async function toolShadowInteract(params, ctx) {
     return { error: "piercingSelector is required (e.g. 'my-component >>> .inner-button')" };
   }
 
-  const result = await executePointerInTab(
+  const fills = action === "fill_form" && fields;
+  let result = await executePointerInTab(
     tab.id,
-    (parts, action, value, clearFirst, fields, direction, pixels) => {
+    (parts, action, value, clearFirst, direction, pixels) => {
       // Traverse through shadow boundaries
       let currentRoot = document;
       for (let i = 0; i < parts.length - 1; i++) {
@@ -19638,6 +19806,10 @@ async function toolShadowInteract(params, ctx) {
         };
       }
 
+      const isField = (el) => el.tagName === "INPUT" || el.tagName === "TEXTAREA";
+      // Why the element takes no text, or false. A custom element may have a value of its own.
+      const takesNoText = (el) => !isField(el) && !el.isContentEditable && !(el.tagName.includes("-") && "value" in el) && "it is not a text field";
+
       // Default action is "query" (just return info about the element)
       if (!action || action === "query") {
         return {
@@ -19664,12 +19836,11 @@ async function toolShadowInteract(params, ctx) {
       }
 
       if (action === "type") {
-        const isField = el.tagName === "INPUT" || el.tagName === "TEXTAREA";
-        const isCustom = el.tagName.includes("-") && "value" in el;
-        const takesNoText = el.tagName === "SELECT" ? "use select_option" : !isField && !el.isContentEditable && !isCustom && "it is not a text field";
-        if (takesNoText) return { error: `Cannot type into <${el.tagName.toLowerCase()}>: ${takesNoText}` };
+        const box = isField(el) && /^(checkbox|radio|file)$/.exec(el.type)?.[0];
+        const why = el.tagName === "SELECT" ? "use select_option" : box ? `a ${box} takes no text, use ${box === "file" ? "upload_file" : "fill_form with true or false, or click"}` : takesNoText(el);
+        if (why) return { error: `Cannot type into <${el.tagName.toLowerCase()}>: ${why}` };
         el.focus();
-        if (el.isContentEditable && !isField) {
+        if (el.isContentEditable && !isField(el)) {
           if (clearFirst) el.textContent = value;
           else el.append(value);
           el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
@@ -19679,7 +19850,7 @@ async function toolShadowInteract(params, ctx) {
           el.value = "";
           el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
         }
-        const nativeSetter = isField &&
+        const nativeSetter = isField(el) &&
           Object.getOwnPropertyDescriptor(
             el.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype,
             "value",
@@ -19712,36 +19883,6 @@ async function toolShadowInteract(params, ctx) {
           });
         }
         return { success: true, count: els.length, items };
-      }
-
-      if (action === "fill_form" && fields) {
-        const results = [];
-        for (const field of fields) {
-          const matches = currentRoot.querySelectorAll(field.selector);
-          if (matches.length > 1) { results.push({ selector: field.selector, error: "Ambiguous field" }); continue; }
-          const fieldEl = matches[0];
-          if (!fieldEl) {
-            results.push({ selector: field.selector, error: "Not found" });
-            continue;
-          }
-          fieldEl.focus();
-          if (fieldEl.tagName === "SELECT") {
-            fieldEl.value = field.value;
-            fieldEl.dispatchEvent(
-              new Event("change", { bubbles: true, composed: true }),
-            );
-          } else {
-            fieldEl.value = field.value;
-            fieldEl.dispatchEvent(
-              new Event("input", { bubbles: true, composed: true }),
-            );
-            fieldEl.dispatchEvent(
-              new Event("change", { bubbles: true, composed: true }),
-            );
-          }
-          results.push({ selector: field.selector, success: true });
-        }
-        return { success: true, results };
       }
 
       if (action === "get_dom_state") {
@@ -19818,9 +19959,14 @@ async function toolShadowInteract(params, ctx) {
 
       return { error: `Unknown shadow action: ${action}` };
     },
-    [parts, action || "query", value ?? null, !!clearFirst, fields ?? null, params.direction ?? null, params.pixels ?? null],
+    // fill_form: only whether the root and the target are there.
+    [parts, fills ? "query" : action || "query", value ?? null, !!clearFirst, params.direction ?? null, params.pixels ?? null],
     "ISOLATED", params.frameId, params.documentId,
   ) ?? { error: _NO_PAGE_ANSWER };
+  if (fills && !result.error) {
+    const entry = await _fillFieldsInRoot(tab.id, { frameId: params.frameId, documentId: params.documentId, hostPath: parts.slice(0, -1) }, fields);
+    result = entry?.result ?? { error: _NO_PAGE_ANSWER };
+  }
   const target = { ...AutoDOMContext.scopeOf(params), frameId: params.frameId ?? (params.documentId ? undefined : 0), hostPath: parts.slice(0, -1), selector: parts.at(-1) };
   return { ...result, contextHighlights: [{ kind: "shadow", target }] };
 }
@@ -20151,22 +20297,28 @@ async function toolClickAtCoordinates(params, ctx) {
           if (double) target.dispatchEvent(new MouseEvent("dblclick", opts));
         }
       }
-      return { x: Math.round(x), y: Math.round(y), tag: el?.tagName, id: el?.id || null };
+      return { x: Math.round(x), y: Math.round(y), tag: el?.tagName, id: el?.id || null, hidden: document.visibilityState === "hidden" };
     },
     [Number(params.x), Number(params.y), docPoint, button, double, !trusted],
     "MAIN", undefined, undefined, (_tabId, entry) => entry,
   );
   const hit = injection?.result;
   if (!hit) return { error: "Could not reach the page" };
+  const hidden = tab.active === false || hit.hidden;
+  delete hit.hidden;
   if (trusted) {
     try {
       await ensureDebugger(tab.id);
       const send = (type, extra) => _sendInput(tab.id, "Input.dispatchMouseEvent", { type, x: hit.x, y: hit.y, ...extra });
-      await send("mouseMoved", { button: "none" });
-      for (let n = 1; n <= (double ? 2 : 1); n++) {
-        await send("mousePressed", { button, clickCount: n });
-        await send("mouseReleased", { button, clickCount: n });
-      }
+      const press = async () => {
+        await send("mouseMoved", { button: "none" });
+        for (let n = 1; n <= (double ? 2 : 1); n++) {
+          await send("mousePressed", { button, clickCount: n });
+          await send("mouseReleased", { button, clickCount: n });
+        }
+      };
+      // A busy page answers late, as it does for the click itself.
+      await _withFocusIfPossible(tab.id, hidden, press, 10000);
     } catch (err) {
       return { error: `Trusted click failed: ${err.message}. Retry with trusted:false for synthetic events.` };
     } finally {

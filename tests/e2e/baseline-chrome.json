@@ -232,6 +232,94 @@
   "detail": ""
  },
  {
+  "tool": "click_at_coordinates",
+  "case": "trusted: is not held back on a hidden tab",
+  "group": "core",
+  "status": "pass",
+  "ms": 422,
+  "detail": ""
+ },
+ {
+  "tool": "hover",
+  "case": "trusted: is not held back in a minimized window",
+  "group": "core",
+  "status": "pass",
+  "ms": 518,
+  "detail": ""
+ },
+ {
+  "tool": "click_at_coordinates",
+  "case": "trusted, a tab never shown: the page gets no blur after it",
+  "group": "core",
+  "status": "pass",
+  "ms": 822,
+  "detail": ""
+ },
+ {
+  "tool": "hover",
+  "case": "trusted, a tab never shown: the page gets no blur after it",
+  "group": "core",
+  "status": "pass",
+  "ms": 786,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "trusted, a tab never shown: the page gets no blur after it",
+  "group": "core",
+  "status": "pass",
+  "ms": 1277,
+  "detail": ""
+ },
+ {
+  "tool": "click_at_coordinates",
+  "case": "trusted, a tab the user has left: the page gets no blur after it",
+  "group": "core",
+  "status": "pass",
+  "ms": 1152,
+  "detail": ""
+ },
+ {
+  "tool": "hover",
+  "case": "trusted, a tab the user has left: the page gets no blur after it",
+  "group": "core",
+  "status": "pass",
+  "ms": 1080,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "trusted, a tab the user has left: the page gets no blur after it",
+  "group": "core",
+  "status": "pass",
+  "ms": 1610,
+  "detail": ""
+ },
+ {
+  "tool": "click_at_coordinates",
+  "case": "trusted, a minimized window: the page gets no blur after it",
+  "group": "core",
+  "status": "pass",
+  "ms": 696,
+  "detail": ""
+ },
+ {
+  "tool": "hover",
+  "case": "trusted, a minimized window: the page gets no blur after it",
+  "group": "core",
+  "status": "pass",
+  "ms": 732,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "trusted, a minimized window: the page gets no blur after it",
+  "group": "core",
+  "status": "pass",
+  "ms": 1347,
+  "detail": ""
+ },
+ {
   "tool": "type_text",
   "case": "replaces a field's text",
   "group": "core",
@@ -656,6 +744,134 @@
   "detail": ""
  },
  {
+  "tool": "fill_form",
+  "case": "fill_form, in the page: boxes, radios and the other kinds of field",
+  "group": "core",
+  "status": "pass",
+  "ms": 505,
+  "detail": ""
+ },
+ {
+  "tool": "fill_form",
+  "case": "fill_form, in the page: what cannot be set is an error of that field",
+  "group": "core",
+  "status": "pass",
+  "ms": 432,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, same-site frame: boxes, radios and the other kinds of field",
+  "group": "frames",
+  "status": "pass",
+  "ms": 508,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, same-site frame: what cannot be set is an error of that field",
+  "group": "frames",
+  "status": "pass",
+  "ms": 342,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "type, same-site frame: a checkbox is an error that names fill_form",
+  "group": "frames",
+  "status": "pass",
+  "ms": 391,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, cross-site frame: boxes, radios and the other kinds of field",
+  "group": "frames",
+  "status": "pass",
+  "ms": 876,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, cross-site frame: what cannot be set is an error of that field",
+  "group": "frames",
+  "status": "pass",
+  "ms": 278,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "type, cross-site frame: a checkbox is an error that names fill_form",
+  "group": "frames",
+  "status": "pass",
+  "ms": 352,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, nested frame: boxes, radios and the other kinds of field",
+  "group": "frames",
+  "status": "pass",
+  "ms": 282,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, nested frame: what cannot be set is an error of that field",
+  "group": "frames",
+  "status": "pass",
+  "ms": 372,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "type, nested frame: a checkbox is an error that names fill_form",
+  "group": "frames",
+  "status": "pass",
+  "ms": 299,
+  "detail": ""
+ },
+ {
+  "tool": "shadow_interact",
+  "case": "fill_form, shadow root: boxes, radios and the other kinds of field",
+  "group": "shadow",
+  "status": "pass",
+  "ms": 376,
+  "detail": ""
+ },
+ {
+  "tool": "shadow_interact",
+  "case": "fill_form, shadow root: what cannot be set is an error of that field",
+  "group": "shadow",
+  "status": "pass",
+  "ms": 397,
+  "detail": ""
+ },
+ {
+  "tool": "shadow_interact",
+  "case": "type, shadow root: a checkbox is an error that names fill_form",
+  "group": "shadow",
+  "status": "pass",
+  "ms": 311,
+  "detail": ""
+ },
+ {
+  "tool": "type_text",
+  "case": "a checkbox is an error that names fill_form",
+  "group": "core",
+  "status": "pass",
+  "ms": 413,
+  "detail": ""
+ },
+ {
+  "tool": "run_undo",
+  "case": "puts boxes and radios of a script back",
+  "group": "core",
+  "status": "pass",
+  "ms": 497,
+  "detail": ""
+ },
+ {
   "tool": "list_shadow_roots",
   "case": "lists open roots",
   "group": "shadow",
@@ -701,6 +917,14 @@
   "group": "shadow",
   "status": "pass",
   "ms": 106,
+  "detail": ""
+ },
+ {
+  "tool": "shadow_interact",
+  "case": "fill_form: a field, editable content, and what takes no text",
+  "group": "shadow",
+  "status": "pass",
+  "ms": 141,
   "detail": ""
  },
  {
@@ -784,6 +1008,14 @@
   "detail": ""
  },
  {
+  "tool": "iframe_interact",
+  "case": "designMode document: fill_form",
+  "group": "editable",
+  "status": "pass",
+  "ms": 142,
+  "detail": ""
+ },
+ {
   "tool": "upload_file",
   "case": "gives the page the file's name and bytes",
   "group": "files",
@@ -837,6 +1069,14 @@
   "group": "files",
   "status": "pass",
   "ms": 319,
+  "detail": ""
+ },
+ {
+  "tool": "upload_file",
+  "case": "asks the user, and gives the file once they approve it",
+  "group": "files",
+  "status": "pass",
+  "ms": 148,
   "detail": ""
  },
  {
@@ -1344,6 +1584,22 @@
   "detail": ""
  },
  {
+  "tool": "har_stop",
+  "case": "while a dialog is open: the HAR comes back, and the dialog can be answered",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 1376,
+  "detail": ""
+ },
+ {
+  "tool": "har_stop",
+  "case": "while a dialog is open, without the user's actions: the HAR comes back, and the dialog can be answered",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 287,
+  "detail": ""
+ },
+ {
   "tool": "handle_dialog",
   "case": "the tab has moved to a page with another question: that one is named, not answered",
   "group": "dialogs",
@@ -1464,6 +1720,54 @@
   "detail": ""
  },
  {
+  "tool": "get_console_logs",
+  "case": "a dialog from before AutoDOM watched the tab: a clear error, soon",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 17181,
+  "detail": ""
+ },
+ {
+  "tool": "get_console_logs",
+  "case": "a page that runs a script for long is waited for",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 8696,
+  "detail": ""
+ },
+ {
+  "tool": "har_start",
+  "case": "a dialog from before AutoDOM watched the tab: a clear error, soon",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 16807,
+  "detail": ""
+ },
+ {
+  "tool": "har_start",
+  "case": "a page that runs a script for long is waited for",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 8659,
+  "detail": ""
+ },
+ {
+  "tool": "har_start",
+  "case": "a dialog that opened after the console was captured: a clear error within seconds",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 7671,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
+  "case": "two frames ask at the same time: a clear error, no hang, and the tab works again after",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 2095,
+  "detail": ""
+ },
+ {
   "tool": "handle_dialog",
   "case": "says so when no dialog is open",
   "group": "dialogs",
@@ -1557,6 +1861,30 @@
   "group": "dialogs",
   "status": "pass",
   "ms": 605,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
+  "case": "an address: a page that asks before it is left names the dialog",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 804,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
+  "case": "reload: a page that asks before it is left names the dialog",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 1094,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
+  "case": "a page that opens a dialog while it loads: the reply names it",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 78,
   "detail": ""
  },
  {
@@ -1757,6 +2085,22 @@
   "group": "network",
   "status": "pass",
   "ms": 658,
+  "detail": ""
+ },
+ {
+  "tool": "get_console_logs",
+  "case": "ends only the capture: emulation, throttling and rules go on until they are undone",
+  "group": "network",
+  "status": "pass",
+  "ms": 818,
+  "detail": ""
+ },
+ {
+  "tool": "har_stop",
+  "case": "ends only the capture: emulation, throttling and rules go on until they are undone",
+  "group": "network",
+  "status": "pass",
+  "ms": 736,
   "detail": ""
  },
  {
@@ -2209,6 +2553,14 @@
  },
  {
   "tool": "emulate",
+  "case": "reset: a tab that is not shown has its real size back at once",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 167,
+  "detail": ""
+ },
+ {
+  "tool": "emulate",
   "case": "reset undoes it",
   "group": "emulation",
   "status": "pass",
@@ -2429,6 +2781,14 @@
   "group": "storage",
   "status": "pass",
   "ms": 272,
+  "detail": ""
+ },
+ {
+  "tool": "get_cookies",
+  "case": "gives the value once the user approves it",
+  "group": "storage",
+  "status": "pass",
+  "ms": 183,
   "detail": ""
  },
  {
@@ -2789,6 +3149,22 @@
   "group": "workflows",
   "status": "pass",
   "ms": 2939,
+  "detail": ""
+ },
+ {
+  "tool": "workflow_run",
+  "case": "the page changes while a step waits: the step goes on in the new page",
+  "group": "workflows",
+  "status": "pass",
+  "ms": 5098,
+  "detail": ""
+ },
+ {
+  "tool": "workflow_run",
+  "case": "a step waits while the user has taken the tab over, then acts once",
+  "group": "workflows",
+  "status": "pass",
+  "ms": 2712,
   "detail": ""
  },
  {

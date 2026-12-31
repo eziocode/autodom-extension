@@ -359,9 +359,11 @@
     const s = _tabs.get(tabId);
     if (!s) return;
     s.active = false;
-    try {
-      await _deps?.sendCommand(tabId, "Network.disable");
-    } catch (_) {}
+    // The session may stay, for others on this tab. Network.disable would also end what they
+    // emulate with it, such as throttling. Nothing is waited for: a page that shows a dialog
+    // answers only after it.
+    const domains = ["Runtime", "Log", ...(_deps?.emulatesNetwork?.(tabId) ? [] : ["Network"])];
+    for (const domain of domains) Promise.resolve(_deps?.sendCommand(tabId, `${domain}.disable`)).catch(() => {});
     await _deps?.detach?.(tabId);
   }
 

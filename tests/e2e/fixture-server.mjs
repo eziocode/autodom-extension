@@ -131,6 +131,32 @@ const PAGES = {
       // A framework-style input: only an input event that follows a native value change counts.
       framework.addEventListener("input", () => (window.frameworkValue = framework.value));`,
     ),
+  // Every kind of field, alone, in frames of both kinds with one inside another, or in a shadow root.
+  // The top page collects what happens in all of them.
+  "/fields": ({ port }) =>
+    html(
+      "Fields",
+      `<div id="host"></div><div id="here"></div>
+      <iframe id="same" src="/fields-inner?same" width="400" height="200"></iframe><iframe id="cross" src="http://localhost:${port}/fields-inner?cross&nest" width="400" height="200"></iframe>`,
+      `window.told = []; window.states = {};
+      addEventListener("message", (e) => (Array.isArray(e.data) ? (states[e.data[1]] = e.data[2]) : e.data !== "state" && told.push(e.data)));
+      window.state = async (name) => {
+        states = {};
+        for (const w of [window, same.contentWindow, cross.contentWindow, cross.contentWindow[0]]) w?.postMessage("state", "*");
+        for (let i = 0; i < 100 && !states[name]; i++) await new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); }).then(() => fetch("/api/item"));
+        return states[name] || null;
+      };
+      const add = (root, name) => { const s = document.createElement("script"); s.src = "/fields.js"; s.onload = () => fields(root, name); document.head.append(s); };
+      add(here, "page"); add(host.attachShadow({ mode: "open" }), "shadow");`,
+    ),
+  "/fields-inner": ({ port }) =>
+    html(
+      "Fields inside",
+      `<div id="here"></div>`,
+      `const [name, nest] = location.search.slice(1).split("&");
+      if (nest) here.insertAdjacentHTML("afterend", '<iframe id="nested" src="http://127.0.0.1:${port}/fields-inner?nested" width="300" height="150"></iframe>');
+      const s = document.createElement("script"); s.src = "/fields.js"; s.onload = () => fields(here, name); document.head.append(s);`,
+    ),
   "/files": () =>
     html(
       "Files",
@@ -343,6 +369,35 @@ const PAGES = {
     ),
 };
 
+// fields(root, name): one of each kind; ids begin with the name. It tells the top page each event as
+// "name id event", and its state when asked. `back` is put back by the page, `sw` changes a moment after
+// the click, and `framework` notices only a value that was set past the property it lays over the field.
+const FIELDS_SCRIPT = `function fields(root, name) {
+  const box = document.createElement("div");
+  const id = (x) => 'id="' + name + "-" + x + '"';
+  box.innerHTML = '<input type="checkbox" ' + id("tick") + '><input type="checkbox" checked ' + id("on") + '><input type="checkbox" checked ' + id("right") + '>' +
+    '<input type="radio" name="' + name + '" value="pen" checked ' + id("pen") + '><input type="radio" name="' + name + '" value="ink" ' + id("ink") + '>' +
+    '<input type="checkbox" disabled ' + id("off") + '><input type="checkbox" ' + id("back") + '>' +
+    '<label><input type="checkbox" style="opacity:0;position:absolute" ' + id("styled") + '> Styled</label><span role="switch" aria-checked="false" tabindex="0" ' + id("sw") + '>switch</span>' +
+    '<input ' + id("text") + '><input ' + id("framework") + '><input type="date" ' + id("date") + '><input type="number" ' + id("number") + '>' +
+    '<input type="range" min="0" max="10" ' + id("range") + '><input type="color" ' + id("colour") + '><input type="file" ' + id("file") + '>' +
+    '<select ' + id("list") + '><option value="r">Red</option><option value="b">Blue</option></select>';
+  root.append(box);
+  const get = (x) => root.querySelector("#" + name + "-" + x);
+  const tell = (what) => top.postMessage(what, "*");
+  for (const type of ["click", "input", "change"]) box.addEventListener(type, (e) => tell(e.target.id.replace("-", " ") + " " + type));
+  get("back").onclick = () => void Promise.resolve().then(() => (get("back").checked = false));
+  get("sw").onclick = () => setTimeout(() => get("sw").setAttribute("aria-checked", String(get("sw").getAttribute("aria-checked") !== "true")));
+  const own = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+  let known = "", noticed = "";
+  Object.defineProperty(get("framework"), "value", { configurable: true, get() { return own.get.call(this); }, set(v) { known = String(v); own.set.call(this, v); } });
+  get("framework").addEventListener("input", (e) => { const now = own.get.call(e.target); if (now !== known) noticed = known = now; });
+  const state = () => ({
+    boxes: ["tick", "on", "right", "pen", "ink", "off", "back", "styled"].filter((x) => get(x).checked), sw: get("sw").getAttribute("aria-checked"), noticed,
+    values: Object.fromEntries(["text", "date", "number", "range", "colour", "list"].map((x) => [x, get(x).value])),
+  });
+  addEventListener("message", (e) => e.data === "state" && tell(["state", name, state()]));
+}`;
 const STRICT_SCRIPT = `${RECORDER}
 window.firstAgent = navigator.userAgent;
 addEventListener("DOMContentLoaded", () => { document.getElementById("ask").onclick = () => (window.answer = confirm("strict?")); });`;
@@ -470,6 +525,8 @@ export async function startFixtureServer() {
           return void res.write("data: hello\n\n");
         case "/slow.js":
           return void setTimeout(() => send(200, TYPES.js, ""), 5000);
+        case "/fields.js":
+          return send(200, TYPES.js, FIELDS_SCRIPT);
         case "/strict.js":
           return send(200, TYPES.js, STRICT_SCRIPT);
         case "/worker.js":

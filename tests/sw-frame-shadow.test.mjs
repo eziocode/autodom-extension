@@ -95,6 +95,21 @@ test("iframe_interact type: an element that takes no text is an error", () => {
   assert.match(inFrame(fakeElement({ tagName: "SELECT", isContentEditable: false, value: "r" }), "type", { value: "a" }).error, /select_option/);
 });
 
+test("fill_form of a custom element in the page's own world: its value and events, or an error", () => {
+  const own = fakeElement({ tagName: "MY-FIELD", isContentEditable: false, value: "a" });
+  assert.deepEqual(plain(inFrame(own, "fill_form")), { success: true, results: [{ selector: "x", success: true }] });
+  assert.deepEqual([own.value, own.seen], ["1", ["input", "change"]]);
+  assert.match(inFrame(fakeElement({ tagName: "MY-BOX", isContentEditable: false }), "fill_form").results[0].error, /^Cannot type into <my-box>/);
+});
+
+test("iframe_interact type: a checkbox, radio or file field names the tool to use", () => {
+  for (const [type, tool] of [["checkbox", /fill_form/], ["radio", /fill_form/], ["file", /upload_file/]]) {
+    const el = fakeElement({ tagName: "INPUT", type, value: "on" });
+    assert.match(inFrame(el, "type", { value: "true" }).error, tool);
+    assert.deepEqual([el.value, el.seen], ["on", []]);
+  }
+});
+
 test("iframe_interact: an exception in the page is an error, for every action", () => {
   for (const action of ["click", "type", "query", "extract_text", "fill_form", "select_option", "hover", "scroll", "check_element_state"]) {
     assert.equal(inFrame(fakeElement({ tagName: "INPUT" }), action, { value: "a", selector: "[[" }).error, "iframe interaction failed: '[[' is not a valid selector.", action);

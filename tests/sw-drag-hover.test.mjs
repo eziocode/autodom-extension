@@ -417,6 +417,35 @@ test("hover: on a hidden tab the page is told it has focus, and the emulation is
   assert.deepEqual(focus, [true, false]);
 });
 
+test("hover: the tab in front of a hidden window is told so too, and the result says the page is hidden", async () => {
+  const sw = await ready({ scripts: hoverScripts({ _pageDragResolve: () => resolved(400, 220, { pageVisible: false }) }) });
+  sw.run("_debuggerAttached.add(1)");
+  const { result } = await sw.tool("hover", { selector: "#menu-btn", ...HOVER });
+  assert.equal(result.trusted, true, JSON.stringify(result));
+  assert.deepEqual(plain(result.warnings), ["page_hidden"]);
+  assert.deepEqual(focusEmulation(sw), [true, false]);
+});
+
+test("hover: a page that shows gets no focus emulation and no warning", async () => {
+  const sw = await ready({ scripts: hoverScripts({ _pageDragResolve: () => resolved(400, 220, { pageVisible: true, pageFocused: false }) }) });
+  const { result } = await sw.tool("hover", { selector: "#menu-btn", trusted: true, ...HOVER });
+  assert.equal(result.warnings, undefined);
+  assert.deepEqual(focusEmulation(sw), []);
+});
+
+test("hover: a stalled move on a hidden page keeps the page_hidden warning", async () => {
+  const sw = await ready({
+    scripts: hoverScripts({ _pageDragResolve: () => resolved(400, 220, { pageVisible: false }) }),
+    tab: { active: false },
+    cdp: { "Input.dispatchMouseEvent": () => new Promise(() => {}) },
+  });
+  sw.run("_debuggerAttached.add(1)");
+  let { result } = await sw.tool("hover", { selector: "#menu-btn", ...HOVER });
+  assert.deepEqual(plain(result.warnings), ["page_hidden", "trusted_input_stalled"]);
+  ({ result } = await sw.tool("hover", { selector: "#menu-btn", ...HOVER }));
+  assert.deepEqual(plain(result.warnings), ["page_hidden"], "synthetic from the start, and says why");
+});
+
 test("hover: a move Chrome holds back on a hidden tab falls back to synthetic events, and stays synthetic", async () => {
   const sw = await ready({
     scripts: hoverScripts(),
@@ -1170,4 +1199,41 @@ test("hover: a target that moved and has settled is aimed at, as before", async 
   sw.run("_debuggerAttached.add(1)");
   await sw.tool("hover", { selector: "#tip", ...HOVER });
   assert.equal(mouse(sw)[1].y, 190);
+});
+
+// ── click_at_coordinates on a page Chrome is not showing ───────────────
+
+const clickAt = async (page, tab, cdp) => {
+  const sw = await ready({ tab, cdp });
+  const run = sw.chrome.scripting.executeScript;
+  sw.chrome.scripting.executeScript = async (spec) =>
+    spec.args?.length === 6 ? [{ documentId: "doc-a", frameId: 0, result: { x: 50, y: 60, tag: "A", id: "go", ...page } }] : run(spec);
+  const { result } = await sw.tool("click_at_coordinates", { x: 50, y: 60, trusted: true, observe: false });
+  return { sw, result };
+};
+
+test("click_at_coordinates: a hidden page is told it has focus for the click only", async () => {
+  for (const [page, tab] of [[{ hidden: true }, {}], [{ hidden: true }, { active: false }], [{ hidden: false }, { active: false }]]) {
+    const { sw, result } = await clickAt(page, tab);
+    assert.equal(result.success, true, JSON.stringify(result));
+    const sent = sw.cdp.map((c) => c.params?.type || c.params?.enabled).filter((x) => x !== undefined);
+    assert.deepEqual(plain(sent), [true, "mouseMoved", "mousePressed", "mouseReleased", false]);
+    assert.equal("hidden" in result, false, "the reply keeps its fields");
+  }
+});
+
+test("a browser that refuses focus emulation: hover and the click still go to the page", async () => {
+  const cdp = { "Emulation.setFocusEmulationEnabled": () => { throw new Error("'Emulation.setFocusEmulationEnabled' wasn't found"); } };
+  const sw = await ready({ cdp, tab: { active: false }, scripts: hoverScripts() });
+  sw.run("_debuggerAttached.add(1)");
+  const { result } = await sw.tool("hover", { selector: "#menu-btn", ...HOVER });
+  assert.deepEqual([result.trusted, result.hovered], [true, true], JSON.stringify(result));
+  const click = await clickAt({ hidden: true }, { active: false }, cdp);
+  assert.equal(click.result.success, true, JSON.stringify(click.result));
+  assert.equal(mouse(click.sw).filter((e) => e.type === "mousePressed").length, 1);
+});
+
+test("click_at_coordinates: a page that shows gets no focus emulation", async () => {
+  const { sw } = await clickAt({ hidden: false });
+  assert.deepEqual(focusEmulation(sw), []);
 });

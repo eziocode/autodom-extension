@@ -1630,3 +1630,208 @@ test("capture hides pointers across frames and restores the rule after a failed 
   assert.equal(css[0][1].origin, "USER");
   assert.match(css[0][1].css, /#__autodom_action_cursor/);
 });
+
+test("har_stop while a dialog is open: the recording comes back at once, and the session stays", async () => {
+  // Chromium holds back every answer of a page that shows a dialog.
+  let open = false;
+  const held = (value) => () => (open ? new Promise(() => {}) : value);
+  const sw = await ready({
+    cdp: { "Network.disable": held({}), "Page.getFrameTree": () => ({ frameTree: { frame: { id: "f", url: "https://crm.test/" } } }) },
+    scripts: { _pageWfStopRecording: held({ ok: true, wasRecording: true }) },
+  });
+  assert.equal((await sw.tool("har_start", {})).result.ok, true);
+  const event = (method, params) => sw.chrome.debugger.onEvent.fire({ tabId: 1 }, method, params);
+  event("Network.requestWillBeSent", { requestId: "1", request: { url: "https://crm.test/api", method: "GET", headers: {} }, timestamp: 1, wallTime: Date.now() / 1000, type: "Fetch" });
+  open = true;
+  event("Page.javascriptDialogOpening", { type: "confirm", message: "sure?" });
+  const { result, ms } = await sw.tool("har_stop", {});
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.match(JSON.stringify(result.har), /crm\.test\/api/);
+  assert.ok(ms < 2500, `it took ${ms} ms`);
+  assert.equal(sw.detached.length, 0, "only this session can answer the dialog");
+  assert.equal((await sw.tool("handle_dialog", { action: "accept" })).result.success, true);
+});
+
+test("a capture that is stopped ends only itself: emulation, rules and a trace keep their session", async () => {
+  const uses = {
+    emulation: ["emulate", { timezone: "Asia/Tokyo" }],
+    network_rules: ["network_rules", { action: "add", rules: [{ urlPattern: "*x*", do: "block" }] }],
+    trace: ["performance_start_trace", {}],
+  };
+  for (const [owner, [tool, params]] of Object.entries(uses)) {
+    const sw = await ready();
+    await sw.tool(tool, params);
+    await sw.tool("get_console_logs", { stop: true });
+    assert.deepEqual([sw.detached.length, sw.run(`_debuggerHolds.get(1)?.has("${owner}")`)], [0, true], owner);
+    const off = sw.cdp.map((c) => c.method).filter((m) => m.endsWith(".disable"));
+    assert.ok(off.includes("Runtime.disable") && off.includes("Log.disable"), `${owner}: ${off}`);
+    // Network.disable would end the throttling and the like, too.
+    assert.equal(off.includes("Network.disable"), owner !== "emulation", owner);
+  }
+  // With nothing else on the tab the debugging bar goes, as before, also when only dialogs are watched.
+  const sw = await ready();
+  await sw.tool("get_console_logs", {});
+  sw.run('_dialogWatchTabs.add(1); _holdDebugger(1, "dialog"); _holdDebugger(1, "steps:x")');
+  await sw.tool("get_console_logs", { stop: true });
+  assert.deepEqual([sw.detached.length, sw.run("_dialogWatchTabs.has(1) || _debuggerHolds.has(1)")], [1, false]);
+});
+
+test("get_console_logs {stop} during a HAR recording leaves the recording alone", async () => {
+  const sw = await ready({ cdp: { "Page.getFrameTree": () => ({ frameTree: { frame: { id: "f", url: "https://crm.test/" } } }) } });
+  await sw.tool("get_console_logs", {});
+  await sw.tool("har_start", { actions: false });
+  const { result } = await sw.tool("get_console_logs", { stop: true });
+  assert.equal(result.captureStopped, true);
+  sw.chrome.debugger.onEvent.fire({ tabId: 1 }, "Network.requestWillBeSent", { requestId: "1", request: { url: "https://crm.test/api", method: "GET", headers: {} }, timestamp: 1, wallTime: Date.now() / 1000, type: "Fetch" });
+  assert.equal(sw.detached.length, 0);
+  assert.match(JSON.stringify((await sw.tool("har_stop", {})).result.har), /crm\.test\/api/);
+  assert.equal(sw.detached.length, 1, "har_stop then ends what the console capture had begun");
+});
+
+test("a capture on a page that a dialog blocks ends in a clear error; a busy page is waited for", async () => {
+  const never = () => new Promise(() => {});
+  for (const tool of ["get_console_logs", "get_network_requests", "har_start"]) {
+    // A dialog from before the watch: the page answers no command at all, and no script runs.
+    const stuck = await ready({ cdp: { "Runtime.enable": never, "Performance.getMetrics": never } });
+    stuck.run("PAGE_SILENT_FRESH_MS = 100");
+    const run = stuck.chrome.scripting.executeScript;
+    stuck.chrome.scripting.executeScript = (call) => (call.func.name.startsWith("_getActive") ? run(call) : never());
+    const { result, ms } = await stuck.tool(tool, {});
+    assert.equal(result.error, "PAGE_BLOCKED", `${tool}: ${JSON.stringify(result)}`);
+    assert.match(result.hint, /dialog.*only the user can answer/i, tool);
+    assert.match(result.hint, /may be busy/, tool);
+    assert.ok(ms < 3000, `${tool} took ${ms} ms`);
+    assert.equal(stuck.run("AutoDOMDebugCapture.isActive(1) || _debuggerAttached.has(1)"), false, `${tool}: nothing is left on the tab`);
+    // A script that runs for long: the page answers nothing but this one.
+    const busy = await ready({ cdp: { "Runtime.enable": () => new Promise((r) => setTimeout(r, 2500, {})), "Page.getFrameTree": () => ({ frameTree: { frame: { id: "f", url: "https://crm.test/" } } }) } });
+    busy.run("PAGE_SILENT_FRESH_MS = 100");
+    const waited = await busy.tool(tool, tool === "har_start" ? { actions: false } : {});
+    assert.equal(waited.result.error, undefined, `${tool}: ${JSON.stringify(waited.result)}`);
+    assert.ok(waited.ms >= 2400, tool);
+  }
+});
+
+test("har_start on a page blocked after its console was captured: the same error, and the capture goes on", async () => {
+  let open = false;
+  const held = () => (open ? new Promise(() => {}) : {});
+  const sw = await ready({ cdp: { "Network.enable": held, "Performance.getMetrics": held } });
+  sw.run("PAGE_SILENT_MS = 100");
+  await sw.tool("get_console_logs", {});
+  open = true;
+  const { result } = await sw.tool("har_start", {});
+  assert.equal(result.error, "PAGE_BLOCKED");
+  assert.equal(sw.run("AutoDOMDebugCapture.isActive(1)"), true);
+  assert.equal((await sw.tool("har_status", {})).result.recording, false);
+});
+
+test("two frames ask at the same time: the first is closed by Chromium, the second is the user's, and nothing hangs", async () => {
+  const sw = await ready({ cdp: { "Page.handleJavaScriptDialog": () => { throw new Error("No dialog is showing"); } } });
+  const event = (method, params) => sw.chrome.debugger.onEvent.fire({ tabId: 1 }, `Page.javascriptDialog${method}`, params);
+  // Chromium's order: the second opens, which closes the first, and only then says so.
+  event("Opening", { type: "confirm", message: "first?" });
+  event("Opening", { type: "confirm", message: "second?" });
+  event("Closed", { result: false });
+  const run = sw.chrome.scripting.executeScript;
+  sw.chrome.scripting.executeScript = () => new Promise(() => {});
+  for (const [tool, params] of [["get_page_info", {}], ["handle_dialog", { action: "accept" }], ["handle_dialog", { action: "accept" }]]) {
+    const { result, ms } = await sw.tool(tool, params);
+    assert.match(result.error, tool === "handle_dialog" ? /Only the user can answer/ : /^DIALOG_OPEN$/, JSON.stringify(result));
+    assert.equal(result.dialog.message, "second?", tool);
+    assert.match(result.hint || result.error, /"first\?".*Cancel.*only the user|Only the user.*"first\?".*Cancel/i, tool);
+    assert.ok(ms < 1000, `${tool} took ${ms} ms`);
+  }
+  assert.equal(sw.cdp.some((c) => c.method === "Page.handleJavaScriptDialog"), false, "nothing is sent that cannot work");
+  // The server hears that the first is over and the second still open, until the user answers it.
+  const told = () => {
+    const names = new Map();
+    return sw.run("__ws").sent.filter((m) => /^DIALOG_(OPENED|CLOSED)$/.test(m.type)).map((m) => {
+      if (m.dialog) names.set(m.key, m.dialog.message);
+      return `${m.type} ${names.get(m.key)}`;
+    });
+  };
+  assert.deepEqual(told(), ["DIALOG_OPENED first?", "DIALOG_OPENED second?", "DIALOG_CLOSED first?"]);
+  // The user answers it, and the next dialog is as any other.
+  event("Closed", { result: true });
+  assert.equal(told().at(-1), "DIALOG_CLOSED second?");
+  sw.chrome.scripting.executeScript = run;
+  assert.equal((await sw.tool("get_page_info", {})).result.error, undefined);
+  event("Opening", { type: "confirm", message: "third?" });
+  event("Closed", { result: true });
+  assert.equal(sw.run("_pendingDialogs.has(1)"), false);
+});
+
+// ── the debugging bar on a tab of the user's ────────────────────────────
+
+const FRAME = { "Page.getFrameTree": () => ({ frameTree: { frame: { id: "f", url: "https://crm.test/" } } }) };
+const dialogEvent = (sw, method, params) => sw.chrome.debugger.onEvent.fire({ tabId: 1 }, `Page.javascriptDialog${method}`, params);
+
+test("on a tab AutoDOM does not own, watching for dialogs never keeps the session", async () => {
+  for (const [start, end] of [
+    [["emulate", { timezone: "Asia/Tokyo" }], ["emulate", { reset: true }]],
+    [["get_console_logs", {}], ["get_console_logs", { stop: true }]],
+  ]) {
+    const sw = await ready();
+    await sw.tool(...start);
+    await sw.tool("click", { selector: "#save" });
+    assert.equal(sw.run("_dialogWatchTabs.has(1)"), true, "it watches while the session is there");
+    await sw.tool(...end);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual([sw.detached.length, sw.run("_dialogWatchTabs.has(1)")], [1, false], end[0]);
+  }
+  const both = await ready();
+  await both.tool("emulate", { timezone: "Asia/Tokyo" });
+  await both.tool("get_console_logs", {});
+  await both.tool("click", { selector: "#save" });
+  await both.tool("get_console_logs", { stop: true });
+  assert.equal(both.detached.length, 0, "the emulation still needs it");
+  await both.tool("emulate", { reset: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(both.detached.length, 1);
+});
+
+test("a detach that an open dialog held up is made up for, whoever answers", async () => {
+  for (const who of ["agent", "user"]) {
+    const sw = await ready({ cdp: FRAME });
+    await sw.tool("har_start", { actions: false });
+    await sw.tool("click", { selector: "#save" });
+    dialogEvent(sw, "Opening", { type: "confirm", message: "sure?" });
+    await sw.tool("har_stop", {});
+    assert.equal(sw.detached.length, 0, "only this session can answer");
+    if (who === "agent") await sw.tool("handle_dialog", { action: "accept" });
+    else {
+      dialogEvent(sw, "Closed", { result: true });
+      // The page asks again at once: that one, too, needs the session.
+      dialogEvent(sw, "Opening", { type: "confirm", message: "really?" });
+      await new Promise((r) => setTimeout(r, 900));
+      assert.equal(sw.detached.length, 0, "not between two dialogs");
+      dialogEvent(sw, "Closed", { result: true });
+    }
+    await new Promise((r) => setTimeout(r, 900));
+    assert.equal(sw.detached.length, 1, who);
+  }
+});
+
+test("a detach that is made up for waits for a call that is running on the tab", async () => {
+  const sw = await ready({ cdp: FRAME });
+  await sw.tool("har_start", { actions: false });
+  await sw.tool("click", { selector: "#save" });
+  dialogEvent(sw, "Opening", { type: "confirm", message: "sure?" });
+  await sw.tool("har_stop", {});
+  sw.run("var running = { tabId: 1 }; _inflightCallContexts.add(running)");
+  dialogEvent(sw, "Closed", { result: true });
+  await new Promise((r) => setTimeout(r, 900));
+  assert.equal(sw.detached.length, 0);
+  sw.run("_inflightCallContexts.delete(running)");
+  await new Promise((r) => setTimeout(r, 900));
+  assert.equal(sw.detached.length, 1);
+});
+
+test("on AutoDOM's own tab the watch keeps the session, as before", async () => {
+  const sw = await ready();
+  sw.run("AutoDOMTabGroup.isOwnedByAnyClient = () => true");
+  await sw.tool("click", { selector: "#save" });
+  await sw.tool("emulate", { timezone: "Asia/Tokyo" });
+  await sw.tool("emulate", { reset: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual([sw.detached.length, sw.run("_dialogWatchTabs.has(1)")], [0, true]);
+});

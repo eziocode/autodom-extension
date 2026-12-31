@@ -123,7 +123,7 @@ import { BUDGETS } from "./atk/filters.js";
 import { CODE_MODE_TOOL_NAMES, CODE_ONLY_LISTED, createCodeMode, stricterPageEval } from "./codemode/index.js";
 import { codeModeListing } from "./codemode/listing.js";
 import { createDialogNotes, dialogIn } from "./dialog-notes.js";
-import { unknownNavigation } from "./unknown-navigation.js";
+import { failedBatch, failedField, unknownNavigation } from "./unknown-navigation.js";
 import { checkScriptSyntax } from "./codemode/sandbox.js";
 import { createHmac, randomBytes, timingSafeEqual } from "crypto";
 import { writeArtifact, writeHarFiles } from "./har-export.js";
@@ -8109,7 +8109,7 @@ async function callCliBrowserAgent({
 
     if (_isAborted(requestId)) throw new AiAbortError(requestId);
     const result = await callExtensionTool(decision.tool, decision.params || {});
-    const ok = !result?.error && !result?.blocked && !unknownNavigation(result);
+    const ok = !result?.error && !result?.blocked && !unknownNavigation(result) && !failedBatch(result) && !failedField(result);
     toolCalls.push({
       tool: decision.tool,
       via: "cli_agent",
@@ -10330,7 +10330,7 @@ server.addTool({
           tier: getToolTier(tool, params || {}),
           result: _compactBatchStepResult(tool, result, params || {}),
         });
-        const unknown = unknownNavigation(result);
+        const unknown = unknownNavigation(result) || failedField(result);
         if (stopOnError && result && (result.error || unknown)) {
           results.push({
             stopped: true,
@@ -11453,7 +11453,7 @@ server.addTool({
         z.object({
           ...CONTEXT_TARGET,
           selector: z.string().describe("CSS selector of the form field"),
-          value: z.string().describe("Value to set"),
+          value: z.string().describe("Value to set; for a checkbox or radio true or false"),
         }),
       )
       .describe("Array of {selector, value} pairs"),

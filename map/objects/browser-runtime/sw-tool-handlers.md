@@ -43,6 +43,9 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
 - Chat-agent entry: `executeAgentTool` (`:1729`) — rate limit, takeover, ActionGate, then handler.
 - Page work: `executeInTab(tabId, func, args, world)` via `chrome.scripting.executeScript`
   (`:8727`); target tab `getActiveTab(ctx)` (`:8403`).
+- A page function that still runs when its page is left gives `null`. Chromium does that by itself only for a
+  page it throws away; one kept for back and forward would never answer, so `_orPageLeft` ends the call half
+  a second after the next page has come.
 - Chromium refuses an injection with an `undefined` argument: pass `null` for an optional one that was
   left out. The test harness refuses it too.
 - A page function that throws: Chromium gives `null` and no word about it, Firefox the exception, or a
@@ -84,6 +87,20 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   `toolHandleDialog` enables nothing, and `detachDebuggerSafe` ends no session while a dialog is
   open. Ending one also forgets its holds and its watch, so the next action watches again. For a
   dialog only the user can answer (Firefox) the hint says so and why.
+  `navigate` to an address and its reload name a dialog too, as soon as it opens: the page asks before it
+  is left, or the next one opens one while it loads.
+  When two frames of a tab ask at the same time, Chromium closes the first with Cancel and lets no
+  program answer the second (`_crowdedOut`): every tool then says that only the user can.
+- A tab has one debugger session for all tools; who needs it is in `_debuggerHolds`. A capture that is
+  stopped (`detachDebuggerSafe` with `force`) takes the session, and the debugging bar, off the tab only
+  when no emulation, size, rule, trace or drag needs it. `get_console_logs {stop}` during a HAR recording
+  leaves the capture to `har_stop`.
+  On a tab of the user's, watching for dialogs only shares a session and holds none. An end that an open
+  dialog held up is made up for when the dialog has gone (`_detachDue`).
+- The first capture on a page (`get_console_logs`, `get_network_requests`, `har_start`) answers
+  `PAGE_BLOCKED` when a dialog nobody watched for blocks it (`_orSilent`). A page busy with a script answers
+  `Performance.getMetrics` all the same and is waited for, so 5 s of silence are enough; in a session that
+  has just begun nothing tells the two apart, and the limit is Chromium's own 15 s.
 - Back and forward (`navigate`, `browser_navigate_back`, `run_undo` with navigation) go through
   `_stepHistory`, never `tabs.goBack`, which skips pages no user has used. It uses the debugger session
   a tab already has (`Page.navigateToHistoryEntry`), else the page's own history, and opens no session:
@@ -92,7 +109,8 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   happened: `webNavigation` marks it (`forward_back`), or the session's history shows it. A page that went
   somewhere by itself is an error; one that is still loading or failed gets a `note`, without `success`
   unless a session knows it is the right one. Where only "ok" is looked at (batches, the chat agent, the
-  step trail) that is not ok: `_whyNotOk`.
+  step trail) that is not ok: `_whyNotOk`. Nor is a batch with a failed step, whose reply is `ok: false`
+  without `error`; the server has both rules in `server/unknown-navigation.js`.
 - Every caller runs a handler through `_runToolHandler`, which takes what the page's password
   fields hold out of the result (`_withoutSecrets`, `extension/background/secret-fields.js`: secret by
   type, autocomplete or name; all frames and open shadow roots). Only a string equal to such a value and
@@ -101,6 +119,12 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
 - A selector or text target that is not on the page yet is retried on the worker's clock for
   `params.timeout` ms (default `ACT_AUTOWAIT_MS`, `:9087`; 0 fails at once) in `_actOnTarget`
   (`:9089`); a miss carries `hint` and `waited_ms`.
+- `fill_form` has one rule for every kind of field, in the page, in frames and in shadow roots: the page
+  library's `setStepOf` (`extension/background/workflow-engine.js`) turns the action "set" into check, select or
+  fill. It names what a field accepts, never the value that was given, and reads a box again after the page
+  had its turn (`settled`). Frames and roots go through `_fillFieldsInRoot`; only custom elements are set in the
+  page's own world, which alone sees their value. The reply has `success: true` also when a field failed; where
+  only "ok" is looked at that is not ok (`_whyNotOk`, `failedField` in `server/unknown-navigation.js`).
 - `handle_dialog` answers only a dialog the agent was told about (`_namedDialogs`, kept until the tab
   closes; a restart of the worker loses it, and the tab then counts as new). If another one is open it
   names that one and answers nothing: "no longer open" when the named one went away unanswered, "not
@@ -119,9 +143,11 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   `_withSnapshotAfter` (`:7884`) attach the interactive snapshot as `result.__snapshot`.
 - The action cursor is drawn in the background (`_consumeActionPointer` `:8674`); it never
   delays the action's result.
-- `hover` bounds each CDP command (`HOVER_CMD_TIMEOUT_MS` `:10386`), emulates focus on a tab
-  that is not the visible one, and falls back to synthetic events when a move stalls
-  (`toolHover` `:10387`).
+- `hover` bounds each CDP command (`HOVER_CMD_TIMEOUT_MS`) and falls back to synthetic events when a
+  move stalls (`toolHover`). Chromium holds real input back for seconds in a hidden page, also in the
+  tab in front of a minimised window, unless the page is told that it has focus: `hover`,
+  `drag_and_drop` and `click_at_coordinates` do that for the length of the call through
+  `_withPageFocus` (`makeFocusEmulation`, `extension/background/pointer-input.js`).
 - The policy check hands the tab it read to the rate limit (`ctx._preTab`, `:13529`), and a
   page loaded in AutoDOM's own tab group gets the page library at once (`tabs.onUpdated`
   listener above `_contextHighlights`). Time spent settling and waiting on the step barrier is

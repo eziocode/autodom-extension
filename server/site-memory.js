@@ -18,7 +18,7 @@
 import { promises as fs } from "fs";
 import { join } from "path";
 import { autodomHome } from "./automation-store.js";
-import { unknownNavigation } from "./unknown-navigation.js";
+import { failedField, unknownNavigation } from "./unknown-navigation.js";
 
 export const SITE_LIMITS = Object.freeze({
   notes: 10,
@@ -187,7 +187,7 @@ export function createSiteMemory(opts = {}) {
     if (!enabled || !origin) return;
     try {
       const data = await load(origin);
-      const ok = !!(result && typeof result === "object" && !result.error && !result.confirmRequired && !unknownNavigation(result));
+      const ok = !!(result && typeof result === "object" && !result.error && !result.confirmRequired && !unknownNavigation(result) && !failedField(result));
       const error = result && typeof result === "object" && typeof result.error === "string" ? result.error : "";
       if (tool === "navigate" && ok) {
         data.visits += 1;

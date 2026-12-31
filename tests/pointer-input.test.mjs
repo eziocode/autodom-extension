@@ -226,12 +226,54 @@ test("runGesture: Chrome without drag interception still drags with the mouse", 
   assert.equal(log.filter((c) => c.method === "Input.setInterceptDrags").length, 1, "does not try to turn off what never turned on");
 });
 
-test("runGesture: emulates focus for a hidden tab and restores it", async () => {
-  const { log, send } = recorder();
-  await P.runGesture({ send, sleep: noSleep }, { from: { x: 0, y: 0 }, to: { x: 60, y: 0 }, steps: 3, emulateFocus: true });
-  const focus = log.filter((c) => c.method === "Emulation.setFocusEmulationEnabled").map((c) => c.params.enabled);
-  assert.deepEqual(focus, [true, false]);
-  assert.equal(log[0].method, "Emulation.setFocusEmulationEnabled");
+const FOCUS = "Emulation.setFocusEmulationEnabled";
+const focusLog = (log) => log.filter((c) => c.method === FOCUS).map((c) => [c.tabId, c.params.enabled]);
+// The same recorder, told which tab a command goes to.
+function tabRecorder(answer = () => ({})) {
+  const log = [];
+  return { log, send: async (tabId, method, params) => (log.push({ tabId, method, params }), answer(method, params)) };
+}
+
+test("withFocus: the page is told it has focus while the work runs, also when it throws", async () => {
+  const { log, send } = tabRecorder();
+  const withFocus = P.makeFocusEmulation(send);
+  assert.equal(await withFocus(7, true, async () => (log.push({ method: "work" }), "done")), "done");
+  assert.deepEqual(log.map((c) => c.method), [FOCUS, "work", FOCUS]);
+  await assert.rejects(withFocus(7, true, async () => { throw new Error("boom"); }), /boom/);
+  assert.deepEqual(focusLog(log), [[7, true], [7, false], [7, true], [7, false]]);
+});
+
+test("withFocus: a page that needs none is left alone", async () => {
+  const { log, send } = tabRecorder();
+  await P.makeFocusEmulation(send)(7, false, async () => {});
+  assert.deepEqual(log, []);
+});
+
+test("withFocus: uses that overlap share it, and the last one turns it off", async () => {
+  const { log, send } = tabRecorder();
+  const withFocus = P.makeFocusEmulation(send);
+  let endFirst;
+  const first = withFocus(7, true, () => new Promise((r) => (endFirst = r)));
+  await withFocus(7, true, async () => {});
+  await withFocus(8, true, async () => {});
+  assert.deepEqual(focusLog(log), [[7, true], [8, true], [8, false]], "still on for the first use of tab 7");
+  endFirst();
+  await first;
+  assert.deepEqual(focusLog(log).at(-1), [7, false]);
+});
+
+test("withFocus: one that does not answer is turned off again, and the work is not started", async () => {
+  const { log, send } = tabRecorder((_m, params) => (params.enabled ? new Promise(() => {}) : {}));
+  let ran = false;
+  await assert.rejects(P.makeFocusEmulation(send)(7, true, async () => (ran = true), 30), (err) => err.code === "DRAG_STUCK");
+  assert.equal(ran, false);
+  assert.deepEqual(focusLog(log), [[7, true], [7, false]]);
+});
+
+test("withFocus: one that fails outright is reported, and nothing is left to undo", async () => {
+  const { log, send } = tabRecorder(() => { throw new Error("not allowed"); });
+  await assert.rejects(P.makeFocusEmulation(send)(7, true, async () => {}), /not allowed/);
+  assert.deepEqual(focusLog(log), [[7, true]]);
 });
 
 test("runGesture: interceptDrags:false never touches drag interception", async () => {
@@ -254,27 +296,12 @@ test("runGesture: a press that times out (e.g. held back by an alert()) is still
   assert.ok(mouseLog(log).some((m) => m.type === "mouseReleased"), "release attempted although the press never confirmed");
 });
 
-test("runGesture: drag interception and focus emulation that time out are still turned off", async () => {
-  for (const [method, off] of [
-    ["Input.setInterceptDrags", "Input.setInterceptDrags"],
-    ["Emulation.setFocusEmulationEnabled", "Emulation.setFocusEmulationEnabled"],
-  ]) {
-    const { log, send } = recorder((m, params) => (m === method && params.enabled === true ? new Promise(() => {}) : {}));
-    await assert.rejects(
-      P.runGesture({ send, sleep: noSleep }, { from: { x: 0, y: 0 }, to: { x: 50, y: 0 }, steps: 3, emulateFocus: true, commandTimeoutMs: 30 }),
-      (err) => err.code === "DRAG_STUCK",
-    );
-    const sent = log.filter((c) => c.method === off).map((c) => c.params.enabled);
-    assert.equal(sent.at(-1), false, `${method}: turned off in cleanup (${sent})`);
-  }
-});
-
-test("runGesture: a focus command that fails outright is reported, and nothing is left to undo", async () => {
-  const { log, send } = recorder((m) => {
-    if (m === "Emulation.setFocusEmulationEnabled") throw new Error("not allowed");
-    return {};
-  });
-  await assert.rejects(P.runGesture({ send, sleep: noSleep }, { from: { x: 0, y: 0 }, to: { x: 50, y: 0 }, steps: 3, emulateFocus: true }), /not allowed/);
-  assert.equal(log.filter((c) => c.method === "Emulation.setFocusEmulationEnabled").length, 1, "does not try to undo what never applied");
-  assert.equal(mouseLog(log).length, 0, "and never reached the mouse");
+test("runGesture: drag interception that times out is still turned off", async () => {
+  const { log, send } = recorder((m, params) => (m === "Input.setInterceptDrags" && params.enabled === true ? new Promise(() => {}) : {}));
+  await assert.rejects(
+    P.runGesture({ send, sleep: noSleep }, { from: { x: 0, y: 0 }, to: { x: 50, y: 0 }, steps: 3, commandTimeoutMs: 30 }),
+    (err) => err.code === "DRAG_STUCK",
+  );
+  const sent = log.filter((c) => c.method === "Input.setInterceptDrags").map((c) => c.params.enabled);
+  assert.equal(sent.at(-1), false, `turned off in cleanup (${sent})`);
 });

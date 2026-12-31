@@ -57,29 +57,47 @@ test("the HTTP interface answers with an error status", async (t) => {
   assert.deepEqual([reply.status, await reply.json()], [502, { error: NOTE }]);
 });
 
+// Asks an agent that drives a CLI, whose answers are given. Returns its reply and the prompt of a turn.
+async function askCli(b, mode, answers) {
+  const dir = mkdtempSync(join(box.tmp, "cli-"));
+  const cli = join(dir, "cli.cjs");
+  writeFileSync(cli, `#!${process.execPath}
+const fs = require("fs"), n = fs.readdirSync(${JSON.stringify(dir)}).length - 1;
+fs.writeFileSync(${JSON.stringify(dir)} + "/prompt-" + n, fs.readFileSync(0));
+console.log(${JSON.stringify(answers.map((a) => JSON.stringify(a)))}[n] || '{"done":true,"steps":[]}');`, { mode: 0o755 });
+  const reply = await new Promise((resolve) => {
+    b.ws.on("message", (data) => {
+      const msg = JSON.parse(String(data));
+      if (msg.type === "AI_CHAT_RESPONSE" && msg.id === 1) resolve(msg);
+    });
+    b.send({ type: "AI_CHAT_REQUEST", id: 1, context: { url: "https://x.test/", title: "X" }, conversationHistory: [], text: "fill the form and create a lead", mode, provider: "cli", providerConfig: { provider: "cli", cliKind: "custom", cliBinary: cli } });
+  });
+  return { reply, prompt: (n) => readFileSync(join(dir, `prompt-${n}`), "utf8") };
+}
+
+test("the agents that drive a CLI: a batch with a failed step has failed, and the model reads all of it", { skip: process.platform === "win32" }, async (t) => {
+  const click = { step: 1, tool: "click", args: {}, result: { ok: false, error: "Element not found: #x" } };
+  for (const [results, ok] of [[[{ step: 0, tool: "scroll", result: { ok: true } }, click], false], [[{ step: 0, tool: "scroll", result: { ok: true } }], true]]) {
+    const batch = { ok, executed: results.length, skipped: 0, results };
+    const b = await startBridge(async (msg) => (msg.tool === "batch_actions" ? batch : { success: true }));
+    t.after(() => b.stop());
+    const { reply, prompt } = await askCli(b, "one tool at a time", [{ action: "tool", tool: "batch_actions", params: { actions: [{ tool: "scroll" }] } }, { action: "final", response: "Done" }]);
+    assert.equal(reply.toolCalls?.find((c) => c.tool === "batch_actions")?.ok, ok, JSON.stringify(reply));
+    if (!ok) assert.match(prompt(1), /Element not found: #x/);
+  }
+});
+
 test("the agents that drive a CLI: the step has failed, and the plan stops", { skip: process.platform === "win32" }, async (t) => {
   for (const [mode, answers] of [
     ["vision-plan", [{ done: false, steps: [{ tool: "navigate", args: back }, { tool: "scroll", args: {} }] }, { done: true, steps: [] }]],
     ["one tool at a time", [{ action: "tool", tool: "navigate", params: back }, { action: "final", response: "Done" }]],
   ]) {
     const b = await bridge(t, UNKNOWN);
-    const dir = mkdtempSync(join(box.tmp, "cli-"));
-    const cli = join(dir, "cli.cjs");
-    writeFileSync(cli, `#!${process.execPath}
-const fs = require("fs"), n = fs.readdirSync(${JSON.stringify(dir)}).length - 1;
-fs.writeFileSync(${JSON.stringify(dir)} + "/prompt-" + n, fs.readFileSync(0));
-console.log(${JSON.stringify(answers.map((a) => JSON.stringify(a)))}[n] || '{"done":true,"steps":[]}');`, { mode: 0o755 });
-    const reply = await new Promise((resolve) => {
-      b.ws.on("message", (data) => {
-        const msg = JSON.parse(String(data));
-        if (msg.type === "AI_CHAT_RESPONSE" && msg.id === 1) resolve(msg);
-      });
-      b.send({ type: "AI_CHAT_REQUEST", id: 1, context: { url: "https://x.test/", title: "X" }, conversationHistory: [], text: "fill the form and create a lead", mode, provider: "cli", providerConfig: { provider: "cli", cliKind: "custom", cliBinary: cli } });
-    });
+    const { reply, prompt } = await askCli(b, mode, answers);
     const step = reply.toolCalls?.find((c) => c.tool === "navigate");
     assert.equal(step?.ok, false, `${mode}: ${JSON.stringify(reply)}`);
     assert.equal(reply.toolCalls.some((c) => c.tool === "scroll"), false, "the plan stops there");
-    assert.ok(readFileSync(join(dir, "prompt-1"), "utf8").includes("It is not known whether that is the previous one"), mode);
+    assert.ok(prompt(1).includes("It is not known whether that is the previous one"), mode);
   }
 });
 
