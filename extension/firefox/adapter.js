@@ -92,6 +92,7 @@
     someAccess: () => AutoDOMFirefoxAccess.someAccess(),
     cookieStoreOf: async (tab) => tab?.cookieStoreId, // of a private window, or of a container
     incognitoSetting: 'open about:addons, click AutoDOM and set "Run in Private Windows" to Allow.',
+    isPrivateStore: (storeId) => storeId === "firefox-private",
     // captureVisibleTab would need the user's click on the icon where access is missing.
     captureVisible: (tab, options) => AutoDOMFirefoxAccess.captureTab(tab.id, options),
     noAccess: (address) => AutoDOMFirefoxAccess.noAccess(address),

@@ -83,7 +83,7 @@ the adapter.
   refused, and which frame's site it may not enter. `executeScript(injection)` is the one to inject with. All but the first are missing or null on Chromium
   ([firefox-protocol](firefox-protocol.md)).
 - `cookieStoreOf(tab)`: the tab's cookie store for `chrome.cookies`. Firefox names it on the tab; Chromium
-  only in `cookies.getAllCookieStores()`.
+  only in `cookies.getAllCookieStores()`. `isPrivateStore(storeId)`: that of the incognito windows.
 - `captureVisible(tab, options)`: `captureVisibleTab`, in Firefox the guarded `captureTab`.
 - `recorder(message)`: takes the `AUTODOM_REC_*` messages in Firefox. Null on Chromium, where the
   [offscreen](offscreen.md) document does.

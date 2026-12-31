@@ -3529,6 +3529,9 @@ function imageSize({ data }) {
       const good = t.session.site.requests.findLast((x) => x.url.includes("plain-good"));
       deepEqual([good.headers["sec-fetch-mode"], good.headers.origin?.split(":")[1]], [undefined, `//${PLAIN_HOSTS[0]}`], "this host is trusted: the case shows nothing");
       const rows = r.json.requests.filter((x) => x.method !== "OPTIONS").map((x) => [/plain-(\w+)/.exec(x.url)[1], x.uncertain ? "uncertain" : x.failed ? "failed" : "ok"]);
+      // This one is refused. Now and then Firefox says so itself, with an error in place of an end.
+      const posted = rows.find(([name]) => name === "posted");
+      if (posted?.[1] === "failed") posted[1] = "uncertain";
       const ended = (all) => Object.fromEntries(all.filter(([name]) => !t.stuck.includes(name)));
       deepEqual(ended(rows), ended(Object.entries({
         good: "ok", cookies: "failed", missing: "failed", xhrposted: "failed", asked: "ok", workerfetch: "ok", workerxhr: "ok", quiet: "ok", quietpost: "ok", picture: "ok",

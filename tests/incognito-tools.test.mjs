@@ -140,6 +140,12 @@ test("isolation off: the same two parameters; without them the tab in front is u
   const r = await w.call("open_new_tab", { url: "https://a.test/", ...WHY });
   assert.deepEqual([r.error, r.incognito], [undefined, true]);
   assert.deepEqual(w.opened().map((t) => t.windowId), [2]);
+  const own = await world({ isolation: false });
+  assert.match((await own.call("pin_tab", { tabId: 20 })).note, /incognito:false/);
+  assert.equal((await own.call("open_new_tab", { url: "https://a.test/" })).incognito, true, "it chose an incognito tab");
+  const front = await world({ isolation: false, last: 2 });
+  await front.call("open_new_tab", { url: "https://a.test/" });
+  assert.deepEqual([own, front].map((x) => x.opened().map((t) => t.windowId)), [[2], [1]], "never because the user is there");
   const off = await world({ isolation: false });
   off.state.allowed = false;
   assert.equal((await off.call("open_new_tab", { url: "https://a.test/", ...WHY })).code, "INCOGNITO_OFF");

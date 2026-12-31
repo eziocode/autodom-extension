@@ -34,7 +34,9 @@ from `extension/firefox/` (`extension/background/service-worker.js`).
   `_cookieStore()`, from `AutoDOMBrowser.cookieStoreOf(tab)`. Without one `chrome.cookies` takes the normal
   windows' cookies, so a store that is not known is an error. `fetch_page_source` and its aliases run in the
   worker, whose requests carry the normal cookies: from an incognito tab they go without and say so, and
-  `credentials:"include"` is refused.
+  `credentials:"include"` is refused. The check decides that (`_asFetched`) and the handler keeps to it, also
+  when the tab has closed since; a tab that cannot be read, or a session whose incognito tab has closed,
+  counts as incognito. `run_undo` leaves cookies of an incognito tab alone once that tab is gone.
 - Module load order (adapter first, then flags, `media-tools` before `agent-tools`):
   `extension/background/service-worker.js`.
 - `TOOL_HANDLERS = new Map([...])`, 105 literal entries. Added later: media handlers, workflow engine

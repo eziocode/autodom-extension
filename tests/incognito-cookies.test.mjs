@@ -8,16 +8,19 @@ const URL_ = "https://crm.test/lead/7";
 const cookie = (name, value, storeId) => ({ name, value, storeId, domain: "crm.test", hostOnly: true, path: "/", secure: true, session: true });
 
 // Both windows are signed in to the same site, as different users.
-async function start({ incognito = true, stores, scripts } = {}) {
+async function start({ incognito = true, stores, scripts, local } = {}) {
   const jar = [cookie("sid", "the user's", "0"), cookie("theme", "dark", "0"), cookie("sid", "private", "1")];
   const fetched = [];
+  const caches = [];
   const matches = (q) => (c) => c.storeId === (q.storeId ?? "0") && (q.name == null || c.name === q.name);
   const sw = loadSw({
     tab: { incognito },
+    local,
     scripts,
     globals: {
       fetch: async (url, init) => {
         fetched.push(init?.credentials);
+        caches.push(init?.cache);
         return new Response("body", { headers: { "content-type": "text/plain" } });
       },
     },
@@ -44,7 +47,7 @@ async function start({ incognito = true, stores, scripts } = {}) {
   await sw.tool("pin_tab", { tabId: 1 });
   const call = async (...args) => plain((await sw.tool(...args)).result);
   const values = (storeId) => Object.fromEntries(jar.filter((c) => c.storeId === storeId).map((c) => [c.name, c.value]));
-  return { sw, call, values, fetched };
+  return { sw, call, values, fetched, caches };
 }
 const USERS = { sid: "the user's", theme: "dark" };
 
@@ -98,4 +101,73 @@ test("the raw fetch tools never send the normal windows' cookies from an incogni
   const normal = await start({ incognito: false });
   const r = await normal.call("fetch_page_source", { url: "https://crm.test/api" });
   assert.deepEqual([normal.fetched, r.note], [["include"], undefined]);
+});
+
+test("the private tab closes after the check of a raw fetch: still no normal login", async () => {
+  for (const local of [undefined, { isolationEnabled: false }]) {
+    for (const credentials of [undefined, "include"]) {
+      const { sw, call, fetched } = await start({ local });
+      // Without isolation the normal tab in front is what is left.
+      sw.tabs.set(2, { id: 2, windowId: 2, active: true, incognito: false, url: "https://bank.test/", status: "complete" });
+      sw.run(`{ const check = _bridgePolicyCheck; _bridgePolicyCheck = async (...args) => { const r = await check(...args); __close(); return r; }; }`.replace("__close()", "chrome.__close()"));
+      sw.chrome.__close = () => {
+        sw.tabs.delete(1);
+        sw.chrome.tabs.onRemoved.fire(1, {});
+      };
+      const r = await call("fetch_page_source", { url: "https://bank.test/statement", ...(credentials && { credentials }) });
+      if (credentials) assert.match(r.error, /incognito/);
+      assert.deepEqual(fetched, credentials ? [] : ["omit"], JSON.stringify(r));
+    }
+  }
+});
+
+test("a session whose private tab has closed fetches without the login, and asks nothing", async () => {
+  const { sw, fetched, caches } = await start();
+  const session = { session: { start: true } };
+  const call = async (tool, params) => plain((await sw.tool(tool, params, "ses_00000000000000aa", session)).result);
+  await sw.tool("unpin_tab", {});
+  assert.equal((await call("pin_tab", { tabId: 1 })).pinned, true);
+  sw.tabs.delete(1);
+  sw.chrome.tabs.onRemoved.fire(1, {});
+  assert.match((await call("extract_text", {})).error, /TAB_CLOSED/);
+  const r = await call("fetch_page_source", { url: "https://bank.test/statement" });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.match((await call("fetch_page_source", { url: "https://bank.test/statement", credentials: "include" })).error, /incognito/);
+  assert.deepEqual([fetched, caches], [["omit"], ["no-store"]]);
+});
+
+test("the chat asks nothing about a login for a raw fetch from an incognito tab", async () => {
+  for (const incognito of [true, false]) {
+    const { sw, fetched } = await start({ incognito });
+    const asked = [];
+    sw.ctx.__asked = asked;
+    sw.run(`AutoDOMActionGate.requestDecision = async (request) => { __asked.push(!!AutoDOMActionGate.siteDataNeed(request.toolName, request.params, request.pageUrl)); return { allowed: true }; }`);
+    const r = plain(await sw.run(`executeAgentTool("fetch_page_source", { url: "https://bank.test/statement" }, _makeCallContext({ origin: "agent", tabId: 1, windowId: 1 }))`));
+    assert.deepEqual([asked, fetched], [[!incognito], [incognito ? "omit" : "include"]], JSON.stringify(r));
+  }
+});
+
+test("without isolation: open_new_tab never opens in an incognito window by itself, navigate says where it is", async () => {
+  const { sw, call } = await start({ local: { isolationEnabled: false } });
+  const windows = [{ id: 1, type: "normal", incognito: true, focused: true }, { id: 2, type: "normal", incognito: false }];
+  const [created, raised] = [[], []];
+  sw.chrome.windows.getLastFocused = async () => ({ ...windows[0] });
+  sw.chrome.windows.getAll = async () => windows;
+  sw.chrome.windows.update = async (id, props) => void raised.push([id, props.focused]);
+  sw.chrome.tabs.create = async (props) => {
+    created.push(plain(props));
+    const tab = { id: 50 + created.length, status: "complete", incognito: false, ...props };
+    sw.tabs.set(tab.id, tab);
+    return { ...tab };
+  };
+  sw.chrome.tabs.update = async (id, props) => Object.assign(sw.tabs.get(id), props);
+  assert.match((await call("navigate", { url: "https://crm.test/x", waitUntil: "none" })).note, /incognito/);
+  await call("unpin_tab", {});
+  await sw.run(`AutoDOMTabGroup.release("codex", "finish_session")`); // a client that chose no incognito tab
+  assert.equal((await call("open_new_tab", { url: "https://a.test/" })).success, true);
+  assert.equal((await call("open_new_tab", { url: "https://b.test/", active: false })).success, true);
+  assert.deepEqual(created, [{ url: "https://a.test/", active: true, windowId: 2 }, { url: "https://b.test/", active: false, windowId: 2 }]);
+  assert.deepEqual(raised, [[2, true]], "a tab that is to be in front is not left behind the incognito window");
+  await call("pin_tab", { tabId: 51 });
+  assert.equal((await call("navigate", { url: "https://a.test/y", waitUntil: "none" })).note, undefined);
 });

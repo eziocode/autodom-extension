@@ -664,7 +664,7 @@
     const { blankId, windowId } = home ?? {};
     const blank = blankId != null && (await chrome.tabs.get(blankId).catch(() => null));
     if (!blank || blank.url !== "about:blank" || blank.windowId !== windowId) return;
-    if ((await chrome.tabs.query({ windowId })).length > 1) await chrome.tabs.remove(blankId).catch(() => {});
+    if ((await chrome.tabs.query({ windowId })).length > 1 || (await AutoDOMTabGroup.mayClose(windowId))) await chrome.tabs.remove(blankId).catch(() => {});
   }
 
   // For tab-size.js: the size is still there, and a reset can try again.
@@ -791,7 +791,7 @@
       // It could not come back; that window may go while the browser has another.
       if ((await chrome.windows.get(windowId)).type === "popup" && (await chrome.windows.getAll({ windowTypes: ["normal"] })).length) return null;
       const others = (await chrome.tabs.query({ windowId })).filter(({ id }) => !ending.has(id));
-      return others.length ? null : (await chrome.tabs.create({ windowId, url: "about:blank", active: false })).id;
+      return others.length || (await AutoDOMTabGroup.mayClose(windowId)) ? null : (await chrome.tabs.create({ windowId, url: "about:blank", active: false })).id;
     });
     lastKept = kept.catch(() => {});
     return kept;

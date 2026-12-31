@@ -29,8 +29,8 @@ looked at after.
   A change needs a reason. `adoptTab` sets it to the kind of the tab. Errors `INCOGNITO_OFF`, `_REASON`,
   `_FAILED`, `_LOST`; `_codedErrorResult` passes them on with `stop`.
 - **Opening:** `openTab(url, {incognito, clientId})`, one after the other. The window of the session's group,
-  of its own tab, the last of that kind, or a new one (`madeWindows`), which closes with its last tab
-  (`keepWindow`). `ofKind` closes a tab that landed in the wrong kind. One group per kind (`groupId`,
+  of its own tab, the last of that kind, or a new one, which closes with its last tab
+  (`made`, `mayClose`). `ofKind` closes a tab that landed in the wrong kind. One group per kind (`groupId`,
   `privateGroupId`).
 - **Extension, before a write:** `mayStore({tabId, clientId, data})`. Asked by all that write a tab or session
   to `chrome.storage`: sessions, sizes, Firefox emulation, takeover, sticky tabs, downloads, playback, approvals,

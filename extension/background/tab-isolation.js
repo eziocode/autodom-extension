@@ -42,6 +42,7 @@
  * Exposed as globalThis.AutoDOMTabGroup via importScripts() in the SW.
  */
 (function () {
+  const MADE_KEY = "__autodom_made_windows"; // storage.session, see made
   const STORAGE_KEY = "__autodom_sessions"; // storage.local, see stored()
   const RUN_KEY = "__autodom_sessions_run"; // storage.session: gone after a reload or a browser start
   // storage.session, where versions up to 8.6 kept the sessions and the ended ones. An
@@ -54,11 +55,12 @@
   const DEFAULT_IDLE_MS = 1800000;
   const DISCONNECT_MS = 120000;
   const STARTUP_WAIT_MS = 1000; // for runtime.onStartup, which tells a browser start from a reload
-  const WINDOW_MS = 1500; // the browser may give a new window the focus for so long
   const PRIVATE_TEXTS_MAX = 2000;
   const PRIVATE_TEXT_MIN = 4; // a shorter title would be found everywhere
   const REASON_MAX = 200;
   const FRONT_REASON = "the window used last was incognito when the session started";
+  const PINNED_REASON = "this session took over an incognito tab with pin_tab";
+  const ALL_REASON = "every window of this browser is private (Never remember history)";
   const LOST = "it worked in an incognito window, and AutoDOM keeps nothing about those over a restart of the extension; its tabs there were left open";
   const FORMAT = 1; // of what is stored
   const WRITE_RETRY_MS = 5000;
@@ -66,6 +68,7 @@
   const SAVE_ACTIVITY_MS = 60000; // the stored lastActivity is at most this old
   const NO_GROUP = -1; // chrome.tabGroups.TAB_GROUP_ID_NONE
   const TITLE_MAX = 40;
+  const NEW_WINDOW_MS = 1500; // a new window may have the focus for so long without the user
   const ENDED_MAX = 200;
   const BEFORE_RELEASE_MS = 2000;
   const GIVE_BACK_MS = 2000;
@@ -111,7 +114,7 @@
   const privateSessions = new Set(); // ids that worked in incognito, for good
   const lostSessions = new Set(); // clients without a session id that did, before this worker
   const readers = new Set(); // sessions that were shown address or title of such a tab
-  const madeWindows = new Map(); // windowId -> { quietUntil, visited }, of the windows opened here
+  const modes = new Map(); // of clients that need no beginning: id -> { mode, reason }, kept without a tab, until they finish
 
   function api() {
     return typeof chrome !== "undefined" ? chrome : null;
@@ -328,8 +331,9 @@
     const store = sessionStore();
     const [kept, inRun] = await Promise.all([
       api().storage.local.get(STORAGE_KEY),
-      store?.get([RUN_KEY, ...OLD_KEYS]),
+      store?.get([RUN_KEY, MADE_KEY, ...OLD_KEYS]),
     ]);
+    for (const [id, visited] of inRun?.[MADE_KEY] || []) if (!made.has(id)) made.set(id, visited || null);
     let data = kept?.[STORAGE_KEY];
     if (data && data.v !== FORMAT) {
       console.warn(`[AutoDOM] Stored sessions of another format (${data.v}) are not restored`);
@@ -556,7 +560,7 @@
   function stateFor(clientId) {
     let s = clients.get(clientId);
     if (!s && !ended.has(clientId)) {
-      s = newState(clientId);
+      s = Object.assign(newState(clientId), modes.get(clientId));
       clients.set(clientId, s);
     }
     return s || null;
@@ -851,14 +855,31 @@
       );
     }
     if (next === "incognito") await needAccess();
-    if (was !== next) {
-      s.mode = next;
-      s.reason = next === "incognito" ? (asked ? why : FRONT_REASON) : why || null;
-    }
-    if (next === "incognito") markPrivate(clientId);
+    if (was !== next) setMode(s, next, next === "incognito" ? (asked ? why : allPrivate() ? ALL_REASON : FRONT_REASON) : why || null);
     persist();
     return { incognito: next === "incognito", changed, reason: s.reason };
   }
+
+  function setMode(s, mode, reason) {
+    Object.assign(s, { mode, reason });
+    // The record of such a client goes with its last tab. Its next tab must not open elsewhere for that.
+    if (!s.started) modes.set(s.id, { mode, reason });
+    if (mode === "incognito") markPrivate(s.id);
+  }
+
+  /** With isolation off nothing is adopted: the client works in this tab from now on. */
+  function follows(clientId, tab) {
+    seen(tab);
+    const s = clientId ? stateFor(clientId) : null;
+    if (s) setMode(s, tab.incognito ? "incognito" : "normal", tab.incognito ? PINNED_REASON : null);
+    if (s) forgetIfEmpty(s);
+  }
+
+  const modeOf = (clientId) => clients.get(clientId)?.mode ?? modes.get(clientId)?.mode ?? null;
+  const reasonOf = (clientId) => clients.get(clientId)?.reason ?? (allPrivate() ? ALL_REASON : null);
+
+  /** Firefox, "Never remember history": there are no other windows, and a new one is private too. */
+  const allPrivate = () => api().extension?.inIncognitoContext === true;
 
   /** Before a session is told that it is over: is it because access was withdrawn? */
   async function explainEnd(sessionId) {
@@ -1200,6 +1221,7 @@
   async function windowOfKind(incognito) {
     const last = await lastNormalWindow();
     if (last && !!last.incognito === incognito) return last.id;
+    if (allPrivate()) return last?.id;
     const { tabs, windows } = api();
     const all = (await windows.getAll({ windowTypes: ["normal"] })).filter(isNormal);
     const open = all.filter((win) => !!win.incognito === incognito).map((win) => win.id);
@@ -1211,26 +1233,33 @@
   }
 
   /**
-   * A tab in the background, in `windowId`, else in a window of the kind asked for: an open one,
-   * or a new one behind the user's. Never in one of the other kind, also when the browser says
-   * it worked. `clientId`: that session's tabs of the kind stay together.
+   * A tab in the background, or in front with `active`, in a window of the kind asked for: an open
+   * one, or a new one behind the user's. Never in one of the other kind, also when the browser
+   * says it worked. `clientId`: that session's tabs of the kind stay together.
    */
-  function openTab(url, { incognito = false, clientId = null } = {}) {
+  function openTab(url, { incognito = false, clientId = null, active = false } = {}) {
     // One after the other: two at once would each make a window.
     return inWindowTurn(async () => {
+      if (!hydrated) await ready();
       if (incognito) await needAccess();
       const { tabs, windows } = api();
       const s = clientId === null ? null : clients.get(clientId);
       const windowId = (s && ((await groupWindow(s, incognito ? "privateGroupId" : "groupId")) ?? (await heldWindow(s, incognito)))) ?? (await windowOfKind(incognito));
-      if (windowId !== null) return ofKind(incognito, await tabs.create({ url, active: false, ...(windowId !== undefined && { windowId }) }));
-      const last = await lastWindow();
+      const last = active || windowId === null ? await lastWindow() : null;
+      if (windowId !== null) {
+        const tab = await ofKind(incognito, await tabs.create({ url, active, ...(windowId !== undefined && { windowId }) }));
+        // The user's window of the other kind is in front of it.
+        if (active && last && !!last.incognito !== incognito && last.id !== tab.windowId) await windows.update(tab.windowId, { focused: true }).catch(() => {});
+        return tab;
+      }
       if (last) frontWindow = last.id;
-      const win = await windows.create({ url, incognito, focused: false });
+      const win = await windows.create({ url, incognito, focused: active });
       // Chromium answers null when it may not show the window. It can be there all the same.
       if (!win) throw notOpened(incognito);
-      madeWindows.set(win.id, { quietUntil: Date.now() + WINDOW_MS, visited: false });
+      if (win.incognito) privateWindows.add(win.id);
+      noteMade(win.id, active);
       // Firefox shows it in front all the same.
-      if (last?.focused) await windows.update(last.id, { focused: true }).catch(() => {});
+      if (!active && last?.focused) await windows.update(last.id, { focused: true }).catch(() => {});
       return ofKind(incognito, win.tabs?.[0] ?? (await tabs.query({ windowId: win.id }))[0]);
     });
   }
@@ -1251,8 +1280,7 @@
   async function ofKind(incognito, tab) {
     seen(tab);
     if (tab && !!tab.incognito === incognito) return tab;
-    // Where every window is private ("Never remember history"), there is no normal one.
-    if (tab && !incognito && !(await api().windows.getAll()).some((win) => !win.incognito)) return tab;
+    if (tab && allPrivate()) return tab;
     if (tab) await api().tabs.remove(tab.id).catch(() => {});
     throw notOpened(incognito);
   }
@@ -1264,16 +1292,56 @@
     return turn;
   }
 
-  /** The user is not in this window, though a tab is in front there: AutoDOM made it. */
-  function userIsAway(windowId) {
-    return madeWindows.get(windowId)?.visited === false || globalThis.AutoDOMBrowser?.userIsAway?.(windowId) === true;
+  // The windows AutoDOM made for its tabs: id -> has the user turned to it since? false: too new to tell.
+  const made = new Map();
+  const privateWindows = new Set(); // those of them that are not stored
+  const closing = new Set(); // those that are about to go with their last tab
+  const saveMade = () => void sessionStore()?.set({ [MADE_KEY]: [...made].filter(([id]) => !privateWindows.has(id)) })?.catch?.(() => {});
+
+  function noteMade(windowId, visited) {
+    made.set(windowId, visited);
+    saveMade();
+    if (visited) return;
+    setTimeout(async () => {
+      if (made.get(windowId) !== false) return;
+      made.set(windowId, null); // from now on its focus is the user's doing
+      if ((await getWindow(windowId))?.focused) onFocusChanged(windowId);
+    }, NEW_WINDOW_MS);
   }
 
   function onFocusChanged(windowId) {
-    const made = madeWindows.get(windowId);
-    if (made && Date.now() <= made.quietUntil) return;
-    if (made) made.visited = true;
+    if (!hydrated) return void ready().then(() => onFocusChanged(windowId)); // it may be what woke the worker
+    if (made.get(windowId) === false) return;
     if (windowId > 0) frontWindow = windowId; // else the user left the browser
+    if (made.get(windowId) !== null) return;
+    made.set(windowId, true);
+    saveMade();
+  }
+
+  function onWindowRemoved(windowId) {
+    front.delete(windowId);
+    closing.delete(windowId);
+    if (!hydrated) return void ready().then(() => onWindowRemoved(windowId)); // the stored list may name it
+    privateWindows.delete(windowId);
+    if (made.delete(windowId)) saveMade();
+  }
+
+  /** AutoDOM made that window and the user is not in it, though a tab is in front there. */
+  function userIsAway(windowId) {
+    return (made.has(windowId) && !made.get(windowId)) || globalThis.AutoDOMBrowser?.userIsAway?.(windowId) === true;
+  }
+
+  /**
+   * May this window go with its last tab? One that AutoDOM made and the user has not turned to, as
+   * long as the browser keeps another that is not about to go as well.
+   */
+  async function mayClose(windowId) {
+    if (!made.has(windowId) || made.get(windowId) === true) return false;
+    const all = await api().windows.getAll({ windowTypes: ["normal"] }).catch(() => []);
+    if (!all.some((win) => win.id !== windowId && !closing.has(win.id))) return false;
+    closing.add(windowId);
+    setTimeout(() => closing.delete(windowId), CLOSE_MS * 2); // its tab may have stayed
+    return true;
   }
 
   // The normal window used last, or null when that is not known: Firefox ignores windowTypes
@@ -1350,8 +1418,7 @@
       if (s.adopted.has(tabId)) {
         s.adopted.set(tabId, origin);
         // The tab decides where the session works from now on.
-        s.mode = tab.incognito ? "incognito" : "normal";
-        s.reason = tab.incognito ? "it took over an incognito tab" : null;
+        setMode(s, tab.incognito ? "incognito" : "normal", tab.incognito ? PINNED_REASON : null);
         noteSite(s, tab);
         nameBySite(s, tab.url);
         if (!tab.pinned) await groupTab(s, tabId);
@@ -1506,14 +1573,14 @@
   /**
    * To be called before closing `closing` tabs of a window: never leave one empty, that would
    * close it and look like the browser quit. Opens a blank tab there when it has no other, and
-   * returns its ID, else null. A popup may go, as long as the browser has a normal window.
+   * returns its ID, else null. A popup may go, as long as the browser has a normal window, and
+   * a window that AutoDOM made: see mayClose().
    */
   async function keepWindow(windowId, { closing = 1, active = false } = {}) {
     const { tabs, windows } = api();
     const inWindow = await tabs.query({ windowId }).catch(() => []);
     if (inWindow.length > closing) return null;
-    // One that was made for a session goes with its last tab, unless the browser would go too.
-    if (madeWindows.has(windowId) && (await windows.getAll({ windowTypes: ["normal"] }).catch(() => [])).length > 1) return null;
+    if (await mayClose(windowId)) return null;
     if (await isPopup(windowId)) {
       const normal = await windows.getAll({ windowTypes: ["normal"] }).catch(() => []);
       if (normal.length) return null;
@@ -1544,6 +1611,7 @@
   // An agent never closes these: the user took the tab out of the group or window it was put in,
   // pinned it, or opened a page in it. Not known: theirs as well.
   const isTaken = (s, tab) => leftWindow(tab) || (s.grouped.has(tab.id) && (tab.pinned === true || tab.groupId !== s.grouped.get(tab.id)));
+  const isSeen = (tab) => tab.active && !userIsAway(tab.windowId);
   // "page", "takeover" (no more than that) or null.
   const isUsersPage = async (tabId) => {
     const s = holders.get(tabId);
@@ -1584,7 +1652,7 @@
     for (const id of ids) {
       const tab = await getTab(id);
       if (!tab) unhold(s, id);
-      else if ((keepActive && tab.active && !userIsAway(tab.windowId)) || isTaken(s, tab)) await handBack(s, id, { problems });
+      else if ((keepActive && isSeen(tab)) || isTaken(s, tab)) await handBack(s, id, { problems });
       else byWindow.set(tab.windowId, [...(byWindow.get(tab.windowId) || []), id]);
     }
     // Close it or hand it to the user.
@@ -1595,7 +1663,7 @@
       const tab = await getTab(id);
       if (holders.get(id) !== s) return;
       if (theirs && tab) (theirs === "page" ? users : takenOver).push(id);
-      if (!windowStays || theirs || (tab && ((keepActive && tab.active && !userIsAway(tab.windowId)) || isTaken(s, tab)))) return handBack(s, id, { problems });
+      if (!windowStays || theirs || (tab && ((keepActive && isSeen(tab)) || isTaken(s, tab)))) return handBack(s, id, { problems });
       const reply = await closeTab(id).catch((err) => ({ error: err?.message || String(err) }));
       if (reply && (await handBack(s, id, { problems }))) {
         refused = reply;
@@ -1715,6 +1783,8 @@
     const said = words.length ? wordsOf(words.map((out) => () => out), HOOK_MS, "The session") : Promise.resolve([]);
     if (!hydrated) await ready();
     const s = clients.get(clientId);
+    modes.delete(clientId);
+    if (!s && !clientId?.startsWith?.("ses_")) privateSessions.delete(clientId);
     if (!s) return { closed: [], restored: [], ...problemsOf(await said) };
     // First, so nothing new starts on it. `holders` keeps each tab until it is
     // closed or back in place, so no other session takes one halfway.
@@ -2120,9 +2190,8 @@
       c.tabs.onCreated?.addListener((tab) => void seen(tab));
       c.tabs.onCreated?.addListener(onNewTab);
       c.windows?.onFocusChanged?.addListener(onFocusChanged);
-      c.windows?.onRemoved?.addListener((windowId) => madeWindows.delete(windowId));
       c.tabs.onActivated?.addListener(onTabActivated);
-      c.windows?.onRemoved?.addListener((windowId) => front.delete(windowId));
+      c.windows?.onRemoved?.addListener(onWindowRemoved);
       if (tellsSource()) {
         c.webNavigation.onCreatedNavigationTarget.addListener((d) => onOpened({ id: d.tabId, openerTabId: d.sourceTabId, frameId: d.sourceFrameId, url: d.url }));
       } else {
@@ -2170,7 +2239,10 @@
     openTab,
     chooseMode,
     explainEnd,
-    reasonOf: (clientId) => clients.get(clientId)?.reason ?? null,
+    follows,
+    modeOf,
+    reasonOf,
+    mayClose,
     worksPrivately,
     mayStore,
     shows,

@@ -70,7 +70,7 @@ also means Firefox's private windows and Edge's InPrivate.
 | The agent passes `incognito: true` with an `incognitoReason` ("user asked", or what needs it) | Incognito |
 | It passes `incognito: false` | Normal, also when you are in incognito |
 | It passes nothing | The kind of the window you used last when the session started. For incognito the reply says so |
-| `pin_tab` on one of your tabs | That of the tab |
+| `pin_tab` on one of your tabs | That of the tab, also for the tabs it opens later, and after `unpin_tab` |
 
 After that it stays. A change needs the other value and a reason, and opens a new tab. `navigate`,
 `open_new_tab`, `browser_navigate` and `browser_tabs` take both parameters.
@@ -79,6 +79,10 @@ After that it stays. A change needs the other value and a reason, and opens a ne
   unless you have a tab there.
 - Everything on this page holds there too: a tab group of its own (one per kind of window), and no access to
   tabs of other sessions or to yours.
+- With isolation off, `open_new_tab` without the parameters opens in a normal window, unless the client took one
+  of your incognito tabs with `pin_tab`.
+- Firefox with "Never remember history" has only private windows. If AutoDOM is allowed there, every session
+  counts as incognito, and `incognito: false` cannot change that. Raw fetches then never send your login.
 - **Logins:** all incognito windows share one set of cookies. Two sessions in incognito share their logins, and
   an incognito session shares yours from other open incognito windows. Nothing is copied to or from normal windows.
 - The raw fetch tools (`fetch_page_source`, `browser_fetch_raw`, `verify_artifact_counts`) send no cookies there.

@@ -885,6 +885,7 @@
     uploadRefusal,
     domainLimits: { limitTarget, actsOnPage, normalizeLimits, limitsActive, limitsCover, checkCall },
     siteDataNeed,
+    isFetch: (tool) => FETCH_TOOLS.has(tool),
     callUrl,
     toolRisk: { TOOLS, toolRisk },
     classify,

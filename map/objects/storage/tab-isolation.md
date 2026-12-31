@@ -109,6 +109,9 @@ without them is isolated the same way (`extension/background/tab-isolation.js`).
   an adopted one is given back.
 - `openTab()`, `chooseMode()`, `mayStore()`: which kind of window a session works in, and what is stored of it
   ([incognito](../permissions/incognito.md)). Of a session that worked in incognito only the id is stored.
+- `made`: the windows AutoDOM made; only normal ones are in `storage.session`. One closes with its last tab
+  while the browser keeps another and the user has not turned to it (`mayClose()`); until they do, the tab in
+  front there counts as in the background (`userIsAway()`).
 - `lastNormalWindow()`: the window used last, private or not: the one that gets the focus back. Firefox ignores
   `windowTypes` in `getLastFocused` and may give a popup, so its `type` is checked; `null` when it is not
   known. `newGroup(tabId, look)`: a group in the tab's own window, not in the one used last, which is the

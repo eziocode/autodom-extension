@@ -74,6 +74,8 @@
  *                                     chrome.cookies; undefined: the normal one. Throws when it is
  *                                     not known: chrome.cookies would then take the normal one
  *     incognitoSetting: string        how the user lets AutoDOM work in private windows
+ *     isPrivateStore(storeId)         is that the store of the incognito windows? It is emptied with
+ *                                     the last of them, and the next ones have the same ID
  *     captureVisible(tab, options) -> Promise<data URL>   a picture of a tab that is in front
  *     noAccess(address) -> Promise<string | null>   that the user has not given AutoDOM access to
  *                                     that website. Chromium has none: its own errors say it
@@ -225,6 +227,9 @@
     return store.id;
   }
 
+  // The other stores: "0" is the normal windows'.
+  const isPrivateStore = (storeId) => storeId != null && storeId !== "0";
+
   globalThis.AutoDOMBrowser = {
     engine: "chromium",
     answersOpenDialog: true,
@@ -263,6 +268,7 @@
       const word = { "Microsoft Edge": "InPrivate", Brave: "Private" }[name()] || "Incognito";
       return `open the browser's extensions page (chrome://extensions), press Details at AutoDOM and turn on "Allow in ${word}".`;
     },
+    isPrivateStore,
     captureVisible: (tab, options) => chrome.tabs.captureVisibleTab(tab.windowId, options),
     noAccess: null,
     toolRefusal: null,

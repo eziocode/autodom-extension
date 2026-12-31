@@ -140,7 +140,7 @@
           credentials: {
             type: "string",
             enum: ["include", "omit", "same-origin"],
-            description: "Fetch credentials mode, default include",
+            description: "Fetch credentials mode, default include in normal tabs. From an incognito tab only omit works, and is the default",
           },
           responseType: {
             type: "string",
@@ -215,7 +215,7 @@
           credentials: {
             type: "string",
             enum: ["include", "omit", "same-origin"],
-            description: "Fetch credentials mode, default include",
+            description: "Fetch credentials mode, default include in normal tabs. From an incognito tab only omit works, and is the default",
           },
           countMode: {
             type: "string",

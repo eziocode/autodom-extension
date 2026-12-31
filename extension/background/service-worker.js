@@ -1851,7 +1851,7 @@ async function executeAgentTool(toolName, params, ctx) {
           origin: gateOrigin,
           pageUrl: _gateTab?.url || "",
           toolName,
-          params,
+          params: _asFetched(toolName, params, ctx, _gateTab),
           batchOrigin: inBatch ? ctx.batchOrigin : undefined,
           incognito: _gateTab?.incognito === true,
         });
@@ -2082,7 +2082,7 @@ if (_tabGuard) {
   _noteUserInput = (tabId, how) => soon(() => _tabGuard.userInput(tabId, how));
   chrome.tabs.onRemoved.addListener((tabId) => _tabGuard.forget(tabId, { closed: true }));
   chrome.tabs.onUpdated.addListener((tabId, info) => _tabGuard.onTabUpdated(tabId, info || {}));
-  // Not in a window that AutoDOM made for a page's size, unless the user is in it.
+  // Not in a window that AutoDOM made, unless the user is in it.
   const inFront = (tabId) => chrome.tabs.get(tabId).then((t) => t.active && !_AutoDOMTabGroup().userIsAway(t.windowId), () => true);
   nav?.onBeforeNavigate?.addListener((d) => soon((early) => _tabGuard.onNavigation("started", d, { early })));
   nav?.onCommitted?.addListener((d) => soon((early) => _tabGuard.onNavigation("committed", d, { early })));
@@ -2348,6 +2348,7 @@ async function _handlePinTabTool(clientId, params) {
     }
   }
   const entry = _setClientPin(clientId, tab);
+  if (!isolated) _AutoDOMTabGroup()?.follows(clientId, tab);
   // The reply says which page it is on: from now on the session expects that one.
   _tabGuard?.expect(tab.id, tab.url);
   return {
@@ -2357,7 +2358,10 @@ async function _handlePinTabTool(clientId, params) {
     windowId: entry.windowId,
     url: entry.lastUrl,
     title: entry.lastTitle,
-    ..._incognitoMark(tab),
+    ...(tab.incognito && {
+      incognito: true,
+      note: "From now on this session opens its tabs in incognito windows, also after unpin_tab, and nothing about it is saved. For a normal window start a new session, or pass incognito:false with an incognitoReason.",
+    }),
     ...(isolated ? { isolated: true, adopted } : {}),
   };
 }
@@ -8126,6 +8130,7 @@ try {
     workflowEngine = globalThis.AutoDOMWorkflow.makeEngine({
       mayStore: _mayStore,
       cookieStoreOf: (tab) => AutoDOMBrowser.cookieStoreOf(tab),
+      isPrivateStore: AutoDOMBrowser.isPrivateStore,
       getActiveTab,
       executeInTab: executePointerInTab,
       isRefusal: AutoDOMBrowser.isRefusal,
@@ -10290,7 +10295,7 @@ async function waitForTabComplete(tabId, timeout = 15000, signal = null) {
 // The kind of window a call asks for, where nobody has seen to it yet: a later step of a batch,
 // or with isolation off. A new tab when the present one is not of that kind, else null. `url`: for
 // a call that opens a new tab in any case.
-async function _tabOfAskedKind(params, ctx, url) {
+async function _tabOfAskedKind(params, ctx, url, active = false) {
   if (typeof params?.incognito !== "boolean") return null;
   const Tab = _AutoDOMTabGroup();
   const isoClient = _isolatedClientId(ctx);
@@ -10299,7 +10304,7 @@ async function _tabOfAskedKind(params, ctx, url) {
   await Tab.chooseMode(client, asked);
   const present = url === undefined ? await getActiveTab(ctx).catch(() => null) : null;
   if (present && (present.incognito === true) === params.incognito) return null;
-  const tab = isoClient ? await Tab.createOwnedTab(isoClient, { url: "about:blank", ...asked }) : await Tab.openTab(url ?? "about:blank", { incognito: params.incognito });
+  const tab = isoClient ? await Tab.createOwnedTab(isoClient, { url: "about:blank", ...asked }) : await Tab.openTab(url ?? "about:blank", { incognito: params.incognito, active });
   ctx.tabId = tab.id;
   ctx.windowId = tab.windowId ?? null;
   if (ctx.clientId) _setClientPin(ctx.clientId, tab);
@@ -10312,7 +10317,10 @@ async function toolNavigate(params, ctx) {
   const tab = opened || (await getActiveTab(ctx));
   const go = () => _navigateTab(tab, params, ctx);
   const leaves = params.action || !_sameDocumentUrl(tab.url, params.url);
-  return leaves ? AutoDOMBrowser.leavePage("navigate", tab.id, go) : go();
+  const reply = await (leaves ? AutoDOMBrowser.leavePage("navigate", tab.id, go) : go());
+  // Without isolation it is the tab in front, whichever that is.
+  if (ctx?.isolated || !tab.incognito || !reply?.success) return reply;
+  return { ...reply, note: [reply.note, "This tab is in an incognito window."].filter(Boolean).join(" ") };
 }
 
 async function _navigateTab(tab, params, ctx) {
@@ -14064,6 +14072,21 @@ async function _fetchLandingBlock(url, finalUrl, ctx) {
   return { ok: false, blocked: true, error: `The request was redirected to ${_hostOf(finalUrl)}, which is blocked: ${why}` };
 }
 
+// Does a raw fetch of this call go without the login? `tab`: the one it works in, null when that
+// cannot be read. Then only a session that never had an incognito tab may use the login.
+function _fetchesPrivately(ctx, tab) {
+  if (tab) return tab.incognito === true;
+  return !ctx?.isolated || _AutoDOMTabGroup().isPrivateSession(ctx.clientId);
+}
+
+// The parameters as a check has to see them: such a fetch uses no login.
+function _asFetched(tool, params, ctx, tab) {
+  if (!globalThis.AutoDOMActionGate?.isFetch(tool)) return params;
+  const isPrivate = _fetchesPrivately(ctx, tab);
+  if (ctx) ctx._fetchPrivate = isPrivate;
+  return isPrivate ? { ...params, credentials: "omit" } : params;
+}
+
 // Fetch the raw response of any URL directly via HTTP without navigating a tab.
 // Useful as a fallback when artifact/report pages, including .gz payloads,
 // do not render cleanly through tab-based DOM tools.
@@ -14089,12 +14112,15 @@ async function toolFetchPageSource(params, ctx) {
   } = params || {};
   if (!url || typeof url !== "string") return { ok: false, error: "url is required" };
   // The extension's own requests carry the cookies of the normal windows, whatever tab they are for.
-  const isPrivate = (await getActiveTab(ctx).catch(() => null))?.incognito === true;
+  // What the check found holds too: its tab may have closed, and nobody was asked about a login.
+  const tab = await getActiveTab(ctx).catch(() => null);
+  const isPrivate = ctx?._fetchPrivate === true || _fetchesPrivately(ctx, tab);
+  const where = tab || ctx?.isolated ? "This session is in an incognito window" : "The tab in front cannot be read and may be in an incognito window";
   if (isPrivate && wantedCredentials === "include") {
-    return { ok: false, error: 'This session is in an incognito window, and this tool cannot send that window\'s cookies. Leave out credentials to fetch without cookies, or open the address with navigate.' };
+    return { ok: false, error: where + ', and this tool cannot send that window\'s cookies. Leave out credentials to fetch without cookies, or open the address with navigate.' };
   }
   const credentials = isPrivate ? "omit" : wantedCredentials ?? "include";
-  const privateNote = isPrivate && !wantedCredentials ? { note: "Fetched without cookies: this session is in an incognito window, and this tool cannot send that window's cookies." } : {};
+  const privateNote = isPrivate && !wantedCredentials ? { note: `Fetched without cookies. ${where}, and this tool cannot send that window's cookies.` } : {};
 
   const cap = _boundedPositiveNumber(maxBytes, DEFAULT_RAW_FETCH_MAX_BYTES);
   const readCap = _boundedPositiveNumber(
@@ -14113,6 +14139,7 @@ async function toolFetchPageSource(params, ctx) {
       body: body === undefined ? undefined : body,
       credentials,
       redirect: canFollowRedirects ? "follow" : "manual",
+      ...(isPrivate && { cache: "no-store" }),
       signal: ac ? ac.signal : undefined,
     });
     const finalUrl = response.url || url;
@@ -15469,10 +15496,12 @@ async function toolOpenNewTab(params, ctx) {
         isolated: true,
       };
     }
-    let tab = await _tabOfAskedKind(params, ctx, url);
-    if (tab && active !== false) await chrome.tabs.update(tab.id, { active: true });
+    const Tab = _AutoDOMTabGroup();
+    // The client chose an incognito tab before: its next ones are there too.
+    const kind = Tab?.modeOf(ctx?.clientId) === "incognito" ? { ...params, incognito: true, incognitoReason: Tab.reasonOf(ctx.clientId) } : params;
+    let tab = await _tabOfAskedKind(kind, ctx, url, active !== false);
     if (!tab) {
-      tab = await chrome.tabs.create({ url, active: active !== false });
+      tab = await (Tab ? Tab.openTab(url, { active: active !== false }) : chrome.tabs.create({ url, active: active !== false }));
       AutoDOMRequests.track(tab.id);
     }
     return {
@@ -15841,6 +15870,7 @@ async function _bridgePolicyCheck(tool, params, ctx) {
   if (ctx && tab) ctx._preTab = { tab, at: Date.now() };
   // The server keeps nothing about a site visited in a private window.
   if (ctx && tab?.incognito) ctx._private = true;
+  const asSent = _asFetched(tool, params, ctx, tab);
   const policyBlock = await _adminPolicyBlock(tool, params, tab);
   if (policyBlock) return policyBlock;
   const limitBlock = _domainLimitBlock(tool, params, ctx, tab);
@@ -15860,7 +15890,7 @@ async function _bridgePolicyCheck(tool, params, ctx) {
   const rule = rules.length ? Gate.matchApprovalRule(rules, { host, tier, tool }) : null;
   if (!rule || rule.policy === "allow") {
     // A rule that names the tool is the user's standing yes.
-    return rule?.tools?.includes(tool) ? null : _standingAsk(tool, params, ctx, tab, tier);
+    return rule?.tools?.includes(tool) ? null : _standingAsk(tool, asSent, ctx, tab, tier);
   }
   if (rule.policy === "deny") {
     return {
