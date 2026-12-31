@@ -78,6 +78,16 @@ test("a request body is masked when its type names the wrong format", async () =
   assert.doesNotMatch(multipart.text, /hunter2/);
 });
 
+test("JSON is masked under every type that says JSON, and in a body with a GraphQL type", async () => {
+  const response = '{"data":{"login":{"token":"hunter2","id":1}}}';
+  const request = '{"query":"mutation { login }","variables":{"password":"hunter2"}}';
+  for (const type of ["application/graphql-response+json", "application/graphql+json; charset=utf-8", "application/vnd.api+json", "application/ld+json", "application/problem+json", "text/json", "application/graphql"]) {
+    for (const part of await both(type, response)) assert.equal(part.text, response.replace("hunter2", "REDACTED"), type);
+    assert.equal((await sent(type, request)).post.text, request.replace("hunter2", "REDACTED"), type);
+  }
+  assert.doesNotMatch((await sent("application/graphql+json", "user=ada&password=hunter2")).text, /hunter2/);
+});
+
 test("an object or a list under a secret key is masked whole", async () => {
   const body = '{"token":{"value":"hunter2","n":[1]},"otp":["hunter2",["x"]],"ok":{"a":[1]}}';
   for (const part of await both(JSON_TYPE, body)) assert.equal(part.text, '{"token":"REDACTED","otp":"REDACTED","ok":{"a":[1]}}');

@@ -379,14 +379,14 @@
   // Masks the values of secret keys in place, also in JSON that is cut off, in JSON lines and in the
   // loose spelling of a script ('a', a trailing comma, a bare name). Any other fault ends the reading:
   // then nothing tells where a value ends, so the text is unsafe if it is JSON and names a secret.
-  // known: its type says JSON. open: it ended inside a masked value.
-  function _maskJson(s, text, start, { known = false, depth = 0 } = {}) {
+  // known: its type says JSON. bareNames: false for GraphQL, whose own text looks like that. open: it ended inside a masked value.
+  function _maskJson(s, text, start, { known = false, bareNames = true, depth = 0 } = {}) {
     const stack = [];
     const out = [];
     const space = /\s*/y;
     const bare = /[^\s{}[\]:,"']+/y;
     const object = /^[[\s]*\{/.test(text.slice(start, start + 64));
-    const loose = depth === 0 && (known || object);
+    const loose = depth === 0 && bareNames && (known || object);
     let kept = 0; // text before this index is in `out`
     let masked = 0;
     let keyed = false; // an object with a key, or "key": "value", was seen: this is no ordinary text
@@ -581,9 +581,9 @@
     const start = /^\s*(?:(?:\)\]\}'?,?|while\(1\);|for\(;;\);)\s*)?/.exec(text)[0].length;
     let r = { text, masked: 0 };
     let form = false;
-    if (/[[{"]/.test(text.charAt(start)) && !/graphql/i.test(mimeType)) r = _maskJson(s, text, start, { known: isJson });
+    if (/[[{"]/.test(text.charAt(start))) r = _maskJson(s, text, start, { known: isJson, bareNames: isJson || !/graphql/i.test(mimeType) });
     if (r.text !== null && !r.masked) r = _maskMultipart(s, mimeType, text) || r;
-    if (r.text !== null && !r.masked && (isForm || (!NOT_FORM.test(mimeType) && /^\s*[^\s<>"'`{}=]{1,400}=/.test(text)))) {
+    if (r.text !== null && !r.masked && (isForm || ((isJson || !NOT_FORM.test(mimeType)) && /^\s*[^\s<>"'`{}=]{1,400}=/.test(text)))) {
       r = _maskForm(s, text, isForm);
       form = isForm;
     }
