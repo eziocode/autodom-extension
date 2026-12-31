@@ -365,6 +365,22 @@ test("a cancelled call fills nothing more, and says what it had filled", async (
   }
 });
 
+test("a click or a text that waits for its element is not done after a cancel either", async () => {
+  for (const [tool, params] of [["click", { selector: "#late" }], ["type_text", { selector: "#late", text: "x" }]]) {
+    let there = false;
+    let done = 0;
+    const sw = await ready({ scripts: { _pageWfRunAction: () => (there ? (done++, { ok: true, via: "document" }) : { ok: false, miss: true }) } });
+    const aborter = new AbortController();
+    Object.assign(sw.ctx, { __signal: aborter.signal, __args: params });
+    const running = sw.run(`TOOL_HANDLERS.get("${tool}")(__args, { ..._makeCallContext({ origin: "bridge", tabId: 1 }), signal: __signal })`);
+    await new Promise((r) => setTimeout(r, 200));
+    aborter.abort("client_cancelled");
+    there = true;
+    await running;
+    assert.equal(done, 0, tool);
+  }
+});
+
 test("all waiting of a call has one limit, so the reply always comes; ready fields are filled after it", async () => {
   for (const place of PLACES) {
     const page = await stuckAt(place);
