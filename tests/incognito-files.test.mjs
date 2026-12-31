@@ -3,9 +3,10 @@
 import "./helpers/isolate.cjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startBridge } from "./helpers/fake-bridge.mjs";
+import { linkProgram } from "./helpers/link.cjs";
 
 const SECRET = "https://secret.test/page?q=1";
 const TITLE = "Secret title";
@@ -268,4 +269,68 @@ test("notes about a site: none of one that was used in incognito", async (t) => 
   }
   await new Promise((r) => setTimeout(r, 2500));
   assert.deepEqual(filesOf(bridge.home).filter((f) => f.includes("sites")), []);
+});
+
+test("the chat's CLI agent is told of incognito in the words of navigate, passes it on, and its window ends with the answer", { skip: process.platform === "win32" }, async (t) => {
+  const bridge = await startBridge(({ params }) => ({ success: true, url: params.url, __private: true }), { AUTODOM_AUDIT: "0" });
+  t.after(() => bridge.stop());
+  const over = [];
+  bridge.ws.on("message", (data) => { const m = JSON.parse(String(data)); if (m.type === "CLIENT_WORK_OVER") over.push(m.clientId); });
+  const dir = join(bridge.home, "cli");
+  mkdirSync(dir);
+  const cli = join(dir, "cli.cjs");
+  const open = { url: SECRET, incognito: true, incognitoReason: "user asked" };
+  // No plan, so that it goes on step by step: two prompts of ours.
+  const steps = [{ nonsense: 1 }, { action: "tool", tool: "navigate", params: open }, { action: "final", response: "It is open." }];
+  writeFileSync(cli, `#!${process.execPath}
+const fs = require("fs"), n = fs.readdirSync(${JSON.stringify(dir)}).length - 1;
+fs.writeFileSync(${JSON.stringify(dir)} + "/prompt-" + n, fs.readFileSync(0));
+console.log(${JSON.stringify(steps.map((s) => JSON.stringify(s)))}[n] ?? "");`, { mode: 0o755 });
+  const reply = new Promise((r) => bridge.ws.on("message", (data) => { const m = JSON.parse(String(data)); if (m.type === "AI_CHAT_RESPONSE") r(m); }));
+  bridge.send({ type: "AI_CHAT_REQUEST", id: 1, text: "look for the invoice in incognito and then click the button", context: { url: "https://x.test/", title: "X" }, conversationHistory: [], provider: "cli", providerConfig: { provider: "cli", cliKind: "custom", cliBinary: cli } });
+  const said = await reply;
+  assert.ok(readdirSync(dir).includes("prompt-0"), JSON.stringify(said));
+  const words = (await bridge.listTools()).find((x) => x.name === "navigate").inputSchema.properties.incognito.description;
+  const prompts = readdirSync(dir).filter((f) => f.startsWith("prompt-")).map((f) => readFileSync(join(dir, f), "utf8"));
+  for (const kind of [/Plan the NEXT batch/, /choose the next tool call/]) {
+    const prompt = prompts.find((x) => kind.test(x));
+    assert.ok(prompt?.includes(words) && prompt.includes("incognitoReason"), `${kind}: ${prompts.length} prompts`);
+  }
+  const sent = bridge.frames.find((f) => f.tool === "navigate");
+  assert.equal(sent?.params.incognito, true, JSON.stringify(said));
+  await settle();
+  assert.deepEqual(over, [sent.clientId]);
+});
+
+test("the chat's short way for \"open <address>\" hears which window the user wants", async (t) => {
+  const bridge = await startBridge(({ params }) => ({ success: true, url: params.url, __private: false }), { AUTODOM_AUDIT: "0" });
+  t.after(() => bridge.stop());
+  let id = 0;
+  for (const [text, url, incognito] of [
+    ["open https://a.test/ in incognito", "https://a.test/", true],
+    ["Open a.test in a private window.", "https://a.test", true],
+    ["go to a.test/in in an InPrivate tab", "https://a.test/in", true],
+    ["open a.test in the normal window", "https://a.test", false],
+    ["open https://a.test/incognito", "https://a.test/incognito", undefined],
+  ]) {
+    const mine = ++id;
+    const reply = new Promise((r) => bridge.ws.on("message", (data) => { const m = JSON.parse(String(data)); if (m.type === "AI_CHAT_RESPONSE" && m.id === mine) r(m); }));
+    bridge.send({ type: "AI_CHAT_REQUEST", id: mine, text, context: {}, conversationHistory: [] });
+    await reply;
+    const { params } = bridge.frames.filter((f) => f.tool === "navigate").at(-1);
+    assert.deepEqual([params.url, params.incognito, params.incognitoReason], [url, incognito, incognito === undefined ? undefined : "user asked"], text);
+  }
+});
+
+test("a scheduled script that comes through a second server is unattended for the browser too", async (t) => {
+  const bridge = await startBridge(() => ({ success: true, __private: false }), { AUTODOM_AUDIT: "0" });
+  t.after(() => bridge.stop());
+  const worker = await linkProgram(bridge.port);
+  t.after(() => worker.terminate());
+  for (const [id, unattended] of [[1, true], [2, undefined]]) {
+    const reply = new Promise((r) => worker.on("message", (data) => { const m = JSON.parse(String(data)); if (m.type === "TOOL_RESULT" && m.id === id) r(m); }));
+    worker.send(JSON.stringify({ type: "INTERNAL_PROXY_CALL", clientId: "mcp_b:script:1", id, tool: "navigate", params: { url: "https://a.test/" }, timeoutMs: 5000, ...(unattended && { unattended }) }));
+    await reply;
+    assert.equal(bridge.frames.at(-1).unattended, unattended);
+  }
 });

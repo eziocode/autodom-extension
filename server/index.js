@@ -4547,9 +4547,11 @@ async function _heuristicIntentAccessibility(ctx) {
 async function _heuristicIntentNavigate(ctx) {
   const { lower, text, toolCalls } = ctx;
   if (!(lower.startsWith("go to ") || lower.startsWith("navigate to ") || lower.startsWith("open "))) return null;
-  const url = text.replace(/^(go to|navigate to|open)\s+/i, "").trim();
+  const said = text.replace(/^(go to|navigate to|open)\s+/i, "").trim();
+  // "… in incognito", "… in a private window", "… in the normal window"
+  const [, url, kind] = /^(.*?)\s+in\s+(?:an?\s+|the\s+|my\s+)?(incognito|private|inprivate|normal|regular)(?:\s+(?:window|tab|mode))?[.!]?$/i.exec(said) || [null, said];
   const fullUrl = url.startsWith("http") ? url : `https://${url}`;
-  const result = await callExtensionTool("navigate", { url: fullUrl });
+  const result = await callExtensionTool("navigate", { url: fullUrl, ...(kind && { incognito: !/normal|regular/i.test(kind), incognitoReason: "user asked" }) });
   toolCalls.push({ tool: "navigate" });
   return result?.success
     ? `Navigated to ${result.url || fullUrl}. Page title: "${result.title || "loading..."}"`
@@ -8005,6 +8007,8 @@ function resolveCliAgentPerf(kind) {
     ),
   };
 }
+const INCOGNITO_WORDS =
+  "true: incognito window, false: normal. Omit unless the user named one or the task needs a logged-out state. Incognito sessions share logins";
 const CLI_AGENT_TOOLS = [
   {
     name: "get_dom_state",
@@ -8070,9 +8074,7 @@ const CLI_AGENT_TOOLS = [
   },
   {
     name: "navigate",
-    // The words of INCOGNITO_PARAMS, which is defined further down.
-    description:
-      'Navigate the active tab to an absolute URL. Optional incognito: true: incognito window, false: normal. Omit unless the user named one or the task needs a logged-out state. Incognito sessions share logins. incognitoReason: with incognito:true or a later change: "user asked", or what needs it.',
+    description: `Navigate the active tab to an absolute URL. Optional incognito: ${INCOGNITO_WORDS}. incognitoReason: with incognito:true or a later change: "user asked", or what needs it.`,
     params: { url: "https://example.com" },
   },
   {
@@ -8488,6 +8490,7 @@ async function callCliBrowserAgent({
           `Set "done":true (and "steps":[]) when the user's task is fully accomplished based on the current snapshot. Otherwise list the next concrete steps.\n` +
           `Allowed tools: click_by_index, type_by_index, navigate, scroll, wait_for_element, wait_for_text, wait_for_network_idle, select_option, press_key, handle_dialog.\n` +
           `Use snapshot indices (e.g. CB0, IC0) for click_by_index/type_by_index.\n` +
+          `navigate also takes incognito (${INCOGNITO_WORDS}) and incognitoReason ("user asked", or what needs it).\n` +
           `Keep steps minimal and deterministic. Include waits/dialog handling when page state depends on them. Do not include get_dom_state — you already have the snapshot.\n` +
           `Do NOT repeat steps that have already been executed successfully.\n\n` +
           `Page: ${context?.title || ""} (${context?.url || ""})\n` +
@@ -10417,7 +10420,7 @@ const INCOGNITO_PARAMS = {
   incognito: z
     .boolean()
     .optional()
-    .describe("true: incognito window, false: normal. Omit unless the user named one or the task needs a logged-out state. Incognito sessions share logins"),
+    .describe(INCOGNITO_WORDS),
   incognitoReason: z.string().optional().describe('With incognito:true or a later change: "user asked", or what needs it'),
 };
 const INCOGNITO_AS_NAVIGATE = {

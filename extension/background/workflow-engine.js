@@ -2361,6 +2361,7 @@
       const limit = Math.max(1, Math.min(MAX_RUNS, Number((flags || {}).runHistoryLimit) || FEATURE_DEFAULTS.runHistoryLimit));
       const slim = { ...report, ...(session ? { session } : {}), steps: report.steps.map(({ screenshot, ...s }) => s) };
       if (!mayStore({ tabId: report.tabId, clientId: owner || "user", data: slim })) slim.unsaved = true; // in memory only
+      if (slim.unsaved) report.saved = false;
       runsCache = [slim, ...list.filter((r) => r.runId !== report.runId)].slice(0, limit);
       clearTimeout(runsWriteTimer);
       runsWriteTimer = setTimeout(flushRuns, RUNS_WRITE_DEBOUNCE_MS);
@@ -3892,7 +3893,7 @@
       return tag === (await tagOf(reader)) || !(await (ctx.isSessionLive ? ctx.isSessionLive(tag) : true));
     }
     function publicRun({ session, unsaved, ...report }) {
-      return unsaved ? { ...report, saved: false } : report;
+      return report;
     }
 
     // The session is over: nobody waits for its runs, and its tabs go. At once,

@@ -809,6 +809,24 @@ test("the way back is kept while Firefox suspends the background page", async ()
   assert.deepEqual([again.tabs.get(1).windowId, again.windows.size, again.own()], [1, 1, 0]);
 });
 
+test("after a start, what is set for a tab stays stored, also when the browser is slow to list its tabs", async () => {
+  const state = { userAgent: "Fake/1" };
+  const again = await firefox({
+    more: [{ id: 2 }],
+    session: { __autodom_firefox_emulation: [[2, state]], "autodom.tabSize": [[2, { clientId: "codex", metrics: { width: 400, height: 500 } }]] },
+    prepare: ({ api }) => {
+      const { query } = api.tabs;
+      api.tabs.query = async (...args) => (await settle(400), query(...args));
+    },
+  });
+  void again.call("set_geolocation", { clear: true }); // Firefox loads the add-on for it
+  await settle(200);
+  assert.deepEqual(plain(again.session.__autodom_firefox_emulation).map(([tabId]) => tabId), [2], "before the browser has answered");
+  await settle(500);
+  assert.deepEqual(plain(again.session.__autodom_firefox_emulation).map(([tabId]) => tabId), [2]);
+  assert.deepEqual(plain(again.session["autodom.tabSize"]).map(([tabId]) => tabId), [2]);
+});
+
 test("without tab isolation: a window of its own too, and AutoDOM still works on that tab", async () => {
   const fx = await firefox({ owned: false, more: [{ id: 2 }] });
   await fx.call("finish_session", {});

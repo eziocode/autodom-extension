@@ -483,3 +483,17 @@ test("a question that is withdrawn right after it was asked again does not come 
   await settle(50);
   assert.equal(await w.sw.run(`_approvals.count()`), 0);
 });
+
+test("the report of a workflow run in incognito says that it is not kept; that of a normal one does not", async () => {
+  const workflow = { name: "x", steps: [{ action: "navigate", url: "https://a.test/" }] };
+  for (const [how, saved] of [[{}, undefined], [WHY, false]]) {
+    const w = await world();
+    await w.call("navigate", { ...NAV, ...how });
+    const { runId } = await w.call("workflow_run", { workflow, wait: false });
+    let run;
+    for (let i = 0; i < 80 && !["passed", "failed"].includes(run?.status ?? run?.run?.status); i++, await settle(100)) run = await w.call("run_get", { runId });
+    assert.equal("saved" in (run.run ?? run) ? (run.run ?? run).saved : undefined, saved, JSON.stringify(run).slice(0, 400));
+    await settle();
+    assert.equal(w.wrote(new RegExp(`workflowRuns .*${runId}`)).length > 0, saved === undefined);
+  }
+});

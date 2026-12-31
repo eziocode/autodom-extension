@@ -3065,6 +3065,7 @@ async function runAgentLoop({
         '(no prose, no code fences) with shape: {"steps":[{"tool":"<name>","args":{...}}]}. ' +
         `Allowed tools: ${PLAN_ALLOWED_TOOLS_TEXT}. ` +
         "Use snapshot indices (e.g. CB0, IC0) for click_by_index/type_by_index. " +
+        `navigate also takes incognito (${AgentApi.INCOGNITO_WORDS}) and incognitoReason ("user asked", or what needs it). ` +
         "Keep steps minimal and deterministic; include waits or dialog handling when the next page state depends on them.";
 
       let snap, shot;
@@ -3194,6 +3195,7 @@ async function runAgentLoop({
         "  W               — wait for network idle\n" +
         "  ST tabId        — switch to tab\n" +
         "  NT url          — open new tab\n" +
+        "  NI url          — open new tab in an incognito window (only when the user asks for incognito)\n" +
         "  LT              — list all tabs\n" +
         "  PL json         — present plan for approval before proceeding\n" +
         "Terminate every response with <<END>> on its own line.\n" +
@@ -3225,6 +3227,7 @@ async function runAgentLoop({
             case "W":   commands.push({ cmd: "wait" }); break;
             case "ST":  commands.push({ cmd: "switch_tab", tabId: +rest[0] }); break;
             case "NT":  commands.push({ cmd: "open_new_tab", url: rest.join(" ") }); break;
+            case "NI":  commands.push({ cmd: "open_new_tab", url: rest.join(" "), incognito: true, incognitoReason: "user asked" }); break;
             case "LT":  commands.push({ cmd: "list_tabs" }); break;
             case "PL":  {
               let planData = {};
@@ -3279,7 +3282,7 @@ async function runAgentLoop({
           case "switch_tab":
             return executeAgentTool("switch_tab", { tabId: qcmd.tabId }, agentCtx);
           case "open_new_tab":
-            return executeAgentTool("open_new_tab", { url: qcmd.url }, agentCtx);
+            return executeAgentTool("open_new_tab", { url: qcmd.url, ...(qcmd.incognito && { incognito: true, incognitoReason: qcmd.incognitoReason }) }, agentCtx);
           case "list_tabs":
             return executeAgentTool("list_tabs", {}, agentCtx);
           case "present_plan": {
