@@ -2984,12 +2984,15 @@ function imageSize({ data }) {
     },
     cleanup: (t) => t.call("get_network_requests", { stop: true }),
   });
-  // One that is registered again, after another case, is active already and claims nothing by itself.
-  const passWorker = (page) => page.eval(`navigator.serviceWorker.register("/pass-worker.js").then(() => navigator.serviceWorker.ready).then(({ active }) => new Promise((done) => {
-    if (navigator.serviceWorker.controller) return done(true);
-    navigator.serviceWorker.oncontrollerchange = () => done(true);
-    active.postMessage("claim");
-  }))`);
+  // Where a worker of the case before is still going away, a page can need a second try.
+  const passWorker = async (page) =>
+    ok(await page.eval(`(async () => {
+      for (let i = 0; i < 30 && !navigator.serviceWorker.controller?.scriptURL.endsWith("/pass-worker.js"); i++) {
+        (await navigator.serviceWorker.register("/pass-worker.js")).active?.postMessage("claim");
+        await new Promise((done) => setTimeout(done, 100));
+      }
+      return navigator.serviceWorker.controller?.scriptURL.endsWith("/pass-worker.js") === true;
+    })()`, { timeout: 20000 }), "no worker");
   for (const viaWorker of [false, true]) network("get_network_requests", `a call that is cancelled and repeated at once, ${viaWorker ? "through a service worker" : "to another site"}`, {
     setup: async (t, page) => {
       if (viaWorker) {
