@@ -66,7 +66,7 @@ Never loop on take_screenshot to wait, and do not retry the same failing call un
     title: "When a call fails",
     text: `A failed result has isError and {"error": ...}, usually with a hint. Do what the hint says. The common ones:
 
-- a code that starts with SESSION_ or TAB_: code_api {guide:"sessions"} says what to do for each.
+- a code that starts with SESSION_ or TAB_: code_api {guide:"sessions"}; INCOGNITO_: {guide:"incognito"}.
 - Element not found: take_snapshot, pick the ref from it. If the element comes later, wait_for_element first.
 - stale or unknown ref: the page changed. take_snapshot again.
 - Ambiguous target: pass one of the returned candidates back.
@@ -92,6 +92,26 @@ Never loop on take_screenshot to wait, and do not retry the same failing call un
 A TAB_ error stops a script, batch or workflow at once, also inside try/catch. The step that got the error did nothing; the steps before it did run.
 
 list_tabs shows your tabs. finish_session closes the ones you opened and gives a user's tab back. A page the user opened is never closed (what they open after "Take over", or while you record a workflow, is yours): such a tab stays theirs, also with close_tab {force:true}. A tab whose page asks "Leave this page?" is left to the user and named in the reply: tell them. An unused session ends by itself after 30 minutes.`,
+  },
+  incognito: {
+    title: "Incognito windows",
+    text: `You work in one kind of window, decided at your first tab: normal, unless the user was in an incognito (Firefox: private) window. Then it is incognito, and the reply says so.
+
+navigate {url, incognito:true, incognitoReason:"user asked"} when
+- the user asks for incognito or a private window, or
+- the task needs a logged-out state or a second account: that is the reason to pass.
+Otherwise leave it out. incognito:false when the user wants the normal window.
+
+It stays that way. To change midway pass the other value and a reason: that opens a new tab.
+
+- INCOGNITO_OFF: the user has not allowed it. Tell them the setting the text names. Do not go on in a normal window instead.
+- INCOGNITO_REASON: pass incognitoReason.
+- INCOGNITO_NOT_SAVED: workflows, recordings, scripts and site notes are not kept. For a HAR, trace or PDF name a file.
+- After a restart of the extension your tabs there are gone for you. Start again.
+
+Incognito sessions share logins with each other: a second one is no second account. Raw fetches send no cookies there.
+
+Lists mark the user's private tabs with incognito:true. Do not open or repeat their addresses unless the user asks.`,
   },
   tools: {
     title: "More tools than you see",

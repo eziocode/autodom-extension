@@ -13,6 +13,7 @@
  * Logs are written to ~/.autodom/logs/wire-<pid>.log, readable by you only.
  */
 
+import { LOG_ENDS, SAYS_INCOGNITO } from "./incognito.js";
 import { spawn } from "child_process";
 import { createWriteStream, mkdirSync } from "fs";
 import { fileURLToPath } from "url";
@@ -37,8 +38,15 @@ function ts() {
   return new Date().toISOString();
 }
 
+let over = false; // see incognito.js
 function logLine(direction, data) {
+  if (over) return;
   const text = data.toString("utf8");
+  if (SAYS_INCOGNITO.test(text)) {
+    over = true;
+    log.write(`[${ts()}] ${LOG_ENDS}\n`);
+    return;
+  }
   const preview = text.length > 2000 ? text.slice(0, 2000) + `... [${text.length} bytes total]` : text;
   log.write(`[${ts()}] ${direction} (${data.length} bytes):\n${preview}\n---\n`);
 }

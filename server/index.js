@@ -125,7 +125,7 @@ import { BUDGETS } from "./atk/filters.js";
 import { CODE_MODE_TOOL_NAMES, CODE_ONLY_LISTED, createCodeMode, stricterPageEval } from "./codemode/index.js";
 import { codeModeListing } from "./codemode/listing.js";
 import { createDialogNotes, dialogIn } from "./dialog-notes.js";
-import { asksIncognito, createIncognito, NOT_NAMED } from "./incognito.js";
+import { asksIncognito, createIncognito, LOG_ENDS, NOT_NAMED, SAYS_INCOGNITO } from "./incognito.js";
 import { failedBatch, failedField, unknownNavigation } from "./unknown-navigation.js";
 import { checkScriptSyntax } from "./codemode/sandbox.js";
 import { createHmac, randomBytes, timingSafeEqual } from "crypto";
@@ -289,12 +289,11 @@ const _wireLog = (() => {
   return fd === null ? null : createWriteStream(null, { fd });
 })();
 // The raw lines name everything. So this log ends with the first sign of an incognito window.
-const SAYS_INCOGNITO = /incognito\\*"\s*:\s*true/;
 let _wireLogOver = false;
 function _endWireLog() {
   if (!_wireLog || _wireLogOver) return;
   _wireLogOver = true;
-  _wireLog.write(`[${_wireTs()}] An incognito window is in use: nothing more is logged until this server restarts.\n`);
+  _wireLog.write(`[${_wireTs()}] ${LOG_ENDS}\n`);
 }
 function _wire(text, entry) {
   if (SAYS_INCOGNITO.test(text)) _endWireLog();

@@ -778,6 +778,20 @@ Make sure you selected the `extension/` folder (the one containing `manifest.jso
 
 Chrome extensions cannot inject scripts into `chrome://` URLs, `chrome-extension://` pages, or the Chrome Web Store. Navigate to a regular `http://` or `https://` page first. Firefox closes its own pages (`about:`) and Mozilla's add-on site in the same way.
 
+## Incognito and private windows
+
+AutoDOM works in normal windows only, until you allow more:
+
+| Browser | Setting |
+|---|---|
+| Chrome, Brave, Ulaa | `chrome://extensions`, **Details** at AutoDOM, turn on **Allow in Incognito** (Brave: **Allow in Private**) |
+| Edge | `edge://extensions`, **Details** at AutoDOM, turn on **Allow in InPrivate** |
+| Firefox | `about:addons`, click AutoDOM, set **Run in Private Windows** to **Allow** |
+
+The browser restarts AutoDOM when you change it. Sessions in normal windows go on; one in incognito ends, and
+its tabs stay open for you to close. What agents can do and see then is in
+[docs/SESSIONS.md](docs/SESSIONS.md#incognito-and-private-windows) and [SECURITY.md](SECURITY.md#incognito-windows).
+
 ## Stopping the server
 
 With the npm install, run `autodom --stop`. From a clone:

@@ -42,6 +42,10 @@ either way. The other 19 are aliases with the names of Playwright MCP (`browser_
 | Page-provided | `webmcp_list_tools`, `webmcp_call_tool` (tools a page registers through WebMCP) |
 
 Every tool except `code_api` and `recall` also takes `session` and `task`, see [SESSIONS.md](SESSIONS.md).
+`navigate`, `open_new_tab`, `browser_navigate` and `browser_tabs` take `incognito` and `incognitoReason`:
+use them when you were asked for incognito or the task needs a logged-out state, and leave them out otherwise
+([rules](SESSIONS.md#incognito-and-private-windows)). `list_tabs` says of every tab whether it is `incognito`;
+other lists mark those that are.
 Workflows and schedules are described in [WORKFLOWS.md](WORKFLOWS.md).
 
 ## Risk levels

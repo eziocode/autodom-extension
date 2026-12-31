@@ -231,7 +231,7 @@ where a redirect or a click has led.
 | `~/.autodom/logs/tool-errors.log` | Failed calls. Rotated at 1 MiB, one old file kept |
 | `~/.autodom/runs/` | The newest 50 `run_code` runs, including the script as written |
 | `<temp>/autodom-bridge-only-<port>.log` | What the background server prints. A chat request appears with its size, never its text |
-| `~/.autodom/logs/wire.log` | Only with `AUTODOM_WIRE_LOG=1`: every message as it is, typed text included |
+| `~/.autodom/logs/wire.log` | Only with `AUTODOM_WIRE_LOG=1`: every message as it is, typed text included, until an [incognito window](#incognito-windows) is used |
 | `~/.autodom/logs/wire-<pid>.log` | Only when an MCP entry starts `server/wrapper.js`: the same |
 
 What was cut from a long result can hold page content. It is kept for 30 minutes in the server's memory
@@ -246,6 +246,36 @@ written, so a password written into the script itself is kept with it.
 Logs written by 8.6.2 and older are not rewritten and can hold typed values.
 To remove them, press **Clear** in the popup's Logs tab and delete the older
 files in `~/.autodom/audit/`.
+
+## Incognito windows
+
+The browser keeps AutoDOM out of incognito (Firefox: private) windows until you allow it
+([INSTALL.md](INSTALL.md#incognito-and-private-windows)). **From then on agents can see title and address of all
+your private tabs in lists of tabs and windows,** marked `incognito: true`, and that goes to your AI tool and its
+provider. They cannot act on such a tab unless they take it with `pin_tab`, as with your other tabs. If you do not
+want that, leave the permission off.
+
+AutoDOM itself writes nothing about them, neither to a file nor to the extension's storage:
+
+- **Sessions that work in incognito:** the extension's storage holds the session's id and the word "incognito".
+  The audit log and the log of failed calls hold the time, the tool and that word. There are no step snapshots,
+  run records, site notes, workflows or saved scripts. A HAR, trace, PDF or export is written only to a file that
+  was named in the call.
+- **Normal sessions that were shown your private tabs:** a call that names one by its whole address, title or file
+  name is logged as "incognito" only, and is not kept anywhere else. Of a `run_code` script that read such a
+  list nothing is kept, whatever it made of it. **Not recognised:** a part of an address, a title of fewer than four
+  characters, or a description in other words, if the agent uses that in a later call.
+- **The logs of whole messages** (`wire.log`) end with the first sign of an incognito window. What was sent before
+  that is in them.
+- **AutoDOM's chat** keeps no conversation that you have in an incognito window or in which such a tab was listed.
+- Your AI tool keeps its own history. AutoDOM has no say in that.
+
+All incognito windows share one set of cookies, so incognito sessions share logins with each other. AutoDOM never
+copies cookies between normal and incognito windows, and its raw fetches send none for an incognito tab.
+
+The manifest says `"incognito": "spanning"`: one copy of the extension serves both kinds of window, over one link
+to the server. With "split" a second copy would run and take the link away from the first. Firefox has only
+"spanning".
 
 ## API key storage
 

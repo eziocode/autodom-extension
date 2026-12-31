@@ -26,7 +26,7 @@ without them is isolated the same way (`extension/background/tab-isolation.js`).
 
 - `chrome.storage.local["__autodom_sessions"]` (`stored()`): `sessions`, `releasing` (kept until each tab is
   closed or back, so a stopped worker goes on with it), `ended` `{id, reason, at}`, `unlinkedAt`. Of a page
-  only its origin is stored, of a private window's tab nothing. `persist()` has one write on its way and one
+  only its origin is stored, of a session that worked in incognito only the id. `persist()` has one write on its way and one
   for all who ask meanwhile; a tool's reply waits for `saved()`, so an id an agent has is stored. A write
   that fails is tried again. A tab in no group of ours also has a hash of its address (`pageMark()`).
   Setting `isolationEnabled`: `extension/background/tab-isolation.js`.
@@ -107,9 +107,8 @@ without them is isolated the same way (`extension/background/tab-isolation.js`).
 - Tools `pin_tab` (`server/index.js`), `finish_session`.
 - `onTabTaken(fn)` / `onTabReleased(fn)`: a tab becomes AutoDOM's to work in (opened, adopted, claimed), or
   an adopted one is given back.
-- `openTab(url, windowId)`, used by `createOwnedTab()`: without a window it takes the normal one used last
-  that is not private (`publicWindowId()`), and makes one when only private ones are open. So a session is
-  never in an incognito window unless it took the user's tab there with `pin_tab`.
+- `openTab()`, `chooseMode()`, `mayStore()`: which kind of window a session works in, and what is stored of it
+  ([incognito](../permissions/incognito.md)). Of a session that worked in incognito only the id is stored.
 - `lastNormalWindow()`: the window used last, private or not: the one that gets the focus back. Firefox ignores
   `windowTypes` in `getLastFocused` and may give a popup, so its `type` is checked; `null` when it is not
   known. `newGroup(tabId, look)`: a group in the tab's own window, not in the one used last, which is the

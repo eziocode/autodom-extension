@@ -9,7 +9,7 @@ import { startBridge } from "./helpers/fake-bridge.mjs";
 import { GUIDE_TOPIC_NAMES, GUIDE_TOPICS, GUIDE_URI, SESSION_RULE, TOPIC_LIMIT, guideIndex, guideTopic, skillFile, taskPrompt } from "../server/guide.js";
 
 test("every topic is short enough to read when it is needed", () => {
-  assert.deepEqual(GUIDE_TOPIC_NAMES, ["start", "targeting", "waits", "errors", "sessions", "tools", "code-mode"]);
+  assert.deepEqual(GUIDE_TOPIC_NAMES, ["start", "targeting", "waits", "errors", "sessions", "incognito", "tools", "code-mode"]);
   for (const name of GUIDE_TOPIC_NAMES) {
     const text = guideTopic(name);
     assert.ok(text.length <= TOPIC_LIMIT, `${name} is ${text.length} characters`);

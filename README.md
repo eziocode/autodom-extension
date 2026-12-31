@@ -154,6 +154,17 @@ A page you opened is never closed or left by an agent, also not in a tab that th
 share your browser profile, so two of them on one site use the same login. The rules for tabs, when a session
 ends, and the limits are in [docs/SESSIONS.md](docs/SESSIONS.md).
 
+### Incognito and private windows
+
+Say "in incognito" or "in a private window", and the agent works there. An agent may also choose it for a task
+that needs a clean, logged-out state; the reply then gives the reason. Normal windows stay the default.
+
+First allow it once: on the browser's extensions page, AutoDOM's **Details**, **Allow in Incognito**. In
+Firefox: `about:addons`, AutoDOM, **Run in Private Windows**. Without that the agent gets a clear error and
+opens nothing. AutoDOM saves nothing about these tabs, and sessions in incognito share their logins with each
+other. With access allowed, agents can see title and address of your private tabs when they list tabs. See
+[docs/SESSIONS.md](docs/SESSIONS.md#incognito-and-private-windows).
+
 ### Tools
 
 An agent sees 22 tools at first, enough to use a page; `use_tool` finds and calls all the others. They cover

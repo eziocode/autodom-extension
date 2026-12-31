@@ -58,6 +58,51 @@ A `TAB_` error stops a script, batch or workflow at once and says what changed.
 | The extension or the server restarts | Sessions are restored. One that cannot be answers `SESSION_UNKNOWN` |
 | The browser restarts | Every session has ended: `SESSION_UNKNOWN` |
 
+## Incognito and private windows
+
+Needs the browser's permission ([INSTALL.md](../INSTALL.md#incognito-and-private-windows)). "Incognito" here
+also means Firefox's private windows and Edge's InPrivate.
+
+**Which window.** A session works in one kind of window, decided with its first tab:
+
+| Situation | Window |
+|---|---|
+| The agent passes `incognito: true` with an `incognitoReason` ("user asked", or what needs it) | Incognito |
+| It passes `incognito: false` | Normal, also when you are in incognito |
+| It passes nothing | The kind of the window you used last when the session started. For incognito the reply says so |
+| `pin_tab` on one of your tabs | That of the tab |
+
+After that it stays. A change needs the other value and a reason, and opens a new tab. `navigate`,
+`open_new_tab`, `browser_navigate` and `browser_tabs` take both parameters.
+
+- An open incognito window is used, else one is opened behind yours. It closes with the session's last tab,
+  unless you have a tab there.
+- Everything on this page holds there too: a tab group of its own (one per kind of window), and no access to
+  tabs of other sessions or to yours.
+- **Logins:** all incognito windows share one set of cookies. Two sessions in incognito share their logins, and
+  an incognito session shares yours from other open incognito windows. Nothing is copied to or from normal windows.
+- The raw fetch tools (`fetch_page_source`, `browser_fetch_raw`, `verify_artifact_counts`) send no cookies there.
+
+**What is saved: nothing.** What AutoDOM knows of such a tab is in memory only, so a session is over when
+the extension restarts. The audit log has the time, the tool and "incognito". Undo works until then. There are
+no step snapshots, and a finished `run_code` run is not kept in a file.
+
+| Code | Meaning | What the agent does |
+|---|---|---|
+| `INCOGNITO_OFF` | You have not allowed it. Nothing was opened | Asks you, and names the setting |
+| `INCOGNITO_REASON` | A reason is missing | Passes `incognitoReason` |
+| `INCOGNITO_NOT_SAVED` | Workflows, recordings, scripts, site notes and exports without a file name are not kept | Names a file for a HAR, trace, PDF or export; for the rest uses a session in a normal window |
+| `INCOGNITO_FAILED` | The browser gave no tab in the right kind of window. It was not used | Tries again |
+| `INCOGNITO_LOST` | A client without session id had tabs there before a restart | Says again which window it wants |
+
+**Your private tabs in lists.** With access allowed, every session sees title and address of your incognito
+tabs in `list_tabs {all: true}`, `list_popups` and `autodom_diagnostics`, marked `incognito: true`, as it sees
+your normal ones. It cannot act on them without `pin_tab`. AutoDOM does not write them down: see
+[SECURITY.md](../SECURITY.md#incognito-windows).
+
+A session that has worked in incognito counts as one to its end, also after it went back to a normal window.
+For something to keep, start a new session.
+
 ## Limits
 
 - Sessions share the browser profile: cookies, logins, site storage, the clipboard and

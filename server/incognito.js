@@ -15,6 +15,10 @@ const TEXT_MIN = 4; // a shorter title would be found everywhere
 const TEXTS_MAX = 2000; // per session
 const NAMES = ["url", "title", "filename", "finalUrl"];
 
+/** The first sign of an incognito window in a raw message. The logs of whole messages end there. */
+export const SAYS_INCOGNITO = /incognito\\*"\s*:\s*true/;
+export const LOG_ENDS = "An incognito window is in use: nothing more is logged until the next start.";
+
 /** What a call says before anybody has answered it: does it ask for an incognito window? */
 export function asksIncognito(params) {
   if (params?.incognito === true) return true;

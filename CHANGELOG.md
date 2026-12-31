@@ -4,6 +4,19 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## Unreleased
+
+- **Agents can work in incognito and private windows,** in Chromium browsers and Firefox, once you allow it for
+  AutoDOM ([how](INSTALL.md#incognito-and-private-windows)). Say "in incognito", or let the agent choose it for a
+  task that needs a logged-out state; the reply gives the reason. Normal windows stay the default.
+- **New parameters** `incognito` and `incognitoReason` on `navigate`, `open_new_tab`, `browser_navigate` and
+  `browser_tabs`. Calls without them work as before, with one difference: if you are in an incognito window when a
+  session starts, and AutoDOM is allowed there, the session works in incognito and says so.
+- **Nothing about incognito tabs is saved,** neither in files nor in the extension's storage
+  ([details](SECURITY.md#incognito-windows)).
+- **With access allowed, agents see title and address of your private tabs** when they list tabs, now marked
+  `incognito: true`. AutoDOM does not write them down.
+
 ## 10.0.0
 
 Every conversation now works in tabs of its own, and AutoDOM runs in Firefox. On the way many faults were fixed
