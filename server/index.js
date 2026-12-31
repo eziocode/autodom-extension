@@ -10339,7 +10339,7 @@ const PLAYWRIGHT_COMPAT_TOOLS = [
       credentials: z
         .enum(["include", "omit", "same-origin"])
         .optional()
-        .describe("include (default) sends the user's login and asks them first when the URL is on another site than the current tab; omit never asks"),
+        .describe("include (default in normal tabs) sends the user's login and asks them first when the URL is on another site than the tab; omit never asks"),
       responseType: z
         .enum(["auto", "text", "json", "base64"])
         .optional()
@@ -10381,7 +10381,7 @@ const PLAYWRIGHT_COMPAT_TOOLS = [
       credentials: z
         .enum(["include", "omit", "same-origin"])
         .optional()
-        .describe("include (default) sends the user's login and asks them first when the URL is on another site than the current tab; omit never asks"),
+        .describe("include (default in normal tabs) sends the user's login and asks them first when the URL is on another site than the tab; omit never asks"),
       responseType: z
         .enum(["auto", "text", "json", "base64"])
         .optional()
@@ -10421,7 +10421,7 @@ const PLAYWRIGHT_COMPAT_TOOLS = [
       credentials: z
         .enum(["include", "omit", "same-origin"])
         .optional()
-        .describe("include (default) sends the user's login and asks them first when the URL is on another site than the current tab; omit never asks"),
+        .describe("include (default in normal tabs) sends the user's login and asks them first when the URL is on another site than the tab; omit never asks"),
       countMode: z
         .enum(["generic", "sync_history", "both"])
         .optional()

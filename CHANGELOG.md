@@ -83,6 +83,11 @@ that Chromium users had too. The update itself needs no step in most setups, but
 - A hidden tab has its real size back as soon as it is reset. A size you asked the chat for stays until you
   reset it, also when the server is gone.
 
+### Incognito windows
+
+- **Tools on an incognito tab use its own cookies and never your normal login.**
+- **A new session opens in a normal window,** also when an incognito one was used last.
+
 ### Clicking, typing and forms
 
 - **`fill_form` ticks checkboxes and chooses radios,** in the page, in frames and in shadow roots. Before, it said

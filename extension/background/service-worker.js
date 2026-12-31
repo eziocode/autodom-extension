@@ -1844,7 +1844,7 @@ async function executeAgentTool(toolName, params, ctx) {
           origin: gateOrigin,
           pageUrl: _gateTab?.url || "",
           toolName,
-          params,
+          params: _asFetched(toolName, params, ctx, _gateTab),
           batchOrigin: inBatch ? ctx.batchOrigin : undefined,
         });
         if (!decision?.allowed) {
@@ -13966,6 +13966,21 @@ async function _fetchLandingBlock(url, finalUrl, ctx) {
   return { ok: false, blocked: true, error: `The request was redirected to ${_hostOf(finalUrl)}, which is blocked: ${why}` };
 }
 
+// Does a raw fetch of this call go without the login? `tab`: the one it works in, null when that
+// cannot be read. Then only a session that never had an incognito tab may use the login.
+function _fetchesPrivately(ctx, tab) {
+  if (tab) return tab.incognito === true;
+  return !ctx?.isolated || _AutoDOMTabGroup().isPrivateSession(ctx.clientId);
+}
+
+// The parameters as a check has to see them: such a fetch uses no login.
+function _asFetched(tool, params, ctx, tab) {
+  if (!globalThis.AutoDOMActionGate?.isFetch(tool)) return params;
+  const isPrivate = _fetchesPrivately(ctx, tab);
+  if (ctx) ctx._fetchPrivate = isPrivate;
+  return isPrivate ? { ...params, credentials: "omit" } : params;
+}
+
 // Fetch the raw response of any URL directly via HTTP without navigating a tab.
 // Useful as a fallback when artifact/report pages, including .gz payloads,
 // do not render cleanly through tab-based DOM tools.
@@ -13991,12 +14006,15 @@ async function toolFetchPageSource(params, ctx) {
   } = params || {};
   if (!url || typeof url !== "string") return { ok: false, error: "url is required" };
   // The extension's own requests carry the cookies of the normal windows, whatever tab they are for.
-  const isPrivate = (await getActiveTab(ctx).catch(() => null))?.incognito === true;
+  // What the check found holds too: its tab may have closed, and nobody was asked about a login.
+  const tab = await getActiveTab(ctx).catch(() => null);
+  const isPrivate = ctx?._fetchPrivate === true || _fetchesPrivately(ctx, tab);
+  const where = tab || ctx?.isolated ? "This session is in an incognito window" : "The tab in front cannot be read and may be in an incognito window";
   if (isPrivate && wantedCredentials === "include") {
-    return { ok: false, error: 'This session is in an incognito window, and this tool cannot send that window\'s cookies. Leave out credentials to fetch without cookies, or open the address with navigate.' };
+    return { ok: false, error: where + ', and this tool cannot send that window\'s cookies. Leave out credentials to fetch without cookies, or open the address with navigate.' };
   }
   const credentials = isPrivate ? "omit" : wantedCredentials ?? "include";
-  const privateNote = isPrivate && !wantedCredentials ? { note: "Fetched without cookies: this session is in an incognito window, and this tool cannot send that window's cookies." } : {};
+  const privateNote = isPrivate && !wantedCredentials ? { note: `Fetched without cookies. ${where}, and this tool cannot send that window's cookies.` } : {};
 
   const cap = _boundedPositiveNumber(maxBytes, DEFAULT_RAW_FETCH_MAX_BYTES);
   const readCap = _boundedPositiveNumber(
@@ -14015,6 +14033,7 @@ async function toolFetchPageSource(params, ctx) {
       body: body === undefined ? undefined : body,
       credentials,
       redirect: canFollowRedirects ? "follow" : "manual",
+      ...(isPrivate && { cache: "no-store" }),
       signal: ac ? ac.signal : undefined,
     });
     const finalUrl = response.url || url;
@@ -15738,6 +15757,7 @@ async function _bridgePolicyCheck(tool, params, ctx) {
   if (ctx && tab) ctx._preTab = { tab, at: Date.now() };
   // The server keeps nothing about a site visited in a private window.
   if (ctx && tab?.incognito) ctx._private = true;
+  const asSent = _asFetched(tool, params, ctx, tab);
   const policyBlock = await _adminPolicyBlock(tool, params, tab);
   if (policyBlock) return policyBlock;
   const limitBlock = _domainLimitBlock(tool, params, ctx, tab);
@@ -15757,7 +15777,7 @@ async function _bridgePolicyCheck(tool, params, ctx) {
   const rule = rules.length ? Gate.matchApprovalRule(rules, { host, tier, tool }) : null;
   if (!rule || rule.policy === "allow") {
     // A rule that names the tool is the user's standing yes.
-    return rule?.tools?.includes(tool) ? null : _standingAsk(tool, params, ctx, tab, tier);
+    return rule?.tools?.includes(tool) ? null : _standingAsk(tool, asSent, ctx, tab, tier);
   }
   if (rule.policy === "deny") {
     return {
@@ -15789,9 +15809,7 @@ function _standingAsk(tool, params, ctx, tab, tier) {
     // Never remembered: each upload is another file leaving this machine.
     return { approvalRequired: true, standalone: true, tool, tier, domain: host, message: `This gives ${host || "the page"} ${files.length === 1 ? "a file" : `${files.length} files`} from your computer: ${files.join(", ")}.` };
   }
-  // From an incognito tab a fetch uses no login: see toolFetchPageSource.
-  const asSent = tab?.incognito ? { ...params, credentials: "omit" } : params;
-  const need = globalThis.AutoDOMActionGate.siteDataNeed(tool, asSent, tab?.url);
+  const need = globalThis.AutoDOMActionGate.siteDataNeed(tool, params, tab?.url);
   if (!need || _siteGrants.get(ctx?.clientId ?? null)?.has(need.key)) return null;
   return { approvalRequired: true, standalone: true, grant: need.key, tool, tier, domain: need.host, message: need.why, hint: need.hint };
 }
