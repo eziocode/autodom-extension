@@ -141,7 +141,8 @@ class Marionette {
 
 // `home` is shared with the AutoDOM server: the helper finds the bridge through
 // the lock file in its tmp folder. helper: false leaves the helper unregistered.
-export async function launch({ extensionDir, addonId, home, helper = true, headed = false, binary = process.env.FIREFOX_BIN || DEFAULT_BINARY }) {
+// incognito: the user has allowed the add-on in private windows.
+export async function launch({ extensionDir, addonId, home, helper = true, incognito = false, prefs = {}, headed = false, binary = process.env.FIREFOX_BIN || DEFAULT_BINARY }) {
   assertTestCopy(extensionDir);
   const profile = tempDir("autodom-e2e-firefox-");
   const downloads = join(profile, "downloads");
@@ -156,7 +157,7 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
     const marionettePort = await freePort();
     writeFileSync(
       join(profile, "user.js"),
-      Object.entries(preferences({ marionettePort, downloads, addonId }))
+      Object.entries({ ...preferences({ marionettePort, downloads, addonId }), ...prefs })
         .map(([key, value]) => `user_pref(${JSON.stringify(key)}, ${JSON.stringify(value)});\n`)
         .join(""),
     );
@@ -194,7 +195,7 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
     await assertOwnHelperOnly();
     // Marionette turns the popup blocker off; users have it on.
     await privileged('Services.prefs.setBoolPref("dom.disable_open_during_load", true)');
-    await marionette.send("Addon:Install", { path: extensionDir, temporary: true }, 30000);
+    await marionette.send("Addon:Install", { path: extensionDir, temporary: true, allowPrivateBrowsing: incognito }, 30000);
   }
 
   // As `autodom setup` does it, with this home as the user's.
@@ -386,6 +387,31 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
         await ExtensionPermissions.remove(extension.id, { permissions: [], origins: ["<all_urls>"] }, extension);
         const only = ${JSON.stringify(only)};
         if (only.length) await ExtensionPermissions.add(extension.id, { permissions: [], origins: only }, extension);`),
+    // What the choice "Run in Private Windows" in about:addons does, the reload included.
+    async allowIncognito(on) {
+      await privileged(`const { ExtensionPermissions } = ChromeUtils.importESModule("resource://gre/modules/ExtensionPermissions.sys.mjs");
+        const { ExtensionParent } = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
+        const { AddonManager } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
+        const id = ${JSON.stringify(addonId)};
+        await ExtensionPermissions.${on ? "add" : "remove"}(id, { permissions: ["internal:privateBrowsingAllowed"], origins: [] }, ExtensionParent.GlobalManager.getExtension(id));
+        await (await AddonManager.getAddonByID(id)).reload();`);
+      incognito = on;
+    },
+    // A private window the user opens, in front. Resolves to its window's and tab's IDs as add-ons see them.
+    openPrivate: (url) =>
+      privileged(`const { ExtensionParent } = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
+        const { tabTracker, windowTracker } = ExtensionParent.apiManager.global;
+        const win = Services.wm.getMostRecentWindow("navigator:browser").OpenBrowserWindow({ private: true });
+        await new Promise((r) => win.addEventListener("load", r, { once: true }));
+        await win.delayedStartupPromise;
+        const tab = win.gBrowser.selectedTab;
+        win.openTrustedLinkIn(${JSON.stringify(url)}, "current");
+        for (let i = 0; i < 100 && (tab.linkedBrowser.currentURI.spec === "about:blank" || tab.linkedBrowser.webProgress.isLoadingDocument); i++) await new Promise((r) => win.setTimeout(r, 50));
+        win.focus();
+        return { windowId: windowTracker.getId(win), tabId: tabTracker.getId(tab) };`),
+    focusWindow: (windowId) =>
+      privileged(`const { ExtensionParent } = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
+        ExtensionParent.apiManager.global.windowTracker.getWindow(${Number(windowId)}).focus();`),
     // AutoDOM's sidebar as the user has it: `eval` reads it, `click` is a real click in it.
     sidebar: {
       isOpen: () =>
@@ -488,7 +514,9 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
     // Runs an expression in a page of the extension, where browser.* works.
     async extension(js) {
       const url = `${EXTENSION_ORIGIN}/${EXTENSION_PAGE}`;
-      await privileged(`const win = Services.wm.getMostRecentWindow("navigator:browser");
+      await privileged(`const isPrivate = (w) => ChromeUtils.importESModule("resource://gre/modules/PrivateBrowsingUtils.sys.mjs").PrivateBrowsingUtils.isWindowPrivate(w);
+        const last = Services.wm.getMostRecentWindow("navigator:browser");
+        const win = isPrivate(last) ? [...Services.wm.getEnumerator("navigator:browser")].find((w) => !isPrivate(w)) : last;
         const tab = win.gBrowser.addTab(${JSON.stringify(url)}, {
           triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(), inBackground: true });
         for (let i = 0; i < 100 && (tab.linkedBrowser.currentURI.spec !== ${JSON.stringify(url)} || tab.linkedBrowser.webProgress.isLoadingDocument); i++)

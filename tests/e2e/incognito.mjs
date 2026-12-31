@@ -1,0 +1,493 @@
+// What a real browser does with an extension around private windows: the facts the
+// incognito support rests on. It reports, one JSON line per point, and judges nothing.
+//
+//   node tests/e2e/incognito.mjs [--browser chrome|firefox] [--probe a,b] [--headed]
+//
+// Each probe has its own browser and server, as in sessions.mjs. CHROME_BIN and
+// FIREFOX_BIN choose the browsers.
+import "../helpers/isolate.cjs"; // first: own home, temp and data folders
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import * as chrome from "./chrome.mjs";
+import { buildExtensions, copyForPort } from "./extension.mjs";
+import * as firefox from "./firefox.mjs";
+import { freePort, McpClient } from "./mcp-client.mjs";
+import { removeDir, tempDir, track } from "./processes.mjs";
+
+const SERVER_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "server");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const { values: options } = parseArgs({
+  options: { browser: { type: "string", default: "chrome" }, probe: { type: "string" }, headed: { type: "boolean", default: false } },
+});
+const isChrome = options.browser === "chrome";
+
+// The page sets a cookie of its own, so each cookie store can be told by its value.
+async function startSite() {
+  const seen = [];
+  const server = createServer((q, r) => {
+    const url = new URL(q.url, "http://site");
+    seen.push({ path: url.pathname + url.search, cookie: q.headers.cookie || "" });
+    const who = url.searchParams.get("who");
+    r.setHeader("content-type", "text/html");
+    if (who) r.setHeader("set-cookie", `who=${who}; path=/; max-age=3600`);
+    if (url.pathname === "/file") return r.setHeader("content-disposition", 'attachment; filename="probe.txt"').end("x");
+    r.end(`<!doctype html><title>${who || "page"}</title><h1>${who || "page"}</h1><a id=blank target=_blank href="/child">child</a>
+      <button id=pop onclick="open('/popup','','width=320,height=240')">pop</button><a id=file href="/file">file</a>`);
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { base: `http://127.0.0.1:${server.address().port}`, seen, close: () => server.close() };
+}
+
+// change: edits the test copy's manifest.
+async function openWorld(source, site, { incognito = false, change, args, prefs } = {}) {
+  const dir = tempDir("autodom-incognito-");
+  const home = join(dir, "home");
+  mkdirSync(join(home, "tmp"), { recursive: true });
+  const port = await freePort();
+  const extensionDir = copyForPort(source, join(dir, "extension"), port);
+  const manifestFile = join(extensionDir, "manifest.json");
+  const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
+  if (change) {
+    change(manifest);
+    writeFileSync(manifestFile, JSON.stringify(manifest));
+  }
+  const log = join(dir, "server.log");
+  const mcp = new McpClient({ port, home, log, onSpawn: track });
+  let driver;
+  const close = async () => {
+    await driver?.close().catch(() => {});
+    await mcp.close().catch(() => {});
+    removeDir(dir);
+  };
+  try {
+    await mcp.init();
+    driver = isChrome
+      ? await chrome.launch({ extensionDir, incognito, helper: { serverDir: SERVER_DIR, home, tmp: join(home, "tmp") }, headed: options.headed, args })
+      : await firefox.launch({ extensionDir, incognito, prefs, addonId: manifest.browser_specific_settings.gecko.id, home, headed: options.headed });
+    await driver.allowPopups(site.base);
+    await mcp.waitForExtension();
+  } catch (error) {
+    await close();
+    throw error;
+  }
+  return { base: site.base, seen: site.seen, driver, mcp, close, log: () => readFileSync(log, "utf8") };
+}
+
+// A function run where chrome.* works: in Chrome's worker itself, as any other page is a tab
+// more; in Firefox in a page of the extension. `soft` turns an error into its text.
+const HELPERS = `const soft = async (f) => { try { return (await f()) ?? null; } catch (e) { return "ERROR " + (e?.message || e); } };
+  const brief = (t) => t && ({ id: t.id, windowId: t.windowId, incognito: t.incognito, url: t.url || t.pendingUrl, groupId: t.groupId, store: t.cookieStoreId, active: t.active });
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));`;
+const inExtension = (w, fn, ...args) => {
+  const js = `(async () => { ${HELPERS} return (${fn})(...${JSON.stringify(args)}); })()`;
+  return isChrome ? w.driver.worker(js) : w.driver.extension(js);
+};
+
+// What AutoDOM can see and do. Used in each state of the switch.
+const look = (w, tabId) =>
+  inExtension(
+    w,
+    async (tabId) => ({
+      allowed: await soft(() => chrome.extension.isAllowedIncognitoAccess()),
+      windows: (await chrome.windows.getAll()).map((x) => ({ id: x.id, incognito: x.incognito, focused: x.focused })),
+      lastFocused: await soft(async () => (({ id, incognito, focused }) => ({ id, incognito, focused }))(await chrome.windows.getLastFocused())),
+      tabs: (await chrome.tabs.query({})).map(brief),
+      tabsGet: await soft(async () => brief(await chrome.tabs.get(tabId))),
+      script: await soft(async () => (await chrome.scripting.executeScript({ target: { tabId }, func: () => document.title }))[0].result),
+      stores: await soft(() => chrome.cookies.getAllCookieStores()),
+      update: await soft(async () => brief(await chrome.tabs.update(tabId, {}))),
+    }),
+    tabId,
+  );
+
+// Marks what a restart of the background page would wipe, and what it would not.
+const mark = (w) =>
+  inExtension(w, async () => {
+    const page = chrome.extension.getBackgroundPage?.() ?? globalThis;
+    page.__probe = "alive";
+    await chrome.storage.session.set({ __probe: "kept" });
+    await chrome.storage.local.set({ __probe: "kept" });
+    return { sessions: Object.keys((await chrome.storage.local.get("__autodom_sessions")).__autodom_sessions?.sessions || {}) };
+  });
+const marks = (w) =>
+  inExtension(w, async () => {
+    const page = chrome.extension.getBackgroundPage?.() ?? globalThis;
+    const { __autodom_sessions: s, __probe: local } = await chrome.storage.local.get(["__autodom_sessions", "__probe"]);
+    return { memory: page.__probe ?? "gone", session: (await chrome.storage.session.get("__probe")).__probe ?? "gone", local: local ?? "gone", sessions: Object.keys(s?.sessions || {}), ended: s?.ended };
+  });
+
+const PROBES = {
+  // Access off, on, off again while the user has a private window open and AutoDOM a session.
+  async access(w, say) {
+    const opened = await w.mcp.call("navigate", { url: `${w.base}/?who=normal` });
+    say("a session in a normal window", { error: opened.error, tab: opened.json?.tabId });
+    const own = await w.driver.openPrivate(`${w.base}/?who=private`);
+    await sleep(500);
+    say("the user's private window", own);
+    say("off: what AutoDOM sees", await look(w, own.tabId));
+    for (const url of [undefined, `${w.base}/?off`]) {
+      say(`off: windows.create({incognito:true${url ? ", url" : ""}})`, await inExtension(w, (url) => soft(async () => { const x = await chrome.windows.create({ incognito: true, focused: false, ...(url && { url }) }); return x && { id: x.id, incognito: x.incognito, tabs: x.tabs?.map(brief) }; }), url));
+    }
+    if (isChrome) say("off: the windows there are now", await w.driver.asUser(`chrome.windows.getAll({ populate: true }).then((all) => all.map((x) => ({ id: x.id, incognito: x.incognito, tabs: x.tabs.map((t) => t.url) })))`));
+    say("off: tabs.create in the private window", await inExtension(w, (windowId) => soft(async () => brief(await chrome.tabs.create({ windowId, url: "about:blank", active: false }))), own.windowId));
+    say("off: a new session's tab, private window used last", await openedBy(w, own));
+    say("before switching on", await mark(w));
+    await switchTo(w, true, say);
+    say("on: what survived", await marks(w));
+    say("on: what AutoDOM sees", await look(w, own.tabId));
+    say("on: the session of before", (await w.mcp.call("extract_text")).text.slice(0, 200));
+    say("before switching off", await mark(w));
+    await switchTo(w, false, say);
+    say("off again: what survived", await marks(w));
+    say("off again: what AutoDOM sees", await look(w, own.tabId));
+    say("off again: the session of before", (await w.mcp.call("extract_text")).text.slice(0, 200));
+  },
+
+  // A session works in a private tab as access is withdrawn.
+  async withdrawn(w, say) {
+    const own = await w.driver.openPrivate(`${w.base}/?who=private`);
+    await sleep(500);
+    const first = await w.mcp.call("navigate", { url: `${w.base}/?who=session` });
+    say("new session, private window in front", first.error ?? first.json);
+    say("pin_tab on the user's private tab", (await w.mcp.call("pin_tab", { tabId: own.tabId })).text.slice(0, 300));
+    say("extract_text", (await w.mcp.call("extract_text")).text.slice(0, 200));
+    say("groups", await inExtension(w, async () => (await chrome.tabs.query({})).map(brief)));
+    say("stored", await inExtension(w, async () => (await chrome.storage.local.get("__autodom_sessions")).__autodom_sessions));
+    await mark(w);
+    await switchTo(w, false, say);
+    say("what survived", await marks(w));
+    say("extract_text", (await w.mcp.call("extract_text")).text.slice(0, 400));
+    say("the private tab is still there", await w.driver.page("who=private").exists());
+    await switchTo(w, true, say);
+    say("on again: tabs", await inExtension(w, async () => (await chrome.tabs.query({})).map(brief)));
+    say("on again: extract_text", (await w.mcp.call("extract_text")).text.slice(0, 400));
+  },
+
+  // The browser's APIs in a private window, with access.
+  async apis(w, say) {
+    say("normal tab", (await w.mcp.call("navigate", { url: `${w.base}/?who=normal` })).error ?? "ok");
+    const made = await inExtension(w, async (url) => {
+      const x = await chrome.windows.create({ incognito: true, focused: false, url });
+      await pause(800);
+      return { id: x.id, incognito: x.incognito, focused: (await chrome.windows.get(x.id)).focused, tab: brief((await chrome.tabs.query({ windowId: x.id }))[0]) };
+    }, `${w.base}/?who=private`);
+    say("windows.create({incognito, focused:false})", made);
+    const [win, tab] = [made.id, made.tab.id];
+    say("tabs.create there", await inExtension(w, (windowId, url) => soft(async () => brief(await chrome.tabs.create({ windowId, url, active: false }))), win, `${w.base}/second`));
+    say("a page of the extension there", await inExtension(w, (windowId) => soft(async () => { const t = await chrome.tabs.create({ windowId, url: chrome.runtime.getURL("e2e-blank.html"), active: false }); await pause(500); return brief(await chrome.tabs.get(t.id)); }), win));
+    say("tab group there", await inExtension(w, (windowId, id) => soft(async () => { const g = await chrome.tabs.group({ tabIds: [id], createProperties: { windowId } }); await chrome.tabGroups.update(g, { title: "work", color: "blue" }); return { group: await chrome.tabGroups.get(g), tab: brief(await chrome.tabs.get(id)) }; }), win, tab));
+    say("group without a windowId", await inExtension(w, (id) => soft(async () => { await chrome.tabs.ungroup([id]); const g = await chrome.tabs.group({ tabIds: [id] }); return { group: await chrome.tabGroups.get(g), tab: brief(await chrome.tabs.get(id)) }; }), tab));
+    const normal = (await inExtension(w, async () => (await chrome.tabs.query({})).map(brief))).find((t) => t.url.includes("who=normal"));
+    say("private tab into a normal group", await inExtension(w, (id, groupId) => soft(async () => { await chrome.tabs.group({ groupId, tabIds: [id] }); return brief(await chrome.tabs.get(id)); }), tab, normal.groupId));
+    say("private tab moved to the normal window", await inExtension(w, (id, windowId) => soft(async () => { const r = await chrome.tabs.move(id, { windowId, index: -1 }); return { reply: brief(Array.isArray(r) ? r[0] : r), now: brief(await chrome.tabs.get(id)) }; }), tab, normal.windowId));
+    say("normal tab moved to the private window", await inExtension(w, (id, windowId) => soft(async () => { const r = await chrome.tabs.move(id, { windowId, index: -1 }); return { reply: brief(Array.isArray(r) ? r[0] : r), now: brief(await chrome.tabs.get(id)) }; }), normal.id, win));
+    say("normal tab into a new private window", await inExtension(w, (tabId) => soft(async () => { const x = await chrome.windows.create({ tabId, incognito: true }); return { id: x?.id, now: brief(await chrome.tabs.get(tabId)) }; }), normal.id));
+    say("private tab into a new window, incognito left out", await inExtension(w, (tabId, windowId) => soft(async () => {
+      const x = await chrome.windows.create({ tabId, focused: false, type: "popup" });
+      const now = brief(await chrome.tabs.get(tabId));
+      const back = await soft(() => chrome.tabs.move(tabId, { windowId, index: 0 }));
+      return { incognito: x.incognito, now, back: typeof back === "string" ? back : brief(await chrome.tabs.get(tabId)) };
+    }), tab, win));
+    say("cookie stores", await inExtension(w, () => soft(() => chrome.cookies.getAllCookieStores())));
+    say("cookies.getAll, no store", await inExtension(w, (url) => soft(async () => (await chrome.cookies.getAll({ url })).map((c) => [c.name, c.value, c.storeId])), w.base));
+    say("cookies.getAll per store", await inExtension(w, async (url) => Object.fromEntries(await Promise.all((await chrome.cookies.getAllCookieStores()).map(async ({ id }) => [id, await soft(async () => (await chrome.cookies.getAll({ url, storeId: id })).map((c) => [c.name, c.value]))]))), w.base));
+    say("scripting", await inExtension(w, (tabId) => soft(async () => (await chrome.scripting.executeScript({ target: { tabId }, func: () => [document.title, document.cookie] }))[0].result), tab));
+    say("content script runs there", await inExtension(w, (tabId) => soft(async () => (await chrome.scripting.executeScript({ target: { tabId }, func: () => chrome.extension?.inIncognitoContext ?? null }))[0].result), tab));
+    say("captureVisibleTab, unfocused", await inExtension(w, (windowId) => soft(async () => (await chrome.tabs.captureVisibleTab(windowId)).length), win));
+    if (isChrome) {
+      say("debugger: attach, evaluate, screenshot, let go", await inExtension(w, (tabId) => soft(async () => {
+        await chrome.debugger.attach({ tabId }, "1.3");
+        const { result } = await chrome.debugger.sendCommand({ tabId }, "Runtime.evaluate", { expression: "document.title" });
+        const { data } = await chrome.debugger.sendCommand({ tabId }, "Page.captureScreenshot", {});
+        await chrome.debugger.detach({ tabId });
+        return { title: result.value, screenshot: data.length };
+      }), tab));
+    } else {
+      say("tabs.captureTab", await inExtension(w, (id) => soft(async () => (await browser.tabs.captureTab(id)).length), tab));
+    }
+    say("webRequest and webNavigation for that tab", await inExtension(w, async (tabId, url) => {
+      const events = [];
+      const onRequest = (d) => { if (d.tabId === tabId) events.push(["webRequest", d.url, d.incognito ?? null, d.cookieStoreId ?? null]); };
+      const onNav = (d) => { if (d.tabId === tabId) events.push(["webNavigation", d.url]); };
+      chrome.webRequest.onBeforeRequest.addListener(onRequest, { urls: ["<all_urls>"] });
+      chrome.webNavigation.onCommitted.addListener(onNav);
+      await chrome.tabs.update(tabId, { url });
+      await pause(1200);
+      chrome.webRequest.onBeforeRequest.removeListener(onRequest);
+      chrome.webNavigation.onCommitted.removeListener(onNav);
+      return events;
+    }, tab, `${w.base}/again`));
+    for (const id of ["blank", "pop"]) {
+      await inExtension(w, (path) => {
+        const page = chrome.extension.getBackgroundPage?.() ?? globalThis;
+        page.__opened = [];
+        page.chrome.webNavigation.onCreatedNavigationTarget.addListener((d) => page.__opened.push({ from: d.sourceTabId, tab: d.tabId, url: d.url }));
+        return path;
+      }, id);
+      await w.driver.page("/again").userClick(id);
+      await sleep(900);
+      say(`a page there opens ${id}`, await inExtension(w, async () => {
+        const page = chrome.extension.getBackgroundPage?.() ?? globalThis;
+        return { told: JSON.parse(JSON.stringify(page.__opened)), tabs: (await chrome.tabs.query({})).filter((t) => /child|popup/.test(t.url)).map((t) => ({ ...brief(t), opener: t.openerTabId })) };
+      }));
+    }
+    const download = (extra) => inExtension(w, (url, extra) => soft(async () => {
+      const id = await chrome.downloads.download({ url, ...extra });
+      await pause(900);
+      const [item] = await chrome.downloads.search({ id });
+      return item ? { state: item.state, incognito: item.incognito, store: item.cookieStoreId ?? null } : "not in downloads.search";
+    }), `${w.base}/file?api`, extra);
+    if (isChrome) say("downloads.download", await download({}));
+    else {
+      say("downloads.download({incognito:true})", await download({ incognito: true }));
+      say("downloads.download({cookieStoreId})", await download({ cookieStoreId: "firefox-private" }));
+    }
+    say("cookies the site got with that download", w.seen.filter((x) => x.path === "/file?api").map((x) => x.cookie));
+    await w.driver.allowPrivateDownloads?.("/again");
+    await w.driver.page("/again").userClick("file");
+    await sleep(1200);
+    say("a download the page starts", await inExtension(w, async () => (await chrome.downloads.search({})).map((d) => ({ url: d.url, incognito: d.incognito, state: d.state, error: d.error, to: d.filename.split("/").slice(-2).join("/") }))));
+    say("fetch from the background with cookies", await inExtension(w, (url) => soft(async () => (await fetch(url, { credentials: "include" })).status), `${w.base}/fetched`));
+    say("cookies the site got with that fetch", w.seen.filter((x) => x.path === "/fetched").map((x) => x.cookie));
+    say("fetch from a script in the private page", await inExtension(w, (tabId, url) => soft(async () => (await chrome.scripting.executeScript({ target: { tabId }, args: [url], func: async (url) => (await fetch(url, { credentials: "include" })).status }))[0].result), tab, `${w.base}/in-page`));
+    say("cookies the site got with that fetch", w.seen.filter((x) => x.path === "/in-page").map((x) => x.cookie));
+    say("discard", await inExtension(w, async (windowId) => { const t = (await chrome.tabs.query({ windowId })).find((x) => !x.active); return soft(async () => brief(await chrome.tabs.discard(t.id)) ?? "ok"); }, win));
+    say("closing the last private tab", await inExtension(w, async () => {
+      const ids = (await chrome.tabs.query({})).filter((t) => t.incognito).map((t) => t.id);
+      await chrome.tabs.remove(ids);
+      await pause(500);
+      return { closed: ids.length, windows: (await chrome.windows.getAll()).map((x) => x.incognito), stores: await chrome.cookies.getAllCookieStores() };
+    }));
+    say("the store is empty in a new private window", await inExtension(w, async (url) => {
+      await chrome.windows.create({ incognito: true, focused: false });
+      const stores = await chrome.cookies.getAllCookieStores();
+      return Promise.all(stores.map(async ({ id }) => [id, (await chrome.cookies.getAll({ url, storeId: id })).map((c) => c.value)]));
+    }, w.base));
+  },
+
+  // Whom the browser names as the opener when a page in the background opens a tab, in both
+  // kinds of window, and after the page has been in a window of its own (Firefox, for a size).
+  async children(w, say) {
+    for (const incognito of [false, true]) {
+      const kind = incognito ? "private" : "normal";
+      const [, back] = await inExtension(w, async (incognito, base, kind) => {
+        const win = (await chrome.windows.create({ incognito, focused: false, url: `${base}/?who=front-${kind}` })).id;
+        const t = await chrome.tabs.create({ windowId: win, url: `${base}/back-${kind}`, active: false });
+        const page = chrome.extension.getBackgroundPage?.() ?? globalThis;
+        page.__opened = [];
+        page.chrome.webNavigation.onCreatedNavigationTarget.addListener((d) => page.__opened.push([d.sourceTabId, d.url]));
+        await pause(900);
+        return [win, t.id];
+      }, incognito, w.base, kind);
+      const opened = async () => {
+        await w.driver.page(`/back-${kind}`).userClick("blank");
+        await sleep(900);
+        return inExtension(w, async () => (chrome.extension.getBackgroundPage?.() ?? globalThis).__opened.splice(0).map(([from]) => from));
+      };
+      say(`${kind}: opened by tab ${back}, in the background`, await opened());
+      const moved = await inExtension(w, (tabId) => soft(async () => {
+        const { windowId } = await chrome.tabs.get(tabId);
+        await chrome.windows.create({ tabId, focused: false, type: "popup" });
+        await chrome.tabs.move(tabId, { windowId, index: 1 });
+        await pause(500);
+        return brief(await chrome.tabs.get(tabId));
+      }), back);
+      say(`${kind}: after a stay in another window`, { moved, openers: await opened() });
+    }
+  },
+
+  // A new session while only a private window is open.
+  async onlyPrivate(w, say) {
+    const own = await w.driver.openPrivate(`${w.base}/?who=private`);
+    await sleep(500);
+    if (isChrome) await inExtension(w, async () => { for (const x of await chrome.windows.getAll()) if (!x.incognito) await chrome.windows.remove(x.id); });
+    else await w.driver.privileged(`const { PrivateBrowsingUtils } = ChromeUtils.importESModule("resource://gre/modules/PrivateBrowsingUtils.sys.mjs");
+      for (const win of [...Services.wm.getEnumerator("navigator:browser")]) if (!PrivateBrowsingUtils.isWindowPrivate(win)) win.close();`);
+    await sleep(500);
+    say("a new session", await openedBy(w, own));
+    say("windows", await inExtension(w, async () => (await chrome.windows.getAll({ populate: true })).map((x) => ({ incognito: x.incognito, focused: x.focused, tabs: x.tabs.map((t) => t.url) }))));
+    say("finish_session", (await w.mcp.call("finish_session", { session: w.another })).text.slice(0, 200));
+    say("windows", await inExtension(w, async () => (await chrome.windows.getAll({ populate: true })).map((x) => ({ incognito: x.incognito, tabs: x.tabs.map((t) => t.url) }))));
+  },
+
+  // AutoDOM's own cookie and fetch tools on a private tab: whose cookies do they touch?
+  async cookies(w, say) {
+    await w.mcp.call("navigate", { url: `${w.base}/?who=normal` });
+    const own = await w.driver.openPrivate(`${w.base}/?who=private`);
+    await sleep(500);
+    await w.mcp.call("pin_tab", { tabId: own.tabId });
+    const stores = () => inExtension(w, async (url) => Object.fromEntries(await Promise.all((await chrome.cookies.getAllCookieStores()).map(async ({ id }) => [id, (await chrome.cookies.getAll({ url, storeId: id })).map((c) => `${c.name}=${c.value}`).sort()]))), w.base);
+    say("before", await stores());
+    for (const [tool, args] of [["get_cookies", {}], ["set_cookie", { name: "made", value: "1" }], ["delete_cookie", { name: "who" }], ["clear_cookies", {}]]) {
+      const { json, error } = await w.mcp.call(tool, args);
+      say(tool, { reply: error ?? { count: json.count, cleared: json.cleared, success: json.success }, stores: await stores() });
+    }
+    for (const args of [{}, { credentials: "include" }]) {
+      const { json, error } = await w.mcp.call("fetch_page_source", { url: `${w.base}/fetched?${args.credentials ?? ""}`, ...args });
+      say(`fetch_page_source ${JSON.stringify(args)}`, error ?? json?.note);
+    }
+    say("cookies the site got with these", w.seen.filter((x) => x.path.startsWith("/fetched")).map((x) => x.cookie));
+  },
+
+  // The window used last: which one does the browser name, and what does a new tab get?
+  async focus(w, say) {
+    const last = () => inExtension(w, async () => {
+      const of = async (o) => soft(async () => (({ id, incognito, focused, type }) => ({ id, incognito, focused, type }))(await chrome.windows.getLastFocused(o)));
+      const t = await chrome.tabs.create({ url: "about:blank", active: false });
+      await chrome.tabs.remove(t.id);
+      return { last: await of(), normalType: await of({ windowTypes: ["normal"] }), active: (await chrome.tabs.query({ active: true, lastFocusedWindow: true })).map(brief), tabsCreateGoesTo: { windowId: t.windowId, incognito: t.incognito } };
+    });
+    say("only a normal window", await last());
+    const own = await w.driver.openPrivate(`${w.base}/?who=private`);
+    await sleep(500);
+    say("private in front", await last());
+    const normal = (await inExtension(w, async () => (await chrome.windows.getAll()).filter((x) => !x.incognito).map((x) => x.id)))[0];
+    await w.driver.focusWindow(normal);
+    await sleep(500);
+    say("normal in front again", await last());
+    // Headless Chrome calls every window focused, so the one there does not come forward again.
+    if (isChrome) {
+      await w.driver.asUser(`chrome.windows.update(${own.windowId}, { state: "minimized" })`);
+      await w.driver.focusWindow(normal);
+      await sleep(500);
+      say("private minimized, normal in front", await last());
+      await w.driver.asUser(`chrome.windows.create({ focused: true, url: "about:blank" }).then(() => 1)`);
+      await sleep(500);
+      say("a new normal window in front", await last());
+    }
+    await w.driver.focusWindow(own.windowId);
+    await sleep(500);
+    say("a new session, private in front", await openedBy(w, own));
+  },
+};
+
+if (isChrome) {
+  // The offscreen page and the tab recorder. tabCapture is given here as the user would give it.
+  PROBES.recording = Object.assign(
+    async (w, say) => {
+      const fromPanel = (tool, tabId) => w.driver.panel({ type: "CHAT_TOOL_CALL", tool, params: {}, requestId: "e2e", ...(tabId && { tabId }) }).catch((error) => error.message);
+      const record = async (tabId) => {
+        const id = await inExtension(w, (targetTabId) => soft(async () => (await chrome.tabCapture.getMediaStreamId({ targetTabId })).length), tabId);
+        const start = await fromPanel("tab_recording_start", tabId);
+        await sleep(1500);
+        const stop = await fromPanel("tab_recording_stop", tabId);
+        return { streamId: id, start, stop: { ...stop, base64: undefined, dataUrl: undefined, data: undefined, size: JSON.stringify(stop).length } };
+      };
+      const [normal] = await inExtension(w, async (url) => [(await chrome.tabs.create({ url })).id], `${w.base}/?who=normal`);
+      await sleep(500);
+      say("record a normal tab", await record(normal));
+      const own = await w.driver.openPrivate(`${w.base}/?who=private`);
+      await sleep(500);
+      say("record a private tab", await record(own.tabId));
+      say("offscreen pages", (await w.driver.targets()).filter((t) => t.url.includes("offscreen")).length);
+    },
+    { world: { change: (m) => { m.permissions.push("tabCapture"); delete m.optional_permissions; }, args: ["--allowlisted-extension-id=kpjdffgogiajnkajnjneiboaincnaokf"] } },
+  );
+  // Two copies of the background: does each link to the server?
+  PROBES.split = Object.assign(
+    async (w, say) => {
+      const workers = async () => (await w.driver.targets()).filter((t) => t.type === "service_worker" && t.url.includes("service-worker.js")).map((t) => t.browserContextId);
+      say("workers before", (await workers()).length);
+      await w.driver.openPrivate(`${w.base}/?who=private`);
+      await sleep(4000);
+      say("workers with a private window", (await workers()).length);
+      say("diagnostics", (await w.mcp.call("autodom_diagnostics")).text.slice(0, 1500));
+      say("server log", w.log().split("\n").filter((l) => /extension|browser|link|connect/i.test(l)).slice(-12));
+    },
+    { world: { change: (m) => { m.incognito = "split"; } } },
+  );
+} else {
+  PROBES.containers = async (w, say) => {
+    say("contextualIdentities", await inExtension(w, () => soft(() => browser.contextualIdentities.query({}))));
+    const own = await w.driver.openPrivate(`${w.base}/?who=private`);
+    for (const cookieStoreId of ["firefox-container-1", "firefox-private", "firefox-default"]) {
+      for (const windowId of [own.windowId, null]) {
+        say(`tabs.create({cookieStoreId:"${cookieStoreId}"}) in ${windowId ? "the private" : "a normal"} window`, await inExtension(w, async (cookieStoreId, windowId) => {
+          windowId ??= (await chrome.windows.getAll()).find((x) => !x.incognito).id;
+          return soft(async () => brief(await chrome.tabs.create({ windowId, cookieStoreId, url: "about:blank", active: false })));
+        }, cookieStoreId, windowId));
+      }
+    }
+    say("getBackgroundPage in a private window's extension page", await inExtension(w, async (windowId) => soft(async () => {
+      const t = await chrome.tabs.create({ windowId, url: chrome.runtime.getURL("e2e-blank.html"), active: false });
+      await pause(700);
+      return brief(await chrome.tabs.get(t.id));
+    }), own.windowId));
+  };
+  // "Never remember history": every window is a private one.
+  PROBES.alwaysPrivate = Object.assign(
+    async (w, say) => {
+      say("diagnostics", (await w.mcp.call("autodom_diagnostics")).json?.extension?.error ?? "linked");
+      say("a new session", (await w.mcp.call("navigate", { url: `${w.base}/?who=normal` })).text.slice(0, 300));
+      say("windows", await w.driver.privileged(`return [...Services.wm.getEnumerator("navigator:browser")].map((x) => x.gBrowser.tabs.map((t) => t.linkedBrowser.currentURI.spec))`));
+    },
+    { world: { incognito: true, prefs: { "browser.privatebrowsing.autostart": true } } },
+  );
+  // set_viewport moves the tab to a window of its own.
+  PROBES.size = async (w, say) => {
+    const own = await w.driver.openPrivate(`${w.base}/?who=private`);
+    await sleep(500);
+    say("pin_tab", (await w.mcp.call("pin_tab", { tabId: own.tabId })).text.slice(0, 160));
+    say("set_viewport", (await w.mcp.call("set_viewport", { width: 420, height: 640 })).text.slice(0, 400));
+    say("the page", await w.driver.page("who=private").eval("[innerWidth, innerHeight, document.cookie]"));
+    say("windows", await inExtension(w, async () => (await chrome.windows.getAll({ populate: true })).map((x) => ({ id: x.id, type: x.type, incognito: x.incognito, tabs: x.tabs.map(brief) }))));
+    say("finish_session", (await w.mcp.call("finish_session")).text.slice(0, 300));
+    say("windows", await inExtension(w, async () => (await chrome.windows.getAll({ populate: true })).map((x) => ({ id: x.id, type: x.type, incognito: x.incognito, tabs: x.tabs.map(brief) }))));
+  };
+}
+PROBES.withdrawn.world = PROBES.onlyPrivate.world = PROBES.cookies.world = PROBES.children.world = PROBES.apis.world = PROBES.focus.world = { incognito: true };
+if (!isChrome) PROBES.containers.world = PROBES.size.world = { incognito: true };
+if (isChrome) for (const name of ["recording", "split"]) PROBES[name].world.incognito = true;
+
+// Where a second agent's first tab lands.
+async function openedBy(w, own) {
+  const marker = `/?new=${Date.now()}`;
+  const { raw } = await w.mcp.call("navigate", { url: w.base + marker, task: "another" });
+  const text = raw.content?.map((c) => c.text).join(" ") ?? "";
+  w.another = /ses_[0-9a-f]{16}/.exec(text)?.[0];
+  const tabs = await inExtension(w, async () => (await chrome.tabs.query({})).map(brief));
+  return { reply: text.slice(0, 160), tab: tabs.find((t) => t.url?.includes(marker)) ?? "not seen", usersWindow: own.windowId };
+}
+
+// Turns access on or off, and waits until AutoDOM is linked again.
+async function switchTo(w, on, say) {
+  const links = () => w.log().split("\n").filter((l) => /extension (connected|linked|disconnected)|browser linked/i.test(l)).length;
+  const [before, started] = [links(), Date.now()];
+  await w.driver.allowIncognito(on);
+  await sleep(700);
+  for (let i = 0; i < 60; i++) {
+    const reply = await w.mcp.call("autodom_diagnostics").catch((error) => ({ error: error.message }));
+    if (reply.json?.extension && !reply.json.extension.error) break;
+    await sleep(250);
+  }
+  // Chrome's worker target is new after a reload.
+  for (let i = 0; i < 40 && (await inExtension(w, () => 1).catch(() => 0)) !== 1; i++) await sleep(250);
+  say(`access ${on ? "on" : "off"}: linked again`, { afterMs: Date.now() - started, linkLinesInTheLog: links() - before });
+}
+
+const names = options.probe?.split(",") ?? Object.keys(PROBES);
+for (const name of names) if (!PROBES[name]) throw new Error(`no probe "${name}"; one of: ${Object.keys(PROBES).join(", ")}`);
+const work = tempDir("autodom-incognito-build-");
+const source = buildExtensions(work)[options.browser];
+const site = await startSite();
+for (const name of names) {
+  const say = (point, saw) => console.log(JSON.stringify({ probe: name, point, saw }));
+  let world;
+  try {
+    world = await openWorld(source, site, PROBES[name].world);
+    say("browser", world.driver.version);
+    await PROBES[name](world, say);
+  } catch (error) {
+    say("the probe stopped", String(error?.stack || error).slice(0, 600));
+    process.exitCode = 1;
+  } finally {
+    await world?.close();
+  }
+}
+site.close();
+removeDir(work);
+process.exit();
