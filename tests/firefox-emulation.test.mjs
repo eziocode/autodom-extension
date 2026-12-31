@@ -387,6 +387,7 @@ test("offline: requests are cancelled and the page is told, until reset", async 
   assert.deepEqual(await fx.request(1), { cancelled: true });
   assert.equal((await fx.request(2)).cancelled, undefined);
   assert.equal((await fx.request(1, { url: "https://crm.test/__autodom_dialog__?1" })).cancelled, undefined, "dialogs.js answers that one");
+  assert.deepEqual(await fx.request(1, { url: "https://crm.test/a?x=/__autodom_dialog__?1" }), { cancelled: true }, "only its path counts");
   assert.deepEqual([fx.page().run("navigator.onLine"), plain(fx.page().run("heard"))], [false, ["offline"]]);
   await fx.call("emulate", { reset: true });
   assert.equal((await fx.request(1)).cancelled, undefined);

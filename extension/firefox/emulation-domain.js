@@ -32,7 +32,6 @@
   const RESIZE_MS = 400;
   const RESIZE_TRIES = 5;
   const REDIRECTS = [301, 302, 303, 307, 308];
-  const DIALOG_CALL = "/__autodom_dialog__?"; // dialogs.js: not a request of the page
 
   // tabId -> { userAgent, geolocation, network: { offline, latency, download: bytes/s }, viewport, by, kept }.
   // by: the clients whose session ends it, for a tab that belongs to none (no tab isolation).
@@ -262,7 +261,7 @@
     const now = () => tabs.get(tabId) ?? {};
 
     function onBeforeRequest({ requestId, url, type }) {
-      if (!now().network?.offline || url.includes(DIALOG_CALL)) return;
+      if (!now().network?.offline || AutoDOMFirefoxNet.isOwnRequest(url)) return;
       AutoDOMFirefoxNet.offline(tabId, requestId);
       if (type === "main_frame") leaving.get(tabId)?.forEach((lost) => lost());
       return { cancel: true };
