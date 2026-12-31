@@ -8996,17 +8996,17 @@ function executePointerInTab(tabId, func, args, world = "MAIN", frameId, documen
   return executeInTab(tabId, func, args, world, frameId, documentId, _consumeActionPointer);
 }
 
-// Inject and execute a function in the active tab's content script context
 // `promise` (a function that runs in a page), or null once its page was left. A page that goes
 // into the back/forward cache is kept as it stood, so what was still running in it would never
 // answer; for one that is thrown away Chromium gives null by itself.
 const PAGE_LEFT_GRACE_MS = 500; // for an answer that is on its way
 const _runningInPage = new Map(); // tabId → Set<{ inPage, end }>
-const _tabsWithPage = new Set();
 function _orPageLeft(tabId, promise) {
   return new Promise((resolve, reject) => {
-    // Before a new tab has its first page Chromium runs the function in the one that comes.
-    const call = { inPage: _tabsWithPage.has(tabId), end: () => setTimeout(finish, PAGE_LEFT_GRACE_MS, resolve, null) };
+    const call = { inPage: false, end: () => setTimeout(finish, PAGE_LEFT_GRACE_MS, resolve, null) };
+    // A tab just opened with an address has no page, and no url, yet: Chromium runs the function
+    // in the page that comes. The tab is asked, since a worker knows nothing from before its start.
+    chrome.tabs.get(tabId).then((tab) => (call.inPage ||= !!tab?.url), () => {});
     const calls = _runningInPage.get(tabId) || new Set();
     _runningInPage.set(tabId, calls.add(call));
     const finish = (settle, value) => {
@@ -9020,15 +9020,14 @@ function _orPageLeft(tabId, promise) {
 try {
   chrome.webNavigation?.onCommitted?.addListener(({ tabId, frameId }) => {
     if (frameId !== 0) return;
-    _tabsWithPage.add(tabId);
     for (const call of _runningInPage.get(tabId) || []) {
       if (call.inPage) call.end();
       call.inPage = true;
     }
   });
-  chrome.tabs.onRemoved.addListener((tabId) => _tabsWithPage.delete(tabId));
 } catch (_) {}
 
+// Inject and execute a function in the active tab's content script context
 async function executeInTab(tabId, func, args = [], world = "MAIN", frameId, documentId, onResult) {
   const injectStart = _swNow();
   try {
