@@ -130,6 +130,7 @@
   function buildFrame({ clientId, n, tool, params, result, tab, snap, max, now = Date.now }) {
     return {
       type: "STEP_FRAME",
+      incognito: false, // there are none of incognito tabs
       clientId,
       n,
       tool,

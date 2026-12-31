@@ -188,7 +188,10 @@ function loadSw(page = {}) {
     const end = Date.now() + 8000;
     while (Date.now() < end) {
       const r = ws.sent.find((m) => m.type === "TOOL_RESULT" && m.id === id);
-      if (r) return { result: r.result, ms: Date.now() - t0 };
+      if (r) {
+        delete r.result?.__private; // the server takes it off
+        return { result: r.result, ms: Date.now() - t0 };
+      }
       await new Promise((r2) => setTimeout(r2, 5));
     }
     throw new Error(`no TOOL_RESULT for ${name}`);

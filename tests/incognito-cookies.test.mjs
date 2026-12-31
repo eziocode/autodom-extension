@@ -147,7 +147,7 @@ test("the chat asks nothing about a login for a raw fetch from an incognito tab"
   }
 });
 
-test("without isolation: open_new_tab never opens in an incognito window by itself, navigate says where it is", async () => {
+test("without isolation: both say it when they follow the user into an incognito window, and false opens in front of it", async () => {
   const { sw, call } = await start({ local: { isolationEnabled: false } });
   const windows = [{ id: 1, type: "normal", incognito: true, focused: true }, { id: 2, type: "normal", incognito: false }];
   const [created, raised] = [[], []];
@@ -161,13 +161,12 @@ test("without isolation: open_new_tab never opens in an incognito window by itse
     return { ...tab };
   };
   sw.chrome.tabs.update = async (id, props) => Object.assign(sw.tabs.get(id), props);
-  assert.match((await call("navigate", { url: "https://crm.test/x", waitUntil: "none" })).note, /incognito/);
-  await call("unpin_tab", {});
-  await sw.run(`AutoDOMTabGroup.release("codex", "finish_session")`); // a client that chose no incognito tab
-  assert.equal((await call("open_new_tab", { url: "https://a.test/" })).success, true);
+  assert.equal((await call("navigate", { url: "https://crm.test/x", waitUntil: "none" })).incognito, true);
+  const normal = { incognito: false, incognitoReason: "user asked" };
+  assert.equal((await call("open_new_tab", { url: "https://a.test/", ...normal })).incognito, false);
   assert.equal((await call("open_new_tab", { url: "https://b.test/", active: false })).success, true);
   assert.deepEqual(created, [{ url: "https://a.test/", active: true, windowId: 2 }, { url: "https://b.test/", active: false, windowId: 2 }]);
   assert.deepEqual(raised, [[2, true]], "a tab that is to be in front is not left behind the incognito window");
   await call("pin_tab", { tabId: 51 });
-  assert.equal((await call("navigate", { url: "https://a.test/y", waitUntil: "none" })).note, undefined);
+  assert.equal((await call("navigate", { url: "https://a.test/y", waitUntil: "none" })).incognito, undefined);
 });

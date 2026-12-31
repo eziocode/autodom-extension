@@ -104,6 +104,7 @@ test("buildFrame: the STEP_FRAME the server stores", () => {
   });
   assert.deepEqual(plain(f), {
     type: "STEP_FRAME",
+    incognito: false,
     clientId: "mcp_aa",
     n: 3,
     tool: "type_text",

@@ -31,7 +31,12 @@
   }
 
   // Not of an incognito tab or session: see mayStore() in tab-isolation.js.
-  const mayStore = (about) => globalThis.AutoDOMTabGroup?.mayStore?.(about) ?? true;
+  // The question is asked all the same, and shows what it is about.
+  function mayStore(r) {
+    const params = typeof r.params === "string" ? r.params : JSON.stringify(r.params ?? {});
+    if (r.incognito === true || /incognito\\*"?\s*:\s*true/.test(params)) return false;
+    return globalThis.AutoDOMTabGroup?.mayStore?.({ clientId: r.session ?? r.clientId ?? null, tabId: r.shown?.tabId ?? r.tabId ?? null, data: r }) ?? true;
+  }
 
   function make({ storage, send, changed = () => {}, now = Date.now, extensionId, panelUrl }) {
     const items = new Map(); // "client|id" -> request
@@ -54,7 +59,7 @@
       prune();
       const list = [...items.values()];
       try {
-        await storage?.set({ [KEY]: list.filter((r) => mayStore({ clientId: r.session ?? r.clientId, tabId: r.shown?.tabId, data: r })) });
+        await storage?.set({ [KEY]: list.filter(mayStore) });
       } catch (_) {}
       changed(list, added);
     }
@@ -144,5 +149,5 @@
     };
   }
 
-  globalThis.AutoDOMApprovals = { make, isPanel, KEY };
+  globalThis.AutoDOMApprovals = { make, mayStore, isPanel, KEY };
 })();

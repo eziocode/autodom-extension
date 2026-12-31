@@ -314,7 +314,9 @@ export function loadSw(page = {}) {
       ws.waiting.set(id, (r) => {
         clearTimeout(timer);
         ws.waiting.delete(id);
-        resolve({ result: r.result, ms: Date.now() - t0 });
+        // As the agent gets it: the server takes the mark off (server/incognito.js).
+        const { __private: mark, ...rest } = r.result && typeof r.result === "object" && !Array.isArray(r.result) ? r.result : {};
+        resolve({ result: mark === undefined ? r.result : rest, mark, ms: Date.now() - t0 });
       });
       vm.runInContext("_onWsConn_TOOL_CALL(__msg)", Object.assign(ctx, { __msg: { type: "TOOL_CALL", id, tool: name, params, ...frame, ...fields } }));
     });

@@ -9,12 +9,14 @@ const A = "ses_aaaaaaaaaaaaaaaa";
 const WHY = { incognito: true, incognitoReason: "user asked" };
 
 // Window 1 is a normal one, window 2 an incognito one; each shows a page of the user's.
-async function world({ gecko = false, last = 1, isolation, local } = {}) {
+async function world({ gecko = false, last = 1, isolation, local, keep = [] } = {}) {
   const tabs = new Map([
     [10, { id: 10, windowId: 1, index: 0, active: true, incognito: false, url: "https://user.test/", title: "User" }],
     [20, { id: 20, windowId: 2, index: 0, active: true, incognito: true, url: "https://secret.test/page", title: "Secret page" }],
   ]);
-  const state = { allowed: true, last, stored: {} };
+  // written: every write to storage and every notification as it happens, not what is left at the end.
+  for (const [id, tab] of keep) tabs.set(id, { ...tab });
+  const state = { allowed: true, last, stored: {}, written: [] };
   let nextId = 100;
   const area = (name) => ({
     get: async (keys, cb) => {
@@ -23,7 +25,10 @@ async function world({ gecko = false, last = 1, isolation, local } = {}) {
       return out;
     },
     set: async (o, cb) => {
-      for (const [k, v] of Object.entries(o)) state.stored[`${name} ${k}`] = structuredClone(plain(v));
+      for (const [k, v] of Object.entries(o)) {
+        state.stored[`${name} ${k}`] = structuredClone(plain(v));
+        state.written.push(`${name} ${k} ${JSON.stringify(v)}`);
+      }
       if (typeof cb === "function") cb();
     },
     remove: async () => {},
@@ -34,6 +39,7 @@ async function world({ gecko = false, last = 1, isolation, local } = {}) {
     noTabGroups: true,
     setup(c) {
       c.storage = { local: area("local"), session: area("session"), onChanged: event() };
+      c.notifications = { create: (...args) => (state.written.push(`notification ${JSON.stringify(args.find((x) => x && typeof x === "object"))}`), args.at(-1)?.call?.(null, "n")), clear() {}, onClicked: event() };
       c.extension.isAllowedIncognitoAccess = async () => state.allowed;
       c.windows = {
         onCreated: event(), onRemoved: event(), onFocusChanged: event(),
@@ -64,14 +70,18 @@ async function world({ gecko = false, last = 1, isolation, local } = {}) {
   });
   await new Promise((r) => setTimeout(r, 25));
   let started = false;
-  const call = async (tool, params = {}) => {
+  // client: one without a session id, as with AUTODOM_SESSIONS=single
+  const call = async (tool, params = {}, { client, task } = {}) => {
     const fields = isolation === false ? { isolation: false } : {};
-    const { result } = await sw.tool(tool, params, A, { session: { start: !started }, ...fields });
+    const marked = ({ result, mark }) => plain({ ...result, ...(mark !== undefined && { __private: mark }) });
+    if (client) return marked(await sw.tool(tool, params, client, fields));
+    const reply = await sw.tool(tool, params, A, { session: { start: !started, ...(task && { task }) }, ...fields });
     started = true;
-    return plain(result);
+    return marked(reply);
   };
   const opened = () => [...tabs.values()].filter((t) => t.id >= 100);
-  return { sw, state, tabs, call, opened };
+  const wrote = (pattern) => state.written.filter((text) => pattern.test(text));
+  return { sw, state, tabs, call, opened, wrote };
 }
 const NAV = { url: "https://a.test/", waitUntil: "none" };
 
@@ -143,9 +153,15 @@ test("isolation off: the same two parameters; without them the tab in front is u
   const own = await world({ isolation: false });
   assert.match((await own.call("pin_tab", { tabId: 20 })).note, /incognito:false/);
   assert.equal((await own.call("open_new_tab", { url: "https://a.test/" })).incognito, true, "it chose an incognito tab");
+  // The same rule as for sessions: where the user was when the work began, and it is said.
   const front = await world({ isolation: false, last: 2 });
-  await front.call("open_new_tab", { url: "https://a.test/" });
-  assert.deepEqual([own, front].map((x) => x.opened().map((t) => t.windowId)), [[2], [1]], "never because the user is there");
+  const there = await front.call("open_new_tab", { url: "https://a.test/" });
+  assert.deepEqual([there.incognito, /used last/.test(there.incognitoReason)], [true, true]);
+  assert.deepEqual([own, front].map((x) => x.opened().map((t) => t.windowId)), [[2], [2]]);
+  assert.equal((await front.call("open_new_tab", { url: "https://a.test/", incognito: false, incognitoReason: "user asked" })).incognito, false, "false wins over the mode so far");
+  assert.equal(front.opened().at(-1).windowId, 1);
+  const says = await world({ isolation: false, last: 2 });
+  assert.equal((await says.call("navigate", NAV)).incognito, true, "the tab in front is one");
   const off = await world({ isolation: false });
   off.state.allowed = false;
   assert.equal((await off.call("open_new_tab", { url: "https://a.test/", ...WHY })).code, "INCOGNITO_OFF");
@@ -169,7 +185,7 @@ test("every list shows the user's incognito tab to a normal session, marked, and
     assert.equal(r.__private, "seen", tool);
     assert.equal(tabsOf(r).find((t) => t.id === 10).incognito === true, false, tool);
   }
-  assert.equal((await w.call("list_tabs")).__private, undefined, "its own tabs only");
+  assert.equal((await w.call("list_tabs")).__private, false, "its own tabs only");
   assert.equal((await w.call("switch_tab", { tabId: 20 })).code, "TAB_IN_USE", "seeing is not touching");
 });
 
@@ -192,4 +208,158 @@ test("both packages: one copy of the extension serves both kinds of window", () 
   const manifest = JSON.parse(readFileSync(new URL("../extension/manifest.json", import.meta.url), "utf8"));
   assert.equal(manifest.incognito, "spanning");
   assert.equal(toFirefoxManifest(manifest).incognito, "spanning");
+});
+
+// ── stored only when it is known to be normal ───────────────────────────
+
+const settle = (ms = 700) => new Promise((r) => setTimeout(r, ms));
+
+test("schedules and shortcuts: not from a session in incognito, nor with what one was shown", async () => {
+  const saves = [
+    ["schedule_create", { prompt: "look at https://hidden.test/", every: 60, name: "hidden plan" }],
+    ["shortcut_save", { name: "hidden", prompt: "look at https://hidden.test/" }],
+  ];
+  const w = await world();
+  await w.call("navigate", { ...NAV, ...WHY });
+  for (const [tool, params] of saves) assert.equal((await w.call(tool, params)).code, "INCOGNITO_NOT_SAVED", tool);
+  assert.deepEqual(w.wrote(/hidden/), []);
+
+  const normal = await world();
+  await normal.call("navigate", NAV);
+  const { schedule } = await normal.call("schedule_create", { prompt: "mine", every: 60 });
+  await normal.call("list_tabs", { all: true });
+  assert.equal((await normal.call("schedule_create", { prompt: "https://secret.test/page", every: 60 })).code, "INCOGNITO_NOT_SAVED");
+  assert.equal((await normal.call("schedule_update", { id: schedule?.id ?? "x", name: "Secret page" })).code, "INCOGNITO_NOT_SAVED");
+  assert.deepEqual(normal.wrote(/secret\.test|Secret page/), []);
+  assert.equal((await normal.call("shortcut_save", { name: "mine", prompt: "do it" })).ok, true);
+});
+
+test("a scheduled run that worked in incognito: its words are neither stored nor shown by the system", async () => {
+  for (const [report, kept] of [[{ status: "failed", detail: "no button on https://hidden.test/", incognito: true }, false], [{ status: "failed", detail: "Secret page" }, false], [{ status: "failed", detail: "plain words" }, true]]) {
+    const w = await world({ local: { "autodom.schedules": { s1: { id: "s1", name: "plan", scriptId: "x", every: 60, enabled: true, notifyOn: "always" } } } });
+    const fired = w.sw.run(`workflowScheduler.fire("s1", "schedule")`);
+    await settle(50);
+    const { id } = w.sw.ws.sent.find((m) => m.type === "RUN_SCRIPT");
+    await w.sw.run(`_onWsConn_RUN_SCRIPT_RESULT(${JSON.stringify({ id, result: report })})`);
+    await fired;
+    assert.equal(w.wrote(/hidden|Secret page/).length, 0, JSON.stringify(report));
+    assert.equal(w.wrote(/^notification/).length, 1);
+    assert.equal(w.wrote(/plain words/).length > 0, kept);
+  }
+});
+
+test("a question to the user about a call whose window is not known: nothing stored, no site in the notification", async () => {
+  const ask = (w, request) => w.sw.run(`_onWsConn_APPROVAL_REQUEST(${JSON.stringify({ confirmId: 5, clientId: "mcp_1", tool: "navigate", domain: "hidden.test", params: `{"url":"https://hidden.test/"}`, expiresAt: Date.now() + 60000, ...request })})`);
+  for (const session of ["ses_bbbbbbbbbbbbbbbb", A]) {
+    const w = await world();
+    if (session === A) await w.call("navigate", { ...NAV, ...WHY });
+    await ask(w, { session });
+    await settle(50);
+    assert.deepEqual(w.wrote(/hidden/), [], session);
+    assert.equal(w.wrote(/^notification/).length, 1);
+    const { approvals } = plain(await w.sw.run(`_approvals.list({ id: chrome.runtime.id, url: chrome.runtime.getURL("sidepanel/index.html") })`));
+    assert.equal(approvals[0].domain, "hidden.test", "the user sees what they approve");
+  }
+  const asks = await world();
+  await asks.call("navigate", NAV);
+  await ask(asks, { session: A, params: `{"url":"https://hidden.test/","incognito":true}` });
+  assert.deepEqual(asks.wrote(/hidden/), [], "a normal session that wants an incognito tab");
+  const normal = await world();
+  await normal.call("navigate", NAV);
+  await ask(normal, { session: A });
+  assert.equal(normal.wrote(/^notification.*hidden\.test/).length, 1);
+  assert.ok(normal.wrote(/autodom\.approvals.*hidden/).length > 0);
+});
+
+test("the chat: a question about an incognito tab, and its log of permissions", async () => {
+  const agent = (w, tool, params, tabId) => w.sw.run(`executeAgentTool(${JSON.stringify(tool)}, ${JSON.stringify(params)}, _makeCallContext({ origin: "agent", tabId: ${tabId}, windowId: 1 }))`);
+  const w = await world({ local: { autodomAskBeforeAct: { enabled: true } } });
+  w.sw.run(`AutoDOMActionGate.setSettings?.({ enabled: true }); _askChatUser = async (surface, request) => { __asked.push(request); AutoDOMActionGate.deliverDecision(request.requestId, { allowed: true, persist: request.transition ? "transition" : "origin" }); }`.replace("__asked", "(globalThis.__asked ??= [])"));
+  // From a normal tab, but into an incognito window.
+  for (const [tool, params] of [
+    ["navigate", { url: "https://hidden.test/", waitUntil: "none", ...WHY }],
+    ["batch_actions", { actions: [{ tool: "navigate", args: { url: "https://hidden.test/", waitUntil: "none", ...WHY } }] }],
+  ]) await agent(w, tool, params, 10);
+  await agent(w, "click", { selector: "#a" }, 20);
+  await settle();
+  assert.deepEqual(w.wrote(/hidden|secret/), []);
+
+  const asks = await world();
+  await asks.sw.run(`_askChatUser("sidepanel", { requestId: "r", toolName: "click", origin: "https://secret.test", params: "{}", category: "write", tabId: 20, incognito: true })`);
+  assert.deepEqual(asks.wrote(/secret/), []);
+  assert.equal(asks.wrote(/^notification/).length, 1);
+  // Answered, or its timer keeps this process.
+  await asks.sw.run(`(async () => { const panel = { id: chrome.runtime.id, url: chrome.runtime.getURL("sidepanel/index.html") }; const { approvals: [r] } = await _approvals.list(panel); await _approvals.decide({ clientId: r.clientId, confirmId: r.confirmId, approved: false }, panel); })()`);
+});
+
+test("the task of a session is not stored before it is known where it works", async () => {
+  const w = await world();
+  await w.call("get_page_info", {}, { task: "hidden work" });
+  assert.deepEqual(w.wrote(/hidden work/), []);
+  await w.call("navigate", NAV);
+  await settle(50);
+  assert.ok(w.wrote(/hidden work/).length > 0, "it is a normal one");
+});
+
+test("the worker starts again: a session that was shown incognito tabs saves nothing that could name one", async () => {
+  const w = await world();
+  await w.call("navigate", NAV);
+  await w.call("list_tabs", { all: true });
+  await settle(50);
+  const kept = w.state.stored["local __autodom_sessions"];
+  assert.doesNotMatch(JSON.stringify(kept), /secret/);
+  const again = await world({ local: { __autodom_sessions: kept, __autodom_sessions_run: kept.run }, keep: w.tabs });
+  const saved = plain((await again.sw.tool("workflow_save", { workflow: { name: "x", steps: [{ action: "navigate", url: "https://secret.test/page" }] } }, A, { session: { start: false } })).result);
+  assert.equal(saved.code, "INCOGNITO_NOT_SAVED", JSON.stringify(saved));
+});
+
+// ── modes at the edges ──────────────────────────────────────────────────
+
+test("a client without a session id, isolation off, after a restart: a clear error, and the user's tab is left alone", async () => {
+  for (const tool of ["navigate", "open_new_tab", "click"]) {
+    const w = await world({ isolation: false, local: { __autodom_sessions: { v: 1, sessions: {}, incognito: [{ id: "codex", incognito: true }] } } });
+    const r = await w.call(tool, tool === "click" ? { selector: "#a" } : NAV, { client: "codex" });
+    assert.equal(r.code, "INCOGNITO_LOST", `${tool}: ${JSON.stringify(r)}`);
+    assert.deepEqual([w.opened().length, w.tabs.get(10).url], [0, "https://user.test/"]);
+    assert.equal((await w.call("open_new_tab", { ...NAV, incognito: false }, { client: "codex" })).success, true);
+  }
+});
+
+test("a scheduled script never opens in incognito because the user is there", async () => {
+  const w = await world({ last: 2 });
+  const { result } = await w.sw.tool("navigate", NAV, "mcp_1:script:1", { unattended: true });
+  assert.equal(result.incognito, undefined, JSON.stringify(result));
+  assert.deepEqual(w.opened().map((t) => t.windowId), [1]);
+});
+
+test("a later step of a batch that opens in incognito says so", async () => {
+  const w = await world();
+  const r = await w.call("batch_actions", { actions: [{ tool: "navigate", args: NAV }, { tool: "navigate", args: { ...NAV, ...WHY } }, { tool: "open_new_tab", args: { url: "https://b.test/" } }] });
+  assert.deepEqual(r.results.map((x) => [x.result.incognito, x.result.incognitoReason]), [[undefined, undefined], [true, "user asked"], [true, "user asked"]]);
+});
+
+test("the chat's own agent has the same two parameters, follows the same rule and says it", async () => {
+  const run = async (w, tool, params, tabId) => plain(await w.sw.run(`(async () => {
+    AutoDOMActionGate.requestDecision = async () => ({ allowed: true });
+    const ctx = globalThis.__ctx ??= _makeCallContext({ origin: "agent", tabId: ${tabId}, windowId: ${tabId === 20 ? 2 : 1} });
+    return executeAgentTool(${JSON.stringify(tool)}, ${JSON.stringify(params)}, ctx);
+  })()`));
+  const catalog = (await world()).sw.run(`JSON.stringify(AutoDOMAgent.TOOL_CATALOG.filter((t) => ["navigate", "open_new_tab"].includes(t.name)).map((t) => Object.keys(t.parameters.properties)))`);
+  for (const names of JSON.parse(catalog)) assert.ok(names.includes("incognito") && names.includes("incognitoReason"), names.join());
+  const asked = await world();
+  assert.equal((await run(asked, "open_new_tab", { url: "https://a.test/", ...WHY }, 10)).incognito, true);
+  assert.equal(asked.opened()[0].windowId, 2);
+  const front = await world({ last: 2 });
+  const r = await run(front, "open_new_tab", { url: "https://a.test/" }, 20);
+  assert.deepEqual([r.incognito, front.opened()[0].windowId], [true, 2]);
+  assert.match(r.incognitoReason, /used last/);
+  assert.equal((await run(front, "open_new_tab", { url: "https://a.test/", incognito: false, incognitoReason: "user asked" }, 20)).incognito, false);
+});
+
+test("pin_tab says in which kind of window the session opens its tabs from then on, both ways", async () => {
+  const w = await world();
+  await w.call("navigate", { ...NAV, ...WHY });
+  assert.match((await w.call("pin_tab", { tabId: 10 })).note, /normal windows.*nothing about it is saved/s);
+  assert.match((await w.call("pin_tab", { tabId: 20 })).note, /incognito windows/);
+  assert.equal((await (await world()).call("pin_tab", { tabId: 10 })).note, undefined, "nothing changes");
 });

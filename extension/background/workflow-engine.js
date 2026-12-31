@@ -2239,6 +2239,7 @@
     const log = ctx.log || (() => {});
     // Not of an incognito tab or session: see mayStore() in tab-isolation.js.
     const mayStore = ctx.mayStore || (() => true);
+    const mayKeep = ctx.mayKeep || (() => true); // the same for what a call asks to be saved
     const notSaved = (what) => ({
       ok: false,
       code: "INCOGNITO_NOT_SAVED",
@@ -2398,7 +2399,7 @@
     async function storeDrafts() {
       try {
         if (!storage.session) return;
-        const kept = [...drafts].filter(([owner, draft]) => mayStore({ clientId: owner, data: draft }));
+        const kept = [...drafts].filter(([owner, draft]) => mayStore({ clientId: owner ?? "user", data: draft }));
         const { null: user = null, ...ofSessions } = Object.fromEntries(kept);
         await storage.session.set({ [DRAFT_KEY]: user, [SESSION_DRAFTS_KEY]: ofSessions });
       } catch (_) {}
@@ -2440,7 +2441,7 @@
       recLastWrite = Date.now();
       try {
         if (!storage.session) return Promise.resolve();
-        const value = rec && mayStore({ tabId: rec.tabId, clientId: rec.startedBy, data: rec.steps }) ? { ...rec, steps: rec.steps.slice() } : null;
+        const value = rec && mayStore({ tabId: rec.tabId, clientId: rec.startedBy ?? "user", data: rec.steps }) ? { ...rec, steps: rec.steps.slice() } : null;
         return Promise.resolve(storage.session.set({ [REC_KEY]: value })).catch(() => {});
       } catch (_) {
         return Promise.resolve();
@@ -2574,7 +2575,7 @@
         };
       }
       const tab = params && params.tabId != null ? await chrome.tabs.get(params.tabId) : await ctx.getActiveTab(callCtx);
-      if (!mayStore({ tabId: tab.id, clientId: sessionOf(callCtx) ?? "user" })) return notSaved("A recording is written down as it goes, and AutoDOM keeps nothing about incognito tabs.");
+      if (!mayKeep(callCtx, { tabId: tab.id })) return notSaved("A recording is written down as it goes, and AutoDOM keeps nothing about incognito tabs.");
       if (params && params.url) {
         await chrome.tabs.update(tab.id, { url: params.url });
         await ctx.waitForTabComplete(tab.id);
@@ -2633,7 +2634,7 @@
       await Promise.race([exec(r.tabId, _pageWfStopRecording, []).catch(() => {}), sleep(PAGE_TIDY_MS)]);
       const draft = await storeDraft(r, params, callCtx);
       let saved = false;
-      const may = !(params && params.save) || mayStore({ tabId: r.tabId, clientId: sessionOf(callCtx) ?? "user", data: draft });
+      const may = !(params && params.save) || mayKeep(callCtx, { tabId: r.tabId, data: draft });
       if (params && params.save && may) {
         await putWorkflow(draft);
         saved = true;
@@ -3477,7 +3478,7 @@
           report.durationMs = report.finishedAt - report.startedAt;
           try {
             await serialized(async () => {
-              const may = mayStore({ tabId: tab.id, clientId: live.session, data: dirty ? wf.steps : "" });
+              const may = mayStore({ tabId: tab.id, clientId: live.session ?? "user", data: dirty ? wf.steps : "" });
               const stored = wf.id && may ? await getWorkflow(wf.id) : null;
               if (stored) {
                 stored.stats = stored.stats || { runs: 0, passes: 0, heals: 0 };
@@ -3527,7 +3528,7 @@
         if (!wf) return { ok: false, error: "Nothing to save: record a workflow first or pass `workflow`." };
       }
       wf = JSON.parse(JSON.stringify(wf));
-      if (!mayStore({ clientId: session ?? "user", data: [wf, params.name, params.description] })) return notSaved(SAYS_PRIVATE);
+      if (!mayKeep(callCtx, { data: [wf, params.name, params.description] })) return notSaved(SAYS_PRIVATE);
       if (!wf.id) wf.id = newId("wf");
       if (params.name) wf.name = params.name;
       if (params.description != null) wf.description = params.description;
@@ -3966,7 +3967,7 @@
         const draft = fromSessionRecording(recording.actions || [], params || {});
         if (!draft.steps.length) return { ok: false, error: "The session recording has no replayable agent actions (navigate/click/type/select/press)." };
         await keepDraft([sessionOf(callCtx)], draft);
-        if (params && params.save && !mayStore({ clientId: sessionOf(callCtx), data: draft })) return notSaved(SAYS_PRIVATE);
+        if (params && params.save && !mayKeep(callCtx, { data: draft })) return notSaved(SAYS_PRIVATE);
         if (params && params.save) {
           await putWorkflow(draft);
           emitSaved(draft, "from_recording", callCtx);

@@ -26,6 +26,15 @@
     documentId: { type: "string", description: "Document identity from that target" },
     hostPath: { type: "array", items: { type: "string" }, description: "Ordered open-shadow host selectors" },
   };
+  // The same as on the server's tools (INCOGNITO_PARAMS in server/index.js).
+  const INCOGNITO_PARAMS = {
+    incognito: {
+      type: "boolean",
+      description: "true: incognito window, false: normal. Omit unless the user named one or the task needs a logged-out state. Incognito sessions share logins",
+    },
+    incognitoReason: { type: "string", description: 'With incognito:true or a later change: "user asked", or what needs it' },
+  };
+
   const TOOL_CATALOG = [
     // ── Reads ──
     {
@@ -592,6 +601,7 @@
             enum: ["back", "forward", "reload"],
             description: "History navigation instead of url",
           },
+          ...INCOGNITO_PARAMS,
         },
       },
       danger: "write",
@@ -723,6 +733,7 @@
         properties: {
           url: { type: "string" },
           active: { type: "boolean" },
+          ...INCOGNITO_PARAMS,
         },
         required: ["url"],
       },

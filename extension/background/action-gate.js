@@ -468,6 +468,7 @@
     params,
     category,
     batchOrigin,
+    tabId = null,
     incognito = false, // the tab is: then only the tool's name is noted, and no answer is kept
   }) {
     const audit = (entry) => appendAudit(incognito ? { toolName, incognito: true } : entry);
@@ -512,7 +513,7 @@
         await audit({ origin, toolName, category: cat, decision: "allow-transition", transition });
         return { allowed: true, reason: "pre-approved transition" };
       }
-      return _promptAndRecord({ audit, incognito, notify, origin, toolName, params, category: cat, transition });
+      return _promptAndRecord({ audit, tabId, incognito, notify, origin, toolName, params, category: cat, transition });
     }
 
     // 3. Steps of an approved batch run on that batch's origin. A step on
@@ -534,12 +535,12 @@
       return { allowed: false, reason: `Blocked by site rule on ${origin}` };
     }
 
-    return _promptAndRecord({ audit, incognito, notify, origin, toolName, params, category: cat });
+    return _promptAndRecord({ audit, tabId, incognito, notify, origin, toolName, params, category: cat });
   }
 
   // policy === "ask" → prompt in the side panel, persist what the
   // user chose, audit, and return the decision.
-  async function _promptAndRecord({ audit, incognito, notify, origin, toolName, params, category: cat, transition }) {
+  async function _promptAndRecord({ audit, tabId, incognito, notify, origin, toolName, params, category: cat, transition }) {
     if (!notify) {
       // No UI available — fail closed.
       await audit({ origin, toolName, category: cat, decision: "deny-no-ui", transition });
@@ -555,6 +556,8 @@
       category: cat,
       params: _safeParamsPreview(params),
       ...(transition && { transition }),
+      ...(tabId !== null && { tabId }),
+      ...(incognito && { incognito }),
       ts: Date.now(),
     };
 

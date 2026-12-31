@@ -6260,6 +6260,7 @@ function callExtensionTool(tool, params, options = {}) {
   const clientSignal = options?.signal || mcpCall?.signal || null;
   const request = sessionContext.getStore() || null;
   const client = frameClient(_sessionNeed(tool, params));
+  const unattended = !!scriptRunContext.getStore()?.clientId; // a scheduled script: never where the user is
   // Leave time to resolve the player and flush the last thumbnail after
   // a maximum-length observation, including when relayed by another bridge.
   const timeoutMs = tool === "media_verify_playback"
@@ -6278,6 +6279,7 @@ function callExtensionTool(tool, params, options = {}) {
     return Promise.resolve({ error: NOT_NAMED("Pass the session id of a session that works in a normal window."), code: "INCOGNITO_NOT_SAVED" });
   }
   _inNotes(() => notes?.calls(client.clientId));
+  incognito.begin(client.clientId);
   // Nothing in the browser to finish.
   if (FINISH_CALLS.has(tool) && sessions.neverSent(client.sessionId)) {
     sessions.end(client.sessionId);
@@ -6719,6 +6721,7 @@ function callExtensionTool(tool, params, options = {}) {
         ..._approvalFields(approval, tool, tier),
         ..._domainFrameFields(DOMAIN_LIMITS, tier),
         ...isolationFrameFields(),
+        ...(unattended && { unattended }),
         ...(client.sessionId
           ? { session: startLedger.fields(clientId, sessions.frameFields(client.sessionId).session, instanceId) }
           : {}),

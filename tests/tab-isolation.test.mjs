@@ -576,6 +576,49 @@ test("of an incognito session only the id is stored, and after a restart it is t
   assert.equal((await next.Tab.createOwnedTab("plain", { incognito: false })).windowId, 1);
 });
 
+test("after an update or a restart: a session without a mode is a normal one, and one of 10.0.0 that had an incognito tab is private", async () => {
+  for (const [isPrivate, expected] of [[false, 1], [true, 2]]) {
+    const env = withWindows({ 1: {}, 2: { incognito: true } }, 2); // the user is in incognito just now
+    const tab = isPrivate ? 2000 : 1000;
+    env.session.set("__autodom_sessions_run", "r1");
+    env.local.set("__autodom_sessions", { v: 1, run: "r1", sessions: { ses_1: { started: true, task: "secret work", isPrivate, owned: [{ id: tab, site: null }], adopted: [], grouped: [], pin: tab } } });
+    const next = restart(env);
+    await next.Tab.ready();
+    await next.Tab.saved();
+    assert.equal(next.Tab.isPrivateSession("ses_1"), isPrivate);
+    assert.equal((await next.Tab.createOwnedTab("ses_1", {})).windowId, expected);
+    await next.Tab.saved();
+    if (isPrivate) assert.doesNotMatch(JSON.stringify([...next.local]), /secret work|2000/);
+  }
+});
+
+test("a session that began while the user was in incognito is not taken for a normal one after a restart", async () => {
+  const env = withWindows({ 1: {}, 2: { incognito: true } }, 2);
+  await env.Tab.startSession("ses_1", { task: "secret work" });
+  await env.Tab.saved();
+  assert.deepEqual(plain(stored(env)).incognito, [{ id: "ses_1", incognito: true }]);
+  assert.doesNotMatch(JSON.stringify([...env.local]), /secret work/);
+});
+
+test("an incognito window left behind by a session from before the restart is not where the user is", async () => {
+  const env = withWindows({ 1: {}, 2: { incognito: true } }, 2);
+  env.local.set("__autodom_sessions", { v: 1, sessions: {}, incognito: [{ id: "ses_1", incognito: true }] });
+  const getLast = env.chrome.windows.getLastFocused;
+  env.chrome.windows.getLastFocused = async () => ({ ...(await getLast()), focused: false }); // another application is in front
+  const { Tab } = restart(env);
+  assert.equal((await Tab.createOwnedTab("c1", {})).windowId, 1);
+});
+
+test("the mode is looked at again after the wait for the browser's answer", async () => {
+  const { Tab, chrome } = withWindows({ 1: {}, 2: { incognito: true } }, 1);
+  const access = gate(chrome.extension, "isAllowedIncognitoAccess");
+  const incognito = Tab.chooseMode("c1", { incognito: true, ...USER });
+  await access.waiting;
+  await Tab.chooseMode("c1", { incognito: false });
+  access.open();
+  assert.equal((await incognito).changed, true, "the other call had decided it meanwhile");
+});
+
 test("a link the user opens in an incognito window from a session's page is theirs", async () => {
   const env = makeChrome({ tellsSource: true });
   const { Tab, tabs, listeners, addTab } = withWindows({ 1: {}, 2: { incognito: true } }, 1, env);

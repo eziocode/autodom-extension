@@ -23,8 +23,9 @@ test("script_save: default saves straight away", async (t) => {
 });
 
 test("script_save: deny refuses, saves nothing and is audited as blocked", async (t) => {
-  const bridge = await startBridge(noExtension, { AUTODOM_SCRIPT_SAVE: "deny", AUTODOM_AUDIT: "on" });
+  const bridge = await startBridge(() => ({ success: true }), { AUTODOM_SCRIPT_SAVE: "deny", AUTODOM_AUDIT: "on" });
   t.after(() => bridge.stop());
+  await bridge.call("click", { selector: "#a" }); // the log says more than time and tool only of a session known to be in a normal window
   const r = await save(bridge);
   assert.equal(r.blocked, true, JSON.stringify(r));
   assert.match(r.error, /AUTODOM_SCRIPT_SAVE=deny/);

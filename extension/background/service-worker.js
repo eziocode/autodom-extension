@@ -1277,6 +1277,16 @@ function _formatLogText(args) {
 
 // May this be written to extension storage? See mayStore() in tab-isolation.js.
 const _mayStore = (about) => globalThis.AutoDOMTabGroup?.mayStore?.(about) ?? true;
+// The same for what a call asks to be saved, or a call's own words. ctx: null for the user.
+function _mayKeep(ctx, { tabId = null, data } = {}) {
+  if (ctx?._private) return false;
+  const byClient = ctx?.origin === "bridge" && ctx.clientId;
+  if (byClient && ctx.isolated) return _mayStore({ tabId, clientId: ctx.clientId, data });
+  // It works in the tab in front, whichever that is.
+  const about = { tabId: tabId ?? ctx?.tabId ?? null, data };
+  if (byClient) return _mayStore({ ...about, clientId: ctx.clientId });
+  return _mayStore({ ...about, clientId: "user" }) && (!ctx?.sawPrivate || _mayStore({ data }));
+}
 const _storableTabs = (tabIds) => [...tabIds].filter((tabId) => _mayStore({ tabId }));
 
 function appendActivityLog(level, source, ...args) {
@@ -1853,7 +1863,9 @@ async function executeAgentTool(toolName, params, ctx) {
           toolName,
           params: _asFetched(toolName, params, ctx, _gateTab),
           batchOrigin: inBatch ? ctx.batchOrigin : undefined,
-          incognito: _gateTab?.incognito === true,
+          tabId: _gateTab?.id ?? null,
+          // Also when it is not known which tab it is.
+          incognito: !_AutoDOMTabGroup()?.isNormalTab(_gateTab?.id) || _asksIncognito(params),
         });
         if (!decision?.allowed) {
           return {
@@ -1948,7 +1960,7 @@ async function _askChatUser(surface, request) {
   if (AutoDOMBrowser.panel.isOpen()) return _sendToPanel(surface, request);
   if (!_approvals) throw new Error("No chat panel to reach");
   await _approvals.ask(
-    { tool: request.toolName, domain: _hostOf(request.origin), client: "AutoDOM's chat", params: request.params, tier: request.category },
+    { tool: request.toolName, domain: _hostOf(request.origin), client: "AutoDOM's chat", params: request.params, tier: request.category, tabId: request.tabId ?? null, ...(request.incognito && { incognito: true }) },
     CHAT_APPROVAL_MS,
     (allowed) => globalThis.AutoDOMActionGate.deliverDecision(request.requestId, { allowed, ...(allowed ? {} : { reason: "Rejected by the user" }) }),
   );
@@ -2299,6 +2311,7 @@ async function _handlePinTabTool(clientId, params) {
     return { error: "pin_tab requires a clientId on the wire (bridge version mismatch?)" };
   }
   const isolated = await _isolationOn(clientId);
+  const modeBefore = _AutoDOMTabGroup()?.modeOf(clientId) ?? null;
   let tab = null;
   if (params && params.tabId != null) {
     try {
@@ -2348,6 +2361,7 @@ async function _handlePinTabTool(clientId, params) {
     }
   }
   const entry = _setClientPin(clientId, tab);
+  const modeChanged = modeBefore !== null && (modeBefore === "incognito") !== (tab.incognito === true);
   if (!isolated) _AutoDOMTabGroup()?.follows(clientId, tab);
   // The reply says which page it is on: from now on the session expects that one.
   _tabGuard?.expect(tab.id, tab.url);
@@ -2361,6 +2375,9 @@ async function _handlePinTabTool(clientId, params) {
     ...(tab.incognito && {
       incognito: true,
       note: "From now on this session opens its tabs in incognito windows, also after unpin_tab, and nothing about it is saved. For a normal window start a new session, or pass incognito:false with an incognitoReason.",
+    }),
+    ...(!tab.incognito && modeChanged && {
+      note: "From now on this session opens its tabs in normal windows again. It has worked in incognito, so nothing about it is saved: for that start a new session.",
     }),
     ...(isolated ? { isolated: true, adopted } : {}),
   };
@@ -2895,6 +2912,7 @@ async function runAgentLoop({
     tabId: startTab?.id ?? null,
     windowId: startTab?.windowId ?? null,
   });
+  _AutoDOMTabGroup()?.beginWork(_modeClient(agentCtx), { unattended: origin === "schedule" });
 
   return _withCallContext(agentCtx, async () => {
     const startedAt = Date.now();
@@ -3855,7 +3873,7 @@ async function runAgentLoop({
       // hides its "Running…" indicator and Stop button regardless.
       endRun(runHandle.aborted);
     }
-  });
+  }).then((answer) => (agentCtx.touchedPrivate ? { ...answer, incognito: true } : answer)); // for a schedule: scheduler.js
 }
 
 // ─── Inactivity Timeout ─────────────────────────────────────
@@ -5158,7 +5176,7 @@ async function _runBridgeToolCall(message, entry) {
   if (message.session?.start && message.session.task && /^NO_AUTODOM_TAB/.test(result?.error || "")) {
     result = { ...result, error: `${result.error} \`task\` started a new session with this call: if you have one already, pass its id instead.` };
   }
-  _markPrivate(result, clientId, entry.ctx);
+  _markPrivate(result, clientId, entry.ctx, message.isolation !== false && entry.ctx?.isolated !== false);
   if (entry.ctx?.sawPrivate && message.isolation === false) _chatSawPrivate(); // the chat's own calls
   if (entry.state !== "cancelled") entry.state = "done";
   _tabStops?.answered(clientId, entry.callSeq, _bridgeCallsSinceBoot);
@@ -5195,13 +5213,19 @@ async function _runBridgeToolCall(message, entry) {
     .catch(() => {});
 }
 
-// For the server, which writes nothing down of a call on an incognito tab or of a session that
-// worked in one (true), and of what a normal session was shown of one ("seen"). It takes the mark off.
-function _markPrivate(result, clientId, ctx) {
+// For the server, which writes a call down only when it is known to be normal: false for a session
+// that is, "now" for this call only (without isolation the next one may be on another tab), true for an
+// incognito tab or a session that worked in one, "seen" where a normal session was shown one,
+// "unknown" for the rest. The server takes the mark off.
+function _markPrivate(result, clientId, ctx, isolated) {
   if (!result || typeof result !== "object" || Array.isArray(result)) return;
   const Tab = _AutoDOMTabGroup();
   if (ctx?._private || Tab?.isPrivateSession(clientId) || Tab?.isPrivateTab(ctx?.tabId)) result.__private = true;
   else if (ctx?.sawPrivate) result.__private = "seen";
+  else if (result.__private === undefined && Tab) {
+    const normal = isolated ? Tab.isKnownClient(clientId) : ctx?.tabId == null ? Tab.isKnownClient(clientId) : Tab.isNormalTab(ctx.tabId);
+    result.__private = normal ? (isolated ? false : "now") : "unknown";
+  }
 }
 
 // Every list of tabs, windows or downloads goes through here before the agent gets it: its
@@ -5214,12 +5238,20 @@ function _showTabs(ctx, tabs) {
 }
 const _incognitoMark = (tab) => (tab?.incognito ? { incognito: true } : {});
 
+// Does a call ask for an incognito window, in a step of a batch too?
+function _asksIncognito(params) {
+  if (params?.incognito === true) return true;
+  return Array.isArray(params?.actions) && params.actions.some((action) => _asksIncognito(_batchStep(action).args));
+}
+
 // The side panel keeps no conversation in which such a tab was named.
 function _chatSawPrivate() {
   _sendToPanel("sidepanel", { type: "AUTODOM_CHAT_PRIVATE" })?.catch?.(() => {});
 }
 const _forgetPrivateChat = (ctx) => {
-  if (ctx?.origin !== "bridge" && (ctx?.sawPrivate || _AutoDOMTabGroup()?.isPrivateTab(ctx?.tabId))) _chatSawPrivate();
+  if (ctx?.origin === "bridge" || !(ctx?.sawPrivate || _AutoDOMTabGroup()?.isPrivateTab(ctx?.tabId))) return;
+  ctx.touchedPrivate = true;
+  _chatSawPrivate();
 };
 
 // Nobody waits for these, with or without a session.
@@ -5407,10 +5439,12 @@ async function _runBridgeTool(message, entry, clientId, toolName, params, isolat
     }
   }
 
+  const asked = _openingParams(toolName, params);
+  if (message.unattended === true) Tab?.beginWork(clientId, { unattended: true });
+  if (result === undefined && clientId && !_worksWithoutTab(toolName)) Tab?.tellLost(clientId, typeof asked.incognito === "boolean");
   // Asked at each use: the user can withdraw it at any time.
   if (result === undefined && pinCtx && Tab?.isPrivateTab(pinCtx.tabId)) await Tab.needAccess();
   // navigate that names a kind of window: its tab is one of that kind, else it gets a new one.
-  const asked = _openingParams(toolName, params);
   if (result === undefined && isolated && pinCtx && typeof asked.incognito === "boolean" && _needsPrecreatedTab(toolName, params)) {
     const mode = await Tab.chooseMode(clientId, asked);
     if (Tab.isPrivateTab(pinCtx.tabId) !== mode.incognito) pinCtx = null;
@@ -5506,7 +5540,8 @@ async function _runBridgeTool(message, entry, clientId, toolName, params, isolat
       result.autoCreatedTab = true;
       result.tabId = result.tabId ?? autoCreatedTabId;
     }
-    if (_isTabCreatingCall(toolName, params)) _sayKind(result, clientId, result?.tabId ?? ctx.tabId, asked);
+    // navigate and open_new_tab say it themselves, wherever they are called from.
+    if (_isTabCreatingCall(toolName, params) && !/navigate$|open_new_tab|browser_tabs|batch_actions/.test(toolName)) _sayKind(result, clientId, result?.tabId ?? ctx.tabId);
     // These tools only re-target this client's working tab; they do not
     // activate or focus it.
     const nextTabId = _repinTargetFromResult(toolName, params, result);
@@ -6304,7 +6339,7 @@ const _approvals = globalThis.AutoDOMApprovals?.make({
   changed(list, added) {
     void _drawBadge();
     if (added) {
-      _noteApproval(`${added.client || "An AI tool"} wants to run ${added.via || added.tool}${added.domain && _mayStore({ clientId: added.session ?? added.clientId, tabId: added.shown?.tabId }) ? ` on ${added.domain}` : ""}. Click the AutoDOM icon in the toolbar to answer.`);
+      _noteApproval(`${added.client || "An AI tool"} wants to run ${added.via || added.tool}${added.domain && globalThis.AutoDOMApprovals.mayStore(added) ? ` on ${added.domain}` : ""}. Click the AutoDOM icon in the toolbar to answer.`);
     } else if (!list.length) {
       chrome.notifications?.clear?.(APPROVAL_NOTE_ID);
     }
@@ -8129,6 +8164,7 @@ try {
   if (globalThis.AutoDOMWorkflow?.makeEngine) {
     workflowEngine = globalThis.AutoDOMWorkflow.makeEngine({
       mayStore: _mayStore,
+      mayKeep: _mayKeep,
       cookieStoreOf: (tab) => AutoDOMBrowser.cookieStoreOf(tab),
       isPrivateStore: AutoDOMBrowser.isPrivateStore,
       getActiveTab,
@@ -8378,6 +8414,7 @@ async function _onWsConn_RUN_SCRIPT_RESULT(message) {
     ok: r.ok === true,
     status: ["passed", "failed", "held", "skipped"].includes(r.status) ? r.status : r.ok ? "passed" : "failed",
     detail: String(r.detail || "").slice(0, 500),
+    ...(r.incognito === true && { incognito: true }),
   });
 }
 
@@ -8385,6 +8422,8 @@ let workflowScheduler = null;
 try {
   if (globalThis.AutoDOMScheduler?.makeScheduler && workflowEngine) {
     workflowScheduler = globalThis.AutoDOMScheduler.makeScheduler({
+      mayStore: _mayKeep,
+      mayTell: (report, detail) => report?.incognito !== true && (report?.tabId == null || _mayStore({ tabId: report.tabId })) && _mayStore({ data: String(detail) }),
       storage: chrome.storage,
       alarms: chrome.alarms,
       log: _debugWarn,
@@ -10292,35 +10331,47 @@ async function waitForTabComplete(tabId, timeout = 15000, signal = null) {
 
 // ─── Tool Implementations ────────────────────────────────────
 
-// The kind of window a call asks for, where nobody has seen to it yet: a later step of a batch,
-// or with isolation off. A new tab when the present one is not of that kind, else null. `url`: for
-// a call that opens a new tab in any case.
-async function _tabOfAskedKind(params, ctx, url, active = false) {
-  if (typeof params?.incognito !== "boolean") return null;
+// Whose mode it is (chooseMode): the client's, or that of one answer or command of AutoDOM's own chat.
+let _chatWork = 0;
+const _modeClient = (ctx) => (ctx?.origin === "bridge" && ctx.clientId) || (ctx.modeId ??= `chat:${++_chatWork}`);
+
+// Without isolation, or in a later step of a batch, nobody has seen to the kind of window yet.
+// Returns the tab to navigate: the present one, unless the call asks for the other kind.
+async function _tabToNavigate(params, ctx) {
   const Tab = _AutoDOMTabGroup();
   const isoClient = _isolatedClientId(ctx);
-  const client = ctx?.clientId || "nobody";
   const asked = { incognito: params.incognito, reason: params.incognitoReason };
-  await Tab.chooseMode(client, asked);
-  const present = url === undefined ? await getActiveTab(ctx).catch(() => null) : null;
-  if (present && (present.incognito === true) === params.incognito) return null;
-  const tab = isoClient ? await Tab.createOwnedTab(isoClient, { url: "about:blank", ...asked }) : await Tab.openTab(url ?? "about:blank", { incognito: params.incognito, active });
+  const names = typeof params.incognito === "boolean";
+  if (!Tab || !params.url || (isoClient && !names)) return getActiveTab(ctx);
+  const mode = await Tab.chooseMode(_modeClient(ctx), asked);
+  const present = await getActiveTab(ctx).catch((err) => {
+    if (names) return null;
+    throw err;
+  });
+  // Without a wish it is the tab in front, whichever that is.
+  if (present && (!names || (present.incognito === true) === mode.incognito)) return present;
+  const tab = isoClient ? await Tab.createOwnedTab(isoClient, { url: "about:blank", ...asked }) : await Tab.openTab("about:blank", { incognito: mode.incognito });
   ctx.tabId = tab.id;
   ctx.windowId = tab.windowId ?? null;
-  if (ctx.clientId) _setClientPin(ctx.clientId, tab);
+  if (ctx.clientId && ctx.origin === "bridge") _setClientPin(ctx.clientId, tab);
   AutoDOMRequests.track(tab.id);
   return tab;
 }
 
 async function toolNavigate(params, ctx) {
-  const opened = params?.url ? await _tabOfAskedKind(params, ctx) : null;
-  const tab = opened || (await getActiveTab(ctx));
+  let tab;
+  try {
+    tab = await _tabToNavigate(params, ctx);
+  } catch (err) {
+    const known = _codedErrorResult(err);
+    if (known) return known;
+    throw err;
+  }
   const go = () => _navigateTab(tab, params, ctx);
   const leaves = params.action || !_sameDocumentUrl(tab.url, params.url);
   const reply = await (leaves ? AutoDOMBrowser.leavePage("navigate", tab.id, go) : go());
-  // Without isolation it is the tab in front, whichever that is.
-  if (ctx?.isolated || !tab.incognito || !reply?.success) return reply;
-  return { ...reply, note: [reply.note, "This tab is in an incognito window."].filter(Boolean).join(" ") };
+  if (reply && (params.url || !ctx?.isolated)) _sayKind(reply, _modeClient(ctx), tab.id, params);
+  return reply;
 }
 
 async function _navigateTab(tab, params, ctx) {
@@ -15485,7 +15536,7 @@ async function toolOpenNewTab(params, ctx) {
       // Background tab inside the AutoDOM group; `active` is ignored so
       // the user's focus never moves.
       const tab = await _AutoDOMTabGroup().createOwnedTab(isoClient, { url, incognito, reason: incognitoReason });
-      return {
+      const reply = {
         success: true,
         tabId: tab.id,
         url: tab.pendingUrl || tab.url || url,
@@ -15495,25 +15546,24 @@ async function toolOpenNewTab(params, ctx) {
         groupId: tab.groupId ?? -1,
         isolated: true,
       };
+      _sayKind(reply, isoClient, tab.id, params);
+      return reply;
     }
     const Tab = _AutoDOMTabGroup();
-    // The client chose an incognito tab before: its next ones are there too.
-    const kind = Tab?.modeOf(ctx?.clientId) === "incognito" ? { ...params, incognito: true, incognitoReason: Tab.reasonOf(ctx.clientId) } : params;
-    let tab = await _tabOfAskedKind(kind, ctx, url, active !== false);
-    if (!tab) {
-      tab = await (Tab ? Tab.openTab(url, { active: active !== false }) : chrome.tabs.create({ url, active: active !== false }));
-      AutoDOMRequests.track(tab.id);
-    }
-    return {
+    const client = _modeClient(ctx);
+    const mode = await Tab?.chooseMode(client, { incognito, reason: incognitoReason });
+    const tab = await (Tab ? Tab.openTab(url, { incognito: mode.incognito, active: active !== false }) : chrome.tabs.create({ url, active: active !== false }));
+    AutoDOMRequests.track(tab.id);
+    const reply = {
       success: true,
       tabId: tab.id,
       url: tab.pendingUrl || tab.url || url,
       title: tab.title,
       status: tab.status,
       windowId: tab.windowId,
-      ...(incognito === false ? { incognito: tab.incognito === true } : _incognitoMark(tab)),
-      ...(incognito === true && { incognitoReason }),
     };
+    _sayKind(reply, client, tab.id, params);
+    return reply;
   } catch (err) {
     return _codedErrorResult(err) || { error: `Open tab failed: ${err.message}` };
   }

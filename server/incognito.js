@@ -4,7 +4,8 @@
 // session named, no answer from the browser, a server that has just started: then only the
 // time and the tool are.
 //
-// The extension marks each reply with `__private`: false for a session in normal windows; true
+// The extension marks each reply with `__private`: false for a session in normal windows ("now":
+// for this call only; "unknown": it cannot say); true
 // for a call on an incognito tab, or of a session that worked in one; "seen" when a normal
 // session was shown the user's incognito tabs in a list. take() takes the mark off and
 // remembers it, in memory only. Everything that writes about a call asks whyNot(): the audit
@@ -70,6 +71,7 @@ const formsOf = (text) => [text, text.split("#")[0], text.split(/[\\/]/).pop(), 
 export function createIncognito({ known = [], readers = [], onFirst = () => {}, max = 1000 } = {}) {
   const sessions = new Set(known);
   const normal = new Set(); // sessions the browser has said it of
+  const once = new Set(); // those of them it said it of for one call only
   const runs = new Set();
   const seen = new Map(); // session → { texts, ids } it was shown
   const blind = new Set(readers); // it was shown some, and which is not known any more
@@ -121,8 +123,9 @@ export function createIncognito({ known = [], readers = [], onFirst = () => {}, 
   function take(result, { clientId = null, runId = null, answered = false } = {}) {
     const has = !!result && typeof result === "object" && "__private" in result;
     const { __private: is = false, ...rest } = has ? result : {};
-    if (is && is !== "seen") mark(clientId, runId);
-    else {
+    if (is === true) mark(clientId, runId);
+    else if (is !== "unknown") {
+      if (is === "now" && clientId && !normal.has(clientId)) once.add(clientId);
       if ((has || answered) && clientId && !sessions.has(clientId)) normal.add(clientId);
       cap(normal);
       if (is === "seen") saw(clientId, runId, rest);
@@ -145,6 +148,11 @@ export function createIncognito({ known = [], readers = [], onFirst = () => {}, 
     return namesId(mine.ids, [params, data].flat()) ? "incognito" : null;
   }
 
+  /** Its next call begins. */
+  function begin(clientId) {
+    if (once.delete(clientId)) normal.delete(clientId);
+  }
+
   /** A client that has no session ids has finished: its next work begins anew. */
   function forget(clientId) {
     for (const ids of [sessions, normal, seen, blind]) ids.delete(clientId);
@@ -154,6 +162,7 @@ export function createIncognito({ known = [], readers = [], onFirst = () => {}, 
     take,
     mark,
     forget,
+    begin,
     whyNot,
     mayWrite: (about) => whyNot(about) === null,
     isIncognito: (clientId) => sessions.has(clientId),
