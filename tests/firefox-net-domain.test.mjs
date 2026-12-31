@@ -78,7 +78,7 @@ function fakeWebRequest() {
   async function request({
     requestId = `r${++last}`, tabId = 1, frameId = 0, type = "xmlhttprequest", method = "GET", url, at = Date.now(), took = 100,
     headers = {}, requestBody = null, documentId = "doc-1", status = 200, statusLine = `HTTP/1.1 ${status} OK`, responseHeaders = {}, chunks = [],
-    error, redirectUrl, onChunk, beforeText, ...more
+    error, isAnswered = false, redirectUrl, onChunk, beforeText, ...more
   }) {
     const base = { requestId, tabId, frameId, documentId, type, method, url: url.startsWith("/") ? SITE + url : url, ...more };
     const seen = { requestId, got: [], reachedServer: false, headers: null };
@@ -92,11 +92,12 @@ function fakeWebRequest() {
     seen.headers = Object.fromEntries(requestHeaders.map((h) => [h.name, h.value]));
     await fire("onSendHeaders", { ...base, requestHeaders, timeStamp: at + 1 });
     seen.reachedServer = true;
-    if (error) return await failed(error), seen;
+    if (error && !isAnswered) return await failed(error), seen;
     const answer = { ...base, statusCode: status, statusLine, responseHeaders: list(responseHeaders), fromCache: false, ip: "10.0.0.1", responseSize: 0, ...more };
     await fire("onHeadersReceived", { ...answer, timeStamp: at + took / 2 });
     if (redirectUrl) return await fire("onBeforeRedirect", { ...answer, redirectUrl, timeStamp: at + took / 2 }), seen;
     await fire("onResponseStarted", { ...answer, timeStamp: at + took / 2 });
+    if (error) return await failed(error), seen;
     // Through each filter to the page.
     const through = filters.get(requestId) || [];
     const pass = (i, data) => {
@@ -638,7 +639,7 @@ test("several requests for one address: the page's record is given to the one it
     env.page.finished.behind = behind;
     await env.tool("get_network_requests");
     const at = Date.now();
-    const note = (i) => env.page.finish({ name: url, startTime: at + i * gap - 2 - env.page.finished.timeOrigin, responseStatus: statuses[i] });
+    const note = (i) => env.page.finish({ name: url, startTime: at + i * gap - 2 - env.page.finished.timeOrigin, responseStatus: statuses[i], ownStatus: 200 });
     for (let i = 0; i < statuses.length; i++) {
       if (!late || i === 0) note(i);
       const request = env.request({ url, ...CROSS, at: at + i * gap });
@@ -672,7 +673,7 @@ test("a preflight has no record in the page, and does not hold up or blur the ca
   const { requests } = await env.tool("get_network_requests");
   assert.deepEqual(requests.map((r) => [r.method, outcome(r), r.durationMs >= 0]), [["OPTIONS", 204, true], ["GET", 200, true]]);
   // The page's own OPTIONS call has a record.
-  env.page.finish({ name: `${url}2`, responseStatus: 0 });
+  env.page.finish({ name: `${url}2`, responseStatus: 0, ownStatus: 200 });
   await env.request({ url: `${url}2`, method: "OPTIONS", ...CROSS });
   await settle(30);
   assert.equal(outcome((await env.tool("get_network_requests")).requests[2]), "WildcardOriginNotAllowed");
@@ -723,7 +724,7 @@ test("a request that a slow service worker passes on is looked up by its own beg
   const url = "https://api.test/slow";
   const at = Date.now();
   await env.request({ requestId: "s", url, at, status: 0, statusLine: "", redirectUrl: url });
-  env.page.finish({ name: url, startTime: at - 1 - env.page.finished.timeOrigin, responseStatus: 0 });
+  env.page.finish({ name: url, startTime: at - 1 - env.page.finished.timeOrigin, responseStatus: 0, ownStatus: 200 });
   await env.net.fire("onBeforeRequest", { requestId: "s", tabId: 1, frameId: 0, documentId: "doc-1", type: "xmlhttprequest", method: "GET", url, timeStamp: at + 5000 });
   await env.net.fire("onBeforeSendHeaders", { requestId: "s", tabId: 1, frameId: 0, documentId: "doc-1", type: "xmlhttprequest", method: "GET", url, requestHeaders: list(CROSS.headers), timeStamp: at + 5000 });
   const answer = { requestId: "s", tabId: 1, frameId: 0, documentId: "doc-1", type: "xmlhttprequest", method: "GET", url, statusCode: 200, statusLine: "HTTP/1.1 200 OK", responseHeaders: list(CROSS.responseHeaders), timeStamp: at + 5010 };
@@ -773,7 +774,7 @@ test("a request that is still running has no record, so it does not blur one tha
   const at = Date.now();
   await env.net.fire("onBeforeRequest", { requestId: "running", tabId: 1, frameId: 0, documentId: "doc-1", type: "xmlhttprequest", method: "GET", url, timeStamp: at + 3 });
   await env.net.fire("onBeforeSendHeaders", { requestId: "running", tabId: 1, frameId: 0, documentId: "doc-1", type: "xmlhttprequest", method: "GET", url, requestHeaders: list(CROSS.headers), timeStamp: at + 3 });
-  env.page.finish({ name: url, startTime: at - 2 - env.page.finished.timeOrigin, responseStatus: 0 });
+  env.page.finish({ name: url, startTime: at - 2 - env.page.finished.timeOrigin, responseStatus: 0, ownStatus: 200 });
   await env.request({ url, ...CROSS, at });
   await settle(250);
   assert.deepEqual((await env.tool("get_network_requests")).requests.map(outcome), ["pending", "WildcardOriginNotAllowed"]);
@@ -784,7 +785,7 @@ test("the record of a request that ended just now is not taken for that of its n
   await env.tool("get_network_requests");
   const url = "https://api.test/x";
   const at = Date.now();
-  const note = (ms, responseStatus) => env.page.finish({ name: url, startTime: at + ms - env.page.finished.timeOrigin, responseStatus });
+  const note = (ms, responseStatus) => env.page.finish({ name: url, startTime: at + ms - env.page.finished.timeOrigin, responseStatus, ownStatus: 200 });
   await env.net.fire("onBeforeRequest", { requestId: "other", tabId: 1, frameId: 0, documentId: "doc-1", type: "xmlhttprequest", method: "GET", url, timeStamp: at });
   await env.request({ url, ...CROSS, at: at + 2 });
   await settle();
@@ -1002,11 +1003,61 @@ test("a refused call is not given the status of one beside it that was cancelled
   const at = Date.now();
   const note = (ms, responseStatus) => env.page.finish({ name: url, startTime: at + ms - env.page.finished.timeOrigin, responseStatus, ownStatus: 200 });
   note(2, 200);
-  await Promise.all([env.request({ url, ...CROSS, at }), env.request({ url, ...CROSS, at: at + 3, error: "NS_BINDING_ABORTED" })]);
+  await Promise.all([env.request({ url, ...CROSS, at }), env.request({ url, ...CROSS, at: at + 3, error: "NS_BINDING_ABORTED", isAnswered: true })]);
   await settle(5);
   note(-1, 0);
   await settle(100);
   assert.deepEqual((await env.tool("get_network_requests")).requests.map(outcome), ["WildcardOriginNotAllowed", "net::ERR_ABORTED"]);
+});
+
+test("a call that is cancelled and repeated in the same millisecond: the second is a plain success, and at once", async () => {
+  for (const viaWorker of [false, true]) {
+    const env = await firefox();
+    await env.tool("get_network_requests");
+    const url = viaWorker ? `${SITE}/x` : "https://api.test/x";
+    const at = Date.now();
+    const note = (responseStatus) => env.page.finish({ name: url, startTime: at - 1 - env.page.finished.timeOrigin, responseStatus });
+    const asked = viaWorker ? { url, status: 0, statusLine: "", redirectUrl: url } : { url, ...CROSS };
+    if (viaWorker) await env.request({ ...asked, requestId: "first", at });
+    await Promise.all([
+      viaWorker
+        ? env.net.fire("onErrorOccurred", { requestId: "first", tabId: 1, frameId: 0, documentId: "doc-1", type: "xmlhttprequest", method: "GET", url, error: "NS_BINDING_ABORTED", timeStamp: at + 1 })
+        : env.request({ ...asked, at, took: 1, error: "NS_BINDING_ABORTED" }),
+      env.request({ ...asked, requestId: "second", at }),
+    ]);
+    note(0);
+    note(200);
+    await settle(50); // well below the limit of 1 s
+    const { requests } = await env.tool("get_network_requests");
+    assert.deepEqual(requests.map(outcome), ["net::ERR_ABORTED", 200], `worker: ${viaWorker}`);
+    assert.ok(requests[1].durationMs >= 0, "it has ended");
+  }
+});
+
+test("a cancelled call that only the page's records know of does not blur the one after it", async () => {
+  const env = await firefox();
+  await env.tool("get_network_requests");
+  const at = Date.now();
+  // Cancelled before the browser told the add-on of it.
+  for (const [n, status] of [[1, 200], [2, 0]]) {
+    const url = `https://api.test/${n}`;
+    env.page.finish({ name: url, startTime: at - 2 - env.page.finished.timeOrigin, responseStatus: 0 });
+    env.page.finish({ name: url, startTime: at - 1 - env.page.finished.timeOrigin, responseStatus: status, ownStatus: 200 });
+    await env.request({ url, ...CROSS, at });
+  }
+  await settle(50); // well below the limit of 1 s
+  const { requests } = await env.tool("get_network_requests");
+  assert.deepEqual(requests.map((r) => [outcome(r), r.durationMs >= 0]), [[200, true], ["WildcardOriginNotAllowed", true]]);
+  // Through a service worker the second is still running when the first one's record is there.
+  const url = `${SITE}/slow`;
+  await env.request({ url, at, status: 0, statusLine: "", redirectUrl: url });
+  env.page.finish({ name: url, startTime: at - 2 - env.page.finished.timeOrigin, responseStatus: 0 });
+  await settle(200);
+  const last = async () => (await env.tool("get_network_requests")).requests.at(-1);
+  assert.equal((await last()).status, "pending");
+  env.page.finish({ name: url, startTime: at - 2 - env.page.finished.timeOrigin, responseStatus: 200 });
+  await settle(30);
+  assert.equal(outcome(await last()), 200);
 });
 
 test("a picture of another site that a service worker answers is no uncertain request", async () => {

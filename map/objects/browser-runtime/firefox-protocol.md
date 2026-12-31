@@ -115,7 +115,8 @@ answering those commands leaves the tools the same in both browsers.
   - Firefox reports a cross-site answer the page may not read as a success. A missing or wrong
     `Access-Control-Allow-Origin` is seen here; whether cookies were allowed is asked of the page.
   - `extension/firefox/page-records.js` matches the page's records (no IDs) by address, start and
-    document. Preflights have none; a cancelled one can have the answer's status. The page's clock is
+    document. Preflights have none; a cancelled one can have the answer's status when that had
+    begun, and a call cancelled at once has a record though no request is told. The page's clock is
     compared with the add-on's each time, because it can stand still while the computer sleeps. Where
     it stays open whose record it is, the request is uncertain: `uncertain` in the lists, also with `failedOnly`, and the entry's `comment` in a HAR.
     `har_entries` and `wait_for_request` with status `failed` leave them out and say so in `note`.

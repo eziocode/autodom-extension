@@ -7,17 +7,19 @@
  *
  * Measured in Firefox 162: a record begins 1 to 31 ms before the add-on hears of the
  * request. Requests that failed or were cancelled have one too: with status 0, or with the
- * answer's when that had begun to arrive. Preflights have none.
+ * answer's when that had begun to arrive. Preflights have none. A call that is cancelled at once
+ * can have a record though the add-on never hears of it.
  *
  *   AutoDOMFirefoxRecords = {
  *     began(tabId, details)            each request, as webRequest tells of it
- *     mark(tabId, details, what)       what is known of it by now: "preflight", "failed",
- *                                      "ended", or "worker": a service worker was asked, and
+ *     mark(tabId, details, what)       what is known of it by now: "preflight", "ended",
+ *                                      "failed", "cut" (failed when its answer had begun), or "worker": a service worker was asked, and
  *                                      nobody tells of its end. null: it is running
  *     find(tabId, details, { ms, isPage, documentId, asPage }) -> Promise
  *         { status, mimeType, bytes, ms }; null: none within `ms`, or not certain which;
  *         undefined: the page cannot be asked. isPage: the record of the page itself.
- *         asPage: with the status the page sees, 0 for an answer it was refused
+ *         asPage: for one that got an answer, with the status the page sees: 0 when it was
+ *         refused. For the add-on a record has status 0 only when there was no answer
  *     forget(tabId)
  *   }
  */
@@ -32,6 +34,9 @@
   // growing intervals.
   const FIRST_LOOK_MS = 100;
   const LAST_LOOK_MS = 2000;
+  // A record without a status can be of a call that was cancelled and repeated at once, and of
+  // which the add-on was never told. So the request that runs since then gets some time.
+  const NO_STATUS_MS = 1000;
 
   const tabs = new Map(); // tabId -> { asked: details of the last requests, wake: Set of functions }
   const marks = new WeakMap(); // details -> see mark()
@@ -46,7 +51,7 @@
   function mark(tabId, details, what) {
     if (what) marks.set(details, what);
     else marks.delete(details);
-    if (what === "failed") for (const wake of tabs.get(tabId)?.wake ?? []) wake();
+    if (what === "failed" || what === "cut") for (const wake of tabs.get(tabId)?.wake ?? []) wake();
   }
 
   // ─── In the page ────────────────────────────────────────────
@@ -91,6 +96,11 @@
   // The record of `mine`, one of the requests, or null when that is not certain (yet). The
   // requests are in the order in which they were told of.
   function match(records, requests, mine) {
+    // Only what the add-on was told of can have been answered. So when there is an answer for
+    // each request that did not fail, those are theirs.
+    const answers = records.filter(({ isAnswered }) => isAnswered);
+    const open = requests.filter((request) => marks.get(request) !== "failed");
+    if (open.includes(mine) && answers.length >= open.length) [records, requests] = [answers, open];
     // One that only a single request can have made is that request's.
     for (;;) {
       const ownerOf = (record) => {
@@ -107,10 +117,9 @@
     // Of the rest it is enough that all have the same status. One that failed has 0.
     const mineToo = records.filter((record) => fits(record, mine));
     const answered = mineToo.filter(({ status }) => status !== 0);
-    const hasFailed = (request) => marks.get(request) === "failed";
-    // One that was cancelled while its answer came has the answer's status.
-    const canBeOfFailed = answered.some((record) => requests.some((request) => hasFailed(request) && fits(record, request)));
-    const notFailed = requests.filter((request) => !hasFailed(request));
+    // One that was cancelled while its answer came can have the answer's status.
+    const canBeOfFailed = answered.some((record) => requests.some((request) => marks.get(request) === "cut" && fits(record, request)));
+    const notFailed = requests.filter((request) => marks.get(request) !== "failed");
     if (agree(answered) && !canBeOfFailed && answered.length >= notFailed.length) return closest(answered, mine);
     if (agree(mineToo) && mineToo.length >= requests.length) return closest(mineToo, mine);
     // Or all are there: they are told of in the order in which the page began them. Only
@@ -134,8 +143,14 @@
     const isOver = Symbol();
     let timer;
     const limit = new Promise((resolve) => (timer = setTimeout(resolve, ms, isOver)));
+    let isLate = false;
+    let lateTimer;
     let wake;
     try {
+      lateTimer = setTimeout(() => {
+        isLate = true;
+        wake?.();
+      }, NO_STATUS_MS);
       const behind = await Promise.race([run(_pageClock, []), limit]);
       if (behind === isOver) return null;
       if (typeof behind !== "number") return undefined;
@@ -154,21 +169,23 @@
         if (answer === undefined) return undefined;
         if (answer) {
           if (!Array.isArray(answer)) return undefined;
-          listed = asPage ? answer.map((record) => ({ ...record, status: record.pageStatus })) : answer;
+          // Those without an answer are of other requests.
+          listed = asPage ? answer.filter(({ status }) => status !== 0).map((record) => ({ ...record, status: record.pageStatus })) : answer;
           if (listed.some(({ status }) => status === undefined)) return undefined;
         }
         if (isPage) return listed[0] ?? null;
         // One that runs has no record. Its end can be told a little later than its record.
-        const canHaveRecord = (other) => marks.get(other) !== "preflight" && (marks.has(other) || Date.now() - startedAt < FIRST_LOOK_MS);
-        const records = listed.map((record) => ({ ...record, at: record.at + behind }));
+        const canHaveRecord = (other) => marks.get(other) !== "preflight" && !(asPage && marks.get(other) === "failed") && (marks.has(other) || Date.now() - startedAt < FIRST_LOOK_MS);
+        const records = listed.map((record) => ({ ...record, isAnswered: asPage || record.status !== 0, at: record.at + behind }));
         // As it is now: another request may have begun meanwhile.
         const isNear = (other) => other.url === url && other.documentId === details.documentId && Math.abs(other.timeStamp - timeStamp) <= SPAN_MS;
         const requests = (tab?.asked ?? []).filter((other) => other === details || (isNear(other) && canHaveRecord(other)));
         const found = match(records, requests.includes(details) ? requests : [details, ...requests], details);
-        if (found) return found;
+        if (found && (asPage || found.status !== 0 || isLate)) return found;
       }
     } finally {
       clearTimeout(timer);
+      clearTimeout(lateTimer);
       tab?.wake.delete(wake);
     }
   }

@@ -2390,6 +2390,25 @@ function imageSize({ data }) {
     },
     cleanup: (t) => t.call("get_network_requests", { stop: true }),
   });
+  for (const viaWorker of [false, true]) network("get_network_requests", `a call that is cancelled and repeated at once, ${viaWorker ? "through a service worker" : "to another site"}`, {
+    setup: async (t, page) => {
+      if (viaWorker) {
+        await page.eval(`navigator.serviceWorker.register("/pass-worker.js").then(() => new Promise((done) => { if (navigator.serviceWorker.controller) done(); else navigator.serviceWorker.oncontrollerchange = done; })).then(() => true)`);
+        t.undo(() => page.eval("navigator.serviceWorker.getRegistrations().then((all) => Promise.all(all.map((r) => r.unregister()))).then(() => true)"));
+      }
+      await t.must("get_network_requests", { clear: true });
+      const url = viaWorker ? "/api/item?twice" : t.url("/api/open?twice", "localhost");
+      equal(await page.eval(`(() => { const get = () => { const c = new AbortController(); return [c, fetch(${JSON.stringify(url)}, { signal: c.signal }).then((r) => r.text().then(() => r.status), () => 0)]; };
+        const [stop, first] = get(); stop.abort(); const [, second] = get(); return Promise.all([first, second]).then(String); })()`), "0,200");
+      await sleep(500);
+    },
+    args: { verbose: true, urlPattern: "twice" },
+    check: (r) => {
+      equal(r.json.requests.filter((x) => x.uncertain || x.status === "pending").length, 0);
+      equal(r.json.requests.at(-1).status, 200);
+    },
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
   const LINES = Array.from({ length: 40 }, (_, i) => i).join();
   for (const [what, network, ms] of [["", { downloadKbps: 400 }, 0], [", with a latency longer than a page is held", { latencyMs: 3500 }, 3500]]) {
     har("har_stop", `a page that is captured, recorded and emulated at once${what}`, {

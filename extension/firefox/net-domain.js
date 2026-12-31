@@ -380,6 +380,7 @@
       }), ["responseHeaders"]],
       onResponseStarted: [known((request, d) => {
         tellStart(tabId, tab, request);
+        request.isAnswered = true;
         if (d.type === "main_frame") tab.loaderId = d.requestId;
         request.corsError = corsError(request, d);
         if (request.corsError) return;
@@ -407,7 +408,7 @@
       onErrorOccurred: [known((request, d) => {
         const blockedReason = byRule.get(d.requestId);
         const isOffline = offline.has(d.requestId);
-        if (!isPreflight(request)) AutoDOMFirefoxRecords.mark(tabId, request.first, "failed");
+        if (!isPreflight(request)) AutoDOMFirefoxRecords.mark(tabId, request.first, request.isAnswered ? "cut" : "failed");
         end(d);
         tellStart(tabId, tab, request);
         if (isOffline) return fail(tabId, request, d, { errorText: "net::ERR_INTERNET_DISCONNECTED" });
