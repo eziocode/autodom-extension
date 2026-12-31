@@ -1123,9 +1123,9 @@
 
   // A new group for the tab, in the tab's own window: the default is the window used last,
   // and the tab would move there.
-  async function newGroup(tabId, look) {
+  async function newGroup(tabId, look, others = []) {
     const { windowId } = await api().tabs.get(tabId);
-    const groupId = await api().tabs.group({ tabIds: [tabId], createProperties: { windowId } });
+    const groupId = await api().tabs.group({ tabIds: [...others, tabId], createProperties: { windowId } });
     await api().tabGroups.update(groupId, look).catch(() => {}); // it is there all the same
     return groupId;
   }
@@ -1144,6 +1144,13 @@
     }
   }
 
+  // A new group for the tab, and for `others` that are in the session's group so far.
+  async function regroup(s, key, tabId, others = []) {
+    s.title = s.title || pickTitle(s);
+    s[key] = await newGroup(tabId, { title: s.title, color: GROUP_COLOR, collapsed: false }, others);
+    for (const id of others) if (holds(s, id)) s.grouped.set(id, s[key]);
+  }
+
   async function groupNow(s, tabId) {
     // That would move a popup's tab to a normal window, and close its own.
     const tab = await getTab(tabId);
@@ -1152,10 +1159,17 @@
     const key = groupKey(tabId);
     try {
       if ((await groupWindow(s, key)) == null) s[key] = null;
-      if (s[key] == null) {
-        s.title = s.title || pickTitle(s);
-        s[key] = await newGroup(tabId, { title: s.title, color: GROUP_COLOR, collapsed: false });
-      } else await api().tabs.group({ groupId: s[key], tabIds: [tabId] });
+      if (s[key] == null) await regroup(s, key, tabId);
+      else {
+        try {
+          await api().tabs.group({ groupId: s[key], tabIds: [tabId] });
+        } catch (err) {
+          // Firefox lets no tab join a group in a private window while a normal one is in front.
+          // A new group it does make.
+          if (key !== "privateGroupId") throw err;
+          await regroup(s, key, tabId, [...s.grouped].filter(([, groupId]) => groupId === s[key]).map(([id]) => id));
+        }
+      }
       if (holds(s, tabId)) s.grouped.set(tabId, s[key]);
     } catch (_) {}
   }

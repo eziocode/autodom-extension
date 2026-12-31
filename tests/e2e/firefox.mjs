@@ -506,7 +506,7 @@ export async function launch({ extensionDir, addonId, home, helper = true, incog
         await (await AddonManager.getAddonByID(${JSON.stringify(addonId)})).reload();`),
     // As a user who lets this site open windows.
     allowPopups: (origin) =>
-      privileged(`Services.perms.addFromPrincipal(Services.scriptSecurityManager.createContentPrincipalFromOrigin(${JSON.stringify(origin)}), "popup", Services.perms.ALLOW_ACTION);`),
+      privileged(`for (const of of ["", "^privateBrowsingId=1"]) Services.perms.addFromPrincipal(Services.scriptSecurityManager.createContentPrincipalFromOrigin(${JSON.stringify(origin)} + of), "popup", Services.perms.ALLOW_ACTION);`),
     // A tab the user opens with the browser's own means, in front.
     openTab: (url) =>
       privileged(`const win = Services.wm.getMostRecentWindow("navigator:browser");

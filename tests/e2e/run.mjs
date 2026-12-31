@@ -138,6 +138,9 @@ async function goPrivate({ driver, site }) {
   await driver.allowPrivateDownloads?.(url);
 }
 
+// Files that a case named itself: those may hold what the page says.
+const NAMED = /^(cleanup\.har|trace\.json)$/;
+
 // Where the pages of a run in a private window are named after all.
 async function leftBehind(session) {
   const words = [new URL(session.site.url("/")).host, encodeURIComponent(new URL(session.site.url("/")).host)];
@@ -151,7 +154,7 @@ async function leftBehind(session) {
     return found;
   })()`);
   for (const entry of readdirSync(session.home, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue;
+    if (!entry.isFile() || NAMED.test(entry.name)) continue;
     const path = join(entry.parentPath, entry.name);
     const text = readFileSync(path, "latin1");
     const at = words.map((word) => text.indexOf(word)).find((i) => i >= 0);

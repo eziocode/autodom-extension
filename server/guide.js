@@ -66,7 +66,7 @@ Never loop on take_screenshot to wait, and do not retry the same failing call un
     title: "When a call fails",
     text: `A failed result has isError and {"error": ...}, usually with a hint. Do what the hint says. The common ones:
 
-- a code that starts with SESSION_ or TAB_: code_api {guide:"sessions"}; INCOGNITO_: {guide:"incognito"}.
+- codes with SESSION_ or TAB_: code_api {guide:"sessions"}; INCOGNITO_: {guide:"incognito"}.
 - Element not found: take_snapshot, pick the ref from it. If the element comes later, wait_for_element first.
 - stale or unknown ref: the page changed. take_snapshot again.
 - Ambiguous target: pass one of the returned candidates back.
@@ -158,7 +158,7 @@ const withoutIds = (text) =>
     .replace(`${SESSION_RULE}\n\n`, "")
     .replace(" task always starts a NEW session: send it once.", "")
     .replace(/^- SESSION_\w+: .*\n/gm, "")
-    .replace("a code that starts with SESSION_ or TAB_", "a code that starts with TAB_")
+    .replace("codes with SESSION_ or TAB_", "codes with TAB_")
     .replace(" The whole script runs in your session: never pass an id inside it.", "")
     .replace(/, (session|task)\}/g, "}")
     .replace(/ \{session\}/g, "");

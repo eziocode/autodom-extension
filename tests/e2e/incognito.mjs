@@ -346,11 +346,11 @@ const PROBES = {
     check("its window is behind the user's", !(await windows()).find((x) => x.id === one.windowId)?.focused, await windows());
     r = await a("open_new_tab", { url: `${w.base}/?who=two` });
     const two = await at("who=two");
-    check("the next tab, without a word: the same window and group", two?.windowId === one.windowId && two.groupId === one.groupId && two.groupId !== -1, two);
+    check("the next tab, without a word: the same window and group", two?.windowId === one.windowId && two.groupId === (await at("who=one")).groupId && two.groupId !== -1, two);
     await a("click", { selector: "#blank" });
     await sleep(700);
     const child = await at("/child");
-    check("a page's own new tab is the session's, in the same window", child?.incognito && child.groupId === one.groupId, child);
+    check("a page's own new tab is the session's, in the same window", child?.incognito && child.groupId === (await at("who=one")).groupId && child.groupId !== -1, child);
     await a("switch_tab", { tabId: two.id });
     r = await a("run_code", { code: "return (await autodom.extract_text({})).text;" });
     check("run_code works there", /two/.test(r.text), r.text);

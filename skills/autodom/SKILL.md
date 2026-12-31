@@ -57,7 +57,7 @@ Never loop on take_screenshot to wait, and do not retry the same failing call un
 
 A failed result has isError and {"error": ...}, usually with a hint. Do what the hint says. The common ones:
 
-- a code that starts with SESSION_ or TAB_: code_api {guide:"sessions"}; INCOGNITO_: {guide:"incognito"}.
+- codes with SESSION_ or TAB_: code_api {guide:"sessions"}; INCOGNITO_: {guide:"incognito"}.
 - Element not found: take_snapshot, pick the ref from it. If the element comes later, wait_for_element first.
 - stale or unknown ref: the page changed. take_snapshot again.
 - Ambiguous target: pass one of the returned candidates back.
