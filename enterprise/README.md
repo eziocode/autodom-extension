@@ -21,7 +21,7 @@ Both installers:
 - verify the extension ID and update URL after writing,
 - print the required browser-side verification steps.
 
-> AutoDOM is Chromium-only. Managed self-hosted updates are evidence-backed
+> The installers are for Chromium browsers; for Firefox see [below](#firefox). Managed self-hosted updates are evidence-backed
 > for Chrome/Edge and best-effort for Brave. Arc, Ulaa, and other Chromium
 > browsers use the unpacked/manual path unless vendor support is verified.
 
@@ -56,6 +56,89 @@ sudo -E ./enterprise/install.sh
 $env:AUTODOM_EXTENSION_ID = "abcdefghijklmnopabcdefghijklmnop"
 powershell -ExecutionPolicy Bypass -File .\enterprise\install.ps1
 ```
+
+## Firefox
+
+The installers above do not touch Firefox. Firefox has policies of its own, in a file named `policies.json`.
+
+> **Two things first.** No signed add-on is published yet, and Firefox installs only signed ones, so this
+> works from the first signed version on. And it is written from Mozilla's documentation: AutoDOM has not
+> been tried with Firefox policies on any system.
+
+### Install the add-on by policy
+
+```json
+{
+  "policies": {
+    "ExtensionSettings": {
+      "autodom@eziocode.github.io": {
+        "installation_mode": "force_installed",
+        "install_url": "https://eziocode.github.io/autodom-extension/autodom-firefox.xpi"
+      }
+    }
+  }
+}
+```
+
+`force_installed` installs it and keeps the user from removing it; with `normal_installed` the user can turn
+it off. If the machine already has a `policies.json`, add the entry to it instead of replacing the file.
+
+| OS | Where `policies.json` goes |
+|---|---|
+| Windows | the folder `distribution` next to `firefox.exe` |
+| macOS | `Firefox.app/Contents/Resources/distribution` |
+| Linux | `/etc/firefox/policies`, or `distribution` in Firefox's own folder |
+
+AutoDOM needs Firefox 153 or newer. After the install Firefox keeps the add-on up to date by itself, see
+[UPDATES.md](../UPDATES.md#firefox). Mozilla's list of policies:
+<https://firefox-admin-docs.mozilla.org/>.
+
+### The native helper
+
+The policy installs the add-on only. The add-on does not link without the native helper
+`com.autodom.bridge`, and that is registered for each user, without admin rights. Run this as the user,
+after Firefox was started once:
+
+```bash
+npm install -g @aswincodes/autodom
+autodom setup --browser firefox --no-wait
+```
+
+It writes the helper's manifest to the place where Firefox looks for it:
+
+| OS | Manifest of the helper |
+|---|---|
+| Windows | registry key `HKCU\Software\Mozilla\NativeMessagingHosts\com.autodom.bridge`, which names the file |
+| macOS | `~/Library/Application Support/Mozilla/NativeMessagingHosts/com.autodom.bridge.json` |
+| Linux | `~/.mozilla/native-messaging-hosts/com.autodom.bridge.json` |
+
+It allows the add-on `autodom@eziocode.github.io` only. AutoDOM has no installer for the whole machine here.
+
+### Sites where AutoDOM may not act
+
+`blockedUrlPatterns` works as in Chromium browsers. In Firefox it goes under `3rdparty` in the same file,
+next to `ExtensionSettings`:
+
+```json
+{
+  "policies": {
+    "3rdparty": {
+      "Extensions": {
+        "autodom@eziocode.github.io": {
+          "blockedUrlPatterns": ["example.com/admin/*", "*.bank.example"]
+        }
+      }
+    }
+  }
+}
+```
+
+### Check it
+
+Open `about:policies` in Firefox: **Active** lists the entries, **Errors** what Firefox did not accept.
+AutoDOM is then in `about:addons`, and its popup says **Ready** once the helper is registered.
+
+To remove it, take the entry out of `policies.json` and restart Firefox.
 
 ## Verifying
 

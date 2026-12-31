@@ -6,6 +6,38 @@ All notable changes to AutoDOM are documented in this file.
 
 ## Unreleased
 
+AutoDOM works in Firefox. On the way many faults were fixed that Chromium users had too.
+
+### Firefox
+
+- **AutoDOM runs in Firefox 153 and newer,** with the same tools, names and answers. **No signed add-on is
+  published yet,** so for now it can only be loaded for one session from a clone
+  ([INSTALL.md](INSTALL.md#firefox)).
+- **What Firefox does not allow says so:** `<tool or option> is not possible in Firefox: <reason>`. All limits
+  are in [INSTALL.md](INSTALL.md#limits-in-firefox).
+- **The chat and your approvals are in Firefox's sidebar:** AutoDOM's icon in the toolbar or Alt+Shift+K;
+  Alt+Shift+L goes to the prompt.
+- **You can take away the access to websites.** AutoDOM then says what is missing, and the sidebar has a button
+  to allow it again.
+- **`autodom setup` knows Firefox** and registers the native helper for it.
+- Tried with Firefox 162 on macOS. Not tried: Windows, Linux, and an update from one signed version to the
+  next.
+
+### Dialogs
+
+- **`handle_dialog` works again.** In Chromium 159 it hung on every `alert`, `confirm` and `prompt`.
+- **It answers only a dialog that the agent was told about.** If another one has opened in its place, nothing is
+  answered and the error names the new one.
+- **A dialog that opens while a page loads can be answered.** AutoDOM watches its own tab from `navigate` on, so
+  Chrome's "started debugging" bar can show up a moment earlier than before.
+- **`navigate` answers at once when a page asks before it is left,** instead of waiting for its full time.
+- **No dialog goes unmentioned:** a reply, a script or a batch that leaves one out gets a note.
+- Accepting a `prompt` without a text gives the page's default text, as the OK button does.
+- When two frames ask at the same time, every tool says at once that only you can answer. Before, they hung.
+- `har_stop` gives you the recording while a dialog is open. Before, it was lost.
+
+### Tabs, windows and popups
+
 - **`close_popup` closes AutoDOM's own popups only.** Until now it closed any popup window, also one
   you had opened. Yours are refused now, and the error says how to let AutoDOM work in one. One you
   lent, or may have opened yourself, is given back to you and stays open. With tab isolation off,
@@ -13,6 +45,56 @@ All notable changes to AutoDOM are documented in this file.
   AutoDOM's own means: a popup that its action opened, or one it was told to work in (`pin_tab`,
   `switch_tab`). Being in front is not enough, and one you open with a click or key while AutoDOM works
   on the same page is yours.
+- **Back and forward work,** also to pages that no person has clicked in, and say when there is nothing to go
+  back to or when it is not known whether it worked.
+- **A window that the browser blocked is reported,** with its address and what to do. Before, the click counted
+  as a plain success.
+- **Popups stay popups.** `list_popups`, `wait_for_popup` and `switch_to_popup` work with the ones that AutoDOM's
+  page opens.
+- **A tab that AutoDOM's page opens in the background is recognised,** and `wait_for_new_tab` finds it. One that
+  you may have opened yourself is never moved or closed; `finish_session` names it in `leftOpen`.
+- A new tab group stays in the window of its tab, and tabs opened at the same moment share one group.
+- A session no longer loses its first tab when another tab closes at that moment.
+- `get_pinned_tab` gives the address that the tab has now.
+- A hidden tab has its real size back as soon as it is reset. A size you asked the chat for stays until you
+  reset it, also when the server is gone.
+
+### Clicking, typing and forms
+
+- **`fill_form` ticks checkboxes and chooses radios,** in the page, in frames and in shadow roots. Before, it said
+  success and changed nothing. A box that the page puts back, a list without that option, a disabled field and a
+  date or number that the browser would change are errors now.
+- **`fill_form` and `iframe_interact` fill editable content** in frames and shadow roots, and never type "null".
+- **`click_at_coordinates` and `hover` no longer wait for seconds** in a background tab or a minimised window.
+- A selector that is not valid is an error at once, instead of an empty answer or a wait until the time is up.
+- `canvas_interact`, `set_storage {clear: true}` and `set_attribute` work with their optional arguments left out.
+
+### Network, captures and PDF
+
+- **`wait_for_network_idle` waits for requests that are still running.** It can take longer than before. When the
+  time is up it names what is running, and it does not wait for streams and long polling.
+- **Large PDFs are written to a file,** by default in `Downloads/autodom-pdf`, and `print_to_pdf` takes a
+  `filePath`. Before, the reply was cut and the PDF was useless.
+- Stopping a console, network or HAR capture leaves emulation, network rules and a trace of that tab alone.
+- A capture on a page that a dialog blocks ends in a clear error instead of hanging.
+- When adding a network rule fails, no rule is left behind. `network_rules list` masks secrets in the last
+  address.
+
+### Workflows, batches and recordings
+
+- **`run_cancel` stops a routine in the middle of a step,** and nothing happens later.
+- **A step never acts on a tab you have just taken over,** nor on an element that is gone, and is not done twice.
+- **A "check" step fails when the page puts the box back.** Such a run passed before.
+- A batch with a failed step no longer counts as a success.
+- The first tab recording in a browser that has just started works.
+
+### Setup and panel
+
+- **`autodom setup --extension-id <id>` and `--browser-dir <folder>`** are for builds with an ID of their own and
+  for browsers that setup does not know. Both stay in force for later runs.
+- When setup finds Firefox next to a Chromium browser, it asks which one you mean.
+- An older extension no longer reloads again and again once a hundred of them were told to reload.
+- The send arrow and the logo in the chat are visible in light mode.
 
 ## 9.0.1
 

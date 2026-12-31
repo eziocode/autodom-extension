@@ -169,6 +169,9 @@ workflow with **sign_firefox** turned on, and stop before anything is sent when 
 missing. Mozilla's keys are in `firefox-sign` only, which installs nothing and runs our own
 `scripts/sign-firefox.mjs`.
 
+**This has never been run**, neither on GitHub nor against Mozilla: the first signing is its test. It can sign
+only a version whose tag contains `scripts/sign-firefox.mjs`, so none up to 9.0.1.
+
 ### Once
 
 1. Sign in at <https://addons.mozilla.org/developers/> with the Mozilla account that will own the
@@ -208,6 +211,12 @@ Release as `autodom-firefox-X.Y.Z.xpi` and start the workflow the same way again
 
 Mozilla may refuse the tools that run code in a page, see the audit in `docs/superpowers/specs/`.
 
+### After the first signed version
+
+- Take out the sentences that no signed add-on is published yet: `README.md`, `INSTALL.md`, `UPDATES.md`,
+  `SECURITY.md`, `enterprise/README.md`, and the paragraph "This has never been run" above.
+- Install it from the link in a normal Firefox. After the next signed version, check that Firefox updates it.
+
 ---
 
 ## 6. Sanity checklist before tagging the first release
@@ -220,7 +229,7 @@ Mozilla may refuse the tools that run code in a page, see the audit in `docs/sup
       serving it.
 - [ ] `extension/manifest.json` `update_url` resolves to the Pages URL.
 - [ ] `extension/manifest.json` `key` field matches `CHROME_EXTENSION_KEY`.
-- [ ] In the release workflow only the `release` job has `contents: write`.
+- [ ] In the release workflow only the `release` job has `contents: write`, and `firefox` in a signing run.
 - [ ] The update key exists, and its public half is in `server/update-keys.json` (section 2).
 
 Once all are checked, tag `vX.Y.Z` and push — the workflow will produce the

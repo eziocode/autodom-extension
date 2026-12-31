@@ -262,22 +262,33 @@ with the feature that needs it.
 | `tabCapture` (optional) | Records a tab as video. Chrome asks you when it is first used. |
 | `host_permissions: ["<all_urls>"]` | Tools must operate on any page the user opens. |
 
-The Firefox add-on has no `debugger`, `sidePanel`, `offscreen` or `tabCapture`
-permission; Firefox does not have them. It has two of its own:
+### In Firefox
+
+The Firefox add-on asks for the same permissions, except `debugger`, `sidePanel`, `offscreen` and
+`tabCapture`, which Firefox does not have. Its `webRequest` also feeds the network tools and HAR
+recordings. It has two permissions of its own:
 
 | Permission                 | Why it's needed |
 |----------------------------|-----------------|
-| `webRequestBlocking`       | Holds a page's `alert`, `confirm` or `prompt` until it is answered. |
-| `webRequestFilterResponse` | Reads response bodies for the network tools. |
+| `webRequestBlocking`       | Holds a page's `alert`, `confirm` or `prompt` until it is answered. Stops, delays or changes requests of one tab for `network_rules` and `emulate` (user agent, offline, latency). |
+| `webRequestFilterResponse` | Copies response bodies for a HAR recording. Holds back the text of a new page for a moment in a tab that is captured, mocked or emulated, until AutoDOM's script is in it. Slows down downloads for an emulated speed. The page gets every byte unchanged. |
 
-Tab recording needs no permission of its own there: the add-on takes pictures of the tab with
-its access to websites. It records no sound. You can take that access away at any time.
-
-Firefox shows the data types the add-on declares when it is installed: website
-content, website activity, browsing activity and authentication information
-(cookies). They cover what the tools send to the bridge on your computer and to
-the AI provider you choose. For `upload_file` in Firefox the bridge reads the
-files and sends their contents to the add-on, at most 20 MB per call.
+- **You can take the access to websites away** at any time, in `about:addons`. AutoDOM asks Firefox
+  before each tool that needs a page, so this counts from the next call on
+  ([INSTALL.md](INSTALL.md#access-to-websites)).
+- **Tab recording needs no permission of its own.** The add-on takes pictures of the tab with its access
+  to websites, and records no sound. The toolbar icon and the page show **REC** meanwhile.
+- **What AutoDOM puts into pages.** While it is linked, each page starts with a small script that can
+  hold its dialogs. In a tab that is not AutoDOM's, the page gets the browser's own functions back a moment
+  later. Scripts that see the console, answer mocks or give emulated values are only in the tab that a
+  tool asked for, until that ends. No page's security policy is changed.
+- **Declared data.** When you install the add-on, Firefox shows which data it handles: website content,
+  website activity, browsing activity and authentication information (cookies). That is what the
+  tools send to the bridge on your computer and to the AI provider you choose. Nothing goes to AutoDOM's
+  authors.
+- **Uploads.** An add-on cannot open a file by its path, so the bridge reads the files of an
+  `upload_file` call, after you approved it, and sends their contents to the add-on: at most 20 MB per
+  call, once.
 
 ## Tools that execute arbitrary JavaScript
 
@@ -325,7 +336,8 @@ the limits above and your approvals are the boundary. On top of them:
 `navigate`, new tabs, raw fetches, recordings and workflow steps take `http://` and `https://`
 addresses and `about:blank`. Scripts, pages made up in the address and pages of the browser are refused.
 A local file opens only when you switched on "Allow access to file URLs" for AutoDOM on
-`chrome://extensions`, and never a hidden file or one that looks like a key or a login.
+`chrome://extensions`, and never a hidden file or one that looks like a key or a login. In Firefox no
+local file opens: add-ons cannot do that.
 
 ## What an AI provider receives
 
@@ -395,7 +407,8 @@ show page content, so:
 - **Control.** *Step snapshots* in the popup's Features tab: `AutoDOM tabs`
   (the default: only tabs AutoDOM opened), `All tabs`, or `Off`. Capture keeps
   the tab's debugger attached, which makes Chrome show its "started debugging"
-  bar; cancelling the bar stops capture on that tab.
+  bar; cancelling the bar stops capture on that tab. Firefox has no debugger for add-ons and no such
+  bar; there *Off* is the way to stop it.
 
 Frames are not sent anywhere but the local bridge, and reach a model only when
 the agent calls `step_trail {action: "get"}`.
@@ -411,14 +424,14 @@ The folder is in your home directory, and the postinstall step never creates it 
 
 - **What the postinstall step does.** `npm install -g` runs `autodom --postinstall`, which
   prepares `~/AutoDOM` and registers the native helper (`com.autodom.bridge`, below) for the
-  Chromium browsers it finds. AutoDOM's step makes no network request, prints nothing, and always exits 0,
+  Chromium browsers it finds, and for Firefox if it was started before. AutoDOM's step makes no network request, prints nothing, and always exits 0,
   so it can never fail an install.
 - **When it does nothing.** Under `sudo` or as root (a root-owned `~/AutoDOM` and a helper
   registered for root would help nobody), for a local (non-global) install, and when
   `AUTODOM_SKIP_POSTINSTALL` is set. `autodom setup` does the same work on request and reports
   problems.
 - **Who owns the native helper.** The helper is registered per user (no admin) and its manifest
-  allows only AutoDOM's extension ID. Installing claims it: `npm install`, `autodom setup` and
+  allows only AutoDOM's extension ID, in Firefox `autodom@eziocode.github.io`. Installing claims it: `npm install`, `autodom setup` and
   `setup.sh` register it for the server folder they run from, even if another checkout had it.
   An ordinary start (`autodom` run by your IDE) never takes it from a checkout that still
   exists; it repairs the registration only when the registered `native-host.js` is gone.
@@ -435,12 +448,15 @@ before anything is downloaded. Before signing, the maintainer's tool compares th
 by file with the source.
 
 So neither a changed download nor somebody who controls the repository can send code to an install through
-this updater. Two other ways do not use this key:
+this updater. Three other ways do not use this key:
 
 - **npm** delivers the first install and `npm update -g`. The release workflow publishes that package, with
   npm's trusted publishing instead of a stored token.
 - **A managed Chrome install** is updated by Chrome, which checks the CRX signature. That key is in GitHub's
   secrets, in a job that installs nothing and runs only the repository's own packer.
+- **The Firefox add-on** is updated by Firefox, which takes only what Mozilla signed. Whoever holds the keys
+  of the Mozilla account can have a version signed. They are for GitHub's secrets, in a job that installs
+  nothing, runs only the repository's own script and starts only by hand. No version has been signed yet.
 
 ## Reporting a vulnerability
 
