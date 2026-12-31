@@ -76,13 +76,14 @@ without them is isolated the same way (`extension/background/tab-isolation.js`).
 - `handBack()` is the one way a tab leaves a session and stays open: an adopted tab given back, `disown`,
   and an owned tab that is not closed (it is the user's, a timed release with the user on it, a window that
   cannot be kept open, a close that failed). First it awaits the `onGiveBack(fn)` hooks with the tab id, 2 s
-  at most for all of them, while the tab is still in place and taken; `inTime()`, their second argument, is
-  false after that. The service worker's `_giveTabBack` resets the tab's size there and takes the debugger
-  off it. The user's own HAR recording keeps the debugger; then every override is taken back by hand
-  (`_clearOverrides`). A performance trace of the session's ends (`_dropTrace`). What was captured on the
-  tab (console, network, screenshot baselines, a macro recorder) goes too: the next holder must not read it.
-  A snapshot diff's baseline is kept per client in the server. Last, once nobody holds the tab, it calls the
-  `onTabReleased(fn)` hooks (Firefox gives the page its own dialogs back).
+  at most for all of them (10 s in Firefox, `giveBackMs`), while the tab is still in place and taken;
+  `inTime()`, their second argument, is false after that. The service worker's `_giveTabBack` resets the
+  tab's size there and takes the debugger off it. The user's own HAR recording keeps the debugger; then
+  every override is taken back by hand (`_clearOverrides`). A performance trace of the session's ends
+  (`_dropTrace`). What was captured on the tab (console, network, screenshot baselines, a macro recorder)
+  goes too: the next holder must not read it. A snapshot diff's baseline is kept per client in the server.
+  Last, once nobody holds the tab, it calls the `onTabReleased(fn)` hooks (Firefox gives the page its own
+  dialogs back).
 - A page that asks the user before it is left keeps the browser from answering `tabs.remove`. No close waits
   for that: `AutoDOMBrowser.leavePage` gives up when the question is reported (Chrome without a debugger:
   after 3 s), and `closeTab()` after 5 s in any case, because all releases share one turn. A session's tabs
@@ -148,7 +149,8 @@ without them is isolated the same way (`extension/background/tab-isolation.js`).
     watch is `AUTODOM_USER_INPUT`). Real input that AutoDOM sends itself goes through `_sendInput`, which
     notes it for both.
   - `openedFrom(tab)` gives the page a tab came from (`page_changes.new_tabs`), `openerOf(tab)` as far as it
-    is known now.
+    is known now. `briefTabOf(tabId)`: whose a tab was that closed again at once, as Firefox makes one for a
+    file; `list_downloads` and `wait_for_download` need it.
 
 ## Connected to
 
