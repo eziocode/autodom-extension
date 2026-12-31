@@ -1569,6 +1569,22 @@
  },
  {
   "tool": "get_network_requests",
+  "case": "a call that is cancelled and repeated at once, through a service worker",
+  "group": "network",
+  "status": "pass",
+  "ms": 1538,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "a call that is cancelled and repeated at once, to another site",
+  "group": "network",
+  "status": "pass",
+  "ms": 562,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
   "case": "method, status and failures",
   "group": "network",
   "status": "pass",

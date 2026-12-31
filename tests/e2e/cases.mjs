@@ -2390,10 +2390,16 @@ function imageSize({ data }) {
     },
     cleanup: (t) => t.call("get_network_requests", { stop: true }),
   });
+  // One that is registered again, after another case, is active already and claims nothing by itself.
+  const passWorker = (page) => page.eval(`navigator.serviceWorker.register("/pass-worker.js").then(() => navigator.serviceWorker.ready).then(({ active }) => new Promise((done) => {
+    if (navigator.serviceWorker.controller) return done(true);
+    navigator.serviceWorker.oncontrollerchange = () => done(true);
+    active.postMessage("claim");
+  }))`);
   for (const viaWorker of [false, true]) network("get_network_requests", `a call that is cancelled and repeated at once, ${viaWorker ? "through a service worker" : "to another site"}`, {
     setup: async (t, page) => {
       if (viaWorker) {
-        await page.eval(`navigator.serviceWorker.register("/pass-worker.js").then(() => new Promise((done) => { if (navigator.serviceWorker.controller) done(); else navigator.serviceWorker.oncontrollerchange = done; })).then(() => true)`);
+        await passWorker(page);
         t.undo(() => page.eval("navigator.serviceWorker.getRegistrations().then((all) => Promise.all(all.map((r) => r.unregister()))).then(() => true)"));
       }
       await t.must("get_network_requests", { clear: true });
@@ -2538,7 +2544,7 @@ function imageSize({ data }) {
   });
   network("get_network_requests", "a picture of another site that a service worker fetched is no failure", {
     setup: async (t, page) => {
-      await page.eval(`navigator.serviceWorker.register("/pass-worker.js").then(() => new Promise((done) => { if (navigator.serviceWorker.controller) done(); else navigator.serviceWorker.oncontrollerchange = done; })).then(() => true)`);
+      await passWorker(page);
       t.undo(() => page.eval("navigator.serviceWorker.getRegistrations().then((all) => Promise.all(all.map((r) => r.unregister()))).then(() => true)"));
       await t.must("get_network_requests", { clear: true });
       const other = t.url("/picture.png?theirs", "localhost");
