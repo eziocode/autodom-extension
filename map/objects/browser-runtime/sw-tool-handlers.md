@@ -81,6 +81,8 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
   stopped (`detachDebuggerSafe` with `force`) takes the session, and the debugging bar, off the tab only
   when no emulation, size, rule, trace or drag needs it. `get_console_logs {stop}` during a HAR recording
   leaves the capture to `har_stop`.
+  On a tab of the user's, watching for dialogs only shares a session and holds none. An end that an open
+  dialog held up is made up for when the dialog has gone (`_detachDue`).
 - The first capture on a page (`get_console_logs`, `get_network_requests`, `har_start`) answers
   `PAGE_BLOCKED` when a dialog nobody watched for blocks it (`_orSilent`). A page busy with a script answers
   `Performance.getMetrics` all the same and is waited for, so 5 s of silence are enough; in a session that

@@ -1466,3 +1466,79 @@ test("two frames ask at the same time: the first is closed by Chromium, the seco
   event("Closed", { result: true });
   assert.equal(sw.run("_pendingDialogs.has(1)"), false);
 });
+
+// ── the debugging bar on a tab of the user's ────────────────────────────
+
+const FRAME = { "Page.getFrameTree": () => ({ frameTree: { frame: { id: "f", url: "https://crm.test/" } } }) };
+const dialogEvent = (sw, method, params) => sw.chrome.debugger.onEvent.fire({ tabId: 1 }, `Page.javascriptDialog${method}`, params);
+
+test("on a tab AutoDOM does not own, watching for dialogs never keeps the session", async () => {
+  for (const [start, end] of [
+    [["emulate", { timezone: "Asia/Tokyo" }], ["emulate", { reset: true }]],
+    [["get_console_logs", {}], ["get_console_logs", { stop: true }]],
+  ]) {
+    const sw = await ready();
+    await sw.tool(...start);
+    await sw.tool("click", { selector: "#save" });
+    assert.equal(sw.run("_dialogWatchTabs.has(1)"), true, "it watches while the session is there");
+    await sw.tool(...end);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual([sw.detached.length, sw.run("_dialogWatchTabs.has(1)")], [1, false], end[0]);
+  }
+  const both = await ready();
+  await both.tool("emulate", { timezone: "Asia/Tokyo" });
+  await both.tool("get_console_logs", {});
+  await both.tool("click", { selector: "#save" });
+  await both.tool("get_console_logs", { stop: true });
+  assert.equal(both.detached.length, 0, "the emulation still needs it");
+  await both.tool("emulate", { reset: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(both.detached.length, 1);
+});
+
+test("a detach that an open dialog held up is made up for, whoever answers", async () => {
+  for (const who of ["agent", "user"]) {
+    const sw = await ready({ cdp: FRAME });
+    await sw.tool("har_start", { actions: false });
+    await sw.tool("click", { selector: "#save" });
+    dialogEvent(sw, "Opening", { type: "confirm", message: "sure?" });
+    await sw.tool("har_stop", {});
+    assert.equal(sw.detached.length, 0, "only this session can answer");
+    if (who === "agent") await sw.tool("handle_dialog", { action: "accept" });
+    else {
+      dialogEvent(sw, "Closed", { result: true });
+      // The page asks again at once: that one, too, needs the session.
+      dialogEvent(sw, "Opening", { type: "confirm", message: "really?" });
+      await new Promise((r) => setTimeout(r, 900));
+      assert.equal(sw.detached.length, 0, "not between two dialogs");
+      dialogEvent(sw, "Closed", { result: true });
+    }
+    await new Promise((r) => setTimeout(r, 900));
+    assert.equal(sw.detached.length, 1, who);
+  }
+});
+
+test("a detach that is made up for waits for a call that is running on the tab", async () => {
+  const sw = await ready({ cdp: FRAME });
+  await sw.tool("har_start", { actions: false });
+  await sw.tool("click", { selector: "#save" });
+  dialogEvent(sw, "Opening", { type: "confirm", message: "sure?" });
+  await sw.tool("har_stop", {});
+  sw.run("var running = { tabId: 1 }; _inflightCallContexts.add(running)");
+  dialogEvent(sw, "Closed", { result: true });
+  await new Promise((r) => setTimeout(r, 900));
+  assert.equal(sw.detached.length, 0);
+  sw.run("_inflightCallContexts.delete(running)");
+  await new Promise((r) => setTimeout(r, 900));
+  assert.equal(sw.detached.length, 1);
+});
+
+test("on AutoDOM's own tab the watch keeps the session, as before", async () => {
+  const sw = await ready();
+  sw.run("AutoDOMTabGroup.isOwnedByAnyClient = () => true");
+  await sw.tool("click", { selector: "#save" });
+  await sw.tool("emulate", { timezone: "Asia/Tokyo" });
+  await sw.tool("emulate", { reset: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual([sw.detached.length, sw.run("_dialogWatchTabs.has(1)")], [0, true]);
+});

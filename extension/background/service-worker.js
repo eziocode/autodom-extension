@@ -7838,6 +7838,7 @@ const _dragIntercepts = new Map();
 function _forgetDialogTab(tabId) {
   _pendingDialogs.delete(tabId);
   _crowdedOut.delete(tabId);
+  _detachDue.delete(tabId);
   _dialogWatchTabs.delete(tabId);
   _dialogWaiters.delete(tabId);
   _dragIntercepts.delete(tabId);
@@ -7865,6 +7866,7 @@ if (AutoDOMBrowser.cdp?.onEvent) {
         _onlyUser.set(dialog, `another frame had asked "${_crowdedOut.get(tabId)}": the browser answered that with Cancel when this one opened, and AutoDOM cannot reach this one any more`);
       } else {
         _pendingDialogs.delete(tabId);
+        if (_detachDue.has(tabId)) setTimeout(_makeUpDetach, DETACH_AFTER_DIALOG_MS, tabId);
       }
       _crowdedOut.delete(tabId);
     }
@@ -7877,20 +7879,19 @@ if (AutoDOMBrowser.cdp?.onEvent) {
 
 // Keep a debugger session on the tab for dialog events, when the
 // dialogWatch setting allows it. A session that is already attached
-// (console capture, HAR) is shared at no extra cost.
+// (console capture, HAR) is shared at no extra cost, and then goes when its
+// owner is done with it: on a tab of the user's the watch alone keeps no session.
 async function _armDialogWatch(tabId) {
   if (_whyNot("Page.handleJavaScriptDialog") || _dialogWatchTabs.has(tabId)) return;
   const mode = (await _getFeatures()).dialogWatch || "owned";
-  const shared = _debuggerAttached.has(tabId);
-  if (!shared && !AutoDOMBrowser.can.watchQuietly) {
-    if (mode === "off") return;
-    if (mode !== "always" && !_AutoDOMTabGroup()?.isOwnedByAnyClient?.(tabId)) return;
-  }
+  const wanted = AutoDOMBrowser.can.watchQuietly || mode === "always" ||
+    (mode !== "off" && !!_AutoDOMTabGroup()?.isOwnedByAnyClient?.(tabId));
+  if (!wanted && !_debuggerAttached.has(tabId)) return;
   try {
     await ensureDebugger(tabId);
     await AutoDOMBrowser.cdp.sendCommand({ tabId }, "Page.enable");
     _dialogWatchTabs.add(tabId);
-    _holdDebugger(tabId, "dialog");
+    if (wanted) _holdDebugger(tabId, "dialog");
   } catch (_) {
     // No session (DevTools open on the tab, restricted page): the
     // blocked-page check below still applies.
@@ -16763,7 +16764,9 @@ async function detachDebuggerSafe(tabId, { force = false } = {}) {
     (force
       ? holds().some((owner) => owner !== "dialog" && !owner.startsWith("steps:"))
       : holds().length || globalThis.AutoDOMDebugCapture?.isActive(tabId));
+  if (_pendingDialogs.has(tabId)) _detachDue.add(tabId);
   if (held()) return;
+  _detachDue.delete(tabId);
   await _tabSize?.beforeDetach(tabId);
   if (held()) return; // taken again while a capture ended
   try {
@@ -16776,6 +16779,17 @@ async function detachDebuggerSafe(tabId, { force = false } = {}) {
     _debuggerHolds.delete(tabId);
     _dialogWatchTabs.delete(tabId);
   }
+}
+
+// Tabs whose session was to end while a dialog was open. When the dialog has gone that is made
+// up for, but not between two dialogs of the page or in the middle of a call.
+const _detachDue = new Set();
+const DETACH_AFTER_DIALOG_MS = 500;
+function _makeUpDetach(tabId) {
+  if (!_detachDue.has(tabId) || _pendingDialogs.has(tabId)) return; // the next dialog's end comes here too
+  if ([..._inflightCallContexts].some((ctx) => ctx.tabId === tabId)) return void setTimeout(_makeUpDetach, DETACH_AFTER_DIALOG_MS, tabId);
+  _detachDue.delete(tabId);
+  void detachDebuggerSafe(tabId);
 }
 
 function trackDebuggerAttachment(tabId) {
