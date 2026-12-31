@@ -13,11 +13,16 @@ places.
 **If "Update" fails with `spawn npm ENOENT`,** your version cannot install this release by itself. Do it once by
 hand; your settings stay:
 
-1. Close the browser and the apps that use AutoDOM.
-2. For the npm install, run `npm install -g @aswincodes/autodom@latest`, rename the folder `~/AutoDOM` to
-   `AutoDOM-old`, and run `autodom setup`. For a clone or a share bundle, run `bash update.sh` in its folder.
-3. Open the browser again. If the popup still shows the old version, press Reload on the extensions page. Then you
-   can delete `AutoDOM-old`.
+1. For the npm install, run this in a terminal:
+
+   ```bash
+   npm install -g @aswincodes/autodom@latest && mv ~/AutoDOM ~/AutoDOM-old && autodom --stop
+   ```
+
+   On Windows, close the browser and the apps that use AutoDOM, then do the three steps one at a time and rename
+   the `AutoDOM` folder in your user folder by hand. For a clone or a share bundle, run `bash update.sh` in its
+   folder instead.
+2. Press Reload on AutoDOM on the browser's extensions page. Delete `AutoDOM-old` when everything works.
 
 - **HAR recordings mask more.** Values with a secret name (`password`, `token`, `otp`, ...) in JSON,
   form and multipart bodies are now masked whatever type the page or the server gave the body, also
