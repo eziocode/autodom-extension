@@ -137,6 +137,7 @@
         } catch (err) {
           // One that only timed out may still be applied later; one that failed never is.
           undo = err.code === "DRAG_STUCK";
+          err.focusRefused = !undo; // for callers that can do without
           throw err;
         }
         return await work();

@@ -11014,7 +11014,7 @@ async function toolHover(params, ctx) {
     }
   };
   try {
-    await _withPageFocus(tab.id, tab.active === false || hiddenPage, movePointer, HOVER_CMD_TIMEOUT_MS);
+    await _withFocusIfPossible(tab.id, tab.active === false || hiddenPage, movePointer, HOVER_CMD_TIMEOUT_MS);
   } catch (err) {
     if (err?.code === "HOVER_STUCK" || err?.code === "DRAG_STUCK") {
       _hiddenInputStall.add(tab.id);
@@ -11229,7 +11229,7 @@ function _debugCapture() {
 
 const _captureBlocked = () => ({
   error: "PAGE_BLOCKED",
-  hint: "The page does not respond, so nothing can be captured on it. Most likely it shows a dialog from before AutoDOM watched this tab; only the user can answer that one.",
+  hint: "The page does not respond, so nothing can be captured on it. It may be busy, or show a dialog from before AutoDOM watched this tab; only the user can answer that one.",
 });
 
 // Starts capture on the tab. Returns { cap, started }, { fallback: reason }, or { blocked: the
@@ -13449,6 +13449,12 @@ const DRAG_CURSOR_SETTLE_MS = 150;
 const _hiddenInputStall = new Set();
 // For hover, drag_and_drop and click_at_coordinates: see makeFocusEmulation in pointer-input.js.
 const _withPageFocus = globalThis.AutoDOMPointer?.makeFocusEmulation((tabId, method, params) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, params));
+// The same for input that also works, only later, when the browser refuses focus emulation.
+const _withFocusIfPossible = (tabId, needed, work, timeoutMs) =>
+  _withPageFocus(tabId, needed, work, timeoutMs).catch((err) => {
+    if (!err?.focusRefused) throw err;
+    return work();
+  });
 chrome.tabs.onRemoved.addListener((tabId) => _hiddenInputStall.delete(tabId));
 
 const _DRAG_USER_SELECT_CSS = "*,*::before,*::after{user-select:none!important;-webkit-user-select:none!important}";
@@ -19698,7 +19704,7 @@ async function toolClickAtCoordinates(params, ctx) {
         }
       };
       // A busy page answers late, as it does for the click itself.
-      await _withPageFocus(tab.id, hidden, press, 10000);
+      await _withFocusIfPossible(tab.id, hidden, press, 10000);
     } catch (err) {
       return { error: `Trusted click failed: ${err.message}. Retry with trusted:false for synthetic events.` };
     } finally {

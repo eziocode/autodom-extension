@@ -1417,6 +1417,7 @@ test("a capture on a page that a dialog blocks ends in a clear error; a busy pag
     const { result, ms } = await stuck.tool(tool, {});
     assert.equal(result.error, "PAGE_BLOCKED", `${tool}: ${JSON.stringify(result)}`);
     assert.match(result.hint, /dialog.*only the user can answer/i, tool);
+    assert.match(result.hint, /may be busy/, tool);
     assert.ok(ms < 3000, `${tool} took ${ms} ms`);
     assert.equal(stuck.run("AutoDOMDebugCapture.isActive(1) || _debuggerAttached.has(1)"), false, `${tool}: nothing is left on the tab`);
     // A script that runs for long: the page answers nothing but this one.
