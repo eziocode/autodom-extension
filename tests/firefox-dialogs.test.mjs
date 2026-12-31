@@ -1417,6 +1417,7 @@ test("the chat agent: a turn does not answer what came in place of its dialog, i
     const asked = await chat(sw, turns);
     assert.equal(other.done, false);
     assert.match(asked.at(-1), /not been reported yet: confirm .*Delete everything\?/);
+    assert.match((await sw.tool("handle_dialog", { action: "dismiss" })).result.error, /not been reported yet: confirm "Delete everything\?"/, "only the chat has heard of it");
     assert.equal((await sw.tool("handle_dialog", { action: "dismiss" })).result.success, true);
   }
 });

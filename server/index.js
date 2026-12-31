@@ -12647,7 +12647,7 @@ server.addTool({
       .boolean()
       .optional()
       .describe(
-        "Accepted for older callers; changes nothing. A user's tab is never closed.",
+        "For older callers; changes nothing",
       ),
   }),
   execute: async (params) => {
@@ -13035,7 +13035,7 @@ server.addTool({
 server.addTool({
   name: "wait_for_network_idle",
   description:
-    "Wait until no request of the page is running and none began or ended for idleTime. Useful for SPAs and dynamic pages. Not waited for, and named in `note`: event streams, video, audio, and requests open for over 5 s (or half the timeout, if more). With a timeout under 6.7 s also a GET that has had no answer for 3/4 of it, but at least 2 s, as in long polling.",
+    "Wait until no request of the page is running and none began or ended for idleTime. Requests that stay open (event streams, video, long polling) are not waited for, but named in `note`.",
   parameters: z.object({
     timeout: z
       .coerce.number()
@@ -14053,7 +14053,7 @@ server.addTool({
   name: "close_popup",
   description:
     "Close a popup window that AutoDOM's page opened, by its windowId (from list_popups). " +
-    "The user's own popups and normal browser windows are refused; a popup the user lent, or may have opened, goes back to them.",
+    "The user's popups and normal windows are refused; one the user lent, or may have opened, goes back to them.",
   parameters: z.object({
     windowId: z.number().describe("Window ID of the popup/window to close"),
   }),
@@ -14487,7 +14487,7 @@ server.addTool({
 server.addTool({
   name: "print_to_pdf",
   description:
-    "Export the current page as a PDF. A small one comes back as base64 in `data`; a larger one is written to disk (default ~/Downloads/autodom-pdf/) and the reply has its path and size. Give filePath to always write a file.",
+    "Export the current page as a PDF. A small one comes back as base64 in `data`; a larger one is written to disk (default ~/Downloads/autodom-pdf/) and the reply has its path and size.",
   parameters: z.object({
     landscape: z
       .boolean()

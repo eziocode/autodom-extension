@@ -64,6 +64,7 @@ function fakeWebRequest() {
     let reply = {};
     for (const { fn, filter, extra } of [...listeners.get(name)]) {
       if (filter?.tabId != null && filter.tabId !== d.tabId) continue;
+      if (filter?.types && !filter.types.includes(d.type)) continue;
       if (filter?.urls?.[0]?.includes("__autodom") && !new URL(d.url).pathname.startsWith("/__autodom_dialog__")) continue;
       const answer = fn(structuredClone(d));
       if (!extra.includes("blocking")) continue;

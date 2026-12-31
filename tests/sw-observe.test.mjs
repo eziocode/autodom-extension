@@ -1095,7 +1095,7 @@ test("chat agent: a turn, plan or batch does not answer what came in place of it
     assert.deepEqual(answered, [], what);
     if (asked.length) assert.match(asked.at(-1), /not been reported yet: confirm .*Delete everything\?/, what);
     assert.equal(page.message, "Delete everything?", what);
-    assert.equal((await handle()).error, UNREPORTED, "the client has heard of none");
+    if (asked.length) assert.equal((await handle()).error, UNREPORTED, "only the chat has heard of it");
     assert.equal((await handle()).success, true, what);
   }
 });

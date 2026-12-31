@@ -13083,7 +13083,8 @@ async function toolCloseTab(params, ctx) {
     // Closing the tab of a popup closes the popup.
     const popup = await _popupOwner(tabId, ctx);
     if (popup?.error) return popup;
-    if (popup?.whose === "lent") holder = _holderOf(ctx); // since before isolation was switched off
+    // The caller's since before isolation was switched off: the same rules hold for it.
+    if (Tab.clientOwning(tabId) != null && Tab.clientOwning(tabId) === _holderOf(ctx)) holder = _holderOf(ctx);
   }
   if (holder) {
     const r = await Tab.closeManagedTab(holder, tabId);
