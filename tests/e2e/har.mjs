@@ -28,6 +28,12 @@ const cases = {
   "form as JSON": [`fetch("/a", { method: "POST", headers: { "content-type": "application/json" }, body: "user=ada&password=hunter2" })`, "user=ada"],
   "form without a type": [`fetch("/a", { method: "POST", body: new TextEncoder().encode("user=ada&password=hunter2") })`, "user=ada"],
   multipart: [`(() => { const f = new FormData(); f.append("user", "ada"); f.append("password", "hunter2"); return fetch("/a", { method: "POST", body: f }); })()`, 'name=\\"user\\"'],
+  "HTML form as text/plain": [`new Promise((done) => {
+    document.body.innerHTML = '<iframe name=f></iframe><form method=post action="/a" target=f enctype="text/plain"><input name="full name" value=ada><input name=password value=hunter2></form>';
+    document.querySelector("iframe").addEventListener("load", () => done({ text: async () => "" }));
+    document.querySelector("form").submit();
+  })`, "full name=ada"],
+  "GraphQL response": [`fetch("/graphql", { method: "POST", headers: { "content-type": "application/graphql+json" }, body: '{"query":"q","variables":{"password":"hunter2"}}' })`, '"id":7'],
   "OAuth form response": [`fetch("/oauth")`, "scope=repo"],
   "JSON response as text/plain": [`fetch("/text")`, '"n":1'],
   "guarded JSON response": [`fetch("/guard")`, ")]}'"],
@@ -36,6 +42,7 @@ const cases = {
   "secret in Location": [`fetch("/go")`, "/a?token=REDACTED"],
 };
 const answers = {
+  "/graphql": ["application/graphql-response+json", '{"data":{"login":{"token":"hunter2","id":7}}}'],
   "/oauth": [FORM, "access_token=hunter2&scope=repo&token_type=bearer"],
   "/text": ["text/plain", '{"access_token":"hunter2","n":1}'],
   "/guard": ["application/json", `)]}'\n{"token":{"value":"hunter2"},"n":1}`],
