@@ -58,7 +58,7 @@
   // One name at a time, because only the result of the last file is told.
   async function injectOne(tabId, target, name, config) {
     const run = async (more) => {
-      const frames = await within(INSTALL_MS, chrome.scripting.executeScript({ target: { tabId, ...target }, injectImmediately: true, ...more }));
+      const frames = await within(INSTALL_MS, AutoDOMBrowser.executeScript({ target: { tabId, ...target }, injectImmediately: true, ...more }));
       return { frames, top: frames.find((frame) => !frame.frameId) ?? {} };
     };
     const [hookFile, pageFile] = FILES[name];

@@ -2518,8 +2518,9 @@
       unknown: true,
       error: `It is not known whether this step acted: ${why || "the page went away before it answered"}. Look at the page before you do it again.`,
     });
-    // The browser's words for a call that never got into a page.
-    const neverRan = (err) => /^(cannot (access|inject)|missing host permission|no (tab|frame) with id|invalid (tab|frame) id)/i.test(String((err && err.message) || err));
+    // The browser's words for a call that never got into a page. ctx.isRefusal knows more where a
+    // page's own words can come back.
+    const neverRan = (err) => ctx.isRefusal ? ctx.isRefusal(err) : /^(cannot (access|inject)|missing host permission|no (tab|frame) with id|invalid (tab|frame) id)/i.test(String((err && err.message) || err));
 
     // A step of a run, in the page. The page asks before it acts (mayAct), so without a yes
     // nothing was done, and the step can go on in the page that came instead, unless

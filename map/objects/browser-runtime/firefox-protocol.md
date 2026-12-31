@@ -72,13 +72,14 @@ answering those commands leaves the tools the same in both browsers.
 
 - `extension/firefox/site-access.js` (`AutoDOMFirefoxAccess`): the user can take the access to
   websites away. `_runToolHandler` asks `toolRefusal` before each tool that needs a page, so nothing
-  is kept and access that comes back works at once. `pageRefusal` turns "Missing host permission",
-  Firefox's text for both cases, into "no access" or "restricted page". `RESTRICTED_HOSTS` copies a
+  is kept and access that comes back works at once. Tools inject through its `executeScript`, which turns
+  "Missing host permission", Firefox's text for both cases, into "no access" or "restricted page", and
+  marks that error object (`isRefusal`). A page can throw the same words, so text is never read for it. `RESTRICTED_HOSTS` copies a
   Firefox preference that an add-on cannot read. The button is in the side panel
   (`extension/sidepanel/site-access.js`, message `SITE_ACCESS`).
   - The first blank document of a new tab takes no script while its page is on the way (Chromium holds the
     script). `pageComes` waits for that page: until the call's own time is up, or it is cancelled. Until
-    then `pageRefusal` says "not answered yet", and "blank" or "restricted" only of a tab that has loaded.
+    then the error says "not answered yet", and "blank" or "restricted" only of a tab that has loaded.
   - Three states: all websites, some, none. `tabs.captureTab` needs all of them, whatever the tab
     shows, so with some a picture or a recording is refused in its own words. Tools that run steps
     are not asked about, their steps are.

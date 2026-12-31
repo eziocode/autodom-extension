@@ -3,7 +3,7 @@
  *
  * The user can take the access away, for every site or for one, and give it back at any
  * time, so it is asked before each call that needs a page. Firefox's own refusal is the
- * same text for "no access" and for a page no add-on may touch; pageRefusal() tells them apart.
+ * same text for "no access" and for a page no add-on may touch; inWords() tells them apart.
  */
 (function () {
   "use strict";
@@ -17,7 +17,6 @@
   const SOME_SITES =
     `AutoDOM has access to some websites only, and Firefox lets it take a picture of a tab or record one only with access to all of them. ${ASK}`;
   // "Cannot inject" is what the waits look for to stop at once.
-  const SAID = "Cannot inject script into this page: it is restricted";
   const RESTRICTED =
     "Cannot inject script into this page: it is restricted. Firefox lets no add-on act on its own pages (about:, view-source:) or on Mozilla's add-on and account sites.";
   const OWN_PAGE =
@@ -25,7 +24,7 @@
   const BLANK = "Cannot inject script into this page: the tab is blank (about:blank), there is no website in it yet. Call navigate first.";
   // No "Cannot inject": the waits go on.
   const COMING = "The website has not answered yet: this tab is still loading its page. Wait for it with wait_for_element or wait_for_text.";
-  const CAME = "The page of this tab came only now. Call the tool again.";
+  const CAME = "The page of this tab came only now, so this script was not run in it. Look at the page before you go on.";
   // "… for the tab", or "… for the tab or frames" when frames or documents were named.
   const FIREFOX_REFUSED = /Missing host permission/;
 
@@ -154,7 +153,34 @@
     return otherFrame(`${closed.size === 1 ? "a frame" : "some frames"} in this page (${[...closed].slice(0, 3).join(", ")}${closed.size > 3 ? ` and ${closed.size - 3} more` : ""})`);
   }
 
-  const isRefusal = (message) => FIREFOX_REFUSED.test(message) && !message.includes(SAID);
+  // Only a rejection of scripting.executeScript is Firefox's refusal. A page can throw the same words,
+  // so no text that comes back from one is ever read for it.
+  const refusals = new WeakSet(); // the errors made of those rejections
+  const watches = new Set(); // { tabId, begun, refused }: of the scripts for a tab since watchScripts()
+
+  function watchScripts(tabId) {
+    const watch = { tabId, begun: 0, refused: 0, stop: () => watches.delete(watch) };
+    watches.add(watch);
+    return watch;
+  }
+
+  /** scripting.executeScript, but a refusal says what stands behind it. Such a script did not run. */
+  async function executeScript(injection) {
+    const { tabId, frameIds, documentIds } = injection.target;
+    const mine = [...watches].filter((watch) => watch.tabId === tabId);
+    for (const watch of mine) watch.begun++;
+    try {
+      return await chrome.scripting.executeScript(injection);
+    } catch (err) {
+      if (/^(no|invalid) (tab|frame|document)/i.test(err?.message)) refusals.add(err); // nor did this one run
+      if (!FIREFOX_REFUSED.test(err?.message)) throw err;
+      for (const watch of mine) watch.begun--, watch.refused++;
+      const refusal = new Error(await inWords(err.message, tabId, { frameId: frameIds?.[0], documentId: documentIds?.[0] }));
+      refusals.add(refusal);
+      throw refusal;
+    }
+  }
+
   const isThere = (tabId) => Promise.race([
     chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: () => 1, injectImmediately: true }).then(() => true, () => false),
     new Promise((resolve) => setTimeout(resolve, 1000, true)), // not refused at least
@@ -164,8 +190,8 @@
    * Firefox refuses a script while the page of a new tab is on its way: the tab still has its first
    * blank document. See browser-adapter.js.
    */
-  async function pageComes(message, tabId, { tool, tries = 0, until = 0, signal } = {}) {
-    if (!isRefusal(message) || !needsPage(tool)) return false;
+  async function pageComes(tabId, { tool, tries = 0, until = 0, signal } = {}) {
+    if (!needsPage(tool)) return false;
     let tell = () => {};
     const changed = (id) => id === tabId && tell();
     const committed = (details) => details.frameId === 0 && changed(details.tabId);
@@ -177,7 +203,7 @@
     try {
       for (let looks = 0; ; looks++) {
         const change = new Promise((resolve) => (tell = resolve));
-        const left = until - Date.now();
+        const left = Math.max(0, until - Date.now());
         let timer;
         const orLate = (promise) =>
           Promise.race([promise, change, new Promise((resolve) => (timer = setTimeout(resolve, left)))]).finally(() => clearTimeout(timer));
@@ -207,9 +233,8 @@
     }
   }
 
-  /** What stands behind Firefox's refusal of a script, or null for any other error. */
-  async function pageRefusal(message, tabId, { frameId, documentId } = {}) {
-    if (!isRefusal(message) || message.includes(COMING)) return null;
+  /** What stands behind Firefox's refusal of a script. */
+  async function inWords(message, tabId, { frameId, documentId }) {
     const tab = tabId == null ? null : await chrome.tabs.get(tabId).catch(() => null);
     let address = tab?.url;
     let isTop = true;
@@ -233,5 +258,5 @@
     return `${isRestricted(address) ? RESTRICTED : OWN_PAGE} (${message})`;
   }
 
-  globalThis.AutoDOMFirefoxAccess = { ASK, siteAccess, someAccess, noAccess, hostOf, captureTab, toolRefusal, pageComes, pageRefusal, closedFrame, unseenRequests, rulesReach, isRestricted, RESTRICTED_HOSTS };
+  globalThis.AutoDOMFirefoxAccess = { ASK, siteAccess, someAccess, noAccess, hostOf, captureTab, toolRefusal, executeScript, isRefusal: (err) => refusals.has(err), watchScripts, pageComes, closedFrame, unseenRequests, rulesReach, isRestricted, RESTRICTED_HOSTS };
 })();

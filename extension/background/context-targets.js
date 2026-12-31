@@ -197,7 +197,7 @@
       const info = { frameId: frame.frameId, ...(frame.parentFrameId >= 0 && { parentFrameId: frame.parentFrameId }),
         ...(frame.documentId && { documentId: frame.documentId }) };
       try {
-        const [injected] = await chrome.scripting.executeScript({
+        const [injected] = await AutoDOMBrowser.executeScript({
           target: frame.documentId ? { tabId, documentIds: [frame.documentId] } : { tabId, frameIds: [frame.frameId] },
           world: "ISOLATED", func: pageScan,
           args: [{ mode, selector: opts.selector || "", text: opts.text || "", limit, isChild: frame.frameId !== 0, allowMissingHost: !scoped, action: opts.action || null,
@@ -207,8 +207,7 @@
         if (injected.documentId) info.documentId = injected.documentId;
         return { info, page: injected.result };
       } catch (err) {
-        const refusal = await globalThis.AutoDOMBrowser?.pageRefusal?.(err.message, tabId, frame);
-        return { info, error: refusal || err.message, refusal };
+        return { info, error: err.message, refusal: AutoDOMBrowser.isRefusal?.(err) ? err.message : null };
       }
     }));
     const results = [];

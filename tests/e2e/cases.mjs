@@ -2948,6 +2948,24 @@ function imageSize({ data }) {
   coming("wait_for_network_idle", { idleTime: 300, timeout: 5000 });
   coming("click", { selector: "#go", timeout: 5000 }, (_, page) => page.eval(`document.getElementById("go").isConnected`));
   coming("fill_form", { fields: [{ selector: "#user", value: "Ada" }] }, async (_, page) => equal(await page.eval("user.value"), "Ada"));
+  network("execute_code", "a script that throws the browser's own words runs once, and they are told as they are", {
+    args: { code: `window.runs = (window.runs || 0) + 1; throw new Error("Missing host permission for the tab");` },
+    expectsError: true,
+    check: async (r, page) => {
+      equal(await page.eval("window.runs"), 1);
+      match(String(r.error), /^(\w*Error: )?Missing host permission for the tab$/);
+    },
+  });
+  network("click", "cancelled while the page is still being parsed: nothing is clicked", {
+    page: undefined,
+    run: async (t) => {
+      await t.must("navigate", { url: t.url("/parsing"), waitUntil: "none" });
+      await eventually(() => t.page("/parsing").eval("document.readyState").catch(() => ""), (now) => now === "loading", "the page did not begin");
+      await t.call("click", { selector: "#go" }, { timeout: 500 }).then(() => assert.fail("the call was not cancelled"), () => {});
+      await eventually(() => t.page("/parsing").eval("document.readyState"), (now) => now === "complete", "the page did not end", 8000);
+    },
+    check: async (_, __, t) => equal(await t.page("/parsing").eval("window.clicks || 0"), 0),
+  });
   network("click", "cancelled while the page of a new tab is still coming: nothing is clicked there", {
     browsers: ["firefox"],
     page: undefined,

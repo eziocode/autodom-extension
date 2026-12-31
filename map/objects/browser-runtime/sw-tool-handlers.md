@@ -43,7 +43,10 @@ from `extension/firefox/` (`extension/background/service-worker.js`).
   `getActiveTab(ctx)`.
 - Where the browser refuses scripts because the page is still on its way (Firefox), nothing was done. So
   `_oncePageIsThere`, around the handler, waits and runs it again: with the cancel, the time and the tab
-  guard of that very call, whoever made it. No script waits by itself. The waits (`_waitInPage`) and
+  guard of that very call, whoever made it. Only when the tab was blank or loading as the try began, a
+  script for it was refused (`watchScripts`), and none began: a script that ran is never repeated, whatever
+  it said. No script waits by itself. For a page still being parsed `_onceParsed` keeps an action back, so
+  that a cancel counts. The waits (`_waitInPage`) and
   workflow runs (`execLib`, which asks its run before it acts) retry on their own.
 - A page function that still runs when its page is left gives `null`. Chromium does that by itself only for
   a page it throws away; one kept for back and forward would never answer, so `_orPageLeft` ends the call

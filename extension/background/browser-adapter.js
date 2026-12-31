@@ -77,14 +77,17 @@
  *     toolRefusal(tool, address, params, status) -> Promise<string | null>   why the tool cannot run
  *                                     on that page. status: the tab's. null: this browser says it
  *                                     by itself (Chromium)
- *     pageComes(message, tabId, { tool, tries, until, signal }) -> Promise<boolean>   the browser
- *                                     refused the tool with that error. true: only because the page was still
- *                                     on its way, and now it is there, or never comes: try again. tries: how often
- *                                     that was done; until: the time to give up at. null: such a
- *                                     script waits by itself (Chromium)
- *     pageRefusal(message, tabId, frame) -> Promise<string | null>   what the browser's error about
- *                                     a page means, in words for the agent. null: it is clear.
- *                                     frame: { frameId?, documentId? }, where the script was to run
+ *     executeScript(injection) -> Promise   chrome.scripting.executeScript. When the browser refuses the
+ *                                     script, the error says why in words for the agent (Firefox)
+ *     isRefusal(error) -> boolean     it is such an error, so its script did not run. Asked of the
+ *                                     object: a page can throw the same words. Chromium has none
+ *     watchScripts(tabId) -> { begun, refused, stop }   counts the scripts for a tab from now on, the
+ *                                     refused ones apart. Chromium has none
+ *     pageComes(tabId, { tool, tries, until, signal }) -> Promise<boolean>   after a refusal. true: it
+ *                                     was only because the page was still on its way, and now it is
+ *                                     there, or never comes: try again. tries: how often that was
+ *                                     done; until: the time to give up at. null: a script waits by
+ *                                     itself (Chromium)
  *     closedFrame(tabId, open) -> Promise<string | null>   that AutoDOM may not enter a frame of
  *                                     the page, by its site. open: frames that did answer
  *     recorder(message) -> Promise   takes the AUTODOM_REC_* messages, with a tabId in place of a
@@ -245,8 +248,10 @@
     captureVisible: (tab, options) => chrome.tabs.captureVisibleTab(tab.windowId, options),
     noAccess: null,
     toolRefusal: null,
+    executeScript: (injection) => chrome.scripting.executeScript(injection),
+    isRefusal: null,
+    watchScripts: null,
     pageComes: null,
-    pageRefusal: null,
     closedFrame: null,
     unseenRequests: null,
     rulesReach: null,

@@ -374,6 +374,86 @@ for (const [caller, call] of Object.entries(CALLERS)) {
   });
 }
 
+// Tools whose script or page tool can throw what it likes: also Firefox's own words.
+const THROWERS = [
+  ["evaluate_script", { script: "count()" }], ["execute_code", { code: "count()" }], ["execute_async_script", { script: "count()" }],
+  ["browser_evaluate", { function: "() => count()" }], ["webmcp_call_tool", { name: "count", arguments: {} }],
+];
+for (const [tool, params] of THROWERS) {
+  test(`${tool}: a script that throws Firefox's words runs once, and its error is told as it is`, async () => {
+    for (const how of ["complete", "loading", "comes", "thrown"]) {
+      const said = `${FIREFOXS_OWN} (mine)`;
+      const sw = how === "comes" ? await newTab(100) : await ready({ gecko: true, tab: { url: "https://crm.test/", status: how === "loading" ? "loading" : "complete" } });
+      const run = sw.chrome.scripting.executeScript;
+      let ran = 0;
+      sw.chrome.scripting.executeScript = async (spec) => {
+        const text = `${spec.func} ${JSON.stringify(spec.args ?? [])}`;
+        const out = await run(spec);
+        if (!/count/.test(JSON.stringify(spec.args ?? [])) && !/count\(\)/.test(text)) return out;
+        ran++;
+        return how === "thrown" ? [{ frameId: 0, error: { message: said } }] : [{ frameId: 0, result: { ok: false, error: said } }];
+      };
+      const { result } = await sw.tool(tool, params);
+      assert.equal(ran, 1, `${how}: ${JSON.stringify(result)}`);
+      assert.equal(String(result.error), said, how);
+    }
+  });
+}
+
+test("a tool that has been in the page is not run again when a later script of it is refused", async () => {
+  const sw = await newTab(30);
+  sw.run(`TOOL_HANDLERS.set("extract_text", async () => { globalThis.__n = (globalThis.__n || 0) + 1; await executeInTab(1, function first() {}).catch(() => {}); await _sleep(80); await executeInTab(1, function second() {}); })`);
+  const run = sw.chrome.scripting.executeScript;
+  sw.chrome.scripting.executeScript = async (spec) => {
+    if (spec.func?.name === "first") return [{ result: 1 }]; // it was let in
+    if (spec.func?.name === "second") throw new Error(FIREFOXS_OWN);
+    return run(spec);
+  };
+  const { result } = await sw.tool("extract_text", {});
+  assert.equal(sw.run("__n"), 1);
+  assert.ok(result.error);
+});
+
+for (const gecko of [true, false]) for (const observe of [undefined, false]) {
+  test(`a click cancelled while the page is still being parsed does nothing (${gecko ? "Firefox" : "Chromium"}, observe ${observe})`, async () => {
+    for (const cancel of [true, false]) {
+      const sw = await ready({ gecko, tab: { url: "https://crm.test/", status: "loading" } });
+      const run = sw.chrome.scripting.executeScript;
+      const begun = Date.now();
+      let acts = 0;
+      // The browser keeps every script until the page is parsed.
+      sw.chrome.scripting.executeScript = async (spec) => {
+        if (!spec.injectImmediately) await tick(Math.max(0, 300 - (Date.now() - begun)));
+        if (/^_pageWf(ObserveAct|RunAction)$/.test(spec.func?.name)) acts++;
+        return run(spec);
+      };
+      const pending = sw.tool("click", { selector: "#go", ...(observe === false && { observe }) });
+      if (cancel) setTimeout(() => cancelClick(sw), 100);
+      await pending;
+      if (cancel) assert.ok(Date.now() - begun < 280, "told at once");
+      await tick(350);
+      assert.equal(acts, cancel ? 0 : 1);
+    }
+  });
+}
+
+test("upload_file asks for the contents once, and a refusal after that is told", async () => {
+  const sw = await newTab(30);
+  let asked = 0;
+  sw.ctx.__contents = async () => (asked++, [{ name: "a", base64: "" }]);
+  sw.run("_uploadContents = __contents");
+  const script = sw.chrome.scripting.executeScript;
+  sw.chrome.scripting.executeScript = async (spec) => {
+    if (spec.func?.name !== "_pageFileInput") return script(spec);
+    if (spec.args.length > 1) throw new Error(FIREFOXS_OWN); // sets the files
+    if (sw.since() < 40) throw new Error(FIREFOXS_OWN);
+    return [{ frameId: 0, documentId: "d", result: { kind: "single" } }];
+  };
+  const result = await direct(sw, "upload_file", { selector: "#f", files: ["/tmp/a.txt"] }, { origin: "bridge" });
+  assert.match(String(result.error), /^Upload failed: /, JSON.stringify(result));
+  assert.equal(asked, 1, JSON.stringify(result));
+});
+
 test("a cancel after the page came, but before it takes the click, still counts", async () => {
   const sw = await newTab(100);
   const run = sw.chrome.scripting.executeScript;

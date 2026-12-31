@@ -607,6 +607,12 @@ export async function startFixtureServer() {
           if (url.searchParams.has("mirror")) return send(200, TYPES.json, "{}", { "access-control-allow-origin": req.headers.origin ?? "none", "access-control-allow-credentials": "true" });
           if (url.searchParams.has("empty")) return void res.writeHead(204, { "access-control-allow-origin": "*" }).end();
           return send(200, TYPES.json, '{"open":true}', { "access-control-allow-origin": "*", "access-control-allow-headers": "x-mine" });
+        // The button is there at once, the rest after 2 s.
+        case "/parsing":
+          res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
+          res.write(`<!doctype html><title>Parsing</title><button id="go" onclick="window.clicks = (window.clicks || 0) + 1">Go</button>${" ".repeat(2000)}`);
+          await new Promise((r) => setTimeout(r, 2000));
+          return void res.end("<p>END");
         // 10 pieces in 2 s. As a page it is text/html.
         case "/pieces": {
           res.writeHead(200, { "content-type": url.searchParams.has("html") ? "text/html" : "text/plain", "cache-control": "no-store" });

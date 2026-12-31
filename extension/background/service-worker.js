@@ -8056,6 +8056,7 @@ try {
     workflowEngine = globalThis.AutoDOMWorkflow.makeEngine({
       getActiveTab,
       executeInTab: executePointerInTab,
+      isRefusal: AutoDOMBrowser.isRefusal,
       waitForTabComplete,
       storage: chrome.storage,
       log: _debugWarn,
@@ -8963,36 +8964,33 @@ async function _runToolHandler(tool, handler, params, ctx) {
   // Without a tab the tool says itself what to do first.
   const refusal = named || tab ? await AutoDOMBrowser.toolRefusal(tool, named ?? tab.url, params, named ? undefined : tab.status) : null;
   if (refusal) return { error: refusal };
-  const inWords = async (message) => (await AutoDOMBrowser.pageRefusal(String(message), tab?.id, { frameId: params?.frameId, documentId: params?.documentId })) ?? message;
-  let result;
-  try {
-    result = await _runToolHandlerRaw(tool, handler, params, ctx, tab?.id);
-  } catch (err) {
-    if (!err?.cancelled) err.message = await inWords(err.message);
-    throw err;
-  }
-  if (typeof result?.error === "string") result.error = await inWords(result.error);
-  return _withoutSecrets(result, ctx);
+  return _withoutSecrets(await _runToolHandlerRaw(tool, handler, params, ctx, tab?.id), ctx);
 }
 
 // `act(params)`, the call's work in the tab. Firefox refuses scripts while the first page of a new
 // tab is on its way, where Chromium holds them. Then nothing was done, so the call waits for the
 // page and works in it: for as long as this very call has, and only if nobody has cancelled it.
+// Not when any script for the tab has begun meanwhile, whatever it said.
 const PAGE_LATE_MS = 1000; // before the call's own end, so that it can still say why
 async function _oncePageIsThere(tabId, tool, params, ctx, act) {
   const timeout = Number(params?.timeout) > 0 ? Number(params.timeout) : Infinity;
   const until = Math.min(Date.now() + timeout, (ctx?.deadline ?? Date.now() + BRIDGE_CALL_DEFAULT_TIMEOUT_MS) - PAGE_LATE_MS);
   for (let tries = 0; ; tries++) {
     let result, failure;
+    const tab = await _tabOrNull(tabId);
+    const mayCome = tab?.status === "loading" || tab?.url === "about:blank";
+    const scripts = AutoDOMBrowser.watchScripts(tabId);
     try {
       result = await act(params);
     } catch (err) {
       if (err?.cancelled) throw err;
       failure = err;
+    } finally {
+      scripts.stop();
     }
     // fill_form says it of each field.
-    const said = failure ? failure.message : result?.error ?? (result?.results?.some?.((r) => r?.success) ? null : result?.results?.[0]?.error);
-    const comes = typeof said === "string" ? AutoDOMBrowser.pageComes(said, tabId, { tool, tries, until, signal: ctx?.signal }) : false;
+    const failed = failure || result?.error || (result?.results?.[0]?.error && !result.results.some((r) => r?.success));
+    const comes = failed && mayCome && scripts.refused && !scripts.begun ? AutoDOMBrowser.pageComes(tabId, { tool, tries, until, signal: ctx?.signal }) : false;
     const came = await (_tabGuard && comes ? _tabGuard.whileOurs(tabId, comes) : comes);
     _throwIfCancelled(ctx);
     if (came === undefined) throw new _CallCancelledError("the user has left the page");
@@ -9053,7 +9051,9 @@ function _runToolHandlerRaw(tool, handler, params, ctx, comingTabId) {
       const done = _callHandler(handler, params, ctx);
       return end ? Promise.resolve(done).finally(end) : done;
     };
-    const act = (params) => (_isObservedCall(tool, params) ? _observeAction(params, ctx, () => run(params), tool) : run(params));
+    const act = (params) =>
+      _isObservedCall(tool, params) ? _observeAction(params, ctx, () => run(params), tool)
+        : params?.observe === false && OBSERVED_TOOLS.has(tool) ? _onceParsed(null, ctx, () => run(params)) : run(params);
     const observed = () => (comingTabId != null ? _oncePageIsThere(comingTabId, tool, params, ctx, act) : act(params));
     const res = _TAB_OPENING_TOOLS.has(tool) ? _whileActing(ctx, tool, observed, _isObservedCall(tool, params)) : observed();
     return _HAR_ACTION_TOOLS.has(tool) ? _withHarStep(tool, params, ctx, res) : res;
@@ -9477,6 +9477,20 @@ function _watchTabRequests(tabId) {
 // throttle page timers.
 // Tools whose handler reaches the page through _wfAct first: their observer
 // is armed inside the action's own injection instead of one before it.
+// `run`, an action. A browser keeps a script for a page that is still being parsed, and then runs it
+// even if the call was cancelled meanwhile. So for such a page an empty one is kept in its place.
+async function _onceParsed(tab, ctx, run) {
+  if (!ctx?.signal) return run();
+  tab ??= await getActiveTab(ctx).catch(() => null);
+  if (tab?.status !== "loading") return run();
+  let detach;
+  const cancelled = new Promise((resolve) => (detach = _onCallCancel(ctx, resolve)));
+  const parsed = chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => 1 }).catch(() => {});
+  await Promise.race([parsed, cancelled]).finally(detach);
+  _throwIfCancelled(ctx);
+  return run();
+}
+
 const _FUSED_OBSERVE_TOOLS = new Set(["click", "type_text", "press_key", "select_option", "fill_form"]);
 
 const _pageBlockedResult = (when) => ({
@@ -9513,7 +9527,7 @@ async function _observeAction(params, ctx, run, tool) {
     // dialog leaves hanging. Stop waiting on them as soon as one opens.
     const guard = (promise) =>
       _dialogWatchTabs.has(tab.id) ? _orDialog(tab.id, promise) : _orBlocked(tab.id, promise);
-    const result = await guard(run());
+    const result = await guard(_onceParsed(tab, ctx, run));
     if (result === _DIALOG) {
       const dialog = _pendingDialogs.get(tab.id);
       _opensAfterDialog.set(tab.id, opens);
@@ -9753,14 +9767,11 @@ async function getActiveTab(ctx) {
 // Like executeInTab, per frame: every frame of the tab, or just frameIds.
 // Frames that cannot be scripted are left out of the result; `closed` on it says why, if known.
 async function executeInFrames(tabId, func, args = [], frameIds = null, world = "MAIN") {
-  const results = await chrome.scripting.executeScript({
+  const results = await AutoDOMBrowser.executeScript({
     target: frameIds ? { tabId, frameIds } : { tabId, allFrames: true },
     func,
     args,
     world,
-  }).catch(async (err) => {
-    const refusal = await AutoDOMBrowser.pageRefusal?.(err.message || "", tabId, { frameId: frameIds?.[0] });
-    throw refusal ? new Error(refusal) : err;
   });
   const answered = (results || []).map((r) => ({ frameId: r.frameId, documentId: r.documentId, result: r.result }));
   // Firefox: a frame of a site that is not allowed is missing without a word. `closed` says so.
@@ -10072,7 +10083,7 @@ async function executeInTab(tabId, func, args = [], world = "MAIN", frameId, doc
   try {
     const target = documentId !== undefined || frameId !== undefined
       ? await AutoDOMContext.injectionTarget(tabId, { frameId, documentId }) : { tabId };
-    const results = await _orPageLeft(tabId, chrome.scripting.executeScript({ target, func, args, world }));
+    const results = await _orPageLeft(tabId, AutoDOMBrowser.executeScript({ target, func, args, world }));
     _noteSwCost("inject", _swNow() - injectStart);
     if (results && results[0]) {
       if (results[0].error) {
@@ -10084,8 +10095,6 @@ async function executeInTab(tabId, func, args = [], world = "MAIN", frameId, doc
   } catch (err) {
     // Firefox: what the page function threw cannot be handed over, a DOMException for one.
     if (err.message?.includes("non-structured-clonable")) throw new Error(_NO_PAGE_ANSWER);
-    const refusal = await AutoDOMBrowser.pageRefusal?.(err.message || "", tabId, { frameId, documentId });
-    if (refusal) throw new Error(refusal);
     // Provide a clearer error for common injection failures
     if (err.message && err.message.includes("Cannot access")) {
       throw new Error(
@@ -21040,7 +21049,7 @@ async function toolIframeInteract(params, ctx) {
   try {
     const results = action === "fill_form" && fields
       ? [await _fillFieldsInRoot(tab, { frameId: targetFrameId, documentId, hostPath: params.hostPath ?? [] }, fields, params, ctx)]
-      : await chrome.scripting.executeScript({
+      : await AutoDOMBrowser.executeScript({
       target: await AutoDOMContext.injectionTarget(tab.id, { frameId: targetFrameId, documentId }),
       world: "MAIN",
       func: _runIframeInteractInPage,
@@ -21060,8 +21069,7 @@ async function toolIframeInteract(params, ctx) {
     }
     return { error: "No result from iframe script execution" };
   } catch (err) {
-    const refusal = await AutoDOMBrowser.pageRefusal?.(err.message, tab.id, { frameId: targetFrameId, documentId });
-    return { error: `iframe interaction failed: ${refusal || err.message}` };
+    return { error: `iframe interaction failed: ${err.message}` };
   }
 }
 

@@ -33,7 +33,7 @@ function browser() {
     },
   };
   const context = vm.createContext({
-    AutoDOMBrowser: { pageRefusal: null, closedFrame: null }, // as in Chromium
+    AutoDOMBrowser: { executeScript: (injection) => chrome.scripting.executeScript(injection), closedFrame: null }, // as in Chromium
     chrome, URL, getActiveTab: async () => ({ id: 22 }),
     AutoDOMWorkflow: { _page: { _pageWfRunAction() {} } },
     _sleep: ms => new Promise(r => setTimeout(r, ms)),
