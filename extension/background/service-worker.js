@@ -8150,7 +8150,7 @@ async function _openWorkflowRunTab(session = null) {
   if (Tab && (await Tab.isEnabled())) {
     return Tab.createOwnedTab(session || WORKFLOW_RUNNER_CLIENT_ID, { url: "about:blank" });
   }
-  return chrome.tabs.create({ url: "about:blank", active: false });
+  return Tab ? Tab.openTab("about:blank") : chrome.tabs.create({ url: "about:blank", active: false });
 }
 
 // A direct provider the SW can call itself: the user enabled AI in the
