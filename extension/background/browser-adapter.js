@@ -69,6 +69,9 @@
  *     restartAfterSetup: boolean      the browser sees a newly installed helper only after a restart
  *     setupTakesId: boolean           setup can add this extension's ID to the helper's callers
  *     siteAccess() -> Promise<boolean>   may AutoDOM work on every website?
+ *     cookieStoreOf(tab) -> Promise<storeId | undefined>   the cookie store of the tab, for
+ *                                     chrome.cookies; undefined: the normal one. Throws when it is
+ *                                     not known: chrome.cookies would then take the normal one
  *     captureVisible(tab, options) -> Promise<data URL>   a picture of a tab that is in front
  *     noAccess(address) -> Promise<string | null>   that the user has not given AutoDOM access to
  *                                     that website. Chromium has none: its own errors say it
@@ -212,6 +215,14 @@
     }
   }
 
+  // The tab does not name its store. Only an incognito window has one of its own.
+  async function cookieStoreOf(tab) {
+    if (!tab?.incognito) return undefined;
+    const store = (await chrome.cookies.getAllCookieStores()).find(({ tabIds }) => tabIds.includes(tab.id));
+    if (!store) throw new Error("the cookies of this incognito tab cannot be reached");
+    return store.id;
+  }
+
   globalThis.AutoDOMBrowser = {
     engine: "chromium",
     answersOpenDialog: true,
@@ -245,6 +256,7 @@
     restartAfterSetup: true,
     setupTakesId: true,
     siteAccess: () => chrome.permissions.contains({ origins: ["<all_urls>"] }),
+    cookieStoreOf,
     captureVisible: (tab, options) => chrome.tabs.captureVisibleTab(tab.windowId, options),
     noAccess: null,
     toolRefusal: null,
