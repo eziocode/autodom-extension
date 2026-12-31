@@ -48,6 +48,7 @@ function scripted(over = {}) {
     _pageDragCollect: ([s]) => ({ ...collected(), ...(s?.pointer ? { _autodomPointer: s.pointer } : {}) }),
     _pageDragHtml5: () => ({ ok: true, accepted: true }),
     _pageDragSynth: () => ({ ok: true, moves: 8 }),
+    _pageCaptureStandIn: () => true,
     ...over,
   };
 }
@@ -200,6 +201,126 @@ for (const [where, [setup, extra, hint]] of Object.entries(NO_POINTER)) {
     }
   });
 }
+
+test("drag: the page may capture AutoDOM's pointer in every synthetic mouse drag, and in no other", async () => {
+  const drag = async (setup, scripts = {}, params = {}) => {
+    const sw = await ready({ ...setup, scripts: scripted(scripts) });
+    const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", ...FAST, ...params });
+    assert.equal(result.success, true, JSON.stringify(result));
+    const names = sw.calls.map((c) => c.name).filter((name) => /StandIn|Synth/.test(name));
+    return { names, args: (name) => plain(sw.calls.find((c) => c.name === name)?.args) };
+  };
+  for (const setup of [{ gecko: true }, { attachError: "Another debugger is already attached" }]) {
+    const { names, args } = await drag(setup);
+    assert.deepEqual(names, ["_pageCaptureStandIn", "_pageDragSynth"], "just before the press");
+    const [key, id] = args("_pageCaptureStandIn");
+    assert.deepEqual(args("_pageDragSynth")[0].capture, { key, id });
+  }
+  const without = await drag({ gecko: true }, { _pageCaptureStandIn: () => false });
+  assert.equal(without.args("_pageDragSynth")[0].capture, undefined, "a page that has locked its functions is dragged on as before");
+  assert.deepEqual((await drag({})).names, [], "a real pointer needs none");
+  assert.deepEqual((await drag({ gecko: true }, {}, { mode: "html5" })).names, []);
+});
+
+// _pageCaptureStandIn as code of a page.
+function capturePage() {
+  const body = swSrc.slice(swSrc.indexOf("function _pageCaptureStandIn"));
+  const source = body.slice(0, body.indexOf("\n}\n") + 2);
+  const calls = [];
+  const timers = new Map();
+  class Element extends EventTarget {
+    isConnected = true;
+    setPointerCapture(id) { calls.push(["set", id]); }
+    releasePointerCapture(id) { calls.push(["release", id]); }
+    hasPointerCapture(id) { calls.push(["has", id]); return false; }
+  }
+  class PointerEvent extends Event {
+    constructor(type, init) { super(type, init); Object.assign(this, { pointerId: init.pointerId }); }
+  }
+  const window = new EventTarget();
+  const document = new EventTarget();
+  let last = 0;
+  const setTimeout = (fn) => (timers.set(++last, fn), last);
+  const start = new Function("window", "document", "Element", "PointerEvent", "setTimeout", "clearTimeout", `return ${source}`)(window, document, Element, PointerEvent, setTimeout, (id) => timers.delete(id));
+  const own = Object.getOwnPropertyDescriptors(Element.prototype);
+  const log = [];
+  const hear = (name, target) => {
+    for (const type of ["gotpointercapture", "lostpointercapture", "k-at"]) target.addEventListener(type, () => log.push(`${name} ${type}`));
+    return target;
+  };
+  hear("document", document);
+  assert.equal(start("k", 99, 1000), true);
+  return {
+    Element, calls, timers, log,
+    element: (name) => hear(name, new Element()),
+    ask: (detail) => (log.length = 0, window.dispatchEvent(new CustomEvent("k", { detail })), log.splice(0)),
+    isOwn: () => ["setPointerCapture", "releasePointerCapture", "hasPointerCapture"].map((name) => Element.prototype[name] === own[name].value),
+  };
+}
+
+test("capture: the events come before the next pointer event, once, and the last one that asked has the pointer", () => {
+  const page = capturePage();
+  const [a, b] = [page.element("a"), page.element("b")];
+  assert.deepEqual(page.ask("next"), [], "nobody asked");
+  a.setPointerCapture(99);
+  assert.equal(a.hasPointerCapture(99), true, "at once");
+  assert.deepEqual(page.ask("next"), ["a gotpointercapture", "a k-at"]);
+  assert.deepEqual(page.ask("next"), ["a k-at"]);
+  b.setPointerCapture("99");
+  assert.deepEqual([a.hasPointerCapture(99), b.hasPointerCapture(99)], [false, true]);
+  assert.deepEqual(page.ask("next"), ["a lostpointercapture", "b gotpointercapture", "b k-at"]);
+  a.releasePointerCapture(99);
+  assert.deepEqual(page.ask("next"), ["b k-at"], "it was not a's to release");
+  assert.deepEqual(page.ask("up"), ["b lostpointercapture"]);
+  assert.equal(b.hasPointerCapture(99), false);
+  assert.deepEqual(page.calls, [], "the browser was not asked about our pointer");
+});
+
+test("capture: an element that leaves the page loses the pointer", () => {
+  const page = capturePage();
+  const a = page.element("a");
+  a.setPointerCapture(99);
+  page.ask("next");
+  a.isConnected = false;
+  assert.deepEqual(page.ask("next"), ["document lostpointercapture"]);
+  assert.throws(() => a.setPointerCapture(99), { name: "InvalidStateError" });
+});
+
+test("capture: every other pointer is the browser's, and so are the functions after the drag", () => {
+  const page = capturePage();
+  const a = page.element("a");
+  const saved = a.setPointerCapture;
+  assert.deepEqual([saved.name, saved.length], ["setPointerCapture", 1]);
+  a.setPointerCapture(1);
+  a.hasPointerCapture(0);
+  a.releasePointerCapture(1);
+  assert.deepEqual(page.calls.splice(0), [["set", 1], ["has", 0], ["release", 1]]);
+  page.ask("off");
+  assert.deepEqual(page.isOwn(), [true, true, true]);
+  assert.equal(page.timers.size, 0);
+  saved.call(a, 99);
+  assert.deepEqual(page.calls, [["set", 99]], "also one that the page has kept");
+});
+
+test("capture: it ends by itself when nobody ends it, and leaves what the page has put there", () => {
+  const page = capturePage();
+  page.ask("next");
+  assert.equal(page.timers.size, 1, "one timer, set anew by each event");
+  const mine = (page.Element.prototype.hasPointerCapture = () => true);
+  [...page.timers.values()][0]();
+  assert.deepEqual(page.isOwn(), [true, true, false]);
+  assert.equal(page.Element.prototype.hasPointerCapture, mine);
+});
+
+test("drag: a place that allows the drop but does not take it: an effect, with the hint that it is not certain", async () => {
+  for (const [dropped, collect, hint] of [[false, nothing, /not certain/], [true, nothing, undefined], [false, {}, undefined]]) {
+    const sw = await ready({ scripts: scripted({ _pageDragHtml5: () => ({ ok: true, accepted: true, dropped }), _pageDragCollect: () => collected({ events: dragEvents, ...collect }) }) });
+    const { result } = await sw.tool("drag_and_drop", { sourceSelector: ".a", targetSelector: ".b", mode: "html5", ...FAST });
+    assert.equal(result.effect, true);
+    if (hint) assert.match(result.hint, hint);
+    else assert.equal(result.hint, undefined);
+  }
+});
 
 test("drag: mode html5 has no effect where the page took no part, and one where something moved", async () => {
   for (const [collect, effect] of [[nothing, false], [{}, true], [{ ...nothing, sourceConnected: false }, true]]) {
@@ -1001,7 +1122,7 @@ test("hidden: when the synthetic drag changed nothing, it says why instead of gu
   assert.equal(result.success, true);
   assert.equal(result.effect, false);
   assert.match(result.hint, /hidden or covered/);
-  assert.match(result.hint, /pointer capture/);
+  assert.match(result.hint, /isTrusted/);
 });
 
 // ── what a drag needs from the page: interception and focus ────────────

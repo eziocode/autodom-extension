@@ -481,15 +481,42 @@ function imageSize({ data }) {
   drags("a title bar that follows pointer events", by("#titled", 60, 40), movedBy("titled", [20, 20], 60, 40));
   drags("a handle that follows mouse events, and listens for them only after the press", by("#late", 60, 40), movedBy("late", [260, 20], 60, 40));
   drags("an item of a list, not draggable itself", by("#item", 0, 40), movedBy("item", [0, 0], 0, 40));
-  // Firefox: capturing is an error for the page there, since no real pointer is on it.
-  drags("a slider's thumb that captures the pointer: moved, or an honest no effect", by("#thumb", 150), async (r, page, t) => {
-    const works = t.browser === "chrome";
-    deepEqual([(await state(page)).thumb, r.json.effect], works ? [150, true] : [0, false], r.text);
-    if (!works) match(r.json.hint, /add-ons cannot create trusted input.*pointer capture.*ask the user/);
+  const functionsBack = async (page) => deepEqual((await page.eval("functions()")).same, [true, true, true], "not the browser's own functions again");
+  for (const [where, path] of [["", "/drag"], [", on a page with a strict policy", "/drag-csp"]]) {
+    drags(`a slider's thumb that captures the pointer${where}`, by("#thumb", 150), async (r, page, t) => {
+      deepEqual([(await state(page)).thumb, r.json.effect], [150, true], r.text);
+      equal((await page.eval("functions()")).during, t.browser === "firefox", "only a drag without a real pointer changes them");
+      await functionsBack(page);
+      equal(await page.eval("realId()"), "NotFoundError");
+    }, { page: path });
+  }
+  drags("a slider in a shadow root that asks whether it has the pointer", { hostPath: ["#host"], sourceSelector: "#deep", deltaX: 150 }, async (r, page) => {
+    const { deep, log } = await state(page);
+    deepEqual([deep, log], [150, ["pointerdown mouse true", "gotpointercapture", "pointerup", "lostpointercapture"]], r.text);
+    equal(r.json.effect, true, r.text);
+    await functionsBack(page);
   });
+  drags("a splitter that lets go of the pointer by itself", by("#split", 200), async (r, page) => {
+    const { split, log } = await state(page);
+    ok(split >= 80 && split < 130, `it is at ${split}`);
+    deepEqual(log, ["pointerdown mouse true", "gotpointercapture", "lostpointercapture"], r.text);
+    await functionsBack(page);
+  });
+  drags("a page that is left in the middle of the drag, and the next page has the browser's own functions", by("#thumb", 150), async (_, page, t) => {
+    await eventually(() => page.eval("location.search.includes('left') && typeof functions === 'function'").catch(() => false), Boolean, "the page was not left");
+    await functionsBack(page);
+    equal((await t.must("drag_and_drop", by("#thumb", 150))).json.effect, true);
+  }, {
+    setup: (_, page) => page.eval("void leaveOnMove()"),
+    run: async (t) => ({ ...(await t.call("drag_and_drop", by("#thumb", 150))), error: undefined }), // whether the drag ended is not known
+  });
+  drags("a function that the page itself replaces during the drag stays the page's", by("#thumb", 150), async (r, page) => {
+    const { same, mine } = await page.eval("functions()");
+    deepEqual([same, mine], [[true, true, false], true], r.text);
+  }, { setup: (_, page) => page.eval("void replaceOne()") });
   drags("a draggable card drops on its target", { sourceSelector: "#card", targetSelector: "#slot" }, async (r, page) => {
     equal((await state(page)).slot, "dropped card");
-    equal(r.json.effect, true, r.text);
+    deepEqual([r.json.effect, r.json.hint], [true, undefined], r.text);
   });
   drags("a page that does not listen: no effect, and the hint says what to do", by("#deaf", 60, 40), async (r, page) => {
     deepEqual((await state(page)).deaf, [20, 170]);
@@ -502,6 +529,10 @@ function imageSize({ data }) {
       match(r.json.hint, /took no part/);
     });
   }
+  drags("a place that cancels every dragover but takes nothing: the hint says that it is not certain", { sourceSelector: "#card", targetSelector: "#guarded" }, (r) => {
+    equal(r.json.effect, true, r.text);
+    match(r.json.hint, /not certain/);
+  });
   drags("requireEffect: an error where the page does nothing", { ...by("#deaf", 60, 40), requireEffect: true }, (r) => match(String(r.error), /^NO_EFFECT: /), { expectsError: true });
   drags("a native slider: moved, or an honest no effect with the way to set it", by("#range", 80), async (r, page, t) => {
     const { range } = await state(page);
@@ -514,18 +545,20 @@ function imageSize({ data }) {
     await t.must("fill_form", { fields: [{ selector: "#range", value: "80" }] }); // what the hint says
     equal((await state(page)).range, 80);
   });
-  core("drag_and_drop", "a title bar in a frame of another site", {
-    page: "/drag-frame",
-    args: async (t) => {
-      const { json } = await t.must("list_iframes");
-      const { frameId, documentId } = (json.iframes || json.frames).find((f) => (f.url || f.src).includes("?framed"));
-      return { frameId, documentId, ...by("#titled", 60, 40) };
-    },
-    check: async (r, page) => {
-      deepEqual((await page.eval("window.framed || null"))?.titled, [80, 60], r.text);
-      equal(r.json.effect, true, r.text);
-    },
-  });
+  for (const [what, id, args, at] of [["a title bar", "titled", by("#titled", 60, 40), [80, 60]], ["a slider that captures the pointer", "thumb", by("#thumb", 150), 150]]) {
+    core("drag_and_drop", `${what} in a frame of another site`, {
+      page: "/drag-frame",
+      args: async (t) => {
+        const { json } = await t.must("list_iframes");
+        const { frameId, documentId } = (json.iframes || json.frames).find((f) => (f.url || f.src).includes("?framed"));
+        return { frameId, documentId, ...args };
+      },
+      check: async (r, page) => {
+        deepEqual((await page.eval("window.framed || null"))?.[id], at, r.text);
+        equal(r.json.effect, true, r.text);
+      },
+    });
+  }
 
   core("wait_for_element", "waits until it is visible", untilShown("wait_for_element", { selector: "#late", state: "visible", timeout: 6000 }));
   core("wait_for_text", "waits until it appears", untilShown("wait_for_text", { text: "Late text", timeout: 6000 }));

@@ -87,9 +87,11 @@ const PAGES = {
       <div id="card" class="top" style="left:20px; top:270px" draggable="true">card</div><div id="slot" class="top" style="left:260px; top:270px">slot</div>
       <div id="shut" class="top" style="left:260px; top:320px">no slot</div>
       <div class="sortable" style="left:20px; top:370px; width:120px; height:30px"><div id="item" style="left:0; top:0; width:110px; height:25px">item</div></div>
+      <div id="split" style="left:20px; top:420px; width:16px; height:16px"></div><div id="host" style="left:260px; top:420px; width:300px; height:16px"></div>
+      <div id="guarded" class="top" style="left:420px; top:270px">refuses files</div>
       <input id="range" type="range" min="0" max="100" value="0" aria-label="Level" style="position:absolute; left:260px; top:370px; width:200px; margin:0">`,
       `const place = (el) => [el.offsetLeft, el.offsetTop];
-      window.state = () => ({ titled: place(titled), late: place(late), deaf: place(deaf), thumb: thumb.offsetLeft, item: place(item), slot: slot.textContent, range: Number(range.value) });
+      window.state = () => ({ titled: place(titled), late: place(late), deaf: place(deaf), thumb: thumb.offsetLeft, split: split.offsetLeft, deep: deep.offsetLeft, log, item: place(item), slot: slot.textContent, range: Number(range.value) });
       const tell = () => parent !== window && parent.postMessage(state(), "*");
       const follow = (el, down, move, up, attach) => el.addEventListener(down, (e) => {
         const [x, y] = [e.clientX - el.offsetLeft, e.clientY - el.offsetTop];
@@ -102,12 +104,39 @@ const PAGES = {
       follow(item, "mousedown", "mousemove", "mouseup", (listen) => listen());
       // A slider of the page's own: it captures the pointer and listens on the thumb alone.
       thumb.onpointerdown = (e) => { thumb.setPointerCapture(e.pointerId); thumb.held = e.clientX - thumb.offsetLeft; };
-      thumb.onpointermove = (e) => { if (thumb.held !== undefined) thumb.style.left = Math.max(0, Math.min(284, e.clientX - thumb.held)) + "px"; };
+      thumb.onpointermove = (e) => { if (thumb.held !== undefined) { thumb.style.left = Math.max(0, Math.min(284, e.clientX - thumb.held)) + "px"; tell(); } };
       thumb.onpointerup = () => { thumb.held = undefined; };
+      // As component libraries do it: the capture itself says whether it is being dragged.
+      const slide = (el, note, limit = Infinity) => {
+        el.onpointerdown = (e) => { el.setPointerCapture(e.pointerId); el.from = e.clientX - el.offsetLeft; note(e.type + " " + e.pointerType + " " + e.isPrimary); };
+        el.onpointermove = (e) => {
+          if (!el.hasPointerCapture(e.pointerId)) return;
+          el.style.left = e.clientX - el.from + "px";
+          if (el.offsetLeft >= limit) el.releasePointerCapture(e.pointerId);
+        };
+        for (const type of ["gotpointercapture", "lostpointercapture", "pointerup"]) el.addEventListener(type, () => note(type));
+      };
+      const log = [];
+      slide(split, (what) => log.push(what), 80); // lets go by itself
+      const shadow = host.attachShadow({ mode: "open" });
+      shadow.innerHTML = '<div id="deep" style="position:absolute; left:0; top:0; width:16px; height:16px; background:#888"></div>';
+      const deep = shadow.getElementById("deep");
+      slide(deep, (what) => log.push(what));
+      const names = ["setPointerCapture", "releasePointerCapture", "hasPointerCapture"];
+      const own = names.map((name) => Element.prototype[name]);
+      let during = false;
+      thumb.addEventListener("pointermove", () => { during ||= own[0] !== Element.prototype.setPointerCapture; });
+      window.functions = () => ({ same: names.map((name, i) => Element.prototype[name] === own[i]), mine: Element.prototype.hasPointerCapture === window.mine, during });
+      window.leaveOnMove = () => thumb.addEventListener("pointermove", () => { location.search += "&left"; }, { once: true });
+      window.replaceOne = () => thumb.addEventListener("pointermove", () => { window.mine ??= Element.prototype.hasPointerCapture = function () { return false; }; });
+      // An id that no pointer has, neither the browser's nor AutoDOM's.
+      window.realId = () => { try { thumb.setPointerCapture(12345); return "taken"; } catch (e) { return e.name; } };
+      guarded.ondragover = (e) => e.preventDefault();
       card.ondragstart = (e) => e.dataTransfer.setData("text/plain", "card");
       slot.ondragover = (e) => e.preventDefault();
       slot.ondrop = (e) => { e.preventDefault(); slot.textContent = "dropped " + e.dataTransfer.getData("text/plain"); };`,
     ),
+  "/drag-csp": () => PAGES["/drag"]().replaceAll("<script>", '<script nonce="fixture">'),
   "/drag-frame": ({ port }) =>
     html("Drag frame", `<iframe id="cross" src="http://localhost:${port}/drag?framed" width="600" height="450"></iframe>`, `addEventListener("message", (e) => (window.framed = e.data));`),
   "/second": () => html("Second", `<h1 id="heading">Second page</h1><a id="back" href="/basic">Back</a>`),
@@ -500,7 +529,7 @@ export async function startFixtureServer() {
       if (page) {
         await new Promise((r) => setTimeout(r, Number(url.searchParams.get("wait"))));
         if (url.searchParams.has("hold")) await new Promise((r) => held.push(r));
-        const policy = { "/csp": "default-src 'self'", "/dialogs-none": "default-src 'self' 'unsafe-inline'; connect-src 'none'", "/csp-network": "default-src 'self'", "/console": "default-src 'self' 'unsafe-inline'; img-src 'none'" }[url.pathname];
+        const policy = { "/csp": "default-src 'self'", "/drag-csp": "default-src 'none'; script-src 'nonce-fixture'; style-src 'unsafe-inline'", "/dialogs-none": "default-src 'self' 'unsafe-inline'; connect-src 'none'", "/csp-network": "default-src 'self'", "/console": "default-src 'self' 'unsafe-inline'; img-src 'none'" }[url.pathname];
         const csp = policy ? { "content-security-policy": policy } : {};
         return send(200, "text/html; charset=utf-8", page({ port }), csp);
       }

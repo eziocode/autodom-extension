@@ -13801,9 +13801,76 @@ function _pageDragHtml5(spec) {
   const fire = (el, type, p) =>
     el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, composed: true, dataTransfer, clientX: p.x, clientY: p.y, view: window }));
   fire(source, "dragstart", spec.from);
-  const accepted = ["dragenter", "dragover", "drop"].map((type) => !fire(target, type, spec.to)).includes(true);
+  const [entered, over, dropped] = ["dragenter", "dragover", "drop"].map((type) => !fire(target, type, spec.to));
   fire(source, "dragend", spec.to);
-  return { ok: true, accepted };
+  return { ok: true, accepted: entered || over || dropped, dropped };
+}
+
+// Lets the page capture AutoDOM's own pointer for the length of one synthetic drag. The
+// browser knows no such pointer and answers setPointerCapture with an error, on which many
+// sliders and splitters stop. Runs as code of the page (MAIN), just before the press.
+// Only calls with this `id`, which no real pointer has, are answered here; every other goes
+// to the browser's function. _pageDragSynth asks before each pointer event, with an event
+// named `key` on the window: "next" sends gotpointercapture and lostpointercapture when they
+// are due, as the browser does, and then `key`-at to the element that has the pointer. "up"
+// lets go, "off" ends it.
+function _pageCaptureStandIn(key, id, longestMs) {
+  const proto = Element.prototype;
+  const { apply, defineProperty, getOwnPropertyDescriptor } = Reflect;
+  let wanted = null; // the element that asked last
+  let holder = null; // the one that was told it has the pointer
+  const answers = {
+    setPointerCapture(el) {
+      if (!el.isConnected) throw new DOMException("The element is not in the document.", "InvalidStateError");
+      wanted = el;
+    },
+    releasePointerCapture(el) {
+      if (wanted === el) wanted = null;
+    },
+    hasPointerCapture: (el) => wanted === el,
+  };
+  let on = true;
+  const placed = [];
+  for (const name of Object.keys(answers)) {
+    const own = getOwnPropertyDescriptor(proto, name);
+    if (typeof own?.value !== "function" || !own.configurable) continue;
+    // A page that keeps this function has the browser's in it once the drag is over.
+    const ours = new Proxy(own.value, {
+      __proto__: null,
+      apply: (target, self, args) => (on && Number(args[0]) === id && self instanceof Element ? answers[name](self) : apply(target, self, args)),
+    });
+    if (defineProperty(proto, name, { ...own, value: ours })) placed.push({ name, own, ours });
+  }
+  const tell = (type, el) =>
+    el.dispatchEvent(new PointerEvent(type, { bubbles: true, composed: true, view: window, pointerId: id, pointerType: "mouse", isPrimary: true }));
+  function off() {
+    on = false;
+    clearTimeout(timer);
+    window.removeEventListener(key, onAsk);
+    // What the page has put there itself since stays.
+    for (const { name, own, ours } of placed) if (getOwnPropertyDescriptor(proto, name)?.value === ours) defineProperty(proto, name, own);
+  }
+  function onAsk({ detail }) {
+    clearTimeout(timer);
+    if (detail === "off") return off();
+    timer = setTimeout(off, longestMs);
+    if (detail === "up") wanted = null;
+    if (wanted && !wanted.isConnected) wanted = null;
+    if (holder && holder !== wanted) {
+      const last = holder;
+      holder = null;
+      tell("lostpointercapture", last.isConnected ? last : document);
+    }
+    if (wanted && holder !== wanted) {
+      holder = wanted;
+      tell("gotpointercapture", holder);
+    }
+    if (detail === "next") holder?.dispatchEvent(new Event(`${key}-at`, { composed: true }));
+  }
+  // Should nobody end it: the add-on was turned off, or the call given up before the press.
+  let timer = setTimeout(off, longestMs);
+  window.addEventListener(key, onAsk);
+  return placed.length > 0;
 }
 
 // A drag as synthetic pointer and mouse events, for a page that cannot be given
@@ -13861,9 +13928,21 @@ async function _pageDragSynth(spec) {
   });
   const down = at(spec.from) || deref(els.source);
   if (!down) return { ok: false, error: "No element at the source point" };
+  // The pointer's id, and which element has captured it: _pageCaptureStandIn.
+  const { key, id } = spec.capture || { id: 1 };
+  let holder = null;
+  const onHolder = (e) => {
+    holder = e.composedPath()[0];
+  };
+  const ask = (detail) => key && window.dispatchEvent(new CustomEvent(key, { detail }));
+  const capturing = () => {
+    holder = null;
+    ask("next");
+    return holder;
+  };
   const pointer = (type, el, p, buttons, button) => {
     try {
-      return el.dispatchEvent(new PointerEvent(type, { ...init(p, buttons, button), pointerId: 1, pointerType: "mouse", isPrimary: true, width: 1, height: 1, pressure: buttons ? 0.5 : 0 }));
+      return el.dispatchEvent(new PointerEvent(type, { ...init(p, buttons, button), pointerId: id, pointerType: "mouse", isPrimary: true, width: 1, height: 1, pressure: buttons ? 0.5 : 0 }));
     } catch (_) {}
   };
   const mouse = (type, el, p, buttons, button) => {
@@ -13872,28 +13951,46 @@ async function _pageDragSynth(spec) {
     } catch (_) {}
   };
 
-  pointer("pointermove", down, spec.from, 0, -1);
-  mouse("mousemove", down, spec.from, 0, 0);
-  // A page that cancels this one gets no mouse events, as with a real press.
-  const withMouse = pointer("pointerdown", down, spec.from, 1, 0) !== false;
-  if (withMouse) mouse("mousedown", down, spec.from, 1, 0);
-  await turn();
-  // A handle that captured the pointer keeps getting the moves, as a real one would.
-  let captured = null;
+  let captured = false;
+  if (key) window.addEventListener(`${key}-at`, onHolder, true);
   try {
-    if (down.hasPointerCapture && down.hasPointerCapture(1)) captured = down;
-  } catch (_) {}
-  for (const p of path) {
-    const t = captured || at(p) || down;
-    pointer("pointermove", t, p, 1, -1);
-    if (withMouse) mouse("mousemove", t, p, 1, 0);
+    pointer("pointermove", down, spec.from, 0, -1);
+    mouse("mousemove", down, spec.from, 0, 0);
+    // A page that cancels this one gets no mouse events, as with a real press.
+    const withMouse = pointer("pointerdown", down, spec.from, 1, 0) !== false;
+    if (withMouse) mouse("mousedown", down, spec.from, 1, 0);
     await turn();
+    // An element that captured the pointer keeps getting the moves, as from a real one.
+    const under = (p) => {
+      const holds = capturing();
+      captured ||= !!holds;
+      return holds || at(p) || down;
+    };
+    for (const p of path) {
+      const t = under(p);
+      pointer("pointermove", t, p, 1, -1);
+      if (withMouse) mouse("mousemove", t, p, 1, 0);
+      await turn();
+    }
+    const end = under(spec.to);
+    pointer("pointerup", end, spec.to, 0, 0);
+    if (withMouse) mouse("mouseup", end, spec.to, 0, 0);
+    ask("up");
+    if (end === down) mouse("click", end, spec.to, 0, 0);
+  } finally {
+    ask("off");
+    if (key) window.removeEventListener(`${key}-at`, onHolder, true);
   }
-  const end = captured || at(spec.to) || down;
-  pointer("pointerup", end, spec.to, 0, 0);
-  if (withMouse) mouse("mouseup", end, spec.to, 0, 0);
-  if (end === down) mouse("click", end, spec.to, 0, 0);
-  return { ok: true, moves: path.length, captured: !!captured };
+  return { ok: true, moves: path.length, captured };
+}
+
+const DRAG_POINTER_ID = 2 ** 30; // far from any that a browser gives out
+const DRAG_CAPTURE_MS = 10000; // longest time between two events of a drag
+
+async function _dragWithoutPointer(tabId, scope, spec) {
+  const key = `autodom-${crypto.randomUUID()}`;
+  const ready = await executeInTab(tabId, _pageCaptureStandIn, [key, DRAG_POINTER_ID, DRAG_CAPTURE_MS], "MAIN", scope.frameId, scope.documentId).catch(() => false);
+  return executeInTab(tabId, _pageDragSynth, [{ ...spec, ...(ready && { capture: { key, id: DRAG_POINTER_ID } }) }], "ISOLATED", scope.frameId, scope.documentId);
 }
 
 // Call a page function in the ISOLATED world of the scoped document. Same
@@ -14000,7 +14097,7 @@ function _noDragEffectHint({ path, mode, warnings, isRange, inList }) {
     `The drag was done with synthetic mouse events (${why}), and nothing visibly changed. ` +
     (isRange
       ? "A native slider does not follow them: set its value with fill_form."
-      : `A page that needs real input (pointer capture, isTrusted checks${inList ? ", lists that make an item draggable when it is pressed" : ""}), or that draws only while its tab is shown, does not follow them: ${instead}.`)
+      : `A page that needs real input (isTrusted checks${inList ? ", lists that make an item draggable when it is pressed" : ""}), or that draws only while its tab is shown, does not follow them: ${instead}.`)
   );
 }
 
@@ -14125,6 +14222,7 @@ async function toolDragAndDrop(params, ctx) {
 
   let path = synthMouse ? "synthetic-mouse" : "html5-synthetic";
   let accepted = false; // the page took part in synthetic HTML5 events
+  let dropped = false; // and in the drop itself
   let gesture = null;
   let gestureError = null;
   let post = null;
@@ -14164,11 +14262,7 @@ async function toolDragAndDrop(params, ctx) {
           if (mode === "auto") {
             // Nothing real reached the page (the press was held back): do the same
             // drag with synthetic events instead. onlyIfUntouched refuses if it did.
-            const r = await executeInTab(
-              tab.id, _pageDragSynth,
-              [{ from, to, via, steps: spec.steps, modifiers: spec.modifiers, onlyIfUntouched: true }],
-              "ISOLATED", scope.frameId, scope.documentId,
-            );
+            const r = await _dragWithoutPointer(tab.id, scope, { from, to, via, steps: spec.steps, modifiers: spec.modifiers, onlyIfUntouched: true });
             if (r?.ok) {
               gestureError = null;
               path = "synthetic-mouse";
@@ -14180,16 +14274,13 @@ async function toolDragAndDrop(params, ctx) {
         }
       }
     } else if (synthMouse) {
-      const r = await executeInTab(
-        tab.id, _pageDragSynth,
-        [{ from, to, via, steps: spec.steps, modifiers: spec.modifiers }],
-        "ISOLATED", scope.frameId, scope.documentId,
-      );
+      const r = await _dragWithoutPointer(tab.id, scope, { from, to, via, steps: spec.steps, modifiers: spec.modifiers });
       if (!r?.ok) gestureError = new Error(r?.error || "synthetic drag failed");
     } else {
       const r = await executeInTab(tab.id, _pageDragHtml5, [{ from, to }], "ISOLATED", scope.frameId, scope.documentId);
       if (!r?.ok) gestureError = new Error(r?.error || "synthetic drag failed");
       accepted = r?.accepted === true;
+      dropped = r?.dropped === true;
     }
     // These events are over in a moment: the page may still draw what it made of them.
     if (path.includes("synthetic")) await _sleep(DRAG_DRAWN_MS);
@@ -14221,12 +14312,13 @@ async function toolDragAndDrop(params, ctx) {
   const events = post?.events || {};
   // Of synthetic events the counts say only that they were sent.
   const tookPart = path === "html5-synthetic" ? accepted : path !== "synthetic-mouse" && (events.dragstart || events.drop);
-  const effect = !!(
+  const seen = !!(
     (mv && (Math.abs(mv.dx) >= 1 || Math.abs(mv.dy) >= 1)) ||
-    tookPart || post?.rangeChanged ||
+    post?.rangeChanged ||
     (post?.scrolled && (post.scrolled.dx || post.scrolled.dy)) ||
     post?.sourceConnected === false
   );
+  const effect = !!(seen || tookPart);
   const out = {
     success: true,
     path,
@@ -14245,6 +14337,8 @@ async function toolDragAndDrop(params, ctx) {
     tabVisible: !hidden && tab.active !== false,
     ...(warnings.length && { warnings }),
   };
+  // Some pages cancel every dragover, to keep files from being dropped on them.
+  if (accepted && !dropped && !seen) out.hint = "It is not certain that the target took the drop: the page allows it there, but nothing moved. Check with take_snapshot.";
   if (!effect) {
     out.hint = path.includes("synthetic")
       ? _noDragEffectHint({ path, mode, warnings, isRange: post?.isRange, inList: a.dragContext })

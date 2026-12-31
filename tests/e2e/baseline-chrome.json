@@ -457,14 +457,6 @@
  },
  {
   "tool": "drag_and_drop",
-  "case": "a slider's thumb that captures the pointer: moved, or an honest no effect",
-  "group": "core",
-  "status": "pass",
-  "ms": 559,
-  "detail": ""
- },
- {
-  "tool": "drag_and_drop",
   "case": "a draggable card drops on its target",
   "group": "core",
   "status": "pass",
@@ -517,6 +509,70 @@
   "group": "core",
   "status": "pass",
   "ms": 190,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a slider's thumb that captures the pointer",
+  "group": "core",
+  "status": "pass",
+  "ms": 554,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a slider's thumb that captures the pointer, on a page with a strict policy",
+  "group": "core",
+  "status": "pass",
+  "ms": 575,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a slider in a shadow root that asks whether it has the pointer",
+  "group": "core",
+  "status": "pass",
+  "ms": 555,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a splitter that lets go of the pointer by itself",
+  "group": "core",
+  "status": "pass",
+  "ms": 592,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a page that is left in the middle of the drag, and the next page has the browser's own functions",
+  "group": "core",
+  "status": "pass",
+  "ms": 943,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a function that the page itself replaces during the drag stays the page's",
+  "group": "core",
+  "status": "pass",
+  "ms": 562,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a place that cancels every dragover but takes nothing: the hint says that it is not certain",
+  "group": "core",
+  "status": "pass",
+  "ms": 173,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a slider that captures the pointer in a frame of another site",
+  "group": "core",
+  "status": "pass",
+  "ms": 155,
   "detail": ""
  },
  {
