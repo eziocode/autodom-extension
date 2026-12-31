@@ -10401,6 +10401,8 @@ function _sameDocumentUrl(current, next) {
   }
 }
 
+const BLANK_STAYS_MS = 150;
+
 // Resolves once tabId goes through "loading" → "complete" after this call
 // (the listener is attached before the caller starts the navigation, so a
 // fast load cannot be missed), or at the timeout with the tab's state then.
@@ -10439,7 +10441,12 @@ function _waitForNextLoad(tabId, timeoutMs, signal, target = null) {
     const listener = (id, info, tab) => {
       if (id !== tabId || (ownBlank && tab?.url === "about:blank")) return;
       if (info.status === "loading") sawLoading = true;
-      else if (info.status === "complete" && sawLoading) done(tab, false);
+      else if (info.status !== "complete" || !sawLoading) return;
+      else if (begun && target != null && target !== "about:blank" && tab?.url === "about:blank") {
+        // The blank page's own end can also come after the target has begun. It is the end only
+        // when the tab stays there, as for a file that is downloaded.
+        setTimeout(() => chrome.tabs.get(tabId).then((now) => now.status === "complete" && now.url === "about:blank" && done(now, false), () => done(null, true)), BLANK_STAYS_MS);
+      } else done(tab, false);
     };
     const onAbort = () => {
       if (settled) return;

@@ -116,7 +116,7 @@ answering those commands leaves the tools the same in both browsers.
     `extension/background/tab-size.js` in both browsers; an error with `stuck` keeps the size on its record.
   - It ends on reset, when the tab closes or when the session ends, not on a detach. An adopted tab is
     given back through `onGiveBack`; without tab isolation the last client that asked ends it
-    (`onRelease`, or 30 s without the server). Every page call has a limit of 2 s, tabs do not wait for
+    (`onRelease`, or 2 min without the server). Every page call has a limit of 2 s, tabs do not wait for
     each other, and `finish_session` says what could not be put back.
   - What a chat or the panel set (`kept`, by name) stays when the clients' sessions end. Reset, closing
     the tab and giving an adopted tab back end it all, and the one who set a value last counts.
