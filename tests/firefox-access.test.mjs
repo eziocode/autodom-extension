@@ -104,6 +104,82 @@ test("with access to some sites only, a picture or a recording asks for all of t
   assert.equal(await sw.run("AutoDOMBrowser.captureVisible({ id: 1, windowId: 1 }, { format: 'jpeg' })"), "data:image/jpeg;base64,AAAA");
 });
 
+// crm.test is allowed. Its page has a frame of its own (3), one of shop.test (4) and a
+// frame without an address inside each (5, 6).
+function withFrames(siteAccess = ["https://crm.test/*"]) {
+  const frames = [[0, -1, "https://crm.test/"], [3, 0, "https://crm.test/inner"], [4, 0, "https://shop.test/pay?card=1"], [5, 3, "about:srcdoc"], [6, 4, "about:blank"]]
+    .map(([frameId, parentFrameId, url]) => ({ frameId, parentFrameId, url, documentId: `d${frameId}` }));
+  const page = { siteAccess, closed: () => false };
+  noEntry(page);
+  const { setup } = page;
+  page.setup = (chrome) => {
+    setup(chrome);
+    Object.assign(chrome.webNavigation, { getAllFrames: async () => structuredClone(frames), getFrame: async ({ frameId }) => structuredClone(frames.find((f) => f.frameId === frameId) ?? null) });
+    const enter = chrome.scripting.executeScript;
+    // As measured: frames that are not allowed are left out, and none left is an error.
+    chrome.scripting.executeScript = async (injection) => {
+      const { frameIds, documentIds, allFrames } = injection.target;
+      const wanted = frames.filter((f) => (documentIds ? documentIds.includes(f.documentId) : allFrames || (frameIds ?? [0]).includes(f.frameId)));
+      const open = wanted.filter((f) => page.siteAccess === undefined || ![4, 6].includes(f.frameId));
+      if (!open.length) throw new Error(`${FIREFOXS_OWN}${documentIds || frameIds?.[0] ? " or frames" : ""}`);
+      const [first] = await enter(injection);
+      return open.map((f) => ({ ...first, frameId: f.frameId, documentId: f.documentId }));
+    };
+  };
+  return page;
+}
+const frameOf = (where) => `AutoDOM has no access to the site of ${where} in Firefox, only to some others. Open the AutoDOM panel and choose "Allow access to websites".`;
+const SHOP = frameOf("this frame (shop.test)");
+
+test("a frame of a site that is not allowed: the frame's site is named, not the page's", async () => {
+  const sw = await ready(withFrames());
+  for (const [tool, params] of [
+    ["iframe_interact", { frameId: 4, action: "click", selector: "#pay" }],
+    ["iframe_interact", { documentId: "d4", action: "click", selector: "#pay" }],
+    ["iframe_interact", { frameId: 6, action: "click", selector: "#pay" }],
+    ["click", { frameId: 4, selector: "#pay" }],
+    ["click", { frameId: 4, documentId: "d4", selector: "#pay" }],
+    ["hover", { frameId: 4, selector: "#pay" }],
+    ["media_control", { id: "4:m1", action: "play" }],
+  ]) {
+    const { error } = (await sw.tool(tool, params)).result;
+    assert.equal(error, tool === "iframe_interact" ? `iframe interaction failed: ${SHOP}` : SHOP, JSON.stringify([tool, params]));
+  }
+  for (const frameId of [3, 5]) assert.equal((await sw.tool("iframe_interact", { frameId, action: "click", selector: "#go" })).result.error, undefined);
+});
+
+test("a frame that is refused although its site is allowed is no question of access", async () => {
+  const page = withFrames();
+  page.siteAccess = ["https://crm.test/*", "https://shop.test/*"];
+  const sw = await ready(page);
+  const { error } = (await sw.tool("click", { frameId: 4, selector: "#pay" })).result;
+  assert.equal(error, OWN_PAGE.replace(FIREFOXS_OWN, `${FIREFOXS_OWN} or frames`));
+});
+
+test("a frame named by its selector, and a search that could not enter one, give the same reason", async () => {
+  const page = withFrames();
+  const sw = await ready(page);
+  const answer = (handler) => {
+    const run = sw.chrome.scripting.executeScript;
+    sw.chrome.scripting.executeScript = async (injection) => handler(injection) ?? run(injection);
+  };
+  // The page finds the iframe; no frame that can be entered is the one.
+  answer(({ target, args }) => (args?.[0] === "#shop" ? [{ result: { index: 1 } }] : target.allFrames && args?.[0] === 1 ? [{ frameId: 0, result: false }, { frameId: 3, result: false }, { frameId: 5, result: false }] : null));
+  assert.equal((await sw.tool("iframe_interact", { iframeSelector: "#shop", action: "click", selector: "#pay" })).result.error, frameOf("a frame in this page (shop.test)"));
+
+  const collected = await sw.run(`AutoDOMContext.collect(1, { mode: "query", selector: "#pay" })`);
+  const reasons = plain(collected.contextHighlights).filter((h) => h.kind === "inaccessible" && [4, 6].includes(h.frameId)).map((h) => h.reason);
+  assert.deepEqual(reasons, [SHOP, SHOP]);
+});
+
+test("a blank tab: navigate first, whatever is allowed, unless nothing is", async () => {
+  const BLANK = "Cannot inject script into this page: the tab is blank (about:blank), there is no website in it yet. Call navigate first.";
+  for (const [siteAccess, error] of [[undefined, BLANK], [["https://crm.test/*"], BLANK], [false, NO_ACCESS]]) {
+    const sw = await ready(noEntry({ siteAccess, closed: () => true, tab: { url: "about:blank" } }));
+    assert.equal((await sw.tool("click", { selector: "#go" })).result.error, error, String(siteAccess));
+  }
+});
+
 test("the steps of a batch are judged one by one, not by the tab it starts from", async () => {
   const page = { siteAccess: ["https://crm.test/*"], closed: () => false, tab: { url: "https://other.test/" } };
   const sw = await ready(noEntry(page));

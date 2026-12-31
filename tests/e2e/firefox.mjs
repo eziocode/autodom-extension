@@ -353,6 +353,13 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
         const { notificationsMap } = await ExtensionParent.apiManager.asyncGetAPI("notifications", extension);
         ${clicked ? `notificationsMap.emit("clicked", ${JSON.stringify(clicked)});` : ""}
         return Object.fromEntries([...notificationsMap].map(([id, note]) => [id, note.options.message]));`),
+    // Stops the add-on's background page, as Firefox does when it is idle, and wakes it.
+    async restartBackground() {
+      await privileged(`const { ExtensionParent } = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
+        const extension = ExtensionParent.GlobalManager.getExtension(${JSON.stringify(addonId)});
+        await extension.terminateBackground({ ignoreDevToolsAttached: true, disableResetIdleForTest: true });
+        await extension.wakeupBackground();`);
+    },
     // What the switch "Access your data for all websites" in about:addons does.
     // `only`: match patterns to give it in place of all websites.
     revokeSiteAccess: (only = []) =>

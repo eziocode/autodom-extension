@@ -185,7 +185,7 @@ test("on Firefox the tools reach that recorder, with no permission to ask for", 
 // ─── The user sees that a tab is recorded ────────────────────
 
 async function recording(page = {}) {
-  const icon = { text: "", title: "AutoDOM", color: null };
+  const icon = { text: "", title: "AutoDOM", color: null, ...page.icon };
   const told = [];
   const sw = await ready({
     gecko: true,
@@ -200,16 +200,78 @@ async function recording(page = {}) {
       };
       chrome.notifications = { create() {}, clear() {}, onClicked: event() };
     },
+    tabMessage: (tabId, message) => message.type === "AUTODOM_RECORDING" && told.push([tabId, message.on]),
   });
-  sw.chrome.tabs.sendMessage = async (tabId, message) => void (message.type === "AUTODOM_RECORDING" && told.push([tabId, message.on]));
   const change = async (tabId) => (sw.run(`AutoDOMFirefoxRecorder.onChange(${tabId})`), await tick(10));
   const ask = async (confirmId) => {
     sw.ctx.__msg = { type: "APPROVAL_REQUEST", clientId: "c1", confirmId, tool: "navigate", domain: "a.test", expiresAt: Date.now() + 60000 };
     await sw.run("_WS_CONN_MESSAGE_HANDLERS[__msg.type](__msg)");
     await tick(10);
   };
-  return { sw, icon, told, change, ask };
+  const answer = async (confirmId) => (await sw.run(`_approvals.remove({ clientId: "c1", confirmId: ${confirmId} })`), await tick(10));
+  return { sw, icon, told, change, ask, answer };
 }
+
+test("a waiting approval wins the badge, in whatever order the browser answers", async () => {
+  // Two draws overlap, with two reads each at most. Each read is quick or slow: all 16 ways.
+  const ways = Array.from({ length: 16 }, (_, n) => [0, 1, 2, 3].map((bit) => ((n >> bit) & 1 ? 40 : 1)));
+  await Promise.all(ways.flatMap((delays) => ["recording", "approval"].map(async (first) => {
+    const { sw, icon, ask, answer } = await recording();
+    let turn = 0;
+    const late = (fn) => async (...args) => {
+      const value = await fn(...args); // what was true when it was asked
+      await tick(delays[turn++] ?? 1);
+      return value;
+    };
+    sw.chrome.storage.local.get = late(sw.chrome.storage.local.get);
+    sw.chrome.tabs.get = late(sw.chrome.tabs.get);
+    const what = `${first} first, ${delays}`;
+    const record = (tabId) => sw.run(`void AutoDOMFirefoxRecorder.onChange(${tabId})`);
+    // The second begins while the reads of the first are on their way.
+    if (first === "recording") record(1), await tick(3);
+    const asked = ask(1);
+    if (first === "approval") await tick(3), record(1);
+    await asked;
+    await tick(200);
+    assert.deepEqual([icon.text, icon.title], ["1", 'AutoDOM is recording the tab "Lead". 1 action waits for your approval'], what);
+    turn = 0;
+    const answered = answer(1);
+    await tick(3);
+    record(null);
+    await answered;
+    await tick(200);
+    assert.deepEqual([icon.text, icon.title], ["", "AutoDOM"], `${what}, both over`);
+  })));
+});
+
+test("the title is made from what is true now: an update found while recording is not lost", async () => {
+  const local = {};
+  const { sw, icon, change } = await recording({ local });
+  await change(1);
+  local.pendingUpdate = { version: "9.9.9" };
+  await sw.run("_drawBadge()");
+  assert.match(icon.title, /recording/);
+  await change(null);
+  assert.deepEqual([icon.text, icon.title], ["•", "AutoDOM — update to v9.9.9 ready (click)"]);
+  delete local.pendingUpdate;
+  local.availableUpdate = { version: "?" };
+  await sw.run("_drawBadge()");
+  assert.equal(icon.title, "AutoDOM — update found (open settings to update)");
+  delete local.availableUpdate;
+  await sw.run("_drawBadge()");
+  assert.deepEqual([icon.text, icon.title], ["", "AutoDOM"]);
+});
+
+test("a background page that starts again takes the signs of the recording it lost away", async () => {
+  const lost = await recording({ icon: { text: "REC", title: 'AutoDOM is recording the tab "Lead"' } });
+  await tick(20);
+  assert.deepEqual([lost.icon.text, lost.icon.title], ["", "AutoDOM"]);
+  assert.deepEqual(lost.told, [[1, false]]);
+  // Nothing was recorded: no page hears from it.
+  const quiet = await recording();
+  await tick(20);
+  assert.deepEqual(quiet.told, []);
+});
 
 test("while a tab is recorded the toolbar icon and the page say so, and a waiting approval keeps its number", async () => {
   const { sw, icon, told, change, ask } = await recording();

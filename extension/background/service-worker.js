@@ -5769,7 +5769,7 @@ const _approvals = globalThis.AutoDOMApprovals?.make({
     return true;
   },
   changed(list, added) {
-    void _drawBadge(list.length);
+    void _drawBadge();
     if (added) {
       _noteApproval(`${added.client || "An AI tool"} wants to run ${added.via || added.tool}${added.domain ? ` on ${added.domain}` : ""}. Click the AutoDOM icon in the toolbar to answer.`);
     } else if (!list.length) {
@@ -5791,33 +5791,33 @@ chrome.notifications?.onClicked?.addListener((id) => {
 
 // The tab that is recorded, in Firefox. Nothing there marks it as Chromium does, so the
 // toolbar icon and the page's session border say it.
-let _recordedTab = null; // { tabId, titleBefore }
+let _recordedTab = null; // its ID
+const RECORDING_TITLE = "AutoDOM is recording the tab ";
 const _tellRecorded = (tabId, on) => chrome.tabs.sendMessage(tabId, { type: "AUTODOM_RECORDING", on }).catch(() => {});
-AutoDOMBrowser.onRecording?.(async (tabId) => {
-  const ended = _recordedTab;
-  const began = (_recordedTab = tabId == null ? null : { tabId });
-  if (ended) {
-    chrome.action.setTitle({ title: ended.titleBefore ?? chrome.runtime.getManifest()?.action?.default_title ?? "AutoDOM" });
-    _tellRecorded(ended.tabId, false);
-  }
-  if (began) {
-    _tellRecorded(tabId, true);
-    began.titleBefore = await chrome.action.getTitle({});
-  } else {
-    _broadcastToolbarState({ tabRecording: false }); // it can end by itself
-  }
+AutoDOMBrowser.onRecording?.((tabId) => {
+  if (_recordedTab != null) _tellRecorded(_recordedTab, false);
+  _recordedTab = tabId;
+  if (tabId != null) _tellRecorded(tabId, true);
+  else _broadcastToolbarState({ tabRecording: false }); // it can end by itself
   void _drawBadge();
 });
 if (AutoDOMBrowser.onRecording) {
   chrome.tabs.onUpdated.addListener((tabId, changed) => {
-    if (tabId !== _recordedTab?.tabId) return;
+    if (tabId !== _recordedTab) return;
     if (changed.status === "complete") _tellRecorded(tabId, true);
     if (changed.status === "complete" || changed.title) void _drawBadge();
   });
+  // A recording ends with the background page it ran in, but what it had put up stays.
+  void (async () => {
+    const title = await chrome.action?.getTitle?.({});
+    if (!String(title ?? "").startsWith(RECORDING_TITLE)) return;
+    void _drawBadge();
+    for (const { id } of await chrome.tabs.query({})) if (id !== _recordedTab) _tellRecorded(id, false);
+  })().catch(() => {});
 }
 // finish_session leaves a recording alone; the agent has to know that it goes on.
 async function _nameRecording(result) {
-  const tab = _recordedTab && (await chrome.tabs.get(_recordedTab.tabId).catch(() => null));
+  const tab = _recordedTab != null && (await chrome.tabs.get(_recordedTab).catch(() => null));
   if (!tab) return result;
   return {
     ...result,
@@ -5826,22 +5826,36 @@ async function _nameRecording(result) {
   };
 }
 
-// The toolbar badge: how many actions wait for the user, else a recording, else a dot for an update.
-async function _drawBadge(waiting) {
+// The toolbar icon. Badge: how many actions wait for the user, else a recording, else a dot for
+// an update. Title: the recording and what waits, else the update.
+let _iconDraws = 0;
+async function _drawBadge() {
   if (!chrome.action?.setBadgeText) return;
-  const count = waiting ?? (await _approvals?.count()) ?? 0;
-  const got = !count && (await chrome.storage.local.get([UPDATE_STORAGE_KEYS.pending, UPDATE_STORAGE_KEYS.available]).catch(() => null));
-  const page = _recordedTab && (await chrome.tabs.get(_recordedTab.tabId).catch(() => null));
-  // Nothing is awaited from here on: the recording may have ended meanwhile.
-  let text = count ? String(count) : "";
-  if (!count && (got?.[UPDATE_STORAGE_KEYS.pending] || got?.[UPDATE_STORAGE_KEYS.available])) text = "•";
-  if (!count && _recordedTab) text = "REC";
-  if (_recordedTab) {
-    const waits = count ? `. ${count === 1 ? "1 action waits" : `${count} actions wait`} for your approval` : "";
-    chrome.action.setTitle({ title: `AutoDOM is recording the tab "${page?.title || page?.url || _recordedTab.tabId}"${waits}` });
-  }
+  const draw = ++_iconDraws;
+  const got = await chrome.storage.local.get([UPDATE_STORAGE_KEYS.pending, UPDATE_STORAGE_KEYS.available]).catch(() => null);
+  const recorded = _recordedTab != null && (await chrome.tabs.get(_recordedTab).catch(() => null));
+  // Last, so that nothing is awaited between the count and the icon.
+  const count = (await _approvals?.count()) ?? 0;
+  if (draw !== _iconDraws) return; // a newer draw knows better
+  const pending = got?.[UPDATE_STORAGE_KEYS.pending];
+  const available = got?.[UPDATE_STORAGE_KEYS.available];
+  const recording = _recordedTab != null;
+
+  const text = count ? String(count) : recording ? "REC" : pending || available ? "•" : "";
   chrome.action.setBadgeText({ text });
   if (text) chrome.action.setBadgeBackgroundColor?.({ color: text === "REC" ? "#dc2626" : "#f97316" }); // --accent in popup.css
+
+  const known = (update) => update.version && update.version !== "?";
+  let title = chrome.runtime.getManifest()?.action?.default_title || "AutoDOM";
+  if (recording) {
+    const waits = count ? `. ${count === 1 ? "1 action waits" : `${count} actions wait`} for your approval` : "";
+    title = `${RECORDING_TITLE}"${recorded?.title || recorded?.url || _recordedTab}"${waits}`;
+  } else if (pending) {
+    title = known(pending) ? `AutoDOM — update to v${pending.version} ready (click)` : "AutoDOM — update ready (click)";
+  } else if (available) {
+    title = known(available) ? `AutoDOM — v${available.version} found (open settings to update)` : "AutoDOM — update found (open settings to update)";
+  }
+  chrome.action.setTitle?.({ title });
 }
 
 // The server names the site when the call names a URL; otherwise it is the page
@@ -8171,7 +8185,7 @@ async function _runToolHandler(tool, handler, params, ctx) {
   // Without a tab the tool says itself what to do first.
   const refusal = named || tab ? await AutoDOMBrowser.toolRefusal(tool, named ?? tab.url) : null;
   if (refusal) return { error: refusal };
-  const inWords = async (message) => (await AutoDOMBrowser.pageRefusal(String(message), tab?.id)) ?? message;
+  const inWords = async (message) => (await AutoDOMBrowser.pageRefusal(String(message), tab?.id, { frameId: params?.frameId, documentId: params?.documentId })) ?? message;
   let result;
   try {
     result = await _runToolHandlerRaw(tool, handler, params, ctx);
@@ -8798,6 +8812,9 @@ async function executeInFrames(tabId, func, args = [], frameIds = null, world = 
     func,
     args,
     world,
+  }).catch(async (err) => {
+    const refusal = await AutoDOMBrowser.pageRefusal?.(err.message || "", tabId, { frameId: frameIds?.[0] });
+    throw refusal ? new Error(refusal) : err;
   });
   return (results || []).map((r) => ({ frameId: r.frameId, documentId: r.documentId, result: r.result }));
 }
@@ -9091,7 +9108,7 @@ async function executeInTab(tabId, func, args = [], world = "MAIN", frameId, doc
   } catch (err) {
     // Firefox: what the page function threw cannot be handed over, a DOMException for one.
     if (err.message?.includes("non-structured-clonable")) throw new Error(_NO_PAGE_ANSWER);
-    const refusal = await AutoDOMBrowser.pageRefusal?.(err.message || "", tabId);
+    const refusal = await AutoDOMBrowser.pageRefusal?.(err.message || "", tabId, { frameId, documentId });
     if (refusal) throw new Error(refusal);
     // Provide a clearer error for common injection failures
     if (err.message && err.message.includes("Cannot access")) {
@@ -9613,7 +9630,9 @@ async function _actOnTarget(ctx, target, step, params = {}) {
       if (candidates.length !== 1 || !searchComplete) {
         if (!candidates.length && searchComplete) return { res: { miss: true }, contextHighlights };
         const reason = candidates.length > 1 ? "Ambiguous target" : "Target search incomplete";
-        return { out: { error: reason + ": " + name, candidates, contextHighlights,
+        // Firefox: which frame it could not look into, and why.
+        const closed = candidates.length > 1 ? null : await AutoDOMBrowser.closedFrame?.(tab.id);
+        return { out: { error: reason + ": " + name + (closed ? `. ${closed}` : ""), candidates, contextHighlights,
           ...(candidates.length > 1 && { hint: "Several elements match. Pass one of `candidates` back as the target, or use a ref from take_snapshot." }) } };
       }
       scope = candidates[0];
@@ -14692,11 +14711,6 @@ chrome.runtime.onInstalled.addListener((details) => {
         `onInstalled:${details?.reason || "unknown"}`,
       );
       void _drawBadge();
-      if (chrome.action && chrome.action.setTitle) {
-        const actionTitle =
-          chrome.runtime.getManifest()?.action?.default_title || "AutoDOM";
-        chrome.action.setTitle({ title: actionTitle });
-      }
     } catch (err) {
       _debugWarn(
         "[AutoDOM SW] Failed to reconcile installed update:",
@@ -15329,14 +15343,6 @@ async function _setAvailableUpdate(details, runtimeStatus, source) {
       source,
     );
     void _drawBadge();
-    if (chrome.action && chrome.action.setTitle) {
-      chrome.action.setTitle({
-        title:
-          version && version !== "?"
-            ? `AutoDOM — v${version} found (open settings to update)`
-            : "AutoDOM — update found (open settings to update)",
-      });
-    }
   } catch (err) {
     _debugWarn("[AutoDOM SW] Failed to persist available update:", err?.message || err);
   }
@@ -15379,13 +15385,6 @@ async function _setPendingUpdate(version, source) {
       }
     });
     void _drawBadge();
-    if (chrome.action && chrome.action.setTitle) {
-      chrome.action.setTitle({
-        title: version && version !== "?"
-          ? `AutoDOM — update to v${version} ready (click)`
-          : "AutoDOM — update ready (click)",
-      });
-    }
   } catch (err) {
     _debugWarn("[AutoDOM SW] Failed to persist pending update:", err?.message || err);
   }
@@ -15482,11 +15481,6 @@ async function _runExtensionUpdateCheckNow(opts = {}) {
         source,
       );
       void _drawBadge();
-      if (chrome.action && chrome.action.setTitle) {
-        const actionTitle =
-          chrome.runtime.getManifest()?.action?.default_title || "AutoDOM";
-        chrome.action.setTitle({ title: actionTitle });
-      }
     } catch (_) {}
     return {
       ok: true,
@@ -19037,7 +19031,10 @@ async function toolIframeInteract(params, ctx) {
       return window !== window.top && window.parent === window.top && window.parent[index] === window;
     }, [probe.index], null, "ISOLATED");
     const matches = frames.filter(f => f.result);
-    if (matches.length !== 1) return { error: "Frame unavailable or ambiguous. Use frameId and documentId from list_iframes." };
+    if (matches.length !== 1) {
+      const closed = matches.length ? null : await AutoDOMBrowser.closedFrame?.(tab.id, frames.map((f) => f.frameId));
+      return { error: closed || "Frame unavailable or ambiguous. Use frameId and documentId from list_iframes." };
+    }
     targetFrameId = matches[0].frameId;
     documentId ??= matches[0].documentId;
   }
@@ -19063,7 +19060,8 @@ async function toolIframeInteract(params, ctx) {
     }
     return { error: "No result from iframe script execution" };
   } catch (err) {
-    return { error: `iframe interaction failed: ${err.message}` };
+    const refusal = await AutoDOMBrowser.pageRefusal?.(err.message, tab.id, { frameId: targetFrameId, documentId });
+    return { error: `iframe interaction failed: ${refusal || err.message}` };
   }
 }
 

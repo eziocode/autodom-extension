@@ -62,6 +62,7 @@ test("a request waits in the side panel, with a badge and a notification, and th
   const answer = { type: "APPROVAL_DECIDE", clientId: "c1", confirmId: REQUEST.confirmId, approved: true };
   assert.deepEqual(plain(await ask(answer, PANEL)), { ok: true });
   assert.deepEqual(answers(), [{ type: "APPROVAL_DECISION", clientId: "c1", confirmId: REQUEST.confirmId, approved: true }]);
+  await settle(); // the icon reads what is true now
   assert.equal(badge.at(-1), "");
   assert.equal((await ask(answer, PANEL)).ok, false, "a second answer finds nothing");
   assert.equal(answers().length, 1);

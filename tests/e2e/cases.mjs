@@ -1782,10 +1782,27 @@ function imageSize({ data }) {
       equal((await fromPanel(t, "tab_recording_start")).error, SOME_SITES);
       await t.must("navigate", { url: t.url("/form", "localhost") });
       equal(await act("click", { selector: "#send" }), OTHER_SITE);
+      // A frame of a site without access, in a page of the one that has it.
+      await t.must("navigate", { url: t.url("/frames") });
+      const inFrame = `AutoDOM has no access to the site of this frame (localhost) in Firefox, only to some others. ${ASK}`;
+      const { json: listed } = await t.must("list_iframes");
+      const { frameId, documentId } = (listed.iframes || listed.frames).find((f) => (f.url || f.src).includes("?cross"));
+      const press = { action: "click", selector: "#inner" };
+      equal(await act("iframe_interact", { frameId, documentId, ...press }), `iframe interaction failed: ${inFrame}`);
+      equal(await act("iframe_interact", { iframeSelector: "#cross", ...press }), inFrame.replace("this frame", "a frame in this page"));
+      equal(await act("click", { frameId, selector: "#inner" }), inFrame);
+      // It is in that frame only; #inner is in the other one too, so the search is not complete either.
+      for (const selector of ["#only", "#inner"]) equal(await act("click", { selector }), `Target search incomplete: ${selector}. ${inFrame.replace("this frame", "a frame in this page")}`);
+      await t.must("iframe_interact", { iframeSelector: "#same", ...press });
+      await t.must("navigate", { url: t.url("/form", "localhost") });
       // Judged step by step: it starts on a site without access and works on the one that has it.
       const { json } = await t.call("batch_actions", { actions: [{ tool: "navigate", params: { url: t.url("/basic") } }, { tool: "click", params: { selector: "#go" } }] });
       deepEqual(json.map((step) => step.result.success), [true, true], JSON.stringify(json));
       await sawEvent(page, "click:go");
+      const blank = await t.extension(`chrome.tabs.create({ url: "about:blank", active: false }).then(({ id }) => id)`);
+      await t.must("pin_tab", { tabId: blank });
+      match(String(await act("click", { selector: "body" })), /the tab is blank \(about:blank\).*Call navigate first/);
+      await t.must("navigate", { url: t.url("/basic") });
 
       const { sidebar } = t.driver;
       if (!(await sidebar.isOpen())) await t.driver.clickBrowser("#autodom_eziocode_github_io-BAP");
@@ -2625,6 +2642,19 @@ function imageSize({ data }) {
     check: async (r, _, t) => {
       equal(r.json.stillRecording?.title, "Basic", r.text);
       equal((await stopped(t)).stopReason, undefined);
+    },
+  });
+  chat("tab_recording_start", "a background page that starts again takes the signs away", {
+    ...record,
+    call: (t) => fromPanel(t, "tab_recording_start"),
+    check: async (_, page, t) => {
+      const sign = () => page.eval(`document.getElementById("__bmcp_session_border_badge")?.textContent`);
+      equal((await toolbarIcon(t))[0], "REC");
+      equal(await sign(), "REC");
+      await t.driver.restartBackground();
+      await eventually(() => toolbarIcon(t), ([badge, title]) => badge === "" && !title.includes("recording"), "the icon still says that it records", 10000);
+      await eventually(sign, (now) => now !== "REC", "the page still says that it is recorded");
+      await t.session.mcp.waitForExtension();
     },
   });
   chat("tab_recording_start", "stops by itself at the time and the size it was given", {

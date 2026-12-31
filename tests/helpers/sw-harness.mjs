@@ -207,7 +207,7 @@ export function loadSw(page = {}) {
     async query() {
       return [...tabs.values()].map((t) => ({ ...t }));
     },
-    sendMessage: () => Promise.resolve(),
+    sendMessage: async (tabId, message) => void page.tabMessage?.(tabId, message),
   });
   chrome.scripting = {
     async executeScript({ func, args, target, world }) {

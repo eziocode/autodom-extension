@@ -43,8 +43,11 @@
  *     captureVisible(tab, options) -> Promise<data URL>   a picture of a tab that is in front
  *     toolRefusal(tool, address) -> Promise<string | null>   why the tool cannot run on that
  *                                     page. null: this browser says it by itself (Chromium)
- *     pageRefusal(message, tabId) -> Promise<string | null>   what the browser's error about a
- *                                     page means, in words for the agent. null: it is clear
+ *     pageRefusal(message, tabId, frame) -> Promise<string | null>   what the browser's error about
+ *                                     a page means, in words for the agent. null: it is clear.
+ *                                     frame: { frameId?, documentId? }, where the script was to run
+ *     closedFrame(tabId, open) -> Promise<string | null>   that AutoDOM may not enter a frame of
+ *                                     the page, by its site. open: frames that did answer
  *     recorder(message) -> Promise   takes the AUTODOM_REC_* messages, with a tabId in place of a
  *                                     stream. null: the offscreen page does (Chromium)
  *     onRecording(fn)                 fn(tabId | null) when a recording began or ended. Only where
@@ -156,6 +159,7 @@
     captureVisible: (tab, options) => chrome.tabs.captureVisibleTab(tab.windowId, options),
     toolRefusal: null,
     pageRefusal: null,
+    closedFrame: null,
     recorder: null,
     onRecording: null,
     updateNote: null,

@@ -188,7 +188,8 @@
         if (injected.documentId) info.documentId = injected.documentId;
         return { info, page: injected.result };
       } catch (err) {
-        return { info, error: err.message };
+        const refusal = await globalThis.AutoDOMBrowser?.pageRefusal?.(err.message, tabId, frame);
+        return { info, error: refusal || err.message };
       }
     }));
     const results = [];
