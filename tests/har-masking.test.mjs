@@ -102,14 +102,53 @@ test("JSON is masked under every type that says JSON, and in a body with a Graph
   assert.doesNotMatch((await sent("application/graphql+json", "user=ada&password=hunter2")).text, /hunter2/);
 });
 
-test("a list or an object is masked whole only under a name that is clearly a secret", async () => {
-  for (const name of ["password", "userPassword", "user_password", "new-passwd", "passcode", "client_secret", "access_token", "refreshToken", "OTPCodes", "passwords", "otp"]) {
+// The words of a name decide, not the letters in it.
+const SECRET_NAMES = [
+  "authToken", "csrf_token", "sessionToken", "clientSecret", "secretKey", "privateKey", "accessKey", "cvv", "cvc", "ssn", "cardNumber", "user[token]", "pinCode", "jwt", "X-Amz-Security-Token",
+  "password", "userPassword", "user_password", "new-passwd", "userPwd", "passcode", "passphrase", "client_secret", "access_token", "refreshToken", "id_token", "OTPCode", "passwords", "otp", "totp", "pin",
+  "x-api-key", "api_key", "sessionId", "security.code", "csc", "cvv2", "password1", "newpassword", "userpass", "csrfmiddlewaretoken", "a[b][password]",
+];
+// Every name 9.0.0 took for a secret, but for the harmless ones below.
+const NAMES_OF_9_0_0 = [
+  "accesstoken", "idtoken", "refreshtoken", "token", "TOKEN", "apikey", "apiKey", "secret", "passwd", "pwd", "sessionid", "x-amz-signature", "x-amz-credential", "x-goog-signature",
+  "key", "code", "session", "sid", "sig", "signature", "auth", "authorization", "newpass", "dbpass", "pass", "pass1", "smsotp", "otpcode", "userpin", "mpin", "oldpasswd", "newpasscode", "mypassphrase", "passkey", "passhash", "passwort", "userotpcode",
+];
+const HARMLESS_NAMES = ["passengers", "bypass", "compass", "passport", "spin", "rootPath", "snapshotPath", "dotProduct", "notProcessed", "nextPageToken", "page_token", "next_token", "continuationToken", "syncToken", "nexttoken", "max_tokens", "token_type", "keyboard", "publicKey", "zipCode", "author", "discardNumber", "statusCode"];
+
+test("a value is masked when a word of its name says it is a secret", async () => {
+  for (const name of [...SECRET_NAMES, ...NAMES_OF_9_0_0]) {
+    for (const part of await both(JSON_TYPE, JSON.stringify({ [name]: "hunter2", n: 1 }))) assert.equal(part.text, JSON.stringify({ [name]: "REDACTED", n: 1 }), name);
+    const query = `${encodeURIComponent(name)}=hunter2&n=1`;
+    const { text } = await record({ url: `https://shop.test/?${query}`, headers: { "Content-Type": FORM, Referer: `https://shop.test/#${query}` }, postData: query });
+    assert.doesNotMatch(text, /hunter2/, name);
+    assert.doesNotMatch((await received(JSON_TYPE, `{"a" 1, "${name}": "hunter2"}`)).text, /hunter2/, `broken ${name}`);
+  }
+});
+
+test("a value under a harmless name is kept", async () => {
+  for (const name of HARMLESS_NAMES) {
+    for (const value of ["Ada", ["Ada"]]) for (const part of await both(JSON_TYPE, JSON.stringify({ [name]: value }))) assert.equal(part.text, JSON.stringify({ [name]: value }), name);
+    const { entry, summary } = await record({ url: `https://shop.test/?${name}=Ada`, headers: { "Content-Type": FORM, Referer: `https://shop.test/?${name}=Ada` }, postData: `${name}=Ada` });
+    assert.equal(entry.request.url, `https://shop.test/?${name}=Ada`);
+    assert.equal(entry.request.postData.text, `${name}=Ada`);
+    assert.equal(summary.redactions, 0, name);
+  }
+});
+
+test("a list or an object is masked whole under a secret's name, and walked under a name that may be one", async () => {
+  for (const name of SECRET_NAMES) {
     for (const part of await both(JSON_TYPE, JSON.stringify({ [name]: ["hunter2", { a: "hunter2" }], n: 1 }))) assert.equal(part.text, JSON.stringify({ [name]: "REDACTED", n: 1 }), name);
   }
-  for (const name of ["key", "code", "session", "sid", "auth", "authorization", "api_key", "signature", "passengers", "compass"]) {
-    const walked = (secret, plain) => JSON.stringify({ [name]: { name: "Ada", list: [1, "x"], token: secret }, a: { [name]: plain }, b: { [name]: ["x"] } });
-    for (const type of [JSON_TYPE, "text/plain"]) for (const part of await both(type, walked("hunter2", "hunter2"))) assert.equal(part.text, walked("REDACTED", "REDACTED"), `${type} ${name}`);
+  for (const name of ["key", "code", "session", "sid", "sig", "signature", "auth", "authorization"]) {
+    const walked = (secret) => JSON.stringify({ [name]: { name: "Ada", list: [1, "x"], token: secret }, a: { [name]: secret }, b: { [name]: ["x"] } });
+    for (const type of [JSON_TYPE, "text/plain"]) for (const part of await both(type, walked("hunter2"))) assert.equal(part.text, walked("REDACTED"), `${type} ${name}`);
   }
+});
+
+test("a header is masked when a word of its name says it is a secret", async () => {
+  const headers = { "X-Amz-Security-Token": "hunter2", "X-Session-Token": "hunter2", "Idempotency-Key": "7", "X-Continuation-Token": "8" };
+  const { entry } = await record({ headers });
+  assert.deepEqual(entry.request.headers.map((h) => h.value), ["REDACTED", "REDACTED", "7", "8"]);
 });
 
 test("an object or a list under a secret key is masked whole", async () => {

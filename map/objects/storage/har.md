@@ -28,7 +28,7 @@ not saved. Addresses, also in headers: `redactUrl` and `redactAddresses` in `deb
 
 - Limits: 5000 entries, 256 KB/body default (1 MB max), 20 MB total default (64 MB max),
   8 sessions, trigger window 3 s: `extension/background/har-recorder.js:26-39`.
-- Lives in SW memory until stopped; exported as `globalThis.AutoDOMHar` at `:1377`.
+- Lives in SW memory until stopped; exported as `globalThis.AutoDOMHar` at `:1374`.
 - Disk: `writeHarFiles` (one file or one per segment, optional curl script,
   `server/har-export.js:97`), `toCurl` (`:47`), `writeArtifact` (`:82`, also perf traces).
   Where they may write: `server/file-access.js` (allowed folders, `0600`, no overwrite unasked).
@@ -44,7 +44,8 @@ not saved. Addresses, also in headers: `redactUrl` and `redactAddresses` in `deb
 
 - **Hits:** redaction lists; HAR shape consumers outside the repo (user's API tests);
   `tests/har-recorder.test.mjs`, `tests/har-masking.test.mjs`, `tests/har-export.test.mjs`, `tests/e2e/har.mjs` (Chrome).
-- **Does not hit:** other recorders. The names in `server/redact.js` and `workflow-engine.js` are lists of their own.
+- **Does not hit:** other recorders. What counts as a secret name is `isSensitiveName` in
+  `debug-capture.js`; `server/redact.js` and `workflow-engine.js` have lists of their own.
 
 ## Surfaces
 

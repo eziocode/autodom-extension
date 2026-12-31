@@ -16,8 +16,9 @@
   const MAX_REQUESTS_PER_TAB = 1000;
   const MAX_TEXT = 4000;
 
-  // Query/fragment parameters whose values are replaced before a URL is
-  // returned to a caller.
+  // Names whose values are replaced: parameters of an address before it is returned to a
+  // caller, and keys, fields and headers in a HAR. These are secret as they stand, whole; some
+  // (code, session, key) are only so by themselves.
   const SENSITIVE_PARAM =
     /^(access_?token|id_?token|refresh_?token|token|auth|authorization|api_?key|key|secret|client_secret|password|passwd|pwd|session|sessionid|sid|code|sig|signature|x-amz-signature|x-amz-credential|x-goog-signature)$/i;
 
@@ -26,8 +27,31 @@
   let _deps = null;
   let _listening = false;
 
+  // Any other name is judged by its words: accountPassword, csrf_token and user[pin] are secret;
+  // passengers and rootPath are not, whatever letters they hold.
+  const SECRET_WORD = /^(pass|pwd|secret|otp|totp|pin|cvv|cvc|csc|ssn|jwt)$|passw|passcode|passphrase|passkey|passhash|otpcode/;
+  const SECRET_WORDS = /\b((api|access|private|secret) ?key|card ?number|security ?code|session ?id)\b/;
+  const PLAIN_TOKEN = /\b(page|next|continuation|sync) ?token$/;
+  // Names run together without a sign (dbpass, smsotp, mpin), and the words that only look like one.
+  const RUN_TOGETHER = /pass$|^otp|otp$|pin$/;
+  const HARMLESS_WORD = /^(bypass|compass|encompass|surpass|trespass|overpass|underpass|spin|topspin|unpin|repin|hairpin|pushpin)$/;
+
+  function hasSecretWord(name) {
+    const words = String(name || "")
+      .replace(/([a-z\d])([A-Z])|([A-Z])([A-Z][a-z])/g, "$1$3 $2$4")
+      .toLowerCase()
+      .split(/[^\p{L}]+/u)
+      .filter(Boolean);
+    const text = words.join(" ");
+    return (
+      words.some((w) => SECRET_WORD.test(w) || (RUN_TOGETHER.test(w) && !HARMLESS_WORD.test(w))) ||
+      SECRET_WORDS.test(text) ||
+      (text.endsWith("token") && !PLAIN_TOKEN.test(text))
+    );
+  }
+
   function isSensitiveName(name) {
-    return SENSITIVE_PARAM.test(String(name || ""));
+    return SENSITIVE_PARAM.test(String(name || "")) || hasSecretWord(name);
   }
 
   // Other recorders (HAR) see the same CDP events for tabs being captured.
@@ -360,6 +384,7 @@
     redactAddresses,
     decodeParam,
     isSensitiveName,
+    hasSecretWord,
     addObserver,
     _onEvent,
     _noteUrl,

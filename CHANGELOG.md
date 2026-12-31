@@ -14,8 +14,11 @@ All notable changes to AutoDOM are documented in this file.
   `Location`, ...), in the addresses of steps and user actions, in an address inside another one, and in
   a hash route; the last two also in `get_network_requests` and `get_console_logs`. A step no longer
   holds the text that was typed. Not masked: secrets in GraphQL text, XML, HTML and scripts, and
-  names AutoDOM does not know. The README lists both. Recordings made with earlier versions may hold
+  names that do not say so. The README lists both. Recordings made with earlier versions may hold
   such values: look through them before you share them.
+- **More names count as secret, a few harmless ones no longer do.** In HAR recordings and in addresses a
+  name is now judged by its words: `authToken`, `csrf_token`, `clientSecret`, `cardNumber`, `cvv` and others
+  are masked too, `passengers` or `compass` no longer are.
 
 ## 9.0.0
 

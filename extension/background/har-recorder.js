@@ -49,14 +49,10 @@
     "x-csrf-token",
     "x-xsrf-token",
   ];
-  const SENSITIVE_KEY = /pass(word)?|otp|pin$/i;
   // Text that may well contain "name=value" without being a form.
   const NOT_FORM = /html|javascript|ecmascript|css|xml|graphql|event-stream/i;
   // JSON in a string of JSON is followed this deep; below, a string that names a secret is masked whole.
   const MAX_NESTED = 4;
-  // A list or an object is masked whole only under a name with one of these words in it. Under the other
-  // secret names (code, session, key, "pass" in passengers) it is walked like any other.
-  const SECRET_WORD = /^(password|passwd|pwd|passcode|passphrase|secret|token|otp)s?$/i;
   const UNSAFE = "Body not saved (it is not well formed and may hold a secret).";
   const TEXT_MIME = /^(text\/|application\/(json|javascript|ecmascript|xml|xhtml\+xml|x-www-form-urlencoded|graphql|ld\+json|manifest\+json)|[^;]*\+(json|xml))/i;
 
@@ -271,7 +267,7 @@
   function _redactHeaders(s, list) {
     if (s.opts.includeSensitive) return list;
     return list.map((h) => {
-      const value = s.opts.redactHeaders.has(h.name.toLowerCase()) ? "REDACTED" : _deps.capture.redactAddresses(h.value); // Referer, Location, :path, ...
+      const value = s.opts.redactHeaders.has(h.name.toLowerCase()) || _deps.capture.hasSecretWord(h.name) ? "REDACTED" : _deps.capture.redactAddresses(h.value); // Referer, Location, :path, ...
       if (value === h.value) return h;
       s.redactions += 1;
       return { name: h.name, value };
@@ -280,12 +276,13 @@
 
   function _sensitiveKey(s, k) {
     const name = String(k).trim();
-    return _deps.capture.isSensitiveName(name) || SENSITIVE_KEY.test(name) || s.opts.redactKeys.has(name.toLowerCase());
+    return _deps.capture.isSensitiveName(name) || s.opts.redactKeys.has(name.toLowerCase());
   }
 
+  // Under such a name a list or an object is masked whole. Under one that is only secret by itself
+  // (code, session, key) it is walked like any other.
   function _secretWhole(s, k) {
-    const words = String(k).replace(/([a-z\d])([A-Z])|([A-Z])([A-Z][a-z])/g, "$1$3 $2$4").split(/[^A-Za-z]+/);
-    return words.some((w) => SECRET_WORD.test(w)) || s.opts.redactKeys.has(String(k).trim().toLowerCase());
+    return _deps.capture.hasSecretWord(k) || s.opts.redactKeys.has(String(k).trim().toLowerCase());
   }
 
   function _requestCookies(s, headerValue, associated) {
@@ -357,7 +354,7 @@
     for (let m; (m = word.exec(text)); ) {
       const from = word.lastIndex;
       let i = from;
-      while (i < text.length && /[\s"'\\]/.test(text[i])) i++;
+      while (i < text.length && /[\s"'\\\]]/.test(text[i])) i++;
       if (text[i] === ":" && (!quotedOnly || /["']/.test(text.slice(from, i))) && _sensitiveKey(s, m[0])) return true;
     }
     return false;
