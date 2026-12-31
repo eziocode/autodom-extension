@@ -6,7 +6,9 @@ All notable changes to AutoDOM are documented in this file.
 
 ## 9.0.1
 
-A maintenance release: the updater works again, and newer dependencies. Most setups update without any step.
+A maintenance release: the updater works again, network recordings (HAR files) mask more secrets, and newer
+dependencies. Most setups update without any step. If you read HAR files by script, expect `REDACTED` in more
+places.
 
 **If "Update" fails with `spawn npm ENOENT`,** your version cannot install this release by itself. Do it once by
 hand; your settings stay:
@@ -17,6 +19,20 @@ hand; your settings stay:
 3. Open the browser again. If the popup still shows the old version, press Reload on the extensions page. Then you
    can delete `AutoDOM-old`.
 
+- **HAR recordings mask more.** Values with a secret name (`password`, `token`, `otp`, ...) in JSON,
+  form and multipart bodies are now masked whatever type the page or the server gave the body, also
+  when the JSON is cut off, sits in a string or a form field, or holds a list or an object under a name
+  that is clearly a secret. JSON that is broken and names a secret is not saved, and a comment says so.
+  Secret parameters are masked in the title of a page, in headers that hold an address (`Referer`,
+  `Location`, ...), in the addresses of steps and user actions, in an address inside another one, and in
+  a hash route; the last two also in the addresses in `get_network_requests` and in the source addresses
+  in `get_console_logs` (the text of a console message is not masked). A step no longer
+  holds the text that was typed. Not masked: secrets in GraphQL text, XML, HTML and scripts, and
+  names that do not say so. The README lists both. Recordings made with earlier versions may hold
+  such values: look through them before you share them.
+- **More names count as secret, a few harmless ones no longer do.** In HAR recordings and in addresses a
+  name is now judged by its words: `authToken`, `csrf_token`, `clientSecret`, `cardNumber`, `cvv` and others
+  are masked too, `passengers` or `compass` no longer are.
 - **Fixed: "Update" failed with `spawn npm ENOENT`.** A bridge that the browser started could not find npm, so
   an update that changes the server's packages, as 9.0.0 does, stopped before anything was replaced. The
   updater now looks where your terminal does. The message no longer names `update.sh` when your install has none.

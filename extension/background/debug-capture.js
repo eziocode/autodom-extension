@@ -15,9 +15,12 @@
   const MAX_CONSOLE_PER_TAB = 2000;
   const MAX_REQUESTS_PER_TAB = 1000;
   const MAX_TEXT = 4000;
+  const MAX_HEADER = 65536;
+  const NOT_MASKED = "[address not shown: it could not be masked]";
 
-  // Query/fragment parameters whose values are replaced before a URL is
-  // returned to a caller.
+  // Names whose values are replaced: parameters of an address before it is returned to a
+  // caller, and keys, fields and headers in a HAR. These are secret as they stand, whole; some
+  // (code, session, key) are only so by themselves.
   const SENSITIVE_PARAM =
     /^(access_?token|id_?token|refresh_?token|token|auth|authorization|api_?key|key|secret|client_secret|password|passwd|pwd|session|sessionid|sid|code|sig|signature|x-amz-signature|x-amz-credential|x-goog-signature)$/i;
 
@@ -26,8 +29,34 @@
   let _deps = null;
   let _listening = false;
 
+  // Any other name is judged by its words: accountPassword, csrf_token and user[pin] are secret;
+  // passengers and rootPath are not, whatever letters they hold.
+  const SECRET_WORD = /^(pwd|secret|otp|totp|cvv|cvc|csc|ssn|jwt)$|password|passwd|passcode|passphrase|otpcode|^otp|otp$/;
+  // Secret as a plain value only: "pin": {...} can be a marker on a map, "pass": [...] a list of tests.
+  const VALUE_WORD = /^(pass|pin)$|passw|passkey|passhash|pass$|pin$/;
+  const SECRET_WORDS = /\b((api|access|private|secret) ?key|card ?number|security ?code|session ?id)\b/;
+  const PLAIN_TOKEN = /\b(page|next|continuation|sync) ?token$/;
+  // Words that only look like dbpass or mpin.
+  const HARMLESS_WORD = /^(bypass|compass|encompass|surpass|trespass|overpass|underpass|spin|topspin|unpin|repin|hairpin|pushpin)$/;
+
+  // "whole": also a list or an object under this name is secret. "value": only a plain value.
+  function _secretKind(name) {
+    const all = String(name || "");
+    const words = (all.length > 1000 ? `${all.slice(0, 500)} ${all.slice(-500)}` : all)
+      .replace(/([a-z\d])([A-Z])|([A-Z])([A-Z][a-z])/g, "$1$3 $2$4")
+      .toLowerCase()
+      .split(/[^\p{L}]+/u)
+      .filter(Boolean);
+    const text = words.join(" ");
+    if (words.some((w) => SECRET_WORD.test(w)) || SECRET_WORDS.test(text) || (text.endsWith("token") && !PLAIN_TOKEN.test(text))) return "whole";
+    return words.some((w) => VALUE_WORD.test(w) && !HARMLESS_WORD.test(w)) ? "value" : "";
+  }
+
+  const hasSecretWord = (name) => _secretKind(name) !== "";
+  const isWholeSecret = (name) => _secretKind(name) === "whole";
+
   function isSensitiveName(name) {
-    return SENSITIVE_PARAM.test(String(name || ""));
+    return SENSITIVE_PARAM.test(String(name || "")) || hasSecretWord(name);
   }
 
   // Other recorders (HAR) see the same CDP events for tabs being captured.
@@ -93,12 +122,82 @@
     if (list.length > max) list.splice(0, list.length - max);
   }
 
+  function decodeParam(raw) {
+    return /[%+]/.test(raw) ? new URLSearchParams("v=" + raw.replace(/&/g, "%26")).get("v") : raw;
+  }
+
+  // A page decides how long an address is and what it nests, so both are bounded before anything
+  // is read, and a login that the cut splits is hidden.
+  function _cut(text, max) {
+    if (text.length <= max) return text;
+    return text.slice(0, max).replace(/[\ud800-\udbff]$/, "").replace(/:\/\/[^\s/?#"<>]*$/, "://REDACTED");
+  }
+
+  // Does a parameter with a secret name stand in this text, however often it is encoded? Yes when it is
+  // encoded too often to tell.
+  function _namesParam(text) {
+    let plain = text;
+    for (let i = 0; i < 10; i++) {
+      for (const m of plain.matchAll(/[?&#]([^=&#?\s"'<>]{1,100})=/g)) if (isSensitiveName(decodeParam(m[1]))) return true;
+      const next = decodeParam(plain);
+      if (next === plain) return false;
+      plain = next;
+    }
+    return true;
+  }
+
+  // Secret parameters in place, also in an address that is the value of a parameter, three deep;
+  // below that a value that still names a secret goes whole.
+  function _redactIn(text, depth) {
+    const param = (all, sep, name, rest, at, whole) => {
+      // Before a space or the end, ; , and ' belong to the header the address stands in.
+      let end = rest.length;
+      if (/^\s?$/.test(whole.charAt(at + all.length))) while (end && ";,'".includes(rest[end - 1])) end--;
+      const value = rest.slice(0, end);
+      const put = (safe) => `${sep}${name}=${safe}${rest.slice(end)}`;
+      if (isSensitiveName(decodeParam(name))) return put("REDACTED");
+      if (depth === 3) return _namesParam(value) ? put("REDACTED") : all;
+      // As it stands first: decoded, a %26 inside a secret would end it.
+      const raw = /[?#]/.test(value) ? _redactIn(value, depth + 1) : value;
+      const plain = decodeParam(raw);
+      const safe = plain !== raw && /[?#]|\/\//.test(plain) ? _redactIn(plain, depth + 1) : plain;
+      return put(safe === plain ? raw : encodeURIComponent(safe));
+    };
+    return text
+      .replace(/(?<=[a-z\d+.-]:)\/\/[^\s/?#"<>]*@/gi, (all) => (/^\/\/(REDACTED)?(:REDACTED)?@$/.test(all) ? all : "//REDACTED@"))
+      .replace(/(?<=^|[\s"'=])\/\/[^\s/?#"<>:@]*:[^\s/?#"<>]*@/g, "//REDACTED@")
+      // In a hash a value may hold another "#".
+      .replace(/#[^\s"<>]*/g, (hash) => hash.replace(/([?&#])([^=&#?\s"'<>]{1,100})=([^&\s"<>]*)/g, param))
+      .replace(/([?&#])([^=&#?\s"'<>]{1,100})=([^&#\s"<>]*)/g, param);
+  }
+
+  // For any text with an address in it: a header, a relative address, a hash route.
+  function redactAddresses(text) {
+    try {
+      return _redactIn(text.length > MAX_HEADER ? `${_cut(text, MAX_HEADER)}…` : text, 0);
+    } catch (_) {
+      return NOT_MASKED;
+    }
+  }
+
+  // Never throws: whoever notes an address must not lose the request over it.
   function redactUrl(url) {
+    try {
+      const whole = String(url ?? "");
+      const text = _cut(whole, MAX_TEXT);
+      const safe = _redactUrl(text);
+      return text === whole ? _clip(safe) : `${safe.slice(0, MAX_TEXT)}…`;
+    } catch (_) {
+      return NOT_MASKED;
+    }
+  }
+
+  function _redactUrl(url) {
     let u;
     try {
       u = new URL(url);
     } catch (_) {
-      return _clip(url);
+      return _redactIn(url, 0);
     }
     if (u.username || u.password) {
       u.username = u.username ? "REDACTED" : "";
@@ -107,18 +206,7 @@
     for (const key of [...u.searchParams.keys()]) {
       if (SENSITIVE_PARAM.test(key)) u.searchParams.set(key, "REDACTED");
     }
-    if (u.hash.includes("=")) {
-      const frag = new URLSearchParams(u.hash.slice(1));
-      let changed = false;
-      for (const key of [...frag.keys()]) {
-        if (SENSITIVE_PARAM.test(key)) {
-          frag.set(key, "REDACTED");
-          changed = true;
-        }
-      }
-      if (changed) u.hash = frag.toString();
-    }
-    return _clip(u.toString());
+    return _redactIn(u.toString(), 0);
   }
 
   function _remoteObjectText(arg) {
@@ -338,7 +426,11 @@
     getConsole,
     getNetwork,
     redactUrl,
+    redactAddresses,
+    decodeParam,
     isSensitiveName,
+    hasSecretWord,
+    isWholeSecret,
     addObserver,
     _onEvent,
     _noteUrl,
