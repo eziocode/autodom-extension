@@ -20,6 +20,7 @@ import {
   atomicReplaceDirectories,
   atomicReplaceDirectory,
   bundleArtifact,
+  defaultRunCommand,
   dependenciesUnchanged,
   installServerDependencies,
   locateStagedBundle,
@@ -717,6 +718,16 @@ test("installServerDependencies falls back to npm install and surfaces a real fa
     () => installServerDependencies("/x", async () => { throw new Error("offline"); }),
     /offline/,
   );
+});
+
+test("npm is found when the bridge has the browser's short PATH, and named when it is missing", { skip: process.platform === "win32" }, async (t) => {
+  const { PATH } = process.env;
+  t.after(() => { process.env.PATH = PATH; });
+  // What launchd gives a browser, and so the bridge that the native helper starts.
+  process.env.PATH = "/nowhere/bin";
+  const { stdout } = await defaultRunCommand("npm", ["--version"], { cwd: tmpdir() });
+  assert.match(stdout, /^\d+\.\d+\.\d+/);
+  await assert.rejects(() => defaultRunCommand("autodom-no-such-tool", ["ci"], { cwd: tmpdir() }), /autodom-no-such-tool was not found on this computer/);
 });
 
 test("atomicReplaceDirectories swaps every pair and drops the backups", async (t) => {
