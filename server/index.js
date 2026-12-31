@@ -106,7 +106,6 @@ import {
   saveCodeRunReplay,
   readCodeRunReplay,
   deleteCodeRunReplay,
-  dropCodeRunReplay,
   hasCodeRun,
 } from "./automation-store.js";
 import { decideReap } from "./bridge-reaper.js";
@@ -11219,15 +11218,26 @@ function _writeHeldRuns(clientId) {
   for (const { record, replay, clientId: owner, held } of [..._unsavedRuns.values()]) if (held && owner === clientId) _persistCodeRun(record, replay, owner);
 }
 
-// See goOn() in codemode/index.js. Throws when the files still say "paused" and cannot be changed.
+// See goOn() in codemode/index.js. Throws when the record still says "paused" and cannot be changed.
 async function _markGoingOn(runId) {
   if (process.env.AUTODOM_CODE_RUNS === "0") return;
-  await _codeRunWrites.get(runId);
-  const record = await readCodeRun(runId);
-  if (!record) return;
-  await dropCodeRunReplay(runId);
-  const { resumable, pending, ...rest } = record;
-  await saveCodeRun({ ...rest, status: "running", updatedAt: new Date().toISOString() });
+  const goesOn = ({ resumable, pending, ...rest }) => ({ ...rest, status: "running", updatedAt: new Date().toISOString() });
+  // One that is held back can be written at any moment.
+  const waits = _unsavedRuns.get(runId);
+  if (waits) Object.assign(waits, { record: goesOn(waits.record), replay: null });
+  const mark = (_codeRunWrites.get(runId) || Promise.resolve()).then(async () => {
+    const held = _unsavedRuns.get(runId); // or it has become one meanwhile
+    if (held) Object.assign(held, { record: goesOn(held.record), replay: null });
+    const record = await readCodeRun(runId);
+    if (!record) return;
+    await saveCodeRun(goesOn(record)); // first: it alone already forbids a resume
+    await deleteCodeRunReplay(runId);
+  });
+  const done = mark.catch(() => {}).finally(() => {
+    if (_codeRunWrites.get(runId) === done) _codeRunWrites.delete(runId);
+  });
+  _codeRunWrites.set(runId, done);
+  await mark;
 }
 
 // A record left running/paused by a bridge that has since exited. A
@@ -11252,8 +11262,13 @@ async function _mayUseCodeRun(runId, record, mayUse = _sessionFilter()) {
 // The record without its session's id: whoever has that can act as the session.
 async function _readCodeRunNow(runId) {
   await _codeRunWrites.get(runId);
-  const record = _liveCodeRun(_unsavedRuns.get(runId)?.record ?? (await readCodeRun(runId)));
+  let record = _liveCodeRun(_unsavedRuns.get(runId)?.record ?? (await readCodeRun(runId)));
   if (!record || !(await _mayUseCodeRun(runId, record))) return null;
+  // A resume needs the replay data on disk.
+  if (record.status === "paused" && !codeMode.isLive(runId) && !(await readCodeRunReplay(runId).catch(() => null))) {
+    const { pending, resumable, ...rest } = record;
+    record = { ...rest, status: "interrupted", note: "It waited for approval when it ended, and cannot be resumed. Start it again." };
+  }
   const { session, ...report } = record;
   return report;
 }
@@ -11390,6 +11405,9 @@ server.addTool({
       await _codeRunWrites.get(resume);
       const record = await readCodeRun(resume);
       if (!record || !(await _mayUseCodeRun(resume, record))) return missing;
+      if (record.status === "running") {
+        return JSON.stringify({ error: "The server stopped while this script ran. Its last call may or may not have been done. Look at the page, then start it again." });
+      }
       const replay = await readCodeRunReplay(resume);
       if (!replay) {
         return JSON.stringify({ error: `Run ${resume} is ${record.status} and has no replay state, so it cannot be resumed.` });

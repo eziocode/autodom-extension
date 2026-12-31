@@ -250,6 +250,7 @@ export function createCodeMode({
   function emitRecord(state) {
     if (!onRunUpdate) return;
     const r = state.record;
+    if (state.goingOn && r.status === "paused") return;
     r.updatedAt = new Date().toISOString();
     const session = state.sessionOf();
     if (session) r.session = sessionTag(session);
@@ -368,7 +369,14 @@ export function createCodeMode({
 
   // A paused run goes on. First the record on disk must no longer say that it can be resumed: after
   // a crash a resume would do again what has been done by then. Returns why it may not go on, or null.
+  // From here to its next hold nothing says "paused" again: not a call beside it that ends, nor
+  // the end of the time to approve it.
   async function goOn(runId) {
+    const state = live.get(runId);
+    if (state) {
+      state.goingOn = true;
+      clearTimeout(state.ttl);
+    }
     try {
       await beforeGoingOn?.(runId);
       return null;
@@ -560,6 +568,7 @@ export function createCodeMode({
     state.ttl.unref?.();
     const { held } = hold;
     state.record.status = "paused";
+    state.goingOn = false;
     state.record.pending = { confirmId: hold.confirmId, tool: hold.tool, seq: hold.entry?.seq };
     emitRecord(state);
     const report = {

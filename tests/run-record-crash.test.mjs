@@ -18,7 +18,7 @@ const CODE = `await autodom.get_page_info({}); await autodom.delete_cookie({ nam
 
 async function paused(t, code = CODE, answers) {
   const bridge = await startBridge(answers ?? page(), HELD);
-  t.after(() => rmSync(bridge.home, { recursive: true, force: true }));
+  t.after(() => rmSync(bridge.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const held = await bridge.call("run_code", { code });
   assert.equal(held.confirmRequired, true, JSON.stringify(held));
   await wait(200);
@@ -39,7 +39,7 @@ test("approved, acted, crashed: resume does not act again", async (t) => {
   await bridge.kill(); // the moment the approved call is with the browser
   const next = await again(t, bridge.home);
   const r = await next.call("run_code", { resume: runId });
-  assert.match(String(r.error), /is running/, JSON.stringify(r));
+  assert.match(String(r.error), /The server stopped while this script ran/, JSON.stringify(r));
   assert.equal(next.frames.length, 0, "nothing was sent again");
   assert.equal((await next.call("run_get", { runId })).status, "interrupted");
 });
@@ -54,7 +54,7 @@ test("resumed from disk and crashed: a second resume does not run its calls twic
   assert.equal(sent(second, "delete_cookie"), 1);
   await second.kill();
   const third = await again(t, bridge.home);
-  assert.match(String((await third.call("run_code", { resume: runId })).error), /is running/);
+  assert.match(String((await third.call("run_code", { resume: runId })).error), /The server stopped while this script ran/);
   assert.equal(third.frames.length, 0);
 });
 
@@ -78,7 +78,7 @@ test("declined, and the script goes on: a crash after that resumes nothing", asy
   for (let i = 0; i < 100 && sent(bridge, "get_page_info") < 1; i++) await wait(20);
   await bridge.kill();
   const next = await again(t, bridge.home);
-  assert.match(String((await next.call("run_code", { resume: runId })).error), /is running/);
+  assert.match(String((await next.call("run_code", { resume: runId })).error), /The server stopped while this script ran/);
 });
 
 test("run_cancel after a server restart keeps the record and says cancelled", async (t) => {
@@ -126,4 +126,130 @@ test("a run before it is known where the session works is written once it is kno
     await wait(200);
     assert.equal(runs(bridge.home).length, expected);
   }
+});
+
+// ── a kill at every step around an approved call ────────────────────────
+
+// One that ends when it is told to: gates.click() lets the clicks end.
+function gated(kind = false, first = false) {
+  const gates = {};
+  let answered = first;
+  return {
+    gates,
+    answer: async ({ tool }) => {
+      if (gates[tool] !== undefined || tool === "delete_cookie" || tool === "hover") await new Promise((r) => ((gates[tool] ??= []).push(r)));
+      answered = true;
+      return { success: true, ...(answered && { __private: kind }) };
+    },
+    open: (tool) => gates[tool]?.splice(0).forEach((r) => r()),
+  };
+}
+const until = async (ok, what) => {
+  for (let i = 0; i < 200; i++, await wait(20)) if (await ok()) return;
+  assert.fail(what);
+};
+const onDisk = (home) => runs(home)[0];
+const PARALLEL = `const [h, d] = await Promise.all([autodom.hover({ selector: "#a" }), autodom.delete_cookie({ name: "a" })]); await autodom.get_page_info({}); return "end";`;
+
+async function resumesNothing(t, home, runId, what) {
+  const next = await again(t, home);
+  const got = await next.call("run_get", { runId });
+  const r = await next.call("run_code", { resume: runId });
+  assert.equal(sent(next, "delete_cookie"), 0, what);
+  assert.ok(r.error, `${what}: ${JSON.stringify(r)}`);
+  assert.doesNotMatch(JSON.stringify(got), /Resume with/, what);
+  return r;
+}
+
+for (const known of [true, false]) {
+  const whose = known ? "a normal session" : "a session of which nothing is known before";
+  test(`${whose}: a call beside the approved one ends while that acts, then a crash`, async (t) => {
+    const g = gated();
+    const bridge = await startBridge(g.answer, HELD);
+    t.after(() => rmSync(bridge.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+    if (known) await bridge.call("get_page_info", {});
+    const held = await bridge.call("run_code", { code: PARALLEL });
+    assert.equal(held.confirmRequired, true, JSON.stringify(held));
+    await until(() => sent(bridge, "hover") === 1, "no hover");
+    await bridge.approve(held.confirmId);
+    void bridge.call("confirm_action", { confirmId: held.confirmId }).catch(() => {});
+    await until(() => sent(bridge, "delete_cookie") === 1, "not sent");
+    g.open("hover"); // for the session of the second kind this is the browser's first answer
+    await wait(400);
+    const now = onDisk(bridge.home);
+    assert.equal(now?.status, "running", JSON.stringify(now));
+    await bridge.kill();
+    const r = await resumesNothing(t, bridge.home, now.runId, "while it acted");
+    assert.match(r.error, /The server stopped while this script ran\. Its last call may or may not have been done\./);
+  });
+
+  test(`${whose}: the approved call has ended, the script goes on, then a crash`, async (t) => {
+    const g = gated();
+    g.gates.get_page_info = known ? undefined : [];
+    const bridge = await startBridge(g.answer, HELD);
+    t.after(() => rmSync(bridge.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+    if (known) await bridge.call("get_page_info", {});
+    g.gates.get_page_info = [];
+    const held = await bridge.call("run_code", { code: `await autodom.delete_cookie({ name: "a" }); await autodom.get_page_info({});` });
+    await bridge.approve(held.confirmId);
+    void bridge.call("confirm_action", { confirmId: held.confirmId }).catch(() => {});
+    await until(() => sent(bridge, "delete_cookie") === 1, "not sent");
+    g.open("delete_cookie");
+    await until(() => bridge.frames.at(-1).tool === "get_page_info", "it did not go on");
+    await wait(300);
+    const now = onDisk(bridge.home);
+    assert.equal(now?.status, "running", JSON.stringify(now));
+    await bridge.kill();
+    await resumesNothing(t, bridge.home, now.runId, "after it");
+  });
+
+  test(`${whose}: paused, nothing approved yet, then a crash: the resume asks, and acts once`, async (t) => {
+    const g = gated();
+    const bridge = await startBridge(g.answer, HELD);
+    t.after(() => rmSync(bridge.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+    if (known) await bridge.call("get_page_info", {});
+    const held = await bridge.call("run_code", { code: `await autodom.delete_cookie({ name: "a" }); return "end";` });
+    assert.equal(held.confirmRequired, true);
+    if (!known) await bridge.call("get_page_info", {}); // now it is, and the record is written
+    await wait(300);
+    const { runId, status, resumable } = onDisk(bridge.home);
+    assert.deepEqual([status, resumable], ["paused", true]);
+    await bridge.kill();
+    const next = await again(t, bridge.home);
+    assert.match((await next.call("run_get", { runId })).note, /Resume with/);
+    const asked = await next.call("run_code", { resume: runId });
+    assert.equal(asked.confirmRequired, true, JSON.stringify(asked));
+    assert.equal(sent(next, "delete_cookie"), 0);
+    await next.approve(asked.confirmId);
+    assert.equal((await next.call("confirm_action", { confirmId: asked.confirmId })).result, "end");
+    assert.equal(sent(next, "delete_cookie"), 1);
+  });
+}
+
+test("two held calls: the first has acted, the second waits, then a crash: only the second is asked for", async (t) => {
+  const bridge = await startBridge(() => ({ success: true, __private: false }), HELD);
+  t.after(() => rmSync(bridge.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  await bridge.call("get_page_info", {});
+  const held = await bridge.call("run_code", { code: `await Promise.all([autodom.delete_cookie({ name: "a" }), autodom.delete_cookie({ name: "b" })]); return "end";` });
+  await bridge.approve(held.confirmId);
+  const second = await bridge.call("confirm_action", { confirmId: held.confirmId });
+  assert.equal(second.confirmRequired, true, JSON.stringify(second));
+  await wait(300);
+  const { runId } = onDisk(bridge.home);
+  await bridge.kill();
+  const next = await again(t, bridge.home);
+  const asked = await next.call("run_code", { resume: runId });
+  assert.equal(asked.params?.name, "b", JSON.stringify(asked));
+  await next.approve(asked.confirmId);
+  assert.equal((await next.call("confirm_action", { confirmId: asked.confirmId })).result, "end");
+  assert.deepEqual(next.frames.filter((f) => f.tool === "delete_cookie").map((f) => f.params.name), ["b"]);
+});
+
+test("the replay data is gone: run_get does not offer a resume", async (t) => {
+  const { bridge, runId } = await paused(t);
+  await bridge.kill();
+  rmSync(join(bridge.home, "runs", `${runId}.replay.json`));
+  const next = await again(t, bridge.home);
+  assert.doesNotMatch(JSON.stringify(await next.call("run_get", { runId })), /Resume with/);
+  assert.ok((await next.call("run_code", { resume: runId })).error);
 });
