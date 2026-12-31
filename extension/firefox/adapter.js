@@ -93,7 +93,8 @@
     // captureVisibleTab would need the user's click on the icon where access is missing.
     captureVisible: (tab, options) => AutoDOMFirefoxAccess.captureTab(tab.id, options),
     noAccess: (address) => AutoDOMFirefoxAccess.noAccess(address),
-    toolRefusal: (tool, address, params) => AutoDOMFirefoxAccess.toolRefusal(tool, address, params),
+    toolRefusal: (tool, address, params, status) => AutoDOMFirefoxAccess.toolRefusal(tool, address, params, status),
+    pageComes: (message, tabId, until) => AutoDOMFirefoxAccess.pageComes(message, tabId, until),
     pageRefusal: (message, tabId, frame) => AutoDOMFirefoxAccess.pageRefusal(message, tabId, frame),
     unseenRequests: (so) => AutoDOMFirefoxAccess.unseenRequests(so),
     rulesReach: (added) => AutoDOMFirefoxAccess.rulesReach(added),

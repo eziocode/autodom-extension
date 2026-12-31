@@ -23,6 +23,8 @@
   const OWN_PAGE =
     "Cannot inject script into this page: it is restricted. Firefox shows a page of its own at this address, on which no add-on may act: an error page because the address could not be opened, a blank page, or its PDF viewer.";
   const BLANK = "Cannot inject script into this page: the tab is blank (about:blank), there is no website in it yet. Call navigate first.";
+  // No "Cannot inject": the waits go on.
+  const COMING = "The website has not answered yet: this tab is still loading its page. Wait for it with wait_for_element or wait_for_text.";
   // "… for the tab", or "… for the tab or frames" when frames or documents were named.
   const FIREFOX_REFUSED = /Missing host permission/;
 
@@ -81,19 +83,18 @@
     return /^https?:$/.test(protocol ?? "") && has(`${protocol}//${hostname}/*`);
   }
 
-  const addressOf = async (tabId) => (tabId == null ? undefined : (await chrome.tabs.get(tabId).catch(() => null))?.url);
-
   const noAccess = async (address) => (isRestricted(address) || (await mayEnter(address)) ? null : noPage());
 
   // What is emulated can be ended without the page: most of it is not in there.
   const onlyEnds = (tool, params) => (tool === "emulate" && params?.reset === true) || (tool === "set_geolocation" && params?.clear === true);
 
   /** Before a tool runs: why it cannot, or null. On a restricted page the tool says so itself. */
-  async function toolRefusal(tool, address, params) {
+  async function toolRefusal(tool, address, params, status) {
     if (NEEDS_PICTURE.has(tool)) return (await siteAccess()) ? null : noPicture();
     if (!needsPage(tool) || onlyEnds(tool, params)) return null;
     const refusal = await noAccess(address);
-    return refusal && address === "about:blank" && (await someAccess()) ? BLANK : refusal;
+    if (!refusal || address !== "about:blank" || !(await someAccess())) return refusal;
+    return status === "loading" ? null : BLANK; // see pageComes()
   }
 
   const isWebsite = (url) => /^https?:/i.test(url ?? "");
@@ -152,23 +153,72 @@
     return otherFrame(`${closed.size === 1 ? "a frame" : "some frames"} in this page (${[...closed].slice(0, 3).join(", ")}${closed.size > 3 ? ` and ${closed.size - 3} more` : ""})`);
   }
 
+  const isRefusal = (message) => FIREFOX_REFUSED.test(message) && !message.includes(SAID);
+  const isThere = (tabId) => Promise.race([
+    chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: () => 1, injectImmediately: true }).then(() => true, () => false),
+    new Promise((resolve) => setTimeout(resolve, 1000, true)), // not refused at least
+  ]);
+
+  /**
+   * Firefox refuses a script while the page of a new tab is on its way: the tab still has its first
+   * blank document. See browser-adapter.js.
+   */
+  async function pageComes(message, tabId, { tries = 0, until = 0, signal } = {}) {
+    if (!isRefusal(message)) return false;
+    let tell = () => {};
+    const changed = (id) => id === tabId && tell();
+    const committed = (details) => details.frameId === 0 && changed(details.tabId);
+    chrome.tabs.onUpdated.addListener(changed);
+    chrome.tabs.onRemoved.addListener(changed);
+    chrome.webNavigation.onCommitted.addListener(committed);
+    const cancelled = () => tell();
+    signal?.addEventListener("abort", cancelled);
+    try {
+      for (let looks = 0; ; looks++) {
+        const change = new Promise((resolve) => (tell = resolve));
+        const tab = await chrome.tabs.get(tabId).catch(() => null);
+        if (!tab || signal?.aborted) return false;
+        const mayCome = tab.url === "about:blank" ? await someAccess() : !isRestricted(tab.url) && (await mayEnter(tab.url));
+        if (!mayCome) return false;
+        // There at the first look: it came just now, or it was not the page that was refused.
+        if (await isThere(tabId)) return !signal?.aborted && (looks > 0 || tries === 0);
+        const left = until - Date.now();
+        if (tab.status !== "loading" || left <= 0) return false;
+        let timer;
+        await Promise.race([change, new Promise((resolve) => (timer = setTimeout(resolve, left)))]);
+        clearTimeout(timer);
+      }
+    } finally {
+      chrome.tabs.onUpdated.removeListener(changed);
+      chrome.tabs.onRemoved.removeListener(changed);
+      chrome.webNavigation.onCommitted.removeListener(committed);
+      signal?.removeEventListener("abort", cancelled);
+    }
+  }
+
   /** What stands behind Firefox's refusal of a script, or null for any other error. */
   async function pageRefusal(message, tabId, { frameId, documentId } = {}) {
-    if (!FIREFOX_REFUSED.test(message) || message.includes(SAID)) return null;
-    let address = await addressOf(tabId);
+    if (!isRefusal(message)) return null;
+    const tab = tabId == null ? null : await chrome.tabs.get(tabId).catch(() => null);
+    let address = tab?.url;
+    let isTop = true;
     if (/or frames/.test(message)) {
       const frames = await framesOf(tabId);
       const frame = frames.find((f) => (documentId !== undefined ? f.documentId === documentId : f.frameId === frameId));
       if (!frame && !(await siteAccess()) && (await mayEnter(address))) return noFrame();
       if (frame?.frameId) {
+        isTop = false;
         address = deciding(frames, frame) ?? frame.url;
         if (!isRestricted(address) && !(await mayEnter(address))) return noFrame(address);
       }
     }
-    if (address === "about:blank" && (await someAccess())) return BLANK;
-    if (!isRestricted(address) && !(await mayEnter(address))) return noPage();
+    const isBlank = address === "about:blank" && (await someAccess());
+    if (!isBlank && !isRestricted(address) && !(await mayEnter(address))) return noPage();
+    // It may also have come since.
+    if (tab && isTop && !isRestricted(address) && (tab.status === "loading" || (await isThere(tabId)))) return COMING;
+    if (isBlank) return BLANK;
     return `${isRestricted(address) ? RESTRICTED : OWN_PAGE} (${message})`;
   }
 
-  globalThis.AutoDOMFirefoxAccess = { ASK, siteAccess, someAccess, noAccess, hostOf, captureTab, toolRefusal, pageRefusal, closedFrame, unseenRequests, rulesReach, isRestricted, RESTRICTED_HOSTS };
+  globalThis.AutoDOMFirefoxAccess = { ASK, siteAccess, someAccess, noAccess, hostOf, captureTab, toolRefusal, pageComes, pageRefusal, closedFrame, unseenRequests, rulesReach, isRestricted, RESTRICTED_HOSTS };
 })();

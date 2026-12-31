@@ -1,6 +1,7 @@
 // The requests a tab has open (request-watch.js), and wait_for_network_idle on top of it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import vm from "node:vm";
 import { event, ready } from "./helpers/sw-harness.mjs";
 
 const NAMES = ["onBeforeRequest", "onBeforeRedirect", "onResponseStarted", "onCompleted", "onErrorOccurred"];
@@ -183,4 +184,14 @@ test("a tab that is given back or closed meanwhile is not called idle", async ()
   assert.equal(result.success, false);
   assert.match(result.error, /no longer watch/);
   assert.ok(ms < 1000, `it took ${ms} ms`);
+});
+
+test("in the page: its own request counts, so a page that has just come is not idle yet", async () => {
+  const sw = await load();
+  let now = 1520;
+  const performance = { now: () => now, getEntriesByType: (type) => (type === "navigation" ? [{ responseEnd: 1500 }] : []) };
+  const quiet = (idle) => vm.runInNewContext(`(${sw.run("_pageNetworkQuiet.toString()")})(${idle}, 40)`, { performance, setTimeout: (fn) => void setTimeout(() => ((now += 20), fn())), clearTimeout() {} });
+  assert.equal(await quiet(300), false);
+  now = 1801;
+  assert.equal(await quiet(300), true);
 });

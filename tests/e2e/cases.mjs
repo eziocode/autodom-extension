@@ -2931,6 +2931,21 @@ function imageSize({ data }) {
     args: { idleTime: 300, timeout: 6000 },
     check: async (_, page) => equal(await page.eval("replies.length"), 1),
   });
+  // The page of a new tab, on its way for 1.5 s.
+  const coming = (tool, args, check) => network(tool, "in a new tab whose page is still coming: waits for that page", {
+    page: undefined,
+    setup: (t) => t.must("open_new_tab", { url: t.url(`${tool === "fill_form" ? "/form" : "/basic"}?wait=1500`) }),
+    args,
+    check: check ?? ((r) => ok(!r.json?.error, r.text)),
+  });
+  coming("wait_for_text", { text: "Hello Fixture", timeout: 5000 });
+  coming("wait_for_element", { selector: "#go", timeout: 5000 });
+  coming("wait_for_network_idle", { idleTime: 300, timeout: 5000 });
+  coming("click", { selector: "#go", timeout: 5000 }, (_, page) => page.eval(`document.getElementById("go").isConnected`));
+  coming("fill_form", { fields: [{ selector: "#user", value: "Ada" }] }, async (_, page) => equal(await page.eval("user.value"), "Ada"));
+  coming("extract_text", {}, (r) => ok(r.text.includes("Hello Fixture"), r.text));
+  coming("take_snapshot", {}, (r) => ok(r.text.includes("Go"), r.text));
+
   network("wait_for_network_idle", "time is up: says what is still running", {
     setup: (_, page) => page.eval(`void fetch("/api/item?wait=4000&secret=1", { method: "POST" })`),
     args: { idleTime: 300, timeout: 1500 },

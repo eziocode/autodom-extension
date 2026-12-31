@@ -72,8 +72,16 @@
  *     captureVisible(tab, options) -> Promise<data URL>   a picture of a tab that is in front
  *     noAccess(address) -> Promise<string | null>   that the user has not given AutoDOM access to
  *                                     that website. Chromium has none: its own errors say it
- *     toolRefusal(tool, address, params) -> Promise<string | null>   why the tool cannot run on that
- *                                     page. null: this browser says it by itself (Chromium)
+ *     someAccess() -> Promise<boolean>   may it work on at least one website? Asked only where
+ *                                     there is a toolRefusal. Chromium has none
+ *     toolRefusal(tool, address, params, status) -> Promise<string | null>   why the tool cannot run
+ *                                     on that page. status: the tab's. null: this browser says it
+ *                                     by itself (Chromium)
+ *     pageComes(message, tabId, { tries, until, signal }) -> Promise<boolean>   the browser refused a
+ *                                     script with that error. true: only because the page was still
+ *                                     on its way, and now it is there: try again. tries: how often
+ *                                     that was done; until: the time to give up at. null: such a
+ *                                     script waits by itself (Chromium)
  *     pageRefusal(message, tabId, frame) -> Promise<string | null>   what the browser's error about
  *                                     a page means, in words for the agent. null: it is clear.
  *                                     frame: { frameId?, documentId? }, where the script was to run
@@ -237,6 +245,7 @@
     captureVisible: (tab, options) => chrome.tabs.captureVisibleTab(tab.windowId, options),
     noAccess: null,
     toolRefusal: null,
+    pageComes: null,
     pageRefusal: null,
     closedFrame: null,
     unseenRequests: null,

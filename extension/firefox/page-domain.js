@@ -39,7 +39,8 @@
   // documentId: only in that document, not in one the tab went to since.
   async function inPage(tabId, func, args = [], documentId = null) {
     const target = documentId ? { tabId, documentIds: [documentId] } : { tabId, frameIds: [0] };
-    const [frame] = await chrome.scripting.executeScript({ target, func, args });
+    const put = () => chrome.scripting.executeScript({ target, func, args });
+    const [frame] = await (documentId ? put() : AutoDOMContext.inPage(tabId, put));
     if (frame?.error) throw new Error(frame.error.message || String(frame.error));
     return { value: frame?.result, documentId: frame?.documentId };
   }

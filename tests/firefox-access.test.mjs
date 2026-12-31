@@ -243,6 +243,79 @@ test("a blank tab: navigate first, whatever is allowed, unless nothing is", asyn
   }
 });
 
+// A new tab whose page comes after `ms`: Firefox lets no script into its first blank document.
+async function newTab(ms, { more = {}, fails = false, page = {} } = {}) {
+  let sw = null;
+  sw = await ready(noEntry({
+    ...page,
+    closed: () => sw?.tabs.get(1).url === "about:blank" || sw?.tabs.get(1).url === "https://down.test/",
+    tab: { url: "about:blank", status: "loading" },
+    scripts: { _pageNetworkQuiet: () => true, _pageWaitForText: () => true, _pageWaitForElement: () => true, ...more },
+  }));
+  sw.chrome.webNavigation.getAllFrames = async () => [{ frameId: 0, parentFrameId: -1, url: sw.tabs.get(1).url, documentId: sw.tabs.get(1).url }];
+  const begun = Date.now();
+  if (ms != null) setTimeout(() => {
+    Object.assign(sw.tabs.get(1), { url: fails ? "https://down.test/" : "https://crm.test/" });
+    sw.chrome.webNavigation.onCommitted.fire({ tabId: 1, frameId: 0, url: sw.tabs.get(1).url });
+    setTimeout(() => {
+      sw.tabs.get(1).status = "complete";
+      sw.chrome.tabs.onUpdated.fire(1, { status: "complete" }, { ...sw.tabs.get(1) });
+    }, 30);
+  }, ms);
+  return Object.assign(sw, { since: () => Date.now() - begun, clicks: () => sw.calls.filter((c) => c.name === "_pageWfObserveAct").length });
+}
+
+test("a new tab whose page is still coming: every tool works on that page, whatever access there is", async () => {
+  for (const siteAccess of [undefined, ["https://crm.test/*"]]) {
+    for (const [tool, params] of [
+      ["wait_for_text", { text: "Save", timeout: 5000 }],
+      ["wait_for_element", { selector: "#go", timeout: 5000 }],
+      ["wait_for_network_idle", { idleTime: 1, timeout: 5000 }],
+      ["click", { selector: "#go", timeout: 5000 }],
+      ["extract_text", {}],
+      ["deep_query", { selector: "#go" }],
+    ]) {
+      const sw = await newTab(250, { page: { siteAccess } });
+      const { result } = await sw.tool(tool, params);
+      assert.doesNotMatch(String(result.error), /Cannot inject|blank|not answered|no access/, `${tool} ${siteAccess}`);
+      assert.ok(sw.since() >= 240, `${tool}: ${sw.since()} ms`);
+      if (tool === "click") assert.equal(sw.clicks(), 1);
+    }
+  }
+});
+
+test("a page that never comes, or not as a website: told as what it is, within the call's time", async () => {
+  for (const [tool, params] of [["click", { selector: "#go", timeout: 300 }], ["extract_text", { timeout: 300 }]]) {
+    const sw = await newTab(null);
+    const { result } = await sw.tool(tool, params);
+    assert.match(result.error, /website has not answered yet/, tool);
+    assert.ok(sw.since() < 2500, `${tool}: ${sw.since()} ms`);
+  }
+  const wait = await newTab(null);
+  const { result } = await wait.tool("wait_for_element", { selector: "#go", timeout: 300 });
+  assert.doesNotMatch(String(result.error), /blank|restricted/);
+  const down = await newTab(100, { fails: true });
+  assert.equal((await down.tool("click", { selector: "#go" })).result.error.startsWith(OWN_PAGE), true);
+  assert.ok(down.since() >= 120, "not said before it had loaded");
+});
+
+test("a cancelled call does nothing in the page that comes later", async () => {
+  const sw = await newTab(400);
+  const pending = sw.tool("click", { selector: "#go" });
+  setTimeout(() => sw.run(`for (const e of _inflightBridgeCalls.values()) _cancelBridgeCall(e, "stop")`), 100);
+  await pending;
+  assert.ok(sw.since() < 380, `${sw.since()} ms`);
+  await new Promise((r) => setTimeout(r, 450));
+  assert.equal(sw.clicks(), 0);
+});
+
+test("a page that came is the session's only as the guard says: the user may have opened it", async () => {
+  const sw = await newTab(150);
+  sw.run(`globalThis.__over = _callInPage(1, {}, { session: true, isolated: true, clientId: "ses_a" }); _tabGuard.check = async (session, tab) => ({ error: \`TAB_NAVIGATED: \${session} \${tab}\`, stop: true })`);
+  await assert.rejects(sw.run(`executeInTab(1, function mine() {})`), /TAB_NAVIGATED: ses_a 1/);
+  assert.equal(sw.calls.some((c) => c.name === "mine"), false);
+});
+
 test("the steps of a batch are judged one by one, not by the tab it starts from", async () => {
   const page = { siteAccess: ["https://crm.test/*"], closed: () => false, tab: { url: "https://other.test/" } };
   const sw = await ready(noEntry(page));
