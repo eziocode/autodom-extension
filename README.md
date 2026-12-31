@@ -421,7 +421,8 @@ drag_and_drop { sourceX: 300, sourceY: 220, via: [{x: 500, y: 220}], targetX: 50
   (`moved: {dx, dy}`), the events the page saw, and `effect`. `effect: false`
   means the gesture was delivered but AutoDOM saw nothing come of it; add
   `requireEffect: true` to make that an error. It looks at the source (did it
-  move or leave, is a native slider at another value) and at scrolling, not at
+  move or leave, is a native slider at another value), at the target of a drop
+  (did its elements or its text change, numbers aside) and at scrolling, not at
   the rest of the page: a map, a canvas or a drop that only sends a request can
   have worked all the same. The hint says so; check the page before you repeat
   such a drag.
