@@ -1,47 +1,100 @@
 /**
- * AutoDOM — Tab-group isolation
+ * AutoDOM — Tab isolation
  *
- * Keeps automation in its own chrome.tabGroups group so the user and the
- * agent can work in the same browser in parallel:
+ * Keeps each session's automation on its own tabs so the user and several
+ * agents can work in the same browser in parallel:
  *
- *   - Tabs AutoDOM creates ("owned") live in a group titled "AutoDOM" and
- *     are opened in the background — never activated or focused.
- *   - A tab the agent explicitly asks to work on ("adopted", via pin_tab /
- *     switch_tab with a tabId) is moved into the group and its original
- *     window / index / group / pinned state is remembered.
- *   - release() ends the session for a client: owned tabs are closed,
- *     adopted tabs are ungrouped and put back where they were, and the
- *     group disappears with its last tab.
+ *   - Tabs AutoDOM creates ("owned") are opened in the background — never
+ *     activated or focused.
+ *   - A tab the agent explicitly asks to work on ("adopted", via pin_tab)
+ *     has its original window / index / group / pinned state remembered.
+ *   - A tab has one holder. `holders` decides who, by session id; it is
+ *     written before the first await, so two sessions cannot both get a tab.
+ *   - Where the browser has tab groups, a session's tabs sit in a group of
+ *     their own. The group only shows the user whose tabs they are: nothing
+ *     is looked up by it, and without it isolation works the same.
+ *   - release() ends the session: owned tabs are closed, adopted tabs are
+ *     ungrouped and put back where they were, and the group disappears with
+ *     its last tab.
  *
- * State is per clientId (one per MCP bridge process) and mirrored to
- * chrome.storage.session so a service-worker restart doesn't orphan tabs.
- * When tab groups aren't available (Firefox, old Chromium) or the user
- * turned isolation off, isEnabled() is false and callers keep the legacy
- * "follow the active tab" behaviour.
+ * A session begun with startSession() lives until it is released. Any other
+ * clientId (chat panel, scripts, the workflow runner) gets a record with its
+ * first tab and loses it with its last.
+ *
+ * A session whose server or browser link is gone is not over: it is released
+ * after DISCONNECT_MS, unless a call comes for it first.
+ *
+ * State is mirrored to chrome.storage.local so neither a service-worker restart
+ * nor a reload of the extension orphans tabs. After a reload a stored tab is
+ * taken back only if its group or its site is still the stored one. Tab ids are
+ * used again after a browser start, so then nothing is; the stored sessions only
+ * serve to say why they are over.
+ *
+ * When the user turned isolation off, isEnabled() is false and callers keep the
+ * legacy "follow the active tab" behaviour.
  *
  * Exposed as globalThis.AutoDOMTabGroup via importScripts() in the SW.
  */
 (function () {
-  const STORAGE_KEY = "__autodom_tab_groups";
+  const STORAGE_KEY = "__autodom_sessions"; // storage.local, see stored()
+  const RUN_KEY = "__autodom_sessions_run"; // storage.session: gone after a reload or a browser start
+  // storage.session, where versions up to 8.6 kept the sessions and the ended ones. An
+  // update of the extension empties it, so this finds something only where a browser
+  // starts the new worker without one.
+  const OLD_KEYS = ["__autodom_tab_groups", "__autodom_ended_sessions"];
   const SETTING_KEY = "isolationEnabled";
   const GROUP_TITLE = "AutoDOM";
   const GROUP_COLOR = "blue";
-  const DEFAULT_IDLE_MS = 300000;
+  const DEFAULT_IDLE_MS = 1800000;
+  const DISCONNECT_MS = 120000;
+  const STARTUP_WAIT_MS = 1000; // for runtime.onStartup, which tells a browser start from a reload
+  const FORMAT = 1; // of what is stored
+  const WRITE_RETRY_MS = 5000;
+  const SWEEP_EVERY_MS = 30000; // more between two sweeps is a sleep of the machine
+  const SAVE_ACTIVITY_MS = 60000; // the stored lastActivity is at most this old
   const NO_GROUP = -1; // chrome.tabGroups.TAB_GROUP_ID_NONE
+  const TITLE_MAX = 40;
+  const ENDED_MAX = 200;
+  const BEFORE_RELEASE_MS = 2000;
+  const GIVE_BACK_MS = 2000;
+  const CLOSE_STEP_MS = 50; // between two tabs, when the user may be on one of them
+  const CLOSE_MS = 5000; // the browser adapter gives up sooner, when all goes well
+  // A bridge call's 30 s deadline plus the lanes' 5 s watchdog grace.
+  const RUNNING_CALL_MS = 35000;
+  // Releases the agent did not ask for: the user may be on one of the tabs.
+  const TIMED_RELEASES = new Set(["idle", "client_gone", "disconnect"]);
+  const BROWSER_RESTARTED = "the browser was restarted";
+  const NOT_RESTORED = "it could not be restored after the extension or the browser was restarted; tabs of it that are still there were left open";
 
-  const clients = new Map();
-  // clientId -> { groupId, owned:Set<tabId>, adopted:Map<tabId,origin>,
-  //               lastActivity, inflight }
+  const clients = new Map(); // sessionId -> newState(); live sessions only
+  const releasing = new Set(); // records on their way out
+  const holders = new Map(); // tabId -> the record that has it, live or releasing
+  const ended = new Map(); // sessionId -> { reason, at }, oldest first
 
   let serverDisabled = false;
   let idleMs = DEFAULT_IDLE_MS;
   const clientIdleMs = new Map(); // clientId -> idleMs override
   let readyPromise = null;
+  let hydrated = false;
+  let actedRecently = () => false; // did the session just act on this tab?
+  // Resolves to false when the tab's page is left, to true once it is clear that it
+  // stays: not before a question that is open in it has been answered.
+  let pageStays = async () => true;
+  // Does the tab show a page the user opened? Asked right before an agent closes it.
+  let usersPage = async () => false;
+  let onHeld = () => {}; // called with the id of every tab a client gets
+  // Called for every restored tab with restoredPage(), before a half-done release goes on.
+  let onRestored = () => {};
+  let pins = { get: () => undefined, set() {} }; // the tab each client works on, kept by the caller
+  let standalone = new Set(); // clients of the extension's own, which need no server
+  let linked = null; // to a server? null: not known yet
+  let unlinkedAt = null;
 
   function api() {
     return typeof chrome !== "undefined" ? chrome : null;
   }
 
+  /** Can tabs be grouped here? Says nothing about isolation itself. */
   function supported() {
     const c = api();
     return !!(c && c.tabs && c.tabs.group && c.tabs.ungroup && c.tabGroups);
@@ -65,7 +118,7 @@
   }
 
   async function isEnabled() {
-    if (serverDisabled || !supported()) return false;
+    if (serverDisabled) return false;
     if (enabledCache !== null) return enabledCache;
     try {
       const got = await api().storage.local.get(SETTING_KEY);
@@ -79,9 +132,17 @@
 
   function configure(opts = {}) {
     if (typeof opts.enabled === "boolean") serverDisabled = !opts.enabled;
+    if (typeof opts.actedRecently === "function") actedRecently = opts.actedRecently;
+    if (typeof opts.pageStays === "function") pageStays = opts.pageStays;
+    if (typeof opts.usersPage === "function") usersPage = opts.usersPage;
+    if (typeof opts.onRestored === "function") onRestored = opts.onRestored;
+    if (typeof opts.onHeld === "function") onHeld = opts.onHeld;
+    if (opts.pins) pins = opts.pins;
+    if (opts.standalone) standalone = new Set(opts.standalone);
     if (Number.isFinite(opts.idleMs) && opts.idleMs >= 0) {
       // Per-client when a clientId is given: one MCP client's idle setting
       // must not shorten (or stretch) another client's tab-group lifetime.
+      // A session has the limit it was started with, see startSession().
       if (opts.clientId) clientIdleMs.set(opts.clientId, opts.idleMs);
       else idleMs = opts.idleMs;
     }
@@ -93,138 +154,701 @@
     return api()?.storage?.session || null;
   }
 
-  async function persist() {
-    const store = sessionStore();
-    if (!store) return;
-    const out = {};
-    for (const [clientId, s] of clients) {
-      out[clientId] = {
-        groupId: s.groupId,
-        owned: [...s.owned],
-        adopted: [...s.adopted],
-        lastActivity: s.lastActivity,
-      };
-    }
+  // Where a tab is, as far as it is stored: never the address. Null for a private
+  // window's tab and for what has no site; such a tab is known by its group only.
+  function siteOf(tab) {
+    if (tab.incognito) return null;
     try {
-      await store.set({ [STORAGE_KEY]: out });
-    } catch (_) {}
+      const { protocol, origin } = new URL(tab.url || tab.pendingUrl);
+      return protocol === "http:" || protocol === "https:" ? origin : null;
+    } catch (_) {
+      return null;
+    }
   }
 
-  async function tabExists(tabId) {
-    try {
-      return !!(await api().tabs.get(tabId));
-    } catch (_) {
-      return false;
+  // Tells two pages of one site apart without storing the address (cyrb53).
+  function pageMark(tab) {
+    if (!siteOf(tab)) return null;
+    let [a, b] = [0xdeadbeef, 0x41c6ce57];
+    for (const ch of tab.url || tab.pendingUrl) {
+      a = Math.imul(a ^ ch.codePointAt(0), 2654435761);
+      b = Math.imul(b ^ ch.codePointAt(0), 1597334677);
     }
+    a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+    b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+    return 4294967296 * (2097151 & b) + (a >>> 0);
+  }
+
+  let run = null; // the id in RUN_KEY
+  let sweptAt = null; // see noteAwake()
+
+  function stored() {
+    return {
+      v: FORMAT,
+      run,
+      unlinkedAt,
+      sweptAt,
+      sessions: Object.fromEntries([...clients.values()].map((s) => [s.id, toStored(s)])),
+      // Kept until every tab is closed or back in place: a worker that stops
+      // before that goes on with it when it starts again.
+      releasing: [...releasing].map((s) => ({ id: s.id, reason: s.releasedFor, ...toStored(s) })),
+      ended: [...ended].map(([id, { reason, at }]) => ({ id, reason, at })),
+    };
+  }
+
+  function toStored(s) {
+    const pageOf = (id) => [s.sites.get(id) ?? null, s.pages.get(id) ?? null];
+    return {
+      started: s.started,
+      task: s.task,
+      site: s.isPrivate ? null : s.site,
+      title: s.isPrivate && !s.task ? null : s.title,
+      isPrivate: s.isPrivate,
+      groupId: s.groupId,
+      owned: [...s.owned, ...s.closing].map((id) => {
+        const [site, page] = pageOf(id);
+        return { id, site, ...(page != null && { page }), ...(s.users.has(id) && { users: true }), ...(s.marks.has(id) && { mark: s.marks.get(id) }) };
+      }),
+      adopted: [...s.adopted, ...s.returning].map(([id, origin]) => [id, origin, ...pageOf(id)]),
+      grouped: [...s.grouped],
+      pin: pins.get(s.id),
+      idleMs: idleLimit(s),
+      lastActivity: (s.savedActivity = s.lastActivity),
+      disconnectedAt: s.disconnectedAt,
+      serverGone: s.serverGone,
+    };
+  }
+
+  let writing = null; // the write on its way
+  let nextWrite = null; // one for everybody who asks meanwhile
+
+  /** Resolves once what is known now is stored. */
+  function persist() {
+    if (!hydrated) return Promise.resolve(); // ready() stores it all; now it would lose what is stored
+    if (!writing) {
+      writing = write().finally(() => {
+        writing = null;
+      });
+      return writing;
+    }
+    nextWrite ??= writing.then(() => {
+      nextWrite = null;
+      return persist();
+    });
+    return nextWrite;
+  }
+
+  let retry = null;
+
+  async function write() {
+    for (let left = 1; ; left--) {
+      try {
+        return await api().storage.local.set({ [STORAGE_KEY]: stored() });
+      } catch (err) {
+        if (left) continue;
+        console.warn("[AutoDOM] The sessions could not be stored:", err?.message || err);
+      }
+      retry ??= setTimeout(() => {
+        retry = null;
+        persist();
+      }, WRITE_RETRY_MS);
+      return;
+    }
+  }
+
+  /** Resolves once every change so far is stored. */
+  async function saved() {
+    if (!hydrated) await ready();
+    await (nextWrite || writing);
+  }
+
+  async function getTab(tabId) {
+    try {
+      return await api().tabs.get(tabId);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // Set on runtime.onStartup.
+  let browserStarted = false;
+  let sawBrowserStart;
+  const browserStart = new Promise((resolve) => (sawBrowserStart = resolve));
+
+  function onBrowserStart() {
+    browserStarted = true;
+    sawBrowserStart();
+    // It came later than hydrate() waited.
+    if (hydrated && forgetEarlierRun()) persist();
+  }
+
+  // The browser was started: the tabs that have the stored ids now are others.
+  function forgetEarlierRun() {
+    const earlier = [...clients.values(), ...releasing].filter((s) => s.earlierRun);
+    for (const s of earlier) {
+      // Also those a release is busy with: it leaves alone what is not held any more.
+      for (const id of [...s.owned, ...s.adopted.keys(), ...s.closing, ...s.returning.keys()]) unhold(s, id);
+      if (clients.get(s.id) !== s) continue;
+      clients.delete(s.id);
+      s.released = true;
+      if (s.started) recordEnd(s.id, BROWSER_RESTARTED);
+    }
+    return earlier.length > 0;
+  }
+
+  /** { data, sameRun }: what is stored, and whether this browser run and extension load stored it. */
+  async function readStored() {
+    const store = sessionStore();
+    const [kept, inRun] = await Promise.all([
+      api().storage.local.get(STORAGE_KEY),
+      store?.get([RUN_KEY, ...OLD_KEYS]),
+    ]);
+    let data = kept?.[STORAGE_KEY];
+    if (data && data.v !== FORMAT) {
+      console.warn(`[AutoDOM] Stored sessions of another format (${data.v}) are not restored`);
+      data = {};
+    }
+    const sameRun = !!data?.run && data.run === inRun?.[RUN_KEY];
+    run = sameRun ? data.run : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    if (!sameRun) await store?.set({ [RUN_KEY]: run });
+    if (data) return { data, sameRun };
+    const [sessions, over] = OLD_KEYS.map((key) => inRun?.[key]);
+    if (!sessions) return { data: {}, sameRun };
+    await store.remove?.(OLD_KEYS);
+    return { data: { sessions, ended: (over || []).map(([id, reason]) => ({ id, reason })) }, sameRun: true };
   }
 
   async function hydrate() {
-    const store = sessionStore();
-    if (!store) return;
-    let saved;
-    try {
-      saved = (await store.get(STORAGE_KEY))?.[STORAGE_KEY];
-    } catch (_) {
-      return;
-    }
-    if (!saved) return;
-    for (const [clientId, raw] of Object.entries(saved)) {
-      if (clients.has(clientId)) continue;
-      const s = newState();
-      s.lastActivity = Date.now(); // restart isn't idleness
-      s.groupId = raw.groupId ?? null;
-      for (const id of raw.owned || []) {
-        if (await tabExists(id)) s.owned.add(id);
+    const { data, sameRun } = await readStored();
+    const list = (x) => (Array.isArray(x) ? x : []).filter((r) => typeof r?.id === "string");
+    for (const { id, reason, at } of list(data.ended)) ended.set(id, { reason, at });
+    const records = [
+      ...Object.entries(data.sessions || {}).map(([id, raw]) => ({ id, raw })),
+      ...list(data.releasing).map((raw) => ({ id: raw.id, raw, leaving: true })),
+    ];
+    sweptAt = data.sweptAt ?? null;
+    if (linked !== true) unlinkedAt = (sameRun && data.unlinkedAt) || Date.now();
+    if (!records.length) return;
+    if (!sameRun) await within(STARTUP_WAIT_MS, browserStart);
+    // Every claim first, in one go: while the tabs are checked below, a stored
+    // tab must already count as taken.
+    const restored = records.map((r) => {
+      try {
+        return fromStored(r, !sameRun);
+      } catch (err) {
+        return dropDamaged(r, err);
       }
-      for (const [id, origin] of raw.adopted || []) {
-        if (await tabExists(id)) s.adopted.set(id, origin);
-      }
-      if (s.groupId != null) {
-        try {
-          await api().tabGroups.get(s.groupId);
-        } catch (_) {
-          s.groupId = null;
-        }
-      }
-      if (s.owned.size || s.adopted.size) clients.set(clientId, s);
-    }
-    await persist();
+    });
+    if (browserStarted) forgetEarlierRun();
+    for (const [i, s] of restored.entries()) if (s) await checkTabs(s).catch((err) => dropDamaged(records[i], err));
+    if (browserStarted) forgetEarlierRun();
   }
 
+  // One record that cannot be read costs that session, not the others.
+  function dropDamaged({ id, raw, leaving }, err) {
+    console.warn("[AutoDOM] A stored session could not be read:", err?.message || err);
+    for (const [tabId, s] of [...holders]) if (s.id === id && s.released === !!leaving) unhold(s, tabId);
+    for (const s of releasing) if (leaving && s.id === id) releasing.delete(s);
+    if (leaving) return null;
+    clients.delete(id);
+    // Any other client may come back: an ended record would lock it out.
+    if (raw ? raw.started === true : id.startsWith("ses_")) recordEnd(id, NOT_RESTORED);
+    return null;
+  }
+
+  // The browser gave some tabs a new id before what is stored was read.
+  const replaced = new Map(); // old id -> new id
+  const idNow = (tabId) => replaced.get(tabId) ?? tabId;
+
+  function fromStored({ id, raw, leaving }, earlierRun) {
+    // A call may have made the record already.
+    const early = leaving ? null : clients.get(id);
+    const s = early || newState(id);
+    Object.assign(s, {
+      started: raw.started === true,
+      task: raw.task || null,
+      site: raw.site || null,
+      title: raw.title || null,
+      isPrivate: raw.isPrivate === true,
+      groupId: raw.groupId ?? null,
+      grouped: new Map((raw.grouped || []).map(([tabId, groupId]) => [idNow(tabId), groupId])),
+      pin: idNow(raw.pin),
+      earlierRun,
+    });
+    if (Number.isFinite(raw.idleMs)) {
+      if (s.started) s.idleMs = raw.idleMs;
+      else if (!clientIdleMs.has(id)) clientIdleMs.set(id, raw.idleMs);
+    }
+    if (!early && raw.lastActivity) s.lastActivity = Math.min(raw.lastActivity, Date.now());
+    s.serverGone = raw.serverGone === true;
+    if (s.serverGone || (linked !== true && !standalone.has(id))) s.disconnectedAt = raw.disconnectedAt ?? Date.now();
+    const take = (tabId, site = null, page = null, how) => {
+      if (!hold(s, idNow(tabId), how)) return;
+      s.sites.set(idNow(tabId), site);
+      s.pages.set(idNow(tabId), page);
+    };
+    for (const t of raw.owned || []) {
+      typeof t === "number" ? take(t) : take(t.id, t.site, t.page);
+      if (t.users === true) s.users.add(idNow(t.id));
+      if (t.mark) s.marks.set(idNow(t.id), t.mark);
+    }
+    for (const [tabId, origin, site, page] of raw.adopted || []) take(tabId, site, page, { origin });
+    if (leaving) {
+      s.released = true;
+      s.releasedFor = raw.reason;
+      releasing.add(s);
+    } else {
+      clients.set(id, s);
+    }
+    return s;
+  }
+
+  // Let go of stored tabs that are not there any more, or no longer look like the
+  // stored ones. After a reload a session that had only such tabs is over: maybe it
+  // was a browser start that nobody told of.
+  async function checkTabs(s) {
+    const ids = [...s.owned, ...s.adopted.keys()];
+    for (const id of ids) {
+      const tab = await getTab(id);
+      const site = tab && siteOf(tab);
+      if (tab && (!s.earlierRun || looksTheSame(s, tab, site))) {
+        const was = s.sites.get(id);
+        // No event of what happened while the extension was reloaded: the page counts too.
+        const other = s.earlierRun && s.pages.get(id) != null && s.pages.get(id) !== pageMark(tab);
+        expectedPages.set(id, was && (was !== site || other) ? was : tab.url);
+        s.sites.set(id, site);
+        s.pages.set(id, pageMark(tab));
+        continue;
+      }
+      unhold(s, id);
+    }
+    if (!(await groupIsAlive(s.groupId))) s.groupId = null;
+    if (s.released || clients.get(s.id) !== s) return;
+    if (s.earlierRun && ids.length && !s.owned.size && !s.adopted.size) {
+      clients.delete(s.id);
+      s.released = true;
+      if (s.started) recordEnd(s.id, NOT_RESTORED);
+      return;
+    }
+    if (s.pin !== undefined) pins.set(s.id, ownsTab(s.id, s.pin) ? s.pin : null);
+    forgetIfEmpty(s);
+  }
+
+  function looksTheSame(s, tab, site) {
+    if (site === null && !s.grouped.has(tab.id)) return false;
+    const sameSite = site !== null && s.sites.get(tab.id) === site;
+    // Taken out of our group: the guard gives it to the user, and no release closes it.
+    if (s.grouped.has(tab.id)) return sameSite || tab.groupId === s.grouped.get(tab.id);
+    // The site alone would also fit a tab of the user's with an id used again.
+    return sameSite && s.pages.get(tab.id) === pageMark(tab);
+  }
+
+  const expectedPages = new Map(); // tabId -> address, of the restored tabs
+
+  /**
+   * The page a session expects on a restored tab: the one it is on, or, when it shows
+   * another site than when the last worker ran, the site it was on.
+   */
+  function restoredPage(tabId) {
+    return holders.has(tabId) ? (expectedPages.get(tabId) ?? null) : null;
+  }
+
+  // Await this (every async function here does) before trusting an answer
+  // about who holds a tab: until then stored claims are not known.
   function ready() {
-    if (!readyPromise) readyPromise = hydrate().catch(() => {});
+    if (!readyPromise) {
+      readyPromise = hydrate()
+        .catch(() => {})
+        .then(() => {
+          hydrated = true;
+          for (const tabId of expectedPages.keys()) if (holders.has(tabId)) onRestored(tabId, restoredPage(tabId));
+          // A worker that stopped before it had handed these over.
+          for (const [tabId, s] of holders) if (s.users.has(tabId)) void giveToUser(tabId).catch(() => {});
+          for (const s of releasing) finishRelease(s).catch(() => {});
+          return persist();
+        });
+    }
     return readyPromise;
   }
 
   // ── state helpers ───────────────────────────────────────────
 
-  function newState() {
+  function newState(id) {
     return {
+      id,
+      started: false, // begun with startSession()
+      released: false,
+      task: null,
+      site: null, // host of the first page, for the title when there is no task
+      title: null,
       groupId: null,
       owned: new Set(),
-      adopted: new Map(),
+      users: new Set(), // of the owned: the user's by now, on the way to them
+      marks: new Map(), // tabId -> "takeover" (the user's hands are on it) or "opened" (they opened something for the session)
+      adopted: new Map(), // tabId -> origin; null while it is being adopted
+      closing: new Set(), // owned until release() began on them, for the store only
+      returning: new Map(), // the same for adopted ones on their way back
+      grouped: new Map(), // tabId -> the group it was put in
+      sites: new Map(), // tabId -> siteOf() it
+      pages: new Map(), // tabId -> pageMark() of it
+      isPrivate: false, // has had a tab in a private window: nothing about sites is stored
+      idleMs: null, // a session's own limit
       lastActivity: Date.now(),
+      savedActivity: Date.now(),
+      disconnectedAt: null, // released DISCONNECT_MS later
+      serverGone: false, // its process is: a link does not bring it back, a call does
+      earlierRun: false, // stored before a reload, or before a browser start
+      releasedFor: null, // the reason, once released
       inflight: 0,
+      onLastCall: null, // set by the release that waits for inflight to be 0
+      pending: new Set(), // tabs being opened or adopted; release() waits
+      grouping: Promise.resolve(),
     };
   }
 
+  /** The live record, made on first use. Null for a session that has ended. */
   function stateFor(clientId) {
     let s = clients.get(clientId);
-    if (!s) {
-      s = newState();
+    if (!s && !ended.has(clientId)) {
+      s = newState(clientId);
       clients.set(clientId, s);
     }
+    return s || null;
+  }
+
+  // False when the tab has a holder already: it never changes hands here.
+  function hold(s, tabId, { origin } = {}) {
+    if (holders.has(tabId)) return false;
+    holders.set(tabId, s);
+    if (origin === undefined) s.owned.add(tabId);
+    else s.adopted.set(tabId, origin);
+    if (hydrated) onHeld(tabId);
+    return true;
+  }
+
+  function unhold(s, tabId) {
+    s.owned.delete(tabId);
+    s.adopted.delete(tabId);
+    s.closing.delete(tabId);
+    s.returning.delete(tabId);
+    s.users.delete(tabId);
+    s.marks.delete(tabId);
+    s.grouped.delete(tabId);
+    s.sites.delete(tabId);
+    s.pages.delete(tabId);
+    expectedPages.delete(tabId);
+    if (holders.get(tabId) === s) holders.delete(tabId);
+  }
+
+  function forgetIfEmpty(s) {
+    if (s.started || s.inflight || s.pending.size || s.owned.size || s.adopted.size) return;
+    if (clients.get(s.id) === s) clients.delete(s.id);
+  }
+
+  // Run work that release() must not overtake.
+  function track(s, work) {
+    s.lastActivity = Date.now();
+    const p = work().finally(() => {
+      s.pending.delete(p);
+      forgetIfEmpty(s);
+    });
+    s.pending.add(p);
+    return p;
+  }
+
+  // The session is in use: it is not idle, and somebody still wants it.
+  function used(s) {
+    s.lastActivity = Date.now();
+    const revived = s.disconnectedAt !== null && linked !== false;
+    if (revived) {
+      s.disconnectedAt = null;
+      s.serverGone = false;
+    }
+    const lag = Math.min(SAVE_ACTIVITY_MS, (idleLimit(s) || Infinity) / 4);
+    if (revived || s.lastActivity - s.savedActivity > lag) persist();
+  }
+
+  // Which page the tab is on, for the restore. True when that is news.
+  function noteSite(s, tab) {
+    if (holders.get(tab.id) !== s) return false;
+    if (tab.incognito) s.isPrivate = true;
+    const [site, page] = [siteOf(tab), pageMark(tab)];
+    const isNews = s.sites.get(tab.id) !== site || s.pages.get(tab.id) !== page;
+    s.sites.set(tab.id, site);
+    s.pages.set(tab.id, page);
+    return isNews;
+  }
+
+  // Resolves when p does, after ms at the latest.
+  async function within(ms, p) {
+    let timer;
+    const limit = new Promise((resolve) => {
+      timer = setTimeout(resolve, ms);
+    });
+    try {
+      await Promise.race([p, limit]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function settled(s) {
+    return Promise.allSettled([...s.pending]);
+  }
+
+  function codedError(code, text) {
+    return Object.assign(new Error(`${code}: ${text}`), { code });
+  }
+
+  // Never says which session: whoever knows an id can act as that session.
+  function tabInUse(what) {
+    return codedError("TAB_IN_USE", `${what} is in use by another AutoDOM session.`);
+  }
+
+  /**
+   * Why a session may not use a tab, as the error its agent gets; null for a
+   * tab of its own. No await: ask right before using the tab. `what`: how to
+   * call another session's tab when the agent did not give its id.
+   */
+  function refuseTab(sessionId, tabId, what = `tab ${tabId}`) {
+    if (ownsTab(sessionId, tabId)) return null;
+    if (ended.has(sessionId)) return sessionOver(sessionId);
+    if (holders.has(tabId) && !holders.get(tabId).users.has(tabId)) return tabInUse(what);
+    return codedError(
+      "TAB_IN_USE",
+      `tab ${tabId} is the user's. If the user asked for it, take it with pin_tab {tabId:${tabId}} first.`,
+    );
+  }
+
+  /**
+   * The same for a window and the tabs in it. `whole`: the call closes or
+   * raises the window, so nobody else may have a tab there.
+   */
+  function refuseWindow(sessionId, { id, tabs = [] }, whole) {
+    const others = tabs.filter((t) => !ownsTab(sessionId, t.id));
+    if (!others.length || (!whole && others.length < tabs.length)) return null;
+    if (ended.has(sessionId)) return sessionOver(sessionId);
+    if (others.some((t) => holders.has(t.id))) {
+      return codedError("TAB_IN_USE", `window ${id} is in use by another AutoDOM session.`);
+    }
+    return codedError(
+      "TAB_IN_USE",
+      `window ${id} is the user's. For a tab of your own use switch_tab {tabId}; ` +
+        "one the user asked for, take with pin_tab {tabId} first.",
+    );
+  }
+
+  // The server has the same text for what is not an id at all (server/sessions.js).
+  function sessionUnknown(reason) {
+    return codedError(
+      "SESSION_UNKNOWN",
+      `there is no such session in this browser (${reason}). Nothing was done. ` +
+        'Start a new one with task:"<2-4 words naming the work>".',
+    );
+  }
+
+  function sessionOver(sessionId) {
+    return sessionUnknown(ended.get(sessionId)?.reason || "it has ended");
+  }
+
+  function take(sessionId, tabId, kind) {
+    if (holders.has(tabId)) return ownsTab(sessionId, tabId);
+    const s = stateFor(sessionId);
+    return !!s && hold(s, tabId, kind === "adopted" ? { origin: null } : {});
+  }
+
+  /**
+   * Take a tab for a session, on the spot. False when another session holds
+   * it, or this one is handing it back or has ended.
+   */
+  function claim(sessionId, tabId, kind) {
+    const mine = take(sessionId, tabId, kind);
+    if (mine) persist();
+    return mine;
+  }
+
+  // ── sessions ────────────────────────────────────────────────
+
+  /**
+   * Begin a session. An id that has ended stays ended. idleMs: unused for this
+   * long, it is released; 0: never. It keeps this limit, also over a restart.
+   */
+  async function startSession(sessionId, { task, idleMs: limit } = {}) {
+    if (!hydrated) await ready();
+    const s = stateFor(sessionId);
+    if (!s || s.started) return;
+    s.idleMs = Number.isFinite(limit) && limit >= 0 ? limit : idleLimit(s);
+    s.started = true;
+    s.task = oneLine(task);
+    s.lastActivity = Date.now();
+    await persist();
+  }
+
+  function sessionState(sessionId) {
+    if (clients.has(sessionId)) return { status: "live" };
+    if (ended.has(sessionId)) return { status: "ended", reason: ended.get(sessionId).reason };
+    return { status: "unknown", reason: "it never started here, or ended long ago" };
+  }
+
+  /** Live and begun with startSession(), unlike any other client id. */
+  function isSession(sessionId) {
+    return clients.get(sessionId)?.started === true;
+  }
+
+  /** Throws SESSION_UNKNOWN for a session that is not live. */
+  function assertLive(sessionId) {
+    const { status, reason } = sessionState(sessionId);
+    if (status !== "live") throw sessionUnknown(reason);
+  }
+
+  function recordEnd(sessionId, reason) {
+    ended.delete(sessionId);
+    ended.set(sessionId, { reason, at: Date.now() });
+    if (ended.size > ENDED_MAX) ended.delete(ended.keys().next().value);
+  }
+
+  /** End a session with a reason of the caller's; see endReason(). */
+  async function endSession(sessionId, reason) {
+    if (!hydrated) await ready();
+    // Any other client id may come back: an ended record would lock it out.
+    if (clients.get(sessionId)?.started) await release(sessionId, reason);
+  }
+
+  function idleLimit(s) {
+    return s.idleMs ?? clientIdleMs.get(s.id) ?? idleMs;
+  }
+
+  /**
+   * The server process behind these clients is gone. Another one may take a
+   * session over: until DISCONNECT_MS have passed, a call for it brings it back.
+   */
+  async function serverGone(sessionIds) {
+    if (!hydrated) await ready();
+    for (const id of sessionIds) {
+      const s = clients.get(id);
+      if (!s || s.serverGone) continue;
+      s.serverGone = true;
+      s.disconnectedAt ??= Date.now();
+    }
+    await persist();
+  }
+
+  /** They have a server after all; see SESSIONS_SERVED. */
+  async function serverBack(sessionIds) {
+    if (!hydrated) await ready();
+    for (const id of sessionIds) {
+      const s = clients.get(id);
+      if (!s?.serverGone) continue;
+      s.serverGone = false;
+      s.disconnectedAt = linked === false ? unlinkedAt : null;
+    }
+    await persist();
+  }
+
+  /** The link to the server came up or was lost. */
+  function linkChanged(up) {
+    if (linked === up) return;
+    linked = up;
+    unlinkedAt = up ? null : (unlinkedAt ?? Date.now());
+    for (const s of clients.values()) {
+      if (s.serverGone || standalone.has(s.id)) continue;
+      s.disconnectedAt = up ? null : (s.disconnectedAt ?? unlinkedAt);
+    }
+    persist();
+  }
+
+  /** Without a link for longer than sessions are kept for? */
+  function isLinkGivenUp(now = Date.now()) {
+    return linked !== true && unlinkedAt !== null && now - unlinkedAt >= DISCONNECT_MS;
+  }
+
+  /** The clients that need a server, for the server to know that they are here, and the sessions that are over. */
+  async function announced() {
+    await ready();
+    return { ids: [...clients.keys()].filter((id) => !standalone.has(id)), over: [...ended.keys()] };
+  }
+
+  // What an agent is told, from the reason release() was given.
+  function endReason(s, reason) {
+    if (!reason || reason === "finish_session") return "finished";
+    if (reason === "idle") {
+      const seconds = Math.max(1, Math.round(idleLimit(s) / 1000));
+      const [n, unit] = seconds < 60 ? [seconds, "second"] : [Math.round(seconds / 60), "minute"];
+      return `idle for ${n} ${unit}${n === 1 ? "" : "s"}`;
+    }
+    return TIMED_RELEASES.has(reason) ? "disconnected" : reason;
+  }
+
+  /**
+   * Count a running call, from a client's first one on. Give what this returns
+   * to endCall(): by then the client may have been released and come back.
+   */
+  function beginCall(clientId) {
+    const s = clientId ? stateFor(clientId) : null;
+    if (!s) return null;
+    s.inflight += 1;
+    used(s);
     return s;
   }
 
-  function beginCall(clientId) {
-    if (!clientId) return;
-    const s = clients.get(clientId);
-    if (!s) return;
-    s.inflight += 1;
+  function endCall(clientId, call) {
+    const s = call === undefined ? recordWithCall(clientId) : call;
+    if (!s?.inflight) return;
+    s.inflight -= 1;
     s.lastActivity = Date.now();
+    if (s.inflight) return;
+    s.onLastCall?.();
+    forgetIfEmpty(s);
   }
 
-  function endCall(clientId) {
-    if (!clientId) return;
-    const s = clients.get(clientId);
-    if (!s) return;
-    s.inflight = Math.max(0, s.inflight - 1);
-    s.lastActivity = Date.now();
+  function recordWithCall(clientId) {
+    for (const s of releasing) if (s.id === clientId && s.inflight) return s;
+    return clients.get(clientId);
   }
 
   function touch(clientId) {
     const s = clientId && clients.get(clientId);
-    if (s) s.lastActivity = Date.now();
+    if (s) used(s);
   }
 
   function ownsTab(clientId, tabId) {
     const s = clients.get(clientId);
-    return !!s && (s.owned.has(tabId) || s.adopted.has(tabId));
+    return !!s && holds(s, tabId) && !s.users.has(tabId);
   }
 
+  // Also a tab that is the user's already and on its way to them.
+  const holds = (s, tabId) => s.owned.has(tabId) || s.adopted.has(tabId);
+
   function isOwnedByAnyClient(tabId) {
-    for (const s of clients.values()) if (s.owned.has(tabId)) return true;
-    return false;
+    const s = holders.get(tabId);
+    return !!s && !s.released && s.owned.has(tabId) && !s.users.has(tabId);
+  }
+
+  /** A client opened this tab, and it is still that client's, also while that is being released. */
+  function isCreated(tabId) {
+    const s = holders.get(tabId);
+    return !!s && (s.owned.has(tabId) || s.closing.has(tabId)) && !s.users.has(tabId);
   }
 
   function clientOwning(tabId) {
-    for (const [clientId, s] of clients) {
-      if (s.owned.has(tabId) || s.adopted.has(tabId)) return clientId;
-    }
-    return null;
+    return holders.get(tabId)?.id ?? null;
+  }
+
+  /** The group a tab was put in, null when it never was in one. */
+  function expectedGroupId(sessionId, tabId) {
+    return clients.get(sessionId)?.grouped.get(tabId) ?? null;
   }
 
   function managedTabIds(clientId) {
     const s = clients.get(clientId);
-    return s ? new Set([...s.owned, ...s.adopted.keys()]) : new Set();
+    return s ? new Set([...s.owned, ...s.adopted.keys()].filter((id) => !s.users.has(id))) : new Set();
   }
 
   function list(clientId) {
     const s = clients.get(clientId);
     return {
       groupId: s?.groupId ?? null,
-      owned: s ? [...s.owned] : [],
+      owned: s ? [...s.owned].filter((id) => !s.users.has(id)) : [],
       adopted: s ? [...s.adopted.keys()] : [],
     };
   }
@@ -235,7 +859,7 @@
       out.push({
         clientId,
         groupId: s.groupId,
-        owned: [...s.owned],
+        owned: [...s.owned].filter((id) => !s.users.has(id)),
         adopted: [...s.adopted.keys()],
         idleForMs: Date.now() - s.lastActivity,
       });
@@ -255,26 +879,74 @@
     }
   }
 
-  // Put a tab into this client's group, creating the group on first use.
-  // Grouping is best-effort: pinned tabs and popup windows can't be
-  // grouped, but the tab stays tracked so release() still cleans it up.
-  async function groupTab(s, tabId) {
+  function oneLine(text) {
+    if (typeof text !== "string") return null;
+    const chars = [...text.replace(/\s+/g, " ").trim()];
+    return chars.slice(0, TITLE_MAX).join("").trim() || null;
+  }
+
+  // The only place a group title comes from. Two sessions may have the same
+  // task; the user still has to tell their groups apart.
+  function pickTitle(s) {
+    if (!s.started) return GROUP_TITLE;
+    const base = s.task || `${s.site || GROUP_TITLE} · ${s.id.slice(-4)}`;
+    const taken = new Set();
+    for (const other of clients.values()) if (other !== s) taken.add(other.title);
+    let title = base;
+    for (let n = 2; taken.has(title); n++) title = `${base} (${n})`;
+    return title;
+  }
+
+  // A session without a task is named by its first page.
+  function nameBySite(s, url) {
+    if (!s.started || s.task || s.site) return;
     try {
-      if (!(await groupIsAlive(s.groupId))) s.groupId = null;
-      if (s.groupId == null) {
-        s.groupId = await api().tabs.group({ tabIds: [tabId] });
-        await api().tabGroups.update(s.groupId, {
-          title: GROUP_TITLE,
-          color: GROUP_COLOR,
-          collapsed: false,
-        });
-      } else {
-        await api().tabs.group({ groupId: s.groupId, tabIds: [tabId] });
-      }
-      return true;
+      const { protocol, hostname } = new URL(url);
+      if (protocol === "http:" || protocol === "https:") s.site = oneLine(hostname);
+    } catch (_) {}
+    if (!s.site) return;
+    s.title = null; // groupNow() picks it, unless the group is already there
+    if (s.groupId == null) return;
+    s.title = pickTitle(s);
+    api().tabGroups.update(s.groupId, { title: s.title }).catch(() => {});
+  }
+
+  // Put a tab into this session's group, creating the group on first use.
+  // Grouping is best-effort: a pinned tab can't be grouped and a popup's tab
+  // must not be, but the tab stays tracked so release() still cleans it up.
+  // One at a time per session, or two first tabs would each make a group.
+  function groupTab(s, tabId) {
+    if (!supported()) return Promise.resolve();
+    s.grouping = s.grouping.then(() => groupNow(s, tabId));
+    return s.grouping;
+  }
+
+  async function isPopup(windowId) {
+    try {
+      return (await api().windows.get(windowId)).type !== "normal";
     } catch (_) {
       return false;
     }
+  }
+
+  async function groupNow(s, tabId) {
+    // That would move a popup's tab to a normal window, and close its own.
+    if (await isPopup((await getTab(tabId))?.windowId)) return;
+    try {
+      if (!(await groupIsAlive(s.groupId))) s.groupId = null;
+      const created = s.groupId == null;
+      if (created) s.groupId = await api().tabs.group({ tabIds: [tabId] });
+      else await api().tabs.group({ groupId: s.groupId, tabIds: [tabId] });
+      if (s.owned.has(tabId) || s.adopted.has(tabId)) s.grouped.set(tabId, s.groupId);
+      if (created) {
+        s.title = s.title || pickTitle(s);
+        await api().tabGroups.update(s.groupId, {
+          title: s.title,
+          color: GROUP_COLOR,
+          collapsed: false,
+        });
+      }
+    } catch (_) {}
   }
 
   async function pickWindowId(s) {
@@ -293,19 +965,27 @@
     }
   }
 
-  /** Open a background tab in the client's AutoDOM group. */
+  /** Open a background tab for the session, in its group if there are groups. */
   async function createOwnedTab(clientId, { url } = {}) {
-    await ready();
+    if (!hydrated) await ready();
     const s = stateFor(clientId);
-    const props = { url: url || "about:blank", active: false };
-    const windowId = await pickWindowId(s);
-    if (windowId != null) props.windowId = windowId;
-    const tab = await api().tabs.create(props);
-    s.owned.add(tab.id);
-    s.lastActivity = Date.now();
-    await groupTab(s, tab.id);
-    await persist();
-    return api().tabs.get(tab.id).catch(() => tab);
+    if (!s) throw sessionOver(clientId);
+    nameBySite(s, url);
+    return track(s, async () => {
+      const props = { url: url || "about:blank", active: false };
+      const windowId = await pickWindowId(s);
+      if (windowId != null) props.windowId = windowId;
+      const tab = await api().tabs.create(props);
+      // On the record itself: a release may be waiting to close it. Another
+      // session can have adopted the tab before we heard of it.
+      if (!hold(s, tab.id)) throw tabInUse(`tab ${tab.id}`);
+      noteSite(s, { ...tab, url: url || tab.url });
+      await groupTab(s, tab.id);
+      await persist();
+      const now = await getTab(tab.id);
+      if (s.released) throw sessionOver(clientId);
+      return now || tab;
+    });
   }
 
   /**
@@ -313,58 +993,98 @@
    * remember where it was, then move it into the group. No activation.
    */
   async function adoptTab(clientId, tabId) {
-    await ready();
-    const s = stateFor(clientId);
-    if (s.owned.has(tabId) || s.adopted.has(tabId)) {
-      return { adopted: false, already: true };
+    if (!hydrated) await ready();
+    if (ownsTab(clientId, tabId)) return { adopted: false, already: true };
+    if (!take(clientId, tabId, "adopted")) {
+      throw holders.has(tabId) ? tabInUse(`tab ${tabId}`) : sessionOver(clientId);
     }
-    const tab = await api().tabs.get(tabId);
-    const origin = {
-      windowId: tab.windowId,
-      index: tab.index,
-      groupId: tab.groupId ?? NO_GROUP,
-      pinned: !!tab.pinned,
-    };
-    if (origin.groupId !== NO_GROUP) {
-      // Grouping the tab elsewhere dissolves its old group if it was the
-      // only member; keep the look so release can rebuild it.
+    const s = clients.get(clientId);
+    return track(s, async () => {
+      let tab;
       try {
-        const g = await api().tabGroups.get(origin.groupId);
-        origin.group = { title: g.title, color: g.color, collapsed: !!g.collapsed };
-      } catch (_) {}
-    }
-    s.adopted.set(tabId, origin);
-    s.lastActivity = Date.now();
-    if (!tab.pinned) await groupTab(s, tabId);
-    await persist();
-    return { adopted: true };
+        tab = await api().tabs.get(tabId);
+      } catch (err) {
+        unhold(s, tabId);
+        throw err;
+      }
+      const origin = {
+        windowId: tab.windowId,
+        index: tab.index,
+        groupId: tab.groupId ?? NO_GROUP,
+        pinned: !!tab.pinned,
+      };
+      if (origin.groupId !== NO_GROUP) {
+        // Grouping the tab elsewhere dissolves its old group if it was the
+        // only member; keep the look so release can rebuild it.
+        try {
+          const g = await api().tabGroups.get(origin.groupId);
+          origin.group = { title: g.title, color: g.color, collapsed: !!g.collapsed };
+        } catch (_) {}
+      }
+      if (s.adopted.has(tabId)) {
+        s.adopted.set(tabId, origin);
+        noteSite(s, tab);
+        nameBySite(s, tab.url);
+        if (!tab.pinned) await groupTab(s, tabId);
+      }
+      await persist();
+      // After the last await. onTabRemoved dropped the claim if the tab closed.
+      if (!s.adopted.has(tabId)) throw new Error(`No tab with id: ${tabId}.`);
+      if (s.released) throw sessionOver(clientId);
+      return { adopted: true };
+    });
   }
 
   /** Treat a tab opened by one of our tabs as ours. */
   async function claimTab(clientId, tabId) {
-    await ready();
-    const s = stateFor(clientId);
-    if (s.owned.has(tabId) || s.adopted.has(tabId)) return;
-    s.owned.add(tabId);
-    s.lastActivity = Date.now();
-    await groupTab(s, tabId);
-    await persist();
+    if (!hydrated) await ready();
+    const s = holders.has(tabId) ? null : stateFor(clientId);
+    if (s) await join(s, tabId);
+  }
+
+  function join(s, tabId) {
+    if (!hold(s, tabId)) return Promise.resolve();
+    return track(s, async () => {
+      if (!s.released) await groupTab(s, tabId);
+      const tab = await getTab(tabId);
+      if (tab) noteSite(s, tab);
+      await persist();
+    });
   }
 
   // ── release ─────────────────────────────────────────────────
 
-  async function restoreAdopted(tabId, origin) {
-    let tab;
-    try {
-      tab = await api().tabs.get(tabId);
-    } catch (_) {
-      return false; // user closed it — nothing to restore
-    }
-    for (const fn of giveBackHooks) {
+  // Called with the tabId once a tab that stays open is the user's, and nobody's here.
+  const releasedHooks = new Set();
+  const onTabReleased = (fn) => void releasedHooks.add(fn);
+
+  // The one way a tab leaves a session and stays open. The onGiveBack hooks come
+  // before it is ungrouped or moved.
+  async function handBack(s, tabId, { toOrigin = false } = {}) {
+    if (holders.get(tabId) !== s) return false; // see forgetEarlierRun()
+    const origin = toOrigin ? s.adopted.get(tabId) : null;
+    const groupId = s.grouped.get(tabId) ?? s.groupId;
+    if (s.adopted.has(tabId)) s.returning.set(tabId, s.adopted.get(tabId));
+    s.closing.delete(tabId); // it stays open
+    s.owned.delete(tabId); // the session's no more, but held until it is in place
+    s.adopted.delete(tabId);
+    await runGiveBack(tabId);
+    const tab = await getTab(tabId); // null: the user closed it
+    if (tab && origin) await restoreAdopted(tab, origin);
+    else if (tab) await leaveGroup(tab, groupId);
+    unhold(s, tabId);
+    forgetIfEmpty(s);
+    for (const fn of tab ? releasedHooks : []) {
       try {
-        await fn(tabId);
+        fn(tabId);
       } catch (_) {}
     }
+    return !!tab;
+  }
+
+  // Only from handBack().
+  async function restoreAdopted(tab, origin) {
+    const tabId = tab.id;
     try {
       if ((tab.groupId ?? NO_GROUP) !== NO_GROUP) {
         await api().tabs.ungroup([tabId]);
@@ -390,58 +1110,153 @@
           .catch(() => {});
       } catch (_) {}
     }
-    return true;
   }
 
-  // Close tabs, but never leave a window empty (that would close the
-  // window and look like the browser quit): open a background about:blank
-  // replacement first, same guard close_tab has.
-  async function closeTabs(tabIds) {
+  // Only from handBack(). A group the user has moved the tab to since is theirs.
+  async function leaveGroup(tab, groupId) {
+    try {
+      if (groupId != null && tab.groupId === groupId) await api().tabs.ungroup([tab.id]);
+    } catch (_) {}
+  }
+
+  // Resolves to { error } when the tab is still open. Always within CLOSE_MS: all
+  // sessions share one turn for this, and a page that asks the user before it is left
+  // can keep the browser from ever answering.
+  async function closeTab(tabId) {
+    const leavePage = globalThis.AutoDOMBrowser?.leavePage ?? ((_what, _id, leave) => leave());
+    const closing = leavePage("finish_session", tabId, () => api().tabs.remove(tabId));
+    let reply = { error: "the tab did not close in time" };
+    await within(CLOSE_MS, closing.then((answer) => (reply = answer)));
+    return reply?.error && (await getTab(tabId)) ? reply : null;
+  }
+
+  // One release moves and closes tabs at a time: two that each count the
+  // other's tabs as staying would empty the window together.
+  let lastTurn = Promise.resolve();
+  function inTurn(fn) {
+    const turn = lastTurn.then(fn);
+    lastTurn = turn.catch(() => {});
+    return turn;
+  }
+
+  // A blank tab that kept a window open is not needed, unless the user has turned to it.
+  async function removeBlank(blankId) {
+    const blank = await getTab(blankId);
+    if (blank && !blank.active && (blank.pendingUrl || blank.url) === "about:blank") await api().tabs.remove(blankId).catch(() => {});
+  }
+
+  /** A window's last tab would not close: its blank tab goes only once it is sure to stay. */
+  async function removeBlankIfStays(tabId, blankId) {
+    if ((await pageStays(tabId)) && (await getTab(tabId))) await removeBlank(blankId);
+  }
+
+  // An agent never closes these: the user took the tab out of the group it was put in,
+  // pinned it, or opened a page in it. Not known: theirs as well.
+  const isTaken = (s, tab) => s.grouped.has(tab.id) && (tab.pinned === true || tab.groupId !== s.grouped.get(tab.id));
+  // "page", "takeover" (no more than that) or null.
+  const isUsersPage = async (tabId) => {
+    const s = holders.get(tabId);
+    if (s?.users.has(tabId) || markOf(tabId) === "opened") return "page";
+    const says = await Promise.resolve(tabId).then(usersPage).catch(() => true);
+    if (says && says !== "takeover") return "page";
+    return says || markOf(tabId);
+  };
+
+  /** What a release has to know of a created tab the user has their hands in. Null: nothing. */
+  function mark(tabId, what) {
+    const s = holders.get(tabId);
+    if (!s || !(s.owned.has(tabId) || s.closing.has(tabId)) || markOf(tabId) === what) return;
+    if (what) s.marks.set(tabId, what);
+    else s.marks.delete(tabId);
+    persist();
+  }
+
+  const markOf = (tabId) => holders.get(tabId)?.marks.get(tabId) ?? null;
+
+  // Close a session's own tabs, but never leave a window empty (that would
+  // close the window and look like the browser quit): open a background
+  // about:blank replacement first, same guard close_tab has. A popup is meant to
+  // close, and its replacement would land in the user's window. With keepActive,
+  // a tab the user is looking at is theirs instead. So is one the browser will not
+  // close without the user; `refused` is then the { error } for the tool.
+  // Together: other sessions wait for the turn, and each tab may take CLOSE_MS.
+  async function closeOwned(s, keepActive) {
     const closed = [];
-    const alive = [];
-    const tabs = [];
-    for (const id of tabIds) {
-      try {
-        tabs.push(await api().tabs.get(id));
-        alive.push(id);
-      } catch (_) {}
-    }
+    const left = []; // still open, and the user's
+    const users = []; // open because of the page the user opened there
+    const takenOver = []; // or only because the user had taken the tab over
+    let refused = null;
+    const ids = [...s.owned];
+    s.closing = new Set(ids);
+    s.owned.clear(); // final: a tab opened by one of these from now on is not ours
     const byWindow = new Map();
-    for (const t of tabs) {
-      byWindow.set(t.windowId, (byWindow.get(t.windowId) || 0) + 1);
+    for (const id of ids) {
+      const tab = await getTab(id);
+      if (!tab) unhold(s, id);
+      else if ((keepActive && tab.active) || isTaken(s, tab)) await handBack(s, id);
+      else byWindow.set(tab.windowId, [...(byWindow.get(tab.windowId) || []), id]);
     }
-    for (const [windowId, count] of byWindow) {
-      let total = count;
+    // Close it or hand it to the user.
+    const closeOne = async (id, windowStays) => {
+      if (holders.get(id) !== s) return; // see forgetEarlierRun()
+      // Asked again right before closing: the user may have turned to it.
+      const theirs = await isUsersPage(id);
+      const tab = await getTab(id);
+      if (holders.get(id) !== s) return;
+      if (theirs && tab) (theirs === "page" ? users : takenOver).push(id);
+      if (!windowStays || theirs || (tab && ((keepActive && tab.active) || isTaken(s, tab)))) return handBack(s, id);
+      const reply = await closeTab(id).catch((err) => ({ error: err?.message || String(err) }));
+      if (reply && (await handBack(s, id))) {
+        refused = reply;
+        left.push(id);
+        return;
+      }
+      // Also when it closed while it was handed back.
+      closed.push(id);
+      unhold(s, id);
+    };
+    const closing = [];
+    for (const [windowId, tabIds] of byWindow) {
+      let total = tabIds.length;
       try {
         total = (await api().tabs.query({ windowId })).length;
       } catch (_) {}
-      if (total <= count) {
+      let windowStays = total > tabIds.length || (await isPopup(windowId));
+      let blankId = null;
+      if (!windowStays) {
         try {
-          await api().tabs.create({
+          const blank = await api().tabs.create({
             windowId,
             url: "about:blank",
             active: false,
           });
-        } catch (_) {
-          // Can't guarantee the window survives — leave its tabs alone.
-          for (const t of tabs.filter((x) => x.windowId === windowId)) {
-            alive.splice(alive.indexOf(t.id), 1);
-          }
-        }
+          blankId = blank?.id;
+          windowStays = true;
+        } catch (_) {}
       }
+      const each = [];
+      for (const id of tabIds) {
+        each.push(closeOne(id, windowStays));
+        // The user may turn to the next tab while this one closes.
+        if (keepActive) await within(CLOSE_STEP_MS, each.at(-1));
+      }
+      closing.push(Promise.all(each).then(async () => {
+        if (blankId == null) return;
+        // A window that keeps a tab of its own needs no other.
+        const stay = (await Promise.all(tabIds.map(getTab))).filter((tab) => tab?.windowId === windowId);
+        if (stay.some((tab) => !left.includes(tab.id))) await removeBlank(blankId);
+        // The page of one that would not close may still be asking. Nobody waits for the user.
+        else for (const tab of stay) void removeBlankIfStays(tab.id, blankId);
+      }));
     }
-    for (const id of alive) {
-      try {
-        await api().tabs.remove(id);
-        closed.push(id);
-      } catch (_) {}
-    }
-    return closed;
+    await Promise.all(closing);
+    const inOrder = (a, b) => ids.indexOf(a) - ids.indexOf(b);
+    return { closed: closed.sort(inOrder), refused, left: left.sort(inOrder), users: users.sort(inOrder), takenOver: takenOver.sort(inOrder) };
   }
 
   // Session-end hooks. Everything that holds per-client state outside this
   // module (step snapshots, ...) registers here, so one place sees every way a
-  // session ends: finish_session, CLIENT_GONE, the idle sweep, releaseAll.
+  // session ends: finish_session, CLIENT_GONE, the sweep.
   const releaseHooks = new Set();
   function onRelease(fn) {
     if (typeof fn !== "function") return () => {};
@@ -449,102 +1264,223 @@
     return () => releaseHooks.delete(fn);
   }
 
-  // Awaited with the tab id before an adopted tab goes back to the user, on
-  // every path: whatever AutoDOM changed about the tab itself is undone here.
+  // Awaited before a session's tabs are closed or handed back, for state that
+  // sits on the tabs themselves: all of them when it ends, or the one it gives
+  // back ("handed_back"). All hooks together get BEFORE_RELEASE_MS.
+  const beforeReleaseHooks = new Set();
+  function onBeforeRelease(fn) {
+    if (typeof fn !== "function") return () => {};
+    beforeReleaseHooks.add(fn);
+    return () => beforeReleaseHooks.delete(fn);
+  }
+
+  async function runBeforeRelease(sessionId, tabIds, reason) {
+    if (!beforeReleaseHooks.size) return;
+    const hooks = [...beforeReleaseHooks].map(async (fn) => fn({ sessionId, tabIds: [...tabIds], reason }));
+    await within(BEFORE_RELEASE_MS, Promise.allSettled(hooks));
+  }
+
+  // Awaited by handBack() with the tab id: whatever AutoDOM changed about the
+  // tab itself is undone here. Together the hooks get GIVE_BACK_MS. After that the
+  // tab moves on and inTime() is false: whoever has it then, also the same session
+  // again, must not be disturbed.
   const giveBackHooks = new Set();
   function onGiveBack(fn) {
+    if (typeof fn !== "function") return () => {};
     giveBackHooks.add(fn);
     return () => giveBackHooks.delete(fn);
   }
 
-  /** End a client's session: close owned tabs, restore adopted ones. */
-  async function release(clientId, _reason) {
+  async function runGiveBack(tabId) {
+    if (!giveBackHooks.size) return;
+    let waiting = true;
+    const inTime = () => waiting;
+    await within(GIVE_BACK_MS, Promise.allSettled([...giveBackHooks].map(async (fn) => fn(tabId, inTime))));
+    waiting = false;
+  }
+
+  /** End a session: close owned tabs, restore adopted ones. */
+  async function release(clientId, reason) {
     // Before the early return below: a client whose last tab was closed is no
     // longer in `clients`, but it can still have state worth dropping.
     for (const fn of releaseHooks) {
       try {
-        const out = fn(clientId, _reason);
+        const out = fn(clientId, reason);
         if (out && typeof out.catch === "function") out.catch(() => {});
       } catch (_) {}
     }
-    await ready();
+    if (!hydrated) await ready();
     const s = clients.get(clientId);
     if (!s) return { closed: [], restored: [] };
-    clients.delete(clientId); // first, so re-entrant onRemoved is a no-op
+    // First, so nothing new starts on it. `holders` keeps each tab until it is
+    // closed or back in place, so no other session takes one halfway.
+    clients.delete(clientId);
+    s.released = true;
+    s.releasedFor = reason;
+    releasing.add(s);
+    if (s.started) recordEnd(clientId, endReason(s, reason));
+    persist();
     clientIdleMs.delete(clientId);
-    const restored = [];
-    for (const [tabId, origin] of s.adopted) {
-      if (await restoreAdopted(tabId, origin)) restored.push(tabId);
-    }
-    const closed = await closeTabs([...s.owned]);
-    await persist();
-    return { closed, restored };
+    return finishRelease(s);
   }
 
-  async function releaseAll(reason) {
-    const out = { closed: [], restored: [] };
-    for (const clientId of [...clients.keys()]) {
-      const r = await release(clientId, reason);
-      out.closed.push(...r.closed);
-      out.restored.push(...r.restored);
+  // Also for a release that a stopped worker left half done.
+  async function finishRelease(s) {
+    const reason = s.releasedFor;
+    if (s.inflight) {
+      await within(RUNNING_CALL_MS, new Promise((resolve) => {
+        s.onLastCall = resolve;
+      }));
     }
-    return out;
+    await settled(s);
+    await runBeforeRelease(s.id, [...s.owned, ...s.adopted.keys()], reason);
+    return inTurn(async () => {
+      const restored = [];
+      const putBack = async () => {
+        for (const [tabId, origin] of s.returning) s.adopted.set(tabId, origin);
+        for (const tabId of [...s.adopted.keys()]) {
+          if (await handBack(s, tabId, { toOrigin: true })) restored.push(tabId);
+        }
+      };
+      await putBack();
+      let { closed, refused, left, users, takenOver } = await closeOwned(s, TIMED_RELEASES.has(reason));
+      // Still there under the new ids the browser gave them meanwhile (onTabReplaced).
+      await putBack();
+      if (s.closing.size) {
+        s.owned = new Set(s.closing);
+        const rest = await closeOwned(s, TIMED_RELEASES.has(reason));
+        takenOver = [...takenOver, ...rest.takenOver];
+        [closed, left, users, refused] = [[...closed, ...rest.closed], [...left, ...rest.left], [...users, ...rest.users], refused || rest.refused];
+      }
+      releasing.delete(s);
+      await persist();
+      return { closed, restored, ...(refused && { refused, left }), ...(users.length && { users }), ...(takenOver.length && { takenOver }) };
+    });
   }
 
   /** Release a single tab: adopted → restored, owned → left in group. */
   async function releaseAdopted(clientId, tabId) {
-    await ready();
+    if (!hydrated) await ready();
     const s = clients.get(clientId);
-    const origin = s?.adopted.get(tabId);
-    if (!s || !origin) return false;
-    s.adopted.delete(tabId);
-    const ok = await restoreAdopted(tabId, origin);
+    if (!s?.adopted.has(tabId)) return false;
+    await settled(s);
+    if (!s.released && s.adopted.has(tabId)) await runBeforeRelease(clientId, [tabId], "handed_back");
+    if (s.released || !s.adopted.has(tabId)) return false;
+    const ok = await handBack(s, tabId, { toOrigin: true });
     await persist();
     return ok;
   }
 
-  /** close_tab on a managed tab. Owned → closed; adopted → restored only. */
-  async function closeManagedTab(clientId, tabId, { force } = {}) {
-    await ready();
+  /** The user took this tab: leave it open, out of the group, and forget it. */
+  async function disown(sessionId, tabId) {
+    if (!hydrated) await ready();
+    const s = clients.get(sessionId);
+    if (!s || !holds(s, tabId)) return;
+    await settled(s);
+    if (!s.released && holds(s, tabId)) await runBeforeRelease(sessionId, [tabId], "handed_back");
+    if (s.released || !holds(s, tabId)) return;
+    await handBack(s, tabId);
+    await persist();
+  }
+
+  /**
+   * The user opened a page in this tab. From here on no call gets it and no release
+   * closes it, also when the worker stops before it is handed over.
+   */
+  function giveToUser(tabId) {
+    const s = holders.get(tabId);
+    if (!s) return Promise.resolve();
+    s.users.add(tabId);
+    persist();
+    return disown(s.id, tabId); // a release that has begun does it itself
+  }
+
+  /**
+   * Asked before an agent's tool closes a tab, whichever tool it is. A tab the user
+   * lent or a page they opened is never closed, also not with force: it goes back to
+   * them. Otherwise the caller closes it; the claim goes with the tab (onTabRemoved),
+   * so nobody else can take a tab that is about to close.
+   */
+  async function closeManagedTab(clientId, tabId) {
+    if (!hydrated) await ready();
     const s = clients.get(clientId);
-    if (!s) return { handled: false };
-    if (s.adopted.has(tabId) && !force) {
+    if (s?.adopted.has(tabId)) {
       await releaseAdopted(clientId, tabId);
       return { handled: true, restored: true };
     }
-    if (s.adopted.has(tabId)) s.adopted.delete(tabId);
-    s.owned.delete(tabId);
-    await persist();
-    return { handled: false };
+    if (!s?.owned.has(tabId)) return { handled: false };
+    const theirs = await isUsersPage(tabId);
+    const tab = await getTab(tabId);
+    if (!tab || !(theirs || isTaken(s, tab))) return { handled: false };
+    await disown(clientId, tabId);
+    return { handled: true, users: true };
   }
 
   // ── idle sweep / listeners ──────────────────────────────────
 
-  async function sweepIdle(now = Date.now()) {
-    const released = [];
-    for (const [clientId, s] of [...clients]) {
-      if (s.inflight > 0) continue;
-      const limit = clientIdleMs.has(clientId) ? clientIdleMs.get(clientId) : idleMs;
-      if (!limit) continue;
-      if (now - s.lastActivity >= limit) {
-        await release(clientId, "idle");
-        released.push(clientId);
-      }
+  /**
+   * To be called before each sweep. After a sleep of the machine the clocks go on from
+   * where they stood: nobody could make a call meanwhile. A time still to come (the clock
+   * was set back) counts from now on: which times are from before, nothing says, so
+   * those sessions end late rather than early.
+   */
+  function noteAwake(now = Date.now()) {
+    const passed = sweptAt === null ? 0 : now - sweptAt;
+    sweptAt = now;
+    const slept = Math.max(0, passed - SWEEP_EVERY_MS);
+    const moved = (at) => (at === null ? null : Math.min(at + slept, now));
+    unlinkedAt = moved(unlinkedAt);
+    for (const s of clients.values()) {
+      s.lastActivity = moved(s.lastActivity);
+      s.disconnectedAt = moved(s.disconnectedAt);
     }
-    return released;
+    if (clients.size) persist();
+  }
+
+  // Why a session is over by now, null when it is not.
+  function overdue(s, now) {
+    if (s.inflight) return null;
+    if (s.disconnectedAt !== null && now - s.disconnectedAt >= DISCONNECT_MS) return "disconnect";
+    const limit = idleLimit(s);
+    return limit && now - s.lastActivity >= limit ? "idle" : null;
+  }
+
+  /**
+   * End the sessions that are idle or whose server has been gone for too long.
+   * All at once: one that is slow to end does not hold up the others.
+   */
+  async function sweepIdle(now = Date.now()) {
+    const due = [...clients.values()].map((s) => [s.id, overdue(s, now)]).filter(([, reason]) => reason);
+    await Promise.all(due.map(([id, reason]) => release(id, reason)));
+    return due.map(([id]) => id);
   }
 
   function onTabRemoved(tabId) {
-    let changed = false;
-    for (const [clientId, s] of clients) {
-      if (s.owned.delete(tabId)) changed = true;
-      if (s.adopted.delete(tabId)) changed = true;
-      if (!s.owned.size && !s.adopted.size) {
-        clients.delete(clientId);
-        changed = true;
-      }
+    const s = holders.get(tabId);
+    if (!s) return;
+    unhold(s, tabId);
+    forgetIfEmpty(s);
+    persist();
+  }
+
+  // The browser put another tab in the place of this one, a discarded page for example.
+  function onTabReplaced(addedId, removedId) {
+    if (!hydrated) {
+      replaced.set(removedId, addedId);
+      void ready().then(() => onTabReplaced(addedId, removedId)); // one taken since
+      return;
     }
-    if (changed) persist();
+    const s = holders.get(removedId);
+    if (!s) return;
+    holders.delete(removedId);
+    holders.set(addedId, s);
+    for (const ids of [s.owned, s.closing, s.users]) if (ids.delete(removedId)) ids.add(addedId);
+    for (const byId of [s.adopted, s.returning, s.grouped, s.sites, s.pages, s.marks, expectedPages]) {
+      if (!byId.has(removedId)) continue;
+      byId.set(addedId, byId.get(removedId));
+      byId.delete(removedId);
+    }
+    persist();
   }
 
   function onGroupRemoved(groupId) {
@@ -553,26 +1489,100 @@
     }
   }
 
+  // ── who opened a tab ────────────────────────────────────────
+  // tabs.onCreated is no proof. Chromium names the tab in front as the opener, also of one
+  // that a page in the background opens, or the user with the new-tab button; Firefox names
+  // none for another window. webNavigation tells it, right after, and only when a page did.
+  const tellsSource = () => !!api()?.webNavigation?.onCreatedNavigationTarget;
+  const SOURCE_MS = 300; // how long the word of it is waited for
+  const NEW_TABS_MAX = 200;
+  const newTabs = new Map(); // tabId -> { source, inFront: the tabs that were in front then }
+  const front = new Map(); // windowId -> the tab in front; the events of a new tab come before its onActivated
+  let frontKnown = false;
+
+  function noteNewTab(tabId, what) {
+    newTabs.set(tabId, { ...newTabs.get(tabId), ...what });
+    if (newTabs.size > NEW_TABS_MAX) newTabs.delete(newTabs.keys().next().value);
+  }
+
+  /** The tab whose page opened this one; null when none did. */
+  async function openedFrom(tab) {
+    if (!tellsSource()) return tab.openerTabId ?? null;
+    for (const until = Date.now() + SOURCE_MS; newTabs.get(tab.id)?.source === undefined && Date.now() < until; ) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    return newTabs.get(tab.id)?.source ?? null;
+  }
+
+  /** Was that tab in front when this new one was opened? Null: not known. */
+  function wasInFront(tabId, newTabId) {
+    const { inFront } = newTabs.get(newTabId) || {};
+    return inFront ? inFront.has(tabId) : null;
+  }
+
   // Pages our tabs open (target=_blank, window.open) belong to the session
-  // too, otherwise they'd outlive release().
-  function onTabCreated(tab) {
+  // too, otherwise they'd outlive release(). In an adopted tab the user may
+  // be the one opening them, so there the session must have just acted.
+  function onTabOpened(tab) {
     const opener = tab?.openerTabId;
     if (opener == null) return;
-    for (const [clientId, s] of clients) {
-      if (s.owned.has(opener) && !s.owned.has(tab.id)) {
-        claimTab(clientId, tab.id).catch(() => {});
-        return;
-      }
+    if (!hydrated) {
+      void ready().then(async () => {
+        if (await getTab(tab.id)) onTabOpened(tab); // it may have closed again
+      });
+      return;
     }
+    // The record may be on its way out: then the new tab goes with it.
+    const s = holders.get(opener);
+    if (s?.owned.has(opener) || (s?.adopted.has(opener) && actedRecently(opener))) {
+      join(s, tab.id).catch(() => {});
+    } else {
+      leaveGroupsOfSessions(tab.id).catch(() => {});
+    }
+  }
+
+  // A page of the user's opened it while a session's tab was in front: Chromium puts it in
+  // that tab's group.
+  async function leaveGroupsOfSessions(tabId) {
+    const groupId = (await getTab(tabId))?.groupId ?? -1;
+    if (groupId === -1 || holders.has(tabId)) return;
+    if ([...clients.values()].some((s) => s.groupId === groupId)) await api().tabs.ungroup([tabId]);
+  }
+
+  function onTabUpdated(tabId, info, tab) {
+    if (!info?.url) return;
+    const s = holders.get(tabId);
+    if (!s) return;
+    const moved = noteSite(s, { ...tab, id: tabId, url: info.url });
+    const named = s.site;
+    nameBySite(s, info.url);
+    if (moved || s.site !== named) persist();
   }
 
   function install() {
     const c = api();
-    if (!c || !supported()) return;
+    if (!c?.tabs) return;
     try {
+      c.runtime?.onStartup?.addListener(onBrowserStart);
       c.tabs.onRemoved?.addListener(onTabRemoved);
-      c.tabs.onCreated?.addListener(onTabCreated);
-      c.tabGroups.onRemoved?.addListener((g) => onGroupRemoved(g.id));
+      c.tabs.onReplaced?.addListener(onTabReplaced);
+      c.tabs.onCreated?.addListener((tab) => noteNewTab(tab.id, { inFront: frontKnown ? new Set(front.values()) : null }));
+      if (tellsSource()) {
+        c.webNavigation.onCreatedNavigationTarget.addListener((d) => {
+          noteNewTab(d.tabId, { source: d.sourceTabId });
+          onTabOpened({ id: d.tabId, openerTabId: d.sourceTabId });
+        });
+      } else {
+        c.tabs.onCreated?.addListener(onTabOpened);
+      }
+      c.tabs.onActivated?.addListener(({ tabId, windowId }) => front.set(windowId, tabId));
+      c.windows?.onRemoved?.addListener((windowId) => front.delete(windowId));
+      Promise.resolve(c.tabs.query?.({ active: true })).then((tabs) => {
+        for (const t of tabs || []) if (!front.has(t.windowId)) front.set(t.windowId, t.id);
+        frontKnown = true;
+      }).catch(() => {});
+      c.tabs.onUpdated?.addListener(onTabUpdated);
+      c.tabGroups?.onRemoved?.addListener((g) => onGroupRemoved(g.id));
     } catch (_) {}
   }
 
@@ -582,18 +1592,43 @@
     STORAGE_KEY,
     SETTING_KEY,
     DEFAULT_IDLE_MS,
+    DISCONNECT_MS,
     supported,
     isEnabled,
     configure,
     ready,
-    hydrate,
+    save: persist,
+    saved,
+    serverGone,
+    serverBack,
+    noteAwake,
+    linkChanged,
+    isLinkGivenUp,
+    announced,
+    restoredPage,
+    startSession,
+    sessionState,
+    isSession,
+    assertLive,
+    endSession,
+    claim,
     createOwnedTab,
     adoptTab,
     claimTab,
+    disown,
+    refuseTab,
+    openedFrom,
+    wasInFront,
+    refuseWindow,
     ownsTab,
     isOwnedByAnyClient,
+    isCreated,
+    mark,
+    markOf,
+    giveToUser,
     clientOwning,
     managedTabIds,
+    expectedGroupId,
     list,
     snapshot,
     beginCall,
@@ -601,13 +1636,15 @@
     touch,
     release,
     onRelease,
+    onBeforeRelease,
     onGiveBack,
-    releaseAll,
+    onTabReleased,
     releaseAdopted,
     closeManagedTab,
+    removeBlankIfStays,
     sweepIdle,
     onTabRemoved,
-    onTabCreated,
+    onTabCreated: onTabOpened,
     onGroupRemoved,
   };
 })();

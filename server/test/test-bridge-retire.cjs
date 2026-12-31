@@ -57,6 +57,7 @@ const alive = (pid) => {
 
 const ENV = {
   ...process.env,
+  AUTODOM_SESSIONS: "single",
   HOME,
   USERPROFILE: HOME,
   AUTODOM_HOME,

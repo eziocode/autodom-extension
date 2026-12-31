@@ -27,6 +27,7 @@ function load({ bodies = {}, failMethod } = {}) {
   };
   ctx.globalThis = ctx;
   vm.createContext(ctx);
+  vm.runInContext(bg("browser-adapter.js"), ctx);
   vm.runInContext(bg("debug-capture.js"), ctx);
   vm.runInContext(bg("har-recorder.js"), ctx);
   const send = async (tabId, method, params) => {

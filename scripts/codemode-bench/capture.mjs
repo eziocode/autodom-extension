@@ -9,7 +9,9 @@
 //
 // Usage: node scripts/codemode-bench/capture.mjs [--port 9876]
 import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CAPTURE, EVALS, PAGES } from "./tasks.mjs";
@@ -25,9 +27,14 @@ const META = {
   "io.modelcontextprotocol/clientCapabilities": {},
 };
 
+// Not the user's home nor ~/.autodom. The bridge it joins is found by its lock file in the temp
+// folder. No broker: it would go on in this folder after its removal.
+const home = mkdtempSync(join(tmpdir(), "autodom-capture-"));
+process.on("exit", () => rmSync(home, { recursive: true, force: true }));
+
 const server = spawn(process.execPath, [join(root, "server/index.js"), "--port", PORT], {
   stdio: ["pipe", "pipe", "ignore"],
-  env: { ...process.env, AUTODOM_OUTPUT: "full", AUTODOM_INACTIVITY_TIMEOUT: "0" },
+  env: { ...process.env, AUTODOM_SESSIONS: "single", AUTODOM_OUTPUT: "full", AUTODOM_INACTIVITY_TIMEOUT: "0", HOME: home, USERPROFILE: home, AUTODOM_HOME: home, AUTODOM_TEST_ROOT: home, AUTODOM_BROKER: "0" },
 });
 const waiting = new Map();
 let buf = "";

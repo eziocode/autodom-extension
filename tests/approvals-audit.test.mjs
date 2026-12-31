@@ -134,7 +134,7 @@ test("MCP approval state is HMAC-bound to the confirmId and tool", () => {
     assert.notEqual(end, -1, name + " end");
     return src.slice(start, end + 2);
   };
-  const ctx = { createHmac, Buffer, timingSafeEqual, APPROVAL_STATE_KEY: randomBytes(32), Number, AtkOutput: class {} };
+  const ctx = { createHmac, Buffer, timingSafeEqual, APPROVAL_STATE_KEY: randomBytes(32), Number, AtkOutput: class { constructor(text) { this.text = text; } } };
   vm.createContext(ctx);
   vm.runInContext(
     [grab("safeTokenEqual"), grab("_signApprovalState"), grab("_verifyApprovalState"), grab("_clientSupportsInlineApproval"), grab("_parseHeld")].join("\n"),
@@ -153,6 +153,7 @@ test("MCP approval state is HMAC-bound to the confirmId and tool", () => {
     true,
   );
   assert.equal(ctx._parseHeld('{"confirmRequired":true,"confirmId":3}').confirmId, 3);
+  assert.equal(ctx._parseHeld(new ctx.AtkOutput('{"confirmRequired":true,"confirmId":4}')).confirmId, 4, "also in packed output");
   assert.equal(ctx._parseHeld('{"ok":true}'), null);
 });
 

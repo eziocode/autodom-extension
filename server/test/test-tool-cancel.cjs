@@ -40,6 +40,7 @@ function spawnClient(name) {
     stdio: ["pipe", "pipe", "pipe"],
     env: {
       ...process.env,
+      AUTODOM_SESSIONS: "single",
       AUTODOM_HOME,
       AUTODOM_INACTIVITY_TIMEOUT: "0",
       AUTODOM_TOOL_TIMEOUT: String(TOOL_TIMEOUT),

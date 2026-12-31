@@ -13,6 +13,9 @@
 //   sw.css      -> insertCSS / removeCSS calls
 //   sw.images   -> every image cropped or shrunk in the worker { crop, width, height, quality }
 //
+// { gecko: true } loads the Firefox build's background scripts in the order its
+// manifest lists them, with the chrome.* APIs Firefox does not have removed.
+//
 // Link tests pass { noSocket, WebSocket, globals, setup(chrome) } to let the
 // worker open its own sockets, with their own timers and chrome.* stubs.
 import assert from "node:assert/strict";
@@ -20,9 +23,11 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import vm from "node:vm";
+import { toFirefoxManifest } from "../../scripts/firefox-manifest.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const bgDir = resolve(here, "../../extension/background");
+const extensionDir = resolve(bgDir, "..");
 const swSrc = readFileSync(resolve(bgDir, "service-worker.js"), "utf8");
 
 export function autoStub() {
@@ -56,16 +61,20 @@ export function event() {
   };
 }
 
-export class FakeWebSocket {
+export class FakeWebSocket extends EventTarget {
   static OPEN = 1;
   static CONNECTING = 0;
   constructor() {
+    super();
     this.readyState = 1;
     this.sent = [];
     this.bufferedAmount = 0;
+    this.waiting = new Map(); // id of a TOOL_CALL → fn(its TOOL_RESULT)
   }
   send(data) {
-    this.sent.push(JSON.parse(data));
+    const message = JSON.parse(data);
+    this.sent.push(message);
+    if (message.type === "TOOL_RESULT") this.waiting.get(message.id)?.(message);
   }
   close() {}
 }
@@ -152,9 +161,14 @@ export function loadSw(page = {}) {
   chrome.runtime.lastError = undefined;
   chrome.runtime.onMessage = event();
   chrome.webRequest = { onBeforeRequest: event(), onCompleted: event(), onErrorOccurred: event() };
+  chrome.webNavigation.onCreatedNavigationTarget = event();
   // The auto-stubbed chrome has tabGroups; browsers without it (and Firefox)
   // take different code paths, so tests can remove it.
   if (page.noTabGroups) chrome.tabGroups = undefined;
+  if (page.gecko) {
+    for (const api of ["offscreen", "sidePanel", "tabCapture"]) chrome[api] = undefined;
+    chrome.runtime.getPlatformInfo = async () => ({ os: "mac" });
+  }
   const cdp = [];
   const detached = [];
   chrome.debugger = {
@@ -176,6 +190,7 @@ export function loadSw(page = {}) {
       return {};
     },
   };
+  if (page.gecko) chrome.debugger = undefined;
   chrome.tabs = autoStub();
   Object.assign(chrome.tabs, {
     onUpdated: event(),
@@ -246,6 +261,8 @@ export function loadSw(page = {}) {
     // Overrides for the sandbox globals, e.g. a fake clock's timers and Date.
     ...(page.globals || {}),
   };
+  if (page.gecko) ctx.addEventListener = () => {}; // its background is a page
+  if (page.gecko) ctx.location = { origin: "moz-extension://22222222-2222-4222-8222-222222222222" };
   ctx.globalThis = ctx;
   ctx.self = ctx;
   ctx.importScripts = (...files) => {
@@ -254,24 +271,34 @@ export function loadSw(page = {}) {
   // Last chance to replace chrome.* stubs before the worker's top level runs.
   if (typeof page.setup === "function") page.setup(chrome, ctx);
   vm.createContext(ctx);
+  if (page.gecko) {
+    delete ctx.importScripts;
+    const manifest = JSON.parse(readFileSync(resolve(extensionDir, "manifest.json"), "utf8"));
+    for (const f of toFirefoxManifest(manifest).background.scripts) {
+      if (f !== "background/service-worker.js") vm.runInContext(readFileSync(resolve(extensionDir, f), "utf8"), ctx, { filename: f });
+    }
+  }
   vm.runInContext(swSrc, ctx, { filename: "service-worker.js" });
   // page.noSocket: leave the worker to open its own sockets (link tests).
   const ws = new FakeWebSocket();
   if (!page.noSocket) vm.runInContext("ws = __ws; isConnected = true;", Object.assign(ctx, { __ws: ws }));
   let seq = 0;
   // The third argument is a client id, or extra fields of the TOOL_CALL frame.
-  const tool = async (name, params, extra = "codex") => {
+  // `fields`: more of the frame beside a client id, e.g. { session: { start: true } }.
+  const tool = async (name, params, extra = "codex", fields = {}) => {
     const id = `c${++seq}`;
     const frame = typeof extra === "object" && extra ? { clientId: "codex", ...extra } : { clientId: extra };
     const t0 = Date.now();
-    vm.runInContext("_onWsConn_TOOL_CALL(__msg)", Object.assign(ctx, { __msg: { type: "TOOL_CALL", id, tool: name, params, ...frame } }));
-    const end = Date.now() + 8000;
-    while (Date.now() < end) {
-      const r = ws.sent.find((m) => m.type === "TOOL_RESULT" && m.id === id);
-      if (r) return { result: r.result, ms: Date.now() - t0 };
-      await new Promise((r2) => setTimeout(r2, 5));
-    }
-    throw new Error(`no TOOL_RESULT for ${name}`);
+    // Resolved as the result is sent, so calls end here in the order the worker ends them.
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`no TOOL_RESULT for ${name}`)), 8000);
+      ws.waiting.set(id, (r) => {
+        clearTimeout(timer);
+        ws.waiting.delete(id);
+        resolve({ result: r.result, ms: Date.now() - t0 });
+      });
+      vm.runInContext("_onWsConn_TOOL_CALL(__msg)", Object.assign(ctx, { __msg: { type: "TOOL_CALL", id, tool: name, params, ...frame, ...fields } }));
+    });
   };
   const run = (code) => vm.runInContext(code, ctx);
   return { chrome, tabs, calls, cdp, css, order, detached, images, ws, tool, run, ctx };

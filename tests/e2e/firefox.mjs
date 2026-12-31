@@ -1,0 +1,347 @@
+// Drives Firefox over Marionette (TCP), in a throwaway profile and home.
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import net from "node:net";
+import { join } from "node:path";
+import { assertTestCopy, EXTENSION_PAGE, NATIVE_HELPER, NATIVE_HELPER_SETUP } from "./extension.mjs";
+import { freePort } from "./mcp-client.mjs";
+import { killGroup, removeDir, stop, tempDir, track } from "./processes.mjs";
+
+const DEFAULT_BINARY = {
+  darwin: "/Applications/Firefox.app/Contents/MacOS/firefox",
+  linux: "/usr/bin/firefox",
+}[process.platform];
+
+// Firefox gives each install a random origin; fixed here so a test can open the
+// extension's pages. The bridge is not told: the link needs the helper's proof.
+const EXTENSION_UUID = "11111111-2222-4333-8444-555555555555";
+const EXTENSION_ORIGIN = `moz-extension://${EXTENSION_UUID}`;
+
+// A host the fixture server answers on and Firefox treats like addons.mozilla.org.
+export const RESTRICTED_HOST = "restricted.test";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function preferences({ marionettePort, downloads, addonId }) {
+  return {
+    "marionette.port": marionettePort,
+    "extensions.webextensions.uuids": JSON.stringify({ [addonId]: EXTENSION_UUID }),
+    // A temporary add-on is gone after a restart; its storage must not be.
+    "extensions.webextensions.keepStorageOnUninstall": true,
+    "extensions.webextensions.keepUuidOnUninstall": true,
+    "extensions.webextensions.restrictedDomains": `addons.mozilla.org,${RESTRICTED_HOST}`,
+    "network.dns.localDomains": RESTRICTED_HOST,
+    // Nothing leaves the machine: other hosts go to a proxy that is not there.
+    "network.proxy.type": 1,
+    "network.proxy.http": "127.0.0.1",
+    "network.proxy.http_port": 9,
+    "network.proxy.ssl": "127.0.0.1",
+    "network.proxy.ssl_port": 9,
+    "network.proxy.no_proxies_on": `localhost, 127.0.0.1, ${RESTRICTED_HOST}`,
+    "browser.download.folderList": 2,
+    "browser.download.dir": downloads,
+    "browser.download.alwaysOpenPanel": false,
+    "media.autoplay.default": 0,
+    "permissions.default.geo": 1,
+    "browser.startup.page": 0,
+    "browser.shell.checkDefaultBrowser": false,
+    "browser.aboutwelcome.enabled": false,
+    "browser.startup.homepage_override.mstone": "ignore",
+    "browser.warnOnQuit": false,
+    "browser.sessionstore.resume_from_crash": false,
+    "datareporting.policy.dataSubmissionEnabled": false,
+    "toolkit.telemetry.reportingpolicy.firstRun": false,
+    "app.update.disabledForTesting": true,
+  };
+}
+
+class Marionette {
+  #waiting = new Map();
+  #id = 0;
+  #queue = Promise.resolve();
+
+  static async connect(port, child, timeout = 40000) {
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null) throw new Error(`Firefox exited with code ${child.exitCode}`);
+      const socket = await new Promise((resolve) => {
+        const s = net.connect(port, "127.0.0.1", () => resolve(s));
+        s.once("error", () => resolve(null));
+      });
+      if (socket) {
+        const client = new Marionette(socket);
+        await client.hello;
+        return client;
+      }
+      await sleep(200);
+    }
+    throw new Error("Firefox did not open its Marionette port");
+  }
+
+  constructor(socket) {
+    this.socket = socket;
+    let buffer = Buffer.alloc(0);
+    let greet;
+    this.hello = new Promise((resolve) => (greet = resolve));
+    socket.on("data", (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      for (;;) {
+        const colon = buffer.indexOf(":");
+        if (colon < 0) return;
+        const end = colon + 1 + Number(buffer.subarray(0, colon));
+        if (buffer.length < end) return;
+        const message = JSON.parse(buffer.subarray(colon + 1, end));
+        buffer = buffer.subarray(end);
+        if (!Array.isArray(message)) {
+          greet(message);
+          continue;
+        }
+        const [, id, error, result] = message;
+        const waiter = this.#waiting.get(id);
+        if (!waiter) continue;
+        this.#waiting.delete(id);
+        if (error) waiter.reject(new Error(`${error.error}: ${error.message}`));
+        else waiter.resolve(result);
+      }
+    });
+    socket.on("error", () => {});
+    socket.on("close", () => {
+      for (const { reject } of this.#waiting.values()) reject(new Error("the browser exited"));
+      this.#waiting.clear();
+    });
+  }
+
+  send(name, params = {}, timeout = 15000) {
+    const id = ++this.#id;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#waiting.delete(id);
+        reject(new Error(`${name}: no answer in ${timeout} ms`));
+      }, timeout);
+      const settle = (fn) => (value) => {
+        clearTimeout(timer);
+        fn(value);
+      };
+      this.#waiting.set(id, { resolve: settle(resolve), reject: settle(reject) });
+      const text = JSON.stringify([0, id, name, params]);
+      this.socket.write(`${Buffer.byteLength(text)}:${text}`);
+    });
+  }
+
+  // Context and window are session-wide state, so callers take turns.
+  exclusive(work) {
+    const run = this.#queue.then(work);
+    this.#queue = run.catch(() => {});
+    return run;
+  }
+}
+
+// `home` is shared with the AutoDOM server: the helper finds the bridge through
+// the lock file in its tmp folder. helper: false leaves the helper unregistered.
+export async function launch({ extensionDir, addonId, home, helper = true, headed = false, binary = process.env.FIREFOX_BIN || DEFAULT_BINARY }) {
+  assertTestCopy(extensionDir);
+  const profile = tempDir("autodom-e2e-firefox-");
+  const downloads = join(profile, "downloads");
+  mkdirSync(downloads);
+  let registered = false;
+
+  let child;
+  let marionette;
+  let version;
+
+  async function start() {
+    const marionettePort = await freePort();
+    writeFileSync(
+      join(profile, "user.js"),
+      Object.entries(preferences({ marionettePort, downloads, addonId }))
+        .map(([key, value]) => `user_pref(${JSON.stringify(key)}, ${JSON.stringify(value)});\n`)
+        .join(""),
+    );
+    child = track(
+      spawn(
+        binary,
+        ["--marionette", "--no-remote", "--profile", profile, ...(headed ? [] : ["--headless"])],
+        {
+          detached: true,
+          stdio: "ignore",
+          // CFFIXED_USER_HOME: macOS ignores HOME when it looks for ~/Library,
+          // where Firefox reads native helpers from.
+          // The helper, and a bridge it starts, inherit all of this.
+          env: {
+            ...process.env,
+            HOME: home,
+            CFFIXED_USER_HOME: home,
+            TMPDIR: join(home, "tmp"),
+            AUTODOM_TEST_ROOT: home,
+            AUTODOM_HOME: join(home, ".autodom"), // the data folder of the server in run.mjs
+            AUTODOM_SERVER_SELF_UPDATE: "0",
+            AUTODOM_AUTO_RESTART: "0",
+            AUTODOM_BROKER_ORPHAN_EXIT_MS: "10000",
+            MOZ_CRASHREPORTER_DISABLE: "1",
+            MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: "1",
+          },
+        },
+      ),
+    );
+    marionette = await Marionette.connect(marionettePort, child);
+    // Without "ignore" Marionette itself closes the page's dialogs.
+    const session = await marionette.send("WebDriver:NewSession", { unhandledPromptBehavior: "ignore" }, 30000);
+    version = `Firefox/${session.capabilities.browserVersion}`;
+    await marionette.send("WebDriver:SetTimeouts", { script: 8000 });
+    await assertOwnHelperOnly();
+    // Marionette turns the popup blocker off; users have it on.
+    await privileged('Services.prefs.setBoolPref("dom.disable_open_during_load", true)');
+    await marionette.send("Addon:Install", { path: extensionDir, temporary: true }, 30000);
+  }
+
+  // As `autodom setup` does it, with this home as the user's.
+  function registerHelper() {
+    const firefoxWasRun = process.platform === "darwin" ? ["Library", "Application Support", "Firefox"] : [".mozilla", "firefox"];
+    mkdirSync(join(home, ...firefoxWasRun), { recursive: true });
+    const out = execFileSync(process.execPath, [NATIVE_HELPER_SETUP, "--json"], { env: { PATH: process.env.PATH, HOME: home, AUTODOM_TEST_ROOT: home }, encoding: "utf8" });
+    const paths = JSON.parse(out).registered;
+    if (paths.length !== 1 || !paths[0].startsWith(home)) throw new Error(`the helper was registered in ${paths.join(", ") || "no folder"}`);
+    registered = true;
+  }
+
+  // The helper Firefox can reach is the one registered here, or none.
+  async function assertOwnHelperOnly() {
+    const dirs = await privileged(
+      'return ["XREUserNativeManifests", "XRESysNativeManifests"].map((key) => Services.dirsvc.get(key, Ci.nsIFile).path)',
+    );
+    if (!dirs[0].startsWith(home) && !dirs[0].startsWith(`/private${home}`)) {
+      throw new Error(`Firefox reads native helpers from ${dirs[0]}, outside the temporary home`);
+    }
+    const folder = process.platform === "darwin" ? "NativeMessagingHosts" : "native-messaging-hosts";
+    const [own, system] = dirs.map((dir) => existsSync(join(dir, folder, `${NATIVE_HELPER}.json`)));
+    if (system) throw new Error(`${NATIVE_HELPER} is registered in ${dirs[1]}; a test browser would reach it`);
+    if (own !== registered) throw new Error(`${NATIVE_HELPER} is ${own ? "" : "not "}registered in ${dirs[0]}`);
+  }
+
+  // Runs an async function body with Firefox's own privileges.
+  function privileged(body) {
+    return marionette.exclusive(async () => {
+      // The window selected last may be a popup that has closed since.
+      const [handle] = await marionette.send("WebDriver:GetWindowHandles");
+      await marionette.send("WebDriver:SwitchToWindow", { handle, focus: false });
+      await marionette.send("Marionette:SetContext", { value: "chrome" });
+      try {
+        return await execute(body);
+      } finally {
+        await marionette.send("Marionette:SetContext", { value: "content" });
+      }
+    });
+  }
+
+  async function execute(body, { timeout, sandbox } = {}) {
+    const script = `const done = arguments[arguments.length - 1];
+      (async () => { ${body} })().then((value) => done({ value }), (error) => done({ error: String(error) }));`;
+    const { value } = await marionette.send("WebDriver:ExecuteAsyncScript", { script, args: [], newSandbox: true, sandbox }, timeout);
+    // null: the page went away before it could answer.
+    if (value?.error) throw new Error(value.error);
+    return value?.value ?? null;
+  }
+
+  // Selects the tab without bringing it forward.
+  async function selectPage(urlPart) {
+    for (const handle of await marionette.send("WebDriver:GetWindowHandles")) {
+      await marionette.send("WebDriver:SwitchToWindow", { handle, focus: false });
+      const { value } = await marionette.send("WebDriver:GetCurrentURL").catch((error) => {
+        if (/unexpected alert open/.test(error.message)) return { value: "" }; // no script runs there anyway
+        throw error;
+      });
+      if (value.includes(urlPart)) return true;
+    }
+    return false;
+  }
+
+  // The browser's own dialogs of the tabs with urlPart in their URL: { type, text }.
+  // `answer`: which of its buttons to press, "accept" or "dismiss".
+  const nativeDialogs = (urlPart, answer) =>
+    privileged(`const found = [];
+      for (const win of Services.wm.getEnumerator("navigator:browser"))
+        for (const { linkedBrowser: browser } of win.gBrowser.tabs) {
+          if (!browser.currentURI.spec.includes(${JSON.stringify(urlPart)})) continue;
+          const box = win.gBrowser.getTabDialogBox(browser);
+          for (const { _frame } of [...box.getContentDialogManager()._dialogs, ...box.getTabDialogManager()._dialogs]) {
+            const dialog = _frame.contentWindow?.Dialog;
+            if (!dialog?.args) continue;
+            found.push({ type: dialog.args.promptType, text: dialog.args.text });
+            ${answer ? `dialog.ui.button${answer === "accept" ? 0 : 1}.click();` : ""}
+          }
+        }
+      return found;`);
+
+  async function quit() {
+    // The add-on's storage and profile must reach the disk before a restart.
+    await marionette.send("Marionette:Quit", { flags: ["eForceQuit"] }, 5000).catch(() => killGroup(child, "SIGTERM"));
+    marionette.socket.destroy();
+    await stop(child);
+  }
+
+  const driver = {
+    name: "firefox",
+    get version() {
+      return version;
+    },
+    downloads,
+    privileged,
+    nativeDialogs,
+    // Turns the add-on off, for good: there is no driver.extension() afterwards.
+    disable: () =>
+      privileged(`const { AddonManager } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
+        await (await AddonManager.getAddonByID(${JSON.stringify(addonId)})).disable();`),
+    registerHelper,
+    page: (urlPart) => ({
+      exists: () => marionette.exclusive(() => selectPage(urlPart)),
+      eval: (js, { timeout = 10000 } = {}) =>
+        marionette.exclusive(async () => {
+          if (!(await selectPage(urlPart))) throw new Error(`no page with ${urlPart} in its URL`);
+          return execute(`return (${js});`, { timeout });
+        }),
+      // A click the browser takes as the user's own, so popups and downloads are allowed.
+      userClick: (id) =>
+        marionette.exclusive(async () => {
+          await selectPage(urlPart);
+          await execute("document.notifyUserGestureActivation();", { sandbox: "system" });
+          // By the page, as in Chrome: from the system sandbox the page would get it as real input.
+          await execute(`document.getElementById(${JSON.stringify(id)}).click();`);
+        }),
+    }),
+    // Runs an expression in a page of the extension, where browser.* works.
+    async extension(js) {
+      const url = `${EXTENSION_ORIGIN}/${EXTENSION_PAGE}`;
+      await privileged(`const win = Services.wm.getMostRecentWindow("navigator:browser");
+        const tab = win.gBrowser.addTab(${JSON.stringify(url)}, {
+          triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(), inBackground: true });
+        for (let i = 0; i < 100 && (tab.linkedBrowser.currentURI.spec !== ${JSON.stringify(url)} || tab.linkedBrowser.webProgress.isLoadingDocument); i++)
+          await new Promise((r) => win.setTimeout(r, 50));`);
+      try {
+        return await driver.page(url).eval(js);
+      } finally {
+        await privileged(`for (const win of Services.wm.getEnumerator("navigator:browser"))
+          for (const tab of [...win.gBrowser.tabs])
+            if (tab.linkedBrowser.currentURI.spec === ${JSON.stringify(url)}) win.gBrowser.removeTab(tab);`);
+      }
+    },
+    async restart() {
+      await quit();
+      await start();
+    },
+    async close() {
+      await quit();
+      removeDir(profile);
+    },
+  };
+
+  try {
+    if (helper) registerHelper();
+    await start();
+  } catch (error) {
+    marionette?.socket.destroy();
+    if (child) await stop(child, 0);
+    removeDir(profile);
+    throw error;
+  }
+  return driver;
+}

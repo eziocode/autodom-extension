@@ -3,7 +3,7 @@ type: object
 cluster: storage
 universe: live
 status: verified
-verified: 2026-12-19 @ 2f1ae7b
+verified: 2026-12-31 @ 5d57750
 title: "Workflows and runs"
 description: "Taught tasks in chrome.storage (source of truth), one-way mirror to ~/.autodom/workflows"
 entity: ../../../extension/background/workflow-engine.js
@@ -20,45 +20,57 @@ replayed without an LLM and self-healed when the page changes.
 Record once, replay deterministically. Each target stores many locator strategies (testid, id,
 role+name, label, text, css, xpath, bbox, shadow path) tried most- to least-stable; a heal writes
 the winning locator back so the next run is deterministic again
-(`extension/background/workflow-engine.js:1-12`). The extension owns the data so workflows run
+(`extension/background/workflow-engine.js`). The extension owns the data so workflows run
 with no bridge; the disk mirror exists so routines can be reviewed and checked into git.
 
 ## Shape
 
 - Keys in `chrome.storage.local`: `autodom.workflows`, `autodom.workflowRuns` (cap from flag
-  `runHistoryLimit`, hard max 200), `autodom.wf.recording`, `autodom.wf.lastDraft`,
-  `autodom.runUndo` (20 runs), `autodom.codeRunUndo`: `extension/background/workflow-engine.js:1966-1973`.
-- Secrets: typed passwords become `secret` variables with empty defaults
-  (`:42`, `:1458-1504`); exports print `<secret>` / env var names.
-- Engine: `recordStart` (`:2261`), `recordStop` (`:2309`), `healStep` (`:2562`),
-  `runWorkflow` (`:2833`), `wfSave` (`:3029`), `hydrate` (`:2213`).
+  `runHistoryLimit`, hard max 200), `autodom.wf.recording`, `autodom.wf.lastDraft` (the user's),
+  `autodom.wf.sessionDrafts` (one per session, gone when it ends), `autodom.runUndo` (20 runs),
+  `autodom.codeRunUndo`: `extension/background/workflow-engine.js`.
+- Secrets: typed passwords become `secret` variables with empty defaults; exports print `<secret>` / env
+  var names.
+- Engine: `recordStart`, `recordStop`, `healStep`, `runWorkflow`, `wfSave`, `hydrate`.
 - Disk mirror (one-way, extension → server): SW sends `WORKFLOW_MIRROR`
-  (`extension/background/service-worker.js:7350`) → `_handleWorkflowMirror`
-  (`server/index.js:5413`, extension socket only) → `saveWorkflowFile` writes
-  `~/.autodom/workflows/<id>.json` without `lastRun` (`server/automation-store.js:34-44`).
-  MCP saves mirror via `_mirrorWorkflow` (`server/index.js:12266`).
-- Back from disk only on explicit import: `workflow_save {path}` → `readRoutineFile`
-  (`server/index.js:12319`, `server/automation-store.js:233`), only from the folders in
-  `server/file-access.js`.
+  (`extension/background/service-worker.js`) → `_handleWorkflowMirror` (`server/index.js`, extension
+  socket only) → `saveWorkflowFile` writes `~/.autodom/workflows/<id>.json` without `lastRun`
+  (`server/automation-store.js`). MCP saves mirror via `_mirrorWorkflow` (`server/index.js`).
+- Back from disk only on explicit import: `workflow_save {path}` → `readRoutineFile` (`server/index.js`,
+  `server/automation-store.js`), only from the folders in `server/file-access.js`.
+- Run controls (`run_cancel`, `run_pause`, `run_resume`): a session reaches the runs it started
+  (`startedBy`, kept beside the report, never in it); one the user or a schedule started it has to name
+  (`mayControl`, `extension/background/workflow-engine.js`). Reports of another live session are
+  answered like unknown ones and counted in `run_list` (`mayRead`); once it has ended, every session may
+  read them, without its id. All of this is for calls that carry a session (`ownerOf`); runs of other
+  clients are as before. A session's end cancels its runs (`endRunsOf`), and the tab a run opens is its
+  session's; a schedule's or the user's is the runner's (`_openWorkflowRunTab`,
+  `extension/background/service-worker.js`).
+- A run a session started asks `checkTab` before each step, retry and heal, and at the end, and fails
+  with the guard's code (`TAB_NAVIGATED`…) instead of healing or retrying
+  ([tab-guard](../browser-runtime/tab-guard.md)). After a pause the page may be another one. For
+  schedules and the user's runs only one thing is asked (`_checkRunTab`): once the user has opened a
+  page in a tab made for the run, the run stops and leaves the tab to them.
 
 ## Connected to
 
 - **owns:** workflow definitions, run history, undo data.
 - **owned-by:** service worker.
-- **joins:** [schedules](schedules.md) (scheduled runs); [tab-isolation](tab-isolation.md)
-  (runs open background tabs); [feature-flags](feature-flags.md) (`visionHeal`,
-  `defaultRunMode`, `runHistoryLimit`, `parallelConcurrency`).
-- **looks-like-but-is-not:** session recording (`start_recording`), HAR, saved Code Mode
-  scripts ([scripts-coderuns](scripts-coderuns.md)).
+- **joins:** [schedules](schedules.md) (scheduled runs); [tab-isolation](tab-isolation.md) (runs open
+  background tabs); [feature-flags](feature-flags.md) (`visionHeal`, `defaultRunMode`,
+  `runHistoryLimit`, `parallelConcurrency`).
+- **looks-like-but-is-not:** session recording (`start_recording`, one per session), HAR, saved Code
+  Mode scripts ([scripts-coderuns](scripts-coderuns.md)).
 
 ## If you change this
 
-- **Hits:** workflow JSON shape → disk mirror, exports (`toPlaywright`, `toMarkdown`),
-  `parseRoutine`, saved workflows of every user (no migration layer seen); page library
-  `VERSION` (`:40`) when page-side code changes; tests `tests/workflow-*.test.mjs`,
-  `tests/playback.test.mjs`, `server/test/test-automation-e2e.cjs`; docs `docs/WORKFLOWS.md`.
+- **Hits:** workflow JSON shape → disk mirror, exports (`toPlaywright`, `toMarkdown`), `parseRoutine`,
+  saved workflows of every user (no migration layer seen); page library `VERSION` when page-side code
+  changes; tests `tests/workflow-*.test.mjs`, `tests/playback.test.mjs`,
+  `server/test/test-automation-e2e.cjs`; docs `docs/WORKFLOWS.md`.
 - **Does not hit:** Code Mode scripts; server tiers (workflow tools are tiered there separately).
-- **Outside the tree:** `~/.autodom/workflows/*.json` copies users review or check into git. See [effects](../../effects/CONTEXT.md).
+- **Outside the tree:** `~/.autodom/workflows/*.json` copies users review or check into git. See
+  [effects](../../effects/CONTEXT.md).
 
 ## Surfaces
 

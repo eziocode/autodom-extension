@@ -30,16 +30,16 @@ dependencies and can only read, `sign` holds the CRX key and installs nothing, `
 1. `.github/workflows/prepare-release.yml` (`workflow_dispatch`, `:8`): resolve version (`:49`),
    audit deps (`:98`), `bump-version.sh --commit --tag` (`:102`), push (`:118`).
 2. `.github/workflows/release.yml` on tag (`:9`) or manual (`:11`): versions match tag
-   (`:56-90`), secrets check (`:93`), stamp version (`:124`), inject Chrome `key` (`:139`).
+   (`:60-94`), secrets check (`:97`), stamp version (`:126`), inject Chrome `key` (`:141`).
 3. Build (lines in `.github/workflows/release.yml`): `build-chrome.sh`
-   (`.github/workflows/release.yml:162-163`), share bundle `pack-release.sh` (`.github/workflows/release.yml:167-168`), checksums
+   (`.github/workflows/release.yml:164-165`), share bundle `pack-release.sh` (`.github/workflows/release.yml:169-170`), checksums
    (`.github/workflows/release.yml:239`). The `sign` job (`.github/workflows/release.yml:182`) packs the CRX with
    `scripts/pack-crx.mjs`.
-4. Publish: GitHub Release (`.github/workflows/release.yml:251`), verify assets
-   (`.github/workflows/release.yml:266`), generate update manifests with
-   `build-update-manifests.mjs` (`.github/workflows/release.yml:276`), push to gh-pages
-   (`.github/workflows/release.yml:294`), verify live channel with `verify-update-channel.mjs`
-   (`.github/workflows/release.yml:313`).
+4. Publish: GitHub Release (`.github/workflows/release.yml:253`), verify assets
+   (`.github/workflows/release.yml:268`), generate update manifests with
+   `build-update-manifests.mjs` (`.github/workflows/release.yml:278`), push to gh-pages
+   (`.github/workflows/release.yml:296`), verify live channel with `verify-update-channel.mjs`
+   (`.github/workflows/release.yml:315`).
 5. npm: the `npm` job (`.github/workflows/release.yml:347`, `needs: release`, `id-token: write`)
    checks out the tag clean (no Chrome `key`), builds `@aswincodes/autodom` with
    `build-npm-package.mjs` and checks the version matches the tag

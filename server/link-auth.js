@@ -5,17 +5,20 @@
 // The token lies in two files, both for this user only: the lock file in the temp folder, which
 // every version reads, and ~/.autodom/run/bridge-<port>.json. The second is there because the browser's
 // helper and an IDE's server can have different temp folders. It ignores AUTODOM_HOME, which
-// the browser does not know either.
+// the browser does not know either. So a test needs a home of its own; without one it is refused
+// (guardTest) before anything is written.
 import { createHmac, randomBytes, timingSafeEqual } from "crypto";
 import { closeSync, constants, fchmodSync, fstatSync, lstatSync, openSync, promises as fs, readdirSync, readFileSync, rmSync } from "fs";
 import { homedir, tmpdir } from "os";
 import { dirname, join } from "path";
+import { guardTest } from "./native-host-install.js";
 
 export const TOKEN_LIFE_MS = 12 * 60 * 60 * 1000;
 export const TOKEN_GRACE_MS = 60 * 1000; // for a program that has just read the one before
 
 const CHALLENGE = /^[0-9a-f]{64}$/;
 const EXTENSION_ORIGIN = /^(chrome-extension:\/\/[a-p]{32}|moz-extension:\/\/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
+export const isFirefoxOrigin = (origin) => typeof origin === "string" && EXTENSION_ORIGIN.test(origin) && origin.startsWith("moz-");
 const ROLES = new Set(["browser", "server"]);
 
 export const newChallenge = () => randomBytes(32).toString("hex");
@@ -127,8 +130,11 @@ export async function writeOwnFile(path, data) {
   }
 }
 
+const guard = (path) => guardTest([path], process.env, false, "write into the home folder of this machine");
+
 export async function writeLinkFile(port, { pid, token }) {
   const path = linkFilePath(port);
+  guard(path);
   await fs.mkdir(dirname(path), { recursive: true, mode: 0o700 });
   await writeOwnFile(path, JSON.stringify({ pid, port, token }));
 }
@@ -137,6 +143,7 @@ export async function writeLinkFile(port, { pid, token }) {
 export function removeLinkFile(port, pid) {
   const path = linkFilePath(port);
   if (pid !== undefined && readOwnJson(path)?.pid !== pid) return;
+  guard(path);
   rmSync(path, { force: true });
 }
 

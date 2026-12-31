@@ -20,32 +20,44 @@ An Origin is a claim: any local program can send it. And the extension has to kn
 listens on the port. The browser starts the native helper for our extension only, and the helper can
 read the server's token, so it makes the proof. The extension never sees the token.
 
+Every browser does it the same way. Firefox gives every install a random `moz-extension://<uuid>`, so
+there any well-formed one may try; the browser vouches to the helper for the add-on's id, not for its
+origin, which the add-on therefore says itself.
+
 ## Shape
 
 - Token: `createToken` (`server/link-auth.js`), one per server process, or `AUTODOM_TOKEN` (fixed).
-  `linkToken`, `server/index.js:648`: rotated every `TOKEN_LIFE_MS` (12 h, the old one works for
-  `TOKEN_GRACE_MS` more) and by `BRIDGE_REVOKE` (`_handleBridgeRevoke`, `:5364`, `autodom revoke`,
-  no grace, all links closed).
+  `linkToken`, `server/index.js`: rotated every `TOKEN_LIFE_MS` (12 h, the old one works for
+  `TOKEN_GRACE_MS` more) and by `BRIDGE_REVOKE` (`_handleBridgeRevoke`, `autodom revoke`, no grace, all
+  links closed).
 - Files, 0600: `~/.autodom/run/bridge-<port>.json` (`linkFilePath`; ignores `AUTODOM_HOME`, which the
   browser's helper does not know) and the [lockfile](../bridge/lockfile.md). `readBridgeSecret` takes
-  the first that names a running process; `readOwnFile` refuses links and files of others.
+  the first that names a running process; `readOwnFile` refuses links and files of others. Under test a
+  folder outside `AUTODOM_TEST_ROOT` is refused before a write (`guardTest`).
 - Proof: `linkProof(token, role, { port, origin, challenge })`, HMAC-SHA256; role `browser` or `server`.
-- Gate: `verifyClient` (`:2706`): loopback Host, then a Bearer token (`tokenFromRequest`, `:728`), then an
-  allowed Origin (`DEFAULT_CHROME_EXTENSION_ID`, `:663`, `ALLOWED_EXTENSION_ORIGINS`, `:686`), which
-  only makes the socket pending. `challengeBrowser` (`:747`): `LINK_CHALLENGE` → `LINK_PROOF` →
-  `LINK_OK`; 10 s, 8 sockets, 1 KB. The kind is kept as `socket._authBy`: `"origin"` (a proven
-  browser) or `"token"`; `BRIDGE_RETIRE` and `BRIDGE_REVOKE` need `"token"`.
+- Gate: `verifyClient`: loopback Host, then a Bearer token (`tokenFromRequest`), then an allowed Origin
+  (`DEFAULT_CHROME_EXTENSION_ID`, `ALLOWED_EXTENSION_ORIGINS`), which or any Firefox one, only makes the
+  socket pending. `challengeBrowser`: `LINK_CHALLENGE` → `LINK_PROOF` → `LINK_OK`; 10 s, 1 KB, 8 sockets of known origins and 4 of
+  other Firefox ones. The kind is kept as `socket._authBy`: `"origin"` (a proven browser) or `"token"`; a pending one is
+  in no list, so nothing is sent to it and nothing it says is read; `BRIDGE_RETIRE` and `BRIDGE_REVOKE`
+  need `"token"`.
 - Extension: `extension/background/link-proof.js` (`openLink`, pure), driven by `connectWebSocket`
-  (`extension/background/service-worker.js:5339`). `ws` is a proven link only; `_linking` and
-  `_oldServer` hold the others, and only `_updatableSocket` hands out the last one.
-- Older side: no challenge within 1.5 s → `_updateOldServer` (`:5303`); a first `KEEPALIVE` →
-  `_askOldExtensionToReload` (`server/index.js:811`): once `SELF_UPDATE_RESULT`, then
+  (`extension/background/service-worker.js`). `ws` is a proven link only; `_linking` and `_oldServer`
+  hold the others, and only `_updatableSocket` hands out the last one.
+- Sessions: `SESSIONS`, `SESSIONS_SERVED`, `CLIENT_GONE` and the sessions' clocks belong to the proven
+  link (`_linkChanged(true)` in `linked`). A socket that never proves itself changes nothing about a
+  session: it is as if no link were there ([tab-isolation](../storage/tab-isolation.md)). `autodom
+  revoke` closes all links and ends no session: a worker's client is alive, so none is reported as gone.
+- An agent that asks while a browser is turned away is told why (`_whyNoBrowser`): its extension is
+  older, or it could not prove itself.
+- Older side: no challenge within 1.5 s → `_updateOldServer`; a first `KEEPALIVE` →
+  `_askOldExtensionToReload` (`server/index.js`): once `SELF_UPDATE_RESULT`, then
   `PORT_BUSY_OTHER_BROWSER`.
-- Related but separate: the two optional HTTP ports (REST, `startHttpApiServer`,
-  `:13707`; MCP over HTTP, `:13902`) share one guard, `createHttpGuard` in
-  `server/http-guard.js`: loopback Host, then Origin (none, the extension, a loopback page), then
-  `Authorization: Bearer <AUTODOM_HTTP_TOKEN>`. No token configured means 401 for every call; a
-  token in the URL is not accepted. `/health` is open. Test `server/test/test-http-guard.cjs`.
+- Related but separate: the two optional HTTP ports (REST, `startHttpApiServer`; MCP over HTTP) share
+  one guard, `createHttpGuard` in `server/http-guard.js`: loopback Host, then Origin (none, the
+  extension, a loopback page), then `Authorization: Bearer <AUTODOM_HTTP_TOKEN>`. No token configured
+  means 401 for every call; a token in the URL is not accepted. `/health` is open. Test
+  `server/test/test-http-guard.cjs`.
 
 ## Connected to
 
@@ -53,19 +65,21 @@ read the server's token, so it makes the proof. The extension never sees the tok
 - **owned-by:** the bridge process.
 - **joins:** [lockfile](../bridge/lockfile.md) (token distribution);
   [bridge-roles](../bridge/bridge-roles.md) (proxies connect with the token).
-- **looks-like-but-is-not:** the approval-state HMAC for inline approvals
-  (`safeTokenEqual(mac, ...)`, `server/index.js:9315`), which signs a confirmId, not a client.
+- **looks-like-but-is-not:** the approval-state HMAC for inline approvals (`safeTokenEqual(mac, ...)`,
+  `server/index.js`), which signs a confirmId, not a client.
 
 ## If you change this
 
 - **Hits:** extension ID or manifest `key` → `DEFAULT_CHROME_EXTENSION_ID` and enterprise
   `__AUTODOM_EXTENSION_ID__`; token transport → proxy connect, CLI, `server/test/*.cjs`;
-  `server/test/test-wsauth.mjs`, `test-link-proof.cjs`, `tests/link-auth.test.mjs`, `link-proof.test.mjs`,
-  `sw-link-proof.test.mjs`; a test that plays the browser links with `tests/helpers/link.cjs`.
-- **Hits:** the proof or its messages → both halves and the helper's `link-token` in one change. In a real
-  Chrome: `node tests/e2e/link.mjs [--released <dir of an older version>]`.
+  `server/test/test-wsauth.mjs`, `test-link-proof.cjs`, `tests/link-auth.test.mjs`,
+  `link-proof.test.mjs`, `sw-link-proof.test.mjs`; a test that plays the browser links with
+  `tests/helpers/link.cjs`.
+- **Hits:** the proof or its messages → both halves and the helper's `link-token` in one change. In a
+  real Chrome: `node tests/e2e/link.mjs [--released <dir of an older version>]`.
 - **Does not hit:** what a connected client may do (tiers, ActionGate, confirm mode).
-- **Outside the tree:** unpacked installs (e.g. Ulaa) and enterprise policies rely on the manifest `key` ID. See [effects](../../effects/CONTEXT.md).
+- **Outside the tree:** unpacked installs (e.g. Ulaa) and enterprise policies rely on the manifest `key`
+  ID. See [effects](../../effects/CONTEXT.md).
 
 ## Surfaces
 
@@ -77,4 +91,4 @@ read the server's token, so it makes the proof. The extension never sees the tok
 
 ## See
 
-- Source: `server/link-auth.js`, `server/index.js:2700`
+- Source: `server/link-auth.js`, `server/index.js`

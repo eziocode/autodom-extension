@@ -16,7 +16,7 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 const CHALLENGE = { type: "LINK_CHALLENGE", challenge: "c".repeat(64) };
 const PROOFS = { ok: true, version: "9.9.9", proof: "P", expect: "E" };
 
-function env({ helper = () => PROOFS, local = {}, manifest = "8.7.0" } = {}) {
+function env({ helper = () => PROOFS, local = {}, manifest = "8.7.0", globals = {} } = {}) {
   const sockets = [];
   const native = [];
   const shown = [];
@@ -53,7 +53,7 @@ function env({ helper = () => PROOFS, local = {}, manifest = "8.7.0" } = {}) {
     WebSocket: TestSocket,
     local: { autodomInstanceId: "inst-1", ...local },
     // Reconnects go on for ever: they must not keep this process alive.
-    globals: { setTimeout: (...x) => setTimeout(...x).unref(), setInterval: (...x) => setInterval(...x).unref() },
+    globals: { setTimeout: (...x) => setTimeout(...x).unref(), setInterval: (...x) => setInterval(...x).unref(), ...globals },
     setup(chrome) {
       chrome.runtime.getManifest = () => ({ version: manifest, manifest_version: 3 });
       chrome.runtime.reload = () => (reloads += 1);
@@ -255,4 +255,171 @@ test("a socket that was dropped before its challenge does not come back as an ol
   await until(() => two.types().includes("LINK_PROOF"), "our proof");
   two.deliver({ type: "LINK_OK", proof: "E" });
   assert.equal(e.linked(), true);
+});
+
+// ─── Sessions belong to the proven link ──────────────────────
+
+const ID = "ses_0123456789abcdef";
+const MIN = 60000;
+// A worker that is linked and has a session on a tab; the clock can be put forward.
+async function withSession() {
+  let ahead = 0;
+  class Clock extends Date {
+    static now() {
+      return Date.now() + ahead;
+    }
+  }
+  const e = env({ globals: { Date: Clock } });
+  const pass = async (ms) => {
+    for (; ms > 0; ms -= 30000) {
+      ahead += 30000;
+      await e.sw.run("_isolationSweepTick()");
+    }
+  };
+  const s = await link(e);
+  await e.sw.run(`AutoDOMTabGroup.startSession("${ID}", { task: "report" }).then(() => AutoDOMTabGroup.claim("${ID}", 1, "owned"))`);
+  const state = () => plain(e.sw.run(`AutoDOMTabGroup.sessionState("${ID}")`));
+  return { ...e, s, pass, state };
+}
+const FROM_A_SERVER = [
+  { type: "CLIENT_GONE", clientId: ID, sessions: [ID] },
+  { type: "SESSIONS_SERVED", ids: [ID] },
+  { type: "TOOL_CALL", id: 7, clientId: ID, tool: "__finish_session", params: {}, session: { start: false } },
+  { type: "TOOL_CALL", id: 8, clientId: "mcp_1", tool: "__session_live", params: { session: ID } },
+  { type: "TOOL_CANCEL", id: 7 },
+  { type: "APPROVAL_REQUEST", clientId: ID, confirmId: 1, tool: "click", params: {} },
+  { type: "APPROVAL_DONE", clientId: ID, confirmId: 1 },
+];
+
+test("the sessions are announced to a proven server only", async () => {
+  const e = await withSession();
+  await until(() => e.s.sent.find((m) => m.type === "SESSIONS"), "SESSIONS on the first link");
+  e.s.close(1001);
+  e.sw.run("connectWebSocket(9876)");
+  const next = await e.socket(1);
+  next.open();
+  next.deliver(CHALLENGE);
+  await until(() => next.types().includes("LINK_PROOF"), "our proof");
+  await pause(60);
+  assert.deepEqual(next.types(), ["LINK_PROOF"]);
+  next.deliver({ type: "LINK_OK", proof: "E" });
+  const said = await until(() => next.sent.find((m) => m.type === "SESSIONS"), "SESSIONS");
+  assert.deepEqual(said.ids, [ID]);
+});
+
+for (const message of FROM_A_SERVER) {
+  test(`${message.type}${message.tool ? ` ${message.tool}` : ""} from an unproven or an older server does nothing to a session`, async () => {
+    const e = await withSession();
+    e.s.close(1001);
+    e.sw.run("connectWebSocket(9876)");
+    const unproven = await e.socket(1);
+    unproven.open();
+    unproven.deliver(message);
+    await pause(30);
+    assert.equal(unproven.readyState, 3, "closed for it");
+    assert.deepEqual(unproven.sent, []);
+    e.sw.run("connectWebSocket(9876)");
+    const older = await e.socket(2);
+    older.open();
+    await until(() => older.types().includes("BRIDGE_STATUS"), "taken for an older server", 4000);
+    older.deliver(message);
+    await pause(30);
+    assert.deepEqual([...new Set(older.types())], ["BRIDGE_STATUS"]);
+    assert.deepEqual(e.state(), { status: "live" });
+    assert.equal(e.sw.run("AutoDOMTabGroup.clientOwning(1)"), ID);
+    // The two minutes of the lost link are neither ended nor begun anew by them.
+    await e.pass(1.5 * MIN);
+    assert.equal(e.state().status, "live");
+    await e.pass(1 * MIN);
+    assert.deepEqual(e.state(), { status: "ended", reason: "disconnected" });
+  });
+}
+
+test("a proven link ends the two minutes; tries that prove nothing do not", async () => {
+  const e = await withSession();
+  e.s.close(1001);
+  for (let i = 1; i <= 3; i++) {
+    e.sw.run("connectWebSocket(9876)");
+    const s = await e.socket(i);
+    s.open();
+    s.deliver(CHALLENGE);
+    await until(() => s.types().includes("LINK_PROOF"), "our proof");
+    s.deliver({ type: "LINK_OK", proof: "X" });
+    await e.pass(30000);
+  }
+  assert.equal(e.state().status, "live");
+  e.sw.run("connectWebSocket(9876)");
+  const back = await link(e, 4);
+  await e.pass(5 * MIN);
+  assert.equal(e.state().status, "live");
+  assert.ok(back.sent.some((m) => m.type === "SESSIONS"));
+});
+
+test("a replaced socket that closes late leaves the new link and its sessions alone", async () => {
+  const e = await withSession();
+  const old = e.s;
+  old.readyState = 2; // closing, and that takes a while
+  e.sw.run("connectWebSocket(9876)");
+  await link(e, 1);
+  old.onclose({ code: 1006, reason: "", wasClean: false });
+  assert.equal(e.linked(), true);
+  await e.pass(5 * MIN);
+  assert.equal(e.state().status, "live");
+});
+
+// The link is closing, and its close event is still to come, when a new try ends.
+for (const [what, fail] of [
+  ["is refused by the port", async (s) => s.close(1006)],
+  ["proves nothing", async (s) => {
+    s.open();
+    s.deliver({ type: "LINK_OK", proof: "X" });
+  }],
+  ["finds an older server that goes", async (s, e) => {
+    s.open();
+    await until(() => e.sw.run("!!_oldServer"), "taken for an older server", 4000);
+    s.close(1001);
+  }],
+]) {
+  test(`a try that ${what} while the old link is still closing does not block the next one`, async () => {
+    const e = await withSession();
+    const old = e.s;
+    old.readyState = 2;
+    e.sw.run("connectWebSocket(9876)");
+    const failed = await e.socket(1);
+    await fail(failed, e);
+    assert.equal(failed.readyState, 3);
+    assert.deepEqual(plain(e.sw.run("[_linking, _oldServer]")), [null, null]);
+    e.sw.run("connectWebSocket(9876)");
+    await link(e, 2);
+    old.onclose({ code: 1006, reason: "", wasClean: false });
+    assert.equal(e.linked(), true);
+    assert.equal(e.state().status, "live");
+  });
+}
+
+test("the late close of the old link does not stop a try that has begun", async () => {
+  const e = await withSession();
+  const old = e.s;
+  old.readyState = 2;
+  e.sw.run("connectWebSocket(9876)");
+  const next = await e.socket(1);
+  next.open();
+  next.deliver(CHALLENGE);
+  await until(() => next.types().includes("LINK_PROOF"), "our proof");
+  old.onclose({ code: 1006, reason: "", wasClean: false });
+  assert.equal(e.linked(), false);
+  next.deliver({ type: "LINK_OK", proof: "E" });
+  assert.equal(e.linked(), true);
+  assert.equal(e.sockets.length, 2);
+});
+
+test("an older server that only has to restart is not said to need an update", async () => {
+  const e = env({ local: { autodomAutoUpdateEnabled: true } });
+  const s = await e.socket();
+  s.open();
+  await until(() => s.types().includes("BRIDGE_STATUS"), "the question for its version", 4000);
+  s.deliver({ type: "BRIDGE_STATUS_RESPONSE", status: { version: "8.6.2", staleOnDisk: true } });
+  const said = await until(() => /8\.6\.2/.test(e.sw.run("_linkProblem")) && e.sw.run("_linkProblem"), "its version");
+  assert.match(said, /restart your AI tools/i);
+  assert.doesNotMatch(said, /update/i);
 });

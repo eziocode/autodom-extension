@@ -14,15 +14,28 @@
  * gone). Gone browsers' clients are told once, then move to the active one;
  * a browser id that links again before that takes its clients back.
  *
+ * A session lives in one browser, and that browser knows it. After a restart
+ * this module does not, until the browser announces its sessions: announce()
+ * binds them, and homeWait() says how long that may still take. A session does
+ * not move: while its browser is not linked isAway() is true, for awayMs at most.
+ *
  * After a restart the remembered browser (the chosen one, else the last
  * active one) is waited for: until it links, or graceMs has passed, no other
  * browser becomes active by linking.
  */
 
 import { readFileSync, writeFileSync } from "node:fs";
+import { sessionTag } from "./sessions.js";
 
 export const TAKEOVER_GRACE_MS = 5000;
-export const BINDING_IDLE_MS = 300000;
+// As long as the extension keeps an idle client (DEFAULT_IDLE_MS in tab-isolation.js).
+export const BINDING_IDLE_MS = 1800000;
+// How long a linked browser has to announce its sessions. After a reload the
+// extension first waits a second to learn whether the browser was started.
+export const ANNOUNCE_MS = 3000;
+// As long as the extension keeps a session without a link (DISCONNECT_MS there).
+export const SESSION_AWAY_MS = 120000;
+const OVER_MAX = 500;
 
 export function createBrowserRegistry({
   now = Date.now,
@@ -35,6 +48,8 @@ export function createBrowserRegistry({
   onClients = () => {},
   bindingIdleMs = BINDING_IDLE_MS,
   isBusy = () => false,
+  awayMs = SESSION_AWAY_MS,
+  isSession = () => false,
 } = {}) {
   let chosenId = chosen;
   let activeId = null;
@@ -42,11 +57,13 @@ export function createBrowserRegistry({
   // The browser to wait for after a restart, and when the wait started.
   const expected = chosen ?? lastActive;
   const createdAt = now();
+  let portSince = createdAt; // browsers can link from here on
+  const overIds = new Set(); // sessions a browser said are over, the newest OVER_MAX
   let everActive = false;
   // instanceId -> { instanceId, label, hasWindow, linked, gone, unlinkedAt,
-  //                 noWindowAt, linkOrder, lastActive }
+  //                 noWindowAt, linkOrder, lastActive, linkedAt, announced }
   const browsers = new Map();
-  // clientId -> { instanceId, closed, usedAt }
+  // clientId -> { instanceId, closed, usedAt, announced, awaySince }
   const clients = new Map();
 
   const isPresent = (b) => b.linked && b.hasWindow;
@@ -123,10 +140,15 @@ export function createBrowserRegistry({
     if (snapshot() !== before) onChange();
   }
 
-  function markClosed(instanceId) {
+  // awaySince: when its link was lost; a session is not told before awayMs.
+  function markClosed(instanceId, awaySince = null) {
     let any = false;
-    for (const c of clients.values()) {
+    for (const [id, c] of clients) {
       if (c.instanceId === instanceId && !c.closed) {
+        if (awaySince !== null && isSession(id)) {
+          c.awaySince = awaySince;
+          continue;
+        }
         c.closed = true;
         any = true;
       }
@@ -147,12 +169,39 @@ export function createBrowserRegistry({
     if (any) onClients(instanceId);
   }
 
+  // Any browser in the registry counts, including a linked one that lost its
+  // window. false and no change when unknown.
+  function bindTo(clientId, instanceId, announced = false) {
+    if (!browsers.has(instanceId)) return false;
+    const prev = clients.get(clientId);
+    clients.set(clientId, { instanceId, closed: false, usedAt: now(), announced, awaySince: null });
+    if (prev && !prev.closed && prev.instanceId === instanceId) return true;
+    if (prev && !prev.closed) onClients(prev.instanceId);
+    onClients(instanceId);
+    return true;
+  }
+
+  function release(clientId) {
+    const c = clients.get(clientId);
+    if (!c) return;
+    clients.delete(clientId);
+    if (!c.closed) onClients(c.instanceId);
+  }
+
+  function noteOver(clientId) {
+    overIds.delete(clientId);
+    overIds.add(clientId);
+    if (overIds.size > OVER_MAX) overIds.delete(overIds.values().next().value);
+  }
+
   // Bindings unused for bindingIdleMs lapse (a call in flight counts as use);
   // closed-flag entries that old are dropped.
   function expireIdle(t) {
     const touched = new Set();
     for (const [clientId, c] of [...clients]) {
-      if (t - c.usedAt < bindingIdleMs || isBusy(clientId)) continue;
+      // The browser says itself when a session or an announced client is over.
+      const kept = !c.closed && (c.announced || isSession(clientId));
+      if (t - c.usedAt < bindingIdleMs || kept || isBusy(clientId)) continue;
       clients.delete(clientId);
       if (!c.closed) touched.add(c.instanceId);
     }
@@ -171,6 +220,10 @@ export function createBrowserRegistry({
       }
       b.linked = true;
       b.unlinkedAt = null;
+      if (relinked) {
+        b.linkedAt = now();
+        b.announced = false;
+      }
       if (label !== undefined) b.label = label || "";
       if (hasWindow !== undefined) {
         const has = hasWindow !== false;
@@ -253,13 +306,17 @@ export function createBrowserRegistry({
         if (!b.linked) {
           if (t - b.unlinkedAt >= graceMs) {
             browsers.delete(b.instanceId);
-            markClosed(b.instanceId);
+            markClosed(b.instanceId, b.unlinkedAt);
           }
         } else if (!b.hasWindow && !b.gone && t - b.noWindowAt >= graceMs &&
                    [...browsers.values()].some((o) => o !== b && isPresent(o))) {
           b.gone = true;
           markClosed(b.instanceId);
         }
+      }
+      for (const c of clients.values()) {
+        if (browsers.has(c.instanceId)) c.awaySince = null;
+        else if (c.awaySince !== null && t - c.awaySince >= awayMs) c.closed = true;
       }
       expireIdle(t);
       const cur = browsers.get(activeId);
@@ -273,9 +330,12 @@ export function createBrowserRegistry({
     chosen: () => chosenId,
     list,
 
-    bind(clientId) {
+    // fresh: a session that has not begun. It has nothing in a browser that closed.
+    bind(clientId, { fresh = false } = {}) {
       const c = clients.get(clientId);
-      if (c) {
+      if (c && fresh && activeId !== null && activeId !== c.instanceId && !browsers.get(c.instanceId)?.linked) {
+        release(clientId);
+      } else if (c) {
         if (c.closed) {
           clients.delete(clientId);
           return { instanceId: null, closed: true };
@@ -284,23 +344,72 @@ export function createBrowserRegistry({
         return { instanceId: c.instanceId, closed: false };
       }
       if (activeId === null) return { instanceId: null, closed: false };
-      clients.set(clientId, { instanceId: activeId, closed: false, usedAt: now() });
+      clients.set(clientId, { instanceId: activeId, closed: false, usedAt: now(), announced: false, awaySince: null });
       onClients(activeId);
       return { instanceId: activeId, closed: false };
     },
 
     // Pin a client to a named browser (a request that started inside it),
-    // replacing any earlier binding. Any browser in the registry counts,
-    // including a linked one that lost its window. false and no change when
-    // unknown.
-    bindTo(clientId, instanceId) {
-      if (!browsers.has(instanceId)) return false;
-      const prev = clients.get(clientId);
-      clients.set(clientId, { instanceId, closed: false, usedAt: now() });
-      if (prev && !prev.closed && prev.instanceId === instanceId) return true;
-      if (prev && !prev.closed) onClients(prev.instanceId);
-      onClients(instanceId);
-      return true;
+    // replacing any earlier binding.
+    bindTo: (clientId, instanceId) => bindTo(clientId, instanceId),
+
+    // This process owns the port from now on.
+    portTaken() {
+      portSince = now();
+    },
+
+    // The clients a browser has, all of them: these go to it, and one bound to it
+    // that it does not name is over there. Not one that works in another linked
+    // browser by now. `over`: sessions that ended there.
+    announce(instanceId, clientIds, over = []) {
+      const b = browsers.get(instanceId);
+      if (!b) return;
+      b.announced = true;
+      over.forEach(noteOver);
+      const here = new Set(clientIds);
+      for (const [id, c] of [...clients]) {
+        if (c.instanceId === instanceId && c.announced && !here.has(id) && !isBusy(id)) release(id);
+      }
+      for (const id of here) {
+        overIds.delete(id);
+        const c = clients.get(id);
+        if (c && !c.closed && c.instanceId !== instanceId && browsers.get(c.instanceId)?.linked) continue;
+        bindTo(id, instanceId, true);
+      }
+    },
+
+    // Its browser said that this session is over.
+    over(clientId) {
+      noteOver(clientId);
+      release(clientId);
+    },
+
+    // For a session that began earlier: ms until no browser can still announce it.
+    // 0 when its browser is known, or nothing is to be waited for.
+    homeWait(clientId) {
+      if (clients.has(clientId) || overIds.has(clientId)) return 0;
+      // Right after a start its browser may not have linked yet.
+      let until = portSince + graceMs;
+      for (const b of browsers.values()) if (b.linked && !b.announced) until = Math.max(until, b.linkedAt + ANNOUNCE_MS);
+      return Math.max(0, until - now());
+    },
+
+    // The session with this tag (sessions.js); one nobody knows gets an id nobody has.
+    byTag(tag) {
+      for (const ids of [clients.keys(), overIds.keys()]) for (const id of ids) if (sessionTag(id) === tag) return id;
+      return `ses_${tag}`;
+    },
+
+    // Is this session in a browser that is not linked now but may come back? No other
+    // one is to be asked: it would say that there is no such session.
+    isAway(clientId) {
+      if (!isSession(clientId)) return false;
+      const c = clients.get(clientId);
+      if (c) return !c.closed && !browsers.get(c.instanceId)?.linked;
+      if (overIds.has(clientId) || now() - portSince >= awayMs) return false;
+      // An older extension announces nothing: only asking it tells.
+      const linkedNow = [...browsers.values()].filter((b) => b.linked);
+      return linkedNow.length > 0 && linkedNow.every((b) => b.announced);
     },
 
     boundTo(clientId) {
@@ -308,12 +417,7 @@ export function createBrowserRegistry({
       return c && !c.closed ? c.instanceId : null;
     },
 
-    release(clientId) {
-      const c = clients.get(clientId);
-      if (!c) return;
-      clients.delete(clientId);
-      if (!c.closed) onClients(c.instanceId);
-    },
+    release,
 
     clientsOn(instanceId) {
       return [...clients].filter(([, c]) => c.instanceId === instanceId && !c.closed).map(([id]) => id);

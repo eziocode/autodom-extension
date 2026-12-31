@@ -75,7 +75,7 @@ function trackedFiles() {
   return out
     .split("\0")
     .filter(Boolean)
-    .filter((f) => !f.startsWith("server/test/") && !f.startsWith("server/node_modules/"))
+    .filter((f) => !f.startsWith("server/test/") && !/^server\/node_modules(\/|$)/.test(f)) // also a link of that name
     .filter((f) => !f.split("/").some(junk));
 }
 

@@ -1966,10 +1966,12 @@
   const WF_KEY = "autodom.workflows";
   const RUNS_KEY = "autodom.workflowRuns";
   const REC_KEY = "autodom.wf.recording";
-  const DRAFT_KEY = "autodom.wf.lastDraft";
+  const DRAFT_KEY = "autodom.wf.lastDraft"; // the user's
+  const SESSION_DRAFTS_KEY = "autodom.wf.sessionDrafts"; // session id → its last draft
   const MAX_RUNS = 200; // hard ceiling; features.runHistoryLimit picks the real cap
   const UNDO_KEY = "autodom.runUndo";
   const MAX_UNDO_RUNS = 20;
+  const MAX_DRAFTS = 50;
   const CODE_UNDO_KEY = "autodom.codeRunUndo";
   const UNDO_GROUP = {
     field: "fields", storage: "storage", cookies: "cookies", navigation: "navigation",
@@ -2008,7 +2010,7 @@
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
     let rec = null; // { nonce, tabId, steps, startedAt, startUrl, agentNavUrls }
-    let lastDraft = null;
+    const drafts = new Map(); // session id, null for the user → last unsaved draft
     const runs = new Map(); // runId → live run
     const batches = new Map(); // batchId → parallel batch
     let persistChain = Promise.resolve(); // serialises stats read-modify-write across parallel runs
@@ -2110,10 +2112,14 @@
         .catch((err) => log("[AutoDOM WF] write run history failed:", err && err.message));
       return runsWriteChain;
     }
-    async function pushRun(report, flags) {
+    // `session` stays in the stored history; publicRun() takes it off again.
+    // The browser writes the history to disk: it names a session by its tag.
+    const tagOf = async (session) => (ctx.sessionTag ? ctx.sessionTag(session) : session);
+    async function pushRun(report, flags, owner) {
+      const session = owner && (await tagOf(owner));
       const list = await loadRuns();
       const limit = Math.max(1, Math.min(MAX_RUNS, Number((flags || {}).runHistoryLimit) || FEATURE_DEFAULTS.runHistoryLimit));
-      const slim = { ...report, steps: report.steps.map(({ screenshot, ...s }) => s) };
+      const slim = { ...report, ...(session ? { session } : {}), steps: report.steps.map(({ screenshot, ...s }) => s) };
       runsCache = [slim, ...list.filter((r) => r.runId !== report.runId)].slice(0, limit);
       clearTimeout(runsWriteTimer);
       runsWriteTimer = setTimeout(flushRuns, RUNS_WRITE_DEBOUNCE_MS);
@@ -2145,9 +2151,27 @@
     }
     // Popup → Storage → "Clear workflow drafts" (the SW removes the session copy).
     async function clearDrafts() {
-      const had = !!lastDraft;
-      lastDraft = null;
+      const had = drafts.size > 0;
+      drafts.clear();
       return { ok: true, cleared: had };
+    }
+    async function storeDrafts() {
+      try {
+        if (!storage.session) return;
+        const { null: user = null, ...ofSessions } = Object.fromEntries(drafts);
+        await storage.session.set({ [DRAFT_KEY]: user, [SESSION_DRAFTS_KEY]: ofSessions });
+      } catch (_) {}
+    }
+    async function keepDraft(owners, draft) {
+      await ready; // or the stored ones would be written over
+      for (const owner of owners) {
+        drafts.delete(owner); // to the end
+        drafts.set(owner, draft);
+      }
+      // A session's goes when it ends. Other clients just stop coming.
+      const spare = [...drafts.keys()].filter((owner) => owner !== null);
+      for (const owner of spare.slice(0, -MAX_DRAFTS)) drafts.delete(owner);
+      await storeDrafts();
     }
 
     // Someone else changed the history (popup "Clear run history"): adopt it.
@@ -2200,6 +2224,9 @@
         if (storage.session) {
           const got = await storage.session.get(REC_KEY);
           if (!rec && got && got[REC_KEY] && got[REC_KEY].nonce) rec = got[REC_KEY];
+          const kept = await storage.session.get([DRAFT_KEY, SESSION_DRAFTS_KEY]);
+          if (kept && kept[DRAFT_KEY]) drafts.set(null, kept[DRAFT_KEY]);
+          for (const [id, draft] of Object.entries((kept && kept[SESSION_DRAFTS_KEY]) || {})) drafts.set(id, draft);
         }
       } catch (_) {}
       hydrated = true;
@@ -2237,16 +2264,19 @@
     // it is missing (first call on a new document) and retry once. A call
     // that throws (document replaced mid-call) waits for the tab, injects
     // and retries once too.
-    async function execLib(tabId, fn, args) {
+    // beforeRetry: the new document may not be one the call is meant for.
+    async function execLib(tabId, fn, args, beforeRetry) {
       let res;
       try {
         res = await exec(tabId, fn, args);
       } catch (_) {
         await injectLib(tabId);
+        if (beforeRetry) await beforeRetry();
         return exec(tabId, fn, args);
       }
       if (res && res.needLib) {
         await injectLib(tabId);
+        if (beforeRetry) await beforeRetry();
         res = await exec(tabId, fn, args);
       }
       return res;
@@ -2260,7 +2290,15 @@
     // ── recorder ──
     async function recordStart(params, callCtx) {
       await ready;
-      if (rec) return { ok: false, error: "A workflow recording is already running. Call workflow_record_stop first.", tabId: rec.tabId };
+      if (rec) {
+        return {
+          ok: false,
+          error: ownsRecording(callCtx)
+            ? "A workflow recording is already running. Call workflow_record_stop first."
+            : "A workflow recording is already running, and it is not this session's. Only one can run at a time: try again later, or ask the user.",
+          ...(ownsRecording(callCtx) ? { tabId: rec.tabId } : {}),
+        };
+      }
       const tab = params && params.tabId != null ? await chrome.tabs.get(params.tabId) : await ctx.getActiveTab(callCtx);
       if (params && params.url) {
         await chrome.tabs.update(tab.id, { url: params.url });
@@ -2273,6 +2311,7 @@
         steps: [],
         startedAt: Date.now(),
         startUrl: fresh.url || (params && params.url) || "",
+        startedBy: sessionOf(callCtx),
       };
       writeRecNow();
       try {
@@ -2293,7 +2332,8 @@
       };
     }
 
-    async function storeDraft(r, params) {
+    // The draft is whose the recording was, and the one's who stopped it.
+    async function storeDraft(r, params, callCtx) {
       const draft = buildDraft({
         steps: r.steps,
         startUrl: r.startUrl,
@@ -2301,20 +2341,20 @@
         description: params && params.description,
         source: "recording",
       });
-      lastDraft = draft;
-      try { storage.session && (await storage.session.set({ [DRAFT_KEY]: draft })); } catch (_) {}
+      await keepDraft(new Set([r.startedBy || null, ...(callCtx ? [sessionOf(callCtx)] : [])]), draft);
       return draft;
     }
 
-    async function recordStop(params, callCtx) {
+    async function recordStop(params, callCtx, { released = false } = {}) {
       await ready;
       if (!rec) return { ok: false, error: "No workflow recording in progress" };
       const r = rec;
+      if (ctx.recordingEnds) await ctx.recordingEnds(r.tabId, { released }); // while it still counts as one
       rec = null;
       await writeRecNow();
       broadcast({ wfRecording: false });
       try { await exec(r.tabId, _pageWfStopRecording, []); } catch (_) {}
-      const draft = await storeDraft(r, params);
+      const draft = await storeDraft(r, params, callCtx);
       let saved = false;
       if (params && params.save) {
         await putWorkflow(draft);
@@ -2330,6 +2370,19 @@
           ? `Saved as ${draft.id}. Run it with workflow_run { id: "${draft.id}" }.`
           : "Review the draft, then call workflow_save (optionally with name/description or an edited workflow) to keep it.",
       };
+    }
+
+    // Another session is not told which tab is recorded.
+    function ownsRecording(callCtx) {
+      const session = sessionOf(callCtx);
+      return !session || rec.startedBy === session;
+    }
+
+    // The session gives these tabs up: what the user does there from now on is
+    // not for its recording. What it has stays as a draft, as after a stop.
+    async function endRecordingOf(sessionId, tabIds) {
+      await ready;
+      if (rec && rec.startedBy === sessionId && tabIds.includes(rec.tabId)) await recordStop(undefined, undefined, { released: true });
     }
 
     // The recording tab was closed: keep what was captured as an unsaved
@@ -2401,9 +2454,10 @@
       }
     }
 
-    function noteAgentTool(tool, params) {
+    // tabId: where the tool works, when only that tab's steps belong here.
+    function noteAgentTool(tool, params, tabId = null) {
       whenHydrated(() => {
-        if (!rec) return;
+        if (!rec || (tabId != null && tabId !== rec.tabId)) return;
         if ((tool === "navigate" || tool === "browser_navigate") && params && params.url) {
           pushStep({ action: "navigate", url: String(params.url), t: Date.now() });
         }
@@ -2528,7 +2582,7 @@
         if (!marked || !marked.ok || !marked.marks.length) return null;
         let image;
         try {
-          image = await ctx.captureScreenshot(tabId);
+          image = await ctx.captureScreenshot(tabId, opts.startedBy);
         } finally {
           if (!keepMarks) {
             try { await exec(tabId, _pageWfClearMarks, []); } catch (_) {}
@@ -2571,7 +2625,7 @@
         if (viaLlm) chosen = { candidate: viaLlm, via: "llm" };
       }
       if (!chosen && opts && opts.vision === true) {
-        const viaVision = await visionPickCandidate(tabId, step, { showMarks: opts.showMarks });
+        const viaVision = await visionPickCandidate(tabId, step, { showMarks: opts.showMarks, startedBy: opts.startedBy });
         if (viaVision) chosen = { candidate: viaVision, via: "vision" };
       }
       if (!chosen) return null;
@@ -2624,23 +2678,32 @@
       const keep = Object.entries(map).sort((a, b) => b[1].createdAt - a[1].createdAt).slice(0, MAX_UNDO_RUNS);
       await storage.session.set({ [UNDO_KEY]: Object.fromEntries(keep) });
     }
-    async function getUndo(runId) {
+    // `reader`: a call context that may not see it gets null.
+    async function getUndo(runId, reader) {
       if (!storage.session) return null;
       const key = isCodeRun(runId) ? CODE_UNDO_KEY : UNDO_KEY;
       const got = await storage.session.get(key);
-      return ((got && got[key]) || {})[runId] || null;
+      const info = ((got && got[key]) || {})[runId];
+      return info && (await mayRead(info.session, reader)) ? info : null;
+    }
+    /** The tabs run_undo would write to. None when the caller may not read the run. */
+    async function undoTabs(runId, reader) {
+      const info = await getUndo(runId, reader);
+      if (!info) return [];
+      return [...new Set([info.tabId, ...info.steps.map((step) => step.tabId)].filter((id) => id != null))];
     }
     const isCodeRun = (runId) => /^code_[a-z0-9]+_[a-z0-9]+$/.test(String(runId || ""));
 
     // run_code scripts: one undo step per tool call, appended as calls run.
     // RAM only (session storage), like workflow undo; their own 20-run cap.
     let codeUndoChain = Promise.resolve();
-    function appendCodeUndo(runId, step) {
+    function appendCodeUndo(runId, step, session) {
       if (!storage.session || !isCodeRun(runId)) return Promise.resolve(false);
       const write = async () => {
         const got = await storage.session.get(CODE_UNDO_KEY);
         const map = (got && got[CODE_UNDO_KEY]) || {};
         const info = map[runId] || { kind: "code", steps: [], createdAt: Date.now() };
+        if (session) info.session = session;
         info.steps = info.steps.filter((st) => st.index !== step.index).concat([step]).sort((a, b) => a.index - b.index);
         info.tabId = step.tabId;
         map[runId] = info;
@@ -2717,7 +2780,7 @@
         error: null,
         note: "Dry run: nothing was clicked, typed or changed. Page loads at the start of the workflow are performed.",
       };
-      const live = { report, cancel: false, paused: false, wf };
+      const live = { report, cancel: false, paused: false, wf, startedBy: params.startedBy ?? null, session: params.session ?? null };
       trackRun(live);
       const visionLater = await visionAllowed(params, flags);
       const promise = (async () => {
@@ -2735,9 +2798,12 @@
             report.steps.push(entry);
             if (step.action === "navigate") {
               if (canCheck && leading && params.load !== false) {
+                const stop = ctx.checkTab ? await ctx.checkTab(tab.id, live.startedBy, { ownTab: !!(params.newTab && params.tabId == null) }) : null;
+                if (stop) { Object.assign(report, { status: "failed", error: stop.error, code: stop.code, stop: true }); break; }
                 const refused = guard && (await guard(tab.id, step));
                 if (refused) throw new Error(refused);
-                await navigateAndWait(tab.id, step.url);
+                const endStep = ctx.beginStep ? ctx.beginStep(tab.id, "navigate", { url: step.url }) : () => {};
+                await navigateAndWait(tab.id, step.url).finally(endStep);
                 entry.note = "page loaded";
               } else {
                 entry.unchecked = "navigates away; later steps depend on it";
@@ -2800,7 +2866,7 @@
         } finally {
           report.finishedAt = Date.now();
           report.durationMs = report.finishedAt - report.startedAt;
-          try { await serialized(() => pushRun(report, flags)); } catch (_) {}
+          try { await serialized(() => pushRun(report, flags, live.session)); } catch (_) {}
           retireRun(runId);
           await closeIfOwned();
           if (typeof params.onDone === "function") {
@@ -2818,7 +2884,7 @@
     // outlives the call.
     async function resolveRunTab(params, callCtx) {
       if (params && params.tabId != null) return chrome.tabs.get(params.tabId);
-      if (params && params.newTab && typeof ctx.openRunTab === "function") return ctx.openRunTab();
+      if (params && params.newTab && typeof ctx.openRunTab === "function") return ctx.openRunTab(params.session ?? null);
       return ctx.getActiveTab(callCtx);
     }
 
@@ -2880,7 +2946,7 @@
         error: null,
         note: "Stopping a run does not undo steps that already ran.",
       };
-      const live = { report, cancel: false, paused: false, wf };
+      const live = { report, cancel: false, paused: false, wf, startedBy: params.startedBy ?? null, session: params.session ?? null };
       trackRun(live);
       const undoSteps = [];
       const promise = (async () => {
@@ -2890,9 +2956,21 @@
         // runs in between), except after a pause, when the user may have
         // changed the page.
         let carried = null;
+        // Why the run must not touch its tab any more. During a pause the user may
+        // go to another page: the run goes on there.
+        const stopNow = async (paused = false) => {
+          const stop = ctx.checkTab ? await ctx.checkTab(tab.id, live.startedBy, { paused, ownTab: openedHere }) : null;
+          return paused && stop && stop.code === "TAB_NAVIGATED" && !stop.theirs ? null : stop;
+        };
+        const endWith = (stop) => Object.assign(report, { status: "failed", error: stop.error, code: stop.code, stop: true });
+        const orStop = async () => {
+          const stop = await stopNow();
+          if (stop) throw Object.assign(new Error(stop.error), { stop });
+        };
         try {
           for (let i = 0; i < wf.steps.length; i++) {
-            if (live.paused && !live.cancel) {
+            const paused = live.paused && !live.cancel;
+            if (paused) {
               carried = null;
               while (live.paused && !live.cancel && !live.tabClosed) {
                 await sleep(250);
@@ -2901,6 +2979,11 @@
             }
             if (live.cancel) {
               report.status = "cancelled";
+              break;
+            }
+            const stop = await stopNow(paused);
+            if (stop) {
+              endWith(stop);
               break;
             }
             if (live.tabClosed) {
@@ -2918,11 +3001,15 @@
             const before = params.diffs === false ? null : carried || (await safeDigest(tab.id));
             carried = null;
             let res;
+            // Before the step counts as the session's own doing: one that is refused is not.
+            const refused = guard && (await guard(tab.id, step));
+            const endStep = ctx.beginStep && !refused ? ctx.beginStep(tab.id, step.action, { url: step.url }) : () => {};
+            let stopped = null;
             try {
-              const refused = guard && (await guard(tab.id, step));
               if (refused) {
                 res = { ok: false, error: refused };
               } else if (step.action === "navigate") {
+                await orStop(); // never away from a page the user has just opened
                 await navigateAndWait(tab.id, step.url);
                 res = { ok: true };
               } else if (step.action === "wait") {
@@ -2931,9 +3018,15 @@
               } else if (step.action === "upload") {
                 res = { ok: true, skipped: true, note: raw.note || "file upload steps are not replayed" };
               } else {
-                res = await execLib(tab.id, _pageWfRunStep, [step, step.timeoutMs || stepTimeoutMs]);
+                const done = execLib(tab.id, _pageWfRunStep, [step, step.timeoutMs || stepTimeoutMs], orStop);
+                res = await (ctx.whileOurs ? ctx.whileOurs(tab.id, done) : done);
+                if (!res) {
+                  await orStop();
+                  res = { ok: false, error: "the page was left while the step ran, so there is no answer from it" };
+                }
+                if (res && res.notFound) await orStop();
                 if ((!res || !res.ok) && res && res.notFound && mode === "heal" && step.locator) {
-                  const healed = await healStep(tab.id, step, { vision, showMarks: flags.overlayVisionMarks !== false });
+                  const healed = await healStep(tab.id, step, { vision, showMarks: flags.overlayVisionMarks !== false, startedBy: live.startedBy });
                   if (healed) {
                     res = healed;
                     entry.healed = healed.healedVia;
@@ -2948,7 +3041,15 @@
                 else await settle(tab.id, 250, { fast });
               }
             } catch (err) {
+              stopped = (err && err.stop) || null;
               res = { ok: false, error: String((err && err.message) || err) };
+            } finally {
+              endStep();
+            }
+            if (stopped) {
+              entry.error = stopped.error;
+              endWith(stopped);
+              break;
             }
             entry.ok = !!(res && res.ok);
             entry.strategy = res && res.strategy;
@@ -2984,6 +3085,9 @@
               break;
             }
           }
+          const last = report.status === "running" ? await stopNow() : null;
+          // Closing its tab may be what the last step was for.
+          if (last && last.code !== "TAB_CLOSED") endWith(last);
           if (report.status === "running") report.status = "passed";
         } catch (err) {
           report.status = "failed";
@@ -3006,15 +3110,19 @@
                 }
                 await putWorkflow(stored);
               }
-              await pushRun(report, flags);
+              await pushRun(report, flags, live.session);
             });
-            if (undoSteps.length && undoTracking) await saveUndo(runId, { tabId: tab.id, workflowName: wf.name, steps: undoSteps });
+            if (undoSteps.length && undoTracking) {
+              await saveUndo(runId, { tabId: tab.id, workflowName: wf.name, steps: undoSteps, ...(live.session ? { session: live.session } : {}) });
+            }
           } catch (err) {
             log("[AutoDOM WF] persist run failed:", err && err.message);
           }
           if (storedForMirror) emitSaved(storedForMirror, "heal", null);
           retireRun(runId);
-          await closeIfOwned();
+          // Stopped: the user took the tab, or it is still the session's and shows a
+          // page something else opened, which the session is told to look at.
+          if (!report.stop) await closeIfOwned();
           if (typeof params.onDone === "function") {
             try { params.onDone(report); } catch (_) {}
           }
@@ -3028,15 +3136,13 @@
     // ── tool handlers ──
     async function wfSave(params, callCtx) {
       params = params || {};
+      const session = sessionOf(callCtx);
       let wf;
       if (params.workflow || params.markdown) {
         wf = parseRoutine(params.workflow || params.markdown);
       } else {
-        wf = lastDraft;
-        if (!wf && storage.session) {
-          const got = await storage.session.get(DRAFT_KEY);
-          wf = got && got[DRAFT_KEY];
-        }
+        await ready;
+        wf = drafts.get(session);
         if (!wf) return { ok: false, error: "Nothing to save: record a workflow first or pass `workflow`." };
       }
       wf = JSON.parse(JSON.stringify(wf));
@@ -3051,7 +3157,10 @@
       const errors = validateWorkflow(wf);
       if (errors.length) return { ok: false, error: "Invalid workflow", details: errors };
       await putWorkflow(wf);
-      if (lastDraft && lastDraft.id === wf.id) lastDraft = null;
+      if (drafts.get(session)?.id === wf.id) {
+        drafts.delete(session);
+        await storeDrafts();
+      }
       emitSaved(wf, "save", callCtx);
       return { ok: true, saved: true, workflow: summarize(wf), full: wf };
     }
@@ -3067,7 +3176,7 @@
       if (!wf) return { ok: false, error: `Workflow not found: ${params.id || params.name || "(none given)"}` };
       let started;
       try {
-        started = await runWorkflow(wf, { ...params, trigger: params.trigger || "mcp" }, callCtx);
+        started = await runWorkflow(wf, { ...params, trigger: params.trigger || "mcp", startedBy: sessionOf(callCtx), session: ownerOf(callCtx) }, callCtx);
       } catch (err) {
         return { ok: false, error: String((err && err.message) || err) };
       }
@@ -3131,7 +3240,7 @@
       if (specs.length > 20) return { ok: false, error: "At most 20 runs per batch" };
       const flags = await features();
       const concurrency = Math.max(1, Math.min(5, Number(params.concurrency) || Number(flags.parallelConcurrency) || 3));
-      const batch = { batchId: newId("batch"), startedAt: Date.now(), concurrency, cancel: false, items: [] };
+      const batch = { batchId: newId("batch"), startedAt: Date.now(), concurrency, cancel: false, items: [], startedBy: sessionOf(callCtx), session: ownerOf(callCtx) };
       specs.forEach((sp, index) =>
         batch.items.push({ index, workflow: String((sp && (sp.id || sp.name)) || "?"), status: "queued", runId: null }),
       );
@@ -3155,6 +3264,8 @@
             keepTab: params.keepTabs === true,
             trigger: "parallel",
             batchId: batch.batchId,
+            startedBy: batch.startedBy,
+            session: batch.session,
           }, callCtx);
           if (!started.ok) { item.status = "failed"; item.error = started.error; return; }
           item.runId = started.runId;
@@ -3194,7 +3305,7 @@
     }
 
     async function runUndo(params, callCtx) {
-      const info = await getUndo(params && params.runId);
+      const info = await getUndo(params && params.runId, callCtx);
       if (!info) {
         return { ok: false, error: "No undo data for this run. It is kept in memory for the 20 most recent runs and is lost when the browser closes." };
       }
@@ -3214,7 +3325,7 @@
         // A script can use several tabs: each call keeps its own.
         const stTab = params.tabId != null ? params.tabId : st.tabId != null ? st.tabId : tabId;
         const alive = codeRun ? await tabAlive(stTab) : true;
-        const refused = alive && ctx.checkUndoTarget ? await ctx.checkUndoTarget(stTab, callCtx, { ownedOnly: codeRun }) : null;
+        const refused = alive && ctx.checkUndoTarget ? await ctx.checkUndoTarget(stTab, callCtx, { ownedOnly: true }) : null;
         for (const op of st.ops) {
           const group = UNDO_GROUP[op.type];
           const item = { step: st.index + 1, what: st.label, type: op.type };
@@ -3245,9 +3356,14 @@
               }
               results.push({ ...item, status: removed ? "undone" : "failed", detail: `${removed}/${op.names.length} cookie(s) removed` });
             } else if (op.type === "navigation") {
-              if (op.direction === "forward") await chrome.tabs.goForward(tabId);
-              else await chrome.tabs.goBack(tabId);
-              await settle(tabId, 300);
+              const endStep = ctx.beginStep ? ctx.beginStep(tabId, "navigate", {}) : () => {};
+              try {
+                if (op.direction === "forward") await chrome.tabs.goForward(tabId);
+                else await chrome.tabs.goBack(tabId);
+                await settle(tabId, 300);
+              } finally {
+                endStep();
+              }
               results.push({ ...item, status: "undone", detail: `${op.direction === "forward" ? "forward" : "back"} from ${op.to}` });
             } else if (op.type === "cookie") {
               const p = op.previous;
@@ -3297,36 +3413,47 @@
     }
 
     // A batch that already left memory is rebuilt from the run history.
-    async function storedBatchView(batchId) {
+    async function storedBatchView(batchId, callCtx) {
       const list = (await loadRuns()).filter((r) => r.batchId === batchId);
-      if (!list.length) return null;
+      if (!list.length || !(await mayRead(list[0].session, callCtx))) return null;
       list.sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
       const items = list.map((r, index) => ({ index, workflow: r.workflowName, runId: r.runId, status: r.status, report: r }));
       return { ...batchView({ batchId, concurrency: null, cancel: list.some((r) => r.status === "cancelled"), items }), fromHistory: true };
     }
 
-    async function runGet(params) {
+    // `stop` ends the script that ran it, not one that reads about it.
+    const readable = ({ stop, ...report }) => report;
+
+    async function runGet(params, callCtx) {
       if (params && params.batchId) {
         const b = batches.get(params.batchId);
-        if (b) return { ok: true, ...batchView(b) };
-        const stored = await storedBatchView(params.batchId);
+        if (b && (await mayRead(b.session, callCtx))) return { ok: true, ...batchView(b) };
+        const stored = await storedBatchView(params.batchId, callCtx);
         return stored ? { ok: true, ...stored } : { ok: false, error: `Batch not found: ${params.batchId}` };
       }
       const id = params && params.runId;
       const live = runs.get(id);
-      if (live) return { ok: true, ...live.report, progress: progressOf(live.report), paused: live.paused };
+      if (live && (await mayRead(live.session, callCtx))) return { ok: true, ...readable(live.report), progress: progressOf(live.report), paused: live.paused };
       const stored = (await loadRuns()).find((r) => r.runId === id);
-      return stored ? { ok: true, ...stored } : { ok: false, error: `Run not found: ${id}` };
+      return stored && (await mayRead(stored.session, callCtx))
+        ? { ok: true, ...readable(publicRun(stored)) }
+        : { ok: false, error: `Run not found: ${id}` };
     }
 
-    async function runList(params) {
+    async function runList(params, callCtx) {
       const limit = Math.max(1, Math.min(200, Number(params && params.limit) || 20));
       const wfId = params && params.workflowId;
-      const active = [...runs.values()]
-        .filter((l) => l.report.status === "running")
-        .map((l) => l.report.runId);
-      const list = (await loadRuns())
-        .filter((r) => !wfId || r.workflowId === wfId)
+      let hidden = 0;
+      const readable = async (entries) => {
+        const out = [];
+        for (const e of entries) {
+          if (await mayRead(e.session, callCtx)) out.push(e);
+          else hidden++;
+        }
+        return out;
+      };
+      const active = (await readable([...runs.values()].filter((l) => l.report.status === "running"))).map((l) => l.report.runId);
+      const list = (await readable((await loadRuns()).filter((r) => !wfId || r.workflowId === wfId)))
         .slice(0, limit)
         .map((r) => ({
           runId: r.runId,
@@ -3341,22 +3468,64 @@
           healed: r.healed,
           error: r.error,
         }));
-      return { ok: true, active, runs: list };
+      return { ok: true, active, runs: list, ...(hidden ? { otherSessionRuns: hidden } : {}) };
     }
 
-    function setRunState(params, patch) {
+    // The session behind a tool call; null for the user's own surfaces. Never in a
+    // report: once it has ended, other sessions read those.
+    function sessionOf(callCtx) {
+      return callCtx && callCtx.isolated ? callCtx.clientId : null;
+    }
+
+    // The session a run belongs to: hidden from others while it lives, and over with
+    // it. A client that never began one has no such runs.
+    function ownerOf(callCtx) {
+      return callCtx && callCtx.session ? sessionOf(callCtx) : null;
+    }
+
+    // A session controls the runs it started. One the user or a schedule started
+    // it has to name; "all running" does not reach it.
+    function mayControl(startedBy, callCtx, named) {
+      const session = sessionOf(callCtx);
+      return !session || startedBy === session || (named && !startedBy);
+    }
+
+    // Another live session's runs name its pages: to a session they are not there.
+    async function mayRead(session, callCtx) {
+      const reader = sessionOf(callCtx);
+      if (!reader || !session || session === reader) return true;
+      const tag = await tagOf(session);
+      return tag === (await tagOf(reader)) || !(await (ctx.isSessionLive ? ctx.isSessionLive(tag) : true));
+    }
+    function publicRun({ session, ...report }) {
+      return report;
+    }
+
+    // The session is over: nobody waits for its runs, and its tabs go. At once,
+    // so that a workflow_run call still waiting for one can end.
+    function endRunsOf(sessionId) {
+      for (const b of batches.values()) if (b.session === sessionId) b.cancel = true;
+      for (const live of runs.values()) if (live.session === sessionId) Object.assign(live, { cancel: true, paused: false });
+    }
+    async function dropDraftOf(sessionId) {
+      await ready;
+      if (drafts.delete(sessionId)) await storeDrafts();
+    }
+
+    function setRunState(params, patch, callCtx) {
       if (params && params.batchId) {
         const b = batches.get(params.batchId);
-        if (!b) return [];
+        if (!b || !mayControl(b.startedBy, callCtx, true)) return [];
         if (patch.cancel) b.cancel = true;
         const ids = b.items.map((it) => it.runId).filter(Boolean);
-        return setRunState({ ...params, batchId: undefined, runIds: ids }, patch);
+        return setRunState({ ...params, batchId: undefined, runIds: ids }, patch, callCtx);
       }
+      const named = !!(params && (params.runIds || params.runId));
       const ids = params && params.runIds ? params.runIds : params && params.runId ? [params.runId] : [...runs.keys()];
       const hit = [];
       for (const id of ids) {
         const live = runs.get(id);
-        if (!live || live.report.status !== "running") continue;
+        if (!live || live.report.status !== "running" || !mayControl(live.startedBy, callCtx, named)) continue;
         if (params && params.tabId != null && live.report.tabId !== params.tabId) continue;
         Object.assign(live, patch);
         hit.push(id);
@@ -3368,11 +3537,11 @@
       workflow_record_start: recordStart,
       workflow_record_stop: recordStop,
       workflow_save: wfSave,
-      workflow_list: async () => {
+      workflow_list: async (_params, callCtx) => {
         await ready;
         const map = await loadAll();
         const list = Object.values(map).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).map(summarize);
-        return { ok: true, count: list.length, workflows: list, recording: rec ? { tabId: rec.tabId, steps: rec.steps.length } : null };
+        return { ok: true, count: list.length, workflows: list, recording: rec ? { ...(ownsRecording(callCtx) ? { tabId: rec.tabId } : {}), steps: rec.steps.length } : null };
       },
       workflow_get: async (params) => {
         const wf = await findWorkflow(params && (params.id || params.name));
@@ -3399,10 +3568,10 @@
       },
       workflow_from_recording: async (params, callCtx) => {
         if (typeof ctx.getSessionRecording !== "function") return { ok: false, error: "session recording unavailable" };
-        const recording = await ctx.getSessionRecording();
+        const recording = await ctx.getSessionRecording(callCtx);
         const draft = fromSessionRecording(recording.actions || [], params || {});
         if (!draft.steps.length) return { ok: false, error: "The session recording has no replayable agent actions (navigate/click/type/select/press)." };
-        lastDraft = draft;
+        await keepDraft([sessionOf(callCtx)], draft);
         if (params && params.save) {
           await putWorkflow(draft);
           emitSaved(draft, "from_recording", callCtx);
@@ -3413,13 +3582,14 @@
       run_undo: runUndo,
       run_get: runGet,
       run_list: runList,
-      run_cancel: async (params) => {
-        const hit = setRunState(params, { cancel: true, paused: false });
-        const batchFound = !!(params && params.batchId && batches.has(params.batchId));
+      run_cancel: async (params, callCtx) => {
+        const hit = setRunState(params, { cancel: true, paused: false }, callCtx);
+        const batch = params && params.batchId ? batches.get(params.batchId) : null;
+        const batchFound = !!batch && mayControl(batch.startedBy, callCtx, true);
         return { ok: hit.length > 0 || batchFound, cancelled: hit, note: "Stopping a run does not undo steps that already ran." };
       },
-      run_pause: async (params) => ({ ok: true, paused: setRunState(params, { paused: true }) }),
-      run_resume: async (params) => ({ ok: true, resumed: setRunState(params, { paused: false }) }),
+      run_pause: async (params, callCtx) => ({ ok: true, paused: setRunState(params, { paused: true }, callCtx) }),
+      run_resume: async (params, callCtx) => ({ ok: true, resumed: setRunState(params, { paused: false }, callCtx) }),
     };
 
     return {
@@ -3428,6 +3598,9 @@
       ready,
       onRuntimeMessage,
       onTabRemoved,
+      endRecordingOf,
+      endRunsOf,
+      dropDraftOf,
       onNavigationCommitted,
       onNavigationCompleted,
       noteAgentTool,
@@ -3441,11 +3614,12 @@
       pauseRuns: (tabId) => setRunState({ tabId }, { paused: true }),
       resumeRuns: (tabId) => setRunState({ tabId }, { paused: false }),
       activeRunId: () => currentRunId,
-      recordingState: () => (rec ? { tabId: rec.tabId, steps: rec.steps.length } : null),
+      recordingState: () => (rec ? { id: rec.nonce, tabId: rec.tabId, steps: rec.steps.length } : null),
       // Copy of the steps recorded so far (each carries t and url).
       recordingSteps: () => (rec ? rec.steps.map((s) => ({ ...s })) : []),
       flushRuns,
       clearRunHistory,
+      undoTabs,
       clearDrafts,
       // Drop the in-memory run history (after the popup cleared storage).
       invalidateRunsCache: () => { runsCache = null; },

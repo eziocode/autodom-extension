@@ -20,22 +20,22 @@ Every rejected call costs the agent a turn, and weaker models often never recove
 are unambiguous given the schema (`"80"` for 80, `null` for omitted, `source_selector` for
 `sourceSelector`, `from/to` for a drag), so they are fixed instead of rejected. Nothing is
 guessed; unknown params are dropped with a "did you mean" note. The schema `tools/list` shows is
-unchanged (`server/tool-args.js:1-21`).
+unchanged (`server/tool-args.js`).
 
 ## Shape
 
-- `buildArgSpec(jsonSchema)` (`server/tool-args.js:89`), `normalizeToolArgs(tool, args, spec)`
-  (`:425`), `suggestParam` (`:220`), `argNotesText` (`:488`).
-- Wiring: `_lenientInputSchema` wraps each schema in `z.preprocess` and carries `_argNotes`;
-  falls back to plain validation if the schema cannot be extended: `server/index.js:9167-9182`.
-- Notes appended to the result as one text line: `_withArgNotes`, `:9184-9188`.
+- `buildArgSpec(jsonSchema)` (`server/tool-args.js`), `normalizeToolArgs(tool, args, spec)`,
+  `suggestParam`, `argNotesText`.
+- Wiring: `_lenientInputSchema` wraps each schema in `z.preprocess` and carries `_argNotes`; falls back
+  to plain validation if the schema cannot be extended: `server/index.js`.
+- Notes appended to the result as one text line: `_withArgNotes`.
 
 ## Connected to
 
 - **owned-by:** [tool-registry](tool-registry.md).
 - **joins:** every tool schema.
-- **looks-like-but-is-not:** [playwright-aliases](playwright-aliases.md) (whole alternate tools,
-  not argument fixes).
+- **looks-like-but-is-not:** [playwright-aliases](playwright-aliases.md) (whole alternate tools, not
+  argument fixes).
 
 ## If you change this
 
@@ -50,4 +50,4 @@ unchanged (`server/tool-args.js:1-21`).
 
 ## See
 
-- Source: `server/tool-args.js:425`
+- Source: `server/tool-args.js`

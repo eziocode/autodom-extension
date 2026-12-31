@@ -18,7 +18,7 @@ fs.rmSync(LOCK, { force: true });
 const p = cp.spawn('node', ['index.js', '--port', String(PORT)], {
   cwd: path.resolve(__dirname, '..'),
   stdio: ['pipe','pipe','pipe'],
-  env: {...process.env, AUTODOM_HOME, AUTODOM_INACTIVITY_TIMEOUT:'0', AUTODOM_RECONNECT_GRACE:'4000'},
+  env: {...process.env, AUTODOM_SESSIONS: 'single', AUTODOM_HOME, AUTODOM_INACTIVITY_TIMEOUT:'0', AUTODOM_RECONNECT_GRACE:'4000'},
 });
 let stdout = '';
 p.stdout.on('data', d => { stdout += d.toString(); });

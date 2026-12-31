@@ -1,6 +1,6 @@
 // Everything a run creates, so it can be removed however the run ends.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -28,10 +28,8 @@ export function removeDir(dir) {
   try {
     // A browser can still be writing its profile for a moment after it exits.
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-    folders.delete(dir);
-  } catch (_) {
-    // Left in `folders`: tried again when the run exits.
-  }
+  } catch (_) {}
+  // It stays in `folders`: what is there when the run exits is removed again.
 }
 
 export function killGroup(child, signal = "SIGKILL") {
@@ -52,7 +50,7 @@ export async function stop(child, graceMs = 4000) {
 
 function removeAll() {
   for (const child of children) killGroup(child);
-  for (const dir of [...folders]) removeDir(dir);
+  for (const dir of folders) if (existsSync(dir)) removeDir(dir);
 }
 
 process.on("exit", removeAll);

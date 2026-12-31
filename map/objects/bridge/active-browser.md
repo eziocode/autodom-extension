@@ -53,8 +53,16 @@ so a switch never moves work mid-flight; they only move when their browser is go
   whose closed notice for that id has not been reported yet: they are bound to it again and
   `bind` returns it instead of `closed: true`.
 - Idle expiry: `tick()` releases every binding whose last use is at least `bindingIdleMs` (default
-  `BINDING_IDLE_MS`, 300000) ago, and drops closed-flag entries that old, unless `isBusy(clientId)`
-  (the bridge: a call for that client is still in `pendingCalls`).
+  `BINDING_IDLE_MS`, 1800000, as long as the extension keeps an idle session) ago, and drops closed-flag
+  entries that old, unless `isBusy(clientId)` (the bridge: a call for that client is still in
+  `pendingCalls`). An announced binding does not expire: the browser says when it is over.
+- `announce(instanceId, ids, over)` (frame `SESSIONS`, sent by a browser on every new link): binds each id
+  to that browser, unless it works in another linked one by now, and releases the announced ones it no
+  longer names. `over`: ended sessions, for which nobody is waited. After a restart of the broker this is
+  how a session's call finds its browser: `homeWait(clientId)` says how long one may still announce it
+  (`graceMs` after this process took the port, `ANNOUNCE_MS` after a link), and `_sessionHome` waits for that.
+- A session does not move to another browser. While its own is not linked `isAway()` is true, for
+  `SESSION_AWAY_MS` (2 min): its calls answer `browser_not_linked`, try again. Then it is closed as above.
 - `onClients(instanceId)` is called once whenever the set of clients bound to that browser changes: a
   new binding in `bind` or `bindTo`, `release`, clients flagged closed, a `rename` that moved clients,
   an idle expiry, a relink taking clients back. Not called when `bind` returns an existing binding.
@@ -67,7 +75,8 @@ so a switch never moves work mid-flight; they only move when their browser is go
   never rewritten. `false` and no change when `fromId` is unknown, `toId` exists, or they are equal.
   `onChange` fires (the id is part of `list()`).
 - `list()` labels: a missing label is `"Browser"`; equal labels get ` 2`, ` 3` in link order.
-  The label is `KEEPALIVE.browser.name`, from the extension's `_browserName()`: the first
+  The label is `KEEPALIVE.browser.name`, from the extension's `_browserName()`: "Firefox" in
+  Firefox; else (`AutoDOMBrowser.name()`) the first
   `navigator.userAgentData.brands` entry that is not "Chromium" or "Not…"; else the name the native
   helper gave (`browser` request, remembered in `storage.local` as `helperBrowserName`); else
   "Chromium". Ulaa reports only "Chromium", so it is named by the helper
@@ -106,7 +115,7 @@ Citations: `server/browser-registry.js` (`createBrowserRegistry`, `bind`, `bindT
 
 | Surface | Role |
 |---|---|
-| bridge process | drives `link` / `unlink` / `tick` / `choose`; `bind` routes every `TOOL_CALL`; `bindTo` on chat and `RUN_SCRIPT`; `release` on `SESSION_RELEASED` / `CLIENT_GONE` |
+| bridge process | drives `link` / `unlink` / `tick` / `choose`; `bind` routes every `TOOL_CALL`; `bindTo` on chat and `RUN_SCRIPT`; `announce` on `SESSIONS`; `release` on `SESSION_RELEASED`, and of a process's own id when it is gone |
 | extension | reads `BROWSER_STATE` (built from `list()` and `clientsOn()`) for the popup's word, button and Browsers list |
 
 ## See

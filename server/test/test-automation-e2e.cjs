@@ -31,7 +31,7 @@ const server = cp.spawn("node", ["index.js", "--port", String(PORT)], {
   cwd: path.resolve(__dirname, ".."),
   stdio: ["pipe", "pipe", "pipe"],
   // AUTODOM_TOOLS=full: the viewer tools are not in the lean default list.
-  env: { ...process.env, AUTODOM_INACTIVITY_TIMEOUT: "0", AUTODOM_HOME: HOME, AUTODOM_TOOLS: "full" },
+  env: { ...process.env, AUTODOM_SESSIONS: "single", AUTODOM_INACTIVITY_TIMEOUT: "0", AUTODOM_HOME: HOME, AUTODOM_TOOLS: "full" },
 });
 let stderr = "";
 server.stderr.on("data", (d) => (stderr += d));

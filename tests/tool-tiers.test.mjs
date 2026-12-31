@@ -48,6 +48,10 @@ const BY_PARAMS = [
 test("the server and the extension hold the same table", () => {
   const names = (tools) => Object.entries(tools).map(([risk, list]) => [risk, list.trim().split(/\s+/)]);
   assert.deepEqual(names({ ...Gate.toolRisk.TOOLS }), names(server.TOOLS));
+  // The server's own calls.
+  for (const [tool, tier] of [["__session_live", "read"], ["__diagnostics", "read"], ["__get_pinned_tab", "read"], ["__finish_session", server.getToolTier("finish_session")]]) {
+    assert.deepEqual([server.getToolTier(tool), Gate.tierOf(tool)], [tier, tier], tool);
+  }
   const all = names(server.TOOLS).flatMap(([, list]) => list);
   assert.equal(new Set(all).size, all.length, "a tool is listed twice");
 });

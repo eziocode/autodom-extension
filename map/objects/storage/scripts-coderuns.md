@@ -22,30 +22,33 @@ bridge restarts. Writes are temp-then-rename, mode 0600.
 
 ## Shape
 
-- Layout: `server/automation-store.js:1-16`; `autodomHome`, `:27`; id rule `SAFE_ID` 1–80 of
-  `[A-Za-z0-9_-]`, `:31`.
-- Scripts: `saveScriptFile` (`:65`, 0600, atomic), `readScriptFile` (`:76`), `listScriptFiles`
-  (`:91`), `deleteScriptFile` (`:110`).
-- Runs: `CODE_RUNS_KEEP = 50` (`:121`), `saveCodeRun` (`:131`), replay files
-  `saveCodeRunReplay` / `readCodeRunReplay` / `deleteCodeRunReplay` (`:146-165`),
-  `listCodeRuns` (`:199`), `pruneCodeRuns` (`:215`).
-- Tools: `script_save` (`server/index.js:10548`), `script_list` (`:10622`), `run_list` (`:12497`).
+- Layout: `server/automation-store.js`; `autodomHome`; id rule `SAFE_ID` 1–80 of `[A-Za-z0-9_-]`.
+- Scripts: `saveScriptFile` (0600, atomic), `readScriptFile`, `listScriptFiles`, `deleteScriptFile`.
+- Runs: `CODE_RUNS_KEEP = 50`, `saveCodeRun`, replay files `saveCodeRunReplay` / `readCodeRunReplay` /
+  `deleteCodeRunReplay`, `listCodeRuns`, `pruneCodeRuns`.
+- A run record carries `session`, a tag (none for a schedule or in single mode), from the start of the
+  run. While that session is live, `run_get`, `run_list`, `run_undo`, `run_cancel` and `run_code
+  {resume}` of another answer as if there were no such run (`_mayUseCodeRun`, `server/index.js`); the id
+  is never in a reply. `finish_session` stops its session's running and paused scripts (`cancelSession`
+  in `server/codemode/index.js`).
+- Tools: `script_save` (`server/index.js`), `script_list`, `run_list`.
 
 ## Connected to
 
 - **owns:** script files, code run records.
 - **owned-by:** bridge process.
-- **joins:** [code-mode](../tools/code-mode.md); [schedules](schedules.md) (scheduled
-  scripts run via `RUN_SCRIPT`).
-- **looks-like-but-is-not:** [workflows-runs](workflows-runs.md) (extension-owned, step
-  replay, no LLM); the removed popup Scripts tab (see `AUTOMATION.md`).
+- **joins:** [code-mode](../tools/code-mode.md); [schedules](schedules.md) (scheduled scripts run via
+  `RUN_SCRIPT`).
+- **looks-like-but-is-not:** [workflows-runs](workflows-runs.md) (extension-owned, step replay, no LLM);
+  the removed popup Scripts tab (see `AUTOMATION.md`).
 
 ## If you change this
 
 - **Hits:** script / run JSON shape (no version field seen); `tests/script-save-policy.test.mjs`,
   `tests/codemode.test.mjs`.
 - **Does not hit:** `chrome.storage`.
-- **Outside the tree:** users' existing `~/.autodom/scripts` and `runs` files. See [effects](../../effects/CONTEXT.md).
+- **Outside the tree:** users' existing `~/.autodom/scripts` and `runs` files. See
+  [effects](../../effects/CONTEXT.md).
 
 ## Surfaces
 
@@ -56,4 +59,4 @@ bridge restarts. Writes are temp-then-rename, mode 0600.
 
 ## See
 
-- Source: `server/automation-store.js:65`
+- Source: `server/automation-store.js`

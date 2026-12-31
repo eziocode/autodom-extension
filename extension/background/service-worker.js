@@ -3,14 +3,19 @@
  *
  * Manages the WebSocket connection to the MCP bridge server.
  * Routes tool calls from the server → content script → results back.
- * Uses chrome.scripting, chrome.tabs, and chrome.debugger APIs.
+ * Uses chrome.scripting, chrome.tabs, and the debugger API (through
+ * AutoDOMBrowser, browser-adapter.js).
  */
 
 // Load shared modules. importScripts() works in Chrome MV3 service workers
-// (non-module workers); Firefox MV3 declares the same files in its
-// manifest.firefox.json `background.scripts` array, so this call is a no-op
-// because the scripts have already been evaluated globally.
+// (non-module workers). Firefox has no importScripts(): the manifest built by
+// scripts/firefox-manifest.mjs lists the same files in `background.scripts`,
+// so they have already run by the time this file does.
 try {
+  // What differs between browsers. Everything below may use it.
+  if (typeof importScripts === "function" && !globalThis.AutoDOMBrowser) {
+    importScripts("browser-adapter.js");
+  }
   // Feature flags first: the workflow engine, tool lanes and the tool
   // handlers below read globalThis.AutoDOMFeatures.
   if (typeof importScripts === "function" && !globalThis.AutoDOMFeatures) {
@@ -66,6 +71,9 @@ try {
   }
   if (typeof importScripts === "function" && !globalThis.AutoDOMTabGroup) {
     importScripts("tab-isolation.js");
+  }
+  if (typeof importScripts === "function" && !globalThis.AutoDOMTabGuard) {
+    importScripts("tab-guard.js");
   }
   if (typeof importScripts === "function" && !globalThis.AutoDOMToolLanes) {
     importScripts("tool-lanes.js");
@@ -289,7 +297,9 @@ function _platformNow() {
 
 // The "Set up AutoDOM" status detail: the npm line for this platform
 // (AutoDOMLinkStatus.setupHintFor) unless this is a clone or a share bundle.
+// A browser with a hint of its own (Firefox) always shows that one.
 function _setupHintNow() {
+  if (AutoDOMBrowser.setupHint) return AutoDOMBrowser.setupHint;
   if (!_setupIsScriptNow()) return globalThis.AutoDOMLinkStatus?.setupHintFor?.(_platformNow()) ?? null;
   return `Run ${_setupCommandNow()} in your AutoDOM folder, then reopen this popup.`;
 }
@@ -297,7 +307,16 @@ function _setupHintNow() {
 // What the Bridge check shows under "Run once, then restart the browser".
 function _helperCommandNow() {
   const command = _setupCommandNow();
-  return _setupIsScriptNow() ? `${command} --extension-id ${chrome.runtime.id}` : command;
+  return _setupIsScriptNow() && AutoDOMBrowser.setupTakesId ? `${command} --extension-id ${chrome.runtime.id}` : command;
+}
+
+// A status line for a link that is down. No browser links without the helper: when
+// that is missing, or the server did not prove itself, this is the reason, whatever the
+// socket said. Before the helper has answered: no line yet (_nativeHostRequest
+// shows the hint when it turns out to be missing).
+function _linkDownText(text) {
+  if (_helperState === "missing") return _setupHintNow();
+  return _linkProblem || (_helperState === "unknown" ? undefined : text);
 }
 
 async function _readInstallMarker() {
@@ -367,22 +386,16 @@ function _deferLinkLostNotice(text) {
     _browserState = null;
     _linkBrowsers = [];
     _linkInUse = false;
-    broadcastStatus(false, _linkLostNoticeText, "warn");
+    broadcastStatus(false, _linkDownText(_linkLostNoticeText), "warn");
     broadcastMcpStopToAllTabs(); // hides the session border and chat panel
   }, wait);
 }
 
-// Shown to the bridge as this browser's label: the first brand that is not
-// Chromium itself or a "Not A Brand" filler.
+// Shown to the bridge as this browser's label. "Chromium" is only the engine: the
+// native helper may know better (see the end of the file).
 function _browserName() {
-  try {
-    const brands = globalThis.navigator?.userAgentData?.brands || [];
-    for (const b of brands) {
-      const name = String(b?.brand || "").trim();
-      if (name && name !== "Chromium" && !name.startsWith("Not")) return name;
-    }
-  } catch (_) {}
-  return _helperBrowserName || _askHelperForBrowserName() || "Chromium"; // see the end of the file
+  const name = AutoDOMBrowser.name();
+  return name === "Chromium" ? _helperBrowserName || _askHelperForBrowserName() || name : name;
 }
 
 let _hasNormalWindow = false;
@@ -422,19 +435,19 @@ try {
 // client's binding to this browser.
 try {
   globalThis.AutoDOMTabGroup?.onRelease?.((clientId, reason) => {
+    // Neither comes back for its pin: a session is over, and so is a client
+    // whose server is.
+    if (reason === "disconnect" || globalThis.AutoDOMTabGroup.isSession(clientId)) _clientPins.delete(clientId);
     if (!clientId || !isConnected || !ws || ws.readyState !== WebSocket.OPEN) return;
     ws.send(JSON.stringify({ type: "SESSION_RELEASED", clientId, reason: reason || "released" }));
   });
 } catch (_) {}
 
 // ─── Tab-isolation lifecycle ─────────────────────────────────
-// Idle sweep: an agent that never calls finish_session must not leave tabs
-// behind. The alarm only exists while some client still owns tabs.
+// Sweep: an agent that never calls finish_session, or whose server or link is
+// gone for good, must not leave tabs behind. An alarm, because without a link the
+// worker does not stay alive. It only exists while a client has something here.
 const ISOLATION_SWEEP_ALARM = "autodom-tab-isolation-sweep";
-// Bridge socket drops (restart, blip) get this long to come back before the
-// session's tabs are released.
-const ISOLATION_DISCONNECT_GRACE_MS = 30000;
-let _isolationDisconnectTimer = null;
 
 // Called on every bridge tool call; only the first call per worker (or
 // after the alarm is cleared) needs to touch chrome.alarms.
@@ -446,6 +459,7 @@ function _ensureIsolationSweepAlarm() {
   try {
     chrome.alarms?.get?.(ISOLATION_SWEEP_ALARM, (existing) => {
       if (!existing) {
+        globalThis.AutoDOMTabGroup?.ready().then(() => globalThis.AutoDOMTabGroup.noteAwake());
         chrome.alarms.create(ISOLATION_SWEEP_ALARM, { periodInMinutes: 0.5 });
       }
     });
@@ -454,12 +468,23 @@ function _ensureIsolationSweepAlarm() {
   }
 }
 
+// Step snapshots and an explicit tab size are session state too, and with
+// isolation off no tab group knows of their client.
+function _hasClientState() {
+  return !!(globalThis.AutoDOMTabGroup?.snapshot().length || _stepHasState() || _tabSize?.clients().length);
+}
+
 async function _isolationSweepTick() {
   const Tab = globalThis.AutoDOMTabGroup;
   if (!Tab) return;
   await Tab.ready();
+  Tab.noteAwake();
   await Tab.sweepIdle();
-  if (Tab.snapshot().length === 0) {
+  if (Tab.isLinkGivenUp()) {
+    _stepTrailDropUntracked("disconnect");
+    await Promise.allSettled((_tabSize?.clients() || []).map(_releaseUntrackedSizes));
+  }
+  if (Tab.snapshot().length === 0 && (isConnected || !_hasClientState())) {
     _isolationSweepAlarmArmed = false;
     try {
       chrome.alarms.clear(ISOLATION_SWEEP_ALARM);
@@ -467,25 +492,11 @@ async function _isolationSweepTick() {
   }
 }
 
-function _cancelIsolationDisconnectRelease() {
-  if (_isolationDisconnectTimer) {
-    clearTimeout(_isolationDisconnectTimer);
-    _isolationDisconnectTimer = null;
-  }
-}
-
-function _scheduleIsolationDisconnectRelease() {
-  _cancelIsolationDisconnectRelease();
-  // Step snapshots are session state too: schedule even with no tab group.
-  // So is an explicit tab size, which with isolation off no tab group knows of.
-  if (!globalThis.AutoDOMTabGroup?.snapshot().length && !_stepHasState() && !_tabSize?.clients().length) return;
-  _isolationDisconnectTimer = setTimeout(() => {
-    _isolationDisconnectTimer = null;
-    if (isConnected) return;
-    _stepTrailDropAll("bridge_disconnected");
-    globalThis.AutoDOMTabGroup?.releaseAll("bridge_disconnected").catch(() => {});
-    for (const clientId of _tabSize?.clients() || []) _releaseTabSizes(clientId).catch(() => {});
-  }, ISOLATION_DISCONNECT_GRACE_MS);
+// The link to the bridge came up or was lost.
+function _linkChanged(up) {
+  AutoDOMBrowser.linkChanged(up);
+  globalThis.AutoDOMTabGroup?.linkChanged(up);
+  if (!up && _hasClientState()) _ensureIsolationSweepAlarm();
 }
 
 try {
@@ -676,7 +687,9 @@ async function _closeOffscreenKeepalive(reason = "unknown") {
 
 async function _syncOffscreenKeepalive(reason = "sync") {
   try {
-    if (shouldRunMcp && !_bridgeLongIdle()) {
+    const wanted = shouldRunMcp && !_bridgeLongIdle();
+    AutoDOMBrowser.keepAwake(wanted);
+    if (wanted) {
       await _ensureOffscreenKeepalive(reason);
       return;
     }
@@ -1068,21 +1081,6 @@ activityStorage.get([ACTIVITY_LOG_KEY], (result) => {
     _activityLog = stored;
   }
 });
-
-// Detect Firefox by checking for Gecko-specific manifest entry.
-// chrome.debugger (CDP) is not available in Firefox; tools that depend on it
-// will throw a clear "not supported" error rather than crashing silently.
-const IS_FIREFOX = (() => {
-  try {
-    const manifest = chrome.runtime.getManifest();
-    return !!(
-      manifest.browser_specific_settings &&
-      manifest.browser_specific_settings.gecko
-    );
-  } catch (_) {
-    return false;
-  }
-})();
 
 let _pendingToolLogResolve = null; // Resolve callback for GET_TOOL_LOGS roundtrip to server
 let _pendingToolLogClearResolve = null; // Resolve callback for CLEAR_TOOL_LOGS roundtrip to server
@@ -1588,6 +1586,7 @@ function _makeCallContext(init = {}) {
     origin: init.origin || "bridge",
     clientId: init.clientId ?? null,
     isolated: init.isolated === true,
+    session: init.session === true, // clientId is a session's
     tabId: init.tabId ?? null,
     windowId: init.windowId ?? null,
     signal: init.signal ?? null,
@@ -1599,6 +1598,7 @@ function _makeCallContext(init = {}) {
     // gave the call (see domainLimits in action-gate.js).
     domainLimits: init.domainLimits ?? null,
     serverTier: init.serverTier ?? null,
+    madeTabId: init.madeTabId ?? null, // the empty tab that was opened for this call
   };
 }
 
@@ -1606,15 +1606,40 @@ function _makeCallContext(init = {}) {
 // The user approves a call for the page they were told of: that site, in that tab.
 // The call may run much later, so it is looked at again just before it does.
 function _pageOfTab(tab) {
-  return { site: _hostOf(tab?.url), tabId: tab?.id ?? null };
+  return { site: _siteOf(tab?.url), tabId: tab?.id ?? null };
+}
+// "" is no page at all. What has no host is named by its kind: a file by its path.
+function _siteOf(url) {
+  const host = _hostOf(url);
+  if (host || !url || /^(about:|(chrome|edge|brave):\/\/newtab)/i.test(url)) return host;
+  // Cut as the server cuts it (_page), or the two would never be the same.
+  return /^file:/i.test(url) ? url.split(/[?#]/)[0].slice(0, 300) : `${url.split(":")[0].toLowerCase()}:`;
 }
 
-// The tab a call acts on: the one it names, else the one of its context. `seen` is that one
-// as it was already read, so that two checks never judge two different moments.
-const _namesTab = (params) => params?.tabId != null && Number.isInteger(Number(params.tabId));
-async function _pageOfCall(params, ctx, seen) {
-  if (seen && !_namesTab(params)) return _pageOfTab(seen);
-  return _pageOfTab(await (_namesTab(params) ? chrome.tabs.get(Number(params.tabId)) : getActiveTab(ctx)).catch(() => null));
+// The tab a call acts on when it is not simply the one it works in: its id, null when it
+// names one that is not there, or false when it acts on several. undefined: its own.
+async function _tabNamed(tool, params, ctx) {
+  const p = params || {};
+  if (p.tabId != null && Number.isInteger(Number(p.tabId))) return Number(p.tabId);
+  if (tool === "browser_tabs" && (p.index != null || p.listIndex != null)) return (await _tabAtPosition(p))?.id ?? null;
+  if (tool === "close_popup" && p.windowId != null) return (await _windowOrNull(Number(p.windowId)))?.tabs?.find((t) => t.active)?.id ?? null;
+  if (tool === "run_undo") {
+    const tabs = (await workflowEngine?.undoTabs(p.runId, ctx)) || [];
+    // One that has gone to somebody else since is not touched, and not named either.
+    if (ctx?.isolated && tabs.some((id) => _AutoDOMTabGroup().refuseTab(ctx.clientId, id))) return false;
+    return tabs.length > 1 ? false : tabs[0];
+  }
+  return undefined;
+}
+
+// { site, tabId } of the page a call acts on; null when that is not one page. `seen` is the tab
+// of its context as it was already read, so that two checks never judge two different moments.
+async function _pageOfCall(tool, params, ctx, seen) {
+  if (!globalThis.AutoDOMActionGate?.domainLimits.actsOnPage(tool, params)) return null;
+  const named = await _tabNamed(tool, params, ctx);
+  if (named === false) return null;
+  if (named === undefined) return _pageOfTab(seen || (await getActiveTab(ctx).catch(() => null)));
+  return _pageOfTab(named === null ? null : await chrome.tabs.get(named).catch(() => null));
 }
 
 const _samePage = (a, b) => typeof a?.site === "string" && a.site === b.site && a.tabId === b.tabId;
@@ -1625,13 +1650,17 @@ function _pageChangedMessage(asked, now) {
 }
 
 // For the server, which asks before a call reaches us: the page it would act on, or null
-// when it names its address or acts on none. Never the page the user looks at under isolation.
+// when it names its address or acts on none. Never the page the user looks at under isolation,
+// and nothing of a tab the call may not use: then its refusal, as the call itself would get.
 async function _approvalPage(clientId, { tool, params } = {}) {
-  if (!globalThis.AutoDOMActionGate?.domainLimits.actsOnPage(tool, params)) return { page: null };
   const isolated = await _isolationOn(clientId);
+  const session = !!_AutoDOMTabGroup()?.isSession?.(clientId);
+  const refused = await _checkTabParams(tool, params, { clientId, isolated, session });
+  if (refused) return { refused };
   const pinned = (await _resolveClientPin(clientId))?.tab;
+  if (pinned && isolated) await _tabGuard?.usersPage(pinned.id); // a page the user is opening there just now
   const usable = pinned && (!isolated || _AutoDOMTabGroup().ownsTab(clientId, pinned.id));
-  return { page: await _pageOfCall(params, _makeCallContext({ origin: "bridge", clientId, isolated, tabId: usable ? pinned.id : null })) };
+  return { page: await _pageOfCall(tool, params, _makeCallContext({ origin: "bridge", clientId, isolated, session, tabId: usable ? pinned.id : null })) };
 }
 
 // ─── Cancellation ────────────────────────────────────────────
@@ -1835,7 +1864,7 @@ async function executeAgentTool(toolName, params, ctx) {
   } catch (err) {
     const laneResult = _laneErrorResult(err);
     if (laneResult) return { ok: false, ...laneResult };
-    return { ok: false, error: err?.message || String(err) };
+    return { ok: false, ...(_codedErrorResult(err) || { error: err?.message || String(err) }) };
   } finally {
     if (run) run.toolRunning = false;
   }
@@ -1863,7 +1892,7 @@ function _sendToPanel(surface, message) {
 // Ask the user about an action of the chat agent: a card in the side panel or, with
 // none open (a scheduled prompt), like an approval for an MCP client (approvals.js).
 async function _askChatUser(surface, request) {
-  if (sidePanelPorts.size) return _sendToPanel(surface, request);
+  if (AutoDOMBrowser.panel.isOpen()) return _sendToPanel(surface, request);
   if (!_approvals) throw new Error("No chat panel to reach");
   await _approvals.ask(
     { tool: request.toolName, domain: _hostOf(request.origin), client: "AutoDOM's chat", params: request.params, tier: request.category },
@@ -1958,6 +1987,96 @@ const NO_AUTODOM_TAB_MESSAGE =
 
 function _AutoDOMTabGroup() {
   return globalThis.AutoDOMTabGroup || null;
+}
+
+// What happened to a session's tab since its last action (tab-guard.js). Only
+// sessions are told; that a page the user opened is not closed holds for every client.
+async function _watchUserInput(tabId, frameId) {
+  if (!(await chrome.tabs.get(tabId)).active) return false;
+  const target = frameId ? { tabId, frameIds: [frameId] } : { tabId, allFrames: true };
+  const done = await chrome.scripting.executeScript({ target, func: globalThis.AutoDOMTabGuard.pageWatchInput, injectImmediately: true });
+  return done.some((r) => (r.frameId ?? 0) === (frameId || 0) && r.result === true);
+}
+// The user acts in this tab because they were asked to: they took it over, or show
+// a workflow. What they open there is the session's.
+function _userDrives(tabId) {
+  if (_takeoverTabs.has(tabId)) return "takeover";
+  return workflowEngine?.recordingState?.()?.tabId === tabId ? "recording" : null;
+}
+const _tabGuard = _AutoDOMTabGroup()
+  ? globalThis.AutoDOMTabGuard?.makeGuard({ tabs: chrome.tabs, isolation: _AutoDOMTabGroup(), watch: _watchUserInput, userDrives: _userDrives }) || null
+  : null;
+let _noteUserInput = () => {};
+const _tabStops = _tabGuard ? globalThis.AutoDOMTabGuard.makeStops() : null;
+if (_tabGuard) {
+  _AutoDOMTabGroup().onRelease((clientId) => void _tabStops.forget(clientId));
+  _AutoDOMTabGroup().configure({ actedRecently: _tabGuard.actedRecently, usersPage: _tabGuard.usersPage, onHeld: _tabGuard.onHeld });
+  // Restored tabs: the session goes on from the page it knew. It may show another by now.
+  _AutoDOMTabGroup().configure({
+    onRestored: (tabId, page) => {
+      _tabGuard.expect(tabId, page);
+      void _tabGuard.usersPage(tabId);
+    },
+  });
+  const nav = chrome.webNavigation;
+  // An event can come before it is known again who holds the tab: it may be what
+  // started the worker.
+  let restored = false;
+  const soon = (fn) => (restored ? fn(false) : void _AutoDOMTabGroup().ready().then(() => fn(true)));
+  void _AutoDOMTabGroup().ready().then(() => (restored = true));
+  const onChild = (tab) => soon(() => void _tabGuard.onChild(tab).catch(() => {}));
+  // The tab's own openerTabId may be any tab that was in front (tab-isolation.js).
+  if (nav?.onCreatedNavigationTarget) {
+    nav.onCreatedNavigationTarget.addListener((d) =>
+      void chrome.tabs.get(d.tabId).then((tab) => onChild({ ...tab, openerTabId: d.sourceTabId }), () => {}));
+  } else {
+    chrome.tabs.onCreated.addListener((tab) => tab?.openerTabId != null && onChild(tab));
+  }
+  chrome.tabs.onActivated.addListener(({ tabId }) => soon(() => _tabGuard.onActivated(tabId)));
+  _noteUserInput = (tabId, how) => soon(() => _tabGuard.userInput(tabId, how));
+  chrome.tabs.onRemoved.addListener((tabId) => _tabGuard.forget(tabId, { closed: true }));
+  chrome.tabs.onUpdated.addListener((tabId, info) => _tabGuard.onTabUpdated(tabId, info || {}));
+  const inFront = (tabId) => chrome.tabs.get(tabId).then((t) => t.active, () => true);
+  nav?.onBeforeNavigate?.addListener((d) => soon((early) => _tabGuard.onNavigation("started", d, { early })));
+  nav?.onCommitted?.addListener((d) => soon((early) => _tabGuard.onNavigation("committed", d, { early })));
+  nav?.onErrorOccurred?.addListener((d) => soon((early) => _tabGuard.onNavigation("failed", d, { early })));
+  for (const [kind, seen] of [
+    ["request", chrome.webRequest?.onBeforeRequest],
+    ["history", nav?.onHistoryStateUpdated],
+    ["fragment", nav?.onReferenceFragmentUpdated],
+  ]) {
+    // Asked for at once: the tab may be brought forward or left right after.
+    const tell = (d) => {
+      if (d.frameId) return;
+      const tabActive = inFront(d.tabId);
+      soon((early) => _tabGuard.onNavigation(kind, d, { tabActive, early }));
+    };
+    if (kind === "request") seen?.addListener(tell, { urls: ["<all_urls>"], types: ["main_frame"] });
+    else seen?.addListener(tell);
+  }
+}
+
+// These neither use the session's tab nor say anything about it.
+function _worksWithoutTab(toolName) {
+  return _LANE_FREE_TOOLS.has(toolName) && !/^(list_tabs|(browser_)?handle_dialog)$/.test(toolName);
+}
+
+function _closesTab(toolName, params) {
+  if (toolName !== "batch_actions") return !!globalThis.AutoDOMTabGuard?.closesTab(toolName, params);
+  return (Array.isArray(params?.actions) ? params.actions : []).some((a) => {
+    const { tool, args } = _batchStep(a);
+    return _closesTab(tool, args);
+  });
+}
+
+// The session closed its tab itself, or was told that it lost it.
+async function _dropLostPin(clientId) {
+  const pin = _getClientPin(clientId);
+  if (!pin) return;
+  const lost = pin.tabId == null || !_AutoDOMTabGroup().ownsTab(clientId, pin.tabId) || !(await _tabOrNull(pin.tabId));
+  if (!lost || _getClientPin(clientId) !== pin) return;
+  _clientPins.delete(clientId);
+  _AutoDOMTabGroup().save();
 }
 
 // Clients whose current call asked to bypass isolation (server flag
@@ -2071,6 +2190,7 @@ function _setClientPin(clientId, tab) {
     pinnedAt: Date.now(),
   };
   _clientPins.set(clientId, entry);
+  _AutoDOMTabGroup()?.save();
   return entry;
 }
 
@@ -2138,19 +2258,22 @@ async function _handlePinTabTool(clientId, params) {
   let adopted = false;
   if (isolated) {
     try {
-      const other = _AutoDOMTabGroup().clientOwning(tab.id);
-      if (other && other !== clientId) {
-        return {
-          error: `pin_tab: tab ${tab.id} belongs to another AutoDOM client's group (${other}).`,
-        };
-      }
+      // adoptTab alone decides who gets the tab: a check of our own before it
+      // could be out of date by then. Its TAB_IN_USE text never says who the
+      // holder is, so it goes to the agent as it is.
       adopted = (await _AutoDOMTabGroup().adoptTab(clientId, tab.id)).adopted;
       tab = await chrome.tabs.get(tab.id);
     } catch (err) {
-      return { error: `pin_tab: could not adopt tab ${tab.id}: ${err.message}` };
+      if (err.code === "TAB_IN_USE" && params?.tabId == null) {
+        // adoptActive: the agent gave no id, so it is not told one.
+        err = _AutoDOMTabGroup().refuseTab(clientId, tab.id, "the tab the user is looking at") || err;
+      }
+      return _codedErrorResult(err) || { error: `pin_tab: could not adopt tab ${tab.id}: ${err.message}` };
     }
   }
   const entry = _setClientPin(clientId, tab);
+  // The reply says which page it is on: from now on the session expects that one.
+  _tabGuard?.expect(tab.id, tab.url);
   return {
     pinned: true,
     clientId,
@@ -2166,6 +2289,7 @@ async function _handleUnpinTabTool(clientId) {
   if (!clientId) return { error: "unpin_tab requires a clientId" };
   const pin = _getClientPin(clientId);
   const had = _clientPins.delete(clientId);
+  _AutoDOMTabGroup()?.save();
   let restored = false;
   if (had && pin?.tabId != null && (await _isolationOn(clientId))) {
     // An adopted user tab goes back where it was; a tab AutoDOM created
@@ -2183,22 +2307,40 @@ function _logPlaybackCleanupError(err) {
 // AutoDOM created, ungroups/restores tabs it adopted, drops the pin.
 async function _handleFinishSessionTool(clientId) {
   if (!clientId) return { error: "finish_session requires a clientId" };
-  // Before the tab-group early return below: step frames are not tab-group state.
+  // Step frames are not tab state: drop them even if isolation is not loaded.
   _stepTrailRelease(clientId, "finish_session");
   await globalThis.AutoDOMPlayback?.clearSession({ clientId }).catch(_logPlaybackCleanupError);
   const pinnedTab = _clientPins.get(clientId)?.tabId;
   if (pinnedTab != null) await _clearNetworkRules(pinnedTab);
   _clientPins.delete(clientId);
-  await _releaseTabSizes(clientId).catch(_logPlaybackCleanupError);
-  // Free a finished tab recording still held in memory; a running one is
-  // left alone (the chat panel's record toggle may own it).
-  if (_offscreenRecorderReady) _sendRawOffscreenRecorderMessage({ type: "AUTODOM_REC_RELEASE" });
+  await _releaseUntrackedSizes(clientId).catch(_logPlaybackCleanupError);
+  // The finished tab recording of a client without a session; see _endRecordingsOf
+  // for a session's.
+  if (_tabRecordingBy?.freeWith === clientId) _sendRawOffscreenRecorderMessage({ type: "AUTODOM_REC_RELEASE" });
   const Tab = _AutoDOMTabGroup();
-  if (!Tab || !Tab.supported()) {
+  if (!Tab) {
     return { finished: true, isolated: false, closed: [], restored: [] };
   }
-  const { closed, restored } = await Tab.release(clientId, "finish_session");
-  return { finished: true, isolated: true, closed, restored };
+  const { closed, restored, refused, left, users = [], takenOver } = await Tab.release(clientId, "finish_session");
+  const pages = [...new Set([...(_tabGuard?.untold(clientId) || []), ...users])];
+  const usersPages = {
+    ...(pages.length && { usersPages: pages }),
+    ...(takenOver && { takenOver }),
+    ...((pages.length || takenOver) && {
+      note: [pages.length && "usersPages stay open: the user opened a page in them.", takenOver && "takenOver stay open: the user had taken these tabs over."].filter(Boolean).join(" "),
+    }),
+  };
+  if (refused) {
+    const [tabs, are, were, their] = left.length > 1 ? ["Tabs", "are", "were", "their pages ask before they are left, or did"] : ["Tab", "is", "was", "its page asks before it is left, or did"];
+    return {
+      error: `The session has ended. ${tabs} ${left.join(", ")} ${are} still open and ${were} left to the user: ${their} not close in time.`,
+      closed,
+      restored,
+      left,
+      ...usersPages,
+    };
+  }
+  return { finished: true, isolated: true, closed, restored, ...usersPages };
 }
 
 function _handleGetPinnedTabTool(clientId) {
@@ -3634,12 +3776,32 @@ const consoleLogs = [];
 const MAX_CAPTURE_SIZE = 200;
 
 // ─── Session Recording ──────────────────────────────────────
-let sessionRecording = {
-  active: false,
-  startTime: null,
-  actions: [], // {timestamp, type, description, url, tabId, details}
-  maxActions: 1000,
-};
+// One per session. The key null is the user's (chat panel), shared by clients
+// that run without isolation.
+const sessionRecordings = new Map(); // session id | null → recording
+const SESSION_RECORDINGS_MAX = 50;
+const _recordingOwner = (ctx) => (ctx?.isolated ? ctx.clientId : null);
+
+function _recordingOf(ctx) {
+  return sessionRecordings.get(_recordingOwner(ctx)) || {
+    active: false,
+    startTime: null,
+    actions: [], // {timestamp, type, description, url, tabId, details}
+    maxActions: 1000,
+  };
+}
+
+function _activeRecordings() {
+  return [...sessionRecordings.values()].filter((r) => r.active);
+}
+
+// The recordings that take what happens in a tab. The user's takes everything. A
+// session's takes its own tabs; a client that never began one also those nobody
+// holds, as before there were sessions.
+function _recordingsOfTab(tabId) {
+  const holder = _AutoDOMTabGroup()?.clientOwning(tabId) ?? null;
+  return _activeRecordings().filter((r) => r.owner === null || r.owner === holder || (holder === null && !r.session));
+}
 
 // ─── Per-Domain Rate Limiter ─────────────────────────────────
 // Tracks tool calls per domain within a sliding time window.
@@ -3957,14 +4119,21 @@ function isSensitiveInput(details) {
   return false;
 }
 
+// Which of two actions came first, also within one millisecond.
+let _actionCount = 0;
+const _actionOrder = new WeakMap(); // action → its number
+
+// `into`: the recordings that take it. `at` and `order` (a number taken then): when it
+// happened, if not just now.
 function recordAction(
   type,
   description,
   details = {},
   tabId = null,
   url = null,
+  { into = _recordingsOfTab(tabId), at = Date.now(), order = ++_actionCount } = {},
 ) {
-  if (!sessionRecording.active) return;
+  if (!into.length) return;
   // Mask sensitive data in description and details
   const safeDescription = maskSensitiveData(description);
   const safeDetails = {};
@@ -3975,18 +4144,22 @@ function recordAction(
       safeDetails[k] = v;
     }
   }
-  const now = Date.now();
-  sessionRecording.actions.push({
-    timestamp: now,
-    elapsed: now - sessionRecording.startTime,
-    type,
-    description: safeDescription,
-    details: safeDetails,
-    tabId,
-    url,
-  });
-  if (sessionRecording.actions.length > sessionRecording.maxActions) {
-    sessionRecording.actions.shift();
+  for (const recording of into) {
+    const { actions } = recording;
+    let place = actions.length;
+    while (place && _actionOrder.get(actions[place - 1]) > order) place--;
+    const action = {
+      timestamp: at,
+      elapsed: at - recording.startTime,
+      type,
+      description: safeDescription,
+      details: safeDetails,
+      tabId,
+      url,
+    };
+    _actionOrder.set(action, order);
+    actions.splice(place, 0, action);
+    if (actions.length > recording.maxActions) actions.shift();
   }
 }
 
@@ -4026,17 +4199,22 @@ chrome.tabs.onActivated.addListener(async (activeInfo) => {
 });
 
 chrome.tabs.onCreated.addListener((tab) => {
-  recordAction(
-    "tab_created",
-    `New tab opened`,
-    { url: tab.pendingUrl || tab.url },
-    tab.id,
-  );
+  if (!_activeRecordings().length) return;
+  // Whose tab it is, is known only once whoever opened it has claimed it.
+  const at = Date.now();
+  const order = ++_actionCount;
+  setTimeout(async () => {
+    if (!(await _tabOrNull(tab.id))) return;
+    recordAction("tab_created", `New tab opened`, { url: tab.pendingUrl || tab.url }, tab.id, null, { at, order });
+  }, 250);
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   globalThis.AutoDOMPlayback?.clearTab(tabId).catch(_logPlaybackCleanupError);
-  recordAction("tab_closed", `Tab closed`, {}, tabId);
+  // Its holder has let go of it by now: a session's recording knows it from before.
+  recordAction("tab_closed", `Tab closed`, {}, tabId, null, {
+    into: _activeRecordings().filter((r) => r.owner === null || r.actions.some((a) => a.tabId === tabId)),
+  });
   _indicatorTabs.delete(tabId);
   // Recording tab closed → keep the steps as an unsaved draft; runs on the
   // tab stop with "tab closed" (also when paused by a take-over).
@@ -4073,6 +4251,15 @@ chrome.tabs.onRemoved.addListener((tabId) => {
       chrome.storage.local.set({ "__autodom_sticky_tabs": [..._stickyTabIds] });
     }
   } catch (_) {}
+});
+
+// The browser put another tab in the place of this one (a discarded page): whoever
+// worked in it goes on there. Who holds it: onTabReplaced() in tab-isolation.js.
+chrome.tabs.onReplaced?.addListener((addedId, removedId) => {
+  for (const ctx of _inflightCallContexts) if (ctx.tabId === removedId) ctx.tabId = addedId;
+  for (const pin of _clientPins.values()) if (pin.tabId === removedId) pin.tabId = addedId;
+  _AutoDOMTabGroup()?.save();
+  _tabGuard?.replaced(addedId, removedId);
 });
 
 // Previously we aborted the agent run on user-initiated navigation
@@ -4381,16 +4568,28 @@ async function _onWsConn_SESSION_TIMEOUT(message) {
     return;
 }
 
-// The bridge process behind `clientId` exited (IDE closed / MCP stopped):
-// its session is over, so release the tabs it owned.
+// The server process behind `clientId` exited (IDE closed / MCP stopped).
+// `sessions`: the ones it served. Another process may go on with them, so they
+// have some time before their tabs are released (serverGone() in tab-isolation.js).
 async function _onWsConn_CLIENT_GONE(message) {
-    const clientId = message?.clientId;
-    if (!clientId) return;
+  if (!message?.clientId) return;
+  // The calls it held for the user's approval died with it, also those of its sessions.
+  void _approvals?.dropClient(message.clientId);
+  const ids = [message.clientId, ...(Array.isArray(message.sessions) ? message.sessions : [])];
+  const Tab = _AutoDOMTabGroup();
+  await Tab.serverGone(ids);
+  for (const clientId of ids) {
+    if (Tab.sessionState(clientId).status === "live") continue;
+    _siteGrants.delete(clientId); // also of a client that never had a tab, so nothing is released
+    // It has no tabs here: nothing to come back to.
     _clientPins.delete(clientId);
-    _siteGrants.delete(clientId);
-    void _approvals?.dropClient(clientId);
-    _stepTrailRelease(clientId, "client_gone");
-    await globalThis.AutoDOMTabGroup?.release(clientId, "client_gone");
+    await Tab.release(clientId, "client_gone");
+  }
+}
+
+// The process that serves these sessions linked again, or its successor did.
+async function _onWsConn_SESSIONS_SERVED(message) {
+  if (Array.isArray(message?.ids)) await _AutoDOMTabGroup().serverBack(message.ids);
 }
 
 // ─── Bridge tool calls: cancellation registry ───────────────
@@ -4519,9 +4718,22 @@ async function _onWsConn_TOOL_CANCEL(message) {
 // chrome.storage.local["autodom.features"].toolLanes === false brings back
 // the old one-at-a-time queue for bridge calls.
 const _ToolLanes = globalThis.AutoDOMToolLanes?.makeLanes({ log: (m) => _debugWarn(m) }) || null;
-// Per-client admission: pin resolution and tab creation for one client run
-// one at a time. Calls that move the client's pin hold it until they finish.
+// Per-client admission: the calls of a session run one at a time, start to end.
+// For a client without a session only pin resolution and tab creation do; its
+// calls that move the pin hold it until they finish.
 const _admissionLanes = globalThis.AutoDOMToolLanes?.makeLanes({ log: (m) => _debugWarn(m) }) || null;
+// Bringing a tab forward: one at a time in the whole browser, see _withBrowserFocus.
+const _focusLanes = globalThis.AutoDOMToolLanes?.makeLanes({ log: (m) => _debugWarn(m) }) || null;
+
+// A call takes its turns in this order, so no two calls can wait for each other:
+//   its session's admission → the stored sessions (Tab.ready) → its tab's lane
+//   → the tab's picture (tab-size.js, one at a time per tab)
+//   → the capture chain (_withWindowCapture) → focus
+// Whoever has focus waits for no other turn. The picture's turn waits only for
+// Chrome, and is over before the capture chain is asked for (when it failed).
+// finish_session waits, in its session's admission, for the running calls; none of
+// those asks for it again. A release (one at a time, tab-isolation.js) may wait for
+// a tab's picture; no picture waits for a release.
 const FEATURES_STORAGE_KEY = "autodom.features";
 let _toolLanesFlag = true;
 // Last known normalized flags (sync readers); _getFeatures() is the async
@@ -4589,6 +4801,7 @@ const _LANE_FREE_TOOLS = new Set([
   // A native dialog blocks the page; the call it interrupted may still
   // hold the tab's lane.
   "handle_dialog",
+  "browser_handle_dialog",
   // User controls from the chat panel must answer at once, even while an
   // agent is busy in the tab.
   "takeover_set",
@@ -4750,60 +4963,77 @@ async function _onWsConn_TOOL_CALL(message) {
     .finally(() => _finishBridgeCall(entry));
 }
 
+// An error thrown with a code of ours (SESSION_UNKNOWN, TAB_IN_USE) goes to the
+// agent as it was written; null for any other. `stop` ends a script or batch: what
+// comes next was meant for a tab it does not have.
+function _codedErrorResult(err) {
+  if (err?.code === "SESSION_UNKNOWN") return { error: err.message, code: err.code };
+  if (err?.code === "TAB_IN_USE") return { error: err.message, code: err.code, stop: true };
+  return null;
+}
+
+// A frame with a `session` field comes from a server that gives each
+// conversation its own id: `start` begins that session, and any other id must be
+// one this browser knows. Frames without it (an older server, the chat panel,
+// scripts, AUTODOM_SESSIONS=single) name a client that needs no beginning.
+async function _enterSession(message, clientId) {
+  const Tab = _AutoDOMTabGroup();
+  if (!Tab) return;
+  await Tab.ready();
+  if (!message.session) return;
+  if (message.session.start === true) {
+    await Tab.startSession(clientId, { task: message.session.task, idleMs: message.isolationIdleMs });
+    _ensureIsolationSweepAlarm();
+  }
+  Tab.assertLive(clientId);
+  Tab.touch(clientId);
+}
+
 async function _runBridgeToolCall(message, entry) {
   const clientId = message.clientId || null;
   const toolName = message.tool;
   const params = message.params || {};
-  if (clientId) {
-    if (message.isolation === false) _isolationOptOut.add(clientId);
-    else _isolationOptOut.delete(clientId);
-  }
-  if (Number.isFinite(message.isolationIdleMs)) {
-    _AutoDOMTabGroup()?.configure({ idleMs: message.isolationIdleMs, clientId });
-  }
 
-  // Synthetic pin_tab / unpin_tab / get_pinned_tab — handled
-  // here because they need direct access to the calling
-  // clientId, which TOOL_HANDLERS entries don't see.
   let result;
   const signal = entry.aborter.signal;
   try {
-    if (signal.aborted || Date.now() >= entry.deadline) {
-      // Cancelled or past its deadline before it got its turn.
-      result = _cancelledResult(signal.aborted ? _abortReason(signal) : "timeout");
-    } else if (toolName === "__pin_tab" || toolName === "pin_tab") {
-      result = await _withClientAdmission(clientId, entry, () =>
-        _handlePinTabTool(clientId, params),
-      );
-    } else if (toolName === "__unpin_tab" || toolName === "unpin_tab") {
-      result = await _withClientAdmission(clientId, entry, () =>
-        _handleUnpinTabTool(clientId),
-      );
-    } else if (
-      toolName === "__finish_session" ||
-      toolName === "finish_session"
-    ) {
-      result = await _withClientAdmission(clientId, entry, () =>
-        _handleFinishSessionTool(clientId),
-      );
-    } else if (
-      toolName === "__get_pinned_tab" ||
-      toolName === "get_pinned_tab"
-    ) {
-      result = _handleGetPinnedTabTool(clientId);
-    } else if (toolName === "__approval_page") {
-      result = await _approvalPage(clientId, params);
-    } else if (toolName === "__diagnostics") {
-      result = await _bridgeDiagnostics(clientId);
-    } else {
-      result = await _runBridgeTool(message, entry, clientId, toolName, params);
-    }
+    // Nothing is awaited before the call has its place in the queue: calls sent
+    // together run in the order they came, also the one that starts the session.
+    result = await _inClientOrder(message, entry, async (letNextIn) => {
+      // First: a call for a session that is not there leaves no trace.
+      await _enterSession(message, clientId);
+      if (clientId) {
+        if (message.isolation === false) _isolationOptOut.add(clientId);
+        else _isolationOptOut.delete(clientId);
+      }
+      if (Number.isFinite(message.isolationIdleMs)) {
+        _AutoDOMTabGroup()?.configure({ idleMs: message.isolationIdleMs, clientId });
+      }
+      if (signal.aborted || Date.now() >= entry.deadline) {
+        // Cancelled or past its deadline before it got its turn.
+        return _cancelledResult(signal.aborted ? _abortReason(signal) : "timeout");
+      }
+      if (!message.session || !_tabStops) return _runAdmittedCall(message, entry, clientId, toolName, params, letNextIn);
+      // What was sent together is stopped together, and before the next has its turn.
+      const runId = message.captureUndo?.runId;
+      const stop = (runId || !(_worksWithoutTab(toolName) || /^(__)?finish_session$/.test(toolName))) && _tabStops.forCall(clientId, entry.callSeq, runId);
+      if (stop) return stop;
+      const done = await _runAdmittedCall(message, entry, clientId, toolName, params, letNextIn);
+      // One that only reads about a stop, of an old run for example, is none.
+      const elsewhere = toolName === "workflow_run" && (params.newTab === true || (params.tabId != null && params.tabId !== _getClientPin(clientId)?.tabId));
+      if (!_worksWithoutTab(toolName)) _tabStops.note(clientId, entry.callSeq, runId, done, { elsewhere });
+      return done;
+    });
   } catch (err) {
-    const laneResult = _laneErrorResult(err);
-    if (!laneResult) throw err;
-    result = laneResult;
+    const known = _laneErrorResult(err) || _codedErrorResult(err);
+    if (!known) throw err;
+    result = known;
+  }
+  if (message.session?.start && message.session.task && /^NO_AUTODOM_TAB/.test(result?.error || "")) {
+    result = { ...result, error: `${result.error} \`task\` started a new session with this call: if you have one already, pass its id instead.` };
   }
   if (entry.state !== "cancelled") entry.state = "done";
+  _tabStops?.answered(clientId, entry.callSeq, _bridgeCallsSinceBoot);
 
   _streamBridgeToolEvent({
     phase: "end",
@@ -4812,6 +5042,8 @@ async function _runBridgeToolCall(message, entry) {
     error: result?.error,
     result: _compactBridgeToolResult(result),
   });
+  // An id or a tab the agent hears of now must outlive this worker.
+  await _AutoDOMTabGroup()?.saved();
   if (!ws || ws.readyState !== WebSocket.OPEN) {
     return;
   }
@@ -4832,221 +5064,380 @@ async function _runBridgeToolCall(message, entry) {
     .catch(() => {});
 }
 
-// Hold this client's admission while fn runs (lanes on), else just run fn.
-async function _withClientAdmission(clientId, entry, fn) {
-  if (!_toolLanesEnabled()) return fn();
-  return _admissionLanes.run(
-    {
-      keys: [`client:${clientId || "anonymous"}`],
-      signal: entry.aborter.signal,
-      deadline: entry.deadline,
-      label: `admission:${entry.tool}#${entry.id}`,
-    },
-    fn,
-  );
+// Nobody waits for these, with or without a session.
+const _NEVER_QUEUED = new Set(["get_pinned_tab", "__get_pinned_tab", "__diagnostics", "__session_live", "__approval_page"]);
+
+// Run fn in its client's turn. fn is given a function that lets the client's
+// next call in before fn is done.
+async function _inClientOrder(message, entry, fn) {
+  // A session's running call may be stuck: handle_dialog has to answer the very
+  // dialog that holds up the click, run_cancel to stop the run it waits for.
+  const passes = message.session ? _LANE_FREE_TOOLS : _NEVER_QUEUED;
+  if (!_toolLanesEnabled() || passes.has(entry.tool)) return fn(() => {});
+  const letNextIn = await _admissionLanes.acquire({
+    keys: [`client:${entry.clientId || "anonymous"}`],
+    signal: entry.aborter.signal,
+    deadline: entry.deadline,
+    label: `admission:${entry.tool}#${entry.id}`,
+  });
+  try {
+    return await fn(letNextIn);
+  } finally {
+    letNextIn();
+  }
 }
 
-async function _runBridgeTool(message, entry, clientId, toolName, params) {
-  const lanesOn = _toolLanesEnabled();
-  const signal = entry.aborter.signal;
-  // Short per-client FIFO: pin resolution, tab creation and building the
-  // call context for one client happen one call at a time.
-  let releaseAdmission = () => {};
-  if (lanesOn) {
-    releaseAdmission = await _admissionLanes.acquire({
-      keys: [`client:${clientId || "anonymous"}`],
-      signal,
-      deadline: entry.deadline,
-      label: `admission:${toolName}#${entry.id}`,
-    });
+async function _runAdmittedCall(message, entry, clientId, toolName, params, letNextIn) {
+  const isolated = await _isolationOn(clientId);
+  // First: the checks below would only say that the tab is not the session's.
+  const pinned = _getClientPin(clientId)?.tabId;
+  // finish_session says it itself: it has the session's other tabs to close.
+  const finishes = /^(__)?finish_session$/.test(toolName);
+  if (message.session && isolated && _tabGuard && pinned != null && !finishes && !_worksWithoutTab(toolName)) {
+    const told = _tabGuard.tellTaken(clientId, pinned);
+    if (told) {
+      _clientPins.delete(clientId);
+      return told;
+    }
   }
-  let result;
-  try {
-    const Tab = _AutoDOMTabGroup();
-    const isolated = await _isolationOn(clientId);
-    let autoCreatedTabId = null;
+  const refused = await _checkTabParams(toolName, params, { clientId, isolated, session: !!message.session });
+  if (refused) return refused;
+  // The checks take a moment; the session may have been released meanwhile.
+  if (message.session) _AutoDOMTabGroup()?.assertLive(clientId);
+  // These need the calling clientId, which TOOL_HANDLERS entries don't see.
+  switch (toolName) {
+    case "pin_tab":
+    case "__pin_tab":
+      return _handlePinTabTool(clientId, params);
+    case "unpin_tab":
+    case "__unpin_tab":
+      return _handleUnpinTabTool(clientId);
+    case "finish_session":
+    case "__finish_session":
+      return _handleFinishSessionTool(clientId);
+    case "get_pinned_tab":
+    case "__get_pinned_tab":
+      return _handleGetPinnedTabTool(clientId);
+    case "__diagnostics":
+      return _bridgeDiagnostics(params?.caller || clientId);
+    case "__approval_page":
+      return _approvalPage(clientId, params);
+    case "__session_live":
+      return { live: await _isTagLive(params?.tag) };
+    default:
+      return _runBridgeTool(message, entry, clientId, toolName, params, isolated, letNextIn);
+  }
+}
 
-    // Resolve pinned tab for this client (if any).
-    let pinCtx = null;
-    if (clientId) {
-      let resolved = await _resolveClientPin(clientId);
-      if (isolated && resolved?.tab && !Tab.ownsTab(clientId, resolved.tab.id)) {
-        // A pin left over from before isolation was on (or set by an
-        // in-panel chat request) points at a tab AutoDOM has not been
-        // asked to touch. Drop it rather than act on the user's page.
-        _clientPins.delete(clientId);
+// Every tab and window a call names, checked in one place for all tools before
+// anything runs: tabId and windowId, what browser_tabs points at by position,
+// the recording a stop ends, and the same in each step of a batch. Null when the
+// session may go on. What does not exist is left to the tool to say.
+async function _checkTabParams(toolName, params, ctx) {
+  if (!ctx.isolated) return null;
+  const Tab = _AutoDOMTabGroup();
+  const p = params || {};
+  if (toolName === "tab_recording_stop") {
+    const refused = await _refuseTabRecording(ctx);
+    if (refused) return refused;
+  }
+  const named = [[p.tabId]];
+  // Not named by its id, so another session's is not told either.
+  if (toolName === "browser_tabs") named.push([(await _tabAtPosition(p))?.id, "that tab"]);
+  if (toolName === "workflow_record_stop") named.push([workflowEngine?.recordingState()?.tabId, "that tab"]);
+  for (const [raw, what] of named) {
+    if (raw == null) continue;
+    const tabId = Number(raw);
+    if (!Tab.ownsTab(ctx.clientId, tabId) && !(await _tabOrNull(tabId))) continue;
+    // The one way to take a tab nobody else has.
+    if (/^(__)?pin_tab$/.test(toolName) && Tab.clientOwning(tabId) == null) continue;
+    const refused = Tab.refuseTab(ctx.clientId, tabId, what);
+    if (refused) return _codedErrorResult(refused);
+  }
+  if (p.windowId != null) {
+    const whole = toolName === "close_popup" || toolName === "switch_to_popup";
+    const win = await _windowOrNull(Number(p.windowId));
+    const refused = win && Tab.refuseWindow(ctx.clientId, win, whole);
+    if (refused) return _codedErrorResult(refused);
+  }
+  if (toolName === "batch_actions" && Array.isArray(p.actions)) {
+    for (const [step, action] of p.actions.entries()) {
+      const { tool, args } = _batchStep(action);
+      const refused = await _checkTabParams(tool, args, ctx);
+      if (refused) return { ...refused, step };
+    }
+  }
+  return null;
+}
+
+// chrome.* throws on the spot for what is not a whole number, hence the try.
+async function _tabOrNull(tabId) {
+  try {
+    return await chrome.tabs.get(tabId);
+  } catch (_) {
+    return null;
+  }
+}
+
+async function _windowOrNull(windowId) {
+  try {
+    return await chrome.windows.get(windowId, { populate: true });
+  } catch (_) {
+    return null;
+  }
+}
+
+async function _runBridgeTool(message, entry, clientId, toolName, params, isolated, letNextIn) {
+  const signal = entry.aborter.signal;
+  let result;
+  const Tab = _AutoDOMTabGroup();
+  let autoCreatedTabId = null;
+
+  // Resolve pinned tab for this client (if any).
+  let pinCtx = null;
+  const guarded = !!_tabGuard && !!message.session && isolated;
+  if (clientId) {
+    let resolved = await _resolveClientPin(clientId);
+    // Below, a call of its own that opens a tab simply gets a new one. A script
+    // (its calls carry captureUndo) meant to go on in the tab it had.
+    const opensAnother = !message.captureUndo && _isTabCreatingCall(toolName, params);
+    if (guarded && resolved?.gone && !opensAnother) {
+      if (_worksWithoutTab(toolName)) {
         resolved = null;
-      }
-      if (
-        resolved?.gone &&
-        isolated &&
-        _isTabCreatingCall(toolName, params)
-      ) {
-        // The tool is about to create a fresh tab anyway — drop the
-        // dead pin instead of failing with PINNED_TAB_GONE.
+      } else {
+        // Told once; after that the session simply has no tab.
         _clientPins.delete(clientId);
-        resolved = null;
-      }
-      if (resolved?.gone) {
-        result = {
-          error: "PINNED_TAB_GONE",
-          clientId,
-          lastUrl: resolved.pin?.lastUrl || null,
-          lastTitle: resolved.pin?.lastTitle || null,
-          hint: "The tab this client was pinned to has been closed. Call pin_tab (or open_new_tab) before retrying.",
-        };
-      } else if (resolved?.tab) {
-        pinCtx = {
-          tabId: resolved.tab.id,
-          windowId: resolved.tab.windowId ?? null,
-        };
+        return globalThis.AutoDOMTabGuard.tabClosed(resolved.pin.lastUrl);
       }
     }
-
-    // Isolation: navigate with no tab yet opens a background tab in the
-    // AutoDOM group and works there — never on the user's tab.
+    // A client without a session is not told, but it gets no page of the user's either.
+    if (isolated && !guarded && _tabGuard && resolved?.tab && Tab.ownsTab(clientId, resolved.tab.id) && !_worksWithoutTab(toolName)) {
+      await _tabGuard.usersPage(resolved.tab.id);
+    }
+    if (isolated && resolved?.tab && !Tab.ownsTab(clientId, resolved.tab.id)) {
+      // A pin left over from before isolation was on (or set by an
+      // in-panel chat request) points at a tab AutoDOM has not been
+      // asked to touch. Drop it rather than act on the user's page.
+      _clientPins.delete(clientId);
+      resolved = null;
+    }
     if (
-      result === undefined &&
+      resolved?.gone &&
       isolated &&
+      _isTabCreatingCall(toolName, params)
+    ) {
+      // The tool is about to create a fresh tab anyway — drop the
+      // dead pin instead of failing with PINNED_TAB_GONE.
+      _clientPins.delete(clientId);
+      resolved = null;
+    }
+    if (resolved?.gone) {
+      result = {
+        error: "PINNED_TAB_GONE",
+        clientId,
+        lastUrl: resolved.pin?.lastUrl || null,
+        lastTitle: resolved.pin?.lastTitle || null,
+        hint: "The tab this client was pinned to has been closed. Call pin_tab (or open_new_tab) before retrying.",
+      };
+    } else if (resolved?.tab) {
+      pinCtx = {
+        tabId: resolved.tab.id,
+        windowId: resolved.tab.windowId ?? null,
+      };
+    }
+  }
+
+  // Isolation: navigate with no tab yet opens a background tab in the
+  // AutoDOM group and works there — never on the user's tab.
+  if (
+    result === undefined &&
+    isolated &&
+    !pinCtx &&
+    _needsPrecreatedTab(toolName, params)
+  ) {
+    try {
+      const created = await Tab.createOwnedTab(clientId, {
+        url: "about:blank",
+      });
+      _setClientPin(clientId, created);
+      pinCtx = { tabId: created.id, windowId: created.windowId ?? null };
+      autoCreatedTabId = created.id;
+    } catch (createErr) {
+      result = _codedErrorResult(createErr) || {
+        error: `Could not create an AutoDOM tab: ${createErr?.message || createErr}`,
+      };
+    }
+  }
+  if (result !== undefined) return result;
+
+  const ctx = _makeCallContext({
+    callId: message.id,
+    origin: "bridge",
+    clientId,
+    isolated,
+    session: !!message.session,
+    tabId: pinCtx?.tabId ?? null,
+    windowId: pinCtx?.windowId ?? null,
+    signal,
+    deadline: entry.deadline,
+    madeTabId: autoCreatedTabId,
+    domainLimits: globalThis.AutoDOMActionGate?.domainLimits.normalizeLimits(message.domains),
+    serverTier: typeof message.tier === "string" ? message.tier : null,
+  });
+  entry.ctx = ctx;
+  if (!isolated && _toolLanesEnabled() && ctx.tabId == null) {
+    // Legacy, unpinned: "the active tab" is decided now, at admission,
+    // so the call queues on that tab's lane and keeps it even if the
+    // user switches tabs while it waits.
+    const t = await getActiveTab(_makeCallContext({ origin: "bridge" })).catch(() => null);
+    if (t) {
+      ctx.tabId = t.id;
+      ctx.windowId = t.windowId ?? null;
+    }
+  }
+  // Without a session, a call that leaves the pin alone lets the next one in.
+  if (!message.session && autoCreatedTabId == null && !_holdsClientAdmission(toolName, params)) {
+    letNextIn();
+  }
+
+  const callMeta = {
+    bridge: true,
+    confirmed: message.confirmed === true,
+    approvedFor: message.approvedFor, // { site, tabId }: the page the user was asked about
+    asked: message.asked === true, // the server asked (confirm mode), whatever our rules say
+  };
+  // The session may have ended while this call waited for its turn. Nothing is
+  // awaited between this and beginCall, which holds off the next release.
+  if (message.session) Tab?.assertLive(clientId);
+  // A session is in use whether or not its tabs are isolated.
+  const counted = isolated || (message.session && Tab);
+  const running = counted ? Tab.beginCall(clientId) : null;
+  const tabId = ctx.tabId; // ctx forgets it when the tab closes
+  try {
+    entry.state = "waiting";
+    result = await _withCallContext(ctx, () =>
+      _runInToolLanes(toolName, params, ctx, () => {
+        if (entry.state !== "cancelled") entry.state = "running";
+        entry.runningAt = _swNow();
+        // run_code scripts ask for undo data per call ({runId, seq}); it is
+        // captured in handleToolCall, after every policy gate passed.
+        if (message.captureUndo && typeof message.captureUndo === "object") ctx.captureUndo = message.captureUndo;
+        const work = () => handleToolCallWithRecording(toolName, params, message.id, callMeta, ctx);
+        // Only now that the call has the tab: it may have waited long for it.
+        return guarded && !_worksWithoutTab(toolName) ? _tabGuard.run(clientId, tabId, toolName, params, work) : work();
+      }),
+    );
+  } finally {
+    if (counted) Tab.endCall(clientId, running);
+  }
+
+  if (isolated) {
+    _ensureIsolationSweepAlarm();
+    if (autoCreatedTabId != null && result && typeof result === "object") {
+      result.autoCreatedTab = true;
+      result.tabId = result.tabId ?? autoCreatedTabId;
+    }
+    // Tools that used to activate/focus a tab now only re-target
+    // this client's working tab.
+    const nextTabId = _repinTargetFromResult(toolName, params, result);
+    if (nextTabId != null) {
+      const nextTab = await chrome.tabs.get(nextTabId).catch(() => null);
+      if (nextTab) _setClientPin(clientId, nextTab);
+      _tabGuard?.begin(nextTabId, toolName, params)();
+    }
+    if (guarded && (result?.stop || _closesTab(toolName, params))) await _dropLostPin(clientId);
+  } else {
+    // Auto-pin after a successful MCP-originated navigate /
+    // open_new_tab / switch_tab when this client has no pin
+    // yet. We never override an existing pin silently.
+    if (
+      clientId &&
       !pinCtx &&
-      _needsPrecreatedTab(toolName, params)
+      !result?.error &&
+      _AUTOPIN_TOOLS.has(toolName) &&
+      !_clientPins.has(clientId)
     ) {
       try {
-        const created = await Tab.createOwnedTab(clientId, {
-          url: "about:blank",
-        });
-        _setClientPin(clientId, created);
-        pinCtx = { tabId: created.id, windowId: created.windowId ?? null };
-        autoCreatedTabId = created.id;
-      } catch (createErr) {
-        result = {
-          error: `Could not create an AutoDOM tab: ${createErr?.message || createErr}`,
-        };
-      }
-    }
-    if (result !== undefined) return result;
-
-    const ctx = _makeCallContext({
-      callId: message.id,
-      origin: "bridge",
-      clientId,
-      isolated,
-      tabId: pinCtx?.tabId ?? null,
-      windowId: pinCtx?.windowId ?? null,
-      signal,
-      deadline: entry.deadline,
-      domainLimits: globalThis.AutoDOMActionGate?.domainLimits.normalizeLimits(message.domains),
-      serverTier: typeof message.tier === "string" ? message.tier : null,
-    });
-    entry.ctx = ctx;
-    if (!isolated && lanesOn && ctx.tabId == null) {
-      // Legacy, unpinned: "the active tab" is decided now, at admission,
-      // so the call queues on that tab's lane and keeps it even if the
-      // user switches tabs while it waits.
-      const t = await getActiveTab(_makeCallContext({ origin: "bridge" })).catch(() => null);
-      if (t) {
-        ctx.tabId = t.id;
-        ctx.windowId = t.windowId ?? null;
-      }
-    }
-    // Most calls leave the pin alone: let the client's next call in.
-    if (autoCreatedTabId == null && !_holdsClientAdmission(toolName, params)) {
-      releaseAdmission();
-    }
-
-    const callMeta = {
-      bridge: true,
-      confirmed: message.confirmed === true,
-      approvedFor: message.approvedFor, // { site, tabId }: the page the user was asked about
-      asked: message.asked === true, // the server asked (confirm mode), whatever our rules say
-    };
-    if (isolated) Tab.beginCall(clientId);
-    try {
-      entry.state = "waiting";
-      result = await _withCallContext(ctx, () =>
-        _runInToolLanes(toolName, params, ctx, () => {
-          if (entry.state !== "cancelled") entry.state = "running";
-          entry.runningAt = _swNow();
-          // run_code scripts ask for undo data per call ({runId, seq}); it is
-          // captured in handleToolCall, after every policy gate passed.
-          if (message.captureUndo && typeof message.captureUndo === "object") ctx.captureUndo = message.captureUndo;
-          return handleToolCallWithRecording(toolName, params, message.id, callMeta, ctx);
-        }),
-      );
-    } finally {
-      if (isolated) Tab.endCall(clientId);
-    }
-
-    if (isolated) {
-      _ensureIsolationSweepAlarm();
-      if (autoCreatedTabId != null && result && typeof result === "object") {
-        result.autoCreatedTab = true;
-        result.tabId = result.tabId ?? autoCreatedTabId;
-      }
-      // Tools that used to activate/focus a tab now only re-target
-      // this client's working tab.
-      const nextTabId = _repinTargetFromResult(toolName, params, result);
-      if (nextTabId != null) {
-        const nextTab = await chrome.tabs.get(nextTabId).catch(() => null);
-        if (nextTab) _setClientPin(clientId, nextTab);
-      }
-    } else {
-      // Auto-pin after a successful MCP-originated navigate /
-      // open_new_tab / switch_tab when this client has no pin
-      // yet. We never override an existing pin silently.
-      if (
-        clientId &&
-        !pinCtx &&
-        !result?.error &&
-        _AUTOPIN_TOOLS.has(toolName) &&
-        !_clientPins.has(clientId)
-      ) {
-        try {
-          let candidateTabId =
-            result?.tabId ??
-            result?.tab?.id ??
-            result?.id ??
-            null;
-          let candidate = null;
-          if (candidateTabId != null) {
-            candidate = await chrome.tabs
-              .get(candidateTabId)
-              .catch(() => null);
-          }
-          if (!candidate) {
-            const [active] = await chrome.tabs.query({
-              active: true,
-              currentWindow: true,
-            });
-            candidate = active || null;
-          }
-          if (candidate) {
-            const pinEntry = _setClientPin(clientId, candidate);
-            if (pinEntry && result && typeof result === "object") {
-              result.autoPinned = true;
-              result.pinnedTabId = pinEntry.tabId;
-            }
-          }
-        } catch (pinErr) {
-          _debugWarn(
-            "[AutoDOM] auto-pin failed:",
-            pinErr?.message || pinErr,
-          );
+        let candidateTabId =
+          result?.tabId ??
+          result?.tab?.id ??
+          result?.id ??
+          null;
+        let candidate = null;
+        if (candidateTabId != null) {
+          candidate = await chrome.tabs
+            .get(candidateTabId)
+            .catch(() => null);
         }
+        if (!candidate) {
+          const [active] = await chrome.tabs.query({
+            active: true,
+            currentWindow: true,
+          });
+          candidate = active || null;
+        }
+        if (candidate) {
+          const pinEntry = _setClientPin(clientId, candidate);
+          if (pinEntry && result && typeof result === "object") {
+            result.autoPinned = true;
+            result.pinnedTabId = pinEntry.tabId;
+          }
+        }
+      } catch (pinErr) {
+        _debugWarn(
+          "[AutoDOM] auto-pin failed:",
+          pinErr?.message || pinErr,
+        );
       }
     }
-    return result;
-  } finally {
-    releaseAdmission();
   }
+  return result;
 }
 
-// Service-worker / extension half of autodom_diagnostics. Reports every
-// per-client pin (so the agent can see whether a sibling IDE has the page
-// pinned), basic tab metrics, active-agent-run state and the tool lanes.
+// The server's files name a session by the start of its id's SHA-256 (sessionTag in
+// server/sessions.js), and that is what it asks about.
+async function _isTagLive(tag) {
+  const Tab = _AutoDOMTabGroup();
+  await Tab?.ready();
+  for (const { clientId } of Tab?.snapshot() || []) if ((await _sessionTag(clientId)) === tag) return true;
+  return false;
+}
+async function _sessionTag(session) {
+  if (/^[0-9a-f]{16}$/.test(session)) return session;
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(session))));
+  return [...hash.slice(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// The lanes `clientId` is in. A label names a client and its tool, a key a tab:
+// other clients' are left out and counted.
+function _lanesOf(snap, clientId) {
+  if (!snap) return null;
+  const mine = (label) => !!label && label.includes(`:${clientId}:`);
+  const ownKey = `client:${clientId}`;
+  const lanes = snap.lanes
+    .filter((l) => l.key === ownKey || mine(l.holder) || l.waiting.some(mine))
+    .map((l) => (l.key === ownKey ? l : { ...l, holder: l.holder && !mine(l.holder) ? "another client" : l.holder, waiting: l.waiting.filter(mine) }));
+  return {
+    ...snap,
+    gate: {
+      ...snap.gate,
+      exclusive: snap.gate.exclusive && !mine(snap.gate.exclusive) ? "another client" : snap.gate.exclusive,
+      waiting: snap.gate.waiting.filter((w) => mine(w.label)),
+    },
+    lanes,
+    holders: snap.holders.filter((h) => mine(h.label) || h.keys.includes(ownKey)),
+    otherLanes: snap.lanes.length - lanes.length,
+  };
+}
+
+// Service-worker / extension half of autodom_diagnostics: the calling client's
+// pin, tabs, calls and lanes, how many other sessions there are, basic tab
+// metrics and active-agent-run state.
 async function _bridgeDiagnostics(clientId) {
+  const mine = (entry) => entry.clientId === clientId;
   const pins = [];
   for (const [cid, pin] of _clientPins) {
+    if (cid !== clientId) continue;
     pins.push({
       clientId: cid,
       tabId: pin.tabId,
@@ -5066,7 +5457,7 @@ async function _bridgeDiagnostics(clientId) {
       active: true,
       currentWindow: true,
     });
-    if (t) {
+    if (t && !_isAnothersTab(clientId, t.id)) {
       activeTab = {
         id: t.id,
         windowId: t.windowId,
@@ -5077,7 +5468,9 @@ async function _bridgeDiagnostics(clientId) {
   } catch (_) {}
   const Tab = _AutoDOMTabGroup();
   const now = Date.now();
+  const clients = Tab ? Tab.snapshot() : [];
   return {
+    others: { sessions: clients.filter((c) => !mine(c)).length },
     timing: {
       swAgeMs: Math.round(_swNow()),
       callsSinceBoot: _bridgeCallsSinceBoot,
@@ -5087,7 +5480,7 @@ async function _bridgeDiagnostics(clientId) {
     tabIsolation: {
       supported: !!Tab?.supported(),
       enabled: Tab ? await Tab.isEnabled() : false,
-      clients: Tab ? Tab.snapshot() : [],
+      clients: clients.filter(mine),
     },
     tabCount,
     activeTab,
@@ -5101,12 +5494,12 @@ async function _bridgeDiagnostics(clientId) {
       : null,
     toolLanes: {
       enabled: _toolLanesEnabled(),
-      lanes: _ToolLanes ? _ToolLanes.snapshot() : null,
-      admission: _admissionLanes ? _admissionLanes.snapshot() : null,
+      lanes: _lanesOf(_ToolLanes?.snapshot(), clientId),
+      admission: _lanesOf(_admissionLanes?.snapshot(), clientId),
     },
     bridgeCalls: {
       inflight: _inflightBridgeCalls.size,
-      calls: [..._inflightBridgeCalls.values()].map((e) => ({
+      calls: [..._inflightBridgeCalls.values()].filter(mine).map((e) => ({
         id: e.id,
         tool: e.tool,
         clientId: e.clientId,
@@ -5116,9 +5509,9 @@ async function _bridgeDiagnostics(clientId) {
         deadlineInMs: e.deadline - now,
         orphaned: !!e.ctx?.orphaned,
       })),
-      recentCancelled: _recentCancelledCalls.slice(),
+      recentCancelled: _recentCancelledCalls.filter(mine),
     },
-    inflightCalls: [..._inflightCallContexts].map((c) => ({
+    inflightCalls: [..._inflightCallContexts].filter(mine).map((c) => ({
       callId: c.callId,
       origin: c.origin,
       clientId: c.clientId,
@@ -5234,7 +5627,9 @@ const _WS_CONN_MESSAGE_HANDLERS = Object.freeze({
   BROWSER_STATE: _onWsConn_BROWSER_STATE,
   TOOL_CALL: _onWsConn_TOOL_CALL,
   TOOL_CANCEL: _onWsConn_TOOL_CANCEL,
+  UPLOAD_CONTENTS: _onWsConn_UPLOAD_CONTENTS,
   CLIENT_GONE: _onWsConn_CLIENT_GONE,
+  SESSIONS_SERVED: _onWsConn_SESSIONS_SERVED,
   APPROVAL_REQUEST: _onWsConn_APPROVAL_REQUEST,
   APPROVAL_DONE: (message) => _approvals?.remove(message),
   SERVER_INFO: _onWsConn_SERVER_INFO,
@@ -5287,13 +5682,14 @@ function _socketPort(sock) {
 // The server on the port, or the helper, could not take part in the proof.
 const LINK_REFUSALS_SHOWN = 3; // one or two can be a server that is just starting
 let _linkRefusals = 0;
+let _refusalShown = null; // as _linkProblem, until something else is on the port
 function _noteLinkRefused(port, why, helper) {
   _linkRefusals += 1;
   _debugWarn(`[AutoDOM] No link on port ${port}: ${why}`);
   if (helper === "missing") _linkProblem = null; // the status says "Set up AutoDOM"
   else if (helper === "old") _linkProblem = `AutoDOM's helper is older than this extension. ${_setupHintNow() || ""}`.trim();
   else if (_linkRefusals >= LINK_REFUSALS_SHOWN) {
-    _linkProblem = `The program on port ${port} is not your AutoDOM server. Stop it, or choose another port in Config, Advanced.`;
+    _linkProblem = _refusalShown = `The program on port ${port} is not your AutoDOM server. Stop it, or choose another port in Config, Advanced.`;
   }
   broadcastStatus(false);
 }
@@ -5301,14 +5697,16 @@ function _noteLinkRefused(port, why, helper) {
 // A server from before the proof. It is never linked: it is asked for its version and, under the
 // same settings as always, told to update itself. It then restarts and proves itself.
 async function _updateOldServer() {
-  const older = (version) => `The AutoDOM server${version ? ` (${version})` : ""} is older than this extension. Update AutoDOM to link again.`;
+  const older = (version, onlyRestart) =>
+    `The AutoDOM server${version ? ` (${version})` : ""} is older than this extension. ` +
+    (onlyRestart ? "Its newer version is in place: restart your AI tools to link again." : "Update AutoDOM to link again.");
   _linkProblem = older();
   broadcastStatus(false);
   const info = await _requestBridgeStatus();
   if (!_oldServer) return;
   if (info?.version) {
     _serverVersion = String(info.version);
-    _linkProblem = older(_serverVersion);
+    _linkProblem = older(_serverVersion, info.staleOnDisk);
     broadcastStatus(false);
     // Its files are new already: it restarts by itself.
     if (!info.staleOnDisk) await _maybeSyncServerToExtension(_serverVersion).catch(() => {});
@@ -5333,12 +5731,14 @@ function _dropSocket() {
   }
   ws = _linking = _oldServer = null;
   isConnected = false;
+  _linkChanged(false);
   stopKeepAlive();
 }
 
 function connectWebSocket(port) {
+  if (_linking || _oldServer) return; // it keeps its port
   wsPort = port || getCurrentPort();
-  if (_linking || _oldServer || (ws && ws.readyState === WebSocket.OPEN)) return;
+  if (ws && ws.readyState === WebSocket.OPEN) return;
 
   try {
     const socket = new WebSocket(`ws://127.0.0.1:${getCurrentPort()}`);
@@ -5354,8 +5754,9 @@ function connectWebSocket(port) {
     socket.onopen = () => {
       link = globalThis.AutoDOMLinkProof.openLink({
         port,
-        send: (message) => socket.send(JSON.stringify(message)),
-        askHelper: _nativeHostRequest,
+        send: ifCurrent((message) => socket.send(JSON.stringify(message))),
+        // The helper knows our origin from Chrome; Firefox does not tell it.
+        askHelper: (cmd, facts) => _nativeHostRequest(cmd, { ...facts, origin: globalThis.location?.origin }),
         onLinked: ifCurrent(linked),
         onOldServer: ifCurrent(() => {
           _linking = null;
@@ -5372,9 +5773,11 @@ function connectWebSocket(port) {
     const linked = () => {
       _linking = null;
       ws = socket;
+      wsPort = port; // another connect request may have moved it meanwhile
       isConnected = true;
       _linkRefusals = 0;
       _connectFailureStreak = 0;
+      _linkChanged(true);
       // A relink after a drop shorter than the blip grace is not news: the
       // popup never showed the drop, so it gets no "Connected" line either.
       const blipRelink =
@@ -5383,7 +5786,6 @@ function connectWebSocket(port) {
       _installPlaceLive = false; // this link's SERVER_INFO has not come yet
       _noteLinkUp();
       _noteBridgeActivity();
-      _cancelIsolationDisconnectRelease();
       _startupRestoreOnly = false;
       autoConnectFallbackTried = false;
       lastConnectedPort = getCurrentPort();
@@ -5439,12 +5841,16 @@ function connectWebSocket(port) {
     };
 
     socket.onclose = (event) => {
+      // 1008: it did not take our proof.
+      if (link && _linking === socket && event.code === 1008) _noteLinkRefused(port, "the server refused the proof", "ok");
       link?.end();
       if (_linking === socket) _linking = null;
       if (_oldServer === socket) _oldServer = null;
+      if (ws && ws !== socket) return; // another one is the link, or its own close is still to come
       if (ws === socket) ws = null;
       if (socketOpened) _linkLostAt = Date.now();
       isConnected = false;
+      _linkChanged(false);
       stopKeepAlive();
       stopInactivityTimer();
       resolvePendingAiRequests("MCP disconnected before the AI agent replied.");
@@ -5452,10 +5858,6 @@ function connectWebSocket(port) {
       _debugLog(
         `[AutoDOM] WebSocket disconnected: code=${event.code}, reason=${event.reason}, wasClean=${event.wasClean}`,
       );
-      // Give a restarting bridge time to reconnect before dropping the
-      // session's tab group; the idle sweep is the backstop.
-      _scheduleIsolationDisconnectRelease();
-
       const currentPort = getCurrentPort();
       const fallbackPort =
         Number.isFinite(lastConnectedPort) && lastConnectedPort > 0
@@ -5502,6 +5904,12 @@ function connectWebSocket(port) {
     };
 
     socket.onerror = (err) => {
+      if (!link && _refusalShown) {
+        // Nothing listens there any more.
+        if (_linkProblem === _refusalShown) _linkProblem = null;
+        _refusalShown = null;
+        _linkRefusals = 0;
+      }
       _debugWarn(
         "[AutoDOM] WebSocket error:",
         err?.message || err?.type || "connection refused",
@@ -5510,7 +5918,7 @@ function connectWebSocket(port) {
         _startupRestoreOnly = false;
         broadcastStatus(
           false,
-          "Bridge not reachable yet. AutoDOM keeps retrying by itself.",
+          _linkDownText("Bridge not reachable yet. AutoDOM keeps retrying by itself."),
           "info",
         );
       } else if (!isConnected) {
@@ -5528,7 +5936,7 @@ function connectWebSocket(port) {
           });
           broadcastStatus(
             false,
-            `Connection refused on port ${currentPort}. Trying last working port ${lastConnectedPort}.`,
+            _linkDownText(`Connection refused on port ${currentPort}. Trying last working port ${lastConnectedPort}.`),
             "warn",
           );
           startAutoConnect(lastConnectedPort, { initialDelayMs: RECONNECT_INITIAL_DELAY_MS });
@@ -5626,7 +6034,17 @@ function _sendFirstKeepalive(socket) {
       socket.send(JSON.stringify({ type: "BRIDGE_STATUS", id: "ext-open" }));
     } catch (_) {}
     startKeepAlive();
+    void _announceSessions(socket);
   });
+}
+
+// A bridge that was started again does not know in which browser a session is.
+async function _announceSessions(socket) {
+  const mine = await _AutoDOMTabGroup()?.announced();
+  if (ws !== socket || socket.readyState !== WebSocket.OPEN) return;
+  try {
+    socket.send(JSON.stringify({ type: "SESSIONS", ids: [], ...mine }));
+  } catch (_) {}
 }
 
 function startKeepAlive() {
@@ -5687,7 +6105,7 @@ const _approvals = globalThis.AutoDOMApprovals?.make({
 chrome.notifications?.onClicked?.addListener((id) => {
   if (id !== APPROVAL_NOTE_ID) return;
   // Needs a user gesture; where a notification click is not one, the icon works.
-  chrome.windows.getLastFocused((win) => void chrome.sidePanel?.open?.({ windowId: win?.id })?.catch?.(() => {}));
+  chrome.windows.getLastFocused((win) => void AutoDOMBrowser.panel.open(win?.id).catch(() => {}));
 });
 
 // The toolbar badge: how many actions wait for the user, else a dot for an update.
@@ -5703,13 +6121,19 @@ async function _drawBadge(waiting) {
   if (text) chrome.action.setBadgeBackgroundColor?.({ color: "#f97316" }); // --accent in popup.css
 }
 
-// The server names the site when the call names a URL; otherwise it is the page
-// this client works on, which only we know.
+// The server names the site when the call names a URL, and else the page the call was held
+// for (shown). Never the page the user looks at: the user would approve for the wrong one.
 async function _onWsConn_APPROVAL_REQUEST(message) {
-  let domain = message.domain;
-  if (!domain) domain = (await _approvalPage(message.clientId, { tool: message.tool })).page?.site || null;
-  await _approvals?.add({ ...message, domain });
+  const owner = message.session ?? message.clientId;
+  if (_AutoDOMTabGroup()?.sessionState(owner).status === "ended") return;
+  // What the hold was made for stays the question. Only one that knows no page is looked up.
+  const { target, ...request } = message;
+  const page = message.shown ?? (message.domain ? null : (await _approvalPage(owner, { tool: message.tool, params: target })).page ?? null);
+  await _approvals?.add({ ...request, domain: message.domain || page?.site || null, shown: page, noPage: page ? !page.site : false });
 }
+
+// What a session asked for goes with it.
+globalThis.AutoDOMTabGroup?.onRelease?.((clientId) => void _approvals?.dropClient(clientId));
 
 // ─── Message Handler from Popup ──────────────────────────────
 
@@ -5728,6 +6152,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!from) {
     _debugWarn("[AutoDOM] Refused message:", message.type, "from", sender?.tab ? `tab ${sender.tab.id}` : sender?.url || "unknown");
     sendResponse({ ok: false, error: `${message.type} is not accepted from here. Use AutoDOM's side panel.` });
+    return false;
+  }
+  // A page can make this up, so all it can do is have its own tab left to the user.
+  if (message.type === "AUTODOM_USER_INPUT") {
+    _noteUserInput(sender.tab.id, { soft: message.soft === true, at: Math.min(Number(message.at) || Date.now(), Date.now()) });
     return false;
   }
   if (message.type === "SW_KEEPALIVE") {
@@ -6158,7 +6587,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       linked: isConnected,
       running: shouldRunMcp,
       port: getCurrentPort(),
-      recording: sessionRecording.active,
+      recording: _activeRecordings().length > 0,
       provider: _providerStatusPayload(aiProviderSettings, effectiveModel),
       link: _linkStatusNow(),
       browsers: _linkBrowsers,
@@ -6331,9 +6760,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           ...(pending.ctx || {}),
           origin: "confirm",
         });
+        // The session may have given the tab back, or ended, since.
+        if (confirmCtx.isolated && confirmCtx.tabId != null) {
+          const refused = _AutoDOMTabGroup().refuseTab(confirmCtx.clientId, confirmCtx.tabId);
+          if (refused) throw refused;
+        }
         const result = await _withCallContext(confirmCtx, () =>
           _runInToolLanes(pending.tool, pending.params, confirmCtx, async () => {
-            const now = pending.page && (await _pageOfCall(pending.params, confirmCtx));
+            const now = pending.page && (await _pageOfCall(pending.tool, pending.params, confirmCtx));
             if (now && !_samePage(pending.page, now)) throw new Error(_pageChangedMessage(pending.page, now));
             return _runToolHandler(pending.tool, handler, pending.params, confirmCtx);
           }),
@@ -6794,7 +7228,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "TOGGLE_CHAT_PANEL") {
     (async () => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      const shown = !!tab && (await _toggleNativeSidePanelForWindow(tab.windowId));
+      const shown = !!tab && (await AutoDOMBrowser.panel.toggle(tab.windowId));
       sendResponse(shown ? { success: true, mcpActive: isConnected } : { error: "This browser cannot open AutoDOM's side panel." });
     })().catch((err) => sendResponse({ error: err.message }));
     return true;
@@ -6803,7 +7237,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // ─── User Action Recording ─────────────────────────────────
   // Record user interactions reported by content scripts into the session.
   if (message.type === "USER_ACTION") {
-    if (sessionRecording.active) {
+    if (_activeRecordings().length) {
       const action = message.action;
       recordAction(
         action.type,
@@ -7061,36 +7495,38 @@ async function toolBrowserWaitFor(params = {}, ctx) {
   return { success: true, elapsed: timeout };
 }
 
+// The tab browser_tabs means by listIndex, or by index in a window.
+async function _tabAtPosition(params) {
+  if (typeof params.listIndex === "number") {
+    const tabs = await chrome.tabs.query({});
+    return tabs[params.listIndex] || null;
+  }
+  if (typeof params.index === "number" && typeof params.windowId === "number") {
+    const tabs = await chrome.tabs.query({ windowId: params.windowId });
+    return tabs.find((t) => t.index === params.index) || null;
+  }
+  if (typeof params.index === "number" && params.currentWindow === true) {
+    const tabs = await chrome.tabs.query({ currentWindow: true });
+    return tabs[params.index] || null;
+  }
+  return null;
+}
+
 async function toolBrowserTabs(params = {}, ctx) {
   const action = String(params.action || "list").toLowerCase();
   if (action === "list") return toolListTabs({ currentWindow: params.currentWindow === true, all: params.all }, ctx);
   if (action === "new") {
     return toolOpenNewTab({ url: params.url || "about:blank", active: true }, ctx);
   }
-  const resolveTabForIndex = async () => {
-    if (typeof params.listIndex === "number") {
-      const tabs = await chrome.tabs.query({});
-      return tabs[params.listIndex] || null;
-    }
-    if (typeof params.index === "number" && typeof params.windowId === "number") {
-      const tabs = await chrome.tabs.query({ windowId: params.windowId });
-      return tabs.find((t) => t.index === params.index) || null;
-    }
-    if (typeof params.index === "number" && params.currentWindow === true) {
-      const tabs = await chrome.tabs.query({ currentWindow: true });
-      return tabs[params.index] || null;
-    }
-    return null;
-  };
   if (action === "select") {
     if (params.tabId) return toolSwitchTab({ tabId: params.tabId }, ctx);
-    const tab = await resolveTabForIndex();
+    const tab = await _tabAtPosition(params);
     if (tab) return toolSwitchTab({ tabId: tab.id }, ctx);
     return { error: "browser_tabs select requires tabId, listIndex, or windowId + index" };
   }
   if (action === "close") {
     if (params.tabId) return toolCloseTab({ tabId: params.tabId }, ctx);
-    const tab = await resolveTabForIndex();
+    const tab = await _tabAtPosition(params);
     if (tab) return toolCloseTab({ tabId: tab.id }, ctx);
     if (typeof params.listIndex === "number" || typeof params.index === "number") return { error: "Tab not found" };
     const activeTab = await getActiveTab(ctx);
@@ -7265,6 +7701,38 @@ const TOOL_HANDLERS = new Map([
   ["browser_close", toolBrowserClose],
 ]);
 
+// The session a call is in. null: the user's, and a client that never began one.
+const _sessionOf = (ctx) => (ctx?.isolated && ctx.session ? ctx.clientId : null);
+
+// Who started the tab recording the offscreen page holds, running or finished:
+// { clientId, session, tabId, freeWith }. clientId is null for the user and without
+// isolation. The recording ends with its session; without one, freeWith is the
+// bridge client whose finish_session frees the film. Undefined when nobody remembers.
+// Stored for as long as the offscreen page can live: over a worker restart.
+let _tabRecordingBy;
+const TAB_RECORDING_KEY = "autodom.tabRecordingBy";
+const _tabRecordingKnown = Promise.resolve(chrome.storage.session?.get(TAB_RECORDING_KEY))
+  .then((got) => {
+    if (_tabRecordingBy === undefined) _tabRecordingBy = got?.[TAB_RECORDING_KEY] ?? undefined;
+  })
+  .catch(() => {});
+function _setTabRecordingBy(owner) {
+  _tabRecordingBy = owner;
+  chrome.storage.session?.set({ [TAB_RECORDING_KEY]: owner ?? null })?.catch?.(() => {});
+}
+const _macroTabs = new Set();
+
+// Null when the caller may stop the tab recording and have its film. Of an owner
+// nobody remembers, a client without a session gets it, as before sessions.
+async function _refuseTabRecording(ctx) {
+  if (!ctx?.isolated) return null;
+  await _tabRecordingKnown;
+  if (_tabRecordingBy === undefined ? !ctx.session : _tabRecordingBy.clientId === ctx.clientId) return null;
+  const status = await _sendRawOffscreenRecorderMessage({ type: "AUTODOM_REC_STATUS" });
+  if (!status?.recording && !status?.lastObjectUrl) return null; // nothing there: the tool says so
+  return { error: "TAB_IN_USE: the tab recording was not started by this session.", code: "TAB_IN_USE" };
+}
+
 // ─── Register Media / Image / Recorder tools (from media-tools.js) ──
 // Bound to SW helpers via a context object. Offscreen messaging is used
 // for tab recording (MediaRecorder lives in the offscreen document).
@@ -7281,16 +7749,48 @@ try {
     for (const [name, fn] of Object.entries(mediaHandlers)) {
       TOOL_HANDLERS.set(name, fn);
     }
+    // Which pages have a macro recorder: it goes with the hand-back (_giveTabBack).
+    const startMacro = mediaHandlers.macro_record_start;
+    if (startMacro) {
+      TOOL_HANDLERS.set("macro_record_start", async (params, ctx) => {
+        const result = await startMacro(params, ctx);
+        if (result?.ok && ctx?.tabId != null) _macroTabs.add(ctx.tabId);
+        return result;
+      });
+    }
     // Keep every chat panel's ○ tab-record toggle in sync.
     for (const name of ["tab_recording_start", "tab_recording_stop"]) {
       const fn = mediaHandlers[name];
       if (typeof fn !== "function") continue;
       TOOL_HANDLERS.set(name, async (params, ctx) => {
-        const result = await fn(params, ctx);
         const started = name === "tab_recording_start";
+        await _tabRecordingKnown;
+        const before = _tabRecordingBy;
+        const mine = {
+          clientId: ctx?.isolated ? ctx.clientId : null,
+          session: _sessionOf(ctx),
+          tabId: ctx?.tabId ?? null,
+          freeWith: ctx?.origin === "bridge" && !_sessionOf(ctx) ? ctx.clientId : null,
+        };
+        // From before the start: until it is answered, the end of the session whose
+        // film is still held must not stop this one. Kept after a stop.
+        if (started) _setTabRecordingBy(mine);
+        let result;
+        try {
+          result = await fn(params, ctx);
+        } finally {
+          if (started && (!result || result.ok === false || result.error) && _tabRecordingBy === mine) _setTabRecordingBy(before);
+        }
         const ok = !!result && result.ok !== false && !result.error;
         if (!started || ok) _broadcastToolbarState({ tabRecording: started && ok });
         return result;
+      });
+    }
+    const recordingStatus = mediaHandlers.tab_recording_status;
+    if (recordingStatus) {
+      TOOL_HANDLERS.set("tab_recording_status", async (params, ctx) => {
+        const { lastObjectUrl, ...rest } = (await recordingStatus(params, ctx)) || {};
+        return lastObjectUrl === undefined || (await _refuseTabRecording(ctx)) ? rest : { ...rest, lastObjectUrl };
       });
     }
   }
@@ -7303,6 +7803,16 @@ try {
 // resolve their tab once at start and then address it by id, so they
 // keep working after the bridge call that started them has returned.
 const WORKFLOW_RUNNER_CLIENT_ID = "autodom-workflow-runner";
+_AutoDOMTabGroup()?.configure({
+  standalone: [WORKFLOW_RUNNER_CLIENT_ID],
+  pins: {
+    get: (clientId) => _clientPins.get(clientId)?.tabId,
+    // Restored; _resolveClientPin() fills in the rest.
+    set: (clientId, tabId) => {
+      if (!_clientPins.has(clientId)) _clientPins.set(clientId, { tabId, windowId: null, lastUrl: null, lastTitle: null, pinnedAt: Date.now() });
+    },
+  },
+});
 let workflowEngine = null;
 try {
   if (globalThis.AutoDOMWorkflow?.makeEngine) {
@@ -7312,11 +7822,10 @@ try {
       waitForTabComplete,
       storage: chrome.storage,
       log: _debugWarn,
-      getSessionRecording: async () => sessionRecording,
-      captureScreenshot: async (tabId) => {
-        const tab = await chrome.tabs.get(tabId);
-        return _withoutActionCursor(tabId, () => _captureBackgroundTab(tab, { format: "jpeg", quality: 60 }));
-      },
+      getSessionRecording: async (callCtx) => _recordingOf(callCtx),
+      isSessionLive: _isTagLive,
+      sessionTag: _sessionTag,
+      captureScreenshot: _workflowScreenshot,
       openRunTab: _openWorkflowRunTab,
       closeRunTab: (tabId) => _closeRunTab(tabId),
       llmPick: _workflowLlmPick,
@@ -7329,12 +7838,17 @@ try {
       // run_undo writes to each recorded call's tab. The bridge checked the
       // caller's tab; every other destination gets the same checks here.
       checkUndoTarget: _checkUndoTarget,
+      checkTab: _checkRunTab,
+      whileOurs: (tabId, work) => (_tabGuard ? _tabGuard.whileOurs(tabId, work, { script: true }) : work),
+      recordingEnds: (tabId, { released }) => (released ? _tabGuard?.endedWhileDriven(tabId) : _tabGuard?.handedOver(tabId)),
+      beginStep: (tabId, action, params) => _tabGuard?.begin(tabId, _STEP_TOOL[action] || "click", params) || (() => {}),
       stepGuard: _workflowStepGuard,
     });
     for (const [name, fn] of Object.entries(workflowEngine.handlers)) {
       TOOL_HANDLERS.set(name, fn);
     }
     workflowEngine.hydrate().catch(() => {});
+    _AutoDOMTabGroup()?.onRelease((sessionId) => workflowEngine.endRunsOf(sessionId));
   }
 } catch (wfErr) {
   _debugWarn("[AutoDOM SW] Failed to wire workflow engine:", wfErr && wfErr.message);
@@ -7352,12 +7866,55 @@ function _mirrorWorkflowToServer(workflow, info) {
   } catch (_) {}
 }
 
-// Background tab for unattended runs: in the AutoDOM group when isolation
-// is on, never the tab the user is looking at.
-async function _openWorkflowRunTab() {
+// What a workflow step is to the tab guard; the others act on the page.
+const _STEP_TOOL = {
+  navigate: "navigate", hover: "hover", scroll: "scroll", fill: "type_text", select: "select_option", press: "press_key",
+  wait: "wait_for_text", assert: "wait_for_text", upload: "wait_for_text",
+};
+
+// Why a session's run must not go on in its tab, null when it may. The user's
+// runs, schedules and tabs opened for a run of their own are not looked at.
+async function _checkRunTab(tabId, startedBy, { paused = false, ownTab = false } = {}) {
+  const Tab = _AutoDOMTabGroup();
+  // Nobody is told, but nothing goes on in a tab the user opened a page in: not a run in
+  // a tab opened for it, nor one of a client in its tab. The user's runs in theirs do.
+  const told = Tab && startedBy && (Tab.isSession(startedBy) || Tab.sessionState(startedBy).status === "ended");
+  if (_tabGuard && Tab && !told && (ownTab || startedBy)) {
+    if (Tab.clientOwning(tabId) != null) await _tabGuard.usersPage(tabId);
+    if (_tabGuard.wasGiven(tabId)) return { error: "The user opened a page in this run's tab, so the run stopped and left the tab to them.", code: "TAB_NAVIGATED", stop: true, theirs: true };
+  }
+  if (!_tabGuard || !startedBy || Tab.clientOwning(tabId) === WORKFLOW_RUNNER_CLIENT_ID) return null;
+  if (!Tab.isSession(startedBy) && Tab.sessionState(startedBy).status !== "ended") return null;
+  // The run may be going on by itself: the session has to hear it too. Not what
+  // the user did during a pause, which the run accepts.
+  return _tabGuard.check(startedBy, tabId, { keep: !paused });
+}
+
+// startedBy: the session whose run it is, null for the user's and schedules. A run
+// can outlive its session; then the tab may be the user's again.
+async function _workflowScreenshot(tabId, startedBy) {
+  const tab = await chrome.tabs.get(tabId);
+  let ctx = null;
+  if (startedBy) {
+    const Tab = _AutoDOMTabGroup();
+    // A newTab run of a client without a session works in a tab of the runner's.
+    const holder = Tab.clientOwning(tabId) === WORKFLOW_RUNNER_CLIENT_ID ? WORKFLOW_RUNNER_CLIENT_ID : startedBy;
+    const refused = Tab.refuseTab(holder, tabId);
+    if (refused) throw refused;
+    ctx = { isolated: true, clientId: holder };
+  }
+  return _withoutActionCursor(tabId, () =>
+    _captureBackgroundTab(tab, { format: "jpeg", quality: 60 }, { ctx }),
+  );
+}
+
+// Background tab for a run of its own: in the AutoDOM group when isolation is
+// on, never the tab the user is looking at. It is the session's that started the
+// run; null (the user, a schedule, a client without a session): the runner's.
+async function _openWorkflowRunTab(session = null) {
   const Tab = _AutoDOMTabGroup();
   if (Tab && (await Tab.isEnabled())) {
-    return Tab.createOwnedTab(WORKFLOW_RUNNER_CLIENT_ID, { url: "about:blank" });
+    return Tab.createOwnedTab(session || WORKFLOW_RUNNER_CLIENT_ID, { url: "about:blank" });
   }
   return chrome.tabs.create({ url: "about:blank", active: false });
 }
@@ -7404,9 +7961,13 @@ async function _workflowLlmPick(prompt) {
 // Scheduled workflow runs open a background tab (in the AutoDOM group when
 // isolation is on) and close it afterwards unless the schedule keeps it.
 async function _closeRunTab(tabId) {
-  try {
-    await _AutoDOMTabGroup()?.closeManagedTab?.(WORKFLOW_RUNNER_CLIENT_ID, tabId, { force: true });
-  } catch (_) {}
+  const Tab = _AutoDOMTabGroup();
+  if (Tab && (await Tab.isEnabled())) {
+    // Nobody's any more: the user took it, or opened a page in it. While its client is
+    // being released, that closes it or leaves it to the user.
+    const holder = Tab.clientOwning(tabId);
+    if (holder == null || Tab.sessionState(holder).status !== "live" || (await Tab.closeManagedTab(holder, tabId)).handled) return;
+  }
   try { await chrome.tabs.remove(tabId); } catch (_) {}
 }
 
@@ -7682,7 +8243,7 @@ async function handleToolCall(tool, params, id, ctx) {
       tool,
       params,
       id,
-      page: globalThis.AutoDOMActionGate?.domainLimits.actsOnPage(tool, params) ? await _pageOfCall(params, ctx) : null,
+      page: await _pageOfCall(tool, params, ctx),
       // The confirmed call later runs on the same tab/client as this one.
       ctx: ctx
         ? {
@@ -7724,7 +8285,7 @@ async function handleToolCall(tool, params, id, ctx) {
     return await _runToolHandler(tool, handler, params, ctx);
   } catch (err) {
     if (err?.cancelled) return _cancelledResult(err.reason);
-    return { error: err.message };
+    return _codedErrorResult(err) || { error: err.message };
   }
 }
 
@@ -7734,6 +8295,7 @@ async function handleToolCall(tool, params, id, ctx) {
 // on the tab the dialog is seen at once: the action that opened it
 // returns, and other page tools answer DIALOG_OPEN in place of a timeout.
 const _pendingDialogs = new Map(); // tabId → { type, message, default_prompt? }
+const _promptDefaults = new WeakMap(); // pending dialog → its default text, uncut
 const _dialogWatchTabs = new Set(); // tabs whose debugger session is kept for dialog events
 const _dialogWaiters = new Map(); // tabId → Set<fn> to call when a dialog opens
 const _DIALOG = Symbol("dialog");
@@ -7741,6 +8303,22 @@ const _BLOCKED = Symbol("blocked");
 const PAGE_BLOCKED_AFTER_MS = 1500;
 const PAGE_BLOCKED_PROBE_MS = 1000;
 const _DIALOG_HINT = 'A native dialog is open and blocks the page. Call handle_dialog {action:"accept"|"dismiss"} first.';
+const _onlyUser = new WeakMap(); // pending dialog → why only the user can answer it (Firefox)
+const _dialogForReply = (params) => ({
+  type: params?.type || "alert",
+  message: String(params?.message || "").slice(0, 500),
+  ...(params?.defaultPrompt ? { default_prompt: String(params.defaultPrompt).slice(0, 200) } : {}),
+});
+// For a tool's reply that names the tab's dialog. Tells the browser to whom it did.
+function _reportDialog(tabId, ctx) {
+  const dialog = _pendingDialogs.get(tabId);
+  if (dialog) AutoDOMBrowser.dialogReported(tabId, ctx?.clientId ?? null);
+  return dialog;
+}
+const _dialogHint = (dialog) => {
+  const why = _onlyUser.get(dialog);
+  return why ? `A native dialog is open and blocks the page. Only the user can answer it (${why}): ask them to.` : _DIALOG_HINT;
+};
 // Tools that still work, or must work, while a dialog is open.
 const _DIALOG_SAFE_TOOLS = new Set([
   "handle_dialog", "switch_tab", "open_new_tab", "close_tab", "pin_tab", "unpin_tab",
@@ -7760,24 +8338,22 @@ function _forgetDialogTab(tabId) {
   _dragIntercepts.delete(tabId);
 }
 
-if (chrome.debugger?.onEvent) {
-  chrome.debugger.onEvent.addListener((source, method, params) => {
+if (AutoDOMBrowser.cdp?.onEvent) {
+  AutoDOMBrowser.cdp.onEvent.addListener((source, method, params) => {
     const tabId = source?.tabId;
     if (tabId == null) return;
     if (method === "Input.dragIntercepted") {
       _dragIntercepts.set(tabId, params?.data || null);
     } else if (method === "Page.javascriptDialogOpening") {
-      _pendingDialogs.set(tabId, {
-        type: params?.type || "alert",
-        message: String(params?.message || "").slice(0, 500),
-        ...(params?.defaultPrompt ? { default_prompt: String(params.defaultPrompt).slice(0, 200) } : {}),
-      });
+      _pendingDialogs.set(tabId, _dialogForReply(params));
+      if (params?.onlyUser) _onlyUser.set(_pendingDialogs.get(tabId), params.onlyUser);
+      if (params?.type === "prompt") _promptDefaults.set(_pendingDialogs.get(tabId), String(params.defaultPrompt ?? ""));
       for (const wake of [...(_dialogWaiters.get(tabId) || [])]) wake();
     } else if (method === "Page.javascriptDialogClosed") {
       _pendingDialogs.delete(tabId);
     }
   });
-  chrome.debugger.onDetach.addListener((source) => {
+  AutoDOMBrowser.cdp.onDetach.addListener((source) => {
     if (source?.tabId != null) _forgetDialogTab(source.tabId);
   });
   chrome.tabs.onRemoved.addListener(_forgetDialogTab);
@@ -7787,16 +8363,16 @@ if (chrome.debugger?.onEvent) {
 // dialogWatch setting allows it. A session that is already attached
 // (console capture, HAR) is shared at no extra cost.
 async function _armDialogWatch(tabId) {
-  if (IS_FIREFOX || _dialogWatchTabs.has(tabId)) return;
+  if (_whyNot("Page.handleJavaScriptDialog") || _dialogWatchTabs.has(tabId)) return;
   const mode = (await _getFeatures()).dialogWatch || "owned";
   const shared = _debuggerAttached.has(tabId);
-  if (!shared) {
+  if (!shared && !AutoDOMBrowser.can.watchQuietly) {
     if (mode === "off") return;
     if (mode !== "always" && !_AutoDOMTabGroup()?.isOwnedByAnyClient?.(tabId)) return;
   }
   try {
     await ensureDebugger(tabId);
-    await chrome.debugger.sendCommand({ tabId }, "Page.enable");
+    await AutoDOMBrowser.cdp.sendCommand({ tabId }, "Page.enable");
     _dialogWatchTabs.add(tabId);
     _holdDebugger(tabId, "dialog");
   } catch (_) {
@@ -7829,6 +8405,22 @@ function _orDialog(tabId, promise) {
   });
 }
 
+// Whether nothing runs in the page. extra: more executeScript options.
+const _isPageBlocked = (tabId, extra) =>
+  Promise.race([
+    chrome.scripting.executeScript({ target: { tabId }, func: () => 1, ...extra }).then(() => false, () => false),
+    _sleep(PAGE_BLOCKED_PROBE_MS).then(() => true),
+  ]);
+
+// `promise`, or _BLOCKED a second before the call itself times out; with less than
+// two seconds left, halfway.
+function _beforeDeadline(ctx, promise) {
+  let timer;
+  const left = (ctx?.deadline ?? Date.now() + 30000) - Date.now();
+  const late = new Promise((resolve) => (timer = setTimeout(resolve, Math.max(left - 1000, left / 2), _BLOCKED)));
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
 // For tabs without a dialog watch: when `promise` is slow, inject a
 // trivial script. If that hangs too the page is blocked, and the caller
 // gets _BLOCKED after about 2.5 s in place of the tool timeout.
@@ -7836,11 +8428,7 @@ function _orBlocked(tabId, promise) {
   return new Promise((resolve, reject) => {
     let done = false;
     const timer = setTimeout(async () => {
-      const alive = await Promise.race([
-        chrome.scripting.executeScript({ target: { tabId }, func: () => 1 }).then(() => true, () => true),
-        _sleep(PAGE_BLOCKED_PROBE_MS).then(() => false),
-      ]);
-      if (!alive && !done) {
+      if ((await _isPageBlocked(tabId)) && !done) {
         done = true;
         resolve(_BLOCKED);
       }
@@ -7908,10 +8496,24 @@ async function _withoutSecrets(result, ctx) {
 function _runToolHandlerRaw(tool, handler, params, ctx) {
   const dialog = ctx?.tabId != null ? _pendingDialogs.get(ctx.tabId) : null;
   if (dialog && !_DIALOG_SAFE_TOOLS.has(tool) && !_LANE_FREE_TOOLS.has(tool)) {
-    return { error: "DIALOG_OPEN", dialog, hint: _DIALOG_HINT };
+    return AutoDOMBrowser.isDialogOpen(ctx.tabId).then((open) => {
+      const now = _pendingDialogs.get(ctx.tabId);
+      if (open && now) return { error: "DIALOG_OPEN", dialog: _reportDialog(ctx.tabId, ctx), hint: _dialogHint(now) };
+      if (now === dialog) _pendingDialogs.delete(ctx.tabId);
+      return _runToolHandlerRaw(tool, handler, params, ctx);
+    });
   }
   const exec = () => {
-    const run = () => handler(params || {}, ctx);
+    const run = () => {
+      // Also for clients without a session: what their tools open is not the user's.
+      // A scheduled prompt goes on in no tab of the user's.
+      if (ctx?.origin === "schedule" && ctx.tabId != null && _tabGuard?.wasGiven(ctx.tabId)) {
+        return Promise.resolve({ error: "The user opened a page in this tab. It is theirs now: stop here." });
+      }
+      const end = _tabGuard && ctx?.tabId != null && !ctx.session ? _tabGuard.begin(ctx.tabId, tool, params) : null;
+      const done = handler(params || {}, ctx);
+      return end ? Promise.resolve(done).finally(end) : done;
+    };
     const res = _isObservedCall(tool, params) ? _observeAction(params, ctx, run, tool) : run();
     return _HAR_ACTION_TOOLS.has(tool) ? _withHarStep(tool, params, ctx, res) : res;
   };
@@ -8004,7 +8606,7 @@ function _stepSaveSeq() {
 
 function _stepWanted(tool, ctx) {
   const ST = globalThis.AutoDOMStepTrail;
-  if (!ST || IS_FIREFOX || !isConnected || !(ws && ws.readyState === WebSocket.OPEN)) return false;
+  if (!ST || !AutoDOMBrowser.cdp || !isConnected || !(ws && ws.readyState === WebSocket.OPEN)) return false;
   return ST.shouldCapture(tool, ctx, _featureFlags, OBSERVED_TOOLS.has(tool));
 }
 
@@ -8115,33 +8717,43 @@ async function _stepCapture(tabId, clientId, tool, params, result, n) {
 }
 
 // The visible viewport as a small JPEG. Taken plain and shrunk here: a scaled
-// clip would make Chrome repaint the live tab at that scale (tab-size.js). CDP
-// only: never the captureVisibleTab fallback, which activates the tab and is
-// rate limited.
+// clip would make Chrome repaint the live tab at that scale (tab-size.js); a
+// browser that does not (can.scaledCapture) makes it small itself. CDP only:
+// never the captureVisibleTab fallback, which activates the tab and is rate
+// limited.
 const STEP_SOURCE_QUALITY = 60; // of the full-size picture the frame is made from
 async function _stepSnap(tabId, { width, quality }) {
   try {
     let timer;
     const probe = await Promise.race([
-      chrome.debugger.sendCommand({ tabId }, "Runtime.evaluate", { expression: "[innerWidth, innerHeight]", returnByValue: true }),
+      // The adapter's stand-in for Firefox answers this very expression.
+      AutoDOMBrowser.cdp.sendCommand({ tabId }, "Runtime.evaluate", {
+        expression: "[innerWidth, innerHeight, devicePixelRatio, scrollX, scrollY]",
+        returnByValue: true,
+      }),
       new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error("the page did not answer")), STEP_CDP_TIMEOUT_MS);
       }),
     ]).finally(() => clearTimeout(timer));
     const v = probe?.result?.value;
     if (!Array.isArray(v)) return null;
-    const [iw, ih] = v.map(Number);
-    if (!(iw > 0 && ih > 0)) return null;
+    const [iw, ih, dpr, sx, sy] = v.map(Number);
+    if (!(iw > 0 && ih > 0 && dpr > 0)) return null;
     const k = Math.min(1, width / Math.max(iw, ih));
     const w = Math.max(1, Math.round(iw * k));
     const h = Math.max(1, Math.round(ih * k));
+    const clip = AutoDOMBrowser.can.scaledCapture
+      ? _cdpClip({ x: sx || 0, y: sy || 0, width: iw, height: ih }, await _tabZoom(tabId), w / (iw * dpr))
+      : null;
     const shot = await _tabSize.capture(tabId, {
       format: "jpeg",
-      quality: STEP_SOURCE_QUALITY,
+      quality: clip ? Math.round(quality) : STEP_SOURCE_QUALITY,
       timeoutMs: STEP_CDP_TIMEOUT_MS,
       skipIfBusy: true,
+      clip,
     });
     if (!shot?.data) return null;
+    if (clip) return { data: shot.data, w, h };
     const small = await _resizeDataUrl(`data:image/jpeg;base64,${shot.data}`, { width: w, height: h }, { format: "jpeg", quality });
     return small ? { data: small.slice(small.indexOf(",") + 1), w, h } : null;
   } catch (_) {
@@ -8200,8 +8812,11 @@ function _stepHasState() {
   return !!(_stepSeq?.clients().length || _stepTabs.size);
 }
 
-function _stepTrailDropAll(reason) {
-  for (const id of new Set([...(_stepSeq?.clients() || []), ..._stepTabs.keys()])) _stepTrailRelease(id, reason);
+// Of the clients the tab module has no record of: it does not end those.
+function _stepTrailDropUntracked(reason) {
+  for (const id of new Set([...(_stepSeq?.clients() || []), ..._stepTabs.keys()])) {
+    if (globalThis.AutoDOMTabGroup?.sessionState(id).status !== "live") _stepTrailRelease(id, reason);
+  }
 }
 
 // "Clear temp": forget everything on this side. The server side is flushed by
@@ -8229,7 +8844,7 @@ try {
   });
   // The user cancelled Chrome's "started debugging" bar: respect it, stop
   // capturing that tab rather than re-attaching on the next action.
-  chrome.debugger?.onDetach?.addListener((source, reason) => {
+  AutoDOMBrowser.cdp?.onDetach?.addListener((source, reason) => {
     if (source?.tabId != null && reason === "canceled_by_user") _stepDisabledTabs.add(source.tabId);
   });
 } catch (_) {}
@@ -8294,6 +8909,11 @@ function _watchTabRequests(tabId) {
 // is armed inside the action's own injection instead of one before it.
 const _FUSED_OBSERVE_TOOLS = new Set(["click", "type_text", "press_key", "select_option", "fill_form"]);
 
+const _pageBlockedResult = (when) => ({
+  error: "PAGE_BLOCKED",
+  hint: `The page stopped responding ${when} the action. A native alert/confirm dialog or a long-running script is blocking it; try handle_dialog, or ask the user to dismiss the dialog.`,
+});
+
 async function _observeAction(params, ctx, run, tool) {
   const P = globalThis.AutoDOMWorkflow?._page;
   let tab = null;
@@ -8311,24 +8931,24 @@ async function _observeAction(params, ctx, run, tool) {
   chrome.tabs.onCreated.addListener(onCreated);
   const fused = ctx && _FUSED_OBSERVE_TOOLS.has(tool) ? (ctx._observe = { tabId: tab.id, armed: false, ok: false }) : null;
   try {
-    const [armed] = await Promise.all([
+    // Both wait for a page that is loading or busy, and for ever while a dialog
+    // unknown here is open. Those look the same, so only the call's own time ends this.
+    const ready = await _beforeDeadline(ctx, Promise.all([
       fused ? null : _callWfPage(tab.id, P._pageWfObserveArm, []).catch(() => null),
       _armDialogWatch(tab.id),
-    ]);
+    ]));
+    if (ready === _BLOCKED) return _pageBlockedResult("before");
+    const [armed] = ready;
     // The action and the settle wait both inject scripts, which a native
     // dialog leaves hanging. Stop waiting on them as soon as one opens.
     const guard = (promise) =>
       _dialogWatchTabs.has(tab.id) ? _orDialog(tab.id, promise) : _orBlocked(tab.id, promise);
     const result = await guard(run());
     if (result === _DIALOG) {
-      return { success: true, interrupted: "dialog", hint: _DIALOG_HINT, page_changes: { dialog: _pendingDialogs.get(tab.id) } };
+      const dialog = _reportDialog(tab.id, ctx);
+      return { success: true, interrupted: "dialog", hint: _dialogHint(dialog), page_changes: { dialog } };
     }
-    if (result === _BLOCKED) {
-      return {
-        error: "PAGE_BLOCKED",
-        hint: "The page stopped responding during the action. A native alert/confirm dialog or a long-running script is blocking it; try handle_dialog, or ask the user to dismiss the dialog.",
-      };
-    }
+    if (result === _BLOCKED) return _pageBlockedResult("during");
     if (!(fused ? fused.ok : armed?.ok)) return result;
     if (!result || result.error || result.confirmRequired) {
       _callWfPage(tab.id, P._pageWfObserveCollect, [true]).catch(() => {});
@@ -8337,7 +8957,10 @@ async function _observeAction(params, ctx, run, tool) {
     const settleStart = _swNow();
     const changes = await guard(_settleAndCollect(tab, cap, watch, created));
     _noteSwCost("settle", _swNow() - settleStart);
-    if (changes === _DIALOG) return { ...result, hint: _DIALOG_HINT, page_changes: { dialog: _pendingDialogs.get(tab.id) } };
+    if (changes === _DIALOG) {
+      const dialog = _reportDialog(tab.id, ctx);
+      return { ...result, hint: _dialogHint(dialog), page_changes: { dialog } };
+    }
     if (changes === _BLOCKED) return { ...result, page_changes: { blocked: true, settled: false } };
     return changes ? { ...result, page_changes: changes } : result;
   } finally {
@@ -8350,7 +8973,24 @@ async function _observeAction(params, ctx, run, tool) {
 // Run a page action. The first one of an observed call (ctx._observe) also
 // arms the page observer: in the same injection when the action runs in the
 // top document, otherwise with one arm call before it.
-async function _wfAct(ctx, tabId, kind, args, frameId, documentId) {
+async function _wfAct(ctx, tabId, ...rest) {
+  const at = Date.now();
+  const res = await _wfActOnce(ctx, tabId, ...rest);
+  if (res?.ok) _tabGuard?.acted(tabId, at);
+  return res;
+}
+
+// Browser input, which the page cannot tell from the user's: the guard has to.
+async function _sendInput(tabId, method, params) {
+  const end = _tabGuard && method.startsWith("Input.") ? _tabGuard.ownInput(tabId) : () => {};
+  try {
+    return await AutoDOMBrowser.cdp.sendCommand({ tabId }, method, params);
+  } finally {
+    end();
+  }
+}
+
+async function _wfActOnce(ctx, tabId, kind, args, frameId, documentId) {
   const P = globalThis.AutoDOMWorkflow._page;
   const plain = kind === "ref" ? P._pageWfActOnRef : P._pageWfRunAction;
   const o = ctx?._observe;
@@ -8370,6 +9010,9 @@ async function _wfAct(ctx, tabId, kind, args, frameId, documentId) {
   if (!armed) o.armed = false;
   return rest;
 }
+
+// The tab whose page opened this one, null when none did. Not simply tab.openerTabId: see tab-isolation.js.
+const _openedFrom = async (tab) => (_AutoDOMTabGroup()?.openedFrom ? _AutoDOMTabGroup().openedFrom(tab) : (tab.openerTabId ?? null));
 
 async function _settleAndCollect(tab, cap, watch, created) {
   const P = globalThis.AutoDOMWorkflow._page;
@@ -8422,7 +9065,7 @@ async function _settleAndCollect(tab, cap, watch, created) {
   const opened = [];
   for (const id of created) {
     const t = await chrome.tabs.get(id).catch(() => null);
-    if (t && t.openerTabId === tab.id) opened.push({ tabId: t.id, url: t.pendingUrl || t.url || "", title: t.title || "" });
+    if (t && (await _openedFrom(t)) === tab.id) opened.push({ tabId: t.id, url: t.pendingUrl || t.url || "", title: t.title || "" });
   }
   if (opened.length) changes.new_tabs = opened;
   const pending = watch.inflight();
@@ -8439,6 +9082,8 @@ async function getActiveTab(ctx) {
   // Tab-group isolation: a bridge call resolves ONLY to the tab this
   // client owns/adopted. Never fall back to whatever the user is looking at.
   if (ctx?.isolated) {
+    // The user opened a page in it while the call, or the batch, was running.
+    if (ctx.tabId != null && _tabGuard?.wasGiven(ctx.tabId) && !_AutoDOMTabGroup().ownsTab(ctx.clientId, ctx.tabId)) ctx.tabId = null;
     if (ctx.tabId != null) {
       try {
         return await chrome.tabs.get(ctx.tabId);
@@ -8913,7 +9558,16 @@ async function waitForTabComplete(tabId, timeout = 15000, signal = null) {
 // 1. Navigate
 async function toolNavigate(params, ctx) {
   const tab = await getActiveTab(ctx);
+  const go = () => _navigateTab(tab, params, ctx);
+  const leaves = params.action || !_sameDocumentUrl(tab.url, params.url);
+  return leaves ? AutoDOMBrowser.leavePage("navigate", tab.id, go) : go();
+}
+
+async function _navigateTab(tab, params, ctx) {
   const { url, action } = params;
+  // The next page may open a dialog while it loads. Not where the user has closed
+  // the debugging bar: this would bring it back.
+  if (!_stepDisabledTabs.has(tab.id)) await _orBlocked(tab.id, _armDialogWatch(tab.id));
 
   if (action === "back") {
     await chrome.tabs.goBack(tab.id);
@@ -8935,7 +9589,7 @@ async function toolNavigate(params, ctx) {
   if (url) {
     // Same-document (#hash) navigations fire no load.
     const sameDocument = _sameDocumentUrl(tab.url, url);
-    const loaded = waitMs && !sameDocument ? _waitForNextLoad(tab.id, waitMs, ctx?.signal) : null;
+    const loaded = waitMs && !sameDocument ? _waitForNextLoad(tab.id, waitMs, ctx?.signal, url) : null;
     const updatedTab = await chrome.tabs.update(tab.id, { url });
     if (!loaded) {
       return {
@@ -8963,16 +9617,28 @@ function _sameDocumentUrl(current, next) {
 // Resolves once tabId goes through "loading" → "complete" after this call
 // (the listener is attached before the caller starts the navigation, so a
 // fast load cannot be missed), or at the timeout with the tab's state then.
-function _waitForNextLoad(tabId, timeoutMs, signal) {
+// target: the address being opened. Firefox reports a new tab's own about:blank
+// load late, after tabs.update has returned; that load is not the target's, so it
+// does not count until a navigation to something else has begun.
+function _waitForNextLoad(tabId, timeoutMs, signal, target = null) {
   const startedAt = Date.now();
   return new Promise((resolve, reject) => {
     let sawLoading = false;
     let settled = false;
+    const begun = chrome.webNavigation?.onBeforeNavigate;
+    let ownBlank = !!begun && target != null && target !== "about:blank";
+    const onBegun = (d) => {
+      if (d.tabId === tabId && d.frameId === 0 && d.url !== "about:blank") ownBlank = false;
+    };
+    const stopListening = () => {
+      chrome.tabs.onUpdated.removeListener(listener);
+      begun?.removeListener(onBegun);
+    };
     const done = (tab, timedOut) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      chrome.tabs.onUpdated.removeListener(listener);
+      stopListening();
       signal?.removeEventListener?.("abort", onAbort);
       resolve({
         url: tab?.url,
@@ -8984,7 +9650,7 @@ function _waitForNextLoad(tabId, timeoutMs, signal) {
       });
     };
     const listener = (id, info, tab) => {
-      if (id !== tabId) return;
+      if (id !== tabId || (ownBlank && tab?.url === "about:blank")) return;
       if (info.status === "loading") sawLoading = true;
       else if (info.status === "complete" && sawLoading) done(tab, false);
     };
@@ -8992,13 +9658,14 @@ function _waitForNextLoad(tabId, timeoutMs, signal) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      chrome.tabs.onUpdated.removeListener(listener);
+      stopListening();
       reject(new _CallCancelledError(_abortReason(signal)));
     };
     const timer = setTimeout(() => {
       chrome.tabs.get(tabId).then((t) => done(t, true), () => done(null, true));
     }, timeoutMs);
     chrome.tabs.onUpdated.addListener(listener);
+    begun?.addListener(onBegun);
     signal?.addEventListener?.("abort", onAbort, { once: true });
   });
 }
@@ -9110,6 +9777,10 @@ async function _actOnTarget(ctx, target, step, params = {}) {
   const qualified = Object.keys(scope).length > 0;
   // One attempt: { res } when the page answered, { out } for a final error.
   const attempt = async () => {
+    // The page may be another one than when the call began: it can have waited
+    // for the last step's frame, for its target, or be filling a second field.
+    const stop = ctx?.session && ctx.isolated && _tabGuard ? await _tabGuard.check(ctx.clientId, tab.id) : null;
+    if (stop) return { out: stop };
     const local = { ...target, ...scope, ...(qualified ? { hostPath: scope.hostPath ?? [] } : { checkContexts: true }) };
     let res = await _wfAct(ctx, tab.id, "target", [local, step], scope.frameId, scope.documentId);
     if (res?.needsContext) {
@@ -9270,7 +9941,7 @@ async function _withUndoCapture(info, tool, params, ctx, run) {
     const after = await digest(tab.id);
     const { ops, irreversible } = WF.undoOpsForToolCall({ tool, params, fields: ctx._undoFields, pre, before, after });
     if (ops.length) {
-      await workflowEngine.appendCodeUndo(info.runId, { index: Number(info.seq), label: _undoLabel(tool, params), tabId: tab.id, ops });
+      await workflowEngine.appendCodeUndo(info.runId, { index: Number(info.seq), label: _undoLabel(tool, params), tabId: tab.id, ops }, _sessionOf(ctx));
     }
     result.__undo = { ...(ops.length ? { undoable: [...new Set(ops.map((o) => o.type))] } : {}), ...(irreversible ? { irreversible } : {}) };
   } catch (err) {
@@ -9439,14 +10110,14 @@ function _axRender(line, compactLine) {
 }
 
 async function _axSnapshot(params, ctx) {
-  if (IS_FIREFOX) return { error: 'mode "ax" needs the Chrome DevTools protocol; use mode "interactive".' };
+  if (!AutoDOMBrowser.can.axTree) return AutoDOMBrowser.notPossible('take_snapshot mode "ax"', `${_whyNot("Accessibility.getFullAXTree")}. Use mode "interactive".`);
   const W = globalThis.AutoDOMWorkflow;
   if (!W) return { error: "workflow engine not loaded" };
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
   const limit = Math.max(10, Math.min(1000, Number(params?.limit) || 300));
   const maxChars = Math.max(1000, Math.min(60000, Number(params?.maxChars) || 12000));
-  const send = (method, p) => chrome.debugger.sendCommand({ tabId }, method, p || {});
+  const send = (method, p) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, p || {});
   await ensureDebugger(tabId);
   try {
     const { nodes = [] } = await send("Accessibility.getFullAXTree", {});
@@ -9614,6 +10285,62 @@ function _withWindowCapture(windowId, fn) {
   return next;
 }
 
+// Bring the call's tab forward, run fn with the tab as it was, and put back the
+// tab that was in front. One at a time in the whole browser: two that overlap
+// would each photograph or show the other's tab. fn waits for no other turn.
+// keep: the agent asked to show the tab, so it stays.
+async function _withBrowserFocus(ctx, tab, fn, { keep = false } = {}) {
+  const work = async () => {
+    const was = await chrome.tabs.get(tab.id);
+    const [previous] = was.active ? [] : await chrome.tabs.query({ active: true, windowId: was.windowId });
+    // Asked only now: the session may have lost the tab while this waited.
+    const client = _isolatedClientId(ctx);
+    const refused = client && _AutoDOMTabGroup().refuseTab(client, tab.id);
+    if (refused) throw refused;
+    try {
+      if (!was.active) await chrome.tabs.update(tab.id, { active: true });
+      return await fn(was);
+    } finally {
+      // Not when the user has turned to yet another tab meanwhile.
+      if (!keep && previous && (await _tabOrNull(tab.id))?.active !== false) {
+        await chrome.tabs.update(previous.id, { active: true }).catch(() => {});
+      }
+    }
+  };
+  if (!_focusLanes) return work();
+  return _focusLanes.run({ keys: ["focus"], signal: ctx?.signal, deadline: ctx?.deadline, label: `focus:tab:${tab.id}` }, work);
+}
+
+// A photograph of what the window shows, with this tab in front. The user may
+// turn to another tab at any moment: then what the window shows is theirs, and
+// the picture is not used.
+async function _captureInFront(ctx, tab, params) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const shot = await _withWindowCapture(tab.windowId, () =>
+      _withBrowserFocus(ctx, tab, async (was) => {
+        const inFront = async () => {
+          const now = await _tabOrNull(tab.id);
+          return now?.active === true && now.windowId === was.windowId;
+        };
+        if (!was.active) await new Promise((r) => setTimeout(r, 150)); // let it paint
+        if (!(await inFront())) return null;
+        const image = await _captureVisible(was.windowId, params);
+        return (await inFront()) ? { image } : null;
+      }),
+    );
+    if (shot) return shot.image;
+  }
+  throw new Error("No picture was taken: another tab was brought in front of this one meanwhile. Try again.");
+}
+
+function _captureVisible(windowId, params) {
+  return chrome.tabs.captureVisibleTab(windowId, {
+    // captureVisibleTab has no WebP; _resizeDataUrl re-encodes to it.
+    format: _shotFormat(params) === "jpeg" ? "jpeg" : "png",
+    quality: _shotQuality(params),
+  });
+}
+
 // Screenshots default to the page's CSS viewport size — image pixels are
 // then the coordinates click_at_coordinates takes — capped so the long edge
 // stays within SCREENSHOT_MAX_EDGE and the area within SCREENSHOT_MAX_PIXELS
@@ -9711,12 +10438,14 @@ async function _resizeDataUrl(dataUrl, target, params, crop) {
 }
 
 // A picture of the whole viewport in device pixels; callers crop and shrink it
-// (_resizeDataUrl). fullPage: { width, height, scale } in screen units renders the
-// whole page instead, CDP only. Resolves to the data URL, or null when a
-// full-page capture failed.
-async function _captureBackgroundTab(tab, params, fullPage = null) {
+// (_resizeDataUrl). CDP only, both as _cdpClip makes them:
+//   fullPage  the whole page instead, from its top left corner
+//   clip      a part of the page at its final size; only with can.scaledCapture
+// Resolves to the data URL, or null when a full-page capture failed. A browser
+// that cannot bring a tab forward (can.showToCapture) rejects with the reason.
+async function _captureBackgroundTab(tab, params, options) {
+  const { fullPage = null, clip = null, ctx = null } = options || {};
   const format = _shotFormat(params);
-  const jpeg = format === "jpeg";
   try {
     await ensureDebugger(tab.id);
     const res = await _tabSize.capture(tab.id, {
@@ -9724,30 +10453,18 @@ async function _captureBackgroundTab(tab, params, fullPage = null) {
       ...(format !== "png" && { quality: _shotQuality(params) }),
       timeoutMs: BACKGROUND_CAPTURE_CDP_TIMEOUT_MS,
       fullPage,
+      clip,
     });
     if (res?.data) return `data:image/${format};base64,${res.data}`;
-  } catch (_) {
-    // fall through to the brief-activation capture
+  } catch (err) {
+    if (!AutoDOMBrowser.can.showToCapture) {
+      if (err.code !== "CAPTURE_TIMEOUT") throw err;
+      throw new Error(`the browser did not finish the picture in ${BACKGROUND_CAPTURE_CDP_TIMEOUT_MS / 1000} s`);
+    }
+    // else fall through to the brief-activation capture
   }
   if (fullPage) return null;
-  return _withWindowCapture(tab.windowId, async () => {
-    const [previous] = await chrome.tabs.query({
-      active: true,
-      windowId: tab.windowId,
-    });
-    try {
-      await chrome.tabs.update(tab.id, { active: true });
-      await new Promise((r) => setTimeout(r, 150));
-      return await chrome.tabs.captureVisibleTab(tab.windowId, {
-        format: jpeg ? "jpeg" : "png",
-        quality: _shotQuality(params),
-      });
-    } finally {
-      if (previous && previous.id !== tab.id) {
-        await chrome.tabs.update(previous.id, { active: true }).catch(() => {});
-      }
-    }
-  });
+  return _captureInFront(ctx, tab, params);
 }
 
 let actionCursorCaptureId = 0;
@@ -9775,7 +10492,6 @@ async function toolScreenshot(params, ctx) {
 }
 
 async function _takeScreenshot(tab, params, ctx) {
-
   // Temporarily hide what AutoDOM draws on the page, so the screenshot shows
   // what the user is automating.
   const HIDE_IDS = [
@@ -9959,36 +10675,33 @@ async function _takeScreenshot(tab, params, ctx) {
           ? _screenshotTargetSize(area, params, FULL_PAGE_MAX_PIXELS, FULL_PAGE_MAX_EDGE)
           : _screenshotTargetSize(area, params);
 
+    const cdpClip = async () =>
+      area && _cdpClip(area, await _tabZoom(tab.id), target ? target.width / (area.width * vp.dpr) : 1);
+
     let dataUrl = null;
+    let cropped = false;
     if (spec.fullPage) {
-      const zoom = await _tabZoom(tab.id);
-      const fullPage = area && {
-        width: area.width * zoom,
-        height: area.height * zoom,
-        scale: target ? target.width / (area.width * vp.dpr) : 1,
-      };
-      dataUrl = fullPage && (await _captureBackgroundTab(tab, params, fullPage));
+      const fullPage = await cdpClip();
+      dataUrl = fullPage && (await _captureBackgroundTab(tab, params, { fullPage, ctx }));
       if (!dataUrl) {
         return { error: "Full-page screenshots need the Chrome DevTools protocol, which could not attach to this tab (DevTools open, or not Chrome/Edge)." };
       }
     } else if (_isolatedClientId(ctx) && !tab.active) {
       // The agent's tab sits in the background (we never activate it), so
       // captureVisibleTab would photograph whatever the user is viewing.
-      dataUrl = await _captureBackgroundTab(tab, params);
+      const clip = AutoDOMBrowser.can.scaledCapture && (target || clipping) ? await cdpClip() : null;
+      dataUrl = await _captureBackgroundTab(tab, params, { clip, ctx });
+      cropped = !!clip && clipping;
     }
-    let cropped = false;
     if (!dataUrl) {
-      const format = _shotFormat(params);
-      dataUrl = await _withWindowCapture(tab.windowId, () =>
-        chrome.tabs.captureVisibleTab(tab.windowId, {
-          // captureVisibleTab has no WebP; _resizeDataUrl re-encodes to it.
-          format: format === "jpeg" ? "jpeg" : "png",
-          quality: _shotQuality(params),
-        }),
-      );
+      // Under isolation the tab was in front a moment ago; another session or
+      // the user may have changed that since.
+      dataUrl = await (_isolatedClientId(ctx)
+        ? _captureInFront(ctx, tab, params)
+        : _withWindowCapture(tab.windowId, () => _captureVisible(tab.windowId, params)));
     }
     let size = _imageSize(dataUrl);
-    if (clipping && size && vp) {
+    if (clipping && !cropped && size && vp) {
       // A viewport capture: cut the element out (device px), then size it.
       const k = size.width / vp.width;
       const crop = {
@@ -10061,10 +10774,11 @@ const _shotBaselines = new Map(); // `${tabId}|${name}` → { luma, cols, rows, 
 const SHOT_GRID_COLS = 64;
 const SHOT_DIFF_THRESHOLD = 18; // mean luma change (0-255) that marks a cell changed
 const SHOT_MAX_BASELINES = 20;
-chrome.tabs?.onRemoved?.addListener?.((tabId) => {
+function _forgetShots(tabId) {
   _lastShotGeometry.delete(tabId);
   for (const key of [..._shotBaselines.keys()]) if (key.startsWith(`${tabId}|`)) _shotBaselines.delete(key);
-});
+}
+chrome.tabs?.onRemoved?.addListener?.(_forgetShots);
 
 // The image as a small grid of luma values (the browser averages each
 // cell while scaling down).
@@ -10340,6 +11054,7 @@ async function toolFillForm(params, ctx) {
   const results = [];
   for (const field of params?.fields || []) {
     const res = await _actOnTarget(ctx, { selector: field.selector }, { action: "fill", value: field.value }, { ...params, ...field });
+    if (res.stop) return { ...res, ...(results.length && { results }) };
     results.push(res.ok ? { selector: field.selector, success: true, ..._foundIn(res) }
       : { selector: field.selector, ...res });
   }
@@ -10433,13 +11148,13 @@ async function toolHover(params, ctx) {
     return { error: "NO_ENDPOINT: provide selector, ref, or x/y" };
   }
   const forced = params?.trusted === true;
-  if (forced && IS_FIREFOX) return { error: "Trusted hover needs the Chrome DevTools Protocol, which Firefox does not have. Use trusted:false." };
+  if (forced && !AutoDOMBrowser.can.trustedInput) return AutoDOMBrowser.notPossible("hover trusted:true", `${_whyNot("Input.dispatchMouseEvent")}. Use trusted:false.`);
   // A tab Chrome is not showing can hold real input back until it is shown
   // again. Once a hover has stalled there, synthetic events are the default
   // for that tab while it stays hidden (as drag_and_drop does).
   const hiddenTab = tab.active === false;
   if (!hiddenTab) _hiddenInputStall.delete(tab.id);
-  const trusted = params?.trusted ?? (!IS_FIREFOX && _debuggerAttached.has(tab.id) && !_hiddenInputStall.has(tab.id));
+  const trusted = params?.trusted ?? (AutoDOMBrowser.can.trustedInput && _debuggerAttached.has(tab.id) && !_hiddenInputStall.has(tab.id));
   if (!trusted && !hasPoint) return _hoverSynthetic(params, ctx);
   if (!trusted && hasPoint) return { error: "Hovering at x/y needs a real pointer: use trusted:true, or pass a selector or ref." };
 
@@ -10496,7 +11211,7 @@ async function toolHover(params, ctx) {
   const cmd = (method, p) => {
     let timer;
     return Promise.race([
-      chrome.debugger.sendCommand({ tabId: tab.id }, method, p).finally(() => clearTimeout(timer)),
+      AutoDOMBrowser.cdp.sendCommand({ tabId: tab.id }, method, p).finally(() => clearTimeout(timer)),
       new Promise((_, reject) => {
         timer = setTimeout(() => reject(Object.assign(new Error(`${method} did not return within ${HOVER_CMD_TIMEOUT_MS}ms`), { code: "HOVER_STUCK" })), HOVER_CMD_TIMEOUT_MS);
       }),
@@ -10547,7 +11262,7 @@ async function toolHover(params, ctx) {
     }
     return { error: `Trusted hover failed: ${err.message}. Retry with trusted:false for synthetic events.` };
   } finally {
-    if (focusOn) chrome.debugger.sendCommand({ tabId: tab.id }, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => {});
+    if (focusOn) AutoDOMBrowser.cdp.sendCommand({ tabId: tab.id }, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => {});
     detachDebuggerSafe(tab.id).catch(() => {});
   }
   if (injection) await _consumeActionPointer(tab.id, injection);
@@ -10735,12 +11450,12 @@ async function toolExtractText(params, ctx) {
 let _debugCaptureReady = false;
 function _debugCapture() {
   const cap = globalThis.AutoDOMDebugCapture;
-  if (!cap || IS_FIREFOX) return null;
+  if (!cap || _whyNot("Runtime.enable") || _whyNot("Network.enable")) return null;
   if (!_debugCaptureReady) {
     cap.init({
       ensureDebugger,
       sendCommand: (tabId, method, commandParams) =>
-        chrome.debugger.sendCommand({ tabId }, method, commandParams || {}),
+        AutoDOMBrowser.cdp.sendCommand({ tabId }, method, commandParams || {}),
       detach: (tabId) => detachDebuggerSafe(tabId, { force: true }),
     });
     _debugCaptureReady = true;
@@ -10824,7 +11539,9 @@ async function toolGetConsoleLogs(params, ctx) {
 // say which action triggered them. har_stop returns the HAR; the MCP server
 // writes it to disk.
 
-const _harTabs = new Map(); // tabId → { ownsRecorder, captureStarted }
+// tabId → { recorderId, captureStarted, clientId, startedBy }. startedBy: the
+// session it ends with, null for the user's own and a client's without a session.
+const _harTabs = new Map();
 
 function _harRecorder() {
   const har = globalThis.AutoDOMHar;
@@ -10833,19 +11550,22 @@ function _harRecorder() {
   har.init({
     capture: cap,
     sendCommand: (tabId, method, commandParams) =>
-      chrome.debugger.sendCommand({ tabId }, method, commandParams || {}),
+      AutoDOMBrowser.cdp.sendCommand({ tabId }, method, commandParams || {}),
   });
   return har;
 }
 
 // The tab whose recording a HAR tool reads: params.tabId, the call's tab
 // when it records, or the only recording there is (a test may close its
-// tab before har_stop).
+// tab before har_stop). A session reads its own recordings only; who began one
+// still says whose it is when its tab is closed.
 async function _harTabId(har, params, ctx) {
-  if (params?.tabId != null) return Number(params.tabId);
+  const readable = (tabId) =>
+    !ctx?.isolated || _AutoDOMTabGroup().ownsTab(ctx.clientId, tabId) || _harTabs.get(tabId)?.clientId === ctx.clientId;
+  if (params?.tabId != null) return readable(Number(params.tabId)) ? Number(params.tabId) : null;
   const tab = await getActiveTab(ctx).catch(() => null);
   if (tab && har.isActive(tab.id)) return tab.id;
-  const tabs = har.recordingTabs();
+  const tabs = har.recordingTabs().filter(readable);
   if (tabs.length === 1) return tabs[0];
   return tab?.id ?? null;
 }
@@ -10854,7 +11574,7 @@ const _NO_HAR = "No HAR recording on this tab. Call har_start first (once per te
 
 async function toolHarStart(params, ctx) {
   const har = _harRecorder();
-  if (!har) return { error: "HAR recording needs the Chrome DevTools protocol (Chrome/Edge/Chromium)." };
+  if (!har) return _withoutDevTools("har_start", "Network.enable") || { error: "HAR recording is not loaded." };
   const tab = await getActiveTab(ctx);
   if (har.isActive(tab.id)) {
     if (params?.label == null) return { ok: true, alreadyRecording: true, tabId: tab.id, ...har.status(tab.id) };
@@ -10876,7 +11596,12 @@ async function toolHarStart(params, ctx) {
       note = `User actions are not captured: ${rec?.error || "workflow recorder unavailable"}`;
     }
   }
-  _harTabs.set(tab.id, { ownsRecorder: actions, captureStarted: capture.started });
+  _harTabs.set(tab.id, {
+    recorderId: actions ? workflowEngine.recordingState()?.id : null,
+    captureStarted: capture.started,
+    clientId: ctx?.clientId ?? null,
+    startedBy: _sessionOf(ctx),
+  });
 
   if (params?.url) await toolNavigate({ url: params.url }, ctx);
   return {
@@ -10892,12 +11617,52 @@ async function toolHarStart(params, ctx) {
   };
 }
 
+// Does the workflow recorder still record for this HAR? It may have been stopped
+// since, and be taking down something else by now, for another session too.
+function _harRecordsActions(tabId) {
+  const id = _harTabs.get(tabId)?.recorderId;
+  return !!id && workflowEngine?.recordingState?.()?.id === id;
+}
+
+// ─── What a session records ends with it ─────────────────────
+// HAR, video and workflow recording of a tab are over when the session ends or
+// gives that tab back: what the user does there from then on is not for it. A
+// film and a workflow draft stay for the session until it ends. The user's own
+// recordings are left alone.
+async function _endRecordingsOf({ sessionId, tabIds, reason }) {
+  await _tabRecordingKnown;
+  const over = reason !== "handed_back";
+  const work = [];
+  for (const [tabId, har] of [..._harTabs]) {
+    if (har.startedBy !== sessionId || (!over && !tabIds.includes(tabId))) continue;
+    _harTabs.delete(tabId);
+    work.push(globalThis.AutoDOMHar?.stop(tabId, { waitForBodiesMs: 0 }));
+  }
+  if (_tabRecordingBy?.session === sessionId) work.push(_endTabRecording(tabIds, over));
+  // A client that never began a session may come back and ask for its last ones.
+  const forget = over && _AutoDOMTabGroup().sessionState(sessionId).status === "ended";
+  if (forget) sessionRecordings.delete(sessionId);
+  work.push(workflowEngine?.endRecordingOf(sessionId, tabIds).then(() => forget && workflowEngine.dropDraftOf(sessionId)));
+  await Promise.allSettled(work);
+}
+
+async function _endTabRecording(tabIds, over) {
+  const mine = _tabRecordingBy;
+  if (over || tabIds.includes(mine.tabId)) {
+    await _sendRawOffscreenRecorderMessage({ type: "AUTODOM_REC_STOP" });
+    if (_tabRecordingBy !== mine) return; // somebody has begun the next one meanwhile
+    _broadcastToolbarState({ tabRecording: false });
+  }
+  if (over) await _sendRawOffscreenRecorderMessage({ type: "AUTODOM_REC_RELEASE" });
+}
+_AutoDOMTabGroup()?.onBeforeRelease?.(_endRecordingsOf);
+
 async function toolHarStatus(params, ctx) {
   const har = _harRecorder();
   const tabId = har ? await _harTabId(har, params, ctx) : null;
   const st = tabId != null ? har.status(tabId) : null;
   if (!st) return { ok: true, recording: false, tabId };
-  const steps = _harTabs.get(tabId)?.ownsRecorder ? workflowEngine?.recordingSteps?.() || [] : [];
+  const steps = _harRecordsActions(tabId) ? workflowEngine?.recordingSteps?.() || [] : [];
   return {
     ok: true,
     recording: true,
@@ -10914,9 +11679,10 @@ async function toolHarStop(params, ctx) {
   if (tabId == null || !har.recordingTabs().includes(tabId)) return { error: _NO_HAR };
   const tab = (await chrome.tabs.get(tabId).catch(() => null)) || { id: tabId, url: har.status(tabId)?.recent?.[0]?.url || "" };
   const meta = _harTabs.get(tab.id) || {};
+  const withActions = _harRecordsActions(tab.id);
   _harTabs.delete(tab.id);
   let actions = [];
-  if (meta.ownsRecorder) {
+  if (withActions) {
     actions = workflowEngine?.recordingSteps?.() || [];
     await workflowEngine?.handlers?.workflow_record_stop?.({}, ctx);
   }
@@ -10936,7 +11702,7 @@ async function toolHarStop(params, ctx) {
     tabId: tab.id,
     host,
     ...result,
-    ...(meta.ownsRecorder && {
+    ...(withActions && {
       workflowDraft: "The user actions are also kept as a workflow draft: workflow_save keeps it as a replayable workflow.",
     }),
   };
@@ -11069,16 +11835,19 @@ async function toolListTabs(params, ctx) {
     : await chrome.tabs.query({ currentWindow: true });
   // Tab isolation: by default only the AutoDOM group is listed. `all:true`
   // also lists the user's own tabs (read-only) so one can be picked for
-  // pin_tab; listing never touches them.
+  // pin_tab; listing never touches them. Of another session's tabs it only
+  // says how many there are.
   const isoClient = _isolatedClientId(ctx);
   let owned = null;
   let adopted = null;
+  let inUseByOtherSessions = null;
   if (isoClient) {
     const mine = _AutoDOMTabGroup().list(isoClient);
     owned = new Set(mine.owned);
     adopted = new Set(mine.adopted);
     if (params?.all === true) {
-      tabs = allTabs;
+      tabs = allTabs.filter((t) => !_isAnothersTab(isoClient, t.id));
+      inUseByOtherSessions = allTabs.length - tabs.length;
     } else {
       tabs = allTabs.filter((t) => owned.has(t.id) || adopted.has(t.id));
     }
@@ -11102,8 +11871,15 @@ async function toolListTabs(params, ctx) {
         : {}),
     })),
     count: tabs.length,
+    ...(inUseByOtherSessions !== null && { inUseByOtherSessions }),
     ...(isoClient ? { isolated: true, scope: params?.all === true ? "all" : "autodom-group" } : {}),
   };
+}
+
+// Held by an AutoDOM client that is not this one; the user's tabs are not.
+function _isAnothersTab(clientId, tabId) {
+  const Tab = _AutoDOMTabGroup();
+  return Tab.clientOwning(tabId) != null && !Tab.ownsTab(clientId, tabId);
 }
 
 // clientId of the bridge call in flight when tab isolation is on, else null.
@@ -11131,24 +11907,17 @@ async function toolSwitchTab(params, ctx) {
   }
   if (!targetTab) return { error: "Tab not found" };
   if (isoClient) {
-    const Tab = _AutoDOMTabGroup();
-    let adopted = false;
-    if (!Tab.ownsTab(isoClient, targetTab.id)) {
-      const other = Tab.clientOwning(targetTab.id);
-      if (other) {
-        return {
-          error: `Tab ${targetTab.id} belongs to another AutoDOM client's group (${other}).`,
-        };
-      }
-      // Explicit tabId from the agent = the user asked for this tab.
-      adopted = (await Tab.adoptTab(isoClient, targetTab.id)).adopted;
-      targetTab = await chrome.tabs.get(targetTab.id);
-    }
+    const refused = _AutoDOMTabGroup().refuseTab(isoClient, targetTab.id);
+    if (refused) return _codedErrorResult(refused);
     // Isolation: switching only re-targets the agent. The browser's
     // focus stays where the user has it unless focus:true is passed.
     if (params.focus === true) {
-      await chrome.tabs.update(targetTab.id, { active: true });
-      await chrome.windows.update(targetTab.windowId, { focused: true });
+      await _withBrowserFocus(
+        ctx,
+        targetTab,
+        (tab) => chrome.windows.update(tab.windowId, { focused: true }),
+        { keep: true },
+      );
     }
     return {
       success: true,
@@ -11157,7 +11926,6 @@ async function toolSwitchTab(params, ctx) {
       url: targetTab.url,
       windowId: targetTab.windowId,
       isolated: true,
-      adopted,
       focused: params.focus === true,
     };
   }
@@ -11201,12 +11969,16 @@ async function toolWaitForNewTab(params, ctx) {
 
     const listener = async (tab) => {
       if (!existingIds.has(tab.id) && !resolved) {
+        // The user can open one from there as well, and that is theirs.
+        const opener = isoClient ? await _openedFrom(tab) : null;
+        if (isoClient && (await _tabGuard?.onChild({ ...tab, openerTabId: opener }))) return;
+        if (resolved) return;
         // Isolation: only tabs opened by one of this client's tabs count.
         // A tab the user opens meanwhile must not be picked up (and later
         // closed) by the agent.
         if (isoClient) {
           const Tab = _AutoDOMTabGroup();
-          if (tab.openerTabId == null || !Tab.ownsTab(isoClient, tab.openerTabId)) {
+          if (opener == null || !Tab.ownsTab(isoClient, opener)) {
             return;
           }
         }
@@ -11239,7 +12011,18 @@ async function toolWaitForNewTab(params, ctx) {
   });
 }
 
+const _USERS_PAGE = (what) =>
+  `${what} shows a page the user opened, so it stays open: only they can close it. It is theirs now. ` +
+  "Leave it, and open a tab of your own with open_new_tab or navigate {url}.";
+
 // 19. Close a tab
+// A window's last tab may still close, once its page's question is answered. The page
+// runs nothing while the question is open: when it does again, the tab stays.
+_AutoDOMTabGroup()?.configure?.({ pageStays: (tabId) => executeInTab(tabId, _pageIsThere, []).catch(() => false) });
+function _pageIsThere() {
+  return true;
+}
+
 async function toolCloseTab(params, ctx) {
   const { tabId } = params;
   if (!tabId) return { error: "tabId is required" };
@@ -11249,13 +12032,15 @@ async function toolCloseTab(params, ctx) {
     if (!Tab.ownsTab(isoClient, tabId)) {
       return {
         error:
-          `Tab ${tabId} is not in the AutoDOM group, so it is protected. ` +
-          "Adopt it first with pin_tab {tabId}, then close_tab {tabId, force:true} if the user really wants it closed.",
+          `Tab ${tabId} is not in the AutoDOM group, so it is protected: ` +
+          "it is the user's, and only they can close it.",
       };
     }
-    const r = await Tab.closeManagedTab(isoClient, tabId, {
-      force: params.force === true,
-    });
+    const r = await Tab.closeManagedTab(isoClient, tabId);
+    if (r.users) {
+      _tabGuard?.tellTaken(isoClient, tabId); // this tells it
+      return { error: _USERS_PAGE(`Tab ${tabId}`), usersPage: true };
+    }
     if (r.restored) {
       // An adopted user tab is put back, not closed.
       return { success: true, released: true, restoredTabId: tabId };
@@ -11272,10 +12057,13 @@ async function toolCloseTab(params, ctx) {
       return { error: `Tab not found: ${tabId}` };
     }
 
+    // A popup is meant to close: a replacement would land in another window.
     const tabsInWindow = await chrome.tabs.query({ windowId: targetTab.windowId });
-    if (tabsInWindow.length <= 1) {
+    const popup = ((await _windowOrNull(targetTab.windowId))?.type ?? "normal") !== "normal";
+    let blank = null;
+    if (tabsInWindow.length <= 1 && !popup) {
       try {
-        await chrome.tabs.create({
+        blank = await chrome.tabs.create({
           windowId: targetTab.windowId,
           url: "about:blank",
           active: !isoClient,
@@ -11288,7 +12076,12 @@ async function toolCloseTab(params, ctx) {
       }
     }
 
-    await chrome.tabs.remove(tabId);
+    const refused = await AutoDOMBrowser.leavePage("close_tab", tabId, () => chrome.tabs.remove(tabId));
+    if (refused?.error) {
+      // The session still has the tab: a claim goes only with a tab that closed.
+      if (blank) void _AutoDOMTabGroup()?.removeBlankIfStays(tabId, blank.id);
+      return refused;
+    }
     return { success: true, closedTabId: tabId };
   } catch (err) {
     return { error: `Failed to close tab: ${err.message}` };
@@ -11485,24 +12278,51 @@ async function toolWaitForNavigation(params, ctx) {
 }
 
 // 24. Handle browser dialog (alert/confirm/prompt)
-// Note: Dialogs in Chrome extensions are tricky. We use chrome.debugger for this.
+// Note: Dialogs in Chrome extensions are tricky. We use the debugger API for this.
 async function toolHandleDialog(params, ctx) {
+  const refused = _withoutDevTools("handle_dialog", "Page.handleJavaScriptDialog");
+  if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const { action, promptText } = params; // action: accept | dismiss
   const dialog = _pendingDialogs.get(tab.id);
+  const dialogId = AutoDOMBrowser.dialogToAnswer(tab.id, ctx?.clientId ?? null);
+  // Only this one: the page's next dialog may be open already.
+  const forget = () => {
+    if (_pendingDialogs.get(tab.id) === dialog) _pendingDialogs.delete(tab.id);
+  };
   try {
     await ensureDebugger(tab.id);
-    await chrome.debugger.sendCommand({ tabId: tab.id }, "Page.enable");
-    const handleParams = { accept: action !== "dismiss" };
-    if (promptText) handleParams.promptText = promptText;
-    await chrome.debugger.sendCommand(
+    // No Page.enable here: while a dialog is open it is answered only after the
+    // dialog (Chromium 159), and it does not bring back one that opened before it.
+    const handleParams = { accept: action !== "dismiss", ...(dialogId && { dialogId, clientId: ctx?.clientId ?? null }) };
+    // Without a text Chromium would answer "", not the default that OK gives.
+    const text = promptText ?? (handleParams.accept ? _promptDefaults.get(dialog) : undefined);
+    if (text !== undefined) handleParams.promptText = text;
+    const reply = await AutoDOMBrowser.cdp.sendCommand(
       { tabId: tab.id },
       "Page.handleJavaScriptDialog",
       handleParams,
     );
-    _pendingDialogs.delete(tab.id);
-    return { success: true, action, ...(dialog ? { dialog } : {}) };
+    forget();
+    // Firefox says which one it answered, also in a tab that was not watched.
+    const answered = reply?.dialog ? _dialogForReply(reply.dialog) : dialog;
+    return { success: true, action, ...(answered ? { dialog: answered } : {}) };
   } catch (err) {
+    if (err.asIs) return { error: err.message }; // the whole text, only in Firefox
+    // A page still loading is not blocked: ask it at once.
+    const blocked = await _isPageBlocked(tab.id, { injectImmediately: true });
+    // One that opened since is known, and may be what blocks the page.
+    const next = _pendingDialogs.get(tab.id);
+    if (next && next !== dialog && /No dialog is showing/.test(err.message)) {
+      return {
+        error: `Nothing was answered. A dialog is open that has not been reported yet: ${next.type} "${next.message}". Call handle_dialog again to answer it.`,
+        dialog: _reportDialog(tab.id, ctx),
+      };
+    }
+    if (blocked) {
+      return { error: "Dialog handling failed: the page is blocked, but not by a dialog AutoDOM can answer. It may have opened before AutoDOM watched this tab. Only the user can answer that one." };
+    }
+    forget();
     return { error: `Dialog handling failed: ${err.message}` };
   } finally {
     // One-shot CDP op: drop the attachment unless something else holds it.
@@ -12921,7 +13741,7 @@ async function toolDragAndDrop(params, ctx) {
   const tgt = delta ? null : _dragEndpoint(params, "target", tab.id);
   if (!delta && !tgt) return { error: "NO_ENDPOINT: provide targetSelector, targetRef, targetX/targetY, or deltaX/deltaY" };
   if (tgt?.error) return tgt;
-  if (mode === "mouse" && IS_FIREFOX) return { error: 'Trusted drag needs the Chrome DevTools Protocol, which Firefox does not have. Use mode:"html5".' };
+  if (mode === "mouse" && !AutoDOMBrowser.can.trustedInput) return AutoDOMBrowser.notPossible('drag_and_drop mode:"mouse"', `${_whyNot("Input.dispatchMouseEvent")}. Use mode:"html5".`);
 
   const waitStable = params?.waitStable;
   // mode:"html5" is the old behaviour: dispatch synthetic drag events on the
@@ -12956,7 +13776,7 @@ async function toolDragAndDrop(params, ctx) {
   if (a.ambiguous) warnings.push(`source_matched_${a.ambiguous}_visible_elements`);
   if (delta && (to.x < 0 || to.y < 0 || to.x >= a.viewport.w || to.y >= a.viewport.h)) warnings.push("target_outside_viewport");
 
-  let useCdp = mode !== "html5" && !IS_FIREFOX;
+  let useCdp = mode !== "html5" && AutoDOMBrowser.can.trustedInput;
   // While the page is hidden (its window minimised or covered, or the tab in the
   // background), Chrome holds a real press back until the page is visible again
   // and the gesture stalls. A source the page
@@ -13051,7 +13871,7 @@ async function toolDragAndDrop(params, ctx) {
       try {
         gesture = await AutoDOMPointer.runGesture(
           {
-            send: (method, p) => chrome.debugger.sendCommand({ tabId: tab.id }, method, p),
+            send: (method, p) => _sendInput(tab.id, method, p),
             sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
             getIntercepted: () => _dragIntercepts.get(tab.id) || null,
           },
@@ -13206,6 +14026,8 @@ async function toolExecuteAsyncScript(params, ctx) {
 // 35. Give the page a fixed size. Never by resizing the browser window: that
 // is the user's, and resizing a maximised one un-maximises it.
 async function toolSetViewport(params, ctx) {
+  const refused = _withoutDevTools("set_viewport", globalThis.AutoDOMTabSize?.SIZE_COMMAND);
+  if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const { width, height } = params;
   try {
@@ -13247,7 +14069,7 @@ async function toolOpenNewTab(params, ctx) {
       windowId: tab.windowId,
     };
   } catch (err) {
-    return { error: `Open tab failed: ${err.message}` };
+    return _codedErrorResult(err) || { error: `Open tab failed: ${err.message}` };
   }
 }
 
@@ -13322,68 +14144,76 @@ async function toolWaitForNetworkIdle(params, ctx) {
 
 // 38. Start recording
 async function toolStartRecording(params, ctx) {
-  sessionRecording = {
+  const recording = {
     active: true,
     startTime: Date.now(),
     actions: [],
     maxActions: params?.maxActions || 1000,
+    owner: _recordingOwner(ctx),
+    session: ctx?.session === true,
   };
+  sessionRecordings.delete(recording.owner); // to the end
+  sessionRecordings.set(recording.owner, recording);
+  // A session's goes when it ends. Other clients just stop coming.
+  const spare = [...sessionRecordings.keys()].filter((owner) => owner !== null);
+  for (const owner of spare.slice(0, -SESSION_RECORDINGS_MAX)) sessionRecordings.delete(owner);
   // Inject user-interaction tracker into active tab
   const tab = await getActiveTab(ctx);
   try {
     await injectInteractionTracker(tab.id);
   } catch {}
-  recordAction("recording_started", "Session recording started");
-  return { success: true, startTime: sessionRecording.startTime };
+  recordAction("recording_started", "Session recording started", {}, null, null, { into: [recording] });
+  return { success: true, startTime: recording.startTime };
 }
 
 // 39. Stop recording
 async function toolStopRecording(params, ctx) {
-  if (!sessionRecording.active)
+  const recording = _recordingOf(ctx);
+  if (!recording.active)
     return { success: false, error: "No active recording" };
-  recordAction("recording_stopped", "Session recording stopped");
-  sessionRecording.active = false;
-  const duration = Date.now() - sessionRecording.startTime;
+  recordAction("recording_stopped", "Session recording stopped", {}, null, null, { into: [recording] });
+  recording.active = false;
+  const duration = Date.now() - recording.startTime;
   return {
     success: true,
     duration,
-    actionCount: sessionRecording.actions.length,
+    actionCount: recording.actions.length,
   };
 }
 
 // 40. Get recording (full action log)
 async function toolGetRecording(params, ctx) {
   const { last } = params || {};
-  const actions = last
-    ? sessionRecording.actions.slice(-last)
-    : sessionRecording.actions;
+  const recording = _recordingOf(ctx);
+  const actions = last ? recording.actions.slice(-last) : recording.actions;
   return {
-    active: sessionRecording.active,
-    startTime: sessionRecording.startTime,
-    actionCount: sessionRecording.actions.length,
+    active: recording.active,
+    startTime: recording.startTime,
+    actionCount: recording.actions.length,
     actions,
   };
 }
 
 // 41. Get session summary (human-readable case summary)
 async function toolGetSessionSummary(params, ctx) {
-  if (sessionRecording.actions.length === 0) {
+  const recording = _recordingOf(ctx);
+  if (recording.actions.length === 0) {
     return { summary: "No actions recorded yet.", steps: [] };
   }
 
   const duration =
-    (sessionRecording.active
+    (recording.active
       ? Date.now()
-      : sessionRecording.actions[sessionRecording.actions.length - 1]
-          .timestamp) - sessionRecording.startTime;
+      : recording.actions[recording.actions.length - 1]
+          .timestamp) - recording.startTime;
   const uniqueUrls = [
-    ...new Set(sessionRecording.actions.filter((a) => a.url).map((a) => a.url)),
+    ...new Set(recording.actions.filter((a) => a.url).map((a) => a.url)),
   ];
 
   // Build human-readable steps
   const steps = [];
   let stepNum = 1;
-  for (const action of sessionRecording.actions) {
+  for (const action of recording.actions) {
     // Skip internal events for summary
     if (["recording_started", "recording_stopped"].includes(action.type))
       continue;
@@ -13429,7 +14259,7 @@ async function toolGetSessionSummary(params, ctx) {
   const summary = [
     `Session Summary`,
     `Duration: ${Math.round(duration / 1000)}s`,
-    `Total actions: ${sessionRecording.actions.length}`,
+    `Total actions: ${recording.actions.length}`,
     `Pages visited: ${uniqueUrls.length}`,
     ``,
     `Steps:`,
@@ -13519,15 +14349,21 @@ const _takeoverTabs = new Set();
 const TAKEOVER_KEY = "autodom.takeoverTabs";
 try {
   chrome.storage.session?.get(TAKEOVER_KEY).then((got) => {
-    for (const id of got?.[TAKEOVER_KEY] || []) _takeoverTabs.add(id);
+    for (const id of got?.[TAKEOVER_KEY] || []) {
+      _takeoverTabs.add(id);
+      AutoDOMBrowser.takeoverChanged(id, true);
+    }
   }).catch(() => {});
 } catch (_) {}
 
 async function _setTakeover(tabId, on) {
   if (on) _takeoverTabs.add(tabId);
   else _takeoverTabs.delete(tabId);
+  AutoDOMBrowser.takeoverChanged(tabId, on);
   try { await chrome.storage.session?.set({ [TAKEOVER_KEY]: [..._takeoverTabs] }); } catch (_) {}
   const affected = on ? workflowEngine?.pauseRuns(tabId) : workflowEngine?.resumeRuns(tabId);
+  if (on) _AutoDOMTabGroup()?.mark(tabId, "takeover"); // survives a reload of the extension
+  else await _tabGuard?.handedOver(tabId);
   try {
     chrome.tabs.sendMessage(tabId, { type: "AUTODOM_TAKEOVER_STATE", on, pausedRuns: affected || [] }).catch(() => {});
   } catch (_) {}
@@ -13748,9 +14584,14 @@ async function handleToolCallWithRecording(tool, params, id, meta = {}, ctx) {
     const blocked = await _bridgePolicyCheck(tool, params, ctx);
     if (blocked && !blocked.approvalRequired) return blocked;
     if (blocked || (meta.confirmed && meta.asked)) {
-      const page = globalThis.AutoDOMActionGate.domainLimits.actsOnPage(tool, params) ? await _pageOfCall(params, ctx, ctx?._preTab?.tab) : null;
-      if (page && blocked && _namesTab(params)) blocked.domain = page.site;
+      const page = await _pageOfCall(tool, params, ctx, ctx?._preTab?.tab);
+      if (page && blocked && page.tabId !== ctx?._preTab?.tab?.id) blocked.domain = page.site;
+      // The empty tab made for this very call: when it was asked there was none. A first
+      // question names it: the call it is about will find it there.
+      if (meta.confirmed && page?.tabId != null && page.tabId === ctx?.madeTabId && !page.site) page.tabId = null;
       if (!meta.confirmed) return { ...blocked, ...(page && { shown: page }) };
+      // Its tab is gone: there is nothing to ask about.
+      if (page?.tabId === null && meta.approvedFor?.tabId != null) return { error: NO_AUTODOM_TAB_MESSAGE, blocked: true };
       if (page && !_samePage(meta.approvedFor, page)) {
         return {
           approvalRequired: true,
@@ -13769,7 +14610,8 @@ async function handleToolCallWithRecording(tool, params, id, meta = {}, ctx) {
   }
   // Record the tool call (filter sensitive params). recordAction is a
   // no-op when no session recording runs, so skip the copy + stringify.
-  if (sessionRecording.active) {
+  const into = _activeRecordings().filter((r) => r.owner === null || r.owner === _recordingOwner(ctx));
+  if (into.length) {
     const safeParams = { ...params };
     if (safeParams.text && tool === "type_text") {
       // Check if typing into a sensitive field
@@ -13788,9 +14630,11 @@ async function handleToolCallWithRecording(tool, params, id, meta = {}, ctx) {
       safeParams,
       null,
       null,
+      { into },
     );
   }
-  try { workflowEngine?.noteAgentTool(tool, params); } catch (_) {}
+  // Another session's navigation is no step of the recording that runs.
+  try { workflowEngine?.noteAgentTool(tool, params, ctx?.isolated ? ctx.tabId : null); } catch (_) {}
   const result = await handleToolCall(tool, params, id, ctx);
   if (ctx?._private && result && typeof result === "object" && !Array.isArray(result)) result.__private = true;
   return result;
@@ -13833,71 +14677,6 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   await _showRunIndicator(tab);
 });
 
-// ─── Side Panel Liveness Registry ────────────────────────────
-// Chrome exposes `sidePanel.open()` but no `close()`. To make
-// Cmd/Ctrl+Shift+K a true toggle, the side-panel page connects a
-// long-lived port on load. Presence of a port for a windowId means
-// the panel is open; on a second shortcut press we ask the panel to
-// `window.close()` itself over that port.
-const sidePanelPorts = new Map(); // windowId -> Port
-const _focusPrompt = new Set(); // windows whose panel should focus the prompt once it is there
-
-function _canUseNativeSidePanel() {
-  try {
-    return !!(chrome.sidePanel && typeof chrome.sidePanel.open === "function");
-  } catch (_) {
-    return false;
-  }
-}
-
-async function _toggleNativeSidePanelForWindow(windowId) {
-  if (!_canUseNativeSidePanel()) return false;
-  const existing = sidePanelPorts.get(windowId);
-  if (existing) {
-    try {
-      existing.postMessage({ type: "AUTODOM_SIDEPANEL_CLOSE" });
-    } catch (_) {
-      // Port already torn down — drop it and fall through to open.
-      sidePanelPorts.delete(windowId);
-    }
-    if (sidePanelPorts.has(windowId)) return true;
-  }
-  await chrome.sidePanel.open({ windowId });
-  return true;
-}
-
-// Open the panel with the cursor in the prompt; one that is open only gets the cursor.
-async function _openSidePanelPrompt(windowId) {
-  const open = sidePanelPorts.get(windowId);
-  if (open) {
-    open.postMessage({ type: "AUTODOM_SIDEPANEL_FOCUS" });
-    return;
-  }
-  if (!_canUseNativeSidePanel()) return;
-  _focusPrompt.add(windowId);
-  await chrome.sidePanel.open({ windowId });
-}
-
-chrome.runtime.onConnect.addListener((port) => {
-  if (port.name !== "autodom-sidepanel") return;
-  // The side panel page has no associated tab in port.sender, so the
-  // page sends its windowId in the first message. Until then, key by
-  // a sentinel and let the message fix the entry.
-  let key = "__pending__";
-  sidePanelPorts.set(key, port);
-  port.onMessage.addListener((msg) => {
-    if (msg && msg.type === "AUTODOM_SIDEPANEL_HELLO" && msg.windowId != null) {
-      sidePanelPorts.delete(key);
-      key = msg.windowId;
-      sidePanelPorts.set(key, port);
-      if (_focusPrompt.delete(key)) port.postMessage({ type: "AUTODOM_SIDEPANEL_FOCUS" });
-    }
-  });
-  port.onDisconnect.addListener(() => {
-    if (sidePanelPorts.get(key) === port) sidePanelPorts.delete(key);
-  });
-});
-
 // ─── Keyboard Command Handlers ───────────────────────────────
 // Handle manifest-registered keyboard shortcuts (Ctrl+Shift+K, Ctrl+Shift+L)
 // These fire even when no popup/page is focused, unlike content-script listeners.
@@ -13908,8 +14687,8 @@ chrome.commands.onCommand.addListener(async (command) => {
     if (!tab) return;
 
     // The side panel is the only place the chat lives.
-    if (command === "toggle-chat-panel") await _toggleNativeSidePanelForWindow(tab.windowId);
-    if (command === "toggle-inline-ai") await _openSidePanelPrompt(tab.windowId);
+    if (command === "toggle-chat-panel") await AutoDOMBrowser.panel.toggle(tab.windowId);
+    if (command === "toggle-inline-ai") await AutoDOMBrowser.panel.openPrompt(tab.windowId);
   } catch (err) {
     _debugError("[AutoDOM] Command handler error:", err);
   }
@@ -13919,7 +14698,7 @@ chrome.commands.onCommand.addListener(async (command) => {
 // panel (no popup). This must be configured at top level so it's
 // idempotent across SW restarts; setPanelBehavior is harmless to
 // re-call. Wrapped in try/catch because the API is Chrome-only and
-// the same SW source is shared with the Firefox manifest variant.
+// the same SW source is shared with the Firefox build.
 try {
   if (chrome.sidePanel && typeof chrome.sidePanel.setPanelBehavior === "function") {
     chrome.sidePanel
@@ -15142,7 +15921,12 @@ function _nativeHostRequest(cmd, extra = {}) {
     // `unavailable` means Chrome could not reach the helper: it is missing
     // (the popup then says "Set up AutoDOM"). Any other reply means it is there.
     const resolve = (res) => {
-      _helperState = res?.unavailable ? "missing" : "ok";
+      const found = res?.unavailable ? "missing" : "ok";
+      const newlyMissing = found === "missing" && _helperState !== "missing";
+      _helperState = found;
+      if (newlyMissing && !isConnected) {
+        broadcastStatus(false, _setupHintNow(), "warn");
+      }
       _resolve(res);
     };
     if (typeof chrome.runtime?.sendNativeMessage !== "function") {
@@ -15840,6 +16624,7 @@ const _STORAGE_CLEAR_HANDLERS = Object.freeze({
     // recording (autodom.wf.recording) is never touched.
     await _removeKeys(_sessionStorageArea() || chrome.storage.local, [
       "autodom.wf.lastDraft",
+      "autodom.wf.sessionDrafts",
       "autodom.runUndo",
     ]);
     const clearEngine = workflowEngine && workflowEngine.clearDrafts;
@@ -16122,8 +16907,8 @@ function _releaseDebugger(tabId, owner) {
   set.delete(owner);
   if (!set.size) _debuggerHolds.delete(tabId);
 }
-if (chrome.debugger?.onDetach) {
-  chrome.debugger.onDetach.addListener((source) => {
+if (AutoDOMBrowser.cdp?.onDetach) {
+  AutoDOMBrowser.cdp.onDetach.addListener((source) => {
     if (source?.tabId == null) return;
     _debuggerHolds.delete(source.tabId);
     _tabSize?.forget(source.tabId);
@@ -16132,10 +16917,19 @@ if (chrome.debugger?.onDetach) {
 
 // See tab-size.js: the only way to capture a tab over CDP or to size it.
 const _tabSize = globalThis.AutoDOMTabSize?.make({
-  send: (tabId, method, params) => chrome.debugger.sendCommand({ tabId }, method, params),
+  send: (tabId, method, params) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, params),
+  repaints: !AutoDOMBrowser.can.scaledCapture,
   store: chrome.storage?.session,
   hold: (tabId) => _holdDebugger(tabId, "size"),
   release: (tabId) => _releaseDebugger(tabId, "size"),
+  // The page says whether it is hidden: the active tab of a covered or minimised
+  // window is, too. No answer in time counts as hidden.
+  relayout: async (tabId) => {
+    const asked = AutoDOMBrowser.cdp.sendCommand({ tabId }, "Runtime.evaluate", { expression: "document.visibilityState", returnByValue: true });
+    const state = await Promise.race([asked.catch(() => null), _sleep(500)]);
+    if (state?.result?.value === "visible") return;
+    await _tabSize.capture(tabId, { format: "jpeg", quality: 1, timeoutMs: 1000, skipIfBusy: true }).catch(() => {});
+  },
   log: _debugWarn,
 });
 chrome.tabs.onRemoved.addListener((tabId) => _tabSize?.forget(tabId));
@@ -16144,6 +16938,10 @@ chrome.tabs.onRemoved.addListener((tabId) => _tabSize?.forget(tabId));
 // speak CSS px: at 150% browser zoom one CSS px is 1.5 of them.
 async function _tabZoom(tabId) {
   return Number(await chrome.tabs.getZoom?.(tabId).catch(() => 1)) || 1;
+}
+// A part of the page in CSS px, as CDP counts it. scale: image px per device px.
+function _cdpClip({ x, y, width, height }, zoom, scale) {
+  return { x: x * zoom, y: y * zoom, width: width * zoom, height: height * zoom, scale };
 }
 async function _setTabSize(tabId, ctx, { width, height, deviceScaleFactor, mobile }) {
   const zoom = await _tabZoom(tabId);
@@ -16155,37 +16953,85 @@ async function _setTabSize(tabId, ctx, { width, height, deviceScaleFactor, mobil
   });
 }
 
-// A session ended: the tabs it sized get their real size back. Adopted tabs
-// also go through _giveTabBack by themselves; with isolation off nothing else
-// takes the debugger off them, unless another session still works there.
+// A client's end: the tabs it sized get their real size back. Not those it holds:
+// each is handed back (_giveTabBack) or closed right after this. From any other tab
+// nothing else takes the debugger, unless somebody still works there.
 async function _releaseTabSizes(clientId) {
-  for (const tabId of (await _tabSize?.releaseClient(clientId)) || []) {
-    const shared = [..._clientPins].some(([id, pin]) => id !== clientId && pin.tabId === tabId);
-    await (shared ? detachDebuggerSafe(tabId) : _giveTabBack(tabId));
+  const Tab = _AutoDOMTabGroup();
+  const isWorkedOn = (tabId) => [..._inflightCallContexts].some((ctx) => ctx.clientId !== clientId && ctx.tabId === tabId);
+  const isUsed = (tabId) =>
+    isWorkedOn(tabId) ||
+    (Tab?.clientOwning(tabId) ?? null) !== null ||
+    [..._clientPins].some(([id, pin]) => id !== clientId && pin.tabId === tabId) ||
+    [...(_debuggerHolds.get(tabId) || [])].some((owner) => owner.startsWith("steps:") && owner !== `steps:${clientId}`);
+  // Its own holds are gone by then: another one is somebody else's.
+  const isTaken = (tabId) => isUsed(tabId) || [...(_debuggerHolds.get(tabId) || [])].some((owner) => owner !== "size");
+  const isHeld = (tabId) => clientId !== null && Tab?.clientOwning(tabId) === clientId;
+  for (const tabId of (await _tabSize?.releaseClient(clientId, isHeld)) || []) {
+    if (isWorkedOn(tabId)) _scheduleCdpExecDetach(tabId); // not under a running call
+    else await (isUsed(tabId) ? detachDebuggerSafe(tabId) : _giveTabBack(tabId, () => !isTaken(tabId)));
   }
 }
+// For a client the tab module has no record of (isolation off): release() has
+// nothing of its to wait for. A live one keeps its sizes until its running
+// calls have ended, see onBeforeRelease below.
+async function _releaseUntrackedSizes(clientId) {
+  if (_AutoDOMTabGroup()?.sessionState(clientId).status !== "live") await _releaseTabSizes(clientId);
+}
 // A worker that starts with sizes on record and finds no bridge: nobody would
-// end those sessions. The timer is cancelled when the bridge links.
+// end those sessions but the sweep.
 void _tabSize?.ready.then(() => {
-  if (!isConnected && _tabSize.clients().length) _scheduleIsolationDisconnectRelease();
+  if (_tabSize.clients().length) _ensureIsolationSweepAlarm();
 });
-globalThis.AutoDOMTabGroup?.onRelease?.(_releaseTabSizes);
+_AutoDOMTabGroup()?.onRelease?.(_releaseUntrackedSizes);
+_AutoDOMTabGroup()?.onBeforeRelease?.(({ sessionId, reason }) => {
+  // "handed_back" is about one tab, and the session goes on: _giveTabBack.
+  if (reason !== "handed_back") return _releaseTabSizes(sessionId);
+});
 
 // The user's own tab goes back as it was: real size, and no debugger left on
 // it, whose bar would keep taking height from every tab in the window.
-async function _giveTabBack(tabId) {
-  await _tabSize?.resetSize(tabId);
-  _debuggerHolds.delete(tabId);
+//
+// The debugger has to be off before anyone can take the tab again. With it Chrome
+// drops every override (size, user agent, network), so nothing is left to do late.
+// Hence a limit of its own, below GIVE_BACK_MS in tab-isolation.js: on a page too
+// slow for its size reset, the debugger goes anyway.
+const GIVE_BACK_RESET_MS = 1500;
+async function _giveTabBack(tabId, inTime = () => true) {
+  // First what needs no answer from the page. Rules are forgotten and switched off
+  // together: a request that Chrome holds up for a rule nobody knows would hang.
+  if (_networkRules.delete(tabId)) AutoDOMBrowser.cdp?.sendCommand({ tabId }, "Fetch.disable").catch(() => {});
+  clearTimeout(_cdpExecDetachTimers.get(tabId));
+  _cdpExecDetachTimers.delete(tabId);
   // Chrome sends no onDetach for a detach of our own: forget by hand.
   _forgetDialogTab(tabId);
-  _networkRules.delete(tabId);
-  // A HAR recording outlives the session until someone stops it.
-  if (!_harTabs.has(tabId)) await globalThis.AutoDOMDebugCapture?.stop(tabId);
-  // A restarted worker does not know of an attachment it inherited.
-  if (_debuggerAttached.has(tabId)) await detachDebuggerSafe(tabId);
-  else await chrome.debugger?.detach?.({ tabId }).catch(() => {});
+  for (const owner of [...(_debuggerHolds.get(tabId) || [])]) if (owner !== "size") _releaseDebugger(tabId, owner);
+  const reset = async () => {
+    const sized = _tabSize?.resetSize(tabId);
+    // A session's HAR recording has ended by now (_endRecordingsOf). The user's goes
+    // on and needs the debugger, which would keep the session's overrides too.
+    if (_harTabs.get(tabId)?.startedBy === null) await Promise.all([_clearOverrides(tabId), _dropTrace(tabId)]);
+    else await globalThis.AutoDOMDebugCapture?.stop(tabId);
+    await sized;
+  };
+  const done = [reset().catch(() => {})];
+  // What this session saw is not for the next one to read.
+  globalThis.AutoDOMDebugCapture?.forget(tabId);
+  _forgetShots(tabId);
+  _tabGuard?.forget(tabId);
+  if (_macroTabs.delete(tabId)) done.push(executeInTab(tabId, globalThis.AutoDOMMediaTools._pageHelpers._pageMacroStop, []).catch(() => {}));
+  await Promise.race([Promise.all(done), _sleep(GIVE_BACK_RESET_MS)]);
+  if (!inTime() || globalThis.AutoDOMDebugCapture?.isActive(tabId)) return;
+  _tabSize?.forget(tabId);
+  _debuggerHolds.delete(tabId);
+  _forgetDialogTab(tabId); // what the last moments brought
+  // Also when not known as attached: a restarted worker does not know of an
+  // attachment it inherited.
+  await AutoDOMBrowser.cdp?.detach({ tabId }).catch(() => {});
+  _debuggerAttached.delete(tabId);
+  _noTrace(tabId);
 }
-globalThis.AutoDOMTabGroup?.onGiveBack?.(_giveTabBack);
+_AutoDOMTabGroup()?.onGiveBack?.(_giveTabBack);
 
 // Detach the debugger from a tab if we are the ones holding it. Best
 // effort — never throws. Called after one-shot CDP operations
@@ -16193,23 +17039,29 @@ globalThis.AutoDOMTabGroup?.onGiveBack?.(_giveTabBack);
 // "AutoDOM started debugging this browser" banner doesn't linger on
 // top of our session-border MCP overlay.
 async function detachDebuggerSafe(tabId, { force = false } = {}) {
-  if (IS_FIREFOX) return;
   if (!_debuggerAttached.has(tabId)) return;
   // Console/network capture holds the session open between tool calls;
   // one-shot CDP users must not tear it down underneath it.
+  // Only the session that saw a dialog open can answer it, so with one open the
+  // debugger stays, forced or not.
   const held = () =>
-    force
+    _pendingDialogs.has(tabId) ||
+    (force
       ? _debuggerHolds.get(tabId)?.has("size")
-      : _debuggerHolds.get(tabId)?.size || globalThis.AutoDOMDebugCapture?.isActive(tabId);
+      : _debuggerHolds.get(tabId)?.size || globalThis.AutoDOMDebugCapture?.isActive(tabId));
   if (held()) return;
-  await _tabSize?.beforeDetach(tabId);
+  if ((await _tabSize?.beforeDetach(tabId)) === false) return;
   if (held()) return; // taken again while a capture ended
   try {
-    await chrome.debugger.detach({ tabId });
+    await AutoDOMBrowser.cdp.detach({ tabId });
   } catch (_) {
     // Already detached (manually closed, tab gone, etc.) — fine.
   } finally {
     _debuggerAttached.delete(tabId);
+    // What a forced detach ended for others too. Chrome's onDetach does not report our own.
+    _debuggerHolds.delete(tabId);
+    _noTrace(tabId);
+    _dialogWatchTabs.delete(tabId);
   }
 }
 
@@ -16218,37 +17070,53 @@ function trackDebuggerAttachment(tabId) {
   const onDetach = (source) => {
     if (source.tabId === tabId) {
       _debuggerAttached.delete(tabId);
-      chrome.debugger.onDetach.removeListener(onDetach);
+      AutoDOMBrowser.cdp.onDetach.removeListener(onDetach);
     }
   };
-  chrome.debugger.onDetach.addListener(onDetach);
+  AutoDOMBrowser.cdp.onDetach.addListener(onDetach);
   _debuggerAttached.add(tabId);
 }
 
+const NO_DEVTOOLS = "add-ons have no access to the DevTools protocol";
+
+// Why this browser cannot do a protocol command, or null when it can.
+function _whyNot(method) {
+  const { cdp } = AutoDOMBrowser;
+  return cdp ? cdp.whyNot?.(method) || null : NO_DEVTOOLS;
+}
+
+// For a tool, or one of its options, that needs a protocol command: the error to
+// return in a browser that does not answer it, else null.
+function _withoutDevTools(tool, method) {
+  const reason = _whyNot(method);
+  return reason ? AutoDOMBrowser.notPossible(tool, reason) : null;
+}
+
+const INHERITED_ANSWER_MS = 500;
+async function _debuggerIsOurs(tabId) {
+  let timer;
+  const late = new Promise((resolve) => (timer = setTimeout(resolve, INHERITED_ANSWER_MS, true)));
+  const asked = AutoDOMBrowser.cdp.sendCommand({ tabId }, "Page.enable").then(() => true, (err) => !/not attached/i.test(err?.message || ""));
+  return Promise.race([asked, late]).finally(() => clearTimeout(timer));
+}
+
 async function ensureDebugger(tabId) {
-  if (IS_FIREFOX) {
-    throw new Error(
-      "This tool uses Chrome DevTools Protocol (CDP) which is not supported in Firefox. " +
-        "Please use Chrome or Edge for this feature.",
-    );
-  }
+  if (!AutoDOMBrowser.cdp) throw new Error(AutoDOMBrowser.notPossible("This", NO_DEVTOOLS).error);
   if (_debuggerAttached.has(tabId)) return;
   try {
     const attachStart = _swNow();
-    await chrome.debugger.attach({ tabId }, "1.3");
+    await AutoDOMBrowser.cdp.attach({ tabId }, "1.3");
     _noteSwCost("debuggerAttach", _swNow() - attachStart);
     try {
       trackDebuggerAttachment(tabId);
     } catch (trackErr) {
-      await chrome.debugger.detach({ tabId }).catch(() => {});
+      await AutoDOMBrowser.cdp.detach({ tabId }).catch(() => {});
       throw trackErr;
     }
   } catch (err) {
-    // Already attached: ours, from before the worker restarted, if it answers
-    // us; otherwise another extension's.
-    const inherited =
-      /already attached/i.test(err?.message || "") &&
-      (await chrome.debugger.sendCommand({ tabId }, "Page.enable").then(() => true, () => false));
+    // Already attached: ours, from before the worker restarted, unless the browser says at
+    // once that it is not. An open dialog holds back every other answer (Chromium 159).
+    const inherited = /already attached/i.test(err?.message || "") && (await _debuggerIsOurs(tabId));
     if (inherited) {
       trackDebuggerAttachment(tabId);
     } else {
@@ -16314,7 +17182,7 @@ function _b64(text) {
 }
 
 async function _answerPaused(tabId, p) {
-  const send = (method, params) => chrome.debugger.sendCommand({ tabId }, method, { requestId: p.requestId, ...params });
+  const send = (method, params) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, { requestId: p.requestId, ...params });
   const rule = _ruleFor(tabId, p.request, p.resourceType);
   if (!rule) return send("Fetch.continueRequest");
   rule.hits += 1;
@@ -16351,23 +17219,23 @@ async function _answerPaused(tabId, p) {
 }
 
 function _ensureNetworkRuleListener() {
-  if (_networkRuleListener || !chrome.debugger?.onEvent) return;
+  if (_networkRuleListener || !AutoDOMBrowser.cdp?.onEvent) return;
   _networkRuleListener = (source, method, p) => {
     if (method !== "Fetch.requestPaused" || !_networkRules.has(source?.tabId)) return;
     const tabId = source.tabId;
     let answered = false;
     const watchdog = setTimeout(() => {
-      if (!answered) chrome.debugger.sendCommand({ tabId }, "Fetch.continueRequest", { requestId: p.requestId }).catch(() => {});
+      if (!answered) AutoDOMBrowser.cdp.sendCommand({ tabId }, "Fetch.continueRequest", { requestId: p.requestId }).catch(() => {});
     }, NETWORK_RULE_WATCHDOG_MS);
     _answerPaused(tabId, p)
-      .catch(() => chrome.debugger.sendCommand({ tabId }, "Fetch.continueRequest", { requestId: p.requestId }).catch(() => {}))
+      .catch(() => AutoDOMBrowser.cdp.sendCommand({ tabId }, "Fetch.continueRequest", { requestId: p.requestId }).catch(() => {}))
       .finally(() => {
         answered = true;
         clearTimeout(watchdog);
       });
   };
-  chrome.debugger.onEvent.addListener(_networkRuleListener);
-  chrome.debugger.onDetach.addListener((source) => _networkRules.delete(source?.tabId));
+  AutoDOMBrowser.cdp.onEvent.addListener(_networkRuleListener);
+  AutoDOMBrowser.cdp.onDetach.addListener((source) => _networkRules.delete(source?.tabId));
   chrome.tabs.onRemoved.addListener((tabId) => _networkRules.delete(tabId));
 }
 
@@ -16404,7 +17272,8 @@ function _normalizeRule(raw, seq) {
 const _publicRule = ({ _body, ...r }) => r;
 
 async function toolNetworkRules(params, ctx) {
-  if (IS_FIREFOX) return { error: "network_rules needs the Chrome DevTools protocol (Chrome/Edge/Chromium)." };
+  const refused = _withoutDevTools("network_rules", "Fetch.enable");
+  if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
   const action = params?.action || "list";
@@ -16425,7 +17294,7 @@ async function toolNetworkRules(params, ctx) {
     return { error: `Unknown action "${action}" (add, remove, list, clear)` };
   }
 
-  const send = (method, p) => chrome.debugger.sendCommand({ tabId }, method, p || {});
+  const send = (method, p) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, p || {});
   if (!next.length) {
     _networkRules.delete(tabId);
     await send("Fetch.disable").catch(() => {});
@@ -16445,7 +17314,7 @@ async function toolNetworkRules(params, ctx) {
 async function _clearNetworkRules(tabId) {
   if (!_networkRules.has(tabId)) return;
   _networkRules.delete(tabId);
-  await chrome.debugger.sendCommand({ tabId }, "Fetch.disable").catch(() => {});
+  await AutoDOMBrowser.cdp.sendCommand({ tabId }, "Fetch.disable").catch(() => {});
   _releaseDebugger(tabId, "network_rules");
 }
 
@@ -16458,6 +17327,26 @@ const NETWORK_PRESETS = {
   "fast-4g": { offline: false, latency: 60, downloadThroughput: 4500000, uploadThroughput: 1125000 },
 };
 const NO_THROTTLE = { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 };
+
+// What takes back each of emulate's overrides but the size (tab-size.js).
+const EMULATION_OFF = [
+  ["Emulation.setUserAgentOverride", { userAgent: "" }],
+  ["Emulation.setEmulatedMedia", { features: [] }],
+  ["Network.emulateNetworkConditions", NO_THROTTLE],
+  ["Emulation.setCPUThrottlingRate", { rate: 1 }],
+  ["Emulation.setLocaleOverride", {}],
+  ["Emulation.setTimezoneOverride", { timezoneId: "" }],
+  ["Emulation.setTouchEmulationEnabled", { enabled: false }],
+];
+
+// Everything a session may have put on a tab whose debugger stays. All sent at
+// once: what whoever has the tab next sends comes after it.
+function _clearOverrides(tabId) {
+  return Promise.allSettled(
+    [...EMULATION_OFF, ["Emulation.clearGeolocationOverride", {}], ["Fetch.disable", {}]]
+      .map(([method, params]) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, params)),
+  );
+}
 
 function _networkConditions(network) {
   if (typeof network === "string") {
@@ -16474,21 +17363,40 @@ function _networkConditions(network) {
   };
 }
 
+// The command each emulate option needs.
+const EMULATE_COMMANDS = {
+  userAgent: "Emulation.setUserAgentOverride",
+  viewport: globalThis.AutoDOMTabSize?.SIZE_COMMAND,
+  colorScheme: "Emulation.setEmulatedMedia",
+  network: "Network.emulateNetworkConditions",
+  cpuThrottle: "Emulation.setCPUThrottlingRate",
+  locale: "Emulation.setLocaleOverride",
+  timezone: "Emulation.setTimezoneOverride",
+  touch: "Emulation.setTouchEmulationEnabled",
+};
+
+// Checked before the first option is applied, so none is applied by half.
+function _emulateRefusal(params) {
+  const asked = params?.reset ? [] : Object.keys(EMULATE_COMMANDS).filter((option) => params?.[option] != null);
+  for (const option of asked) {
+    const refused = _withoutDevTools(`emulate ${option}`, EMULATE_COMMANDS[option]);
+    if (refused) return refused;
+  }
+  if (asked.length || Object.values(EMULATE_COMMANDS).some((method) => !_whyNot(method))) return null;
+  return _withoutDevTools("emulate", EMULATE_COMMANDS.userAgent);
+}
+
 async function toolEmulate(params, ctx) {
+  const refused = _emulateRefusal(params);
+  if (refused) return refused;
   const { userAgent, viewport, colorScheme, network, cpuThrottle, locale, timezone, touch, reset } = params || {};
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
   await ensureDebugger(tabId);
-  const send = (method, p) => chrome.debugger.sendCommand({ tabId }, method, p || {});
+  const send = (method, p) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, p || {});
   if (reset) {
-    await send("Emulation.setUserAgentOverride", { userAgent: "" }).catch(() => {});
     await _tabSize.resetSize(tabId);
-    await send("Emulation.setEmulatedMedia", { features: [] }).catch(() => {});
-    await send("Network.emulateNetworkConditions", NO_THROTTLE).catch(() => {});
-    await send("Emulation.setCPUThrottlingRate", { rate: 1 }).catch(() => {});
-    await send("Emulation.setLocaleOverride", {}).catch(() => {});
-    await send("Emulation.setTimezoneOverride", { timezoneId: "" }).catch(() => {});
-    await send("Emulation.setTouchEmulationEnabled", { enabled: false }).catch(() => {});
+    for (const [method, off] of EMULATION_OFF) await send(method, off).catch(() => {});
     _releaseDebugger(tabId, "emulation");
     detachDebuggerSafe(tabId).catch(() => {});
     return { success: true, reset: true };
@@ -16544,27 +17452,71 @@ async function toolEmulate(params, ctx) {
   return { success: true, applied, note: "Applied until emulate {reset:true}, the tab closes, or the debugger is detached." };
 }
 
+// The contents of the running upload_file call's files, from the bridge, which kept
+// the paths. Asked by the call's id; they go into no log, recording or status.
+const UPLOAD_CONTENTS_TIMEOUT_MS = 15000;
+const _uploadRequests = new Map(); // callId → { resolve, reject }
+
+async function _uploadContents(ctx) {
+  _throwIfCancelled(ctx);
+  const id = ctx.callId;
+  const socket = ws;
+  if (socket?.readyState !== WebSocket.OPEN) throw new Error("the link to the AutoDOM server is closed");
+  return new Promise((resolve, reject) => {
+    const settle = (done) => (value) => {
+      clearTimeout(timer);
+      stopWatching();
+      socket.removeEventListener("close", onClose);
+      _uploadRequests.delete(id);
+      done(value);
+    };
+    const request = { resolve: settle(resolve), reject: settle(reject) };
+    const onClose = () => request.reject(new Error("the link to the AutoDOM server closed before the file contents came"));
+    // An older bridge ignores the request. End before the call itself times out.
+    const timer = setTimeout(
+      () => request.reject(new Error(`the AutoDOM server did not send the file contents in time. It may be an older version: run \`${_setupCommandNow()}\`.`)),
+      Math.min(UPLOAD_CONTENTS_TIMEOUT_MS, Math.max(0, (ctx.deadline ?? Infinity) - Date.now() - 1000)),
+    );
+    const stopWatching = _onCallCancel(ctx, () => request.reject(new _CallCancelledError(_abortReason(ctx.signal))));
+    socket.addEventListener("close", onClose);
+    _uploadRequests.set(id, request);
+    socket.send(JSON.stringify({ type: "GET_UPLOAD_CONTENTS", id }));
+  });
+}
+
+function _onWsConn_UPLOAD_CONTENTS(message) {
+  const request = _uploadRequests.get(message.id);
+  if (!request) return; // too late
+  if (Array.isArray(message.fileData)) request.resolve(message.fileData);
+  else request.reject(new Error(String(message.error || "the AutoDOM server sent no file contents")));
+}
+
 // 43. Upload File
 // Sets the files of an <input type=file> chosen by @eN ref, CSS selector
 // or legacy uid. DOM.setFileInputFiles takes the element's objectId.
 async function toolUploadFile(params, ctx) {
+  const refused = _withoutDevTools("upload_file", "DOM.setFileInputFiles");
+  if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
   const files = globalThis.AutoDOMActionGate.uploadFiles(params);
   if (!files.length) return { error: "Pass files (absolute paths) or filePath" };
-  const refused = globalThis.AutoDOMActionGate?.uploadRefusal(params);
-  if (refused) return { error: refused, blocked: true };
+  const isPrivate = globalThis.AutoDOMActionGate?.uploadRefusal(params);
+  if (isPrivate) return { error: isPrivate, blocked: true };
   const target = String(params?.ref || params?.uid || params?.selector || "");
   if (!target) return { error: "Pass ref, selector or uid of the file input" };
+  if (!AutoDOMBrowser.can.localFiles && ctx?.origin !== "bridge") {
+    return AutoDOMBrowser.notPossible("upload_file", "add-ons cannot open a file by its path; the AutoDOM server does it, but only for a call that came through it");
+  }
   const ref = /^@?(e\d+)$/.exec(target)?.[1];
   await ensureDebugger(tabId);
   try {
     const find = ref
       ? `document.querySelector('[data-autodom-ref="${ref}"]')`
       : `(() => { try { return document.querySelector(${JSON.stringify(target)}); } catch (_) { return null; } })() || document.querySelector('[__bmcp_uid=' + ${JSON.stringify(JSON.stringify(target))} + ']')`;
-    const res = await chrome.debugger.sendCommand({ tabId }, "Runtime.evaluate", { expression: find });
+    const res = await AutoDOMBrowser.cdp.sendCommand({ tabId }, "Runtime.evaluate", { expression: find });
     if (!res?.result?.objectId) throw new Error(`File input not found: ${target}`);
-    const info = await chrome.debugger.sendCommand({ tabId }, "Runtime.callFunctionOn", {
+    const info = await AutoDOMBrowser.cdp.sendCommand({ tabId }, "Runtime.callFunctionOn", {
       objectId: res.result.objectId,
       functionDeclaration: "function () { return this.tagName === 'INPUT' && this.type === 'file' ? (this.multiple ? 'multiple' : 'single') : 'no'; }",
       returnByValue: true,
@@ -16572,9 +17524,17 @@ async function toolUploadFile(params, ctx) {
     const kind = info?.result?.value;
     if (kind === "no") throw new Error(`${target} is not an <input type="file">`);
     if (kind === "single" && files.length > 1) throw new Error("This input takes one file; it has no multiple attribute");
-    await chrome.debugger.sendCommand({ tabId }, "DOM.setFileInputFiles", { files, objectId: res.result.objectId });
+    // Asked for only here, after every rule and check. The call holds the tab's
+    // lane meanwhile, so the client's next call on the tab waits.
+    const fileData = AutoDOMBrowser.can.localFiles ? null : await _uploadContents(ctx);
+    await AutoDOMBrowser.cdp.sendCommand({ tabId }, "DOM.setFileInputFiles", {
+      files,
+      objectId: res.result.objectId,
+      ...(fileData && { fileData }),
+    });
     return { success: true, files: files.length, target };
   } catch (err) {
+    if (err?.cancelled) return _cancelledResult(err.reason);
     return { error: `Upload failed: ${err.message}` };
   } finally {
     // One-shot CDP op: drop the attachment unless something holds it.
@@ -16586,16 +17546,40 @@ async function toolUploadFile(params, ctx) {
 // The trace travels to the bridge over one WebSocket message (32 MB).
 const TRACE_MAX_BYTES = 28 * 1024 * 1024;
 
+// tabId → the client whose trace runs there, null for the user. Not known after a
+// worker restart; then whoever has the tab may stop it.
+const _traces = new Map();
+const _noTrace = (tabId) => _traces.delete(tabId);
+AutoDOMBrowser.cdp?.onDetach?.addListener((source) => _noTrace(source?.tabId)); // it ends with the debugger
+chrome.tabs?.onRemoved?.addListener?.(_noTrace);
+
+// End a session's trace on a tab whose debugger stays, and throw it away.
+async function _dropTrace(tabId) {
+  if ((_traces.get(tabId) ?? null) === null) return;
+  _noTrace(tabId);
+  const { cdp } = AutoDOMBrowser;
+  const onEvent = (source, method, p) => {
+    if (source.tabId !== tabId || method !== "Tracing.tracingComplete") return;
+    cdp.onEvent.removeListener(onEvent);
+    if (p?.stream) cdp.sendCommand({ tabId }, "IO.close", { handle: p.stream }).catch(() => {});
+  };
+  cdp.onEvent.addListener(onEvent);
+  await cdp.sendCommand({ tabId }, "Tracing.end").catch(() => cdp.onEvent.removeListener(onEvent));
+}
+
 async function toolPerformanceStartTrace({ reload }, ctx) {
+  const refused = _withoutDevTools("performance_start_trace", "Tracing.start");
+  if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
   await ensureDebugger(tabId);
-  await chrome.debugger.sendCommand({ tabId }, "Tracing.start", {
+  await AutoDOMBrowser.cdp.sendCommand({ tabId }, "Tracing.start", {
     categories:
       "-*,devtools.timeline,v8.execute,disabled-by-default-devtools.timeline,loading,blink.user_timing",
     transferMode: "ReturnAsStream",
   });
   _holdDebugger(tabId, "trace");
+  _traces.set(tabId, _recordingOwner(ctx));
   if (reload) {
     await chrome.tabs.reload(tabId);
   }
@@ -16642,26 +17626,31 @@ function _pagePerfSummary() {
 }
 
 async function toolPerformanceStopTrace(params, ctx) {
+  const refused = _withoutDevTools("performance_stop_trace", "Tracing.end");
+  if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
+  if (ctx?.isolated && _traces.has(tabId) && _traces.get(tabId) !== ctx.clientId) {
+    return { error: "TAB_IN_USE: the performance trace on this tab was not started by this session.", code: "TAB_IN_USE" };
+  }
   await ensureDebugger(tabId);
-  const send = (method, p) => chrome.debugger.sendCommand({ tabId }, method, p || {});
+  const send = (method, p) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, p || {});
   try {
     const stream = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        chrome.debugger.onEvent.removeListener(onEvent);
+        AutoDOMBrowser.cdp.onEvent.removeListener(onEvent);
         reject(new Error("the browser did not finish the trace in 20 s"));
       }, 20000);
       const onEvent = (source, method, p) => {
         if (source.tabId !== tabId || method !== "Tracing.tracingComplete") return;
         clearTimeout(timer);
-        chrome.debugger.onEvent.removeListener(onEvent);
+        AutoDOMBrowser.cdp.onEvent.removeListener(onEvent);
         resolve(p?.stream || null);
       };
-      chrome.debugger.onEvent.addListener(onEvent);
+      AutoDOMBrowser.cdp.onEvent.addListener(onEvent);
       send("Tracing.end").catch((err) => {
         clearTimeout(timer);
-        chrome.debugger.onEvent.removeListener(onEvent);
+        AutoDOMBrowser.cdp.onEvent.removeListener(onEvent);
         reject(err);
       });
     });
@@ -16689,6 +17678,7 @@ async function toolPerformanceStopTrace(params, ctx) {
   } catch (err) {
     return { error: `Stopping the trace failed: ${err.message}` };
   } finally {
+    _noTrace(tabId);
     _releaseDebugger(tabId, "trace");
   }
 }
@@ -16717,7 +17707,7 @@ async function toolExecuteCode(params, ctx) {
   const timeoutMs = timeout || 15000;
   const origin = _originOf(tab.url);
 
-  if (!IS_FIREFOX && origin && _evalBlockedOrigins.has(origin)) {
+  if (AutoDOMBrowser.can.cspEval && origin && _evalBlockedOrigins.has(origin)) {
     try {
       return await executeCodeViaCdp(tab.id, code, timeoutMs);
     } catch (_) {
@@ -16789,11 +17779,11 @@ async function toolExecuteCode(params, ctx) {
 
   // If the page's CSP blocked eval (no 'unsafe-eval' in script-src), fall
   // back to executing via the Chrome DevTools Protocol, which runs outside
-  // the page's CSP. Requires the chrome.debugger API (not in Firefox).
+  // the page's CSP. Not every browser can (can.cspEval).
   if (
     result &&
     result.error &&
-    !IS_FIREFOX &&
+    AutoDOMBrowser.can.cspEval &&
     isCspEvalError(result.error, result.errorName)
   ) {
     if (origin) _evalBlockedOrigins.add(origin);
@@ -16845,7 +17835,7 @@ async function executeCodeViaCdp(tabId, code, timeoutMs) {
   const expression = `(async () => { ${code} })()`;
   let detachAfter = false;
   try {
-    const res = await chrome.debugger.sendCommand({ tabId }, "Runtime.evaluate", {
+    const res = await AutoDOMBrowser.cdp.sendCommand({ tabId }, "Runtime.evaluate", {
       expression,
       awaitPromise: true,
       returnByValue: true,
@@ -17713,6 +18703,13 @@ async function toolTypeByIndex(params, ctx) {
   );
 }
 
+// The tool a batch step names, and what it gives it.
+function _batchStep(action) {
+  const a = action || {};
+  const args = [a.args, a.params].find((v) => v && typeof v === "object") || {};
+  return { tool: String(a.tool || a.name || "").trim(), args };
+}
+
 // batch_actions: Execute several known actions without another model round-trip.
 async function toolBatchActions(params, ctx) {
   const actions = Array.isArray(params?.actions) ? params.actions : [];
@@ -17761,21 +18758,17 @@ async function toolBatchActions(params, ctx) {
     ctx.batchOrigin = globalThis.AutoDOMActionGate?.normalizeOrigin(startTab?.url || "") || undefined;
   }
   if (ctx) ctx.batchDepth++;
+  const guarded = !!_tabGuard && !!ctx?.session && ctx.isolated;
+  let tabId = ctx?.tabId ?? null; // where the last step left off; ctx forgets a closed tab
+  let stopped = null;
   try {
     for (let i = 0; i < Math.min(actions.length, maxActions); i++) {
-      const action = actions[i] || {};
-      const tool = String(action.tool || action.name || "").trim();
+      const { tool, args } = _batchStep(actions[i]);
       if (_isCancelled(ctx)) {
         // The call was cancelled (timeout / client gave up): stop here.
         results.push({ step: i, tool, result: { ok: false, ..._cancelledResult(_abortReason(ctx.signal)) } });
         break;
       }
-      const args =
-        action.args && typeof action.args === "object"
-          ? action.args
-          : action.params && typeof action.params === "object"
-            ? action.params
-            : {};
 
       if (!allowed.has(tool)) {
         const result = { ok: false, error: `batch_actions cannot run tool: ${tool || "(missing)"}` };
@@ -17784,8 +18777,19 @@ async function toolBatchActions(params, ctx) {
         continue;
       }
 
-      const result = await executeAgentTool(tool, args, ctx);
+      const act = () => executeAgentTool(tool, args, ctx);
+      const result = guarded ? await _tabGuard.run(ctx.clientId, tabId, tool, args, act) : await act();
+      if (result?.stop) {
+        // Whatever stopOnError says: the other steps were meant for that tab.
+        stopped = result;
+        results.push({ step: i, tool, args, result: { ok: false, ...result } });
+        break;
+      }
       _maybeRepinAgentTab(tool, result, args, ctx);
+      if (guarded) {
+        if (ctx.tabId !== tabId) _tabGuard.begin(ctx.tabId, tool, args)();
+        tabId = _closesTab(tool, args) && !(await _tabOrNull(tabId)) ? null : ctx.tabId ?? tabId;
+      }
       results.push({ step: i, tool, args, result });
       if (stopOnError && (!result?.ok || result?.error || result?.blocked || result?.denied)) {
         break;
@@ -17800,6 +18804,7 @@ async function toolBatchActions(params, ctx) {
 
   return {
     ok: results.every((item) => item.result?.ok && !item.result?.error),
+    ...(stopped && { error: stopped.error, code: stopped.code, stop: true }),
     executed: results.length,
     skipped: Math.max(0, actions.length - results.length),
     results,
@@ -17862,9 +18867,15 @@ async function toolExtractData(params, ctx) {
 // List all browser windows including popups opened via window.open
 async function toolListPopups(params, ctx) {
   const allWindows = await chrome.windows.getAll({ populate: true });
+  const isoClient = _isolatedClientId(ctx);
+  let inUseByOtherSessions = 0;
   const windows = [];
   for (const win of allWindows) {
-    const tabs = (win.tabs || []).map((t) => ({
+    const all = win.tabs || [];
+    const shown = isoClient ? all.filter((t) => !_isAnothersTab(isoClient, t.id)) : all;
+    inUseByOtherSessions += all.length - shown.length;
+    if (all.length && !shown.length) continue; // nothing in it to show
+    const tabs = shown.map((t) => ({
       id: t.id,
       title: t.title,
       url: t.url,
@@ -17887,6 +18898,7 @@ async function toolListPopups(params, ctx) {
   return {
     totalWindows: windows.length,
     popupCount: popups.length,
+    ...(isoClient && { inUseByOtherSessions }),
     windows: params?.popupsOnly ? popups : windows,
   };
 }
@@ -17930,12 +18942,31 @@ async function toolClosePopup(params, ctx) {
   const { windowId } = params;
   if (!windowId) return { error: "windowId is required" };
   try {
-    const win = await chrome.windows.get(windowId);
+    const isoClient = _isolatedClientId(ctx);
+    const Tab = _AutoDOMTabGroup();
+    let win = await chrome.windows.get(windowId, { populate: true });
     if (!win || win.type !== "popup") {
       return {
         error:
           `Refusing to close window ${windowId}: not a popup window. Use close_tab for regular browser windows.`,
       };
+    }
+    if (isoClient) {
+      // As in close_tab: a tab of the user's is put back, not closed.
+      const restoredTabIds = [];
+      let users = false;
+      for (const { id } of win.tabs || []) {
+        const r = await Tab.closeManagedTab(isoClient, id);
+        if (r.restored) restoredTabIds.push(id);
+        if (r.users) users = true;
+        if (r.users) _tabGuard?.tellTaken(isoClient, id);
+      }
+      if (users) return { error: _USERS_PAGE(`Window ${windowId}`), usersPage: true };
+      if (restoredTabIds.length) return { success: true, released: true, restoredTabIds };
+      // Asked again right before closing: the user may have put a tab in it.
+      win = await chrome.windows.get(windowId, { populate: true });
+      const refused = Tab.refuseWindow(isoClient, win, true);
+      if (refused) return _codedErrorResult(refused);
     }
     await chrome.windows.remove(windowId);
     return { success: true, closedWindowId: windowId };
@@ -17950,6 +18981,18 @@ async function toolWaitForPopup(params, ctx) {
   const isoClient = _isolatedClientId(ctx);
   const existingWindows = await chrome.windows.getAll();
   const existingIds = new Set(existingWindows.map((w) => w.id));
+  // Isolation: a popup belongs to the session that has its tab. One the user or
+  // another session opened meanwhile is not this call's.
+  const joinsSession = async (win) => {
+    const Tab = _AutoDOMTabGroup();
+    for (const tab of win?.tabs || []) {
+      const opener = await _openedFrom(tab);
+      if (await _tabGuard?.onChild({ ...tab, openerTabId: opener })) continue; // the user's
+      if (opener != null && Tab.ownsTab(isoClient, opener)) await Tab.claimTab(isoClient, tab.id);
+      if (Tab.ownsTab(isoClient, tab.id)) return true;
+    }
+    return false;
+  };
 
   return new Promise((resolve) => {
     let resolved = false;
@@ -17974,15 +19017,22 @@ async function toolWaitForPopup(params, ctx) {
 
     const listener = async (win) => {
       if (!existingIds.has(win.id) && !resolved) {
-        resolved = true;
-        clearTimeout(timer);
-        detachCancel();
-        chrome.windows.onCreated.removeListener(listener);
+        const found = () => {
+          resolved = true;
+          clearTimeout(timer);
+          detachCancel();
+          chrome.windows.onCreated.removeListener(listener);
+        };
+        if (!isoClient) found();
         // Let Chrome attach the initial tab, then return promptly.
         await new Promise((r) => setTimeout(r, 300));
-        const updatedWin = await chrome.windows.get(win.id, {
-          populate: true,
-        });
+        const updatedWin = isoClient
+          ? await _windowOrNull(win.id)
+          : await chrome.windows.get(win.id, { populate: true });
+        if (isoClient) {
+          if (!(await joinsSession(updatedWin)) || resolved) return;
+          found();
+        }
         // Optionally switch focus to the new popup
         if (params?.switchTo !== false && !isoClient) {
           await chrome.windows.update(win.id, { focused: true });
@@ -18693,14 +19743,120 @@ async function toolCanvasInteract(params, ctx) {
   );
 }
 
+// ─── Whose download it is ────────────────────────────────────
+// A DownloadItem does not say which tab started it. The request that became the
+// download does, so requests that are being answered are remembered by address,
+// until a download takes one, it turns out to be a page, or it is over.
+const _requestTabs = []; // { requestId, url, tabId, holder }, oldest first
+const REQUEST_ENDED_MS = 2000; // the download is reported right about when its request ends
+const REQUEST_LATE_MS = 500; // and may be, before it is known whose request it was
+const REQUEST_TABS_MAX = 500;
+const _downloadOwners = new Map(); // download id → promise of a client id, or null
+const DOWNLOAD_OWNERS_KEY = "autodom.downloadOwners";
+const DOWNLOAD_OWNERS_MAX = 200;
+// Of a session's list, how far back the downloads of others are counted.
+const DOWNLOADS_SEEN = 200;
+const _withoutHash = (url) => String(url || "").split("#")[0];
+
+function _forgetRequest(matches) {
+  const i = _requestTabs.findIndex(matches);
+  if (i >= 0) _requestTabs.splice(i, 1);
+}
+
+// The answer begins: also when it comes from the cache, and after any redirect.
+function _noteRequestTab({ requestId, url, tabId }) {
+  if (!(tabId >= 0)) return;
+  if (_requestTabs.length >= REQUEST_TABS_MAX) _requestTabs.shift();
+  _requestTabs.push({ requestId, url: _withoutHash(url), tabId, holder: _AutoDOMTabGroup()?.clientOwning(tabId) ?? null });
+}
+function _noteRequestEnd({ requestId }) {
+  if (_requestTabs.some((r) => r.requestId === requestId)) setTimeout(() => _forgetRequest((r) => r.requestId === requestId), REQUEST_ENDED_MS);
+}
+
+async function _ownerOfNewDownload(item) {
+  const urls = [item.url, item.finalUrl].filter(Boolean).map(_withoutHash);
+  const Tab = _AutoDOMTabGroup();
+  const holderOf = (r) => r.holder ?? Tab?.clientOwning(r.tabId) ?? null;
+  const asked = () => _requestTabs.filter((r) => urls.includes(r.url));
+  let requests = asked(); // before any await: they do not stay
+  // Firefox tells of the download first, and of its request right after.
+  for (const until = Date.now() + REQUEST_LATE_MS; !requests.length && /^https?:/.test(item.url) && Date.now() < until; requests = asked()) await _sleep(20);
+  await Tab?.ready();
+  if (requests.length) {
+    // Two that ask for one address at once cannot be told apart: nobody's.
+    const holders = new Set(requests.map(holderOf));
+    if (holders.size > 1) return null;
+    _forgetRequest((r) => r === requests[0]);
+    return [...holders][0];
+  }
+  // A file the page made itself has no request. It is a session's when nobody else
+  // has a page of the same origin, the user neither.
+  const origin = _originOf(/^blob:/.test(item.url) ? item.url : /^data:/.test(item.url) ? item.referrer : "");
+  if (!origin || origin === "null") return null;
+  const tabs = (await chrome.tabs.query({})).filter((t) => _originOf(t.url) === origin);
+  const holders = new Set(tabs.map((t) => Tab?.clientOwning(t.id) ?? null));
+  return holders.size === 1 ? [...holders][0] : null;
+}
+
+const _downloadOwnersReady = (async () => {
+  try {
+    const kept = (await chrome.storage.session.get(DOWNLOAD_OWNERS_KEY))?.[DOWNLOAD_OWNERS_KEY];
+    for (const [id, owner] of kept || []) if (!_downloadOwners.has(id)) _downloadOwners.set(id, Promise.resolve(owner));
+  } catch (_) {}
+})();
+
+async function _noteDownload(item) {
+  _downloadOwners.set(item.id, _ownerOfNewDownload(item).catch(() => null));
+  if (_downloadOwners.size > DOWNLOAD_OWNERS_MAX) _downloadOwners.delete(_downloadOwners.keys().next().value);
+  await _downloadOwnersReady;
+  const kept = await Promise.all([..._downloadOwners].map(async ([id, owner]) => [id, await owner]));
+  await chrome.storage.session.set({ [DOWNLOAD_OWNERS_KEY]: kept.filter(([, owner]) => owner) });
+}
+
+// May the caller be told of this download? A session of its own ones only; a
+// client that never began one also of those that are nobody's.
+async function _mayUseDownload(item, ctx) {
+  if (!ctx?.isolated) return true;
+  await _downloadOwnersReady;
+  const owner = (await _downloadOwners.get(item.id)) ?? null;
+  return owner === ctx.clientId || (owner === null && !ctx.session);
+}
+
+async function _splitDownloads(items, ctx) {
+  const may = await Promise.all(items.map((item) => _mayUseDownload(item, ctx)));
+  const own = items.filter((_, i) => may[i]);
+  return { own, others: items.length - own.length };
+}
+
+try {
+  const filter = { urls: ["<all_urls>"], types: ["main_frame", "sub_frame", "other"] };
+  chrome.webRequest?.onResponseStarted?.addListener(_noteRequestTab, filter);
+  chrome.webRequest?.onCompleted?.addListener(_noteRequestEnd, filter);
+  chrome.webRequest?.onErrorOccurred?.addListener(_noteRequestEnd, filter);
+  // It was a page after all.
+  chrome.webNavigation?.onCommitted?.addListener(({ tabId, url }) => {
+    const at = _withoutHash(url);
+    _forgetRequest((r) => r.tabId === tabId && r.url === at);
+  });
+  chrome.downloads?.onCreated?.addListener((item) => {
+    _noteDownload(item).catch(() => {});
+  });
+} catch (err) {
+  _debugWarn("[AutoDOM SW] Downloads are not matched to tabs:", err?.message || err);
+}
+
 // ─── Download Tools ──────────────────────────────────────────
 
 async function toolListDownloads({ limit, state } = {}, ctx) {
   const query = {};
   if (state) query.state = state;
-  const items = await chrome.downloads.search({ ...query, limit: limit || 10, orderBy: ["-startTime"] });
+  const max = limit || 10;
+  const found = await chrome.downloads.search({ ...query, limit: ctx?.isolated ? Math.max(max, DOWNLOADS_SEEN) : max, orderBy: ["-startTime"] });
+  const { own, others } = await _splitDownloads(found, ctx);
+  const items = own.slice(0, max);
   return {
     count: items.length,
+    ...(others ? { otherDownloads: others } : {}),
     downloads: items.map((d) => ({
       id: d.id,
       filename: d.filename,
@@ -18773,63 +19929,52 @@ async function toolWaitForDownload({ timeout, waitForComplete, filenameFilter, l
         }
       }
       chrome.downloads.onChanged.addListener(onChanged);
+      // It may have ended before this listened.
+      chrome.downloads.search({ id: item.id }).then(([now]) => {
+        if (now && now.state !== "in_progress") onChanged({ id: item.id, state: { current: now.state } });
+      }, () => {});
     });
 
   if (recentWindowMs > 0) {
     const existing = await chrome.downloads.search({ orderBy: ["-startTime"], limit: 50 });
     const recentCutoff = start - recentWindowMs;
-    const recent = existing.find((d) => {
+    const { own } = await _splitDownloads(existing.filter((d) => {
       const startedAt = d.startTime ? Date.parse(d.startTime) : 0;
       return startedAt >= recentCutoff && matchesDownload(d);
-    });
-    if (recent) return waitForExistingToFinish(recent);
+    }), ctx);
+    if (own.length) return waitForExistingToFinish(own[0]);
   }
 
   return new Promise((resolve) => {
+    let over = false;
+    let others = 0;
     const timer = setTimeout(() => {
+      over = true;
       detachCreateCancel();
       chrome.downloads.onCreated.removeListener(onCreated);
-      resolve({ error: `No new download started within ${maxWait}ms` });
+      resolve({ error: `No new download started within ${maxWait}ms`, ...(others ? { otherDownloads: others } : {}) });
     }, maxWait);
     const detachCreateCancel = _onCallCancel(ctx, (reason) => {
+      over = true;
       clearTimeout(timer);
       chrome.downloads.onCreated.removeListener(onCreated);
       resolve(_cancelledResult(reason));
     });
     async function onCreated(item) {
       if (!matchesDownload(item)) return;
+      if (!(await _mayUseDownload(item, ctx))) {
+        others++;
+        return;
+      }
+      if (over) return;
+      over = true;
       clearTimeout(timer);
       detachCreateCancel();
       chrome.downloads.onCreated.removeListener(onCreated);
 
-      if (!waitForComplete) {
-        return resolve(formatDownload(item));
-      }
-
-      // Wait for completion
-      const completeTimer = setTimeout(() => {
-        detachDoneCancel();
-        chrome.downloads.onChanged.removeListener(onChanged);
-        resolve({ ...formatDownload(item), state: "timeout_waiting_for_complete" });
-      }, Math.max(0, maxWait - (Date.now() - start)));
-      const detachDoneCancel = _onCallCancel(ctx, (reason) => {
-        clearTimeout(completeTimer);
-        chrome.downloads.onChanged.removeListener(onChanged);
-        resolve({ ...formatDownload(item), ..._cancelledResult(reason) });
-      });
-
-      function onChanged(delta) {
-        if (delta.id !== item.id) return;
-        if (delta.state && (delta.state.current === "complete" || delta.state.current === "interrupted")) {
-          clearTimeout(completeTimer);
-          detachDoneCancel();
-          chrome.downloads.onChanged.removeListener(onChanged);
-          finished(item, delta.state.current).then(resolve);
-        }
-      }
-      chrome.downloads.onChanged.addListener(onChanged);
+      // The file may be complete by now: waitForExistingToFinish looks again.
+      resolve(waitForComplete ? await waitForExistingToFinish(item) : formatDownload(item));
     }
-
     chrome.downloads.onCreated.addListener(onCreated);
   });
 }
@@ -18893,13 +20038,16 @@ async function toolForceClick(params, ctx) {
 async function toolClickAtCoordinates(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { button = "left", double = false } = params;
+  if (params?.trusted === true && !AutoDOMBrowser.can.trustedInput) {
+    return AutoDOMBrowser.notPossible("click_at_coordinates trusted:true", `${_whyNot("Input.dispatchMouseEvent")}. Use trusted:false.`);
+  }
   let docPoint = null;
   if (params?.from === "screenshot") {
     const geo = _lastShotGeometry.get(tab.id);
     if (!geo) return { error: 'No screenshot of this tab to map from. Call take_screenshot first, or pass viewport x/y without from:"screenshot".' };
     docPoint = { x: geo.originX + Number(params.x) / geo.scale, y: geo.originY + Number(params.y) / geo.scale };
   }
-  const trusted = params?.trusted ?? (!IS_FIREFOX && _debuggerAttached.has(tab.id));
+  const trusted = params?.trusted ?? (AutoDOMBrowser.can.trustedInput && _debuggerAttached.has(tab.id));
   // One injection: map the point into the viewport (scrolling to it when
   // needed), and dispatch synthetic events unless CDP will.
   const injection = await executeInTab(
@@ -18938,8 +20086,7 @@ async function toolClickAtCoordinates(params, ctx) {
   if (trusted) {
     try {
       await ensureDebugger(tab.id);
-      const send = (type, extra) =>
-        chrome.debugger.sendCommand({ tabId: tab.id }, "Input.dispatchMouseEvent", { type, x: hit.x, y: hit.y, ...extra });
+      const send = (type, extra) => _sendInput(tab.id, "Input.dispatchMouseEvent", { type, x: hit.x, y: hit.y, ...extra });
       await send("mouseMoved", { button: "none" });
       for (let n = 1; n <= (double ? 2 : 1); n++) {
         await send("mousePressed", { button, clickCount: n });
@@ -19499,12 +20646,14 @@ async function toolGetComputedStyle(params, ctx) {
 
 // 57. Set geolocation override (CDP)
 async function toolSetGeolocation(params, ctx) {
+  const refused = _withoutDevTools("set_geolocation", "Emulation.setGeolocationOverride");
+  if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
   await ensureDebugger(tabId);
   const { latitude, longitude, accuracy = 1, clear = false } = params;
   if (clear) {
-    await chrome.debugger.sendCommand(
+    await AutoDOMBrowser.cdp.sendCommand(
       { tabId },
       "Emulation.clearGeolocationOverride",
     );
@@ -19513,7 +20662,7 @@ async function toolSetGeolocation(params, ctx) {
   if (latitude === undefined || longitude === undefined) {
     return { error: "latitude and longitude required (or set clear:true)" };
   }
-  await chrome.debugger.sendCommand(
+  await AutoDOMBrowser.cdp.sendCommand(
     { tabId },
     "Emulation.setGeolocationOverride",
     { latitude, longitude, accuracy },
@@ -19548,11 +20697,13 @@ async function toolClearCookies(params, ctx) {
 
 // 60. Print page to PDF (CDP)
 async function toolPrintToPdf(params, ctx) {
+  const refused = _withoutDevTools("print_to_pdf", "Page.printToPDF");
+  if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
   await ensureDebugger(tabId);
   try {
-    const result = await chrome.debugger.sendCommand(
+    const result = await AutoDOMBrowser.cdp.sendCommand(
       { tabId },
       "Page.printToPDF",
       {
@@ -19579,6 +20730,8 @@ async function toolPrintToPdf(params, ctx) {
 
 // 61. Emulate media type and/or CSS media features (CDP)
 async function toolEmulateMedia(params, ctx) {
+  const refused = _withoutDevTools("emulate_media", "Emulation.setEmulatedMedia");
+  if (refused) return refused;
   const tab = await getActiveTab(ctx);
   const tabId = tab.id;
   await ensureDebugger(tabId);
@@ -19592,7 +20745,7 @@ async function toolEmulateMedia(params, ctx) {
     features.push({ name: "prefers-contrast", value: contrast });
   if (forcedColors)
     features.push({ name: "forced-colors", value: forcedColors });
-  await chrome.debugger.sendCommand({ tabId }, "Emulation.setEmulatedMedia", {
+  await AutoDOMBrowser.cdp.sendCommand({ tabId }, "Emulation.setEmulatedMedia", {
     ...(media !== undefined ? { media } : {}),
     features,
   });
@@ -19600,7 +20753,7 @@ async function toolEmulateMedia(params, ctx) {
 }
 
 // ─── The browser's name from the native helper ───────────────────────────────
-// _browserName() reads navigator.userAgentData.brands. Some Chromium browsers (Ulaa) list only
+// AutoDOMBrowser.name() reads navigator.userAgentData.brands. Some Chromium browsers (Ulaa) list only
 // "Chromium" there and carry no brand in the user-agent either. The browser itself launches the
 // native helper, so the helper can name the app (server/browser-name.js). Asked at most once per
 // worker start, and only when the brands said nothing; a real answer is kept in storage.local.

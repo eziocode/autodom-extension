@@ -42,6 +42,7 @@ const alive = (pid) => {
 
 const ENV = {
   ...process.env,
+  AUTODOM_SESSIONS: "single",
   AUTODOM_HOME,
   AUTODOM_INACTIVITY_TIMEOUT: "4000",
   AUTODOM_INACTIVITY_CHECK_MS: "1000",

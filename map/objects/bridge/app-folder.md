@@ -108,7 +108,7 @@ can share one definition of "where" and "what kind".
 - `<app>/extension/manifest.json` missing: `  ✗ AutoDOM is not installed in <app>. Run: npm install
   -g autodom`, exit 1. Otherwise `ensureInstallMarker(app)`, `  ✓ Installed to <app>`.
 - Claims the helper: `installNativeHost({ serverDir: <app>/server, env })`; `✓ Helper registered
-  for N browsers`, or `! No Chromium browser found …` when nothing was registered
+  for N browsers`, or `! No browser found …` when nothing was registered
   ([native-host](native-host.md)).
 - Old IDE entries (the move from a clone): `findOldEntries` over `configLocations({ platform,
   home, env })` with `appDir: <app>` (below). Any entry or unreadable file prints `  Found AutoDOM

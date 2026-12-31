@@ -123,3 +123,16 @@ export async function writeUserFile(path, text, folders = allowedFolders(), { ov
   }
   return resolve(path);
 }
+
+/** The value of a promise, or null when it takes longer than `ms` or `signal` aborts: a network folder may never answer. */
+export function within(promise, ms, signal) {
+  promise.catch(() => {}); // it may still fail when nobody waits any more
+  if (signal?.aborted) return Promise.resolve(null);
+  return new Promise((resolve, reject) => {
+    const end = () => (clearTimeout(timer), signal?.removeEventListener("abort", stop));
+    const stop = () => (end(), resolve(null));
+    const timer = setTimeout(stop, ms);
+    signal?.addEventListener("abort", stop, { once: true });
+    promise.then((value) => (end(), resolve(value)), (err) => (end(), reject(err)));
+  });
+}

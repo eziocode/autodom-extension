@@ -23,18 +23,17 @@ for every caller, even with "Ask before act" switched off.
 
 ## Shape
 
-- Schema: one property, `blockedUrlPatterns: string[]`: `extension/managed_schema.json`;
-  wired by `"storage": {"managed_schema": ...}`, `extension/manifest.json:32-33`.
-- Pattern rules (scheme and `www.` ignored, bare domain = `<domain>/*`, `*` wildcard, matched
-  on host+path): `compileBlockPattern` / `matchBlockedPattern`,
-  `extension/background/action-gate.js:168-198`.
-- Read and cached: `getPolicyBlocklist`, `:202-215`; cache cleared on `storage.onChanged`.
-- Enforced: chat-agent path step 1 (`:474-482`); bridge path via `_adminPolicyBlock`,
-  `extension/background/service-worker.js:13705-13717`, which checks the page URL and a
-  navigation target; panel batch steps get only this check (`:13711`).
-- Force-install: `enterprise/common/extension-settings.json` (`force_installed`,
-  `update_url` = gh-pages `updates.xml`), per-OS templates in `enterprise/{macos,windows,linux}`,
-  installers `enterprise/install.sh` / `install.ps1`. Docs: `enterprise/README.md`, `UPDATES.md`.
+- Schema: one property, `blockedUrlPatterns: string[]`: `extension/managed_schema.json`; wired by
+  `"storage": {"managed_schema": ...}`, `extension/manifest.json`.
+- Pattern rules (scheme and `www.` ignored, bare domain = `<domain>/*`, `*` wildcard, matched on
+  host+path): `compileBlockPattern` / `matchBlockedPattern`, `extension/background/action-gate.js`.
+- Read and cached: `getPolicyBlocklist`; cache cleared on `storage.onChanged`.
+- Enforced: chat-agent path step 1; bridge path via `_adminPolicyBlock`,
+  `extension/background/service-worker.js`, which checks the page URL and a navigation target; panel
+  batch steps get only this check.
+- Force-install: `enterprise/common/extension-settings.json` (`force_installed`, `update_url` = gh-pages
+  `updates.xml`), per-OS templates in `enterprise/{macos,windows,linux}`, installers
+  `enterprise/install.sh` / `install.ps1`. Docs: `enterprise/README.md`, `UPDATES.md`.
 
 ## Connected to
 
@@ -47,13 +46,14 @@ for every caller, even with "Ask before act" switched off.
 
 ## If you change this
 
-- **Hits:** schema keys (browsers validate policy against it); `action-gate.js` pattern
-  matcher; every caller path in the SW; `enterprise/` templates and
-  `tests/policy-installers.test.mjs`; the extension ID placeholder `__AUTODOM_EXTENSION_ID__`
-  must stay in step with the manifest `key` (`extension/manifest.json:4`).
-- **Does not hit:** user approval rules or site permissions (they are consulted after, never
-  override it); server-side gating.
-- **Outside the tree:** deployed browser policies carry the extension ID, `update_url` and `blockedUrlPatterns`. See [effects](../../effects/CONTEXT.md).
+- **Hits:** schema keys (browsers validate policy against it); `action-gate.js` pattern matcher; every
+  caller path in the SW; `enterprise/` templates and `tests/policy-installers.test.mjs`; the extension
+  ID placeholder `__AUTODOM_EXTENSION_ID__` must stay in step with the manifest `key`
+  (`extension/manifest.json`).
+- **Does not hit:** user approval rules or site permissions (they are consulted after, never override
+  it); server-side gating.
+- **Outside the tree:** deployed browser policies carry the extension ID, `update_url` and
+  `blockedUrlPatterns`. See [effects](../../effects/CONTEXT.md).
 
 ## Surfaces
 

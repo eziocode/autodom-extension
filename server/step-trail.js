@@ -5,7 +5,8 @@
  * The extension captures a small JPEG after each action and sends it here as
  * a STEP_FRAME. Frames live under
  *
- *   <AUTODOM_STEPS_DIR or os.tmpdir()>/autodom-steps-<uid>/<clientId>/NNNNNN.jpg
+ *   <AUTODOM_STEPS_DIR or os.tmpdir()>/autodom-steps-<uid>/<client>/NNNNNN.jpg
+ *   client: the client id, or the tag of a session (sessionTag)
  *                                                                    NNNNNN.json
  *
  * and are read back by the `step_trail` tool. Nothing here is a log to keep:
@@ -33,6 +34,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { sessionTag } from "./sessions.js";
 
 export const STEP_LIMITS = Object.freeze({
   maxFrames: 200,
@@ -154,7 +156,7 @@ export function createStepTrail({
     // A string only: a number or object would be coerced into a plausible name.
     const id = typeof clientId === "string" ? clientId : "";
     if (!CLIENT_RE.test(id) || /^\.+$/.test(id)) throw new Error("invalid client id");
-    return id.replace(/:/g, "_");
+    return /^ses_/.test(id) ? sessionTag(id) : id.replace(/:/g, "_");
   }
   const clientDir = (clientId) => join(root, safeClient(clientId));
 

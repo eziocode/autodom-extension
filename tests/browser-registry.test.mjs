@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createBrowserRegistry, loadChosen, saveChosenTo, loadState, saveStateTo, TAKEOVER_GRACE_MS } from "../server/browser-registry.js";
+import { createBrowserRegistry, loadChosen, saveChosenTo, loadState, saveStateTo, ANNOUNCE_MS, BINDING_IDLE_MS, SESSION_AWAY_MS, TAKEOVER_GRACE_MS } from "../server/browser-registry.js";
 
 function make(opts = {}) {
   let t = 1000; const saved = []; let changes = 0;
@@ -175,15 +175,118 @@ test("an idle binding lapses", () => {
   const { r, advance } = make(); r.link("A", {}); r.link("B", {});
   assert.deepEqual(r.bind("c1"), { instanceId: "A", closed: false });
   r.choose("B");
-  advance(300000);
+  advance(BINDING_IDLE_MS);
   assert.equal(r.boundTo("c1"), null);
   assert.deepEqual(r.bind("c1"), { instanceId: "B", closed: false });
 });
 test("a busy client is not expired", () => {
   const { r, advance } = make({ isBusy: () => true }); r.link("A", {}); r.link("B", {});
   r.bind("c1"); r.choose("B");
-  advance(300000);
+  advance(BINDING_IDLE_MS);
   assert.deepEqual(r.bind("c1"), { instanceId: "A", closed: false });
+});
+const sessions = { isSession: (id) => id.startsWith("s") };
+const AWAY = { instanceId: "A", closed: false };
+test("a session waits two minutes for its browser's link; any other client is told after the grace", () => {
+  const { r, advance } = make(sessions);
+  r.link("A", {}); r.link("B", {}); r.bind("s1"); r.bind("s2"); r.bind("c1");
+  r.unlink("A"); advance(TAKEOVER_GRACE_MS);
+  assert.equal(r.active(), "B");
+  assert.deepEqual(r.bind("c1"), { instanceId: null, closed: true });
+  assert.deepEqual(r.bind("s1"), AWAY, "not over, and not sent to another browser");
+  advance(SESSION_AWAY_MS - TAKEOVER_GRACE_MS - 1);
+  assert.equal(r.isAway("s1"), true);
+  r.link("A", {});
+  assert.equal(r.isAway("s1"), false);
+  assert.deepEqual(r.bind("s1"), AWAY);
+  r.unlink("A"); advance(SESSION_AWAY_MS);
+  assert.deepEqual(r.bind("s1"), { instanceId: null, closed: true }, "now it is over");
+});
+test("a session that has not begun leaves a browser that closed for the active one", () => {
+  const { r, advance } = make(sessions);
+  r.link("A", {}); r.link("B", {}); r.bind("s1", { fresh: true });
+  r.unlink("A");
+  assert.deepEqual(r.bind("s1", { fresh: true }), AWAY, "A is still the active one");
+  advance(TAKEOVER_GRACE_MS);
+  assert.deepEqual(r.bind("s1"), AWAY, "one that has begun stays");
+  assert.deepEqual(r.bind("s1", { fresh: true }), { instanceId: "B", closed: false });
+});
+test("the wait for announcements starts when the port is taken, not with the process", () => {
+  const { r, advance } = make(sessions);
+  advance(600000);
+  r.portTaken();
+  r.link("A", {}); r.announce("A", []);
+  assert.equal(r.homeWait("s1"), TAKEOVER_GRACE_MS);
+  advance(TAKEOVER_GRACE_MS);
+  assert.equal(r.homeWait("s1"), 0);
+  assert.equal(r.isAway("s1"), true, "no linked browser has it: its own has not linked yet");
+  assert.equal(r.isAway("c1"), false);
+  r.link("B", {}); r.announce("B", ["s1"]);
+  assert.equal(r.isAway("s1"), false);
+  assert.equal(r.bind("s1").instanceId, "B");
+  advance(SESSION_AWAY_MS);
+  assert.equal(r.isAway("s2"), false, "nobody came with it: any browser may say so");
+});
+test("a session known to be over, or a browser that announces nothing, is not waited for", () => {
+  const { r, advance } = make(sessions);
+  r.portTaken();
+  r.link("A", {}); r.announce("A", ["s1"], ["s2"]);
+  assert.equal(r.homeWait("s2"), 0);
+  assert.equal(r.isAway("s2"), false);
+  r.over("s1");
+  assert.equal(r.homeWait("s1"), 0);
+  assert.equal(r.isAway("s1"), false);
+  r.link("old", {}); advance(TAKEOVER_GRACE_MS);
+  assert.equal(r.isAway("s3"), false);
+});
+test("an announcement does not move a client that works in another linked browser", () => {
+  const { r, advance } = make({ isSession: () => false });
+  r.link("A", {}); r.announce("A", []); r.bind("c1");
+  r.unlink("A"); advance(TAKEOVER_GRACE_MS); r.link("B", {}); r.bind("c1"); // told once
+  assert.equal(r.bind("c1").instanceId, "B");
+  r.link("A", {}); r.announce("A", ["c1"]);
+  assert.equal(r.boundTo("c1"), "B");
+  r.unlink("B"); r.announce("A", ["c1"]);
+  assert.equal(r.boundTo("c1"), "A");
+});
+test("a session's binding does not lapse while its browser is there", () => {
+  const { r, advance } = make(sessions);
+  r.link("A", {}); r.link("B", {}); r.bind("s1"); r.choose("B");
+  advance(BINDING_IDLE_MS * 3);
+  assert.equal(r.boundTo("s1"), "A");
+});
+test("two browsers: after a broker restart, a session goes back to the browser that announced it", () => {
+  const { r, advance } = make({ lastActive: "A" });
+  r.link("A", {}); r.link("B", {});
+  assert.equal(r.active(), "A");
+  assert.ok(r.homeWait("s1") > 0, "either may still say that it has it");
+  r.announce("A", ["s2"]);
+  assert.ok(r.homeWait("s1") > 0);
+  r.announce("B", ["s1"]);
+  assert.equal(r.homeWait("s1"), 0);
+  assert.deepEqual(r.bind("s1"), { instanceId: "B", closed: false });
+  advance(BINDING_IDLE_MS * 2);
+  assert.equal(r.boundTo("s1"), "B", "it stays until the browser says that it is over");
+  r.release("s1");
+  assert.equal(r.boundTo("s1"), null);
+});
+test("nobody is waited for longer than a browser needs to announce", () => {
+  const { r, advance } = make();
+  assert.equal(r.homeWait("s1"), TAKEOVER_GRACE_MS, "its browser may not have linked yet");
+  r.link("A", {}); r.announce("A", []);
+  assert.equal(r.homeWait("s1"), TAKEOVER_GRACE_MS);
+  advance(TAKEOVER_GRACE_MS);
+  assert.equal(r.homeWait("s1"), 0);
+  r.link("B", {}); // an older extension announces nothing
+  assert.equal(r.homeWait("s1"), ANNOUNCE_MS);
+  advance(ANNOUNCE_MS);
+  assert.equal(r.homeWait("s1"), 0);
+});
+test("an announcement ends what the browser no longer has, but not what was never announced", () => {
+  const { r } = make({ isBusy: (id) => id === "busy" });
+  r.link("A", {}); r.announce("A", ["s1", "s2", "busy"]); r.bind("c1");
+  r.unlink("A"); r.link("A", {}); r.announce("A", ["s2"]);
+  assert.deepEqual(r.clientsOn("A").sort(), ["busy", "c1", "s2"]);
 });
 test("after a restart the remembered browser is waited for", () => {
   const { r } = make({ lastActive: "A" });

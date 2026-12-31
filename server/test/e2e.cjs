@@ -14,7 +14,7 @@ const LOCK = path.join(os.tmpdir(), `autodom-bridge-${PORT}.json`);
 // Start server on a non-default port to avoid clashing with a real install
 const p = cp.spawn('node', ['index.js', '--port', String(PORT)], {
   stdio: ['pipe', 'pipe', 'pipe'],
-  env: { ...process.env, AUTODOM_HOME, AUTODOM_INACTIVITY_TIMEOUT: '0' },
+  env: { ...process.env, AUTODOM_SESSIONS: 'single', AUTODOM_HOME, AUTODOM_INACTIVITY_TIMEOUT: '0' },
 });
 p.stdout.on('data', d => console.log('STDOUT:', d.toString()));
 p.stderr.on('data', d => console.log('STDERR:', d.toString()));
@@ -22,7 +22,11 @@ p.on('close', c => console.log('CLOSED:', c));
 
 let success = false;
 
-setTimeout(() => {
+// How long the server takes to start depends on the machine: its lock file says when.
+const started = setInterval(() => {
+  if (!fs.existsSync(LOCK)) return;
+  clearInterval(started);
+  setTimeout(finish, 3000);
   // Read the auth token written to the lockfile by the server.
   const lock = JSON.parse(fs.readFileSync(LOCK, 'utf8'));
   const extension = new ws(
@@ -66,9 +70,10 @@ setTimeout(() => {
       }) + '\n',
     );
   }, 1000);
-}, 1000);
+}, 100);
+setTimeout(finish, 20000);
 
-setTimeout(() => {
+function finish() {
   p.kill();
   if (!success) {
     console.error('FAIL: extension never received TOOL_CALL');
@@ -76,4 +81,4 @@ setTimeout(() => {
   }
   console.log('PASS');
   process.exit(0);
-}, 4000);
+}

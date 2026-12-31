@@ -50,4 +50,4 @@ the key directly with the same defaults (`extension/background/feature-flags.js:
 
 ## See
 
-- Source: `extension/background/feature-flags.js:26`
+- Source: `extension/background/feature-flags.js:25`

@@ -17,22 +17,24 @@ entity: ../../../extension/offscreen.js
 
 MV3 service workers can be suspended and cannot hold a `MediaStream`. The offscreen document
 keeps long MCP sessions warm (optional heartbeat) and owns the tab-capture stream and
-`MediaRecorder` for tab video recording (`extension/offscreen.js:1-24`).
+`MediaRecorder` for tab video recording (`extension/offscreen.js`).
 
 ## Shape
 
 - Recorder protocol `AUTODOM_REC_START` / `STOP` / `STATUS` / `RELEASE`, messages tagged
-  `__autodom_recorder: true`: `extension/offscreen.js:11-24`.
-- Created via `chrome.offscreen.createDocument` (`extension/background/service-worker.js:631`,
-  `:7590`); needs `offscreen` permission, `tabCapture` is optional.
+  `__autodom_recorder: true`: `extension/offscreen.js`.
+- Created via `chrome.offscreen.createDocument` (`extension/background/service-worker.js`); needs
+  `offscreen` permission, `tabCapture` is optional.
+- A session's video stops when it gives the tab back and is freed when the session ends; the user's is
+  left alone (`_tabRecordingBy`, `_endTabRecording`, `extension/background/service-worker.js`).
 - Saved through SW `DOWNLOAD_LAST_RECORDING` (chrome.downloads), which then releases the blob.
 
 ## Connected to
 
 - **joins:** [sw-tool-handlers](sw-tool-handlers.md) (media handlers `tab_recording_*`);
   [chat-panel](chat-panel.md) (record toggle).
-- **looks-like-but-is-not:** [step-trail](../storage/step-trail.md), [har](../storage/har.md),
-  workflow recorder, session `start_recording` (the other three "recordings").
+- **looks-like-but-is-not:** [step-trail](../storage/step-trail.md), [har](../storage/har.md), workflow
+  recorder, session `start_recording` (the other three "recordings").
 
 ## If you change this
 

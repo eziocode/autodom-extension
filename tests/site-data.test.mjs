@@ -62,8 +62,7 @@ test("an approval holds for that site and session, and ends with it", async () =
   assert.ok(asks(await call("get_cookies", { url: "https://bank.test/", values: true })), "its values are another question");
   assert.ok(asks(await call("get_cookies", { url: "https://other.test/" })), "another site");
   assert.ok(asks(await call("get_cookies", { url: "https://bank.test/" }, { clientId: "someone-else" })), "another session");
-  sw.ctx.__gone = { clientId: "codex" };
-  await sw.run("_onWsConn_CLIENT_GONE(__gone)");
+  await sw.run(`AutoDOMTabGroup.release("codex", "finish_session")`);
   assert.ok(asks(await call("get_cookies", { url: "https://bank.test/" })), "after the session ended");
 });
 

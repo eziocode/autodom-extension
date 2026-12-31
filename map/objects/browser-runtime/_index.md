@@ -2,9 +2,12 @@
 # Browser-runtime
 
 - [Agent tool catalog](agent-tools.md) - Curated subset of TOOL_HANDLERS offered to the in-extension chat AI, formatted per provider (verified)
+- [Browser adapter](browser-adapter.md) - AutoDOMBrowser: the one place for what differs between Chromium and Firefox (verified)
 - [Chat panel](chat-panel.md) - The chat, in the browser's side panel only (Ctrl/Cmd+Shift+K) (verified)
 - [Content scripts](content-scripts.md) - Only session-border.js is declared (all URLs); run-indicator.js is injected during a chat run (verified)
+- [Firefox protocol stand-in](firefox-protocol.md) - AutoDOMFirefoxCdp: answers the DevTools protocol commands tools send, with Firefox's own APIs (verified)
 - [Offscreen document](offscreen.md) - Keepalive heartbeat for the SW and host for the tab video recorder (MediaRecorder) (verified)
 - [Popup](popup.md) - Settings UI: Status, Security, Config, Chat, Features, Logs tabs (verified)
 - [Service worker TOOL_HANDLERS](sw-tool-handlers.md) - Map of tool name → handler in the 19k-line service worker; extended by media, workflow and scheduler modules (verified)
+- [Tab guard](tab-guard.md) - AutoDOMTabGuard: whose page a tab shows (judge), what the user did in it, and what a session is told before it acts (verified)
 - [Tab size](tab-size.md) - The only code that captures a tab over CDP or sets its device metrics; keeps the user's tab at its real size (verified)

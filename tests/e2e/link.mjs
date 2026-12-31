@@ -2,11 +2,13 @@
 //
 //   node tests/e2e/link.mjs [--only <check>] [--released <dir>]
 //
-// Checks: links, no-helper, another-user, and with --released, a checkout of a version from before
-// the proof (git archive v8.6.2 | tar -x -C <dir>): older-server, older-extension, reloads-into-new.
+// Checks: links, no-helper, another-user, and with --released, a checkout of another version (git
+// archive v8.6.2 | tar -x -C <dir>), one from before the proof: older-server, older-extension,
+// reloads-into-new; one that proves itself (9.0.0 and later): released-server, released-extension.
 // The native helper is registered in each throwaway profile only.
+import "../helpers/isolate.cjs"; // first: own home, temp and data folders
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -131,6 +133,18 @@ const CHECKS = {
     await next.waitForExtension(45000);
     say("after the update: linked by itself", true);
   },
+  async "released-server"(t, say) {
+    const mcp = await t.server({ from: released });
+    await t.browser({ extensionDir: t.extension(), helper: t.helper });
+    await mcp.waitForExtension();
+    say("a released server that proves itself: linked", /tabs/i.test((await mcp.call("list_tabs", { all: true })).text));
+  },
+  async "released-extension"(t, say) {
+    const mcp = await t.server();
+    await t.browser({ extensionDir: t.extension(released), helper: t.helper });
+    await mcp.waitForExtension();
+    say("a released extension that proves itself: linked", /tabs/i.test((await mcp.call("list_tabs", { all: true })).text));
+  },
   async "older-extension"(t, say) {
     const mcp = await t.server();
     const b = await t.browser({ extensionDir: t.extension(released), helper: t.helper });
@@ -153,8 +167,11 @@ const CHECKS = {
   },
 };
 
-const NEEDS_RELEASED = new Set(["older-server", "older-extension", "reloads-into-new"]);
-const names = Object.keys(CHECKS).filter((n) => (options.only ? n === options.only : released || !NEEDS_RELEASED.has(n)));
+const BEFORE_THE_PROOF = new Set(["older-server", "older-extension", "reloads-into-new"]);
+const WITH_THE_PROOF = new Set(["released-server", "released-extension"]);
+const provesItself = released && existsSync(join(released, "server", "link-auth.js"));
+const fits = (n) => (BEFORE_THE_PROOF.has(n) ? released && !provesItself : WITH_THE_PROOF.has(n) ? provesItself : true);
+const names = Object.keys(CHECKS).filter((n) => (options.only ? n === options.only : fits(n)));
 if (!names.length) throw new Error(`no check named ${options.only}`);
 let failed = 0;
 for (const name of names) {
