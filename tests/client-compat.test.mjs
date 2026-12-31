@@ -363,8 +363,11 @@ test("by default every client gets the lean list: enough to drive a page, and wh
   }
   const { tools } = await askLean({ name: "my-local-model" });
   const chars = sum(tools, ownSize);
-  assert.ok(chars < 21300, `the lean list is ${chars} characters (the whole list is about 100k)`);
+  assert.ok(chars < 21400, `the lean list is ${chars} characters (the whole list is about 100k)`);
   assert.ok(sentSize(tools) < 24200, `the lean list as sent is ${sentSize(tools)} characters`);
+  const { incognito, incognitoReason } = tools.find((t) => t.name === "navigate").inputSchema.properties;
+  assert.match(incognito.description, /user named one or the task needs a logged-out state.*share logins/, "when to use it, and what is shared");
+  assert.match(incognitoReason.description, /With incognito:true.*"user asked"/);
   for (const reach of ["use_tool", "run_code", "code_api"]) {
     assert.match(tools.find((t) => t.name === reach).description, /116 more tools are not listed: use_tool lists and calls them/, reach);
   }

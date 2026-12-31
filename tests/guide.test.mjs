@@ -65,7 +65,10 @@ test("served three ways: resources, the autodom_task prompt, and code_api {guide
   assert.match(String(await bridge.call("code_api", {})), /autodom\./, "no guide argument: the API, as before");
 
   assert.match(bridge.instructions, /code_api \{guide:"start"\}/);
-  assert.ok(bridge.instructions.length < 1500, `instructions are ${bridge.instructions.length} characters`);
+  assert.match(bridge.instructions, /incognito:true only when the user asks/);
+  const topic = (await bridge.listTools()).find((t) => t.name === "code_api").inputSchema.properties.guide.description;
+  for (const text of [bridge.instructions, topic]) assert.match(text, /sessions, incognito,/);
+  assert.ok(bridge.instructions.length < 1600, `instructions are ${bridge.instructions.length} characters`);
 });
 
 test("the rule about sessions is the same sentence everywhere an agent or a person reads it", async (t) => {
@@ -81,7 +84,7 @@ test("the rule about sessions is the same sentence everywhere an agent or a pers
     const bridge = await startBridge(() => ({ success: true }), { AUTODOM_SESSIONS: "strict", ...env });
     t.after(() => bridge.stop());
     assert.ok(bridge.instructions.includes(SESSION_RULE), JSON.stringify(env));
-    assert.ok(bridge.instructions.length < 1500, `instructions are ${bridge.instructions.length} characters`);
+    assert.ok(bridge.instructions.length < 1600, `instructions are ${bridge.instructions.length} characters`);
   }
   // No reply carries an id there, so nothing asks for one.
   const single = await startBridge(() => ({ success: true }));

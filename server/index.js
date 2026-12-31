@@ -9859,10 +9859,11 @@ function _serverInstructions(env = process.env) {
     // Without session ids (AUTODOM_SESSIONS=single) no reply gives one.
     (SINGLE_SESSION ? "" : `${SESSION_RULE} task always starts a new session: send it once. `) +
     "AutoDOM works in its own background tab group and never takes over the tab the user is using: only pin_tab {tabId} takes a tab the user has open, when they asked for it. If a call stops with TAB_CLOSED, TAB_MOVED or TAB_NAVIGATED, read what changed before you go on. " +
-    "Call finish_session when the task is done: it closes the tabs you opened and puts an adopted tab back. A page the user opened is theirs: never close or leave it." +
+    "Call finish_session when the task is done: it closes the tabs you opened and puts an adopted tab back. A page the user opened is theirs: never close or leave it. " +
+    "Pass incognito:true only when the user asks for incognito or the task needs a logged-out state." +
     PAGE_TEXT_INSTRUCTIONS;
   // Depth lives in the guide, read on demand; this stays short.
-  base += ' A short guide: code_api {guide:"start"} (also errors, sessions, targeting, waits, tools, code-mode), or the autodom://guide resources.';
+  base += ' A short guide: code_api {guide:"start"} (also errors, sessions, incognito, targeting, waits, tools, code-mode), or the autodom://guide resources.';
   const codeMode = _codeModeListing(env);
   // Said only when a list is actually cut short by default.
   const more = toolsMode(env) === "lean" && codeMode !== "only" && !env.AUTODOM_LISTING_BUDGET
@@ -10415,7 +10416,7 @@ const PLAYWRIGHT_COMPAT_TOOLS = [
   {
     name: "browser_fetch_raw",
     description:
-      "Fetch a raw URL with browser credentials without navigating a tab. Use this for .gz artifacts, report evidence, and API response-shape inspection when tab rendering is unreliable.",
+      "Fetch a raw URL with browser credentials (none for an incognito tab) without navigating a tab. Use this for .gz artifacts, report evidence, and API response-shape inspection when tab rendering is unreliable.",
     parameters: z.object({
       url: z.string().describe("Absolute URL to fetch"),
       method: z.string().optional().describe("HTTP method, default GET"),
@@ -10457,7 +10458,7 @@ const PLAYWRIGHT_COMPAT_TOOLS = [
   {
     name: "fetch_page_source",
     description:
-      "Fetch raw page or artifact payload source with browser credentials without navigating a tab. Alias of browser_fetch_raw for existing AutoDOM workflows.",
+      "Fetch raw page or artifact payload source with browser credentials (none for an incognito tab) without navigating a tab. Alias of browser_fetch_raw for existing AutoDOM workflows.",
     parameters: z.object({
       url: z.string().describe("Absolute URL to fetch"),
       method: z.string().optional().describe("HTTP method, default GET"),
@@ -10499,7 +10500,7 @@ const PLAYWRIGHT_COMPAT_TOOLS = [
   {
     name: "verify_artifact_counts",
     description:
-      "Fetch a raw artifact/report/API payload with browser credentials and return compact count evidence. Use this for gzipped HTML/API shells and sync-history count verification without relying on rendered UI text.",
+      "Fetch a raw artifact/report/API payload with browser credentials (none for an incognito tab) and return compact count evidence. Use this for gzipped HTML/API shells and sync-history count verification without relying on rendered UI text.",
     parameters: z.object({
       url: z.string().describe("Absolute artifact/report/API URL to fetch"),
       headers: z.record(z.string()).optional().describe("Optional request headers"),
@@ -11571,7 +11572,7 @@ server.addTool({
   description:
     "TypeScript API for run_code. No args: globals plus one line per tool, grouped by area. {tools:[names]}, {area} or {query}: exact declarations with param and result types. Inside a script the same lookups are codemode.index / describe / search. {guide:topic}: how to use AutoDOM.",
   parameters: z.object({
-    guide: z.string().optional().describe("Guide topic: start, targeting, waits, errors, sessions, tools, code-mode (anything else: the list)"),
+    guide: z.string().optional().describe("Guide topic: start, targeting, waits, errors, sessions, incognito, tools, code-mode (anything else: the list)"),
     tools: z.array(z.string()).optional().describe("Tool names to declare in full"),
     area: z
       .enum(["observe", "act", "navigate", "tabs", "script", "debug", "storage", "workflow", "audit"])
@@ -11851,7 +11852,7 @@ server.addTool({
       .describe('"none" returns as soon as the navigation starts (default "load")'),
     timeout: z.number().optional().describe("Max ms to wait for the load (default 15000)"),
     snapshot: SNAPSHOT_AFTER_PARAM,
-    ...INCOGNITO_AS_NAVIGATE,
+    ...INCOGNITO_PARAMS,
   }),
   execute: async ({ url, action, waitUntil, timeout, snapshot, incognito, incognitoReason }) =>
     _actionWithSnapshot("navigate", { url, action, waitUntil, timeout, snapshot, incognito, incognitoReason }),
@@ -13086,7 +13087,7 @@ server.addTool({
       .describe(
         "Bring tab to foreground (ignored when tab isolation is on)",
       ),
-    ...INCOGNITO_PARAMS,
+    ...INCOGNITO_AS_NAVIGATE,
   }),
   execute: async (params) => {
     const result = await callExtensionTool("open_new_tab", params);
