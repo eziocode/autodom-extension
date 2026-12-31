@@ -4865,7 +4865,7 @@ async function _runBridgeToolCall(message, entry) {
       toolName === "finish_session"
     ) {
       result = await _withClientAdmission(clientId, entry, () =>
-        _handleFinishSessionTool(clientId),
+        _handleFinishSessionTool(clientId).then(_nameRecording),
       );
     } else if (
       toolName === "__get_pinned_tab" ||
@@ -5181,6 +5181,7 @@ async function _bridgeDiagnostics(clientId) {
     },
     tabCount,
     activeTab,
+    ...(AutoDOMBrowser.toolRefusal && { siteAccess: await AutoDOMBrowser.siteAccess() }),
     callingClientId: clientId,
     activeAgentRun: _activeAgentRun
       ? {
@@ -5789,6 +5790,13 @@ function stopKeepAlive() {
 
 // ─── Actions waiting for the user's approval (approvals.js) ──
 const APPROVAL_NOTE_ID = "autodom.approval";
+const _noteApproval = (message) =>
+  chrome.notifications?.create?.(APPROVAL_NOTE_ID, {
+    type: "basic",
+    iconUrl: chrome.runtime.getURL("icons/icon128.png"),
+    title: "AutoDOM needs your approval",
+    message,
+  });
 const _approvals = globalThis.AutoDOMApprovals?.make({
   storage: chrome.storage?.session,
   extensionId: chrome.runtime.id,
@@ -5799,14 +5807,9 @@ const _approvals = globalThis.AutoDOMApprovals?.make({
     return true;
   },
   changed(list, added) {
-    void _drawBadge(list.length);
+    void _drawBadge();
     if (added) {
-      chrome.notifications?.create?.(APPROVAL_NOTE_ID, {
-        type: "basic",
-        iconUrl: chrome.runtime.getURL("icons/icon128.png"),
-        title: "AutoDOM needs your approval",
-        message: `${added.client || "An AI tool"} wants to run ${added.via || added.tool}${added.domain ? ` on ${added.domain}` : ""}. Click the AutoDOM icon in the toolbar to answer.`,
-      });
+      _noteApproval(`${added.client || "An AI tool"} wants to run ${added.via || added.tool}${added.domain ? ` on ${added.domain}` : ""}. Click the AutoDOM icon in the toolbar to answer.`);
     } else if (!list.length) {
       chrome.notifications?.clear?.(APPROVAL_NOTE_ID);
     }
@@ -5814,21 +5817,93 @@ const _approvals = globalThis.AutoDOMApprovals?.make({
 });
 chrome.notifications?.onClicked?.addListener((id) => {
   if (id !== APPROVAL_NOTE_ID) return;
-  // Needs a user gesture; where a notification click is not one, the icon works.
-  chrome.windows.getLastFocused((win) => void AutoDOMBrowser.panel.open(win?.id).catch(() => {}));
+  // Needs a user gesture. Where a notification click is not one (Firefox), the user is told
+  // what is, with the window that has the icon in front.
+  chrome.windows.getLastFocused((win) => void AutoDOMBrowser.panel.open(win?.id).catch(async (err) => {
+    _debugWarn("[AutoDOM] The notification could not open the panel:", err?.message || err);
+    if (win?.id != null) chrome.windows.update(win.id, { focused: true }).catch(() => {});
+    if (!(await _approvals?.count())) return; // answered meanwhile
+    _noteApproval("AutoDOM's side panel did not open from here. Click the AutoDOM icon in the toolbar to answer.");
+  }));
 });
 
-// The toolbar badge: how many actions wait for the user, else a dot for an update.
-async function _drawBadge(waiting) {
+// The tab that is recorded, in Firefox. Nothing there marks it as Chromium does, so the
+// toolbar icon and the page's session border say it.
+let _recordedTab = null; // its ID
+const RECORDING_TITLE = "AutoDOM is recording the tab ";
+const _tellRecorded = (tabId, on) => chrome.tabs.sendMessage(tabId, { type: "AUTODOM_RECORDING", on }).catch(() => {});
+AutoDOMBrowser.onRecording?.((tabId) => {
+  if (_recordedTab != null) _tellRecorded(_recordedTab, false);
+  _recordedTab = tabId;
+  if (tabId != null) _tellRecorded(tabId, true);
+  else _broadcastToolbarState({ tabRecording: false }); // it can end by itself
+  void _drawBadge();
+});
+if (AutoDOMBrowser.onRecording) {
+  chrome.tabs.onUpdated.addListener((tabId, changed) => {
+    if (tabId !== _recordedTab) return;
+    if (changed.status === "complete") _tellRecorded(tabId, true);
+    if (changed.status === "complete" || changed.title) void _drawBadge();
+  });
+  // A recording ends with the background page it ran in, but what it had put up stays.
+  void (async () => {
+    const title = await chrome.action?.getTitle?.({});
+    if (!String(title ?? "").startsWith(RECORDING_TITLE)) return;
+    void _drawBadge();
+    for (const { id } of await chrome.tabs.query({})) if (id !== _recordedTab) _tellRecorded(id, false);
+  })().catch(() => {});
+}
+// finish_session leaves a recording alone; the agent has to know that it goes on.
+async function _nameRecording(result) {
+  const tab = _recordedTab != null && (await chrome.tabs.get(_recordedTab).catch(() => null));
+  if (!tab) return result;
+  return {
+    ...result,
+    stillRecording: { tabId: tab.id, title: tab.title, url: tab.url },
+    note: [result.note, "The recording of this tab goes on. The user stops it in AutoDOM's panel."].filter(Boolean).join(" "),
+  };
+}
+
+// The toolbar icon. Badge: how many actions wait for the user, else a recording, else a dot for
+// an update. Title: the recording and what waits, else the update.
+let _iconDraw = null;
+let _iconDrawAgain = false;
+// One at a time, and once more when something changed meanwhile.
+function _drawBadge() {
+  if (_iconDraw) _iconDrawAgain = true;
+  return (_iconDraw ??= (async () => {
+    do {
+      _iconDrawAgain = false;
+      await _drawIcon().catch(() => {});
+    } while (_iconDrawAgain);
+    _iconDraw = null;
+  })());
+}
+async function _drawIcon() {
   if (!chrome.action?.setBadgeText) return;
-  const count = waiting ?? (await _approvals?.count()) ?? 0;
-  let text = count ? String(count) : "";
-  if (!count) {
-    const got = await chrome.storage.local.get([UPDATE_STORAGE_KEYS.pending, UPDATE_STORAGE_KEYS.available]).catch(() => null);
-    if (got?.[UPDATE_STORAGE_KEYS.pending] || got?.[UPDATE_STORAGE_KEYS.available]) text = "•";
-  }
+  const got = await chrome.storage.local.get([UPDATE_STORAGE_KEYS.pending, UPDATE_STORAGE_KEYS.available]).catch(() => null);
+  const recorded = _recordedTab != null && (await chrome.tabs.get(_recordedTab).catch(() => null));
+  // Last, so that nothing is awaited between the count and the icon.
+  const count = (await _approvals?.count()) ?? 0;
+  const pending = got?.[UPDATE_STORAGE_KEYS.pending];
+  const available = got?.[UPDATE_STORAGE_KEYS.available];
+  const recording = _recordedTab != null;
+
+  const text = count ? String(count) : recording ? "REC" : pending || available ? "•" : "";
   chrome.action.setBadgeText({ text });
-  if (text) chrome.action.setBadgeBackgroundColor?.({ color: "#f97316" }); // --accent in popup.css
+  if (text) chrome.action.setBadgeBackgroundColor?.({ color: text === "REC" ? "#dc2626" : "#f97316" }); // --accent in popup.css
+
+  const known = (update) => update.version && update.version !== "?";
+  let title = chrome.runtime.getManifest()?.action?.default_title || "AutoDOM";
+  if (recording) {
+    const waits = count ? `. ${count === 1 ? "1 action waits" : `${count} actions wait`} for your approval` : "";
+    title = `${RECORDING_TITLE}"${recorded?.title || recorded?.url || _recordedTab}"${waits}`;
+  } else if (pending) {
+    title = known(pending) ? `AutoDOM — update to v${pending.version} ready (click)` : "AutoDOM — update ready (click)";
+  } else if (available) {
+    title = known(available) ? `AutoDOM — v${available.version} found (open settings to update)` : "AutoDOM — update found (open settings to update)";
+  }
+  chrome.action.setTitle?.({ title });
 }
 
 // The server names the site when the call names a URL; otherwise it is the page
@@ -6305,6 +6380,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       extensionVersion: _extensionVersion(),
     });
     return false;
+  }
+
+  // Does the panel have to offer the button that asks for site access?
+  if (message.type === "SITE_ACCESS") {
+    if (!AutoDOMBrowser.toolRefusal) {
+      sendResponse({ missing: false });
+      return false;
+    }
+    Promise.all([AutoDOMBrowser.siteAccess(), AutoDOMBrowser.someAccess()]).then(([all, some]) => sendResponse({ missing: !all, some }));
+    return true;
   }
 
   if (message.type === "GET_INSTALL_INFO") {
@@ -7418,6 +7503,7 @@ try {
       captureRegion: _captureMediaRegion,
       onCallCancel: _onCallCancel,
       sendToOffscreen: (msg) => _sendToOffscreenRecorder(msg),
+      recordsByTab: !!AutoDOMBrowser.recorder,
     });
     for (const [name, fn] of Object.entries(mediaHandlers)) {
       TOOL_HANDLERS.set(name, fn);
@@ -7719,6 +7805,7 @@ chrome.downloads?.onChanged?.addListener((delta) => {
 });
 async function _ensureOffscreenRecorder() {
   if (_offscreenRecorderReady) return true;
+  if (AutoDOMBrowser.recorder) return (_offscreenRecorderReady = true);
   if (!chrome.offscreen?.createDocument) {
     throw new Error("chrome.offscreen unavailable in this build");
   }
@@ -7756,6 +7843,7 @@ async function _ensureOffscreenRecorder() {
 }
 
 async function _sendRawOffscreenRecorderMessage(message) {
+  if (AutoDOMBrowser.recorder) return AutoDOMBrowser.recorder(message);
   const tagged = { ...message, __autodom_recorder: true };
   return await new Promise((resolve) => {
     try {
@@ -8258,7 +8346,23 @@ const _callHandler = async (handler, params, ctx) => {
 // Runs a tool for any caller. What the page's password fields hold is taken out of the
 // result (secret-fields.js).
 async function _runToolHandler(tool, handler, params, ctx) {
-  return _withoutSecrets(await _runToolHandlerRaw(tool, handler, params, ctx), ctx);
+  if (!AutoDOMBrowser.toolRefusal) return _withoutSecrets(await _runToolHandlerRaw(tool, handler, params, ctx), ctx);
+  // Firefox: the user can take the access to websites away, and its own errors do not say so.
+  const tab = ctx?.tabId != null ? await chrome.tabs.get(ctx.tabId).catch(() => null) : await getActiveTab(ctx).catch(() => null);
+  const named = globalThis.AutoDOMActionGate?.domainLimits.limitTarget(tool, params).url;
+  // Without a tab the tool says itself what to do first.
+  const refusal = named || tab ? await AutoDOMBrowser.toolRefusal(tool, named ?? tab.url) : null;
+  if (refusal) return { error: refusal };
+  const inWords = async (message) => (await AutoDOMBrowser.pageRefusal(String(message), tab?.id, { frameId: params?.frameId, documentId: params?.documentId })) ?? message;
+  let result;
+  try {
+    result = await _runToolHandlerRaw(tool, handler, params, ctx);
+  } catch (err) {
+    if (!err?.cancelled) err.message = await inWords(err.message);
+    throw err;
+  }
+  if (typeof result?.error === "string") result.error = await inWords(result.error);
+  return _withoutSecrets(result, ctx);
 }
 
 const SECRET_LOOK_MS = 1000;
@@ -8954,15 +9058,21 @@ async function getActiveTab(ctx) {
 }
 
 // Like executeInTab, per frame: every frame of the tab, or just frameIds.
-// Frames that cannot be scripted are left out of the result.
+// Frames that cannot be scripted are left out of the result; `closed` on it says why, if known.
 async function executeInFrames(tabId, func, args = [], frameIds = null, world = "MAIN") {
   const results = await chrome.scripting.executeScript({
     target: frameIds ? { tabId, frameIds } : { tabId, allFrames: true },
     func,
     args,
     world,
+  }).catch(async (err) => {
+    const refusal = await AutoDOMBrowser.pageRefusal?.(err.message || "", tabId, { frameId: frameIds?.[0] });
+    throw refusal ? new Error(refusal) : err;
   });
-  return (results || []).map((r) => ({ frameId: r.frameId, documentId: r.documentId, result: r.result }));
+  const answered = (results || []).map((r) => ({ frameId: r.frameId, documentId: r.documentId, result: r.result }));
+  // Firefox: a frame of a site that is not allowed is missing without a word. `closed` says so.
+  if (!frameIds) answered.closed = (await AutoDOMBrowser.closedFrame?.(tabId, answered.map((r) => r.frameId))) ?? null;
+  return answered;
 }
 
 // Action results carry a viewport point or DOMRect measured in the document
@@ -9254,6 +9364,8 @@ async function executeInTab(tabId, func, args = [], world = "MAIN", frameId, doc
   } catch (err) {
     // Firefox: what the page function threw cannot be handed over, a DOMException for one.
     if (err.message?.includes("non-structured-clonable")) throw new Error(_NO_PAGE_ANSWER);
+    const refusal = await AutoDOMBrowser.pageRefusal?.(err.message || "", tabId, { frameId, documentId });
+    if (refusal) throw new Error(refusal);
     // Provide a clearer error for common injection failures
     if (err.message && err.message.includes("Cannot access")) {
       throw new Error(
@@ -9774,8 +9886,11 @@ async function _actOnTarget(ctx, target, step, params = {}) {
       if (candidates.length !== 1 || !searchComplete) {
         if (!candidates.length && searchComplete) return { res: { miss: true }, contextHighlights };
         const reason = candidates.length > 1 ? "Ambiguous target" : "Target search incomplete";
-        return { out: { error: reason + ": " + name, candidates, contextHighlights,
-          ...(candidates.length > 1 && { hint: "Several elements match. Pass one of `candidates` back as the target, or use a ref from take_snapshot." }) } };
+        // Firefox: which frame it could not look into, and why.
+        const closed = candidates.length > 1 ? null : await AutoDOMBrowser.closedFrame?.(tab.id);
+        return { out: { error: reason + ": " + name + (closed ? `. ${closed}` : ""), candidates, contextHighlights,
+          ...(candidates.length > 1 && { hint: "Several elements match. Pass one of `candidates` back as the target, or use a ref from take_snapshot." }),
+          ...(candidates.length === 1 && { hint: "One element matches, but not all of the page could be searched. If it is the right one, pass the one in `candidates` back as the target." }) } };
       }
       scope = candidates[0];
       res = await _wfAct(ctx, tab.id, "target", [{ ...scope, actionableOnly: true }, step], scope.frameId, scope.documentId);
@@ -10408,7 +10523,7 @@ async function _captureBackgroundTab(tab, params, fullPage = null) {
     try {
       await chrome.tabs.update(tab.id, { active: true });
       await new Promise((r) => setTimeout(r, 150));
-      return await chrome.tabs.captureVisibleTab(tab.windowId, {
+      return await AutoDOMBrowser.captureVisible(tab, {
         format: jpeg ? "jpeg" : "png",
         quality: _shotQuality(params),
       });
@@ -10650,7 +10765,7 @@ async function _takeScreenshot(tab, params, ctx) {
     if (!dataUrl) {
       const format = _shotFormat(params);
       dataUrl = await _withWindowCapture(tab.windowId, () =>
-        chrome.tabs.captureVisibleTab(tab.windowId, {
+        AutoDOMBrowser.captureVisible(tab, {
           // captureVisibleTab has no WebP; _resizeDataUrl re-encodes to it.
           format: format === "jpeg" ? "jpeg" : "png",
           quality: _shotQuality(params),
@@ -14070,11 +14185,13 @@ async function toolWaitForNetworkIdle(params, ctx) {
         return { success: false, error: "AutoDOM no longer watches this tab: it was closed or given back to the user. Whether its network is idle is not known." };
       }
       if (page.met && !running.length && quietMs >= idleTime) {
+        const unseen = await AutoDOMBrowser.unseenRequests?.();
         return {
           success: true,
           elapsed: Date.now() - start,
+          ...(unseen && { note: unseen }),
           ...(endless.length && {
-            note: `${_requestCount(endless)} still open and not waited for: ${_requestList(endless)}. Event streams, video and audio, and requests open for longer than ${seconds(endlessAfterMs)} count as connections that do not end` +
+            note: `${unseen ? `${unseen} ` : ""}${_requestCount(endless)} still open and not waited for: ${_requestList(endless)}. Event streams, video and audio, and requests open for longer than ${seconds(endlessAfterMs)} count as connections that do not end` +
               `${unansweredAfterMs < endlessAfterMs ? `, and with this timeout also a GET with no answer for longer than ${seconds(unansweredAfterMs)}` : ""} (long polling).`,
           }),
         };
@@ -14663,19 +14780,38 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 // ─── Keyboard Command Handlers ───────────────────────────────
 // Handle manifest-registered keyboard shortcuts (Ctrl+Shift+K, Ctrl+Shift+L)
 // These fire even when no popup/page is focused, unlike content-script listeners.
-chrome.commands.onCommand.addListener(async (command) => {
+chrome.commands.onCommand.addListener(async (command, pressedOn) => {
   try {
-    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-    const tab = tabs[0];
+    // Firefox opens it only in the key press itself, so nothing may be awaited before.
+    const tab = AutoDOMBrowser.panel.needsGesture
+      ? pressedOn ?? {}
+      : (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
     if (!tab) return;
 
     // The side panel is the only place the chat lives.
     if (command === "toggle-chat-panel") await AutoDOMBrowser.panel.toggle(tab.windowId);
     if (command === "toggle-inline-ai") await AutoDOMBrowser.panel.openPrompt(tab.windowId);
   } catch (err) {
-    _debugError("[AutoDOM] Command handler error:", err);
+    _panelNotOpened(err);
   }
 });
+
+function _panelNotOpened(err) {
+  _debugError("[AutoDOM] The panel did not open:", err);
+  const { otherWay } = AutoDOMBrowser.panel;
+  if (!otherWay) return;
+  chrome.notifications?.create?.("autodom.panel", {
+    type: "basic",
+    iconUrl: chrome.runtime.getURL("icons/icon128.png"),
+    title: "AutoDOM's sidebar did not open",
+    message: `${err?.message || err}. ${otherWay}`,
+  });
+}
+
+// The toolbar icon. Chromium opens the panel by itself (setPanelBehavior, below).
+if (AutoDOMBrowser.panel.needsGesture) {
+  chrome.action.onClicked.addListener((tab) => void AutoDOMBrowser.panel.toggle(tab?.windowId).catch(_panelNotOpened));
+}
 
 // Side panel: route the toolbar action click straight to the side
 // panel (no popup). This must be configured at top level so it's
@@ -14907,11 +15043,6 @@ chrome.runtime.onInstalled.addListener((details) => {
         `onInstalled:${details?.reason || "unknown"}`,
       );
       void _drawBadge();
-      if (chrome.action && chrome.action.setTitle) {
-        const actionTitle =
-          chrome.runtime.getManifest()?.action?.default_title || "AutoDOM";
-        chrome.action.setTitle({ title: actionTitle });
-      }
     } catch (err) {
       _debugWarn(
         "[AutoDOM SW] Failed to reconcile installed update:",
@@ -15544,14 +15675,6 @@ async function _setAvailableUpdate(details, runtimeStatus, source) {
       source,
     );
     void _drawBadge();
-    if (chrome.action && chrome.action.setTitle) {
-      chrome.action.setTitle({
-        title:
-          version && version !== "?"
-            ? `AutoDOM — v${version} found (open settings to update)`
-            : "AutoDOM — update found (open settings to update)",
-      });
-    }
   } catch (err) {
     _debugWarn("[AutoDOM SW] Failed to persist available update:", err?.message || err);
   }
@@ -15594,13 +15717,6 @@ async function _setPendingUpdate(version, source) {
       }
     });
     void _drawBadge();
-    if (chrome.action && chrome.action.setTitle) {
-      chrome.action.setTitle({
-        title: version && version !== "?"
-          ? `AutoDOM — update to v${version} ready (click)`
-          : "AutoDOM — update ready (click)",
-      });
-    }
   } catch (err) {
     _debugWarn("[AutoDOM SW] Failed to persist pending update:", err?.message || err);
   }
@@ -15697,11 +15813,6 @@ async function _runExtensionUpdateCheckNow(opts = {}) {
         source,
       );
       void _drawBadge();
-      if (chrome.action && chrome.action.setTitle) {
-        const actionTitle =
-          chrome.runtime.getManifest()?.action?.default_title || "AutoDOM";
-        chrome.action.setTitle({ title: actionTitle });
-      }
     } catch (_) {}
     return {
       ok: true,
@@ -17411,7 +17522,7 @@ async function toolEmulate(params, ctx) {
   // Overrides end when the debugger detaches; keep it until reset.
   // (A viewport has a hold of its own, see tab-size.js.)
   if (applied.some((a) => a !== "viewport")) _holdDebugger(tabId, "emulation");
-  return { success: true, applied, note: AutoDOMBrowser.emulationNote({ userAgent, network, clientId: ctx?.clientId }) };
+  return { success: true, applied, note: await AutoDOMBrowser.emulationNote({ userAgent, network, clientId: ctx?.clientId }) };
 }
 
 // The contents of the running upload_file call's files, from the bridge, which kept
@@ -19337,7 +19448,10 @@ async function toolIframeInteract(params, ctx) {
       return window !== window.top && window.parent === window.top && window.parent[index] === window;
     }, [probe.index], null, "ISOLATED");
     const matches = frames.filter(f => f.result);
-    if (matches.length !== 1) return { error: "Frame unavailable or ambiguous. Use frameId and documentId from list_iframes." };
+    if (matches.length !== 1) {
+      const closed = matches.length ? null : await AutoDOMBrowser.closedFrame?.(tab.id, frames.map((f) => f.frameId));
+      return { error: closed || "Frame unavailable or ambiguous. Use frameId and documentId from list_iframes." };
+    }
     targetFrameId = matches[0].frameId;
     documentId ??= matches[0].documentId;
   }
@@ -19363,7 +19477,8 @@ async function toolIframeInteract(params, ctx) {
     }
     return { error: "No result from iframe script execution" };
   } catch (err) {
-    return { error: `iframe interaction failed: ${err.message}` };
+    const refusal = await AutoDOMBrowser.pageRefusal?.(err.message, tab.id, { frameId: targetFrameId, documentId });
+    return { error: `iframe interaction failed: ${refusal || err.message}` };
   }
 }
 
@@ -20532,7 +20647,7 @@ async function toolSetGeolocation(params, ctx) {
     "Emulation.setGeolocationOverride",
     { latitude, longitude, accuracy },
   );
-  const note = AutoDOMBrowser.emulationNote({ geolocation: true, clientId: ctx?.clientId });
+  const note = await AutoDOMBrowser.emulationNote({ geolocation: true, clientId: ctx?.clientId });
   return { success: true, latitude, longitude, accuracy, ...(note && { note }) };
 }
 

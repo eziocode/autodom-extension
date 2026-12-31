@@ -371,7 +371,7 @@
     .autodom-chat-header-logo svg {
       width: 15px !important;
       height: 15px !important;
-      fill: #fff;
+      fill: var(--c-text);
       stroke: none;
     }
     .autodom-chat-header-titlebox {
@@ -2123,7 +2123,7 @@
       width: 16px !important;
       height: 16px !important;
       fill: none !important;
-      stroke: #fff !important;
+      stroke: var(--c-text) !important; /* the reset above leaves the button no background */
       stroke-width: 2.2 !important;
       stroke-linecap: round !important;
       stroke-linejoin: round !important;

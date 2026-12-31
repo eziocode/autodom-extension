@@ -34,7 +34,7 @@ release, so its file is written on its own and can name an older version.
   it `autodom-firefox.xpi`, the newest signed add-on: the link for a first install
   (`FIREFOX_ADDON_URL`, `server/setup/platform.js`).
 - Extension `update_url`: `extension/manifest.json:7`; SW polls it
-  (`extension/background/service-worker.js:503`, reads at `:14499`).
+  (`extension/background/service-worker.js:509`, reads at `:14899`).
 - Signature: Ed25519 over the text of `updates.json` plus `commit`; `verifyUpdate`
   (`server/update-utils.js:41`), `loadUpdate` (`:80`, also names a version that is not signed yet),
   `readUpdateKeys`. All in `update-utils.js`, since `scripts/update-unpacked.mjs` loads only that file.
@@ -43,7 +43,7 @@ release, so its file is written on its own and can name an older version.
   `validateUpdateMetadata` (canonical URL pinned, `:100-123`), `downloadVerifiedArchive` (`:313`),
   `atomicReplaceDirectories` (`:257`), `gitUpdateToTag` for git checkouts (`:464`),
   `MAX_UPDATE_BYTES` 50 MB (`:7`).
-- Server self-update entry: `_runSelfUpdateInBackground`, `server/index.js:4956`.
+- Server self-update entry: `_runSelfUpdateInBackground`, `server/index.js:4991`.
 - Share bundle (`autodom-<v>-share.zip`, packed by `scripts/pack-release.sh`): `server/` without
   `node_modules` and `extension/` without `install-marker.json`, so a swap never carries one
   machine's marker. It is what keeps the npm install's owned folder (`~/AutoDOM`) current, both

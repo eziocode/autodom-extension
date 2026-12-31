@@ -17,14 +17,18 @@ entity: ../../../extension/offscreen.js
 
 MV3 service workers can be suspended and cannot hold a `MediaStream`. The offscreen document
 keeps long MCP sessions warm (optional heartbeat) and owns the tab-capture stream and
-`MediaRecorder` for tab video recording (`extension/offscreen.js:1-24`).
+`MediaRecorder` for tab video recording (`extension/offscreen.js:1-28`).
 
 ## Shape
 
 - Recorder protocol `AUTODOM_REC_START` / `STOP` / `STATUS` / `RELEASE`, messages tagged
   `__autodom_recorder: true`: `extension/offscreen.js:11-24`.
-- Created via `chrome.offscreen.createDocument` (`extension/background/service-worker.js:631`,
-  `:7590`); needs `offscreen` permission, `tabCapture` is optional.
+- Created via `chrome.offscreen.createDocument` (`extension/background/service-worker.js:637`,
+  `:7720`); needs `offscreen` permission, `tabCapture` is optional.
+- `extension/common/tab-recorder.js` (`AutoDOMTabRecorder.make`) holds the caps, the `MediaRecorder`
+  part and the replies for both browsers; `offscreen.js` brings the stream.
+- Firefox has no such page: `extension/firefox/recorder.js` takes the same messages, with a `tabId` in
+  place of the stream ([firefox-protocol](firefox-protocol.md)).
 - Saved through SW `DOWNLOAD_LAST_RECORDING` (chrome.downloads), which then releases the blob.
 
 ## Connected to
@@ -36,7 +40,8 @@ keeps long MCP sessions warm (optional heartbeat) and owns the tab-capture strea
 
 ## If you change this
 
-- **Hits:** recorder protocol; `tests/offscreen-recorder.test.mjs`.
+- **Hits:** recorder protocol; `common/tab-recorder.js` also Firefox; `tests/offscreen-recorder.test.mjs`,
+  `tests/firefox-recorder.test.mjs`.
 - **Does not hit:** tool calls other than tab recording.
 
 ## Surfaces

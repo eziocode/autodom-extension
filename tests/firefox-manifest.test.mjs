@@ -46,6 +46,16 @@ test("the Firefox manifest drops Chromium-only parts and adds Firefox ones", () 
     default_icon: chrome.icons,
     open_at_install: false,
   });
+  // Firefox would put the button inside its Extensions menu; the texts say "in the toolbar".
+  const { theme_icons: themeIcons, ...action } = m.action;
+  assert.deepEqual(action, { ...chrome.action, default_area: "navbar" });
+  // `light` is the icon for a toolbar with light text, so a dark one.
+  assert.deepEqual(themeIcons.map((icon) => icon.size), [16, 32]);
+  for (const { light, dark } of themeIcons) {
+    assert.notEqual(light, dark);
+    for (const file of [light, dark]) assert.ok(existsSync(join(REPO, "extension", file)), file);
+    assert.match(light, /^firefox\//, "Chromium's package does not carry it");
+  }
   assert.equal(m.commands["toggle-chat-panel"].suggested_key.default, "Alt+Shift+K");
   assert.equal(m.commands["toggle-inline-ai"].suggested_key.default, "Alt+Shift+L");
 });
@@ -57,7 +67,7 @@ test("background scripts match importScripts order", () => {
   assert.ok(imported.length > 0);
   const { scripts } = toFirefoxManifest(chrome).background;
   assert.deepEqual(
-    scripts.filter((s) => !s.startsWith("firefox/") && s !== "background/service-worker.js"),
+    scripts.filter((s) => !FIREFOX_SCRIPTS.includes(s) && s !== "background/service-worker.js"),
     imported,
   );
   const at = scripts.indexOf("background/browser-adapter.js");

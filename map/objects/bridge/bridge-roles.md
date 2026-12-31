@@ -29,67 +29,67 @@ in between opens a new link instead of losing its answer on the closing one.
 ## Shape
 
 - `BRIDGE_ROLE` + `setBridgeRole`; `isPrimaryServer` is a derived mirror, never assigned
-  directly: `server/index.js:2301-2323`.
-- `BRIDGE_ONLY` = `--bridge-only` (`:388`); `BROKER_MODE` = not bridge-only and
-  `AUTODOM_BROKER !== "0"` (`:2816`). `AUTODOM_BROKER=0` = legacy "first stdio is primary".
-- Election: `establishBridgeRole`, up to `MAX_ELECTION_ROUNDS = 3` (`:2694`): `tryAcquireBridge`
+  directly: `server/index.js:2320-2342`.
+- `BRIDGE_ONLY` = `--bridge-only` (`:389`); `BROKER_MODE` = not bridge-only and
+  `AUTODOM_BROKER !== "0"` (`:2835`). `AUTODOM_BROKER=0` = legacy "first stdio is primary".
+- Election: `establishBridgeRole`, up to `MAX_ELECTION_ROUNDS = 3` (`:2713`): `tryAcquireBridge`
   (`ensureBroker`, else in-process primary) → proxy connect → else `degraded`:
-  `server/index.js:2848-2897`. Entry `bootstrapBridge` (`:3053`).
+  `server/index.js:2867-2916`. Entry `bootstrapBridge` (`:3072`).
 - Spawning the broker once under races: `ensureBroker` with an exclusive `.spawn` lock in tmpdir,
   `server/broker-spawn.js:98`, `:27`. `spawnBrokerProcess` starts it detached with the parent of
   the server folder as its current folder (Windows cannot rename a folder a process works in).
 - Worker dormancy: idle `AUTODOM_WORKER_IDLE_MS` (5 min) → `CLIENT_IDLE`, close link; next call
-  reattaches: `server/index.js:2818-2846`.
+  reattaches: `server/index.js:2837-2865`.
 - Broker exit: only when no worker is attached and no browser is linked
   (`extensionSockets.size === 0`) for `BROKER_ORPHAN_EXIT_MS` (2 min): `_brokerIdleCheck`,
-  `server/index.js:1568`. A linked browser counts like an attached worker, so the 10-minute
+  `server/index.js:1587`. A linked browser counts like an attached worker, so the 10-minute
   no-workers rule never fires while one is linked, and a broker never starts the inactivity timer
   (no `SESSION_TIMEOUT` / `INACTIVITY_WARNING` from it). Legacy mode (`AUTODOM_BROKER=0`) keeps
   that timer.
-- Client gone: a stdio process exits when its starter dies. stdin `end`/`close` (`:395-408`), stdout
-  `EPIPE` (`:412`) and the parent heartbeat (`:507`) all call `shutdown` (`:2062`). A
+- Client gone: a stdio process exits when its starter dies. stdin `end`/`close` (`:396-409`), stdout
+  `EPIPE` (`:413`) and the parent heartbeat (`:508`) all call `shutdown` (`:2081`). A
   `--bridge-only` broker outlives its starter: stdin and heartbeat skip it, and it writes nothing
   to stdout. stderr is a closed pipe by then, so it has an `error` listener that drops the failure
-  (`:360`): unhandled, the keep-alive `uncaughtException` handler would log it to stderr again,
+  (`:361`): unhandled, the keep-alive `uncaughtException` handler would log it to stderr again,
   without end, and while every tick throws Node settles no promise. For that reason `shutdown`
   arms its 3 s hard exit before its first `await`. Test: `server/test/test-parent-death.cjs`.
-- Retire on request: frame `BRIDGE_RETIRE` (`_handleBridgeRetire`, `server/index.js:5333`), sent
+- Retire on request: frame `BRIDGE_RETIRE` (`_handleBridgeRetire`, `server/index.js:5368`), sent
   by `retireBridge(port, timeoutMs = 1500)` in `server/bridge-client.js` (lock token) for
   `autodom setup` moving off an older install's broker. Accepted only from a socket whose
-  `socket._authBy === "token"` (set from `verifyClient`, `server/index.js:2706`, in the connection handler,
-  `:3406`) and that is not a linked browser; otherwise `BRIDGE_RETIRE_RESULT { ok: false }`.
+  `socket._authBy === "token"` (set from `verifyClient`, `server/index.js:2725`, in the connection handler,
+  `:3427`) and that is not a linked browser; otherwise `BRIDGE_RETIRE_RESULT { ok: false }`.
   Accepted → `{ ok: true, pid, proxyPeers, pendingCalls, localRuns }`, then `_beginBrokerRetire`
-  (`:1699`) sets `bridgeRetiring` and runs `_brokerIdleCheck` every 250 ms; it calls `shutdown(0)`
+  (`:1718`) sets `bridgeRetiring` and runs `_brokerIdleCheck` every 250 ms; it calls `shutdown(0)`
   once `proxyPeers.size === 0 && pendingCalls.size === 0 && _brokerLocalRuns === 0`
-  (`_brokerLocalRuns`, `:1649`: browser-started runs inside the broker, `RUN_SCRIPT` and
+  (`_brokerLocalRuns`, `:1668`: browser-started runs inside the broker, `RUN_SCRIPT` and
   `AI_CHAT_REQUEST`, counted in try/finally). `closeBridgeResources` then closes browser
-  sockets with 1000 `bridge_retired` instead of 1001 `server_shutdown` (`:2013`); no
+  sockets with 1000 `bridge_retired` instead of 1001 `server_shutdown` (`:2032`); no
   `SESSION_TIMEOUT`; the lock file goes as on any shutdown. Non-broker processes answer
-  `ok: false`. While retiring, `_handleProxyHello` (`:5331`) refuses new workers:
+  `ok: false`. While retiring, `_handleProxyHello` (`:5366`) refuses new workers:
   `PROXY_REFUSED { reason: "retiring", pid }`, close 1013 `bridge_retiring`, not added to
   `proxyPeers`, later frames on that socket dropped (`socket._autodomRefused`). The refused worker
-  runs `_waitForRetiredBridge` (`:3042`): polls `isPortListening` (`server/broker-spawn.js:32`)
+  runs `_waitForRetiredBridge` (`:3061`): polls `isPortListening` (`server/broker-spawn.js:32`)
   and the lock pid every 500 ms for `AUTODOM_RETIRE_WAIT_MS` (60 s, `:2894`), then re-runs
   `establishBridgeRole` (spawning a broker from its own install); still held → `degraded` with a
   detail that an older AutoDOM is still in use and to restart the other AI tools, shown by the
   degraded tool error, which then leaves out its usual "Run `node server/index.js --stop`"
   sentence (stopping it would cut those tools off). Meanwhile `ensureProxyClientConnected` never
-  rejoins it and `recoverBridge` (`:2988`) waits on the same promise. Test:
+  rejoins it and `recoverBridge` (`:3007`) waits on the same promise. Test:
   `server/test/test-bridge-retire.cjs` (port 19925; includes the relink: after the retiring
   broker exits, `ensureBroker` plus the waiting worker leave one fresh broker and the browser
   links to it under another pid).
-- Linked browsers: `extensionSockets` (instanceId → socket, `server/index.js:1210`) plus one
+- Linked browsers: `extensionSockets` (instanceId → socket, `server/index.js:1229`) plus one
   `browsers` registry deciding the active one; a 1 s `browsers.tick()` interval; the chosen browser
   is remembered in `<AUTODOM_HOME>/active-browser.json`. `TOOL_CALL` and `TOOL_CANCEL` go to the
   browser the client is bound to (`sendToExtension`, see [tool-call](../../processes/tool-call.md));
   `CLIENT_GONE` goes to the client's bound browser only, then releases it (`notifyClientGone`,
   `:1480`); `SESSION_TIMEOUT` and `INACTIVITY_WARNING` (legacy mode only) go to every linked browser
   (`broadcastToExtensions`).
-- `SIGUSR2` re-runs the election (sent by the native host): `server/index.js:455-466`.
+- `SIGUSR2` re-runs the election (sent by the native host): `server/index.js:456-467`.
 
 ## Connected to
 
-- **owns:** the WebSocket listener (primary/broker only), `proxyPeers` (`:1536`), the list of
+- **owns:** the WebSocket listener (primary/broker only), `proxyPeers` (`:1555`), the list of
   linked browsers (`extensionSockets` and the [active-browser](active-browser.md) registry).
 - **owned-by:** whichever MCP client or native host started the process.
 - **joins:** [lockfile](lockfile.md) (how workers find the broker and its token);
@@ -120,4 +120,4 @@ in between opens a new link instead of losing its answer on the closing one.
 
 ## See
 
-- Source: `server/index.js:2863`
+- Source: `server/index.js:2882`

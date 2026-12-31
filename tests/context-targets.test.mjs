@@ -33,6 +33,7 @@ function browser() {
     },
   };
   const context = vm.createContext({
+    AutoDOMBrowser: { pageRefusal: null, closedFrame: null }, // as in Chromium
     chrome, URL, getActiveTab: async () => ({ id: 22 }),
     AutoDOMWorkflow: { _page: { _pageWfRunAction() {} } },
     _sleep: ms => new Promise(r => setTimeout(r, ms)),
@@ -74,7 +75,10 @@ test("unqualified actions refuse duplicate candidates or incomplete searches bef
   assert.deepEqual(plain(dup.candidates.map(t => t.frameId)), [0, 12]);
   b.pages.main.rows.length = 0;
   b.pages.child.truncated = true;
-  assert.match((await b.act("#save")).error, /incomplete/);
+  const one = await b.act("#save");
+  assert.match(one.error, /incomplete/);
+  assert.equal(one.candidates.length, 1);
+  assert.match(one.hint, /One element matches.*`candidates`/);
   delete b.pages.child;
   const inaccessible = await b.act("#save");
   assert.ok(inaccessible.contextHighlights.some(h => h.kind === "inaccessible" && h.frameId === 7));

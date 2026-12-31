@@ -25,19 +25,19 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
 ## Steps
 
 1. Alarm `autodom-periodic-update-check` every 30 min
-   (`extension/background/service-worker.js:502-505`, created `:15037`).
-2. `_runExtensionUpdateCheckNow` (`:14854`) → `_requestPublishedUpdateManifest` fetches
-   `update_url` (`:14510-14512`).
-3. Newer → `requestUpdateCheck` (`:14236-14250`) / `onUpdateAvailable` sets pending (`:15073`);
-   unpacked → `_maybeAutoSelfUpdateViaBridge` (`:14636`, deferred while an agent run is active).
+   (`extension/background/service-worker.js:508-511`, created `:15432`).
+2. `_runExtensionUpdateCheckNow` (`:15249`) → `_requestPublishedUpdateManifest` fetches
+   `update_url` (`:14910-14912`).
+3. Newer → `requestUpdateCheck` (`:14617-14631`) / `onUpdateAvailable` sets pending (`:15468`);
+   unpacked → `_maybeAutoSelfUpdateViaBridge` (`:15031`, deferred while an agent run is active).
    Gate: when the extension knows it was loaded from somewhere other than the bridge's owned
    folder (`_installPlace.extension === "elsewhere"`, see
    [app-folder](../objects/bridge/app-folder.md)), `_maybeAutoSelfUpdateViaBridge` returns false
    and `_startBridgeSelfUpdate` sends every `SELF_UPDATE` (popup button, server sync) with
    `scope: "server"`, so the bridge never replaces an `extension/` folder the browser does not
    load. `owned` and `unknown` (a clone, a bundle, an older bridge) behave as before.
-4. Server: `SELF_UPDATE` → `_handleSelfUpdate` (`server/index.js:4932`) →
-   `_runSelfUpdateInBackground` (`:4956`) using `server/update-utils.js`
+4. Server: `SELF_UPDATE` → `_handleSelfUpdate` (`server/index.js:4967`) →
+   `_runSelfUpdateInBackground` (`:4991`) using `server/update-utils.js`
    (`validateUpdateMetadata`, `downloadVerifiedArchive`, `atomicReplaceDirectories`). When
    `extension/` was swapped in an owned install, `_reensureInstallMarker` (`:1594`) writes
    `install-marker.json` back before the result is sent.
@@ -58,7 +58,7 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
    shows it (`showUpdateNote`). An update that Firefox has downloaded still arrives through
    `onUpdateAvailable` and is applied like a pending one. `SELF_UPDATE` always goes out with
    `scope: "server"` there.
-5. New server code on disk → `maybeRestartForUpdate` (`server/index.js:2249`) → relay restart.
+5. New server code on disk → `maybeRestartForUpdate` (`server/index.js:2268`) → relay restart.
 6. Manual unpacked path: `update.sh` → `scripts/update-unpacked.mjs`.
 
 ## If you change this
@@ -79,4 +79,4 @@ installs cannot be updated by Chrome, so the bridge does it with checksum-verifi
 ## See
 
 - Objects: [update-manifest](../objects/bridge/update-manifest.md), [self-restart](../objects/bridge/self-restart.md)
-- Source: `extension/background/service-worker.js:14854`
+- Source: `extension/background/service-worker.js:15249`

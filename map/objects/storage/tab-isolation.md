@@ -28,9 +28,9 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
   "AutoDOM", color blue, idle 300 s: `extension/background/tab-isolation.js:25-30`.
 - Per-client state `{groupId, owned, adopted, lastActivity, inflight}` (`:33-34`).
 - Server opt-out: `AUTODOM_ISOLATION=0` / `--no-isolation`, idle override
-  `AUTODOM_ISOLATION_IDLE_MS`, sent on every `TOOL_CALL` frame (`server/index.js:845-851`);
-  chat-panel requests bypass isolation (`:852-854`).
-- Tools `pin_tab` (`server/index.js:11549`), `finish_session` (`:11601`).
+  `AUTODOM_ISOLATION_IDLE_MS`, sent on every `TOOL_CALL` frame (`server/index.js:847-853`);
+  chat-panel requests bypass isolation (`:854-856`).
+- Tools `pin_tab` (`server/index.js:11612`), `finish_session` (`:11664`).
 - `onTabTaken(fn)` / `onTabReleased(fn)`: a tab becomes AutoDOM's to work in (opened, adopted, claimed),
   or an adopted one is given back.
 - `lastNormalWindow()`: the window for a new tab, and the one that gets the focus back. Firefox ignores

@@ -270,6 +270,9 @@ permission; Firefox does not have them. It has two of its own:
 | `webRequestBlocking`       | Holds a page's `alert`, `confirm` or `prompt` until it is answered. |
 | `webRequestFilterResponse` | Reads response bodies for the network tools. |
 
+Tab recording needs no permission of its own there: the add-on takes pictures of the tab with
+its access to websites. It records no sound. You can take that access away at any time.
+
 Firefox shows the data types the add-on declares when it is installed: website
 content, website activity, browsing activity and authentication information
 (cookies). They cover what the tools send to the bridge on your computer and to

@@ -51,7 +51,9 @@ Chromium's `importScripts` list has only the adapter.
   a call Firefox may sleep.
 - `panel.toggle(windowId)`: `sidePanel.open`, or a close message over the panel page's
   `autodom-sidepanel` port; `sidebarAction.toggle()` in Firefox, which refuses it outside the
-  user's own click.
+  user's own click or key press, before anything is awaited. `panel.needsGesture` says so: the
+  toolbar icon (`action.onClicked`, only there) and the shortcuts then call it first.
+  `panel.otherWay`: what a notification tells the user when it still did not open.
 - `linkChanged(on)`, `takeoverChanged(tabId, on)`: told by the service worker; Firefox decides with
   them who answers a page's dialogs. Nothing on Chromium.
 - `isDialogOpen(tabId)`: asked before a tool is refused with `DIALOG_OPEN`; Firefox does not report
@@ -71,6 +73,17 @@ Chromium's `importScripts` list has only the adapter.
 - `networkRules(tabId, rules)`: told the rules of a tab before they apply; an error when the browser
   cannot do one, or a note for the reply. `whyNotType(resourceType)`: why requests cannot be picked by that type (Firefox:
   XHR and Fetch).
+- `siteAccess()`, `toolRefusal(tool, address)`, `pageRefusal(message, tabId, frame)`,
+  `closedFrame(tabId, open)`: may AutoDOM work on websites, why a tool cannot run on that page, what
+  the browser's own refusal of a page or frame means, and which frame's site it may not enter. The
+  last three are null on Chromium ([firefox-protocol](firefox-protocol.md)).
+- `captureVisible(tab, options)`: `captureVisibleTab`, in Firefox the guarded `captureTab`.
+- `recorder(message)`: takes the `AUTODOM_REC_*` messages in Firefox. Null on Chromium, where the
+  [offscreen](offscreen.md) document does.
+- `onRecording(fn)`: told when a recording begins or ends, in Firefox only, which marks no recorded
+  tab itself. The worker then shows "REC" on the toolbar icon (`_drawBadge` makes badge and title
+  from what is true now; a waiting approval's number comes first, the title names both) and on the session border (`AUTODOM_RECORDING`), and `finish_session`
+  names a recording that goes on.
 - `setupHint`: every browser links with a proof from the helper
   ([ws-auth](../permissions/ws-auth.md)); without the helper the status in Firefox is exactly
   ``Run `autodom setup`.``

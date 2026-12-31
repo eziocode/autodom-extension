@@ -242,6 +242,48 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
     return value?.value ?? null;
   }
 
+  // Marionette commands on the browser's own window, which it sends as the user's own input.
+  const inWindow = (work) =>
+    marionette.exclusive(async () => {
+      const [handle] = await marionette.send("WebDriver:GetWindowHandles");
+      await marionette.send("WebDriver:SwitchToWindow", { handle, focus: false });
+      await marionette.send("Marionette:SetContext", { value: "chrome" });
+      try {
+        return await work();
+      } finally {
+        await marionette.send("Marionette:SetContext", { value: "content" });
+      }
+    });
+  const actions = (list) => marionette.send("WebDriver:PerformActions", { actions: list });
+  const KEYS = { Alt: "\uE00A", Shift: "\uE008", Control: "\uE009", Enter: "\uE007" };
+
+  // The user's own click on something of the browser: a toolbar button, a prompt.
+  const clickBrowser = (selector) =>
+    inWindow(async () => {
+      const { value } = await marionette.send("WebDriver:FindElement", { using: "css selector", value: selector });
+      await marionette.send("WebDriver:ElementClick", { id: Object.values(value)[0] });
+    });
+  const clickAt = ({ x, y }) =>
+    inWindow(() =>
+      actions([
+        {
+          type: "pointer",
+          id: "mouse",
+          parameters: { pointerType: "mouse" },
+          actions: [{ type: "pointerMove", x, y }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }],
+        },
+      ]),
+    );
+  // The user's own key press, e.g. "Alt+Shift+K".
+  const pressKeys = (combo) => {
+    const keys = combo.split("+").map((key) => KEYS[key] ?? key.toLowerCase());
+    return inWindow(() =>
+      actions([
+        { type: "key", id: "keys", actions: [...keys.map((value) => ({ type: "keyDown", value })), ...[...keys].reverse().map((value) => ({ type: "keyUp", value }))] },
+      ]),
+    );
+  };
+
   // Selects the tab without bringing it forward.
   async function selectPage(urlPart) {
     for (const handle of await marionette.send("WebDriver:GetWindowHandles")) {
@@ -287,6 +329,78 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
     downloads,
     privileged,
     nativeDialogs,
+    clickBrowser,
+    pressKeys,
+    // The user's answer to Firefox's own question about the add-on. It is a window of its own,
+    // which Marionette cannot click in, and takes no answer in its first half second.
+    answerPermissionPrompt: (allow) =>
+      privileged(`const win = Services.wm.getMostRecentWindow("navigator:browser");
+        const panel = win.document.getElementById("notification-popup");
+        for (let i = 0; i < 80; i++) {
+          const button = panel.state === "open" && panel.querySelector("#addon-webext-permissions-notification .popup-notification-${allow ? "primary" : "secondary"}-button");
+          if (button) {
+            await new Promise((r) => win.setTimeout(r, 700));
+            button.click();
+            return;
+          }
+          await new Promise((r) => win.setTimeout(r, 50));
+        }
+        throw new Error("Firefox did not ask the user");`),
+    // The add-on's notifications, by ID, and a click on one, as Firefox reports it from the system.
+    notifications: (clicked) =>
+      privileged(`const { ExtensionParent } = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
+        const extension = ExtensionParent.GlobalManager.getExtension(${JSON.stringify(addonId)});
+        const { notificationsMap } = await ExtensionParent.apiManager.asyncGetAPI("notifications", extension);
+        ${clicked ? `notificationsMap.emit("clicked", ${JSON.stringify(clicked)});` : ""}
+        return Object.fromEntries([...notificationsMap].map(([id, note]) => [id, note.options.message]));`),
+    // Stops the add-on's background page, as Firefox does when it is idle, and wakes it.
+    async restartBackground() {
+      await privileged(`const { ExtensionParent } = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
+        const extension = ExtensionParent.GlobalManager.getExtension(${JSON.stringify(addonId)});
+        await extension.terminateBackground({ ignoreDevToolsAttached: true, disableResetIdleForTest: true });
+        await extension.wakeupBackground();`);
+    },
+    // What the switch "Access your data for all websites" in about:addons does.
+    // `only`: match patterns to give it in place of all websites.
+    revokeSiteAccess: (only = []) =>
+      privileged(`const { ExtensionPermissions } = ChromeUtils.importESModule("resource://gre/modules/ExtensionPermissions.sys.mjs");
+        const { ExtensionParent } = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
+        const extension = ExtensionParent.GlobalManager.getExtension(${JSON.stringify(addonId)});
+        await ExtensionPermissions.remove(extension.id, { permissions: [], origins: ["<all_urls>"] }, extension);
+        const only = ${JSON.stringify(only)};
+        if (only.length) await ExtensionPermissions.add(extension.id, { permissions: [], origins: only }, extension);`),
+    // AutoDOM's sidebar as the user has it: `eval` reads it, `click` is a real click in it.
+    sidebar: {
+      isOpen: () =>
+        privileged(`const { SidebarController } = Services.wm.getMostRecentWindow("navigator:browser");
+          return SidebarController.isOpen && SidebarController.currentID.includes("autodom");`),
+      eval: (js) =>
+        driver.extension(`(async () => {
+          const [view] = browser.extension.getViews({ type: "sidebar" });
+          if (!view) throw new Error("the sidebar is not open");
+          return ((window, document) => (${js}))(view, view.document);
+        })()`),
+      // find: an expression for the element, or for null while it is not there yet.
+      async click(find) {
+        for (let i = 0; i < 60; i++) {
+          const spot = await driver.sidebar.eval(`(() => {
+            const found = ${find};
+            if (!found) return null;
+            found.scrollIntoView({ block: "center" });
+            const box = found.getBoundingClientRect();
+            return box.width ? { x: box.x + box.width / 2, y: box.y + box.height / 2 } : null;
+          })()`);
+          if (spot) {
+            const origin = await privileged(`const outer = Services.wm.getMostRecentWindow("navigator:browser").document.getElementById("sidebar");
+              const a = outer.getBoundingClientRect(), b = outer.contentDocument.getElementById("webext-panels-browser").getBoundingClientRect();
+              return { x: a.x + b.x, y: a.y + b.y };`);
+            return clickAt({ x: Math.round(origin.x + spot.x), y: Math.round(origin.y + spot.y) });
+          }
+          await sleep(100);
+        }
+        throw new Error(`not in the sidebar: ${find}`);
+      },
+    },
     // Turns the add-on off, for good: there is no driver.extension() afterwards.
     disable: () =>
       privileged(`const { AddonManager } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");

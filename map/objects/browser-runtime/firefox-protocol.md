@@ -69,6 +69,26 @@ answering those commands leaves the tools the same in both browsers.
   - `leavePage`: the "leave this page?" question cannot be seen or answered, so the page is asked to
     tell just before `navigate`, `close_tab` and `finish_session`.
 
+- `extension/firefox/site-access.js` (`AutoDOMFirefoxAccess`): the user can take the access to
+  websites away. `_runToolHandler` asks `toolRefusal` before each tool that needs a page, so nothing
+  is kept and access that comes back works at once. `pageRefusal` turns "Missing host permission",
+  Firefox's text for both cases, into "no access" or "restricted page". `RESTRICTED_HOSTS` copies a
+  Firefox preference that an add-on cannot read. The button is in the side panel
+  (`extension/sidepanel/site-access.js`, message `SITE_ACCESS`).
+  - Three states: all websites, some, none. `tabs.captureTab` needs all of them, whatever the tab
+    shows, so with some a picture or a recording is refused in its own words. Tools that run steps
+    are not asked about, their steps are.
+  - Access is judged by the frame, not the tab: Firefox refuses a frame of a site that is not
+    allowed with "… for the tab or frames", and leaves it out when others answer. `closedFrame`
+    says so (`executeInFrames` puts it on its result as `closed`, for the media tools).
+  - `webRequest` reports only requests to allowed websites: `unseenRequests` is the note of
+    `wait_for_network_idle`, and `emulationNote` says what emulation does not reach.
+  - Pictures go through its `captureTab` only: `chrome.tabs.captureTab` read without access stays
+    undefined until the background page restarts.
+- `extension/firefox/recorder.js` (`AutoDOMFirefoxRecorder`): tab recording with the messages and
+  replies of [offscreen](offscreen.md), in the background page: 10 pictures a second on a canvas, into
+  `extension/common/tab-recorder.js`. Works on a hidden tab, has no sound, keeps the background page awake while it
+  records or holds a video.
 - `extension/firefox/emulation-domain.js` with `extension/firefox/emulation-page.js`: user agent,
   location, network conditions and page size of one tab.
   - Header, offline, latency and download speed: `webRequest` listeners with that `tabId`, there only
@@ -159,7 +179,9 @@ answering those commands leaves the tools the same in both browsers.
 ## If you change this
 
 - **Hits:** `tests/firefox-cdp-shim.test.mjs`, `tests/firefox-dialogs.test.mjs`,
-  `tests/firefox-net-domain.test.mjs`, `tests/firefox-emulation.test.mjs`; end-to-end groups `capture`, `files`, `dialogs`, `network`, `emulation` and `csp`. Changing the
+  `tests/firefox-access.test.mjs`, `tests/firefox-recorder.test.mjs`, `tests/firefox-net-domain.test.mjs`,
+  `tests/firefox-emulation.test.mjs`; end-to-end groups `capture`, `files`, `dialogs`, `network`,
+  `restricted`, `media`, `emulation` and `csp`. Changing the
   expressions in `_stepSnap` or `toolUploadFile` breaks their match in `page-domain.js`.
 - **Does not hit:** Chromium, which never loads these files.
 
@@ -175,6 +197,7 @@ answering those commands leaves the tools the same in both browsers.
 
 - Source: `extension/firefox/cdp-shim.js`, `extension/firefox/page-domain.js`,
   `extension/firefox/dialogs.js`, `extension/firefox/dialog-hook.js`, `extension/firefox/dialog-page.js`,
+  `extension/firefox/site-access.js`, `extension/firefox/recorder.js`,
   `extension/firefox/emulation-domain.js`, `extension/firefox/emulation-page.js`,
   `extension/firefox/net-domain.js`, `extension/firefox/page-records.js`, `extension/firefox/fetch-domain.js`, `extension/firefox/page-hooks.js`,
   `extension/firefox/console-hook.js`, `extension/firefox/console-page.js`,
