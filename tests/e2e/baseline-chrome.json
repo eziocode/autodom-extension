@@ -4105,10 +4105,10 @@
  },
  {
   "tool": "click",
-  "case": "cancelled while the page is still being parsed: nothing is clicked",
+  "case": "the page is replaced while it is still being parsed: nothing is clicked in the one that comes",
   "group": "network",
   "status": "pass",
-  "ms": 2312,
+  "ms": 2200,
   "detail": ""
  }
 ]

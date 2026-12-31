@@ -9051,9 +9051,7 @@ function _runToolHandlerRaw(tool, handler, params, ctx, comingTabId) {
       const done = _callHandler(handler, params, ctx);
       return end ? Promise.resolve(done).finally(end) : done;
     };
-    const act = (params) =>
-      _isObservedCall(tool, params) ? _observeAction(params, ctx, () => run(params), tool)
-        : params?.observe === false && OBSERVED_TOOLS.has(tool) ? _onceParsed(null, ctx, () => run(params)) : run(params);
+    const act = (params) => (_isObservedCall(tool, params) ? _observeAction(params, ctx, () => run(params), tool) : run(params));
     const observed = () => (comingTabId != null ? _oncePageIsThere(comingTabId, tool, params, ctx, act) : act(params));
     const res = _TAB_OPENING_TOOLS.has(tool) ? _whileActing(ctx, tool, observed, _isObservedCall(tool, params)) : observed();
     return _HAR_ACTION_TOOLS.has(tool) ? _withHarStep(tool, params, ctx, res) : res;
@@ -9477,20 +9475,6 @@ function _watchTabRequests(tabId) {
 // throttle page timers.
 // Tools whose handler reaches the page through _wfAct first: their observer
 // is armed inside the action's own injection instead of one before it.
-// `run`, an action. A browser keeps a script for a page that is still being parsed, and then runs it
-// even if the call was cancelled meanwhile. So for such a page an empty one is kept in its place.
-async function _onceParsed(tab, ctx, run) {
-  if (!ctx?.signal) return run();
-  tab ??= await getActiveTab(ctx).catch(() => null);
-  if (tab?.status !== "loading") return run();
-  let detach;
-  const cancelled = new Promise((resolve) => (detach = _onCallCancel(ctx, resolve)));
-  const parsed = chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => 1 }).catch(() => {});
-  await Promise.race([parsed, cancelled]).finally(detach);
-  _throwIfCancelled(ctx);
-  return run();
-}
-
 const _FUSED_OBSERVE_TOOLS = new Set(["click", "type_text", "press_key", "select_option", "fill_form"]);
 
 const _pageBlockedResult = (when) => ({
@@ -9527,7 +9511,7 @@ async function _observeAction(params, ctx, run, tool) {
     // dialog leaves hanging. Stop waiting on them as soon as one opens.
     const guard = (promise) =>
       _dialogWatchTabs.has(tab.id) ? _orDialog(tab.id, promise) : _orBlocked(tab.id, promise);
-    const result = await guard(_onceParsed(tab, ctx, run));
+    const result = await guard(run());
     if (result === _DIALOG) {
       const dialog = _pendingDialogs.get(tab.id);
       _opensAfterDialog.set(tab.id, opens);
@@ -15656,7 +15640,7 @@ async function toolGetSessionSummary(params, ctx) {
 // read one. What goes into a secret field is not reported.
 
 async function injectInteractionTracker(tabId) {
-  await chrome.scripting.executeScript({
+  await AutoDOMBrowser.executeScript({
     target: { tabId },
     world: "ISOLATED",
     func: () => {

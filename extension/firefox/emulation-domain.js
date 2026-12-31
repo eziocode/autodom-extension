@@ -56,7 +56,7 @@
     const late = new Promise((_, reject) => {
       timer = setTimeout(() => reject(Object.assign(new Error("the page does not respond"), { late: true })), PAGE_MS);
     });
-    return Promise.race([chrome.scripting.executeScript({ target, injectImmediately: true, ...more }), late]).finally(() => clearTimeout(timer));
+    return Promise.race([AutoDOMBrowser.executeScript({ target, injectImmediately: true, ...more }), late]).finally(() => clearTimeout(timer));
   }
 
   // Kept in case this page starts anew: a tab must find the way back to its window.
@@ -138,7 +138,7 @@
 
   // No limit: the content of the document waits for it, and a page too busy for this cannot
   // run its own scripts either.
-  const runInDocument = (target, more) => chrome.scripting.executeScript({ target, injectImmediately: true, ...more });
+  const runInDocument = (target, more) => AutoDOMBrowser.executeScript({ target, injectImmediately: true, ...more });
 
   // Two addresses of one document: requests and navigations differ in what they leave out.
   const samePage = (a, b) => {

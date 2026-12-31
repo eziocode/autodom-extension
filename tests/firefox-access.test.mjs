@@ -414,28 +414,42 @@ test("a tool that has been in the page is not run again when a later script of i
   assert.ok(result.error);
 });
 
-for (const gecko of [true, false]) for (const observe of [undefined, false]) {
-  test(`a click cancelled while the page is still being parsed does nothing (${gecko ? "Firefox" : "Chromium"}, observe ${observe})`, async () => {
-    for (const cancel of [true, false]) {
-      const sw = await ready({ gecko, tab: { url: "https://crm.test/", status: "loading" } });
+// A browser keeps a script for a page that is still being parsed, and the script dies with that page.
+for (const gecko of [true, false]) {
+  test(`an action for a page that is replaced while it is parsed does nothing in the page that comes (${gecko ? "Firefox" : "Chromium"})`, async () => {
+    const actions = [["click", { selector: "#go" }], ["click", { ref: "@e1" }], ["press_key", { key: "Enter" }],
+      ["right_click", { selector: "#go", observe: false }], ["click_at_coordinates", { x: 5, y: 5, observe: false }], ["click_by_index", { index: 1, observe: false }]];
+    const both = actions.flatMap(([tool, params]) => ("observe" in params ? [[tool, params]] : [[tool, params], [tool, { ...params, observe: false }]]));
+    for (const [tool, params] of both) {
+      const sw = await ready({ gecko, tab: { url: "https://crm.test/a", status: "loading" } });
       const run = sw.chrome.scripting.executeScript;
-      const begun = Date.now();
-      let acts = 0;
-      // The browser keeps every script until the page is parsed.
+      const inB = [];
+      let isB = false;
       sw.chrome.scripting.executeScript = async (spec) => {
-        if (!spec.injectImmediately) await tick(Math.max(0, 300 - (Date.now() - begun)));
-        if (/^_pageWf(ObserveAct|RunAction)$/.test(spec.func?.name)) acts++;
-        return run(spec);
+        if (spec.injectImmediately) return run(spec);
+        if (isB) return inB.push(spec.func?.name || String(spec.func).slice(0, 60)), run(spec);
+        await tick(150);
+        throw new Error("Frame with ID 0 was removed.");
       };
-      const pending = sw.tool("click", { selector: "#go", ...(observe === false && { observe }) });
-      if (cancel) setTimeout(() => cancelClick(sw), 100);
-      await pending;
-      if (cancel) assert.ok(Date.now() - begun < 280, "told at once");
-      await tick(350);
-      assert.equal(acts, cancel ? 0 : 1);
+      setTimeout(() => {
+        isB = true;
+        Object.assign(sw.tabs.get(1), { url: "https://crm.test/b", status: "complete" });
+      }, 100);
+      const { result } = await sw.tool(tool, params);
+      const acts = inB.filter((name) => !/Arm|Collect|Secrets|Cursor|collectSecrets/.test(name));
+      assert.deepEqual(acts, [], `${tool} ${JSON.stringify(params)}: ${JSON.stringify(result)}`);
+      assert.notEqual(result.success, true, tool);
     }
   });
 }
+
+test("a page no script may enter: emulation says why in the usual words", async () => {
+  for (const [tool, params] of [["emulate", { userAgent: "x" }], ["set_geolocation", { latitude: 1, longitude: 2 }]]) {
+    const sw = await ready(noEntry({ closed: () => true }));
+    const { result } = await sw.tool(tool, params);
+    assert.match(String(result.error), /Firefox shows a page of its own at this address/, `${tool}: ${JSON.stringify(result)}`);
+  }
+});
 
 test("upload_file asks for the contents once, and a refusal after that is told", async () => {
   const sw = await newTab(30);

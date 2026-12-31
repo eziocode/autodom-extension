@@ -609,9 +609,10 @@ export async function startFixtureServer() {
           return send(200, TYPES.json, '{"open":true}', { "access-control-allow-origin": "*", "access-control-allow-headers": "x-mine" });
         // The button is there at once, the rest after 2 s.
         case "/parsing":
+        case "/parsed": // the same, but all at once
           res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
           res.write(`<!doctype html><title>Parsing</title><button id="go" onclick="window.clicks = (window.clicks || 0) + 1">Go</button>${" ".repeat(2000)}`);
-          await new Promise((r) => setTimeout(r, 2000));
+          if (url.pathname === "/parsing") await new Promise((r) => setTimeout(r, 2000));
           return void res.end("<p>END");
         // 10 pieces in 2 s. As a page it is text/html.
         case "/pieces": {

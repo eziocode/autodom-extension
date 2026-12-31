@@ -2956,15 +2956,23 @@ function imageSize({ data }) {
       match(String(r.error), /^(\w*Error: )?Missing host permission for the tab$/);
     },
   });
-  network("click", "cancelled while the page is still being parsed: nothing is clicked", {
+  network("click", "the page is replaced while it is still being parsed: nothing is clicked in the one that comes", {
     page: undefined,
+    expectsError: true,
     run: async (t) => {
       await t.must("navigate", { url: t.url("/parsing"), waitUntil: "none" });
       await eventually(() => t.page("/parsing").eval("document.readyState").catch(() => ""), (now) => now === "loading", "the page did not begin");
-      await t.call("click", { selector: "#go" }, { timeout: 500 }).then(() => assert.fail("the call was not cancelled"), () => {});
-      await eventually(() => t.page("/parsing").eval("document.readyState"), (now) => now === "complete", "the page did not end", 8000);
+      const click = t.call("click", { selector: "#go" });
+      await sleep(300);
+      await t.page("/parsing").eval(`setTimeout(() => (location.href = "/parsed"), 0)`);
+      return click;
     },
-    check: async (_, __, t) => equal(await t.page("/parsing").eval("window.clicks || 0"), 0),
+    check: async (r, _, t) => {
+      const next = () => t.page("/parsed").eval("document.readyState").catch(() => "");
+      await eventually(next, (now) => now === "complete", "the other page did not come", 8000);
+      await sleep(300);
+      equal(await t.page("/parsed").eval("window.clicks || 0"), 0, r.text);
+    },
   });
   network("click", "cancelled while the page of a new tab is still coming: nothing is clicked there", {
     browsers: ["firefox"],
