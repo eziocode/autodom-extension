@@ -124,6 +124,19 @@ test("a page that asks before it is left: the reply names the dialog", async () 
   assert.match(result.hint, /handle_dialog/);
 });
 
+test("an address or a reload, on a page that asks before it is left: the reply names the dialog at once", async () => {
+  for (const params of [{ url: "https://crm.test/new" }, { action: "reload" }]) {
+    const asks = (c) => async (id) => (setTimeout(() => c.debugger.onEvent.fire({ tabId: 1 }, "Page.javascriptDialogOpening", { type: "beforeunload", message: "" }), 20), { id, status: "loading" });
+    const sw = await load({ session: true, setup: (c) => (c.tabs.update = c.tabs.reload = asks(c)) });
+    const { result, ms } = await sw.tool("navigate", { ...params, timeout: 3000 });
+    assert.equal(result.interrupted, "dialog", JSON.stringify(result));
+    assert.equal(result.page_changes.dialog.type, "beforeunload");
+    assert.match(result.hint, /handle_dialog/);
+    assert.equal(result.action, params.action);
+    assert.ok(ms < 1500, `it took ${ms} ms`);
+  }
+});
+
 test("a page that asks, in a tab without a session: an error that says the page is blocked", async () => {
   const sw = await load({ goes: (c) => (c.scripting.executeScript = () => new Promise(() => {})) });
   const { result } = await sw.tool("navigate", back);
@@ -220,6 +233,32 @@ test("a page that cannot be loaded: a session knows, else it is said that nobody
   assert.ok(ms < 1500, `nothing more to wait for, it took ${ms} ms`);
 });
 
+test("an address or a reload in a tab without a session, on a page that then blocks: PAGE_BLOCKED, no success", async () => {
+  for (const params of [{ url: "https://crm.test/new" }, { action: "reload" }]) {
+    const go = (c) => async (id) => ((c.scripting.executeScript = () => new Promise(() => {})), { id, status: "loading" });
+    const sw = await load({ setup: (c) => (c.tabs.update = c.tabs.reload = go(c)) });
+    sw.tabs.set(1, { ...sw.tabs.get(1), status: "loading" });
+    const { result } = await sw.tool("navigate", { ...params, timeout: 400 });
+    assert.equal(result.error, "PAGE_BLOCKED", JSON.stringify(result));
+    assert.match(result.hint, /busy, or ask in a dialog whether to leave it: ask the user/);
+    assert.equal(result.success, undefined);
+    assert.equal(sw.asked.attach, 0, "no session is opened for it");
+  }
+});
+
+test("a page that is only slow to load is still loading, not blocked", async () => {
+  for (const session of [false, true]) {
+    const sw = await load({ session, setup: (c) => (c.tabs.update = async (id) => ({ id, status: "loading" })) });
+    sw.tabs.set(1, { ...sw.tabs.get(1), status: "loading" });
+    const run = sw.chrome.scripting.executeScript;
+    // A script that waits for the page to be ready gets no answer while it loads.
+    sw.chrome.scripting.executeScript = (call) => (call.injectImmediately ? run(call) : new Promise(() => {}));
+    const { result } = await sw.tool("navigate", { url: "https://crm.test/new", timeout: 400 });
+    assert.deepEqual([result.error, result.success, result.loaded], [undefined, true, false], JSON.stringify(result));
+    assert.match(result.note, /still loading/);
+  }
+});
+
 // ─── Where only "ok" is looked at ────────────────────────────
 
 // Nobody knows whether the page that cannot be loaded is the previous one.
@@ -279,6 +318,20 @@ test("the chat agent: such a step has failed in every mode, and the model reads 
   }
 });
 
+test("the panel's event of a bridge call: a batch with a failed step is not ok, and says why", async () => {
+  const sw = await load({});
+  const events = [];
+  sw.run("pendingAiRequests.set(1, { runId: 'r', panelTabId: _panelSurface({ panelWindowId: 7 }) })");
+  sw.chrome.runtime.sendMessage = async (message) => void (message.event?.phase === "end" && events.push(message.event));
+  const steps = (...tools) => ({ actions: tools.map((tool) => ({ tool, args: {} })), stopOnError: false });
+  const { result } = await sw.tool("batch_actions", steps("list_tabs", "no_such_tool", "list_tabs"));
+  assert.deepEqual([result.ok, result.error, result.executed], [false, undefined, 3], "the reply stays as it is");
+  await sw.tool("batch_actions", steps("list_tabs"));
+  assert.deepEqual(events.map((e) => e.ok), [false, true]);
+  assert.match(events[0].error, /^Step 1 \(no_such_tool\) failed: batch_actions cannot run tool/);
+  assert.equal(events[1].error, undefined);
+});
+
 // ─── Never two steps ─────────────────────────────────────────
 
 test("an error after the page was asked to step: no second way is tried", async () => {
@@ -307,4 +360,34 @@ test("a page that is blocked before it is asked is not asked", async () => {
   const { result } = await sw.tool("navigate", back);
   assert.equal(result.error, "PAGE_BLOCKED");
   assert.deepEqual(sw.asked.go, []);
+});
+
+// ─── A page that is left ─────────────────────────────────────
+
+test("a page function that is still running when its page is left for the back/forward cache ends the call", async () => {
+  // The browser keeps the page as it stood, so that function never answers.
+  const sw = await load();
+  sw.chrome.scripting.executeScript = () => new Promise(() => {});
+  const call = () => sw.run("executeInTab(1, () => 1, [])");
+  const commit = (more) => fire(sw.chrome, "onCommitted", more);
+  const settles = (promise, ms) => Promise.race([promise, new Promise((r) => setTimeout(r, ms, "waits"))]);
+
+  // A page from before this worker started: it has seen no navigation of the tab.
+  const pending = call();
+  await settles(pending, 20);
+  commit({ frameId: 3 });
+  commit({ tabId: 2 });
+  assert.equal(await settles(pending, 900), "waits", "frames and other tabs do not count");
+  commit();
+  assert.equal(await settles(pending, 1500), null, "null, as from a page that was thrown away");
+
+  // A tab just opened with an address has no page yet: Chromium runs the function in the one that comes.
+  sw.tabs.set(1, { ...sw.tabs.get(1), url: "", pendingUrl: PREVIOUS });
+  const early = call();
+  await settles(early, 20);
+  commit();
+  assert.equal(await settles(early, 900), "waits", "it belongs to the new page");
+  commit();
+  assert.equal(await settles(early, 1500), null, "and ends with that one");
+  assert.equal(sw.run("_runningInPage.size"), 0, "nothing is kept");
 });

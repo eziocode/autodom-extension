@@ -139,7 +139,7 @@ function loadSw() {
           const fused = func.name === "_pageWfObserveAct";
           const step = args[fused ? 2 : 1] || {};
           await page.duringAction?.(args[fused ? 1 : 0]);
-          return [{ result: { ok: true, via: "document", tag: "INPUT", text: "", ...(fused ? { armed: true } : {}), ...(step.undo ? { prev: { kind: "value", value: "Ann" }, after: { tag: "input", id: "name" } } : {}) } }];
+          return [{ result: { ok: true, via: "document", tag: "INPUT", text: "", ...(fused ? { armed: true } : {}), ...(step.action === "set" && { did: "fill" }), ...(step.undo ? { prev: { kind: "value", value: "Ann" }, after: { tag: "input", id: "name" } } : {}) } }];
         }
         case "_pageWfObserveArm":
           return [{ result: { ok: true } }];

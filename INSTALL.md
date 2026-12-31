@@ -421,6 +421,7 @@ not update it.
 - **The chat is a sidebar.** Click AutoDOM's icon in the toolbar, or press Alt+Shift+K, to open or
   close it. Alt+Shift+L opens it too, but Firefox leaves the keyboard with the page: click the prompt
   before you type. A click on an AutoDOM notification cannot open the sidebar; it tells you to use the icon.
+  A popup window has no sidebar and no icon: use them in the window with your tabs.
 - **You can take away AutoDOM's access to websites**, in `about:addons`. Page tools then answer that
   it is missing, and the sidebar shows **Allow access to websites**. With access to some websites
   only, AutoDOM works on those, but cannot take screenshots or record a tab. Nothing has to be

@@ -104,7 +104,7 @@ git fetch --tags && node scripts/sign-release.mjs 8.8.0
 
 It compares both published archives file by file with the tag in your checkout, checks that the tag on GitHub
 is the same commit, shows the commit, asks for the version and the passphrase, and publishes
-`updates-signed.json` to `gh-pages`. If it finds a difference, do not sign: find out where it comes from.
+`updates-signed.json` to `gh-pages`. It is signed only once it says `Signed and published`. If it finds a difference, do not sign: find out where it comes from.
 
 ### Replace it
 

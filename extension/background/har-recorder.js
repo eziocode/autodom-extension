@@ -14,9 +14,10 @@
  * Headers and cookies are the ones that went over the wire (ExtraInfo
  * events), not only those the page set. By default secrets are redacted:
  * Authorization/Cookie/Set-Cookie and similar headers, sensitive query
- * parameters, and sensitive fields in urlencoded/JSON request and response
- * bodies; callers can add header and body-key names. includeSensitive:true
- * keeps everything.
+ * parameters, also of an address in another header, and sensitive fields in
+ * JSON, form and multipart bodies, whatever type the page gave them; callers
+ * can add header and body-key names. includeSensitive:true keeps everything.
+ * Not looked into: GraphQL text, XML, HTML, scripts (JSONP), event streams.
  *
  * Exposed as globalThis.AutoDOMHar; the service worker passes in the
  * capture module and a CDP sender via init().
@@ -48,7 +49,13 @@
     "x-csrf-token",
     "x-xsrf-token",
   ];
-  const SENSITIVE_KEY = /pass(word)?|otp|pin$/i;
+  // Text that may well contain "name=value" without being a form.
+  const NOT_FORM = /html|javascript|ecmascript|css|xml|graphql|event-stream/i;
+  // JSON in a string of JSON is followed this deep; below, a string that names a secret is masked whole.
+  const MAX_NESTED = 4;
+  // JSON nested deeper than this is stored as it is spelled: to rewrite it takes too long.
+  const MAX_DEPTH = 1000;
+  const UNSAFE = "Body not saved (it is not well formed and may hold a secret).";
   const TEXT_MIME = /^(text\/|application\/(json|javascript|ecmascript|xml|xhtml\+xml|x-www-form-urlencoded|graphql|ld\+json|manifest\+json)|[^;]*\+(json|xml))/i;
 
   const _sessions = new Map(); // tabId → session
@@ -194,12 +201,13 @@
       s.metadataDropped += 1;
       return null;
     }
+    const at = target ? String(target) : "";
     const step = {
       step: s.steps.length + 1,
       segment: s.segments.length - 1,
       tool: String(tool || ""),
       ...(callId != null && { callId: String(callId) }),
-      ...(target && { target: String(target).slice(0, 200) }),
+      ...(at && { target: (/^https?:/i.test(at) ? _url(s, at) : at).slice(0, 200) }),
       startedMs: Date.now(),
       endedMs: null,
       requests: 0,
@@ -239,7 +247,7 @@
     }
     const page = {
       id: `page_${s.pages.length + 1}`,
-      title: url,
+      title: _url(s, url),
       startedDateTime: new Date(wallMs).toISOString(),
       pageTimings: { onContentLoad: -1, onLoad: -1 },
       _ts: ts,
@@ -261,14 +269,33 @@
   function _redactHeaders(s, list) {
     if (s.opts.includeSensitive) return list;
     return list.map((h) => {
-      if (!s.opts.redactHeaders.has(h.name.toLowerCase())) return h;
+      const secret = () => s.opts.redactHeaders.has(h.name.toLowerCase()) || _deps.capture.hasSecretWord(h.name);
+      // An address can stand in Referer, Location, :path, ...
+      const value = _orNote(() => (secret() ? "REDACTED" : _deps.capture.redactAddresses(h.value)));
+      if (value === h.value) return h;
       s.redactions += 1;
-      return { name: h.name, value: "REDACTED" };
+      return { name: h.name, value };
     });
   }
 
+  // What cannot be masked is not shown. The entry it belongs to stays.
+  function _orNote(mask) {
+    try {
+      return mask();
+    } catch (_) {
+      return "[not shown: it could not be masked]";
+    }
+  }
+
   function _sensitiveKey(s, k) {
-    return _deps.capture.isSensitiveName(k) || SENSITIVE_KEY.test(k) || s.opts.redactKeys.has(String(k).toLowerCase());
+    const name = String(k).trim();
+    return _deps.capture.isSensitiveName(name) || s.opts.redactKeys.has(name.toLowerCase());
+  }
+
+  // Under such a name a list or an object is masked whole. Under others (code, session, key, pin, pass)
+  // it is walked like any other.
+  function _secretWhole(s, k) {
+    return _deps.capture.isWholeSecret(k) || s.opts.redactKeys.has(String(k).trim().toLowerCase());
   }
 
   function _requestCookies(s, headerValue, associated) {
@@ -308,7 +335,7 @@
   }
 
   function _url(s, url) {
-    return s.opts.includeSensitive ? url : _deps.capture.redactUrl(url);
+    return s.opts.includeSensitive ? url : _orNote(() => _deps.capture.redactUrl(url));
   }
 
   function _queryString(url) {
@@ -319,54 +346,359 @@
     }
   }
 
-  function _redactJson(s, value) {
-    if (Array.isArray(value)) return value.map((v) => _redactJson(s, v));
-    if (value && typeof value === "object") {
-      const out = {};
-      for (const [k, v] of Object.entries(value)) {
-        if (_sensitiveKey(s, k) && (v == null || typeof v !== "object")) {
-          s.redactions += 1;
-          out[k] = "REDACTED";
-        } else {
-          out[k] = _redactJson(s, v);
-        }
-      }
-      return out;
-    }
-    return value;
+  // ─── Secrets in bodies ─────────────────────────────────────
+  // A page controls these texts, so what they look like decides, their type is only a hint, and every
+  // pass is linear in their length. Each _mask function returns { text, masked }: text null when it
+  // cannot be made safe, and the very text it was given when masked is 0.
+
+  const JSON_ESCAPES = { n: "\n", t: "\t", r: "\r", b: "\b", f: "\f" };
+
+  function _jsonDecoded(raw) {
+    if (!raw.includes("\\")) return raw;
+    return raw.replace(/\\(?:u([0-9a-f]{4})|([\s\S]))/gi, (_, hex, c) => (hex ? String.fromCharCode(parseInt(hex, 16)) : JSON_ESCAPES[c] ?? c));
   }
 
-  function _redactBodyText(s, mimeType, text) {
-    if (s.opts.includeSensitive || !text) return text;
-    if (/json/i.test(mimeType)) {
+  const _formDecoded = (raw) => _deps.capture.decodeParam(raw);
+
+  // Does a secret name stand before a colon anywhere? For text that cannot be read as JSON.
+  function _namesSecret(s, raw, quotedOnly = false) {
+    const text = _jsonDecoded(raw);
+    const word = /[\w$.-]+/g;
+    for (let m; (m = word.exec(text)); ) {
+      const from = word.lastIndex;
+      let i = from;
+      while (i < text.length && /[\s"'\\\]]/.test(text[i])) i++;
+      if (text[i] === ":" && (!quotedOnly || /["']/.test(text.slice(from, i))) && _sensitiveKey(s, m[0])) return true;
+    }
+    return false;
+  }
+
+  // The index after the string that opens at i, or -1 when the text ends inside it.
+  function _stringEnd(text, i) {
+    for (const quote = text[i++]; i < text.length; i++) {
+      if (text[i] === "\\") i++;
+      else if (text[i] === quote) return i + 1;
+    }
+    return -1;
+  }
+
+  // Masks the values of secret keys in place, also in JSON that is cut off, in JSON lines and in the
+  // loose spelling of a script ('a', a trailing comma, a bare name). Any other fault ends the reading:
+  // then nothing tells where a value ends, so the text is unsafe if it is JSON and names a secret.
+  // known: its type says JSON. bareNames: false for GraphQL, whose own text looks like that. open: it ended inside a masked value.
+  function _maskJson(s, text, start, { known = false, bareNames = true, depth = 0 } = {}) {
+    const stack = [];
+    const out = [];
+    const space = /\s*/y;
+    const bare = /[^\s{}[\]:,"']+/y;
+    const object = /^[[\s]*\{/.test(text.slice(start, start + 64));
+    const loose = depth === 0 && bareNames && (known || object);
+    let kept = 0; // text before this index is in `out`
+    let masked = 0;
+    let keyed = false; // an object with a key, or "key": "value", was seen: this is no ordinary text
+    let secret = false; // the value that comes next has a secret name
+    let whole = false; // and is masked also when it is a list or an object
+    let hiddenAt = -1; // the list or object being masked: its depth and start
+    let hiddenFrom = 0;
+    let open = false;
+    let deep = false;
+    let want = "value"; // key, colon, named (the value of a key), value, next (a comma or the end)
+    const put = (from, to, value, count = 1) => {
+      out.push(text.slice(kept, from), value);
+      kept = to;
+      masked += count;
+    };
+    const named = (key) => {
+      secret = _sensitiveKey(s, key);
+      whole = secret && _secretWhole(s, key);
+    };
+    const unsafe = () => ((known || keyed) && (masked || secret || hiddenAt >= 0 || _namesSecret(s, text))) || (object && _namesSecret(s, text, true));
+    const unread = () => ({ text: unsafe() ? null : text, masked: 0 });
+    for (let i = start; ; ) {
+      space.lastIndex = i;
+      space.test(text);
+      i = space.lastIndex;
+      if (i >= text.length) break;
+      const c = text[i];
+      const parent = stack[stack.length - 1];
+      const value = want === "value" || want === "named" || (want === "next" && !parent);
+      if (c === "{" || c === "[") {
+        if (!value) return unread();
+        if (secret && whole && hiddenAt < 0) {
+          hiddenAt = stack.length;
+          hiddenFrom = i;
+        }
+        secret = false;
+        stack.push(c);
+        deep ||= stack.length > MAX_DEPTH;
+        want = c === "{" ? "key" : "value";
+        i += 1;
+      } else if (c === "}" || c === "]") {
+        if (parent !== (c === "}" ? "{" : "[") || want === "colon" || want === "named") return unread();
+        stack.pop();
+        want = "next";
+        i += 1;
+        if (hiddenAt === stack.length) {
+          put(hiddenFrom, i, '"REDACTED"');
+          hiddenAt = -1;
+        }
+      } else if (c === ",") {
+        if (want !== "next") return unread();
+        want = parent === "{" ? "key" : "value";
+        i += 1;
+      } else if (c === ":") {
+        if (want !== "colon") return unread();
+        want = "named";
+        i += 1;
+      } else if (c === '"' || (c === "'" && loose)) {
+        const end = _stringEnd(text, i);
+        const to = end < 0 ? text.length : end;
+        const raw = text.slice(i + 1, end < 0 ? to : end - 1);
+        space.lastIndex = to;
+        space.test(text);
+        // A stray ' makes a string of the "key": "value" pairs after it.
+        const stray = () => c === "'" && _namesSecret(s, raw, true);
+        if (want === "key" || (!parent && value && text[space.lastIndex] === ":")) {
+          if (stray()) return { text: null, masked: 0 };
+          keyed ||= !!parent;
+          named(_jsonDecoded(raw));
+          want = "colon";
+        } else if (value) {
+          keyed ||= want === "named";
+          if (hiddenAt < 0 && secret) {
+            put(i, to, '"REDACTED"');
+            open = end < 0;
+          } else if (hiddenAt < 0) {
+            const inner = _maskNested(s, raw, _jsonDecoded, depth);
+            if (!inner && stray()) return { text: null, masked: 0 };
+            if (inner) put(i, to, end < 0 ? JSON.stringify(inner.text).slice(0, -1) : JSON.stringify(inner.text), inner.masked);
+          }
+          secret = false;
+          want = "next";
+        } else return unread();
+        i = to;
+      } else {
+        bare.lastIndex = i;
+        const word = bare.exec(text)?.[0];
+        if (!word) return unread();
+        if (want === "key" && loose && /^[\w$-]+$/.test(word)) {
+          keyed = true;
+          named(word);
+          want = "colon";
+        } else if (want === "named" || (want === "value" && parent)) {
+          if (secret && hiddenAt < 0) put(i, i + word.length, '"REDACTED"');
+          secret = false;
+          want = "next";
+        } else return unread();
+        i += word.length;
+      }
+    }
+    if (hiddenAt >= 0) {
+      put(hiddenFrom, text.length, '"REDACTED"');
+      open = true;
+    }
+    return { text: masked ? out.join("") + text.slice(kept) : text, masked, open, deep };
+  }
+
+  // JSON inside a string of JSON or a form field: { text, masked, open } when something in it was masked.
+  function _maskNested(s, raw, decode, depth) {
+    const head = decode(raw.slice(0, 64)).trimStart();
+    if (head ? !/^[[{"]/.test(head) : raw.length <= 64) return null;
+    const text = decode(raw);
+    const start = text.length - text.trimStart().length;
+    if (depth >= MAX_NESTED) return _namesSecret(s, text) ? { text: "REDACTED", masked: 1 } : null;
+    const inner = _maskJson(s, text, start, { depth: depth + 1 });
+    if (inner.text === null) return { text: "REDACTED", masked: 1 };
+    return inner.masked ? inner : null;
+  }
+
+  // Where the pairs of a text form begin: one per line or joined with "&". Its value may hold either, so
+  // only a name and "=" begin one, and an empty value does not (base64 ends in "="). A name with a
+  // space or a quote is as good as any where a browser wrote the form (\r\n after every value) or
+  // a second pair follows; alone it is a sentence. [] when the text is no form.
+  function _textPairs(text, byLine) {
+    const next = byLine
+      ? /\n(?:[^\r\n=]{0,199}[^\s=])=(?!=*(?:\r?\n|$))|&[^\n=&<>"'{}]{1,200}=(?!=*(?:&|\r?\n|$))/g
+      : /(?:\n[^\s=&<>"'{}]{1,200}|&[^\n=&<>"'{}]{1,200})=(?!=*(?:&|\r?\n|$))/g;
+    const starts = [0];
+    for (const m of text.matchAll(next)) starts.push(m.index);
+    if (/^\s*[^\s<>"'`{}=]{1,400}=/.test(text)) return starts;
+    return /^[^\r\n=<>]{0,199}[^\s=<>]=/.test(text) && (byLine || starts.length > 1) ? starts : [];
+  }
+
+  // name=value pairs. A declared form ends a value at "&".
+  function _maskForm(s, text, declared, cut) {
+    // The last line end of a form that was cut off is gone.
+    const browserForm = text.endsWith("\r\n") || (cut && text.includes("\r\n"));
+    const starts = declared ? [0] : _textPairs(text, browserForm);
+    if (declared) for (let i = text.indexOf("&"); i >= 0; i = text.indexOf("&", i + 1)) starts.push(i);
+    const byLine = !declared && browserForm && text.indexOf("\n") < text.length - 1;
+    const out = [];
+    let masked = 0;
+    let secretLine = false; // "&" does not end the value of a form with a pair per line
+    for (let k = 0; k < starts.length; k++) {
+      const pair = text.slice(starts[k], starts[k + 1]);
+      const end = pair.slice(pair.trimEnd().length);
+      if (pair[0] === "&" && secretLine) {
+        out.push(end);
+        continue;
+      }
+      secretLine = false;
+      const eq = pair.indexOf("=");
+      const from = k === 0 ? 0 : 1;
+      const rawName = pair.slice(from, eq < 0 ? pair.length : eq);
+      // The first name may follow an address: https://shop.test/?token=...
+      const name = _formDecoded(rawName.slice(Math.max(rawName.lastIndexOf("?"), rawName.lastIndexOf("#")) + 1));
+      const value = eq < 0 ? "" : pair.slice(eq + 1);
+      if (eq >= 0 && _sensitiveKey(s, name) && (declared || !/^=*\s*$/.test(value))) {
+        out.push(pair.slice(0, eq + 1), "REDACTED", end);
+        masked += 1;
+        secretLine = byLine && pair[0] !== "&";
+        continue;
+      }
+      const inner = _maskNested(s, value, _formDecoded, 0);
+      if (inner) {
+        out.push(pair.slice(0, eq + 1), /[%+]/.test(value) ? encodeURIComponent(inner.text) : inner.text);
+        masked += inner.masked;
+        if (inner.open) break; // see below
+      } else if (pair.includes('"') && _namesSecret(s, pair, true)) {
+        // Unencoded JSON with an "&" in it: nothing tells where its secret ends, so the rest goes too.
+        out.push(pair.slice(0, from), "REDACTED");
+        masked += 1;
+        break;
+      } else {
+        out.push(pair);
+      }
+    }
+    return { text: masked ? out.join("") : text, masked };
+  }
+
+  // null: not multipart. A file part stays as the browser gave it.
+  function _maskMultipart(s, mimeType, text) {
+    const declared = /multipart\//i.test(mimeType);
+    const told = declared && /boundary=(?:"([^"]{1,200})"|([^\s;",]{1,200}))/i.exec(mimeType);
+    const first = /^\s*--([^\r\n]{1,200})\r?\n(?=content-)/i.exec(text)?.[1].trimEnd();
+    const boundary = told && text.includes(`--${told[1] || told[2]}`) ? told[1] || told[2] : first;
+    if (!boundary) {
+      if (!declared) return null;
+      for (const m of text.matchAll(/name\*?=["']?([^"'\s;]{1,200})/gi)) if (_sensitiveKey(s, m[1])) return { text: null, masked: 0 };
+      return { text, masked: 0 };
+    }
+    let masked = 0;
+    let unsafe = false;
+    const parts = text.split(`\n--${boundary}`).map((part, i, all) => {
+      const gap = /\r?\n\r?\n/.exec(part);
+      const head = gap ? part.slice(0, gap.index) : part;
+      const about = /^content-disposition:.*/im.exec(head)?.[0] || "";
+      const named = /[;\s]name(\*?)=(?:"([^"]{0,1000})"|([^\s;]{1,1000}))/i.exec(about);
+      if (/;\s*filename\*?=/i.test(about.replace(named?.[0], ""))) return part;
+      const secret = !!named && _sensitiveKey(s, _formDecoded((named[2] ?? named[3]).replace(named[1] ? /^[\w-]*'[\w-]*'/ : "", "")));
+      if (!gap) {
+        unsafe ||= secret;
+        return part;
+      }
+      const from = gap.index + gap[0].length;
+      const value = part.slice(from);
+      const inner = secret ? { text: "REDACTED", masked: 1 } : _maskNested(s, value, String, 0);
+      if (!inner) return part;
+      masked += inner.masked;
+      return part.slice(0, from) + inner.text + (value.endsWith("\r") && i < all.length - 1 && !inner.text.endsWith("\r") ? "\r" : "");
+    });
+    if (unsafe) return { text: null, masked: 0 };
+    return { text: masked ? parts.join(`\n--${boundary}`) : text, masked };
+  }
+
+  // cut: the text goes on in the body.
+  function _maskBody(s, mimeType, text, cut = false) {
+    try {
+      return _maskAny(s, mimeType, text, cut);
+    } catch (_) {
+      return { text: null, masked: 0 };
+    }
+  }
+
+  // form: the text was read as the form its type declares.
+  function _maskAny(s, mimeType, text, cut) {
+    const isJson = /json/i.test(mimeType);
+    const isForm = /x-www-form-urlencoded/i.test(mimeType);
+    // Servers put )]}' or a loop before JSON so that no other site can run it as a script.
+    const start = /^\s*(?:(?:\)\]\}'?,?|while\(1\);|for\(;;\);)\s*)?/.exec(text)[0].length;
+    let r = { text, masked: 0 };
+    let form = false;
+    let deep = false;
+    if (/[[{"]/.test(text.charAt(start))) {
+      r = _maskJson(s, text, start, { known: isJson, bareNames: isJson || !/graphql/i.test(mimeType) });
+      deep = r.deep;
+    }
+    if (r.text !== null && !r.masked) r = _maskMultipart(s, mimeType, text) || r;
+    if (r.text !== null && !r.masked && (isForm || isJson || !NOT_FORM.test(mimeType))) {
+      r = _maskForm(s, text, isForm, cut);
+      form = isForm;
+    }
+    if (r.text === null) return r;
+    if (isJson) {
+      if (!r.masked && !/[[{]/.test(text.charAt(start)) && _namesSecret(s, text, true)) return { text: null, masked: 0 };
       try {
-        return JSON.stringify(_redactJson(s, JSON.parse(text)));
+        if (!deep) r.text = JSON.stringify(JSON.parse(r.text)); // JSON is stored without its white space
       } catch (_) {}
     }
-    return text;
+    return { text: r.text, masked: r.masked, form };
   }
 
   function _postData(s, req) {
     const text = req.postData;
     if (text == null && !req.hasPostData) return undefined;
-    // Spelled as the page did. Redaction depends on it, so no spelling may be missed.
+    // Spelled as the page did.
     const mimeType = Object.entries(req.headers || {})
       .filter(([name]) => name.toLowerCase() === "content-type")
       .map(([, value]) => value)
       .join(", ");
     if (text == null) return { mimeType, text: "", comment: "Body not delivered by the browser (too large or binary)." };
     if (s.opts.includeSensitive) return { mimeType, text };
-    if (/x-www-form-urlencoded/i.test(mimeType)) {
-      const params = new URLSearchParams(text);
-      for (const key of [...params.keys()]) {
-        if (_sensitiveKey(s, key)) {
-          s.redactions += 1;
-          params.set(key, "REDACTED");
-        }
-      }
-      return { mimeType, text: params.toString(), params: [...params].map(([name, value]) => ({ name, value })) };
+    const body = _maskBody(s, mimeType, text);
+    if (body.text === null) {
+      s.bodySkipped += 1;
+      return { mimeType, text: "", comment: UNSAFE };
     }
-    return { mimeType, text: _redactBodyText(s, mimeType, text) };
+    s.redactions += body.masked;
+    if (!body.form) return { mimeType, text: body.text };
+    const params = new URLSearchParams(body.text);
+    return { mimeType, text: params.toString(), params: [...params].map(([name, value]) => ({ name, value })) };
+  }
+
+  function _decoder(charset) {
+    try {
+      return new TextDecoder(charset);
+    } catch (_) {
+      return new TextDecoder(); // a name nobody knows
+    }
+  }
+
+  // A response body as it may be stored. The browser hands some text over as base64, forms among
+  // them; that is stored as text once something in it had to be masked.
+  function _responseText(s, response, res) {
+    const whole = res.body || "";
+    const base64 = !!res.base64Encoded;
+    if (s.opts.includeSensitive || !whole) return { text: whole, base64 };
+    // No more is looked at than twice what may be stored. JSON gets more room, because it shrinks when
+    // its white space goes and is only valid when it is whole.
+    const isJson = /json/i.test(response.content.mimeType);
+    const limit = isJson ? 4 * MAX_BODY_BYTES : Math.ceil((2 * s.opts.maxBodyBytes) / 4) * 4;
+    const cut = whole.length > limit;
+    let body = cut ? whole.slice(0, limit) : whole;
+    if (cut && !base64) body = body.replace(/[\ud800-\udbff]$/, "");
+    let plain = body;
+    if (base64) {
+      try {
+        const type = response.headers.find((h) => h.name.toLowerCase() === "content-type")?.value;
+        plain = _decoder(/charset\s*=\s*["']?([\w.:-]+)/i.exec(type)?.[1]).decode(Uint8Array.from(atob(body), (c) => c.charCodeAt(0)), { stream: cut });
+      } catch (_) {
+        return { text: body, base64, cut };
+      }
+    }
+    const r = _maskBody(s, response.content.mimeType, plain, cut);
+    s.redactions += r.masked;
+    return base64 && r.text !== null && !r.masked ? { text: body, base64, cut } : { text: r.text, base64: false, cut };
   }
 
   function _kept(s, params) {
@@ -597,14 +929,14 @@
       .then(() => _deps.sendCommand(tabId, "Network.getResponseBody", { requestId }))
       .then((res) => {
         if (s.stopped || !res) return;
-        let text = res.body || "";
-        if (res.base64Encoded) {
-          entry.response.content.encoding = "base64";
-        } else {
-          text = _redactBodyText(s, mime, text);
+        const { text, base64, cut } = _responseText(s, entry.response, res);
+        if (text === null) {
+          skip(UNSAFE);
+          return;
         }
-        const saved = _bodyPrefix(text, reserved, res.base64Encoded);
-        if (saved.truncated) {
+        if (base64) entry.response.content.encoding = "base64";
+        const saved = _bodyPrefix(text, reserved, base64);
+        if (saved.truncated || cut) {
           entry.response.content.comment = `Body truncated to ${saved.bytes} UTF-8 bytes (stored encoding).`;
           entry._autodom.truncated = true;
         }
@@ -924,7 +1256,7 @@
 
   // Credit each entry to the latest user action that started at most
   // TRIGGER_WINDOW_MS before it, and count the requests per action.
-  function _linkActions(entries, actions) {
+  function _linkActions(s, entries, actions) {
     const list = actions.map((a, i) => ({
       index: i,
       action: a.action,
@@ -932,9 +1264,9 @@
       ...(a.value !== undefined && a.value !== "" && { value: String(a.value).slice(0, 200) }),
       ...(a.secret && { secret: true }),
       ...(a.key && { key: a.key }),
-      ...(a.action === "navigate" && a.url && { url: a.url }),
+      ...(a.action === "navigate" && a.url && { url: _url(s, a.url) }),
       ...(a.implied && { implied: true }),
-      pageUrl: a.url,
+      pageUrl: a.url && _url(s, a.url),
       time: new Date(a.t).toISOString(),
       _t: a.t,
       requests: 0,
@@ -1002,6 +1334,7 @@
     }
     s.entries.sort((a, b) => a._startMs - b._startMs);
     const userActions = _linkActions(
+      s,
       s.entries,
       (actions || []).filter((a) => a && a.t >= s.startedAt - 1000).sort((a, b) => a.t - b.t),
     );
@@ -1028,7 +1361,7 @@
         entries,
         comment:
           "Recorded by AutoDOM over the DevTools protocol." +
-          (s.opts.includeSensitive ? "" : " Credentials, cookies and sensitive parameters are REDACTED."),
+          (s.opts.includeSensitive ? "" : " Credentials, cookies and sensitive parameters are REDACTED; GraphQL text, XML, HTML and scripts are kept as they were."),
         _userActions: userActions,
         _autodom: { segments, steps },
         ...(s.dropped && { _droppedEntries: s.dropped }),

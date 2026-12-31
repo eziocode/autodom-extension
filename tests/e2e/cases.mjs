@@ -337,6 +337,72 @@ function imageSize({ data }) {
     firefox: notInFirefox("hover"),
   });
 
+  // Chrome holds real input back for 5 s and more in a page it does not show.
+  const inTime = (tool, args) => async (t, page) => {
+    equal(await page.eval("document.visibilityState"), "hidden");
+    const started = Date.now();
+    const reply = await t.call(tool, await args(t, page));
+    return { ...reply, took: Date.now() - started };
+  };
+  const minimized = async (t) => {
+    await toFront(t);
+    const setState = (state) => t.extension(`chrome.windows.getLastFocused().then((w) => chrome.windows.update(w.id, { state: "${state}" })).then(() => true)`);
+    t.undo(() => setState("normal"));
+    await setState("minimized");
+    await eventually(() => t.page(t.key).eval("document.visibilityState"), (state) => state === "hidden", "the page still shows");
+  };
+  core("click_at_coordinates", "trusted: is not held back on a hidden tab", {
+    browsers: ["chrome"],
+    run: inTime("click_at_coordinates", async (t, page) => ({ ...(await centre("go")(t, page)), trusted: true })),
+    check: async (r, page) => {
+      equal(await page.eval("trusted.click"), true);
+      ok(r.took < 4000, `it took ${r.took} ms`);
+    },
+  });
+  core("hover", "trusted: is not held back in a minimized window", {
+    browsers: ["chrome"],
+    setup: minimized,
+    run: inTime("hover", () => ({ selector: "#go", trusted: true })),
+    check: async (r, page) => {
+      equal(await page.eval(`document.getElementById("go").matches(":hover")`), true);
+      deepEqual(r.json.warnings, ["page_hidden"]);
+      ok(r.took < 4000, `it took ${r.took} ms`);
+    },
+  });
+
+  // A list that opens on click or focus and closes on blur, as menus and autocompletes do. Chrome
+  // gives the page real focus with the input, so nothing is lost when AutoDOM stops pretending.
+  const leftByUser = async (t) => {
+    const { json } = await t.must("list_tabs", { all: true });
+    const other = json.tabs.find((x) => x.active).id;
+    await toFront(t);
+    await sleep(300);
+    await t.extension(`chrome.tabs.update(${other}, { active: true }).then(() => true)`);
+    await eventually(() => t.page(t.key).eval("[document.visibilityState, document.hasFocus()].join()"), (now) => now === "hidden,false", "the user has not left the page");
+  };
+  for (const [where, prepare] of [["a tab never shown", async () => {}], ["a tab the user has left", leftByUser], ["a minimized window", minimized]]) {
+    for (const tool of ["click_at_coordinates", "hover", "drag_and_drop"]) {
+      core(tool, `trusted, ${where}: the page gets no blur after it`, {
+        browsers: ["chrome"],
+        setup: async (t, page) => {
+          await prepare(t);
+          await page.eval(`void (document.body.insertAdjacentHTML("beforeend", '<ul id="list" hidden><li>one</li></ul>'),
+            window.blurs = [], document.addEventListener("pointerdown", () => blurs.push("down"), true),
+            ["blur", "focusout"].forEach((e) => addEventListener(e, () => ((list.hidden = true), blurs.push(e)), true)),
+            document.getElementById("name").addEventListener("focus", () => (list.hidden = false)),
+            document.getElementById("handle").addEventListener("pointerdown", () => (list.hidden = false)))`);
+          if (tool === "hover") await page.eval(`document.getElementById("name").focus()`);
+        },
+        args: async (t, page) =>
+          tool === "hover" ? { selector: "#go", trusted: true } : tool === "drag_and_drop" ? { sourceSelector: "#handle", deltaX: 40, deltaY: 20, mode: "mouse" } : { ...(await centre("name")(t, page)), trusted: true },
+        check: async (_, page) => {
+          await sleep(500);
+          deepEqual(await page.eval("[!list.hidden, document.hasFocus(), blurs.filter((e) => e !== 'down')]"), [true, true, []]);
+        },
+      });
+    }
+  }
+
   core("type_text", "replaces a field's text", {
     setup: (_, page) => page.eval(`void (document.getElementById("name").value = "old")`),
     args: { selector: "#name", text: "Ada", clearFirst: true },
@@ -593,6 +659,78 @@ function imageSize({ data }) {
   });
 }
 
+// ─── fill_form: every kind of field, wherever it is ──────────
+{
+  const YES = "true / on / yes / 1 / checked";
+  const places = {
+    page: ["core", "fill_form", (fields) => ({ fields })],
+    same: ["frames", "iframe_interact", (fields) => ({ iframeSelector: "#same", action: "fill_form", fields })],
+    cross: ["frames", "iframe_interact", (fields) => ({ iframeSelector: "#cross", action: "fill_form", fields })],
+    nested: ["frames", "iframe_interact", async (fields, t) => {
+      const { json } = await t.must("list_iframes");
+      return { frameId: (json.iframes || json.frames).find((f) => String(f.url || f.src).includes("?nested")).frameId, action: "fill_form", fields };
+    }],
+    shadow: ["shadow", "shadow_interact", (fields) => ({ piercingSelector: "#host >>> #shadow-tick", action: "fill_form", fields })],
+  };
+  const where = { page: "in the page", same: "same-site frame", cross: "cross-site frame", nested: "nested frame", shadow: "shadow root" };
+  for (const [name, [group, tool, argsFor]] of Object.entries(places)) {
+    const fill = async (t, values) => argsFor(Object.entries(values).map(([id, value]) => ({ selector: `#${name}-${id}`, value })), t);
+    const ready = (_, page) => eventually(() => page.eval(`state("${name}")`), Boolean, "the fields did not come", 8000);
+    const errors = (r) => Object.fromEntries(r.json.results.map((x) => [x.selector.slice(name.length + 2), x.error ?? null]));
+    const inPlace = inGroup(group, { page: "/fields" });
+    inPlace(tool, `fill_form, ${where[name]}: boxes, radios and the other kinds of field`, {
+      setup: ready,
+      args: (t) => fill(t, { tick: "true", on: "Off", right: "YES", ink: "ink", styled: "1", sw: "on", text: "Ada", framework: "Ada", date: "2026-12-31", number: "42", range: "7", colour: "#00FF00", list: "Blue" }),
+      check: async (r, page) => {
+        deepEqual(Object.values(errors(r)).filter(Boolean), []);
+        const { boxes, sw, noticed, values } = await page.eval(`state("${name}")`);
+        deepEqual([boxes, sw, noticed], [["tick", "right", "ink", "styled"], "true", "Ada"]);
+        deepEqual(values, { text: "Ada", date: "2026-12-31", number: "42", range: "7", colour: "#00ff00", list: "b" });
+        const told = await page.eval("told.slice()");
+        const saw = (id) => told.filter((e) => e.startsWith(`${name} ${id} `)).map((e) => e.split(" ")[2]);
+        for (const id of ["tick", "on", "ink"]) deepEqual(saw(id), ["click", "input", "change"], id);
+        deepEqual(saw("right"), [], "a box that is right already is left alone");
+      },
+    });
+    inPlace(tool, `fill_form, ${where[name]}: what cannot be set is an error of that field`, {
+      setup: ready,
+      args: (t) => fill(t, { off: "true", back: "true", tick: "maybe", pen: "false", date: "31.12.2026", number: "many", range: "99", colour: "green", file: "a.txt", list: "Grey", text: "still set" }),
+      check: async (r, page) => {
+        const said = errors(r);
+        for (const [id, what] of Object.entries({ off: /disabled/, back: /put it back|did not take/, tick: new RegExp(YES), pen: /choose another/, date: /YYYY-MM-DD/, number: /number/, range: /0 to 10/, colour: /#rrggbb/, file: /upload_file/, list: /option/ })) match(String(said[id]), what, id);
+        equal(said.text, null);
+        const { boxes, values } = await page.eval(`state("${name}")`);
+        deepEqual(boxes, ["on", "right", "pen"]);
+        deepEqual(values, { text: "still set", date: "", number: "", range: "5", colour: "#000000", list: "r" });
+      },
+    });
+    if (name === "page") continue;
+    inPlace(tool, `type, ${where[name]}: a checkbox is an error that names fill_form`, {
+      setup: ready,
+      args: async (t) => {
+        const { fields, piercingSelector, ...rest } = await fill(t, { tick: "true" });
+        return { ...rest, action: "type", value: "true", ...(piercingSelector ? { piercingSelector } : { selector: `#${name}-tick` }) };
+      },
+      expectsError: true,
+      check: (r) => match(String(r.error), /checkbox.*fill_form/),
+    });
+  }
+  const page = inGroup("core", { page: "/fields" });
+  page("type_text", "a checkbox is an error that names fill_form", { args: { selector: "#page-tick", text: "true" }, expectsError: true, check: (r) => match(String(r.error), /checkbox.*fill_form/) });
+  page("run_undo", "puts boxes and radios of a script back", {
+    run: async (t) => {
+      await eventually(() => t.page(t.key).eval(`state("page")`), Boolean, "the fields did not come", 8000);
+      const { json } = await t.must("run_code", { code: `return await autodom.fill_form({ fields: [{ selector: "#page-tick", value: "true" }, { selector: "#page-on", value: "false" }, { selector: "#page-ink", value: "true" }] });` });
+      deepEqual((await t.page(t.key).eval(`state("page")`)).boxes, ["tick", "right", "ink"]);
+      return t.call("run_undo", { runId: json.runId });
+    },
+    check: async (r, p) => {
+      equal(r.json.results.filter((x) => x.type === "field" && x.status === "undone").length, 3, r.text);
+      deepEqual((await p.eval(`state("page")`)).boxes, ["on", "right", "pen"]);
+    },
+  });
+}
+
 // ─── shadow ──────────────────────────────────────────────────
 {
   const shadow = inGroup("shadow", { page: "/shadow" });
@@ -615,6 +753,15 @@ function imageSize({ data }) {
     args: { piercingSelector: "#host >>> #deep", action: "type", value: "hey" },
     expectsError: true,
     check: (r) => match(String(r.error), /Cannot type into <button>/),
+  });
+  shadow("shadow_interact", "fill_form: a field, editable content, and what takes no text", {
+    setup: (_, page) => page.eval(`void document.getElementById("host").shadowRoot.append(...["rich", "box"].map((id) => Object.assign(document.createElement("div"), { id, textContent: "old", contentEditable: id === "rich" ? "true" : "inherit" })))`),
+    args: { piercingSelector: "#host >>> #deepfield", action: "fill_form", fields: ["#deepfield", "#rich", "#box"].map((selector) => ({ selector, value: "new" })) },
+    check: async (r, page) => {
+      deepEqual(await page.eval(`["rich", "box"].map((id) => document.getElementById("host").shadowRoot.getElementById(id).textContent)`), ["new", "old"]);
+      equal(await page.eval("shadowState().value"), "new");
+      deepEqual(r.json.results.map((x) => x.success || x.error), [true, true, "Cannot type into <div>: it is not a text field"]);
+    },
   });
   shadow("deep_query", "finds an element in a nested root", { args: { selector: "#deeper" }, check: (r) => match(r.text, /Nested button/) });
   shadow("click", "by a ref from the snapshot", {
@@ -645,6 +792,10 @@ function imageSize({ data }) {
   editable("iframe_interact", "designMode document: in place of what is there", {
     args: { iframeSelector: "#design", action: "type", selector: "body", value: "typed", clearFirst: true },
     check: async (_, page) => equal(await page.eval(`document.getElementById("design").contentDocument.body.textContent`), "typed"),
+  });
+  editable("iframe_interact", "designMode document: fill_form", {
+    args: { iframeSelector: "#design", action: "fill_form", fields: [{ selector: "body", value: "filled" }] },
+    check: async (_, page) => equal(await page.eval(`document.getElementById("design").contentDocument.body.textContent`), "filled"),
   });
 }
 
@@ -1061,10 +1212,7 @@ function imageSize({ data }) {
     await page.userClick("open");
     await eventually(() => t.page(`/second?popup&${t.key}`).exists(), Boolean, "the user's click opened no popup");
   };
-  const closePopups = async (t) => {
-    const { json } = await t.call("list_popups", { popupsOnly: true });
-    for (const w of json?.windows || []) await t.call("close_popup", { windowId: w.windowId });
-  };
+  const closePopups = (t) => t.extension(`chrome.windows.getAll().then((all) => Promise.all(all.filter((w) => w.type === "popup").map((w) => chrome.windows.remove(w.id)))).then(() => 1)`);
   const popups = (tool, name, test) => tabs(tool, name, { page: "/popups", cleanup: closePopups, ...test });
   const onePopup = (r) => {
     equal(r.json.popupCount, 1);
@@ -1129,9 +1277,151 @@ function imageSize({ data }) {
       equal(await t.page(`/basic?theirs&${t.key}`).exists(), true);
     },
   });
-  popups("close_popup", "closes it", {
-    args: async (t) => ({ windowId: await foreignPopup(t) }),
+  popups("close_popup", "closes AutoDOM's own popup", {
+    args: async (t, page) => (await ownPopup(t, page), { windowId: await windowOf(t, `/second?popup&${t.key}`) }),
     check: (_, __, t) => eventually(() => t.page(`/second?popup&${t.key}`).exists(), (there) => !there, "the popup is still open"),
+  });
+  popups("close_popup", "another page's popup is refused and stays open", {
+    args: async (t) => ({ windowId: await foreignPopup(t) }),
+    expectsError: true,
+    check: async (r, _, t) => {
+      match(r.json.error, /^Window \d+ was not opened by AutoDOM's page, so it is protected\. .*pin_tab \{tabId: \d+\}/);
+      await sleep(300);
+      equal((await tabNow(t, `/second?popup&${t.key}`))?.type, "popup", "it was closed");
+    },
+  });
+  popups("close_popup", "isolation off: the user's popup stays, by every tool", {
+    alone: true, // a setting of the whole browser
+    run: async (t) => {
+      await t.extension("chrome.storage.local.set({ isolationEnabled: false }).then(() => 1)");
+      await t.must("unpin_tab");
+      const windowId = await foreignPopup(t); // in front, and no tab is chosen
+      const theirTab = await tabId(t, `/second?popup&${t.key}`);
+      for (const [tool, args] of [["close_popup", { windowId }], ["close_tab", { tabId: theirTab }], ["browser_tabs", { action: "close", tabId: theirTab }]]) {
+        match(String((await t.call(tool, args)).error), /was not opened by AutoDOM's page, so it is protected.*pin_tab/, tool);
+        equal((await tabNow(t, `/second?popup&${t.key}`))?.type, "popup", `${tool} closed it`);
+      }
+      return { json: {}, text: "" };
+    },
+    check: async (_, __, t) => equal(await t.page(`/second?popup&${t.key}`).exists(), true),
+  });
+  // Isolation off, on a site that may open windows, with its tab in front and chosen. A press
+  // on "open" opens a popup, whoever presses.
+  const inFrontWithoutIsolation = async (t) => {
+    await t.extension("chrome.storage.local.set({ isolationEnabled: false }).then(() => 1)");
+    await t.driver.allowPopups(new URL(t.url("/", "localhost")).origin);
+    const page = t.page(`/popups?mine&${t.key}`);
+    await t.extension(`chrome.tabs.create({ url: ${JSON.stringify(t.url("/popups?mine", "localhost"))}, active: true }).then(() => 1)`);
+    await titled(page, "Popups");
+    await page.eval(`void document.body.insertAdjacentHTML("beforeend", '<button id="save">Save</button><button id="plain">Plain</button>')`);
+    await page.eval(`void (save.onclick = () => fetch("/api/item?wait=1500"))`);
+    // Frames of every kind, in which the user could click as well.
+    await page.eval(`void document.body.insertAdjacentHTML("beforeend", '<iframe></iframe><iframe srcdoc="<p>x"></iframe><iframe sandbox src="/child?boxed"></iframe><iframe src="' + location.origin.replace("localhost", "127.0.0.1") + '/child?cross"></iframe>')`);
+    await sleep(400);
+    await t.must("pin_tab", { tabId: await tabId(t, `/popups?mine&${t.key}`) });
+    return page;
+  };
+  const isOpen = (t) => t.page(`/second?popup&mine&${t.key}`).exists();
+  const usersPress = {
+    "while an action runs": async (t, page) => {
+      const saving = t.must("click", { selector: "#save" });
+      await sleep(500);
+      await page.userPress("open");
+      await saving;
+    },
+    "from a page that keeps the event to itself": async (t, page) => {
+      await page.eval(`void (window.uses = [], ["pointerdown", "pointerup", "mousedown", "mouseup", "click"].forEach((type) => addEventListener(type, (e) => {
+        if (!e.isTrusted || !e.target.closest?.("#open")) return;
+        e.stopImmediatePropagation();
+        if (type === "click") uses.push(navigator.userActivation.isActive), document.getElementById("open").onclick(), uses.push(navigator.userActivation.isActive);
+      }, true)))`);
+      // Before AutoDOM listens, as a page's own script is.
+      // Busy for a moment too: Firefox may tell of the request only after the page is quiet.
+      await page.eval(`void (save.onclick = () => (fetch("/api/item?wait=6000"), [...Array(15)].forEach((_, i) => setTimeout(() => (plain.textContent = i), i * 20))))`);
+      let saved = false;
+      const saving = t.must("click", { selector: "#save", observe: 8000 }).then(() => (saved = true));
+      await sleep(500);
+      await page.userPress("open");
+      equal(saved, false, "the press came after the action");
+      await saving;
+      deepEqual(await page.eval("uses"), [true, false], "in use before it opens a window, and not after");
+    },
+    "right after an action": async (t, page) => {
+      await t.must("click", { selector: "#plain" });
+      await page.userPress("open");
+    },
+    "right before an action": async (t, page) => {
+      await page.eval(`void (plain.onclick = () => setTimeout(() => document.getElementById("open").onclick(), 300))`);
+      await page.userPress("save");
+      await t.must("click", { selector: "#plain" });
+    },
+    "during wait_for_popup": async (t, page) => {
+      const waiting = t.must("wait_for_popup", { timeout: 4000, switchTo: false }, { timeout: 8000 });
+      await sleep(300);
+      await page.userPress("open");
+      await waiting;
+    },
+  };
+  for (const [when, open] of Object.entries(usersPress)) {
+    popups("close_popup", `isolation off: a popup the user opens ${when} stays`, {
+      alone: true,
+      page: undefined,
+      run: async (t) => {
+        await open(t, await inFrontWithoutIsolation(t));
+        await eventually(() => isOpen(t), Boolean, "the press opened no popup");
+        return t.call("close_popup", { windowId: await windowOf(t, `/second?popup&mine&${t.key}`) });
+      },
+      expectsError: true,
+      check: async (r, _, t) => {
+        match(String(r.error), when === "during wait_for_popup" ? /was not opened by AutoDOM's page, so it is protected/ : /may be the user's: they clicked or typed on that page/);
+        await sleep(300);
+        equal(await isOpen(t), true, "it was closed");
+      },
+    });
+  }
+  const itsOwn = {
+    "AutoDOM's click opens": (t) => t.must("click", { selector: "#open" }),
+    "AutoDOM's click opens while wait_for_popup waits": async (t) => {
+      const waiting = t.must("wait_for_popup", { timeout: 4000, switchTo: false }, { timeout: 8000 });
+      await sleep(300);
+      await Promise.all([t.must("click", { selector: "#open" }), waiting]);
+    },
+    "AutoDOM's script opens": (t) => t.must("evaluate_script", { script: `document.getElementById("open").click(); return 1;` }),
+    "AutoDOM's real click opens": async (t, page) => {
+      const [x, y] = await page.eval(`(({ x, y, width, height }) => [x + width / 2, y + height / 2])(document.getElementById("open").getBoundingClientRect())`);
+      await t.must("click_at_coordinates", { x: 200, y: 300, trusted: true }); // one that opens nothing
+      await t.must("click_at_coordinates", { x, y, trusted: true });
+    },
+  };
+  for (const [what, open] of Object.entries(itsOwn)) {
+    popups("close_popup", `isolation off: a popup that ${what} is closed`, {
+      alone: true,
+      page: undefined,
+      ...(/real/.test(what) && { browsers: ["chrome"] }), // Firefox has no real input for add-ons
+      run: async (t) => {
+        await open(t, await inFrontWithoutIsolation(t));
+        await eventually(() => isOpen(t), Boolean, "it opened no popup");
+        return t.call("close_popup", { windowId: await windowOf(t, `/second?popup&mine&${t.key}`) });
+      },
+      check: async (r, _, t) => {
+        equal(typeof r.json.closedWindowId, "number", r.text);
+        await eventually(() => isOpen(t), (there) => !there, "it is still open");
+      },
+    });
+  }
+  popups("close_popup", "a popup the user lent goes back to them and stays open", {
+    args: async (t) => {
+      const windowId = await foreignPopup(t);
+      await t.must("pin_tab", { tabId: await tabId(t, `/second?popup&${t.key}`) });
+      return { windowId };
+    },
+    check: async (r, _, t) => {
+      equal(r.json.released, true, r.text);
+      match(r.json.note, /was not closed/);
+      await sleep(300);
+      equal((await tabNow(t, `/second?popup&${t.key}`))?.type, "popup", "it was closed");
+      equal((await t.must("list_tabs", { all: true })).json.tabs.find((x) => x.url.includes(`/second?popup&${t.key}`)).autodomAdopted, false);
+    },
   });
   popups("close_tab", "closes AutoDOM's popup with its window, and leaves no blank tab", {
     setup: ownPopup,
@@ -1211,6 +1501,22 @@ function imageSize({ data }) {
     args: { accept: true },
     check: async (_, page) => deepEqual(await answers(page), ["confirm true"]),
   });
+  for (const actions of [true, false]) {
+    dialogs("har_stop", `while a dialog is open${actions ? "" : ", without the user's actions"}: the HAR comes back, and the dialog can be answered`, {
+      browsers: ["chrome"], // what holds it up is Chromium's protocol
+      setup: async (t, page) => {
+        await t.must("har_start", { actions });
+        await page.eval(`fetch("/api/item?before").then((r) => r.text())`);
+        await openWith("#confirm")(t);
+      },
+      args: (t) => ({ path: join(t.dir, "dialog.har"), overwrite: true }),
+      check: async (r, page, t) => {
+        ok(JSON.parse(readFileSync(join(t.dir, "dialog.har"), "utf8")).log.entries.some((e) => e.request.url.includes("/api/item?before")), "the request is not in the file");
+        await t.must("handle_dialog", { action: "accept" });
+        deepEqual(await answers(page), ["confirm true"]);
+      },
+    });
+  }
   // The agent knows of "sure?". By the time it answers, another question is open.
   dialogs("handle_dialog", "the tab has moved to a page with another question: that one is named, not answered", {
     setup: async (t) => {
@@ -1384,6 +1690,84 @@ function imageSize({ data }) {
     args: { action: "accept" },
     expectsError: true,
     check: (r) => match(String(r.error), /not by a dialog AutoDOM can answer.*Only the user can answer/),
+  });
+  // The same, before the first command of a capture. In a session that has just begun a busy page
+  // is as silent as a blocked one, so the limit is that of Chrome's own "page unresponsive": 15 s.
+  for (const [tool, args] of [["get_console_logs", {}], ["har_start", {}]]) {
+    const timedCall = (toolArgs) => async (t) => {
+      const start = Date.now();
+      return { ...(await t.call(tool, toolArgs, { timeout: 25000 })), took: Date.now() - start };
+    };
+    dialogs(tool, "a dialog from before AutoDOM watched the tab: a clear error, soon", {
+      browsers: ["chrome"],
+      page: undefined,
+      setup: async (t) => {
+        await t.must("pin_tab", {
+          tabId: await t.extension(`(async () => {
+            const { id: tabId } = await chrome.tabs.create({ url: ${JSON.stringify(t.url("/dialogs"))}, active: false });
+            while ((await chrome.tabs.get(tabId)).status !== "complete") await new Promise((r) => setTimeout(r, 50));
+            await chrome.debugger.attach({ tabId }, "1.3");
+            chrome.scripting.executeScript({ target: { tabId }, func: () => document.getElementById("confirm").click() }).catch(() => {});
+            return new Promise((r) => setTimeout(r, 500, tabId));
+          })()`),
+        });
+      },
+      run: timedCall(args),
+      expectsError: true,
+      check: (r) => {
+        equal(r.error, "PAGE_BLOCKED");
+        match(r.json.hint, /only the user can answer/);
+        ok(r.took < 20000, `it took ${r.took} ms`);
+      },
+    });
+    dialogs(tool, "a page that runs a script for long is waited for", {
+      browsers: ["chrome"],
+      page: undefined,
+      setup: async (t) => {
+        await t.must("pin_tab", { tabId: await t.extension(`chrome.tabs.create({ url: ${JSON.stringify(t.url("/busy"))}, active: false }).then((x) => new Promise((r) => setTimeout(r, 1000, x.id)))`) });
+        await t.page(t.key).eval("spin(7000)");
+      },
+      run: timedCall(args),
+      check: (r) => ok(r.took > 5000, `it did not wait: ${r.took} ms`),
+      cleanup: (t) => t.call("har_stop", { path: join(t.dir, "busy.har"), overwrite: true }),
+    });
+  }
+  dialogs("har_start", "a dialog that opened after the console was captured: a clear error within seconds", {
+    browsers: ["chrome"],
+    page: undefined,
+    setup: async (t) => {
+      const tabId = await t.extension(`chrome.tabs.create({ url: ${JSON.stringify(t.url("/dialogs"))}, active: false }).then((x) => new Promise((r) => setTimeout(r, 1000, x.id)))`);
+      await t.must("pin_tab", { tabId });
+      await t.must("get_console_logs", {});
+      await t.extension(`(chrome.scripting.executeScript({ target: { tabId: ${tabId} }, func: () => document.getElementById("confirm").click() }).catch(() => {}), new Promise((r) => setTimeout(r, 500, true)))`);
+    },
+    args: {},
+    timeout: 9000,
+    expectsError: true,
+    check: (r) => equal(r.error, "PAGE_BLOCKED"),
+  });
+  // Chrome closes the first with Cancel and then lets no program answer the second.
+  dialogs("handle_dialog", "two frames ask at the same time: a clear error, no hang, and the tab works again after", {
+    browsers: ["chrome"], // Firefox shows and answers both, see "two frames ask at once" below
+    page: "/dialog-frames",
+    setup: async (_, page) => {
+      await sleep(300);
+      await page.eval(`void ["cross", "same"].forEach((id) => document.getElementById(id).contentWindow.postMessage(1, "*"))`);
+      await sleep(700);
+    },
+    args: { action: "accept" },
+    expectsError: true,
+    check: async (r, _, t) => {
+      match(String(r.error), /Only the user can answer it \(another frame had asked "in the frame /);
+      const start = Date.now();
+      const { json: info } = await t.call("get_page_info", {});
+      equal(info.error, "DIALOG_OPEN");
+      ok(Date.now() - start < 3000, "the next tool waited");
+      // Leaving the page closes it, as an answer of the user's would.
+      const { json } = await t.must("list_tabs", {});
+      await t.extension(`chrome.tabs.update(${json.tabs.find((x) => x.url.includes(t.key)).id}, { url: ${JSON.stringify(t.url("/second"))} }).then(() => true)`);
+      await eventually(async () => (await t.call("get_page_info", {})).json.title, (title) => title === "Second", "the tab is still taken for blocked");
+    },
   });
   dialogs("handle_dialog", "says so when no dialog is open", { args: { action: "accept" }, expectsError: true, check: (r) => match(String(r.error), /no dialog/i) });
   dialogs("handle_dialog", "accepts prompt with its default", {
@@ -1963,6 +2347,34 @@ function imageSize({ data }) {
       await titled(page, "Basic");
     },
   });
+  for (const [name, args] of [["an address", (t) => ({ url: t.url("/second") })], ["reload", () => ({ action: "reload" })]]) {
+    dialogs("navigate", `${name}: a page that asks before it is left names the dialog`, {
+      browsers: ["chrome"],
+      page: "/ask-to-leave",
+      run: async (t, page) => {
+        await page.userClick("touch");
+        return t.call("navigate", args(t));
+      },
+      check: async (r, page, t) => {
+        equal(r.json.page_changes.dialog.type, "beforeunload");
+        await t.must("handle_dialog", { action: "dismiss" });
+        equal(await page.eval("document.title"), "Ask to leave");
+        await page.eval("window.old = true");
+        equal((await t.must("navigate", args(t))).json.interrupted, "dialog");
+        await t.must("handle_dialog", { action: "accept" });
+        await eventually(() => page.eval("window.old === undefined && document.title").catch(() => ""), (title) => title === (name === "reload" ? "Ask to leave" : "Second"), "the tab did not go on");
+      },
+    });
+  }
+  dialogs("navigate", "a page that opens a dialog while it loads: the reply names it", {
+    page: undefined,
+    args: (t) => ({ url: t.url("/dialog-on-load") }),
+    check: async (r, page, t) => {
+      equal(r.json.page_changes.dialog.message, "early?");
+      await t.must("handle_dialog", { action: "accept" });
+      deepEqual(await answers(page), ["confirm true"]);
+    },
+  });
   dialogs("navigate", "a page that asks before it is left, but that no user has touched", {
     page: "/ask-to-leave",
     args: (t) => ({ url: t.url("/second") }),
@@ -2009,7 +2421,7 @@ function imageSize({ data }) {
   const restricted = inGroup("restricted", { expectsError: true });
   const browserPage = { chrome: "chrome://version/", firefox: "about:config" };
   // The reason must be the page itself, not a missing element or tab.
-  const refusesPage = (r) => match(String(r.error), /restricted|cannot (?:access|inject)|illegal url|host permission|chrome:|about:/i);
+  const refusesPage = (r) => match(String(r.error), /restricted|takes http:\/\/ and https:\/\/ addresses|cannot (?:access|inject)|illegal url|host permission|chrome:\/\/|about:/i);
   restricted("navigate", "browser page: acting on it is refused", {
     run: async (t) => {
       const opened = await t.call("navigate", { url: browserPage[t.browser] });
@@ -2150,6 +2562,32 @@ function imageSize({ data }) {
     },
     check: (r) => equal(r.images.length, 1),
   });
+  restricted("set_viewport", "without access a size still comes and goes, and its window says that it has no sidebar", {
+    browsers: ["firefox"],
+    alone: true,
+    expectsError: false,
+    timeout: 30000,
+    run: async (t) => {
+      const page = t.page(t.key);
+      const popups = () => t.extension(`chrome.windows.getAll().then((all) => all.filter((win) => win.type === "popup").length)`);
+      await t.must("navigate", { url: t.url("/basic") });
+      await t.must("emulate", { userAgent: "Fake/1" });
+      await t.driver.revokeSiteAccess();
+      await t.must("set_viewport", { width: 520, height: 420 });
+      deepEqual(await page.eval("[innerWidth, innerHeight]"), [520, 420]);
+      equal(await popups(), 1);
+      const { error } = await t.call("emulate", { reset: true });
+      match(String(error), /AutoDOM has no access to websites in Firefox, so it may keep the emulated user agent until it is reloaded/);
+      equal(await popups(), 0);
+      await t.must("set_viewport", { width: 520, height: 420 });
+      // Last: the key press gives AutoDOM this tab until it goes to another page.
+      await t.driver.pressKeysIn(t.key, "Alt+Shift+K");
+      await eventually(() => t.driver.notifications(), (notes) => /This window has no sidebar/.test(notes["autodom.panel"] ?? ""), "nothing tells the user");
+      equal(await t.driver.sidebar.isOpen(), false);
+      return t.call("emulate", { reset: true });
+    },
+    check: (r) => equal(r.json.reset, true),
+  });
   restricted("click", "AutoDOM knows the sites this Firefox closes to add-ons", {
     browsers: ["firefox"],
     expectsError: false,
@@ -2266,6 +2704,34 @@ function imageSize({ data }) {
       ok(json.entries >= 1, JSON.stringify(json).slice(0, 200));
     },
   });
+  // What one session does for several tools at once. A viewport has always kept it.
+  for (const [tool, args, start] of [["get_console_logs", () => ({ stop: true }), "get_console_logs"], ["har_stop", (t) => ({ path: join(t.dir, "shared.har"), overwrite: true }), "har_start"]]) {
+    network(tool, "ends only the capture: emulation, throttling and rules go on until they are undone", {
+      browsers: ["chrome"], // Firefox has no session to share
+      setup: async (t) => {
+        await t.must("emulate", { timezone: "Asia/Tokyo", network: { latencyMs: 700 } });
+        await t.must("network_rules", { action: "add", rules: [{ urlPattern: "*mocked*", do: "mock", body: "MOCK" }] });
+        await t.must(start, {});
+      },
+      args,
+      check: async (_, page, t) => {
+        const look = () => page.eval(`(async () => {
+          const body = await (await fetch("/api/item?mocked")).text();
+          const start = performance.now();
+          await (await fetch("/api/item?plain")).text();
+          return [Intl.DateTimeFormat().resolvedOptions().timeZone === "Asia/Tokyo", body === "MOCK", performance.now() - start > 600];
+        })()`);
+        deepEqual(await look(), [true, true, true]);
+        await t.must("network_rules", { action: "clear" });
+        await t.must("emulate", { reset: true });
+        deepEqual(await look(), [false, false, false]);
+      },
+      cleanup: async (t) => {
+        await t.call("network_rules", { action: "clear" });
+        await t.call("emulate", { reset: true });
+      },
+    });
+  }
   har("har_status", "says when nothing is recorded", { check: (r) => equal(r.json.recording, false) });
   har("har_entries", "gives the bodies", {
     setup: async (t, page) => {
@@ -3259,6 +3725,19 @@ function imageSize({ data }) {
     },
     firefox: notInFirefox("emulate", "cpuThrottle"),
   });
+  emulation("emulate", "reset: a tab that is not shown has its real size back at once", {
+    browsers: ["chrome"], // Firefox has its own case with the emulation it builds
+    setup: async (t, page) => {
+      t.session.state.size = await page.eval("[document.visibilityState, innerWidth, innerHeight]");
+      await t.must("set_viewport", { width: 420, height: 640 });
+      deepEqual(await page.eval("[innerWidth, innerHeight]"), [420, 640]);
+    },
+    args: { reset: true },
+    check: async (_, page, t) => {
+      equal(t.session.state.size[0], "hidden");
+      deepEqual(await page.eval("[document.visibilityState, innerWidth, innerHeight]"), t.session.state.size);
+    },
+  });
   emulation("emulate", "reset undoes it", {
     setup: async (t, page) => {
       await t.must("emulate", { viewport: { width: 400, height: 700 } });
@@ -3574,8 +4053,8 @@ function imageSize({ data }) {
       pen.drawImage(b, 0, 0);
       return [...pen.getImageData(Math.floor(b.width * ${x}), Math.floor(b.height * ${y}), 1, 1).data].slice(0, 3);
     })`);
-  // Chrome may photograph a hidden tab as it was before a change made just now.
-  const change = (js) => (_, page) => page.eval(`void (${js})`).then(() => sleep(500));
+  // Without a pause: the picture shows a hidden tab as it is, not as it was before the change.
+  const change = (js) => (_, page) => page.eval(`void (${js})`);
   const stripe = (top, colour) => `document.body.insertAdjacentHTML("beforeend", '<div style="position:absolute;left:0;width:100%;height:100px;top:${top}px;background:${colour}"></div>')`;
   capture("take_screenshot", "full page: drawn down to its end", {
     setup: change(stripe(4900, "rgb(200,0,100)")),
@@ -4175,6 +4654,43 @@ function imageSize({ data }) {
       const { json } = await t.must("run_get", { runId: t.session.state.run });
       match(json.steps[0].error, /cancelled before/);
     },
+  });
+  // The browser may keep the page that is left, with the step that waits in it, for "back".
+  flows("workflow_run", "the page changes while a step waits: the step goes on in the new page", {
+    page: "/basic",
+    run: async (t, page) => {
+      const { json } = await t.must("list_tabs", {});
+      const tabId = json.tabs.find((x) => x.url.includes(t.key)).id;
+      const workflow = { name: `leaves ${t.key}`, steps: [{ action: "fill", value: "Ada", locator: { css: "#user" } }] };
+      const running = t.call("workflow_run", { workflow, stepTimeoutMs: 6000 });
+      await sleep(700);
+      await t.extension(`chrome.tabs.update(${tabId}, { url: ${JSON.stringify(t.url("/form"))} }).then(() => true)`);
+      return running;
+    },
+    check: async (r, page) => {
+      equal(r.json.status, "passed", r.text);
+      equal(await valueOf(page, "user"), "Ada");
+    },
+  });
+  flows("workflow_run", "a step waits while the user has taken the tab over, then acts once", {
+    page: "/basic",
+    run: async (t, page) => {
+      await page.eval("void go.remove()");
+      await toFront(t);
+      const reply = await startAndCancel(() => [{ action: "click", locator: { css: "#go" } }], { stepTimeoutMs: 15000 })(t);
+      await t.driver.panel({ type: "CHAT_TOOL_CALL", tool: "takeover_set", params: { on: true }, requestId: "e2e" });
+      await page.eval(`void document.body.insertAdjacentHTML("afterbegin", '<button id="go">Go</button>')`);
+      await sleep(1500);
+      const during = await events(page);
+      await t.driver.panel({ type: "CHAT_TOOL_CALL", tool: "takeover_set", params: { on: false }, requestId: "e2e" });
+      return { ...reply, during };
+    },
+    check: async (r, page, t) => {
+      deepEqual(r.during, [], "the step acted on the user's page");
+      await eventually(async () => (await t.call("run_get", { runId: r.runId })).text, (text) => /"status":\s*"passed"/.test(text), "the run did not go on");
+      deepEqual((await events(page)).filter((e) => e === "click:go"), ["click:go"]);
+    },
+    cleanup: (t) => fromPanel(t, "takeover_set", { on: false }),
   });
   // The field asks with a dialog when it changes, so the page cannot answer the run.
   flows("run_cancel", "a step that has acted counts as done and can be undone", {

@@ -87,7 +87,11 @@ export async function launch({ extensionDir, helper, headed = false, binary = pr
     JSON.stringify({
       download: { default_directory: downloads, prompt_for_download: false },
       // Several downloads from one site, without the prompt nobody could answer.
-      profile: { default_content_setting_values: { automatic_downloads: 1 } },
+      profile: {
+        default_content_setting_values: { automatic_downloads: 1 },
+        // As a user who lets one site open windows. The cases use 127.0.0.1, but for this.
+        content_settings: { exceptions: { popups: { "http://localhost:*,*": { setting: 1 } } } },
+      },
     }),
   );
 
@@ -176,7 +180,16 @@ export async function launch({ extensionDir, helper, headed = false, binary = pr
         const target = await find(urlPart);
         await evaluate(target.targetId, `document.getElementById(${JSON.stringify(id)}).click()`, 8000, true);
       },
+      // The user's mouse: real input, which the page sees as trusted. Its tab has to be in front.
+      userPress: async (id) => {
+        const { targetId } = await find(urlPart);
+        const at = await evaluate(targetId, `(({ x, y, width, height }) => ({ x: x + width / 2, y: y + height / 2 }))(document.getElementById(${JSON.stringify(id)}).getBoundingClientRect())`, 8000);
+        const { sessionId } = await pipe.send("Target.attachToTarget", { targetId, flatten: true });
+        for (const type of ["mousePressed", "mouseReleased"]) await pipe.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 }, sessionId);
+        await pipe.send("Target.detachFromTarget", { sessionId }).catch(() => {});
+      },
     }),
+    allowPopups: async () => {}, // on localhost, in the profile
     // As for anybody who loaded AutoDOM unpacked. Without it Chrome turns the extension off
     // when it reloads itself.
     async developerMode() {

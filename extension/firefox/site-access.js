@@ -33,7 +33,7 @@
      browser_navigate browser_navigate_back browser_tabs browser_close browser_handle_dialog
      har_status har_stop har_entries start_recording stop_recording get_recording get_session_summary
      workflow_list workflow_get workflow_save workflow_delete workflow_export workflow_from_recording workflow_record_stop
-     batch_actions workflow_run workflow_run_many
+     set_viewport browser_resize batch_actions workflow_run workflow_run_many
      tab_recording_status tab_recording_stop approval_rules_get approval_rules_set takeover_set autodom_diagnostics`.split(/\s+/),
   );
   const NEEDS_PICTURE = new Set(["take_screenshot", "browser_take_screenshot", "tab_recording_start"]);
@@ -83,11 +83,17 @@
 
   const addressOf = async (tabId) => (tabId == null ? undefined : (await chrome.tabs.get(tabId).catch(() => null))?.url);
 
+  const noAccess = async (address) => (isRestricted(address) || (await mayEnter(address)) ? null : noPage());
+
+  // What is emulated can be ended without the page: most of it is not in there.
+  const onlyEnds = (tool, params) => (tool === "emulate" && params?.reset === true) || (tool === "set_geolocation" && params?.clear === true);
+
   /** Before a tool runs: why it cannot, or null. On a restricted page the tool says so itself. */
-  async function toolRefusal(tool, address) {
+  async function toolRefusal(tool, address, params) {
     if (NEEDS_PICTURE.has(tool)) return (await siteAccess()) ? null : noPicture();
-    if (!needsPage(tool) || isRestricted(address) || (await mayEnter(address))) return null;
-    return address === "about:blank" && (await someAccess()) ? BLANK : noPage();
+    if (!needsPage(tool) || onlyEnds(tool, params)) return null;
+    const refusal = await noAccess(address);
+    return refusal && address === "about:blank" && (await someAccess()) ? BLANK : refusal;
   }
 
   const isWebsite = (url) => /^https?:/i.test(url ?? "");
@@ -163,5 +169,5 @@
     return `${isRestricted(address) ? RESTRICTED : OWN_PAGE} (${message})`;
   }
 
-  globalThis.AutoDOMFirefoxAccess = { siteAccess, someAccess, captureTab, toolRefusal, pageRefusal, closedFrame, unseenRequests, rulesReach, isRestricted, RESTRICTED_HOSTS };
+  globalThis.AutoDOMFirefoxAccess = { ASK, siteAccess, someAccess, noAccess, hostOf, captureTab, toolRefusal, pageRefusal, closedFrame, unseenRequests, rulesReach, isRestricted, RESTRICTED_HOSTS };
 })();

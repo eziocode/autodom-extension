@@ -45,6 +45,11 @@
         : getComputedStyle(el).visibility !== "hidden");
     }
     function eligible(el) {
+      // As settable() in the page library (workflow-engine.js): fill_form, which says itself what is disabled.
+      if (action === "set") {
+        return !el.closest("[inert]") && !el.readOnly &&
+          (el.isContentEditable || el.matches("input,textarea,select,[role=checkbox],[role=switch],[role=radio]"));
+      }
       if (el.closest("[inert]")) return false;
       if (action !== "hover" && el.closest(':disabled,[aria-disabled="true"]')) return false;
       if (action === "fill") return !el.readOnly && (el.isContentEditable || el.matches("input,textarea,select"));
@@ -91,7 +96,8 @@
           ? ((selector && el.matches(selector)) || (text && Array.from(el.childNodes).some(n => n.nodeType === 3 && n.textContent.includes(text))))
           : mode === "highlights" && sampled < 2 && (isChild || path.length) && el.matches(interactive);
         if (matches) {
-          const shown = visible(el);
+          // A styled box is often drawn by its label, with the input itself invisible.
+          const shown = visible(el) || (action === "set" && Array.from(el.labels || []).some(visible));
           if (action ? !inactiveHost && shown && eligible(el) : queried || shown) {
             const css = queried && selector && selector.length <= 512 && el.matches(selector) && root.querySelectorAll(selector).length === 1
               ? selector : locator(el, root);

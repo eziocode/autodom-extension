@@ -48,7 +48,7 @@ adds one relay hop so no client owns the port.
    `browsers.bindTo`.
 5. Extension: `_onWsConn_TOOL_CALL` (`extension/background/service-worker.js:4734`) →
    `_runBridgeToolCall` (`:4774`, per-tab lanes) → `_runBridgeTool` (`:4876`) →
-   `handleToolCallWithRecording` (`:14124`, `_bridgePolicyCheck`) → `handleToolCall` (`:7768`,
+   `handleToolCallWithRecording` (`:14127`, `_bridgePolicyCheck`) → `handleToolCall` (`:7768`,
    rate limit) → `TOOL_HANDLERS.get(tool)` (`:7847`) → `executeInTab` (`:9115`);
    what password fields hold is taken out of the result (`_withoutSecrets`).
    An action tool called with `snapshot` (`_actionWithSnapshot`, `server/index.js:9026`) sends

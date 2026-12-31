@@ -78,7 +78,7 @@
         (userAgent || offline || geolocation) && "about:blank and srcdoc frames may read the real values at first.",
         network?.downloadKbps > 0 && "The speed counts unpacked bytes.",
         geolocation && "A page that the site's service worker answers may read the real place at first.",
-        !(await AutoDOMFirefoxAccess.siteAccess()) && "Websites that AutoDOM has no access to are not affected, also not in frames or for requests of this page.",
+        (userAgent || network || geolocation) && !(await AutoDOMFirefoxAccess.siteAccess()) && "Websites that AutoDOM has no access to are not affected, also not in frames or for requests of this page.",
         geolocation && "A location watch that was already running when the page got its first place keeps the real one.",
       ].filter(Boolean).join(" ");
     },
@@ -91,7 +91,8 @@
     someAccess: () => AutoDOMFirefoxAccess.someAccess(),
     // captureVisibleTab would need the user's click on the icon where access is missing.
     captureVisible: (tab, options) => AutoDOMFirefoxAccess.captureTab(tab.id, options),
-    toolRefusal: (tool, address) => AutoDOMFirefoxAccess.toolRefusal(tool, address),
+    noAccess: (address) => AutoDOMFirefoxAccess.noAccess(address),
+    toolRefusal: (tool, address, params) => AutoDOMFirefoxAccess.toolRefusal(tool, address, params),
     pageRefusal: (message, tabId, frame) => AutoDOMFirefoxAccess.pageRefusal(message, tabId, frame),
     unseenRequests: (so) => AutoDOMFirefoxAccess.unseenRequests(so),
     rulesReach: (added) => AutoDOMFirefoxAccess.rulesReach(added),

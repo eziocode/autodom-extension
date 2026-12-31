@@ -123,7 +123,7 @@ import { BUDGETS } from "./atk/filters.js";
 import { CODE_MODE_TOOL_NAMES, CODE_ONLY_LISTED, createCodeMode, stricterPageEval } from "./codemode/index.js";
 import { codeModeListing } from "./codemode/listing.js";
 import { createDialogNotes, dialogIn } from "./dialog-notes.js";
-import { unknownNavigation } from "./unknown-navigation.js";
+import { failedBatch, failedField, unknownNavigation } from "./unknown-navigation.js";
 import { checkScriptSyntax } from "./codemode/sandbox.js";
 import { createHmac, randomBytes, timingSafeEqual } from "crypto";
 import { writeArtifact, writeHarFiles } from "./har-export.js";
@@ -8109,7 +8109,7 @@ async function callCliBrowserAgent({
 
     if (_isAborted(requestId)) throw new AiAbortError(requestId);
     const result = await callExtensionTool(decision.tool, decision.params || {});
-    const ok = !result?.error && !result?.blocked && !unknownNavigation(result);
+    const ok = !result?.error && !result?.blocked && !unknownNavigation(result) && !failedBatch(result) && !failedField(result);
     toolCalls.push({
       tool: decision.tool,
       via: "cli_agent",
@@ -10330,7 +10330,7 @@ server.addTool({
           tier: getToolTier(tool, params || {}),
           result: _compactBatchStepResult(tool, result, params || {}),
         });
-        const unknown = unknownNavigation(result);
+        const unknown = unknownNavigation(result) || failedField(result);
         if (stopOnError && result && (result.error || unknown)) {
           results.push({
             stopped: true,
@@ -11453,7 +11453,7 @@ server.addTool({
         z.object({
           ...CONTEXT_TARGET,
           selector: z.string().describe("CSS selector of the form field"),
-          value: z.string().describe("Value to set"),
+          value: z.string().describe("Value to set; for a checkbox or radio true or false"),
         }),
       )
       .describe("Array of {selector, value} pairs"),
@@ -11628,7 +11628,7 @@ const HAR_TAB_PARAM = z.number().optional().describe("Tab of the recording (defa
 server.addTool({
   name: "har_start",
   description:
-    "Record a HAR of the active tab over CDP, for API testing or a flow the user performs by hand. Each entry says which AutoDOM tool call (or user action) triggered it. Call again with a new label to start the next test case in the same recording. Credentials, cookies and sensitive body keys are redacted; includeSensitive keeps them and asks the user first.",
+    "Record a HAR of the active tab over CDP, for API testing or a flow the user performs by hand. Each entry says which AutoDOM tool call (or user action) triggered it. Call again with a new label to start the next test case in the same recording. Credentials, cookies and sensitive body keys are redacted, except inside GraphQL text, XML, HTML and scripts; includeSensitive keeps them and asks the user first.",
   parameters: z.object({
     url: z.string().optional().describe("Open this URL first (its load is recorded)"),
     label: z.string().optional().describe("Test-case name; while recording, starts the next segment"),
@@ -13385,8 +13385,8 @@ server.addTool({
 server.addTool({
   name: "close_popup",
   description:
-    "Close a browser popup window by its windowId. " +
-    "Use list_popups to find the popup windowId. AutoDOM refuses to close normal browser windows via this tool.",
+    "Close a popup window that AutoDOM's page opened, by its windowId (from list_popups). " +
+    "The user's own popups and normal browser windows are refused; a popup the user lent, or may have opened, goes back to them.",
   parameters: z.object({
     windowId: z.number().describe("Window ID of the popup/window to close"),
   }),

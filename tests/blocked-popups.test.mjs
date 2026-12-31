@@ -12,7 +12,7 @@ const ROOT = "chrome-extension://autodom/";
 const FROM_PAGE = { id: "autodom", url: "https://crm.test/lead/7", tab: { id: 1 } };
 
 // A page with its own globals. opens: what the browser's window.open gives.
-function makePage({ opens = () => null, baseTarget, own = false, slowStop = 0, sender = FROM_PAGE } = {}) {
+function makePage({ opens = () => null, baseTarget, own = false, active = false, slowStop = 0, sender = FROM_PAGE } = {}) {
   const listeners = [];
   const messages = event();
   // What stands for the browser's own function has to look native.
@@ -27,6 +27,7 @@ function makePage({ opens = () => null, baseTarget, own = false, slowStop = 0, s
     chrome: { runtime: { sendMessage: async (message) => messages.fire(message, sender) } },
     setTimeout: () => 1,
     clearTimeout() {},
+    navigator: { userActivation: { isActive: active } },
     URL,
     document: { baseURI: "https://crm.test/lead/7", querySelector: () => (baseTarget ? { target: baseTarget } : null) },
   };
@@ -38,6 +39,8 @@ function makePage({ opens = () => null, baseTarget, own = false, slowStop = 0, s
   vm.runInContext(`{ const print = Function.prototype.toString; Function.prototype.toString = function () { return this.name === "open" && print.call(this).includes("[native code]") ? "function open() { [native code] }" : print.call(this); }; }`, page);
   const worker = vm.createContext({ chrome: { runtime: { id: "autodom", getURL: () => ROOT, onMessage: messages }, scripting: { executeScript: async ({ func, args }) => (func.name === "_pageStopWatchingOpens" && slowStop && (await new Promise((r) => setTimeout(r, slowStop))), gone ? [{ result: undefined }] : [{ result: vm.runInContext(`(${func})(...${JSON.stringify(args)})`, page) }]) } }, crypto: { randomUUID: () => (failing ? assert.fail("no key") : crypto.randomUUID()) }, setTimeout, clearTimeout });
   vm.runInContext(source, worker);
+  const inputs = [];
+  worker.AutoDOMUserInput = { seen: (tabId, { kind, at }) => inputs.push([tabId, at <= Date.now() && kind]), begun() {}, ended() {}, left: () => 0 };
   const element = (localName, attrs) => ({ localName, ...attrs, getAttribute: (name) => attrs[name] ?? null, hasAttribute: (name) => name in attrs });
   const happens = (type, on, { prevented = false, submitter } = {}) => {
     const e = { type, target: on, submitter, composedPath: () => [on], defaultPrevented: false };
@@ -48,7 +51,7 @@ function makePage({ opens = () => null, baseTarget, own = false, slowStop = 0, s
     window.dispatchEvent({ type: "pagehide" });
     gone = true;
   };
-  return { window, listeners, element, happens, leaves, fail: (yes) => (failing = yes), watch: () => worker.AutoDOMBlockedPopups.watch(1) };
+  return { window, listeners, element, happens, leaves, fail: (yes) => (failing = yes), inputs, watch: (more) => worker.AutoDOMBlockedPopups.watch(1, more) };
 }
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
@@ -72,6 +75,24 @@ test("a window that opened is not reported; with noopener the page cannot know",
   assert.equal(page.window.open("/a"), opened);
   page.window.open("/b", "_blank", "noopener");
   assert.deepEqual(plain(await stop()), [{ url: "https://crm.test/b", sure: false }]);
+});
+
+test("a page that was in use as it opened a window says so, when the user's input matters", async () => {
+  for (const [active, input, said] of [[true, true, [[1, "active"]]], [false, true, []], [true, false, []]]) {
+    const page = makePage({ active, opens: () => ({}) });
+    const stop = await page.watch({ input });
+    page.window.open("/a");
+    assert.deepEqual(plain(await stop()), []);
+    assert.deepEqual(page.inputs.filter(([, kind]) => kind === "active"), said);
+  }
+});
+
+test("a page whose CustomEvent throws still gets its window", async () => {
+  const opened = {};
+  const page = makePage({ active: true, opens: () => opened });
+  await page.watch({ input: true });
+  page.window.CustomEvent = class { constructor() { throw new Error("the page's own"); } };
+  assert.equal(page.window.open("/a"), opened);
 });
 
 test("a page's own window.open is left alone: its null says nothing of the browser", async () => {

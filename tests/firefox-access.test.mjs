@@ -53,6 +53,9 @@ test("without site access a page tool gives the exact text, and works again once
 test("what needs no page still works without site access", async () => {
   const page = { siteAccess: false, closed: () => true };
   const sw = await ready(noEntry(page));
+  // Firefox tells the size of a page without entering it.
+  assert.equal(await sw.run(`AutoDOMBrowser.toolRefusal("set_viewport", "https://crm.test/", { width: 1, height: 1 })`), null);
+  assert.equal(await sw.run(`AutoDOMBrowser.toolRefusal("browser_resize", "https://crm.test/", { width: 1, height: 1 })`), null);
   for (const tool of ["list_tabs", "get_pinned_tab", "list_downloads", "finish_session"]) {
     assert.notEqual((await sw.tool(tool, {})).result?.error, NO_ACCESS, tool);
   }
@@ -215,6 +218,9 @@ test("what is emulated does not reach websites without access, and the note says
   };
   assert.match(await note(["https://crm.test/*"]), /Websites that AutoDOM has no access to are not affected, also not in frames or for requests of this page\./);
   assert.doesNotMatch(await note(undefined), /no access/);
+  // A size holds for the page, whatever is in it.
+  const sw = await ready({ gecko: true, siteAccess: ["https://crm.test/*"] });
+  assert.doesNotMatch(await sw.run(`AutoDOMBrowser.emulationNote({ clientId: "codex" })`), /no access/);
 });
 
 test("a long host name does not push the advice out", async () => {
@@ -304,6 +310,24 @@ test("Chromium asks nothing about site access and keeps its own error", async ()
   };
   assert.equal((await sw.tool("click", { selector: "#go" })).result.error, "Cannot inject script into this page (chrome:// or extension pages are restricted): Cannot access a chrome:// URL");
   assert.equal(asked, 0);
+});
+
+test("back and forward: when the page could not be asked for want of access, that is the reason", async () => {
+  for (const siteAccess of [false, ["https://other.test/*"]]) {
+    const page = noEntry({ siteAccess, closed: () => true });
+    const sw = await ready(page);
+    sw.chrome.tabs.goBack = async () => {};
+    const { error } = (await sw.tool("navigate", { action: "back" })).result;
+    assert.equal(error, `The tab did not go back. Whether there is a previous page is not known: ${siteAccess ? OTHER_SITE : NO_ACCESS}`);
+    sw.chrome.tabs.goForward = async () => {
+      throw new Error("Cannot go forward.");
+    };
+    const forward = (await sw.tool("navigate", { action: "forward" })).result.error;
+    assert.equal(forward, `The browser cannot go forward from this page: Cannot go forward. ${siteAccess ? OTHER_SITE : NO_ACCESS}`);
+  }
+  const open = await ready(noEntry({ closed: () => true }));
+  open.chrome.tabs.goBack = async () => {};
+  assert.match((await open.tool("navigate", { action: "back" })).result.error, /Most likely there is no previous page/);
 });
 
 test("the panel learns whether to offer the button, and diagnostics tell", async () => {

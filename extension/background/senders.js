@@ -10,8 +10,9 @@
  *
  * A type that is not listed is refused. In Firefox, firefox/dialogs.js listens by itself to
  * what a page's dialogs send (DIALOGS), and takes it from a page only. blocked-popups.js does
- * the same with what a page tried to open (OPENS), and firefox/page-hooks.js and fetch-domain.js
- * with what the scripts in captured and mocked tabs send (HOOKS).
+ * the same with what a page tried to open (OPENS), and that the user did something there (INPUT);
+ * firefox/page-hooks.js and fetch-domain.js with what the scripts in captured and mocked tabs
+ * send (HOOKS).
  * Exposed as globalThis.AutoDOMSenders.
  */
 (function () {
@@ -44,6 +45,7 @@
   };
   const DIALOGS = ["AUTODOM_DIALOG_HOOK", "AUTODOM_DIALOG_NATIVE", "AUTODOM_DIALOG_CLOSED", "AUTODOM_LEAVING"];
   const OPENS = "AUTODOM_BLOCKED_OPENS";
+  const INPUT = "AUTODOM_USER_INPUT";
   const HOOKS = { log: "AUTODOM_PAGE_LOG", mock: "AUTODOM_MOCK_ASK" };
   const PANEL_PAGES = ["sidepanel/index.html", "popup/popup.html"];
   const allowed = new Map(Object.entries(TYPES).map(([kind, types]) => [kind, new Set(types)]));
@@ -61,5 +63,5 @@
   const isKnown = (type) => known.has(type);
   const mayHandle = (type, kind) => allowed.get(kind)?.has(type) === true;
 
-  globalThis.AutoDOMSenders = { TYPES, DIALOGS, OPENS, HOOKS, senderKind, isKnown, mayHandle };
+  globalThis.AutoDOMSenders = { TYPES, DIALOGS, OPENS, INPUT, HOOKS, senderKind, isKnown, mayHandle };
 })();

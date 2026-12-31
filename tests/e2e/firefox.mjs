@@ -353,6 +353,17 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
         const { notificationsMap } = await ExtensionParent.apiManager.asyncGetAPI("notifications", extension);
         ${clicked ? `notificationsMap.emit("clicked", ${JSON.stringify(clicked)});` : ""}
         return Object.fromEntries([...notificationsMap].map(([id, note]) => [id, note.options.message]));`),
+    // The user's own key press in the window that shows a page with this address, which it brings
+    // forward. Marionette's own keys go to the first window. `combo`: Alt+Shift+K.
+    pressKeysIn: (urlPart, combo) =>
+      privileged(`const win = [...Services.wm.getEnumerator("navigator:browser")].find((w) => w.gBrowser.selectedBrowser.currentURI.spec.includes(${JSON.stringify(urlPart)}));
+        win.focus();
+        for (let i = 0; i < 40 && Services.focus.activeWindow !== win; i++) await new Promise((r) => win.setTimeout(r, 50));
+        const input = Cc["@mozilla.org/text-input-processor;1"].createInstance(Ci.nsITextInputProcessor);
+        input.beginInputTransactionForTests(win, () => true);
+        const keys = ${JSON.stringify(combo.split("+"))}.map((key) => new win.KeyboardEvent("", key.length === 1 ? { key, code: "Key" + key, keyCode: key.charCodeAt(0) } : { key, code: key + "Left" }));
+        for (const key of keys) input.keydown(key);
+        for (const key of keys.reverse()) input.keyup(key);`),
     // Stops the add-on's background page, as Firefox does when it is idle, and wakes it.
     async restartBackground() {
       await privileged(`const { ExtensionParent } = ChromeUtils.importESModule("resource://gre/modules/ExtensionParent.sys.mjs");
@@ -422,7 +433,20 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
             { sandbox: "system" },
           );
         }),
+      // The user's mouse: real input, which the page sees as trusted.
+      userPress: (id) =>
+        marionette.exclusive(async () => {
+          await selectPage(urlPart);
+          const { x, y } = await execute(`const r = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };`);
+          const move = { type: "pointerMove", x, y, duration: 0, origin: "viewport" };
+          await marionette.send("WebDriver:PerformActions", {
+            actions: [{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions: [move, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }] }],
+          });
+        }),
     }),
+    // As a user who lets this site open windows.
+    allowPopups: (origin) =>
+      privileged(`Services.perms.addFromPrincipal(Services.scriptSecurityManager.createContentPrincipalFromOrigin(${JSON.stringify(origin)}), "popup", Services.perms.ALLOW_ACTION);`),
     // A tab the user opens with the browser's own means, in front.
     openTab: (url) =>
       privileged(`const win = Services.wm.getMostRecentWindow("navigator:browser");
