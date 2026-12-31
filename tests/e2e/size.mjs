@@ -5,13 +5,15 @@
 // Prints `tool | size before | size after | result` rows; exits 1 when a tab
 // did not come back to its real size. Checks: every-tool, screenshots,
 // slow-clicks, slow-full-page, interrupted, windows, two-sessions,
-// adopted-viewport, worker-stopped, cost. Without --only it runs all but `cost`, one by one;
-// each can run by itself, in parallel with others.
+// two-sessions-one-server, adopted-viewport, worker-stopped, cost. Without
+// --only it runs all but `cost`, one by one; each can run by itself, in
+// parallel with others.
 //
 // A size is what the page says (inner and outer size, density, visual viewport
 // scale), the tab's zoom, the window's size and state, and `painted`: the
 // pixel size of the visible tab. `painted` is the point of this file: a tab
 // that Chrome repainted small still reports its normal size to the page.
+import "../helpers/isolate.cjs"; // first: own home, temp and data folders
 import { mkdirSync } from "node:fs";
 import http from "node:http";
 import { dirname, join, resolve } from "node:path";
@@ -58,7 +60,8 @@ async function startSite() {
 }
 
 // ─── A browser, a server, a site ─────────────────────────────
-async function open({ servers = 1 } = {}) {
+// env: of the servers after the first.
+async function open({ servers = 1, env = {} } = {}) {
   const dir = tempDir("autodom-size-");
   const home = join(dir, "home");
   mkdirSync(join(home, "tmp"), { recursive: true });
@@ -66,8 +69,8 @@ async function open({ servers = 1 } = {}) {
   const extensionDir = copyForPort(resolve(options["extension-dir"]), join(dir, "extension"), port);
   const site = await startSite();
   const clients = [];
-  const connect = async () => {
-    const mcp = new McpClient({ port, home, log: join(dir, "server.log"), onSpawn: track });
+  const connect = async (env) => {
+    const mcp = new McpClient({ port, home, log: join(dir, "server.log"), env, onSpawn: track });
     await mcp.init();
     clients.push(mcp);
     return mcp;
@@ -76,7 +79,7 @@ async function open({ servers = 1 } = {}) {
   const helper = { serverDir: join(ROOT, "server"), home, tmp: join(home, "tmp") };
   const driver = await chrome.launch({ extensionDir, helper, headed: options.headed, args: [`--force-device-scale-factor=${DENSITY}`] });
   await clients[0].waitForExtension();
-  while (clients.length < servers) await (await connect()).waitForExtension();
+  while (clients.length < servers) await (await connect(env)).waitForExtension();
   const x = (js) => driver.extension(js);
 
   // The visible tab as it is now. captureVisibleTab allows two pictures a second.
@@ -270,7 +273,14 @@ const checks = {
   },
 
   async interrupted() {
-    let s = await open({ servers: 2 });
+    // The second is one client for good. Its tabs are released two minutes after its process has
+    // ended, as a session's are: another process may take it up.
+    let s = await open({ servers: 2, env: { AUTODOM_SESSIONS: "single" } });
+    // A reloaded extension knows no session.
+    const reload = async () => {
+      await s.driver.reloadExtension();
+      s.mcp.forgetSession();
+    };
     const full = { fullPage: true };
     try {
       const tab = await s.agentTab("slow-interrupted");
@@ -278,6 +288,16 @@ const checks = {
       const settle = async (name, note) => {
         await sleep(2500);
         row(name, before, await s.read(tab), note);
+      };
+      // As `was`, or what it is when the time is up; and how long that took.
+      const back = async (id, was, ms) => {
+        const from = Date.now();
+        let now = await s.read(id);
+        while (compare(was, now).startsWith("CHANGED") && Date.now() - from < ms) {
+          await sleep(500);
+          now = await s.read(id);
+        }
+        return [now, `${((Date.now() - from) / 1000).toFixed(1)} s to settle`];
       };
       const ended = (reply) => `the screenshot ${reply.error === undefined ? "had already finished" : "was cut off"}`;
       await s.mcp.call("click", { selector: "#nowhere" });
@@ -287,17 +307,17 @@ const checks = {
       const cut = s.x(`new Promise((r) => setTimeout(r, 250)).then(() => chrome.debugger.detach({ tabId: ${tab} })).then(() => "detached", (e) => e.message)`);
       await sleep(200);
       const shot = await s.mcp.call("take_screenshot", full, { timeout: 6000 }).catch((e) => ({ error: e.message }));
-      await settle("debugger detached during a full-page screenshot", `${await cut}; ${ended(shot)}`);
-      const reloaded = s.mcp.call("take_screenshot", full, { timeout: 6000 }).catch((e) => ({ error: e.message }));
-      await sleep(60);
-      await s.driver.reloadExtension();
-      await sleep(1000);
+      const detached = await cut;
       // Chrome itself undoes a capture whose debugger is gone, when the page next
       // gets a turn: allow it a while, and say how long it took.
-      const from = Date.now();
-      let now = await s.read(tab);
-      while (compare(before, now).startsWith("CHANGED") && Date.now() - from < 15000) now = await s.read(tab);
-      row("extension reloaded during a full-page screenshot", before, now, `${ended(await reloaded)}; ${((Date.now() - from) / 1000).toFixed(1)} s to settle`);
+      const [whole, after] = await back(tab, before, 15000);
+      row("debugger detached during a full-page screenshot", before, whole, `${detached}; ${ended(shot)}; ${after}`);
+      const reloaded = s.mcp.call("take_screenshot", full, { timeout: 6000 }).catch((e) => ({ error: e.message }));
+      await sleep(60);
+      await reload();
+      await sleep(1000);
+      const [now, took] = await back(tab, before, 15000);
+      row("extension reloaded during a full-page screenshot", before, now, `${ended(await reloaded)}; ${took}`);
       // A session that dies with its size set, on the user's own tab.
       const mine = await s.userTab("mine");
       const real = await s.read(mine);
@@ -306,11 +326,11 @@ const checks = {
       await second.call("pin_tab", { tabId: mine });
       await second.call("set_viewport", { width: 800, height: 600 });
       await second.close();
-      await sleep(1500);
-      row("server killed with set_viewport 800x600 in force", real, await s.read(mine));
+      const [released, wait] = await back(mine, real, 200000);
+      row("server killed with set_viewport 800x600 in force", real, released, wait);
       await s.mcp.call("pin_tab", { tabId: mine });
       await s.mcp.call("set_viewport", { width: 800, height: 600 });
-      await s.driver.reloadExtension();
+      await reload();
       await sleep(1500);
       row("extension reloaded with set_viewport 800x600 in force", real, await s.read(mine));
     } finally {
@@ -387,27 +407,12 @@ const checks = {
 
   async "two-sessions"() {
     const s = await open({ servers: 2 });
-    try {
-      const [a, b] = s.clients;
-      const user = await s.userTab("mine");
-      const real = await s.read(user);
-      const tabB = await s.agentTab("b", b);
-      const realB = await s.read(tabB);
-      await a.call("navigate", { url: s.site.url("a") });
-      await a.call("set_viewport", { width: 800, height: 600 });
-      await Promise.all([1, 2, 3].flatMap(() => [a.call("click", SEL), b.call("click", SEL), a.call("take_screenshot", { fullPage: true }), b.call("take_screenshot", {})]));
-      const width = async (mcp) => Number((await mcp.call("execute_code", { code: "return innerWidth" })).text.match(/\d{3,4}/)?.[0]);
-      claim("session A's own tab is 800 wide", (await width(a)) === 800, `${await width(a)}`);
-      row("session B's tab while A is at 800x600", realB, await s.read(tabB));
-      await s.front(user);
-      row("the user's tab while A is at 800x600", real, await s.read(user));
-      await a.call("finish_session");
-      await s.front(tabB);
-      row("session B's tab after A finished", realB, await s.read(tabB));
-      claim("session B still works", (await b.call("extract_text", { selector: "#heading" })).text.includes("Size"));
-    } finally {
-      await s.close();
-    }
+    await twoSessions(s, ...s.clients);
+  },
+  // Two conversations of one app, which runs one server for both.
+  async "two-sessions-one-server"() {
+    const s = await open();
+    await twoSessions(s, conversation(s.mcp, "size a"), conversation(s.mcp, "size b"));
   },
 
   async "adopted-viewport"() {
@@ -466,6 +471,59 @@ const checks = {
     }
   },
 };
+
+// One of several conversations on a server: it names itself first, then passes its id.
+function conversation(mcp, task) {
+  let session = null;
+  return {
+    async call(name, args = {}, options) {
+      if (!session) {
+        const { text } = await mcp.call("list_tabs", { task });
+        session = /^session: (ses_[0-9a-f]{16})/m.exec(text)?.[1];
+        if (!session) throw new Error(`no session id in: ${text.slice(0, 200)}`);
+      }
+      const reply = await mcp.call(name, { ...args, session }, options);
+      if (name === "finish_session") session = null;
+      return reply;
+    },
+  };
+}
+
+async function twoSessions(s, a, b) {
+  try {
+    const user = await s.userTab("mine");
+    const real = await s.read(user);
+    const tabB = await s.agentTab("b", b);
+    const realB = await s.read(tabB);
+    await a.call("navigate", { url: s.site.url("a") });
+    await a.call("set_viewport", { width: 800, height: 600 });
+    await Promise.all([1, 2, 3].flatMap(() => [a.call("click", SEL), b.call("click", SEL), a.call("take_screenshot", { fullPage: true }), b.call("take_screenshot", {})]));
+    const width = async (mcp) => Number((await mcp.call("execute_code", { code: "return innerWidth" })).text.match(/\d{3,4}/)?.[0]);
+    claim("session A's own tab is 800 wide", (await width(a)) === 800, `${await width(a)}`);
+    row("session B's tab while A is at 800x600", realB, await s.read(tabB));
+    await s.front(user);
+    row("the user's tab while A is at 800x600", real, await s.read(user));
+    await a.call("finish_session");
+    await s.front(tabB);
+    row("session B's tab after A finished", realB, await s.read(tabB));
+    // B's own size is B's, too: A sizing and ending leaves it.
+    await b.call("set_viewport", { width: 500, height: 400 });
+    await a.call("navigate", { url: s.site.url("a2") });
+    await a.call("set_viewport", { width: 900, height: 700 });
+    claim("both sizes hold side by side", (await width(a)) === 900 && (await width(b)) === 500, `${await width(a)} and ${await width(b)}`);
+    await a.call("finish_session");
+    claim("session B keeps its own 500 after A finished", (await width(b)) === 500, `${await width(b)}`);
+    await s.front(user);
+    await b.call("emulate", { reset: true });
+    claim("a hidden tab is at its real size right after a reset", (await width(b)) === realB.w, `${await width(b)}`);
+    await s.front(tabB);
+    await sleep(400);
+    row("session B's tab after its own reset", realB, await s.read(tabB));
+    claim("session B still works", (await b.call("extract_text", { selector: "#heading" })).text.includes("Size"));
+  } finally {
+    await s.close();
+  }
+}
 
 async function slow(name, act) {
   const s = await open();

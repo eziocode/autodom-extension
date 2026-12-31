@@ -9,7 +9,6 @@ import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startBridge } from "./helpers/fake-bridge.mjs";
-import { linkBrowser } from "./helpers/link.cjs";
 import { readUploadFiles, uploadPaths, UPLOAD_MAX_BYTES } from "../server/upload-bytes.js";
 
 const dir = mkdtempSync(join(tmpdir(), "autodom-upload-"));
@@ -71,7 +70,6 @@ test("the paths are the ones the extension would use", () => {
 
 // ─── Through the real server ─────────────────────────────────
 
-const ORIGIN = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // What the add-on in Firefox does: asks on a linked socket, by a call's ID.
@@ -170,7 +168,7 @@ test("a call that waits for the browser to link again keeps its place before a l
   const files = slowly(file("one.txt", "x"), 1000);
   const calls = [bridge.call("click", { selector: "#go" }), bridge.call("upload_file", { selector: "#f", files })];
   await pause(20);
-  const again = await linkBrowser(bridge.port, { origin: ORIGIN });
+  const again = await bridge.linkOther();
   t.after(() => again.close());
   const tools = [];
   again.on("message", (data) => {
@@ -285,7 +283,7 @@ test("no contents for an unknown call, a finished call, a second request, anothe
     return { success: true };
   });
   t.after(() => bridge.stop());
-  other = await linkBrowser(bridge.port, { origin: ORIGIN });
+  other = await bridge.linkOther();
   other.send(JSON.stringify({ type: "KEEPALIVE", instanceId: "other-browser" }));
   await pause(100);
   assert.deepEqual(await bridge.call("upload_file", { selector: "#f", files: [small] }), { success: true });

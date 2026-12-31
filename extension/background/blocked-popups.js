@@ -116,7 +116,7 @@
       const input = { id: Math.random(), ...what };
       inputs.push(input);
       if (inputs.length > 100) inputs.shift();
-      say({ type: "AUTODOM_USER_INPUT", ...input });
+      say({ type: "AUTODOM_PAGE_INPUT", ...input });
     };
     const tellInput = (e) => {
       if (!e.isTrusted) return;

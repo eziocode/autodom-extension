@@ -27,7 +27,7 @@ function area() {
 function makeEnv(opts = {}) {
   const storage = { local: area(), session: area() };
   const tabs = { 7: { id: 7, url: "https://x.test/start", status: "complete" } };
-  const log = { runSteps: [], removed: [], cookies: [], goBack: [], opened: [], closed: [], marks: 0, clears: 0, vision: [] };
+  const log = { runSteps: [], removed: [], cookies: [], goBack: [], opened: [], closed: [], marks: 0, clears: 0, vision: [], shots: [] };
   let nextTab = 100;
   let open = 0;
   let maxOpen = 0;
@@ -132,7 +132,10 @@ function makeEnv(opts = {}) {
     executeInTab,
     getActiveTab: async () => chrome.tabs.get(7),
     waitForTabComplete: async (id) => chrome.tabs.get(id),
-    captureScreenshot: async () => "data:image/jpeg;base64,SHOT",
+    captureScreenshot: async (tabId, startedBy) => {
+      log.shots.push([tabId, startedBy]);
+      return "data:image/jpeg;base64,SHOT";
+    },
     openRunTab: async () => {
       const id = nextTab++;
       tabs[id] = { id, url: "about:blank", status: "complete" };
@@ -153,6 +156,10 @@ function makeEnv(opts = {}) {
       return { success: true, action };
     },
     ...(opts.checkUndoTarget ? { checkUndoTarget: opts.checkUndoTarget } : {}),
+    ...(opts.checkTab ? { checkTab: opts.checkTab } : {}),
+    ...(opts.stepGuard ? { stepGuard: opts.stepGuard } : {}),
+    ...(opts.beginStep ? { beginStep: opts.beginStep } : {}),
+    ...(opts.whileOurs ? { whileOurs: opts.whileOurs } : {}),
     ...(opts.visionPick ? { visionPick: async (a) => (log.vision.push(a), opts.visionPick(a)) } : {}),
   });
   return { engine, storage, log, page, tabs, W, opts, maxOpen: () => maxOpen };
@@ -185,6 +192,10 @@ test("vision heal: a vision model names a numbered box when heuristics fail", as
   assert.match(env.log.vision[0].prompt, /2: button "Complete order"/);
   assert.equal(env.log.vision[0].image, "data:image/jpeg;base64,SHOT");
   assert.equal(env.log.clears, 1, "marks are always removed again");
+  assert.deepEqual(env.log.shots, [[7, null]]);
+  env.page.missing.add("pay-now");
+  await env.engine.handlers.workflow_run({ id }, { isolated: true, clientId: "ses_a" });
+  assert.deepEqual(env.log.shots.at(-1), [7, "ses_a"], "says for which session");
   const saved = (await env.engine.handlers.workflow_get({ id })).workflow;
   assert.equal(saved.steps[0].locator.id, "pay-now", "healed locator is saved");
 });
@@ -460,6 +471,8 @@ test("run_undo for a script run: per-call tabs, cookie/storage/attribute restore
   const stored = env.storage.session.data["autodom.codeRunUndo"][runId];
   assert.deepEqual(stored.steps.map((s) => s.index), [0, 1, 2, 3], "parallel appends are not lost");
   assert.equal(env.storage.session.data["autodom.runUndo"], undefined, "script undo has its own store");
+  assert.deepEqual([...await env.engine.undoTabs(runId)].sort(), [7, 8], "what a question about it can name");
+  assert.deepEqual([...await env.engine.undoTabs("code_nope_nope")], []);
 
   const preview = await env.engine.handlers.run_undo({ runId, dryRun: true });
   assert.deepEqual(plain(preview.results.map((r) => [r.step, r.type, r.status])), [
@@ -540,4 +553,146 @@ test("run_undo: a field that changed or moved to another origin is a conflict, n
   assert.deepEqual(plain(both.results.map((x) => [x.step, x.status])), [[2, "conflict"], [1, "undone"]]);
   assert.equal(both.conflicts, 1);
   assert.equal(both.ok, false);
+});
+
+test("a session stops and pauses its own runs only; one nobody's session started it has to name", async (t) => {
+  const env = makeEnv({ stepMs: 40 });
+  const { handlers } = env.engine;
+  t.after(() => handlers.run_cancel({})); // a paused run would keep the process alive
+  const id = await save(env.engine, Array.from({ length: 6 }, (_, i) => ({ action: "click", locator: btn(`b${i}`, `B${i}`) })));
+  const as = (clientId) => ({ isolated: true, clientId });
+  const start = async (ctx) => (await handlers.workflow_run({ id, wait: false, newTab: true }, ctx)).runId;
+  const [a, b, users] = [await start(as("ses_a")), await start(as("ses_b")), await start()];
+  const batch = await handlers.workflow_run_many({ runs: [{ id }], wait: false }, as("ses_b"));
+
+  assert.deepEqual(plain((await handlers.run_pause({}, as("ses_a"))).paused), [a]);
+  assert.deepEqual(plain((await handlers.run_resume({}, as("ses_a"))).resumed), [a]);
+  assert.deepEqual(plain(await handlers.run_cancel({ runId: b }, as("ses_a"))).cancelled, []);
+  const foreign = await handlers.run_cancel({ batchId: batch.batchId }, as("ses_a"));
+  assert.deepEqual([foreign.ok, plain(foreign.cancelled)], [false, []]);
+  assert.deepEqual(plain((await handlers.run_cancel({}, as("ses_a"))).cancelled), [a]);
+  assert.deepEqual(plain((await handlers.run_cancel({ runId: users }, as("ses_a"))).cancelled), [users]);
+  assert.doesNotMatch(JSON.stringify(await handlers.run_get({ runId: b })), /ses_/, "the report does not say whose it is");
+  assert.equal((await handlers.run_cancel({ batchId: batch.batchId }, as("ses_b"))).ok, true);
+  assert.deepEqual(plain((await handlers.run_cancel({})).cancelled).includes(b), true, "the user's own controls reach all");
+});
+
+test("run_undo of a workflow run asks for a tab of the caller's too", async () => {
+  const seen = [];
+  const env = makeEnv({
+    prev: { user: { kind: "value", value: "old" } },
+    checkUndoTarget: async (tabId, _ctx, o) => (seen.push([tabId, o?.ownedOnly]), "that tab is not one of this client's AutoDOM tabs"),
+  });
+  const id = await save(env.engine, [{ action: "fill", value: "new", locator: { tag: "input", id: "user" } }]);
+  const { runId } = await env.engine.handlers.workflow_run({ id });
+  const undone = await env.engine.handlers.run_undo({ runId }, { isolated: true, clientId: "ses_b", tabId: 8 });
+  assert.equal(undone.ok, false, JSON.stringify(undone));
+  assert.equal(undone.results[0].status, "refused");
+  assert.deepEqual(seen, [[7, true]]);
+});
+
+test("a run stops before a step when its session's tab changed, without healing or retrying", async () => {
+  const steps = [];
+  let checks = 0;
+  const env = makeEnv({
+    missing: ["b1", "b2"],
+    candidates: [{ ref: 1, tag: "button", role: "button", accessibleName: "B1" }],
+    checkTab: async (tabId, startedBy) => {
+      assert.deepEqual([tabId, startedBy], [7, "ses_a"]);
+      return ++checks === 2 ? { error: "TAB_NAVIGATED: something else.", code: "TAB_NAVIGATED", stop: true } : null;
+    },
+    beginStep: (tabId, action) => (steps.push(`${action} on ${tabId}`), () => steps.push("end")),
+  });
+  const id = await save(env.engine, ["b0", "b1", "b2"].map((b) => ({ action: "click", locator: btn(b, b.toUpperCase()) })));
+  const done = await env.engine.handlers.workflow_run({ id }, { isolated: true, clientId: "ses_a" });
+  assert.deepEqual([done.ok, done.status, done.error, done.code, done.stop], [false, "failed", "TAB_NAVIGATED: something else.", "TAB_NAVIGATED", true]);
+  assert.deepEqual(plain(env.log.runSteps.map((s) => s.id)), ["b0"]);
+  assert.equal(done.healed, 0);
+  assert.deepEqual(steps, ["click on 7", "end"]);
+});
+
+test("a step the limits refuse is not begun, so the tab guard takes no navigation for the session's", async () => {
+  const steps = [];
+  const env = makeEnv({
+    stepGuard: () => async (_tab, step) => (step.locator.id === "b1" ? "Blocked by your domain limits." : null),
+    beginStep: (_tab, action) => (steps.push(action), () => steps.push("end")),
+  });
+  const id = await save(env.engine, ["b0", "b1"].map((b) => ({ action: "click", locator: btn(b, b) })));
+  const done = await env.engine.handlers.workflow_run({ id }, { isolated: true, clientId: "ses_a" });
+  assert.equal(done.ok, false);
+  assert.match(JSON.stringify(done), /domain limits/);
+  assert.deepEqual(plain(env.log.runSteps.map((s) => s.id)), ["b0"]);
+  assert.deepEqual(steps, ["click", "end"]);
+});
+
+test("a run that was paused goes on where the user left the page, but not without its tab", async () => {
+  for (const [code, status] of [["TAB_NAVIGATED", "passed"], ["TAB_MOVED", "failed"]]) {
+    let resumed = false;
+    const env = makeEnv({ stepMs: 60, checkTab: async () => (resumed ? ((resumed = false), { error: `${code}: x`, code, stop: true }) : null) });
+    const id = await save(env.engine, ["b0", "b1"].map((b) => ({ action: "click", locator: btn(b, b) })));
+    const as = { isolated: true, clientId: "ses_a" };
+    const { runId } = await env.engine.handlers.workflow_run({ id, wait: false }, as);
+    await env.engine.handlers.run_pause({ runId }, as);
+    await sleep(120);
+    resumed = true;
+    await env.engine.handlers.run_resume({ runId }, as);
+    for (let i = 0; i < 60 && (await env.engine.handlers.run_get({ runId })).status === "running"; i++) await sleep(20);
+    assert.equal((await env.engine.handlers.run_get({ runId })).status, status, code);
+  }
+});
+
+test("a target that is missing because the page is another one by now is not healed there", async () => {
+  let checks = 0;
+  const env = makeEnv({
+    missing: ["pay"],
+    candidates: [{ ref: 1, tag: "button", role: "button", accessibleName: "Pay", id: "pay-now" }],
+    checkTab: async () => (++checks === 2 ? { error: "TAB_NAVIGATED: x", code: "TAB_NAVIGATED", stop: true } : null),
+  });
+  const id = await save(env.engine, [{ action: "click", locator: btn("pay", "Pay") }]);
+  const done = await env.engine.handlers.workflow_run({ id }, { isolated: true, clientId: "ses_a" });
+  assert.deepEqual([done.status, done.code, done.stop, done.healed], ["failed", "TAB_NAVIGATED", true, 0], JSON.stringify(done));
+  assert.equal(env.log.runSteps.length, 1, "only the first try");
+});
+
+test("a run whose last step ends on another page does not report success", async () => {
+  let checks = 0;
+  const env = makeEnv({ checkTab: async () => (++checks === 2 ? { error: "TAB_NAVIGATED: x", code: "TAB_NAVIGATED", stop: true } : null) });
+  const id = await save(env.engine, [{ action: "click", locator: btn("b", "B") }]);
+  const done = await env.engine.handlers.workflow_run({ id }, { isolated: true, clientId: "ses_a" });
+  assert.deepEqual([done.ok, done.status, done.code], [false, "failed", "TAB_NAVIGATED"], JSON.stringify(done));
+});
+
+test("a run whose last step closes its own tab has passed; any other step still needs it", async () => {
+  for (const [steps, status] of [[["b"], "passed"], [["b", "c"], "failed"]]) {
+    let clicked = 0;
+    const env = makeEnv({
+      checkTab: async () => (clicked ? { error: "TAB_CLOSED: x", code: "TAB_CLOSED", stop: true } : null),
+      beginStep: () => () => clicked++,
+    });
+    const id = await save(env.engine, steps.map((b) => ({ action: "click", locator: btn(b, b) })));
+    const done = await env.engine.handlers.workflow_run({ id }, { isolated: true, clientId: "ses_a" });
+    assert.equal(done.status, status, JSON.stringify(done));
+  }
+});
+
+test("a run whose step gets no answer because the tab is the user's now stops", async () => {
+  let given;
+  const gone = new Promise((r) => (given = r));
+  const env = makeEnv({
+    stepMs: 3000,
+    checkTab: async () => (given.done ? { error: "TAB_NAVIGATED: x", code: "TAB_NAVIGATED", stop: true, theirs: true } : null),
+    whileOurs: (_tabId, work) => Promise.race([work, gone]),
+  });
+  const id = await save(env.engine, [{ action: "click", locator: btn("b", "B") }]);
+  const running = env.engine.handlers.workflow_run({ id }, { isolated: true, clientId: "ses_a" });
+  setTimeout(() => ((given.done = true), given()), 60);
+  assert.equal((await running).code, "TAB_NAVIGATED");
+});
+
+test("a step that got no answer because its page moved on says so", async () => {
+  const env = makeEnv({ stepMs: 200, whileOurs: async () => undefined });
+  const id = await save(env.engine, [{ action: "click", locator: btn("b", "B") }]);
+  const done = await env.engine.handlers.workflow_run({ id }, { isolated: true, clientId: "ses_a" });
+  assert.equal(done.status, "failed");
+  assert.match(done.error, /page was left/, done.error);
 });

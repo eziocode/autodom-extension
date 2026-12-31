@@ -250,7 +250,8 @@ Optional transports, both off by default:
   at `/mcp`.
 - `--http-port N` (or `AUTODOM_HTTP_PORT`): a plain REST API,
   `POST /tools/<name>` with a JSON body. Useful for scripts and CI without an
-  MCP client.
+  MCP client. `session` and `task` go in the body, and the answer carries
+  `session`.
 
 Both need `AUTODOM_HTTP_TOKEN`: set it to a long random value (for example
 `openssl rand -hex 32`) and send `Authorization: Bearer <value>` on every
@@ -263,7 +264,7 @@ AutoDOM sees which client is asking (`clientInfo.name` in the MCP handshake),
 not which model is behind it, so there are two kinds of adaptation.
 
 **What is listed.** By default every client is shown the lean list: 22 tools,
-about 20 KB (5.7k tokens) instead of about 100 KB (27k). It is enough to drive a
+about 24 KB (6.6k tokens) instead of about 118 KB (33k). It is enough to drive a
 page (`navigate`, `take_snapshot`, `click`, `type_text`, `fill_form`,
 `press_key`, `scroll`, `hover`, `select_option`, the two waits, `take_screenshot`,
 `extract_text`, tabs, `handle_dialog`, `confirm_action`, `cancel_action`,
@@ -309,7 +310,7 @@ on the first `navigate` to that site in a later session. Local files only, no
 typed text or page content, off with `AUTODOM_SITE_MEMORY=off` (SECURITY.md).
 
 **A guide for the model.** `code_api {guide:"start"}` (also `targeting`,
-`waits`, `errors`, `tools`, `code-mode`) returns a short how-to, each topic
+`waits`, `errors`, `sessions`, `tools`, `code-mode`) returns a short how-to, each topic
 under 1,500 characters. The same text is exposed as MCP resources
 (`autodom://guide/<topic>`), as the `autodom_task` prompt, and as a skill file
 (`skills/autodom/SKILL.md`, see INSTALL.md). It is generated from
@@ -549,8 +550,8 @@ step_trail { action: "get", last: 4 }   // the newest few (at most 6 per call)
 step_trail { action: "clear" }          // delete this session's frames
 ```
 
-Frames are deleted when the session ends (`finish_session`, the client
-disconnecting, the server exiting, or an idle timeout), and any time with the
+Frames are deleted when the session ends (`finish_session`, the client gone for
+2 minutes, the server exiting, or an idle timeout), and any time with the
 **Clear** button of *Step snapshots* in the popup's Storage & cache. Set
 *Step snapshots* to Off in the popup's Features tab to turn capture off, or to
 All tabs to capture tabs AutoDOM did not open. Capture keeps the tab's
@@ -642,6 +643,9 @@ return links.filter((h) => h.includes("/docs/")).slice(0, 10);
 - Globals: `autodom.<tool>(params)` for browser tools, `page.eval(fn, ...args)`
   (runs `fn` in the active tab through `execute_code`), `emitImage(ref)`,
   `sleep(ms)`, `console`. No `fetch`, `require`, timers or filesystem.
+- A script runs in the session of its `run_code` call: pass `session` there, not
+  inside the script. A `TAB_` error, such as `TAB_CLOSED`, ends the script, also
+  inside `try`/`catch` (see [Tab isolation](#tab-isolation)).
 - Every inner call is the same tool an MCP client would call: zod-validated,
   then run through domain guardrails, confirm mode, approval rules and the
   audit log. A call held for approval pauses the script and `run_code`
@@ -769,13 +773,91 @@ such values too.
 
 ## Tab isolation
 
-On by default. Automation runs in its own tab group named AutoDOM, in
-background tabs that are never activated, so the browser stays usable while an
-agent works. A tab you own is only touched after the agent adopts it with
-`pin_tab` (or `switch_tab`); it is restored to where it was when the session
-ends. `finish_session`, an IDE disconnect, or the idle timeout
-(`AUTODOM_ISOLATION_IDLE_MS`) closes the tabs AutoDOM opened.
-`AUTODOM_ISOLATION=0` returns to following the active tab.
+On by default. Every conversation gets its own **session**: its own background
+tabs, in a tab group named after the work, for example "Docs dashboard". Several
+agents can use one browser at the same time without touching each other's tabs or
+yours. In a browser without tab groups it works the same, only without the group.
+
+**How an agent uses it.** Every tool except `code_api` and `recall` takes two
+optional parameters, `session` and `task`:
+
+```text
+Your first browser call: pass task:"2-4 words naming the work" (it names the tab group).
+The reply gives you a session id; pass session:"<id>" on every later call, including
+run_code and finish_session. Never use an id you were not given.
+```
+
+```js
+navigate { url: "https://example.com/docs", task: "Docs dashboard" }
+// ... session: ses_0123456789abcdef (pass session:"ses_0123456789abcdef" on every later call)
+click { ref: "@e12", session: "ses_0123456789abcdef" }
+finish_session { session: "ses_0123456789abcdef" }
+```
+
+`task` always starts a new session, so it is sent once. Without a `task` the group is
+named after the first site. A client that cannot pass an id, or that only ever has one
+conversation, can set `AUTODOM_SESSIONS=single`: one shared session per server process.
+An AI app that was running when AutoDOM was updated from a version without sessions stays in
+that mode until it is started again: its conversations keep the tool list they were given.
+
+**Whose tab it is.**
+
+- A tab belongs to one session at a time. Tabs and popups opened from a session's tab
+  join that session.
+- Your own tabs are left alone. Only `pin_tab` takes one, and it goes back to where it
+  was when the session ends. `switch_tab` moves between the session's own tabs.
+- An agent never closes or leaves a page you opened. When you open one in a tab the
+  agent created, that tab is yours from then on: it leaves the group, stays open when
+  the session ends, and the agent goes on in a new tab. Only pressing Reload changes
+  nothing about whose tab it is.
+- While you have taken a tab over ("Take over" until "Hand back"), or show a workflow that
+  is being recorded, you act for the agent: what you open there is the session's. If the
+  session ends meanwhile, the tab stays open and is yours.
+- A tab you lent with `pin_tab` can be navigated by the agent, but not closed, also not
+  with `force:true`: it goes back to you.
+- `list_tabs` shows the session's tabs. With `all:true` it also shows yours, and only
+  counts those of other sessions (`inUseByOtherSessions`).
+- Held actions, diagnostics, recordings, drafts, runs, downloads and step snapshots are
+  kept per session. Only the session that holds a tab hears of its dialogs and can answer
+  them.
+
+**Errors.** An error never names another session.
+
+| Code | Meaning | What the agent does |
+|---|---|---|
+| `SESSION_REQUIRED` | No id was passed and there are live sessions | Pass `session`, or `task` to start a new one |
+| `SESSION_UNKNOWN` | The session ended or never existed; the text says why | Start a new one with `task` |
+| `TAB_IN_USE` | The tab is another session's, or yours | Use its own tab; `pin_tab` for one of yours, if you asked for it |
+| `TAB_CLOSED` | The session's tab was closed | `navigate {url}` opens a new one |
+| `TAB_MOVED` | You took the tab out of the group; it is yours now | Go on in a new tab |
+| `TAB_NAVIGATED` | You opened a page in the tab; a tab the agent created is yours now | Go on in a new tab. In a tab you lent: look at the page, then call again |
+
+A `TAB_` error stops a script, batch or workflow at once and says what changed.
+
+**When a session ends.**
+
+| Event | What happens |
+|---|---|
+| `finish_session` | The tabs the session created are closed and yours are given back. A tab with a page you opened stays open. A tab whose page asks "Leave this page?" is left to you and named in the reply |
+| No call for 30 minutes | The same, except that a tab you are looking at stays open |
+| The client is gone for 2 minutes | The same as for 30 idle minutes |
+| The extension or the server restarts | Sessions are restored. One that cannot be answers `SESSION_UNKNOWN` |
+| The browser restarts | Every session has ended: `SESSION_UNKNOWN` |
+
+**Limits.**
+
+- Sessions share the browser profile: cookies, logins, site storage, the clipboard and
+  the downloads folder. Two sessions on one site use the same login.
+- What you do in a session's tab within about 3 seconds of the agent's own action cannot
+  always be told apart from the result of that action.
+- In a tab you are looking at, AutoDOM tells your own click or key press from what the page
+  does by itself. If a page moves on within 10 seconds of your input, or AutoDOM cannot
+  tell, it counts as opened by you and the tab is yours.
+- Without a session (`AUTODOM_SESSIONS=single`) and in scheduled runs the same holds, but
+  nobody is told: the next `navigate` opens a new tab, a scheduled run stops.
+- JavaScript that already runs in a page cannot be called back. A script stops at its
+  next call.
+- `AUTODOM_ISOLATION=0` turns all of this off: calls follow the active tab.
 
 **Your tab keeps its size.** AutoDOM works at the tab's real size and never
 resizes or un-maximises a browser window. The size of the page changes only
@@ -811,8 +893,9 @@ Bridge and runtime:
 | `AUTODOM_INACTIVITY_TIMEOUT` | `600000` | Idle shutdown, ms; `0` disables |
 | `AUTODOM_AUTO_RESTART` | `1` | `0`: do not restart onto a newer `server/` found on disk |
 | `AUTODOM_SERVER_SELF_UPDATE` | `1` | `0`: do not download and install server updates |
-| `AUTODOM_ISOLATION` | `1` | `0`: disable tab-group isolation |
-| `AUTODOM_ISOLATION_IDLE_MS` | `300000` | Idle time before an unfinished session's tabs are closed; `0` disables |
+| `AUTODOM_ISOLATION` | `1` | `0`: no sessions and no tab groups; calls follow the active tab |
+| `AUTODOM_SESSIONS` | one per conversation | `single`: one shared session per server process; no call needs an id |
+| `AUTODOM_ISOLATION_IDLE_MS` | `1800000` | Idle time before an unfinished session ends and its tabs are closed (30 min); `0` disables |
 | `AUTODOM_HOME` | `~/.autodom` | Workflow mirrors, exports, audit log, tool error log |
 | `AUTODOM_SITE_MEMORY` | on | `off`: keep nothing about sites and add no `site_notes` hints. Files live in `<AUTODOM_HOME>/sites/`; see SECURITY.md. |
 | `AUTODOM_PROVIDER_EFFORT` | default | Chat providers the bridge calls itself: `low` (temperature 0.2, 2,048 reply tokens, Ollama context 4,096) or `high`. Claude models get `output_config.effort` and never a temperature; OpenAI reasoning models get `reasoning_effort`. |
@@ -898,11 +981,13 @@ Details and extension permissions: [SECURITY.md](SECURITY.md).
 | Popup shows Standby | Another browser is the active one; press **Use this browser** |
 | Forked or dev extension cannot connect | Add its ID to `AUTODOM_ALLOWED_EXTENSION_IDS` |
 | IDE lists no tools | Use an absolute path in the MCP config; run `node -v` (needs 20.19+); restart the IDE |
+| Calls fail with `SESSION_REQUIRED` | The agent did not pass its session id; see [Tab isolation](#tab-isolation), or set `AUTODOM_SESSIONS=single` for a client that cannot |
 | Tool calls fail on `chrome://` or Web Store pages, or in Firefox on `about:` pages or Mozilla's add-on site | Extensions cannot inject there |
 | Firefox: "AutoDOM has no access to websites" | Open the sidebar and press **Allow access to websites** |
 | "... is not possible in Firefox" | The error says why; [INSTALL.md](INSTALL.md#limits-in-firefox) says what to do instead |
 | Console or network tools prompt for permission | They ask once per site, by design |
 | Output looks truncated | Follow the `recall {id:"..."}` hint, or pass `verbose: true` |
+| "Secondary server could not reach primary" or "owns neither the WebSocket port" after an update | That AI tool still runs a server from before 9.0.0. Restart the tool; do not run `--stop`, which would stop the new server |
 | Port in use | `node server/index.js --stop`, or run a second instance with `--port 9877` |
 | Chat panel: `Ollama 403` | Start Ollama with `OLLAMA_ORIGINS="chrome-extension://*,moz-extension://*,http://localhost,http://127.0.0.1"` |
 | Chat panel: model not found | Pick an installed model in the provider settings |

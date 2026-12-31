@@ -13,7 +13,7 @@
 // when the tool returns that error. A check should read the page, not trust the reply.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FIREFOX_ID } from "../../scripts/firefox-manifest.mjs";
 import { PAGE_NOTE } from "../../server/page-text.js";
@@ -1033,8 +1033,10 @@ function imageSize({ data }) {
       await setRules(t, [{ match: "*", tier: "any", policy: "allow", tools: ["upload_file"] }]);
       await test.setup?.(t, page);
     } });
+  // Uploads come from the user's folders or the system's temporary one, which is this for the server.
+  const folder = (t) => join(t.home, "tmp");
   const write = (t, name, content) => {
-    const file = join(t.dir, name);
+    const file = join(folder(t), name);
     writeFileSync(file, content);
     return file;
   };
@@ -1057,14 +1059,14 @@ function imageSize({ data }) {
   });
   files("upload_file", "a large file arrives whole, with one change event", {
     args: (t) => {
-      const file = join(t.dir, "large.bin");
+      const file = join(folder(t), "large.bin");
       writeFileSync(file, Buffer.alloc(19 * 1024 * 1024, "0123456789abcdefg"));
       return { selector: "#many", files: [file] };
     },
     check: async (_, page, t) => {
       const digest = await page.eval(`(document.getElementById("many").files[0] || new Blob()).arrayBuffer()
         .then((bytes) => crypto.subtle.digest("SHA-256", bytes)).then((d) => [...new Uint8Array(d)].map((x) => x.toString(16).padStart(2, "0")).join(""))`);
-      equal(digest, createHash("sha256").update(readFileSync(join(t.dir, "large.bin"))).digest("hex"));
+      equal(digest, createHash("sha256").update(readFileSync(join(folder(t), "large.bin"))).digest("hex"));
       equal((await events(page)).filter((e) => e === "change:many").length, 1);
     },
   });
@@ -1077,7 +1079,7 @@ function imageSize({ data }) {
   // The agent does not wait for the upload before it submits.
   for (const [size, bytes] of [["small", 1024], ["large", 5_000_000]]) files("upload_file", `then a click on Submit, sent together: the form has the ${size} file`, {
     run: async (t) => {
-      const file = join(t.dir, `${size}.bin`);
+      const file = join(folder(t), `${size}.bin`);
       writeFileSync(file, Buffer.alloc(bytes, "x"));
       const [uploaded] = await Promise.all([t.call("upload_file", { selector: "#cv", files: [file] }), t.must("click", { selector: "#submit" })]);
       return uploaded;
@@ -1109,10 +1111,13 @@ function imageSize({ data }) {
       equal(last.decision, "blocked");
     },
   });
-  // Chromium opens the path itself and says nothing about it.
   for (const [name, path, reason] of [
-    ["a path with no file", (t) => join(t.dir, "nowhere.txt"), /^Not uploaded: .*nowhere\.txt does not exist or cannot be read/],
-    ["a folder", (t) => t.home, /^Not uploaded: .* is not a file/],
+    ["a path with no file", (t) => join(folder(t), "nowhere.txt"), /^Not uploaded: .*nowhere\.txt does not exist or cannot be read\.$/],
+    ["a folder", (t) => {
+      const dir = join(folder(t), "a folder");
+      mkdirSync(dir, { recursive: true });
+      return dir;
+    }, /^Not uploaded: .* is not a file\.$/],
     ["more than 20 MB", (t) => {
       const file = write(t, "huge.bin", "");
       truncateSync(file, 21 * 1024 * 1024);
@@ -1431,6 +1436,8 @@ function imageSize({ data }) {
   const ownPopup = async (t, page) => {
     await page.userClick("open");
     await eventually(() => t.page(`/second?popup&${t.key}`).exists(), Boolean, "the user's click opened no popup");
+    const { json } = await t.must("list_popups", { popupsOnly: true });
+    return json.windows.find((w) => w.tabs.some((x) => x.url.includes(t.key)))?.windowId;
   };
   const closePopups = (t) => t.extension(`chrome.windows.getAll().then((all) => Promise.all(all.filter((w) => w.type === "popup").map((w) => chrome.windows.remove(w.id)))).then(() => 1)`);
   const popups = (tool, name, test) => tabs(tool, name, { page: "/popups", cleanup: closePopups, ...test });
@@ -1438,20 +1445,29 @@ function imageSize({ data }) {
     equal(r.json.popupCount, 1);
     match(r.json.windows[0].tabs[0].url, /\/second\?popup/);
   };
+  const waitingWhile = (open) => async (t, page) => {
+    const waiting = t.call("wait_for_popup", { timeout: 4000 }, { timeout: 8000 });
+    await sleep(300);
+    await open(t, page);
+    return waiting;
+  };
+  popups("wait_for_popup", "another page's popup", {
+    run: waitingWhile(foreignPopup),
+    expectsError: true,
+    check: async (r, _, t) => {
+      match(String(r.error), /No new popup\/window opened/);
+      match(r.json.hint, /not from AutoDOM's page, so it was not switched to\. .*pin_tab/);
+      equal(await titleNow(t), "Popups"); // later calls stay on AutoDOM's page
+    },
+  });
+  popups("wait_for_popup", "a popup of AutoDOM's page", {
+    run: waitingWhile(ownPopup),
+    check: async (r, _, t) => {
+      equal(r.json.window.type, "popup");
+      equal(await titleNow(t), "Second"); // later calls work in it
+    },
+  });
   for (const [whose, open] of [["another page's popup", foreignPopup], ["a popup of AutoDOM's page", ownPopup]]) {
-    popups("wait_for_popup", whose, {
-      run: async (t, page) => {
-        const waiting = t.call("wait_for_popup", { timeout: 4000 }, { timeout: 8000 });
-        await sleep(300);
-        await open(t, page);
-        return waiting;
-      },
-      check: async (r, _, t) => {
-        equal(r.json.window.type, "popup");
-        // Later calls work in AutoDOM's popup, and stay on its page for another one.
-        equal(await titleNow(t), open === ownPopup ? "Second" : "Popups");
-      },
-    });
     popups("list_popups", whose, { setup: async (t, page) => void (await open(t, page)), args: { popupsOnly: true }, check: onePopup });
   }
   const windowOf = async (t, urlPart) => (await eventually(() => tabNow(t, urlPart), Boolean, `no tab with ${urlPart}`)).windowId;
@@ -1468,9 +1484,9 @@ function imageSize({ data }) {
     args: async (t) => ({ windowId: await foreignPopup(t) }),
     expectsError: true,
     check: async (r, _, t) => {
-      const [, id] = r.json.error.match(/^Window \d+ was not opened by AutoDOM's page, .*pin_tab \{tabId: (\d+)\}/) ?? assert.fail(r.text);
+      match(String(r.error), /^TAB_IN_USE: window \d+ is the user's\. .*pin_tab \{tabId\}/);
       equal(await titleNow(t), "Popups");
-      await t.must("pin_tab", { tabId: Number(id) });
+      await t.must("pin_tab", { tabId: await tabId(t, `/second?popup&${t.key}`) });
       equal(await titleNow(t), "Second");
       equal((await tabNow(t, `/second?popup&${t.key}`)).type, "popup", "adopting it closed its window");
     },
@@ -1505,7 +1521,7 @@ function imageSize({ data }) {
     args: async (t) => ({ windowId: await foreignPopup(t) }),
     expectsError: true,
     check: async (r, _, t) => {
-      match(r.json.error, /^Window \d+ was not opened by AutoDOM's page, so it is protected\. .*pin_tab \{tabId: \d+\}/);
+      match(String(r.error), /^TAB_IN_USE: window \d+ is the user's\. .*pin_tab \{tabId\}/);
       await sleep(300);
       equal((await tabNow(t, `/second?popup&${t.key}`))?.type, "popup", "it was closed");
     },
@@ -2073,14 +2089,16 @@ function imageSize({ data }) {
     setup: async (t) => {
       await openWith("#confirm")(t);
       const { json } = await t.must("list_tabs", {});
-      await t.extension(`chrome.tabs.update(${json.tabs.find((x) => x.url.includes(t.key)).id}, { url: ${JSON.stringify(t.url("/dialogs?again"))} }).then(() => true)`);
-      await titled(t.page("dialogs?again"), "Dialogs");
+      const tabId = json.tabs.find((x) => x.url.includes(t.key)).id;
+      // The user reloads it: another document, but still the session's page.
+      await t.extension(`chrome.tabs.reload(${tabId}).then(() => true)`);
+      await eventually(() => t.call("get_page_info", {}), (r) => /TAB_NAVIGATED/.test(String(r.error)), "the reload was not told");
     },
     run: async (t) => {
       await openWith("#confirm")(t);
       return t.call("handle_dialog", { action: "dismiss" });
     },
-    check: async (_, __, t) => deepEqual(await answers(t.page("dialogs?again")), ["confirm false"]),
+    check: async (_, page) => deepEqual(await answers(page), ["confirm false"]),
   });
   dialogs("close_tab", "with a dialog open", {
     setup: openWith("#confirm"),
@@ -2524,7 +2542,8 @@ function imageSize({ data }) {
       args,
       expectsError: true,
       check: async (r, _, t) => {
-        match(String(r.error), new RegExp(`^${tool} is not possible in Firefox: .*only the user can answer`));
+        if (tool === "finish_session") match(String(r.error), /^The session has ended\. Tab \d+ is still open and was left to the user/);
+        else match(String(r.error), new RegExp(`^${tool} is not possible in Firefox: .*only the user can answer`));
         equal((await nativeOpen(t)).length, 1);
         await native(t, "dismiss");
         await titled(t.page(t.key), "Ask to leave");
@@ -2533,22 +2552,19 @@ function imageSize({ data }) {
       },
     });
   }
-  inFirefox("finish_session", "a tab of the user's that refused close_tab with force is put back, not closed", {
+  inFirefox("close_tab", "a tab of the user's is put back, not closed: not with force, and its page is not asked", {
     page: undefined,
     setup: async (t) => {
       const page = t.page(t.key);
       const tabId = await usersTab(t, "/ask-to-leave");
       await t.must("pin_tab", { tabId });
       await asksToLeave(t, page);
-      match(String((await t.call("close_tab", { tabId, force: true })).error), /only the user can answer/);
-      await nativeOpen(t);
-      await native(t, "dismiss");
-      await titled(page, "Ask to leave");
+      t.lent = tabId;
     },
-    args: {},
+    args: (t) => ({ tabId: t.lent, force: true }),
     check: async (r, page) => {
-      equal(r.json.restored.length, 1);
-      equal(await page.exists(), true);
+      equal(r.json.released, true);
+      await titled(page, "Ask to leave");
     },
   });
   dialogs("navigate", "back: a page that asks before it is left names the dialog", {
@@ -2915,7 +2931,7 @@ function imageSize({ data }) {
   });
 
   const recording = (t, args = {}) => t.must("har_start", args);
-  const stopHar = (t) => t.call("har_stop", { path: join(t.dir, "cleanup.har"), overwrite: true });
+  const stopHar = (t) => t.call("har_stop", { path: join(t.home, "tmp", "cleanup.har"), overwrite: true });
   const har = (tool, name, test) => network(tool, name, { cleanup: stopHar, ...test });
   har("har_start", "starts recording this tab", {
     check: async (_, page, t) => {
@@ -2986,9 +3002,9 @@ function imageSize({ data }) {
       await reply(page, "post");
       await sleep(200);
     },
-    args: (t) => ({ path: join(t.dir, "flow.har"), split: "none", overwrite: true }),
+    args: (t) => ({ path: join(t.home, "tmp", "flow.har"), split: "none", overwrite: true }),
     check: (_, __, t) => {
-      const { log } = JSON.parse(readFileSync(join(t.dir, "flow.har"), "utf8"));
+      const { log } = JSON.parse(readFileSync(join(t.home, "tmp", "flow.har"), "utf8"));
       const entry = log.entries.find((e) => e.request.url.includes("/api/save"));
       equal(entry.request.method, "POST");
       equal(entry.request.postData.text, '{"pen":3}');
@@ -4457,11 +4473,11 @@ function imageSize({ data }) {
   });
   capture("performance_start_trace", "starts", {
     check: async (_, __, t) => {
-      const file = join(t.dir, "started.json");
+      const file = join(t.home, "tmp", "started.json");
       await t.must("performance_stop_trace", { filePath: file, overwrite: true });
       ok(JSON.parse(readFileSync(file, "utf8")).traceEvents.length > 0);
     },
-    cleanup: (t) => t.call("performance_stop_trace", { filePath: join(t.dir, "ignored.json"), overwrite: true }),
+    cleanup: (t) => t.call("performance_stop_trace", { filePath: join(t.home, "tmp", "ignored.json"), overwrite: true }),
     firefox: notInFirefox("performance_start_trace"),
   });
   capture("performance_stop_trace", "writes a trace DevTools can open", {
@@ -4470,8 +4486,8 @@ function imageSize({ data }) {
       if (t.browser === "chrome") equal(started.error, undefined);
       await sleep(500);
     },
-    args: (t) => ({ filePath: join(t.dir, "trace.json"), overwrite: true }),
-    check: (_, __, t) => ok(JSON.parse(readFileSync(join(t.dir, "trace.json"), "utf8")).traceEvents.length > 0),
+    args: (t) => ({ filePath: join(t.home, "tmp", "trace.json"), overwrite: true }),
+    check: (_, __, t) => ok(JSON.parse(readFileSync(join(t.home, "tmp", "trace.json"), "utf8")).traceEvents.length > 0),
     firefox: notInFirefox("performance_stop_trace"),
   });
   capture("step_trail", "keeps a picture of the last action", {
@@ -4901,8 +4917,8 @@ function imageSize({ data }) {
     check: async (_, __, t) => ok(!(await t.must("workflow_list")).text.includes(`flow ${t.key}`)),
   });
   flows("workflow_export", "writes a Playwright test", {
-    args: async (t) => ({ id: await save(t), format: "playwright", path: join(t.dir, "flow.spec.ts") }),
-    check: (_, __, t) => match(readFileSync(join(t.dir, "flow.spec.ts"), "utf8"), /page\.goto/),
+    args: async (t) => ({ id: await save(t), format: "playwright", path: join(t.home, "tmp", "flow.spec.ts") }),
+    check: (_, __, t) => match(readFileSync(join(t.home, "tmp", "flow.spec.ts"), "utf8"), /page\.goto/),
   });
   flows("workflow_run", "does the steps", {
     args: async (t) => ({ id: await save(t) }),
@@ -5155,9 +5171,10 @@ function imageSize({ data }) {
     return { confirmId: json.confirmId };
   };
   const approval = (tool, name, test) => server(tool, name, { page: undefined, setup: askOnLocalhost, cleanup: forgetRules, ...test });
-  approval("confirm_action", "runs the held click", {
+  approval("confirm_action", "runs the held click once the user approved it", {
     args: async (t, page) => {
       const args = await held(t, page);
+      ok((await t.call("confirm_action", args, { timeout: 40000 })).json.waitingForUser, "it ran without the user's answer");
       equal((await answerInPanel(t, args.confirmId)).domain, "localhost");
       return args;
     },

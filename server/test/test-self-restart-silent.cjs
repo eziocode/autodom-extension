@@ -44,7 +44,7 @@ if (fs.existsSync(lib)) fs.symlinkSync(lib, path.join(NODE_DIR, "lib"), "junctio
 
 const proc = cp.spawn(NODE, [path.join(DIR, "index.js"), "--port", String(PORT)], {
   stdio: ["pipe", "pipe", "pipe"],
-  env: { ...process.env, AUTODOM_HOME, AUTODOM_INACTIVITY_TIMEOUT: "0", AUTODOM_RESTART_IDLE_MS: "200", AUTODOM_BROKER: "0" },
+  env: { ...process.env, AUTODOM_SESSIONS: "single", AUTODOM_HOME, AUTODOM_INACTIVITY_TIMEOUT: "0", AUTODOM_RESTART_IDLE_MS: "200", AUTODOM_BROKER: "0" },
 });
 const stderrLines = [];
 proc.stderr.on("data", (d) => stderrLines.push(String(d)));

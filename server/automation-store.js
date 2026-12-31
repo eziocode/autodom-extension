@@ -347,37 +347,59 @@ export async function pruneAudit({ days = auditRetentionDays(), now = Date.now()
   return removed;
 }
 
-export async function queryAudit({ date, tool, decision, domain, limit = 100 } = {}, home = autodomHome()) {
-  const file = auditFileFor(date || Date.now(), home);
-  const max = Math.max(1, Math.min(1000, Math.trunc(Number(limit) || 100)));
-  // Stream the log and retain only the newest matching entries, even when
-  // a long-running bridge has written a large daily audit file.
-  const entries = [];
-  let total = 0;
+async function* auditEntries(file, onOpen = () => {}) {
   const stream = createReadStream(file, { encoding: "utf8" });
+  stream.once("open", onOpen);
   const lines = createInterface({ input: stream, crlfDelay: Infinity });
   try {
     for await (const line of lines) {
       if (!line.trim()) continue;
       let e;
       try { e = JSON.parse(line); } catch { continue; }
-      if (!e || typeof e !== "object" || Array.isArray(e)) continue;
-      if (tool && e.tool !== tool) continue;
-      if (decision && e.decision !== decision) continue;
-      if (domain && !String(e.domain || "").includes(domain)) continue;
-      entries[total % max] = e;
-      total += 1;
+      if (e && typeof e === "object" && !Array.isArray(e)) yield e;
     }
   } catch (error) {
-    if (error.code === "ENOENT") return { file, entries: [] };
-    throw error;
+    if (error.code !== "ENOENT") throw error;
   } finally {
     lines.close();
     stream.destroy();
   }
+}
+
+// visible(session): may the reader see the lines of this session? The others are
+// only counted (otherSessionEntries).
+export async function queryAudit({ date, tool, decision, domain, limit = 100, visible } = {}, home = autodomHome()) {
+  const file = auditFileFor(date || Date.now(), home);
+  const max = Math.max(1, Math.min(1000, Math.trunc(Number(limit) || 100)));
+  // Asked about together, before the reading: each may take a moment.
+  const readable = new Map([[undefined, true]]);
+  if (visible) {
+    const seen = new Set();
+    for await (const e of auditEntries(file)) seen.add(e.session);
+    await Promise.all([...seen].map(async (session) => readable.set(session, await visible(session))));
+  }
+  // Stream the log and retain only the newest matching entries, even when
+  // a long-running bridge has written a large daily audit file.
+  const entries = [];
+  let total = 0;
+  let hidden = 0;
+  let found = false;
+  for await (const e of auditEntries(file, () => (found = true))) {
+    if (tool && e.tool !== tool) continue;
+    if (decision && e.decision !== decision) continue;
+    if (domain && !String(e.domain || "").includes(domain)) continue;
+    // One that came since is not known about.
+    if (visible && !readable.get(e.session)) {
+      hidden += 1;
+      continue;
+    }
+    entries[total % max] = e;
+    total += 1;
+  }
+  if (!found) return { file, entries: [] };
   const newest = [];
   for (let i = 0; i < Math.min(total, max); i += 1) {
     newest.push(entries[(total - 1 - i) % max]);
   }
-  return { file, total, entries: newest };
+  return { file, total, ...(hidden ? { otherSessionEntries: hidden } : {}), entries: newest };
 }

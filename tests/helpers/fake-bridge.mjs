@@ -2,7 +2,11 @@
 // extension on its WebSocket that answers TOOL_CALL frames, driven over MCP
 // stdio. Returns { call(tool, args), approve(confirmId), tools(), instructions, frames, stop() }.
 // opts.join: a bridge from here; this one is a second client of the same port, without
-// an extension of its own. opts.timeoutMs: the longest wait for a reply (20 s).
+// an extension of its own. opts.worker with opts.port: the same by port alone.
+// opts.timeoutMs: the longest wait for a reply (20 s).
+// AUTODOM_SESSIONS=single by default: a test that is not about sessions makes one
+// conversation and passes no id.
+import "./isolate.cjs"; // in any case; a test loads it before everything else
 import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -17,10 +21,11 @@ const EXT_ORIGIN = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
 
 export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
   const home = opts.join?.home ?? (await mkdtemp(join(tmpdir(), "autodom-undo-e2e-")));
-  const PORT = opts.join?.port ?? (await freePort());
+  // One the system gives out: another run of the tests may be going on beside this one,
+  // and a server that finds its port taken joins the bridge that has it.
+  const PORT = opts.join?.port ?? opts.port ?? (await freePort());
   const child = spawn(process.execPath, [resolve(root, "server/index.js"), "--port", String(PORT)], {
-    // A home of its own, whatever the test has: the link token lies in the home folder, not in AUTODOM_HOME.
-    env: { ...process.env, HOME: home, USERPROFILE: home, AUTODOM_TEST_ROOT: process.env.AUTODOM_TEST_ROOT || home, AUTODOM_HOME: home, AUTODOM_BROKER: "0", AUTODOM_AUDIT: "0", AUTODOM_ALLOWED_EXTENSION_ORIGINS: EXT_ORIGIN, ...extraEnv },
+    env: { ...process.env, AUTODOM_HOME: home, AUTODOM_BROKER: "0", AUTODOM_AUDIT: "0", AUTODOM_TOOL_ERROR_LOG: join(home, "tool-errors.log"), AUTODOM_SESSIONS: "single", AUTODOM_ALLOWED_EXTENSION_ORIGINS: EXT_ORIGIN, ...extraEnv },
     stdio: ["pipe", "pipe", "pipe"],
   });
   // An unread stderr pipe fills up and stalls the server.
@@ -68,7 +73,7 @@ export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
   const frames = [];
   const asked = new Map(); // confirmId -> APPROVAL_REQUEST
   // Waits for the server's token, so for the server; a failure ends the test instead of the server living on.
-  const ws = opts.join ? undefined : await linkBrowser(PORT, { origin: EXT_ORIGIN }).catch((err) => {
+  const ws = opts.join || opts.worker ? null : await linkBrowser(PORT, { origin: EXT_ORIGIN }).catch((err) => {
     child.kill("SIGKILL");
     throw err;
   });
@@ -78,7 +83,7 @@ export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
     if (msg.type !== "TOOL_CALL") return;
     // Which page a call would act on: asked before it is held, and does nothing.
     if (msg.tool === "__approval_page") {
-      ws.send(JSON.stringify({ type: "TOOL_RESULT", id: msg.id, result: { page: { site: "page.test", tabId: 1 } } }));
+      ws.send(JSON.stringify({ type: "TOOL_RESULT", id: msg.id, result: opts.refused ? { refused: opts.refused } : { page: opts.page?.() ?? { site: "page.test", tabId: 1 } } }));
       return;
     }
     frames.push(msg);
@@ -118,6 +123,8 @@ export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
   const callRaw = async (name, args) => (await rpc("tools/call", { name, arguments: args })).result;
   // Frames the fake extension sends to the server (STEP_FRAME, STEPS_DROP, ...).
   const send = (frame) => ws.send(JSON.stringify(frame));
-  return { call, approve, callRaw, rpc, send, ws, home, port: PORT, frames, stop, tools, listTools, instructions: init.result?.instructions || "" };
+  // A second browser, proven, before its first KEEPALIVE.
+  const linkOther = () => linkBrowser(PORT, { origin: EXT_ORIGIN });
+  return { call, approve, callRaw, rpc, send, ws, linkOther, home, port: PORT, frames, stop, tools, listTools, instructions: init.result?.instructions || "" };
 }
 

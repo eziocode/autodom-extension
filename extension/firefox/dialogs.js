@@ -46,8 +46,9 @@
   //   onlyUser: why the agent cannot answer it }
   const open = new Map();
   const shown = new Map(); // tabId -> id of the dialog the service worker has as open
-  // tabId -> { id, answered, unheard, before } of the last one named to the agent, and the same of the
-  // one named before it. unheard: no reply that named it got there. Kept, also when it is gone, until the tab closes.
+  // tabId -> { id, clientId, answered, unheard, before } of the last one named to an agent, to whose, and the
+  // same of the one named before it. unheard: no reply that named it got there. Kept, also when it is gone, until
+  // the tab is given back or closes.
   const reported = new Map();
   const asking = []; // tabIds of requests whose dialog is being read
   const answered = new Map(); // id -> function to call when the page has its answer
@@ -137,21 +138,27 @@
   // An answer is for the dialog the agent knows, whatever has opened or gone since.
   // As long as no dialog of the tab has been named or answered, it is for the one that
   // is open when the call starts.
-  function dialogReported(tabId, id) {
+  function dialogReported(tabId, id, clientId = null) {
     const last = reported.get(tabId);
-    if (last?.id === id) last.unheard = false;
-    else if (id) reported.set(tabId, { id, before: last && { ...last, before: undefined } });
+    if (last?.id === id && last.clientId === clientId) last.unheard = false;
+    else if (id) reported.set(tabId, { id, clientId, before: last && { ...last, before: undefined } });
   }
   // One that is gone stays, so that the next one has to be named first.
-  function dialogNotReported(tabId, id) {
+  function dialogNotReported(tabId, id, clientId = null) {
     const last = reported.get(tabId);
-    if (last?.id !== id) return;
+    if (last?.id !== id || last.clientId !== clientId) return;
     last.unheard = true;
     if (!inTab(tabId).some((dialog) => dialog.id === id)) return;
     if (last.before) reported.set(tabId, last.before);
     else reported.delete(tabId);
   }
-  const dialogToAnswer = (tabId) => reported.get(tabId)?.id ?? shown.get(tabId);
+  // What one client was told is not known to another on the same tab: that one is told first.
+  const NOT_TOLD = "not told"; // no dialog has this id
+  function dialogToAnswer(tabId, clientId = null) {
+    const last = reported.get(tabId);
+    if (!last) return shown.get(tabId);
+    return last.clientId === clientId ? last.id : NOT_TOLD;
+  }
 
   function letGo(dialog) {
     dialog.release?.();
@@ -341,6 +348,7 @@
   function leaveTab(tabId) {
     if (AutoDOMTabGroup.clientOwning(tabId) != null) return; // another client has it too
     giveToUser(tabId, "the session has ended");
+    reported.delete(tabId);
     AutoDOMFirefoxCdp.detach({ tabId }).catch(() => {});
     chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: _removeHook, injectImmediately: true }).catch(() => {});
   }
@@ -428,8 +436,8 @@
       show(tabId);
     },
 
-    // dialogId: from dialogToAnswer(), taken when the call began.
-    async handleJavaScriptDialog(tabId, { accept, promptText, dialogId }) {
+    // dialogId: from dialogToAnswer(), taken when the call of `clientId` began.
+    async handleJavaScriptDialog(tabId, { accept, promptText, dialogId, clientId }) {
       await dropGone(tabId);
       const dialog = dialogId ? inTab(tabId).find((other) => other.id === dialogId) : inTab(tabId)[0];
       if (!dialog && dialogId) throw noLongerOpen(tabId, dialogId);
@@ -438,7 +446,7 @@
       // Out of the list first, so a second call cannot answer it too.
       take(dialog);
       const { id } = dialog;
-      dialogReported(tabId, id); // it stays the one the agent knows: a second answer is not for the next
+      dialogReported(tabId, id, clientId ?? null); // it stays the one the agent knows: a second answer is not for the next
       const report = reported.get(tabId);
       const answer = { accept: accept === true, ...(promptText !== undefined && { text: String(promptText) }) };
       const goesOn = new Promise((resolve) => answered.set(id, resolve));

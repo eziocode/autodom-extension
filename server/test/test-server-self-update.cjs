@@ -155,6 +155,7 @@ async function main() {
     stdio: ["pipe", "pipe", "pipe"],
     env: {
       ...process.env,
+      AUTODOM_SESSIONS: "single",
       AUTODOM_HOME,
       AUTODOM_INACTIVITY_TIMEOUT: "0",
       AUTODOM_RESTART_IDLE_MS: "200",

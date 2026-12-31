@@ -9,4 +9,5 @@
 - [Offscreen document](offscreen.md) - Keepalive heartbeat for the SW and host for the tab video recorder (MediaRecorder) (verified)
 - [Popup](popup.md) - Settings UI: Status, Security, Config, Chat, Features, Logs tabs (verified)
 - [Service worker TOOL_HANDLERS](sw-tool-handlers.md) - Map of tool name → handler in the 19k-line service worker; extended by media, workflow and scheduler modules (verified)
+- [Tab guard](tab-guard.md) - AutoDOMTabGuard: whose page a tab shows (judge), what the user did in it, and what a session is told before it acts (verified)
 - [Tab size](tab-size.md) - The only code that captures a tab over CDP or sets its device metrics; keeps the user's tab at its real size (verified)

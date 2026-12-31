@@ -23,6 +23,7 @@
       "AUTODOM_WF_STEP", "USER_ACTION", // recorders the worker started in that tab
       "AUTODOM_WF_ACT", // a workflow step asks whether its run still goes on; the token names the step
       "STOP_AGENT_RUN", // Stop on the run indicator
+      "AUTODOM_USER_INPUT", // the user acts in a tab AutoDOM created (tab-guard.js)
     ],
     panel: [
       // chat
@@ -45,7 +46,7 @@
   };
   const DIALOGS = ["AUTODOM_DIALOG_HOOK", "AUTODOM_DIALOG_NATIVE", "AUTODOM_DIALOG_CLOSED", "AUTODOM_LEAVING"];
   const OPENS = "AUTODOM_BLOCKED_OPENS";
-  const INPUT = "AUTODOM_USER_INPUT";
+  const INPUT = "AUTODOM_PAGE_INPUT";
   const HOOKS = { log: "AUTODOM_PAGE_LOG", mock: "AUTODOM_MOCK_ASK" };
   const PANEL_PAGES = ["sidepanel/index.html", "popup/popup.html"];
   const allowed = new Map(Object.entries(TYPES).map(([kind, types]) => [kind, new Set(types)]));

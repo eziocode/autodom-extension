@@ -367,17 +367,30 @@ test("a later call waits on the tab until the upload has its contents, as in Chr
     const one = page.input("one");
     bridge.answer = () => null;
     const done = [];
+    const { executeScript } = sw.chrome.scripting;
+    let filesAtClick = null;
+    sw.chrome.scripting.executeScript = async (call) => {
+      if (JSON.stringify(call.args ?? []).includes("#go")) filesAtClick ??= one.files.length;
+      return executeScript(call);
+    };
     const upload = sw.tool("upload_file", { selector: "#one", filePath: "/x/a.txt" }, { confirmed: true, approvedFor: SHOWN }).then((r) => done.push("upload") && r.result);
+    // Both calls can end within one turn of the loop: the contents come from a timer here,
+    // not from the test's own waiting, so that they do.
+    let turn = () => {};
+    const beat = setInterval(() => turn(), 5);
     const click = sw.tool("click", { selector: "#go", observe: false }).then(() => done.push("click"));
     for (let i = 0; i < 100 && !asked.length; i++) await new Promise((r) => setTimeout(r, 5));
     await new Promise((r) => setTimeout(r, 60));
     const clicked = () => sw.calls.some((c) => JSON.stringify(c.args ?? []).includes("#go"));
     assert.equal(clicked(), false, `lanes ${lanes}: the click ran while the upload was waiting`);
-    deliver({ id: asked[0].id, fileData: [file("a.txt", "1")] });
+    turn = () => {
+      clearInterval(beat);
+      deliver({ id: asked[0].id, fileData: [file("a.txt", "1")] });
+    };
     assert.equal((await upload).success, true);
     assert.equal(one.files.length, 1);
     await click;
-    assert.equal(clicked(), true);
+    assert.equal(filesAtClick, 1, `lanes ${lanes}: the click found the file in the form`);
     assert.deepEqual(done, ["upload", "click"]);
   }
 });
@@ -473,9 +486,9 @@ test("take_screenshot of a hidden tab never brings it forward, also when it fail
     for (const params of [{}, { fullPage: true }]) {
       const { result } = await sw.tool("take_screenshot", params);
       if (works) assert.equal(result.screenshot, `data:image/jpeg;base64,${b64("JPG")}`, JSON.stringify(result));
-      else assert.match(result.error, params.fullPage ? /^Screenshot failed: Firefox could not make a picture of 1000×4000 px: no/ : /^Screenshot failed: Firefox could not make a picture: no/);
+      else assert.match(result.error, params.fullPage ? /^Screenshot failed: Firefox could not make a picture of 1000×4000 px: no/ : /^Screenshot failed: Firefox could not make a picture of 1000×500 px: no/);
     }
-    assert.deepEqual(captured.map((c) => c.rect), [undefined, { x: 0, y: 0, width: 1000, height: 4000 }]);
+    assert.deepEqual(captured.map((c) => c.rect), [{ x: 0, y: 40, width: 1000, height: 500 }, { x: 0, y: 0, width: 1000, height: 4000 }]);
     assert.deepEqual(moved, []);
   }
 });
@@ -487,10 +500,9 @@ test("an action on Firefox gets its step picture", async () => {
   for (let i = 0; i < 200 && !sw.ws.sent.some((m) => m.type === "STEP_FRAME"); i++) await new Promise((r) => setTimeout(r, 5));
   const frame = sw.ws.sent.find((m) => m.type === "STEP_FRAME");
   assert.ok(frame, "no STEP_FRAME");
-  // The part in view, made smaller here as in Chromium (tab-size.js): 480 of the page's 1000 px.
-  assert.deepEqual(captured, [{ tabId: 1, format: "jpeg", quality: 60 }]);
-  assert.deepEqual(sw.images.map(({ width, height, quality }) => [width, height, quality]), [[480, 240, 0.4]]);
-  assert.equal(JSON.stringify(frame).includes(jpeg(480, 240)), true);
+  assert.equal(JSON.stringify(frame).includes(b64("JPG")), true);
+  // 480 of the page's 1000 px: smaller by Firefox itself, on a screen with 2 px per CSS px.
+  assert.deepEqual(captured[0], { tabId: 1, format: "jpeg", quality: 40, rect: { x: 0, y: 40, width: 1000, height: 500 }, scale: 0.48 });
 });
 
 test("the tools' own page expressions are matched whole, with the options they use", async () => {

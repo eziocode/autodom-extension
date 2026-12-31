@@ -48,6 +48,7 @@ Object.assign(process.env, {
   AUTODOM_APP_DIR: box.app,
   AUTODOM_NATIVE_HOST_HOME: box.nativeHost,
   AUTODOM_BROWSER_DIRS: box.browser,
+  AUTODOM_TOOL_ERROR_LOG: path.join(root, "tool-errors.log"), // else one file in /tmp for the whole machine
   AUTODOM_TEST_ROOT: root,
 });
 

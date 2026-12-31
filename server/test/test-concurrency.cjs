@@ -48,7 +48,7 @@ function spawnClient(name) {
   const p = cp.spawn("node", ["index.js", "--port", String(PORT)], {
     cwd: SERVER_CWD,
     stdio: ["pipe", "pipe", "pipe"],
-    env: { ...process.env, AUTODOM_HOME, AUTODOM_INACTIVITY_TIMEOUT: "0" },
+    env: { ...process.env, AUTODOM_SESSIONS: "single", AUTODOM_HOME, AUTODOM_INACTIVITY_TIMEOUT: "0" },
   });
   childProcs.push(p);
   const entry = { name, buf: "", proc: p };

@@ -58,7 +58,7 @@ async function load(page = {}) {
       for (const id of tabIds) {
         const from = tabs.get(id).windowId;
         grouped.push(id);
-        tabs.get(id).windowId = 1;
+        Object.assign(tabs.get(id), { windowId: 1, groupId: groupId ?? 7 });
         if (!tabsIn(from).length) windows.delete(from);
       }
       return groupId ?? 7;
@@ -173,14 +173,14 @@ test("wait_for_popup: AutoDOM's own popup is the answer, also when another one c
   assert.equal((await waiting).result.window?.windowId, windowId);
 });
 
-test("wait_for_popup: another page's popup is named at the end of the time, and not used", async () => {
+test("wait_for_popup: another page's popup is no answer, and named at the end of the time", async () => {
   const sw = await load();
   const waiting = sw.tool("wait_for_popup", { timeout: 300 });
   await sleep(20);
   const { tabId, windowId } = sw.opens(2, POPUP);
   const { result, ms } = await waiting;
-  assert.equal(result.window.windowId, windowId);
-  assert.match(result.hint, new RegExp(`not opened by AutoDOM's page.*pin_tab.*${tabId}`));
+  assert.deepEqual([result.success, result.error, result.window], [false, "No new popup/window opened within 300ms", undefined]);
+  assert.match(result.hint, new RegExp(`Window ${windowId} opened meanwhile, but not from AutoDOM's page.*pin_tab.*${tabId}`));
   assert.ok(ms >= 300 && ms < 800, `${ms} ms`);
   assert.equal((await sw.tool("__get_pinned_tab")).result.tabId, sw.own);
 });
@@ -204,19 +204,22 @@ test("wait_for_popup without isolation answers too when the popup closes at once
   assert.equal((await waiting).result.error, "No new popup/window opened within 600ms");
 });
 
-test("switch_to_popup: AutoDOM's popup becomes the target; another page's is an error that names the way", async () => {
+// What a session is told of a window of the user's (refuseWindow in tab-isolation.js).
+const USERS = (windowId) => new RegExp(`^TAB_IN_USE: window ${windowId} is the user's\\. .*pin_tab \\{tabId\\}`);
+
+test("switch_to_popup: AutoDOM's popup becomes the target; another page's is refused, and the way is named", async () => {
   const sw = await load();
   const mine = sw.opens(sw.own, POPUP);
   const theirs = sw.opens(2, POPUP);
   await sleep(20);
   const refused = (await sw.tool("switch_to_popup", { windowId: theirs.windowId })).result;
-  assert.match(refused.error, new RegExp(`Window ${theirs.windowId} .*pin_tab.*${theirs.tabId}`));
+  assert.match(refused.error, USERS(theirs.windowId));
   assert.equal(refused.success, undefined);
   assert.equal((await sw.tool("__get_pinned_tab")).result.tabId, sw.own, "the target is what it was");
   const { result } = await sw.tool("switch_to_popup", { windowId: mine.windowId });
   assert.deepEqual([result.success, result.activeTab.id], [true, mine.tabId]);
   assert.equal((await sw.tool("__get_pinned_tab")).result.tabId, mine.tabId);
-  assert.match((await sw.tool("switch_to_popup", { windowId: mine.windowId, tabId: 2 })).result.error, /no tab 2/);
+  assert.match((await sw.tool("switch_to_popup", { windowId: mine.windowId, tabId: 2 })).result.error, /^TAB_IN_USE: tab 2 is the user's/);
   assert.match((await sw.tool("switch_to_popup", { windowId: 12345 })).result.error, /^Failed to switch to window/);
 });
 
@@ -267,7 +270,7 @@ test("finish_session leaves a tab open that the user may have opened, and says s
   assert.equal((await sw.tool("__get_pinned_tab")).result.tabId, tabId);
   const { result } = await sw.tool("finish_session");
   assert.deepEqual([plain(result.closed), plain(result.leftOpen)], [[sw.own], [tabId]]);
-  assert.match(result.note, new RegExp(`Left open.*${tabId}`));
+  assert.match(result.note, new RegExp(`leftOpen stay open.*${tabId}`));
   assert.equal(sw.tabs.has(tabId), true);
 });
 
@@ -281,8 +284,9 @@ test("a tab that a workflow step opens from the page in front is taken in", asyn
   sw.chrome.runtime.onMessage.fire({ type: "AUTODOM_WF_ACT", token: "r:1" }, { id: sw.chrome.runtime.id, url: "https://crm.test/", tab: { id: sw.own } }, () => {});
   const { tabId } = sw.opens(sw.own);
   await sleep(20);
-  assert.deepEqual(plain((await sw.tool("finish_session")).result.leftOpen), [tabId]);
-  assert.equal(sw.tabs.has(before), true);
+  // The page opened the first one by itself, with nobody touching it.
+  assert.deepEqual(plain((await sw.tool("finish_session")).result.leftOpen), [before, tabId]);
+  assert.deepEqual([before, tabId].map((id) => sw.tabs.has(id)), [true, true]);
 });
 
 test("the waits say DIALOG_OPEN, also for a dialog that opens meanwhile", async () => {
@@ -334,9 +338,9 @@ test("close_popup refuses the user's popup, one of an unknown page, and one that
   sw.add({ id: 95, windowId: mixed.windowId });
   await sleep(20);
   for (const [{ windowId }, tabId, text] of [
-    [theirs, theirs.tabId, NOT_OURS(theirs.windowId, theirs.tabId)],
-    [unknown, unknown.tabId, NOT_OURS(unknown.windowId, unknown.tabId)],
-    [mixed, 95, new RegExp(`^Window ${mixed.windowId} also holds tab 95, which is not AutoDOM's.*close_tab \\{tabId: ${mixed.tabId}\\}`)],
+    [theirs, theirs.tabId, USERS(theirs.windowId)],
+    [unknown, unknown.tabId, USERS(unknown.windowId)],
+    [mixed, 95, USERS(mixed.windowId)],
   ]) {
     const { result } = await sw.tool("close_popup", { windowId });
     assert.match(result.error, text);
@@ -357,7 +361,7 @@ test("close_popup gives a lent popup, or one the user may have opened, back to t
   assert.equal((await waiting).result.window?.windowId, maybe.windowId);
   for (const { tabId, windowId } of [lent, maybe]) {
     const { result } = await sw.tool("close_popup", { windowId });
-    assert.deepEqual([result.success, result.released, result.restoredTabId, result.closedWindowId], [true, true, tabId, undefined], JSON.stringify(result));
+    assert.deepEqual([result.success, result.released, result.restoredTabIds?.join(), result.closedWindowId], [true, true, String(tabId), undefined], JSON.stringify(result));
     assert.match(result.note, new RegExp(`Window ${windowId} was not closed`));
     assert.equal(sw.windows.has(windowId), true);
     assert.equal(sw.run(`AutoDOMTabGroup.clientOwning(${tabId})`), null);
@@ -370,14 +374,16 @@ test("close_popup and switch_to_popup refuse another client's popup, without the
   await sleep(20);
   for (const tool of ["close_popup", "switch_to_popup"]) {
     const { error } = (await sw.tool(tool, { windowId }, "other")).result;
-    assert.match(error, new RegExp(`^Window ${windowId} belongs to another AutoDOM client`), tool);
+    assert.equal(error, `TAB_IN_USE: window ${windowId} is in use by another AutoDOM session.`, tool);
     assert.doesNotMatch(error, /pin_tab/);
   }
   assert.equal(sw.windows.has(windowId), true);
 });
 
-test("close_popup: a normal window and one that is not there answer as before", async () => {
+test("close_popup: a normal window and one that is not there are errors", async () => {
   const sw = await load();
+  assert.match((await sw.tool("close_popup", { windowId: 1 })).result.error, USERS(1));
+  for (const id of [...sw.tabs.keys()]) if (id !== sw.own) sw.tabs.delete(id); // now all of it is the session's
   assert.match((await sw.tool("close_popup", { windowId: 1 })).result.error, /^Refusing to close window 1: not a popup window/);
   assert.match((await sw.tool("close_popup", { windowId: 777 })).result.error, /^Failed to close window: No window with id: 777/);
 });
@@ -408,7 +414,7 @@ async function plainly({ from = 0 } = {}) {
   };
   // What the script in the page says of a trusted event.
   const input = (kind, at = Date.now(), place = {}, id = Math.random()) =>
-    inputs.push({ id, kind, at, ...place }) && sw.chrome.runtime.onMessage.fire({ type: "AUTODOM_USER_INPUT", id, kind, at, ...place }, { id: sw.chrome.runtime.id, url: "https://crm.test/", tab: { id: sw.own } }, () => {});
+    inputs.push({ id, kind, at, ...place }) && sw.chrome.runtime.onMessage.fire({ type: "AUTODOM_PAGE_INPUT", id, kind, at, ...place }, { id: sw.chrome.runtime.id, url: "https://crm.test/", tab: { id: sw.own } }, () => {});
   // The user turns to a window: the browser then calls its tab the active one.
   const looksAt = (tabId) => {
     const { query } = sw.chrome.tabs;
@@ -458,16 +464,16 @@ test("without isolation: a popup counts as the caller's when its call acted on t
   assert.ok((await sw.tool("close_popup", { windowId: later.windowId })).result.error, "so long after the click it may be the user's");
 });
 
-test("a popup lent before isolation was switched off goes back to the user, unless force says otherwise", async () => {
-  for (const [tool, args, closes] of [["close_popup", ({ windowId }) => ({ windowId })], ["close_tab", ({ tabId }) => ({ tabId })], ["close_tab", ({ tabId }) => ({ tabId, force: true }), true]]) {
+test("a popup lent before isolation was switched off goes back to the user, also with force", async () => {
+  for (const [tool, args] of [["close_popup", ({ windowId }) => ({ windowId })], ["close_tab", ({ tabId }) => ({ tabId })], ["close_tab", ({ tabId }) => ({ tabId, force: true })]]) {
     const sw = await load();
     const lent = sw.opens(2, POPUP);
     await sw.tool("pin_tab", { tabId: lent.tabId });
     sw.run("AutoDOMTabGroup.isEnabled = async () => false");
     const { result } = await sw.tool(tool, args(lent));
     assert.equal(result.success, true, JSON.stringify(result));
-    assert.equal(result.released, closes ? undefined : true, tool);
-    assert.equal(sw.windows.has(lent.windowId), !closes, tool);
+    assert.equal(result.released, true, tool);
+    assert.equal(sw.windows.has(lent.windowId), true, tool);
     assert.equal(sw.run(`AutoDOMTabGroup.clientOwning(${lent.tabId})`), null);
   }
 });
@@ -517,7 +523,7 @@ test("close_tab with isolation takes no popup of the user's either, and without 
   const sw = await load();
   const theirs = sw.opens(2, POPUP);
   await sleep(20);
-  assert.match((await sw.tool("close_tab", { tabId: theirs.tabId })).result.error, /protected/);
+  assert.match((await sw.tool("close_tab", { tabId: theirs.tabId })).result.error, /^TAB_IN_USE: tab \d+ is the user's/);
   const plainly = await load({ local: { isolationEnabled: false } });
   plainly.add({ id: 90 });
   assert.equal((await plainly.tool("close_tab", { tabId: 90 })).result.closedTabId, 90);
@@ -617,6 +623,7 @@ test("a popup window that also holds a lent tab: close_tab is not said to close 
   const lent = sw.opens(2, POPUP);
   await sw.tool("pin_tab", { tabId: lent.tabId });
   sw.add({ id: 95, windowId: lent.windowId });
+  sw.run("AutoDOMTabGroup.isEnabled = async () => false"); // with isolation on, refuseWindow says it
   const { error } = (await sw.tool("close_popup", { windowId: lent.windowId })).result;
   assert.match(error, new RegExp(`close_tab \\{tabId: ${lent.tabId}\\} gives the tab .* back to them`));
   assert.doesNotMatch(error, /closes only/);

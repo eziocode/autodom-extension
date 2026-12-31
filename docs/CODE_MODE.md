@@ -92,6 +92,33 @@ are in [codemode-bench.json](codemode-bench.json).
   result shape, about 100 B.
 - Tokens are bytes / 4, not a tokenizer count.
 
+- The table was measured before sessions existed. `session` and `task` now add
+  about 780 tokens to the default list and 5,000 to the full one, the same for
+  every approach per tool listed.
+
+## Sessions
+
+A script runs in the session of its `run_code` call. Pass `task` or `session`
+next to `code`; inside the script there is nothing to pass:
+
+```js
+run_code {
+  task: "Docs dashboard",   // first call; later calls: session: "<id from the reply>"
+  code: `await autodom.navigate({ url: "https://example.com/docs" });
+         return (await autodom.extract_text({ selector: "h1" })).text;`
+}
+```
+
+- Every `autodom.*` call acts on that session's tabs only.
+- If the session's tab is closed or taken by the user, or the user opens a page
+  in it, the script ends at its next call with `TAB_CLOSED`, `TAB_MOVED` or
+  `TAB_NAVIGATED`. `try`/`catch` does not keep it going. The error says what
+  changed. A tab with a page the user opened is theirs: run a script for the
+  rest in a new tab.
+- `TAB_IN_USE` ends it too: the script named a tab of another session or of the
+  user.
+- A paused script goes on in the session that started it.
+
 ## Rerun
 
 ```bash

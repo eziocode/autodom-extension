@@ -340,15 +340,16 @@ test("finish_session drops the session's frames", async () => {
   assert.equal(mine[0].reason, "finish_session");
 });
 
-test("finish_session drops the frames even where tab groups are unsupported (the early-return path)", async () => {
+test("finish_session drops the frames and hands the tab back where tab groups are unsupported", async () => {
   const sw = await ready({ noTabGroups: true, cdp: cdpPage() });
   await on(sw);
   await sw.tool("click", CLICK);
   await waitFor(() => frames(sw)[0]);
   const { result } = await sw.tool("finish_session", {});
   assert.equal(result.finished, true);
-  assert.equal(result.isolated, false, "no tab groups: finish_session returns before Tab.release");
-  assert.deepEqual(plain(drops(sw).map((d) => [d.clientId, d.reason])), [["codex", "finish_session"]]);
+  assert.equal(result.isolated, true, "isolation does not depend on tab groups");
+  assert.deepEqual(plain(result.restored), [1]);
+  assert.deepEqual(plain(drops(sw)[0]), { type: "STEPS_DROP", clientId: "codex", reason: "finish_session" });
 });
 
 test("a new session after finish_session numbers from 1 again", async () => {
@@ -362,18 +363,18 @@ test("a new session after finish_session numbers from 1 again", async () => {
   assert.equal(result.step, 1);
 });
 
-test("CLIENT_GONE drops the client's frames", async () => {
+test("CLIENT_GONE drops the frames of a client with no tab at once, of one with tabs when they are released", async () => {
   const sw = await ready({ cdp: cdpPage() });
   await on(sw);
   await sw.tool("click", CLICK);
   await waitFor(() => frames(sw)[0]);
-  sw.run("_onWsConn_CLIENT_GONE({ type: 'CLIENT_GONE', clientId: 'codex' })");
-  await waitFor(() => drops(sw)[0]);
-  assert.equal(drops(sw)[0].clientId, "codex");
-  assert.equal(drops(sw)[0].reason, "client_gone");
+  await sw.run("_onWsConn_CLIENT_GONE({ type: 'CLIENT_GONE', clientId: 'cursor', sessions: ['codex'] })");
+  assert.deepEqual(drops(sw).map((d) => [d.clientId, d.reason]), [["cursor", "client_gone"]]);
+  await sw.run("AutoDOMTabGroup.sweepIdle(Date.now() + 120000)");
+  assert.deepEqual(drops(sw).slice(1).map((d) => [d.clientId, d.reason]), [["codex", "disconnect"]]);
 });
 
-test("the idle sweep and releaseAll reach the same hook", async () => {
+test("the sweep reaches the same hook", async () => {
   const sw = await ready({ cdp: cdpPage() });
   await on(sw);
   await sw.tool("click", CLICK);

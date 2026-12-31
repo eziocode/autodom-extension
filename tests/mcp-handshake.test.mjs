@@ -1,36 +1,34 @@
 import "./helpers/isolate.cjs"; // first: own home, temp and data folders
-import test, { after } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { freePort, holdPort } from "./helpers/free-port.mjs";
+import net from "node:net";
+import { freePort } from "./e2e/mcp-client.mjs";
 
 const execFileAsync = promisify(execFile);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SERVER = join(root, "server/index.js");
 const SELFTEST = join(root, "scripts/mcp-selftest.mjs");
 
-// The server starts a broker that outlives it. Its lock file is in this run's own folder.
-after(() => {
-  for (const name of readdirSync(tmpdir())) {
-    if (!/^autodom-bridge-\d+\.json$/.test(name)) continue;
-    try {
-      process.kill(JSON.parse(readFileSync(join(tmpdir(), name), "utf8")).pid);
-    } catch { /* it has stopped by itself */ }
-  }
-});
+// A throwaway data folder, so the bridge never reads or writes the developer's ~/.autodom.
+const AUTODOM_HOME = mkdtempSync(join(tmpdir(), "autodom-test-"));
+process.on("exit", () => rmSync(AUTODOM_HOME, { recursive: true, force: true }));
+// A broker a test starts goes soon after its last client.
+const ENV = { ...process.env, AUTODOM_HOME, AUTODOM_BROKER_ORPHAN_EXIT_MS: "3000" };
 
 async function selftest(args, env = {}) {
   try {
     const { stdout } = await execFileAsync(
       process.execPath,
-      [SELFTEST, SERVER, "--json", ...args],
-      { cwd: root, timeout: 60000, env: { ...process.env, ...env } },
+      [SELFTEST, SERVER, "--json", "--init-budget", "60000", ...args],
+      { cwd: root, timeout: 60000, env: { ...ENV, ...env } },
     );
     return JSON.parse(stdout);
   } catch (err) {
@@ -44,42 +42,78 @@ async function selftest(args, env = {}) {
   }
 }
 
-test("initialize is answered fast on a free port and attaches to a broker", async () => {
+// The server as a client starts it, `initialize` already in its pipe. `err()` is what it has
+// logged so far, `replied` settles with the answer.
+function startServer(port, env = {}) {
+  const child = spawn(process.execPath, [SERVER, "--port", String(port)], {
+    stdio: ["pipe", "pipe", "pipe"],
+    cwd: join(root, "server"),
+    env: { ...ENV, ...env },
+  });
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", (c) => { stderr += c; });
+  const replied = new Promise((res, rej) => {
+    child.stdout.setEncoding("utf8").once("data", res);
+    child.once("exit", () => rej(new Error(`the server exited: ${stderr}`)));
+  });
+  replied.catch(() => {});
+  child.stdin.write(`${JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "initialize",
+    params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "handshake-test", version: "1" } },
+  })}\n`);
+  const logged = async (pattern, ms = 30000) => {
+    for (const end = Date.now() + ms; !pattern.test(stderr); await sleep(50)) {
+      assert.ok(Date.now() < end, `the server never logged ${pattern}: ${stderr}`);
+    }
+  };
+  return { child, replied, logged, err: () => stderr };
+}
+
+test("on a free port the handshake is healthy and a broker is attached", async () => {
   const report = await selftest(["--port", String(await freePort()), "--timeout", "20000"]);
   assert.equal(report.ok, true, JSON.stringify(report.checks, null, 2));
   // Broker mode: the stdio process spawns a detached --bridge-only broker
   // for the port and attaches to it as a worker (proxy). Legacy mode
   // (AUTODOM_BROKER=0) still elects itself primary.
   assert.ok(["proxy", "primary"].includes(report.role), `role=${report.role}`);
-  assert.ok(
-    report.initializeMs < 1000,
-    `initialize took ${report.initializeMs}ms, expected <1000ms`,
-  );
 });
 
-test("initialize stays fast while the port is held by a foreign process", async () => {
-  // This is the regression that broke IntelliJ AI Assistant and Copilot:
-  // the election used to run *before* the stdio transport was attached, so
-  // a contended port delayed the handshake past the client's deadline.
-  const squatter = await holdPort();
-  const squattedPort = squatter.address().port;
+// This is the regression that broke IntelliJ AI Assistant and Copilot: the
+// election used to run *before* the stdio transport was attached, so a
+// contended port delayed the handshake past the client's deadline.
+// Proved by order, not by the clock: the first thing the server logs once it
+// has waited for the port, after some 4 s of its own timers, must come after
+// the answer. A busy machine slows both.
+for (const [mode, env, waited] of [
+  ["with a broker", {}, /election round 1 of \d+ failed/],
+  ["as its own bridge", { AUTODOM_BROKER: "0" }, /still in use after \d+ retries/],
+]) {
+  test(`initialize does not wait for a port held by a foreign process (${mode})`, async () => {
+    const squatter = net.createServer();
+    await new Promise((res, rej) => squatter.once("error", rej).listen(0, "127.0.0.1", res));
+    const { port } = squatter.address();
+    const server = startServer(port, { ...env, AUTODOM_DEBUG: "1" });
+    try {
+      assert.match(await server.replied, /"serverInfo"/);
+      await sleep(100); // stderr is a pipe of its own: let it catch up
+      assert.doesNotMatch(server.err(), waited, "initialize was answered only after the wait for the port");
+      await server.logged(waited); // and there was a wait
+    } finally {
+      server.child.kill("SIGKILL");
+      squatter.close();
+    }
+  });
+}
+
+test("a port held by a foreign process ends in an honest degraded state", async () => {
+  const squatter = net.createServer();
+  await new Promise((res, rej) => squatter.once("error", rej).listen(0, "127.0.0.1", res));
+  const port = String(squatter.address().port);
   try {
-    const report = await selftest([
-      "--port",
-      String(squattedPort),
-      "--timeout",
-      "45000",
-    ]);
-    // Settling a held port takes about 15 s, and that is how late the answer was. A busy
-    // machine alone makes it up to 4 s, so the limit lies between the two.
-    assert.ok(
-      report.initializeMs < 7000,
-      `initialize took ${report.initializeMs}ms under port contention, expected <7000ms`,
-    );
-    // A plain TCP squatter is not a primary bridge, so the election must
-    // end in an honest degraded state rather than a misleading one.
+    // A plain TCP squatter is not a primary bridge.
+    const report = await selftest(["--port", port, "--timeout", "45000"]);
     assert.equal(report.role, "degraded");
-    assert.match(report.roleDetail || "", new RegExp(String(squattedPort)));
+    assert.match(report.roleDetail || "", new RegExp(port));
   } finally {
     squatter.close();
   }
@@ -143,18 +177,13 @@ test("hand-built tools/list stays equivalent to the SDK's shape", async () => {
 });
 
 test("SIGHUP does not kill the bridge", async () => {
-  const child = spawn(process.execPath, [SERVER, "--port", String(await freePort())], {
-    stdio: ["pipe", "pipe", "pipe"],
-    cwd: join(root, "server"),
-  });
-  let stderr = "";
-  child.stderr.on("data", (c) => { stderr += c.toString("utf8"); });
+  const { child, replied, logged } = startServer(await freePort());
   try {
-    await new Promise((res) => setTimeout(res, 800));
+    await replied;
     child.kill("SIGHUP");
-    await new Promise((res) => setTimeout(res, 800));
-    assert.equal(child.exitCode, null, "process exited on SIGHUP");
-    assert.match(stderr, /SIGHUP ignored/);
+    await logged(/SIGHUP ignored/);
+    await sleep(300);
+    assert.deepEqual([child.exitCode, child.signalCode], [null, null], "process exited on SIGHUP");
   } finally {
     child.kill("SIGKILL");
   }

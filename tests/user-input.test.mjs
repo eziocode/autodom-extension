@@ -83,7 +83,7 @@ test("the page says that there was input, never what; and is as before a moment 
   w.page.does("keydown", { key: "s", code: "KeyS" });
   w.page.does("pointerdown", { isTrusted: false });
   assert.equal(typeof w.heard[0].id, "number");
-  assert.deepEqual(w.heard, [{ type: "AUTODOM_USER_INPUT", id: w.heard[0].id, at: 100000, kind: "keydown" }]);
+  assert.deepEqual(w.heard, [{ type: "AUTODOM_PAGE_INPUT", id: w.heard[0].id, at: 100000, kind: "keydown" }]);
   end();
   await w.pass(7000);
   assert.deepEqual([w.page.listeners, "__autodomInput" in w.page.window], [[], false]);

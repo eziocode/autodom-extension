@@ -603,8 +603,8 @@ test("a tool that names a dialog which has just gone does not clear what was nam
   assert.equal(page.done, false);
 });
 
-test("what was named is forgotten with the tab, not when it is given back", async () => {
-  const { open, browser, chrome, giveBack } = await dialogs({ mode: "always", owned: [], adopted: [1] });
+test("what was named is forgotten when the tab is given back, and with the tab", async () => {
+  const { open, browser, giveBack } = await dialogs({ mode: "always", owned: [], adopted: [1] });
   const page = await open(1, { message: "Save draft?" });
   browser.dialogReported(1, page.id);
   const id = browser.dialogToAnswer(1);
@@ -612,9 +612,35 @@ test("what was named is forgotten with the tab, not when it is given back", asyn
   page.close();
   await settle();
   await giveBack(1);
-  assert.equal(browser.dialogToAnswer(1), id);
-  chrome.tabs.onRemoved.fire(1);
   assert.equal(browser.dialogToAnswer(1), undefined);
+  const { open: openOwn, browser: own, chrome: ownChrome } = await dialogs();
+  const other = await openOwn(1, { message: "Save draft?" });
+  own.dialogReported(1, other.id);
+  other.close();
+  await settle();
+  assert.ok(own.dialogToAnswer(1), "kept while the session has the tab");
+  ownChrome.tabs.onRemoved.fire(1);
+  assert.equal(own.dialogToAnswer(1), undefined);
+});
+
+test("what one caller was told is not taken for what another one on the tab knows", async () => {
+  const { open, browser, cdp } = await dialogs();
+  const first = await open(1, { message: "Save draft?" });
+  browser.dialogReported(1, first.id, "ses_a");
+  const toldToA = browser.dialogToAnswer(1, "ses_a");
+  first.close();
+  await settle();
+  assert.equal(browser.dialogToAnswer(1, "ses_a"), toldToA, "the caller itself stays bound to it");
+  const page = await open(1, { message: "Delete everything?" });
+  // B has heard of neither: it is told of this one, and answers it with its next call.
+  const early = cdp.sendCommand({ tabId: 1 }, "Page.handleJavaScriptDialog", { accept: true, dialogId: browser.dialogToAnswer(1, "ses_b"), clientId: "ses_b" });
+  await assert.rejects(early, /^Error: Nothing was answered\. A dialog is open that has not been reported yet: confirm "Delete everything\?"/);
+  browser.dialogReported(1, page.id, "ses_b");
+  await cdp.sendCommand({ tabId: 1 }, "Page.handleJavaScriptDialog", { accept: false, dialogId: browser.dialogToAnswer(1, "ses_b"), clientId: "ses_b" });
+  await page.over;
+  assert.deepEqual(page.answer, { accept: false });
+  assert.notEqual(browser.dialogToAnswer(1, "ses_b"), toldToA, "and what B answered is B's");
+  assert.ok(browser.dialogToAnswer(1, "ses_b"));
 });
 
 test("with dialogWatch off, a watched tab keeps its hook on the next page", async () => {

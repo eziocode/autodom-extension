@@ -32,6 +32,8 @@ function adapter(files, chrome = {}, navigator = {}) {
     navigator,
     setInterval: (fn, ms) => (timers.set(++seq, { fn, ms }), seq),
     clearInterval: (id) => timers.delete(id),
+    setTimeout,
+    clearTimeout,
   };
   ctx.globalThis = ctx;
   vm.createContext(ctx);
@@ -46,7 +48,7 @@ test("chromium adapter is a pass-through", () => {
   const { browser, timers } = adapter(CHROMIUM, chrome);
   assert.equal(browser.cdp, chrome.debugger);
   assert.equal(browser.engine, "chromium");
-  assert.deepEqual(plain(browser.can), { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true, watchQuietly: false, sizeInCssPx: false, sizeOutlivesDebugger: false });
+  assert.deepEqual(plain(browser.can), { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true, scaledCapture: false, watchQuietly: false, sizeInCssPx: false, sizeOutlivesDebugger: false });
   browser.keepAwake(true);
   assert.equal(timers.size, 0);
 });
@@ -85,7 +87,7 @@ test("gecko name is Firefox, and it cannot do what only DevTools can", () => {
   const { browser, ctx } = adapter(GECKO);
   assert.equal(browser.name(), "Firefox");
   assert.equal(browser.engine, "gecko");
-  assert.deepEqual(plain(browser.can), { trustedInput: false, axTree: false, cspEval: false, tabSound: false, localFiles: false, showToCapture: false, watchQuietly: true, sizeInCssPx: true, sizeOutlivesDebugger: true });
+  assert.deepEqual(plain(browser.can), { trustedInput: false, axTree: false, cspEval: false, tabSound: false, localFiles: false, showToCapture: false, scaledCapture: true, watchQuietly: true, sizeInCssPx: true, sizeOutlivesDebugger: true });
   assert.deepEqual(plain(browser.notPossible("print_to_pdf", "no API")), { error: "print_to_pdf is not possible in Firefox: no API" });
   // The debugger's stand-in loads after the adapter, so it is looked up each time.
   assert.equal(browser.cdp, undefined);
@@ -647,4 +649,27 @@ test("on Firefox navigate to something that opens no page still returns", async 
   const { result, ms } = await sw.tool("navigate", { url });
   assert.equal(result.loaded, true);
   assert.ok(ms < 2000, `${ms} ms`);
+});
+
+test("on Chromium a page that asks before it is left ends the wait for its close, at once or after a time limit", async () => {
+  const onEvent = event();
+  const { browser, ctx } = adapter(CHROMIUM, { debugger: { onEvent } });
+  const asks = (tabId, type = "beforeunload") => onEvent.fire({ tabId }, "Page.javascriptDialogOpening", { type, message: "" });
+  const never = () => new Promise(() => {});
+  const close = browser.leavePage("close_tab", 5, never);
+  asks(6);
+  asks(5, "alert");
+  asks(5);
+  assert.match((await close).error, /asks before it is left.*handle_dialog/);
+  assert.equal(await browser.leavePage("close_tab", 5, async () => {}), undefined);
+  await assert.rejects(browser.leavePage("close_tab", 5, async () => Promise.reject(new Error("no tab"))), /no tab/);
+  // A question on the way to another page is the agent's to answer, as any dialog.
+  assert.equal(await browser.leavePage("navigate", 5, async () => (asks(5), "went")), "went");
+  let limit;
+  ctx.setTimeout = (fn, ms) => (limit = { fn, ms });
+  const silent = browser.leavePage("finish_session", 5, never);
+  assert.ok(limit.ms <= 3000);
+  limit.fn();
+  assert.match((await silent).error, /did not close/);
+  assert.equal(onEvent.listeners?.length ?? 0, 0, "no listener left behind");
 });

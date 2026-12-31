@@ -15,35 +15,36 @@ entity: ../../../extension/content/chat-panel.js
 
 ## Why this shape
 
-A page can read and click everything in its own document, so the chat, its prompts and its history
-live in the extension's page only (`sidepanel/index.html`). `sidepanel/bootstrap.js` sets
-`window.__AUTODOM_SIDE_PANEL_MODE__` before the script loads; without it `chat-panel.js` does nothing.
-The panel is also where ActionGate prompts appear and where the user changes approval rules
-(`/rules`): agents cannot.
+A page can read and click everything in its own document, so the chat, its prompts and its history live in
+the extension's page only (`sidepanel/index.html`). `sidepanel/bootstrap.js` sets
+`window.__AUTODOM_SIDE_PANEL_MODE__` before the script loads; without it `chat-panel.js` does nothing. The
+panel is also where ActionGate prompts appear and where the user changes approval rules (`/rules`): agents
+cannot.
 
 ## Shape
 
 - `extension/sidepanel/index.html` loads `approvals.js`, `bootstrap.js`, `common/webext-api.js`,
-  `content/chat-panel.js`; the toolbar icon opens it (`setPanelBehavior`; `side_panel` in manifest; in Firefox
-  `sidebar_action`, and `action.onClicked` toggles it).
+  `content/chat-panel.js`; the toolbar icon opens it (`setPanelBehavior`; `side_panel` in manifest; in
+  Firefox `sidebar_action`, and `action.onClicked` toggles it).
 - Ctrl/Cmd+Shift+K toggles it (`AutoDOMBrowser.panel.toggle`, [browser-adapter](browser-adapter.md));
-  Ctrl/Cmd+Shift+L opens it with the cursor in the prompt (`panel.openPrompt` → `AUTODOM_SIDEPANEL_FOCUS`).
+  Ctrl/Cmd+Shift+L opens it with the cursor in the prompt (`AutoDOMBrowser.panel.openPrompt` →
+  `AUTODOM_SIDEPANEL_FOCUS`).
 - Prompts: `_askChatUser` in the service worker; with no panel open they wait in `approvals.js`.
-- Talks to SW; SW routes to the chat agent ([agent-tools](agent-tools.md)) or to the IDE agent
-  over the bridge (`get_pending_chat_requests` / `respond_to_chat`).
-- Chat-panel requests act on the user's tab (bypass isolation) under client id
-  `<MY_CLIENT_ID>:chat`: `server/index.js:865-872`.
-- A chat answered by a command-line tool runs in the bridge: `runCliPrompt` (`server/index.js:8695`), arguments from
-  `server/cli-args.js` (AutoDOM's tools or none, the prompt on stdin), Claude and Copilot attached to AutoDOM's
-  tools by `_attachChatMcp` (`server/index.js:8651`). Provider addresses: `server/provider-url.js`, same function in
-  `extension/background/providers.js`.
+- Talks to SW; SW routes to the chat agent ([agent-tools](agent-tools.md)) or to the IDE agent over the
+  bridge (`get_pending_chat_requests` / `respond_to_chat`).
+- Chat-panel requests act on the user's tab (bypass isolation) under client id `<MY_CLIENT_ID>:chat`:
+  `server/index.js`.
+- A chat answered by a command-line tool runs in the bridge: `runCliPrompt` (`server/index.js`), arguments
+  from `server/cli-args.js` (AutoDOM's tools or none, the prompt on stdin), Claude and Copilot attached to
+  AutoDOM's tools by `_attachChatMcp` (`server/index.js`). Provider addresses: `server/provider-url.js`,
+  same function in `extension/background/providers.js`.
 
 ## Connected to
 
 - **joins:** [action-gate](../permissions/action-gate.md) (prompts, `/rules`);
   [agent-tools](agent-tools.md); [tab-isolation](../storage/tab-isolation.md);
-  [workflows-runs](../storage/workflows-runs.md) (`/teach`); [schedules](../storage/schedules.md)
-  (shortcuts as `/<name>`).
+  [workflows-runs](../storage/workflows-runs.md) (`/teach`); [schedules](../storage/schedules.md) (shortcuts
+  as `/<name>`).
 - **looks-like-but-is-not:** [popup](popup.md) (settings UI, also has a Chat tab).
 
 ## If you change this

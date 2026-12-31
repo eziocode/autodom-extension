@@ -873,3 +873,61 @@ test("code mode: pageEval is kept through a pause and a replay", async () => {
   assert.equal(done.report.result, "PageEvalDenied", "a resumed run keeps its policy");
   assert.deepEqual(second.calls.map((c) => c[0]), ["submit"]);
 });
+
+test("code mode: a script ends at the first result that says stop, also when it catches errors", async () => {
+  const lost = { error: "TAB_NAVIGATED: something else changed the page from https://a.test/ to https://b.test/.", code: "TAB_NAVIGATED", stop: true, from: "https://a.test/", to: "https://b.test/" };
+  const over = { error: "SESSION_UNKNOWN: there is no such session in this browser (finished).", code: "SESSION_UNKNOWN" };
+  for (const answer of [lost, over]) {
+    let n = 0;
+    const read = { name: "read", description: "Read.", parameters: z.object({}), execute: async () => JSON.stringify(++n === 2 ? answer : { success: true, text: "mine" }) };
+    const { codeMode, calls } = fakeServer({ defs: [read] });
+    const { report } = await codeMode.run({ code: `for (let i = 0; i < 5; i++) { try { console.log((await autodom.read()).text); } catch (e) { console.log("caught"); } } return "done";` });
+    assert.equal(report.ok, false, JSON.stringify(report));
+    assert.equal(report.stopped.reason, answer.error);
+    assert.equal(report.stopped.info.code, answer.code);
+    assert.equal(report.stopped.info.to, answer.to);
+    assert.equal(calls.length, 2, "no further call");
+    assert.deepEqual(report.logs, ["mine"], "nothing was caught");
+  }
+});
+
+test("code mode: the calls a stopped script sent together are cancelled, and neither catch nor finally goes on", async () => {
+  const signals = [];
+  let sent = 0;
+  const defs = [{ name: "act", description: "Act.", parameters: z.object({ n: z.number() }), execute: async () => null }];
+  const codeMode = createCodeMode({
+    getDefinitions: () => defs,
+    jsonSchemaFor: (p) => z.toJSONSchema(p, { io: "input" }),
+    tierOf: () => "write",
+    parseHeld: () => null,
+    invoke: async (_def, { n }, { signal }) => {
+      sent++;
+      signals.push(signal);
+      if (n === 1) return { error: "TAB_CLOSED: this session's tab was closed.", code: "TAB_CLOSED", stop: true };
+      return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ error: "CANCELLED", cancelled: true })));
+    },
+  });
+  for (const all of ["all", "allSettled"]) {
+    sent = 0;
+    signals.length = 0;
+    const { report } = await codeMode.run({
+      code: `try { await Promise.${all}([1,2,3].map((n) => autodom.act({ n }))); await autodom.act({ n: 4 }); }
+        catch (e) { console.log("caught"); await autodom.act({ n: 5 }); } finally { console.log("finally"); await autodom.act({ n: 6 }); } return "done";`,
+    });
+    assert.match(report.stopped?.reason ?? "", /^TAB_CLOSED/, JSON.stringify(report));
+    assert.equal(sent, 3, "nothing after the stop");
+    assert.deepEqual(signals.map((s) => s.aborted), [true, true, true]);
+    assert.equal(report.logs, undefined);
+    assert.equal(report.ok, false);
+  }
+});
+
+test("code mode: a script may read the run of a session that ended; an ended session of its own stops it", async () => {
+  const error = "SESSION_UNKNOWN: there is no such session in this browser (finished).";
+  const read = (answer) => ({ name: "run_status", description: "Read a run.", parameters: z.object({}), execute: async () => JSON.stringify(answer) });
+  const code = `try { await autodom.run_status(); } catch (e) { return e.details.status; }`;
+  const old = await fakeServer({ defs: [read({ ok: true, runId: "run_1", status: "failed", error, code: "SESSION_UNKNOWN" })] }).codeMode.run({ code });
+  assert.equal(old.report.result, "failed", JSON.stringify(old.report));
+  const own = await fakeServer({ defs: [read({ error, code: "SESSION_UNKNOWN" })] }).codeMode.run({ code });
+  assert.equal(own.report.stopped?.reason, error, JSON.stringify(own.report));
+});

@@ -11,26 +11,25 @@ entity: ../../../extension/background/scheduler.js
 
 # Schedules and shortcuts
 
-`AutoDOMScheduler` (`extension/background/scheduler.js`): timed runs, plus "shortcuts" (named
-prompts exposed as `/<name>` in chat).
+`AutoDOMScheduler` (`extension/background/scheduler.js`): timed runs, plus "shortcuts" (named prompts
+exposed as `/<name>` in chat).
 
 ## Why this shape
 
-MV3 service workers sleep, so each enabled schedule owns one `chrome.alarms` alarm set to its next
-fire time. Alarms fire only while the browser is open; a missed run fires once at start-up
-(`catchUp`) instead of once per missed slot (`extension/background/scheduler.js:1-21`).
+MV3 service workers sleep, so each enabled schedule owns one `chrome.alarms` alarm set to its next fire
+time. Alarms fire only while the browser is open; a missed run fires once at start-up (`catchUp`) instead of
+once per missed slot (`extension/background/scheduler.js`).
 
 ## Shape
 
-- Keys `autodom.schedules`, `autodom.shortcuts`; alarm prefix `autodom.sched.`; minimum every
-  1 min: `extension/background/scheduler.js:24-27`.
-- Specs: every N min, daily `HH:MM`, weekly `{days, time}`; `nextFireTime` (`:39`).
-- `makeScheduler` (`:116`), `onAlarm` (`:290`); wired in SW
-  `extension/background/service-worker.js:7638-7644`.
-- Runners: workflow `_scheduledWorkflowRun` (`:7543`, background tab, closed unless `keepTab`);
-  prompt shortcut (needs a direct AI provider); saved script `_scheduledScriptRun` (`:7590`)
-  sends `RUN_SCRIPT` to the bridge and is skipped if no bridge is connected, waits up to 330 s.
-- Server side: `_handleRunScript` (`server/index.js:5458`, extension socket only).
+- Keys `autodom.schedules`, `autodom.shortcuts`; alarm prefix `autodom.sched.`; minimum every 1 min:
+  `extension/background/scheduler.js`.
+- Specs: every N min, daily `HH:MM`, weekly `{days, time}`; `nextFireTime`.
+- `makeScheduler`, `onAlarm`; wired in SW `extension/background/service-worker.js`.
+- Runners: workflow `_scheduledWorkflowRun` (background tab, closed unless `keepTab`); prompt shortcut
+  (needs a direct AI provider); saved script `_scheduledScriptRun` sends `RUN_SCRIPT` to the bridge and is
+  skipped if no bridge is connected, waits up to 330 s.
+- Server side: `_handleRunScript` (`server/index.js`, extension socket only).
 
 ## Connected to
 
@@ -54,4 +53,4 @@ fire time. Alarms fire only while the browser is open; a missed run fires once a
 
 ## See
 
-- Source: `extension/background/scheduler.js:116`
+- Source: `extension/background/scheduler.js`

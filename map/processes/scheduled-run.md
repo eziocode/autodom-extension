@@ -13,26 +13,25 @@ How a schedule fires and what it runs.
 
 ## Input → Movement → Output
 
-An alarm `autodom.sched.<id>` fires in the service worker. The scheduler looks up the schedule
-and runs its target: a workflow (in the extension), a prompt shortcut (direct AI provider), or a
-saved Code Mode script (sent to the bridge as `RUN_SCRIPT`). The outcome becomes the schedule's
-last status.
+An alarm `autodom.sched.<id>` fires in the service worker. The scheduler looks up the schedule and runs its
+target: a workflow (in the extension), a prompt shortcut (direct AI provider), or a saved Code Mode script
+(sent to the bridge as `RUN_SCRIPT`). The outcome becomes the schedule's last status.
 
 ## Why this shape
 
-MV3 workers sleep; alarms wake them. Scripts run only where Code Mode lives, the bridge, so a
-scheduled script needs an IDE-started bridge and is skipped otherwise.
+MV3 workers sleep; alarms wake them. Scripts run only where Code Mode lives, the bridge, so a scheduled
+script needs an IDE-started bridge and is skipped otherwise.
 
 ## Steps
 
-1. `onAlarm` → `fire(id, "schedule")` (`extension/background/scheduler.js:290-295`); start-up
-   `reconcile` re-arms and fires missed runs once (`:297`).
+1. `onAlarm` → `fire(id, "schedule")` (`extension/background/scheduler.js`); start-up `reconcile` re-arms
+   and fires missed runs once.
 2. Wiring `makeScheduler({...runWorkflow: _scheduledWorkflowRun...})`
-   (`extension/background/service-worker.js:7638-7644`).
-3. Workflow: `_scheduledWorkflowRun` (`:7543`) → `runWorkflow`; tab closed after unless `keepTab`.
-4. Script: `_scheduledScriptRun` (`:7590`) → `RUN_SCRIPT` → `_handleRunScript`
-   (`server/index.js:5458`) → `_runSavedScriptUnattended` (`:10581`; the run's client id is bound to
-   the browser that sent `RUN_SCRIPT`, released when the run ends) → `RUN_SCRIPT_RESULT`.
+   (`extension/background/service-worker.js`).
+3. Workflow: `_scheduledWorkflowRun` → `runWorkflow`; tab closed after unless `keepTab`.
+4. Script: `_scheduledScriptRun` → `RUN_SCRIPT` → `_handleRunScript` (`server/index.js`) →
+   `_runSavedScriptUnattended` (; the run's client id is bound to the browser that sent `RUN_SCRIPT`,
+   released when the run ends) → `RUN_SCRIPT_RESULT`.
 
 ## If you change this
 
@@ -49,4 +48,4 @@ scheduled script needs an IDE-started bridge and is skipped otherwise.
 ## See
 
 - Objects: [schedules](../objects/storage/schedules.md)
-- Source: `extension/background/scheduler.js:290`
+- Source: `extension/background/scheduler.js`

@@ -37,6 +37,7 @@ import { redactParams, redactToolCall } from "../redact.js";
 import { unknownNavigation } from "../unknown-navigation.js";
 import { buildApi, tierAllows } from "./api-gen.js";
 import { runInSandbox, StopRun } from "./sandbox.js";
+import { sessionTag } from "../sessions.js";
 
 // Never bound inside a script: meta tools, tools that would let a script
 // approve or reconfigure its own gating, deprecated duplicates of page.eval,
@@ -248,6 +249,8 @@ export function createCodeMode({
     if (!onRunUpdate) return;
     const r = state.record;
     r.updatedAt = new Date().toISOString();
+    const session = state.sessionOf();
+    if (session) r.session = sessionTag(session);
     let replay;
     if (r.status === "paused") {
       const reason = unresumableReason(state);
@@ -322,9 +325,11 @@ export function createCodeMode({
    * @param {object} [opts.input]       exposed to the script as the frozen global `input`
    * @param {boolean} [opts.unattended] nobody can approve (a scheduled run): a held
    *        call stops the run and its confirmation is dropped instead of pausing
+   * @param {() => string|null} [opts.sessionOf]  whose run it is; asked again each
+   *        time, because the script's first call may be what starts the session
    */
-  async function run({ code, allow = "destructive", timeoutMs, signal, context, meta, input, unattended = false, pageEval } = {}) {
-    return start({ code, allow, timeoutMs, signal, context, meta, input, unattended, pageEval });
+  async function run({ code, allow = "destructive", timeoutMs, signal, context, meta, input, unattended = false, pageEval, sessionOf } = {}) {
+    return start({ code, allow, timeoutMs, signal, context, meta, input, unattended, pageEval, sessionOf });
   }
 
   /**
@@ -333,7 +338,7 @@ export function createCodeMode({
    * script's next hold (normally the call that was waiting) or its end.
    * Returns { error } when the run cannot be resumed.
    */
-  async function replay({ record, replay: saved, signal, context, meta } = {}) {
+  async function replay({ record, replay: saved, signal, context, meta, sessionOf } = {}) {
     if (!record || !saved || saved.runId !== record.runId) return { error: "No replay state for that run." };
     if (live.has(record.runId)) return { error: "That run is still live in this bridge; answer its hold with confirm_action or cancel_action." };
     if (record.status !== "paused" || !record.resumable) {
@@ -351,12 +356,13 @@ export function createCodeMode({
         signal,
         context,
         meta: { ...meta, ...(record.scriptId ? { scriptId: record.scriptId } : {}), trigger: record.trigger },
+        sessionOf,
       },
       { record, calls: record.calls, outcomes },
     );
   }
 
-  async function start({ code, allow, timeoutMs, signal, context, meta, input, unattended = false, pageEval }, resumeFrom = null) {
+  async function start({ code, allow, timeoutMs, signal, context, meta, input, unattended = false, pageEval, sessionOf = () => null }, resumeFrom = null) {
     ensureApi();
     // Never looser than the server's policy, whatever the run asks for.
     const serverPolicy = stricterPageEval("allow", pageEvalPolicy());
@@ -385,6 +391,7 @@ export function createCodeMode({
       ttl: null,
       input,
       timeoutMs,
+      sessionOf,
       outcomes: new Map(), // seq -> {v} | {e}, for replay
       outcomeBytes: 0,
       unresumable: null,
@@ -441,6 +448,9 @@ export function createCodeMode({
   function settleRun(state, out) {
     state.outcome = out;
     clearTimeout(state.ttl);
+    // Calls the script sent along with the one that ended it. Only now: aborting
+    // earlier would make "cancelled" the reason.
+    if (state.halted) state.abort.abort();
     // Holds of a script that is gone must not stay approvable on their own.
     for (const hold of [...state.queue, ...(state.active ? [state.active] : [])]) {
       suspended.delete(hold.confirmId);
@@ -690,6 +700,7 @@ export function createCodeMode({
       saveOutcome(state, seq, { v: value === undefined ? null : value });
       return value;
     } catch (err) {
+      if (err instanceof StopRun) state.halted = true;
       if (err instanceof ToolCallError) {
         saveOutcome(state, seq, { e: { name: err.name, message: err.message, ...(err.details !== undefined ? { details: err.details } : {}) } });
       }
@@ -931,6 +942,13 @@ export function createCodeMode({
       state.callLog.push(`${op} error ${ms}ms`);
       const { error, ...details } = value;
       Object.assign(entry, { state: "error", ...(held ? {} : { ms }), error: String(error).slice(0, 500) });
+      // The tab or the session the script works with is gone or changed: it ends
+      // here, also when it catches errors. A run's report (runId) may say the same
+      // of the session it was in.
+      if (value.stop === true || (value.code === "SESSION_UNKNOWN" && !value.runId)) {
+        const { code, from, to } = value;
+        throw new StopRun(String(error), { tool: op, code, ...(from && { from }), ...(to && { to }) });
+      }
       throw new ToolCallError("ToolError", `${op}: ${error}`, Object.keys(details).length ? details : undefined);
     }
     const unknown = unknownNavigation(value);
@@ -984,12 +1002,22 @@ export function createCodeMode({
     suspendedCount: () => new Set(suspended.values()).size,
     /** True while the run with this runId is running or paused. */
     isLive: (runId) => live.has(runId),
+    /** The session of a live run, null when it has none. */
+    sessionOf: (runId) => live.get(runId)?.sessionOf() ?? null,
     /** Stop a running or paused run. False when it is not live. */
     cancel: (runId) => {
       const state = live.get(runId);
       if (!state) return false;
       state.ctl?.stop("Cancelled with run_cancel");
       return true;
+    },
+    /** Stop a finished session's runs, also the call each is waiting for; not the run that finishes it. */
+    cancelSession: (session, { except } = {}) => {
+      for (const [runId, state] of live) {
+        if (runId === except || state.sessionOf() !== session) continue;
+        state.ctl?.stop("Cancelled: its session was finished");
+        state.abort.abort();
+      }
     },
     describe,
     /** Full TypeScript declaration (globals + every bound tool). */

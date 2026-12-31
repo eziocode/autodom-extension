@@ -11,35 +11,34 @@ entity: ../../../server/index.js
 
 # Playwright-compatible aliases
 
-`PLAYWRIGHT_COMPAT_TOOLS` in `server/index.js`: tools named like Playwright MCP's
-(`browser_snapshot`, `browser_click`, …) that route to AutoDOM's own handlers.
+`PLAYWRIGHT_COMPAT_TOOLS` in `server/index.js`: tools named like Playwright MCP's (`browser_snapshot`,
+`browser_click`, …) that route to AutoDOM's own handlers.
 
 ## Why this shape
 
-Agents trained on Playwright MCP call `browser_*` names. Keeping them callable avoids failed
-turns; hiding them from `tools/list` saves ~6 KB of schema per session
-(`server/index.js:9122-9124`).
+Agents trained on Playwright MCP call `browser_*` names. Keeping them callable avoids failed turns; hiding
+them from `tools/list` saves ~6 KB of schema per session (`server/index.js`).
 
 ## Shape
 
-- Catalog: `PLAYWRIGHT_COMPAT_TOOLS`, 20 entries, `server/index.js:9620-9944`; registered by
-  `_registerPlaywrightCompatTool` (`:9589`), loop at `:9946`.
-- Alias test: any `browser_*` except `browser_fetch_raw`, plus `fetch_page_source`
-  (`_isPlaywrightAlias`, `:9585-9587`). `browser_fetch_raw` is a real tool, always listed.
-- Dispatch: `_callPlaywrightCompatTool`, `:9483`; snapshot, screenshot, console, network and
-  evaluate results go through ATK `compactResult`.
+- Catalog: `PLAYWRIGHT_COMPAT_TOOLS`, 20 entries, `server/index.js`; registered by
+  `_registerPlaywrightCompatTool`, loop.
+- Alias test: any `browser_*` except `browser_fetch_raw`, plus `fetch_page_source` (`_isPlaywrightAlias`).
+  `browser_fetch_raw` is a real tool, always listed.
+- Dispatch: `_callPlaywrightCompatTool`; snapshot, screenshot, console, network and evaluate results go
+  through ATK `compactResult`.
 
 ## Connected to
 
 - **owned-by:** [tool-registry](tool-registry.md).
-- **joins:** [server-tiers](../permissions/server-tiers.md) (parameter-aware tiers for
-  `browser_tabs`, `browser_fetch_raw`, `fetch_page_source`); [atk-recall](atk-recall.md).
+- **joins:** [server-tiers](../permissions/server-tiers.md) (parameter-aware tiers for `browser_tabs`,
+  `browser_fetch_raw`, `fetch_page_source`); [atk-recall](atk-recall.md).
 - **looks-like-but-is-not:** [tool-args](tool-args.md) (argument-level leniency).
 
 ## If you change this
 
-- **Hits:** clients that call `browser_*`; listing budget when `AUTODOM_PLAYWRIGHT_COMPAT=1`;
-  ActionGate `classify` special cases for `browser_tabs` / fetch tools.
+- **Hits:** clients that call `browser_*`; listing budget when `AUTODOM_PLAYWRIGHT_COMPAT=1`; ActionGate
+  `classify` special cases for `browser_tabs` / fetch tools.
 - **Does not hit:** core tool names or schemas.
 
 ## Surfaces
@@ -50,4 +49,4 @@ turns; hiding them from `tools/list` saves ~6 KB of schema per session
 
 ## See
 
-- Source: `server/index.js:9620`
+- Source: `server/index.js`

@@ -169,7 +169,8 @@ const refusals = {
   "a KEEPALIVE with a linked browser's id": () => ({ type: "KEEPALIVE", instanceId: "fx" }),
   "a tool message": () => ({ type: "TOOL_RESULT", id: 1, result: {} }),
   "a server request": () => ({ type: "BRIDGE_STATUS", id: "x" }),
-  "a worker's hello": () => ({ type: "PROXY_HELLO", clientId: "mcp_0123456789abcdef", pid: process.pid }),
+  "a browser's sessions": () => ({ type: "SESSIONS", ids: ["ses_0123456789abcdef"], over: [] }),
+  "a worker's hello": () => ({ type: "PROXY_HELLO", clientId: "mcp_0123456789abcdef", pid: process.pid, sessions: ["ses_0123456789abcdef"] }),
   "a list with the right proof": (c) => [right(c)],
   "text that is not JSON": (c) => `{"type":"LINK_PROOF","proof":${proofFor(c)}}`,
   "a proof message over the size cap": (c) => ({ ...right(c), pad: "x".repeat(4096) }),
@@ -208,10 +209,14 @@ for (const [who, origin] of [["an origin allowed by hand", CONFIGURED_MOZ_ORIGIN
   c.ws.terminate();
 }
 
-const crowd = await Promise.all(Array.from({ length: 8 }, () => pending()));
-check("eight may wait at once", crowd.every((c) => c.challenge));
+const fourth = await Promise.all(Array.from({ length: 4 }, () => pending()));
+check("four add-ons of unknown Firefox origins may wait at once", fourth.every((c) => c.challenge));
 check("one more is refused at the upgrade", (await tryConnect({ headers: { Origin: FX } }, "over the cap")).status === 401);
+const known = await Promise.all(Array.from({ length: 8 }, () => pending({ origin: PACKAGED_CHROME_ORIGIN })));
+check("they take no place from the origins that are known: eight more may wait", known.every((c) => c.challenge));
+check("and no ninth", (await tryConnect({ headers: { Origin: PACKAGED_CHROME_ORIGIN } }, "over the other cap")).status === 401);
 check("the cap does not stop a program with the token", (await tryConnect(bearer(lock.token), "a program at the cap")).ok);
+const crowd = [...fourth, ...known];
 
 // A broker with nothing linked leaves by itself; a waiting socket must not hold it.
 const BROKER_PORT = 19894;
@@ -261,7 +266,7 @@ const expected = {
   "packaged-chrome-origin": true,
   "unknown-chrome-origin": false,
   "configured-moz-origin": true,
-  "unknown-moz-origin": true, // only let in to prove itself
+  "unknown-moz-origin": true, // its first message has to be the proof
   "valid-token": true,
   "wrong-token": false,
   "token-in-url": false,

@@ -98,7 +98,8 @@ export function createTimingStats({ capacity = DEFAULT_CAPACITY } = {}) {
     return out;
   }
 
-  function summary({ top = 10, recent = 5 } = {}) {
+  // recentOf: only this client's calls in `recent`. The numbers are everyone's.
+  function summary({ top = 10, recent = 5, recentOf } = {}) {
     const recs = ordered();
     const byTool = new Map();
     for (const r of recs) {
@@ -114,7 +115,10 @@ export function createTimingStats({ capacity = DEFAULT_CAPACITY } = {}) {
       coldWakes: recs.filter((r) => r.coldWake).length,
       overall: phaseStats(recs),
       slowestTools: tools,
-      recent: recs.slice(-recent),
+      recent: recs
+        .filter((r) => recentOf === undefined || r.client === recentOf)
+        .slice(-recent)
+        .map(({ client, ...r }) => r),
     };
   }
 

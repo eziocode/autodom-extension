@@ -75,7 +75,7 @@ async function startServer(port, env) {
   fs.rmSync(lockFile, { force: true });
   const proc = cp.spawn('node', [path.join(__dirname, '..', 'index.js'), '--port', String(port)], {
     stdio: ['pipe', 'pipe', 'ignore'],
-    env: { ...process.env, AUTODOM_INACTIVITY_TIMEOUT: '0', AUTODOM_AUDIT: '0', AUTODOM_HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'autodom-cm-')), ...env },
+    env: { ...process.env, AUTODOM_SESSIONS: 'single', AUTODOM_INACTIVITY_TIMEOUT: '0', AUTODOM_AUDIT: '0', AUTODOM_HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'autodom-cm-')), ...env },
   });
   const responses = new Map();
   let buf = '';
@@ -259,7 +259,7 @@ async function inlineApprovalRun() {
     const report = json(done);
     assert(report.ok && report.result.links.length === 2, 'final result: ' + JSON.stringify(report));
     assert(s.extCalls.map((c) => c.tool).join() === 'navigate,get_page_info,execute_code', 'ext saw ' + JSON.stringify(s.extCalls));
-    assert(s.extCalls.filter((c) => c.tool !== 'get_page_info').every((c) => c.confirmed), 'approved calls ran confirmed');
+    assert(s.extCalls.filter((c) => !/^get_/.test(c.tool)).every((c) => c.confirmed), 'approved calls ran confirmed');
   } finally {
     s.stop();
   }

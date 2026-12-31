@@ -12,7 +12,7 @@
 //
 // Usage:
 //   node scripts/mcp-selftest.mjs [serverPath] [--port N] [--expect-role primary]
-//                                 [--timeout MS] [--json]
+//                                 [--timeout MS] [--init-budget MS] [--json]
 // Exit code 0 = healthy.
 
 import { spawn } from "node:child_process";
@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 function parseArgs(argv) {
-  const opts = { serverPath: null, port: null, expectRole: null, timeout: 8000, json: false };
+  const opts = { serverPath: null, port: null, expectRole: null, timeout: 8000, initBudget: 1000, json: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const eq = a.indexOf("=");
@@ -32,6 +32,7 @@ function parseArgs(argv) {
       case "--port": opts.port = Number.parseInt(value(), 10); break;
       case "--expect-role": opts.expectRole = value(); break;
       case "--timeout": opts.timeout = Number.parseInt(value(), 10); break;
+      case "--init-budget": opts.initBudget = Number.parseInt(value(), 10); break;
       case "--json": opts.json = true; break;
       default:
         if (a.startsWith("--")) throw new Error(`unknown flag: ${a}`);
@@ -117,7 +118,8 @@ try {
   report.capabilities = init.result.capabilities;
   // 1s is the budget that matters: it is well inside every host's handshake
   // deadline, and the pre-fix build blew past it whenever the port was busy.
-  failed = !check("initialize answered in <1000ms", init.elapsedMs < 1000, `${init.elapsedMs}ms`) || failed;
+  // The time includes the start of node: a test on a loaded machine lifts it.
+  failed = !check(`initialize answered in <${opts.initBudget}ms`, init.elapsedMs < opts.initBudget, `${init.elapsedMs}ms`) || failed;
   failed = !check("serverInfo.name is autodom", init.result.serverInfo?.name === "autodom") || failed;
 
   notify("notifications/initialized", {});

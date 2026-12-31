@@ -91,6 +91,9 @@
 
   /** "read" | "debug-read" | "write" | "destructive". An unlisted tool counts as "write". */
   function toolRisk(tool, params) {
+    // The server's own calls: __pin_tab is pin_tab, and its questions only look.
+    if (["__session_live", "__diagnostics", "__approval_page"].includes(tool)) return "read";
+    if (String(tool).startsWith("__")) return toolRisk(tool.slice(2), params);
     const p = params || {};
     const action = String(p.action || "").toLowerCase();
     if (FETCH_TOOLS.has(tool)) {
@@ -794,7 +797,7 @@
   /** Does a call act on whatever page is there, rather than on a URL it names or on none? */
   const PAGE_TOOLS = new Set(["close_tab", "browser_close", "close_popup", "browser_navigate_back"]);
   function actsOnPage(tool, params) {
-    if (PAGE_TOOLS.has(tool)) return true;
+    if (PAGE_TOOLS.has(tool) || (tool === "browser_tabs" && String(params?.action || "").toLowerCase() === "close")) return true;
     if (/^(script|schedule)_/.test(tool)) return false; // files of the server, not the page
     if (tool === "navigate" || tool === "browser_navigate") return limitTarget(tool, params).kind !== "url";
     return ["tab", "steps"].includes(limitTarget(tool, params).kind);

@@ -13,31 +13,30 @@ How a taught task is captured, saved and replayed.
 
 ## Input → Movement → Output
 
-`workflow_record_start` installs a recorder in the tab (ISOLATED world). Clicks, typing,
-selects and navigations become steps with locator bundles. Stop returns a draft (typed values →
-`{{variables}}`, passwords → secrets). Save stores it in `chrome.storage` and mirrors it to disk.
-Replay tries locators in order; a miss heals and writes the new locator back.
+`workflow_record_start` installs a recorder in the tab (ISOLATED world). Clicks, typing, selects and
+navigations become steps with locator bundles. Stop returns a draft (typed values → `{{variables}}`,
+passwords → secrets). Save stores it in `chrome.storage` and mirrors it to disk. Replay tries locators in
+order; a miss heals and writes the new locator back.
 
 ## Why this shape
 
-Replay without an LLM is cheap and deterministic; heal keeps it working when the page changes,
-and writing the heal back makes the next run deterministic again.
+Replay without an LLM is cheap and deterministic; heal keeps it working when the page changes, and writing
+the heal back makes the next run deterministic again.
 
 ## Steps
 
-1. MCP `workflow_record_start` (`server/index.js:12343`) → engine `recordStart`
-   (`extension/background/workflow-engine.js:2262`, handler map `:3369`).
-2. `workflow_record_stop` (`server/index.js:12355`) → `recordStop` (`:2354`): draft; secret
-   detection (`:1509-1555`). Or `workflow_from_recording` from a session recording
-   (`server/index.js:12547`, engine `:3448`).
-3. `workflow_save` (`server/index.js:12368`) → `wfSave` (`:3067`) → `chrome.storage`
-   `autodom.workflows`; mirror `WORKFLOW_MIRROR` → `~/.autodom/workflows/<id>.json`.
-4. `workflow_run` (`server/index.js:12418`) → `runWorkflow` (`:2876`) → per step locator bundle →
-   `healStep` (`:2607`) on miss (vision heal when an AI provider is on, flag `visionHeal`).
+1. MCP `workflow_record_start` (`server/index.js`) → engine `recordStart`
+   (`extension/background/workflow-engine.js`).
+2. `workflow_record_stop` (`server/index.js`) → `recordStop`: draft; secret detection. Or
+   `workflow_from_recording` from a session recording (`server/index.js`).
+3. `workflow_save` (`server/index.js`) → `wfSave` → `chrome.storage` `autodom.workflows`; mirror
+   `WORKFLOW_MIRROR` → `~/.autodom/workflows/<id>.json`.
+4. `workflow_run` (`server/index.js`) → `runWorkflow` → per step locator bundle → `healStep` on miss (vision
+   heal when an AI provider is on, flag `visionHeal`).
 
 ## If you change this
 
-- **Hits:** recorder page library `VERSION` (`workflow-engine.js:36`); workflow JSON;
+- **Hits:** recorder page library `VERSION` (`workflow-engine.js`); workflow JSON;
   `tests/workflow-engine.test.mjs`, `tests/workflow-advanced.test.mjs`, `tests/playback.test.mjs`.
 - **Does not hit:** Code Mode scripts.
 
@@ -51,4 +50,4 @@ and writing the heal back makes the next run deterministic again.
 ## See
 
 - Objects: [workflows-runs](../objects/storage/workflows-runs.md)
-- Source: `extension/background/workflow-engine.js:2262`; docs `docs/WORKFLOWS.md`
+- Source: `extension/background/workflow-engine.js`; docs `docs/WORKFLOWS.md`

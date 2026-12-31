@@ -34,6 +34,7 @@ function makeRoot() {
 function baseEnv(root, extra) {
   const env = {
     ...process.env,
+    AUTODOM_SESSIONS: "single", // a test about sessions says so
     TMPDIR: path.join(root, "tmp"),
     TEMP: path.join(root, "tmp"),
     TMP: path.join(root, "tmp"),

@@ -10,7 +10,7 @@
 
   // Runs in the page, in the extension's own world.
   function _pageGeometry() {
-    return [innerWidth, innerHeight, devicePixelRatio];
+    return [innerWidth, innerHeight, devicePixelRatio, scrollX, scrollY];
   }
 
   // Runs in the page, in the extension's own world. What the file input is and,
@@ -116,7 +116,7 @@
   // allows none in its world. So the tools' own expressions, and nothing else, have
   // a function here. tests/firefox-cdp-shim.test.mjs runs the tools against these.
 
-  const VIEWPORT = "[innerWidth, innerHeight]";
+  const GEOMETRY = "[innerWidth, innerHeight, devicePixelRatio, scrollX, scrollY]";
   const FIND_BY_REF = /^document\.querySelector\('\[data-autodom-ref="(e\d+)"\]'\)$/;
   const FIRST_STRING = /"(?:[^"\\]|\\.)*"/;
   const findBySelector = (text) =>
@@ -133,7 +133,7 @@
   async function evaluate(tabId, params) {
     onlyOptions("Runtime.evaluate", params, ["expression", "returnByValue"]);
     const { expression } = params;
-    if (expression === VIEWPORT) return { result: { type: "object", value: (await inPage(tabId, _pageGeometry)).value.slice(0, 2) } };
+    if (expression === GEOMETRY) return { result: { type: "object", value: (await inPage(tabId, _pageGeometry)).value } };
     const target = fileInputTarget(expression);
     if (!target) throw refusal("Runtime.evaluate");
     const { value, documentId } = await inPage(tabId, _pageFileInput, [target]);

@@ -14,6 +14,7 @@
 //
 // On an overloaded machine calls run into their timeout: two suites at once need
 // a lower --jobs.
+import "../helpers/isolate.cjs"; // first: own home, temp and data folders
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
@@ -98,6 +99,11 @@ async function openSession(browser, extensionSource, { unlinked = false } = {}) 
     // No browser links without the native helper. Firefox finds it in `home`, Chrome in its profile.
     const helper = !unlinked && (browser === "chrome" ? { serverDir: SERVER_DIR, home, tmp: join(home, "tmp") } : true);
     session.driver = await DRIVERS[browser].launch({ extensionDir, addonId: settings?.gecko?.id, home, helper, headed: options.headed });
+    const { restart } = session.driver;
+    session.driver.restart = async () => {
+      await restart();
+      session.mcp.forgetSession();
+    };
     if (!unlinked) await session.mcp.waitForExtension();
   } catch (error) {
     const tail = session.serverLog(6);

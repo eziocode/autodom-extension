@@ -26,7 +26,7 @@
   const PAGE_MS = 2000; // for any call into a page: it may be busy, or wait in a dialog
   const LOST_MS = 500; // for the request of a navigation that nobody waits for
   const AWAKE_MS = 20000; // Firefox suspends this page after 30 s
-  const LINK_LOST_MS = 30000; // as long as the service worker waits before it ends the sessions
+  const LINK_LOST_MS = 120000; // as long as tab-isolation.js waits before it ends the sessions
   const VALUES = { userAgent: "user agent", geolocation: "location", network: "network" };
   const PAGE_VALUES = { userAgent: "user agent", geolocation: "location", offline: "network state" };
   const RESIZE_MS = 400;
@@ -607,11 +607,14 @@
     }
     // Without tab isolation AutoDOM works on the tab the user looks at, and that is still this one.
     const userLooksAtIt = (focused) => tab.active && focused?.id === windowId && AutoDOMTabGroup.clientOwning(tab.id) == null;
+    const client = AutoDOMTabGroup.clientOwning(tab.id);
+    AutoDOMTabGroup.movedOut(tab.id); // or tab-guard.js takes it for the user's doing
     try {
       const popup = await toNewWindow(tab.id, { type: "popup", width, height }, userLooksAtIt);
       if (tab.active) home.shownInstead = (await shownIn(windowId))?.id;
       return { windowId: popup.id, home };
     } catch (err) {
+      if (client && home.groupId !== -1) await AutoDOMTabGroup.regroupTab(client, tab.id);
       await removeBlank(home);
       throw err;
     }
@@ -627,7 +630,8 @@
     if (!home) return void (await chrome.windows.update(windowId, was));
 
     const alive = (id) => (id == null || id === -1 ? null : chrome.tabGroups.get(id).catch(() => null));
-    const client = AutoDOMTabGroup.clientOwning(tabId);
+    const holder = AutoDOMTabGroup.clientOwning(tabId);
+    const client = AutoDOMTabGroup.ownsTab(holder, tabId) ? holder : null; // null too when it is on its way to the user
     const group = await alive(client ? AutoDOMTabGroup.list(client).groupId : home.groupId);
     const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
     const last = await AutoDOMTabGroup.lastNormalWindow();
@@ -765,7 +769,7 @@
   // Returns what could not be put back, if anything.
   async function giveBack(tabId) {
     await ready();
-    if (!tabs.has(tabId) || AutoDOMTabGroup.clientOwning(tabId) != null) return;
+    if (!tabs.has(tabId)) return;
     const left = [];
     // Whatever happens to one, the other is done too.
     for (const undo of [() => update(tabId, nothing), () => endSize(tabId)]) await undo().catch((err) => left.push(err.message));
@@ -799,7 +803,7 @@
     for (const [tabId, state] of [...tabs]) {
       if (!state.by?.includes(clientId)) continue;
       const by = state.by.filter((id) => id !== clientId);
-      if (by.length) tabs.set(tabId, { ...state, by });
+      if (by.length || AutoDOMTabGroup.clientOwning(tabId) != null) tabs.set(tabId, { ...state, by });
       else left.push(await (state.kept?.length ? endAllBut(tabId, state.kept) : giveBack(tabId)));
     }
     save();

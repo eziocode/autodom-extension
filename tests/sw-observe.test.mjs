@@ -86,6 +86,7 @@ function loadSw(page = {}) {
   chrome.runtime.onMessage = event();
   chrome.webNavigation.onCreatedNavigationTarget = event();
   chrome.webRequest = { onBeforeRequest: event(), onCompleted: event(), onErrorOccurred: event() };
+  chrome.webNavigation.onCreatedNavigationTarget = event();
   const cdp = [];
   const detached = [];
   chrome.debugger = {
@@ -324,11 +325,12 @@ test("waits for a request the action started before reading the page", async () 
       setTimeout(() => chrome.webRequest.onCompleted.fire({ requestId: "r1" }), 250);
     },
   });
+  const always = sw.chrome.webRequest.onBeforeRequest.listeners.length; // the worker's own
   const { result, ms } = await sw.tool("click", { selector: "#save" });
   assert.ok(ms >= 250, `waited for the save (${ms}ms)`);
   assert.ok(ms < 900, `did not wait for the cap (${ms}ms)`);
   assert.equal(result.page_changes.overlays[0].kind, "dialog");
-  assert.equal(sw.chrome.webRequest.onBeforeRequest.listeners.length, 0, "request listeners removed");
+  assert.equal(sw.chrome.webRequest.onBeforeRequest.listeners.length, always, "request listeners removed");
 });
 
 test("a request that never finishes ends at the cap and is flagged", async () => {
@@ -354,8 +356,8 @@ test("a tab opened by the action is reported", async () => {
       tabs.set(9, { id: 9, windowId: 1, openerTabId: 1, url: "https://crm.test/print", title: "Print", status: "complete" });
       // Chromium names the tab in front as the opener of the user's own tabs too.
       tabs.set(10, { id: 10, windowId: 1, openerTabId: 1, url: "https://other.test/", title: "Unrelated", status: "complete" });
-      chrome.tabs.onCreated.fire({ id: 9 });
-      chrome.tabs.onCreated.fire({ id: 10 });
+      tabs.set(11, { id: 11, windowId: 1, url: "https://other.test/new", title: "The user's", status: "complete" });
+      for (const id of [9, 10, 11]) chrome.tabs.onCreated.fire({ id });
       chrome.webNavigation.onCreatedNavigationTarget.fire({ tabId: 9, sourceTabId: 1, url: "https://crm.test/print" });
     },
   });
@@ -990,7 +992,7 @@ test("chat agent: a failed take_screenshot says so and names the dialog", async 
     assert.match(JSON.stringify(told), /DIALOG_OPEN.*Delete everything\?/, provider);
     assert.doesNotMatch(JSON.stringify(told), /Screenshot captured/, provider);
     assert.deepEqual(answered, [["Delete everything?", false]], provider);
-    assert.equal((await handle()).error, NONE);
+    assert.equal((await handle()).error, `The dialog that was reported is no longer open. ${NONE}`, "the one this client knows");
   }
 });
 
@@ -1034,6 +1036,7 @@ test("chat agent: quick mode and the vision plan tell the model of the dialog", 
     replace("Delete everything?");
     const { asked } = await chat(sw, turns, { mode });
     for (const request of asked) assert.match(request, /DIALOG_OPEN.*Delete everything\?/, mode);
+    assert.equal((await handle()).error, NEXT, "the client has not heard of what the chat was told");
     assert.equal((await handle()).success, true, mode);
     assert.equal(answered.length, 1);
   }
@@ -1092,6 +1095,7 @@ test("chat agent: a turn, plan or batch does not answer what came in place of it
     assert.deepEqual(answered, [], what);
     if (asked.length) assert.match(asked.at(-1), /not been reported yet: confirm .*Delete everything\?/, what);
     assert.equal(page.message, "Delete everything?", what);
+    assert.equal((await handle()).error, UNREPORTED, "the client has heard of none");
     assert.equal((await handle()).success, true, what);
   }
 });
@@ -1102,7 +1106,8 @@ test("chat agent: a turn does not answer a dialog that no call of it opened", as
   // The page asks between the two calls.
   await chat(sw, [[ACT, ACCEPT], "done"], { gate: (tool) => tool === "handle_dialog" && void page.ask(sw.chrome, "Delete everything?") });
   assert.deepEqual(answered, []);
-  assert.equal((await handle()).success, true, "the turn's results named it");
+  assert.equal((await handle()).error, NEXT);
+  assert.equal((await handle()).success, true, "now it is named");
 });
 
 test("chat agent: a turn's dialog in one tab does not stand for one in another tab", async () => {
@@ -1164,6 +1169,24 @@ test("handle_dialog on a page without a dialog says so", async () => {
   const sw = await ownTab(dialogBrowser());
   const { result } = await sw.tool("handle_dialog", { action: "accept" });
   assert.match(result.error, /^Dialog handling failed: .*No dialog is showing/);
+});
+
+test("a dialog that opens while a failed answer is looked into is named, not called the user's", async () => {
+  for (const blocked of [true, false]) {
+    const page = dialogBrowser();
+    const sw = await ownTab(page);
+    const { executeScript } = sw.chrome.scripting;
+    let opened = false;
+    sw.chrome.scripting.executeScript = async (spec) => {
+      if (opened || spec.func.toString() !== "() => 1") return executeScript(spec);
+      opened = true;
+      openDialog(sw.chrome, "confirm", "sure?");
+      return blocked ? never() : [{ result: 1 }];
+    };
+    const { result } = await sw.tool("handle_dialog", { action: "accept" });
+    assert.match(result.error, /^Nothing was answered\. A dialog is open that has not been reported yet: confirm "sure\?"\./, `blocked: ${blocked}`);
+    assert.equal(result.dialog?.message, "sure?");
+  }
 });
 
 test("AutoDOM's tab is watched before it leaves for a page that may open a dialog at once", async () => {

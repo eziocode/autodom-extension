@@ -32,7 +32,7 @@
     get cdp() {
       return globalThis.AutoDOMFirefoxCdp;
     },
-    can: { trustedInput: false, axTree: false, cspEval: false, tabSound: false, localFiles: false, showToCapture: false, watchQuietly: true, sizeInCssPx: true, sizeOutlivesDebugger: true },
+    can: { trustedInput: false, axTree: false, cspEval: false, tabSound: false, localFiles: false, showToCapture: false, scaledCapture: true, watchQuietly: true, sizeInCssPx: true, sizeOutlivesDebugger: true },
     keepAwake,
     panel: {
       // Firefox refuses this unless it runs directly in the user's click or key press.
@@ -52,9 +52,9 @@
     },
     takeoverChanged: (tabId, on) => AutoDOMFirefoxDialogs.takeoverChanged(tabId, on),
     isDialogOpen: (tabId) => AutoDOMFirefoxDialogs.isDialogOpen(tabId),
-    dialogReported: (tabId, dialogId) => AutoDOMFirefoxDialogs.dialogReported(tabId, dialogId),
-    dialogNotReported: (tabId, dialogId) => AutoDOMFirefoxDialogs.dialogNotReported(tabId, dialogId),
-    dialogToAnswer: (tabId) => AutoDOMFirefoxDialogs.dialogToAnswer(tabId),
+    dialogReported: (tabId, dialogId, clientId) => AutoDOMFirefoxDialogs.dialogReported(tabId, dialogId, clientId),
+    dialogNotReported: (tabId, dialogId, clientId) => AutoDOMFirefoxDialogs.dialogNotReported(tabId, dialogId, clientId),
+    dialogToAnswer: (tabId, clientId) => AutoDOMFirefoxDialogs.dialogToAnswer(tabId, clientId),
     leavePage: (what, tabId, leave) => AutoDOMFirefoxEmulation.leavePage(what, tabId, () => AutoDOMFirefoxDialogs.leavePage(what, tabId, leave)),
     captureSource: {
       console: "page",
@@ -68,6 +68,7 @@
     whyNotType: (type) => AutoDOMFirefoxFetch.whyNotType(type),
     noteOnReply: (tabId) => AutoDOMFirefoxEmulation.noteOnReply(tabId),
     giveBack: (tabId) => AutoDOMFirefoxEmulation.giveBack(tabId),
+    giveBackMs: 10000, // the tab may have to come back from a window of its own
     tabSize: null,
     emulating: (getTab, clientId, work) => AutoDOMFirefoxEmulation.emulating(getTab, clientId, work),
     async emulationNote({ userAgent, network, geolocation, clientId }) {

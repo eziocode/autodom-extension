@@ -16,6 +16,8 @@
  *     can: { trustedInput, axTree, cspEval, tabSound,
  *            localFiles               open a file by its path; if not, the bridge sends contents
  *            showToCapture,           bring a hidden tab forward for a moment to photograph it
+ *            scaledCapture,           photograph a part of the page, or at another scale,
+ *                                     without repainting the live tab (see tab-size.js)
  *            sizeInCssPx,             a page's size is asked for in CSS px, not in those of the screen
  *            sizeOutlivesDebugger,    and stays when the protocol lets go of the tab
  *            watchQuietly }           learn of dialogs without a debugging bar, so in every tab
@@ -32,9 +34,9 @@
  *     takeoverChanged(tabId, on)      the user took a tab over, or gave it back
  *     isDialogOpen(tabId) -> Promise<boolean>   whether the dialog last reported for the
  *                                     tab is still there. Chromium reports the end itself
- *     dialogReported(tabId, dialogId) a reply that names this dialog has left for the agent
- *     dialogNotReported(tabId, dialogId)   it did not get there
- *     dialogToAnswer(tabId)           a dialogId for Page.handleJavaScriptDialog, so that the
+ *     dialogReported(tabId, dialogId, clientId)   a reply that names this dialog has left for that client
+ *     dialogNotReported(tabId, dialogId, clientId)   it did not get there
+ *     dialogToAnswer(tabId, clientId) a dialogId for Page.handleJavaScriptDialog, so that the
  *                                     answer cannot go to another one. Chromium has none
  *     leavePage(what, tabId, leave) -> Promise   runs leave(), which navigates or closes the
  *                                     tab. { error } when the page asks the user first and
@@ -50,6 +52,7 @@
  *     whyNotType(resourceType)        why requests cannot be picked by this type, or null
  *     giveBack(tabId) -> Promise<string | undefined>   ends all emulation in a tab that is the
  *                                     user's again; what could not be put back
+ *     giveBackMs                      how long that, and the rest of giving a tab back, may take
  *     emulating(getTab, clientId, work) -> Promise   runs a tool that emulates something in the
  *                                     tab. Firefox undoes all of it when a part fails, and
  *                                     notes who asked, to end it with that session
@@ -170,6 +173,34 @@
     });
   });
 
+  // chrome.tabs.remove() does not return while "Leave this page?" is open. With a
+  // debugger on the tab the question is reported at once; without one, only time tells.
+  const CLOSE_MS = 3000;
+  const ASKS = 'The page asks before it is left, so the tab is still open. Call handle_dialog {action:"accept"} to leave it, {action:"dismiss"} to stay.';
+  const SILENT = "The tab did not close in time. Its page may be asking the user before it is left; then only they can answer.";
+  async function leavePage(what, tabId, leave) {
+    // On the way to another page the question is a dialog as any other.
+    if (what === "navigate") return leave();
+    const { onEvent } = chrome.debugger ?? {};
+    let onDialog;
+    let timer;
+    const stuck = new Promise((resolve) => {
+      onDialog = (source, method, params) => {
+        if (source.tabId === tabId && method === "Page.javascriptDialogOpening" && params?.type === "beforeunload") resolve({ error: ASKS });
+      };
+      onEvent?.addListener(onDialog);
+      timer = setTimeout(() => resolve({ error: SILENT }), CLOSE_MS);
+    });
+    try {
+      const left = leave().then(() => undefined);
+      left.catch(() => {}); // it may end only when the user answers
+      return await Promise.race([left, stuck]);
+    } finally {
+      clearTimeout(timer);
+      onEvent?.removeListener(onDialog);
+    }
+  }
+
   globalThis.AutoDOMBrowser = {
     engine: "chromium",
     answersOpenDialog: true,
@@ -177,7 +208,7 @@
     get cdp() {
       return chrome.debugger;
     },
-    can: { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true, watchQuietly: false, sizeInCssPx: false, sizeOutlivesDebugger: false },
+    can: { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true, scaledCapture: false, watchQuietly: false, sizeInCssPx: false, sizeOutlivesDebugger: false },
     keepAwake() {}, // the socket and the offscreen page do it
     panel: { toggle: togglePanel, open: openPanel, openPrompt, isOpen: () => sidePanelPorts.size > 0, needsGesture: false, otherWay: null },
     linkChanged() {},
@@ -186,13 +217,14 @@
     dialogReported() {},
     dialogNotReported() {},
     dialogToAnswer() {},
-    leavePage: (_what, _tabId, leave) => leave(),
+    leavePage,
     captureSource: { console: "cdp", network: "cdp", recorded: "over the DevTools protocol", note: "" },
     consoleNote: () => "",
     networkRules: () => null,
     whyNotType: () => null,
     noteOnReply() {},
     giveBack: async () => {}, // it ended with the debugger
+    giveBackMs: 2000,
     emulating: (_getTab, _clientId, work) => work(),
     emulationNote: ({ geolocation }) => (geolocation ? undefined : "Applied until emulate {reset:true}, the tab closes, or the debugger is detached."),
     tabSize: null,

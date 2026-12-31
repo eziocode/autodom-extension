@@ -21,8 +21,9 @@
 // With either one set, Firefox is left out: its folder is not a browser root.
 // Tests of Firefox pass a temporary `home` instead.
 //
-// A third one arms a guard: with AUTODOM_TEST_ROOT set, or inside `node --test`,
-// nothing is written or removed outside that folder (guardTest).
+// Under test (AUTODOM_TEST_ROOT set, or run by `node --test`) every path must lead
+// into AUTODOM_TEST_ROOT, or nothing is written or removed at all. Tests get that
+// folder from tests/helpers/isolate.cjs.
 
 import { execFileSync } from "node:child_process";
 import {
@@ -38,8 +39,8 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
-import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { homedir, userInfo } from "node:os";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { renameWithRetrySync } from "./app-home.js";
 
 export const HOST_NAME = "com.autodom.bridge";
@@ -111,44 +112,6 @@ function givenDir(dir, home) {
   return resolve(/^~(?=$|[\\/])/.test(dir) ? join(home, dir.slice(1)) : dir);
 }
 
-// Where a path really leads: links followed, also when its last parts do not exist yet.
-function realTarget(path) {
-  const rest = [];
-  for (let at = resolve(path); ; at = dirname(at)) {
-    try {
-      return join(realpathSync(at), ...rest);
-    } catch {
-      // A link to nothing: writing would create what it names.
-      if (lstatSync(at, { throwIfNoEntry: false })) return null;
-      if (dirname(at) === at) return null;
-      rest.unshift(basename(at));
-    }
-  }
-}
-
-// Under test nothing outside the test's own folder is touched. Called before the first write or removal,
-// with every path that could be touched; also by link-auth.js for the tokens. Does nothing outside tests.
-// `what`: what a test without a folder of its own must not do. registry: whether the real one would be used.
-export function guardTest(paths, env = process.env, registry = false, what = "register the native helper on this machine") {
-  // Both apply: an `env` handed in cannot widen the limit of the process.
-  const roots = [process.env.AUTODOM_TEST_ROOT, env.AUTODOM_TEST_ROOT].filter(Boolean);
-  if (!roots.length) {
-    if (!env.NODE_TEST_CONTEXT && !process.env.NODE_TEST_CONTEXT) return;
-    throw new Error(`A test must not ${what}: load tests/helpers/isolate.cjs, which sets AUTODOM_TEST_ROOT. Nothing was changed.`);
-  }
-  for (const root of roots) {
-    const realRoot = realpathSync(root);
-    for (const path of paths) {
-      const target = realTarget(path);
-      const way = target && relative(realRoot, target);
-      if (!target || way === ".." || way.startsWith(`..${sep}`) || isAbsolute(way)) {
-        throw new Error(`A test must not touch ${path}: it is outside the test folder ${root}. Nothing was changed.`);
-      }
-    }
-  }
-  if (registry) throw new Error("A test must not touch the registry. Nothing was changed.");
-}
-
 const FIREFOX_REGISTRY_KEY = `HKCU\\Software\\Mozilla\\NativeMessagingHosts\\${HOST_NAME}`;
 const runReg = (args) => execFileSync("reg", args, { stdio: "ignore" });
 
@@ -205,6 +168,70 @@ export function hostHome(env = process.env, { platform = process.platform, home 
     "autodom",
     "native-host",
   );
+}
+
+const manifestIn = (browserDir) => join(browserDir, "NativeMessagingHosts", `${HOST_NAME}.json`);
+
+// Where a path really leads: links resolved, also when its last parts do not exist yet.
+// null for a link to nothing: writing there would create what it names. `native` gives the
+// names as they are on disk, whatever the letter case they were asked for in.
+function leadsTo(path) {
+  for (let known = path; ; known = dirname(known)) {
+    try {
+      return join(realpathSync.native(known), relative(known, path));
+    } catch {
+      if (lstatSync(known, { throwIfNoEntry: false }) || dirname(known) === known) return null;
+    }
+  }
+}
+
+const TEST_GUARD = "AUTODOM_TEST_GUARD";
+const guardError = (message) => Object.assign(new Error(`${message} Nothing was changed.`), { code: TEST_GUARD });
+
+// The real location a test folder would open up, or undefined: it is or holds the home of the
+// account (HOME may be redirected), or it is, holds or lies in a place a normal install uses.
+function realPlaceIn(root) {
+  let home;
+  try {
+    home = userInfo().homedir;
+  } catch {
+    return undefined; // an account without an entry has no home to protect
+  }
+  const place = { platform: process.platform, home };
+  const holds = (outer, inner) => inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep);
+  if (holds(root, leadsTo(home) ?? home)) return home;
+  const firefox = firefoxHostsDir({}, place);
+  // On Windows the registry names files in the helper's folder.
+  const manifestDirs = place.platform === "win32" ? [] : [...browserDirs({}, place).map((dir) => dirname(manifestIn(dir))), ...(firefox ? [firefox] : [])];
+  return [hostHome({}, place), ...manifestDirs].find((path) => {
+    const real = leadsTo(path) ?? path;
+    return holds(root, real) || holds(real, root);
+  });
+}
+
+// Called before the first write or removal, with every path that could be touched; also by
+// link-auth.js for the tokens. `what`: what a test without a folder of its own must not do.
+// registry: whether the real Windows registry would be used.
+export function guardTest(paths, env = process.env, registry = false, what = "register the native helper on this machine") {
+  // Both count, so an `env` handed in cannot widen the limit of the process itself.
+  const roots = [process.env.AUTODOM_TEST_ROOT, env.AUTODOM_TEST_ROOT].filter(Boolean);
+  if (roots.length === 0) {
+    if (!env.NODE_TEST_CONTEXT && !process.env.NODE_TEST_CONTEXT) return; // a real install
+    throw guardError(`A test must not ${what}: load tests/helpers/isolate.cjs, which sets AUTODOM_TEST_ROOT.`);
+  }
+  for (const root of new Set(roots)) {
+    const real = realpathSync.native(root);
+    const place = realPlaceIn(real);
+    if (place) throw guardError(`AUTODOM_TEST_ROOT must be a folder of the test's own: ${root} opens up ${place}.`);
+    for (const path of paths) {
+      if (!leadsTo(path)?.startsWith(real + sep)) {
+        throw guardError(`A test must not touch ${path}: it is outside the test folder ${real}.`);
+      }
+    }
+  }
+  if (registry) {
+    throw guardError("A test must not touch the registry: set AUTODOM_NATIVE_HOST_HOME, and the registry is left alone.");
+  }
 }
 
 // Tests redirect the Windows host folder; the registry must stay untouched then.
@@ -348,7 +375,7 @@ export function installNativeHost({
   const place = { platform, home: userHome };
   const extraDirs = named.map((dir) => namedBrowserDir(dir, place));
   const targets = nativeHostTargets({ env, ...place, extraDirs });
-  guardTest([targets.helperDir, ...targets.manifests.map(dirname)], env, platform === "win32" && !skipsRegistry(env) && reg === runReg);
+  guardTest([targets.helperDir, ...targets.manifests], env, platform === "win32" && !skipsRegistry(env) && reg === runReg);
   const home = targets.helperDir;
   const kept = keptExtensionIds(targets.manifests, join(home, wrapperName(platform)));
   const ids = [...new Set([DEFAULT_EXTENSION_ID, ...kept, ...extensionIds])];
@@ -376,17 +403,16 @@ export function installNativeHost({
       }
     }
   } else {
-    const register = (dir, text) => {
-      mkdirSync(dir, { recursive: true });
-      const path = join(dir, `${HOST_NAME}.json`);
+    const register = (path, text) => {
+      mkdirSync(dirname(path), { recursive: true });
       writeFileAtomic(path, text);
       registered.push(path);
     };
     for (const browserDir of new Set([...browserDirs(env, place), ...customDirs])) {
-      if (existsSync(browserDir)) register(join(browserDir, "NativeMessagingHosts"), manifest);
+      if (existsSync(browserDir)) register(manifestIn(browserDir), manifest);
     }
     const firefoxDir = firefoxHostsDir(env, place);
-    if (firefoxDir) register(firefoxDir, firefoxManifest);
+    if (firefoxDir) register(join(firefoxDir, `${HOST_NAME}.json`), firefoxManifest);
   }
   return { wrapper, extensionIds: ids, registered };
 }
@@ -410,7 +436,7 @@ export function uninstallNativeHost({
   const place = { platform, home };
   const foldersOnly = browserFoldersOnly(env);
   const targets = nativeHostTargets({ env, ...place });
-  guardTest([...(foldersOnly ? [] : [targets.helperDir]), ...(platform === "win32" ? [] : targets.manifests.map(dirname))], env,
+  guardTest([...(foldersOnly ? [] : [targets.helperDir]), ...(platform === "win32" ? [] : targets.manifests)], env,
     platform === "win32" && !foldersOnly && !skipsRegistry(env) && reg === runReg);
   if (platform === "win32") {
     if (foldersOnly) {
@@ -494,14 +520,19 @@ export function readNativeHostRegistration({ env = process.env } = {}) {
 }
 
 // Registers only when nothing usable is registered: an ordinary start must
-// never take the helper away from another checkout that still exists.
+// never take the helper away from another checkout that still exists. Never throws, except for
+// a test let out of its folder: that is also printed, since callers go on without the helper.
 export function repairNativeHostIfMissing({ serverDir, env = process.env }) {
   try {
     const current = readNativeHostRegistration({ env });
     if (current && current.hostJsExists) return "kept";
     const res = installNativeHost({ serverDir, env });
     return res.registered.length > 0 ? "registered" : "failed";
-  } catch {
+  } catch (err) {
+    if (err?.code === TEST_GUARD) {
+      process.stderr.write(`${err.message}\n`);
+      throw err;
+    }
     return "failed";
   }
 }

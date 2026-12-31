@@ -22,6 +22,7 @@ const IMPORTED_SCRIPTS = [
   "senders.js",
   "approvals.js",
   "tab-isolation.js",
+  "tab-guard.js",
   "tool-lanes.js",
   "link-status.js",
   "scheduler.js",

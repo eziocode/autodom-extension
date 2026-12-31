@@ -24,20 +24,35 @@ by Chrome, so it always comes first.
 
 ## Shape
 
-- `capture` (viewport plain; `fullPage` clipped, then restored), `isBusy`, `settled`.
-- `setSize` / `resetSize` / `releaseClient`: explicit sizes per session, kept in
+- `capture` (viewport plain; `fullPage` clipped, then restored), `isBusy`, `settled`. The one turn
+  per tab waits for nothing but Chrome; where it stands among the other turns of a call:
+  [tool-lanes](../bridge/tool-lanes.md).
+- `repaints: false` (Firefox, `can.scaledCapture` in [browser-adapter](browser-adapter.md)): a picture
+  never changes the live tab, so `capture` takes a `clip` and there is nothing to restore. In Chrome a
+  `clip` is an error.
+- `setSize` / `resetSize` / `releaseClient`: explicit sizes per client id (`ses_…`), kept in
   `chrome.storage.session` under `autodom.tabSize`; hold owner `"size"` on the debugger.
+- After a reset `relayout` has a hidden page (it says so itself: `document.visibilityState`) photographed once: Chrome leaves a hidden page at the old
+  size until it is shown or drawn, and the next call or session would work on that.
 - CDP counts in screen units, tools in CSS px: `_setTabSize` and the full-page clip multiply by the
   tab's zoom (`_tabZoom` in the service worker).
+- When a session ends, its sizes go after its running calls: `onBeforeRelease` →
+  `_releaseTabSizes` for tabs it does not hold, `onGiveBack` → `_giveTabBack` for each it held that
+  stays open, nothing for one that closes. `_giveTabBack` first drops what needs no answer from the page
+  (network rules, dialog state, other holds), gives the reset 1.5 s, then detaches in any case: Chrome
+  drops every override with the debugger, so nothing of the session reaches the next one. A client the tab
+  module has no record of (isolation off) has none of that: `onRelease` → `_releaseUntrackedSizes`,
+  at once.
 - `beforeDetach`: called by `detachDebuggerSafe`. `forget`: tab closed or debugger gone.
 - `resetSize` ends with one plain picture: Chrome leaves a hidden page at the old size until something draws it.
 
 ## Connected to
 
-- **owns:** every `Page.captureScreenshot` and `Emulation.*DeviceMetricsOverride`.
+- **owns:** every `Page.captureScreenshot` and `Emulation.*DeviceMetricsOverride` that is sent.
 - **joins:** [step-trail](../storage/step-trail.md) frames; `take_screenshot`, `set_viewport`,
   `emulate` in [sw-tool-handlers](sw-tool-handlers.md); [tab-isolation](../storage/tab-isolation.md)
-  through `onGiveBack` (adopted tabs) and `onRelease`.
+  through `onGiveBack` (every tab that leaves a session and stays open), `onBeforeRelease` and
+  `onRelease`; [firefox-protocol](firefox-protocol.md), which answers the capture command.
 - **looks-like-but-is-not:** Chrome's debugger bar, which takes 56 px from every tab in the window
   while any tab is attached; no extension can hide it.
 

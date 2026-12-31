@@ -1,7 +1,7 @@
 // Incremental interactive snapshots (Playwright MCP's `[unchanged]` idea).
 // Refs (@eN) are stable per element for the life of a document, so two
 // snapshots of the same page diff cleanly by ref. Baselines are kept per
-// tab+url; a navigation or a missing baseline yields the full snapshot.
+// client+tab+url; a navigation or a missing baseline yields the full snapshot.
 
 const REF_LINE_RE = /^@(e\d+)\s/;
 const MAX_BASELINES = 32;
@@ -49,16 +49,16 @@ export function diffInteractiveSnapshots(prevText, nextText) {
 export function createSnapshotBaselines() {
   const baselines = new Map(); // key -> text
 
-  function _key(tabId, url) {
-    return `${tabId ?? "active"}|${String(url || "").split("#")[0]}`;
+  function _key({ client, tabId, url }) {
+    return `${client ?? ""}|${tabId ?? "active"}|${String(url || "").split("#")[0]}`;
   }
 
   /**
    * Record `snapshot` as the new baseline and return what to show: the diff
-   * against the previous baseline for the same tab+url, or the full text.
+   * against the client's previous baseline for the same tab+url, or the full text.
    */
-  function update({ tabId, url, snapshot }) {
-    const key = _key(tabId, url);
+  function update({ client, tabId, url, snapshot }) {
+    const key = _key({ client, tabId, url });
     const prev = baselines.get(key);
     baselines.delete(key);
     baselines.set(key, snapshot);
@@ -67,8 +67,8 @@ export function createSnapshotBaselines() {
     return { ...diffInteractiveSnapshots(prev, snapshot), diff: true };
   }
 
-  function remember({ tabId, url, snapshot }) {
-    const key = _key(tabId, url);
+  function remember({ client, tabId, url, snapshot }) {
+    const key = _key({ client, tabId, url });
     baselines.delete(key);
     baselines.set(key, snapshot);
     while (baselines.size > MAX_BASELINES) baselines.delete(baselines.keys().next().value);

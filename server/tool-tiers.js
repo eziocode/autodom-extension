@@ -53,6 +53,9 @@ const INTERACT_READS = new Set(["query", "query_all", "extract_text", "get_dom_s
 
 /** "read" | "debug-read" | "write" | "destructive". An unlisted tool counts as "write". */
 export function toolRisk(tool, params) {
+  // The server's own calls: __pin_tab is pin_tab, and its questions only look.
+  if (["__session_live", "__diagnostics", "__approval_page"].includes(tool)) return "read";
+  if (String(tool).startsWith("__")) return toolRisk(tool.slice(2), params);
   const p = params || {};
   const action = String(p.action || "").toLowerCase();
   if (FETCH_TOOLS.has(tool)) {

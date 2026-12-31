@@ -34,7 +34,7 @@ process.on("exit", () => rmSync(home, { recursive: true, force: true }));
 
 const server = spawn(process.execPath, [join(root, "server/index.js"), "--port", PORT], {
   stdio: ["pipe", "pipe", "ignore"],
-  env: { ...process.env, AUTODOM_OUTPUT: "full", AUTODOM_INACTIVITY_TIMEOUT: "0", HOME: home, USERPROFILE: home, AUTODOM_HOME: home, AUTODOM_TEST_ROOT: home, AUTODOM_BROKER: "0" },
+  env: { ...process.env, AUTODOM_SESSIONS: "single", AUTODOM_OUTPUT: "full", AUTODOM_INACTIVITY_TIMEOUT: "0", HOME: home, USERPROFILE: home, AUTODOM_HOME: home, AUTODOM_TEST_ROOT: home, AUTODOM_BROKER: "0" },
 });
 const waiting = new Map();
 let buf = "";

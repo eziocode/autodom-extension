@@ -169,7 +169,7 @@ test("on Firefox the tools reach that recorder, with no permission to ask for", 
   const sw = await ready({ gecko: true });
   const asked = [];
   sw.ctx.AutoDOMFirefoxRecorder = async (message) => (asked.push(plain(message)), { ok: true, recording: false });
-  const call = (tool, params = {}) => sw.run(`TOOL_HANDLERS.get(${JSON.stringify(tool)})(${JSON.stringify(params)}, { tabId: 1, clientId: "codex" })`);
+  const call = (tool, params = {}) => sw.run(`TOOL_HANDLERS.get(${JSON.stringify(tool)})(${JSON.stringify(params)}, { tabId: 1, clientId: "codex", origin: "bridge" })`);
   await call("tab_recording_start", { maxDurationSec: 5, maxBytes: 1000 });
   await call("tab_recording_status");
   await call("tab_recording_stop");

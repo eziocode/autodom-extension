@@ -69,9 +69,12 @@ export class FakeWebSocket extends EventTarget {
     this.readyState = 1;
     this.sent = [];
     this.bufferedAmount = 0;
+    this.waiting = new Map(); // id of a TOOL_CALL → fn(its TOOL_RESULT)
   }
   send(data) {
-    this.sent.push(JSON.parse(data));
+    const message = JSON.parse(data);
+    this.sent.push(message);
+    if (message.type === "TOOL_RESULT") this.waiting.get(message.id)?.(message);
   }
   close() {}
 }
@@ -158,6 +161,7 @@ export function loadSw(page = {}) {
   chrome.runtime.lastError = undefined;
   chrome.runtime.onMessage = event();
   chrome.webRequest = { onBeforeRequest: event(), onCompleted: event(), onErrorOccurred: event() };
+  chrome.webNavigation.onCreatedNavigationTarget = event();
   // The auto-stubbed chrome has tabGroups; browsers without it (and Firefox)
   // take different code paths, so tests can remove it.
   if (page.noTabGroups) chrome.tabGroups = undefined;
@@ -292,18 +296,21 @@ export function loadSw(page = {}) {
   if (!page.noSocket) vm.runInContext("ws = __ws; isConnected = true;", Object.assign(ctx, { __ws: ws }));
   let seq = 0;
   // The third argument is a client id, or extra fields of the TOOL_CALL frame.
-  const tool = async (name, params, extra = "codex") => {
+  // `fields`: more of the frame beside a client id, e.g. { session: { start: true } }.
+  const tool = async (name, params, extra = "codex", fields = {}) => {
     const id = `c${++seq}`;
     const frame = typeof extra === "object" && extra ? { clientId: "codex", ...extra } : { clientId: extra };
     const t0 = Date.now();
-    vm.runInContext("_onWsConn_TOOL_CALL(__msg)", Object.assign(ctx, { __msg: { type: "TOOL_CALL", id, tool: name, params, ...frame } }));
-    const end = Date.now() + 8000;
-    while (Date.now() < end) {
-      const r = ws.sent.find((m) => m.type === "TOOL_RESULT" && m.id === id);
-      if (r) return { result: r.result, ms: Date.now() - t0 };
-      await new Promise((r2) => setTimeout(r2, 5));
-    }
-    throw new Error(`no TOOL_RESULT for ${name}`);
+    // Resolved as the result is sent, so calls end here in the order the worker ends them.
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`no TOOL_RESULT for ${name}`)), 8000);
+      ws.waiting.set(id, (r) => {
+        clearTimeout(timer);
+        ws.waiting.delete(id);
+        resolve({ result: r.result, ms: Date.now() - t0 });
+      });
+      vm.runInContext("_onWsConn_TOOL_CALL(__msg)", Object.assign(ctx, { __msg: { type: "TOOL_CALL", id, tool: name, params, ...frame, ...fields } }));
+    });
   };
   const run = (code) => vm.runInContext(code, ctx);
   return { chrome, tabs, calls, cdp, css, order, detached, images, ws, tool, run, ctx };

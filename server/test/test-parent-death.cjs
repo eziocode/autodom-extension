@@ -9,7 +9,9 @@
 //   1. Starter killed at once / after 150 ms / after 900 ms → the server exits
 //      within EXIT_MS, as port owner (AUTODOM_BROKER=0) and as a worker.
 //   2. Starter killed once a browser is linked and has served a call → the
-//      same, and the browser gets CLIENT_GONE for that client.
+//      same, and the browser gets CLIENT_GONE for that client. With sessions on
+//      it names the session the call ran in, whose tabs the browser then keeps
+//      for a while (tests/tab-isolation.test.mjs).
 //   3. A --bridge-only broker outlives its starter, links a browser with its
 //      stderr closed, and has no uncaught exception; SIGTERM still stops it.
 //   4. An uncaught exception with a working stderr is logged and survived.
@@ -104,6 +106,7 @@ async function makeCase(name, extraEnv = {}) {
     ...process.env,
     AUTODOM_HOME: path.join(dir, "home"),
     TMPDIR: dir,
+    AUTODOM_SESSIONS: "single",
     AUTODOM_AUTO_RESTART: "0",
     AUTODOM_BROKER_ORPHAN_EXIT_MS: "20000",
     NODE_OPTIONS: `--import=${pathToFileURL(PROBE).href}`,
@@ -168,6 +171,7 @@ function linkBrowser(c, token, seen) {
     ws.on("error", reject);
     ws.on("open", () => {
       ws.send(JSON.stringify({ type: "KEEPALIVE", instanceId: "browser-1" }));
+      ws.send(JSON.stringify({ type: "SESSIONS", ids: [] }));
       resolve(ws);
     });
   });
@@ -214,21 +218,24 @@ async function diesEarly(role, lifeMs) {
 }
 
 // 2
-async function diesInUse(role) {
-  const c = await makeCase(`${role}, starter dead while in use`, ROLES[role]);
+async function diesInUse(role, sessions = "single") {
+  const c = await makeCase(`${role}, starter dead while in use, sessions ${sessions}`, { ...ROLES[role], AUTODOM_SESSIONS: sessions });
   const run = await startOrphanable(c);
   const lock = await waitFor(() => c.lock()?.token && c.lock(), 15000, "the lock file");
   if ((lock.pid === run.pid) !== (role === "owner")) throw new Error(`the port belongs to ${lock.pid}, the server is ${run.pid}`);
   const seen = [];
   const browser = await linkBrowser(c, lock.token, seen);
-  run.starter.stdin.write(request(1, "tools/call", { name: "list_tabs", arguments: {} }));
+  run.starter.stdin.write(request(1, "tools/call", { name: "list_tabs", arguments: sessions === "single" ? {} : { task: "parent death" } }));
   await waitFor(() => run.out.includes('"id":1'), 20000, "the tool call's answer");
   const { clientId } = seen.find((m) => m.type === "TOOL_CALL") || {};
   if (!clientId) throw new Error(`the browser saw no TOOL_CALL: ${run.out.slice(0, 300)}`);
   run.starter.kill("SIGKILL");
   const ms = await expectExit(c, run.pid);
-  await waitFor(() => seen.some((m) => m.type === "CLIENT_GONE" && m.clientId === clientId), 3000, "CLIENT_GONE");
+  const gone = await waitFor(() => seen.find((m) => m.type === "CLIENT_GONE"), 3000, "CLIENT_GONE");
   browser.terminate();
+  // A call's clientId is its session's id with sessions on, the process's own otherwise.
+  const named = sessions === "single" ? gone.clientId === clientId : gone.clientId !== clientId && gone.sessions?.join() === clientId;
+  if (!named) throw new Error(`the call came from ${clientId}, CLIENT_GONE says ${JSON.stringify(gone)}`);
   return `exited in ${ms} ms, CLIENT_GONE sent`;
 }
 
@@ -317,6 +324,8 @@ async function main() {
     [
       ["owner, starter killed while in use", () => diesInUse("owner")],
       ["worker, starter killed while in use", () => diesInUse("worker")],
+      ["owner with sessions, starter killed while in use", () => diesInUse("owner", "strict")],
+      ["worker with sessions, starter killed while in use", () => diesInUse("worker", "strict")],
       ["--bridge-only broker outlives its starter", brokerOutlivesStarter],
       ["uncaught exception with stderr open", survivesUncaught],
       ["stdin ends while no promise can settle", exitsWithoutPromises],

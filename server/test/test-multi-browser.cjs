@@ -30,24 +30,34 @@
 //      upload keeps its place before the next call, and only the browser the
 //      call went to gets the files' contents (11a). When
 //      Firefox closes, only its client is told, once.
+//  12. The same with sessions: a call for the one that was in Firefox is told to try
+//      again, no other browser is asked, and it goes on when Firefox links again.
+//      Only when Firefox stays away is it over and told to start again.
+//  13. The broker is started again: a session's call is not given to the browser that
+//      links first and is active, however long the session's own one takes; it goes
+//      to the one that announces it.
 require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const WebSocket = require("ws");
-const { ORIGIN, linkBrowser } = require("../../tests/helpers/link.cjs");
+const { linkBrowser, ORIGIN } = require("../../tests/helpers/link.cjs");
 
 const PORT = 19911;
 const LOCK = path.join(os.tmpdir(), `autodom-bridge-${PORT}.json`);
 const SERVER_CWD = path.resolve(__dirname, "..");
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "autodom-multi-browser-"));
+const AWAY_MS = 6000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const ENV = {
   ...process.env,
+  AUTODOM_SESSIONS: "single",
   AUTODOM_HOME: HOME,
   AUTODOM_TAKEOVER_GRACE_MS: "600",
+  AUTODOM_RECONNECT_GRACE: "1000",
+  AUTODOM_SESSION_AWAY_MS: String(AWAY_MS),
   AUTODOM_INACTIVITY_TIMEOUT: "0",
   AUTODOM_AUTO_RESTART: "0",
 };
@@ -66,11 +76,11 @@ function brokers() {
     .filter(Boolean);
 }
 
-function spawnWorker(name) {
+function spawnWorker(name, env = {}) {
   const p = cp.spawn("node", ["index.js", "--port", String(PORT)], {
     cwd: SERVER_CWD,
     stdio: ["pipe", "pipe", "pipe"],
-    env: ENV,
+    env: { ...ENV, ...env },
   });
   const w = { name, proc: p, buf: "", err: "" };
   p.stdout.on("data", (d) => (w.buf += d.toString()));
@@ -382,6 +392,7 @@ async function main() {
   ok(10, "early keepalive without an id is re-registered (D shows as Edge, both sockets open)");
 
   // 11 ── Chrome and Firefox together
+  const { token } = JSON.parse(fs.readFileSync(LOCK, "utf8"));
   const fxOrigin = "moz-extension://22222222-2222-4222-8222-222222222222";
   const chrome = await fakeBrowser("chrome", { instanceId: "inst-chrome", browser: { name: "Chrome", hasWindow: true } });
   const firefox = await fakeBrowser(
@@ -441,6 +452,11 @@ async function main() {
   await pendingUpload;
   ok("11a", "uploads keep their order, small and large; the broker sends contents on request, only to the call's own browser");
 
+  const clientS = spawnWorker("client-s", { AUTODOM_SESSIONS: "strict" });
+  const s12 = await call(clientS);
+  const session = /session: (ses_[0-9a-f]{16})/.exec(JSON.stringify(s12))?.[1];
+  if (fromOf(s12) !== "firefox" || !session) return fail(`S's first call: ${JSON.stringify(s12)}`);
+
   firefox.ws.close();
   await sleep(900);
   const [a11, b11] = await Promise.all([call(clientA), call(clientB)]);
@@ -450,10 +466,79 @@ async function main() {
   if (codeOf(b11b) === "browser_closed" || !fromOf(b11b)) return fail(`B is told twice: ${JSON.stringify(b11b)}`);
   ok(11, "Chrome and Firefox: each client hears only its own; Firefox closing tells B once");
 
+  // 12 ── the session that was in Firefox
+  const askedElsewhere = () => [chrome, C2, D, E].flatMap(toolCalls).filter((m) => m.clientId === session).length;
+  const s12a = await call(clientS, "list_tabs", 20000, { session });
+  if (codeOf(s12a) !== "browser_not_linked" || !/Try the same call again/.test(JSON.stringify(s12a))) return fail(`S while Firefox is away: ${JSON.stringify(s12a)}`);
+  const linkFirefox = () =>
+    fakeBrowser("firefox", { instanceId: "inst-firefox", browser: { name: "Firefox", hasWindow: true } }, { origin: fxOrigin });
+  const firefox2 = await linkFirefox();
+  firefox2.ws.send(JSON.stringify({ type: "SESSIONS", ids: [session] }));
+  const s12ok = await call(clientS, "list_tabs", 20000, { session });
+  if (fromOf(s12ok) !== "firefox" || toolCalls(firefox2).at(-1).clientId !== session) return fail(`S after Firefox came back: ${JSON.stringify(s12ok)}`);
+  if (askedElsewhere()) return fail("another browser was asked for S's session");
+  firefox2.ws.close();
+  await sleep(AWAY_MS + 2500);
+  const s12b = await call(clientS, "list_tabs", 20000, { session });
+  const text12 = s12b.result.content[0].text;
+  if (codeOf(s12b) !== "browser_closed" || !/Start a new one with task:/.test(text12) || /next call/.test(text12)) {
+    return fail(`S after Firefox closed: ${JSON.stringify(s12b)}`);
+  }
+  if (/next call/.test(JSON.stringify(b11)) === false) return fail(`B, without sessions, keeps its text: ${JSON.stringify(b11)}`);
+  await call(clientS, "list_tabs", 20000, { session });
+  const reused = [chrome, C2, D, E].flatMap(toolCalls).filter((m) => m.clientId === session);
+  if (reused.length !== 1 || reused[0].session?.start !== false) return fail(`the id in the next browser: ${JSON.stringify(reused)}`);
+  const s12c = await call(clientS);
+  const next = /session: (ses_[0-9a-f]{16})/.exec(JSON.stringify(s12c))?.[1];
+  if (!next && !/SESSION_REQUIRED/.test(JSON.stringify(s12c))) return fail(`S without an id: ${JSON.stringify(s12c)}`);
+  ok(12, "a session waits for its browser, and is over when that stays away; its id is not started elsewhere");
+
+  // 13 ── a new broker, which knows of no session
+  const s13 = await call(clientS, "list_tabs", 20000, { task: "after" });
+  const id13 = /session: (ses_[0-9a-f]{16})/.exec(JSON.stringify(s13))?.[1];
+  if (!id13) return fail(`S's new session: ${JSON.stringify(s13)}`);
+  const home = [chrome, C2, D, E].find((fb) => fb.name === fromOf(s13));
+  process.kill(brokerPid, "SIGTERM");
+  await waitFor(() => !brokers().includes(brokerPid), 5000, "the broker's end");
+  await waitFor(() => brokers().length === 1, 15000, "the next broker");
+  brokerPid = brokers()[0];
+  await waitFor(() => fs.existsSync(LOCK), 5000, "its lock file");
+  const linkSoon = async (...args) => {
+    for (let i = 0; ; i++) {
+      try {
+        return await fakeBrowser(...args);
+      } catch (err) {
+        if (i > 40) throw err;
+        await sleep(100);
+      }
+    }
+  };
+  // Nothing is linked when the call comes, and nothing by the time its first wait is over.
+  await sleep(1500);
+  const blind = call(clientS, "list_tabs", 20000, { session: id13 });
+  await sleep(400);
+  const first = await linkSoon("first", { instanceId: "inst-first", browser: { name: "Edge", hasWindow: true } });
+  await sleep(300); // it says what it has a moment after it linked
+  first.ws.send(JSON.stringify({ type: "SESSIONS", ids: [] }));
+  const r13a = await blind;
+  if (codeOf(r13a) !== "browser_not_linked" || toolCalls(first).length) return fail(`a call made with no browser linked: ${JSON.stringify(r13a)}`);
+  first.ws.send(JSON.stringify({ type: "BROWSER_USE" }));
+  await sleep(1500); // the takeover grace is over: nothing says that another browser will come
+  const early = await call(clientS, "list_tabs", 20000, { session: id13 });
+  if (codeOf(early) !== "browser_not_linked") return fail(`the session before its browser linked: ${JSON.stringify(early)}`);
+  const back = await linkSoon("back", { instanceId: `inst-${home.name}`, browser: { name: "Chrome", hasWindow: true } });
+  const pending = call(clientS, "list_tabs", 20000, { session: id13 });
+  await sleep(500);
+  back.ws.send(JSON.stringify({ type: "SESSIONS", ids: [id13] }));
+  const r13 = await pending;
+  if (fromOf(r13) !== "back") return fail(`the session went to ${fromOf(r13)}: ${JSON.stringify(r13)}`);
+  if (toolCalls(first).length) return fail("the active browser got the session's call");
+  ok(13, "after a broker restart a session goes back to the browser that announced it");
+
   console.log("PASS — multi browser");
   cleanup();
   process.exit(0);
 }
 
 main().catch((e) => fail(e.stack || e.message));
-setTimeout(() => fail("overall timeout"), 90000).unref();
+setTimeout(() => fail("overall timeout"), 120000).unref();

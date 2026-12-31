@@ -2,7 +2,7 @@
 import box from "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, rmSync, realpathSync } from "node:fs";
+import { copyFileSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, rmSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -247,14 +247,16 @@ test("the postinstall never fails, even without a home folder", () => {
       'import os from "node:os"; import { syncBuiltinESMExports } from "node:module";' +
         'os.homedir = () => { throw new Error("no home"); }; syncBuiltinESMExports();',
     );
+  // The test's own HOME stays: were the stand-in to stop working, the app would go there.
   const base = {
-    PATH: process.env.PATH,
+    ...process.env,
     npm_config_global: "true",
     AUTODOM_TEST_ROOT: box.root,
     TMPDIR: tmpdir(),
     AUTODOM_NATIVE_HOST_HOME: join(tmp(), "native-host"),
     AUTODOM_BROWSER_DIRS: "",
   };
+  delete base.AUTODOM_APP_DIR;
   const run = (args, env) => spawnSync(process.execPath, [...args, launcher, "--postinstall"], { env, encoding: "utf8" });
 
   const r1 = run(["--import", noHome], base);
@@ -263,6 +265,34 @@ test("the postinstall never fails, even without a home folder", () => {
   const app = join(tmp(), "AutoDOM");
   const r2 = run([], { ...base, AUTODOM_APP_DIR: app });
   assert.deepEqual([r2.status, r2.stdout, r2.stderr], [0, "", ""]);
+});
+
+test("the postinstall says so when a test lets it out of its folder", () => {
+  const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const root = tmp();
+  const allowed = join(root, "allowed");
+  mkdirSync(allowed);
+  // An app that is already there, so that only the helper is left to register.
+  const app = join(root, "AutoDOM");
+  for (const dir of ["server", "extension"]) mkdirSync(join(app, dir), { recursive: true });
+  for (const f of ["index.js", "package.json", "app-home.js", "native-host.js", "native-host-install.js"]) {
+    copyFileSync(join(repo, "server", f), join(app, "server", f));
+  }
+  writeFileSync(join(app, "extension", "manifest.json"), "{}");
+  const run = (host) =>
+    spawnSync(process.execPath, [join(repo, "launcher", "autodom.mjs"), "--postinstall"], {
+      env: { ...process.env, npm_config_global: "true", AUTODOM_APP_DIR: app, AUTODOM_TEST_ROOT: allowed, AUTODOM_NATIVE_HOST_HOME: host, AUTODOM_BROWSER_DIRS: "" },
+      encoding: "utf8",
+    });
+
+  const refused = run(join(root, "host"));
+  assert.deepEqual([refused.status, refused.stdout], [0, ""]);
+  assert.match(refused.stderr, /outside the test folder/);
+  assert.equal(existsSync(join(root, "host")), false);
+
+  const fine = run(join(allowed, "host"));
+  assert.deepEqual([fine.status, fine.stdout, fine.stderr], [0, "", ""]);
+  assert.ok(existsSync(join(allowed, "host")));
 });
 
 test("postinstall is skipped under sudo, outside a global install, or when switched off", () => {

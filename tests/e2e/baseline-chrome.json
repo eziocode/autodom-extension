@@ -3745,7 +3745,7 @@
  },
  {
   "tool": "confirm_action",
-  "case": "runs the held click",
+  "case": "runs the held click once the user approved it",
   "group": "server",
   "status": "pass",
   "ms": 225,

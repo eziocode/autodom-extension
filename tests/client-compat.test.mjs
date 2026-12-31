@@ -117,18 +117,26 @@ test("every listed schema is safe for a client that takes a narrow function-call
   assert.deepEqual(problems, [], problems.join("\n"));
 });
 
+// What `session` and `task` add to a tool, in characters. The list has two limits:
+// one for what the tools say themselves, one for what a model is really sent.
+const SESSION_COST = 135;
+const ownSize = (t) => JSON.stringify(t).length - (["code_api", "recall"].includes(t.name) ? 0 : SESSION_COST);
+const sum = (tools, size) => tools.reduce((n, t) => n + size(t), 0);
+const sentSize = (tools) => JSON.stringify(tools).length;
+
 test("the list stays a size a small model can take", async () => {
   const { tools } = await ask({ name: "my-custom-agent" });
-  const size = (t) => JSON.stringify(t).length;
-  const big = tools.filter((t) => size(t) > 3600).map((t) => `${t.name} ${size(t)}`);
+  const big = tools.filter((t) => ownSize(t) > 3600).map((t) => `${t.name} ${ownSize(t)}`);
   assert.deepEqual(big, [], "one tool's schema should not be most of a page");
-  const total = tools.reduce((n, t) => n + size(t), 0);
+  const total = sum(tools, ownSize);
   assert.ok(total < 105000, `the whole list is ${total} characters`);
+  assert.ok(sentSize(tools) < 119500, `the whole list as sent is ${sentSize(tools)} characters`);
   const long = tools.filter((t) => (t.description || "").length > 1600).map((t) => t.name);
   assert.deepEqual(long, [], "descriptions stay short enough to read");
   const cursor = (await ask({ name: "cursor-vscode" })).tools;
-  const cursorChars = cursor.reduce((n, t) => n + size(t), 0);
+  const cursorChars = sum(cursor, ownSize);
   assert.ok(cursorChars < 35000, `Cursor's list is ${cursorChars} characters over ${cursor.length} tools (about 8k tokens expected)`);
+  assert.ok(sentSize(cursor) < 35000, `Cursor's list as sent is ${sentSize(cursor)} characters`);
 });
 
 test("every name in the priority order is a real tool", async () => {
@@ -136,6 +144,29 @@ test("every name in the priority order is a real tool", async () => {
   const have = new Set(tools.map((t) => t.name));
   const missing = CORE_ORDER.filter((n) => !have.has(n));
   assert.deepEqual(missing, [], "a renamed or removed tool must leave CORE_ORDER too");
+});
+
+test("every tool but code_api and recall takes the session, and only there", async () => {
+  const bridge = await startBridge(ok, { AUTODOM_SESSIONS: "strict", AUTODOM_PLAYWRIGHT_COMPAT: "1" });
+  try {
+    const tools = await bridge.listTools();
+    const takes = (t) => ["session", "task"].filter((p) => t.inputSchema.properties[p]?.type === "string" && !(t.inputSchema.required || []).includes(p));
+    assert.deepEqual(tools.filter((t) => takes(t).length !== 2).map((t) => t.name).sort(), ["code_api", "recall"]);
+    assert.ok(tools.filter((t) => ["code_api", "recall"].includes(t.name)).every((t) => takes(t).length === 0));
+    const { session, task } = tools.find((t) => t.name === "click").inputSchema.properties;
+    assert.equal(session.description, "Your session id");
+    assert.equal(task.description, "First call only: names the work");
+    assert.ok(JSON.stringify({ session, task }).length <= SESSION_COST, "what every tool pays for it");
+
+    // A script and use_tool run in the session of the call they are in.
+    const api = JSON.stringify(await bridge.call("code_api", { tools: ["click", "list_tabs", "finish_session"] }));
+    assert.match(api, /click/);
+    assert.doesNotMatch(api, /\bsession\??:|\btask\??:/);
+    const { parameters } = await bridge.call("use_tool", { name: "double_click" });
+    assert.ok(!("session" in parameters.properties) && !("task" in parameters.properties));
+  } finally {
+    await bridge.stop();
+  }
 });
 
 // ── how a call may be made ──────────────────────────────────────────────
@@ -267,6 +298,19 @@ test("autodom_diagnostics knows the client from the handshake, before it lists a
   }
 });
 
+test("autodom_diagnostics names the _meta keys sent with tools/call, never their values", async () => {
+  const bridge = await startBridge(ok, {});
+  try {
+    await bridge.rpc("tools/call", { name: "list_tabs", arguments: {}, _meta: { "claudecode/sessionId": "secret-value", progressToken: 7 } });
+    const r = await bridge.rpc("tools/call", { name: "autodom_diagnostics", arguments: {} });
+    const report = JSON.parse(text(r.result));
+    assert.deepEqual(report.mcpClient.metaKeys, ["claudecode/sessionId", "progressToken"]);
+    assert.ok(!text(r.result).includes("secret-value"));
+  } finally {
+    await bridge.stop();
+  }
+});
+
 test("autodom_diagnostics reports the client that calls it, not the last one to list tools", async () => {
   // On the 2026-07-28 protocol every request names its client, so two clients
   // can share one server. Diagnostics used to show whichever listed tools last.
@@ -318,8 +362,9 @@ test("by default every client gets the lean list: enough to drive a page, and wh
     assert.deepEqual(tools.map((t) => t.name), CORE_ORDER.slice(0, LEAN_BUDGET), name);
   }
   const { tools } = await askLean({ name: "my-local-model" });
-  const chars = JSON.stringify(tools).length;
+  const chars = sum(tools, ownSize);
   assert.ok(chars < 21000, `the lean list is ${chars} characters (the whole list is about 100k)`);
+  assert.ok(sentSize(tools) < 24200, `the lean list as sent is ${sentSize(tools)} characters`);
   for (const reach of ["use_tool", "run_code", "code_api"]) {
     assert.match(tools.find((t) => t.name === reach).description, /116 more tools are not listed: use_tool lists and calls them/, reach);
   }

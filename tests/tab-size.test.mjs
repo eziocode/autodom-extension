@@ -42,15 +42,15 @@ function setup(saved = {}, refuse = () => null, more = {}) {
 const code = (c) => (err) => err.code === c;
 
 test("where a picture does not change the tab's size, none is set again after it", async () => {
-  for (const pictureChangesSize of [true, false]) {
-    const t = setup({}, () => null, { pictureChangesSize });
+  for (const repaints of [true, false]) {
+    const t = setup({}, () => null, { repaints });
     await t.size.setSize(1, "a", { width: 400, height: 500 });
     t.sent.length = 0;
     const shot = t.size.capture(1, FULL);
     await tick();
     t.pending[0].ok();
     await shot;
-    assert.equal(t.sent.length, pictureChangesSize ? 2 : 1, `${pictureChangesSize}`);
+    assert.equal(t.sent.length, repaints ? 2 : 1, `${repaints}`);
   }
 });
 
@@ -177,9 +177,7 @@ test("an explicit size keeps the screen's own density and holds the debugger unt
   assert.deepEqual(t.sent, [[1, SET, SENT_800]]);
   assert.deepEqual(t.holds, [["hold", 1]]);
   await t.size.resetSize(1);
-  // The picture makes a hidden page take its size back.
-  assert.deepEqual(t.methods().slice(-2), [CLEAR, CAPTURE]);
-  assert.equal(t.sent.at(-1)[2].clip, undefined, "a plain one, which changes nothing itself");
+  assert.equal(t.sent.at(-1)[1], CLEAR);
   assert.deepEqual(t.holds, [["hold", 1], ["release", 1]]);
 });
 
@@ -220,7 +218,7 @@ test("after a worker restart, releaseClient still resets the recorded tab", asyn
   await before.size.setSize(1, "a", S800);
   const after = setup(before.saved);
   assert.deepEqual(plain(await after.size.releaseClient("a")), [1]);
-  assert.deepEqual(after.methods(), [CLEAR, CAPTURE]);
+  assert.deepEqual(after.methods(), [CLEAR]);
   assert.deepEqual(plain(await setup(before.saved).size.releaseClient("a")), [], "and the record is gone");
 });
 
@@ -270,4 +268,34 @@ test("after a worker restart the debugger is held again for a recorded size, and
   assert.deepEqual(plain(after.size.clients()), ["a"]);
   await after.size.resetSize(1);
   assert.deepEqual(plain(after.size.clients()), []);
+});
+
+test("a size set again while the old one is being reset keeps its hold on the debugger", async () => {
+  const t = setup();
+  await t.size.setSize(1, "a", { width: 800, height: 600 });
+  t.size.capture(1, SHOT).catch(() => {});
+  await tick();
+  const resetting = t.size.resetSize(1);
+  const setting = t.size.setSize(1, "b", { width: 500, height: 400 });
+  await tick();
+  t.pending[0].ok();
+  await Promise.all([resetting, setting]);
+  assert.deepEqual(plain(t.size.clients()), ["b"]);
+  assert.equal(t.holds.at(-1)[0], "hold", JSON.stringify(t.holds));
+});
+
+test("a clip is refused where it would repaint the live tab, and used where it does not", async () => {
+  const clip = { x: 0, y: 40, width: 1000, height: 500, scale: 0.5 };
+  const t = setup();
+  await assert.rejects(t.size.capture(1, { ...SHOT, clip }), /would repaint the live tab/);
+  assert.deepEqual(t.sent, []);
+  const firefox = setup({}, () => null, { repaints: false });
+  const shots = [firefox.size.capture(1, { ...SHOT, clip }), firefox.size.capture(1, FULL)];
+  await tick();
+  assert.deepEqual(firefox.captures()[0][2], { format: "jpeg", quality: 40, fromSurface: true, clip });
+  firefox.pending[0].ok();
+  await tick();
+  firefox.pending[1].ok();
+  await Promise.all(shots);
+  assert.deepEqual(firefox.methods(), [CAPTURE, CAPTURE], "nothing was changed, so nothing is restored");
 });

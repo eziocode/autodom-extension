@@ -8,6 +8,11 @@ const NAMES = ["onBeforeRequest", "onBeforeRedirect", "onResponseStarted", "onCo
 // quiet: what the page says about finished requests.
 async function load({ quiet = () => true } = {}) {
   const webRequest = Object.fromEntries(NAMES.map((name) => [name, event()]));
+  // tab-guard.js asks for pages only, and the browser tells it of nothing else.
+  const { addListener } = webRequest.onBeforeRequest;
+  webRequest.onBeforeRequest.addListener = (fn, filter) => {
+    if (filter?.types?.join() !== "main_frame") addListener.call(webRequest.onBeforeRequest, fn, filter);
+  };
   const sw = await ready({ setup: (chrome) => (chrome.webRequest = webRequest) });
   const run = sw.chrome.scripting.executeScript;
   sw.chrome.scripting.executeScript = async (call) => (call.func.name === "_pageNetworkQuiet" ? [{ result: quiet() }] : run(call));

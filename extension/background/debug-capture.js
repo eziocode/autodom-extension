@@ -367,6 +367,15 @@
     await _deps?.detach?.(tabId);
   }
 
+  // What was captured so far is not for whoever has the tab next. A capture that
+  // goes on starts empty.
+  function forget(tabId) {
+    const s = _tabs.get(tabId);
+    if (!s) return;
+    if (!s.active) _tabs.delete(tabId);
+    else Object.assign(s, { console: [], network: [], byId: new Map() });
+  }
+
   function isActive(tabId) {
     return !!_tabs.get(tabId)?.active;
   }
@@ -425,6 +434,7 @@
     init,
     start,
     stop,
+    forget,
     isActive,
     getConsole,
     getNetwork,

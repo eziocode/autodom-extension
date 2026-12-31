@@ -8,10 +8,12 @@ import { fileURLToPath } from "node:url";
 import { ready, loadSw, plain, jpeg } from "./helpers/sw-harness.mjs";
 
 const EXTENSION = resolve(dirname(fileURLToPath(import.meta.url)), "../extension");
-// extension/firefox/ is no caller: it answers these commands in place of chrome.debugger.
-const others = readdirSync(EXTENSION, { recursive: true })
-  .filter((f) => f.endsWith(".js") && !f.endsWith("tab-size.js") && !/^firefox[\\/]/.test(f))
+const sources = readdirSync(EXTENSION, { recursive: true })
+  .filter((f) => f.endsWith(".js") && !f.endsWith("tab-size.js"))
   .map((f) => [f, readFileSync(join(EXTENSION, f), "utf8")]);
+// extension/firefox stands in for the protocol: it answers these commands, so it names them.
+const standsIn = ([file]) => /^firefox[\\/]/.test(file);
+const others = sources.filter((s) => !standsIn(s));
 const naming = (pattern) => others.filter(([, source]) => pattern.test(source)).map(([file]) => file);
 
 test("only tab-size.js captures over CDP", () => {
@@ -19,6 +21,12 @@ test("only tab-size.js captures over CDP", () => {
 });
 test("only tab-size.js sets or clears device metrics", () => {
   assert.deepEqual(naming(/"Emulation\.(set|clear)DeviceMetricsOverride"/), []);
+});
+
+test("what stands in for the protocol in Firefox sends no command itself", () => {
+  const firefox = sources.filter(standsIn);
+  assert.ok(firefox.length);
+  assert.deepEqual(firefox.filter(([, source]) => /\.sendCommand\(/.test(source)).map(([file]) => file), []);
 });
 
 // A page at 150% zoom on a density-2 screen: 970x504 CSS px, 2912x1514 pixels.
@@ -83,8 +91,9 @@ for (const [name, end] of [
   ["unpin_tab", (sw) => sw.tool("unpin_tab", {})],
   ["close_tab", (sw) => sw.tool("close_tab", { tabId: 1 })],
   ["the idle sweep", (sw) => sw.run("AutoDOMTabGroup.sweepIdle(Date.now() + 1e9)")],
-  ["CLIENT_GONE", (sw) => sw.run('_onWsConn_CLIENT_GONE({ clientId: "codex" })')],
-  ["a lost bridge", (sw) => sw.run('AutoDOMTabGroup.releaseAll("bridge_disconnected")')],
+  ["CLIENT_GONE", (sw) => sw.run('_onWsConn_CLIENT_GONE({ clientId: "codex" }).then(() => AutoDOMTabGroup.sweepIdle(Date.now() + 120000))')],
+  ["a lost bridge", (sw) => sw.run('_linkChanged(false), AutoDOMTabGroup.sweepIdle(Date.now() + 120000)')],
+  ["disown", (sw) => sw.run('AutoDOMTabGroup.disown("codex", 1)')],
 ]) {
   test(`${name} gives an adopted tab back at its real size, then lets go of the debugger`, async () => {
     const sw = await sized();
@@ -94,6 +103,105 @@ for (const [name, end] of [
     assert.equal(sw.run("_debuggerHolds.has(1)"), false);
   });
 }
+
+// Tab 1 as one AutoDOM opened and the user is looking at: it stays open.
+async function sizedOwned(page = {}) {
+  const sw = loadSw(page);
+  await new Promise((r) => setTimeout(r, 20));
+  sw.run('AutoDOMTabGroup.claim("codex", 1, "owned")');
+  await sw.tool("pin_tab", { tabId: 1 });
+  sw.chrome.debugger.detach = async () => void sw.order.push("detach");
+  const { result } = await sw.tool("set_viewport", { width: 800, height: 600 });
+  assert.equal(result.success, true, JSON.stringify(result));
+  return sw;
+}
+
+test("a visible tab an idle release leaves open gets its real size back and loses the debugger", async () => {
+  const sw = await sizedOwned();
+  await sw.run("AutoDOMTabGroup.sweepIdle(Date.now() + 1e9)");
+  assert.equal(sw.tabs.has(1), true);
+  assert.equal(sw.run("AutoDOMTabGroup.clientOwning(1)"), null);
+  assert.deepEqual(metrics(sw), [S800, "clear"]);
+  assert.ok(sw.order.lastIndexOf("detach") > sw.order.indexOf(`cdp:${CLEAR}`), sw.order.join(","));
+  assert.equal(sw.run("_debuggerHolds.has(1)"), false);
+});
+
+test("a session that ends while a call of its runs keeps the size and the debugger until the call is done", async () => {
+  const sw = await sized();
+  sw.run('__call = AutoDOMTabGroup.beginCall("codex")');
+  const releasing = sw.run('AutoDOMTabGroup.release("codex", "disconnect")');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(metrics(sw), [S800]);
+  assert.equal(sw.order.includes("detach"), false);
+  sw.run('AutoDOMTabGroup.endCall("codex", __call)');
+  await releasing;
+  assert.deepEqual(metrics(sw), [S800, "clear"]);
+  assert.ok(sw.order.includes("detach"));
+});
+
+test("a session keeps the size of its other tab when it gives one back", async () => {
+  const sw = await sized();
+  sw.tabs.set(2, { ...sw.tabs.get(1), id: 2, active: false });
+  await sw.tool("pin_tab", { tabId: 2 });
+  assert.equal((await sw.tool("set_viewport", { width: 800, height: 600 })).result.success, true);
+  await sw.tool("unpin_tab", {});
+  assert.deepEqual(metrics(sw), [S800, S800, "clear"]);
+  assert.equal(sw.run("JSON.stringify(_tabSize.clients())"), '["codex"]', "tab 1 is still at its size");
+});
+
+// A page so slow that the reset outlasts the hand-back: Chrome ends the picture when told to.
+async function slowPage(page = {}) {
+  const pictures = [];
+  const sw = await sized({ ...page, cdp: { "Page.captureScreenshot": () => new Promise((r) => pictures.push(() => r({ data: "x" }))), "Fetch.enable": () => ({}), ...page.cdp } });
+  sw.run('_tabSize.capture(1, { format: "jpeg", timeoutMs: 10 }).catch(() => {})');
+  return { sw, endPictures: async () => { while (pictures.length) { pictures.shift()(); await new Promise((r) => setTimeout(r, 20)); } } };
+}
+
+test("a slow hand-back does not reach into the same session's next turn on the tab", async () => {
+  const { sw, endPictures } = await slowPage();
+  await sw.tool("unpin_tab", {});
+  await sw.tool("pin_tab", { tabId: 1 });
+  const from = sw.order.length;
+  const setting = sw.tool("set_viewport", { width: 500, height: 400 });
+  await endPictures();
+  assert.equal((await setting).result.success, true);
+  await endPictures();
+  await new Promise((r) => setTimeout(r, 2500));
+  assert.equal(sw.order.slice(from).includes("detach"), false, sw.order.slice(from).join(","));
+  assert.equal(sw.order.slice(from).includes(`cdp:${CLEAR}`), false);
+  assert.equal(metrics(sw).at(-1).width, 500);
+  assert.equal(sw.run('_debuggerHolds.get(1).has("size")'), true);
+});
+
+test("a slow hand-back leaves nothing of one session's on the tab for the next", async () => {
+  const { sw, endPictures } = await slowPage();
+  await sw.tool("emulate", { userAgent: "A/1.0", network: "offline" });
+  await sw.tool("network_rules", { action: "add", rules: [{ urlPattern: "https://a-only.test/*", do: "block" }] });
+  await sw.tool("get_console_logs", {});
+  assert.equal(sw.run("_networkRules.has(1) && AutoDOMDebugCapture.isActive(1)"), true);
+  const from = sw.order.length;
+  await sw.tool("unpin_tab", {});
+  // Chrome drops every override with the debugger, so it has to be off by now.
+  assert.equal(sw.order.slice(from).includes("detach"), true);
+  assert.equal(sw.run("_debuggerAttached.has(1) || _debuggerHolds.has(1) || AutoDOMDebugCapture.isActive(1)"), false);
+  await sw.tool("pin_tab", { tabId: 1 }, "cursor");
+  const { result } = await sw.tool("network_rules", { action: "list" }, "cursor");
+  assert.deepEqual(plain(result.rules), []);
+  const then = sw.order.length;
+  await endPictures();
+  await new Promise((r) => setTimeout(r, 2500));
+  assert.deepEqual(sw.order.slice(then).filter((o) => /detach|Metrics/.test(o)), []);
+});
+
+test("a tab that is about to close is neither resized nor photographed", async () => {
+  const sw = await sizedOwned({ tab: { active: false }, cdp: { "Runtime.evaluate": () => ({ result: { value: "hidden" } }) } });
+  sw.chrome.tabs.remove = async (id) => void (sw.tabs.delete(id), sw.chrome.tabs.onRemoved.fire(id, {}));
+  const from = sw.order.length;
+  const { result } = await sw.tool("finish_session", {});
+  assert.deepEqual(plain(result.closed), [1]);
+  assert.deepEqual(sw.order.slice(from).filter((o) => /capture|Metrics/.test(o)), []);
+  assert.equal(sw.run("_tabSize.clients().length"), 0);
+});
 
 test("with isolation off, set_viewport sizes the page, not the window, and ends with the session", async () => {
   const sw = await sized({ local: { isolationEnabled: false } });
@@ -150,14 +258,130 @@ test("console capture and dialog watching end with the session too, so Chrome's 
   assert.equal(sw.run("_dialogWatchTabs.has(1)"), false, "the next session on this tab watches for dialogs again");
 });
 
-test("a HAR recording still running on the tab keeps its debugger", async () => {
-  const sw = await ready({});
-  sw.chrome.debugger.detach = async () => void sw.order.push("detach");
-  await sw.tool("get_console_logs", {});
-  assert.equal(sw.run("AutoDOMDebugCapture.isActive(1)"), true);
-  sw.run("_harTabs.set(1, {})");
-  await sw.tool("finish_session", {});
+test("a HAR recording of the user's on the tab keeps its debugger; one of the session's does not", async () => {
+  for (const startedBy of [null, "codex"]) {
+    const sw = await ready({});
+    sw.chrome.debugger.detach = async () => void sw.order.push("detach");
+    await sw.tool("get_console_logs", {});
+    assert.equal(sw.run("AutoDOMDebugCapture.isActive(1)"), true);
+    sw.run(`_harTabs.set(1, { startedBy: ${JSON.stringify(startedBy)} })`);
+    await sw.tool("finish_session", {});
+    assert.equal(sw.order.includes("detach"), startedBy !== null, `started by ${startedBy}`);
+  }
+});
+
+test("the user's HAR recording keeps the debugger, but nothing the session put on the tab", async () => {
+  const sw = await sized();
+  await sw.run("_debugCapture().start(1)");
+  sw.run("_harTabs.set(1, { startedBy: null })");
+  await sw.tool("emulate", { userAgent: "A/1.0", network: "offline", cpuThrottle: 4, locale: "de-DE", timezone: "Asia/Tokyo", touch: true, colorScheme: "dark" });
+  await sw.tool("set_geolocation", { latitude: 1, longitude: 2 });
+  await sw.tool("network_rules", { action: "add", rules: [{ urlPattern: "https://a-only.test/*", do: "block" }] });
+  const from = sw.cdp.length;
+  await sw.tool("unpin_tab", {});
   assert.equal(sw.order.includes("detach"), false);
+  assert.equal(sw.run("AutoDOMDebugCapture.isActive(1)"), true);
+  assert.equal(sw.run("_networkRules.has(1) || _debuggerHolds.has(1) && _debuggerHolds.get(1).size > 0"), false);
+  const sent = Object.fromEntries(sw.cdp.slice(from).map(({ method, params }) => [method, plain(params ?? {})]));
+  assert.deepEqual(sent["Emulation.setUserAgentOverride"], { userAgent: "" });
+  assert.equal(sent["Network.emulateNetworkConditions"].offline, false);
+  assert.deepEqual(sent["Emulation.setCPUThrottlingRate"], { rate: 1 });
+  assert.deepEqual(sent["Emulation.setTouchEmulationEnabled"], { enabled: false });
+  assert.deepEqual(sent["Emulation.setTimezoneOverride"], { timezoneId: "" });
+  for (const method of ["Emulation.setLocaleOverride", "Emulation.clearGeolocationOverride", "Emulation.setEmulatedMedia", "Fetch.disable", CLEAR]) {
+    assert.ok(method in sent, `${method} was not sent`);
+  }
+});
+
+for (const har of [false, true]) {
+  test(`who has the tab next reads nothing that was captured for the one before${har ? ", also when the user's HAR keeps the capture going" : ""}`, async () => {
+    const sw = await sized();
+    await sw.tool("get_console_logs", {});
+    await sw.tool("take_screenshot", { saveBaseline: "mine" });
+    if (har) sw.run("_harTabs.set(1, { startedBy: null })");
+    const fire = (method, params) => sw.chrome.debugger.onEvent.fire({ tabId: 1 }, method, params);
+    fire("Runtime.consoleAPICalled", { type: "log", timestamp: 1, args: [{ type: "string", value: "a-secret" }] });
+    fire("Network.requestWillBeSent", { requestId: "r1", type: "XHR", timestamp: 1, wallTime: 1, request: { url: "https://crm.test/a-secret", method: "GET", headers: {} } });
+    assert.match(JSON.stringify((await sw.tool("get_console_logs", {})).result), /a-secret/);
+    sw.run("_lastShotGeometry.set(1, { originX: 9, originY: 9, scale: 2 }); _shotBaselines.set('1|mine', {})");
+    await sw.tool("unpin_tab", {});
+    await sw.tool("pin_tab", { tabId: 1 }, "cursor");
+    for (const tool of ["get_console_logs", "get_network_requests"]) {
+      assert.doesNotMatch(JSON.stringify((await sw.tool(tool, {}, "cursor")).result), /a-secret/, tool);
+    }
+    assert.equal(sw.run("_lastShotGeometry.has(1) || _shotBaselines.has('1|mine')"), false);
+  });
+}
+
+test("a macro recorder left on the page is taken off with the hand-back", async () => {
+  const sw = await ready({});
+  await sw.tool("macro_record_start", {});
+  await sw.tool("unpin_tab", {});
+  assert.deepEqual(sw.calls.map((c) => c.name).filter((n) => /Macro/.test(n)), ["_pageMacroInstall", "_pageMacroStop"]);
+});
+
+test("network rules are forgotten and switched off in one go", async () => {
+  const sw = await ready({});
+  await sw.tool("network_rules", { action: "add", rules: [{ urlPattern: "https://a-only.test/*", do: "block" }] });
+  sw.cdp.length = 0;
+  const giving = sw.run("_giveTabBack(1)");
+  assert.equal(sw.run("_networkRules.has(1)"), false);
+  assert.deepEqual(sw.cdp.map((c) => c.method), ["Fetch.disable"], "not a moment later");
+  await giving;
+});
+
+const tracing = {
+  "Tracing.end": (_p, chrome) => {
+    setTimeout(() => chrome.debugger.onEvent.fire({ tabId: 1 }, "Tracing.tracingComplete", { stream: "s1" }), 5);
+    return {};
+  },
+  "IO.read": () => ({ data: "a-secret", eof: true }),
+};
+test("a session's performance trace ends with the hand-back when the user's HAR keeps the debugger", async () => {
+  const sw = await ready({ cdp: tracing });
+  await sw.run("_debugCapture().start(1)");
+  sw.run("_harTabs.set(1, { startedBy: null })");
+  await sw.tool("performance_start_trace", {});
+  sw.cdp.length = 0;
+  await sw.tool("unpin_tab", {});
+  await new Promise((r) => setTimeout(r, 30));
+  const sent = sw.cdp.map((c) => c.method);
+  assert.ok(sent.includes("Tracing.end"), sent.join());
+  assert.deepEqual(plain(sw.cdp.find((c) => c.method === "IO.close")?.params), { handle: "s1" }, "what it holds is thrown away");
+  assert.equal(sent.includes("IO.read"), false);
+  assert.equal(sw.run("_traces.size"), 0);
+});
+
+for (const [how, end] of [
+  ["the hand-back", (sw) => sw.tool("unpin_tab", {})],
+  ["a detach of our own", (sw) => sw.run("_debuggerHolds.clear(); detachDebuggerSafe(1, { force: true })")], // nothing that still needs it
+]) {
+  test(`a performance trace that ended with the debugger (${how}) is nobody's any more`, async () => {
+    const sw = await ready({ cdp: tracing });
+    await sw.tool("performance_start_trace", {});
+    await end(sw);
+    assert.equal(sw.run("_debuggerAttached.has(1) || _traces.has(1)"), false);
+  });
+}
+
+test("a performance trace is stopped only by who started it", async () => {
+  const sw = await ready({ cdp: tracing });
+  await sw.run("toolPerformanceStartTrace({}, _makeCallContext({ origin: 'panel', tabId: 1 }))"); // the user's
+  sw.cdp.length = 0;
+  const { result } = await sw.tool("performance_stop_trace", {});
+  assert.match(result.error, /not started by this session/);
+  assert.equal(sw.cdp.some((c) => c.method === "Tracing.end"), false);
+  assert.equal(sw.run('_debuggerHolds.get(1).has("trace")'), true, "it goes on");
+  assert.equal((await sw.run("toolPerformanceStopTrace({}, _makeCallContext({ origin: 'panel', tabId: 1 }))")).trace, "a-secret");
+});
+
+test("a session's HAR recording does not keep the debugger, also on a slow page", async () => {
+  const { sw } = await slowPage();
+  sw.chrome.debugger.detach = async () => void sw.order.push("detach");
+  assert.equal((await sw.tool("har_start", { actions: false }, "codex", { session: { start: true } })).result.ok, true);
+  await sw.tool("unpin_tab", {});
+  assert.equal(sw.order.includes("detach"), true, "off before anyone can take the tab");
+  assert.equal(sw.run("_harTabs.size || AutoDOMHar.recordingTabs().length || AutoDOMDebugCapture.isActive(1)"), false);
 });
 
 // CDP counts in screen units; at 150% zoom one CSS px is 1.5 of them.
@@ -180,34 +404,92 @@ test("at 150% zoom the page still gets the width it was asked for", async () => 
   assert.deepEqual(metrics(sw).map((m) => [m.width, m.height]), [[1200, 900], [585, 1266]]);
 });
 
+// Chrome keeps a hidden page at the old size until something draws it.
+// The active tab of a minimised or covered window is hidden too, so the page is asked.
+test("a reset on a hidden page has it drawn once, before the debugger goes; a visible page needs none", async () => {
+  for (const [active, visible] of [[true, true], [true, false], [false, false]]) {
+    for (const end of [["emulate", { reset: true }], ["unpin_tab", {}]]) {
+      const sw = await sized({ tab: { active }, cdp: { "Runtime.evaluate": () => ({ result: { value: visible ? "visible" : "hidden" } }) } });
+      await sw.tool(...end);
+      await new Promise((r) => setTimeout(r, 20));
+      const after = sw.order.slice(sw.order.indexOf(`cdp:${CLEAR}`)).filter((o) => /Metrics|capture|detach/.test(o));
+      assert.deepEqual(after, [`cdp:${CLEAR}`, ...(visible ? [] : ["cdp:Page.captureScreenshot"]), "detach"], `${end[0]}, active ${active}, visible ${visible}`);
+    }
+  }
+});
+
+test("a tab handed back with a dialog open loses the debugger all the same: nobody is left to answer", async () => {
+  const sw = await sized();
+  sw.chrome.debugger.onEvent.fire({ tabId: 1 }, "Page.javascriptDialogOpening", { type: "alert", message: "x" });
+  await sw.run("detachDebuggerSafe(1, { force: true })");
+  assert.equal(sw.order.includes("detach"), false, "while the session goes on, it stays");
+  await sw.tool("finish_session", {});
+  assert.ok(sw.order.includes("detach"));
+  assert.equal(sw.run("_pendingDialogs.has(1)"), false);
+});
+
+test("a dialog that opens while a tab is handed back does not keep the debugger on it", async () => {
+  const sw = await sized();
+  await sw.tool("get_console_logs", {});
+  sw.run("__stop = AutoDOMDebugCapture.stop; AutoDOMDebugCapture.stop = async (id) => { await __stop(id); __dialog(); }");
+  sw.ctx.__dialog = () => sw.chrome.debugger.onEvent.fire({ tabId: 1 }, "Page.javascriptDialogOpening", { type: "alert", message: "x" });
+  await sw.tool("unpin_tab", {});
+  assert.ok(sw.order.includes("detach"), sw.order.join(","));
+  assert.equal(sw.run("_pendingDialogs.has(1) || _debuggerAttached.has(1)"), false);
+});
+
+test("finish_session says that it is over and which tab was left to the user", async () => {
+  const sw = await sizedOwned();
+  sw.run('AutoDOMBrowser.leavePage = async () => ({ error: "close_tab is not possible in Firefox: whatever" })');
+  const { result } = await sw.tool("finish_session", {});
+  assert.equal(result.error, "The session has ended. Tab 1 is still open and was left to the user: its page asks before it is left, or did not close in time.");
+  assert.deepEqual([plain(result.closed), plain(result.left)], [[], [1]]);
+});
+
 const OFF = { isolationEnabled: false };
-// The 30 s the extension gives a lost bridge to come back, run by hand.
-function graceTimer() {
-  const held = [];
-  return { held, globals: { setTimeout: (fn, ms, ...rest) => (ms === 30000 ? held.push(fn) : setTimeout(fn, ms, ...rest)) } };
+// A clock that can be put forward, for the 2 minutes a lost bridge has to come back.
+function clock() {
+  let ahead = 0;
+  class Later extends Date {
+    static now() {
+      return Date.now() + ahead;
+    }
+  }
+  // A worker without a bridge tries again for ever: its timers must not keep the test alive.
+  const timer = (...args) => setTimeout(...args).unref();
+  // The sweep looks every 30 s; a longer gap is a sleep of the machine.
+  const pass = async (sw, ms) => {
+    for (; ms > 0; ms -= 30000) {
+      ahead += Math.min(ms, 30000);
+      await sw.run("_isolationSweepTick()");
+    }
+  };
+  return { globals: { Date: Later, setTimeout: timer }, pass };
 }
 
 test("with isolation off, a bridge that does not come back gives the size back too", async () => {
-  const { held, globals } = graceTimer();
+  const { globals, pass } = clock();
   const sw = await sized({ local: OFF, globals });
-  held.length = 0; // tool calls have 30 s timers too
-  sw.run("isConnected = false; _scheduleIsolationDisconnectRelease()");
-  assert.equal(held.length, 1, "the grace timer is armed");
-  held[0]();
-  await new Promise((r) => setTimeout(r, 50));
+  sw.run("isConnected = false; _linkChanged(false)");
+  await pass(sw, 119000);
+  assert.deepEqual(metrics(sw), [S800], "it may still come back");
+  await pass(sw, 2000);
   assert.deepEqual(metrics(sw), [S800, "clear"]);
   assert.ok(sw.order.includes("detach"));
 });
 
 test("a worker that starts with a size on record and no bridge waits, then gives it back", async () => {
-  const { held, globals } = graceTimer();
+  const { globals, pass } = clock();
   const record = [[1, { clientId: "codex", metrics: S800 }]];
   const sw = loadSw({ local: OFF, globals, noSocket: true, session: { "autodom.tabSize": record } });
   await new Promise((r) => setTimeout(r, 50));
-  assert.equal(held.length, 1);
-  held[0]();
-  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(sw.run("_isolationSweepAlarmArmed"), true);
+  await sw.run("_isolationSweepTick()");
+  assert.deepEqual(metrics(sw), []);
+  assert.equal(sw.run("_isolationSweepAlarmArmed"), true, "it still has to look");
+  await pass(sw, 121000);
   assert.deepEqual(metrics(sw), ["clear"]);
+  assert.equal(sw.run("_isolationSweepAlarmArmed"), false);
 });
 
 test("with isolation off, Chrome's bar goes with the session although an action started dialog watching", async () => {
@@ -233,16 +515,28 @@ test("a tab another session is pinned to keeps its debugger only while that one 
 
 // Chrome's own words. The attachment of a stopped worker is still ours.
 const INHERITED = "Another debugger is already attached to the tab with id: 1.";
+for (const [what, begin] of [
+  ["runs a call on it", '_inflightCallContexts.add({ clientId: "cursor", tabId: 1 })'],
+  ["took its debugger meanwhile", 'const reset = _tabSize.resetSize; _tabSize.resetSize = async (id) => { await reset(id); _holdDebugger(1, "emulation"); }'],
+]) {
+  test(`with isolation off, a client's end leaves the debugger to another one that ${what}`, async () => {
+    const sw = await sized({ local: OFF });
+    sw.run(`{ ${begin} }`);
+    const from = sw.order.length;
+    await sw.run('_releaseTabSizes("codex")');
+    assert.equal(sw.order.slice(from).includes("detach"), false, sw.order.slice(from).join(","));
+  });
+}
 
-// Chromium 159 answers Page.enable only after a dialog that is open. The worker has restarted
-// meanwhile, so all it can tell is that nobody said "not attached".
 test("a debugger of our own with a dialog open: handle_dialog answers it, and does not wait for it", async () => {
+  // Chromium answers Page.enable only after a dialog that is open.
   const sw = await ready({ attachError: INHERITED, inherited: true, cdp: { "Page.enable": () => new Promise(() => {}) } });
   const { result, ms } = await sw.tool("handle_dialog", { action: "accept" });
   assert.equal(result.success, true, JSON.stringify(result));
   assert.ok(ms < 3000, `${ms} ms`);
   assert.ok(sw.cdp.some((c) => c.method === "Page.handleJavaScriptDialog"));
 });
+
 test("after a worker restart, emulate reset still brings the real size back", async () => {
   const sw = await ready({ attachError: INHERITED, inherited: true, session: { "autodom.tabSize": [[1, { clientId: "codex", metrics: S800 }]] } });
   const { result } = await sw.tool("emulate", { reset: true });

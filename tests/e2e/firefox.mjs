@@ -3,7 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
-import { EXTENSION_PAGE, NATIVE_HELPER, NATIVE_HELPER_SETUP } from "./extension.mjs";
+import { assertTestCopy, EXTENSION_PAGE, NATIVE_HELPER, NATIVE_HELPER_SETUP } from "./extension.mjs";
 import { freePort } from "./mcp-client.mjs";
 import { killGroup, removeDir, stop, tempDir, track } from "./processes.mjs";
 
@@ -142,6 +142,7 @@ class Marionette {
 // `home` is shared with the AutoDOM server: the helper finds the bridge through
 // the lock file in its tmp folder. helper: false leaves the helper unregistered.
 export async function launch({ extensionDir, addonId, home, helper = true, headed = false, binary = process.env.FIREFOX_BIN || DEFAULT_BINARY }) {
+  assertTestCopy(extensionDir);
   const profile = tempDir("autodom-e2e-firefox-");
   const downloads = join(profile, "downloads");
   mkdirSync(downloads);
@@ -174,6 +175,8 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
             HOME: home,
             CFFIXED_USER_HOME: home,
             TMPDIR: join(home, "tmp"),
+            AUTODOM_TEST_ROOT: home,
+            AUTODOM_HOME: join(home, ".autodom"), // the data folder of the server in run.mjs
             AUTODOM_SERVER_SELF_UPDATE: "0",
             AUTODOM_AUTO_RESTART: "0",
             AUTODOM_BROKER_ORPHAN_EXIT_MS: "10000",
@@ -431,10 +434,9 @@ export async function launch({ extensionDir, addonId, home, helper = true, heade
       userClick: (id) =>
         marionette.exclusive(async () => {
           await selectPage(urlPart);
-          await execute(
-            `document.notifyUserGestureActivation(); document.getElementById(${JSON.stringify(id)}).click();`,
-            { sandbox: "system" },
-          );
+          await execute("document.notifyUserGestureActivation();", { sandbox: "system" });
+          // By the page, as in Chrome: from the system sandbox the page would get it as real input.
+          await execute(`document.getElementById(${JSON.stringify(id)}).click();`);
         }),
       // The user's mouse: real input, which the page sees as trusted.
       userPress: (id) =>

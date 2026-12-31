@@ -53,7 +53,7 @@ const BIN = path.join(D.prefix, "bin", "autodom");
 const LOCK = path.join(D.tmp, `autodom-bridge-${PORT}.json`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const ENV = { ...process.env };
+const ENV = { ...process.env, AUTODOM_SESSIONS: "single" };
 for (const k of Object.keys(ENV)) if (/^npm_/i.test(k)) delete ENV[k]; // nothing from an outer npm run
 delete ENV.AUTODOM_BROKER;
 delete ENV.AUTODOM_SKIP_POSTINSTALL;

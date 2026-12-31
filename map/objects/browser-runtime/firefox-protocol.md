@@ -31,7 +31,8 @@ answering those commands leaves the tools the same in both browsers.
 - `extension/firefox/page-domain.js`:
   - `Page.captureScreenshot` with `tabs.captureTab`, which photographs a hidden tab as it is. WebP is
     re-encoded from PNG, at most 16383 px on a side. A picture Firefox cannot make whole (about
-    65,000 px on a side) is an error, never a cut one.
+    65,000 px on a side) is an error, never a cut one. A `clip` counts in the protocol's units, CSS px
+    at 100% browser zoom, and becomes the page's own px here.
   - `Runtime.evaluate` and `Runtime.callFunctionOn` answer only the exact texts that `_stepSnap` and
     `toolUploadFile` send; Firefox runs no text as code there.
   - `DOM.setFileInputFiles` takes the contents (`fileData`) that the tool asked the bridge for
@@ -192,7 +193,8 @@ answering those commands leaves the tools the same in both browsers.
 - **owns:** the set of attached tabs, the command table, the held dialogs, the hook's registration,
   the requests, bodies and paused calls of captured tabs, the emulation of each tab and its popup windows.
 - **owned-by:** the background page.
-- **joins:** [browser-adapter](browser-adapter.md), [sw-tool-handlers](sw-tool-handlers.md).
+- **joins:** [browser-adapter](browser-adapter.md), [sw-tool-handlers](sw-tool-handlers.md),
+  [tab-size](tab-size.md) (sends the capture command).
 - **looks-like-but-is-not:** `_debuggerAttached` in the service worker, which tracks the same tabs
   for both browsers.
 

@@ -331,6 +331,7 @@ async function firefox({ owned = true, local, scripts, cookies, session = {}, pr
   return { ...fx, sw, call, session };
 }
 const NOT = "is not possible in Firefox: ";
+const OWN_TAB = "AutoDOMTabGroup.closeManagedTab = async () => ({ handled: false })"; // one the client opened, so close_tab closes it
 
 // ─── User agent ──────────────────────────────────────────────
 
@@ -426,7 +427,8 @@ test("a page lost earlier, or by itself, never makes closing a tab a failure", a
     assert.equal(reply, undefined, what);
   }
   assert.equal((await leavePage("navigate", 1, async () => ({ success: true }))).success, true, "the earlier one does not count");
-  assert.deepEqual(await fx.call("close_tab", { tabId: 1, force: true }), { success: true, closedTabId: 1 });
+  fx.sw.run(OWN_TAB);
+  assert.deepEqual(await fx.call("close_tab", { tabId: 1 }), { success: true, closedTabId: 1 });
   assert.equal(fx.tabs.has(1), false);
 });
 
@@ -704,7 +706,8 @@ test("closing the tab closes its window, and leaves no blank tab in it", async (
   const fx = await withGroup();
   await fx.call("set_viewport", { width: 400, height: 500 });
   assert.equal(fx.windows.size, 2);
-  await fx.call("close_tab", { tabId: 1, force: true });
+  fx.sw.run(OWN_TAB);
+  await fx.call("close_tab", { tabId: 1 });
   assert.deepEqual([[...fx.tabs.keys()], [...fx.windows.keys()]], [[2], [1]]);
 });
 
@@ -897,7 +900,7 @@ test("without tab isolation: a server that stays away ends it too, a short break
   const fx = await firefox({
     owned: false,
     globals: {
-      setTimeout: (fn, ms, ...args) => (ms === 30000 ? (long.add(fn), fn) : setTimeout(fn, ms, ...args)),
+      setTimeout: (fn, ms, ...args) => (ms === 120000 ? (long.add(fn), fn) : setTimeout(fn, ms, ...args)),
       clearTimeout: (id) => (long.delete(id), typeof id === "function" ? undefined : clearTimeout(id)),
     },
   });
@@ -1244,7 +1247,7 @@ test("a server that stays away ends only what its clients set", async () => {
   const long = new Set();
   const fx = await withChat({
     globals: {
-      setTimeout: (fn, ms, ...args) => (ms === 30000 ? (long.add(fn), fn) : setTimeout(fn, ms, ...args)),
+      setTimeout: (fn, ms, ...args) => (ms === 120000 ? (long.add(fn), fn) : setTimeout(fn, ms, ...args)),
       clearTimeout: (id) => (long.delete(id), typeof id === "function" ? undefined : clearTimeout(id)),
     },
   });
