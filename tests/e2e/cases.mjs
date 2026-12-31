@@ -9,6 +9,9 @@
 //   unlinked      Firefox only: the native helper is not registered, so nothing links
 //   timeout       ms for the call (default 20000)
 //   cleanup(t)    runs whatever happened
+//   incognito     with run.mjs --incognito these replace the fields above. Also:
+//                   refused   AutoDOM must answer with this error there
+//                   notThere  the case cannot be there at all: the reason
 // `firefox.error` marks an approved limitation: on Firefox the case passes only
 // when the tool returns that error. A check should read the page, not trust the reply.
 import assert from "node:assert/strict";
@@ -48,10 +51,11 @@ async function sawEvent(page, event) {
 // Brings AutoDOM's tab forward, for what a browser holds back in a tab never shown.
 async function toFront(t) {
   const { json } = await t.must("list_tabs", { all: true });
-  const before = json.tabs.find((x) => x.active);
+  const target = json.tabs.find((x) => x.url.includes(t.key));
+  const before = json.tabs.find((x) => x.active && x.windowId === target.windowId);
   if (before?.url.includes(t.key)) return;
   t.undo(() => t.extension(`chrome.tabs.update(${before.id}, { active: true }).then(() => true)`));
-  await t.must("switch_tab", { tabId: json.tabs.find((x) => x.url.includes(t.key)).id, focus: true });
+  await t.must("switch_tab", { tabId: target.id, focus: true });
 }
 // Calls a tool as the side panel does, on the tab in front. For tools the server does not offer.
 const fromPanel = async (t, tool, params = {}) =>
@@ -63,6 +67,13 @@ async function answerInPanel(t, confirmId, approved = true) {
   const { ok: sent, error } = await t.driver.panel({ type: "APPROVAL_DECIDE", clientId: request.clientId, confirmId, approved });
   ok(sent, `the answer was refused: ${error}`);
   return request;
+}
+// Which fields the last audit line of the tool has.
+async function auditKeys(t, tool) {
+  const audit = join(t.home, ".autodom", "audit");
+  const lines = () => readdirSync(audit).flatMap((name) => readFileSync(join(audit, name), "utf8").trim().split("\n")).map((line) => JSON.parse(line));
+  const last = await eventually(() => lines().filter((e) => e.tool === tool).at(-1), Boolean, `no ${tool} in the audit log`);
+  return Object.keys(last).sort();
 }
 const titled = (page, title) => eventually(() => page.eval("document.title").catch(() => ""), (now) => now === title, `the title is not "${title}"`);
 const valueOf = (page, id) => page.eval(`document.getElementById("${id}").value`);
@@ -1115,6 +1126,13 @@ function imageSize({ data }) {
       );
       equal(last.decision, "blocked");
     },
+    // The log has the tool, and nothing of the page or the file.
+    incognito: {
+      check: async (r, _, t) => {
+        match(String(r.error), /^Blocked by your approval rule/);
+        deepEqual(await auditKeys(t, "upload_file"), ["incognito", "tool", "ts"]);
+      },
+    },
   });
   for (const [name, path, reason] of [
     ["a path with no file", (t) => join(folder(t), "nowhere.txt"), /^Not uploaded: .*nowhere\.txt does not exist or cannot be read\.$/],
@@ -1430,12 +1448,20 @@ function imageSize({ data }) {
       await eventually(() => t.page(t.key).exists(), (there) => !there, "AutoDOM's tabs are still open");
       equal(await t.page("about:blank").exists(), true);
     },
+    // There the user has another page open.
+    incognito: {
+      check: async (_, __, t) => {
+        await eventually(() => t.page(t.key).exists(), (there) => !there, "AutoDOM's tabs are still open");
+        equal(await t.page("private-window").exists(), true);
+      },
+    },
   });
 
   // Popup windows: one that AutoDOM did not open, and one its own page opens.
   const foreignPopup = async (t) => {
     const id = await t.extension(`chrome.windows.create({ type: "popup", url: ${JSON.stringify(t.url("/second?popup"))}, width: 320, height: 240 }).then((w) => w.id)`);
     await eventually(() => t.page(`/second?popup&${t.key}`).exists(), Boolean, "no popup opened");
+    await eventually(() => tabNow(t, `/second?popup&${t.key}`), Boolean, "the browser does not name its page");
     return id;
   };
   const ownPopup = async (t, page) => {
@@ -3941,6 +3967,15 @@ function imageSize({ data }) {
         match(r.text, /pen/);
         match(t.requests("/api/item").at(-1).headers.cookie || "", /session=abc/);
       },
+      // The normal login must not be used, and that of the window cannot be.
+      incognito: {
+        check: async (r, _, t) => {
+          match(r.text, /pen/);
+          match(r.json.note, /Fetched without cookies/);
+          equal(t.requests("/api/item").at(-1).headers.cookie, undefined);
+          match(String((await t.call(tool, { url: t.url("/api/item?id=9"), credentials: "include" })).error), /cannot send that window's cookies/);
+        },
+      },
     });
   }
   network("verify_artifact_counts", "reads a payload", { args: (t) => ({ url: t.url("/api/item?id=9"), includeText: true }), check: (r, _, t) => {
@@ -4423,6 +4458,7 @@ function imageSize({ data }) {
   emulation("get_cookies", "a tab in a Firefox container: set_cookie, get_cookies and delete_cookie use its cookies", {
     browsers: ["firefox"],
     page: undefined,
+    incognito: { notThere: "Firefox has no containers in private windows" },
     run: async (t) => {
       const url = t.url("/device?container");
       await t.session.driver.privileged(`Services.wm.getMostRecentWindow("navigator:browser").gBrowser.addTab(${JSON.stringify(url)}, {
@@ -4555,6 +4591,7 @@ function imageSize({ data }) {
       equal(pdf.length, r.json.bytes);
       isPdf(pdf);
     },
+    incognito: { refused: /^INCOGNITO_NOT_SAVED: .*Call again with filePath\.$/ },
     firefox: notInFirefox("print_to_pdf"),
   });
   capture("print_to_pdf", "one that fits comes in the reply", {
@@ -4597,6 +4634,7 @@ function imageSize({ data }) {
     setup: (t) => t.must("click", { selector: "#go" }),
     args: { action: "get", last: 1 },
     check: (r) => image(r),
+    incognito: { check: (r) => match(r.text, /^No step frames for this session/) },
   });
 }
 
@@ -4666,6 +4704,7 @@ function imageSize({ data }) {
   storage("site_notes", "keeps a note for the site", {
     args: { action: "write", text: "the Go button is slow" },
     check: async (_, __, t) => match((await t.must("site_notes", { action: "read" })).text, /the Go button is slow/),
+    incognito: { args: (t) => ({ action: "write", text: "the Go button is slow", origin: t.url("/") }), refused: /^INCOGNITO_NOT_SAVED: .*Notes about a site/ },
   });
 }
 
@@ -4961,17 +5000,18 @@ function imageSize({ data }) {
 // ─── workflows ───────────────────────────────────────────────
 {
   const flows = inGroup("workflows", { page: "/form" });
-  const definition = (t, path = "/form", name = `flow ${t.key}`) => ({
+  const definition = (t, path = "/form", name = `flow ${t.key}`, how) => ({
     name,
     steps: [
-      { action: "navigate", url: t.url(path) },
+      { action: "navigate", url: t.url(path) + t.elsewhereMark(how) },
       { action: "fill", locator: { css: "#user" }, value: "Ada" },
       { action: "select", locator: { css: "#plan" }, value: "pro" },
       { action: "click", locator: { css: "#send" } },
     ],
   });
-  const save = async (t, path) => {
-    const { json } = await t.must("workflow_save", { workflow: definition(t, path), parameterize: false });
+  const notSaved = { refused: /^INCOGNITO_NOT_SAVED: / };
+  const save = async (t, path, how) => {
+    const { json } = await t.elsewhere("workflow_save", { workflow: definition(t, path, undefined, how), parameterize: false });
     return json.workflow.id;
   };
   const sent = (page) => page.eval("sent.textContent");
@@ -4990,6 +5030,7 @@ function imageSize({ data }) {
       const actions = json.workflow.steps.map((s) => s.action);
       for (const action of ["fill", "select", "click"]) ok(actions.includes(action), `no ${action} in ${actions}`);
     },
+    incognito: notSaved,
   });
   flows("workflow_record_stop", "a recorded flow can be replayed", {
     setup: async (t) => {
@@ -4997,6 +5038,7 @@ function imageSize({ data }) {
       await act(t);
     },
     args: (t) => ({ name: `recorded ${t.key}`, save: true }),
+    incognito: { setup: undefined, refused: /^No workflow recording in progress$/ }, // none can begin
     check: async (r, page, t) => {
       await t.must("navigate", { url: t.url("/form") });
       equal(await sent(page), "");
@@ -5006,12 +5048,13 @@ function imageSize({ data }) {
     },
   });
   flows("workflow_save", "keeps it, and mirrors it to disk", {
-    args: (t) => ({ workflow: definition(t), parameterize: false }),
+    args: (t) => ({ workflow: definition(t, undefined, undefined, null), parameterize: false }),
     check: async (r, _, t) => {
       const { json } = await t.must("workflow_get", { id: r.json.workflow.id });
       equal((json.workflow || json).steps.length, 4);
       ok(existsSync(join(t.home, ".autodom", "workflows", `${r.json.workflow.id}.json`)));
     },
+    incognito: notSaved,
   });
   flows("workflow_list", "lists it", { setup: (t) => save(t), check: (r, _, t) => match(r.text, new RegExp(`flow ${t.key}`)) });
   flows("workflow_get", "returns the steps", { args: async (t) => ({ id: await save(t) }), check: (r) => match(r.text, /#send/) });
@@ -5191,13 +5234,13 @@ function imageSize({ data }) {
   });
 
   const schedule = async (t) => {
-    const { json } = await t.must("schedule_create", { workflowId: await save(t), name: `plan ${t.key}`, every: 60 });
+    const { json } = await t.must("schedule_create", { workflowId: await save(t, undefined, "-by-schedule"), name: `plan ${t.key}`, every: 60 });
     return (json.schedule || json).id;
   };
   const schedules = async (t) => (await t.must("schedule_list")).text;
   const alarms = (t) => t.extension("chrome.alarms.getAll().then((all) => all.map((a) => a.name))");
   flows("schedule_create", "sets a browser alarm", {
-    args: async (t) => ({ workflowId: await save(t), name: `plan ${t.key}`, every: 60 }),
+    args: async (t) => ({ workflowId: await save(t, undefined, "-by-schedule"), name: `plan ${t.key}`, every: 60 }),
     check: async (r, _, t) => {
       const { id } = r.json.schedule || r.json;
       ok((await alarms(t)).some((name) => name.includes(id)), `no alarm for ${id}`);
@@ -5241,7 +5284,7 @@ function imageSize({ data }) {
   });
 
   const script = async (t) => {
-    const { json } = await t.must("script_save", { name: `script ${t.key}`, code: `await autodom.click({ selector: "#go" }); return "clicked";` });
+    const { json } = await t.elsewhere("script_save", { name: `script ${t.key}`, code: `await autodom.click({ selector: "#go" }); return "clicked";` });
     return (json.script || json).id;
   };
   server("script_save", "can be run by id", {
@@ -5250,6 +5293,7 @@ function imageSize({ data }) {
       await t.must("run_code", { script: (r.json.script || r.json).id });
       await sawEvent(page, "click:go");
     },
+    incognito: { refused: /^INCOGNITO_NOT_SAVED: .*Save the script/ },
   });
   server("script_list", "lists it", { setup: script, check: (r, _, t) => match(r.text, new RegExp(`script ${t.key}`)) });
   server("script_get", "returns the code", { args: async (t) => ({ id: await script(t) }), check: (r) => match(r.text, /autodom\.click/) });
@@ -5345,7 +5389,8 @@ function imageSize({ data }) {
     run: async (t) => {
       const wanted = await held(t, t.page(t.key));
       const note = (accept, what) => eventually(() => t.driver.notifications(), (now) => accept.test(now["autodom.approval"] ?? ""), what);
-      await note(/wants to run click on localhost\. Click the AutoDOM icon in the toolbar to answer/, "no notification");
+      // The system keeps these: in incognito the site is not in it.
+      await note(t.incognito ? /wants to run click\. Click the AutoDOM icon in the toolbar to answer/ : /wants to run click on localhost\. Click the AutoDOM icon in the toolbar to answer/, "no notification");
       await t.driver.notifications("autodom.approval");
       await note(/did not open from here\. Click the AutoDOM icon in the toolbar to answer/, "the refusal was not told");
       equal(await t.driver.sidebar.isOpen(), false);
@@ -5391,6 +5436,14 @@ function imageSize({ data }) {
     check: (r, _, t) => {
       const entry = r.json.entries.find((e) => JSON.stringify(e.params).includes(t.key));
       equal(entry?.decision, "executed");
+    },
+    incognito: {
+      check: (r, _, t) => {
+        ok(!r.text.includes(t.key), r.text);
+        const [{ ts, ...entry }] = r.json.entries;
+        ok(ts);
+        deepEqual(entry, { tool: "click", incognito: true });
+      },
     },
   });
   server("autodom_diagnostics", "sees server and extension", {
@@ -5533,8 +5586,8 @@ function imageSize({ data }) {
   });
   lifecycle("schedule_list", "a schedule and its alarm survive a browser restart", {
     run: async (t) => {
-      const workflow = { name: "kept", steps: [{ action: "navigate", url: t.url("/second") }] };
-      const { json: saved } = await t.must("workflow_save", { workflow });
+      const workflow = { name: "kept", steps: [{ action: "navigate", url: t.url("/second") + t.elsewhereMark("-by-schedule") }] };
+      const { json: saved } = await t.elsewhere("workflow_save", { workflow });
       const { json: created } = await t.must("schedule_create", { workflowId: saved.workflow.id, name: "kept plan", every: 60 });
       t.session.state.schedule = created.schedule.id;
       await t.driver.restart();

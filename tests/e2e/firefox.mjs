@@ -448,6 +448,12 @@ export async function launch({ extensionDir, addonId, home, helper = true, incog
     disable: () =>
       privileged(`const { AddonManager } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
         await (await AddonManager.getAddonByID(${JSON.stringify(addonId)})).disable();`),
+    enable: () =>
+      privileged(`const { AddonManager } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
+        await (await AddonManager.getAddonByID(${JSON.stringify(addonId)})).enable();`),
+    closeNormalWindows: () =>
+      privileged(`const { PrivateBrowsingUtils } = ChromeUtils.importESModule("resource://gre/modules/PrivateBrowsingUtils.sys.mjs");
+        for (const win of [...Services.wm.getEnumerator("navigator:browser")]) if (!PrivateBrowsingUtils.isWindowPrivate(win)) win.close();`),
     registerHelper,
     page: (urlPart) => ({
       exists: () => marionette.exclusive(() => selectPage(urlPart)),
@@ -516,7 +522,7 @@ export async function launch({ extensionDir, addonId, home, helper = true, incog
       const url = `${EXTENSION_ORIGIN}/${EXTENSION_PAGE}`;
       await privileged(`const isPrivate = (w) => ChromeUtils.importESModule("resource://gre/modules/PrivateBrowsingUtils.sys.mjs").PrivateBrowsingUtils.isWindowPrivate(w);
         const last = Services.wm.getMostRecentWindow("navigator:browser");
-        const win = isPrivate(last) ? [...Services.wm.getEnumerator("navigator:browser")].find((w) => !isPrivate(w)) : last;
+        const win = isPrivate(last) ? [...Services.wm.getEnumerator("navigator:browser")].find((w) => !isPrivate(w)) ?? last : last;
         const tab = win.gBrowser.addTab(${JSON.stringify(url)}, {
           triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(), inBackground: true });
         for (let i = 0; i < 100 && (tab.linkedBrowser.currentURI.spec !== ${JSON.stringify(url)} || tab.linkedBrowser.webProgress.isLoadingDocument); i++)

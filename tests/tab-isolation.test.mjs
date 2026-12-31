@@ -608,7 +608,7 @@ test("mayStore: not for an incognito tab or session, nor for what a session was 
   assert.equal(Tab.mayStore({ tabId: 2000 }), false);
   assert.equal(Tab.mayStore({ clientId: "private" }), false);
   assert.equal(Tab.mayStore({ tabId: 1000, clientId: "normal", data: { url: "https://secret.test/page" } }), true, "it opened that page itself");
-  assert.equal(Tab.shows("normal", [{ id: 2000, incognito: true, url: "https://secret.test/page", title: 'Say "hi"' }]), true);
+  assert.equal(Tab.shows("normal", [{ id: 2000, incognito: true, url: "https://secret.test/page", title: 'Say "hi"' }, { id: 2002, incognito: true, url: "https://secret.test/2", title: "Secret page" }]), true);
   for (const data of [{ url: "https://secret.test/page" }, ["x Secret page x"], 'Say "hi"', { t: 'Say "hi"' }]) assert.equal(Tab.mayStore({ clientId: "normal", data }), false, JSON.stringify(data));
   assert.equal(Tab.mayStore({ clientId: "normal", data: { url: "https://other.test/" } }), true);
   Tab.shows(null, [{ id: 2001, incognito: true, url: "https://unseen.test/", title: "Unseen" }]);

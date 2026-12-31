@@ -15,7 +15,8 @@
 //
 // --incognito runs the cases in a private window: the user has one in front, so sessions work
 // there. After each lane of cases it looks for the address of the pages, and for what they
-// say, in the extension's storage and in every file of the server and the browser's profile.
+// say, in the extension's storage and in every file of the server. A case can say what is
+// different there: see `incognito` in cases.mjs.
 //
 // On an overloaded machine calls run into their timeout: two suites at once need
 // a lower --jobs.
@@ -109,6 +110,7 @@ async function openSession(browser, extensionSource, { unlinked = false } = {}) 
     const { restart } = session.driver;
     session.driver.restart = async () => {
       await restart();
+      session.other = undefined;
       if (options.incognito) await goPrivate(session);
       session.mcp.forgetSession();
     };
@@ -125,6 +127,9 @@ async function openSession(browser, extensionSource, { unlinked = false } = {}) 
 async function goPrivate({ driver, site }) {
   const url = site.url("/second?private-window");
   const { windowId } = await driver.openPrivate(url);
+  await driver.allowPrivateLocation?.();
+  // Firefox: the only window, as the normal one is in the other runs.
+  await driver.closeNormalWindows?.();
   // What the user opens later is there too. Firefox opens it in the window in front.
   if (driver.asUser) driver.openTab = (address) => driver.asUser(`chrome.tabs.create({ windowId: ${windowId}, url: ${JSON.stringify(address)} }).then(() => 1)`);
   const { extension } = driver;
@@ -141,13 +146,21 @@ async function goPrivate({ driver, site }) {
 // Files that a case named itself: those may hold what the page says.
 const NAMED = /\.har$|^trace\.json$/;
 
-// Where the pages of a run in a private window are named after all.
+// Where the pages of a run in a private window are named after all. What another session, in a
+// normal window, saved for the case is no find: its addresses end in `elsewhere`.
 async function leftBehind(session) {
   const words = [new URL(session.site.url("/")).host, encodeURIComponent(new URL(session.site.url("/")).host)];
-  const found = await session.driver.extension(`(async () => {
+  // A case may have turned the add-on off.
+  const inStorage = async (js) => session.driver.extension(js).catch(async (error) => {
+    if (!session.driver.enable) throw error;
+    await session.driver.enable();
+    return session.driver.extension(js);
+  });
+  const found = await inStorage(`(async () => {
+    const mine = { "autodom.workflows": /\\S*elsewhere/g, "autodom.schedules": /\\S*elsewhere/g, "autodom.workflowRuns": /\\S*elsewhere-by-schedule/g };
     const found = [];
     for (const area of ["local", "session"]) for (const [key, value] of Object.entries(await chrome.storage[area].get(null))) {
-      const text = JSON.stringify(value) ?? "";
+      const text = (JSON.stringify(value) ?? "").replace(/"/g, " ").replace(mine[key] ?? /$^/g, "");
       const at = ${JSON.stringify(words)}.map((word) => text.indexOf(word)).find((i) => i >= 0);
       if (at >= 0) found.push(\`storage.\${area} \${key}: \${text.slice(Math.max(0, at - 80), at + 60)}\`);
     }
@@ -156,7 +169,8 @@ async function leftBehind(session) {
   for (const entry of readdirSync(session.home, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile() || NAMED.test(entry.name)) continue;
     const path = join(entry.parentPath, entry.name);
-    const text = readFileSync(path, "latin1");
+    const lines = readFileSync(path, "latin1").split("\n").filter((line) => !/workflow_save.*elsewhere/.test(line)).join("\n");
+    const text = lines.replace(/\/\.autodom\/workflows\//.test(path) ? /[^\s"]*elsewhere/g : /$^/g, "");
     const at = words.map((word) => text.indexOf(word)).find((i) => i >= 0);
     if (at >= 0) found.push(`${path.slice(session.home.length)}: ${text.slice(Math.max(0, at - 80), at + 60)}`);
     if (/autodom-steps.*\.jpe?g$/.test(path)) found.push(`a picture: ${path.slice(session.home.length)}`);
@@ -187,7 +201,7 @@ function testContext(session, id, stub) {
   const undone = [];
   const call = async (tool, args, opts) =>
     stub?.tool === tool ? readResult({ content: [{ type: "text", text: JSON.stringify(stub.reply) }] }) : session.mcp.call(tool, args, opts);
-  return {
+  const t = {
     ...session,
     session,
     stub,
@@ -197,6 +211,19 @@ function testContext(session, id, stub) {
     page: (urlPart) => session.driver.page(urlPart),
     extension: (js) => session.driver.extension(js),
     call,
+    // In a run in a private window: by another session, which works in a normal one. For what a
+    // private session may use but not make, such as a saved workflow. Else the case's own.
+    elsewhere: async (tool, args) => {
+      if (!options.incognito) return t.must(tool, args);
+      const { raw } = await session.mcp.call(tool, { ...args, ...(session.other ? { session: session.other } : { task: "elsewhere" }) });
+      const blocks = raw.content.map((c) => c.text);
+      session.other ??= /ses_[0-9a-f]{16}/.exec(blocks.find((text) => /^session: /.test(text)) ?? "")?.[0];
+      const result = readResult({ ...raw, content: raw.content.filter((c) => !/^session: /.test(c.text)) });
+      if (result.error !== undefined) throw new Error(`setup: ${tool}: ${String(result.error).slice(0, 200)}`);
+      return result;
+    },
+    elsewhereMark: (how = "") => (options.incognito && how !== null ? `&elsewhere${how}` : ""),
+    incognito: options.incognito,
     // The same, for steps that must work before the case can mean anything.
     must: (tool, args, opts) => {
       const done = call(tool, args, opts).then((result) => {
@@ -212,6 +239,7 @@ function testContext(session, id, stub) {
     undone,
     requests: (path) => session.site.requests.filter((r) => r.path === path && (r.headers.referer || r.url).includes(key)),
   };
+  return t;
 }
 
 // Only the `navigate` cases test when that tool returns; the others need the page.
@@ -226,12 +254,14 @@ async function loaded(page) {
 const oneLine = (text) => String(text).replace(/\s+/g, " ").trim().slice(0, 300);
 
 async function runCase(test, session, id, stub) {
+  if (options.incognito) test = { ...test, ...test.incognito };
   const started = Date.now();
   const t = testContext(session, id, stub);
   const done = (status, detail = "") => ({
     tool: test.tool, case: test.name, group: test.group, status, ms: Date.now() - started, detail: oneLine(detail),
   });
   const limitation = session.browser === "firefox" ? test.firefox?.error : undefined;
+  if (options.incognito && test.notThere) return done("limitation", test.notThere);
   try {
     const page = t.page(t.key);
     if (test.page) {
@@ -247,6 +277,10 @@ async function runCase(test, session, id, stub) {
     if (limitation) {
       if (error !== undefined && limitation.test(error)) return done("limitation", error);
       return done("fail", `expected the limitation ${limitation}, got: ${error ?? result?.text}`);
+    }
+    if (options.incognito && test.refused && !limitation) {
+      if (error === undefined || !test.refused.test(error)) return done("fail", `expected the refusal ${test.refused}, got: ${error ?? result?.text}`);
+      return done("refused", error);
     }
     if (error !== undefined && !test.expectsError) return done("fail", `${test.tool}: ${error}`);
     await test.check(result, page, t);
@@ -408,7 +442,7 @@ async function main() {
   writeFileSync(out, JSON.stringify(rows, null, 1) + "\n");
 
   const count = (status) => rows.filter((row) => row.status === status).length;
-  console.log(`\n${report.version}: ${count("pass")} pass, ${count("limitation")} limitation, ${count("fail")} fail, of ${rows.length}. ${out}`);
+  console.log(`\n${report.version}: ${count("pass")} pass, ${count("limitation")} limitation, ${options.incognito ? `${count("refused")} refused on purpose, ` : ""}${count("fail")} fail, of ${rows.length}. ${out}`);
   const unstable = rows.filter(isUnstable);
   if (unstable.length) console.log(`Unstable (hung, then passed; counted as fail): ${unstable.length}: ${unstable.map(keyOf).join("; ")}`);
   let bad = count("fail");

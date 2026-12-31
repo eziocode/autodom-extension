@@ -184,7 +184,7 @@ export async function launch({ extensionDir, helper, incognito = false, headed =
     if (!userId) {
       const dir = join(profile, "user-extension");
       mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, "manifest.json"), JSON.stringify({ manifest_version: 3, name: "The user", version: "1", permissions: ["tabs", "tabGroups"] }));
+      writeFileSync(join(dir, "manifest.json"), JSON.stringify({ manifest_version: 3, name: "The user", version: "1", permissions: ["tabs", "tabGroups", "contentSettings"] }));
       writeFileSync(join(dir, "blank.html"), "<!doctype html><title>user</title>");
       userId = await load(dir, true);
     }
@@ -261,6 +261,9 @@ export async function launch({ extensionDir, helper, incognito = false, headed =
     asUser,
     // A private window the user opens, in front. Resolves to { windowId, tabId }.
     openPrivate: (url) => asUser(`chrome.windows.create({ url: ${JSON.stringify(url)}, incognito: true, focused: true }).then((w) => ({ windowId: w.id, tabId: w.tabs[0].id }))`),
+    // As a user who lets pages in private windows know their place. What the browser is told for
+    // all its pages does not reach those.
+    allowPrivateLocation: () => asUser(`chrome.contentSettings.location.set({ primaryPattern: "<all_urls>", setting: "allow", scope: "incognito_session_only" }).then(() => 1)`),
     // Headless Chrome cancels every download of a private window until it is told where to put it.
     async allowPrivateDownloads(urlPart) {
       const { targetId } = await find(urlPart);
