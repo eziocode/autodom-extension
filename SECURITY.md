@@ -248,7 +248,7 @@ with the feature that needs it.
 | `scripting`       | `chrome.scripting.executeScript` is used by tools (`evaluate_script`, `query_elements`, …) and to show the "Automation running" label during a chat run. |
 | `tabs`            | Tab management tools (`list_tabs`, `switch_tab`, `close_tab`, etc.). |
 | `tabGroups`       | Keeps the tabs AutoDOM opens in a group of their own. |
-| `storage`         | Persisting non-secret user preferences (port, provider choice). |
+| `storage`         | Your settings; saved workflows with the text that their steps type (fields recognised as secret are saved empty); the history of runs; schedules and shortcuts; your approval rules. |
 | `debugger`        | `handle_dialog` and other tools that need CDP-only commands. |
 | `cookies`         | `get_cookies` / `set_cookie` tools. |
 | `clipboardWrite`  | Copy-to-clipboard from the chat panel. |

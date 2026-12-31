@@ -166,7 +166,7 @@ option that Firefox does not allow says so:
 - **For users:** `autodom setup --browser firefox` prints the link of the add-on. **No signed add-on is
   published yet**, and release versions of Firefox install only signed ones. Setup says so until then.
 - **For development:** `node scripts/dev-firefox.mjs` starts Firefox with the add-on for one session.
-- **Tried with** Firefox 162 on macOS. Not tried: Windows, Linux, and an update from one signed
+- **Tested with** Firefox 153 ESR (153.9) and 162 on macOS. Not tested: Windows, Linux, and an update from one signed
   version to the next.
 
 The main limits:
@@ -419,14 +419,17 @@ drag_and_drop { sourceX: 300, sourceY: 220, via: [{x: 500, y: 220}], targetX: 50
   misses cannot select the page behind it.
 - The result reports the `path` used, how far the source moved
   (`moved: {dx, dy}`), the events the page saw, and `effect`. `effect: false`
-  means the gesture was delivered but nothing visibly changed; add
-  `requireEffect: true` to make that an error. Events that AutoDOM itself made
-  are no effect: something has to move, or the page has to accept the drop. When
-  the page allows a drop but nothing shows that it took it, the hint says so.
+  means the gesture was delivered but AutoDOM saw nothing come of it; add
+  `requireEffect: true` to make that an error. It looks at the source (did it
+  move or leave, is a native slider at another value) and at scrolling, not at
+  the rest of the page: a map, a canvas or a drop that only sends a request can
+  have worked all the same. The hint says so; check the page before you repeat
+  such a drag.
 - Without a real pointer (Firefox, a debugger that cannot attach because
   DevTools is open on the tab, a cross-origin frame), `auto` sends events made by
   script: drag events for a source the browser can drag natively, pointer and
-  mouse events for any other. A page that needs real input does not follow them;
+  mouse events for any other, and for a link or picture whose own drag the page
+  refuses. A page that needs real input does not follow them;
   the hint then says why, and what to do.
 - `mode: "html5"` sends only the browser's drag events, made by script, on the
   elements wherever they are (they need not be visible or on screen).
