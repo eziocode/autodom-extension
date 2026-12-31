@@ -32,7 +32,7 @@
     get cdp() {
       return globalThis.AutoDOMFirefoxCdp;
     },
-    can: { trustedInput: false, axTree: false, cspEval: false, tabSound: false, localFiles: false, showToCapture: false, watchQuietly: true },
+    can: { trustedInput: false, axTree: false, cspEval: false, tabSound: false, localFiles: false, showToCapture: false, watchQuietly: true, sizeInCssPx: true, sizeOutlivesDebugger: true },
     keepAwake,
     panel: {
       // Firefox refuses this unless it runs directly in the user's click or key press.
@@ -46,14 +46,35 @@
       needsGesture: true,
       otherWay: "Open it from Firefox's View menu: Sidebar, then AutoDOM.",
     },
-    linkChanged: (on) => AutoDOMFirefoxDialogs.linkChanged(on),
+    linkChanged(on) {
+      AutoDOMFirefoxEmulation.linkChanged(on);
+      return AutoDOMFirefoxDialogs.linkChanged(on);
+    },
     takeoverChanged: (tabId, on) => AutoDOMFirefoxDialogs.takeoverChanged(tabId, on),
     isDialogOpen: (tabId) => AutoDOMFirefoxDialogs.isDialogOpen(tabId),
     dialogReported: (tabId, dialogId) => AutoDOMFirefoxDialogs.dialogReported(tabId, dialogId),
     dialogNotReported: (tabId, dialogId) => AutoDOMFirefoxDialogs.dialogNotReported(tabId, dialogId),
     dialogToAnswer: (tabId) => AutoDOMFirefoxDialogs.dialogToAnswer(tabId),
-    leavePage: (what, tabId, leave) => AutoDOMFirefoxDialogs.leavePage(what, tabId, leave),
+    leavePage: (what, tabId, leave) => AutoDOMFirefoxEmulation.leavePage(what, tabId, () => AutoDOMFirefoxDialogs.leavePage(what, tabId, leave)),
+    noteOnReply: (tabId) => AutoDOMFirefoxEmulation.noteOnReply(tabId),
+    giveBack: (tabId) => AutoDOMFirefoxEmulation.giveBack(tabId),
+    tabSize: null,
+    emulating: (getTab, clientId, work) => AutoDOMFirefoxEmulation.emulating(getTab, clientId, work),
+    emulationNote({ userAgent, network, geolocation, clientId }) {
+      const offline = network === "offline" || network?.offline;
+      return [
+        `Applied until ${geolocation ? "set_geolocation {clear:true}" : "emulate {reset:true}"}${AutoDOMFirefoxEmulation.hasSession(clientId) ? ", the tab closes or the session ends" : " or the tab closes"}.`,
+        (userAgent || network) && "Requests of the site's service worker are not affected.",
+        (userAgent || offline || geolocation) && "about:blank and srcdoc frames may read the real values at first.",
+        network?.downloadKbps > 0 && "The speed counts unpacked bytes.",
+        geolocation && "A page that the site's service worker answers may read the real place at first.",
+        geolocation && "A location watch that was already running when the page got its first place keeps the real one.",
+      ].filter(Boolean).join(" ");
+    },
+    userIsAway: (windowId) => AutoDOMFirefoxEmulation.userIsAway(windowId),
+    isViewportWindow: (windowId) => AutoDOMFirefoxEmulation.isViewportWindow(windowId),
     setupHint: "Run `autodom setup`.",
+    restartAfterSetup: false,
     setupTakesId: false,
     siteAccess: () => AutoDOMFirefoxAccess.siteAccess(),
     someAccess: () => AutoDOMFirefoxAccess.someAccess(),

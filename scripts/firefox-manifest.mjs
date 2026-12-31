@@ -28,11 +28,21 @@ const IMPORTED_SCRIPTS = [
   "debug-capture.js",
   "har-recorder.js",
   "request-watch.js",
+  "blocked-popups.js",
 ].map((name) => `background/${name}`);
 
 // What only Firefox's background page loads, right after the browser adapter. In Chromium
 // common/tab-recorder.js belongs to the offscreen page.
-export const FIREFOX_SCRIPTS = ["firefox/adapter.js", "firefox/site-access.js", "firefox/cdp-shim.js", "firefox/page-domain.js", "firefox/dialogs.js", "common/tab-recorder.js", "firefox/recorder.js"];
+export const FIREFOX_SCRIPTS = [
+  "firefox/adapter.js",
+  "firefox/site-access.js",
+  "firefox/cdp-shim.js",
+  "firefox/page-domain.js",
+  "firefox/dialogs.js",
+  "firefox/emulation-domain.js",
+  "common/tab-recorder.js",
+  "firefox/recorder.js",
+];
 
 const CHROMIUM_ONLY_KEYS = ["key", "update_url", "side_panel", "storage"];
 const CHROMIUM_ONLY_PERMISSIONS = ["debugger", "sidePanel", "offscreen", "tabCapture"];

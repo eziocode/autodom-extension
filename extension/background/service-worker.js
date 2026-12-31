@@ -91,6 +91,9 @@ try {
   if (typeof importScripts === "function" && !globalThis.AutoDOMRequests) {
     importScripts("request-watch.js");
   }
+  if (typeof importScripts === "function" && !globalThis.AutoDOMBlockedPopups) {
+    importScripts("blocked-popups.js");
+  }
 } catch (_) {
   // Already loaded (Firefox path) — ignore.
 }
@@ -304,7 +307,10 @@ function _setupHintNow() {
   return `Run ${_setupCommandNow()} in your AutoDOM folder, then reopen this popup.`;
 }
 
-// What the Bridge check shows under "Run once, then restart the browser".
+// The words after "Run <command> once": nothing where the browser finds a new helper by itself.
+const _afterSetupText = () => (AutoDOMBrowser.restartAfterSetup ? ", then restart the browser" : "");
+
+// What the Bridge check shows under "Run once…" (helperHint).
 function _helperCommandNow() {
   const command = _setupCommandNow();
   return _setupIsScriptNow() && AutoDOMBrowser.setupTakesId ? `${command} --extension-id ${chrome.runtime.id}` : command;
@@ -493,13 +499,13 @@ function _scheduleIsolationDisconnectRelease() {
   _cancelIsolationDisconnectRelease();
   // Step snapshots are session state too: schedule even with no tab group.
   // So is an explicit tab size, which with isolation off no tab group knows of.
-  if (!globalThis.AutoDOMTabGroup?.snapshot().length && !_stepHasState() && !_tabSize?.clients().length) return;
+  if (!globalThis.AutoDOMTabGroup?.snapshot().length && !_stepHasState() && !_sizedBySessions().length) return;
   _isolationDisconnectTimer = setTimeout(() => {
     _isolationDisconnectTimer = null;
     if (isConnected) return;
     _stepTrailDropAll("bridge_disconnected");
     globalThis.AutoDOMTabGroup?.releaseAll("bridge_disconnected").catch(() => {});
-    for (const clientId of _tabSize?.clients() || []) _releaseTabSizes(clientId).catch(() => {});
+    for (const clientId of _sizedBySessions()) _releaseTabSizes(clientId).catch(() => {});
   }, ISOLATION_DISCONNECT_GRACE_MS);
 }
 
@@ -1844,6 +1850,9 @@ async function executeAgentTool(toolName, params, ctx) {
     );
     // The steps of a batch know what the earlier ones have said; the agent does not yet.
     if (ctx?.batchDepth > 0) for (const dialog of _dialogsIn(raw)) (ctx.batchDialogs ??= new Set()).add(dialog);
+    // The same for the calls of one model turn, but only for a dialog that a call itself opened.
+    const opened = _dialogRecords.get(raw?.page_changes?.dialog);
+    if (opened) ctx?.turnDialogs?.add(opened);
     return { ok: !_whyNotOk(raw), ...(raw || {}) };
   } catch (err) {
     const laneResult = _laneErrorResult(err);
@@ -2190,12 +2199,13 @@ async function _handleUnpinTabTool(clientId) {
   const pin = _getClientPin(clientId);
   const had = _clientPins.delete(clientId);
   let restored = false;
+  const problems = [];
   if (had && pin?.tabId != null && (await _isolationOn(clientId))) {
     // An adopted user tab goes back where it was; a tab AutoDOM created
     // stays in the group until finish_session.
-    restored = await _AutoDOMTabGroup().releaseAdopted(clientId, pin.tabId);
+    restored = await _AutoDOMTabGroup().releaseAdopted(clientId, pin.tabId, problems);
   }
-  return { unpinned: had, clientId, ...(restored ? { restored: true } : {}) };
+  return { unpinned: had, clientId, ...(restored ? { restored: true } : {}), ...(problems.length && { note: problems.join(" ") }) };
 }
 
 function _logPlaybackCleanupError(err) {
@@ -2212,6 +2222,7 @@ async function _handleFinishSessionTool(clientId) {
   const pinnedTab = _clientPins.get(clientId)?.tabId;
   if (pinnedTab != null) await _clearNetworkRules(pinnedTab);
   _clientPins.delete(clientId);
+  // What does not work here is tried again by Tab.release(), and only that one tells of it.
   await _releaseTabSizes(clientId).catch(_logPlaybackCleanupError);
   // Free a finished tab recording still held in memory; a running one is
   // left alone (the chat panel's record toggle may own it).
@@ -2220,9 +2231,11 @@ async function _handleFinishSessionTool(clientId) {
   if (!Tab || !Tab.supported()) {
     return { finished: true, isolated: false, closed: [], restored: [] };
   }
-  const { closed, restored, refused } = await Tab.release(clientId, "finish_session");
-  if (refused) return { ...refused, closed, restored };
-  return { finished: true, isolated: true, closed, restored };
+  const { closed, restored, leftOpen, refused, problems = [] } = await Tab.release(clientId, "finish_session");
+  const left = leftOpen && { leftOpen, note: `Left open, because the user may have opened it: tab ${leftOpen.join(", ")}.` };
+  if (problems.length) return { error: ["The session has ended, but not everything was put back.", ...new Set(problems), refused?.error].filter(Boolean).join(" "), closed, restored, ...left };
+  if (refused) return { ...refused, closed, restored, ...left };
+  return { finished: true, isolated: true, closed, restored, ...left };
 }
 
 function _handleGetPinnedTabTool(clientId) {
@@ -2707,8 +2720,10 @@ async function runAgentLoop({
     const askModel = async (call, options) => {
       const shown = unread;
       unread = [];
+      delete agentCtx.turnDialogs;
       const answer = await call(options);
       shown.forEach((result) => _nameDialogs(result));
+      agentCtx.turnDialogs = new Set(); // what the calls in this answer, or the steps of this plan, open
       return answer;
     };
     const resultText = (tool, result) => {
@@ -2920,6 +2935,8 @@ async function runAgentLoop({
         return { done: false };
       }
 
+      // The model does not see these results, and answers the first two with a plan only.
+      const planNotes = [snap?.note, shot?.note].filter(Boolean);
       for (let i = 0; i < steps.length; i++) {
         if (isAborted()) return { done: true, payload: abortedReply() };
         const step = steps[i] || {};
@@ -2938,13 +2955,14 @@ async function runAgentLoop({
           phase: "end", runId: runHandle.runId, tool: step.tool, ok,
           error: _whyNotOk(r), result: AgentApi.truncateToolResult(step.tool, r),
         });
+        if (r?.note) planNotes.push(r.note);
         if (!ok) {
-          fastPlanFallbackMessages.push(`Vision plan stopped at step ${i + 1}/${steps.length} (${step.tool}): ${troubleIn(r) || "tool returned not-ok"}. Continue from the current page state.`);
+          fastPlanFallbackMessages.push(`Vision plan stopped at step ${i + 1}/${steps.length} (${step.tool}): ${troubleIn(r) || "tool returned not-ok"}. ${planNotes.map((note) => `${note} `).join("")}Continue from the current page state.`);
           return { done: false };
         }
       }
       return { done: true, payload: {
-        response: `✅ Executed ${steps.length} step(s) via vision plan.`,
+        response: [`✅ Executed ${steps.length} step(s) via vision plan.`, ...planNotes].join("\n"),
         toolCalls: accumulatedToolCalls,
       } };
     
@@ -3077,7 +3095,7 @@ async function runAgentLoop({
       } catch (_) { shotResult = null; }
       const initialScreenshot = shotResult?.screenshot || shotResult?.dataUrl || null;
       const noShot = troubleIn(shotResult);
-      const quickText = noShot ? `${activeText}\n\nscreenshot: ${noShot}` : activeText;
+      const quickText = [activeText, noShot && `screenshot: ${noShot}`, shotResult?.note].filter(Boolean).join("\n\n");
 
       // Build the initial message list
       const qMessages = [];
@@ -3167,7 +3185,7 @@ async function runAgentLoop({
         // Execute commands sequentially
         const trouble = [];
         const noteTrouble = (name, result) => {
-          const text = troubleIn(result);
+          const text = [troubleIn(result), result?.note].filter(Boolean).join(". ");
           if (text) trouble.push(`${name}: ${text}`);
         };
         for (const qcmd of qCommands) {
@@ -4639,6 +4657,9 @@ const _LANE_FREE_TOOLS = new Set([
   "stop_recording",
   "list_downloads",
   "wait_for_download",
+  // The click they wait for needs the tab's lane.
+  "wait_for_new_tab",
+  "wait_for_popup",
   "tab_recording_status",
   // A native dialog blocks the page; the call it interrupted may still
   // hold the tab's lane.
@@ -4702,15 +4723,15 @@ function _needsExclusiveLane(toolName, params, ctx) {
 }
 
 // Calls that move the calling client's pin keep the client's admission
-// until they finish, so the client's next call sees the new pin.
+// until they finish, so the client's next call sees the new pin. Not
+// wait_for_new_tab and wait_for_popup: a call that comes while they wait is
+// what makes the page open the tab.
 const _PIN_MOVING_TOOLS = new Set([
   "switch_tab",
   "open_new_tab",
   "close_tab",
   "close_popup",
-  "wait_for_new_tab",
   "switch_to_popup",
-  "wait_for_popup",
   "browser_close",
 ]);
 
@@ -4781,6 +4802,12 @@ async function _onWsConn_TOOL_CALL(message) {
     tool: message.tool,
     args: message.params || {},
   });
+  // Dialogs that the server has named to the agent in a note.
+  const told = Array.isArray(message.toldDialogs) ? message.toldDialogs : [];
+  for (const dialog of told.length ? _pendingDialogs.values() : []) {
+    const record = _dialogRecords.get(dialog);
+    if (told.includes(record?.key)) _nameDialog(record, "note");
+  }
   const entry = _registerBridgeCall(message);
   const work = () => _runBridgeToolCall(message, entry);
   // Kill switch: the old global one-at-a-time queue.
@@ -4876,6 +4903,7 @@ async function _runBridgeToolCall(message, entry) {
       type: "TOOL_RESULT",
       id: message.id,
       result,
+      dialogState: _dialogState(result),
       timing: _bridgeCallTiming(entry),
     }),
   );
@@ -5016,6 +5044,7 @@ async function _runBridgeTool(message, entry, clientId, toolName, params) {
       approvedFor: message.approvedFor, // { site, tabId }: the page the user was asked about
       asked: message.asked === true, // the server asked (confirm mode), whatever our rules say
     };
+    const pinBefore = _clientPins.get(clientId);
     if (isolated) Tab.beginCall(clientId);
     try {
       entry.state = "waiting";
@@ -5042,7 +5071,12 @@ async function _runBridgeTool(message, entry, clientId, toolName, params) {
       // Tools that used to activate/focus a tab now only re-target
       // this client's working tab.
       const nextTabId = _repinTargetFromResult(toolName, params, result);
-      if (nextTabId != null) {
+      // Not to a popup that wait_for_popup saw and that is not the client's.
+      const isTheirs = nextTabId != null && Tab.ownsTab(clientId, nextTabId);
+      if (isTheirs && _OPENED_WAITS.has(toolName) && _clientPins.get(clientId) !== pinBefore) {
+        // The client chose another tab while this call waited.
+        result.hint = `Later calls stay on the tab that was chosen meanwhile. To work in this one, call switch_tab {tabId: ${nextTabId}}.`;
+      } else if (isTheirs) {
         const nextTab = await chrome.tabs.get(nextTabId).catch(() => null);
         if (nextTab) _setClientPin(clientId, nextTab);
       }
@@ -5346,13 +5380,14 @@ function _socketPort(sock) {
 const LINK_REFUSALS_SHOWN = 3; // one or two can be a server that is just starting
 let _linkRefusals = 0;
 let _refusalShown = null; // what _linkProblem says about them
-function _noteLinkRefused(port, why, helper) {
+function _noteLinkRefused(port, why, helper, problem) {
   _linkRefusals += 1;
   _debugWarn(`[AutoDOM] No link on port ${port}: ${why}`);
   if (helper === "missing") _linkProblem = null; // the status says "Set up AutoDOM"
   else if (helper === "old") _linkProblem = `AutoDOM's helper is older than this extension. ${_setupHintNow() || ""}`.trim();
   else if (_linkRefusals >= LINK_REFUSALS_SHOWN) {
-    _linkProblem = _refusalShown = `The program on port ${port} is not your AutoDOM server. Stop it, or choose another port in Config, Advanced.`;
+    _linkProblem = _refusalShown =
+      problem || `The program on port ${port} is not your AutoDOM server, or it runs in another system (WSL, a container). Stop it, or choose another port in Config, Advanced.`;
   }
   broadcastStatus(false);
 }
@@ -5526,8 +5561,11 @@ function connectWebSocket(port) {
     };
 
     socket.onclose = (event) => {
-      // 1008: it did not take our proof.
-      if (link && _linking === socket && event.code === 1008) _noteLinkRefused(port, "the server refused the proof", "ok");
+      // 1008: it did not take our proof. It may be the user's own server all the same.
+      if (link && _linking === socket && event.code === 1008) {
+        const text = `The server on port ${port} did not accept this browser's proof. It may have a newer token, or run in another system (WSL, a container). Restart it, or choose another port in Config, Advanced.`;
+        _noteLinkRefused(port, "the server refused the proof", "ok", text);
+      }
       link?.end();
       if (_linking === socket) _linking = null;
       if (_oldServer === socket) _oldServer = null;
@@ -5822,7 +5860,7 @@ async function _nameRecording(result) {
   return {
     ...result,
     stillRecording: { tabId: tab.id, title: tab.title, url: tab.url },
-    note: "The recording of this tab goes on. The user stops it in AutoDOM's panel.",
+    note: [result.note, "The recording of this tab goes on. The user stops it in AutoDOM's panel."].filter(Boolean).join(" "),
   };
 }
 
@@ -5920,7 +5958,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // A step of a workflow run is about to act in the page.
   if (message.type === "AUTODOM_WF_ACT") {
-    sendResponse(workflowEngine?.mayAct(message, sender) || { go: false });
+    const answer = workflowEngine?.mayAct(message, sender) || { go: false };
+    if (answer.go && !message.gone) _AutoDOMTabGroup()?.actsOn(sender?.tab?.id)();
+    sendResponse(answer);
     return false;
   }
 
@@ -7296,6 +7336,10 @@ async function toolBrowserClose(_params, ctx) {
   return toolCloseTab({ tabId: tab.id }, ctx);
 }
 
+function _emulating(tool) {
+  return (params, ctx) => AutoDOMBrowser.emulating(() => getActiveTab(ctx), ctx?.clientId, () => tool(params, ctx));
+}
+
 const TOOL_HANDLERS = new Map([
   ["navigate", toolNavigate],
   ["click", toolClick],
@@ -7339,14 +7383,14 @@ const TOOL_HANDLERS = new Map([
   ["drag_and_drop", toolDragAndDrop],
   ["right_click", toolRightClick],
   ["execute_async_script", toolExecuteAsyncScript],
-  ["set_viewport", toolSetViewport],
+  ["set_viewport", _emulating(toolSetViewport)],
   ["open_new_tab", toolOpenNewTab],
   ["wait_for_network_idle", toolWaitForNetworkIdle],
   ["start_recording", toolStartRecording],
   ["stop_recording", toolStopRecording],
   ["get_recording", toolGetRecording],
   ["get_session_summary", toolGetSessionSummary],
-  ["emulate", toolEmulate],
+  ["emulate", _emulating(toolEmulate)],
   ["network_rules", toolNetworkRules],
   ["upload_file", toolUploadFile],
   ["performance_start_trace", toolPerformanceStartTrace],
@@ -7385,7 +7429,7 @@ const TOOL_HANDLERS = new Map([
   ["get_bounding_box", toolGetBoundingBox],
   ["get_dom_details", toolGetDomDetails],
   ["get_computed_style", toolGetComputedStyle],
-  ["set_geolocation", toolSetGeolocation],
+  ["set_geolocation", _emulating(toolSetGeolocation)],
   ["delete_cookie", toolDeleteCookie],
   ["clear_cookies", toolClearCookies],
   ["print_to_pdf", toolPrintToPdf],
@@ -7434,7 +7478,7 @@ const TOOL_HANDLERS = new Map([
         targetSelector: params?.endTarget || params?.targetSelector,
       }, ctx),
   ],
-  ["browser_resize", toolSetViewport],
+  ["browser_resize", _emulating(toolSetViewport)],
   [
     "browser_handle_dialog",
     (params, ctx) =>
@@ -7939,6 +7983,9 @@ const _dialogHint = (dialog) => {
   const why = _onlyUser.get(dialog);
   return why ? `A native dialog is open and blocks the page. Only the user can answer it (${why}): ask them to.` : _DIALOG_HINT;
 };
+const _dialogOpenReply = (dialog) => ({ error: "DIALOG_OPEN", dialog, hint: _dialogHint(dialog) });
+// These wait for what the page does next, which is nothing while a dialog is open.
+const _OPENED_WAITS = new Set(["wait_for_new_tab", "wait_for_popup"]);
 // Tools that still work, or must work, while a dialog is open.
 const _DIALOG_SAFE_TOOLS = new Set([
   "handle_dialog", "switch_tab", "open_new_tab", "close_tab", "pin_tab", "unpin_tab",
@@ -7951,11 +7998,26 @@ const _DIALOG_SAFE_TOOLS = new Set([
 // trusted drag (Input.setInterceptDrags), per tab. Read by drag_and_drop.
 const _dragIntercepts = new Map();
 
-function _forgetDialogTab(tabId) {
+function _dialogGone(tabId) {
   _pendingDialogs.delete(tabId);
+  _takeOpens(tabId)?.stop();
+}
+
+function _forgetDialogTab(tabId) {
+  _dialogGone(tabId);
   _dialogWatchTabs.delete(tabId);
   _dialogWaiters.delete(tabId);
   _dragIntercepts.delete(tabId);
+}
+
+// tabId → what the action that a dialog interrupted was watching: _watchOpens(). The page goes
+// on once the dialog is answered, and may then open a window.
+// Only for the handle_dialog that answers that dialog: dropped when it goes in another way.
+const _opensAfterDialog = new Map();
+function _takeOpens(tabId) {
+  const opens = _opensAfterDialog.get(tabId);
+  _opensAfterDialog.delete(tabId);
+  return opens;
 }
 
 if (AutoDOMBrowser.cdp?.onEvent) {
@@ -7968,11 +8030,13 @@ if (AutoDOMBrowser.cdp?.onEvent) {
       const dialog = _dialogForReply(params);
       _recordDialog(tabId, dialog, params?.dialogId);
       _pendingDialogs.set(tabId, dialog);
+      _tellOpened(dialog);
       if (params?.onlyUser) _onlyUser.set(_pendingDialogs.get(tabId), params.onlyUser);
       if (params?.type === "prompt") _promptDefaults.set(_pendingDialogs.get(tabId), String(params.defaultPrompt ?? ""));
       for (const wake of [...(_dialogWaiters.get(tabId) || [])]) wake();
     } else if (method === "Page.javascriptDialogClosed") {
-      _pendingDialogs.delete(tabId);
+      _dialogClosed(_openDialog(tabId));
+      _dialogGone(tabId);
     }
   });
   AutoDOMBrowser.cdp.onDetach.addListener((source) => {
@@ -8003,27 +8067,24 @@ async function _armDialogWatch(tabId) {
   }
 }
 
+// Calls fn once, when a native dialog opens on the tab. Returns how to stop waiting for it.
+function _onNextDialog(tabId, fn) {
+  const waiters = _dialogWaiters.get(tabId) || new Set();
+  _dialogWaiters.set(tabId, waiters);
+  const wake = () => {
+    waiters.delete(wake);
+    fn();
+  };
+  waiters.add(wake);
+  return () => waiters.delete(wake);
+}
+
 // `promise`, or _DIALOG as soon as a native dialog opens on the tab.
 function _orDialog(tabId, promise) {
   if (_pendingDialogs.has(tabId)) return Promise.resolve(_DIALOG);
   return new Promise((resolve, reject) => {
-    const waiters = _dialogWaiters.get(tabId) || new Set();
-    _dialogWaiters.set(tabId, waiters);
-    const wake = () => {
-      waiters.delete(wake);
-      resolve(_DIALOG);
-    };
-    waiters.add(wake);
-    promise.then(
-      (value) => {
-        waiters.delete(wake);
-        resolve(value);
-      },
-      (err) => {
-        waiters.delete(wake);
-        reject(err);
-      },
-    );
+    const stop = _onNextDialog(tabId, () => resolve(_DIALOG));
+    promise.finally(stop).then(resolve, reject);
   });
 }
 
@@ -8031,21 +8092,35 @@ function _orDialog(tabId, promise) {
 // opened since. Once a dialog of a tab was named, none is answered that was not.
 // It counts as named when a reply with it leaves for the agent, not when that is made.
 // Chromium's protocol has no ID for a dialog, so a record made when it opened stands for it:
-// { tabId, id (Firefox), order, replies: calls that named it, before: the one named before it }.
+// { tabId, key, id (Firefox), order, replies: calls that named it, before: the one named before it,
+//   answered, closed, unheard: the replies that named it did not reach the agent }.
 const _namedDialogs = new Map(); // tabId → record of the last one named to the agent, open or not
-const _dialogRecords = new WeakMap(); // dialog, as replies carry it → its record
+// dialog, as replies carry it → its record. Kept on the dialog itself, so that a copy has it too;
+// under a symbol, which no page can write and no message carries.
+const _DIALOG_RECORD = Symbol("dialog record");
+const _dialogRecords = {
+  get: (dialog) => dialog?.[_DIALOG_RECORD],
+  set: (dialog, record) => void (dialog[_DIALOG_RECORD] = record),
+};
 const _namingReplies = new Map(); // call id → records, for the last calls whose reply named one
 const NAMING_REPLIES_KEPT = 100;
+const _toldOpen = new Set(); // records the server was told of as open
+const _dialogKeys = crypto.randomUUID().slice(0, 8); // keys are unique among browsers and restarts
 let _dialogCount = 0;
 
-chrome.tabs.onRemoved.addListener((tabId) => _namedDialogs.delete(tabId));
+chrome.tabs.onRemoved.addListener((tabId) => {
+  _namedDialogs.delete(tabId);
+  for (const record of _toldOpen) if (record.tabId === tabId) _dialogClosed(record);
+});
 
 const _openDialog = (tabId) => _dialogRecords.get(_pendingDialogs.get(tabId));
 
 // Firefox reports an open dialog again whenever the tab is looked at: same ID, same record.
 function _recordDialog(tabId, dialog, id) {
   const open = _openDialog(tabId);
-  _dialogRecords.set(dialog, id && open?.id === id ? open : { tabId, id, order: ++_dialogCount, replies: new Set() });
+  if (id && open?.id === id) return void _dialogRecords.set(dialog, open);
+  const order = ++_dialogCount;
+  _dialogRecords.set(dialog, { tabId, key: `${_dialogKeys}-${order}`, id, order, replies: new Set() });
 }
 
 // The dialogs a result names, those of its steps too.
@@ -8066,19 +8141,67 @@ function _setNamedDialog(tabId, record) {
 // _takeBackReply may name later.
 function _nameDialogs(result, callId = null) {
   const records = _dialogsIn(result);
-  for (const record of records) {
-    record.replies.add(callId);
-    const last = _namedDialogs.get(record.tabId);
-    // Replies can overtake each other: an older dialog does not replace a newer one.
-    if (record.order <= (last?.order ?? 0)) continue;
-    record.before = last;
-    if (last) last.before = undefined; // one step back is enough
-    _setNamedDialog(record.tabId, record);
-    AutoDOMBrowser.dialogReported(record.tabId, record.id);
-  }
+  for (const record of records) _nameDialog(record, callId);
   if (!records.length || callId == null) return;
   _namingReplies.set(callId, records);
   if (_namingReplies.size > NAMING_REPLIES_KEPT) _namingReplies.delete(_namingReplies.keys().next().value);
+}
+
+// For the server, which adds a note about a dialog to a reply that does not show it: one
+// that it was told of is gone. When only the session ended nobody knows, and
+// nothing is said.
+function _dialogClosed(record) {
+  if (!record || record.closed) return;
+  record.closed = true;
+  if (_toldOpen.delete(record)) _sendToServer({ type: "DIALOG_CLOSED", key: record.key });
+}
+
+// A dialog has opened in a tab that these clients work in. Their calls that run now may
+// have no result that names it.
+function _tellOpened(dialog) {
+  const record = _dialogRecords.get(dialog);
+  if (_toldOpen.has(record)) return;
+  const pinned = [..._clientPins].filter(([, pin]) => pin?.tabId === record.tabId).map(([id]) => id);
+  const running = [..._inflightCallContexts].filter((ctx) => ctx.origin === "bridge" && ctx.tabId === record.tabId).map((ctx) => ctx.clientId);
+  const clients = [...new Set([...pinned, ...running, _AutoDOMTabGroup()?.clientOwning?.(record.tabId)])].filter(Boolean);
+  if (!clients.length) return;
+  _toldOpen.add(record);
+  _sendToServer({ type: "DIALOG_OPENED", key: record.key, dialog, clients });
+}
+
+function _sendToServer(message) {
+  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
+}
+
+// Which dialog a reply that leaves now names, and whether it is open. undefined: none.
+function _dialogState(result) {
+  const record = _dialogsIn(result).at(-1);
+  if (result?.success && result.dialog) return { key: record?.key, open: false }; // handle_dialog has answered it
+  if (!record) return undefined;
+  if (!record.closed) _toldOpen.add(record);
+  return { key: record.key, open: !record.closed };
+}
+
+function _nameDialog(record, callId) {
+  record.replies.add(callId);
+  record.unheard = false;
+  const last = _namedDialogs.get(record.tabId);
+  // Replies can overtake each other: an older dialog does not replace a newer one.
+  if (record.order <= (last?.order ?? 0)) return;
+  record.before = last;
+  if (last) last.before = undefined; // one step back is enough
+  _setNamedDialog(record.tabId, record);
+  AutoDOMBrowser.dialogReported(record.tabId, record.id);
+}
+
+// The dialog that Firefox answered, for the reply. When its session had ended in between,
+// nothing has said yet that it is closed.
+function _answeredDialog(tabId, asked, params) {
+  const dialog = _dialogForReply(params);
+  const record = [asked, ..._toldOpen].find((one) => one?.tabId === tabId && one.id === params.dialogId);
+  if (record) _dialogRecords.set(dialog, record);
+  _dialogClosed(record);
+  return dialog;
 }
 
 // The agent never got the reply to that call. One that is no longer open stays: as long
@@ -8086,11 +8209,20 @@ function _nameDialogs(result, callId = null) {
 function _takeBackReply(callId) {
   for (const record of _namingReplies.get(callId) || []) {
     record.replies.delete(callId);
-    if (record.replies.size || _namedDialogs.get(record.tabId) !== record || _openDialog(record.tabId) !== record) continue;
-    _setNamedDialog(record.tabId, record.before);
+    if (record.replies.size) continue;
+    record.unheard = true;
     AutoDOMBrowser.dialogNotReported(record.tabId, record.id);
+    if (_namedDialogs.get(record.tabId) === record && _openDialog(record.tabId) === record) _setNamedDialog(record.tabId, record.before);
   }
   _namingReplies.delete(callId);
+}
+
+// The dialog that a step of a batch, or a call of a turn, may answer because an earlier one
+// opened it. When that one was replaced, it is still the only one the turn knows of.
+// undefined: the turn has none in this tab, or the agent was told of one before.
+function _dialogOfThisTurn(ctx, tabId, asked) {
+  const known = [...(ctx?.batchDialogs || []), ...(ctx?.turnDialogs || [])].filter((record) => record.tabId === tabId);
+  return known.includes(asked) ? asked : _namedDialogs.has(tabId) ? undefined : known.at(-1);
 }
 
 // For handle_dialog, right before it sends the answer. `dialog`: the open one when the
@@ -8098,7 +8230,8 @@ function _takeBackReply(callId) {
 function _notThatDialog(tabId, dialog, ctx) {
   if (!AutoDOMBrowser.answersOpenDialog) return null;
   const asked = _dialogRecords.get(dialog);
-  const known = ctx?.batchDialogs?.has(asked) || !_namedDialogs.has(tabId) ? asked : _namedDialogs.get(tabId);
+  const named = _namedDialogs.get(tabId);
+  const known = _dialogOfThisTurn(ctx, tabId, asked) ?? named ?? asked;
   if (known === asked && asked === _openDialog(tabId)) {
     if (asked) {
       asked.replies.add("answer"); // whatever becomes of the replies, the next one is another
@@ -8106,15 +8239,24 @@ function _notThatDialog(tabId, dialog, ctx) {
     }
     return null;
   }
-  return _nameNextDialog(tabId);
+  return _nameNextDialog(tabId, Boolean(named) && !named.answered && !named.unheard && named !== _openDialog(tabId));
 }
 
-async function _nameNextDialog(tabId) {
+// wentAway: the last one named is gone, and not because it was answered.
+async function _nameNextDialog(tabId, wentAway) {
   const blocked = !_pendingDialogs.has(tabId) && (await _isPageBlocked(tabId, { injectImmediately: true }));
   const next = _pendingDialogs.get(tabId);
   if (blocked && !next) return { error: _UNKNOWN_DIALOG };
+  if (!wentAway) return _notReportedYet(next);
   const then = next ? `Another one is open: ${next.type} "${next.message}"` : "No other dialog is open";
   return { error: `The dialog that was reported is no longer open. Nothing was answered. ${then}.`, ...(next && { dialog: next }) };
+}
+
+function _notReportedYet(next) {
+  const then = next
+    ? `A dialog is open that has not been reported yet: ${next.type} "${next.message}". Call handle_dialog again to answer it`
+    : "No other dialog is open";
+  return { error: `Nothing was answered. ${then}.`, ...(next && { dialog: next }) };
 }
 
 // Whether nothing runs in the page. extra: more executeScript options.
@@ -8183,7 +8325,23 @@ function _isObservedCall(tool, params) {
 // Every tool answers with an object. Chromium gives null for a page function that threw, or
 // whose page went away, and says nothing about it.
 const _NO_PAGE_ANSWER = "The page gave no answer: the tool's script failed in it, or the page went away. The browser does not say why; most often a selector is not valid CSS.";
-const _callHandler = async (handler, params, ctx) => (await handler(params || {}, ctx)) ?? { error: _NO_PAGE_ANSWER };
+const _callHandler = async (handler, params, ctx) => {
+  const result = (await handler(params || {}, ctx)) ?? { error: _NO_PAGE_ANSWER };
+  if (typeof result === "object") delete result.__tell; // only from here, never from a page
+  // The panel's own calls are read by no agent, and it makes some on every page.
+  if (typeof result !== "object" || Array.isArray(result) || ctx?.origin === "panel") return result;
+  // Nor is one that came too late: the next reply has the note.
+  if (ctx?.signal?.aborted) return result;
+  // The notes of a batch's steps go on top of its reply, where nothing is cut.
+  if (ctx?.batchDepth) {
+    (ctx.batchTabs ??= new Set()).add(ctx.tabId);
+    return result;
+  }
+  const note = [...new Set([...(ctx?.batchTabs ?? []), ctx?.tabId])].map((tabId) => AutoDOMBrowser.noteOnReply(tabId)).filter(Boolean).join(" ");
+  if (!note) return result;
+  // __tell: for the server, which sees to it that the agent hears of it. It takes the mark off.
+  return { ...result, note: [result.note, note].filter(Boolean).join(" "), ...(ctx?.origin === "bridge" && { __tell: note }) };
+};
 
 // Runs a tool for any caller. What the page's password fields hold is taken out of the
 // result (secret-fields.js).
@@ -8210,36 +8368,39 @@ async function _runToolHandler(tool, handler, params, ctx) {
 const SECRET_LOOK_MS = 1000;
 async function _withoutSecrets(result, ctx) {
   const Secrets = globalThis.AutoDOMSecretFields;
-  if (!Secrets?.mayHoldValue(result)) return result;
+  // What a dialog says is the page's text, not a field's value.
+  const isDialog = (value) => Boolean(_dialogRecords.get(value));
+  if (!Secrets?.mayHoldValue(result, isDialog)) return result;
   // Without a tab of its own the call worked on the active one.
   const tabId = ctx?.tabId ?? (await getActiveTab(ctx).catch(() => null))?.id;
   if (tabId == null) return result;
   // With a dialog open the page answers nothing.
-  if (_pendingDialogs.has(tabId)) return Secrets.hideUnchecked(result);
+  if (_pendingDialogs.has(tabId)) return Secrets.hideUnchecked(result, isDialog);
   const look = chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: Secrets.collectSecrets });
   let timer;
   const late = new Promise((resolve) => (timer = setTimeout(resolve, SECRET_LOOK_MS, "late")));
   const frames = await Promise.race([look.catch(() => null), late]);
   clearTimeout(timer);
-  if (frames === "late") return Secrets.hideUnchecked(result);
+  if (frames === "late") return Secrets.hideUnchecked(result, isDialog);
   // null: a page scripts may not enter, so no tool read a field there either.
-  return Secrets.hideValues(result, (frames || []).flatMap((f) => f?.result || []));
+  return Secrets.hideValues(result, (frames || []).flatMap((f) => f?.result || []), isDialog);
 }
 
 function _runToolHandlerRaw(tool, handler, params, ctx) {
   AutoDOMRequests.track(ctx?.tabId);
   const dialog = ctx?.tabId != null ? _pendingDialogs.get(ctx.tabId) : null;
-  if (dialog && !_DIALOG_SAFE_TOOLS.has(tool) && !_LANE_FREE_TOOLS.has(tool)) {
+  if (dialog && !_DIALOG_SAFE_TOOLS.has(tool) && (!_LANE_FREE_TOOLS.has(tool) || _OPENED_WAITS.has(tool))) {
     return AutoDOMBrowser.isDialogOpen(ctx.tabId).then((open) => {
       const now = _pendingDialogs.get(ctx.tabId);
-      if (open && now) return { error: "DIALOG_OPEN", dialog: now, hint: _dialogHint(now) };
-      if (now === dialog) _pendingDialogs.delete(ctx.tabId);
+      if (open && now) return _dialogOpenReply(now);
+      if (now === dialog) _dialogGone(ctx.tabId);
       return _runToolHandlerRaw(tool, handler, params, ctx);
     });
   }
   const exec = () => {
     const run = () => _callHandler(handler, params, ctx);
-    const res = _isObservedCall(tool, params) ? _observeAction(params, ctx, run, tool) : run();
+    const observed = () => (_isObservedCall(tool, params) ? _observeAction(params, ctx, run, tool) : run());
+    const res = _TAB_OPENING_TOOLS.has(tool) ? _whileActing(ctx?.tabId, observed) : observed();
     return _HAR_ACTION_TOOLS.has(tool) ? _withHarStep(tool, params, ctx, res) : res;
   };
   const stepped = _stepWanted(tool, ctx) ? _withStepCapture(tool, params, ctx, exec) : exec();
@@ -8567,6 +8728,25 @@ const _HAR_ACTION_TOOLS = new Set([
   "execute_async_script", "webmcp_call_tool", "browser_fetch_raw", "workflow_run",
 ]);
 
+// Tools that make a page open tabs, or wait for one it opens. A workflow run is not here: it
+// can take long, so each of its steps counts by itself, when it acts (AUTODOM_WF_ACT).
+const _TAB_OPENING_TOOLS = new Set([
+  ...OBSERVED_TOOLS, "browser_click", "browser_type", "browser_press_key", "browser_hover", "browser_evaluate",
+  "navigate", "browser_navigate", "evaluate_script", "execute_code", "execute_async_script",
+  "canvas_interact", "webmcp_call_tool", "handle_dialog", "upload_file",
+  "wait_for_new_tab", "wait_for_popup",
+]);
+
+// What the page opens meanwhile is this call's doing (childOf in tab-isolation.js).
+async function _whileActing(tabId, work) {
+  const ended = _AutoDOMTabGroup()?.actsOn(tabId);
+  try {
+    return await work();
+  } finally {
+    ended?.();
+  }
+}
+
 async function _withHarStep(tool, params, ctx, pending) {
   const har = globalThis.AutoDOMHar;
   const tabId = ctx?.tabId;
@@ -8638,9 +8818,8 @@ async function _observeAction(params, ctx, run, tool) {
     ? Math.max(0, Math.min(10000, params.observe))
     : OBSERVE_CAP_MS;
   const watch = _watchTabRequests(tab.id);
-  const created = [];
-  const onCreated = (t) => created.push(t.id);
-  chrome.tabs.onCreated.addListener(onCreated);
+  _takeOpens(tab.id)?.stop();
+  const opens = _watchOpens(tab.id);
   const fused = ctx && _FUSED_OBSERVE_TOOLS.has(tool) ? (ctx._observe = { tabId: tab.id, armed: false, ok: false }) : null;
   try {
     // Both wait for a page that is loading or busy, and for ever while a dialog
@@ -8648,6 +8827,7 @@ async function _observeAction(params, ctx, run, tool) {
     const ready = await _beforeDeadline(ctx, Promise.all([
       fused ? null : _callWfPage(tab.id, P._pageWfObserveArm, []).catch(() => null),
       _armDialogWatch(tab.id),
+      opens.ready,
     ]));
     if (ready === _BLOCKED) return _pageBlockedResult("before");
     const [armed] = ready;
@@ -8658,6 +8838,7 @@ async function _observeAction(params, ctx, run, tool) {
     const result = await guard(run());
     if (result === _DIALOG) {
       const dialog = _pendingDialogs.get(tab.id);
+      _opensAfterDialog.set(tab.id, opens);
       return { success: true, interrupted: "dialog", hint: _dialogHint(dialog), page_changes: { dialog } };
     }
     if (result === _BLOCKED) return _pageBlockedResult("during");
@@ -8667,18 +8848,26 @@ async function _observeAction(params, ctx, run, tool) {
       return result;
     }
     const settleStart = _swNow();
-    const changes = await guard(_settleAndCollect(tab, cap, watch, created));
+    let blocked = null;
+    const settled = async () => {
+      const changes = await _settleAndCollect(tab, cap, watch, opens.created);
+      blocked = await opens.blocked();
+      return changes;
+    };
+    const changes = await guard(settled());
     _noteSwCost("settle", _swNow() - settleStart);
     if (changes === _DIALOG) {
       const dialog = _pendingDialogs.get(tab.id);
+      _opensAfterDialog.set(tab.id, opens);
       return { ...result, hint: _dialogHint(dialog), page_changes: { dialog } };
     }
     if (changes === _BLOCKED) return { ...result, page_changes: { blocked: true, settled: false } };
+    if (blocked) return _withBlocked(result, blocked, changes);
     return changes ? { ...result, page_changes: changes } : result;
   } finally {
     if (fused) delete ctx._observe;
+    if (_opensAfterDialog.get(tab.id) !== opens) opens.stop();
     watch.stop();
-    chrome.tabs.onCreated.removeListener(onCreated);
   }
 }
 
@@ -8705,6 +8894,60 @@ async function _wfAct(ctx, tabId, kind, args, frameId, documentId) {
   if (!armed) o.armed = false;
   return rest;
 }
+
+const POPUP_LATE_MS = 1000; // a tab that opens comes sooner than this
+
+// Watches what the tab's page opens, from `ready` until stop(). blocked() ends it too and gives
+// { url } of a window that the page tried to open and the browser blocked, else null.
+function _watchOpens(tabId) {
+  const created = [];
+  const onCreated = (t) => created.push(t);
+  chrome.tabs.onCreated.addListener(onCreated);
+  const ready = AutoDOMBlockedPopups.watch(tabId);
+  const opened = () => created.some((t) => _AutoDOMTabGroup().openedFrom(t) === tabId);
+  return {
+    created,
+    ready,
+    async blocked() {
+      const [first] = await (await ready)();
+      if (!first) return null;
+      const until = Date.now() + POPUP_LATE_MS;
+      while (!first.sure && Date.now() < until) {
+        if (opened()) return null;
+        await _sleep(50);
+      }
+      return { url: first.url };
+    },
+    stop() {
+      chrome.tabs.onCreated.removeListener(onCreated);
+      void ready.then((end) => end());
+    },
+  };
+}
+
+// What came of the window the page wanted to open after the dialog, as blocked() gives it.
+async function _blockedAfterDialog(tabId, opens) {
+  const settled = _sleep(OBSERVE_QUIET_MS).then(() => (_pendingDialogs.has(tabId) ? _DIALOG : opens.blocked()));
+  const blocked = await _orDialog(tabId, settled);
+  if (blocked === _DIALOG) {
+    _opensAfterDialog.set(tabId, opens); // the page asks once more, and goes on after that
+    return null;
+  }
+  opens.stop();
+  return blocked;
+}
+
+function _withBlocked(result, blocked, changes) {
+  if (!blocked) return result;
+  const hint = [result.hint, _popupHint(blocked.url)].filter(Boolean).join(" ");
+  return { ...result, hint, page_changes: { ...changes, popup_blocked: blocked } };
+}
+
+const _popupHint = (url) => {
+  const byAddress = url === "about:blank" ? "" : " Open its address with open_new_tab.";
+  const byClick = AutoDOMBrowser.can.trustedInput ? " If the page needs the window itself (a sign-in, for example), use click_at_coordinates with trusted:true, which counts as a real click." : " If the page needs the window itself (a sign-in, for example), ask the user to click there.";
+  return `The browser blocked a window that the page tried to open, because this was not a click of the user's.${byAddress}${byClick}`;
+};
 
 async function _settleAndCollect(tab, cap, watch, created) {
   const P = globalThis.AutoDOMWorkflow._page;
@@ -8755,9 +8998,9 @@ async function _settleAndCollect(tab, cap, watch, created) {
     };
   }
   const opened = [];
-  for (const id of created) {
+  for (const { id } of created) {
     const t = await chrome.tabs.get(id).catch(() => null);
-    if (t && t.openerTabId === tab.id) opened.push({ tabId: t.id, url: t.pendingUrl || t.url || "", title: t.title || "" });
+    if (t && _AutoDOMTabGroup().openedFrom(t) === tab.id) opened.push({ tabId: t.id, url: t.pendingUrl || t.url || "", title: t.title || "" });
   }
   if (opened.length) changes.new_tabs = opened;
   const pending = watch.inflight();
@@ -9715,11 +9958,11 @@ function _pageReadAttribute(selector, attribute) {
 
 // The cookie set_cookie will write: same name, path (default "/") and
 // domain (a domain cookie when params.domain is given, else host-only).
-async function _cookieSetTarget(params, cookieUrl) {
+async function _cookieSetTarget(params, cookieUrl, store) {
   const u = new URL(cookieUrl);
   const path = params.path || "/";
   const domain = params.domain ? String(params.domain).replace(/^\./, "").toLowerCase() : null;
-  const all = await chrome.cookies.getAll({ name: params.name, domain: domain || u.hostname });
+  const all = await chrome.cookies.getAll({ name: params.name, domain: domain || u.hostname, ...store });
   const hit = (all || []).find((c) =>
     c.path === path &&
     (domain ? !c.hostOnly && String(c.domain).replace(/^\./, "").toLowerCase() === domain : c.hostOnly && c.domain === u.hostname));
@@ -9727,19 +9970,20 @@ async function _cookieSetTarget(params, cookieUrl) {
 }
 
 async function _undoPreState(tool, params, tab) {
-  const pre = {};
+  const store = _cookieStore(tab);
+  const pre = { ...store };
   const cookieUrl = params?.url || tab.url;
   // A failed read is not "there was no cookie": no undo op then.
   try {
     if (tool === "set_cookie" && params?.name) {
-      const t = await _cookieSetTarget(params, cookieUrl);
+      const t = await _cookieSetTarget(params, cookieUrl, store);
       pre.cookies = [{ url: t.url, name: params.name, previous: t.previous }];
     } else if (tool === "delete_cookie" && params?.name) {
       // chrome.cookies.remove({url, name}) removes what get({url, name}) finds.
-      const previous = await chrome.cookies.get({ url: cookieUrl, name: params.name });
+      const previous = await chrome.cookies.get({ url: cookieUrl, name: params.name, ...store });
       pre.cookies = previous ? [{ url: cookieUrl, name: params.name, previous }] : [];
     } else if (tool === "clear_cookies") {
-      const all = await chrome.cookies.getAll({ url: cookieUrl });
+      const all = await chrome.cookies.getAll({ url: cookieUrl, ...store });
       pre.cookies = (all || []).slice(0, 200).map((c) => ({ url: cookieUrl, name: c.name, previous: c }));
     }
   } catch (err) {
@@ -10861,11 +11105,16 @@ async function toolSnapshotMain(params, ctx) {
 async function toolEvaluateScript(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { script } = params;
-  return await executeInTab(
+  const result = await executeInTab(
     tab.id,
     (script) => {
+      let fn;
       try {
-        const fn = new Function(script);
+        fn = new Function(script);
+      } catch (err) {
+        return { error: err.message, errorName: err.name };
+      }
+      try {
         const result = fn();
         return { success: true, result: JSON.parse(JSON.stringify(result)) };
       } catch (err) {
@@ -10874,6 +11123,7 @@ async function toolEvaluateScript(params, ctx) {
     },
     [script],
   );
+  return _codeResult("evaluate_script", result);
 }
 
 // 7. Fill form
@@ -11716,72 +11966,72 @@ async function toolSwitchTab(params, ctx) {
   };
 }
 
+// Waits for the answer that listen(found) hands to found(), for at most `timeout` ms; then
+// late() gives it. listen returns how to stop listening.
+function _waitForOpened(ctx, timeout, listen, late) {
+  return new Promise((resolve) => {
+    let over = false;
+    let stopListening = () => {};
+    const end = (answer) => {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      detachCancel();
+      stopListening();
+      if (stopDialogs) stopDialogs();
+      resolve(answer);
+    };
+    const tabId = ctx?.tabId;
+    if (tabId != null) void _armDialogWatch(tabId);
+    const stopDialogs = tabId != null && _onNextDialog(tabId, () => end(_dialogOpenReply(_pendingDialogs.get(tabId))));
+    const timer = setTimeout(async () => end(await late()), timeout);
+    const detachCancel = _onCallCancel(ctx, (reason) => end(_cancelledResult(reason)));
+    stopListening = listen(end);
+  });
+}
+
+// `asked`: the address the page opened it with, for a tab that is not there yet.
+const _newTabUrl = (tab, asked) => tab.pendingUrl || (tab.url === "about:blank" && asked) || tab.url || asked;
+
 // 18. Wait for a new tab to open (e.g. after clicking a link with target=_blank)
 async function toolWaitForNewTab(params, ctx) {
   const timeout = params?.timeout || 10000;
   const isoClient = _isolatedClientId(ctx);
-  const existingTabs = await chrome.tabs.query({});
-  const existingIds = new Set(existingTabs.map((t) => t.id));
+  const existingIds = new Set((await chrome.tabs.query({})).map((t) => t.id));
+  const describe = (tab, url) => ({
+    success: true,
+    newTab: {
+      id: tab.id,
+      title: tab.title,
+      url: _newTabUrl(tab, url),
+      status: tab.status,
+      windowId: tab.windowId,
+    },
+  });
 
-  return new Promise((resolve) => {
-    let resolved = false;
-    const timer = setTimeout(() => {
-      if (!resolved) {
-        resolved = true;
-        detachCancel();
-        chrome.tabs.onCreated.removeListener(listener);
-        resolve({
-          success: false,
-          error: `No new tab opened within ${timeout}ms`,
-        });
-      }
-    }, timeout);
-    const detachCancel = _onCallCancel(ctx, (reason) => {
-      if (resolved) return;
-      resolved = true;
-      clearTimeout(timer);
-      chrome.tabs.onCreated.removeListener(listener);
-      resolve(_cancelledResult(reason));
-    });
-
-    const listener = async (tab) => {
-      if (!existingIds.has(tab.id) && !resolved) {
-        // Isolation: only tabs opened by one of this client's tabs count.
-        // A tab the user opens meanwhile must not be picked up (and later
-        // closed) by the agent.
-        if (isoClient) {
-          const Tab = _AutoDOMTabGroup();
-          if (tab.openerTabId == null || !Tab.ownsTab(isoClient, tab.openerTabId)) {
-            return;
-          }
-        }
-        resolved = true;
-        clearTimeout(timer);
-        detachCancel();
-        chrome.tabs.onCreated.removeListener(listener);
-        if (isoClient) {
-          // Belongs to the session now; the caller re-targets to it. No
-          // activation, no window focus.
-          await _AutoDOMTabGroup().claimTab(isoClient, tab.id).catch(() => {});
-        } else if (params?.switchTo !== false) {
-          // Optionally switch to the new tab
+  const listen = (found) => {
+    // Isolation: only tabs that this client's pages open. They belong to the session by
+    // now (tab-isolation.js); the caller re-targets, and nothing is brought to the front.
+    if (isoClient) {
+      return _AutoDOMTabGroup().onChildTab(async (clientId, { tabId, url }) => {
+        const tab = clientId === isoClient && (await chrome.tabs.get(tabId).catch(() => null));
+        if (tab) found(describe(tab, url));
+      });
+    }
+    const onCreated = async (tab) => {
+      if (existingIds.has(tab.id)) return;
+      try {
+        if (params?.switchTo !== false) {
           await chrome.tabs.update(tab.id, { active: true });
           await chrome.windows.update(tab.windowId, { focused: true });
         }
-        resolve({
-          success: true,
-          newTab: {
-            id: tab.id,
-            title: tab.title,
-            url: tab.pendingUrl || tab.url,
-            status: tab.status,
-            windowId: tab.windowId,
-          },
-        });
-      }
+        found(describe(tab));
+      } catch (_) {} // it has closed again
     };
-    chrome.tabs.onCreated.addListener(listener);
-  });
+    chrome.tabs.onCreated.addListener(onCreated);
+    return () => chrome.tabs.onCreated.removeListener(onCreated);
+  };
+  return _waitForOpened(ctx, timeout, listen, () => ({ success: false, error: `No new tab opened within ${timeout}ms` }));
 }
 
 // 19. Close a tab
@@ -11804,7 +12054,7 @@ async function toolCloseTab(params, ctx) {
     });
     if (r.restored) {
       // An adopted user tab is put back, not closed.
-      return { success: true, released: true, restoredTabId: tabId };
+      return { success: true, released: true, restoredTabId: tabId, ...(r.problems.length && { note: r.problems.join(" ") }) };
     }
     origin = r.origin;
   }
@@ -11819,27 +12069,20 @@ async function toolCloseTab(params, ctx) {
       return { error: `Tab not found: ${tabId}` };
     }
 
-    const tabsInWindow = await chrome.tabs.query({ windowId: targetTab.windowId });
-    let blank = null;
-    if (tabsInWindow.length <= 1) {
-      try {
-        blank = await chrome.tabs.create({
-          windowId: targetTab.windowId,
-          url: "about:blank",
-          active: !isoClient,
-        });
-      } catch (createErr) {
-        return {
-          error:
-            `Refusing to close last tab in window ${targetTab.windowId} because replacement tab creation failed: ${createErr.message}`,
-        };
-      }
+    let blankId = null;
+    try {
+      blankId = await _AutoDOMTabGroup().keepWindow(targetTab.windowId, { active: !isoClient });
+    } catch (createErr) {
+      return {
+        error:
+          `Refusing to close last tab in window ${targetTab.windowId} because replacement tab creation failed: ${createErr.message}`,
+      };
     }
 
     const refused = await AutoDOMBrowser.leavePage("close_tab", tabId, () => chrome.tabs.remove(tabId));
     if (refused?.error) {
       if (isoClient) await _AutoDOMTabGroup().keepManagedTab(isoClient, tabId, origin);
-      if (blank) await chrome.tabs.remove(blank.id).catch(() => {});
+      if (blankId != null) await chrome.tabs.remove(blankId).catch(() => {});
       return refused;
     }
     return { success: true, closedTabId: tabId };
@@ -12050,11 +12293,13 @@ async function toolHandleDialog(params, ctx) {
   const { action, promptText } = params; // action: accept | dismiss
   const dialog = _pendingDialogs.get(tab.id);
   const asked = _dialogRecords.get(dialog);
-  const dialogId = ctx?.batchDialogs?.has(asked) ? asked.id : AutoDOMBrowser.dialogToAnswer(tab.id);
+  const ofThisTurn = _dialogOfThisTurn(ctx, tab.id, asked);
+  const dialogId = ofThisTurn ? ofThisTurn.id : AutoDOMBrowser.dialogToAnswer(tab.id);
   // Only this one: the page's next dialog may be open already.
   const forget = () => {
     if (_pendingDialogs.get(tab.id) === dialog) _pendingDialogs.delete(tab.id);
   };
+  let opens = _takeOpens(tab.id);
   try {
     await ensureDebugger(tab.id);
     // No Page.enable here: while a dialog is open it is answered only after the
@@ -12072,9 +12317,13 @@ async function toolHandleDialog(params, ctx) {
       handleParams,
     );
     forget();
+    if (asked) asked.answered = true;
+    if (!reply?.dialog) _dialogClosed(asked);
     // Firefox says which one it answered, also in a tab that was not watched.
-    const answered = reply?.dialog ? _dialogForReply(reply.dialog) : dialog;
-    return { success: true, action, ...(answered ? { dialog: answered } : {}) };
+    const answered = reply?.dialog ? _answeredDialog(tab.id, asked, reply.dialog) : dialog;
+    const blocked = opens && (await _blockedAfterDialog(tab.id, opens));
+    opens = null;
+    return _withBlocked({ success: true, action, ...(answered ? { dialog: answered } : {}) }, blocked);
   } catch (err) {
     // The whole text, only in Firefox. It may name the dialog that is open instead.
     if (err.asIs) {
@@ -12083,22 +12332,30 @@ async function toolHandleDialog(params, ctx) {
       return { error: err.message, ...(next && { dialog: next }) };
     }
     // A page still loading is not blocked: ask it at once.
-    if (await _isPageBlocked(tab.id, { injectImmediately: true })) {
-      return { error: _UNKNOWN_DIALOG };
-    }
+    const blocked = await _isPageBlocked(tab.id, { injectImmediately: true });
+    // One that opened since is known, and may be what blocks the page.
+    const next = _pendingDialogs.get(tab.id);
+    if (next && next !== dialog && /No dialog is showing/.test(err.message)) return _notReportedYet(next);
+    if (blocked) return { error: _UNKNOWN_DIALOG };
     forget();
     return { error: `Dialog handling failed: ${err.message}` };
   } finally {
+    // Not answered: the watch goes on as long as the dialog is there.
+    if (opens && _pendingDialogs.get(tab.id) === dialog) _opensAfterDialog.set(tab.id, opens);
+    else opens?.stop();
     // One-shot CDP op: drop the attachment unless something else holds it.
     detachDebuggerSafe(tab.id).catch(() => {});
   }
 }
 
+// The cookies of the tab: a tab in a Firefox container has a store of its own.
+const _cookieStore = (tab) => (tab?.cookieStoreId ? { storeId: tab.cookieStoreId } : {});
+
 // 25. Get cookies
 async function toolGetCookies(params, ctx) {
   const tab = await getActiveTab(ctx);
   const url = params?.url || tab.url;
-  const cookies = await chrome.cookies.getAll({ url });
+  const cookies = await chrome.cookies.getAll({ url, ..._cookieStore(tab) });
   const show = params?.values === true; // approved before we got here (_standingAsk)
   return {
     ...(show || !cookies.length ? {} : { note: "Values are hidden. get_cookies {values:true} asks the user to show them." }),
@@ -12123,6 +12380,7 @@ async function toolSetCookie(params, ctx) {
   const url = params.url || tab.url;
   try {
     const cookie = await chrome.cookies.set({
+      ..._cookieStore(tab),
       url,
       name,
       value,
@@ -13768,11 +14026,16 @@ async function toolRightClick(params, ctx) {
 async function toolExecuteAsyncScript(params, ctx) {
   const tab = await getActiveTab(ctx);
   const { script } = params;
-  return await executeInTab(
+  const result = await executeInTab(
     tab.id,
     async (script) => {
+      let fn;
       try {
-        const fn = new Function("return (async () => { " + script + " })()");
+        fn = new Function("return (async () => { " + script + " })()");
+      } catch (err) {
+        return { error: err.message, errorName: err.name };
+      }
+      try {
         const result = await fn();
         return {
           success: true,
@@ -13784,6 +14047,7 @@ async function toolExecuteAsyncScript(params, ctx) {
     },
     [script],
   );
+  return _codeResult("execute_async_script", result);
 }
 
 // 35. Give the page a fixed size. Never by resizing the browser window: that
@@ -15824,7 +16088,7 @@ async function _runBridgeCheck() {
       "helper",
       "Bridge helper",
       "warn",
-      `Not installed (${helperVersion?.error || "no reply"}). Run ${_setupCommandNow()} once, then restart the browser.`,
+      `Not installed (${helperVersion?.error || "no reply"}). Run ${_setupCommandNow()} once${_afterSetupText()}.`,
     );
   }
 
@@ -16001,6 +16265,7 @@ async function _runBridgeCheck() {
     extensionId: chrome.runtime.id,
     setupCommand: _setupCommandNow(),
     helperCommand: _helperCommandNow(),
+    helperHint: `Run once${_afterSetupText()}:`,
     checkedAt: Date.now(),
     rows,
   };
@@ -16701,7 +16966,7 @@ if (AutoDOMBrowser.cdp?.onDetach) {
   AutoDOMBrowser.cdp.onDetach.addListener((source) => {
     if (source?.tabId == null) return;
     _debuggerHolds.delete(source.tabId);
-    _tabSize?.forget(source.tabId);
+    _tabSize?.forget(source.tabId, { sizeStays: AutoDOMBrowser.can.sizeOutlivesDebugger });
   });
 }
 
@@ -16712,7 +16977,9 @@ const _tabSize = globalThis.AutoDOMTabSize?.make({
   hold: (tabId) => _holdDebugger(tabId, "size"),
   release: (tabId) => _releaseDebugger(tabId, "size"),
   log: _debugWarn,
+  pictureChangesSize: !AutoDOMBrowser.can.sizeOutlivesDebugger,
 });
+AutoDOMBrowser.tabSize = _tabSize;
 chrome.tabs.onRemoved.addListener((tabId) => _tabSize?.forget(tabId));
 
 // Explicit sizes and full-page clips go to Chrome in screen units, while tools
@@ -16721,7 +16988,7 @@ async function _tabZoom(tabId) {
   return Number(await chrome.tabs.getZoom?.(tabId).catch(() => 1)) || 1;
 }
 async function _setTabSize(tabId, ctx, { width, height, deviceScaleFactor, mobile }) {
-  const zoom = await _tabZoom(tabId);
+  const zoom = AutoDOMBrowser.can.sizeInCssPx ? 1 : await _tabZoom(tabId);
   await _tabSize.setSize(tabId, ctx?.clientId ?? null, {
     width: Math.round(width * zoom),
     height: Math.round(height * zoom),
@@ -16733,23 +17000,31 @@ async function _setTabSize(tabId, ctx, { width, height, deviceScaleFactor, mobil
 // A session ended: the tabs it sized get their real size back. Adopted tabs
 // also go through _giveTabBack by themselves; with isolation off nothing else
 // takes the debugger off them, unless another session still works there.
+// Returns what to say of those that still have it after a second try. Not of a tab in the
+// client's group: that one is closed or given back next, which tries again and says so.
 async function _releaseTabSizes(clientId) {
-  for (const tabId of (await _tabSize?.releaseClient(clientId)) || []) {
+  const inGroup = _AutoDOMTabGroup()?.managedTabIds(clientId) ?? new Set();
+  const stuck = new Map(); // tabId -> text
+  for (const tabId of (await _tabSize?.releaseClient(clientId, (tab, err) => stuck.set(tab, `Tab ${tab}: ${err.message}.`))) || []) {
     const shared = [..._clientPins].some(([id, pin]) => id !== clientId && pin.tabId === tabId);
     await (shared ? detachDebuggerSafe(tabId) : _giveTabBack(tabId));
   }
+  return [...stuck].filter(([tabId]) => !inGroup.has(tabId) && _tabSize.sizeOf(tabId)).map(([, text]) => text).join(" ") || undefined;
 }
+// What a chat with the user has sized stays when a session ends (Firefox keeps all
+// emulation that way, see emulation-domain.js).
+const _sizedBySessions = () => (_tabSize?.clients() || []).filter((clientId) => !/^(chat|panel):/.test(clientId || ""));
 // A worker that starts with sizes on record and finds no bridge: nobody would
 // end those sessions. The timer is cancelled when the bridge links.
 void _tabSize?.ready.then(() => {
-  if (!isConnected && _tabSize.clients().length) _scheduleIsolationDisconnectRelease();
+  if (!isConnected && _sizedBySessions().length) _scheduleIsolationDisconnectRelease();
 });
-globalThis.AutoDOMTabGroup?.onRelease?.(_releaseTabSizes);
+globalThis.AutoDOMTabGroup?.onRelease?.((clientId) => _releaseTabSizes(clientId));
 
 // The user's own tab goes back as it was: real size, and no debugger left on
 // it, whose bar would keep taking height from every tab in the window.
 async function _giveTabBack(tabId) {
-  await _tabSize?.resetSize(tabId);
+  await _tabSize?.resetSize(tabId).catch(() => {}); // the hook below tries again, and says so
   _debuggerHolds.delete(tabId);
   // Chrome sends no onDetach for a detach of our own: forget by hand.
   _forgetDialogTab(tabId);
@@ -16760,7 +17035,10 @@ async function _giveTabBack(tabId) {
   if (_debuggerAttached.has(tabId)) await detachDebuggerSafe(tabId);
   else await AutoDOMBrowser.cdp?.detach({ tabId }).catch(() => {});
 }
-globalThis.AutoDOMTabGroup?.onGiveBack?.(_giveTabBack);
+globalThis.AutoDOMTabGroup?.onGiveBack?.(async (tabId) => {
+  await _giveTabBack(tabId);
+  return AutoDOMBrowser.giveBack(tabId);
+});
 
 // Detach the debugger from a tab if we are the ones holding it. Best
 // effort — never throws. Called after one-shot CDP operations
@@ -17079,12 +17357,29 @@ const EMULATE_COMMANDS = {
   touch: "Emulation.setTouchEmulationEnabled",
 };
 
+// Parts of an option that a browser may lack while it has the option: [name, what it needs,
+// what to do instead].
+function _emulateParts({ viewport, network }) {
+  const metrics = EMULATE_COMMANDS.viewport;
+  const upload = `${EMULATE_COMMANDS.network}.uploadThroughput`;
+  const parts = [];
+  if (viewport?.deviceScaleFactor) parts.push(["viewport.deviceScaleFactor", `${metrics}.deviceScaleFactor`]);
+  if (viewport?.isMobile) parts.push(["viewport.isMobile", `${metrics}.mobile`]);
+  const preset = NETWORK_PRESETS[network];
+  if (preset?.uploadThroughput > 0) {
+    parts.push([`network "${network}"`, upload, `Use network {latencyMs: ${preset.latency}, downloadKbps: ${(preset.downloadThroughput * 8) / 1000}}`]);
+  }
+  if (network?.uploadKbps > 0) parts.push(["network.uploadKbps", upload, "Leave it out"]);
+  return parts;
+}
+
 // Checked before the first option is applied, so none is applied by half.
 function _emulateRefusal(params) {
   const asked = params?.reset ? [] : Object.keys(EMULATE_COMMANDS).filter((option) => params?.[option] != null);
-  for (const option of asked) {
-    const refused = _withoutDevTools(`emulate ${option}`, EMULATE_COMMANDS[option]);
-    if (refused) return refused;
+  const parts = asked.length ? _emulateParts(params) : [];
+  for (const [option, method, instead] of [...asked.map((name) => [name, EMULATE_COMMANDS[name]]), ...parts]) {
+    const refused = _withoutDevTools(`emulate ${option}`, method);
+    if (refused) return instead ? { error: `${refused.error}. ${instead}` } : refused;
   }
   if (asked.length || Object.values(EMULATE_COMMANDS).some((method) => !_whyNot(method))) return null;
   return _withoutDevTools("emulate", EMULATE_COMMANDS.userAgent);
@@ -17100,7 +17395,7 @@ async function toolEmulate(params, ctx) {
   const send = (method, p) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, p || {});
   if (reset) {
     await send("Emulation.setUserAgentOverride", { userAgent: "" }).catch(() => {});
-    await _tabSize.resetSize(tabId);
+    const stuck = await _tabSize.resetSize(tabId).then(() => null, (err) => err);
     await send("Emulation.setEmulatedMedia", { features: [] }).catch(() => {});
     await send("Network.emulateNetworkConditions", NO_THROTTLE).catch(() => {});
     await send("Emulation.setCPUThrottlingRate", { rate: 1 }).catch(() => {});
@@ -17109,6 +17404,7 @@ async function toolEmulate(params, ctx) {
     await send("Emulation.setTouchEmulationEnabled", { enabled: false }).catch(() => {});
     _releaseDebugger(tabId, "emulation");
     detachDebuggerSafe(tabId).catch(() => {});
+    if (stuck) return { error: `The page did not get its own size back: ${stuck.message}` };
     return { success: true, reset: true };
   }
   const applied = [];
@@ -17132,7 +17428,7 @@ async function toolEmulate(params, ctx) {
   }
   if (network) {
     const conditions = _networkConditions(network);
-    await send("Network.enable");
+    if (!_whyNot("Network.enable")) await send("Network.enable");
     await send("Network.emulateNetworkConditions", conditions);
     applied.push("network");
   }
@@ -17159,7 +17455,7 @@ async function toolEmulate(params, ctx) {
   // Overrides end when the debugger detaches; keep it until reset.
   // (A viewport has a hold of its own, see tab-size.js.)
   if (applied.some((a) => a !== "viewport")) _holdDebugger(tabId, "emulation");
-  return { success: true, applied, note: "Applied until emulate {reset:true}, the tab closes, or the debugger is detached." };
+  return { success: true, applied, note: AutoDOMBrowser.emulationNote({ userAgent, network, clientId: ctx?.clientId }) };
 }
 
 // The contents of the running upload_file call's files, from the bridge, which kept
@@ -17480,9 +17776,17 @@ async function toolExecuteCode(params, ctx) {
     }
   }
 
-  // Strip the internal errorName before returning to the agent.
-  if (result && result.errorName) delete result.errorName;
-  return result;
+  return _codeResult("execute_code", result);
+}
+
+// What the page made of the code, without the internal errorName. The page functions
+// set that only when the code did not start, so an error of the code itself is never
+// taken for the page's policy. A browser with can.cspEval reports the page's own error.
+function _codeResult(tool, result) {
+  if (!result?.errorName) return result;
+  const { errorName, ...rest } = result;
+  if (errorName !== "EvalError" || AutoDOMBrowser.can.cspEval) return rest;
+  return AutoDOMBrowser.notPossible(tool, "this page's security policy blocks code, and add-ons cannot run code outside it");
 }
 
 function isCspEvalError(message, name) {
@@ -18541,6 +18845,7 @@ async function toolListPopups(params, ctx) {
   const allWindows = await chrome.windows.getAll({ populate: true });
   const windows = [];
   for (const win of allWindows) {
+    if (AutoDOMBrowser.isViewportWindow(win.id)) continue;
     const tabs = (win.tabs || []).map((t) => ({
       id: t.id,
       title: t.title,
@@ -18568,23 +18873,47 @@ async function toolListPopups(params, ctx) {
   };
 }
 
+// The error for a window that AutoDOM made for the size of its tab, else null.
+const _notAPopup = (windowId) =>
+  AutoDOMBrowser.isViewportWindow(windowId)
+    ? { error: `Window ${windowId} is no popup of the page: it gives AutoDOM's tab its size. emulate {reset:true} puts the tab back.` }
+    : null;
+
+const _adoptHint = (tabId) => `If the user wants AutoDOM to work there, adopt it with pin_tab {tabId: ${tabId}}.`;
+
+// Under isolation: the tab the client's later calls work in, if it is the client's.
+async function _targetWindow(clientId, windowId, tabId) {
+  const { type, tabs = [] } = await chrome.windows.get(windowId, { populate: true });
+  const tab = tabs.find((t) => (tabId ? t.id === tabId : t.active));
+  if (!tab) return { error: `Window ${windowId} has ${tabId ? `no tab ${tabId}` : "no tab in front"}.` };
+  if (!_AutoDOMTabGroup().ownsTab(clientId, tab.id)) {
+    return {
+      error:
+        `Window ${windowId} was not opened by AutoDOM's page, so it is protected. ${_adoptHint(tab.id)}`,
+    };
+  }
+  return { success: true, windowId, type, activeTab: { id: tab.id, title: tab.title, url: tab.url } };
+}
+
 // Switch focus to a popup/window by windowId, optionally activate a specific tab
 async function toolSwitchToPopup(params, ctx) {
   const { windowId, tabId } = params;
   if (!windowId) return { error: "windowId is required" };
+  const other = _notAPopup(windowId);
+  if (other) return other;
   try {
     // Isolation: re-target only. The popup is not raised over the user's
     // window and no tab is activated.
-    if (!_isolatedClientId(ctx)) {
-      await chrome.windows.update(windowId, { focused: true });
-      if (tabId) {
-        await chrome.tabs.update(tabId, { active: true });
-      } else {
-        // Activate the first tab in the window
-        const tabs = await chrome.tabs.query({ windowId });
-        if (tabs.length > 0) {
-          await chrome.tabs.update(tabs[0].id, { active: true });
-        }
+    const isoClient = _isolatedClientId(ctx);
+    if (isoClient) return await _targetWindow(isoClient, windowId, tabId);
+    await chrome.windows.update(windowId, { focused: true });
+    if (tabId) {
+      await chrome.tabs.update(tabId, { active: true });
+    } else {
+      // Activate the first tab in the window
+      const tabs = await chrome.tabs.query({ windowId });
+      if (tabs.length > 0) {
+        await chrome.tabs.update(tabs[0].id, { active: true });
       }
     }
     const win = await chrome.windows.get(windowId, { populate: true });
@@ -18606,6 +18935,8 @@ async function toolSwitchToPopup(params, ctx) {
 async function toolClosePopup(params, ctx) {
   const { windowId } = params;
   if (!windowId) return { error: "windowId is required" };
+  const other = _notAPopup(windowId);
+  if (other) return other;
   try {
     const win = await chrome.windows.get(windowId);
     if (!win || win.type !== "popup") {
@@ -18625,63 +18956,66 @@ async function toolClosePopup(params, ctx) {
 async function toolWaitForPopup(params, ctx) {
   const timeout = params?.timeout || 10000;
   const isoClient = _isolatedClientId(ctx);
-  const existingWindows = await chrome.windows.getAll();
-  const existingIds = new Set(existingWindows.map((w) => w.id));
+  const existingIds = new Set((await chrome.windows.getAll()).map((w) => w.id));
 
-  return new Promise((resolve) => {
-    let resolved = false;
-    const timer = setTimeout(() => {
-      if (!resolved) {
-        resolved = true;
-        detachCancel();
-        chrome.windows.onCreated.removeListener(listener);
-        resolve({
-          success: false,
-          error: `No new popup/window opened within ${timeout}ms`,
-        });
-      }
-    }, timeout);
-    const detachCancel = _onCallCancel(ctx, (reason) => {
-      if (resolved) return;
-      resolved = true;
-      clearTimeout(timer);
-      chrome.windows.onCreated.removeListener(listener);
-      resolve(_cancelledResult(reason));
-    });
-
-    const listener = async (win) => {
-      if (!existingIds.has(win.id) && !resolved) {
-        resolved = true;
-        clearTimeout(timer);
-        detachCancel();
-        chrome.windows.onCreated.removeListener(listener);
-        // Let Chrome attach the initial tab, then return promptly.
-        await new Promise((r) => setTimeout(r, 300));
-        const updatedWin = await chrome.windows.get(win.id, {
-          populate: true,
-        });
-        // Optionally switch focus to the new popup
-        if (params?.switchTo !== false && !isoClient) {
-          await chrome.windows.update(win.id, { focused: true });
-        }
-        const activeTab = (updatedWin.tabs || []).find((t) => t.active);
-        resolve({
-          success: true,
-          window: {
-            windowId: updatedWin.id,
-            type: updatedWin.type,
-            state: updatedWin.state,
-            width: updatedWin.width,
-            height: updatedWin.height,
-          },
-          activeTab: activeTab
-            ? { id: activeTab.id, title: activeTab.title, url: activeTab.url }
-            : null,
-        });
-      }
+  // null when the window has closed again
+  const describe = async (windowId, url) => {
+    const win = await chrome.windows.get(windowId, { populate: true }).catch(() => null);
+    if (!win) return null;
+    const activeTab = (win.tabs || []).find((t) => t.active);
+    return {
+      success: true,
+      window: {
+        windowId: win.id,
+        type: win.type,
+        state: win.state,
+        width: win.width,
+        height: win.height,
+      },
+      activeTab: activeTab
+        ? { id: activeTab.id, title: activeTab.title, url: _newTabUrl(activeTab, url) }
+        : null,
     };
-    chrome.windows.onCreated.addListener(listener);
-  });
+  };
+
+  const seen = []; // new windows; under isolation the client's own popup goes first
+  const listen = (found) => {
+    const onWindow = async (win) => {
+      if (existingIds.has(win.id) || AutoDOMBrowser.isViewportWindow(win.id)) return;
+      seen.push(win.id);
+      if (isoClient) return;
+      // Let Chrome attach the initial tab, then return promptly.
+      await _sleep(300);
+      const answer = await describe(win.id);
+      if (!answer) return;
+      if (params?.switchTo !== false) await chrome.windows.update(win.id, { focused: true }).catch(() => {});
+      found(answer);
+    };
+    chrome.windows.onCreated.addListener(onWindow);
+    // Isolation: the popup of this client's page belongs to the session by now
+    // (tab-isolation.js). The caller re-targets, and nothing is brought to the front.
+    const stopTabs = isoClient && _AutoDOMTabGroup().onChildTab(async (clientId, { tabId, url }) => {
+      const tab = clientId === isoClient && (await chrome.tabs.get(tabId).catch(() => null));
+      const answer = tab && !existingIds.has(tab.windowId) && (await describe(tab.windowId, url));
+      if (answer) found(answer);
+    });
+    return () => {
+      chrome.windows.onCreated.removeListener(onWindow);
+      if (stopTabs) stopTabs();
+    };
+  };
+  // Another page's popup is named when no own one came, but it is not the client's to use.
+  const late = async () => {
+    for (const windowId of seen) {
+      const answer = await describe(windowId);
+      if (!answer) continue;
+      const tabId = answer.activeTab?.id;
+      if (!isoClient || _AutoDOMTabGroup().ownsTab(isoClient, tabId)) return answer;
+      return { ...answer, hint: `This window was not opened by AutoDOM's page, so it was not switched to. ${_adoptHint(tabId)}` };
+    }
+    return { success: false, error: `No new popup/window opened within ${timeout}ms` };
+  };
+  return _waitForOpened(ctx, timeout, listen, late);
 }
 
 // ─── iframe Tools ────────────────────────────────────────────
@@ -20246,7 +20580,8 @@ async function toolSetGeolocation(params, ctx) {
     "Emulation.setGeolocationOverride",
     { latitude, longitude, accuracy },
   );
-  return { success: true, latitude, longitude, accuracy };
+  const note = AutoDOMBrowser.emulationNote({ geolocation: true, clientId: ctx?.clientId });
+  return { success: true, latitude, longitude, accuracy, ...(note && { note }) };
 }
 
 // 58. Delete a single cookie
@@ -20255,7 +20590,7 @@ async function toolDeleteCookie(params, ctx) {
   const { name, url } = params;
   const targetUrl = url || tab.url;
   try {
-    await chrome.cookies.remove({ url: targetUrl, name });
+    await chrome.cookies.remove({ url: targetUrl, name, ..._cookieStore(tab) });
     return { success: true, name, url: targetUrl };
   } catch (err) {
     return { error: `Delete cookie failed: ${err.message}` };
@@ -20266,9 +20601,9 @@ async function toolDeleteCookie(params, ctx) {
 async function toolClearCookies(params, ctx) {
   const tab = await getActiveTab(ctx);
   const url = params?.url || tab.url;
-  const cookies = await chrome.cookies.getAll({ url });
+  const cookies = await chrome.cookies.getAll({ url, ..._cookieStore(tab) });
   const results = await Promise.allSettled(
-    cookies.map((c) => chrome.cookies.remove({ url, name: c.name })),
+    cookies.map((c) => chrome.cookies.remove({ url, name: c.name, ..._cookieStore(tab) })),
   );
   const failed = results.filter((r) => r.status === "rejected").length;
   return { success: true, cleared: cookies.length - failed, failed, url };

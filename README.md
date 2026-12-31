@@ -111,8 +111,8 @@ Windows; `AUTODOM_APP_DIR` picks another folder: a full path, since `~` is not e
 your login environment, since the helper the browser starts does not see a value set only in a
 shell) and runs them from there. AutoDOM keeps that
 folder current itself, both halves together, so new versions arrive without npm; see
-[UPDATES.md](UPDATES.md). `autodom setup` takes `--port <n>`, `--browser <id|none>` and
-`--no-wait`, and can be re-run at any time (for example for a second browser).
+[UPDATES.md](UPDATES.md). `autodom setup` takes `--port <n>`, `--browser <id|none>`,
+`--browser-dir <folder>`, `--extension-id <id>` and `--no-wait` ([INSTALL.md](INSTALL.md)), and can be re-run at any time (for example for a second browser).
 
 ### From a clone (development, fleets)
 

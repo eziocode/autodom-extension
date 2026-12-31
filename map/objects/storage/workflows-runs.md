@@ -27,15 +27,15 @@ with no bridge; the disk mirror exists so routines can be reviewed and checked i
 
 - Keys in `chrome.storage.local`: `autodom.workflows`, `autodom.workflowRuns` (cap from flag
   `runHistoryLimit`, hard max 200), `autodom.wf.recording`, `autodom.wf.lastDraft`,
-  `autodom.runUndo` (20 runs), `autodom.codeRunUndo`: `extension/background/workflow-engine.js:1966-1973`.
+  `autodom.runUndo` (20 runs), `autodom.codeRunUndo`: `extension/background/workflow-engine.js:1967-1974`.
 - `autodom.codeRunUndo` is written by `_withUndoCapture` in `extension/background/service-worker.js`,
   one step per tool call of a script. When a dialog interrupts the call, the step keeps what was read
   before it, and gets the fields' previous values once the dialog is answered; what the page did after
   the dialog opened is not recorded.
 - Secrets: typed passwords become `secret` variables with empty defaults
-  (`:42`, `:1458-1504`); exports print `<secret>` / env var names.
-- Engine: `recordStart` (`:2261`), `recordStop` (`:2309`), `healStep` (`:2562`),
-  `runWorkflow` (`:2831`), `wfSave` (`:3022`), `hydrate` (`:2213`).
+  (`:42`, `:1464-1510`); exports print `<secret>` / env var names.
+- Engine: `recordStart` (`:2274`), `recordStop` (`:2322`), `healStep` (`:2575`),
+  `runWorkflow` (`:2846`), `wfSave` (`:3040`), `hydrate` (`:2223`).
 - `run_cancel` ends a run within about a second, also in the middle of a step: every wait of a run goes
   through `unlessCancelled`. A step asks the worker right before it acts in the page (`AUTODOM_WF_ACT`,
   answered by `mayAct`), healed ones too, so a cancelled run never acts late, and a step that did act is
@@ -43,12 +43,12 @@ with no bridge; the disk mirror exists so routines can be reviewed and checked i
   the page took away during the question is looked for again, and asked about again (`askToAct`);
   from then on a hidden one is not used, and the step ends in `notFound`.
 - Disk mirror (one-way, extension → server): SW sends `WORKFLOW_MIRROR`
-  (`extension/background/service-worker.js:7425`) → `_handleWorkflowMirror`
-  (`server/index.js:5413`, extension socket only) → `saveWorkflowFile` writes
+  (`extension/background/service-worker.js:7479`) → `_handleWorkflowMirror`
+  (`server/index.js:5448`, extension socket only) → `saveWorkflowFile` writes
   `~/.autodom/workflows/<id>.json` without `lastRun` (`server/automation-store.js:34-44`).
-  MCP saves mirror via `_mirrorWorkflow` (`server/index.js:12266`).
+  MCP saves mirror via `_mirrorWorkflow` (`server/index.js:12329`).
 - Back from disk only on explicit import: `workflow_save {path}` → `readRoutineFile`
-  (`server/index.js:12319`, `server/automation-store.js:233`), only from the folders in
+  (`server/index.js:12382`, `server/automation-store.js:233`), only from the folders in
   `server/file-access.js`.
 
 ## Connected to

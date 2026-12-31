@@ -46,7 +46,7 @@ test("chromium adapter is a pass-through", () => {
   const { browser, timers } = adapter(CHROMIUM, chrome);
   assert.equal(browser.cdp, chrome.debugger);
   assert.equal(browser.engine, "chromium");
-  assert.deepEqual(plain(browser.can), { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true, watchQuietly: false });
+  assert.deepEqual(plain(browser.can), { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true, watchQuietly: false, sizeInCssPx: false, sizeOutlivesDebugger: false });
   browser.keepAwake(true);
   assert.equal(timers.size, 0);
 });
@@ -85,7 +85,7 @@ test("gecko name is Firefox, and it cannot do what only DevTools can", () => {
   const { browser, ctx } = adapter(GECKO);
   assert.equal(browser.name(), "Firefox");
   assert.equal(browser.engine, "gecko");
-  assert.deepEqual(plain(browser.can), { trustedInput: false, axTree: false, cspEval: false, tabSound: false, localFiles: false, showToCapture: false, watchQuietly: true });
+  assert.deepEqual(plain(browser.can), { trustedInput: false, axTree: false, cspEval: false, tabSound: false, localFiles: false, showToCapture: false, watchQuietly: true, sizeInCssPx: true, sizeOutlivesDebugger: true });
   assert.deepEqual(plain(browser.notPossible("print_to_pdf", "no API")), { error: "print_to_pdf is not possible in Firefox: no API" });
   // The debugger's stand-in loads after the adapter, so it is looked up each time.
   assert.equal(browser.cdp, undefined);
@@ -254,10 +254,8 @@ test("a click on the approval notification that cannot open the panel says what 
 test("tools that need the DevTools protocol say so on Firefox, at once", async () => {
   const sw = await ready({ gecko: true });
   const calls = {
-    set_viewport: { width: 300, height: 300 },
     emulate: { colorScheme: "dark" },
     emulate_media: { media: "print" },
-    set_geolocation: { latitude: 1, longitude: 2 },
     print_to_pdf: {},
     performance_start_trace: {},
     performance_stop_trace: {},
@@ -467,7 +465,7 @@ test("a server the helper does not know: named after a few tries, until the link
   }
   const { link } = await env.status();
   assert.equal(link.word, "Problem");
-  assert.match(link.detail, /port 23456 is not your AutoDOM server/);
+  assert.match(link.detail, /port 23456 is not your AutoDOM server, or it runs in another system \(WSL, a container\)/);
   found = true;
   const last = await until(() => env.sockets[3], "a retry");
   last.open();
@@ -498,9 +496,12 @@ test("a refused proof counts as one, and no longer once nothing listens there", 
     assert.equal(asked(env, "link-token")[i].challenge, String(i).repeat(64), "each try answers its own challenge");
     socket.end(1008);
   }
-  assert.match((await env.status()).link.detail, /not your AutoDOM server/);
+  // It may well be the user's own: one with a newer token, or in another system.
+  const { detail } = (await env.status()).link;
+  assert.match(detail, /port 23456 did not accept this browser's proof.*newer token.*another system \(WSL, a container\)/);
+  assert.doesNotMatch(detail, /not your AutoDOM server/);
   (await until(() => env.sockets[3], "another retry")).refuse();
-  assert.doesNotMatch((await env.status()).link.detail, /not your AutoDOM server/);
+  assert.doesNotMatch((await env.status()).link.detail, /did not accept/);
 });
 
 test("Chromium proves itself the same way", async () => {
@@ -514,6 +515,17 @@ test("Chromium proves itself the same way", async () => {
   assert.equal((await env.status()).connected, false);
   socket.receive({ type: "LINK_OK", proof: EXPECT });
   assert.equal((await env.status()).connected, true);
+});
+
+test("the Bridge check asks for a restart of the browser only where one is needed", async () => {
+  for (const [gecko, next] of [[true, "."], [false, ", then restart the browser."]]) {
+    const env = linkEnv({ gecko });
+    (await firstSocket(env)).refuse();
+    const check = await new Promise((resolve) => env.sw.chrome.runtime.onMessage.fire({ type: "AUTODOM_BRIDGE_CHECK" }, panelSender(env.sw.chrome), resolve));
+    const { detail } = check.rows.find((r) => r.id === "helper");
+    assert.ok(detail.endsWith(`Run autodom setup once${next}`), detail);
+    assert.equal(check.helperHint, gecko ? "Run once:" : "Run once, then restart the browser:");
+  }
 });
 
 // A server from before Firefox support answers this add-on's origin with 401: nothing can

@@ -22,7 +22,7 @@
 // Tests of Firefox pass a temporary `home` instead.
 //
 // A third one arms a guard: with AUTODOM_TEST_ROOT set, or inside `node --test`,
-// nothing is written or removed outside that folder (assertInsideTest).
+// nothing is written or removed outside that folder (guardTest).
 
 import { execFileSync } from "node:child_process";
 import {
@@ -35,6 +35,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -125,14 +126,15 @@ function realTarget(path) {
   }
 }
 
-// A test must never reach the user's real browsers. Called with every folder before the
-// first write or removal. Does nothing outside tests.
-function assertInsideTest(paths, env, { usesRegistry }) {
+// Under test nothing outside the test's own folder is touched. Called before the first write or removal,
+// with every path that could be touched; also by link-auth.js for the tokens. Does nothing outside tests.
+// `what`: what a test without a folder of its own must not do. registry: whether the real one would be used.
+export function guardTest(paths, env = process.env, registry = false, what = "register the native helper on this machine") {
   // Both apply: an `env` handed in cannot widen the limit of the process.
   const roots = [process.env.AUTODOM_TEST_ROOT, env.AUTODOM_TEST_ROOT].filter(Boolean);
   if (!roots.length) {
     if (!env.NODE_TEST_CONTEXT && !process.env.NODE_TEST_CONTEXT) return;
-    throw new Error("A test may not register the native helper without AUTODOM_TEST_ROOT (tests/helpers/isolate.cjs sets it)");
+    throw new Error(`A test must not ${what}: load tests/helpers/isolate.cjs, which sets AUTODOM_TEST_ROOT. Nothing was changed.`);
   }
   for (const root of roots) {
     const realRoot = realpathSync(root);
@@ -140,11 +142,11 @@ function assertInsideTest(paths, env, { usesRegistry }) {
       const target = realTarget(path);
       const way = target && relative(realRoot, target);
       if (!target || way === ".." || way.startsWith(`..${sep}`) || isAbsolute(way)) {
-        throw new Error(`Refused: ${path} is outside the test's own folder ${root}`);
+        throw new Error(`A test must not touch ${path}: it is outside the test folder ${root}. Nothing was changed.`);
       }
     }
   }
-  if (usesRegistry) throw new Error("Refused: a test may not change the real registry");
+  if (registry) throw new Error("A test must not touch the registry. Nothing was changed.");
 }
 
 const FIREFOX_REGISTRY_KEY = `HKCU\\Software\\Mozilla\\NativeMessagingHosts\\${HOST_NAME}`;
@@ -233,8 +235,8 @@ export function stableNodePath({ env = process.env, execPath = process.execPath,
   return execPath;
 }
 
-function wrapperName() {
-  return process.platform === "win32" ? "native-host.bat" : "native-host.sh";
+function wrapperName(platform = process.platform) {
+  return platform === "win32" ? "native-host.bat" : "native-host.sh";
 }
 
 // The Windows wrapper. cmd reads a .bat in the console's code page, so a
@@ -280,12 +282,53 @@ function manifestJson(wrapperPath, caller) {
   ) + "\n";
 }
 
+// ─── Kept from one registration to the next ──────────────────
+// Setup, each npm install and a repair register anew. What the user added by hand stays until an
+// uninstall: extension IDs, read back from our own manifests, and browser folders that setup does
+// not know, listed in the helper's folder.
+
+const KEPT_DIRS = "browser-dirs.json";
+
+function keptBrowserDirs(env, helperDir) {
+  if (browserFoldersOnly(env)) return []; // the helper's folder is not the test's
+  try {
+    const dirs = JSON.parse(readFileSync(join(helperDir, KEPT_DIRS), "utf8"));
+    return dirs.filter((dir) => typeof dir === "string" && isAbsolute(dir));
+  } catch {
+    return [];
+  }
+}
+
+function keptExtensionIds(manifests, wrapper) {
+  const ids = manifests.flatMap((path) => {
+    try {
+      const { name, path: runs, allowed_origins: origins } = JSON.parse(readFileSync(path, "utf8"));
+      if (name !== HOST_NAME || runs !== wrapper) return []; // somebody else's
+      return origins.map((origin) => /^chrome-extension:\/\/([a-p]{32})\/$/.exec(origin)?.[1]).filter(Boolean);
+    } catch {
+      return [];
+    }
+  });
+  return [...new Set(ids)];
+}
+
+// A browser's folder as the user gave it: absolute or with ~, and there.
+function namedBrowserDir(dir, { platform, home }) {
+  if (platform === "win32") throw new Error("On Windows a browser finds the helper through the registry, so a browser folder does not help");
+  const path = /^~(?=$|\/)/.test(dir) ? givenDir(dir, home) : dir;
+  if (!isAbsolute(path) || !statSync(path, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error(`'${dir}' is no browser folder: give the full path of a folder that is there (on chrome://version it is the part of "Profile Path" before the last name)`);
+  }
+  return resolve(path);
+}
+
 // Every file and folder an install can write, by the same rules it uses. Only names them.
-export function nativeHostTargets({ env = process.env, platform = process.platform, home = homedir() } = {}) {
+export function nativeHostTargets({ env = process.env, platform = process.platform, home = homedir(), extraDirs = [] } = {}) {
   const place = { platform, home };
   const helperDir = hostHome(env, place);
   if (platform === "win32") return { helperDir, manifests: windowsRegistrations(helperDir).map((r) => r.manifestPath) };
-  const dirs = [...browserDirs(env, place).map((dir) => join(dir, "NativeMessagingHosts")), firefoxHostsDir(env, place)];
+  const chromium = [...new Set([...browserDirs(env, place), ...keptBrowserDirs(env, helperDir), ...extraDirs])];
+  const dirs = [...chromium.map((dir) => join(dir, "NativeMessagingHosts")), firefoxHostsDir(env, place)];
   return { helperDir, manifests: dirs.filter(Boolean).map((dir) => join(dir, `${HOST_NAME}.json`)) };
 }
 
@@ -293,22 +336,25 @@ export function nativeHostTargets({ env = process.env, platform = process.platfo
 export function installNativeHost({
   serverDir,
   extensionIds = [],
+  browserDirs: named = [],
   env = process.env,
   platform = process.platform,
   home: userHome = homedir(),
   reg = runReg,
 }) {
-  const ids = [...new Set([DEFAULT_EXTENSION_ID, ...extensionIds])];
-  for (const id of ids) {
+  for (const id of extensionIds) {
     if (!/^[a-p]{32}$/.test(id)) throw new Error(`Invalid extension ID '${id}'`);
   }
   const place = { platform, home: userHome };
-  const targets = nativeHostTargets({ env, ...place });
-  assertInsideTest([targets.helperDir, ...targets.manifests.map(dirname)], env, {
-    usesRegistry: platform === "win32" && !skipsRegistry(env) && reg === runReg,
-  });
+  const extraDirs = named.map((dir) => namedBrowserDir(dir, place));
+  const targets = nativeHostTargets({ env, ...place, extraDirs });
+  guardTest([targets.helperDir, ...targets.manifests.map(dirname)], env, platform === "win32" && !skipsRegistry(env) && reg === runReg);
   const home = targets.helperDir;
+  const kept = keptExtensionIds(targets.manifests, join(home, wrapperName(platform)));
+  const ids = [...new Set([DEFAULT_EXTENSION_ID, ...kept, ...extensionIds])];
+  const customDirs = [...new Set([...keptBrowserDirs(env, home), ...extraDirs])];
   const wrapper = writeWrapper(home, serverDir, platform);
+  if (extraDirs.length) writeFileAtomic(join(home, KEPT_DIRS), `${JSON.stringify(customDirs, null, 2)}\n`);
   const manifest = manifestJson(wrapper, { allowed_origins: ids.map((id) => `chrome-extension://${id}/`) });
   const firefoxManifest = manifestJson(wrapper, { allowed_extensions: [FIREFOX_EXTENSION_ID] });
   const registered = [];
@@ -336,7 +382,7 @@ export function installNativeHost({
       writeFileAtomic(path, text);
       registered.push(path);
     };
-    for (const browserDir of browserDirs(env, place)) {
+    for (const browserDir of new Set([...browserDirs(env, place), ...customDirs])) {
       if (existsSync(browserDir)) register(join(browserDir, "NativeMessagingHosts"), manifest);
     }
     const firefoxDir = firefoxHostsDir(env, place);
@@ -364,9 +410,8 @@ export function uninstallNativeHost({
   const place = { platform, home };
   const foldersOnly = browserFoldersOnly(env);
   const targets = nativeHostTargets({ env, ...place });
-  assertInsideTest([...(foldersOnly ? [] : [targets.helperDir]), ...(platform === "win32" ? [] : targets.manifests.map(dirname))], env, {
-    usesRegistry: platform === "win32" && !foldersOnly && !skipsRegistry(env) && reg === runReg,
-  });
+  guardTest([...(foldersOnly ? [] : [targets.helperDir]), ...(platform === "win32" ? [] : targets.manifests.map(dirname))], env,
+    platform === "win32" && !foldersOnly && !skipsRegistry(env) && reg === runReg);
   if (platform === "win32") {
     if (foldersOnly) {
       // Windows registers through the registry and the helper home, never

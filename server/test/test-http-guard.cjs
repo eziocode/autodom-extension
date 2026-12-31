@@ -49,6 +49,9 @@ async function rest() {
     check("REST: a web page's Origin is 403 even with the token", r.status === 403 && calls() === before, r);
     r = await post("get_page_info", { ...auth(), Origin: "null" });
     check("REST: Origin null is 403", r.status === 403 && calls() === before, r);
+    // Any add-on in Firefox has such an origin. The browser port asks it for a proof; here there is none.
+    r = await post("get_page_info", { ...auth(), Origin: "moz-extension://22222222-2222-4222-8222-222222222222" });
+    check("REST: the origin of a Firefox add-on is 403 even with the token", r.status === 403 && calls() === before, r);
     r = await post("get_page_info", { ...auth(), Host: "site.test" });
     check("REST: a foreign Host is 403", r.status === 403 && calls() === before, r);
     r = await req(HTTP, "OPTIONS", "/tools/get_page_info", { headers: { Origin: "https://site.test" } });

@@ -35,12 +35,12 @@ included) with exactly the params the user saw, never the retried request's.
   accepted only from a linked browser, and in the browser only from the side panel (no
   `sender.tab`). `APPROVAL_DONE` withdraws a request.
 - Made by: confirm mode (`AUTODOM_CONFIRM_MODE=true` / `--confirm-mode`, destructive only,
-  `server/index.js:848`, `:5915`, proxied `:5740`) and by an extension `approvalRequired`
-  result (`server/index.js:5639-5651`); also Code Mode page-eval and saved-script paths
-  (`:10236`, `:10590`).
+  `server/index.js:850`, `:5971`, proxied `:5796`) and by an extension `approvalRequired`
+  result (`server/index.js:5674-5678`); also Code Mode page-eval and saved-script paths
+  (`:10299`, `:10653`).
 - Released by `confirm_action` after the user's yes, `cancel_action`, or
-  inline elicitation: `_askForApproval` (`:9336`) → `_resumeApprovedTool` (`:9360`) →
-  `_runApprovedCall` under `confirmedToolContext` (`:9393-9403`).
+  inline elicitation: `_askForApproval` (`:9398`) → `_resumeApprovedTool` (`:9422`) →
+  `_runApprovedCall` under `confirmedToolContext` (`:9455-9465`).
 - The answer counts for one page. A hold keeps `shown: { site, tabId }`: from the extension's
   `approvalRequired` result, or asked for first with the internal call `__approval_page`
   (`_holdOnPage`; null when the call names its URL, `actsOnPage` in `action-gate.js`). The
@@ -81,4 +81,4 @@ included) with exactly the params the user saw, never the retried request's.
 
 ## See
 
-- Source: `server/index.js:986`
+- Source: `server/index.js:1005`

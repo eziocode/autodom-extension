@@ -326,6 +326,9 @@ test("a session that ends while a recording runs leaves it running and names it"
   assert.equal(result.finished, true);
   assert.deepEqual(plain(result.stillRecording), { tabId: 1, title: "Lead", url: "https://crm.test/lead/7" });
   assert.match(result.note, /recording .*goes on.*AutoDOM's panel/i);
+  // What the session's end has to say itself stays.
+  const both = await sw.run(`_nameRecording({ finished: true, leftOpen: [9], note: "Left open: tab 9." })`);
+  assert.match(both.note, /^Left open: tab 9\. The recording of this tab goes on/);
   await change(null);
   assert.equal("stillRecording" in (await sw.tool("finish_session", {})).result, false);
 });

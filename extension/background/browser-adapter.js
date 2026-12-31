@@ -16,6 +16,8 @@
  *     can: { trustedInput, axTree, cspEval, tabSound,
  *            localFiles               open a file by its path; if not, the bridge sends contents
  *            showToCapture,           bring a hidden tab forward for a moment to photograph it
+ *            sizeInCssPx,             a page's size is asked for in CSS px, not in those of the screen
+ *            sizeOutlivesDebugger,    and stays when the protocol lets go of the tab
  *            watchQuietly }           learn of dialogs without a debugging bar, so in every tab
  *                                     AutoDOM acts on, whatever dialogWatch says
  *     keepAwake(on)                   keep the background page from being suspended
@@ -37,7 +39,22 @@
  *     leavePage(what, tabId, leave) -> Promise   runs leave(), which navigates or closes the
  *                                     tab. { error } when the page asks the user first and
  *                                     this browser lets nobody else answer
+ *     giveBack(tabId) -> Promise<string | undefined>   ends all emulation in a tab that is the
+ *                                     user's again; what could not be put back
+ *     emulating(getTab, clientId, work) -> Promise   runs a tool that emulates something in the
+ *                                     tab. Firefox undoes all of it when a part fails, and
+ *                                     notes who asked, to end it with that session
+ *     noteOnReply(tabId) -> string | undefined   what the next reply about the tab must say
+ *     emulationNote({ userAgent, network, geolocation, clientId }) -> string | undefined   how long these
+ *                                     last, and what they do not reach
+ *     tabSize                         the worker's tab-size.js, which it puts here: Firefox ends a
+ *                                     size by itself too, and has to say so there
+ *     userIsAway(windowId)            true: that window was made for a tab's size, and the user is
+ *                                     not in it, though the tab is in front there
+ *     isViewportWindow(windowId)      AutoDOM made this window to give one tab its size, so it
+ *                                     may close with that tab
  *     setupHint: string | null        what to do when the helper is missing
+ *     restartAfterSetup: boolean      the browser sees a newly installed helper only after a restart
  *     setupTakesId: boolean           setup can add this extension's ID to the helper's callers
  *     siteAccess() -> Promise<boolean>   may AutoDOM work on every website?
  *     captureVisible(tab, options) -> Promise<data URL>   a picture of a tab that is in front
@@ -145,7 +162,7 @@
     get cdp() {
       return chrome.debugger;
     },
-    can: { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true, watchQuietly: false },
+    can: { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true, watchQuietly: false, sizeInCssPx: false, sizeOutlivesDebugger: false },
     keepAwake() {}, // the socket and the offscreen page do it
     panel: { toggle: togglePanel, open: openPanel, openPrompt, isOpen: () => sidePanelPorts.size > 0, needsGesture: false, otherWay: null },
     linkChanged() {},
@@ -155,7 +172,15 @@
     dialogNotReported() {},
     dialogToAnswer() {},
     leavePage: (_what, _tabId, leave) => leave(),
+    noteOnReply() {},
+    giveBack: async () => {}, // it ended with the debugger
+    emulating: (_getTab, _clientId, work) => work(),
+    emulationNote: ({ geolocation }) => (geolocation ? undefined : "Applied until emulate {reset:true}, the tab closes, or the debugger is detached."),
+    tabSize: null,
+    userIsAway: () => false,
+    isViewportWindow: () => false,
     setupHint: null,
+    restartAfterSetup: true,
     setupTakesId: true,
     siteAccess: () => chrome.permissions.contains({ origins: ["<all_urls>"] }),
     captureVisible: (tab, options) => chrome.tabs.captureVisibleTab(tab.windowId, options),

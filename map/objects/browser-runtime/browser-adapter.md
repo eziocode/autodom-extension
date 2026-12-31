@@ -32,7 +32,19 @@ Chromium's `importScripts` list has only the adapter.
 - `can.trustedInput`, `can.axTree`, `can.cspEval`, `can.tabSound`, `can.localFiles` (open a file by
   its path), `can.showToCapture` (bring a hidden tab forward for a moment to photograph it): all
   true on Chromium, false in Firefox. `can.watchQuietly` (learn of dialogs without a debugging bar,
-  so in every tab AutoDOM acts on) is the reverse.
+  so in every tab AutoDOM acts on) is the reverse. `can.sizeInCssPx`,
+  `can.sizeOutlivesDebugger`: how `tab-size.js` asks for a size, and whether a detach ends it; true only
+  in Firefox.
+- `isViewportWindow(windowId)`: that window, which may close with its tab and is no popup of the page
+  (`list_popups`, `wait_for_popup`, `switch_to_popup`, `close_popup`). Never on Chromium.
+- `giveBack(tabId)`: ends all emulation in a tab that is the user's again.
+- `tabSize`: the worker's `tab-size.js`, put there by the worker. `userIsAway(windowId)`: a window made for
+  a tab's size that the user is not in; never on Chromium.
+- `emulating(getTab, clientId, work)`: runs a tool that emulates something; Firefox makes it all or
+  nothing and notes who asked. `noteOnReply(tabId)`: what `_callHandler` adds
+  to the `note` of the next reply about the tab that an agent reads. For the server it is in `__tell` too:
+  `server/dialog-notes.js` adds it to the reply if the tool, or a script, left it out. `emulationNote(options)`: the reply's `note`, with what the options in
+  use do not reach in Firefox.
 - `keepAwake(on)`: nothing on Chromium. In Firefox `runtime.getPlatformInfo()` every 20 s, because
   the event page is suspended after 30 s even while socket messages flow. Driven by
   `_syncOffscreenKeepalive`, so it follows `_bridgeLongIdle()`: after 10 minutes without a link or
@@ -50,7 +62,7 @@ Chromium's `importScripts` list has only the adapter.
   dialog has left for the agent, or did not get there. `dialogToAnswer(tabId)`: the `dialogId` that
   keeps an answer from going to another one. Firefox only; Chromium answers the dialog that is open.
 - `leavePage(what, tabId, leave)`: runs `leave()`. In Firefox it gives the "not possible" error when
-  the page asks the user before it is left.
+  the page asks the user before it is left, and an error when the tab is emulated offline.
 - `panel.open`, `panel.openPrompt`, `panel.isOpen`: the same for opening it, with the cursor in the
   prompt, and whether one is open in any window.
 - `siteAccess()`, `toolRefusal(tool, address)`, `pageRefusal(message, tabId, frame)`,
@@ -67,6 +79,7 @@ Chromium's `importScripts` list has only the adapter.
 - `setupHint`: every browser links with a proof from the helper
   ([ws-auth](../permissions/ws-auth.md)); without the helper the status in Firefox is exactly
   ``Run `autodom setup`.``
+- `restartAfterSetup`: whether the Bridge check adds "then restart the browser"; false in Firefox.
 - `setupTakesId`: whether setup can add this extension's ID to the helper's callers
   (`--extension-id`); false in Firefox.
 - `notPossible(what, reason)`: `{ error: "<what> is not possible in Firefox: <reason>" }`.

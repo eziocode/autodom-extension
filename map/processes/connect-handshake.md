@@ -28,18 +28,18 @@ socket traffic: there `AutoDOMBrowser.keepAwake` does it
 
 ## Steps
 
-1. `bootstrapBridge` (`server/index.js:3007`) → `establishBridgeRole` (`:2817`):
+1. `bootstrapBridge` (`server/index.js:3026`) → `establishBridgeRole` (`:2836`):
    `tryAcquireBridge` → `ensureBroker` (`server/broker-spawn.js:97`) → worker connects with
-   `ensureProxyClientConnected` (`server/index.js:3059`) using the lockfile token.
-2. Port owner listens: `bindWebSocketServer` with `verifyClient` (`server/index.js:2654-2688`):
-   a token, or an allowed or Firefox origin that has to prove itself; `wss.on("connection")` (`:3360`).
+   `ensureProxyClientConnected` (`server/index.js:3078`) using the lockfile token.
+2. Port owner listens: `bindWebSocketServer` with `verifyClient` (`server/index.js:2673-2707`):
+   a token, or an allowed or Firefox origin that has to prove itself; `wss.on("connection")` (`:3381`).
 3. Extension: the run flag is always on (`shouldRunMcp` / `autoConnectEnabled` start true; startup
    restore calls `_setShouldRunMcp(true)` whatever `autoConnect` holds,
-   `extension/background/service-worker.js:14136`); `SET_AUTO_CONNECT` / `STOP_MCP` answer
-   `{ ok: true }` and change nothing. `startAutoConnect` (`:14042`) and the 30 s watchdog
-   (`_bridgeWatchdogTick`, `:161`) call `connectWebSocket(port)` (`:5340`); both skip a port in
+   `extension/background/service-worker.js:14416`); `SET_AUTO_CONNECT` / `STOP_MCP` answer
+   `{ ok: true }` and change nothing. `startAutoConnect` (`:14322`) and the 30 s watchdog
+   (`_bridgeWatchdogTick`, `:164`) call `connectWebSocket(port)` (`:5374`); both skip a port in
    its `PORT_BUSY_OTHER_BROWSER` back-off. A refused connect (`ws.onerror` on a socket that never
-   opened) calls `_maybeEnsureBroker` (`:14089`): helper `ensure` from the first refusal, at most
+   opened) calls `_maybeEnsureBroker` (`:14369`): helper `ensure` from the first refusal, at most
    every 30 s; it also tells of a server too old for Firefox (`_noteRefusingServer`). On open the socket waits as `_linking` while both
    sides prove themselves (`openLink`, `extension/background/link-proof.js`; the helper's `link-token`; see
    [ws-auth](../objects/permissions/ws-auth.md)). Then it becomes `ws`, and `_sendFirstKeepalive` (`:5561`) waits for the per-profile `instanceId`
@@ -47,11 +47,11 @@ socket traffic: there `AutoDOMBrowser.keepAwake` does it
    `instanceId`, `browser: { name, hasWindow }`, `features: ["domains"]`: what the bridge may
    rely on this extension to check, see [server-tiers](../objects/permissions/server-tiers.md)),
    then `BRIDGE_STATUS`, then starts the keepalive
-   timer: every 20 s, 10 s pong timeout (`extension/background/service-worker.js:5574-5576`). Later: `BROWSER_WINDOWS` on a window
+   timer: every 20 s, 10 s pong timeout (`extension/background/service-worker.js:5612-5614`). Later: `BROWSER_WINDOWS` on a window
    count change, `SESSION_RELEASED` from `AutoDOMTabGroup.onRelease`, `BROWSER_USE` on the
-   popup's `USE_THIS_BROWSER` (link-status block, `:180`).
-4. Broker: `_handleKeepaliveOrPong` (`server/index.js:4591`) → on the first `KEEPALIVE`,
-   `_linkExtensionSocket` (`:4472`): no refusal; id = `instanceId` or `"legacy"`; marks the socket,
+   popup's `USE_THIS_BROWSER` (link-status block, `:183`).
+4. Broker: `_handleKeepaliveOrPong` (`server/index.js:4626`) → on the first `KEEPALIVE`,
+   `_linkExtensionSocket` (`:4494`): no refusal; id = `instanceId` or `"legacy"`; marks the socket,
    stores it in `extensionSockets` (a relink with the same id replaces and terminates the older
    socket), `browsers.link(id, { label: browser?.name, hasWindow })`, sends `SERVER_INFO`
    {serverPath, port, version, install: {kind, root, marker, launcherUpdate}} (`install` from
@@ -104,4 +104,4 @@ socket traffic: there `AutoDOMBrowser.keepAwake` does it
 ## See
 
 - Objects: [bridge-roles](../objects/bridge/bridge-roles.md), [ws-auth](../objects/permissions/ws-auth.md), [active-browser](../objects/bridge/active-browser.md)
-- Source: `server/index.js:3053`
+- Source: `server/index.js:3072`

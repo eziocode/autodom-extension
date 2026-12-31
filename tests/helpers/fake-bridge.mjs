@@ -19,7 +19,8 @@ export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
   const home = opts.join?.home ?? (await mkdtemp(join(tmpdir(), "autodom-undo-e2e-")));
   const PORT = opts.join?.port ?? (await freePort());
   const child = spawn(process.execPath, [resolve(root, "server/index.js"), "--port", String(PORT)], {
-    env: { ...process.env, AUTODOM_HOME: home, AUTODOM_BROKER: "0", AUTODOM_AUDIT: "0", AUTODOM_ALLOWED_EXTENSION_ORIGINS: EXT_ORIGIN, ...extraEnv },
+    // A home of its own, whatever the test has: the link token lies in the home folder, not in AUTODOM_HOME.
+    env: { ...process.env, HOME: home, USERPROFILE: home, AUTODOM_TEST_ROOT: process.env.AUTODOM_TEST_ROOT || home, AUTODOM_HOME: home, AUTODOM_BROKER: "0", AUTODOM_AUDIT: "0", AUTODOM_ALLOWED_EXTENSION_ORIGINS: EXT_ORIGIN, ...extraEnv },
     stdio: ["pipe", "pipe", "pipe"],
   });
   // An unread stderr pipe fills up and stalls the server.
@@ -81,8 +82,10 @@ export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
       return;
     }
     frames.push(msg);
+    // What the handler puts in msg.frame is sent beside the result.
+    msg.frame = {};
     const result = await onToolCall(msg);
-    ws.send(JSON.stringify({ type: "TOOL_RESULT", id: msg.id, result }));
+    ws.send(JSON.stringify({ type: "TOOL_RESULT", id: msg.id, result, ...msg.frame }));
   });
   ws?.send(JSON.stringify({ type: "KEEPALIVE", instanceId: "undo-e2e", features: ["domains", "approvals"] }));
   await new Promise((r) => setTimeout(r, 300));

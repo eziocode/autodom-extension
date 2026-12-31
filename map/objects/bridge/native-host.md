@@ -79,7 +79,11 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
   named by `HKCU\Software\Mozilla\NativeMessagingHosts\com.autodom.bridge` (Windows, file
   `com.autodom.bridge.firefox.json`). On macOS and Linux only when Firefox was run there. Left out
   when either env override is set; tests pass a temporary `home` (and `platform`, `reg`) instead.
-- Guard for tests (`assertInsideTest`): with `AUTODOM_TEST_ROOT` set, or inside `node --test`, install
+- Kept from one registration to the next, until an uninstall: extension IDs, read back from the
+  manifests that name our own wrapper (`keptExtensionIds`), and browser folders given with
+  `--browser-dir` (`browser-dirs.json` beside the wrapper, `keptBrowserDirs`). `autodom setup` and
+  `scripts/native-host-install.mjs` take `--extension-id` and `--browser-dir`.
+- Guard for tests (`guardTest`): with `AUTODOM_TEST_ROOT` set, or inside `node --test`, install
   and uninstall check every target first (`nativeHostTargets`; links and `~` resolved) and refuse the
   whole call when one is outside that folder, or when the real registry would be used.
   `tests/helpers/isolate.cjs` sets the variable, a temporary home and a temporary folder for the test
@@ -90,7 +94,7 @@ lists bridge processes, applies the reaper policy, and starts a detached `--brid
   helper (the npm postinstall and `autodom setup` call `installNativeHost` for `<app>/server`); an
   ordinary start never takes it from a checkout that still exists.
 - Extension side: `NATIVE_HOST_NAME`, `sendNativeMessage`:
-  `extension/background/service-worker.js:15244-15276`; required permission `nativeMessaging`
+  `extension/background/service-worker.js:15524-15556`; required permission `nativeMessaging`
   (`extension/manifest.json:24`). Each reply sets the helper state behind the popup's status
   word: `unavailable` → "missing" ("Set up AutoDOM"), anything else → "ok". A refused connect
   sends `ensure` (`_maybeEnsureBroker`, `:13920`; from the first refusal, at most every 30 s).

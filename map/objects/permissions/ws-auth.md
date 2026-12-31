@@ -25,8 +25,8 @@ server can ask for before the proof, and Firefox tells the helper which add-on c
 ## Shape
 
 - Token: `createToken` (`server/link-auth.js`), one per server process, or `AUTODOM_TOKEN` (fixed).
-  `linkToken`, `server/index.js:648`: rotated every `TOKEN_LIFE_MS` (12 h, the old one works for
-  `TOKEN_GRACE_MS` more) and by `BRIDGE_REVOKE` (`_handleBridgeRevoke`, `:5364`, `autodom revoke`,
+  `linkToken`, `server/index.js:649`: rotated every `TOKEN_LIFE_MS` (12 h, the old one works for
+  `TOKEN_GRACE_MS` more) and by `BRIDGE_REVOKE` (`_handleBridgeRevoke`, `:5399`, `autodom revoke`,
   no grace, all links closed).
 - Files, 0600: `~/.autodom/run/bridge-<port>.json` (`linkFilePath`; ignores `AUTODOM_HOME`, which the
   browser's helper does not know) and the [lockfile](../bridge/lockfile.md). `readBridgeSecret` takes
@@ -35,17 +35,17 @@ server can ask for before the proof, and Firefox tells the helper which add-on c
 - Gate: `verifyClient` (`:2660`): loopback Host, then a Bearer token (`tokenFromRequest`, `:717`), then an
   allowed Origin (`DEFAULT_CHROME_EXTENSION_ID`, `:652`, `ALLOWED_EXTENSION_ORIGINS`, `:675`), which
   only makes the socket pending. So does any well-formed `moz-extension://<uuid>` (`isFirefoxOrigin`,
-  `server/link-auth.js`), which `isAllowedOrigin` and with it the HTTP ports do not accept. `challengeBrowser` (`:736`): `LINK_CHALLENGE` → `LINK_PROOF` →
+  `server/link-auth.js`), which `isAllowedOrigin` and with it the HTTP ports do not accept. `challengeBrowser` (`:742`): `LINK_CHALLENGE` → `LINK_PROOF` →
   `LINK_OK`; 10 s, 8 sockets, 1 KB. The kind is kept as `socket._authBy`: `"origin"` (a proven
   browser) or `"token"`; `BRIDGE_RETIRE` and `BRIDGE_REVOKE` need `"token"`.
 - Extension: `extension/background/link-proof.js` (`openLink`, pure), driven by `connectWebSocket`
-  (`extension/background/service-worker.js:5340`). `ws` is a proven link only; `_linking` and
+  (`extension/background/service-worker.js:5374`). `ws` is a proven link only; `_linking` and
   `_oldServer` hold the others, and only `_updatableSocket` hands out the last one.
-- Older side: no challenge within 1.5 s → `_updateOldServer` (`:5304`); a first `KEEPALIVE` →
-  `_askOldExtensionToReload` (`server/index.js:811`): once `SELF_UPDATE_RESULT`, then
+- Older side: no challenge within 1.5 s → `_updateOldServer` (`:5338`); a first `KEEPALIVE` →
+  `_askOldExtensionToReload` (`server/index.js:812`): once `SELF_UPDATE_RESULT`, then
   `PORT_BUSY_OTHER_BROWSER`.
 - Related but separate: the two optional HTTP ports (REST, `startHttpApiServer`,
-  `:13707`; MCP over HTTP, `:13902`) share one guard, `createHttpGuard` in
+  `:13770`; MCP over HTTP, `:13965`) share one guard, `createHttpGuard` in
   `server/http-guard.js`: loopback Host, then Origin (none, the extension, a loopback page), then
   `Authorization: Bearer <AUTODOM_HTTP_TOKEN>`. No token configured means 401 for every call; a
   token in the URL is not accepted. `/health` is open. Test `server/test/test-http-guard.cjs`.
@@ -61,7 +61,7 @@ server can ask for before the proof, and Firefox tells the helper which add-on c
 - **joins:** [lockfile](../bridge/lockfile.md) (token distribution);
   [bridge-roles](../bridge/bridge-roles.md) (proxies connect with the token).
 - **looks-like-but-is-not:** the approval-state HMAC for inline approvals
-  (`safeTokenEqual(mac, ...)`, `server/index.js:9315`), which signs a confirmId, not a client.
+  (`safeTokenEqual(mac, ...)`, `server/index.js:9377`), which signs a confirmId, not a client.
 
 ## If you change this
 
@@ -84,4 +84,4 @@ server can ask for before the proof, and Firefox tells the helper which add-on c
 
 ## See
 
-- Source: `server/link-auth.js`, `server/index.js:2700`
+- Source: `server/link-auth.js`, `server/index.js:2719`

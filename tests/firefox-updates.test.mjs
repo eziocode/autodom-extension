@@ -193,8 +193,18 @@ test("only the signing step talks to Mozilla", () => {
   assert.equal(step.length, 1);
   assert.match(step[0], /^ {8}run: node scripts\/sign-firefox\.mjs --zip "dist\/autodom-firefox-\$\{V\}\.zip" --notes docs\/FIREFOX-REVIEW-NOTES\.md --out "dist\/autodom-firefox-\$\{V\}\.xpi"$/m);
   // Mozilla takes a version once: a second run uses the add-on that was signed before.
-  assert.match(head("firefox-sign"), /^    if: needs\.firefox-build\.outputs\.signed != 'true'$/m);
+  assert.match(head("firefox-sign"), /^    if: inputs\.sign_firefox == true && needs\.firefox-build\.outputs\.signed != 'true'$/m);
   assert.match(job("firefox-build"), /signed: \$\{\{ steps\.earlier\.outputs\.signed \}\}/);
+});
+
+test("what is published is what the tag builds, also when a person attached the add-on", () => {
+  const steps = job("firefox").split(/\n      - name: /);
+  const at = (text) => steps.findIndex((s) => s.includes(text));
+  const check = steps[at("check-signed-firefox.mjs")];
+  assert.match(check, /node scripts\/build-extensions\.mjs\n/);
+  assert.match(check, /--xpi "dist\/autodom-firefox-\$\{V\}\.xpi" --build dist\/firefox/);
+  assert.doesNotMatch(check, /^        if:/m, "always");
+  for (const later of ["gh release upload", "git push"]) assert.ok(at("check-signed-firefox.mjs") < at(later), later);
 });
 
 test("the Firefox jobs publish the Firefox files and leave the Chromium ones alone", () => {

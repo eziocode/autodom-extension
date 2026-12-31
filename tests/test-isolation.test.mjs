@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFil
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { freePort } from "./helpers/free-port.mjs";
 import { installNativeHost, uninstallNativeHost } from "../server/native-host-install.js";
 
 const posix = { skip: process.platform === "win32" };
@@ -94,8 +95,8 @@ test("the guard refuses a real path before anything is written", posix, () => {
   const before = tree(machine);
   const refused = (env, why) => {
     const full = { ...process.env, AUTODOM_TEST_ROOT: inner, ...env };
-    assert.throws(() => installNativeHost({ serverDir, env: full }), /outside the test's own folder/, `install: ${why}`);
-    assert.throws(() => uninstallNativeHost({ env: full }), /outside the test's own folder/, `uninstall: ${why}`);
+    assert.throws(() => installNativeHost({ serverDir, env: full }), /outside the test folder/, `install: ${why}`);
+    assert.throws(() => uninstallNativeHost({ env: full }), /outside the test folder/, `uninstall: ${why}`);
     assert.deepEqual(tree(machine), before, `${why}: the machine is untouched`);
   };
   refused({ AUTODOM_NATIVE_HOST_HOME: join(machine, "Library", "Application Support", "AutoDOM", "native-host"), AUTODOM_BROWSER_DIRS: join(inner, "Chrome") }, "the helper's folder");
@@ -116,7 +117,7 @@ test("the guard refuses a real path before anything is written", posix, () => {
 
 test("an env handed in cannot widen the limit of the process", posix, () => {
   const env = { ...process.env, AUTODOM_TEST_ROOT: "/", AUTODOM_NATIVE_HOST_HOME: join(box.root, "..", "autodom-never-made"), AUTODOM_BROWSER_DIRS: "" };
-  assert.throws(() => installNativeHost({ serverDir, env }), /outside the test's own folder/);
+  assert.throws(() => installNativeHost({ serverDir, env }), /outside the test folder/);
   assert.equal(existsSync(env.AUTODOM_NATIVE_HOST_HOME), false);
 });
 
@@ -149,6 +150,87 @@ test("a normal install still goes to the usual places", posix, () => {
   const { wrapper, registered } = JSON.parse(r.stdout);
   assert.equal(wrapper, join(base, mac ? "AutoDOM" : "autodom", "native-host", "native-host.sh"));
   assert.deepEqual(registered, [join(chrome, "NativeMessagingHosts", "com.autodom.bridge.json")]);
+});
+
+// ~/.autodom/run holds the servers' tokens, whatever AUTODOM_HOME says.
+const LINK_AUTH = JSON.stringify(new URL("../server/link-auth.js", import.meta.url).href);
+const asTest = (home, env, body) =>
+  spawnSync(process.execPath, ["--input-type=module", "-e", `import { linkFilePath, removeLinkFile, writeLinkFile } from ${LINK_AUTH}; ${body}`], {
+    env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, AUTODOM_HOME: join(box.root, "data-only"), ...env },
+    encoding: "utf8",
+  });
+
+test("under test no token is written into, or removed from, a home outside the test folder", posix, () => {
+  const machine = join(box.root, "machine-tokens"); // stands for the real home
+  const inner = join(box.root, "allowed-tokens");
+  mkdirSync(join(machine, ".autodom"), { recursive: true });
+  mkdirSync(inner);
+  const write = `await writeLinkFile(19999, { pid: process.pid, token: "x" });`;
+  for (const [env, why] of [[{ AUTODOM_TEST_ROOT: inner }, /outside the test folder/], [{ NODE_TEST_CONTEXT: "child-v8" }, /isolate\.cjs/]]) {
+    const r = asTest(machine, env, write);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, why);
+    assert.deepEqual(tree(machine), [".autodom"], "not even the folder");
+  }
+  symlinkSync(machine, join(inner, "link"));
+  assert.notEqual(asTest(join(inner, "link"), { AUTODOM_TEST_ROOT: inner }, write).status, 0, "a link that leads out");
+  assert.deepEqual(tree(machine), [".autodom"]);
+
+  // As it is for a user: written, and gone again. Then a test must not remove it.
+  assert.equal(asTest(machine, {}, write).status, 0);
+  assert.deepEqual(tree(machine).at(-1), join(".autodom", "run", "bridge-19999.json"));
+  assert.notEqual(asTest(machine, { AUTODOM_TEST_ROOT: inner }, "removeLinkFile(19999);").status, 0);
+  assert.equal(existsSync(join(machine, ".autodom", "run", "bridge-19999.json")), true);
+  assert.equal(asTest(join(inner), { AUTODOM_TEST_ROOT: inner }, write).status, 0, "a home of the test's own");
+});
+
+test("a server under test with a real home runs, and leaves that home as it was", posix, async (t) => {
+  const machine = join(box.root, "machine-server");
+  const inner = join(box.root, "allowed-server");
+  mkdirSync(join(machine, ".autodom"), { recursive: true });
+  mkdirSync(join(inner, "tmp"), { recursive: true });
+  const server = spawn(process.execPath, [fileURLToPath(new URL("../server/index.js", import.meta.url)), "--port", String(await freePort())], {
+    env: { PATH: process.env.PATH, HOME: machine, TMPDIR: join(inner, "tmp"), AUTODOM_HOME: inner, AUTODOM_TEST_ROOT: inner, AUTODOM_BROKER: "0" },
+    stdio: ["pipe", "ignore", "pipe"],
+  });
+  t.after(() => server.kill("SIGKILL"));
+  let said = "";
+  server.stderr.on("data", (d) => (said += d));
+  for (let i = 0; i < 100 && !/role: primary/.test(said); i++) await new Promise((r) => setTimeout(r, 100));
+  assert.match(said, /outside the test folder/);
+  assert.deepEqual(tree(machine), [".autodom"]);
+  const gone = new Promise((r) => server.once("exit", r));
+  server.stdin.end();
+  await gone;
+  assert.deepEqual(tree(machine), [".autodom"]);
+});
+
+test("the shared test bridge has a home of its own, also in a test that forgot to isolate itself", posix, () => {
+  const machine = join(box.root, "machine-forgot"); // stands for the real home
+  mkdirSync(join(machine, "tmp"), { recursive: true });
+  const bridge = JSON.stringify(new URL("./helpers/fake-bridge.mjs", import.meta.url).href);
+  const body = `import { startBridge } from ${bridge}; const b = await startBridge(() => ({ success: true })); console.log(JSON.stringify(await b.call("list_tabs", {}))); await b.stop();`;
+  const env = { PATH: process.env.PATH, HOME: machine, USERPROFILE: machine, TMPDIR: join(machine, "tmp"), NODE_TEST_CONTEXT: "child-v8" };
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", body], { env, encoding: "utf8", timeout: 30000 });
+  assert.match(r.stdout, /"success":true/, r.stdout + r.stderr);
+  assert.deepEqual(tree(machine).filter((name) => !name.startsWith("tmp")), []);
+});
+
+test("every script and browser run that starts a server gives it a home of its own", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  // The installers' health check: it has to see the server as the user's tools will.
+  const forTheUser = new Set(["scripts/mcp-selftest.mjs"]);
+  const missing = [];
+  for (const dir of ["scripts", "scripts/codemode-bench", "tests/e2e"]) {
+    for (const file of readdirSync(join(root, dir))) {
+      const name = `${dir}/${file}`;
+      if (!/\.mjs$/.test(file) || forTheUser.has(name)) continue;
+      const src = readFileSync(join(root, name), "utf8");
+      if (!/\bspawn\(/.test(src) || !/server["/, ]+index\.js/.test(src)) continue;
+      if (!/^import "[./]+tests\/helpers\/isolate\.cjs"/m.test(src) && !/\bHOME: home\b/.test(src)) missing.push(name);
+    }
+  }
+  assert.deepEqual(missing, []);
 });
 
 test("every test that starts a process or makes a temp folder isolates itself first", () => {

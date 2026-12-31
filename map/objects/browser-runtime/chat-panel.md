@@ -32,10 +32,10 @@ The panel is also where ActionGate prompts appear and where the user changes app
 - Talks to SW; SW routes to the chat agent ([agent-tools](agent-tools.md)) or to the IDE agent
   over the bridge (`get_pending_chat_requests` / `respond_to_chat`).
 - Chat-panel requests act on the user's tab (bypass isolation) under client id
-  `<MY_CLIENT_ID>:chat`: `server/index.js:863-870`.
-- A chat answered by a command-line tool runs in the bridge: `runCliPrompt` (`server/index.js:8637`), arguments from
+  `<MY_CLIENT_ID>:chat`: `server/index.js:865-872`.
+- A chat answered by a command-line tool runs in the bridge: `runCliPrompt` (`server/index.js:8695`), arguments from
   `server/cli-args.js` (AutoDOM's tools or none, the prompt on stdin), Claude and Copilot attached to AutoDOM's
-  tools by `_attachChatMcp` (`server/index.js:8593`). Provider addresses: `server/provider-url.js`, same function in
+  tools by `_attachChatMcp` (`server/index.js:8651`). Provider addresses: `server/provider-url.js`, same function in
   `extension/background/providers.js`.
 
 ## Connected to
