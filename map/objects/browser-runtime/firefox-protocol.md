@@ -147,7 +147,9 @@ answering those commands leaves the tools the same in both browsers.
     it stays open whose record it is, the request is uncertain: `uncertain` in the lists, also with `failedOnly`, and the entry's `comment` in a HAR.
     `har_entries` and `wait_for_request` with status `failed` leave them out and say so in `note`.
   - With access to some websites only, `webRequest` leaves out requests to the others. The network tools
-    and a HAR's comment say so (`unseenRequests`).
+    and a HAR's comment say so (`unseenRequests`). `network_rules` do not reach them either: `add` and
+    `list` say so, and a rule that names only such a website is an error (`rulesReach`). A mock of
+    the page's own calls needs no access.
   - Not known: DNS, connect and TLS times, the initiator, fetch or XMLHttpRequest (both "XHR"), the
     parts of a multipart form.
 - `extension/firefox/page-hooks.js` (`AutoDOMFirefoxHooks`): scripts in captured or mocked tabs only.

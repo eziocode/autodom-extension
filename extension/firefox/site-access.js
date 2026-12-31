@@ -111,6 +111,25 @@
   const unseenRequests = async (so = "a request to another website may still be running") =>
     (await siteAccess()) ? null : `Firefox reports only requests to websites that AutoDOM has access to, and that is not all of them: ${so}. ${ASK}`;
 
+  // The host that a pattern of network_rules names in full, or none: "https://host/…".
+  const hostIn = (pattern) => /^https?:\/\/([^/:*?#]+)(?::\d+)?\//i.exec(pattern)?.[1].toLowerCase();
+
+  /**
+   * What the rules of network_rules cannot do where the access is partial: { error } when one of
+   * `added` is only for a website without access, else { note }; null when nothing is missing. A
+   * mock of the page's own calls needs no access: it is answered in the page.
+   */
+  async function rulesReach(added) {
+    if (await siteAccess()) return null;
+    for (const rule of added) {
+      const host = rule.do !== "mock" && hostIn(rule.urlPattern);
+      if (host && !(await has(`*://${host}/*`)) && !(await mayEnter(rule.urlPattern))) {
+        return { error: `network_rules: AutoDOM has no access to ${host} in Firefox, so the rule for "${rule.urlPattern}" would do nothing. Nothing was applied. ${ASK}` };
+      }
+    }
+    return { note: `Rules do not reach websites that AutoDOM has no access to, except mocks of the page's own calls. ${ASK}` };
+  }
+
   /** That a frame of the page, none of the `open` ones, may not be entered; null when all may. */
   async function closedFrame(tabId, open = []) {
     if (await siteAccess()) return null;
@@ -144,5 +163,5 @@
     return `${isRestricted(address) ? RESTRICTED : OWN_PAGE} (${message})`;
   }
 
-  globalThis.AutoDOMFirefoxAccess = { siteAccess, someAccess, captureTab, toolRefusal, pageRefusal, closedFrame, unseenRequests, isRestricted, RESTRICTED_HOSTS };
+  globalThis.AutoDOMFirefoxAccess = { siteAccess, someAccess, captureTab, toolRefusal, pageRefusal, closedFrame, unseenRequests, rulesReach, isRestricted, RESTRICTED_HOSTS };
 })();

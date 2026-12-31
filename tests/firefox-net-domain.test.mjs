@@ -1711,6 +1711,32 @@ test("with access to some websites only, the lists say that requests to others a
   }
 });
 
+test("with access to some websites only, network_rules say where they do not reach, and refuse a rule that can do nothing", async () => {
+  const REACH = /do not reach websites that AutoDOM has no access to.*Allow access to websites/;
+  const env = await firefox({ siteAccess: [`${SITE}/*`] });
+  const before = env.net.count();
+  for (const urlPattern of ["https://api.test/x", "https://api.test:8443/*", "HTTPS://API.test/"]) {
+    const { error } = await add(env, { urlPattern: "/fine", do: "block" }, { urlPattern, do: "block" });
+    assert.match(error ?? "", /^network_rules: AutoDOM has no access to api\.test in Firefox, so the rule for ".*" would do nothing.*Allow access to websites/, urlPattern);
+  }
+  assert.deepEqual([(await env.tool("network_rules")).rules, env.net.count()], [[], before], "nothing was applied");
+  // It is answered in the page, before there is a request. The others can match on the open site.
+  for (const rule of [
+    { urlPattern: "https://api.test/x", do: "mock" }, { urlPattern: `${SITE}/x`, do: "block" }, { urlPattern: "api.test/x", do: "block" },
+    { urlPattern: "https://api.te", do: "block" }, { urlPattern: "https://*.test/", do: "block" }, { urlPattern: "/https:\\/\\/api.test\\//", do: "block" },
+  ]) {
+    const { ok, note } = await add(env, rule);
+    assert.equal(ok, true, rule.urlPattern);
+    assert.match(note, REACH);
+  }
+  assert.match((await env.tool("network_rules")).note ?? "", REACH);
+  assert.match((await env.tool("network_rules", { action: "remove", ids: ["r1"] })).note ?? "", REACH);
+  assert.equal((await env.tool("network_rules", { action: "clear" })).note, undefined);
+  const all = await firefox();
+  assert.doesNotMatch((await add(all, { urlPattern: "https://api.test/x", do: "block" })).note, REACH);
+  assert.equal((await all.tool("network_rules")).note, undefined);
+});
+
 test("a request that waits for a rule goes on when the rules end", async () => {
   const env = await firefox();
   await add(env, { urlPattern: "/delay", do: "delay", delayMs: 5000 });

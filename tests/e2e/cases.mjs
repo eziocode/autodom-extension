@@ -2121,6 +2121,15 @@ function imageSize({ data }) {
       deepEqual(network.requests.map((x) => x.url).filter((url) => url.includes("seen")).map((url) => /unseen/.test(url)), [false]);
       match((await t.must("har_stop", { path: join(t.dir, "some.har"), overwrite: true })).json.note, missing);
       match(JSON.parse(readFileSync(join(t.dir, "some.har"), "utf8")).log.comment, missing);
+      const theirs = t.url("/api/open?ruled", "localhost");
+      match(String(await act("network_rules", { action: "add", rules: [{ urlPattern: theirs, do: "block" }] })), /has no access to localhost in Firefox, so the rule .* would do nothing/);
+      match((await t.must("network_rules", { action: "add", rules: [{ urlPattern: "/api/open?ruled", do: "block" }] })).json.note, /Rules do not reach websites/);
+      equal(await page.eval(`fetch(${JSON.stringify(theirs)}).then((r) => r.status, () => 0)`), 200, "it is not reached");
+      await t.must("network_rules", { action: "clear" }); // the first rule that matches counts
+      match((await t.must("network_rules", { action: "add", rules: [{ urlPattern: theirs, do: "mock", status: 418 }] })).json.note, /except mocks/);
+      equal(await page.eval(`fetch(${JSON.stringify(theirs)}).then((r) => r.status, () => 0)`), 418, "a mock is");
+      match((await t.must("network_rules", { action: "list" })).json.note, /Rules do not reach websites/);
+      await t.must("network_rules", { action: "clear" });
       await t.must("navigate", { url: t.url("/form", "localhost") });
       // Judged step by step: it starts on a site without access and works on the one that has it.
       const { json } = await t.call("batch_actions", { actions: [{ tool: "navigate", params: { url: t.url("/basic") } }, { tool: "click", params: { selector: "#go" } }] });

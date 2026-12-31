@@ -81,6 +81,9 @@
  *     unseenRequests(so) -> Promise<string | null>   that chrome.webRequest does not report every
  *                                     request of a page right now, and which it leaves out.
  *                                     so: what follows from it for the caller
+ *     rulesReach(added) -> Promise<{ error } | { note } | null>   for network_rules: which
+ *                                     websites its rules do not reach. error: one of the rules
+ *                                     added would do nothing
  *     updateNote(installType) -> string   only where the browser alone updates AutoDOM and
  *                                     cannot be asked to look: what to tell the user.
  *                                     Chromium has none
@@ -202,6 +205,7 @@
     pageRefusal: null,
     closedFrame: null,
     unseenRequests: null,
+    rulesReach: null,
     recorder: null,
     onRecording: null,
     updateNote: null,
