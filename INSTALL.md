@@ -542,7 +542,8 @@ the page's three functions for capturing the pointer are AutoDOM's.
   ended.
 - **What a drag did** is judged by its source (whether it moved or left), by the target of a drop (whether its
   elements or its text changed, numbers aside) and by scrolling. A target that changes its words by itself just
-  then can be taken for an effect. When the drag moves something else (a map, a canvas, a slider by its track),
+  then can be taken for an effect, and the larger the target is, the more likely is a change that has nothing to do
+  with the drop. When the drag moves something else (a map, a canvas, a slider by its track),
   when the drop only sends a request, or when its target changes a moment later, `drag_and_drop` says
   `effect: false` with a hint to check the page. A drag from a point (`sourceX`/`sourceY`) has no source to
   look at.
