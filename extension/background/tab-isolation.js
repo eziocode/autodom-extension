@@ -728,8 +728,11 @@
   }
 
   // Before its onActivated, so what is in front is still what the user looked at.
+  // In a window that AutoDOM made for a page's size, the page is in front without the user.
   function onNewTab({ id, windowId }) {
-    if (started) noteNewTab(id, { at: Date.now(), inFront: new Set(front.values()), replaced: front.get(windowId) });
+    if (!started) return;
+    const watched = [...front].filter(([win]) => !globalThis.AutoDOMBrowser?.userIsAway?.(win)).map(([, tabId]) => tabId);
+    noteNewTab(id, { at: Date.now(), inFront: new Set(watched), replaced: front.get(windowId) });
   }
 
   // Could the user have clicked in that page for this new tab? Also when it is not known.

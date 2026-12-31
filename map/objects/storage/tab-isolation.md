@@ -50,6 +50,8 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
   - A session's own page in the background: the tab is the session's (`owned`), closed when it ends.
   - A page in front, or lent by the user: only while a call acts there or waits for it (`actsOn`,
     `_TAB_OPENING_TOOLS` in the service worker, each step of a workflow run) and for `ACTED_MS` after.
+  - A page in a window made for its size (Firefox) is in front there without the user, so it counts as in the
+    background unless that window has the focus or had it up to `USER_CLICK_MS` ago (`userIsAway`).
   - `asIs`: the user was at that page when the tab came, or up to `USER_CLICK_MS` before, or it is not
     known. They may have opened it, so it is adopted: AutoDOM works in it but never moves, groups or
     closes it (`staysPut`; in Firefox `set_viewport` is an error there). `finish_session` names it in `leftOpen`.

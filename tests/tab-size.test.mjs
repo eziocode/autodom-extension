@@ -19,7 +19,7 @@ const SHOT = { format: "jpeg", quality: 40, timeoutMs: 1000 };
 const FULL = { ...SHOT, fullPage: { width: 1000, height: 3000, scale: 0.5 } };
 
 // Captures stay pending until the test ends them; everything else answers at once.
-function setup(saved = {}, refuse = () => null) {
+function setup(saved = {}, refuse = () => null, more = {}) {
   const ctx = { setTimeout, clearTimeout, console };
   ctx.globalThis = ctx;
   vm.runInNewContext(src, ctx);
@@ -36,10 +36,23 @@ function setup(saved = {}, refuse = () => null) {
     get: async (key) => (key in saved ? { [key]: plain(saved[key]) } : {}),
     set: async (o) => void Object.assign(saved, plain(o)),
   };
-  const size = ctx.AutoDOMTabSize.make({ send, store, hold: (id) => holds.push(["hold", id]), release: (id) => holds.push(["release", id]) });
+  const size = ctx.AutoDOMTabSize.make({ send, store, hold: (id) => holds.push(["hold", id]), release: (id) => holds.push(["release", id]), ...more });
   return { size, sent, saved, holds, pending, captures: () => sent.filter((s) => s[1] === CAPTURE), methods: () => sent.map((s) => s[1]) };
 }
 const code = (c) => (err) => err.code === c;
+
+test("where a picture does not change the tab's size, none is set again after it", async () => {
+  for (const pictureChangesSize of [true, false]) {
+    const t = setup({}, () => null, { pictureChangesSize });
+    await t.size.setSize(1, "a", { width: 400, height: 500 });
+    t.sent.length = 0;
+    const shot = t.size.capture(1, FULL);
+    await tick();
+    t.pending[0].ok();
+    await shot;
+    assert.equal(t.sent.length, pictureChangesSize ? 2 : 1, `${pictureChangesSize}`);
+  }
+});
 
 test("a viewport capture sends no clip, so the live tab is never rescaled", async () => {
   const t = setup();

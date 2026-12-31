@@ -38,12 +38,16 @@
  *                                     this browser lets nobody else answer
  *     giveBack(tabId) -> Promise<string | undefined>   ends all emulation in a tab that is the
  *                                     user's again; what could not be put back
- *     emulating(getTab, clientId, work, size) -> Promise   runs a tool that emulates something in the
+ *     emulating(getTab, clientId, work) -> Promise   runs a tool that emulates something in the
  *                                     tab. Firefox undoes all of it when a part fails, and
  *                                     notes who asked, to end it with that session
  *     noteOnReply(tabId) -> string | undefined   what the next reply about the tab must say
  *     emulationNote({ userAgent, network, geolocation, clientId }) -> string | undefined   how long these
  *                                     last, and what they do not reach
+ *     tabSize                         the worker's tab-size.js, which it puts here: Firefox ends a
+ *                                     size by itself too, and has to say so there
+ *     userIsAway(windowId)            true: that window was made for a tab's size, and the user is
+ *                                     not in it, though the tab is in front there
  *     isViewportWindow(windowId)      AutoDOM made this window to give one tab its size, so it
  *                                     may close with that tab
  *     setupHint: string | null        what to do when the helper is missing
@@ -149,6 +153,8 @@
     giveBack: async () => {}, // it ended with the debugger
     emulating: (_getTab, _clientId, work) => work(),
     emulationNote: ({ geolocation }) => (geolocation ? undefined : "Applied until emulate {reset:true}, the tab closes, or the debugger is detached."),
+    tabSize: null,
+    userIsAway: () => false,
     isViewportWindow: () => false,
     setupHint: null,
     restartAfterSetup: true,

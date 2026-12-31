@@ -27,6 +27,7 @@
  *   send(tabId, method, params)  one CDP command
  *   store                        chrome.storage.session, or anything like it
  *   hold(tabId), release(tabId)  keep the debugger attached while a size is set
+ *   pictureChangesSize           false: a picture leaves the tab as it is (Firefox)
  */
 (function () {
   const CAPTURE = "Page.captureScreenshot";
@@ -42,7 +43,7 @@
     return err;
   }
 
-  function make({ send, store = null, hold = () => {}, release = () => {}, log = () => {} }) {
+  function make({ send, store = null, hold = () => {}, release = () => {}, log = () => {}, pictureChangesSize = true }) {
     const lanes = new Map(); // tabId -> { tail, busy, gone, callers: Set<reject> }
 
     function laneFor(tabId) {
@@ -140,7 +141,7 @@
 
     /** Call before detaching the debugger: a full-page picture must not be cut off. */
     async function beforeDetach(tabId, maxMs = SETTLE_MS) {
-      if (!(await settled(tabId, maxMs))) await restore(tabId);
+      if (!(await settled(tabId, maxMs)) && pictureChangesSize) await restore(tabId);
     }
 
     /**
@@ -184,7 +185,7 @@
           } catch (err) {
             answer = () => fail(err);
           } finally {
-            if (answer && fullPage && !lane.gone) await restore(tabId);
+            if (answer && fullPage && pictureChangesSize && !lane.gone) await restore(tabId);
             lane.busy -= 1;
             answer?.();
           }

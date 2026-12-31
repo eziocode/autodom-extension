@@ -38,7 +38,9 @@ Chromium's `importScripts` list has only the adapter.
 - `isViewportWindow(windowId)`: that window, which may close with its tab and is no popup of the page
   (`list_popups`, `wait_for_popup`, `switch_to_popup`, `close_popup`). Never on Chromium.
 - `giveBack(tabId)`: ends all emulation in a tab that is the user's again.
-- `emulating(getTab, clientId, work, size)`: runs a tool that emulates something; Firefox makes it all or
+- `tabSize`: the worker's `tab-size.js`, put there by the worker. `userIsAway(windowId)`: a window made for
+  a tab's size that the user is not in; never on Chromium.
+- `emulating(getTab, clientId, work)`: runs a tool that emulates something; Firefox makes it all or
   nothing and notes who asked. `noteOnReply(tabId)`: what `_callHandler` adds
   to the `note` of the next reply about the tab that an agent reads. For the server it is in `__tell` too:
   `server/dialog-notes.js` adds it to the reply if the tool, or a script, left it out. `emulationNote(options)`: the reply's `note`, with what the options in
