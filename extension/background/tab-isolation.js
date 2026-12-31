@@ -806,7 +806,7 @@
     if (!started) await Promise.all([ready(), frontKnown]);
     const child = childOf(tab);
     const actors = actorsOn(tab.openerTabId).filter((caller) => caller !== WAITS);
-    const touched = actors.length ? globalThis.AutoDOMUserInput?.touched(tab.openerTabId, newTabs.get(tab.id)?.at) : null;
+    const touched = actors.length ? globalThis.AutoDOMUserInput?.touched(tab.openerTabId, newTabs.get(tab.id)?.at, tab.frameId ?? 0) : null;
     noteNewTab(tab.id, { source: tab.openerTabId, child, actors, touched });
     if (!child || ownsTab(child.clientId, tab.id)) return;
     const { inFront } = newTabs.get(tab.id);
@@ -835,7 +835,7 @@
       // opener, also of one the user opens with Cmd+T, and of one a page in the background
       // opens; Firefox names none for a popup. This event comes only when a page opened it.
       if (tellsOpener()) {
-        c.webNavigation.onCreatedNavigationTarget.addListener((d) => onOpened({ id: d.tabId, openerTabId: d.sourceTabId, url: d.url }));
+        c.webNavigation.onCreatedNavigationTarget.addListener((d) => onOpened({ id: d.tabId, openerTabId: d.sourceTabId, frameId: d.sourceFrameId, url: d.url }));
       } else {
         c.tabs.onCreated?.addListener(onOpened);
       }

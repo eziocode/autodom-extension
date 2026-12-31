@@ -18922,7 +18922,7 @@ const _sessionOf = (ctx) => (ctx?.origin === "schedule" ? WORKFLOW_RUNNER_CLIENT
 
 // Whose is this tab, for a tool that closes or enters a popup: "own"; "lent" by the user, who
 // may also have opened it (asIs); another "client"'s; "maybe" the user's, who did something on
-// the page just before; or null, the user's or not known. What pages opened was decided when
+// the page just before; "unknown" when nobody can say if they did; or null, the user's or not known. What pages opened was decided when
 // it came (childOf in tab-isolation.js). Without isolation, and
 // for the chat, nobody owns tabs: there it is the tab the caller chose, never just the one in
 // front, and what a page opened because only this caller was acting on it, not the user.
@@ -18934,8 +18934,8 @@ async function _whoseTab(tab, ctx) {
   if (tab.id === ctx?.chosenTabId) return "own";
   const caller = _callerOf(ctx);
   const opened = caller && (await Tab.openedFor(tab.id));
-  if (opened?.caller !== caller || opened.touched === null) return null;
-  return opened.touched ? "maybe" : "own";
+  if (!opened || opened.caller !== caller) return null;
+  return { true: "maybe", false: "own" }[opened.touched] || "unknown";
 }
 
 // The error for a window that is not the caller's.
@@ -18943,6 +18943,7 @@ function _protectedWindow(windowId, tab, whose, ctx) {
   if (whose === "client") return { error: `Window ${windowId} belongs to another AutoDOM client, so it is protected.` };
   const hint = tab ? ` ${_adoptHint(tab.id, ctx)}` : "";
   if (whose === "maybe") return { error: `Window ${windowId} may be the user's: they clicked or typed on that page just before it opened. It is protected.${hint}` };
+  if (whose === "unknown") return { error: `It is not known who opened window ${windowId}, so it is protected.${hint}` };
   return { error: `Window ${windowId} was not opened by AutoDOM's page, so it is protected.${hint}` };
 }
 

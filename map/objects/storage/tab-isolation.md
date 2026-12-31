@@ -70,8 +70,9 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
     just the one in front, and what a page opened because only this caller acted on it (`actsOn(tabId,
     caller)`, `openedFor`; waiting is not acting). `close_tab` asks the same for the tab of a popup.
   - Because, not while: `touched(tabId, at)` in `extension/background/user-input.js` says whether the user
-    had done something on that page (null: not known, then refused; so it is once an action takes longer
-    than the 60 s a page listens). While an action without isolation runs
+    had done something on that page (null: not known, then refused).
+    It asks every document when the popup opens; no answer within a second, or nobody listening there, is
+    not known. A frame that takes no script counts only when it opened the popup. While an action without isolation runs
     and up to 5 s after, `blocked-popups.js` listens in every frame for trusted input. Real input that
     AutoDOM sends itself goes through `_sendInput`, which notes it, so that a press can be matched by kind,
     number and place. With isolation on nothing listens; there `asIs` still goes by who was in front.

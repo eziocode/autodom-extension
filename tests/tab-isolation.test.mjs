@@ -545,7 +545,7 @@ test("keepWindow opens a blank tab only for a window that would close and must s
 test("whose call a tab was opened for: only the one caller that was acting on that page", async () => {
   const { ctx, Tab, own, show, pageOpens } = await withPages();
   const touched = false; // had the user done something there? user-input.js says
-  ctx.AutoDOMUserInput = { touched: async (tabId, at) => (assert.deepEqual([tabId, typeof at], [own, "number"]), touched) };
+  ctx.AutoDOMUserInput = { touched: async (tabId, at, frameId) => (assert.deepEqual([tabId, typeof at, frameId], [own, "number", 0]), touched) };
   show(own);
   const byNobody = pageOpens(own);
   const a = Tab.actsOn(own, "a");
