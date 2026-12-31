@@ -1336,7 +1336,8 @@ function imageSize({ data }) {
         if (type === "click") uses.push(navigator.userActivation.isActive), document.getElementById("open").onclick(), uses.push(navigator.userActivation.isActive);
       }, true)))`);
       // Before AutoDOM listens, as a page's own script is.
-      await page.eval(`void (save.onclick = () => fetch("/api/item?wait=6000"))`);
+      // Busy for a moment too: Firefox may tell of the request only after the page is quiet.
+      await page.eval(`void (save.onclick = () => (fetch("/api/item?wait=6000"), [...Array(15)].forEach((_, i) => setTimeout(() => (plain.textContent = i), i * 20))))`);
       let saved = false;
       const saving = t.must("click", { selector: "#save", observe: 8000 }).then(() => (saved = true));
       await sleep(500);

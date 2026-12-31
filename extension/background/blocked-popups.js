@@ -42,8 +42,8 @@
         // When the page was in use; a window that opens uses that up.
         const activeAt = input && navigator.userActivation?.isActive ? Date.now() : 0;
         const opened = Reflect.apply(target, self, args);
-        if (activeAt) tell({ activeAt });
         try {
+          if (activeAt) tell({ activeAt });
           const [url, , features] = args;
           if (opened === null) {
             tried.push({ url: url ? absolute(String(url)) : "about:blank", sure: !/noopener|noreferrer/i.test(features) });
@@ -94,7 +94,13 @@
     };
     if (key) {
       addEventListener(key, function tell(e) {
-        if (e.detail) return say({ type: "AUTODOM_BLOCKED_OPENS", key, told: String(e.detail) });
+        if (e.detail) {
+          try {
+            const { activeAt } = JSON.parse(e.detail);
+            if (activeAt > 0) globalThis.__autodomInput?.saw({ at: activeAt, kind: "active" });
+          } catch (_) {} // not from us
+          return say({ type: "AUTODOM_BLOCKED_OPENS", key, told: String(e.detail) });
+        }
         removeEventListener(key, tell);
         globalThis.__autodomInput?.end();
       });
@@ -102,12 +108,20 @@
     if (!inputMs) return;
     if (globalThis.__autodomInput) return void globalThis.__autodomInput.goOn(inputMs);
     const TYPES = ["pointerdown", "pointerup", "click", "keydown"];
-    let until = Date.now() + inputMs;
+    const since = Date.now();
+    const inputs = []; // the last ones: when, of what kind, and where, but not what was typed
+    let until = since + inputMs;
     let timer;
+    const saw = (what) => {
+      const input = { id: Math.random(), ...what };
+      inputs.push(input);
+      if (inputs.length > 100) inputs.shift();
+      say({ type: "AUTODOM_USER_INPUT", ...input });
+    };
     const tellInput = (e) => {
       if (!e.isTrusted) return;
       const place = e.type !== "keydown" && window.top === window ? { x: e.clientX, y: e.clientY } : {};
-      say({ type: "AUTODOM_USER_INPUT", at: Date.now(), kind: e.type, ...place });
+      saw({ at: Date.now(), kind: e.type, ...place });
     };
     const stop = () => {
       for (const type of TYPES) removeEventListener(type, tellInput, true);
@@ -120,6 +134,8 @@
       else stop();
     };
     globalThis.__autodomInput = {
+      saw,
+      list: () => ({ began: performance.timeOrigin, since, inputs }),
       goOn(ms) {
         until = Math.max(until, Date.now() + ms);
         wait();
@@ -131,8 +147,13 @@
       },
     };
     for (const type of TYPES) addEventListener(type, tellInput, { capture: true, passive: true });
-    if (navigator.userActivation?.isActive) say({ type: "AUTODOM_USER_INPUT", at: Date.now(), kind: "before" });
+    if (navigator.userActivation?.isActive) saw({ at: since, kind: "before" });
     wait();
+  }
+
+  // null: nobody listens in this document.
+  function _pageLastInputs() {
+    return globalThis.__autodomInput?.list() ?? null;
   }
 
   function _pageEndInput() {
@@ -163,9 +184,7 @@
     const watched = told.get(message.key);
     if (watched?.tabId !== sender.tab.id) return;
     try {
-      const what = JSON.parse(message.told) ?? undefined;
-      if (what?.activeAt > 0) AutoDOMUserInput.seen(watched.tabId, { at: Math.min(what.activeAt, Date.now()), kind: "active" });
-      note(watched.byDocument, what);
+      note(watched.byDocument, JSON.parse(message.told) ?? undefined);
     } catch (_) {} // not from us
   });
 
@@ -196,8 +215,8 @@
   // key: of a watch for blocked windows that goes on beside it, or null.
   async function listen(tabId, key, input) {
     const askedAt = Date.now();
-    const frames = await inPage(tabId, _pageTellOpens, [key, input ? LONGEST_MS : 0], "ISOLATED");
-    if (input) AutoDOMUserInput.begun(tabId, frames || [], askedAt, LONGEST_MS);
+    await inPage(tabId, _pageTellOpens, [key, input ? LONGEST_MS : 0], "ISOLATED");
+    if (input) AutoDOMUserInput.begun(tabId, askedAt, LONGEST_MS);
   }
 
   const joiners = new Set(); // tabs where a document came while they were watched
@@ -205,6 +224,9 @@
     AutoDOMUserInput.ended(tabId, toldAt);
     if (joiners.delete(tabId) || inEveryFrame) void inPage(tabId, _pageEndInput, [], "ISOLATED");
   }
+
+  /** What each document saw, { frameId, result: { began, since, inputs } or null }; null when they do not all answer. */
+  const lastInputs = (tabId) => inPage(tabId, _pageLastInputs, [], "ISOLATED");
 
   /** Only listens for the user's input. Resolves to how to end that. */
   async function watchInput(tabId) {
@@ -218,8 +240,7 @@
     if (!ms) return;
     joiners.add(tabId);
     chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, world: "ISOLATED", injectImmediately: true, func: _pageTellOpens, args: [null, ms] })
-      .then(([frame]) => frame && AutoDOMUserInput.joined(tabId, frame))
-      .catch(() => {}); // not watched, so not known
+      .catch(() => {}); // it says that nobody listens there
   });
 
   async function begin(tabId, before, input) {
@@ -248,5 +269,5 @@
     joiners.delete(tabId);
   });
 
-  globalThis.AutoDOMBlockedPopups = { watch, watchInput };
+  globalThis.AutoDOMBlockedPopups = { watch, watchInput, lastInputs };
 })();
