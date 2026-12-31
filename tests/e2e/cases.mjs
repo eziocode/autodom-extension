@@ -2112,6 +2112,15 @@ function imageSize({ data }) {
       equal((await t.must("media_list")).json.note, elsewhere);
       equal(await act("media_control", { action: "play" }), elsewhere);
       match((await t.must("wait_for_network_idle", { idleTime: 100 })).json.note, /a request to another website may still be running/);
+      const missing = /requests to other websites are missing here/;
+      await t.must("har_start", { actions: false });
+      await page.eval(`Promise.all(["/api/item?seen", ${JSON.stringify(t.url("/api/open?unseen", "localhost"))}].map((url) => fetch(url).then((r) => r.text()))).then(() => true)`);
+      match((await t.must("wait_for_request", { urlPattern: "/api/item", since: "segment", timeout: 3000 })).json.note, missing);
+      const { json: network } = await t.must("get_network_requests", { verbose: true });
+      match(network.note, missing);
+      deepEqual(network.requests.map((x) => x.url).filter((url) => url.includes("seen")).map((url) => /unseen/.test(url)), [false]);
+      match((await t.must("har_stop", { path: join(t.dir, "some.har"), overwrite: true })).json.note, missing);
+      match(JSON.parse(readFileSync(join(t.dir, "some.har"), "utf8")).log.comment, missing);
       await t.must("navigate", { url: t.url("/form", "localhost") });
       // Judged step by step: it starts on a site without access and works on the one that has it.
       const { json } = await t.call("batch_actions", { actions: [{ tool: "navigate", params: { url: t.url("/basic") } }, { tool: "click", params: { selector: "#go" } }] });

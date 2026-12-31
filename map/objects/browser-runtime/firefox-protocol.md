@@ -140,6 +140,8 @@ answering those commands leaves the tools the same in both browsers.
     compared with the add-on's each time, because it can stand still while the computer sleeps. Where
     it stays open whose record it is, the request is uncertain: `uncertain` in the lists, also with `failedOnly`, and the entry's `comment` in a HAR.
     `har_entries` and `wait_for_request` with status `failed` leave them out and say so in `note`.
+  - With access to some websites only, `webRequest` leaves out requests to the others. The network tools
+    and a HAR's comment say so (`unseenRequests`).
   - Not known: DNS, connect and TLS times, the initiator, fetch or XMLHttpRequest (both "XHR"), the
     parts of a multipart form.
 - `extension/firefox/page-hooks.js` (`AutoDOMFirefoxHooks`): scripts in captured or mocked tabs only.

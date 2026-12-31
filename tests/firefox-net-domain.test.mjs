@@ -274,7 +274,7 @@ function fakePage(network, documentId = "doc-1", speed = 1) {
 // page: one that is open already, as after a restart of the background page. slow(what): a
 // promise to wait for before that step of the hooks runs. refuse(): the page takes no scripts.
 // idsIn: which of a script's result and a message's sender name the document.
-async function firefox({ url = `${SITE}/cart`, page: opened, speed = 1, idsIn = ["result", "sender"] } = {}) {
+async function firefox({ url = `${SITE}/cart`, page: opened, speed = 1, idsIn = ["result", "sender"], siteAccess } = {}) {
   const net = fakeWebRequest();
   const nav = Object.fromEntries(["onBeforeNavigate", "onCommitted", "onDOMContentLoaded", "onCompleted"].map((name) => [name, event()]));
   const pages = new Map([[opened?.documentId ?? "doc-1", opened ?? fakePage(net, "doc-1", speed)]]); // documentId -> page; the last is the tab's
@@ -285,6 +285,7 @@ async function firefox({ url = `${SITE}/cart`, page: opened, speed = 1, idsIn = 
   const sw = await ready({
     gecko: true,
     tab: { url },
+    siteAccess,
     globals: { URLSearchParams, performance, setTimeout: lazyTimeout(speed) },
     setup(chrome, ctx) {
       ctx.addEventListener = (type, fn) => type === "unload" && unload.push(fn);
@@ -1643,6 +1644,24 @@ test("the replies say what a result means in Firefox, and Chromium's are as they
   assert.doesNotMatch((await run("get_network_requests")).note, /XHR/);
   assert.doesNotMatch((await run("har_start", { actions: false })).hint, /XHR/);
   assert.match((await run("har_stop")).har.log.comment, /^Recorded by AutoDOM over the DevTools protocol\. Credentials/);
+});
+
+test("with access to some websites only, the lists say that requests to others are missing", async () => {
+  const MISSING = /only requests to websites that AutoDOM has access to.*requests to other websites are missing here/;
+  for (const [siteAccess, isSaid] of [[[`${SITE}/*`], true], [undefined, false]]) {
+    const env = await firefox({ siteAccess });
+    const said = async (tool, params, field = "note") => assert.equal(MISSING.test((await env.tool(tool, params))[field] ?? ""), isSaid, `${tool} ${siteAccess}`);
+    await said("get_network_requests");
+    await said("get_network_requests");
+    await said("har_start", { actions: false }, "hint");
+    await env.request({ url: "/call" });
+    await said("wait_for_request", { urlPattern: "/call", since: "segment", timeout: 100 });
+    await said("wait_for_request", { urlPattern: "https://api.test/", since: "segment", timeout: 10 });
+    await said("har_entries");
+    const stopped = await env.tool("har_stop");
+    assert.equal(MISSING.test(stopped.note ?? ""), isSaid);
+    assert.equal(MISSING.test(stopped.har.log.comment), isSaid);
+  }
 });
 
 test("a request that waits for a rule goes on when the rules end", async () => {

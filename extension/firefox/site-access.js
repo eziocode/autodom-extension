@@ -108,8 +108,8 @@
   }
 
   // webRequest reports only requests to the sites that are allowed.
-  const unseenRequests = async () =>
-    (await siteAccess()) ? null : `Firefox reports only requests to websites that AutoDOM has access to, and that is not all of them: a request to another website may still be running. ${ASK}`;
+  const unseenRequests = async (so = "a request to another website may still be running") =>
+    (await siteAccess()) ? null : `Firefox reports only requests to websites that AutoDOM has access to, and that is not all of them: ${so}. ${ASK}`;
 
   /** That a frame of the page, none of the `open` ones, may not be entered; null when all may. */
   async function closedFrame(tabId, open = []) {

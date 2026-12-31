@@ -78,8 +78,9 @@
  *                                     stream. null: the offscreen page does (Chromium)
  *     onRecording(fn)                 fn(tabId | null) when a recording began or ended. Only where
  *                                     the browser itself does not mark the tab. Chromium has none
- *     unseenRequests() -> Promise<string | null>   that chrome.webRequest does not report every
- *                                     request of a page right now, and which it leaves out
+ *     unseenRequests(so) -> Promise<string | null>   that chrome.webRequest does not report every
+ *                                     request of a page right now, and which it leaves out.
+ *                                     so: what follows from it for the caller
  *     updateNote(installType) -> string   only where the browser alone updates AutoDOM and
  *                                     cannot be asked to look: what to tell the user.
  *                                     Chromium has none

@@ -11577,7 +11577,7 @@ async function toolGetNetworkRequests(params, ctx) {
   marked.forEach(_takeUncertain);
   const out = params?.artifactOnly === true ? marked.filter((r) => r.artifactCandidate) : marked;
   if (params?.stop === true) await capture.cap.stop(tab.id);
-  const note = _requestsNote(out, capture.started ? _CAPTURE_STARTED_NOTE : "");
+  const note = await _requestsNote(out, capture.started ? _CAPTURE_STARTED_NOTE : "");
   return {
     source: AutoDOMBrowser.captureSource.network,
     requests: out,
@@ -11674,7 +11674,8 @@ async function toolHarStart(params, ctx) {
       note = `User actions are not captured: ${rec?.error || "workflow recorder unavailable"}`;
     }
   }
-  _harTabs.set(tab.id, { ownsRecorder: actions, captureStarted: capture.started });
+  const missing = await _missingRequests();
+  _harTabs.set(tab.id, { ownsRecorder: actions, captureStarted: capture.started, missing });
 
   if (params?.url) await toolNavigate({ url: params.url }, ctx);
   return {
@@ -11687,7 +11688,7 @@ async function toolHarStart(params, ctx) {
     hint:
       "Recording network traffic" + (actions ? " and the user's clicks, typing and navigations" : "") +
       " in this tab. Ask the user to perform the flow in that tab (it is in the AutoDOM tab group), then call har_stop. Use har_status to watch progress." +
-      (AutoDOMBrowser.captureSource.note && ` ${AutoDOMBrowser.captureSource.note}`),
+      (AutoDOMBrowser.captureSource.note && ` ${AutoDOMBrowser.captureSource.note}`) + (missing && ` ${missing}`),
   };
 }
 
@@ -11732,6 +11733,8 @@ async function toolHarStop(params, ctx) {
     if (uncertain) entry.comment = `Uncertain: ${uncertain}.`;
   }
   result.har.log.comment = result.har.log.comment.replace("over the DevTools protocol", AutoDOMBrowser.captureSource.recorded);
+  const missing = (await _missingRequests()) || meta.missing; // the access can have changed
+  if (missing) result.har.log.comment += ` ${missing}`;
   if (meta.captureStarted) await globalThis.AutoDOMDebugCapture?.stop(tab.id).catch(() => {});
   let host = "page";
   try { host = new URL(tab.url).hostname || host; } catch (_) {}
@@ -11740,6 +11743,7 @@ async function toolHarStop(params, ctx) {
     tabId: tab.id,
     host,
     ...result,
+    ...(missing && { note: missing }),
     ...(meta.ownsRecorder && {
       workflowDraft: "The user actions are also kept as a workflow draft: workflow_save keeps it as a replayable workflow.",
     }),
@@ -11754,10 +11758,13 @@ function _takeUncertain(response) {
 }
 
 // What to know about the listed requests. first: said whatever is listed.
-function _requestsNote(rows, first = "") {
+async function _requestsNote(rows, first = "") {
   const { note } = AutoDOMBrowser.captureSource;
-  return [first, note && (first || rows.some((r) => r?.type === "XHR")) ? note : ""].filter(Boolean).join(" ");
+  return [first, note && (first || rows.some((r) => r?.type === "XHR")) ? note : "", await _missingRequests()].filter(Boolean).join(" ");
 }
+
+// Firefox, where the user allowed some websites only.
+const _missingRequests = async () => (await AutoDOMBrowser.unseenRequests?.("requests to other websites are missing here")) ?? "";
 
 // What to know about a list of failed requests: the uncertain ones are not in it (Firefox).
 async function _uncertainNote(har, tabId, q) {
@@ -11782,7 +11789,7 @@ async function toolHarEntries(params, ctx) {
   const tabId = har ? await _harTabId(har, params, ctx) : null;
   const res = tabId != null ? har.query(tabId, params || {}) : null;
   if (!res) return { error: _NO_HAR };
-  const note = [await _uncertainNote(har, tabId, params || {}), _requestsNote(res.rows)].filter(Boolean).join(" ");
+  const note = [await _uncertainNote(har, tabId, params || {}), await _requestsNote(res.rows)].filter(Boolean).join(" ");
   for (const row of res.rows) {
     const entry = har._sessions.get(tabId).entries.find((e) => e._autodom.seq === row.seq);
     const uncertain = _takeUncertain({ ...entry?.response });
@@ -11820,7 +11827,7 @@ async function toolWaitForRequest(params, ctx) {
     const uncertain = _takeUncertain({ ...e.response });
     rows.push({ ...har.row(await har.bodyOf(e), opts), ...(uncertain && { uncertain }) });
   }
-  const note = [!res?.matched && (await _uncertainNote(har, tabId, q)), _requestsNote(rows)].filter(Boolean).join(" ");
+  const note = [!res?.matched && (await _uncertainNote(har, tabId, q)), await _requestsNote(rows)].filter(Boolean).join(" ");
   if (res?.matched) return { ok: true, matched: true, elapsedMs: Date.now() - started, ...(rows.length === 1 ? { request: rows[0] } : { requests: rows }), ...(note && { note }) };
   return {
     ok: true,
