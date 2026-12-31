@@ -14,6 +14,7 @@ function world({ frames = [0], active = false } = {}) {
   let now = 100000;
   let timers = [];
   let ids = 0;
+  let hung = false; // the pages do not answer
   const messages = event();
   const committed = event();
   const setTimer = (fn, ms, ...args) => (timers.push({ id: ++ids, at: now + ms, fn: () => fn(...args) }), ids);
@@ -58,8 +59,8 @@ function world({ frames = [0], active = false } = {}) {
     webNavigation: { onCommitted: committed, getAllFrames: async () => [...pages].map(([frameId, { documentId }]) => ({ frameId, documentId })) },
     scripting: {
       executeScript: async ({ func, args, target, world }) =>
-        [...pages].filter(([id, p]) => !p.closed && world === "ISOLATED" && (!target.frameIds || target.frameIds.includes(id)))
-          .map(([frameId, p]) => ({ frameId, documentId: p.documentId, result: vm.runInContext(`(${func})(...${JSON.stringify(args)})`, p.context) })),
+        (hung ? new Promise(() => {}) : [...pages].filter(([id, p]) => !p.closed && world === "ISOLATED" && (!target.frameIds || target.frameIds.includes(id)))
+          .map(([frameId, p]) => ({ frameId, documentId: p.documentId, result: vm.runInContext(`(${func})(...${JSON.stringify(args)})`, p.context) }))),
     },
   };
   const worker = vm.createContext({ chrome, crypto, setTimeout: setTimer, clearTimeout: clearTimer, Date: FakeDate });
@@ -69,10 +70,10 @@ function world({ frames = [0], active = false } = {}) {
   messages.addListener((m) => heard.push(plain(m)));
   const touched = async (at = now) => {
     const answer = input.touched(1, at);
-    await pass(250);
+    await pass(550);
     return answer;
   };
-  return { pages, load, pass, input, popups, heard, touched, committed, now: () => now, page: pages.get(0) };
+  return { hang: (yes) => (hung = yes), pages, load, pass, input, popups, heard, touched, committed, now: () => now, page: pages.get(0) };
 }
 
 test("the page says that there was input, never what; and is as before a moment after the action", async () => {
@@ -86,7 +87,7 @@ test("the page says that there was input, never what; and is as before a moment 
   assert.deepEqual([w.page.listeners, "__autodomInput" in w.page.window], [[], false]);
 });
 
-test("the watch goes on for a second after the action, and for as long as a click may open a window", async () => {
+test("the watch goes on for as long as a click may open a window", async () => {
   const w = world();
   (await w.popups.watchInput(1))();
   await w.pass(900);
@@ -96,7 +97,7 @@ test("the watch goes on for a second after the action, and for as long as a clic
   (await quiet.popups.watchInput(1))();
   await quiet.pass(900);
   assert.equal(await quiet.touched(), false);
-  await quiet.pass(1000);
+  await quiet.pass(5000);
   assert.equal(await quiet.touched(), null, "nobody watched any more");
   assert.equal(await quiet.touched(50000), null, "nor before");
 });
@@ -145,4 +146,70 @@ test("a frame that takes no script, or came without a word: not known", async ()
   assert.equal(await w.touched(), null);
   w.page.does("pointerdown");
   assert.equal(await w.touched(), true, "what is known is enough");
+});
+
+test("an action that takes longer than the page listens: from then on it is not known", async () => {
+  const w = world();
+  await w.popups.watchInput(1); // and no end
+  await w.pass(59000);
+  assert.equal(await w.touched(), false);
+  await w.pass(2000);
+  w.page.does("pointerdown");
+  assert.equal(await w.touched(), null);
+  assert.deepEqual(w.page.listeners, []);
+});
+
+test("a watch that is renewed counts only the documents that answered", async () => {
+  const w = world({ frames: [0, 4] });
+  await w.popups.watchInput(1);
+  await w.pass(500);
+  w.hang(true);
+  const renewed = w.popups.watchInput(1);
+  await w.pass(1100);
+  await renewed;
+  assert.equal(await w.touched(), null, "none answered");
+  w.hang(false);
+  w.pages.get(4).closed = true;
+  await w.popups.watchInput(1);
+  assert.equal(await w.touched(), null, "one did not");
+  w.pages.get(4).closed = false;
+  await w.popups.watchInput(1);
+  assert.equal(await w.touched(), false);
+});
+
+test("a stop that is late at the page: the worker counts from when it was sent", async () => {
+  const w = world();
+  const end = await w.popups.watchInput(1);
+  end();
+  const at = w.now();
+  assert.ok(w.input.left(1) <= 5000);
+  await w.pass(5100);
+  assert.equal(w.input.left(1), 0);
+  assert.ok(w.page.listeners.length > 0, "the page listens a little longer");
+  assert.equal(await w.touched(at), false);
+});
+
+test("what AutoDOM sent matches only a press that comes shortly after, and only while the page is watched", async () => {
+  const w = world();
+  await w.popups.watchInput(1);
+  w.input.sent(1, { type: "mousePressed", x: 5, y: 6 }); // the page never saw it
+  await w.pass(4000);
+  w.page.does("pointerdown");
+  assert.equal(await w.touched(), true);
+  const idle = world();
+  idle.input.sent(1, { type: "mousePressed", x: 5, y: 6 });
+  await idle.popups.watchInput(1);
+  idle.page.does("pointerdown");
+  assert.equal(await idle.touched(), true);
+});
+
+test("a page that says it was in use as it opened a window: the user, unless AutoDOM sent real input", async () => {
+  for (const sent of [false, true]) {
+    const w = world();
+    await w.popups.watchInput(1);
+    if (sent) w.input.sent(1, { type: "mousePressed", x: 5, y: 6 });
+    await w.pass(3000);
+    w.input.seen(1, { at: w.now(), kind: "active" });
+    assert.equal(await w.touched(), !sent);
+  }
 });

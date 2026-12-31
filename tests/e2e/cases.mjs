@@ -1177,6 +1177,22 @@ function imageSize({ data }) {
       await page.userPress("open");
       await saving;
     },
+    "from a page that keeps the event to itself": async (t, page) => {
+      await page.eval(`void (window.uses = [], ["pointerdown", "pointerup", "mousedown", "mouseup", "click"].forEach((type) => addEventListener(type, (e) => {
+        if (!e.isTrusted || !e.target.closest?.("#open")) return;
+        e.stopImmediatePropagation();
+        if (type === "click") uses.push(navigator.userActivation.isActive), document.getElementById("open").onclick(), uses.push(navigator.userActivation.isActive);
+      }, true)))`);
+      // Before AutoDOM listens, as a page's own script is.
+      await page.eval(`void (save.onclick = () => fetch("/api/item?wait=6000"))`);
+      let saved = false;
+      const saving = t.must("click", { selector: "#save", observe: 8000 }).then(() => (saved = true));
+      await sleep(500);
+      await page.userPress("open");
+      equal(saved, false, "the press came after the action");
+      await saving;
+      deepEqual(await page.eval("uses"), [true, false], "in use before it opens a window, and not after");
+    },
     "right after an action": async (t, page) => {
       await t.must("click", { selector: "#plain" });
       await page.userPress("open");
@@ -1204,7 +1220,7 @@ function imageSize({ data }) {
       },
       expectsError: true,
       check: async (r, _, t) => {
-        match(String(r.error), /was not opened by AutoDOM's page, so it is protected/);
+        match(String(r.error), when === "during wait_for_popup" ? /was not opened by AutoDOM's page, so it is protected/ : /may be the user's: they clicked or typed on that page/);
         await sleep(300);
         equal(await isOpen(t), true, "it was closed");
       },

@@ -629,3 +629,14 @@ test("without isolation, a window the browser says nothing of: close_tab closes 
   sw.chrome.windows.get = get;
   assert.equal((await sw.tool("close_tab", { tabId: 2 })).result.success, true);
 });
+
+test("the refusal says that the popup may be the user's, because of their input, and names the way", async () => {
+  const sw = await plainly();
+  const { windowId, tabId } = await sw.click(undefined, () => sw.input("pointerdown"));
+  for (const [tool, params] of [["close_popup", { windowId }], ["close_tab", { tabId }]]) {
+    const { error } = (await sw.tool(tool, params)).result;
+    assert.match(error, new RegExp(`^Window ${windowId} may be the user's: they clicked or typed on that page just before it opened.*pin_tab \\{tabId: ${tabId}\\}`), tool);
+  }
+  await sw.tool("pin_tab", { tabId });
+  assert.equal(await sw.closes({ windowId }), true);
+});

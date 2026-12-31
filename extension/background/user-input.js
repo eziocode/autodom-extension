@@ -11,7 +11,9 @@
  * one that was sent, by kind, number and place. What matches nothing was the user.
  *
  * Input from before the watch: the page still counts as used for about USER_CLICK_MS after it
- * (navigator.userActivation), and says so when the watch begins.
+ * (navigator.userActivation), and says so when the watch begins ("before"). It also says so when
+ * it opens a window ("active"): then the user did something there even if the page stopped the
+ * event before we heard of it, unless it was real input of AutoDOM's.
  *
  * Exposed as globalThis.AutoDOMUserInput.
  */
@@ -19,10 +21,10 @@
   "use strict";
 
   const USER_CLICK_MS = 5000; // a page may open a window for so long after a click
-  const TAIL_MS = 1000; // what an action causes can come so long after its end
-  const ARRIVAL_MS = 200; // so long the page's word of input may be on its way
+  const DELIVERY_MS = 2000; // what is sent over the debugger is in the page by then
+  const ARRIVAL_MS = 500; // so long the page's word of input may be on its way
   const LAG_MS = 50; // between two clocks that are read one after the other
-  const KEPT_MS = 60000;
+  const KEPT_MS = 10000;
   const NEAR_PX = 3; // two places are the same
   const IN_PAGE = { mousePressed: ["pointerdown"], mouseReleased: ["pointerup", "click"] };
 
@@ -39,21 +41,26 @@
     while (list[0].at < entry.at - KEPT_MS) list.shift();
   };
 
-  /** The watch has begun in these documents: { frameId, documentId } of each. */
-  function begun(tabId, frames) {
+  /**
+   * The watch has begun in these documents: { frameId, documentId } of each that answered.
+   * They were asked at askedAt to listen for listenMs: none stops before that.
+   */
+  function begun(tabId, frames, askedAt, listenMs) {
     const t = noted(tabId);
-    if (t.until < Date.now()) Object.assign(t, { from: Date.now(), frames: [] });
-    t.until = Infinity;
-    t.frames.push(...frames);
+    if (t.until < Date.now()) t.from = Date.now();
+    t.until = askedAt + listenMs;
+    // One that did not answer again may have stopped; one that came meanwhile was not asked.
+    t.frames = frames.length ? [...frames, ...t.frames.filter((frame) => frame.at >= askedAt)] : [];
   }
   /** A document that came while the tab is watched is watched as well. */
-  const joined = (tabId, frame) => void tabs.get(tabId)?.frames.push(frame);
+  const joined = (tabId, frame) => void tabs.get(tabId)?.frames.push({ ...frame, at: Date.now() });
 
-  /** The action is over: the watch goes on for what it may still cause. */
-  function ended(tabId) {
-    const t = noted(tabId);
-    const last = Math.max(t.seen.at(-1)?.at ?? 0, t.sent.at(-1)?.at ?? 0);
-    t.until = Math.max(Date.now() + TAIL_MS, last + USER_CLICK_MS);
+  /**
+   * The action is over; toldAt: when the page is told so. The watch goes on for what the action
+   * may still cause, and until no click from before can count when the next watch begins.
+   */
+  function ended(tabId, toldAt) {
+    noted(tabId).until = toldAt + USER_CLICK_MS;
   }
   /** How long the tab is still watched, in ms. 0: it is not. */
   const left = (tabId) => Math.max(0, (tabs.get(tabId)?.until ?? 0) - Date.now());
@@ -62,15 +69,18 @@
 
   /** To be called before a mouse event goes out over the debugger. */
   function sent(tabId, { type, x, y }) {
+    if (!left(tabId)) return;
     for (const kind of IN_PAGE[type] || []) keep(noted(tabId).sent, { at: Date.now(), kind, x, y });
   }
 
   // What the page saw and AutoDOM did not send. A frame does not know its place in the page.
   function usersInput({ seen, sent }) {
     const open = [...sent];
+    const cameFrom = (o, s, ms) => o.at >= s.at - ms && o.at <= s.at + LAG_MS;
     return seen.filter((s) => {
+      if (s.kind === "active") return !sent.some((o) => cameFrom(o, s, USER_CLICK_MS));
       const near = (a, b) => s.x === undefined || Math.abs(a - b) <= NEAR_PX;
-      const i = open.findIndex((o) => o.kind === s.kind && o.at <= s.at + LAG_MS && near(o.x, s.x) && near(o.y, s.y));
+      const i = open.findIndex((o) => o.kind === s.kind && cameFrom(o, s, DELIVERY_MS) && near(o.x, s.x) && near(o.y, s.y));
       if (i >= 0) open.splice(i, 1);
       return i < 0;
     });
@@ -94,5 +104,5 @@
 
   chrome.tabs?.onRemoved?.addListener((tabId) => tabs.delete(tabId));
 
-  globalThis.AutoDOMUserInput = { USER_CLICK_MS, begun, joined, ended, left, seen, sent, touched };
+  globalThis.AutoDOMUserInput = { begun, joined, ended, left, seen, sent, touched };
 })();

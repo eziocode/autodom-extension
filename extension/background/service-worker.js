@@ -18807,8 +18807,9 @@ const _adoptHint = (tabId, ctx) =>
 const _sessionOf = (ctx) => (ctx?.origin === "schedule" ? WORKFLOW_RUNNER_CLIENT_ID : ctx?.clientId);
 
 // Whose is this tab, for a tool that closes or enters a popup: "own"; "lent" by the user, who
-// may also have opened it (asIs); another "client"'s; or null, the user's or not known. What
-// pages opened was decided when it came (childOf in tab-isolation.js). Without isolation, and
+// may also have opened it (asIs); another "client"'s; "maybe" the user's, who did something on
+// the page just before; or null, the user's or not known. What pages opened was decided when
+// it came (childOf in tab-isolation.js). Without isolation, and
 // for the chat, nobody owns tabs: there it is the tab the caller chose, never just the one in
 // front, and what a page opened because only this caller was acting on it, not the user.
 async function _whoseTab(tab, ctx) {
@@ -18816,14 +18817,18 @@ async function _whoseTab(tab, ctx) {
   const clientId = Tab.clientOwning(tab.id);
   if (clientId) return clientId !== _sessionOf(ctx) ? "client" : Tab.isOwnedByAnyClient(tab.id) ? "own" : "lent";
   if (_isolatedClientId(ctx)) return null;
+  if (tab.id === ctx?.chosenTabId) return "own";
   const caller = _callerOf(ctx);
-  return tab.id === ctx?.chosenTabId || (caller && (await Tab.openedFor(tab.id)) === caller) ? "own" : null;
+  const opened = caller && (await Tab.openedFor(tab.id));
+  if (opened?.caller !== caller || opened.touched === null) return null;
+  return opened.touched ? "maybe" : "own";
 }
 
 // The error for a window that is not the caller's.
 function _protectedWindow(windowId, tab, whose, ctx) {
   if (whose === "client") return { error: `Window ${windowId} belongs to another AutoDOM client, so it is protected.` };
   const hint = tab ? ` ${_adoptHint(tab.id, ctx)}` : "";
+  if (whose === "maybe") return { error: `Window ${windowId} may be the user's: they clicked or typed on that page just before it opened. It is protected.${hint}` };
   return { error: `Window ${windowId} was not opened by AutoDOM's page, so it is protected.${hint}` };
 }
 
@@ -18904,7 +18909,7 @@ async function toolClosePopup(params, ctx) {
     const other = whose.findIndex((owner) => owner !== "own" && owner !== "lent");
     const ours = whose.findIndex((owner) => owner === "own" || owner === "lent");
     if (other >= 0 && ours >= 0) {
-      const owner = whose[other] === "client" ? "another AutoDOM client's" : "not AutoDOM's";
+      const owner = { client: "another AutoDOM client's", maybe: "perhaps the user's" }[whose[other]] || "not AutoDOM's";
       return { error: `Window ${windowId} also holds tab ${tabs[other].id}, which is ${owner}, so it is protected. close_tab {tabId: ${tabs[ours].id}} ${whose[ours] === "own" ? "closes only AutoDOM's tab in it" : "gives the tab that the user lent, or may have opened, back to them"}.` };
     }
     if (other >= 0 || !tabs.length) return _protectedWindow(windowId, tabs[other], whose[other], ctx);

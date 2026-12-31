@@ -28,18 +28,21 @@
   // The page is itself again after this long, should the worker stop before it says so.
   const LONGEST_MS = 60000;
 
-  function _pageWatchOpens(key, longestMs) {
+  function _pageWatchOpens(key, longestMs, input) {
     const open = window.open;
     const native = typeof open === "function" && open.name === "open" && /^function open\(\) \{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(open));
     const doc = Math.random().toString(36).slice(2);
     const tried = [];
     const asked = []; // { e, url }: whether the page prevented it is known only later
     const all = () => [...tried, ...asked.filter(({ e }) => !e.defaultPrevented).map(({ url }) => ({ url, sure: false }))].slice(0, 100); // MOST_TRIES
-    const tell = () => window.dispatchEvent(new CustomEvent(key, { detail: JSON.stringify({ doc, tried: all() }) }));
+    const tell = (more) => window.dispatchEvent(new CustomEvent(key, { detail: JSON.stringify({ doc, tried: all(), ...more }) }));
     const absolute = (url) => new URL(url, document.baseURI).href;
     const watched = native && new Proxy(open, {
       apply(target, self, args) {
+        // When the page was in use; a window that opens uses that up.
+        const activeAt = input && navigator.userActivation?.isActive ? Date.now() : 0;
         const opened = Reflect.apply(target, self, args);
+        if (activeAt) tell({ activeAt });
         try {
           const [url, , features] = args;
           if (opened === null) {
@@ -100,13 +103,11 @@
     if (globalThis.__autodomInput) return void globalThis.__autodomInput.goOn(inputMs);
     const TYPES = ["pointerdown", "pointerup", "click", "keydown"];
     let until = Date.now() + inputMs;
-    let last = -Infinity;
     let timer;
     const tellInput = (e) => {
       if (!e.isTrusted) return;
-      last = Date.now();
       const place = e.type !== "keydown" && window.top === window ? { x: e.clientX, y: e.clientY } : {};
-      say({ type: "AUTODOM_USER_INPUT", at: last, kind: e.type, ...place });
+      say({ type: "AUTODOM_USER_INPUT", at: Date.now(), kind: e.type, ...place });
     };
     const stop = () => {
       for (const type of TYPES) removeEventListener(type, tellInput, true);
@@ -123,9 +124,9 @@
         until = Math.max(until, Date.now() + ms);
         wait();
       },
-      // A little longer than the worker counts on it (ended in user-input.js).
+      // Longer than the worker counts on it: USER_CLICK_MS from when it sent this (user-input.js).
       end() {
-        until = Math.max(Date.now() + 1000, last + 5000) + 500;
+        until = Date.now() + 5500;
         wait();
       },
     };
@@ -162,7 +163,9 @@
     const watched = told.get(message.key);
     if (watched?.tabId !== sender.tab.id) return;
     try {
-      note(watched.byDocument, JSON.parse(message.told) ?? undefined);
+      const what = JSON.parse(message.told) ?? undefined;
+      if (what?.activeAt > 0) AutoDOMUserInput.seen(watched.tabId, { at: Math.min(what.activeAt, Date.now()), kind: "active" });
+      note(watched.byDocument, what);
     } catch (_) {} // not from us
   });
 
@@ -192,13 +195,14 @@
 
   // key: of a watch for blocked windows that goes on beside it, or null.
   async function listen(tabId, key, input) {
+    const askedAt = Date.now();
     const frames = await inPage(tabId, _pageTellOpens, [key, input ? LONGEST_MS : 0], "ISOLATED");
-    if (input) AutoDOMUserInput.begun(tabId, frames || []);
+    if (input) AutoDOMUserInput.begun(tabId, frames || [], askedAt, LONGEST_MS);
   }
 
   const joiners = new Set(); // tabs where a document came while they were watched
-  function endInput(tabId, inEveryFrame) {
-    AutoDOMUserInput.ended(tabId);
+  function endInput(tabId, inEveryFrame, toldAt = Date.now()) {
+    AutoDOMUserInput.ended(tabId, toldAt);
     if (joiners.delete(tabId) || inEveryFrame) void inPage(tabId, _pageEndInput, [], "ISOLATED");
   }
 
@@ -225,11 +229,12 @@
     const key = crypto.randomUUID(); // a fixed name would let a page recognise AutoDOM
     const byDocument = new Map();
     told.set(key, { tabId, byDocument });
-    await Promise.all([listen(tabId, key, input), inPage(tabId, _pageWatchOpens, [key, LONGEST_MS])]);
+    await Promise.all([listen(tabId, key, input), inPage(tabId, _pageWatchOpens, [key, LONGEST_MS, input])]);
     let answer = null;
     const stop = async () => {
+      const toldAt = Date.now();
       const frames = (await inPage(tabId, _pageStopWatchingOpens, [key])) || [];
-      if (input) endInput(tabId);
+      if (input) endInput(tabId, false, toldAt);
       told.delete(key);
       for (const { result } of frames) note(byDocument, result ?? undefined);
       const tried = [...byDocument.values()].flat();

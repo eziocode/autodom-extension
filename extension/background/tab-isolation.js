@@ -769,13 +769,13 @@
   }
 
   /**
-   * The one caller, as actsOn was told, whose action made a page open this tab. null when there
-   * was none, or more than one, when the user had done something there (touched in
-   * user-input.js), or when that is not known.
+   * { caller, touched }: the one caller, as actsOn was told, that was acting on the page as it
+   * opened this tab, and whether the user had done something there (true, false, or null for not
+   * known: user-input.js). null when no caller was acting, or more than one.
    */
   async function openedFor(tabId) {
     const { actors, touched } = newTabs.get(tabId) || {};
-    return actors?.length === 1 && (await touched) === false ? actors[0] : null;
+    return actors?.length === 1 ? { caller: actors[0], touched: (await touched) ?? null } : null;
   }
 
   // Called with (clientId, { tabId, url }) when a tab that a session's page opened is the session's.

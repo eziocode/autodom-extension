@@ -1177,6 +1177,14 @@
  },
  {
   "tool": "close_popup",
+  "case": "isolation off: a popup the user opens from a page that keeps the event to itself stays",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 7079,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
   "case": "isolation off: a popup the user opens right after an action stays",
   "group": "tabs",
   "status": "pass",
