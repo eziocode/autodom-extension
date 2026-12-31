@@ -261,8 +261,9 @@
     let free = 0; // when the line has passed on all it was given
     const now = () => tabs.get(tabId) ?? {};
 
-    function onBeforeRequest({ url, type }) {
+    function onBeforeRequest({ requestId, url, type }) {
       if (!now().network?.offline || url.includes(DIALOG_CALL)) return;
+      AutoDOMFirefoxNet.offline(tabId, requestId);
       if (type === "main_frame") leaving.get(tabId)?.forEach((lost) => lost());
       return { cancel: true };
     }
@@ -322,6 +323,7 @@
     webRequest.onBeforeSendHeaders.addListener(onBeforeSendHeaders, filter, ["blocking", "requestHeaders"]);
     webRequest.onHeadersReceived.addListener(onHeadersReceived, filter, ["blocking", "responseHeaders"]);
     webRequest.onErrorOccurred.addListener(onErrorOccurred, filter);
+    AutoDOMFirefoxFetch.listenLast(tabId);
     listening.set(tabId, () => {
       webRequest.onBeforeRequest.removeListener(onBeforeRequest);
       webRequest.onBeforeSendHeaders.removeListener(onBeforeSendHeaders);

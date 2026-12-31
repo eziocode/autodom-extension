@@ -125,11 +125,54 @@ answering those commands leaves the tools the same in both browsers.
     lost the page. Closing never fails because of it.
   - Parts of an option have their own reason in `NOT_POSSIBLE`, as
     `Emulation.setDeviceMetricsOverride.mobile`; `_emulateParts` in the service worker asks for them.
+- `extension/firefox/net-domain.js`: `Network.*` and the page's load events, made from
+  `chrome.webRequest` and `webNavigation` for `debug-capture.js` and `har-recorder.js`.
+  - A request is told once its headers are known: the content type decides what is redacted.
+  - Bodies are copied with `filterResponseData`, only for a recording (`maxPostDataSize` above 0),
+    each piece after the page has it; at most 1 MB each, 64 MB in all, for 10 s after the end.
+  - A request the page's service worker answers gets its status from the page's performance entries;
+    without one in 60 s it is told with status 0 and as uncertain.
+  - Firefox reports a cross-site answer the page may not read as a success. A missing or wrong
+    `Access-Control-Allow-Origin` is seen here; whether cookies were allowed is asked of the page.
+  - `extension/firefox/page-records.js` matches the page's records (no IDs) by address, start and
+    document. Preflights have none; a cancelled one can have the answer's status when that had
+    begun, and a call cancelled at once has a record though no request is told. The page's clock is
+    compared with the add-on's each time, because it can stand still while the computer sleeps. Where
+    it stays open whose record it is, the request is uncertain: `uncertain` in the lists, also with `failedOnly`, and the entry's `comment` in a HAR.
+    `har_entries` and `wait_for_request` with status `failed` leave them out and say so in `note`.
+  - With access to some websites only, `webRequest` leaves out requests to the others. The network tools
+    and a HAR's comment say so (`unseenRequests`).
+  - Not known: DNS, connect and TLS times, the initiator, fetch or XMLHttpRequest (both "XHR"), the
+    parts of a multipart form.
+- `extension/firefox/page-hooks.js` (`AutoDOMFirefoxHooks`): scripts in captured or mocked tabs only.
+  The text of a new page is held back with a stream filter until they are in it (at most 3 s, and
+  not past the background page's `unload`: what is not written by then the page never gets), so they run before its first script; an `about:blank` or `srcdoc` frame has no such text and can
+  miss that. Also `Runtime.enable` and `Log.enable`. A
+  page in an endless loop runs no script, so installing ends after 5 s and removing after 1 s. A hook
+  the background page no longer knows, after a restart, gets `false` and leaves. Console messages
+  of documents from before the tab's host changed are dropped: a frame in another process can send
+  some after `debug-capture.js` has emptied its lists.
+  - `records-hook.js`, with `Network.enable`: an observer in the add-on's own world that keeps the
+    page's last 2000 records from the start of the capture, because the browser's own list stops at
+    250. It also reads what the page sees (status 0 for an answer it was refused) with the page's own
+    getter; if the page replaced that before the capture, such a request is uncertain.
+  - `console-hook.js` hears errors, rejections and policy violations and describes values;
+    `console-page.js` wraps the console methods in the page.
+- `extension/firefox/fetch-domain.js`: `Fetch.*` for `network_rules`, in a blocking
+  `onBeforeSendHeaders`. Mocks are answered in the page: `mock-page.js` wraps `fetch` and
+  `XMLHttpRequest`, and `mock-hook.js` asks with `Fetch.requestPaused` and `onlyMock` before there is
+  a request. Any other mocked request is cancelled, and the rule gets `notDelivered`.
+  The hook goes in first: when the page takes no scripts, `add` is an error and the rules stay as they were.
+- **Emulation, rules and captures on one tab.** Each has listeners and stream filters of its own, and ends
+  by itself. A page's text passes all filters in turn; each lets go once its script is in, and none
+  waits for another. Offline comes before the rules, except for a mock, which needs no request. Of a
+  latency and a `delay` rule the longer one counts. A rule's header goes before the emulated user agent
+  (`listenLast`). `emulate` sends `Network.enable` without parameters, which starts no capture here.
 
 ## Connected to
 
 - **owns:** the set of attached tabs, the command table, the held dialogs, the hook's registration,
-  the emulation of each tab and its popup windows.
+  the requests, bodies and paused calls of captured tabs, the emulation of each tab and its popup windows.
 - **owned-by:** the background page.
 - **joins:** [browser-adapter](browser-adapter.md), [sw-tool-handlers](sw-tool-handlers.md).
 - **looks-like-but-is-not:** `_debuggerAttached` in the service worker, which tracks the same tabs
@@ -138,8 +181,9 @@ answering those commands leaves the tools the same in both browsers.
 ## If you change this
 
 - **Hits:** `tests/firefox-cdp-shim.test.mjs`, `tests/firefox-dialogs.test.mjs`,
-  `tests/firefox-access.test.mjs`, `tests/firefox-recorder.test.mjs`, `tests/firefox-emulation.test.mjs`;
-  end-to-end groups `capture`, `files`, `dialogs`, `restricted`, `media`, `emulation` and `csp`. Changing the
+  `tests/firefox-access.test.mjs`, `tests/firefox-recorder.test.mjs`, `tests/firefox-net-domain.test.mjs`,
+  `tests/firefox-emulation.test.mjs`; end-to-end groups `capture`, `files`, `dialogs`, `network`,
+  `restricted`, `media`, `emulation` and `csp`. Changing the
   expressions in `_stepSnap` or `toolUploadFile` breaks their match in `page-domain.js`.
 - **Does not hit:** Chromium, which never loads these files.
 
@@ -149,10 +193,14 @@ answering those commands leaves the tools the same in both browsers.
 |---|---|
 | service worker | sends commands, listens to events |
 | pages in AutoDOM's tabs | run `dialog-page.js`, `dialog-hook.js` and, while emulated, `emulation-page.js` |
+| pages in captured or mocked tabs | run `console-hook.js`, `console-page.js`, `records-hook.js`, `mock-hook.js`, `mock-page.js` |
 
 ## See
 
 - Source: `extension/firefox/cdp-shim.js`, `extension/firefox/page-domain.js`,
   `extension/firefox/dialogs.js`, `extension/firefox/dialog-hook.js`, `extension/firefox/dialog-page.js`,
   `extension/firefox/site-access.js`, `extension/firefox/recorder.js`,
-  `extension/firefox/emulation-domain.js`, `extension/firefox/emulation-page.js`
+  `extension/firefox/emulation-domain.js`, `extension/firefox/emulation-page.js`,
+  `extension/firefox/net-domain.js`, `extension/firefox/page-records.js`, `extension/firefox/fetch-domain.js`, `extension/firefox/page-hooks.js`,
+  `extension/firefox/console-hook.js`, `extension/firefox/console-page.js`,
+  `extension/firefox/records-hook.js`, `extension/firefox/mock-hook.js`, `extension/firefox/mock-page.js`

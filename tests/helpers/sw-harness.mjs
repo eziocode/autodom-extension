@@ -164,6 +164,7 @@ export function loadSw(page = {}) {
   if (page.gecko) {
     for (const api of ["offscreen", "sidePanel", "tabCapture"]) chrome[api] = undefined;
     chrome.runtime.getPlatformInfo = async () => ({ os: "mac" });
+    for (const name of ["onBeforeSendHeaders", "onSendHeaders", "onHeadersReceived", "onBeforeRedirect", "onResponseStarted"]) chrome.webRequest[name] = event();
     // page.siteAccess: false, or the origins the user has left it with
     chrome.permissions = {
       contains: async ({ origins }) => page.siteAccess === undefined || (page.siteAccess || []).some((origin) => origin === "<all_urls>" || origin === origins[0]),
@@ -210,7 +211,8 @@ export function loadSw(page = {}) {
     sendMessage: async (tabId, message) => void page.tabMessage?.(tabId, message),
   });
   chrome.scripting = {
-    async executeScript({ func, args, target, world }) {
+    async executeScript({ func, args, target, world, files }) {
+      if (files) return [{ frameId: 0 }];
       // As Chromium does; Firefox takes it.
       const missing = page.gecko ? -1 : (args || []).findIndex((arg) => arg === undefined);
       if (missing >= 0) throw new Error(`Error at property 'args': Error at index ${missing}: Value is unserializable.`);

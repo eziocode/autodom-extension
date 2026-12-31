@@ -261,7 +261,7 @@ function makeFirefox({ tab = {}, more = [], biggest = 5000, unreachable = false,
     return { ...out, all: performance.now() - started, parts: filter?.written.map(([, n]) => n), filtered: Boolean(filter) };
   }
 
-  const webNavigation = { onCommitted: event(), onCompleted: event(), onBeforeNavigate: event(), getFrame: async () => null };
+  const webNavigation = { onCommitted: event(), onDOMContentLoaded: event(), onCompleted: event(), onBeforeNavigate: event(), getFrame: async () => null };
   // The tab goes to a new document, whose first script notes what it sees.
   async function open(tabId, { document: more = {}, url = SITE, mime = "text/html", ...rest } = {}) {
     let fresh;

@@ -535,9 +535,6 @@ test("commands nobody answers: the tool refuses, by name, before it does anythin
     const { result } = await sw.tool("emulate", { [option]: value });
     assert.match(String(result.error), new RegExp(`^emulate ${option} is not possible in Firefox: \\S`));
   }
-  for (const action of ["list", "clear"]) {
-    assert.match(String((await sw.tool("network_rules", { action })).result.error), /^network_rules is not possible in Firefox: \S/);
-  }
   const mixed = await sw.tool("emulate", { userAgent: "x", timezone: "Asia/Kolkata" });
   assert.match(mixed.result.error, /^emulate timezone is not possible/);
   assert.equal(sw.run("_debuggerAttached.size"), 0);
@@ -548,13 +545,4 @@ test("commands nobody answers: the tool refuses, by name, before it does anythin
   assert.match((await sw.tool("emulate", { userAgent: "y", timezone: "Asia/Kolkata" })).result.error, /^emulate timezone is not possible/);
   assert.deepEqual(sent, ["x"]);
   assert.equal((await sw.tool("emulate", { reset: true })).result.success, true);
-});
-
-test("console and network fall back to what the page itself knows, as before", async () => {
-  const { sw } = await firefox();
-  const logs = (await sw.tool("get_console_logs", {})).result;
-  assert.equal(logs.source, "in-page");
-  assert.match(logs.note, /not available in this browser/);
-  assert.equal((await sw.tool("get_network_requests", {})).result.source, "performance-api");
-  assert.equal(sw.run("_debuggerAttached.size"), 0);
 });

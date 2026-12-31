@@ -41,6 +41,10 @@ export const FIREFOX_SCRIPTS = [
   "firefox/page-domain.js",
   "firefox/dialogs.js",
   "firefox/emulation-domain.js",
+  "firefox/page-hooks.js",
+  "firefox/page-records.js",
+  "firefox/net-domain.js",
+  "firefox/fetch-domain.js",
   "common/tab-recorder.js",
   "firefox/recorder.js",
 ];

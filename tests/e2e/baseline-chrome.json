@@ -1665,6 +1665,22 @@
  },
  {
   "tool": "get_network_requests",
+  "case": "a call that is cancelled and repeated at once, through a service worker",
+  "group": "network",
+  "status": "pass",
+  "ms": 1538,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "a call that is cancelled and repeated at once, to another site",
+  "group": "network",
+  "status": "pass",
+  "ms": 562,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
   "case": "method, status and failures",
   "group": "network",
   "status": "pass",
@@ -1821,6 +1837,182 @@
   "group": "network",
   "status": "pass",
   "ms": 139,
+  "detail": ""
+ },
+ {
+  "tool": "get_console_logs",
+  "case": "what the first script of a page writes and throws, after a reload",
+  "group": "network",
+  "status": "pass",
+  "ms": 1346,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "redirects, the cache, and why requests failed",
+  "group": "network",
+  "status": "pass",
+  "ms": 247,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "a service worker answers",
+  "group": "network",
+  "status": "pass",
+  "ms": 685,
+  "detail": ""
+ },
+ {
+  "tool": "har_entries",
+  "case": "an event stream reaches the page piece by piece, and is recorded",
+  "group": "network",
+  "status": "pass",
+  "ms": 1094,
+  "detail": ""
+ },
+ {
+  "tool": "har_stop",
+  "case": "a large body is cut and marked, and a password is not kept",
+  "group": "network",
+  "status": "pass",
+  "ms": 110,
+  "detail": ""
+ },
+ {
+  "tool": "network_rules",
+  "case": "mock: fetch on a page with default-src 'self', also after a reload",
+  "group": "network",
+  "status": "pass",
+  "ms": 154,
+  "detail": ""
+ },
+ {
+  "tool": "network_rules",
+  "case": "mock: xhr on a page with default-src 'self', also after a reload",
+  "group": "network",
+  "status": "pass",
+  "ms": 150,
+  "detail": ""
+ },
+ {
+  "tool": "network_rules",
+  "case": "mock: a recording shows it like a request, with the rule",
+  "group": "network",
+  "status": "pass",
+  "ms": 85,
+  "detail": ""
+ },
+ {
+  "tool": "network_rules",
+  "case": "times: only so many requests",
+  "group": "network",
+  "status": "pass",
+  "ms": 145,
+  "detail": ""
+ },
+ {
+  "tool": "network_rules",
+  "case": "remove: only the rule that is named goes",
+  "group": "network",
+  "status": "pass",
+  "ms": 78,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "a cross-site call after its preflight is a plain success",
+  "group": "network",
+  "status": "pass",
+  "ms": 412,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "a new page and its frame that load 250 files: only the refused calls have failed",
+  "group": "network",
+  "status": "pass",
+  "ms": 7379,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "a page that had loaded 250 files before the capture: only the refused call has failed",
+  "group": "network",
+  "status": "pass",
+  "ms": 5170,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "a picture of another site that a service worker fetched is no failure",
+  "group": "network",
+  "status": "pass",
+  "ms": 2567,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "refused with cookies, then asked again without: the second is no failure",
+  "group": "network",
+  "status": "pass",
+  "ms": 1527,
+  "detail": ""
+ },
+ {
+  "tool": "har_stop",
+  "case": "no password is kept, however the page spells Content-Type",
+  "group": "network",
+  "status": "pass",
+  "ms": 336,
+  "detail": ""
+ },
+ {
+  "tool": "har_stop",
+  "case": "mocked: no password is kept, however the page spells Content-Type",
+  "group": "network",
+  "status": "pass",
+  "ms": 338,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "an answer that may not be read with cookies is a failure",
+  "group": "network",
+  "status": "pass",
+  "ms": 532,
+  "detail": ""
+ },
+ {
+  "tool": "get_console_logs",
+  "case": "what a page says as it is left is not shown under the next site",
+  "group": "network",
+  "status": "pass",
+  "ms": 1313,
+  "detail": ""
+ },
+ {
+  "tool": "har_stop",
+  "case": "a page that a service worker answers: later requests belong to it",
+  "group": "network",
+  "status": "pass",
+  "ms": 1851,
+  "detail": ""
+ },
+ {
+  "tool": "har_stop",
+  "case": "a mocked form keeps no password either",
+  "group": "network",
+  "status": "pass",
+  "ms": 252,
+  "detail": ""
+ },
+ {
+  "tool": "finish_session",
+  "case": "ends the rules of a tab the user keeps",
+  "group": "network",
+  "status": "pass",
+  "ms": 293,
   "detail": ""
  },
  {

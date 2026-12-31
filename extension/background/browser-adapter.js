@@ -39,6 +39,15 @@
  *     leavePage(what, tabId, leave) -> Promise   runs leave(), which navigates or closes the
  *                                     tab. { error } when the page asks the user first and
  *                                     this browser lets nobody else answer
+ *     captureSource: { console, network,   where captured output comes from, for `source`
+ *                      recorded, note,      the same for a recording's comment; what else to
+ *                                     know about captured requests, or ""
+ *                      uncertain }     finds in a status text why the request may have failed
+ *     consoleNote(tabId)              what to say with the captured console messages, or ""
+ *     networkRules(tabId, rules) -> { error } | { note } | null   the rules network_rules is
+ *                                     about to apply to the tab, or, when that failed, those
+ *                                     that stay. error: this browser cannot do one
+ *     whyNotType(resourceType)        why requests cannot be picked by this type, or null
  *     giveBack(tabId) -> Promise<string | undefined>   ends all emulation in a tab that is the
  *                                     user's again; what could not be put back
  *     emulating(getTab, clientId, work) -> Promise   runs a tool that emulates something in the
@@ -69,8 +78,9 @@
  *                                     stream. null: the offscreen page does (Chromium)
  *     onRecording(fn)                 fn(tabId | null) when a recording began or ended. Only where
  *                                     the browser itself does not mark the tab. Chromium has none
- *     unseenRequests() -> Promise<string | null>   that chrome.webRequest does not report every
- *                                     request of a page right now, and which it leaves out
+ *     unseenRequests(so) -> Promise<string | null>   that chrome.webRequest does not report every
+ *                                     request of a page right now, and which it leaves out.
+ *                                     so: what follows from it for the caller
  *     updateNote(installType) -> string   only where the browser alone updates AutoDOM and
  *                                     cannot be asked to look: what to tell the user.
  *                                     Chromium has none
@@ -172,6 +182,10 @@
     dialogNotReported() {},
     dialogToAnswer() {},
     leavePage: (_what, _tabId, leave) => leave(),
+    captureSource: { console: "cdp", network: "cdp", recorded: "over the DevTools protocol", note: "" },
+    consoleNote: () => "",
+    networkRules: () => null,
+    whyNotType: () => null,
     noteOnReply() {},
     giveBack: async () => {}, // it ended with the debugger
     emulating: (_getTab, _clientId, work) => work(),

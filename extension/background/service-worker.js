@@ -11544,7 +11544,7 @@ async function toolExtractText(params, ctx) {
 
 // ─── Console / network capture (CDP, see debug-capture.js) ──
 // Both tools start capture on first use and keep it running for the tab.
-// Where CDP is unavailable (Firefox, attach refused — e.g. DevTools already
+// Where CDP is unavailable (attach refused — e.g. DevTools already
 // attached) they fall back to the in-page capture below.
 
 let _debugCaptureReady = false;
@@ -11594,15 +11594,17 @@ async function toolGetNetworkRequests(params, ctx) {
   });
   const artifactRe = /(\.(?:gz|zip|json|ndjson|html?|csv|txt|log)(?:[?#]|$)|artifact|report|sync[\s_-]*history|api\/)/i;
   const marked = requests.map((r) => ({ ...r, artifactCandidate: artifactRe.test(r.url) }));
+  marked.forEach(_takeUncertain);
   const out = params?.artifactOnly === true ? marked.filter((r) => r.artifactCandidate) : marked;
   if (params?.stop === true) await capture.cap.stop(tab.id);
+  const note = await _requestsNote(out, capture.started ? _CAPTURE_STARTED_NOTE : "");
   return {
-    source: "cdp",
+    source: AutoDOMBrowser.captureSource.network,
     requests: out,
     total,
     truncated,
     artifactCandidates: out.filter((r) => r.artifactCandidate).map((r) => r.url),
-    ...(capture.started && { note: _CAPTURE_STARTED_NOTE }),
+    ...(note && { note }),
     ...(params?.stop === true && { captureStopped: true }),
   };
 }
@@ -11621,13 +11623,14 @@ async function toolGetConsoleLogs(params, ctx) {
     limit: params?.limit || 100,
     clear: params?.clear === true,
   });
+  const note = [capture.started && _CAPTURE_STARTED_NOTE, AutoDOMBrowser.consoleNote(tab.id)].filter(Boolean).join(" ");
   if (params?.stop === true) await capture.cap.stop(tab.id);
   return {
-    source: "cdp",
+    source: AutoDOMBrowser.captureSource.console,
     logs: messages,
     total,
     truncated,
-    ...(capture.started && { note: _CAPTURE_STARTED_NOTE }),
+    ...(note && { note }),
     ...(params?.stop === true && { captureStopped: true }),
   };
 }
@@ -11691,7 +11694,8 @@ async function toolHarStart(params, ctx) {
       note = `User actions are not captured: ${rec?.error || "workflow recorder unavailable"}`;
     }
   }
-  _harTabs.set(tab.id, { ownsRecorder: actions, captureStarted: capture.started });
+  const missing = await _missingRequests();
+  _harTabs.set(tab.id, { ownsRecorder: actions, captureStarted: capture.started, missing });
 
   if (params?.url) await toolNavigate({ url: params.url }, ctx);
   return {
@@ -11703,7 +11707,8 @@ async function toolHarStart(params, ctx) {
     ...(note && { note }),
     hint:
       "Recording network traffic" + (actions ? " and the user's clicks, typing and navigations" : "") +
-      " in this tab. Ask the user to perform the flow in that tab (it is in the AutoDOM tab group), then call har_stop. Use har_status to watch progress.",
+      " in this tab. Ask the user to perform the flow in that tab (it is in the AutoDOM tab group), then call har_stop. Use har_status to watch progress." +
+      (AutoDOMBrowser.captureSource.note && ` ${AutoDOMBrowser.captureSource.note}`) + (missing && ` ${missing}`),
   };
 }
 
@@ -11737,12 +11742,19 @@ async function toolHarStop(params, ctx) {
   }
   const manifest = chrome.runtime.getManifest?.() || {};
   const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
-  const browserMatch = /(Edg|OPR|Chrome)\/([\d.]+)/.exec(ua);
+  const browserMatch = /(Edg|OPR|Chrome|Firefox)\/([\d.]+)/.exec(ua);
   const result = await har.stop(tab.id, {
     actions,
     creator: { name: "AutoDOM", version: manifest.version || "" },
     ...(browserMatch && { browser: { name: browserMatch[1] === "Edg" ? "Edge" : browserMatch[1], version: browserMatch[2] } }),
   });
+  for (const entry of result.har.log.entries) {
+    const uncertain = _takeUncertain(entry.response);
+    if (uncertain) entry.comment = `Uncertain: ${uncertain}.`;
+  }
+  result.har.log.comment = result.har.log.comment.replace("over the DevTools protocol", AutoDOMBrowser.captureSource.recorded);
+  const missing = (await _missingRequests()) || meta.missing; // the access can have changed
+  if (missing) result.har.log.comment += ` ${missing}`;
   if (meta.captureStarted) await globalThis.AutoDOMDebugCapture?.stop(tab.id).catch(() => {});
   let host = "page";
   try { host = new URL(tab.url).hostname || host; } catch (_) {}
@@ -11751,22 +11763,64 @@ async function toolHarStop(params, ctx) {
     tabId: tab.id,
     host,
     ...result,
+    ...(missing && { note: missing }),
     ...(meta.ownsRecorder && {
       workflowDraft: "The user actions are also kept as a workflow draft: workflow_save keeps it as a replayable workflow.",
     }),
   };
 }
 
+// Takes the reason why a request may have failed out of its status text (Firefox).
+function _takeUncertain(response) {
+  const found = AutoDOMBrowser.captureSource.uncertain?.exec(response?.statusText || "");
+  if (found) response.statusText = response.statusText.slice(0, found.index);
+  return found?.[1];
+}
+
+// What to know about the listed requests. first: said whatever is listed.
+async function _requestsNote(rows, first = "") {
+  const { note } = AutoDOMBrowser.captureSource;
+  return [first, note && (first || rows.some((r) => r?.type === "XHR")) ? note : "", await _missingRequests()].filter(Boolean).join(" ");
+}
+
+// Firefox, where the user allowed some websites only.
+const _missingRequests = async () => (await AutoDOMBrowser.unseenRequests?.("requests to other websites are missing here")) ?? "";
+
+// What to know about a list of failed requests: the uncertain ones are not in it (Firefox).
+async function _uncertainNote(har, tabId, q) {
+  if (q.status !== "failed" || q.seq != null || !AutoDOMBrowser.captureSource.uncertain) return "";
+  const all = await har.waitFor(tabId, { ...q, status: null }, { count: Infinity, timeoutMs: 0 }); // those there are
+  const count = (all?.entries || []).filter((e) => _takeUncertain({ ...e.response })).length;
+  if (!count) return "";
+  return `${count} request${count === 1 ? "" : "s"} may have failed, which is uncertain in Firefox, and ${count === 1 ? "is" : "are"} not in this list; without status they are listed, with the field uncertain.`;
+}
+
+// For a tool that picks requests by type: the error where this browser cannot, else null.
+function _typeRefused(tool, type) {
+  const reason = type ? AutoDOMBrowser.whyNotType(type) : null;
+  return reason ? AutoDOMBrowser.notPossible(`${tool} resourceType ${type}`, reason) : null;
+}
+
 // API assertions over the running recording.
 async function toolHarEntries(params, ctx) {
+  const refused = _typeRefused("har_entries", params?.resourceType);
+  if (refused) return refused;
   const har = _harRecorder();
   const tabId = har ? await _harTabId(har, params, ctx) : null;
   const res = tabId != null ? har.query(tabId, params || {}) : null;
   if (!res) return { error: _NO_HAR };
-  return { ok: true, tabId, total: res.total, shown: res.rows.length, rows: res.rows };
+  const note = [await _uncertainNote(har, tabId, params || {}), await _requestsNote(res.rows)].filter(Boolean).join(" ");
+  for (const row of res.rows) {
+    const entry = har._sessions.get(tabId).entries.find((e) => e._autodom.seq === row.seq);
+    const uncertain = _takeUncertain({ ...entry?.response });
+    if (uncertain) row.uncertain = uncertain;
+  }
+  return { ok: true, tabId, total: res.total, shown: res.rows.length, rows: res.rows, ...(note && { note }) };
 }
 
 async function toolWaitForRequest(params, ctx) {
+  const refused = _typeRefused("wait_for_request", params?.resourceType);
+  if (refused) return refused;
   const har = _harRecorder();
   const tabId = har ? await _harTabId(har, params, ctx) : null;
   if (tabId == null || !har.recordingTabs().includes(tabId)) return { error: _NO_HAR };
@@ -11789,14 +11843,19 @@ async function toolWaitForRequest(params, ctx) {
     jsonPath: params?.jsonPath,
   };
   const rows = [];
-  for (const e of res?.entries || []) rows.push(har.row(await har.bodyOf(e), opts));
-  if (res?.matched) return { ok: true, matched: true, elapsedMs: Date.now() - started, ...(rows.length === 1 ? { request: rows[0] } : { requests: rows }) };
+  for (const e of res?.entries || []) {
+    const uncertain = _takeUncertain({ ...e.response });
+    rows.push({ ...har.row(await har.bodyOf(e), opts), ...(uncertain && { uncertain }) });
+  }
+  const note = [!res?.matched && (await _uncertainNote(har, tabId, q)), await _requestsNote(rows)].filter(Boolean).join(" ");
+  if (res?.matched) return { ok: true, matched: true, elapsedMs: Date.now() - started, ...(rows.length === 1 ? { request: rows[0] } : { requests: rows }), ...(note && { note }) };
   return {
     ok: true,
     matched: false,
     error: `No ${params?.method || ""} request matching "${params?.urlPattern || "*"}"${params?.status ? ` with status ${params.status}` : ""} within ${timeoutMs} ms${res?.stopped ? " (the recording was stopped)" : ""}`,
     ...(rows.length && { partial: rows }),
     nearMisses: har.nearMisses(tabId, q),
+    ...(note && { note }),
   };
 }
 
@@ -17218,7 +17277,8 @@ function _b64(text) {
 async function _answerPaused(tabId, p) {
   const send = (method, params) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, { requestId: p.requestId, ...params });
   const rule = _ruleFor(tabId, p.request, p.resourceType);
-  if (!rule) return send("Fetch.continueRequest");
+  // onlyMock (Firefox): the page asks before it makes the request, which is paused again.
+  if (!rule || (p.onlyMock && rule.do !== "mock")) return send("Fetch.continueRequest");
   rule.hits += 1;
   // Notes about the request. Whatever goes wrong here, the rule still applies: a throw would let it through.
   try {
@@ -17249,7 +17309,8 @@ async function _answerPaused(tabId, p) {
   if (origin && !has("access-control-allow-origin")) {
     headers.push({ name: "Access-Control-Allow-Origin", value: origin }, { name: "Access-Control-Allow-Credentials", value: "true" });
   }
-  return send("Fetch.fulfillRequest", { responseCode: rule.status, responseHeaders: headers, body: rule._body });
+  const done = await send("Fetch.fulfillRequest", { responseCode: rule.status, responseHeaders: headers, body: rule._body });
+  if (done?.notDelivered) rule.notDelivered = done.notDelivered;
 }
 
 function _ensureNetworkRuleListener() {
@@ -17328,6 +17389,8 @@ async function toolNetworkRules(params, ctx) {
     return { error: `Unknown action "${action}" (add, remove, list, clear)` };
   }
 
+  const told = AutoDOMBrowser.networkRules(tabId, next);
+  if (told?.error) return told;
   const send = (method, p) => AutoDOMBrowser.cdp.sendCommand({ tabId }, method, p || {});
   if (!next.length) {
     _networkRules.delete(tabId);
@@ -17336,12 +17399,23 @@ async function toolNetworkRules(params, ctx) {
     detachDebuggerSafe(tabId).catch(() => {});
     return { ok: true, tabId, rules: [] };
   }
-  await ensureDebugger(tabId);
-  _ensureNetworkRuleListener();
-  _networkRules.set(tabId, { rules: next, seq: state.seq });
-  await send("Fetch.enable", { patterns: _fetchPatterns(next) });
+  const before = _networkRules.get(tabId);
+  try {
+    await ensureDebugger(tabId);
+    _ensureNetworkRuleListener();
+    _networkRules.set(tabId, { rules: next, seq: state.seq });
+    await send("Fetch.enable", { patterns: _fetchPatterns(next) });
+  } catch (err) {
+    // An error means that nothing was applied. The rules before end with the session.
+    const stays = before && _debuggerAttached.has(tabId);
+    if (stays) _networkRules.set(tabId, before);
+    else _networkRules.delete(tabId);
+    AutoDOMBrowser.networkRules(tabId, stays ? before.rules : []);
+    detachDebuggerSafe(tabId).catch(() => {});
+    throw err;
+  }
   _holdDebugger(tabId, "network_rules");
-  return { ok: true, tabId, rules: next.map(_publicRule), note: "Rules apply to requests from now on, until removed, cleared, finish_session, or the tab closes." };
+  return { ok: true, tabId, rules: next.map(_publicRule), note: "Rules apply to requests from now on, until removed, cleared, finish_session, or the tab closes." + (told?.note ? ` ${told.note}` : "") };
 }
 
 // finish_session: drop the rules of the tabs this client worked on.

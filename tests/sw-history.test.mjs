@@ -16,7 +16,7 @@ async function load({ goes, session = false, entries = 3, index = 1, ...page } =
     ...page,
     setup(c, ctx) {
       chrome = c;
-      c.webNavigation = Object.fromEntries([...EVENTS, "onCompleted"].map((name) => [name, event()]));
+      c.webNavigation = Object.fromEntries([...EVENTS, "onDOMContentLoaded", "onCompleted"].map((name) => [name, event()]));
       c.debugger && (c.debugger.attach = async () => void asked.attach++);
       c.tabs.goBack = async () => void asked.goBack++;
       c.tabs.goForward = async () => void asked.goForward++;

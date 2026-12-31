@@ -8,6 +8,7 @@
  *   registerDomain(domain, { [command]: async (tabId, params) => result })
  *       adds commands; a domain may be registered in parts, by several files
  *   emit(tabId, method, params)   sends an event, only for an attached tab
+ *   isAttached(tabId)
  *   whyNot(method)                null when the command is answered, else the reason
  *   refusal(what, method)         the error to throw for a part of a command, e.g. an option
  */
@@ -106,6 +107,7 @@
     onDetach,
     registerDomain,
     emit,
+    isAttached: (tabId) => attached.has(tabId),
     whyNot,
     refusal,
   };

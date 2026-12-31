@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { FIREFOX_ID } from "../../scripts/firefox-manifest.mjs";
 import { PAGE_NOTE } from "../../server/page-text.js";
 import { RESTRICTED_HOST } from "./firefox.mjs";
+import { freePort } from "./mcp-client.mjs";
 
 export const GROUPS = [
   "core", "frames", "shadow", "editable", "files", "tabs", "dialogs", "csp", "restricted",
@@ -2249,6 +2250,15 @@ function imageSize({ data }) {
       equal((await t.must("media_list")).json.note, elsewhere);
       equal(await act("media_control", { action: "play" }), elsewhere);
       match((await t.must("wait_for_network_idle", { idleTime: 100 })).json.note, /a request to another website may still be running/);
+      const missing = /requests to other websites are missing here/;
+      await t.must("har_start", { actions: false });
+      await page.eval(`Promise.all(["/api/item?seen", ${JSON.stringify(t.url("/api/open?unseen", "localhost"))}].map((url) => fetch(url).then((r) => r.text()))).then(() => true)`);
+      match((await t.must("wait_for_request", { urlPattern: "/api/item", since: "segment", timeout: 3000 })).json.note, missing);
+      const { json: network } = await t.must("get_network_requests", { verbose: true });
+      match(network.note, missing);
+      deepEqual(network.requests.map((x) => x.url).filter((url) => url.includes("seen")).map((url) => /unseen/.test(url)), [false]);
+      match((await t.must("har_stop", { path: join(t.dir, "some.har"), overwrite: true })).json.note, missing);
+      match(JSON.parse(readFileSync(join(t.dir, "some.har"), "utf8")).log.comment, missing);
       await t.must("navigate", { url: t.url("/form", "localhost") });
       // Judged step by step: it starts on a site without access and works on the one that has it.
       const { json } = await t.call("batch_actions", { actions: [{ tool: "navigate", params: { url: t.url("/basic") } }, { tool: "click", params: { selector: "#go" } }] });
@@ -2317,7 +2327,7 @@ function imageSize({ data }) {
     setup: async (t) => {
       await t.must("get_console_logs");
       for (const id of ["log", "throw", "violate"]) await press(t, id);
-      await sleep(200);
+      await sleep(1200); // a hidden tab's timers run once a second in Firefox
     },
     args: { verbose: true },
     check: (r) => {
@@ -2479,6 +2489,609 @@ function imageSize({ data }) {
       await press(t, "get");
       equal((await reply(page, "get")).header, "real");
     },
+  });
+
+  // ── the console, from the page's first script on
+  network("get_console_logs", "what the first script of a page writes and throws, after a reload", {
+    page: "/console",
+    setup: async (t, page) => {
+      await t.must("get_console_logs");
+      await t.must("navigate", { action: "reload" });
+      await eventually(() => page.eval("window.printed?.length"), Boolean, "the page did not load again");
+      await sleep(1200);
+    },
+    args: { limit: 100, verbose: true },
+    check: async (r, page) => {
+      const find = (text) => r.json.logs.filter((x) => x.text.includes(text));
+      const [first] = find("first line");
+      match(first?.text, /^first line 1 null undefined Array\(2\) Object TypeError: told/);
+      ok(first.line === 2 && first.url.includes("/console"), JSON.stringify(first));
+      equal(find("first exception")[0]?.level, "exception");
+      match(find("first exception")[0].text, /^RangeError: first exception/);
+      equal(find("first rejection")[0]?.level, "exception");
+      equal(find("last line")[0]?.level, "warn");
+      equal(find("handled here").length, 0);
+      equal(find("Content Security Policy")[0]?.level, "error");
+      match(find("Content Security Policy")[0].text, /picture\.png/);
+      deepEqual(await page.eval("[printed[1], printed[2]]"), ["log", 0]);
+    },
+    cleanup: (t) => t.call("get_console_logs", { stop: true }),
+  });
+  network("get_console_logs", "stop: nothing more is captured, and the page has the browser's own console again", {
+    browsers: ["firefox"], // Chromium repeats a page's earlier messages to each new session
+    // Started and read through the other name of the tool, so that only `stop` is under test.
+    run: async (t, page) => {
+      const look = () => page.eval("String((window.wrappedJSObject || window).console.log)");
+      const own = await look();
+      await t.must("browser_console_messages");
+      await press(t, "log");
+      match((await t.must("browser_console_messages")).text, /fixture log/);
+      const result = await t.call("get_console_logs", { stop: true, clear: true });
+      await eventually(look, (now) => now === own, `not ${own}`);
+      return result;
+    },
+    check: async (_, __, t) => {
+      await press(t, "log");
+      ok(!(await t.must("browser_console_messages")).text.includes("fixture log"), "still captured");
+    },
+    cleanup: (t) => t.call("browser_console_messages", { stop: true }).then(() => t.call("get_console_logs", { stop: true })),
+  });
+
+  const pressed = async (t, page, id) => {
+    await press(t, id);
+    return eventually(() => page.eval(`calls.find((c) => c.id === "${id}") || null`), Boolean, `nothing came of "${id}"`);
+  };
+
+  // ── how requests end
+  network("get_network_requests", "redirects, the cache, and why requests failed", {
+    setup: async (t, page) => {
+      await t.must("network_rules", { action: "add", rules: [{ urlPattern: "/api/blocked", do: "block" }] });
+      await t.must("get_network_requests", { clear: true }); // the tab may have rows of earlier cases
+      const other = t.url("/api/item?cors", "localhost");
+      await page.eval(`(async () => {
+        const get = (url, init) => fetch(url, init).then((r) => r.text(), () => {});
+        await get("/api/redirect");
+        await get("/api/cached"); await get("/api/cached");
+        await get("/api/blocked");
+        await get(${JSON.stringify(other)});
+        await get("http://127.0.0.1:${await freePort()}/refused");
+        const stop = new AbortController();
+        const slow = get("/api/item?wait=3000", { signal: stop.signal });
+        await get("/api/item?id=2");
+        stop.abort();
+        await slow;
+      })()`);
+      await sleep(200);
+    },
+    args: { verbose: true },
+    check: (r) => {
+      const rows = r.json.requests.map((x) => [new URL(x.url).pathname + (new URL(x.url).search.match(/cors|wait/)?.[0] ?? ""), x.status, x.error ?? null, Boolean(x.fromCache), Boolean(x.canceled)].join(" "));
+      deepEqual(rows, [
+        "/api/redirect 302  false false",
+        "/api/item 200  false false",
+        "/api/cached 200  false false",
+        "/api/cached 200  true false",
+        "/api/blocked failed inspector false false",
+        "/api/itemcors failed MissingAllowOriginHeader false false",
+        "/refused failed net::ERR_CONNECTION_REFUSED false false",
+        "/api/itemwait failed net::ERR_ABORTED false true",
+        "/api/item 200  false false",
+      ]);
+      match(r.json.requests[0].redirectedTo, /\/api\/item\?redirected/);
+    },
+    cleanup: async (t) => {
+      await t.call("get_network_requests", { stop: true });
+      await t.call("network_rules", { action: "clear" });
+    },
+  });
+  network("get_network_requests", "a service worker answers", {
+    page: "/dialog-worker",
+    setup: async (t, page) => {
+      await eventually(() => page.eval("window.controlled === true || Boolean(navigator.serviceWorker.controller)"), Boolean, "no worker");
+      t.undo(() => page.eval("navigator.serviceWorker.getRegistrations().then((all) => Promise.all(all.map((r) => r.unregister()))).then(() => true)"));
+      await t.must("get_network_requests");
+      await page.eval(`fetch("/api/from-worker").then((r) => r.text())`);
+      await sleep(600);
+    },
+    args: { verbose: true, urlPattern: "/api/from-worker" },
+    check: (r) => {
+      const [row] = r.json.requests;
+      deepEqual([row.status, row.fromCache], [200, true]);
+      ok(row.durationMs >= 0);
+    },
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+
+  network("get_network_requests", "an answer that may not be read with cookies is a failure", {
+    setup: async (t, page) => {
+      await t.must("get_network_requests", { clear: true });
+      const other = t.url("/api/open", "localhost");
+      await page.eval(`(async () => { for (const credentials of ["omit", "include"]) await fetch(${JSON.stringify(other)} + "&" + credentials, { credentials }).then((r) => r.text(), () => {}); })()`);
+      await sleep(500);
+    },
+    args: { verbose: true, urlPattern: "/api/open" },
+    check: (r) => {
+      deepEqual(r.json.requests.map((x) => Boolean(x.failed)), [false, true]);
+      ok(/Wildcard|AllowCredentials|Cors/i.test(r.json.requests[1].error), r.json.requests[1].error);
+    },
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+  network("get_network_requests", "refused with cookies, then asked again without: the second is no failure", {
+    setup: async (t, page) => {
+      await t.must("get_network_requests", { clear: true });
+      const other = t.url("/api/open?again", "localhost");
+      await page.eval(`(async () => { for (const credentials of ["include", "omit"]) await fetch(${JSON.stringify(other)}, { credentials }).then((r) => r.text(), () => {}); })()`);
+      await sleep(1500);
+    },
+    args: { verbose: true, urlPattern: "again" },
+    check: (r) => {
+      const [first, second] = r.json.requests;
+      ok(first.failed, JSON.stringify(first));
+      deepEqual([second.failed ?? false, second.uncertain ?? null, second.status], [false, null, 200]);
+      ok(second.durationMs >= 0, "it has ended");
+    },
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+  network("get_network_requests", "a cross-site call after its preflight is a plain success", {
+    setup: async (t, page) => {
+      await t.must("get_network_requests", { clear: true });
+      const other = t.url("/api/open?asked", "localhost");
+      await page.eval(`(async () => { for (let i = 0; i < 3; i++) await (await fetch(${JSON.stringify(other)}, { headers: { "x-mine": "1" } })).text(); })()`);
+      await sleep(300); // well below the time the page is given to answer
+    },
+    args: { verbose: true, urlPattern: "asked" },
+    check: (r) => {
+      const calls = r.json.requests.filter((x) => x.method === "GET");
+      deepEqual(calls.map((x) => [x.status, x.failed ?? false, x.uncertain ?? null, x.durationMs >= 0]), Array(3).fill([200, false, null, true]));
+      equal(r.json.requests.filter((x) => x.uncertain).length, 0);
+    },
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+  // One that is registered again, after another case, is active already and claims nothing by itself.
+  const passWorker = (page) => page.eval(`navigator.serviceWorker.register("/pass-worker.js").then(() => navigator.serviceWorker.ready).then(({ active }) => new Promise((done) => {
+    if (navigator.serviceWorker.controller) return done(true);
+    navigator.serviceWorker.oncontrollerchange = () => done(true);
+    active.postMessage("claim");
+  }))`);
+  for (const viaWorker of [false, true]) network("get_network_requests", `a call that is cancelled and repeated at once, ${viaWorker ? "through a service worker" : "to another site"}`, {
+    setup: async (t, page) => {
+      if (viaWorker) {
+        await passWorker(page);
+        t.undo(() => page.eval("navigator.serviceWorker.getRegistrations().then((all) => Promise.all(all.map((r) => r.unregister()))).then(() => true)"));
+      }
+      await t.must("get_network_requests", { clear: true });
+      const url = viaWorker ? "/api/item?twice" : t.url("/api/open?twice", "localhost");
+      equal(await page.eval(`(() => { const get = () => { const c = new AbortController(); return [c, fetch(${JSON.stringify(url)}, { signal: c.signal }).then((r) => r.text().then(() => r.status), () => 0)]; };
+        const [stop, first] = get(); stop.abort(); const [, second] = get(); return Promise.all([first, second]).then(String); })()`), "0,200");
+      await sleep(500);
+    },
+    args: { verbose: true, urlPattern: "twice" },
+    check: (r) => {
+      equal(r.json.requests.filter((x) => x.uncertain || x.status === "pending").length, 0);
+      equal(r.json.requests.at(-1).status, 200);
+    },
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+  const LINES = Array.from({ length: 40 }, (_, i) => i).join();
+  for (const [what, network, ms] of [["", { downloadKbps: 400 }, 0], [", with a latency longer than a page is held", { latencyMs: 3500 }, 3500]]) {
+    har("har_stop", `a page that is captured, recorded and emulated at once${what}`, {
+      browsers: ["firefox"],
+      setup: async (t, page) => {
+        await recording(t);
+        await t.must("emulate", { userAgent: "Fake/1", network });
+        t.undo(() => t.call("emulate", { reset: true }));
+        const started = Date.now();
+        await t.must("navigate", { url: t.url("/lines") });
+        await eventually(() => page.eval(`[...document.querySelectorAll("p")].map((p) => p.textContent.split(":")[0]).join()`), (now) => now === LINES, "not all of the page's text, once and in order", 10000);
+        ok(Date.now() - started >= ms, "no latency");
+      },
+      args: (t) => ({ path: join(t.dir, "both.har"), split: "none", overwrite: true }),
+      check: async (_, page, t) => {
+        const { log } = JSON.parse(readFileSync(join(t.dir, "both.har"), "utf8"));
+        const entry = log.entries.find((e) => e.request.url.includes("/lines"));
+        equal(entry.request.headers.find((h) => h.name.toLowerCase() === "user-agent").value, "Fake/1");
+        deepEqual(entry.response.content.text.match(/<p>\d+/g).map((x) => x.slice(3)).join(), LINES);
+      },
+      cleanup: (t) => t.call("har_stop", {}),
+    });
+  }
+  network("get_console_logs", "the first script of a captured page sees the emulated values", {
+    browsers: ["firefox"],
+    setup: async (t) => {
+      await t.must("get_console_logs", { clear: true });
+      await t.must("emulate", { userAgent: "Fake/1" });
+      t.undo(() => t.call("emulate", { reset: true }));
+      await t.must("navigate", { url: t.url("/lines") });
+      await sleep(400);
+    },
+    args: { verbose: true },
+    check: (r) => deepEqual(r.json.logs.map((x) => x.text).filter((x) => x.startsWith("first ")), ["first Fake/1"]),
+    cleanup: (t) => t.call("get_console_logs", { stop: true }),
+  });
+  network("network_rules", "offline and rules on one tab: a mock still answers, the rest is offline, and each ends by itself", {
+    browsers: ["firefox"],
+    setup: async (t) => {
+      await t.must("get_network_requests", { clear: true });
+      await t.must("emulate", { userAgent: "Fake/1", network: "offline" });
+      t.undo(() => t.call("emulate", { reset: true }));
+    },
+    args: { action: "add", rules: [{ urlPattern: "/api/mocked", do: "mock", status: 418 }, { urlPattern: "/api/item", do: "modify", setRequestHeaders: { "x-rule": "1" } }] },
+    check: async (_, page, t) => {
+      const get = (path) => page.eval(`fetch(${JSON.stringify(path)}).then((r) => r.status, () => "error")`);
+      deepEqual([await get("/api/mocked"), await get("/api/item?off")], [418, "error"]);
+      const { json } = await t.must("get_network_requests", { verbose: true, urlPattern: "off" });
+      equal(json.requests[0].error, "net::ERR_INTERNET_DISCONNECTED");
+      await t.must("emulate", { network: { latencyMs: 1 } });
+      equal(await get("/api/item?both"), 200);
+      await t.must("emulate", { reset: true });
+      equal(await get("/api/item?rule"), 200);
+      await t.must("emulate", { userAgent: "Fake/1" });
+      await t.must("network_rules", { action: "clear" });
+      equal(await get("/api/item?agent"), 200);
+      const sent = (part) => {
+        const { headers } = t.requests("/api/item").find((x) => x.url.includes(part));
+        return [headers["user-agent"] === "Fake/1", headers["x-rule"]];
+      };
+      deepEqual(["both", "rule", "agent"].map(sent), [[true, "1"], [false, "1"], [true, undefined]]);
+      // As in Chromium the rule's own user agent goes first.
+      await t.must("network_rules", { action: "add", rules: [{ urlPattern: "/api/item", do: "modify", setRequestHeaders: { "User-Agent": "Rule/1" } }] });
+      await t.must("emulate", { userAgent: "Fake/2" });
+      await t.must("emulate", { reset: true });
+      await t.must("emulate", { userAgent: "Fake/3" });
+      equal(await get("/api/item?last"), 200);
+      equal(t.requests("/api/item").find((x) => x.url.includes("last")).headers["user-agent"], "Rule/1");
+    },
+    cleanup: async (t) => {
+      await t.call("network_rules", { action: "clear" });
+      await t.call("get_network_requests", { stop: true });
+    },
+  });
+  const FULL = [["omit", null], ["include", "refused"], ["omit", null]];
+  const fullList = (rows, host) => deepEqual(
+    rows.filter((x) => x.url.includes(`many-${host}`)).map((x) => [x.url.split("-").at(-1), x.uncertain ?? (x.failed ? "refused" : null)]),
+    FULL,
+    host,
+  );
+  network("get_network_requests", "a page that had loaded 250 files before the capture: only the refused call has failed", {
+    page: "/many",
+    setup: async (t, page) => {
+      equal(await page.eval("many()", { timeout: 30000 }), 250);
+      await t.must("get_network_requests", { clear: true });
+      await page.eval("many()", { timeout: 30000 });
+      await sleep(300); // well below the time the page is given to answer
+    },
+    args: { verbose: true, urlPattern: "many-" },
+    check: async (r, _, t) => {
+      fullList(r.json.requests, "127.0.0.1");
+      ok(r.json.requests.every((x) => x.durationMs >= 0), "not all have ended");
+      equal((await t.must("get_network_requests", { failedOnly: true, verbose: true })).json.requests.length, 1);
+    },
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+  network("get_network_requests", "a new page and its frame that load 250 files: only the refused calls have failed", {
+    setup: async (t) => {
+      await t.must("get_network_requests", { clear: true });
+      await t.must("navigate", { url: t.url("/many?frame") });
+      await eventually(() => t.page("/many?frame").eval("window.done > 0 && window.frameDone === true"), Boolean, "the files did not load", 30000);
+      await sleep(300);
+    },
+    args: { verbose: true, urlPattern: "many-", limit: 100 },
+    // Chrome does not tell of the requests of a frame of another site.
+    check: (r, _, t) => ["127.0.0.1", ...(t.session.browser === "firefox" ? ["localhost"] : [])].forEach((host) => fullList(r.json.requests, host)),
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+  network("get_network_requests", "what is kept of a page's requests is bounded, and gone after the capture", {
+    browsers: ["firefox"],
+    page: "/many",
+    setup: async (t, page) => {
+      await t.must("get_network_requests");
+      for (let i = 0; i < 8; i++) await page.eval("many()", { timeout: 30000 });
+    },
+    args: { stop: true },
+    check: async (_, page, t) => {
+      const kept = () => t.extension(`chrome.tabs.query({}).then((tabs) => chrome.scripting.executeScript({ target: { tabId: tabs.find((x) => x.url.includes(${JSON.stringify(t.key)})).id }, func: () => __autodomHooks.records.all().length })).then(([x]) => x.result)`);
+      equal(await kept(), 0);
+      await page.eval("many()", { timeout: 30000 });
+      equal(await kept(), 0, "it still listens");
+      await t.must("get_network_requests");
+      for (let i = 0; i < 8; i++) await page.eval("many()", { timeout: 30000 });
+      equal(await kept(), 2000);
+    },
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+  network("get_network_requests", "a picture of another site that a service worker fetched is no failure", {
+    setup: async (t, page) => {
+      await passWorker(page);
+      t.undo(() => page.eval("navigator.serviceWorker.getRegistrations().then((all) => Promise.all(all.map((r) => r.unregister()))).then(() => true)"));
+      await t.must("get_network_requests", { clear: true });
+      const other = t.url("/picture.png?theirs", "localhost");
+      equal(await page.eval(`new Promise((done) => { const i = new Image(); i.onload = () => done("loaded"); i.onerror = () => done("failed"); i.src = ${JSON.stringify(other)}; })`), "loaded");
+      await sleep(600);
+    },
+    args: { verbose: true, urlPattern: "theirs" },
+    check: async (r, _, t) => {
+      ok(r.json.requests.length, "it was not seen");
+      equal(r.json.requests.filter((x) => x.durationMs >= 0).length, r.json.requests.length);
+      deepEqual((await t.must("get_network_requests", { failedOnly: true, verbose: true, urlPattern: "theirs" })).json.requests, []);
+    },
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+  network("network_rules", "clear while the page is in an endless loop: the tab can be left", {
+    browsers: ["firefox"],
+    page: "/busy",
+    alone: true,
+    setup: async (t, page) => {
+      await t.must("network_rules", { action: "add", rules: [{ urlPattern: "/api/", do: "mock" }, { urlPattern: "/second", do: "modify", setRequestHeaders: { "x-rule": "1" } }] });
+      await page.eval(`fetch("/api/item").then(() => true, () => true)`);
+      equal(t.requests("/api/item").length, 0, "the rules do not work");
+    },
+    run: async (t) => {
+      const [tabId] = await t.extension(`chrome.tabs.query({}).then((tabs) => tabs.filter((x) => x.url.includes(${JSON.stringify(t.key)})).map((x) => x.id))`);
+      // Started by a script of the add-on: one of Marionette's does not hold up the next.
+      await t.extension(`chrome.scripting.executeScript({ target: { tabId: ${tabId} }, world: "MAIN", func: () => spin(9000) }).then(() => true)`);
+      const started = Date.now();
+      const result = await t.call("network_rules", { action: "clear" });
+      ok(Date.now() - started < 4000, `clear took ${Date.now() - started} ms`);
+      await t.extension(`chrome.tabs.update(${tabId}, { url: ${JSON.stringify(t.url("/second"))} }).then(() => true)`);
+      await eventually(() => t.requests("/second").length, Boolean, "the next page was not asked for");
+      ok(Date.now() - started < 8500, "the tab was left only when the loop was over");
+      return result;
+    },
+    check: (_, __, t) => equal(t.requests("/second")[0].headers["x-rule"], undefined),
+  });
+  const wake = `const { extension } = WebExtensionPolicy.getByID(${JSON.stringify(FIREFOX_ID)});`;
+  const stopBackground = async (t) => {
+    await t.session.driver.privileged(`${wake} await extension.terminateBackground({ disableResetIdleForTest: true });`);
+  };
+  network("get_console_logs", "Firefox stopped the background page: the page gets its own console back", {
+    browsers: ["firefox"],
+    alone: true,
+    check: async (_, page, t) => {
+      const look = () => page.eval("String((window.wrappedJSObject || window).console.log)");
+      const own = "function log() {\n    [native code]\n}";
+      notEqual(await look(), own);
+      await stopBackground(t);
+      await page.eval("void document.getElementById('log').click()");
+      await eventually(look, (now) => now === own, `not ${own}`, 8000);
+    },
+  });
+  network("har_start", "Firefox stopped the background page: a response being recorded still reaches the page whole", {
+    browsers: ["firefox"],
+    alone: true,
+    check: async (_, page, t) => {
+      await page.eval(`void fetch("/pieces").then((r) => r.text()).then((text) => (document.title = text.length + text.slice(-3)))`);
+      await sleep(700);
+      equal((await t.must("har_status")).json.inFlight, 1, "it is not being recorded");
+      await stopBackground(t);
+      await titled(page, "10043END");
+    },
+  });
+  network("get_console_logs", "what a page says as it is left is not shown under the next site", {
+    page: "/leaving",
+    setup: async (t) => {
+      await t.must("get_console_logs");
+      await sleep(300); // the frame is in full flow
+      await t.must("navigate", { url: t.url("/console", t.session.browser === "chrome" ? "localhost" : "a.localhost") });
+      await sleep(1200);
+    },
+    args: { limit: 200, verbose: true },
+    check: (r) => {
+      const texts = r.json.logs.map((x) => x.text);
+      ok(texts.some((x) => x.startsWith("first line")), `the new page's first line is missing: ${texts.join("; ").slice(0, 200)}`);
+      equal(texts.filter((x) => x.includes("secret")).length, 0);
+    },
+    cleanup: (t) => t.call("get_console_logs", { stop: true }),
+  });
+
+  network("get_console_logs", "a page that has locked its console: the logs say so", {
+    browsers: ["firefox"],
+    setup: (_, page) => page.eval("void Object.freeze((window.wrappedJSObject || window).console)"),
+    args: { verbose: true },
+    check: (r) => match(r.json.logs[0].text, /cannot be captured, because the page has locked it/),
+    cleanup: (t) => t.call("get_console_logs", { stop: true }),
+  });
+  network("network_rules", "a page that takes no scripts: an error, and no rule is applied", {
+    browsers: ["firefox"],
+    page: undefined,
+    alone: true,
+    run: async (t) => {
+      await t.must("navigate", { url: t.url("/network") });
+      const [tabId] = await t.extension(`chrome.tabs.query({}).then((tabs) => tabs.filter((x) => x.url.includes(${JSON.stringify(t.key)})).map((x) => x.id))`);
+      await t.extension(`chrome.tabs.update(${tabId}, { url: ${JSON.stringify(t.url("/basic", RESTRICTED_HOST))} }).then(() => true)`);
+      await sleep(800);
+      return t.call("network_rules", { action: "add", rules: [{ urlPattern: "/api/", do: "mock" }, { urlPattern: "/picture", do: "block" }] });
+    },
+    expectsError: true,
+    check: async (r, _, t) => {
+      match(String(r.error), /takes no scripts/);
+      deepEqual((await t.must("network_rules", { action: "list" })).json.rules, []);
+    },
+  });
+
+  // ── recordings
+  har("har_stop", "a page that a service worker answers: later requests belong to it", {
+    setup: async (t, page) => {
+      await page.eval(`navigator.serviceWorker.register("/pages-worker.js").then(() => new Promise((done) => { if (navigator.serviceWorker.controller) done(); else navigator.serviceWorker.oncontrollerchange = done; })).then(() => true)`);
+      t.undo(() => page.eval("navigator.serviceWorker.getRegistrations().then((all) => Promise.all(all.map((r) => r.unregister()))).then(() => true)"));
+      await recording(t);
+      await t.must("navigate", { url: t.url("/network?from=worker") });
+      await sleep(800);
+    },
+    args: (t) => ({ path: join(t.dir, "worker.har"), split: "none", overwrite: true }),
+    check: (_, __, t) => {
+      const { log } = JSON.parse(readFileSync(join(t.dir, "worker.har"), "utf8"));
+      const [own, after] = ["from=worker", "/api/item?after"].map((part) => log.entries.find((e) => e.request.url.includes(part)));
+      equal(own?.response.status, 200, JSON.stringify(own?.response));
+      equal(own._resourceType, "Document");
+      equal(log.pages.find((p) => p.id === after.pageref).title, own.request.url);
+      equal(own.pageref, after.pageref);
+    },
+  });
+  for (const mocked of [false, true]) har("har_stop", `${mocked ? "mocked: " : ""}no password is kept, however the page spells Content-Type`, {
+    page: "/csp-network",
+    setup: async (t, page) => {
+      await recording(t);
+      if (mocked) await t.must("network_rules", { action: "add", rules: [{ urlPattern: "/api/save", do: "mock", status: 201 }] });
+      await pressed(t, page, "oddlogin");
+      await sleep(200);
+      await t.must("network_rules", { action: "clear" });
+    },
+    args: (t) => ({ path: join(t.dir, "odd.har"), split: "none", overwrite: true }),
+    check: (_, __, t) => {
+      const text = readFileSync(join(t.dir, "odd.har"), "utf8");
+      deepEqual(JSON.parse(text).log.entries.map((e) => e.request.postData.text), ["user=ada&password=REDACTED", '{"password":"REDACTED"}']);
+      ok(!text.includes("hunter2"));
+    },
+  });
+  har("har_stop", "a mocked form keeps no password either", {
+    page: "/csp-network",
+    setup: async (t, page) => {
+      await recording(t);
+      await t.must("network_rules", { action: "add", rules: [{ urlPattern: "/api/save", do: "mock", status: 201 }] });
+      await pressed(t, page, "login");
+      await pressed(t, page, "xhrlogin");
+      await t.must("network_rules", { action: "clear" });
+    },
+    args: (t) => ({ path: join(t.dir, "form.har"), split: "none", overwrite: true }),
+    check: (_, __, t) => {
+      const text = readFileSync(join(t.dir, "form.har"), "utf8");
+      deepEqual(JSON.parse(text).log.entries.map((e) => e.request.postData?.text), Array(2).fill("user=ada&password=REDACTED"));
+      ok(!text.includes("hunter2"));
+    },
+  });
+  har("har_entries", "an event stream reaches the page piece by piece, and is recorded", {
+    page: "/csp-network",
+    setup: async (t, page) => {
+      await recording(t);
+      const { times } = await pressed(t, page, "stream");
+      ok(times.at(-1) - times[0] >= 250, `the pieces came at ${times}`);
+      await t.must("wait_for_request", { urlPattern: "/api/stream", since: "segment", timeout: 4000 });
+    },
+    args: async (t) => ({ seq: (await t.must("har_entries", { urlPattern: "/api/stream" })).json.rows[0].seq }),
+    check: (r) => equal(r.json.rows[0].responseBody, "data: 1\n\ndata: 2\n\ndata: 3\n\ndata: 4\n\n"),
+  });
+  har("har_stop", "a large body is cut and marked, and a password is not kept", {
+    page: "/csp-network",
+    setup: async (t, page) => {
+      await recording(t, { maxBodyBytes: 1024 * 1024 });
+      await page.eval(`fetch("/api/big").then((r) => r.text()).then((text) => text.length)`);
+      await pressed(t, page, "login");
+      await t.must("wait_for_request", { urlPattern: "/api/big", since: "segment", timeout: 6000 });
+    },
+    args: (t) => ({ path: join(t.dir, "big.har"), split: "none", overwrite: true }),
+    check: (_, __, t) => {
+      const text = readFileSync(join(t.dir, "big.har"), "utf8");
+      const { entries } = JSON.parse(text).log;
+      const { content } = entries.find((e) => e.request.url.includes("/api/big")).response;
+      equal(content.text.length, 1024 * 1024);
+      match(content.comment, /^Body truncated to 1048576/);
+      match(entries.find((e) => e.request.url.includes("/api/save")).request.postData.text, /user=ada&password=REDACTED/);
+      ok(!text.includes("hunter2"));
+    },
+  });
+
+  // ── rules
+  const strictMock = { ...item, do: "mock", status: 418, headers: { "x-fixture": "mocked" }, json: { mock: [1, 2] } };
+  for (const via of ["fetch", "xhr"]) {
+    rules(`mock: ${via} on a page with default-src 'self', also after a reload`, {
+      page: "/csp-network",
+      args: { action: "add", rules: [strictMock] },
+      check: async (_, page, t) => {
+        const look = async () => {
+          const { status, header, body, seen } = await pressed(t, page, via);
+          deepEqual({ status, header, body }, { status: 418, header: "mocked", body: { mock: [1, 2] } });
+          if (via === "xhr") equal(seen, "readystatechange1,loadstart1,readystatechange2,readystatechange3,progress3,readystatechange4,load4,loadend4");
+        };
+        await look();
+        await t.must("navigate", { action: "reload" });
+        await look();
+        equal(t.requests("/api/item").length, 0);
+      },
+    });
+  }
+  rules("mock: a recording shows it like a request, with the rule", {
+    page: "/csp-network",
+    setup: (t) => recording(t),
+    args: { action: "add", rules: [strictMock] },
+    check: async (_, page, t) => {
+      await pressed(t, page, "fetch");
+      const { json } = await t.must("har_entries", { urlPattern: "/api/item" });
+      equal(json.rows.length, 1);
+      equal(json.rows[0].status, 418);
+      deepEqual((await t.must("har_entries", { seq: json.rows[0].seq })).json.rows[0].responseBody, '{"mock":[1,2]}');
+      await stopHar(t);
+      const { log } = JSON.parse(readFileSync(join(t.dir, "cleanup.har"), "utf8"));
+      deepEqual(log.entries.find((e) => e.request.url.includes("/api/item"))._autodom.intercept, { rule: "r1", do: "mock" });
+    },
+  });
+  const inFirefox = { browsers: ["firefox"], page: "/csp-network" };
+  for (const [what, id, urlPattern, path, type] of [
+    ["a picture", "image", "/picture.png", "/picture.png", "Image"],
+    ["a synchronous XMLHttpRequest", "sync", "/api/item", "/api/item", "XHR"],
+  ]) {
+    rules(`mock: ${what} is cancelled, and the rule says so`, {
+      ...inFirefox,
+      args: { action: "add", rules: [{ urlPattern, do: "mock", body: "x" }] },
+      check: async (_, page, t) => {
+        const { loaded, error } = await pressed(t, page, id);
+        ok(loaded === false || error, "the page got an answer");
+        equal(t.requests(path).length, 0);
+        const [rule] = (await t.must("network_rules", { action: "list" })).json.rules;
+        equal(rule.hits, 1);
+        match(rule.notDelivered, new RegExp(`^network_rules mock of ${type} is not possible in Firefox: \\S`));
+      },
+    });
+  }
+  for (const [name, rule, what] of [
+    ["resourceType Fetch", { ...item, resourceType: "Fetch", do: "block" }, "network_rules resourceType Fetch"],
+    ["mock with Set-Cookie", { ...item, do: "mock", headers: { "Set-Cookie": "a=1" } }, "network_rules mock with Set-Cookie"],
+    ["mock with a redirect", { ...item, do: "mock", status: 302, headers: { Location: "/second" } }, "network_rules mock with status 302"],
+    ["mock of a type", { ...item, resourceType: "Image", do: "mock" }, "network_rules mock of Image"],
+  ]) rules(name, { ...inFirefox, args: { action: "add", rules: [rule] }, firefox: notInFirefox(what) });
+  rules("times: only so many requests", {
+    page: "/csp-network",
+    args: { action: "add", rules: [{ ...strictMock, times: 1 }] },
+    check: async (_, page, t) => {
+      equal((await pressed(t, page, "fetch")).status, 418);
+      await page.eval("void ((window.wrappedJSObject || window).calls.length = 0)");
+      equal((await pressed(t, page, "fetch")).status, 200);
+      equal(t.requests("/api/item").length, 1);
+    },
+  });
+  rules("remove: only the rule that is named goes", {
+    page: "/csp-network",
+    setup: (t) => t.must("network_rules", { action: "add", rules: [{ ...strictMock, id: "gone" }, { ...item, id: "stays", do: "modify", setRequestHeaders: { "x-added": "yes" }, removeRequestHeaders: ["X-Mine"] }] }),
+    args: { action: "remove", ids: ["gone"] },
+    check: async (r, page, t) => {
+      deepEqual(r.json.rules.map((rule) => rule.id), ["stays"]);
+      equal((await pressed(t, page, "fetch")).status, 200);
+      const [{ headers }] = t.requests("/api/item");
+      deepEqual([headers["x-added"], headers["x-mine"]], ["yes", undefined]);
+    },
+  });
+  network("finish_session", "ends the rules of a tab the user keeps", {
+    page: undefined,
+    run: async (t) => {
+      const url = t.url("/csp-network");
+      const tabId = await t.extension(`chrome.tabs.create({ url: ${JSON.stringify(url)}, active: false }).then((tab) => tab.id)`);
+      t.undo(() => t.extension(`chrome.tabs.remove(${tabId}).then(() => true)`));
+      const page = t.page(t.key);
+      await eventually(() => page.eval("Boolean(document.getElementById('login')) && document.readyState === 'complete'").catch(() => false), Boolean, "the page did not load");
+      await t.must("pin_tab", { tabId });
+      await t.must("network_rules", { action: "add", rules: [strictMock] });
+      equal((await pressed(t, page, "fetch")).status, 418);
+      return t.call("finish_session", {});
+    },
+    check: async (_, page, t) => {
+      await page.eval("void ((window.wrappedJSObject || window).calls.length = 0, document.getElementById('fetch').click())");
+      equal((await eventually(() => page.eval("calls[0] || null"), Boolean, "no reply")).status, 200);
+      equal(t.requests("/api/item").length, 1);
+    },
+  });
+  network("wait_for_request", "resourceType Fetch", {
+    ...inFirefox,
+    args: { urlPattern: "/api/item", resourceType: "Fetch", timeout: 500 },
+    firefox: notInFirefox("wait_for_request resourceType Fetch"),
   });
 
   for (const tool of ["browser_fetch_raw", "fetch_page_source"]) {

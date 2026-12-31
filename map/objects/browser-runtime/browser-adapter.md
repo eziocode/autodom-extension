@@ -65,6 +65,14 @@ Chromium's `importScripts` list has only the adapter.
   the page asks the user before it is left, and an error when the tab is emulated offline.
 - `panel.open`, `panel.openPrompt`, `panel.isOpen`: the same for opening it, with the cursor in the
   prompt, and whether one is open in any window.
+- `captureSource`: the `source` that `get_console_logs` and `get_network_requests` name: "cdp", or
+  "page" and "webrequest" in Firefox. `recorded` is the same for a HAR's comment, `note` what else the
+  agent is told when a capture starts.
+- `captureSource.uncertain`: finds in a status text why a request may have failed (Firefox).
+  `consoleNote(tabId)`: what to say with the console messages.
+- `networkRules(tabId, rules)`: told the rules of a tab before they apply; an error when the browser
+  cannot do one, or a note for the reply. `whyNotType(resourceType)`: why requests cannot be picked by that type (Firefox:
+  XHR and Fetch).
 - `siteAccess()`, `toolRefusal(tool, address)`, `pageRefusal(message, tabId, frame)`,
   `closedFrame(tabId, open)`: may AutoDOM work on websites, why a tool cannot run on that page, what
   the browser's own refusal of a page or frame means, and which frame's site it may not enter. The
