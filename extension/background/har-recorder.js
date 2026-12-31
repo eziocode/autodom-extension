@@ -54,8 +54,6 @@
   const NOT_FORM = /html|javascript|ecmascript|css|xml|graphql|event-stream/i;
   // JSON in a string of JSON is followed this deep; below, a string that names a secret is masked whole.
   const MAX_NESTED = 4;
-  // More of a body than this is never looked at; at most MAX_BODY_BYTES of it is stored.
-  const MAX_MASKED = 4 * MAX_BODY_BYTES;
   // A list or an object is masked whole only under a name with one of these words in it. Under the other
   // secret names (code, session, key, "pass" in passengers) it is walked like any other.
   const SECRET_WORD = /^(password|passwd|pwd|passcode|passphrase|secret|token|otp)s?$/i;
@@ -647,23 +645,35 @@
     return { mimeType, text: params.toString(), params: [...params].map(([name, value]) => ({ name, value })) };
   }
 
+  function _decoder(charset) {
+    try {
+      return new TextDecoder(charset);
+    } catch (_) {
+      return new TextDecoder(); // a name nobody knows
+    }
+  }
+
   // A response body as it may be stored. The browser hands some text over as base64, forms among
   // them; that is stored as text once something in it had to be masked.
-  function _responseText(s, mimeType, res) {
+  function _responseText(s, response, res) {
     const whole = res.body || "";
     const base64 = !!res.base64Encoded;
     if (s.opts.includeSensitive || !whole) return { text: whole, base64 };
-    const cut = whole.length > MAX_MASKED;
-    const body = cut ? whole.slice(0, MAX_MASKED) : whole;
+    // No more is looked at than twice what may be stored (JSON shrinks when its white space goes).
+    const limit = Math.ceil((2 * s.opts.maxBodyBytes) / 4) * 4;
+    const cut = whole.length > limit;
+    let body = cut ? whole.slice(0, limit) : whole;
+    if (cut && !base64) body = body.replace(/[\ud800-\udbff]$/, "");
     let plain = body;
     if (base64) {
       try {
-        plain = new TextDecoder().decode(Uint8Array.from(atob(body), (c) => c.charCodeAt(0)));
+        const type = response.headers.find((h) => h.name.toLowerCase() === "content-type")?.value;
+        plain = _decoder(/charset\s*=\s*["']?([\w.:-]+)/i.exec(type)?.[1]).decode(Uint8Array.from(atob(body), (c) => c.charCodeAt(0)), { stream: cut });
       } catch (_) {
         return { text: body, base64, cut };
       }
     }
-    const r = _maskBody(s, mimeType, plain);
+    const r = _maskBody(s, response.content.mimeType, plain);
     s.redactions += r.masked;
     return base64 && r.text !== null && !r.masked ? { text: body, base64, cut } : { text: r.text, base64: false, cut };
   }
@@ -896,7 +906,7 @@
       .then(() => _deps.sendCommand(tabId, "Network.getResponseBody", { requestId }))
       .then((res) => {
         if (s.stopped || !res) return;
-        const { text, base64, cut } = _responseText(s, mime, res);
+        const { text, base64, cut } = _responseText(s, entry.response, res);
         if (text === null) {
           skip(UNSAFE);
           return;

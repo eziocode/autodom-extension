@@ -164,6 +164,21 @@ test("a response the browser hands over as base64 is masked as text", async () =
   assert.deepEqual([plain.entry.response.content.text, plain.entry.response.content.encoding], [b64("scope=repo"), "base64"]);
 });
 
+test("a body far over the limit is cut before it is masked, and the cut leaks nothing", async () => {
+  const b64 = (t) => Buffer.from(t).toString("base64");
+  for (let limit = 8; limit < 48; limit++) {
+    for (const [type, body] of [[JSON_TYPE, `{"a":"\u{1f600}\u00e9","token":"${"hunter2".repeat(40)}"}`], [FORM, `a=\u{1f600}&password=${"hunter2".repeat(40)}`], [JSON_TYPE, `{"a":{"token":["${"hunter2".repeat(40)}"]}}`]]) {
+      for (const base64 of [false, true]) {
+        const { entry } = await record({ type, body: base64 ? b64(body) : body, base64, options: { maxBodyBytes: limit } });
+        const { text, encoding, comment } = entry.response.content;
+        assert.doesNotMatch(encoding ? Buffer.from(text, "base64").toString("latin1") : text, /hun|\ufffd/, `${limit} ${base64} ${body}`);
+        assert.match(comment, /truncated/);
+        assert.ok(Buffer.byteLength(text) <= limit);
+      }
+    }
+  }
+});
+
 test("JSON that is cut off keeps no secret", async () => {
   const whole = '{"user":"ada","password":"hun\\"ter2","tokens":1,"token":["hunter2",{"a":"hunter2"}],"end":true}';
   for (let n = 1; n < whole.length; n++) {
@@ -350,6 +365,7 @@ test("a megabyte of anything is masked in bounded time", async () => {
     spaces: ["text/plain", fill(" ")], "spaces in JSON": [JSON_TYPE, `{${fill(" ")}`], ampersands: ["text/plain", `a=${fill("&")}`], equals: ["text/plain", `a${fill("=")}`], percents: [FORM, fill("%")],
     "JSON in JSON": [JSON_TYPE, nested()], "short strings": [JSON_TYPE, `[${fill('"{",')}`], "JSON fields": [FORM, fill("a=%7B%22token%22:1&")],
     parts: ["text/plain", `--b\r\nContent-Type: x\r\n\r\n${fill("\n--b")}`], "part names": ["text/plain", `--b\r\nContent-Disposition: x${fill(';name="')}`], "long boundary": ["text/plain", `--${"-".repeat(190)}\r\nContent-Type: x\r\n\r\n${fill("\n-----------")}`],
+    "4 MB of closed lists": [JSON_TYPE, "[".repeat(2 * MB) + "]".repeat(2 * MB)],
     dashes: ["text/plain", `--${fill(" ")}`], letters: ["text/plain", fill("a")], newlines: ["text/plain", `a=1${fill("\n")}`],
   };
   for (const [name, [type, body]] of Object.entries(bodies)) {
