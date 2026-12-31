@@ -17,7 +17,7 @@ import { existsSync, readFileSync, readdirSync, truncateSync, writeFileSync } fr
 import { join } from "node:path";
 import { FIREFOX_ID } from "../../scripts/firefox-manifest.mjs";
 import { PAGE_NOTE } from "../../server/page-text.js";
-import { RESTRICTED_HOST } from "./firefox.mjs";
+import { PLAIN_HOSTS, RESTRICTED_HOST } from "./firefox.mjs";
 import { freePort } from "./mcp-client.mjs";
 
 export const GROUPS = [
@@ -3162,6 +3162,42 @@ function imageSize({ data }) {
       // Firefox does not say of the last one that the worker was refused the answer.
       deepEqual(r.json.requests.map((x) => (x.uncertain ? "uncertain" : x.failed ? "failed" : x.status)), [200, "failed", 200, "uncertain"]);
       equal((await t.must("get_network_requests", { failedOnly: true, verbose: true, urlPattern: "worker-" })).json.requests.length, 2);
+    },
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+  network("get_network_requests", "plain http: calls to another site are told apart there too", {
+    browsers: ["firefox"],
+    setup: async (t) => {
+      const [here, there] = PLAIN_HOSTS;
+      await t.must("navigate", { url: t.url("/network", here) });
+      await t.must("get_network_requests", { clear: true });
+      const got = await t.page(t.key).eval(`(async () => {
+        const url = (path, name) => ${JSON.stringify(t.url("/", there))}.replace("/?", path + "?plain-" + name + "&");
+        const get = (path, name, init) => fetch(url(path, name), init).then((r) => r.text().then(() => r.type), () => "error");
+        const worker = (name, how, cookies) => new Promise((done) => { const w = new Worker("/calls-worker.js"); w.onmessage = (e) => done(e.data ? "cors" : "error"); w.postMessage([url("/api/open", name), how, cookies]); });
+        const include = { credentials: "include" }, post = { method: "POST", body: "a" }, quiet = { mode: "no-cors" };
+        return [
+          await get("/api/open", "good"), await get("/api/open", "cookies", include), await get("/api/item", "missing"), await get("/api/item", "posted", post),
+          await new Promise((done) => { const x = new XMLHttpRequest(); x.open("POST", url("/api/item", "xhrposted")); x.onloadend = () => done(x.status ? "cors" : "error"); x.send("a"); }),
+          await get("/api/open", "asked", { headers: { "x-mine": "1" } }),
+          await worker("workerfetch", "fetch", false), await worker("workerxhr", "xhr", false),
+          await get("/api/item", "quiet", quiet), await get("/picture.png", "quietpost", { ...post, ...quiet }), await get("/api/item", "quietjson", { ...post, ...quiet }), await get("/api/open", "quietempty&empty", { ...post, ...quiet }),
+          await new Promise((done) => { const i = new Image(); i.onload = () => done("picture"); i.onerror = () => done("error"); i.src = url("/picture.png", "picture"); }),
+        ].join();
+      })()`);
+      equal(got, "cors,error,error,error,error,cors,cors,cors,opaque,opaque,opaque,opaque,picture");
+      await sleep(1500);
+    },
+    args: { verbose: true, urlPattern: "plain-" },
+    check: (r, _, t) => {
+      ok(!t.requests("/api/open").some((x) => x.url.includes("plain-") && x.headers["sec-fetch-mode"]), "this host is trusted: the case shows nothing");
+      const rows = r.json.requests.filter((x) => x.method !== "OPTIONS").map((x) => [/plain-(\w+)/.exec(x.url)[1], x.uncertain ? "uncertain" : x.failed ? "failed" : "ok"]);
+      deepEqual(Object.fromEntries(rows), {
+        good: "ok", cookies: "failed", missing: "failed", xhrposted: "failed", asked: "ok", workerfetch: "ok", workerxhr: "ok", quiet: "ok", quietpost: "ok", picture: "ok",
+        // Firefox does not say whether the page asked to read these, and no content reached it:
+        // it keeps JSON from a page that did not.
+        posted: "uncertain", quietjson: "uncertain", quietempty: "uncertain",
+      });
     },
     cleanup: (t) => t.call("get_network_requests", { stop: true }),
   });

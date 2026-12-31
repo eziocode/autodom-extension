@@ -502,6 +502,7 @@ export async function startFixtureServer() {
         // Allowed for every site, but not with cookies.
         case "/api/open":
           await new Promise((r) => setTimeout(r, Number(url.searchParams.get("wait"))));
+          if (url.searchParams.has("empty")) return void res.writeHead(204, { "access-control-allow-origin": "*" }).end();
           return send(200, TYPES.json, '{"open":true}', { "access-control-allow-origin": "*", "access-control-allow-headers": "x-mine" });
         // 10 pieces in 2 s. As a page it is text/html.
         case "/pieces": {

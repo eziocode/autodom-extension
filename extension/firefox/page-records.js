@@ -16,7 +16,7 @@
  *                                      "failed", "cut" (failed when its answer had begun), or "worker": a service worker was asked, and
  *                                      nobody tells of its end. null: it is running
  *     find(tabId, details, { ms, isPage, documentId, asPage }) -> Promise
- *         { status, mimeType, bytes, ms }; null: none within `ms`, or not certain which;
+ *         { status, mimeType, bytes, ms, isXhr }; null: none within `ms`, or not certain which;
  *         undefined: the page cannot be asked. isPage: the record of the page itself.
  *         asPage: for one that got an answer, with the status the page sees: 0 when it was
  *         refused. For the add-on a record has status 0 only when there was no answer
@@ -64,7 +64,7 @@
   // Records of requests to `url` that began near `at`; with `ms`, once there are more than
   // `seen` of them. pageStatus: what the page sees; undefined: not known.
   function _pageRecords(url, at, span, seen, isPage, ms) {
-    const told = (e, pageStatus) => ({ at: performance.timeOrigin + e.startTime, status: e.responseStatus, pageStatus, mimeType: e.contentType || "", bytes: e.decodedBodySize, ms: e.duration });
+    const told = (e, pageStatus) => ({ at: performance.timeOrigin + e.startTime, status: e.responseStatus, pageStatus, mimeType: e.contentType || "", bytes: e.decodedBodySize, ms: e.duration, isXhr: e.initiatorType === "xmlhttprequest" });
     if (isPage) {
       const [own] = performance.getEntriesByType("navigation");
       return own?.responseEnd > 0 ? [told(own)] : []; // not all of it is known before
@@ -181,7 +181,7 @@
         const isNear = (other) => other.url === url && other.documentId === details.documentId && Math.abs(other.timeStamp - timeStamp) <= SPAN_MS;
         const requests = (tab?.asked ?? []).filter((other) => other === details || (isNear(other) && canHaveRecord(other)));
         const found = match(records, requests.includes(details) ? requests : [details, ...requests], details);
-        if (found && (asPage || found.status !== 0 || isLate)) return found;
+        if (found && (asPage || found.status !== 0 || isLate)) return { ...found, isXhr: listed.every(({ isXhr }) => isXhr) };
       }
     } finally {
       clearTimeout(timer);

@@ -154,14 +154,26 @@
   // The browser's own question before a call; the page never sees it.
   const isPreflight = ({ details, headers }) => details.method === "OPTIONS" && Boolean(headerOf(headers, "access-control-request-method"));
 
-  function isCrossSiteCall({ headers }, { url }) {
-    const origin = headerOf(headers, "origin");
-    return headerOf(headers, "sec-fetch-mode") === "cors" && Boolean(origin) && new URL(url).origin !== origin;
+  const NEVER_READ = new Set(["main_frame", "sub_frame", "beacon", "ping", "csp_report"]); // by the page
+  const FORM_TYPES = /^\s*(application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)\s*(;|$)/i;
+
+  // "cors": the page asks to read the answer. Firefox says so only to https and localhost.
+  // Elsewhere the Origin tells: without that mode a GET or HEAD has none, and there is no other
+  // method but POST, with the content types of a form. Such a POST always has one: "maybe".
+  function modeOf({ details, headers }) {
+    const said = headerOf(headers, "sec-fetch-mode");
+    if (said || !headerOf(headers, "origin") || NEVER_READ.has(details.type)) return said;
+    const isFormLike = details.method === "POST" && FORM_TYPES.test(headerOf(headers, "content-type") ?? "text/plain");
+    return isFormLike ? "maybe" : "cors";
   }
 
+  const isToOtherSite = ({ headers }, { url }) => new URL(url).origin !== headerOf(headers, "origin");
+  const isCrossSiteCall = (request, d) => modeOf(request) === "cors" && Boolean(headerOf(request.headers, "origin")) && isToOtherSite(request, d);
+  const mayBeCrossSiteCall = (request, d) => modeOf(request) === "maybe" && isToOtherSite(request, d);
+
   // Firefox reports success although the page gets an error. See also needsPage().
-  function corsError(request, d) {
-    if (!isCrossSiteCall(request, d)) return null;
+  const corsError = (request, d) => (isCrossSiteCall(request, d) ? originError(request, d) : null);
+  function originError(request, d) {
     const allowed = headerOf(d.responseHeaders, "access-control-allow-origin");
     if (!allowed) return "MissingAllowOriginHeader";
     return allowed === "*" || allowed === headerOf(request.headers, "origin") ? null : "AllowOriginMismatch";
@@ -234,9 +246,14 @@
   const uncertain = (response, why) => ({ ...response, uncertain: why, statusText: `${response.statusText} (uncertain: ${why})`.trim() });
 
   // Whether the page may read an answer of another site can also depend on whether it asked with
-  // its cookies: null when the answer allows both. See isAllowed().
+  // its cookies, or, over plain http, asked to read it at all: null when the answer allows that
+  // too. See isAllowed().
   function needsPage(request, d) {
-    if (!isCrossSiteCall(request, d) || isPreflight(request)) return null;
+    if (isPreflight(request)) return null;
+    if (mayBeCrossSiteCall(request, d)) {
+      const error = originError(request, d);
+      if (error) return error;
+    } else if (!isCrossSiteCall(request, d)) return null;
     const allowed = headerOf(d.responseHeaders, "access-control-allow-origin");
     if (allowed === "*") return "WildcardOriginNotAllowed";
     return headerOf(d.responseHeaders, "access-control-allow-credentials") === "true" ? null : "InvalidAllowCredentials";
@@ -267,7 +284,7 @@
   }
 
   // Whether the page could read an answer for which needsPage() gives an error. null: not certain.
-  async function isAllowed(tabId, request) {
+  async function isAllowed(tabId, request, isCall) {
     let timer;
     const late = new Promise((resolve) => (timer = setTimeout(resolve, PAGE_ANSWER_MS, false)));
     const hasPassed = await Promise.race([request.passes, late]);
@@ -275,7 +292,9 @@
     if (hasPassed) return true;
     if (request.withCookies) return false;
     const answer = await AutoDOMFirefoxRecords.find(tabId, request.first, { ms: PAGE_ANSWER_MS, asPage: true });
-    return answer ? answer.status !== 0 : null;
+    if (answer?.status) return true;
+    // 0 is also what a page sees that did not ask to read it, but an XMLHttpRequest always asks.
+    return answer && (isCall || answer.isXhr) ? false : null;
   }
 
   // ─── Bodies ─────────────────────────────────────────────────
@@ -435,10 +454,11 @@
         const known = d.responseSize || Number(headerOf(d.responseHeaders, "content-length") ?? NaN);
         const error = needsPage(request, d);
         if (error) {
-          const allowed = await isAllowed(tabId, request);
+          const isCall = isCrossSiteCall(request, d);
+          const allowed = await isAllowed(tabId, request, isCall);
           if (allowed === false) return fail(tabId, request, d, { errorText: "net::ERR_FAILED", corsErrorStatus: { corsError: error } });
           if (allowed === null) {
-            const response = uncertain(responseOf(request, d), "the page may have got an error instead, if it asked with its cookies");
+            const response = uncertain(responseOf(request, d), `the page may have got an error instead, if it asked ${isCall ? "with its cookies" : "to read this answer of another site"}`);
             emit(tabId, "Network.responseReceived", { requestId: d.requestId, type: request.type, response });
           }
         }

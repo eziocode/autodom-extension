@@ -709,6 +709,65 @@ test("a cross-site call that was made with cookies is refused where the answer d
   assert.doesNotMatch(JSON.stringify([reply, await env.tool("get_console_logs")]), /secret/);
 });
 
+// To plain http, except localhost, Firefox sends no Sec-Fetch headers. A GET or HEAD has an Origin only
+// when the page asks to read the answer; a POST has one always.
+test("plain http: a call that the page may not read is a failure there too", async () => {
+  const env = await firefox({ speed: 20 });
+  await env.tool("get_network_requests");
+  const ask = (n, more = {}) => env.request({ url: `http://api.test/${n}`, chunks: ["x"], ...more, headers: { Origin: SITE, ...more.headers } });
+  const star = { responseHeaders: { "access-control-allow-origin": "*" } };
+  const inWorker = { documentId: undefined };
+  await ask("missing", { isRefused: true });
+  await ask("other", { isRefused: true, responseHeaders: { "access-control-allow-origin": "https://else.test" } });
+  await ask("open", star);
+  await ask("worker", { ...star, ...inWorker });
+  await ask("cookies", { ...star, ...inWorker, isRefused: true, headers: { Cookie: "secret=1" } });
+  env.page.finish({ name: "http://api.test/recorded", responseStatus: 0, ownStatus: 200 });
+  await ask("recorded", { ...star, isRefused: true });
+  await ask("json", { method: "POST", isRefused: true, headers: { "Content-Type": "application/json" } });
+  await ask("put", { method: "PUT", isRefused: true });
+  await ask("font", { type: "font", isRefused: true });
+  await settle(150);
+  const rows = (await env.tool("get_network_requests")).requests;
+  assert.deepEqual(Object.fromEntries(rows.map((r) => [new URL(r.url).pathname.slice(1), outcome(r)])), {
+    missing: "MissingAllowOriginHeader", other: "AllowOriginMismatch", open: 200, worker: 200, cookies: "WildcardOriginNotAllowed", recorded: "WildcardOriginNotAllowed",
+    json: "MissingAllowOriginHeader", put: "MissingAllowOriginHeader", font: "MissingAllowOriginHeader",
+  });
+});
+
+test("plain http: what the page does not ask to read stays a success, and a form-like POST is uncertain only without any content", async () => {
+  const env = await firefox({ speed: 20 });
+  await env.tool("get_network_requests");
+  const ask = (n, more = {}) => env.request({ url: `http://api.test/${n}`, ...more });
+  const post = (headers = {}) => ({ method: "POST", headers: { Origin: SITE, "Content-Type": "text/plain", ...headers } });
+  await ask("no-cors");
+  await ask("picture", { type: "image" });
+  await ask("beacon", { type: "beacon", ...post() });
+  await ask("form", { type: "sub_frame", ...post(), responseHeaders: { "content-type": "text/plain" } });
+  await env.request({ url: "/own", ...post() });
+  // no-cors or allowed: either way all is well.
+  await ask("content", { ...post({ Cookie: "a=1" }), chunks: ["x"] });
+  await ask("allowed", { ...post(), responseHeaders: { "access-control-allow-origin": SITE, "access-control-allow-credentials": "true" } });
+  env.page.finish({ name: "http://api.test/readable", responseStatus: 200 });
+  await ask("readable", { ...post(), responseHeaders: { "access-control-allow-origin": "*" } });
+  // A page that may not read it, and one that did not ask to, look the same.
+  env.page.finish({ name: "http://api.test/empty", responseStatus: 0, ownStatus: 204 });
+  await ask("empty", { ...post({ Cookie: "a=1" }), status: 204 });
+  // An XMLHttpRequest always asks to.
+  env.page.finish({ name: "http://api.test/xhr", initiatorType: "xmlhttprequest", responseStatus: 0, ownStatus: 200 });
+  await ask("xhr", { ...post(), isRefused: true, chunks: ["x"] });
+  // It goes on as a GET, and that has no Origin.
+  const at = Date.now();
+  await ask("moved", { requestId: "m", at, ...post(), status: 302, redirectUrl: "http://api.test/there" });
+  await ask("there", { requestId: "m", at: at + 10 });
+  await settle(150);
+  const rows = (await env.tool("get_network_requests")).requests;
+  assert.deepEqual(rows.filter((r) => outcome(r) !== r.status).map((r) => [new URL(r.url).pathname, r.status, r.uncertain ?? r.error]), [
+    ["/empty", 204, "the page may have got an error instead, if it asked to read this answer of another site"],
+    ["/xhr", 200, "MissingAllowOriginHeader"],
+  ]);
+});
+
 test("a preflight has no record in the page, and does not hold up or blur the call it is for", async () => {
   const env = await firefox();
   await env.tool("get_network_requests");

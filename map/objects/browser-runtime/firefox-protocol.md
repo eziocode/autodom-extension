@@ -134,6 +134,10 @@ answering those commands leaves the tools the same in both browsers.
     each piece after the page has it; at most 1 MB each, 64 MB in all, for 10 s after the end.
   - A request the page's service worker answers gets its status from the page's performance entries;
     without one in 60 s it is told with status 0 and as uncertain.
+  - Firefox sends no `Sec-Fetch-Mode` to plain http (except localhost); there `modeOf` tells a call that
+    wants to read the answer by its `Origin`. A POST with a form's content type has one in any case. If no
+    content reached the page, that is a refused `XMLHttpRequest` (the page's record names it), or, for
+    `fetch`, uncertain: the answer to a `no-cors` call brings none either when it is JSON or empty.
   - Firefox reports a cross-site answer the page may not read as a success. A missing or wrong
     `Access-Control-Allow-Origin` is seen here. Where it depends on cookies (`*`, or no
     `Allow-Credentials`), `isAllowed` decides: content that passes a stream filter reached the page, so it
