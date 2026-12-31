@@ -30,7 +30,11 @@ from `extension/firefox/` (`extension/background/service-worker.js`).
   option (`_emulateParts`), before it applies any.
 - `execute_code`, `evaluate_script` and `execute_async_script` end in `_codeResult`: where the page's policy
   blocks code and the browser has no way around it (`can.cspEval` false), the "not possible" error.
-- The cookie tools and undo pass the tab's `cookieStoreId` (Firefox containers) as `storeId`.
+- The cookie tools and undo pass the tab's own store (incognito window, Firefox container) as `storeId`:
+  `_cookieStore()`, from `AutoDOMBrowser.cookieStoreOf(tab)`. Without one `chrome.cookies` takes the normal
+  windows' cookies, so a store that is not known is an error. `fetch_page_source` and its aliases run in the
+  worker, whose requests carry the normal cookies: from an incognito tab they go without and say so, and
+  `credentials:"include"` is refused.
 - Module load order (adapter first, then flags, `media-tools` before `agent-tools`):
   `extension/background/service-worker.js`.
 - `TOOL_HANDLERS = new Map([...])`, 105 literal entries. Added later: media handlers, workflow engine

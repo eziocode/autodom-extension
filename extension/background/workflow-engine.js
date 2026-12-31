@@ -1968,9 +1968,10 @@
       const session = skipStorage ? [] : (diff.sessionStorage && diff.sessionStorage.added) || [];
       if (local.length || session.length) ops.push({ type: "storage", origin: origin(after.url), local, session });
       // document.cookie only shows cookies whose path matches the URL, so a
-      // path change makes existing cookies look new: infer nothing then.
+      // path change makes existing cookies look new: infer nothing then. Nor when their
+      // store is not known (pre.error).
       const samePath = pathOf(before.url) === pathOf(after.url);
-      const names = skipCookies || !samePath ? [] : (diff.cookies && diff.cookies.added) || [];
+      const names = skipCookies || !samePath || (pre && pre.error) ? [] : (diff.cookies && diff.cookies.added) || [];
       if (names.length) ops.push({ type: "cookies", url: after.url, names, ...store });
     }
     if (diff && diff.url) {
@@ -2916,7 +2917,8 @@
 
     // What would reverse this step. Storage and cookie deltas only count when
     // the page stayed on the same origin (a new origin's keys are not ours).
-    function undoOpsFor(step, res, before, after, diff, storeId) {
+    // storeOf: resolves to the tab's cookie store; it throws when that is not known.
+    async function undoOpsFor(step, res, before, after, diff, storeOf) {
       const ops = [];
       if (["fill", "select", "check"].includes(step.action) && res && res.prev && res.prev.kind !== "none") {
         ops.push({
@@ -2933,7 +2935,12 @@
         if (local.length || session.length) ops.push({ type: "storage", origin: originOf(after.url), local, session });
         const pathOf = (u) => { try { return new URL(u).pathname; } catch (_) { return ""; } };
         const names = pathOf(before.url) === pathOf(after.url) ? (diff.cookies && diff.cookies.added) || [] : [];
-        if (names.length) ops.push({ type: "cookies", url: after.url, names, ...(storeId && { storeId }) });
+        if (names.length) {
+          try {
+            const storeId = await storeOf();
+            ops.push({ type: "cookies", url: after.url, names, ...(storeId && { storeId }) });
+          } catch (_) {}
+        }
       }
       if (diff && diff.url) ops.push({ type: "navigation", from: diff.url.from, to: diff.url.to });
       return ops;
@@ -3403,7 +3410,7 @@
             const diff = diffDigest(before, after);
             if (diff) entry.diff = diff;
             if (entry.ok && !entry.skipped && undoTracking) {
-              const ops = undoOpsFor(step, res, before, after, diff, tab.cookieStoreId);
+              const ops = await undoOpsFor(step, res, before, after, diff, async () => ctx.cookieStoreOf?.(tab));
               if (ops.length) {
                 undoSteps.push({ index: i, label: stepSentence(raw), ops });
                 entry.undoable = ops.map((o) => o.type);

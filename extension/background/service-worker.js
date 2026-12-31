@@ -8048,6 +8048,7 @@ let workflowEngine = null;
 try {
   if (globalThis.AutoDOMWorkflow?.makeEngine) {
     workflowEngine = globalThis.AutoDOMWorkflow.makeEngine({
+      cookieStoreOf: (tab) => AutoDOMBrowser.cookieStoreOf(tab),
       getActiveTab,
       executeInTab: executePointerInTab,
       isRefusal: AutoDOMBrowser.isRefusal,
@@ -10756,11 +10757,12 @@ async function _cookieSetTarget(params, cookieUrl, store) {
 }
 
 async function _undoPreState(tool, params, tab) {
-  const store = _cookieStore(tab);
-  const pre = { ...store };
+  const pre = {};
   const cookieUrl = params?.url || tab.url;
   // A failed read is not "there was no cookie": no undo op then.
   try {
+    const store = await _cookieStore(tab);
+    Object.assign(pre, store);
     if (tool === "set_cookie" && params?.name) {
       const t = await _cookieSetTarget(params, cookieUrl, store);
       pre.cookies = [{ url: t.url, name: params.name, previous: t.previous }];
@@ -13409,13 +13411,16 @@ async function toolHandleDialog(params, ctx) {
   }
 }
 
-// The cookies of the tab: a tab in a Firefox container has a store of its own.
-const _cookieStore = (tab) => (tab?.cookieStoreId ? { storeId: tab.cookieStoreId } : {});
+// The cookies of the tab: one in an incognito window or a Firefox container has a store of its own.
+async function _cookieStore(tab) {
+  const storeId = await AutoDOMBrowser.cookieStoreOf(tab);
+  return storeId ? { storeId } : {};
+}
 
 async function toolGetCookies(params, ctx) {
   const tab = await getActiveTab(ctx);
   const url = params?.url || tab.url;
-  const cookies = await chrome.cookies.getAll({ url, ..._cookieStore(tab) });
+  const cookies = await chrome.cookies.getAll({ url, ...(await _cookieStore(tab)) });
   const show = params?.values === true; // approved before we got here (_standingAsk)
   return {
     ...(show || !cookies.length ? {} : { note: "Values are hidden. get_cookies {values:true} asks the user to show them." }),
@@ -13439,7 +13444,7 @@ async function toolSetCookie(params, ctx) {
   const url = params.url || tab.url;
   try {
     const cookie = await chrome.cookies.set({
-      ..._cookieStore(tab),
+      ...(await _cookieStore(tab)),
       url,
       name,
       value,
@@ -13966,7 +13971,7 @@ async function toolFetchPageSource(params, ctx) {
     method = "GET",
     headers: requestHeaders,
     body,
-    credentials = "include",
+    credentials: wantedCredentials,
     extractLinks = true,
     maxBytes = DEFAULT_RAW_FETCH_MAX_BYTES,
     readMaxBytes,
@@ -13981,6 +13986,13 @@ async function toolFetchPageSource(params, ctx) {
     artifactMode = false,
   } = params || {};
   if (!url || typeof url !== "string") return { ok: false, error: "url is required" };
+  // The extension's own requests carry the cookies of the normal windows, whatever tab they are for.
+  const isPrivate = (await getActiveTab(ctx).catch(() => null))?.incognito === true;
+  if (isPrivate && wantedCredentials === "include") {
+    return { ok: false, error: 'This session is in an incognito window, and this tool cannot send that window\'s cookies. Leave out credentials to fetch without cookies, or open the address with navigate.' };
+  }
+  const credentials = isPrivate ? "omit" : wantedCredentials ?? "include";
+  const privateNote = isPrivate && !wantedCredentials ? { note: "Fetched without cookies: this session is in an incognito window, and this tool cannot send that window's cookies." } : {};
 
   const cap = _boundedPositiveNumber(maxBytes, DEFAULT_RAW_FETCH_MAX_BYTES);
   const readCap = _boundedPositiveNumber(
@@ -14032,6 +14044,7 @@ async function toolFetchPageSource(params, ctx) {
         readMaxBytes: readCap,
         decodedMaxBytes: decodeCap,
         truncated: false,
+        ...privateNote,
       };
     }
     const rawRead = await _readStreamBytes(response.body, readCap);
@@ -14061,6 +14074,7 @@ async function toolFetchPageSource(params, ctx) {
       readMaxBytes: readCap,
       decodedMaxBytes: decodeCap,
       truncated: false,
+      ...privateNote,
     };
 
     let textBytes = bytes;
@@ -15770,7 +15784,9 @@ function _standingAsk(tool, params, ctx, tab, tier) {
     // Never remembered: each upload is another file leaving this machine.
     return { approvalRequired: true, standalone: true, tool, tier, domain: host, message: `This gives ${host || "the page"} ${files.length === 1 ? "a file" : `${files.length} files`} from your computer: ${files.join(", ")}.` };
   }
-  const need = globalThis.AutoDOMActionGate.siteDataNeed(tool, params, tab?.url);
+  // From an incognito tab a fetch uses no login: see toolFetchPageSource.
+  const asSent = tab?.incognito ? { ...params, credentials: "omit" } : params;
+  const need = globalThis.AutoDOMActionGate.siteDataNeed(tool, asSent, tab?.url);
   if (!need || _siteGrants.get(ctx?.clientId ?? null)?.has(need.key)) return null;
   return { approvalRequired: true, standalone: true, grant: need.key, tool, tier, domain: need.host, message: need.why, hint: need.hint };
 }
@@ -22283,7 +22299,7 @@ async function toolDeleteCookie(params, ctx) {
   const { name, url } = params;
   const targetUrl = url || tab.url;
   try {
-    await chrome.cookies.remove({ url: targetUrl, name, ..._cookieStore(tab) });
+    await chrome.cookies.remove({ url: targetUrl, name, ...(await _cookieStore(tab)) });
     return { success: true, name, url: targetUrl };
   } catch (err) {
     return { error: `Delete cookie failed: ${err.message}` };
@@ -22293,9 +22309,10 @@ async function toolDeleteCookie(params, ctx) {
 async function toolClearCookies(params, ctx) {
   const tab = await getActiveTab(ctx);
   const url = params?.url || tab.url;
-  const cookies = await chrome.cookies.getAll({ url, ..._cookieStore(tab) });
+  const store = await _cookieStore(tab);
+  const cookies = await chrome.cookies.getAll({ url, ...store });
   const results = await Promise.allSettled(
-    cookies.map((c) => chrome.cookies.remove({ url, name: c.name, ..._cookieStore(tab) })),
+    cookies.map((c) => chrome.cookies.remove({ url, name: c.name, ...store })),
   );
   const failed = results.filter((r) => r.status === "rejected").length;
   return { success: true, cleared: cookies.length - failed, failed, url };

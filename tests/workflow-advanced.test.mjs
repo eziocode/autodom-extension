@@ -155,6 +155,7 @@ function makeEnv(opts = {}) {
       (action === "forward" ? (log.goForward ||= []) : log.goBack).push(id);
       return { success: true, action };
     },
+    ...(opts.cookieStoreOf ? { cookieStoreOf: opts.cookieStoreOf } : {}),
     ...(opts.checkUndoTarget ? { checkUndoTarget: opts.checkUndoTarget } : {}),
     ...(opts.checkTab ? { checkTab: opts.checkTab } : {}),
     ...(opts.stepGuard ? { stepGuard: opts.stepGuard } : {}),
@@ -285,6 +286,23 @@ function undoEnv() {
     digests: (_t, i) => digests[Math.min(i, digests.length - 1)],
   });
 }
+
+// Chromium names no store on the tab, and without one it takes the normal windows' cookies.
+test("undo of cookies a step added: in the store of its tab, and not at all when that is not known", async () => {
+  for (const [cookieStoreOf, expected] of [
+    [async () => "1", [{ url: "https://x.test/start", name: "new", storeId: "1" }]],
+    [async () => undefined, [{ url: "https://x.test/start", name: "new" }]],
+    [async () => { throw new Error("not known"); }, []],
+  ]) {
+    const digest = (cookieNames) => ({ url: "https://x.test/start", title: "", textHash: 0, elementCount: 1, storageKeys: [], sessionKeys: [], cookieNames });
+    const env = makeEnv({ cookieStoreOf, digests: (_t, i) => digest(i ? ["new"] : []) });
+    const id = await save(env.engine, [{ action: "click", locator: btn("go", "Go") }]);
+    const run = await env.engine.handlers.workflow_run({ id });
+    assert.equal(run.status, "passed");
+    await env.engine.handlers.run_undo({ runId: run.runId });
+    assert.deepEqual(plain(env.log.cookies), expected);
+  }
+});
 
 test("undo: reverses fields, storage and cookies; click and sensitive fields are reported", async () => {
   const env = undoEnv();

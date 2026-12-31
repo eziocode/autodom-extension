@@ -37,7 +37,7 @@ there is no server enforcement (`extension/background/action-gate.js`).
   `matchApprovalRule`. Applied by `_bridgePolicyCheck`, `extension/background/service-worker.js`: admin
   policy → user takeover → rule (`deny` → blocked, `ask` → `approvalRequired`).
 - Calls that ask without a rule: `_standingAsk` in the service worker, from `siteDataNeed` here: cookie
-  values, and cookies or logged-in fetches of another site than the page's. A rule that names the tool with
+  values, and cookies or logged-in fetches of another site than the page's (from an incognito tab a fetch has no login). A rule that names the tool with
   `allow` answers for the user; an approval is kept in `_siteGrants` per client and site until the session
   ends.
 - Uploads: `_standingAsk` holds every `upload_file`; `uploadRefusal` refuses hidden and key files for every
