@@ -1585,6 +1585,30 @@
  },
  {
   "tool": "get_network_requests",
+  "case": "a new page and its frame that load 250 files: only the refused calls have failed",
+  "group": "network",
+  "status": "pass",
+  "ms": 7379,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "a page that had loaded 250 files before the capture: only the refused call has failed",
+  "group": "network",
+  "status": "pass",
+  "ms": 5170,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "a picture of another site that a service worker fetched is no failure",
+  "group": "network",
+  "status": "pass",
+  "ms": 2567,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
   "case": "refused with cookies, then asked again without: the second is no failure",
   "group": "network",
   "status": "pass",

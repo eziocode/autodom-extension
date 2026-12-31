@@ -209,6 +209,22 @@ const PAGES = {
       navigator.serviceWorker.register("/worker.js").then(() => navigator.serviceWorker.ready);
       navigator.serviceWorker.oncontrollerchange = () => (window.controlled = true);`,
     ),
+  // Asks for more than the 250 files a browser lists, then twice for one that only calls
+  // without cookies may read. ?frame: the same in a frame of another site.
+  "/many": ({ port }) =>
+    html(
+      "Many files",
+      `<div id="inner"></div>`,
+      `const here = location.hostname, other = "http://" + (here === "localhost" ? "127.0.0.1" : "localhost") + ":${port}";
+      window.many = async () => {
+        for (let i = 0; i < 26; i++) await Promise.all(Array.from({ length: 10 }, (_, k) => fetch("/api/item?file" + i + k).then((r) => r.text())));
+        for (const credentials of ["omit", "include", "omit"]) await fetch(other + "/api/open?many-" + here + "-" + credentials, { credentials }).then((r) => r.text(), () => {});
+        return performance.getEntriesByType("resource").length;
+      };
+      if (location.search.includes("frame")) inner.innerHTML = '<iframe src="' + other + '/many?run"></iframe>';
+      if (/frame|run/.test(location.search)) many().then((n) => (parent === window ? (window.done = n) : parent.postMessage("done", "*")));
+      onmessage = () => (window.frameDone = true);`,
+    ),
   // What a page sees of the three functions; "own" are the same calls on a page without AutoDOM.
   "/dialog-values": () =>
     html(
@@ -428,6 +444,8 @@ export async function startFixtureServer() {
         }
         case "/pages-worker.js":
           return send(200, TYPES.js, "oninstall = () => skipWaiting(); onactivate = (e) => e.waitUntil(clients.claim()); onfetch = (e) => { if (e.request.url.includes('from=worker')) e.respondWith(new Response('<!doctype html><title>From the worker</title><body><script>fetch(\"/api/item?after\")</script>', { headers: { 'content-type': 'text/html' } })); };");
+        case "/pass-worker.js":
+          return send(200, TYPES.js, "oninstall = () => skipWaiting(); onactivate = (e) => e.waitUntil(clients.claim()); onfetch = (e) => e.respondWith(fetch(e.request));");
         case "/api/big":
           return send(200, "text/plain", "x".repeat(1536 * 1024), api);
         case "/calls.js":

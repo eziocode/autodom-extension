@@ -2030,6 +2030,76 @@ function imageSize({ data }) {
     },
     cleanup: (t) => t.call("get_network_requests", { stop: true }),
   });
+  const FULL = [["omit", null], ["include", "refused"], ["omit", null]];
+  const fullList = (rows, host) => deepEqual(
+    rows.filter((x) => x.url.includes(`many-${host}`)).map((x) => [x.url.split("-").at(-1), x.uncertain ?? (x.failed ? "refused" : null)]),
+    FULL,
+    host,
+  );
+  network("get_network_requests", "a page that had loaded 250 files before the capture: only the refused call has failed", {
+    page: "/many",
+    setup: async (t, page) => {
+      equal(await page.eval("many()", { timeout: 30000 }), 250);
+      await t.must("get_network_requests", { clear: true });
+      await page.eval("many()", { timeout: 30000 });
+      await sleep(300); // well below the time the page is given to answer
+    },
+    args: { verbose: true, urlPattern: "many-" },
+    check: async (r, _, t) => {
+      fullList(r.json.requests, "127.0.0.1");
+      ok(r.json.requests.every((x) => x.durationMs >= 0), "not all have ended");
+      equal((await t.must("get_network_requests", { failedOnly: true, verbose: true })).json.requests.length, 1);
+    },
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+  network("get_network_requests", "a new page and its frame that load 250 files: only the refused calls have failed", {
+    setup: async (t) => {
+      await t.must("get_network_requests", { clear: true });
+      await t.must("navigate", { url: t.url("/many?frame") });
+      await eventually(() => t.page("/many?frame").eval("window.done > 0 && window.frameDone === true"), Boolean, "the files did not load", 30000);
+      await sleep(300);
+    },
+    args: { verbose: true, urlPattern: "many-", limit: 100 },
+    // Chrome does not tell of the requests of a frame of another site.
+    check: (r, _, t) => ["127.0.0.1", ...(t.session.browser === "firefox" ? ["localhost"] : [])].forEach((host) => fullList(r.json.requests, host)),
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+  network("get_network_requests", "what is kept of a page's requests is bounded, and gone after the capture", {
+    browsers: ["firefox"],
+    page: "/many",
+    setup: async (t, page) => {
+      await t.must("get_network_requests");
+      for (let i = 0; i < 8; i++) await page.eval("many()", { timeout: 30000 });
+    },
+    args: { stop: true },
+    check: async (_, page, t) => {
+      const kept = () => t.extension(`chrome.tabs.query({}).then((tabs) => chrome.scripting.executeScript({ target: { tabId: tabs.find((x) => x.url.includes(${JSON.stringify(t.key)})).id }, func: () => __autodomHooks.records.all().length })).then(([x]) => x.result)`);
+      equal(await kept(), 0);
+      await page.eval("many()", { timeout: 30000 });
+      equal(await kept(), 0, "it still listens");
+      await t.must("get_network_requests");
+      for (let i = 0; i < 8; i++) await page.eval("many()", { timeout: 30000 });
+      equal(await kept(), 2000);
+    },
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
+  network("get_network_requests", "a picture of another site that a service worker fetched is no failure", {
+    setup: async (t, page) => {
+      await page.eval(`navigator.serviceWorker.register("/pass-worker.js").then(() => new Promise((done) => { if (navigator.serviceWorker.controller) done(); else navigator.serviceWorker.oncontrollerchange = done; })).then(() => true)`);
+      t.undo(() => page.eval("navigator.serviceWorker.getRegistrations().then((all) => Promise.all(all.map((r) => r.unregister()))).then(() => true)"));
+      await t.must("get_network_requests", { clear: true });
+      const other = t.url("/picture.png?theirs", "localhost");
+      equal(await page.eval(`new Promise((done) => { const i = new Image(); i.onload = () => done("loaded"); i.onerror = () => done("failed"); i.src = ${JSON.stringify(other)}; })`), "loaded");
+      await sleep(600);
+    },
+    args: { verbose: true, urlPattern: "theirs" },
+    check: async (r, _, t) => {
+      ok(r.json.requests.length, "it was not seen");
+      equal(r.json.requests.filter((x) => x.durationMs >= 0).length, r.json.requests.length);
+      deepEqual((await t.must("get_network_requests", { failedOnly: true, verbose: true, urlPattern: "theirs" })).json.requests, []);
+    },
+    cleanup: (t) => t.call("get_network_requests", { stop: true }),
+  });
   network("network_rules", "clear while the page is in an endless loop: the tab can be left", {
     browsers: ["firefox"],
     page: "/busy",
