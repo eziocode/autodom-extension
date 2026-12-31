@@ -821,12 +821,7 @@
   }
 
   async function frontIsPrivate() {
-    try {
-      const win = await api().windows.getLastFocused();
-      return win?.incognito === true;
-    } catch (_) {
-      return false; // Firefox: it is one AutoDOM may not see
-    }
+    return (await lastWindow())?.incognito === true;
   }
 
   /**
@@ -1165,6 +1160,23 @@
     } catch (_) {}
   }
 
+  let frontWindow = null; // the last one the user was in, as far as it was told
+
+  // The window the user was in last. Chromium names one that AutoDOM has just made in the
+  // background instead. Null: not known, or (Firefox) one that AutoDOM may not see.
+  async function lastWindow(filter) {
+    const { windows } = api();
+    try {
+      const last = await windows.getLastFocused(filter);
+      if (!last || (last.focused !== false && !userIsAway(last.id))) return last ?? null;
+      const inFocus = (await windows.getAll(filter)).find((win) => win.focused && !userIsAway(win.id));
+      if (inFocus || !userIsAway(last.id)) return inFocus ?? last;
+      return frontWindow === null ? null : await getWindow(frontWindow);
+    } catch (_) {
+      return null;
+    }
+  }
+
   const isNormal = (win) => !!win && (win.type ?? "normal") === "normal";
 
   /**
@@ -1197,7 +1209,8 @@
       const s = clientId === null ? null : clients.get(clientId);
       const windowId = (s && ((await groupWindow(s, incognito ? "privateGroupId" : "groupId")) ?? (await heldWindow(s, incognito)))) ?? (await windowOfKind(incognito));
       if (windowId !== null) return ofKind(incognito, await tabs.create({ url, active: false, ...(windowId !== undefined && { windowId }) }));
-      const last = await windows.getLastFocused().catch(() => null);
+      const last = await lastWindow();
+      if (last) frontWindow = last.id;
       const win = await windows.create({ url, incognito, focused: false });
       // Chromium answers null when it may not show the window. It can be there all the same.
       if (!win) throw notOpened(incognito);
@@ -1244,7 +1257,9 @@
 
   function onFocusChanged(windowId) {
     const made = madeWindows.get(windowId);
-    if (made && Date.now() > made.quietUntil) made.visited = true;
+    if (made && Date.now() <= made.quietUntil) return;
+    if (made) made.visited = true;
+    if (windowId > 0) frontWindow = windowId; // else the user left the browser
   }
 
   // The normal window used last, or null when that is not known: Firefox ignores windowTypes
@@ -1252,7 +1267,7 @@
   async function lastNormalWindow() {
     const { windows } = api();
     try {
-      const last = await windows.getLastFocused({ windowTypes: ["normal"] });
+      const last = await lastWindow({ windowTypes: ["normal"] });
       if (isNormal(last)) return last;
       const all = (await windows.getAll({ windowTypes: ["normal"] })).filter(isNormal);
       return all.length === 1 ? all[0] : null;

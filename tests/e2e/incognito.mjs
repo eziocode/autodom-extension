@@ -1,5 +1,6 @@
 // What a real browser does with an extension around private windows: the facts the
-// incognito support rests on. It reports, one JSON line per point, and judges nothing.
+// incognito support rests on. It reports, one JSON line per point, and judges nothing, but
+// for the probe `works`, which checks AutoDOM itself: a line has `ok`, and the run exits 1.
 //
 //   node tests/e2e/incognito.mjs [--browser chrome|firefox] [--probe a,b] [--headed]
 //
@@ -314,6 +315,114 @@ const PROBES = {
     say("windows", await inExtension(w, async () => (await chrome.windows.getAll({ populate: true })).map((x) => ({ incognito: x.incognito, tabs: x.tabs.map((t) => t.url) }))));
   },
 
+  // AutoDOM's own behaviour. Each agent is a session of its own.
+  async works(w, say) {
+    const check = (point, ok, saw) => {
+      if (!ok) process.exitCode = 1;
+      console.log(JSON.stringify({ probe: "works", point, ok: !!ok, ...(!ok && { saw }) }));
+    };
+    const agent = (task) => {
+      let session;
+      return async (tool, args = {}) => {
+        const { raw } = await w.mcp.call(tool, { ...args, ...(session ? { session } : { task }) });
+        const text = raw.content?.map((c) => c.text ?? "").join("\n") ?? "";
+        session ??= /^session: (ses_[0-9a-f]{16})/m.exec(text)?.[1];
+        let json = {};
+        try { json = JSON.parse(raw.content.find((c) => c.type === "text").text); } catch {}
+        return { text, json, error: json.error ?? (raw.isError ? text : undefined) };
+      };
+    };
+    const tabs = () => inExtension(w, async () => (await chrome.tabs.query({})).filter((t) => !t.url.includes("e2e-blank")).map((t) => ({ ...brief(t), title: t.title })));
+    const at = async (part) => (await tabs()).find((t) => t.url?.includes(part));
+    const windows = () => inExtension(w, async () => (await chrome.windows.getAll()).map((x) => ({ id: x.id, incognito: x.incognito, focused: x.focused })));
+    const why = { incognito: true, incognitoReason: "a clean state" };
+
+    const a = agent("asks for incognito");
+    let r = await a("navigate", { url: `${w.base}/?who=one`, incognito: true });
+    check("incognito without a reason: refused, no tab", /INCOGNITO_REASON/.test(r.error) && !(await at("who=one")), r.text);
+    r = await a("navigate", { url: `${w.base}/?who=one`, ...why });
+    const one = await at("who=one");
+    check("incognito with a reason: an incognito tab, and the reply says why", r.json.incognito === true && r.json.incognitoReason === "a clean state" && one?.incognito, r.text);
+    check("its window is behind the user's", !(await windows()).find((x) => x.id === one.windowId)?.focused, await windows());
+    r = await a("open_new_tab", { url: `${w.base}/?who=two` });
+    const two = await at("who=two");
+    check("the next tab, without a word: the same window and group", two?.windowId === one.windowId && two.groupId === one.groupId && two.groupId !== -1, two);
+    await a("click", { selector: "#blank" });
+    await sleep(700);
+    const child = await at("/child");
+    check("a page's own new tab is the session's, in the same window", child?.incognito && child.groupId === one.groupId, child);
+    await a("switch_tab", { tabId: two.id });
+    r = await a("run_code", { code: "return (await autodom.extract_text({})).text;" });
+    check("run_code works there", /two/.test(r.text), r.text);
+
+    const b = agent("normal work");
+    r = await b("navigate", { url: `${w.base}/?who=plain` });
+    const plain = await at("who=plain");
+    check("another session, nothing said: a normal window", plain && !plain.incognito && r.json.incognito === undefined, r.text);
+    r = await b("get_cookies");
+    check("its cookies are the normal ones", /"count":1/.test(r.text), r.text);
+    r = await b("switch_tab", { tabId: two.id });
+    check("it cannot take the other's tab", /TAB_IN_USE/.test(r.error), r.text);
+    r = await b("navigate", { url: `${w.base}/?who=moved`, incognito: true });
+    check("a change midway without a reason: refused", /INCOGNITO_REASON/.test(r.error) && !(await at("who=moved")), r.text);
+
+    // The user's own private tab, seen by a normal session.
+    const user = await w.driver.openPrivate(`${w.base}/qqsecret?who=qqtitle`);
+    await sleep(500);
+    for (const [tool, args] of [["list_tabs", { all: true }], ["list_popups", {}], ["autodom_diagnostics", {}]]) {
+      r = await b(tool, args);
+      check(`${tool}: a normal session sees it, marked`, /qqsecret/.test(r.text) && /"incognito":true/.test(r.text) && !/__private/.test(r.text), r.text.slice(0, 600));
+    }
+    const kept = agent("a script that lists");
+    await kept("navigate", { url: `${w.base}/?who=script` });
+    r = await kept("run_code", { code: `const { tabs } = await autodom.list_tabs({ all: true }); await autodom.type_text({ selector: "#nothing", text: tabs.find((t) => t.incognito && t.url.includes("qqsecret")).title }).catch(() => {}); return tabs.map((t) => [...t.url].reverse().join(""));` });
+    check("run_code can read it", /tercesqq/.test(r.text), r.text.slice(0, 300));
+    await b("click", { selector: "#none", text: "qqtitle" });
+    await b("set_storage", { key: "note", value: `${w.base}/qqsecret?who=qqtitle` });
+    await b("workflow_save", { workflow: { name: "qqtitle", steps: [{ action: "navigate", url: `${w.base}/qqsecret?who=qqtitle` }] } }).then((r) => check("a workflow with its address is not saved", /INCOGNITO_NOT_SAVED/.test(r.text), r.text));
+    r = await agent("starts in front")("navigate", { url: `${w.base}/?who=front` });
+    check("an incognito window in front, nothing said: incognito, and the reply says so", r.json.incognito === true && /used last/.test(r.json.incognitoReason) && (await at("who=front"))?.incognito, r.text);
+    r = await agent("wants normal")("navigate", { url: `${w.base}/?who=wants`, incognito: false });
+    check("the same with incognito:false: normal", r.json.incognito === false && (await at("who=wants"))?.incognito === false, r.text);
+    const p = agent("the user's tab");
+    r = await p("pin_tab", { tabId: user.tabId });
+    check("pin_tab takes the user's incognito tab", r.json.incognito === true, r.text);
+    await p("finish_session");
+    check("and gives it back", (await at("qqsecret"))?.groupId === -1, await at("qqsecret"));
+    r = await b("navigate", { url: `${w.base}/?who=changed`, incognito: true, incognitoReason: "user asked" });
+    check("a change midway with a reason: a new incognito tab; the old one stays", r.json.incognito === true && (await at("who=changed"))?.incognito && !!(await at("who=plain")), r.text);
+
+    r = await a("finish_session");
+    const left = await tabs();
+    check("finish_session closes its own incognito tabs only", !left.some((t) => /who=(one|two)|child/.test(t.url)) && left.some((t) => t.url.includes("qqsecret")), left);
+    await b("finish_session");
+
+    await sleep(1500);
+    // Where a word of the user's private tab, or an address of a session's, is written.
+    const words = ["qqsecret", "qqtitle", "tercesqq", "who=one", "who=two"];
+    const stored = await inExtension(w, async (words) => {
+      const found = [];
+      for (const area of ["local", "session"]) for (const [key, value] of Object.entries(await chrome.storage[area].get(null))) for (const word of words) if (JSON.stringify(value)?.includes(word)) found.push([area, key, word]);
+      return found;
+    }, words);
+    check("nothing of it in the extension's storage", !stored.length, stored);
+    const files = readdirSync(w.home, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name));
+    const written = files.flatMap((f) => words.filter((word) => readFileSync(f).includes(word)).map((word) => [f.slice(w.home.length), word]));
+    check("nor in a file of the server", !written.length, written);
+    const audit = files.filter((f) => /audit/.test(f)).map((f) => readFileSync(f, "utf8")).join("");
+    check("the audit log has the tool and the word", /"tool":"click","incognito":true}/.test(audit), audit.slice(-600));
+
+    // Access is withdrawn while a session works.
+    const c = agent("works on");
+    await c("navigate", { url: `${w.base}/?who=late`, incognito: true, incognitoReason: "user asked" });
+    await switchTo(w, false, say);
+    const before = (await tabs()).length;
+    r = await c("extract_text");
+    check("access off: the session is told, with the setting", /SESSION_UNKNOWN.*INCOGNITO_OFF.*(Allow in Incognito|Run in Private Windows)/s.test(r.text), r.text);
+    r = await agent("asks again")("navigate", { url: `${w.base}/?who=off`, incognito: true, incognitoReason: "user asked" });
+    check("access off: INCOGNITO_OFF, and no tab anywhere", /INCOGNITO_OFF/.test(r.error) && (await tabs()).length === before && !(await w.driver.page("who=off").exists()), r.text);
+  },
+
   // Where a word of a private page ends up: the extension's storage and the server's files.
   async leaks(w, say) {
     const word = "xyzzyprivate";
@@ -481,7 +590,7 @@ if (isChrome) {
     say("windows", await inExtension(w, async () => (await chrome.windows.getAll({ populate: true })).map((x) => ({ id: x.id, type: x.type, incognito: x.incognito, tabs: x.tabs.map(brief) }))));
   };
 }
-PROBES.withdrawn.world = PROBES.leaks.world = PROBES.onlyPrivate.world = PROBES.cookies.world = PROBES.children.world = PROBES.apis.world = PROBES.focus.world = { incognito: true };
+PROBES.withdrawn.world = PROBES.works.world = PROBES.leaks.world = PROBES.onlyPrivate.world = PROBES.cookies.world = PROBES.children.world = PROBES.apis.world = PROBES.focus.world = { incognito: true };
 if (!isChrome) PROBES.containers.world = PROBES.size.world = { incognito: true };
 if (isChrome) for (const name of ["recording", "split"]) PROBES[name].world.incognito = true;
 

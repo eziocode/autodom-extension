@@ -431,6 +431,15 @@ test("no incognito window is open: one is made in the background, and what is no
   assert.equal(wrong.tabs.size, 2, "the tab in the normal window is closed again");
 });
 
+test("a window AutoDOM made in the background is not the one the user was in last", async () => {
+  const { Tab, state } = withWindows({ 1: {} }, 1);
+  const { windowId } = await Tab.createOwnedTab("c1", { incognito: true, ...USER });
+  state.last = windowId; // what Chromium says now
+  assert.equal(Tab.userIsAway(windowId), true);
+  assert.equal((await Tab.createOwnedTab("c2", {})).windowId, 1);
+  assert.equal((await Tab.lastNormalWindow()).id, 1);
+});
+
 test("only private windows are open: false gets a normal one behind the user's", async () => {
   const { Tab, created, state } = withWindows({ 2: { incognito: true } }, 2);
   const tab = await Tab.createOwnedTab("c1", { url: "https://a.test/", incognito: false });
