@@ -31,7 +31,7 @@ function writeServer(dir, version, lock) {
   mkdirSync(join(dir, "codemode"), { recursive: true });
   writeFileSync(join(dir, "codemode/index.js"), `// ${version}`);
   // The real module: the updater re-imports it from server/ on the next run.
-  copyFileSync(join(repo, "server/update-utils.js"), join(dir, "update-utils.js"));
+  for (const file of ["update-utils.js", "cli-resolver.js"]) copyFileSync(join(repo, "server", file), join(dir, file));
   writeFileSync(join(dir, "package.json"), JSON.stringify({ version, type: "module" }));
   writeFileSync(join(dir, "package-lock.json"), lock);
 }
@@ -46,7 +46,7 @@ test("update-unpacked installs server + extension from the share bundle", async 
   mkdirSync(join(root, "scripts"));
   copyFileSync(join(repo, "scripts/update-unpacked.mjs"), join(root, "scripts/update-unpacked.mjs"));
   mkdirSync(join(root, "server"));
-  copyFileSync(join(repo, "server/update-utils.js"), join(root, "server/update-utils.js"));
+  for (const file of ["update-utils.js", "cli-resolver.js"]) copyFileSync(join(repo, "server", file), join(root, "server", file));
   writeFileSync(join(root, "server/package.json"), JSON.stringify({ version: "9.4.0", type: "module" }));
   writeFileSync(join(root, "server/package-lock.json"), "same-lock");
   mkdirSync(join(root, "server/node_modules/ws"), { recursive: true });

@@ -6,8 +6,20 @@ All notable changes to AutoDOM are documented in this file.
 
 ## 9.0.1
 
-A maintenance release: newer dependencies, nothing to do or to set up.
+A maintenance release: the updater works again, and newer dependencies. Most setups update without any step.
 
+**If "Update" fails with `spawn npm ENOENT`,** your version cannot install this release by itself. Do it once by
+hand; your settings stay:
+
+1. Close the browser and the apps that use AutoDOM.
+2. For the npm install, run `npm install -g @aswincodes/autodom@latest`, rename the folder `~/AutoDOM` to
+   `AutoDOM-old`, and run `autodom setup`. For a clone or a share bundle, run `bash update.sh` in its folder.
+3. Open the browser again. If the popup still shows the old version, press Reload on the extensions page. Then you
+   can delete `AutoDOM-old`.
+
+- **Fixed: "Update" failed with `spawn npm ENOENT`.** A bridge that the browser started could not find npm, so
+  an update that changes the server's packages, as 9.0.0 does, stopped before anything was replaced. The
+  updater now looks where your terminal does. The message no longer names `update.sh` when your install has none.
 - **Dependencies:** `ws` 8.23.1 to 8.23.4, which fixes four denial-of-service flaws. The MCP SDK
   (`@modelcontextprotocol/client` and `/server` 2.3.1 to 2.6.0, `/node` 2.1.1 to 2.1.3) and
   `@hono/node-server` 1.19.20 to 2.1.13, whose affected part AutoDOM never used. `npm audit` reports nothing.

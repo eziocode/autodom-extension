@@ -141,7 +141,10 @@ npm is for the first install only. After `npm install -g @aswincodes/autodom` ha
 current through the verified share bundle above, both halves together. The
 updater needs npm only when a release changes the server's dependencies (it
 then runs `npm ci`, or `npm install`, on the staged server before anything goes
-live); otherwise it reuses the installed `node_modules`. Run
+live); otherwise it reuses the installed `node_modules`. It looks for npm on your login shell's
+`PATH` and in the usual install folders, not only on the short `PATH` a browser gives. Versions before
+9.0.1 did not: if their update fails with `spawn npm ENOENT`, follow the steps under 9.0.1 in
+[CHANGELOG.md](CHANGELOG.md). Run
 `npm update -g @aswincodes/autodom` only when the launcher itself must change: a release whose `server/package.json` raises `autodom.minLauncher`
 above the installed launcher's version, which the bridge reports to the
 extension as `install.launcherUpdate`.

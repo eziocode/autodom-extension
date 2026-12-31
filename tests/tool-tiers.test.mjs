@@ -1,6 +1,7 @@
 // One risk table for the server and the extension. The server holds destructive
 // calls in confirm mode; the extension applies the user's approval rules and the
 // chat agent's prompts. A tool that is riskier on one side slips past the other.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
