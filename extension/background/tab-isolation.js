@@ -1762,6 +1762,8 @@
         [closed, left, users, refused] = [[...closed, ...rest.closed], [...left, ...rest.left], [...users, ...rest.users], refused || rest.refused];
       }
       releasing.delete(s);
+      // Any other client begins anew under the same id.
+      if (!s.started && !clients.has(s.id)) for (const ids of [privateSessions, readers]) ids.delete(s.id);
       await persist();
       return { closed, restored, ...(leftOpen.length && { leftOpen }), ...problemsOf([...(await said), ...problems]), ...(refused && { refused, left }), ...(users.length && { users }), ...(takenOver.length && { takenOver }) };
     });
@@ -2006,6 +2008,8 @@
     if (known?.child !== undefined) return known.child;
     const s = openerTabId == null ? null : holders.get(openerTabId);
     if (!s || !holds(s, openerTabId) || s.users.has(openerTabId)) return null;
+    // "Open link in incognito window": only the user can do that.
+    if (isPrivateTab(id) !== isPrivateTab(openerTabId)) return null;
     if (s.adopted.has(openerTabId) && !actorsOn(openerTabId).length && !actedRecently(openerTabId)) return null;
     return { clientId: s.id, asIs: userWasThere(openerTabId, id) };
   }

@@ -104,7 +104,13 @@ export function createIncognito({ known = [], onFirst = () => {}, max = 1000 } =
     return true;
   }
 
-  return { take, mark, mayWrite, isIncognito: (clientId) => sessions.has(clientId) };
+  /** A client that has no session ids has finished: its next work begins anew. */
+  function forget(clientId) {
+    sessions.delete(clientId);
+    texts.delete(clientId);
+  }
+
+  return { take, mark, forget, mayWrite, isIncognito: (clientId) => sessions.has(clientId) };
 }
 
 /** The error of a tool that would write to a folder of its own choice. */

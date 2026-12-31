@@ -501,6 +501,31 @@ test("of an incognito session only the id is stored, and after a restart it is t
   assert.equal((await next.Tab.createOwnedTab("plain", { incognito: false })).windowId, 1);
 });
 
+test("a link the user opens in an incognito window from a session's page is theirs", async () => {
+  const env = makeChrome({ tellsSource: true });
+  const { Tab, tabs, listeners, addTab } = withWindows({ 1: {}, 2: { incognito: true } }, 1, env);
+  await Tab.ready();
+  await tick();
+  const own = await Tab.createOwnedTab("c1", {});
+  const child = addTab({ windowId: 2 });
+  tabs.get(child.id).incognito = true;
+  listeners.tabCreated.forEach((fn) => fn({ ...tabs.get(child.id) }));
+  listeners.target.forEach((fn) => fn({ tabId: child.id, sourceTabId: own.id, sourceFrameId: 0, url: "https://child.test/" }));
+  await tick();
+  assert.equal(Tab.clientOwning(child.id), null);
+  assert.equal(Tab.isPrivateSession("c1"), false);
+});
+
+test("a client without a session id begins anew after it has finished", async () => {
+  const { Tab } = withWindows({ 1: {}, 2: { incognito: true } }, 1);
+  for (const [id, stays] of [["plain", false], ["ses_1", true]]) {
+    if (stays) await Tab.startSession(id, {});
+    await Tab.createOwnedTab(id, { incognito: true, ...USER });
+    await Tab.release(id, "finish_session");
+    assert.equal(Tab.isPrivateSession(id), stays, id);
+  }
+});
+
 test("mayStore: not for an incognito tab or session, nor for what a session was shown of one", async () => {
   const { Tab } = withWindows({ 1: {}, 2: { incognito: true } }, 1);
   await Tab.createOwnedTab("normal", {});

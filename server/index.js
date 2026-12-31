@@ -6350,6 +6350,7 @@ function callExtensionTool(tool, params, options = {}) {
       }
       // Learn from the call and add what is known about the site (one line).
       const isPrivate = !_mayWrite({ clientId: client.clientId, runId, params, data: result?.error });
+      if (FINISH_CALLS.has(tool) && !client.sessionId && delivery === "answered") incognito.forget(client.clientId);
       _siteAfter(tool, params, result, mcpCall, isPrivate).then(resolve, () => resolve(result));
     };
 
