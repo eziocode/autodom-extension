@@ -43,7 +43,9 @@ holder so one hung handler cannot block a tab forever.
 - **joins:** [bridge-roles](bridge-roles.md); [tab-isolation](../storage/tab-isolation.md)
   (exclusive gate only in non-isolated mode); [feature-flags](../storage/feature-flags.md).
 - **looks-like-but-is-not:** each other. Server lanes are fairness between clients; extension
-  lanes are mutual exclusion per tab.
+  lanes are mutual exclusion per tab. Nor `server/call-order.js`: it only keeps a client's calls in the
+  order they came when an upload has to be checked before it leaves
+  ([tool-call](../../processes/tool-call.md)).
 
 ## If you change this
 

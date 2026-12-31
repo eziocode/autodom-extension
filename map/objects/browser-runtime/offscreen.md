@@ -55,4 +55,4 @@ keeps long MCP sessions warm (optional heartbeat) and owns the tab-capture strea
 
 ## See
 
-- Source: `extension/offscreen.js`
+- Source: `extension/offscreen.js`, `extension/common/tab-recorder.js`

@@ -179,4 +179,5 @@ in its manifest instead, plus its own from `extension/firefox/` (`extension/back
 
 ## See
 
-- Source: `extension/background/service-worker.js:7242`
+- Source: `extension/background/service-worker.js:7242`, `extension/background/blocked-popups.js`,
+  `extension/background/request-watch.js`

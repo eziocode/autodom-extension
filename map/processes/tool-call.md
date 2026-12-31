@@ -39,6 +39,9 @@ adds one relay hop so no client owns the port.
    `BROWSER_CLOSED_RESULT` (`code: "browser_closed"`, `:959`) and the next binds to the active
    browser. A bound browser that is unlinked but not gone is waited for (`RECONNECT_GRACE_MS`);
    with no browser linked the wait follows the active browser.
+   An upload leaves only after its files were checked (`_checkUpload`, 5 s at most). The calls that its
+   client sends meanwhile wait behind it (`_callInTurn`, one queue per client in `server/call-order.js`),
+   so a click on Submit cannot overtake the upload.
 4. Broker: `_handleInternalProxyCall` (`:4260`) → per-client lane `_scheduleOnLane` →
    `_runInternalProxyCall` (`:4271`): the same bind (`attempt`, `:4375`), tier/domain checks, then
    `TOOL_CALL` to the bound browser with a fresh id (`:4352`). Every `pendingCalls` entry on the
@@ -115,4 +118,5 @@ in the server.
 ## See
 
 - Objects: [tool-registry](../objects/tools/tool-registry.md), [sw-tool-handlers](../objects/browser-runtime/sw-tool-handlers.md)
-- Source: `server/index.js:5627`
+- Source: `server/index.js:5627`, `server/call-order.js`, `server/upload-bytes.js`, `server/dialog-notes.js`,
+  `server/unknown-navigation.js`

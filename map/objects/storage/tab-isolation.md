@@ -104,4 +104,4 @@ State is mirrored to `chrome.storage.session` so a SW restart does not orphan ta
 
 ## See
 
-- Source: `extension/background/tab-isolation.js`
+- Source: `extension/background/tab-isolation.js`, `extension/background/user-input.js`

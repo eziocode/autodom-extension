@@ -62,8 +62,12 @@ dependencies and can only read, `sign` holds the CRX key and installs nothing, `
    (`scripts/firefox-channel-guard.mjs`, asked again before publishing); `firefox-sign` holds the
    `AMO_JWT_*` secrets, installs nothing and is the only one that contacts Mozilla
    (`scripts/sign-firefox.mjs`, unlisted), skipped when the GitHub Release already has
-   `autodom-firefox-<v>.xpi`; `firefox` publishes `firefox-updates.json` and `autodom-firefox.xpi` to
+   `autodom-firefox-<v>.xpi`; `firefox` builds the tag again and compares it with the signed add-on file by
+   file (`scripts/check-signed-firefox.mjs`), publishes `firefox-updates.json` and `autodom-firefox.xpi` to
    gh-pages and checks them live with `verify-update-channel.mjs --firefox`. No Chromium file changes.
+   The add-on is built by `scripts/build-extensions.mjs`, which makes both packages: `dist/chrome` with
+   `build-chrome.sh`, then `dist/firefox` with the manifest from `scripts/firefox-manifest.mjs`. CI runs it for
+   pull requests and on `main` (`.github/workflows/build.yml`). None of this has signed anything yet.
 
 ## If you change this
 
@@ -82,4 +86,6 @@ dependencies and can only read, `sign` holds the CRX key and installs nothing, `
 ## See
 
 - Objects: [version](../objects/bridge/version.md), [update-manifest](../objects/bridge/update-manifest.md)
-- Source: `.github/workflows/release.yml`, `scripts/build-npm-package.mjs`, `docs/NPM-PUBLISH.md`
+- Source: `.github/workflows/release.yml`, `scripts/build-npm-package.mjs`, `docs/NPM-PUBLISH.md`,
+  `scripts/build-extensions.mjs`, `scripts/firefox-manifest.mjs`, `scripts/sign-firefox.mjs`,
+  `scripts/check-signed-firefox.mjs`, `docs/FIREFOX-REVIEW-NOTES.md`
