@@ -127,7 +127,7 @@ export async function launch({ extensionDir, helper, incognito = false, headed =
           "--autoplay-policy=no-user-gesture-required",
           "--window-size=1280,900",
           // Nothing leaves the machine.
-          "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost",
+          "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost , EXCLUDE xyzzy.localhost",
           ...(headed ? [] : ["--headless=new"]),
           ...args,
           "about:blank",

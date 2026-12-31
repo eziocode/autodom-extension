@@ -1,13 +1,15 @@
 // What a real browser does with an extension around private windows: the facts the
 // incognito support rests on. It reports, one JSON line per point, and judges nothing, but
-// for the probe `works`, which checks AutoDOM itself: a line has `ok`, and the run exits 1.
+// for the probes `works`, `marker` and `held`, which check AutoDOM itself: a line has `ok`,
+// and the run exits 1. `marker` and `held` record every write while it happens. With
+// --plant <name> a leak is put into the test's copy first (LEAKS): they must notice it.
 //
 //   node tests/e2e/incognito.mjs [--browser chrome|firefox] [--probe a,b] [--headed]
 //
 // Each probe has its own browser and server, as in sessions.mjs. CHROME_BIN and
 // FIREFOX_BIN choose the browsers.
 import "../helpers/isolate.cjs"; // first: own home, temp and data folders
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,15 +24,27 @@ const SERVER_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "se
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const { values: options } = parseArgs({
-  options: { browser: { type: "string", default: "chrome" }, probe: { type: "string" }, headed: { type: "boolean", default: false } },
+  options: { browser: { type: "string", default: "chrome" }, probe: { type: "string" }, headed: { type: "boolean", default: false }, plant: { type: "string" } },
 });
 const isChrome = options.browser === "chrome";
 
 // The page sets a cookie of its own, so each cookie store can be told by its value.
+// On a host that begins with "xyzzy" title and text do too. /recorded takes what the browser wrote.
 async function startSite() {
   const seen = [];
+  const recorded = [];
   const server = createServer((q, r) => {
     const url = new URL(q.url, "http://site");
+    if (url.pathname === "/recorded") {
+      let body = "";
+      q.on("data", (part) => (body += part)).on("end", () => (recorded.push(body), r.end()));
+      return;
+    }
+    if (q.headers.host.startsWith("xyzzy")) {
+      seen.push({ path: url.pathname, cookie: q.headers.cookie || "" });
+      const page = () => r.setHeader("content-type", "text/html").end(`<!doctype html><title>xyzzytitle page</title><h1>xyzzytext</h1><button id=go>go</button><input id=field>`);
+      return url.pathname === "/slow" ? void setTimeout(page, 6000) : page();
+    }
     seen.push({ path: url.pathname + url.search, cookie: q.headers.cookie || "" });
     const who = url.searchParams.get("who");
     r.setHeader("content-type", "text/html");
@@ -40,11 +54,11 @@ async function startSite() {
       <button id=pop onclick="open('/popup','','width=320,height=240')">pop</button><a id=file href="/file">file</a>`);
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  return { base: `http://127.0.0.1:${server.address().port}`, seen, close: () => server.close() };
+  return { base: `http://127.0.0.1:${server.address().port}`, seen, recorded, close: () => server.close() };
 }
 
 // change: edits the test copy's manifest.
-async function openWorld(source, site, { incognito = false, change, args, prefs } = {}) {
+async function openWorld(source, site, { incognito = false, change, args, prefs, record = false, env } = {}) {
   const dir = tempDir("autodom-incognito-");
   const home = join(dir, "home");
   mkdirSync(join(home, "tmp"), { recursive: true });
@@ -57,7 +71,14 @@ async function openWorld(source, site, { incognito = false, change, args, prefs 
     writeFileSync(manifestFile, JSON.stringify(manifest));
   }
   const log = join(dir, "server.log");
-  const mcp = new McpClient({ port, home, log, onSpawn: track });
+  let server;
+  if (options.plant) server = plant(options.plant, dir, extensionDir);
+  if (record) {
+    recordExtension(extensionDir, manifest, site.base);
+    env = { ...env, RECORD_WRITES: join(dir, "writes.jsonl"), NODE_OPTIONS: `--require ${JSON.stringify(join(dirname(fileURLToPath(import.meta.url)), "record-writes.cjs"))}` };
+  }
+  const startServer = () => new McpClient({ port, home, log, onSpawn: track, env, ...(server && { server }) });
+  let mcp = startServer();
   let driver;
   const close = async () => {
     await driver?.close().catch(() => {});
@@ -75,7 +96,65 @@ async function openWorld(source, site, { incognito = false, change, args, prefs 
     await close();
     throw error;
   }
-  return { base: site.base, seen: site.seen, home, driver, mcp, close, log: () => readFileSync(log, "utf8") };
+  const world = {
+    base: site.base, seen: site.seen, home, driver, mcp, close, log: () => readFileSync(log, "utf8"),
+    recorded: site.recorded,
+    fileWrites: () => (existsSync(env.RECORD_WRITES) ? readFileSync(env.RECORD_WRITES, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []),
+    async restartServer() {
+      await mcp.close();
+      world.mcp = mcp = startServer();
+      await mcp.init();
+      await mcp.waitForExtension();
+    },
+  };
+  return world;
+}
+
+// Sends every change of the extension's storage, by any of its pages, and every notification
+// to the site, while it happens: a worker that is stopped later has sent them.
+function recordExtension(dir, manifest, base) {
+  const code = `(() => {
+  const send = (what, value) => void fetch("${base}/recorded", { method: "POST", mode: "no-cors", keepalive: true, body: what + " " + JSON.stringify(value) }).catch(() => {});
+  chrome.storage.onChanged.addListener((changes, area) => { for (const [key, { newValue }] of Object.entries(changes)) if (newValue !== undefined) send("storage." + area + " " + key, newValue); });
+  const { send: toServer } = WebSocket.prototype; // the pictures of steps
+  WebSocket.prototype.send = function (text) { if (/"type":"STEP_FRAME"/.test(text)) send("a picture for the server", String(text).replace(/"data":"[^"]*"/, "")); return toServer.call(this, text); };
+  const create = chrome.notifications.create.bind(chrome.notifications);
+  chrome.notifications.create = (...args) => { send("notification", args.filter((x) => typeof x !== "function")); return create(...args); };
+})();
+`;
+  if (manifest.background.scripts) {
+    writeFileSync(join(dir, "e2e-record.js"), code);
+    manifest.background.scripts.unshift("e2e-record.js");
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
+  } else {
+    const worker = join(dir, manifest.background.service_worker);
+    writeFileSync(worker, code + readFileSync(worker, "utf8"));
+  }
+}
+
+// Faults that `marker` and `held` have to find. [file, what is there, what is there instead]
+const LEAKS = {
+  "session-ignored": ["background/tab-isolation.js", "    if (isPrivateSession(clientId)) return false;\n    if (tabId !== null ? !isNormalTab(tabId) : !isKnownClient(clientId)) return false;", ""],
+  "step-pictures": ["background/service-worker.js", "  if (!_mayStore({ tabId, clientId: ctx.clientId })) return; // no pictures of incognito pages", ""],
+  approvals: ["background/approvals.js", "list.filter(mayStore)", "list"],
+  "server-writes": ["server/index.js", "const _mayWrite = (about) => _whyNotWrite(about) === null;", "const _mayWrite = () => true;"],
+};
+function plant(name, dir, extensionDir) {
+  if (!LEAKS[name]) throw new Error(`no leak "${name}"; one of: ${Object.keys(LEAKS).join(", ")}`);
+  const [path, there, instead] = LEAKS[name];
+  let root = extensionDir;
+  let server;
+  if (path.startsWith("server/")) {
+    root = dir;
+    cpSync(SERVER_DIR, join(dir, "server"), { recursive: true, filter: (from) => !from.includes("node_modules") });
+    symlinkSync(join(SERVER_DIR, "node_modules"), join(dir, "server", "node_modules"));
+    server = join(dir, "server", "index.js");
+  }
+  const file = join(root, path);
+  const before = readFileSync(file, "utf8");
+  if (before.split(there).length !== 2) throw new Error(`the leak "${name}" has no place in ${path}`);
+  writeFileSync(file, before.replace(there, () => instead));
+  return server;
 }
 
 // A function run where chrome.* works: in Chrome's worker itself, as any other page is a tab
@@ -121,7 +200,178 @@ const marks = (w) =>
     return { memory: page.__probe ?? "gone", session: (await chrome.storage.session.get("__probe")).__probe ?? "gone", local: local ?? "gone", sessions: Object.keys(s?.sessions || {}), ended: s?.ended };
   });
 
+// For `marker` and `held`: what has been written up to now of private pages, and of the id of
+// a private tab, since the last look. It must be nothing.
+function searcher(w, probe) {
+  let [stored, files] = [w.recorded.length, 0];
+  const ids = new Set();
+  const check = (point, ok, saw) => {
+    if (!ok) process.exitCode = 1;
+    console.log(JSON.stringify({ probe, point, ok: !!ok, ...(!ok && { saw }) }));
+  };
+  const look = async (point) => {
+    for (const id of await inExtension(w, async () => (await chrome.tabs.query({})).filter((t) => t.incognito).map((t) => t.id)).catch(() => [])) ids.add(id);
+    await sleep(900);
+    const named = [...ids].map((id) => `"(?:tabId|id|pin|tab)":${id}\\b|"${id}":|\\[${id},|\\b[Tt]abs? ${id}\\b`);
+    const marks = new RegExp(["xyzzy", ...named].join("|"));
+    const writes = [...w.recorded.slice(stored), ...w.fileWrites().slice(files).map(({ path, text }) => `${path.replace(w.home, "")} ${/\.jpe?g$/.test(path) ? "xyzzy: a picture" : text}`)];
+    [stored, files] = [w.recorded.length, w.fileWrites().length];
+    const found = writes.filter((text) => marks.test(text)).map((text) => `${text.slice(0, 60)} … ${text.slice(Math.max(0, text.search(marks) - 80), text.search(marks) + 60)}`);
+    check(point, !found.length, found.slice(0, 6));
+    return writes;
+  };
+  return { check, look };
+}
+
 const PROBES = {
+  // Is anything written, at any moment, that tells of a private page? By situations.
+  async marker(w, say) {
+    const secret = w.base.replace("127.0.0.1", "xyzzy.localhost");
+    const why = { incognito: true, incognitoReason: "user asked" };
+    const { check, look } = searcher(w, "marker");
+    const agent = (task) => {
+      let session;
+      return async (tool, args = {}) => {
+        const { raw } = await w.mcp.call(tool, { ...args, ...(session ? { session } : { task }) }, { timeout: 60000 });
+        const text = raw.content?.map((c) => c.text ?? "").join("\n") ?? "";
+        session ??= /^session: (ses_[0-9a-f]{16})/m.exec(text)?.[1];
+        let json = {};
+        try { json = JSON.parse(raw.content.find((c) => c.type === "text").text); } catch {}
+        return { text, json, error: json.error ?? (raw.isError ? text : undefined) };
+      };
+    };
+
+    // The recorder itself: what a normal session does is seen in all three places.
+    const plain = agent("plainwork");
+    await plain("navigate", { url: `${w.base}/?plainpage` });
+    await plain("click", { selector: "#plainmissing" });
+    const { json: script } = await plain("script_save", { name: "runs there", code: `const o = { url: "http://xy" + "zzy.localhost:${new URL(w.base).port}/scheduled", incognitoReason: "user asked" }; o["incog" + "nito"] = true; await autodom.navigate(o); throw new Error((await autodom.get_page_info({})).title);` });
+    const scriptId = script.script?.id ?? script.id;
+    const { json: plan } = await plain("schedule_create", { scriptId, every: 600, name: "plan", notifyOn: "always" });
+    const writes = await look("a normal session");
+    check("the recorder sees storage", writes.some((x) => x.startsWith("storage.local __autodom_sessions") && x.includes("plainwork")), writes.map((x) => x.slice(0, 60)));
+    check("the recorder sees pictures", writes.some((x) => x.startsWith("a picture")), writes.map((x) => x.slice(0, 60)));
+    check("the recorder sees files", writes.some((x) => /audit/.test(x) && x.includes("plainmissing")), writes.map((x) => x.slice(0, 60)));
+
+    const own = await w.driver.openPrivate(`${secret}/own`);
+    await sleep(500);
+
+    // A first call that nobody answers, while the user is in the incognito window.
+    const lost = agent("xyzzytask lost");
+    const waiting = lost("navigate", { url: `${secret}/slow` }).catch((error) => ({ error: error.message }));
+    await sleep(1500);
+    await w.driver.stopWorker();
+    say("the call without an answer", JSON.stringify(await waiting).slice(0, 300));
+    await w.mcp.waitForExtension();
+    await look("a first call without an answer");
+
+    // A session in incognito does everything that leaves something in normal windows.
+    const ours = agent("xyzzytask ours");
+    const opened = await ours("navigate", { url: `${secret}/ours`, ...why });
+    check("it works there", opened.json.incognito === true, opened.text.slice(0, 200));
+    const nobody = JSON.stringify(await w.mcp.request("tools/call", { name: "type_text", arguments: { selector: "#field", text: "xyzzytyped" } }));
+    check("a call without its session id is refused", /SESSION_REQUIRED/.test(nobody), nobody.slice(0, 200));
+    await look("a call without its session id");
+    for (const [tool, args] of [
+      ["click", { selector: "#go" }],
+      ["click", { selector: "#xyzzymissing" }],
+      ["type_text", { selector: "#field", text: "xyzzytyped" }],
+      ["set_cookie", { name: "xyzzycookie", value: "1" }],
+      ["run_code", { code: `await autodom.click({ selector: "#go" }); return (await autodom.extract_text({})).text;` }],
+      ["take_screenshot", {}],
+      ["set_viewport", { width: 500, height: 600 }],
+      ["har_start", {}],
+      ["navigate", { url: `${secret}/next` }],
+      ["har_stop", {}],
+      ["performance_start_trace", {}],
+      ["performance_stop_trace", {}],
+      ["workflow_record_start", {}],
+      ["click", { selector: "#go" }],
+      ["workflow_record_stop", { save: true, name: "xyzzyflow" }],
+      ["workflow_save", { workflow: { name: "xyzzyflow", steps: [{ action: "navigate", url: `${secret}/` }] } }],
+      ["script_save", { name: "xyzzyscript", code: "return 1" }],
+      ["site_notes", { action: "write", text: "xyzzynote", origin: secret }],
+      ["schedule_create", { prompt: `look at ${secret}`, every: 60, name: "xyzzyplan" }],
+      ["schedule_update", { id: plan.schedule?.id, name: "xyzzyplan" }],
+      ["schedule_update", { id: plan.schedule?.id, variables: { url: `${secret}/scheduled` } }],
+      ["pin_tab", { tabId: own.tabId }],
+      ["take_snapshot", {}],
+    ]) await ours(tool, args).catch(() => {});
+    await look("a session in incognito");
+
+    // A saved script that goes to incognito by itself, and fails with the page's title.
+    const run = await plain("schedule_update", { id: plan.schedule?.id, runNow: true });
+    say("the scheduled run", run.json.runNow ?? run.text);
+    check("the scheduled run was there", w.seen.some((x) => x.path === "/scheduled"), run.text.slice(0, 300));
+    await look("a scheduled run that works in incognito");
+
+    // A normal session that was shown the user's tabs, then a worker that starts again.
+    const busy = await plain("list_tabs", { all: true });
+    say("in use by another session", busy.json.tabs?.find((t) => t.id === own.tabId));
+    await plain("switch_tab", { tabId: own.tabId }).catch(() => {});
+    await look("a normal session names a tab that another one works in");
+    await ours("finish_session");
+    const listed = await plain("list_tabs", { all: true });
+    check("they are listed", listed.text.includes("xyzzytitle") && /"incognito":\s*true/.test(listed.text), listed.text.slice(0, 200));
+    const saves = [
+      ["workflow_save", { workflow: { name: "xyzzytitle page", steps: [{ action: "navigate", url: `${secret}/own` }] } }],
+      ["schedule_create", { prompt: `look at ${secret}/own`, every: 60 }],
+      ["script_save", { name: "reads", code: `return "${secret}/own"` }],
+      ["click", { text: "xyzzytitle page" }],
+      ["switch_tab", { tabId: own.tabId }],
+    ];
+    for (const [tool, args] of saves) await plain(tool, args).catch(() => {});
+    await look("a normal session that was shown them");
+    await w.driver.stopWorker();
+    await w.mcp.waitForExtension();
+    const after = [];
+    for (const [tool, args] of saves) after.push(`${tool}: ${String((await plain(tool, args).catch((e) => ({ error: e.message }))).error).slice(0, 60)}`);
+    say("after the worker's restart", after);
+    await look("the same after the worker has started again");
+
+    // The server starts again and knows no session; the session goes on.
+    const goes = agent("xyzzytask goes on");
+    await goes("navigate", { url: `${secret}/goes`, ...why });
+    await w.restartServer();
+    await goes("click", { selector: "#xyzzymissing" }).catch(() => {});
+    await goes("navigate", { url: `${secret}/on` }).catch(() => {});
+    await goes("finish_session").catch(() => {});
+    await look("the same after the server has started again");
+
+    // AutoDOM's own chat: the permission log and the question to the user, from a normal tab.
+    if (isChrome) {
+      const asked = await inExtension(w, async (url) => {
+        AutoDOMActionGate.setSettings?.({ enabled: true });
+        const normal = (await chrome.tabs.query({})).find((t) => !t.incognito);
+        const ctx = _makeCallContext({ origin: "agent", tabId: normal.id, windowId: normal.windowId });
+        const call = executeAgentTool("navigate", { url, waitUntil: "none", incognito: true, incognitoReason: "user asked" }, ctx);
+        for (let i = 0; i < 30 && !(await _approvals.count()); i++) await pause(100);
+        const panel = { id: chrome.runtime.id, url: chrome.runtime.getURL("sidepanel/index.html") };
+        const { approvals } = await _approvals.list(panel);
+        for (const r of approvals) await _approvals.decide({ clientId: r.clientId, confirmId: r.confirmId, approved: true }, panel);
+        return { questions: approvals.length, reply: JSON.stringify(await call).slice(0, 200) };
+      }, `${secret}/chat`);
+      say("the chat", asked);
+      await look("the chat goes to incognito from a normal tab");
+    }
+  },
+
+  // Calls that wait for the user's answer.
+  async held(w, say) {
+    const secret = w.base.replace("127.0.0.1", "xyzzy.localhost");
+    const { check, look } = searcher(w, "held");
+    const call = async (args) => (await w.mcp.request("tools/call", { name: "navigate", arguments: args })).content.map((c) => c.text).join("\n");
+    say("normal", (await call({ url: `${w.base}/?plainpage`, task: "plainwork" })).slice(0, 160));
+    const writes = await look("a held call in a normal window");
+    check("the recorder sees the question", writes.some((x) => /autodom\.approvals/.test(x)) || writes.some((x) => x.startsWith("notification")), writes.map((x) => x.slice(0, 80)));
+    say("asks for incognito", (await call({ url: `${secret}/asked`, task: "xyzzytask", incognito: true, incognitoReason: "user asked" })).slice(0, 160));
+    await look("a held first call that asks for incognito");
+    await w.driver.openPrivate(`${secret}/own`);
+    await sleep(500);
+    say("the user is there", (await call({ url: `${secret}/there`, task: "xyzzytask" })).slice(0, 160));
+    await look("a held first call while the user is in incognito");
+  },
+
   // Access off, on, off again while the user has a private window open and AutoDOM a session.
   async access(w, say) {
     const opened = await w.mcp.call("navigate", { url: `${w.base}/?who=normal` });
@@ -590,6 +840,7 @@ if (isChrome) {
     say("windows", await inExtension(w, async () => (await chrome.windows.getAll({ populate: true })).map((x) => ({ id: x.id, type: x.type, incognito: x.incognito, tabs: x.tabs.map(brief) }))));
   };
 }
+for (const name of ["marker", "held"]) PROBES[name].world = { incognito: true, record: true, env: { AUTODOM_AUDIT: "all", ...(name === "held" && { AUTODOM_CONFIRM_MODE: "true" }) } };
 PROBES.withdrawn.world = PROBES.works.world = PROBES.leaks.world = PROBES.onlyPrivate.world = PROBES.cookies.world = PROBES.children.world = PROBES.apis.world = PROBES.focus.world = { incognito: true };
 if (!isChrome) PROBES.containers.world = PROBES.size.world = { incognito: true };
 if (isChrome) for (const name of ["recording", "split"]) PROBES[name].world.incognito = true;

@@ -63,3 +63,11 @@ test("a process that takes over knows the incognito sessions, but not their work
   assert.doesNotMatch(text, /secret/);
   assert.deepEqual(incognitoIn(text), [id]);
 });
+
+test("a call that names a private tab nobody showed the session: its number is not kept, the session stays normal", () => {
+  const inc = createIncognito();
+  const rest = inc.take({ error: "TAB_IN_USE: tab 77 is the user's", __private: [77] }, { clientId: "a" });
+  assert.deepEqual(rest, { error: "TAB_IN_USE: tab 77 is the user's" });
+  const why = (params, data) => inc.whyNot({ clientId: "a", params, data });
+  assert.deepEqual([why({ tabId: 77 }), why({}, "tab 77 is the user's"), why({ tabId: 78 })], ["incognito", "incognito", null]);
+});

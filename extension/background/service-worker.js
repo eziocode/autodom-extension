@@ -5176,7 +5176,7 @@ async function _runBridgeToolCall(message, entry) {
   if (message.session?.start && message.session.task && /^NO_AUTODOM_TAB/.test(result?.error || "")) {
     result = { ...result, error: `${result.error} \`task\` started a new session with this call: if you have one already, pass its id instead.` };
   }
-  _markPrivate(result, clientId, entry.ctx, message.isolation !== false && entry.ctx?.isolated !== false);
+  _markPrivate(result, clientId, entry.ctx, message.isolation !== false && entry.ctx?.isolated !== false, params);
   if (entry.ctx?.sawPrivate && message.isolation === false) _chatSawPrivate(); // the chat's own calls
   if (entry.state !== "cancelled") entry.state = "done";
   _tabStops?.answered(clientId, entry.callSeq, _bridgeCallsSinceBoot);
@@ -5216,16 +5216,24 @@ async function _runBridgeToolCall(message, entry) {
 // For the server, which writes a call down only when it is known to be normal: false for a session
 // that is, "now" for this call only (without isolation the next one may be on another tab), true for an
 // incognito tab or a session that worked in one, "seen" where a normal session was shown one,
-// "unknown" for the rest. The server takes the mark off.
-function _markPrivate(result, clientId, ctx, isolated) {
+// "unknown" for the rest. A list: numbers of private tabs that a normal session has named.
+// The server takes the mark off.
+function _markPrivate(result, clientId, ctx, isolated, params) {
   if (!result || typeof result !== "object" || Array.isArray(result)) return;
   const Tab = _AutoDOMTabGroup();
   if (ctx?._private || Tab?.isPrivateSession(clientId) || Tab?.isPrivateTab(ctx?.tabId)) result.__private = true;
   else if (ctx?.sawPrivate) result.__private = "seen";
   else if (result.__private === undefined && Tab) {
     const normal = isolated ? Tab.isKnownClient(clientId) : ctx?.tabId == null ? Tab.isKnownClient(clientId) : Tab.isNormalTab(ctx.tabId);
-    result.__private = normal ? (isolated ? false : "now") : "unknown";
+    const named = _tabIdsIn(params).filter(Tab.isPrivateTab);
+    result.__private = !normal ? "unknown" : named.length ? named : isolated ? false : "now";
   }
+}
+
+function _tabIdsIn(params) {
+  if (!params || typeof params !== "object") return [];
+  const steps = Array.isArray(params.actions) ? params.actions.flatMap((action) => _tabIdsIn(_batchStep(action).args)) : [];
+  return [...new Set([params.tabId, params.tabIds].flat().map(Number).filter(Number.isInteger).concat(steps))];
 }
 
 // Every list of tabs, windows or downloads goes through here before the agent gets it: its

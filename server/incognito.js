@@ -5,7 +5,7 @@
 // time and the tool are.
 //
 // The extension marks each reply with `__private`: false for a session in normal windows ("now":
-// for this call only; "unknown": it cannot say); true
+// for this call only; "unknown": it cannot say; a list: the numbers of private tabs it named); true
 // for a call on an incognito tab, or of a session that worked in one; "seen" when a normal
 // session was shown the user's incognito tabs in a list. take() takes the mark off and
 // remembers it, in memory only. Everything that writes about a call asks whyNot(): the audit
@@ -103,11 +103,15 @@ export function createIncognito({ known = [], readers = [], onFirst = () => {}, 
     first();
     if (runId) runs.add(runId);
     cap(runs);
+    named(clientId, namesOf(result));
+  }
+
+  function named(clientId, { texts = [], ids = [] }) {
+    first();
     const mine = seen.get(clientId) || { texts: new Set(), ids: new Set() };
     seen.delete(clientId);
     seen.set(clientId, mine); // to the end
     cap(seen);
-    const { texts, ids } = namesOf(result);
     for (const id of ids) mine.ids.add(id);
     for (const text of texts) {
       // Not "page" for https://site/page: only a file's name is known without its path.
@@ -129,6 +133,7 @@ export function createIncognito({ known = [], readers = [], onFirst = () => {}, 
       if ((has || answered) && clientId && !sessions.has(clientId)) normal.add(clientId);
       cap(normal);
       if (is === "seen") saw(clientId, runId, rest);
+      if (Array.isArray(is)) named(clientId, { ids: is });
     }
     return has ? rest : result;
   }

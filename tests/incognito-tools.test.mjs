@@ -363,3 +363,11 @@ test("pin_tab says in which kind of window the session opens its tabs from then 
   assert.match((await w.call("pin_tab", { tabId: 20 })).note, /incognito windows/);
   assert.equal((await (await world()).call("pin_tab", { tabId: 10 })).note, undefined, "nothing changes");
 });
+
+test("a call that names a private tab, in a step of a batch too: the server is told the number", async () => {
+  const w = await world();
+  await w.call("navigate", NAV);
+  assert.deepEqual((await w.call("switch_tab", { tabId: 20 })).__private, [20]);
+  assert.deepEqual((await w.call("batch_actions", { actions: [{ tool: "click", args: { tabId: 20, selector: "#a" } }] })).__private, [20]);
+  assert.equal((await w.call("get_page_info")).__private, false, "the session goes on as a normal one");
+});

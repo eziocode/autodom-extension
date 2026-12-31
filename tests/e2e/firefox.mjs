@@ -40,7 +40,7 @@ function preferences({ marionettePort, downloads, addonId }) {
     "network.proxy.http_port": 9,
     "network.proxy.ssl": "127.0.0.1",
     "network.proxy.ssl_port": 9,
-    "network.proxy.no_proxies_on": ["localhost", "127.0.0.1", RESTRICTED_HOST, ...PLAIN_HOSTS].join(", "),
+    "network.proxy.no_proxies_on": ["localhost", "127.0.0.1", "xyzzy.localhost", RESTRICTED_HOST, ...PLAIN_HOSTS].join(", "),
     "browser.download.folderList": 2,
     "browser.download.dir": downloads,
     "browser.download.alwaysOpenPanel": false,
