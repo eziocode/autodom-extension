@@ -6,10 +6,11 @@ All notable changes to AutoDOM are documented in this file.
 
 ## Unreleased
 
-- **Dependencies:** the MCP SDK (`@modelcontextprotocol/client` and `/server` 2.3.1 to 2.6.0, `/node` 2.1.1 to
-  2.1.3) and `@hono/node-server` 1.19.20 to 2.1.13, which closes the last open advisory; `npm audit` reports
-  nothing. AutoDOM never used the affected part. The tool list and the tools' answers are the same. A malformed
-  request such as `resources/read` without a `uri` is now answered with error code `-32602` instead of `-32603`.
+- **Dependencies:** `ws` 8.23.1 to 8.23.4, which fixes four denial-of-service flaws. The MCP SDK
+  (`@modelcontextprotocol/client` and `/server` 2.3.1 to 2.6.0, `/node` 2.1.1 to 2.1.3) and
+  `@hono/node-server` 1.19.20 to 2.1.13, whose affected part AutoDOM never used. `npm audit` reports nothing.
+  The tool list and the tools' answers are the same. A malformed request such as `resources/read` without a
+  `uri` is now answered with error code `-32602` instead of `-32603`.
 
 ## 9.0.0
 
