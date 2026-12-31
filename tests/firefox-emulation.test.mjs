@@ -88,6 +88,12 @@ function makeFirefox({ tab = {}, more = [], biggest = 5000, unreachable = false,
     return windows.get(id);
   };
 
+  // As Firefox tells it: a moment later.
+  const focus = (id) => {
+    state.focused = id;
+    setTimeout(() => api.windows.onFocusChanged.fire(id), 2);
+  };
+
   const api = {
     tabs: {
       onRemoved,
@@ -150,6 +156,7 @@ function makeFirefox({ tab = {}, more = [], biggest = 5000, unreachable = false,
     },
     windows: {
       onCreated: event(),
+      onFocusChanged: event(),
       get: async (id) => ({ ...win(id), focused: state.focused === id }),
       getAll: async ({ windowTypes } = {}) => [...windows.values()].filter((w) => !windowTypes || windowTypes.includes(w.type)).map((w) => ({ ...w })),
       getLastFocused: async () => ({ ...win(state.focused), focused: !state.otherApp }),
@@ -162,7 +169,7 @@ function makeFirefox({ tab = {}, more = [], biggest = 5000, unreachable = false,
         api.windows.onCreated.fire({ ...windows.get(id) });
         Object.assign(t, { windowId: id, index: 0, active: true, pinned: false, groupId: -1 });
         windowGone(from);
-        state.focused = id;
+        focus(id);
         return { ...windows.get(id), tabs: [{ ...t }] };
       },
       update: async (id, { focused, width, height }) => {
@@ -170,7 +177,10 @@ function makeFirefox({ tab = {}, more = [], biggest = 5000, unreachable = false,
         if (width != null) state.resized.push(id);
         if (width != null) w.width = Math.min(biggest, width);
         if (height != null) w.height = Math.min(biggest, height);
-        if (focused) Object.assign(state, { focused: id, tookFocus: Boolean(state.otherApp) });
+        if (focused) {
+          state.tookFocus = Boolean(state.otherApp);
+          focus(id);
+        }
         return { ...w };
       },
     },
@@ -273,7 +283,7 @@ function makeFirefox({ tab = {}, more = [], biggest = 5000, unreachable = false,
   }
 
   return {
-    api, executeScript, webRequest, webNavigation, state, windows, tabs, groups: groupsById, listeners, request, open, add,
+    api, focus, executeScript, webRequest, webNavigation, state, windows, tabs, groups: groupsById, listeners, request, open, add,
     page: (tabId = 1) => state.documents.get(tabId)[0],
     // What a script of the page finds out about where it is.
     where: (tabId = 1) => readPlace(state.documents.get(tabId)[0]),
@@ -1010,6 +1020,61 @@ test("a part that cannot be ended: the others are undone", async () => {
   assert.match(error, /does not respond/);
   assert.equal(fx.page().run("navigator.userAgent"), "OWN");
   assert.deepEqual(await fx.request(1), { cancelled: true }, "as before the call");
+});
+
+test("a page in its own window: the user counts as being there only while they are, and shortly after", async () => {
+  let now = 1_000_000;
+  const fx = await withGroup({ globals: { Date: class extends Date { static now() { return now; } } } });
+  const { userIsAway } = fx.sw.ctx.AutoDOMBrowser;
+  assert.equal(userIsAway(1), false, "a window of the user's");
+  await fx.call("set_viewport", { width: 400, height: 500 });
+  await settle(20);
+  const { windowId } = fx.tabs.get(1);
+  assert.equal(userIsAway(windowId), true, "it only had the focus while AutoDOM made it");
+  now += 3000;
+  fx.focus(windowId);
+  await settle(20);
+  assert.equal(userIsAway(windowId), false);
+  now += 60000;
+  assert.equal(userIsAway(windowId), false, "still there");
+  fx.focus(1);
+  await settle(20);
+  now += 4900;
+  assert.equal(userIsAway(windowId), false);
+  now += 200;
+  assert.equal(userIsAway(windowId), true);
+});
+
+test("a chat's size stays also when a client had set the same one, and an ended size is off the record", async () => {
+  const fx = await withChat();
+  const phone = { width: 400, height: 500 };
+  await fx.call("set_viewport", phone);
+  await fx.chat("set_viewport", phone);
+  await fx.call("set_geolocation", { latitude: 12.5, longitude: 77.5 });
+  await fx.call("finish_session", {});
+  assert.deepEqual((await fx.seen()).size, [400, 500]);
+  // The other way round: the client's now, so it ends with it.
+  await fx.call("set_viewport", phone);
+  await fx.chat("emulate", { userAgent: "Chat/1" });
+  await fx.call("finish_session", {});
+  assert.deepEqual(await fx.seen(), { agent: "Chat/1", place: [1, 2], size: null });
+  assert.equal(fx.sw.run("_tabSize.sizeOf(1)"), undefined);
+});
+
+test("finish_session says nothing of a way back that worked the second time", async () => {
+  const fx = await withChat();
+  await fx.call("set_viewport", { width: 400, height: 500 });
+  const { move } = fx.api.tabs;
+  let fails = 1;
+  fx.sw.chrome.tabs.move = async (...args) => (fails-- > 0 ? Promise.reject(new Error("not now")) : move(...args));
+  const reply = await fx.call("finish_session", {});
+  assert.equal(reply.error, undefined);
+  assert.equal(reply.finished, true);
+  assert.deepEqual([fx.tabs.get(1).windowId, fx.sw.run("_tabSize.sizeOf(1)")], [1, undefined]);
+
+  await fx.call("set_viewport", { width: 400, height: 500 });
+  fails = Infinity;
+  assert.match((await fx.call("finish_session", {})).error, /Tab 1: .*not now/);
 });
 
 // A chat's or the panel's own call, in the browser without tab isolation.

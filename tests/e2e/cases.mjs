@@ -2591,6 +2591,35 @@ function imageSize({ data }) {
       },
     });
   }
+  emulation("wait_for_new_tab", "a page with a size of its own opens a tab: the user sees nothing of it, and it is AutoDOM's", {
+    browsers: ["firefox"],
+    alone: true,
+    page: "/popups",
+    setup: async (t) => {
+      await t.must("set_viewport", { width: 420, height: 640 });
+      t.session.state.before = await t.extension(`chrome.tabs.query({ active: true }).then((all) => all.filter((x) => !x.url.includes(${JSON.stringify(t.key)})).map((x) => x.id))`);
+    },
+    run: async (t, page) => {
+      const waits = t.call("wait_for_new_tab", { timeout: 6000 });
+      await sleep(300);
+      await page.userClick("tab"); // allowed as a user's click, in a window nobody is in
+      return waits;
+    },
+    check: async (r, _, t) => {
+      const { id: tabId } = r.json.newTab;
+      const at = (id) => t.extension(`chrome.tabs.get(${id}).then((x) => ({ active: x.active, groupId: x.groupId, windowId: x.windowId }))`);
+      const { before } = t.session.state;
+      equal(before.length, 1);
+      equal((await at(before[0])).active, true, "the user's tab is in front again");
+      notEqual((await at(tabId)).groupId, -1);
+      await t.must("set_viewport", { width: 500, height: 600 });
+      deepEqual(await t.page(`/second?opened&${t.key}`).eval("[innerWidth, innerHeight]"), [500, 600]);
+      const { json } = await t.must("finish_session", {});
+      equal(json.leftOpen, undefined);
+      equal(json.closed.length, 2);
+      deepEqual(await t.extension("chrome.windows.getAll({ populate: true }).then((all) => all.map((w) => w.type))"), ["normal"]);
+    },
+  });
   emulation("open_new_tab", "goes to the user's window, not into the one that gives a tab its size", {
     browsers: ["firefox"],
     alone: true,

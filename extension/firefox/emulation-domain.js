@@ -11,7 +11,7 @@
  * All of it lasts until it is reset, the tab closes or the session ends; a detach does
  * not end it.
  *
- *   AutoDOMFirefoxEmulation = { emulating, giveBack, isViewportWindow, leavePage, linkChanged, noteOnReply,
+ *   AutoDOMFirefoxEmulation = { emulating, giveBack, isViewportWindow, userIsAway, leavePage, linkChanged, noteOnReply,
  *                               hasSession }
  *   (see background/browser-adapter.js)
  */
@@ -390,7 +390,8 @@
   // Runs a tool that emulates something: all of it or, after an error, nothing. `clientId`
   // asked for it.
   const leftovers = new Map(); // tabId -> what its running reset could not end
-  async function emulating(getTab, clientId, work, size) {
+  async function emulating(getTab, clientId, work) {
+    const size = AutoDOMBrowser.tabSize;
     const tab = await getTab().catch(() => null);
     if (!tab) return work(); // it says so
     const { id: tabId } = tab;
@@ -420,9 +421,12 @@
   function noteWhoAsked(tabId, before, clientId) {
     const state = tabs.get(tabId);
     if (!state) return;
-    const changed = [...differing(before, state), ...(sizeOf(before) !== sizeOf(state) ? ["viewport"] : [])];
+    const changed = differing(before, state);
     const others = (state.kept ?? []).filter((name) => !changed.includes(name));
-    const kept = (hasSession(clientId) ? others : [...others, ...changed]).filter((name) => state[name]);
+    const kept = (hasSession(clientId) ? others : [...others, ...changed]).filter((name) => state[name] && name !== "viewport");
+    // tab-size.js knows who asked for the size last, also when it was the same one.
+    const asked = AutoDOMBrowser.tabSize?.sizeOf(tabId);
+    if (state.viewport && asked && !hasSession(asked.clientId)) kept.push("viewport");
     const by = [...(state.by ?? [])];
     if (hasSession(clientId) && !by.includes(clientId) && AutoDOMTabGroup.clientOwning(tabId) == null) by.push(clientId);
     tabs.set(tabId, { ...state, kept, by });
@@ -496,6 +500,7 @@
           for (const id of [...others, win.id]) made.add(id);
         }
         await focusAgain(keepsFocus(focused) ? { ...win, focused: focused?.focused } : focused);
+        if (!keepsFocus(focused)) givenBackAt.set(win.id, Date.now());
         return win;
       } finally {
         making = false;
@@ -674,6 +679,35 @@
       await save();
     });
 
+  async function endSize(tabId) {
+    await clearViewport(tabId);
+    AutoDOMBrowser.tabSize?.remember(tabId, null);
+  }
+
+  // ─── The user in such a window ──────────────────────────────
+
+  // In front there does not mean that the user looks at it: AutoDOM put the tab there. They
+  // are in it while it has the focus, and for a click's effects a moment longer.
+  let focusedAt = null; // { windowId, since }
+  const leftAt = new Map(); // windowId -> { since, at } of the last time it had the focus
+  const givenBackAt = new Map(); // windowId -> when AutoDOM, having made it, gave the focus back
+  const TOLD_MS = 1000; // Firefox tells of the focus a moment later
+
+  chrome.windows.onFocusChanged?.addListener((windowId) => {
+    if (focusedAt) leftAt.set(focusedAt.windowId, { since: focusedAt.since, at: Date.now() });
+    focusedAt = { windowId, since: Date.now() };
+  });
+  chrome.windows.onRemoved?.addListener((windowId) => [leftAt, givenBackAt].forEach((map) => map.delete(windowId)));
+
+  // For tab-isolation.js. false for every other window.
+  function userIsAway(windowId) {
+    if (!isViewportWindow(windowId) || focusedAt?.windowId === windowId) return false;
+    const last = leftAt.get(windowId);
+    if (!last || Date.now() - last.at > AutoDOMTabGroup.USER_CLICK_MS) return true;
+    // It had the focus only because AutoDOM made it.
+    return last.at <= (givenBackAt.get(windowId) ?? -Infinity) + TOLD_MS;
+  }
+
   // ─── The end ────────────────────────────────────────────────
 
   function forget(tabId) {
@@ -700,7 +734,7 @@
     if (!tabs.has(tabId) || AutoDOMTabGroup.clientOwning(tabId) != null) return;
     const left = [];
     // Whatever happens to one, the other is done too.
-    for (const undo of [() => update(tabId, nothing), () => clearViewport(tabId)]) await undo().catch((err) => left.push(err.message));
+    for (const undo of [() => update(tabId, nothing), () => endSize(tabId)]) await undo().catch((err) => left.push(err.message));
     forget(tabId);
     if (left.length) return `Tab ${tabId}: ${left.join("; ")}.`;
   }
@@ -719,7 +753,7 @@
     const left = [];
     const ends = Object.keys(VALUES).filter((name) => !kept.includes(name));
     await update(tabId, Object.fromEntries(ends.map((name) => [name, null]))).catch((err) => left.push(err.message));
-    if (!kept.includes("viewport")) await clearViewport(tabId).catch((err) => left.push(err.message));
+    if (!kept.includes("viewport")) await endSize(tabId).catch((err) => left.push(err.message));
     if (tabs.has(tabId)) tabs.set(tabId, { ...tabs.get(tabId), by: [] });
     if (left.length) return `Tab ${tabId}: ${left.join("; ")}.`;
   }
@@ -790,5 +824,5 @@
     },
   });
 
-  globalThis.AutoDOMFirefoxEmulation = { emulating, giveBack, isViewportWindow, leavePage, linkChanged, noteOnReply, hasSession };
+  globalThis.AutoDOMFirefoxEmulation = { emulating, giveBack, isViewportWindow, userIsAway, leavePage, linkChanged, noteOnReply, hasSession };
 })();

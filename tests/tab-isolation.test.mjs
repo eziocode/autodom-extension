@@ -255,6 +255,28 @@ test("a group that is in a popup window takes no new tab", async () => {
   assert.equal(groups.get(second.groupId).windowId, 1);
 });
 
+test("a page in a window made for its size: its new tab is AutoDOM's, unless the user is in that window", async () => {
+  for (const isAway of [true, false]) {
+    const { Tab, ctx, tabs, addTab, show, pageOpens } = load();
+    ctx.AutoDOMBrowser = { userIsAway: (windowId) => windowId === 9 && isAway };
+    addTab({ id: 2 });
+    show(2);
+    const own = await Tab.createOwnedTab("c1", {});
+    tabs.get(own.id).windowId = 9;
+    show(own.id);
+    await new Promise((r) => setTimeout(r, 5));
+    const done = Tab.actsOn(own.id);
+    const child = pageOpens(own.id, { windowId: 1 });
+    done();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(tabs.get(2).active, isAway, "the user's tab is in front again");
+    assert.equal(Tab.staysPut(child), !isAway);
+    const { closed, leftOpen } = plain(await Tab.release("c1", "finish_session"));
+    assert.equal(closed.includes(child), isAway);
+    assert.deepEqual(leftOpen, isAway ? undefined : [child]);
+  }
+});
+
 test("release closes owned tabs and restores adopted tabs to their original spot", async () => {
   const { Tab, tabs, groups, addTab } = load();
   // The user's window: [u0, u1(in user group 50), u2]

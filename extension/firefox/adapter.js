@@ -56,7 +56,8 @@
     leavePage: (what, tabId, leave) => AutoDOMFirefoxEmulation.leavePage(what, tabId, () => AutoDOMFirefoxDialogs.leavePage(what, tabId, leave)),
     noteOnReply: (tabId) => AutoDOMFirefoxEmulation.noteOnReply(tabId),
     giveBack: (tabId) => AutoDOMFirefoxEmulation.giveBack(tabId),
-    emulating: (getTab, clientId, work, size) => AutoDOMFirefoxEmulation.emulating(getTab, clientId, work, size),
+    tabSize: null,
+    emulating: (getTab, clientId, work) => AutoDOMFirefoxEmulation.emulating(getTab, clientId, work),
     emulationNote({ userAgent, network, geolocation, clientId }) {
       const offline = network === "offline" || network?.offline;
       return [
@@ -68,6 +69,7 @@
         geolocation && "A location watch that was already running when the page got its first place keeps the real one.",
       ].filter(Boolean).join(" ");
     },
+    userIsAway: (windowId) => AutoDOMFirefoxEmulation.userIsAway(windowId),
     isViewportWindow: (windowId) => AutoDOMFirefoxEmulation.isViewportWindow(windowId),
     setupHint: "Run `autodom setup`.",
     restartAfterSetup: false,

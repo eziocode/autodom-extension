@@ -2222,7 +2222,8 @@ async function _handleFinishSessionTool(clientId) {
   const pinnedTab = _clientPins.get(clientId)?.tabId;
   if (pinnedTab != null) await _clearNetworkRules(pinnedTab);
   _clientPins.delete(clientId);
-  const sized = await _releaseTabSizes(clientId).catch(_logPlaybackCleanupError);
+  // What does not work here is tried again by Tab.release(), and only that one tells of it.
+  await _releaseTabSizes(clientId).catch(_logPlaybackCleanupError);
   // Free a finished tab recording still held in memory; a running one is
   // left alone (the chat panel's record toggle may own it).
   if (_offscreenRecorderReady) _sendRawOffscreenRecorderMessage({ type: "AUTODOM_REC_RELEASE" });
@@ -2232,7 +2233,6 @@ async function _handleFinishSessionTool(clientId) {
   }
   const { closed, restored, leftOpen, refused, problems = [] } = await Tab.release(clientId, "finish_session");
   const left = leftOpen && { leftOpen, note: `Left open, because the user may have opened it: tab ${leftOpen.join(", ")}.` };
-  if (sized) problems.unshift(sized);
   if (problems.length) return { error: ["The session has ended, but not everything was put back.", ...new Set(problems), refused?.error].filter(Boolean).join(" "), closed, restored, ...left };
   if (refused) return { ...refused, closed, restored, ...left };
   return { finished: true, isolated: true, closed, restored, ...left };
@@ -7252,7 +7252,7 @@ async function toolBrowserClose(_params, ctx) {
 }
 
 function _emulating(tool) {
-  return (params, ctx) => AutoDOMBrowser.emulating(() => getActiveTab(ctx), ctx?.clientId, () => tool(params, ctx), _tabSize);
+  return (params, ctx) => AutoDOMBrowser.emulating(() => getActiveTab(ctx), ctx?.clientId, () => tool(params, ctx));
 }
 
 const TOOL_HANDLERS = new Map([
@@ -16866,7 +16866,9 @@ const _tabSize = globalThis.AutoDOMTabSize?.make({
   hold: (tabId) => _holdDebugger(tabId, "size"),
   release: (tabId) => _releaseDebugger(tabId, "size"),
   log: _debugWarn,
+  pictureChangesSize: !AutoDOMBrowser.can.sizeOutlivesDebugger,
 });
+AutoDOMBrowser.tabSize = _tabSize;
 chrome.tabs.onRemoved.addListener((tabId) => _tabSize?.forget(tabId));
 
 // Explicit sizes and full-page clips go to Chrome in screen units, while tools
@@ -16887,14 +16889,16 @@ async function _setTabSize(tabId, ctx, { width, height, deviceScaleFactor, mobil
 // A session ended: the tabs it sized get their real size back. Adopted tabs
 // also go through _giveTabBack by themselves; with isolation off nothing else
 // takes the debugger off them, unless another session still works there.
-// Returns what could not be put back, if anything.
+// Returns what to say of those that still have it after a second try. Not of a tab in the
+// client's group: that one is closed or given back next, which tries again and says so.
 async function _releaseTabSizes(clientId) {
-  const stuck = [];
-  for (const tabId of (await _tabSize?.releaseClient(clientId, (tab, err) => stuck.push(`Tab ${tab}: ${err.message}.`))) || []) {
+  const inGroup = _AutoDOMTabGroup()?.managedTabIds(clientId) ?? new Set();
+  const stuck = new Map(); // tabId -> text
+  for (const tabId of (await _tabSize?.releaseClient(clientId, (tab, err) => stuck.set(tab, `Tab ${tab}: ${err.message}.`))) || []) {
     const shared = [..._clientPins].some(([id, pin]) => id !== clientId && pin.tabId === tabId);
     await (shared ? detachDebuggerSafe(tabId) : _giveTabBack(tabId));
   }
-  return stuck.join(" ") || undefined;
+  return [...stuck].filter(([tabId]) => !inGroup.has(tabId) && _tabSize.sizeOf(tabId)).map(([, text]) => text).join(" ") || undefined;
 }
 // What a chat with the user has sized stays when a session ends (Firefox keeps all
 // emulation that way, see emulation-domain.js).
@@ -16904,7 +16908,7 @@ const _sizedBySessions = () => (_tabSize?.clients() || []).filter((clientId) => 
 void _tabSize?.ready.then(() => {
   if (!isConnected && _sizedBySessions().length) _scheduleIsolationDisconnectRelease();
 });
-globalThis.AutoDOMTabGroup?.onRelease?.(_releaseTabSizes);
+globalThis.AutoDOMTabGroup?.onRelease?.((clientId) => _releaseTabSizes(clientId));
 
 // The user's own tab goes back as it was: real size, and no debugger left on
 // it, whose bar would keep taking height from every tab in the window.
