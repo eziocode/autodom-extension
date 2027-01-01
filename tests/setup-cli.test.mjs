@@ -728,3 +728,14 @@ test("in a real terminal: boxes are ticked with the keys, and Ctrl-C stops", { s
   assert.deepEqual(readdirSync(s.home).filter((f) => f.startsWith(".")).sort(), [".autodom", ".codex"]);
   assert.equal(existsSync(s.log), false);
 });
+
+test("when Claude Code's skill file is somebody else's, Cursor gets one of its own", opts, async () => {
+  const m = machine();
+  const project = join(m.home, "app");
+  mkdirSync(join(project, ".git"), { recursive: true });
+  put(join(project, ".claude/skills/autodom/SKILL.md"), "mine");
+  const r = await run(m, ["--skills", "claude-code,cursor", "--scope", "project", "--yes"], { isTTY: false, cwd: project });
+  assert.equal(r.code, 2);
+  assert.equal(readFileSync(join(project, ".claude/skills/autodom/SKILL.md"), "utf8"), "mine");
+  assert.ok(existsSync(join(project, ".cursor/skills/autodom/SKILL.md")));
+});

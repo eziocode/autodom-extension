@@ -156,13 +156,18 @@ async function setup(o, opts, ctx) {
 
   // An entry of our name that runs something else goes only with a yes of its own.
   const results = new Map();
+  // Cursor needs no skill file when Claude Code's is there: one that is not made does not count.
+  const out = (a, result) => {
+    results.set(a, result);
+    ctx.picked.delete(keyOf(a));
+  };
   for (const a of picked.filter((x) => found.get(x)?.state === "foreign")) {
     const yes = a.kind === "client" && io.isTTY && !opts.yes ? await io.prompt.confirm(`${ctx.show(found.get(a).detail)}. Replace it?`, false) : false;
     if (yes === null) return stopped(ctx);
     if (yes) ctx.replace.add(keyOf(a));
-    else results.set(a, await verify(a, ctx));
+    else out(a, await verify(a, ctx));
   }
-  for (const a of picked.filter((x) => found.get(x)?.state === "unreadable")) results.set(a, await verify(a, ctx));
+  for (const a of picked.filter((x) => found.get(x)?.state === "unreadable")) out(a, await verify(a, ctx));
 
   // Servers of an old folder: on setup's port, and on those of the entries that will start this one.
   const taken = oldClients.filter((a) => picked.includes(a));
@@ -185,7 +190,7 @@ async function setup(o, opts, ctx) {
       say(`   ${a.name}${changes.length ? "" : `: ${plan.find((p) => /^no/.test(p.what))?.what ?? "nothing, it is set up"}`}`);
       for (const p of changes) say(`     ${{ create: "new file", change: "change", register: "register" }[p.do]}: ${p.target} (${p.what})`);
     } catch (err) {
-      results.set(a, { state: "failed", text: errorText(err) });
+      out(a, { state: "failed", text: errorText(err) });
     }
   }
   for (const [a, r] of results) report(ctx, a, r);
@@ -222,7 +227,7 @@ async function setup(o, opts, ctx) {
       say(`  ✓ ${a.name}: ${done.length ? `done${backups.length ? ` (backup: ${backups.join(", ")})` : ""}` : "nothing to change"}`);
     } catch (err) {
       if (err?.code === "AUTODOM_TEST_GUARD") throw err; // a test's mistake must not look like a failed area
-      results.set(a, { state: "failed", text: errorText(err), fix: ["Its files are as they were"] });
+      out(a, { state: "failed", text: errorText(err), ...(a.kind !== "browser" && { fix: ["Its files are as they were"] }) });
       say(`  ✗ ${a.name}: ${errorText(err)}`);
     }
   }

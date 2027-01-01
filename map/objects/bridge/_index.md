@@ -9,6 +9,7 @@
 - [Process reaper](reaper.md) - Pure kill/nudge/keep policy over every bridge process; never kills one whose parent is alive (verified)
 - [Self-restart](self-restart.md) - A stale bridge hands its work to a fresh process and stays as a relay, keeping the IDE's PID and pipes (verified)
 - [Sessions](sessions.md) - One ses_ id per conversation: which session a tool call runs in, who starts one, what is refused (verified)
+- [Setup command](setup.md) - autodom setup, status and uninstall: the registry of browsers, MCP clients and skill folders, and the flow over it (verified)
 - [Tool lanes](tool-lanes.md) - Who waits for whom: extension lanes per session, tab and browser focus, and server per-client round-robin lanes (verified)
 - [Update manifest](update-manifest.md) - gh-pages updates.xml (Chrome) + updates.json, and updates-signed.json, which unpacked installs and the server go by (verified)
 - [Version](version.md) - One version in extension/manifest.json and server/package(-lock).json, bumped by scripts/bump-version.sh (verified)
