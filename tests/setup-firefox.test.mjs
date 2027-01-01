@@ -142,7 +142,12 @@ test("whether there is a signed add-on: only a right entry of ours counts", asyn
       LINK.replace("v10.2.0/", "../../../../other/x/"), LINK.replace("v10.2.0/", "%2e%2e/%2e%2e/"), LINK.replaceAll("10.2.0", "10.1.0"),
     ].map((update_link) => answers(channel({ ...good, update_link }))), answers(channel({ ...good, version: "10.2.0b" })),
     async () => { throw new Error("no connection"); },
-    (_url, { signal }) => new Promise((_r, reject) => signal.addEventListener("abort", () => reject(signal.reason))),
+    // A server that never answers. Its open connection keeps the program running until the time is up; here a
+    // timer does, since the signal's own does not (seen with Node 22).
+    (_url, { signal }) => new Promise((_r, reject) => {
+      const open = setTimeout(() => {}, 5000);
+      signal.addEventListener("abort", () => (clearTimeout(open), reject(signal.reason)));
+    }),
   ]) assert.deepEqual(await findSigned({ fetch, timeoutMs: 50 }), { state: "unknown" });
 });
 
