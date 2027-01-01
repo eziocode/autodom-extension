@@ -45,8 +45,8 @@ import { renameWithRetrySync } from "./app-home.js";
 
 export const HOST_NAME = "com.autodom.bridge";
 const DEFAULT_EXTENSION_ID = "kpjdffgogiajnkajnjneiboaincnaokf";
-// scripts/firefox-manifest.mjs gives the add-on this ID.
-export const FIREFOX_EXTENSION_ID = "autodom@eziocode.github.io";
+// The ID of the add-on's page at Mozilla; scripts/firefox-manifest.mjs gives the add-on the same.
+export const FIREFOX_EXTENSION_ID = "aswin2kumarforme@gmail.com";
 
 // Browser user-data roots whose presence means "this browser is installed".
 function posixBrowserDirs(env, { platform, home }) {
@@ -535,4 +535,28 @@ export function repairNativeHostIfMissing({ serverDir, env = process.env }) {
     }
     return "failed";
   }
+}
+
+// The add-on's ID changed with 10.0.1, and a manifest from before names the old one only. Called at
+// each start of the server, so an update needs no setup. Only for a helper that runs this server's
+// own folder, and only in a manifest that is there: registering stays with setup and npm. Never throws.
+export function renewFirefoxManifest({ serverDir, env = process.env, platform = process.platform, home = homedir() }) {
+  let renewed = false;
+  try {
+    const { helperDir, manifests } = nativeHostTargets({ env, platform, home });
+    const wrapper = join(helperDir, wrapperName(platform));
+    const runs = parseWrapper(readFileSync(wrapper, "utf8"), platform);
+    if (!runs || leadsTo(runs) !== leadsTo(join(serverDir, "native-host.js"))) return false;
+    for (const path of manifests) {
+      if (!existsSync(path)) continue;
+      const { name, path: starts, allowed_extensions: ids } = JSON.parse(readFileSync(path, "utf8"));
+      if (name !== HOST_NAME || starts !== wrapper || !Array.isArray(ids) || ids.includes(FIREFOX_EXTENSION_ID)) continue;
+      guardTest([path], env);
+      writeFileAtomic(path, manifestJson(wrapper, { allowed_extensions: [FIREFOX_EXTENSION_ID] }));
+      renewed = true;
+    }
+  } catch (err) {
+    if (err?.code === TEST_GUARD) process.stderr.write(`${err.message}\n`);
+  }
+  return renewed;
 }

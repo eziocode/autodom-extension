@@ -13,7 +13,7 @@ import { delimiter, join } from "node:path";
 
 import { installNativeHost } from "../server/native-host-install.js";
 import { addonPublished, runSetup } from "../server/setup/cli.js";
-import { FIREFOX_ADDON_URL } from "../server/setup/platform.js";
+import { FIREFOX_ADDON_API, FIREFOX_ADDON_URL } from "../server/setup/platform.js";
 
 // On Windows the helper is registered in one manifest file whatever the browser folders say.
 const opts = { skip: process.platform === "win32" };
@@ -124,6 +124,7 @@ async function setup(
     retired = { ok: true, pid: 1 },
     lock = null,
     published = true,
+    onPage = "10.0.1",
   } = {},
 ) {
   let clock = 0;
@@ -144,7 +145,7 @@ async function setup(
     ideConfigs: ide,
     isPublished: async (url) => {
       calls.published.push(url);
-      return published;
+      return { published, version: onPage };
     },
     retire: async (port) => {
       calls.retire.push(port);
@@ -861,7 +862,7 @@ test("a fresh install prints exactly today's lines", opts, async (t) => {
 
 // ─── Firefox ─────────────────────────────────────────────────
 
-const FIREFOX_LINK = `  1. Open this link in Firefox and confirm the install: ${FIREFOX_ADDON_URL}`;
+const FIREFOX_LINK = `  1. Open this page in Firefox and press Add to Firefox: ${FIREFOX_ADDON_URL}`;
 const FIREFOX_HINT = "  For Firefox, run: autodom setup --browser firefox";
 const CHROMIUM_STEPS = [`  Open this page in your browser: ${PAGE}`, "  1. Turn on Developer mode (top right)"];
 const DEV_LINES = [
@@ -869,12 +870,12 @@ const DEV_LINES = [
   "  An add-on loaded that way is gone after a restart of Firefox.",
 ];
 
-test("Firefox is listed, and choosing it prints the signed add-on's link", opts, async (t) => {
+test("Firefox is listed, and choosing it prints the add-on's page at Mozilla", opts, async (t) => {
   const sb = sandbox(t, { apps: ["Google Chrome", "Firefox"] });
   const { code, lines, calls } = await setup(sb, { answer: "2", statuses: [[], [{ instanceId: "f1", label: "Firefox" }]] });
   assert.equal(code, 0);
   assert.deepEqual(calls.ask, ["  Which browser? [1] Google Chrome  [2] Firefox "]);
-  assert.deepEqual(calls.published, [FIREFOX_ADDON_URL]);
+  assert.deepEqual(calls.published, [FIREFOX_ADDON_API]);
   assertInOrder(lines, [FIREFOX_LINK, ...DEV_LINES, "  Waiting for the extension…", "  ✓ Linked: Firefox. You're done."]);
   // The extension folder and the extensions page are for Chromium.
   assert.deepEqual(calls.run, []);
@@ -882,22 +883,24 @@ test("Firefox is listed, and choosing it prints the signed add-on's link", opts,
   assert.ok(!lines.some((l) => /Developer mode|chrome:|Load unpacked|Folder opened|^  \d\. Restart/.test(l)), lines.join("\n"));
 });
 
-test("while no signed add-on is published, setup says so and does not wait", opts, async (t) => {
-  const { code, lines, calls } = await setup(sandbox(t), { argv: ["--browser", "firefox"], published: false });
-  assert.equal(code, 2);
-  assertInOrder(lines, ["  AutoDOM for Firefox is not published yet, so there is nothing to install in Firefox today.", ...DEV_LINES]);
-  assert.ok(!lines.some((l) => /Waiting|Open this link|has not linked/.test(l)), lines.join("\n"));
-  assert.ok(!lines.some((l) => l.includes(FIREFOX_ADDON_URL)));
-  assert.equal(calls.sleep, 0);
-  assert.deepEqual(calls.ensure, []);
-  assert.deepEqual(calls.run, []);
+test("while the version on the page is too old, setup says so, names no link and does not wait", opts, async (t) => {
+  for (const onPage of ["2.1.0", null]) {
+    const { code, lines, calls } = await setup(sandbox(t), { argv: ["--browser", "firefox"], published: false, onPage });
+    assert.equal(code, 2);
+    const old = onPage ? ["  Mozilla's page still has version 2.1.0, which does not work with this AutoDOM."] : [];
+    assertInOrder(lines, ["  AutoDOM 10.0.1 for Firefox is not published yet, so there is nothing to install in Firefox today.", ...old, ...DEV_LINES]);
+    assert.ok(!lines.some((l) => /Waiting|Open this page|has not linked|addons\.mozilla|null/.test(l)), lines.join("\n"));
+    assert.equal(calls.sleep, 0);
+    assert.deepEqual(calls.ensure, []);
+    assert.deepEqual(calls.run, []);
+  }
 });
 
-test("when it cannot be told whether the add-on is published, the link comes with a warning", opts, async (t) => {
-  const { lines } = await setup(sandbox(t), { argv: ["--browser", "firefox", "--no-wait"], published: null });
-  assertInOrder(lines, [FIREFOX_LINK, '     ("Page not found" means that no signed add-on has been published yet.)']);
+test("when it cannot be told which version is there, the link comes with the one that is needed", opts, async (t) => {
+  const { lines } = await setup(sandbox(t), { argv: ["--browser", "firefox", "--no-wait"], published: null, onPage: null });
+  assertInOrder(lines, [FIREFOX_LINK, "     (It has to be version 10.0.1 or newer. An older one does not work with this AutoDOM.)"]);
   const known = await setup(sandbox(t), { argv: ["--browser", "firefox", "--no-wait"] });
-  assert.ok(!known.lines.some((l) => l.includes("Page not found")));
+  assert.ok(!known.lines.some((l) => l.includes("It has to be version")));
 });
 
 test("nothing is asked over the network unless Firefox is chosen", opts, async (t) => {
@@ -940,27 +943,38 @@ test("when Firefox does not link, the checklist is about Firefox", opts, async (
   assert.doesNotMatch(text, /Developer mode|needs a restart/);
 });
 
-test("whether the add-on is published is read from the link itself", async () => {
-  const answers = { "/there": 200, "/gone": 404, "/broken": 503 };
-  const asked = [];
+test("whether the add-on is published is read from the version that Mozilla's API names", async () => {
+  const page = (version) => [200, JSON.stringify({ slug: "autodom", current_version: { version } })];
+  const answers = {
+    "/old": page("2.1.0"), "/before": page("10.0.0"), "/first": page("10.0.1"), "/later": page("10.1"), "/next": page("11.0.0"),
+    "/gone": [404, '{"detail":"Not found."}'], "/off": [401, '{"detail":"x","is_disabled_by_developer":true,"is_disabled_by_mozilla":false}'],
+    "/broken": [503, "busy"], "/proxy": [403, "<html>no</html>"], "/html": [200, "<html>sign in</html>"], "/other": [200, "{}"], "/odd": page("10.0.1beta"),
+  };
   const server = createServer((req, res) => {
-    asked.push(req.method);
     if (req.url === "/slow") return;
-    res.writeHead(answers[req.url]).end();
+    const [status, body] = answers[req.url];
+    res.writeHead(status).end(body);
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${server.address().port}`;
+  const unknown = { published: null, version: null };
   try {
-    assert.equal(await addonPublished(`${base}/there`), true);
-    assert.equal(await addonPublished(`${base}/gone`), false);
-    assert.equal(await addonPublished(`${base}/broken`), null);
-    assert.equal(await addonPublished(`${base}/slow`, 100), null);
-    assert.ok(asked.every((m) => m === "HEAD"), asked.join());
+    for (const [path, want] of Object.entries({
+      "/old": { published: false, version: "2.1.0" },
+      "/before": { published: false, version: "10.0.0" },
+      "/first": { published: true, version: "10.0.1" },
+      "/later": { published: true, version: "10.1" },
+      "/next": { published: true, version: "11.0.0" },
+      "/gone": { published: false, version: null },
+      "/off": { published: false, version: null },
+      "/broken": unknown, "/proxy": unknown, "/html": unknown, "/other": unknown, "/odd": unknown,
+    })) assert.deepEqual(await addonPublished(base + path), want, path);
+    assert.deepEqual(await addonPublished(`${base}/slow`, 100), unknown);
   } finally {
     server.closeAllConnections();
     await new Promise((r) => server.close(r));
   }
-  assert.equal(await addonPublished(`${base}/there`), null, "no connection");
+  assert.deepEqual(await addonPublished(`${base}/first`), unknown, "no connection");
 });
 
 // ─── An extension ID and a browser folder of one's own ───────

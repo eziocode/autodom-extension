@@ -744,7 +744,7 @@ test("on Firefox an update check says that Firefox does the updating", async () 
   const { check, removed } = firefoxWorker({ local: { availableUpdate: { version: "99.0.0" } } });
   const result = await check();
   assert.equal(result.status, "browser_updates");
-  assert.match(result.note, /^Firefox updates AutoDOM by itself\..*about:addons/);
+  assert.match(result.note, /^Firefox updates AutoDOM by itself, from its page at Mozilla\..*about:addons/);
   assert.equal("availableUpdate" in result, false);
   assert.ok(removed.includes("availableUpdate"));
 

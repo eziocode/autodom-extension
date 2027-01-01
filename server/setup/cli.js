@@ -29,10 +29,12 @@ import { runRevoke } from "./revoke.js";
 import { ensureBroker } from "../broker-spawn.js";
 import { loadState } from "../browser-registry.js";
 import { installNativeHost, readNativeHostRegistration } from "../native-host-install.js";
+import { compareExtensionVersions } from "../update-utils.js";
 import { configLocations, findOldEntries, rewriteEntry } from "./ide-configs.js";
 import {
   BROWSERS,
   EXTENSIONS_PAGE,
+  FIREFOX_ADDON_MIN,
   clipboardCommand,
   clipboardInput,
   detectBrowsers,
@@ -201,25 +203,36 @@ function browsersOf(status) {
   );
 }
 
-/** Whether there is an add-on at `url`: true, false, or null when that cannot be told. */
+/**
+ * Whether the add-on that Mozilla's API describes at `url` is new enough to link: { published,
+ * version }. published: true, false, or null when that cannot be told; version: the one on the page,
+ * null when there is none or it is not known.
+ */
 export async function addonPublished(url, timeoutMs = 5000) {
   try {
-    const { ok, status } = await fetch(url, { method: "HEAD", signal: AbortSignal.timeout(timeoutMs) });
-    return ok ? true : status === 404 ? false : null;
+    const res = await fetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) });
+    const addon = await res.json().catch(() => null);
+    // For one that is not public Mozilla answers 401 or 403, and who turned it off.
+    if (res.status === 404 || typeof addon?.is_disabled_by_mozilla === "boolean") return { published: false, version: null };
+    const version = res.ok ? addon?.current_version?.version : null;
+    if (!/^\d+(\.\d+){0,3}$/.test(version)) return { published: null, version: null };
+    return { published: compareExtensionVersions(version, FIREFOX_ADDON_MIN) >= 0, version };
   } catch {
-    return null;
+    return { published: null, version: null };
   }
 }
 
-// What to do in a browser that installs AutoDOM from a link (Firefox). published: see above.
-function printAddonSteps(log, url, published) {
+// What to do in a browser that installs AutoDOM from its page (Firefox). See addonPublished.
+function printAddonSteps(log, url, { published, version }) {
   log("");
   if (published === false) {
-    log("  AutoDOM for Firefox is not published yet, so there is nothing to install in Firefox today.");
+    log(`  AutoDOM ${FIREFOX_ADDON_MIN} for Firefox is not published yet, so there is nothing to install in Firefox today.`);
+    if (version) log(`  Mozilla's page still has version ${version}, which does not work with this AutoDOM.`);
     log("  Run this again later, or run autodom setup and choose a Chromium-based browser.");
   } else {
-    log(`  1. Open this link in Firefox and confirm the install: ${url}`);
-    if (published === null) log('     ("Page not found" means that no signed add-on has been published yet.)');
+    log(`  1. Open this page in Firefox and press Add to Firefox: ${url}`);
+    if (published === null) log(`     (It has to be version ${FIREFOX_ADDON_MIN} or newer. An older one does not work with this AutoDOM.)`);
+    log("     If AutoDOM is there already, open about:addons, press the gear button and choose Check for Updates.");
   }
   log("");
   log("  To develop AutoDOM, load it from a clone for one session: node scripts/dev-firefox.mjs");
@@ -249,7 +262,7 @@ function printAddonSteps(log, url, published) {
  * @param {string} [o.home] the home folder, for ~ in printed paths
  * @param {{ configLocations: Function, findOldEntries: Function, rewriteEntry: Function }} [o.ideConfigs]
  *   old AutoDOM entries in IDE settings (setup/ide-configs.js over node:fs)
- * @param {(url: string) => Promise<boolean | null>} [o.isPublished] addonPublished; asked only when
+ * @param {(url: string) => Promise<{ published: boolean | null, version: string | null }>} [o.isPublished] addonPublished; asked only when
  *   the browser is Firefox
  * @param {(port: number) => Promise<{ ok: boolean }>} [o.retire] asks the bridge to stop once idle
  *   (retireBridge)
@@ -484,9 +497,9 @@ export async function runSetup({
 
   const addonUrl = entry ? entry.addonUrl : null;
   if (addonUrl) {
-    const published = await isPublished(addonUrl);
-    printAddonSteps(log, addonUrl, published);
-    if (published === false) return opts.wait ? 2 : 0;
+    const onPage = await isPublished(entry.addonApi);
+    printAddonSteps(log, addonUrl, onPage);
+    if (onPage.published === false) return opts.wait ? 2 : 0;
   } else {
     await openExtensionFolder();
   }

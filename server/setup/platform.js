@@ -8,11 +8,14 @@ import { posix, win32 } from "node:path";
 
 export const EXTENSIONS_PAGE = "chrome://extensions";
 
-// The newest add-on signed for Firefox: release.yml puts it there when signing is turned on.
-export const FIREFOX_ADDON_URL = "https://eziocode.github.io/autodom-extension/autodom-firefox.xpi";
+// The add-on's page at Mozilla, and what Mozilla's public API says about it.
+export const FIREFOX_ADDON_URL = "https://addons.mozilla.org/firefox/addon/autodom/";
+export const FIREFOX_ADDON_API = "https://addons.mozilla.org/api/v5/addons/addon/autodom/";
+// The first version on that page that can link: 2.1.0, the one before it, knows no helper.
+export const FIREFOX_ADDON_MIN = "10.0.1";
 
-// The browsers, in the order setup lists them. addonUrl: installs AutoDOM from this link instead
-// of the extensions page (Firefox, which has no such page). macApp: the app name under /Applications
+// The browsers, in the order setup lists them. addonUrl: installs AutoDOM from this page instead
+// of the extensions page (Firefox, which has no such page); addonApi: says which version is on it. macApp: the app name under /Applications
 // (and for `open -a`); winPath: the executable under %LOCALAPPDATA%, %ProgramFiles% or
 // %ProgramFiles(x86)%; winExe: its name, tried on PATH when it is in none of those; linuxBins:
 // the commands that start it, first found wins.
@@ -73,6 +76,7 @@ export const BROWSERS = [
     winExe: "firefox.exe",
     linuxBins: ["firefox"],
     addonUrl: FIREFOX_ADDON_URL,
+    addonApi: FIREFOX_ADDON_API,
   },
 ];
 

@@ -64,6 +64,7 @@ import { execFile, spawn, spawnSync } from "child_process";
 import { promises as fs, readFileSync, rmSync, createWriteStream, mkdtempSync, mkdirSync, writeFileSync } from "fs";
 import { createHttpGuard, isLoopbackHost, readJsonBody, sendJson } from "./http-guard.js";
 import { retireBridge } from "./bridge-client.js";
+import { renewFirefoxManifest } from "./native-host-install.js";
 import { TOKEN_LIFE_MS, createToken, isFirefoxOrigin, linkFilePath, linkProof, newChallenge, openOwnLog, readBridgeSecret, readOwnFile, removeLinkFile, writeLinkFile, writeOwnFile } from "./link-auth.js";
 import { redactParams, redactToolCall } from "./redact.js";
 import { checkCall as checkDomainLimits, limitTarget, limitsActive, limitsCover, limitsFromText, normalizeLimits } from "./domain-policy.js";
@@ -14917,6 +14918,8 @@ if (STOP_ONLY) {
     } else {
       process.stderr.write("[AutoDOM] --bridge-only: no stdio transport\n");
     }
+
+    renewFirefoxManifest({ serverDir: resolvePath(serverPath, "..") });
 
     // ─── bridge link SECOND, off the handshake path ──────────
     // Deliberately not awaited. Tool calls arriving before the election

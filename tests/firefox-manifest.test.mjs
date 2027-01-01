@@ -3,6 +3,7 @@ import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -30,12 +31,12 @@ test("the Firefox manifest drops Chromium-only parts and adds Firefox ones", () 
   assert.doesNotMatch(m.content_security_policy.extension_pages, /upgrade-insecure-requests/);
   const { content_security_policy: _none, ...without } = chrome;
   assert.throws(() => toFirefoxManifest(without), /no content security policy/);
-  assert.equal(FIREFOX_ID, "autodom@eziocode.github.io");
+  // The ID of the add-on's page at Mozilla. It can never change: another one is another add-on.
+  assert.equal(createHash("sha256").update(FIREFOX_ID).digest("hex"), "dab4d62101d51670d5fdfc59a162d768a763dd14d8331b6dbc6a49f414be1801");
   assert.equal(FIREFOX_MIN_VERSION, "153.0");
   assert.deepEqual(m.browser_specific_settings.gecko, {
-    id: "autodom@eziocode.github.io",
+    id: FIREFOX_ID,
     strict_min_version: "153.0",
-    update_url: "https://eziocode.github.io/autodom-extension/firefox-updates.json",
     data_collection_permissions: {
       required: ["websiteContent", "websiteActivity", "browsingActivity", "authenticationInfo"],
     },
