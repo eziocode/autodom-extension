@@ -11172,7 +11172,7 @@ const codeMode = createCodeMode({
   onHoldDiscarded: (confirmId) => approvals.drop(confirmId),
   onRunUpdate: (record, replay) => {
     if (!codeMode.isLive(record.runId)) dialogNotes.scriptEnded(record.runId);
-    _persistCodeRun(record, replay);
+    return _persistCodeRun(record, replay);
   },
   invoke: (def, params, { signal, context, undo }) => {
     const call = () =>
@@ -11229,11 +11229,15 @@ function _persistCodeRun(record, replay, clientId = codeMode.sessionOf(record.ru
       await saveCodeRun(record);
       if (CODE_RUN_TERMINAL.has(record.status)) await pruneCodeRuns(undefined, { isLive: codeMode.isLive });
     })
-    .catch((err) => diagLog(`code run record write failed id=${runId}: ${err.message}`))
+    .then(() => null, (err) => {
+      diagLog(`code run record write failed id=${runId}: ${err.message}`);
+      return err;
+    })
     .finally(() => {
       if (_codeRunWrites.get(runId) === next) _codeRunWrites.delete(runId);
     });
   _codeRunWrites.set(runId, next);
+  return next; // null, or why it was not written
 }
 
 // The session is known to be in a normal window from now on.

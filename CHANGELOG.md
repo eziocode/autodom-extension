@@ -26,8 +26,9 @@ All notable changes to AutoDOM are documented in this file.
 - **The record of a `run_code` run that comes before a session's first call to the browser is written after that
   call.** If the session never makes one, there is no record.
 - **If the server stops while an approved call runs, `run_code {resume}` does not make that call again.** It says
-  that the last call may or may not have been done. Until now it asked for the same approval once more. A script
-  that still waited for approval can be resumed as before.
+  that the last call may or may not have been done. Until now it asked for the same approval once more. The same
+  holds for a call that another part of the script makes while one waits for approval. A script that only waited
+  can be resumed as before.
 - **The task's name is not kept if the extension restarts before the session's first tab.**
 
 ## 10.0.0

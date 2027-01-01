@@ -247,6 +247,7 @@ export function createCodeMode({
     };
   }
 
+  // Resolves once the record is where it is kept: to null, or to the error when it is not.
   function emitRecord(state) {
     if (!onRunUpdate) return;
     const r = state.record;
@@ -267,7 +268,7 @@ export function createCodeMode({
     }
     try {
       // A copy: the record keeps changing while the run goes on.
-      onRunUpdate(JSON.parse(JSON.stringify(r)), replay);
+      return onRunUpdate(JSON.parse(JSON.stringify(r)), replay);
     } catch (_) {
       // Keeping the record must never break the run.
     }
@@ -898,6 +899,17 @@ export function createCodeMode({
     }
 
     const entry = recordCall(state, { tool: op, tier, argsHash, params: redactToolCall(op, params).params, state: "running" });
+    // Another branch waits for approval, so the record says that the run can be resumed. It must
+    // know of this call before the call is made: after a crash a resume would make it again.
+    if (state.record.status === "paused") {
+      const failed = await emitRecord(state);
+      if (failed) {
+        const error = `${op} was not run: the record of this script could not be written (${failed.message || failed}), so after a crash it could run twice.`;
+        state.callLog.push(`${op} not run`);
+        Object.assign(entry, { state: "error", error });
+        throw new ToolCallError("ToolError", error);
+      }
+    }
     const t0 = Date.now();
     let raw;
     try {
