@@ -11215,8 +11215,10 @@ function _persistCodeRun(record, replay, clientId = codeMode.sessionOf(record.ru
       // One on disk was known to be normal.
       if (not === "unknown" && (await hasCodeRun(runId))) not = null;
       // It says itself that it opens incognito. Until it ends nobody knows whether it did, and if this
-      // process ends first, the whole script would stay on disk.
-      if (!not && mayGoThere && !CODE_RUN_TERMINAL.has(record.status)) not = "unknown";
+      // process ends first, the whole script would stay on disk. Nor does anybody know if it was
+      // ended (run_cancel, its time limit) while a call of it has no answer yet.
+      const isOpen = !CODE_RUN_TERMINAL.has(record.status) || record.calls?.some((c) => c.state === "running");
+      if (!not && mayGoThere && isOpen) not = "unknown";
       if (not) {
         const before = _unsavedRuns.get(runId);
         _unsavedRuns.delete(runId); // to the end

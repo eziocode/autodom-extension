@@ -381,6 +381,28 @@ for (const [how, args] of [
   assert.deepEqual(named(bridge.home, ["secret.test"]), []);
 });
 
+// It ends while nobody has said yet where its call works.
+for (const [how, more, end] of [
+  ["run_cancel", {}, (bridge, runId) => bridge.call("run_cancel", { runId })],
+  ["its own time limit", { timeoutMs: 1000 }, () => {}],
+]) test(`such a script is ended by ${how} while its page is coming: nothing of it is on disk`, async (t) => {
+  const disk = recording();
+  const bridge = await startBridge(({ tool }) => (tool === "navigate" ? new Promise(() => {}) : { success: true, __private: false }), { AUTODOM_AUDIT: "all", ...disk.env });
+  t.after(() => bridge.stop());
+  await bridge.call("click", { selector: "#plain-words" });
+  const ended = bridge.call("run_code", { code: GOES, ...more });
+  while (!bridge.frames.some((f) => f.tool === "navigate")) await new Promise((r) => setTimeout(r, 20));
+  const { codeRuns } = await bridge.call("run_list", { kind: "code" });
+  assert.equal(codeRuns.length, 1, "the run is listed while it is live");
+  await end(bridge, codeRuns[0].runId);
+  const r = await ended;
+  assert.notEqual(r.ok, true);
+  await settle();
+  assert.equal(disk.wrote("plain-words").length > 0, true, "the recorder works");
+  assert.deepEqual(disk.wrote("secret.test"), []);
+  assert.deepEqual(named(bridge.home, ["secret.test"]), []);
+});
+
 test("such a script that stayed in normal windows after all: its record is written at its end", async (t) => {
   const bridge = await startBridge(() => ({ success: true, __private: false }), { AUTODOM_AUDIT: "0" });
   t.after(() => bridge.stop());

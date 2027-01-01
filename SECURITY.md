@@ -272,9 +272,9 @@ failed calls the time and the tool. A call without its session id is only in the
   characters, or a description in other words, if the agent uses that in a later call. After a restart of
   AutoDOM it is not known any more what such a session was shown: then nothing of it is kept.
 - **Scripts:** the record of a `run_code` script that says `incognito: true` is written only after its end, and only
-  if it stayed in normal windows. **Not recognised:** a script that puts this together itself, or takes the value from its `input`. Then its
-  record, with the script's text, is in a file until the browser's first answer, and stays there if the server
-  stops before that.
+  if it stayed in normal windows. **Not recognised:** a script that puts this together itself, or takes the value
+  from its `input`. Then its record, with the script's text, is in a file until the browser's first answer, and
+  stays there if the server stops before that.
 - **Scheduled runs** that worked in an incognito tab store and show only whether they passed. The saved script or
   prompt itself is kept as it was written, also if it names a page for an incognito window.
 - **The logs of whole messages** (`wire.log`) end with the first call or reply that has to do with an incognito
