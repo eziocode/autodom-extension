@@ -32,6 +32,10 @@ const KINDS = [
   ["skill", "Skill files, which teach an AI tool how to use AutoDOM"],
 ];
 
+// A clone has no command autodom: there its own file is named.
+const FLAG = { setup: "", status: " --status", uninstall: " --uninstall" };
+const commands = ({ root, owned }, text) => (owned ? text : text.replace(/\bautodom (setup|status|uninstall)\b/g, (_m, c) => `node "${join(root, "server", "setup", "cli.js")}"${FLAG[c]}`));
+
 const errorText = (err) => (err?.message ? err.message : String(err));
 
 /**
@@ -55,7 +59,7 @@ export async function runFlow(o) {
   try {
     opts = parseArgs(argv, areas);
     if (opts.mode === "help") {
-      helpText(areas).forEach((line) => io.log(line));
+      helpText(areas).forEach((line) => io.log(commands(o.install, line)));
       return EXIT.ready;
     }
     if (opts.mode === "revoke") return await o.revoke({ port: opts.portGiven ? opts.port : null, log: io.log });
@@ -64,8 +68,8 @@ export async function runFlow(o) {
     return await (opts.mode === "uninstall" ? uninstall : setup)(o, opts, ctx);
   } catch (err) {
     if (!(err instanceof Usage)) throw err;
-    io.log(`AutoDOM: ${err.message}`);
-    io.log("Nothing was changed. See: autodom setup --help");
+    io.log(commands(o.install, `AutoDOM: ${err.message}`));
+    io.log(commands(o.install, "Nothing was changed. See: autodom setup --help"));
     return EXIT.usage;
   }
 }
@@ -91,8 +95,8 @@ function context(o, opts) {
     picked: new Set(), replace: new Set(), links: new Map(), moved: false, bridge: null,
     has: o.has, exists: o.exists, local: o.local ?? ((p) => p), reg: o.reg, askHelper: o.askHelper, isPublished: o.isPublished,
     show,
-    log: (line = "") => io.log(line),
-    say: (line) => io.log(show(line)),
+    log: (line = "") => io.log(commands(install, line)),
+    say: (line) => io.log(commands(install, show(line))),
   };
 }
 
@@ -182,13 +186,14 @@ async function setup(o, opts, ctx) {
   log();
   log("  What will be changed:");
   const todo = [];
+  const shown = new Set(); // the file that starts the helper is the same for all browsers
   for (const a of picked.filter((x) => !results.has(x))) {
     try {
       const plan = a.plan(ctx);
       const changes = plan.filter((p) => p.do !== "none");
       if (changes.length) todo.push(a);
       say(`   ${a.name}${changes.length ? "" : `: ${plan.find((p) => /^no/.test(p.what))?.what ?? "nothing, it is set up"}`}`);
-      for (const p of changes) say(`     ${{ create: "new file", change: "change", register: "register" }[p.do]}: ${p.target} (${p.what})`);
+      for (const p of changes.filter((c) => !shown.has(c.target) && shown.add(c.target))) say(`     ${{ create: "new file", change: "change", register: "register" }[p.do]}: ${p.target} (${p.what})`);
     } catch (err) {
       out(a, { state: "failed", text: errorText(err) });
     }
@@ -510,7 +515,7 @@ async function uninstall(o, opts, ctx) {
       results.push({ state: "action" });
     }
   }
-  if (any && chosen.some((x) => x.area.kind === "browser" && x.removed.length)) log("  The extension itself is taken out in the browser, on its page for extensions.");
+  if (any && !opts.dryRun && chosen.some((x) => x.area.kind === "browser" && x.removed.length)) log("  The extension itself is taken out in the browser, on its page for extensions.");
   if (opts.all && ctx.owned && !opts.dryRun) say(`  The program stays: npm uninstall -g @aswincodes/autodom, then delete ${ctx.root}`);
   return opts.dryRun ? EXIT.ready : worst(results);
 }
