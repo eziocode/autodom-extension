@@ -702,7 +702,7 @@ const PROBES = {
     await inExtension(w, () => chrome.storage.local.set({ "autodom.approvalRules": [{ match: "*", tier: "any", policy: "ask", tools: ["click"] }] }).then(() => 1));
     const opened = await w.mcp.call("navigate", { url: `${secret}/ours`, incognito: true, incognitoReason: "user asked" });
     check("it works there", opened.json?.incognito === true, opened.text.slice(0, 300));
-    await w.driver.clickBrowser("#autodom_eziocode_github_io-BAP");
+    await w.driver.clickBrowser(firefox.TOOLBAR_ICON);
     for (let i = 0; i < 40 && !(await w.driver.sidebar.isOpen()); i++) await sleep(100);
     check("the toolbar icon opens the sidebar in the private window", await w.driver.sidebar.isOpen());
     const area = () => w.driver.sidebar.eval(`document.getElementById("approvalArea").textContent`);

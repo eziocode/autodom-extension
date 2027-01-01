@@ -3,6 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
+import { FIREFOX_ID } from "../../scripts/firefox-manifest.mjs";
 import { assertTestCopy, EXTENSION_PAGE, NATIVE_HELPER, NATIVE_HELPER_SETUP } from "./extension.mjs";
 import { freePort } from "./mcp-client.mjs";
 import { killGroup, removeDir, stop, tempDir, track } from "./processes.mjs";
@@ -22,6 +23,10 @@ export const RESTRICTED_HOST = "restricted.test";
 
 // Hosts the fixture server answers on over plain http that is not localhost, which Firefox trusts more.
 export const PLAIN_HOSTS = ["www.plain.test", "api.other.test"];
+
+// Firefox names an add-on's toolbar button and sidebar after its ID.
+const WIDGET = FIREFOX_ID.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+export const TOOLBAR_ICON = `#${WIDGET}-BAP`;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -416,7 +421,7 @@ export async function launch({ extensionDir, addonId, home, helper = true, incog
     sidebar: {
       isOpen: () =>
         privileged(`const { SidebarController } = Services.wm.getMostRecentWindow("navigator:browser");
-          return SidebarController.isOpen && SidebarController.currentID.includes("autodom");`),
+          return SidebarController.isOpen && SidebarController.currentID.startsWith("${WIDGET}-");`),
       eval: (js) =>
         driver.extension(`(async () => {
           const [view] = browser.extension.getViews({ type: "sidebar" });
@@ -541,7 +546,7 @@ export async function launch({ extensionDir, addonId, home, helper = true, incog
     // It is opened for that, as the same page in a tab is refused.
     async panel(message) {
       await privileged(`const { SidebarController } = Services.wm.getMostRecentWindow("navigator:browser");
-        const [id] = [...SidebarController.sidebars.keys()].filter((key) => key.includes("autodom"));
+        const [id] = [...SidebarController.sidebars.keys()].filter((key) => key.startsWith("${WIDGET}-"));
         if (!id) throw new Error("the add-on has no sidebar");
         if (!SidebarController.isOpen || SidebarController.currentID !== id) await SidebarController.show(id);`);
       return driver.extension(`(async () => {

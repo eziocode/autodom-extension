@@ -21,7 +21,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, truncateSync, writeFi
 import { join } from "node:path";
 import { FIREFOX_ID } from "../../scripts/firefox-manifest.mjs";
 import { PAGE_NOTE } from "../../server/page-text.js";
-import { PLAIN_HOSTS, RESTRICTED_HOST } from "./firefox.mjs";
+import { PLAIN_HOSTS, RESTRICTED_HOST, TOOLBAR_ICON } from "./firefox.mjs";
 import { freePort } from "./mcp-client.mjs";
 
 export const GROUPS = [
@@ -2771,7 +2771,7 @@ function imageSize({ data }) {
 
       const { sidebar } = t.driver;
       const button = `document.querySelector("#siteAccessArea:not([hidden]) button")`;
-      await t.driver.clickBrowser("#autodom_eziocode_github_io-BAP");
+      await t.driver.clickBrowser(TOOLBAR_ICON);
       await eventually(sidebar.isOpen, Boolean, "the sidebar did not open");
       await sidebar.click(button);
       await t.driver.answerPermissionPrompt(false);
@@ -2853,7 +2853,7 @@ function imageSize({ data }) {
       await t.must("navigate", { url: t.url("/basic") });
 
       const { sidebar } = t.driver;
-      if (!(await sidebar.isOpen())) await t.driver.clickBrowser("#autodom_eziocode_github_io-BAP");
+      if (!(await sidebar.isOpen())) await t.driver.clickBrowser(TOOLBAR_ICON);
       await eventually(() => sidebar.eval(`document.getElementById("siteAccessArea").textContent`).catch(() => ""), (text) => /access to some websites only/.test(text), "the panel does not say what is missing");
       await sidebar.click(`document.querySelector("#siteAccessArea:not([hidden]) button")`);
       await t.driver.answerPermissionPrompt(true);
@@ -5347,7 +5347,6 @@ function imageSize({ data }) {
     },
   });
   // As the user is told: they open the sidebar themselves, read the question and press a button.
-  const TOOLBAR_ICON = "#autodom_eziocode_github_io-BAP";
   const inQuestion = (label) => `[...document.querySelectorAll("#approvalArea button")].find((b) => b.textContent === "${label}")`;
   const userOpens = {
     "the toolbar icon": (t) => t.driver.clickBrowser(TOOLBAR_ICON),
