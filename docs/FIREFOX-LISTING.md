@@ -1,9 +1,13 @@
 # The add-on's page at Mozilla: texts
 
+> **Not used at the moment.** AutoDOM is to be distributed by ourselves, with Mozilla's signature
+> ([RELEASE-SIGNING.md](RELEASE-SIGNING.md#5-the-firefox-add-on)). These texts are for the page, if it comes back.
+> An add-on for the page must not have `update_url` in its manifest, which the one that we build now has:
+> [what is needed](RELEASE-SIGNING.md#if-the-page-at-mozilla-comes-back).
+
 For <https://addons.mozilla.org/firefox/addon/autodom/>. The maintainer enters them by hand on the
 [developer pages](https://addons.mozilla.org/developers/addon/autodom/edit): nothing here gets to the page by
-itself, except that the release workflow sends the release notes along with a version
-([RELEASE-SIGNING.md](RELEASE-SIGNING.md#5-the-firefox-add-on)). Keep every sentence true, and the privacy policy
+itself. Keep every sentence true, and the privacy policy
 complete when the code stores or sends something new.
 
 The summary, the description and the privacy policy belong to the page. Release notes belong to one version.

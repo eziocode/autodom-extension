@@ -13,6 +13,7 @@ import { guardTest, readNativeHostRegistration } from "../native-host-install.js
 import { AREAS, keyOf } from "./areas.js";
 import { EXAMPLE, helpText, parseArgs, Usage } from "./args.js";
 import { ANY_BROWSER, linkedIn } from "./browser-areas.js";
+import { openDevFirefox } from "./firefox-dev.js";
 import { npmLaunch } from "./ide-configs.js";
 import { openRecord } from "./record.js";
 
@@ -33,9 +34,9 @@ const KINDS = [
 ];
 
 // A clone has no command autodom: there it is the script in its folder.
-const FLAG = { setup: "", status: " --status", uninstall: " --uninstall" };
+const FLAG = { setup: "", status: " --status", uninstall: " --uninstall", firefox: " --firefox" };
 const commands = (platform, { owned }, text) =>
-  owned ? text : text.replace(/\bautodom (setup|status|uninstall)\b/g, (_m, c) => `${platform === "win32" ? "powershell -ExecutionPolicy Bypass -File .\\setup.ps1" : "./setup.sh"}${FLAG[c]}`);
+  owned ? text : text.replace(/\bautodom (setup|status|uninstall|firefox)\b/g, (_m, c) => `${platform === "win32" ? "powershell -ExecutionPolicy Bypass -File .\\setup.ps1" : "./setup.sh"}${FLAG[c]}`);
 
 // A skill file has the name of the AI tool it is for.
 const titleOf = (area) => (area.kind === "skill" ? `${area.name}, skill file` : area.name);
@@ -54,7 +55,7 @@ const errorText = (err) => (err?.message ? err.message : String(err));
  * @param {(port: number) => Promise<{ ok: boolean }>} o.retire   asks a server to stop once it is idle
  * @param {(port: number) => Promise<{ serverPath?: string } | null>} o.readLock
  * @param {(wrapper: string) => Promise<object | null>} o.askHelper   the helper's answer to "version"
- * @param {(url: string) => Promise<{ published: boolean | null, version: string | null }>} o.isPublished
+ * @param {object} o.files   and findSigned, fetchSigned, buildFirefox: for Firefox, see browser-areas.js
  * @returns {Promise<number>} the exit code (EXIT)
  */
 export async function runFlow(o) {
@@ -71,6 +72,7 @@ export async function runFlow(o) {
     const ctx = context(o, opts);
     if (opts.check) return EXIT.ready;
     if (opts.mode === "status") return await status(o, opts, ctx);
+    if (opts.mode === "firefox") return (await openDevFirefox(ctx, o.run)) ? EXIT.ready : EXIT.failed;
     return await (opts.mode === "uninstall" ? uninstall : setup)(o, opts, ctx);
   } catch (err) {
     if (!(err instanceof Usage)) throw err;
@@ -121,7 +123,8 @@ function context(o, opts) {
     browserDirs: opts.browserDirs, extensionIds: opts.extensionIds,
     record: openRecord(autodomHome(env), env),
     picked: new Set(), replace: new Set(), repoint: new Set(), links: new Map(), moved: false, bridge: null,
-    has: o.has, exists: o.exists, local: o.local ?? ((p) => p), reg: o.reg, askHelper: o.askHelper, isPublished: o.isPublished,
+    has: o.has, exists: o.exists, local: o.local ?? ((p) => p), reg: o.reg, askHelper: o.askHelper,
+    files: o.files, findSigned: o.findSigned, fetchSigned: o.fetchSigned, buildFirefox: o.buildFirefox, firefoxMode: opts.firefoxMode, dryRun: opts.dryRun,
     show,
     // The npm command makes the AutoDOM folder before setup starts, when there is none.
     unchanged: env.AUTODOM_JUST_COPIED === install.root ? `Nothing else was changed: AutoDOM was copied to ${show(install.root)}.` : "Nothing was changed.",
@@ -183,7 +186,13 @@ async function setup(o, opts, ctx) {
     return EXIT.ready;
   }
   if (opts.extensionIds.length && !picked.some((a) => a.kind === "browser")) throw new Usage("--extension-id is for a browser: name one with --browsers");
+  if (opts.firefoxMode && !picked.some((a) => a.ask)) throw new Usage("--firefox-mode is for Firefox: name it with --browsers firefox");
   for (const a of picked) ctx.picked.add(keyOf(a));
+  // What an area has to know before it can say what it will change.
+  for (const a of picked.filter((x) => x.ask)) {
+    const ok = await a.ask(ctx, { prompt: io.isTTY && !opts.yes && !old ? io.prompt : null, old });
+    if (!ok) return stopped(ctx);
+  }
 
   // An entry of our name that runs something else goes only with a yes of its own.
   const results = new Map();
@@ -289,14 +298,15 @@ async function setup(o, opts, ctx) {
   if (!leaveOld) for (const server of oldServers) await retireOld(o, ctx, server);
 
   const browsers = picked.filter((a) => a.kind === "browser" && !results.has(a));
-  const unfinished = browsers.length ? await guide(o, opts, ctx, browsers, { old, earlier: registeredBefore || savedBrowser(ctx) || browsers.some((a) => (found.get(a)?.state ?? "none") !== "none") }) : new Set();
+  const unfinished = browsers.length ? await guide(o, opts, ctx, browsers, { old, earlier: registeredBefore || savedBrowser(ctx) || browsers.some((a) => (found.get(a)?.state ?? "none") !== "none") }) : new Map();
   if (unfinished === null) return stopped(ctx, true);
 
   ctx.bridge = await ask(o, opts.port);
   log();
   log("  Result:");
   for (const a of picked) {
-    let r = results.get(a) ?? (await verify(a, ctx));
+    const why = unfinished.get(a);
+    let r = results.get(a) ?? (why ? { state: "failed", text: why } : await verify(a, ctx));
     if (unfinished.has(a) && r.state === "ready") r = { state: "action", text: "the helper works. The extension still has to be added: the steps are above" };
     results.set(a, r);
     report(ctx, a, r);
@@ -379,48 +389,58 @@ async function retireOld(o, ctx, { port, status }) {
   ctx.log(`  ! ${which} is still running. Restart your AI tools, then ${path ? `stop it: node "${path}" --stop${onPort}` : "run autodom setup again"}`);
 }
 
-// The steps in one browser after the other. Returns the areas whose extension is not linked, or null
-// when the user stopped.
+// The steps in one browser after the other. Returns the areas whose extension is not linked, each with what
+// went wrong or null, or null when the user stopped.
 async function guide(o, opts, ctx, browsers, { old, earlier }) {
   const { io } = o;
   const { log } = ctx;
-  const unfinished = new Set();
+  const unfinished = new Map();
   let server = null;
   if (opts.wait) {
     server = await o.ensureBridge(opts.port).catch(() => null);
     if (server && !server.ok) log(`  ! AutoDOM could not start its server on port ${opts.port}; another program may be using it`);
   }
   const look = async () => (ctx.bridge = await ask(o, opts.port));
-  const open = async (area) => (await area.guide({ ...ctx, isPublished: async () => ({ published: null, version: null }) })) !== null;
-  const known = new Set();
+  const known = new Map(); // instanceId → how it is installed, when the browser says it
+  const note = () => linkedIn(ctx.bridge).forEach((b) => known.set(b.instanceId, b.install));
   await look();
   if (server?.ok && earlier && (server.spawned || ctx.bridge === null)) {
     log("  Looking for browsers that have AutoDOM already (up to half a minute)…");
     for (const end = o.now() + SETTLE_MS; o.now() < end; await look()) {
       // After a move the old extensions are to be known, so that none of them counts as the new one.
-      if (!ctx.moved && !(await Promise.all(browsers.map(open))).includes(true)) break;
-      for (const b of linkedIn(ctx.bridge)) known.add(b.instanceId);
+      if (!ctx.moved && browsers.every((b) => b.isDone(ctx))) break;
+      note();
       await o.sleep(POLL_MS);
     }
   }
   for (const area of browsers) {
-    for (const b of linkedIn(await look())) if (area === browsers[0]) known.add(b.instanceId);
+    await look();
+    if (area === browsers[0]) note();
     const g = await area.guide(ctx);
     if (!g) continue;
     log();
     log(`  ${area.name}`);
-    for (const c of io.isTTY || old ? g.open : []) {
+    // A file that goes again after the wait (done) is of no use without one.
+    for (const c of (io.isTTY || old) && (opts.wait || !g.done) ? g.open : []) {
       const worked = await o.run(c.cmd, c.args, c.options).catch(() => false);
       if (worked) log(`  ✓ ${c.ok}`);
     }
     for (const line of g.lines) log(`   ${line}`);
-    unfinished.add(area);
-    if (!opts.wait || g.blocked) continue;
+    unfinished.set(area, g.failed ?? null);
+    try {
+      if (opts.wait && !g.blocked && (await waitFor(area)) === null) return null;
+    } finally {
+      g.done?.();
+    }
+  }
+  return unfinished;
 
+  // null when the user stopped.
+  async function waitFor(area) {
     // One link is enough, and it must be new: compared by id, so taking the extension out and adding
-    // it again in the same browser counts.
+    // it again in the same browser counts. So does one that is installed in another way now.
     const fresh = async () => {
-      const b = linkedIn(await look()).find((x) => !known.has(x.instanceId) && area.isLink(x));
+      const b = linkedIn(await look()).find((x) => (!known.has(x.instanceId) || known.get(x.instanceId) !== x.install) && area.isLink(x));
       if (b) ctx.links.set(area.id, b.instanceId);
       return b;
     };
@@ -444,13 +464,13 @@ async function guide(o, opts, ctx, browsers, { old, earlier }) {
       log("  Waiting for the extension…");
       link = await until(WAIT_LIMIT_MS);
     }
-    for (const b of linkedIn(ctx.bridge)) known.add(b.instanceId);
+    note();
     if (link) {
       unfinished.delete(area);
       log(`  ✓ Linked: ${/^(browser|chromium)?( \d+)?$/i.test(String(link.label ?? "").trim()) ? area.name : link.label}`);
     } else log("  Not linked yet");
+    return link !== null;
   }
-  return unfinished;
 }
 
 // ─── status ──────────────────────────────────────────────────

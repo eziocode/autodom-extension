@@ -6,8 +6,8 @@
 //
 // <root> is the folder of the npm install, or a clone: then clients start that clone's server. Commands
 // always get an argument array, never a shell.
-import { spawn } from "node:child_process";
-import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { accessSync, constants, existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,13 +15,13 @@ import { fileURLToPath } from "node:url";
 import { appDir, ownedInstall } from "../app-home.js";
 import { ensureBroker } from "../broker-spawn.js";
 import { runFlow } from "./flow.js";
-import { addonPublished } from "./mozilla.js";
+import { fetchSigned, findSigned } from "./mozilla.js";
 import { createPrompt } from "./prompt.js";
 
 // Run without a shell. input (a string or a Buffer) goes to its stdin. Resolves true on exit 0;
-// with detached, true once the process started (it is left running); with verbatim, the
+// with detached, true once the process started (it is left running); env is added to the environment; with verbatim, the
 // arguments reach a Windows program exactly as written (windowsVerbatimArguments). Never rejects.
-function runCommand(cmd, args, { input, detached = false, verbatim = false } = {}) {
+function runCommand(cmd, args, { input, detached = false, verbatim = false, env } = {}) {
   return new Promise((resolve) => {
     let child;
     try {
@@ -29,6 +29,7 @@ function runCommand(cmd, args, { input, detached = false, verbatim = false } = {
         stdio: [input !== undefined ? "pipe" : "ignore", "ignore", "ignore"],
         detached,
         windowsHide: true,
+        ...(env && { env: { ...process.env, ...env } }),
         ...(verbatim ? { windowsVerbatimArguments: true } : {}),
       });
     } catch {
@@ -113,6 +114,17 @@ export function askHelper(wrapper, { platform = process.platform, timeoutMs = 10
   });
 }
 
+// The unsigned add-on of a clone, as a file. Needs bash, rsync and zip.
+function buildFirefox(root) {
+  try {
+    execFileSync(process.execPath, [join(root, "scripts", "build-extensions.mjs")], { stdio: ["ignore", "ignore", "pipe"] });
+  } catch (err) {
+    throw new Error(`the add-on could not be built: ${String(err.stderr || err.message).trim().split("\n").at(-1)}`);
+  }
+  const { version } = JSON.parse(readFileSync(join(root, "dist", "firefox", "manifest.json"), "utf8"));
+  return join(root, "dist", `autodom-firefox-${version}.zip`);
+}
+
 // These need the server's packages. In a fresh clone there are none yet, and then no server of it runs:
 // a dry run, status and uninstall work all the same.
 const server = () => import("../bridge-client.js");
@@ -159,7 +171,10 @@ if (isMain()) {
     readLock: async (port) => (await server()).readBridgeLock(port),
     revoke: async (o) => (await import("./revoke.js")).runRevoke(o),
     askHelper,
-    isPublished: addonPublished,
+    findSigned,
+    fetchSigned,
+    buildFirefox,
+    files: { list: (dir) => readdirSync(dir), read: (file) => readFileSync(file, "utf8"), real: (path) => realpathSync(path) },
   }).then(
     (code) => process.exit(code),
     (err) => {

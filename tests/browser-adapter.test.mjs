@@ -432,6 +432,7 @@ test("Firefox says with the link how it got the add-on and whether it may use we
     const hello = await until(() => socket.sent.find((m) => m.type === "KEEPALIVE"), "a KEEPALIVE");
     assert.equal(hello.browser.install, install);
     assert.equal(hello.browser.siteAccess, true);
+    assert.equal(hello.browser.version, "8.0.1");
     access = false;
     changed.onRemoved.fire({ origins: ["<all_urls>"] });
     await until(() => socket.sent.some((m) => m.type === "KEEPALIVE" && m.browser.siteAccess === false), "the change");

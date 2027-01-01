@@ -49,14 +49,16 @@ and can only read, `sign` holds the CRX key and installs nothing, `release` may 
    before users are told to `npm update -g @aswincodes/autodom`.
 
 6. Firefox (optional, a run of its own): when a person starts the workflow with `sign_firefox` on, `build`
-   is skipped by its condition and `sign`, `release` and `npm` with it. Two jobs run instead, divided as
+   is skipped by its condition and `sign`, `release` and `npm` with it. Three jobs run instead, divided as
    the others: `firefox-build` (reads only) needs an existing GitHub Release and builds the add-on from its
-   tag; `firefox-submit` holds the `AMO_JWT_*` secrets, installs nothing and is the only one that contacts
-   Mozilla: `scripts/sign-firefox.mjs` uploads for the channel `listed`, waits for the validation, makes a
-   version of the add-on that is there (never another add-on) with the release notes from
-   `docs/FIREFOX-LISTING.md` and `docs/FIREFOX-REVIEW-NOTES.md` for the reviewers, prints where to
-   follow it, and ends. Mozilla publishes it. Nothing goes to the GitHub Release or gh-pages. The maintainer can
-   also submit by hand (`docs/RELEASE-SIGNING.md`). The add-on is built by `scripts/build-extensions.mjs`,
+   tag, or takes the signed one of the release; `firefox-sign` holds the `AMO_JWT_*` secrets, installs `tools/web-ext` from its
+   lock file without scripts and runs `scripts/sign-firefox.mjs`; `firefox` (may write, installs nothing) compares the file with a
+   build of its own, attaches it and publishes the Firefox channel.
+   `sign-firefox.mjs` checks keys, tag and release, a new version, the ID, `web-ext lint` and the declared data
+   (`scripts/firefox-data.mjs`), asks, and calls `webExtSigner.sign` (`scripts/firefox-signer.mjs`), the only code that
+   contacts Mozilla: `web-ext sign --channel unlisted`. Anything but "signed" leaves no file, a signal neither. Tests inject
+   `tests/helpers/fake-signer.mjs`; no option or variable selects it. The maintainer can also sign on their own computer
+   (`docs/RELEASE-SIGNING.md`). The add-on is built by `scripts/build-extensions.mjs`,
    which makes both packages: `dist/chrome` with `build-chrome.sh`, then `dist/firefox` with the manifest
    from `scripts/firefox-manifest.mjs`. CI runs it for pull requests and on `main`
    (`.github/workflows/build.yml`). None of this has been run against Mozilla yet.
@@ -80,4 +82,4 @@ and can only read, `sign` holds the CRX key and installs nothing, `release` may 
 - Objects: [version](../objects/bridge/version.md), [update-manifest](../objects/bridge/update-manifest.md)
 - Source: `.github/workflows/release.yml`, `scripts/build-npm-package.mjs`, `docs/NPM-PUBLISH.md`,
   `scripts/build-extensions.mjs`, `scripts/firefox-manifest.mjs`, `scripts/sign-firefox.mjs`,
-  `docs/FIREFOX-REVIEW-NOTES.md`, `docs/FIREFOX-LISTING.md`
+  `scripts/firefox-signer.mjs`, `scripts/firefox-data.mjs`, `docs/FIREFOX-REVIEW-NOTES.md`

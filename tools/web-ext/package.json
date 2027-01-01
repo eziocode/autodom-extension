@@ -1,0 +1,7 @@
+{
+  "name": "autodom-web-ext",
+  "private": true,
+  "description": "Mozilla's web-ext, pinned for scripts/sign-firefox.mjs. Install: npm ci --ignore-scripts",
+  "engines": { "node": ">=22" },
+  "dependencies": { "web-ext": "10.10.0" }
+}

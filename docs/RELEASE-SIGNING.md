@@ -78,7 +78,7 @@ Unpacked installs, clones and `~/AutoDOM` take only updates signed with this key
 GitHub, not as a secret either: it is what protects users when the repository or the account is taken over.
 
 It does not cover the Firefox add-on. Firefox updates that one by itself and goes by Mozilla's signature
-(section 5), so whoever holds the Mozilla account's keys can sign a version of it. The server that a Firefox user
+(section 5), so whoever holds the Mozilla account's keys can have a version of it signed. The server that a Firefox user
 runs is covered as any other.
 
 ### Make it (once)
@@ -155,85 +155,114 @@ The first tagged release will overwrite the file with the real entry.
 
 ## 5. The Firefox add-on
 
-> **Do not submit anything now.** On 1 January 2027 Mozilla turned the page off after a review by hand. Wait until
+> **Do not submit anything now.** On 1 January 2027 Mozilla turned the add-on's page off. Wait until
 > that is settled. A new add-on or another ID would be a way around that decision, so neither is an option.
+> Everything below is ready and was tried without Mozilla only: **nothing has been signed with it yet.**
 
-Firefox users get AutoDOM from [its page at Mozilla](https://addons.mozilla.org/firefox/addon/autodom/). A release of
-AutoDOM sends nothing there: you submit the add-on of a released version yourself, when you want. Mozilla
-checks it, signs it and publishes it. It may review it by hand, before that (which can take days) or later.
+A normal Firefox keeps an add-on only with Mozilla's signature, also one that we distribute ourselves ("unlisted"). You
+have a released version signed, when you want. Users never need keys: `autodom setup` and Firefox take the signed file
+from our GitHub release and `gh-pages`.
 
-The ID in `scripts/firefox-manifest.mjs` and `server/native-host-install.js` is the one of that page. Never change it:
-with another ID it would be another add-on. Mozilla takes each version number once, and it has to be higher than the
-last one.
+The ID in `scripts/firefox-manifest.mjs` and `server/native-host-install.js` must never change: with another ID it would be
+another add-on. Mozilla signs each version number once, and for an ID it does not know it makes a new add-on.
 
-### Before each submission
+### The keys (once)
 
-1. Release the version as usual (Prepare Release), and let that finish.
-2. Read [`FIREFOX-REVIEW-NOTES.md`](FIREFOX-REVIEW-NOTES.md), the notes for the reviewers. Keep it true and within
+Sign in at <https://addons.mozilla.org> with the account that owns the add-on, accept the distribution agreement, and
+generate API credentials on <https://addons.mozilla.org/developers/addon/api/key/>. Whoever has them can submit versions
+in your name.
+
+The scripts read them from the environment only: `AMO_JWT_ISSUER` ("JWT issuer") and `AMO_JWT_SECRET` ("JWT secret"), or
+`WEB_EXT_API_KEY` and `WEB_EXT_API_SECRET`, as `web-ext` calls them. Never put them on a command line or into a file of the
+repository. For the workflow, store them as repository secrets (each command asks for the value):
+
+```bash
+gh secret set AMO_JWT_ISSUER
+gh secret set AMO_JWT_SECRET
+```
+
+### Before each signing
+
+1. Release the version as usual (Prepare Release), and let that finish. It has to be 10.2.0 or later.
+2. Read [`FIREFOX-REVIEW-NOTES.md`](FIREFOX-REVIEW-NOTES.md), which goes along for the reviewers. Keep it true and within
    3000 characters. Mozilla counts each line break as two; `tests/firefox-updates.test.mjs` does the same.
-3. [`FIREFOX-LISTING.md`](FIREFOX-LISTING.md) needs a section `## Release notes X.Y.Z` in the released tag.
-4. **The page first, then the version.** Compare the summary, the description and the privacy policy on the developer
-   pages with that file, and enter what differs. They are not part of a version. A reviewer who looks in between finds
-   texts that do not fit the add-on.
 
-### By hand (no keys needed)
+### On your computer
 
-1. Build the add-on from the tag, in a folder of its own:
+```bash
+git worktree add ../autodom-release vX.Y.Z && cd ../autodom-release
+npm ci --ignore-scripts --prefix tools/web-ext
+read -rs AMO_JWT_ISSUER && read -rs AMO_JWT_SECRET && export AMO_JWT_ISSUER AMO_JWT_SECRET    # paste each, then Enter
+node scripts/sign-firefox.mjs --version X.Y.Z
+```
 
-   ```bash
-   git worktree add ../autodom-release vX.Y.Z && cd ../autodom-release
-   node scripts/build-extensions.mjs      # makes dist/autodom-firefox-X.Y.Z.zip
-   ```
+It needs Node.js 22 or newer, bash, rsync, zip and openssl (the one of macOS will do). It checks, in this order, and sends nothing when one fails:
 
-2. Pack the source, which step 6 needs: `extension/`, `scripts/build-extensions.mjs`, `scripts/build-chrome.sh`,
-   `scripts/firefox-manifest.mjs` and a `BUILD.md` with the command of step 1 and what it needs (bash, rsync, zip,
-   Node.js, no npm packages). Unpack it somewhere else, build there, and compare the result with the zip of step 1.
-3. Sign in with the account that owns the add-on and open
-   <https://addons.mozilla.org/developers/addon/autodom/versions/submit/>. If it asks where the version goes, choose
-   **On this site**, not "On your own". "Duplicate add-on ID found" means that this is the form for a new add-on.
-4. Upload the zip. For compatibility choose Firefox only, not Firefox for Android.
-5. Wait for the validation. Warnings are fine, errors are not.
-6. When it asks whether you use tools that generate or process code, answer **Yes** and upload the source of step 2.
-   Nothing is minified or bundled, but the build writes `manifest.json`, and the question covers that too.
-7. Put the release notes into **Release Notes** and the text of `FIREFOX-REVIEW-NOTES.md` into **Notes to Reviewer**,
-   and submit.
+1. both keys are there;
+2. the tag exists and is what is checked out, without changes, and the release is on GitHub;
+3. the version was not signed before, and is newer than the published one;
+4. the manifest has AutoDOM's `gecko.id`;
+5. `web-ext lint` finds no error;
+6. the declared data fits what AutoDOM can do (the table in `scripts/firefox-data.mjs`; a new permission has to be put there).
+
+Then it asks you to type the version, and runs `web-ext sign --channel=unlisted`. The result is one of these:
+
+| Result | What it means |
+|---|---|
+| signed | `dist/autodom-firefox-X.Y.Z.xpi` is there. Its signature was verified up to Mozilla's root certificate (`scripts/certs/`), and all its other files are those of the build |
+| refused | Mozilla's message says why |
+| held | Not approved within 15 minutes, so perhaps held for a review by hand. The message has the address where the file will be |
+| timeout | No answer in time. Look at the developer pages before you try again |
+| the version exists | Each number is signed once. Take the file from the developer pages, or release a new version |
+
+When Mozilla signed it but the file did not get here whole, that is said too: the number is used up, so take the file from the
+developer pages. Ctrl-C stops everything and removes what was made, but the version may be at Mozilla by then: look
+there before you run it again.
+
+Only "signed" leaves a file and ends with exit code 0. An unsigned file is never called signed. The keys are taken out of
+everything that is shown.
+
+To publish a file that you have (also one that Mozilla approved later): check it, attach it to the release, and run the
+workflow as below. It finds the file in the release, needs no keys then, checks it again and publishes it.
+
+```bash
+node scripts/build-extensions.mjs
+node scripts/check-signed-firefox.mjs --xpi dist/autodom-firefox-X.Y.Z.xpi --build dist/firefox
+gh release upload vX.Y.Z dist/autodom-firefox-X.Y.Z.xpi
+```
 
 ### With the workflow
 
-The `firefox-*` jobs of `release.yml` do the same. They run only when a person starts the workflow with
-**sign_firefox** turned on. **They have never been run,** neither on GitHub nor against Mozilla.
+**Actions → Release → Run workflow**, choose the tag `vX.Y.Z` under *Use workflow from*, and turn **sign_firefox** on. It is
+off by default, and a normal release never signs for Firefox. **These jobs have never been run.**
 
-Once: generate API credentials on <https://addons.mozilla.org/developers/addon/api/key/> with the account that owns the
-add-on, and store them as repository secrets (each command asks for the value). Whoever has them can submit versions in
-your name.
+- The jobs of a normal release are skipped.
+- `firefox-build` can only read. It builds the add-on from the tag, or takes the signed one of the release.
+- `firefox-sign` holds the keys and runs the command above with `--yes`. It can only read.
+- `firefox` has no keys and installs nothing. It builds the add-on again, compares, attaches the `.xpi` to the release and
+  publishes `firefox-updates.json` and `autodom-firefox.xpi` on `gh-pages`. From then on setup offers it, and Firefox updates to it.
 
-```bash
-gh secret set AMO_JWT_ISSUER    # "JWT issuer"
-gh secret set AMO_JWT_SECRET    # "JWT secret"
-```
+**Who you trust.** Before, the job with the keys ran our own script only. Now it also runs Mozilla's `web-ext` and about 300
+packages that it needs. `tools/web-ext/package-lock.json` names each with a checksum, and their install scripts do not run, so a
+changed package does not get in. But any of them, as it is now, could read the keys while it signs, and could have a
+version signed in your name. It could not publish one: that job cannot write, and what comes back must equal the build.
+So read the changes before you raise the version in the lock file. If you would rather not have the keys on GitHub, sign on your own
+computer, and use the workflow only to publish.
 
-Each time: **Actions → Release → Run workflow**, choose the tag `vX.Y.Z` under *Use workflow from* (10.0.1 or later),
-and turn **sign_firefox** on.
+### After the first signing
 
-- The jobs of a normal release are skipped. Nothing goes to the GitHub Release, to `gh-pages` or to npm.
-- `firefox-build` can only read. It stops when `vX.Y.Z` is not released, and builds the add-on from the tag.
-- `firefox-submit` holds the keys, installs nothing and runs `scripts/sign-firefox.mjs` only. When a key or the release
-  notes are missing, nothing is sent. Else it uploads the add-on for the listing, waits for the validation, makes the
-  version with the release notes and the notes for the reviewers, prints where you follow it, and ends.
-- It sends no source package. Add it on the developer pages afterwards, or submit by hand.
-- If it fails at "Submission" without a clear answer, look at the list of versions on the developer pages before you
-  run it again.
+- Install the file in a normal Firefox with `autodom setup --browsers firefox`, and look whether `autodom status` says
+  signed. Until that was done, the signed way counts as untested.
+- Check that a Firefox with the version before gets the next one.
+- Then take out the notes "not available at the moment" in `README.md`, `INSTALL.md`, `UPDATES.md`, `enterprise/README.md` and
+  `launcher/README.md`, and the sentences "have never been run" and "nothing has been signed" here.
 
-### After that
+### If the page at Mozilla comes back
 
-Mozilla writes to you when the version is published, or when a reviewer has questions. Once the version is on the page:
-
-- `autodom setup --browsers firefox` prints the link by itself; it asks Mozilla for the version.
-- Install it in a normal Firefox, and check that a Firefox with the version before gets the update.
-- After 10.0.1: take out the sentences about 2.1.0 in `README.md`, `INSTALL.md`, `UPDATES.md`, `enterprise/README.md` and
-  `launcher/README.md`, and the sentence "They have never been run" above, if they have.
-
-Mozilla may refuse the tools that run code in a page, see the audit in `docs/superpowers/specs/`.
+The texts for it are in [`FIREFOX-LISTING.md`](FIREFOX-LISTING.md). There is no build for it now. Mozilla refuses an add-on with
+`update_url` on its page, and the one we build has it, so this would be needed first: a build without `update_url`
+(`toFirefoxManifest` in `scripts/firefox-manifest.mjs`), a version number that was not signed before, since both ways share the
+numbers, and a submission for the channel `listed`. Firefox then gets updates from the page and not from us.
 
 ---
 
@@ -247,7 +276,7 @@ Mozilla may refuse the tools that run code in a page, see the audit in `docs/sup
       serving it.
 - [ ] `extension/manifest.json` `update_url` resolves to the Pages URL.
 - [ ] `extension/manifest.json` `key` field matches `CHROME_EXTENSION_KEY`.
-- [ ] In the release workflow only the `release` job has `contents: write`.
+- [ ] In the release workflow only the jobs `release` and `firefox` have `contents: write`.
 - [ ] The update key exists, and its public half is in `server/update-keys.json` (section 2).
 
 Once all are checked, tag `vX.Y.Z` and push — the workflow will produce the

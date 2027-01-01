@@ -20,7 +20,7 @@ const writeNote = (line) => process.stderr.write(`${line}\n`);
 
 // Commands that setup/cli.js takes as a flag, so that an older launcher reaches them too:
 // `autodom setup --status`.
-const SETUP_COMMANDS = { revoke: "--revoke", status: "--status", doctor: "--status", uninstall: "--uninstall" };
+const SETUP_COMMANDS = { revoke: "--revoke", status: "--status", doctor: "--status", uninstall: "--uninstall", firefox: "--firefox" };
 
 /**
  * What the command line asks for. Flags that are not the launcher's go to the server untouched; a

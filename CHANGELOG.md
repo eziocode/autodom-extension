@@ -4,6 +4,32 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## 10.2.0
+
+For Firefox: setup now knows which Firefox you have and offers what works there. For Chromium browsers nothing changes.
+
+- **Three ways into Firefox,** chosen in `autodom setup` or with `--firefox-mode`:
+  - `signed`: the add-on with Mozilla's signature, for good, in every Firefox. **There is no signed file yet.** Setup looks
+    for one each time, and installs it without any keys once it is there.
+  - `dev-persistent`, from a clone: the unsigned add-on for good, in a Firefox profile of its own. Only for Firefox ESR,
+    Developer Edition and Nightly; Release and Beta refuse unsigned add-ons, so setup does not offer it there. Your own
+    profiles are not touched.
+  - `dev`, from a clone: a temporary add-on, which is gone when Firefox restarts.
+- **New: `autodom firefox`** opens the Firefox that `dev-persistent` made.
+- **`autodom status` says which way is in use:** temporary, unsigned in the dev profile, or signed, or that it is not
+  known. It says "signed" only when exactly one profile that Firefox lists has the linked version.
+- **`autodom uninstall`** also deletes the profile that `dev-persistent` made, and says so first.
+- **Setup no longer asks Mozilla's page for the add-on.** It looks at AutoDOM's own list on GitHub, which Firefox reads for
+  updates too.
+- **For the maintainer:** `scripts/sign-firefox.mjs` has Mozilla sign a released version for our own distribution, with
+  `web-ext`, and `scripts/check-signed-firefox.mjs` verifies the signature up to Mozilla's root certificate. It replaces the
+  submission to the page at Mozilla.
+
+**Not tested:** the signed way, until a real file was signed and installed; Firefox Developer Edition, Nightly and Beta; and
+Firefox on Windows and Linux.
+
+---
+
 ## 10.1.1
 
 - **`autodom status` no longer warns about skill files that are not missing.** In a project folder it said "this project: no

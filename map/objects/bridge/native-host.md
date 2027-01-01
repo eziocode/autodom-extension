@@ -98,7 +98,7 @@ applies the reaper policy, and starts a detached `--bridge-only` broker.
   printed to stderr). The npm postinstall renews the helper where it is registered, and `autodom setup`
   ([setup](setup.md)) registers it for the chosen browsers; an ordinary start never takes it from a checkout that still
   exists.
-- Add-on ID: `FIREFOX_EXTENSION_ID` is the ID of the add-on's page at Mozilla, the same as `FIREFOX_ID` in
+- Add-on ID: `FIREFOX_EXTENSION_ID` is the ID of the add-on, signed or not, the same as `FIREFOX_ID` in
   `scripts/firefox-manifest.mjs`. It was another one in 10.0.0, so `server/index.js` calls
   `renewFirefoxManifest({serverDir})` at each start: when the wrapper runs this server's own folder, a
   Firefox manifest of ours that lacks the ID is rewritten with it. It registers nothing new, never takes

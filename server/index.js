@@ -5095,11 +5095,12 @@ function _noteDialog({ type, key, dialog, clients }) {
 }
 
 // ── KEEPALIVE / PONG ─────────────────────────────────────────
-// What Firefox says about its add-on, for `autodom status`: { install, siteAccess }. Chromium browsers
+// What Firefox says about its add-on, for `autodom status`: { install, version, siteAccess }. Chromium browsers
 // and an older add-on say nothing.
 function _aboutAddon(info) {
   return {
     ...((info?.install === "temporary" || info?.install === "installed") && { install: info.install }),
+    ...(/^\d{1,9}(\.\d{1,9}){0,3}$/.test(info?.version) && { version: info.version }),
     ...(typeof info?.siteAccess === "boolean" && { siteAccess: info.siteAccess }),
   };
 }

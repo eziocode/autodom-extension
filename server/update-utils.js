@@ -577,7 +577,7 @@ export function parseZipEntries(buffer) {
   return entries;
 }
 
-function readZipEntryData(buffer, entry) {
+export function readZipEntryData(buffer, entry) {
   if (buffer.readUInt32LE(entry.localOffset) !== ZIP_LOCAL_SIGNATURE) {
     throw new Error(`Corrupt ZIP local header for ${entry.name}`);
   }

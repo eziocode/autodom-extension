@@ -9,12 +9,21 @@
 //                  null when none runs
 //   links          Map of browser id to the instanceId that appeared while its steps were shown
 //   askHelper(wrapper) -> the helper's answer to "version", or null
-//   isPublished(url)   what Mozilla's page has (mozilla.js)
-import { existsSync, realpathSync } from "node:fs";
+// For Firefox (firefox.js, firefox-dev.js, mozilla.js):
+//   files          { list, read, real }: how its programs are looked at
+//   findSigned(), fetchSigned(found, dir)   the add-on with Mozilla's signature
+//   buildFirefox(root) -> the unsigned add-on, built from the clone
+//   firefoxMode    from the command line; firefox: what `ask` found out; dryRun
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { installNativeHost, NAMED_FOLDERS, nativeHostState, nativeHostTargets, uninstallNativeHost } from "../native-host-install.js";
+import { Usage } from "./args.js";
+import { EDITIONS, findFirefoxes, FIREFOX_MIN, firefoxAt, modesFor, nameOf, takesUnsigned, whyNot } from "./firefox.js";
+import { devProfile, devStart, makeDevProfile, modeInUse, removeDevProfile } from "./firefox-dev.js";
+import { FIREFOX_XPI_URL } from "./mozilla.js";
 import {
-  BROWSERS, clipboardCommand, clipboardInput, detectBrowsers, EXTENSIONS_PAGE, extensionsPageCommand, FIREFOX_ADDON_MIN, revealCommand,
+  BROWSERS, clipboardCommand, clipboardInput, detectBrowsers, EXTENSIONS_PAGE, extensionsPageCommand, revealCommand,
 } from "./platform.js";
 
 // The id the bridge links an extension under until its real id arrives (then renamed).
@@ -39,10 +48,19 @@ const real = (path) => {
 
 const ACCESS = "In Firefox open about:addons, click AutoDOM, then Permissions, and turn on Access your data for all websites";
 
+// What status calls a mode, and what --firefox-mode does.
+const SETUP_MODE = { temporary: "dev", signed: "signed", "unsigned-dev": "dev-persistent" };
+const IN_USE = {
+  temporary: "linked, as a temporary add-on: only until Firefox restarts",
+  signed: "linked, and installed for good: signed",
+  "unsigned-dev": "linked, and installed for good: unsigned, in the dev profile",
+  unsigned: "linked, and installed for good: unsigned, in another profile than the dev profile",
+};
+
 function browserArea(browser) {
   const { id, name } = browser;
   const area = { kind: "browser", id, name };
-  const firefox = Boolean(browser.addonUrl);
+  const firefox = browser.firefox === true;
   const named = id === NAMED_FOLDERS;
   const setup = named ? "autodom setup --browser-dir <its folder>" : `autodom setup --browsers ${id}`;
   const serverDir = (ctx) => join(ctx.root, "server");
@@ -57,42 +75,132 @@ function browserArea(browser) {
   const portStep = (ctx) => (ctx.port === 9876 ? [] : [`Open AutoDOM's popup and set the port to ${ctx.port}`]);
   const numbered = (steps) => steps.flatMap((s, i) => [].concat(s).map((line, j) => (j ? `   ${line}` : `${i + 1}. ${line}`)));
 
+  // A share bundle is no npm install, but it cannot build the add-on either.
+  const isClone = (ctx) => !ctx.owned && ctx.exists(join(ctx.root, "scripts", "build-extensions.mjs"));
+
+  // The ways into this Firefox, and the one that is taken: ctx.firefox = { program, mode, start, signed, chosen }.
+  // start: setup starts a throwaway Firefox for the mode dev. chosen: the user named the mode. Without a prompt the first way is taken.
+  async function askFirefox(ctx, { prompt, old }) {
+    if (ctx.env.FIREFOX_BIN && !firefoxAt(ctx, ctx.env.FIREFOX_BIN)) throw new Usage(`FIREFOX_BIN names ${ctx.env.FIREFOX_BIN}, which is not there`);
+    const wanted = ctx.firefoxMode;
+    const found = findFirefoxes(ctx);
+    const programs = found.length ? found : [{ path: null, edition: "unknown", version: null, old: false }];
+    // A dry run makes no request, so it takes a signed add-on that was asked for as there.
+    const signed = ctx.dryRun ? { state: wanted === "signed" ? "there" : "unknown" } : await ctx.findSigned();
+    const facts = (p) => ({ ...p, signed: signed.state === "there", clone: isClone(ctx) });
+    const modes = (p) => modesFor(facts(p)).filter((m) => (!wanted || m === wanted) && !(old && m === "dev-persistent"));
+    for (const p of found) ctx.say(`  ${nameOf(p)} in ${p.app ?? p.path}${p.old ? `: too old, AutoDOM needs ${FIREFOX_MIN} or newer` : p.closed ? ` (${p.closed})` : ""}`);
+
+    const usable = programs.filter((p) => modes(p).length);
+    if (wanted && !usable.length) {
+      const reasons = [...new Set(programs.map((p) => whyNot(wanted, facts(p))))];
+      throw new Usage(`--firefox-mode ${wanted} does not work here: ${reasons.join("; ")}${wanted === "signed" && signed.state === "unknown" ? " that could be looked up" : ""}`);
+    }
+    let program = usable[0] ?? programs.find((p) => !p.old) ?? programs[0];
+    if (prompt && usable.length > 1) {
+      const answer = await prompt.select("Which Firefox?", usable.map((p) => ({ label: nameOf(p), hint: p.app ?? p.path })));
+      if (answer === null) return false;
+      program = usable[answer];
+    }
+    const ways = modes(program).flatMap((mode) =>
+      mode === "signed" ? [{ mode, label: "signed: installed for good", hint: `version ${signed.version}, the signed add-on of this release; Firefox checks the signature` }]
+      : mode === "dev-persistent" ? [{ mode, label: "dev-persistent: unsigned, in a Firefox profile of its own", hint: "stays after a restart" }]
+      : [
+          ...(program.path && !program.closed ? [{ mode, start: true, label: "dev: in a new Firefox profile that is thrown away", hint: "gone when that Firefox closes" }] : []),
+          { mode, label: "dev: load it yourself in your own Firefox, as a temporary add-on", hint: "gone when Firefox restarts" },
+        ],
+    );
+    let way = ways.find((w) => !w.start) ?? null;
+    if (prompt && ways.length > 1) {
+      const answer = await prompt.select(`How should ${nameOf(program)} get AutoDOM?`, ways.map(({ label, hint }) => ({ label, hint })));
+      if (answer === null) return false;
+      way = ways[answer];
+    }
+    if (ctx.dryRun && !wanted) ctx.say("  Whether there is a signed add-on is looked up when you run this without --dry-run.");
+    ctx.firefox = { program, mode: way?.mode ?? null, start: way?.start === true, signed, chosen: Boolean(wanted || (prompt && ways.length > 1)) };
+    return true;
+  }
+
+  // Release and Beta keep a signed add-on only; what it takes is said wherever that cannot be had.
+  function permanent(ctx) {
+    const { program, signed } = ctx.firefox;
+    return [
+      signed.state === "unknown" ? "Whether there is an AutoDOM for Firefox with Mozilla's signature could not be looked up. Run this again when you are online."
+      : signed.version ? `The signed AutoDOM for Firefox there is, version ${signed.version}, is too old for this AutoDOM.`
+      : "There is no AutoDOM for Firefox with Mozilla's signature at the moment.",
+      takesUnsigned(program.edition) && !program.closed
+        ? `To keep it in ${EDITIONS[program.edition]} without a signature: ${setup} --firefox-mode dev-persistent${isClone(ctx) ? "" : ", from a clone of the repository"}`
+        : `To keep an add-on, ${program.edition === "unknown" ? "Firefox Release and Beta need" : `${EDITIONS[program.edition]} needs`} that signature. No setting changes that. Once there is a signed file, setup installs it. Firefox ESR, Developer Edition and Nightly can keep the unsigned one, from a clone: --firefox-mode dev-persistent.`,
+    ];
+  }
+
   async function addonGuide(ctx) {
-    const onPage = await ctx.isPublished(browser.addonApi);
+    const { program, mode, start, signed } = ctx.firefox;
     const access = `${ACCESS} (when it is off, AutoDOM can do nothing on a page)`;
-    if (onPage.published !== false) {
+    if (mode === "signed") {
+      const dir = mkdtempSync(join(tmpdir(), "autodom-xpi-"));
+      const done = () => rmSync(dir, { recursive: true, force: true });
+      let file;
+      try {
+        file = await ctx.fetchSigned(signed, dir);
+      } catch (err) {
+        done();
+        return { open: [], lines: [], blocked: true, failed: `the signed add-on was not used: ${err.message}` };
+      }
+      const open =
+        !program.path || program.closed ? []
+        : program.app && ctx.platform === "darwin" ? [{ cmd: "open", args: ["-a", program.app, file], ok: `${nameOf(program)} was opened with the signed add-on` }]
+        : [{ cmd: program.path, args: [file], options: { detached: true }, ok: `${nameOf(program)} was opened with the signed add-on` }];
       return {
-        open: [],
+        open,
+        done, // the file is Firefox's once it is installed
         lines: numbered([
-          [
-            `Open this page in Firefox and press Add to Firefox: ${browser.addonUrl}`,
-            ...(onPage.published === null ? [`(It has to be version ${FIREFOX_ADDON_MIN} or newer. An older one does not work with this AutoDOM.)`] : []),
-            "If AutoDOM is there already, open about:addons, press the gear button and choose Check for Updates.",
-          ],
+          ["Firefox checks Mozilla's signature and asks you: press Add", `(If no Firefox asks, open this address in it: ${FIREFOX_XPI_URL})`],
           access,
           ...portStep(ctx),
         ]),
       };
     }
-    const none = [
-      "AutoDOM for Firefox is not available from Mozilla's page at the moment.",
-      ...(onPage.version ? [`The page still has version ${onPage.version}, which does not work with this AutoDOM.`] : []),
-    ];
-    if (ctx.owned) {
+    if (mode === "dev-persistent") {
+      const { command, problem } = devStart(ctx);
+      if (problem) return { open: [], lines: [], blocked: true, failed: problem };
+      return {
+        open: [{ ...command, ok: `${nameOf(program)} was started with its own profile for AutoDOM` }],
+        lines: [
+          ...numbered(["Work in the Firefox window with that profile. To open it, now and later: autodom firefox", access, ...portStep(ctx)]),
+          "The add-on is unsigned, and stays after a restart. After an update of this clone, run this setup again to renew it.",
+        ],
+      };
+    }
+    if (mode !== "dev") {
+      if (program.old) return { open: [], blocked: true, lines: [`Firefox ${program.version} is too old: AutoDOM needs ${FIREFOX_MIN} or newer.`] };
       return {
         open: [],
         blocked: true,
         lines: [
-          ...none,
-          "There are two other ways, both from a clone of the repository: for one session in any Firefox, or for good in Firefox ESR.",
-          "INSTALL.md describes them: https://github.com/eziocode/autodom-extension/blob/main/INSTALL.md#firefox",
+          ...permanent(ctx),
+          "For one session, any Firefox takes it from a clone of the repository: --firefox-mode dev.",
+          "INSTALL.md describes the ways: https://github.com/eziocode/autodom-extension/blob/main/INSTALL.md#firefox",
+        ],
+      };
+    }
+    const script = join(ctx.root, "scripts", "dev-firefox.mjs");
+    const again = `node ${/\s/.test(script) ? `"${script}"` : script}`;
+    const stays = signed.state === "there" ? [] : permanent(ctx);
+    if (start) {
+      return {
+        open: [{ cmd: process.execPath, args: [script], options: { detached: true, env: { FIREFOX_BIN: program.path } }, ok: "Firefox is being started, in a new profile that is thrown away" }],
+        lines: [
+          "This is a temporary add-on: it is removed when that Firefox closes or restarts.",
+          `To start it again later, or to see why no window opens: ${again}`,
+          ...portStep(ctx),
+          ...stays,
         ],
       };
     }
     return {
       open: [],
       lines: [
-        ...none,
         "From this clone it can be loaded for one session:",
         ...numbered([
           "Build it: node scripts/build-extensions.mjs",
@@ -101,7 +209,9 @@ function browserArea(browser) {
           access,
           ...portStep(ctx),
         ]),
-        "It is gone after a restart of Firefox. To keep it, for testers, there is Firefox ESR: INSTALL.md, \"for good, in Firefox ESR\".",
+        "This is a temporary add-on: it is removed when Firefox restarts.",
+        `Or in a Firefox profile of its own that is thrown away afterwards: ${again}`,
+        ...stays,
       ],
     };
   }
@@ -129,36 +239,59 @@ function browserArea(browser) {
     };
   }
 
+  // Registers the helper: [{ target, created }].
+  function register(ctx, before) {
+    if (before.state === "current" && !given(ctx)) return [];
+    if (!before.targets.length && id !== NAMED_FOLDERS) throw new Error(`it is not known where ${name} looks for the helper on this system. Give its own folder: --browser-dir <folder>`);
+    const was = new Set(before.targets.filter((t) => t.registered).map((t) => t.target));
+    const { extensionIds, browserDirs } = ctx;
+    installNativeHost({ serverDir: serverDir(ctx), browsers: [id], browserDirs, extensionIds, ...where(ctx) });
+    const after = registration(ctx);
+    return after.targets.filter((t) => t.registered).map(({ target }) => ({ target, created: !was.has(target) }));
+  }
+
   return Object.assign(area, {
     detect(ctx) {
       const { state } = registration(ctx);
       if (named) return { present: ctx.browserDirs.length > 0 || state !== "none", state };
+      if (firefox) {
+        const found = findFirefoxes(ctx);
+        const tooOld = found.length > 0 && found.every((p) => p.old);
+        return { present: found.length > 0, state, ...(tooOld && { hint: `only version ${found[0].version}, AutoDOM needs ${FIREFOX_MIN}` }) };
+      }
       return { present: detectBrowsers({ platform: ctx.platform, exists: ctx.exists, has: ctx.has, env: ctx.env }).some((b) => b.id === id), state };
     },
+
+    ...(firefox && { ask: askFirefox }),
 
     plan(ctx) {
       const { state, targets, wrapper } = registration(ctx);
       const what = state === "old" ? "point the helper to this AutoDOM" : "let the browser start the helper";
+      const dev = ctx.firefox?.mode === "dev-persistent" && firefox ? devProfile(ctx) : null;
+      const profile = dev ? [{ do: dev.state === "ours" ? "change" : "create", target: dev.dir, what: "a Firefox profile of its own. Only there, unsigned add-ons are allowed" }] : [];
       const own = named ? ctx.browserDirs.map((d) => ({ target: join(d, "NativeMessagingHosts"), registered: false })) : [];
-      if (state === "current" && !given(ctx)) return targets.map((t) => ({ do: "none", target: t.target, what }));
-      return [...[...targets, ...own].map((t) => ({ do: "register", target: t.target, what })), { do: "register", target: wrapper, what: "the file that starts the helper" }];
+      if (state === "current" && !given(ctx)) return [...targets.map((t) => ({ do: "none", target: t.target, what })), ...profile];
+      return [...[...targets, ...own].map((t) => ({ do: "register", target: t.target, what })), { do: "register", target: wrapper, what: "the file that starts the helper" }, ...profile];
     },
 
     apply(ctx) {
       const before = registration(ctx);
-      if (before.state === "current" && !given(ctx)) return { changed: [] };
-      if (!before.targets.length && id !== NAMED_FOLDERS) throw new Error(`it is not known where ${name} looks for the helper on this system. Give its own folder: --browser-dir <folder>`);
-      const was = new Set(before.targets.filter((t) => t.registered).map((t) => t.target));
-      const { extensionIds, browserDirs } = ctx;
-      installNativeHost({ serverDir: serverDir(ctx), browsers: [id], browserDirs, extensionIds, ...where(ctx) });
-      const after = registration(ctx);
-      return { changed: after.targets.filter((t) => t.registered).map(({ target }) => ({ target, created: !was.has(target) })) };
+      if (ctx.firefox?.mode === "dev-persistent" && firefox) {
+        const made = makeDevProfile(ctx, ctx.firefox.program);
+        return { changed: [made, ...register(ctx, before)] };
+      }
+      return { changed: register(ctx, before) };
     },
 
-    /** null: nothing to do. { lines, open: commands that help, blocked: it cannot be done now }. */
+    /** Its extension is linked already. After a move the one that is linked may be the one of the old folder. */
+    isDone: (ctx) => Boolean(link(ctx)) && !ctx.moved && (!ctx.firefox?.chosen || !firefox || ctx.firefox.mode === SETUP_MODE[modeInUse(ctx, link(ctx))]),
+
+    /**
+     * null: nothing to do. { lines, open: commands that help, blocked: it cannot be done now, failed: why it
+     * went wrong, done(): to call when the user is through }.
+     */
     async guide(ctx) {
-      // After a move the one that is linked may be the extension of the old folder.
-      if (link(ctx) && !ctx.moved) return null;
+      if (area.isDone(ctx)) return null;
       return firefox ? addonGuide(ctx) : folderGuide(ctx);
     },
 
@@ -183,21 +316,24 @@ function browserArea(browser) {
           idle: true, // it may just be closed
           text: `the helper works, but ${firefox ? "the add-on" : "the extension"} is not linked`,
           fix: firefox
-            ? [`Start Firefox and look in about:addons whether AutoDOM is there and turned on. To add it: ${setup}`]
+            ? [
+                ...(devProfile(ctx).state === "ours" ? ["To open the Firefox with the dev profile: autodom firefox"] : []),
+                `Start Firefox and look in about:addons whether AutoDOM is there and turned on. To add it: ${setup}`,
+              ]
             : [`Start ${name} and look on ${EXTENSIONS_PAGE} whether AutoDOM is there and turned on. To add it: ${setup}`, 'When its popup says "Set up AutoDOM", restart the browser once'],
         };
       }
       if (!firefox) return { state: "ready", text: "linked" };
       const kind =
-        b.install === "temporary" ? "linked, as a temporary add-on: only until Firefox restarts"
-        : b.install === "installed" ? "linked, and installed for good"
-        : "linked. Whether it is installed for good is not known: the add-on is older than 10.1";
+        IN_USE[modeInUse(ctx, b)] ??
+        (b.install === "installed" ? "linked, and installed for good. Whether it is signed is not known" : "linked. Whether it is installed for good is not known: the add-on is older than 10.1");
       if (b.siteAccess === false) return { state: "action", text: `${kind}. It may not use websites`, fix: [ACCESS] };
       return { state: "ready", text: kind };
     },
 
     remove(ctx) {
-      return { removed: uninstallNativeHost({ browsers: [id], dry: ctx.dry === true, ...where(ctx) }).removed, left: [], backups: [] };
+      const dev = firefox ? removeDevProfile(ctx, ctx.dry === true) : { removed: [], left: [] };
+      return { removed: [...uninstallNativeHost({ browsers: [id], dry: ctx.dry === true, ...where(ctx) }).removed, ...dev.removed], left: dev.left, backups: [] };
     },
   });
 }

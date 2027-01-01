@@ -210,7 +210,7 @@ export function createBrowserRegistry({
   }
 
   return {
-    // about: what only Firefox says of its add-on, { install, siteAccess }.
+    // about: what only Firefox says of its add-on, { install, version, siteAccess }.
     link(instanceId, { label, hasWindow, about = {} } = {}) {
       const before = snapshot();
       let b = browsers.get(instanceId);

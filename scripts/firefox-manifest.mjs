@@ -1,6 +1,6 @@
 // Derives the Firefox manifest from extension/manifest.json, which stays the Chromium one.
 
-// The ID of the add-on's page at Mozilla: with another one this would be a second add-on there.
+// Never change it: with another one this would be a second add-on at Mozilla, and the native helper lets only this one in.
 export const FIREFOX_ID = "aswin2kumarforme@gmail.com";
 export const FIREFOX_MIN_VERSION = "153.0";
 
@@ -86,11 +86,13 @@ export function toFirefoxManifest(chromeManifest) {
   // Ctrl+Shift+K belongs to Firefox's Web Console, and it cannot be overridden.
   m.commands["toggle-chat-panel"].suggested_key = { default: "Alt+Shift+K" };
   m.commands["toggle-inline-ai"].suggested_key = { default: "Alt+Shift+L" };
-  // No update_url: Mozilla updates the add-ons on its site, and refuses one that names an address.
+  // Where Firefox looks for updates of the add-on that is signed for our own distribution. An add-on for the
+  // page at Mozilla must not have it.
   m.browser_specific_settings = {
     gecko: {
       id: FIREFOX_ID,
       strict_min_version: FIREFOX_MIN_VERSION,
+      update_url: "https://eziocode.github.io/autodom-extension/firefox-updates.json",
       data_collection_permissions: {
         required: ["websiteContent", "websiteActivity", "browsingActivity", "authenticationInfo"],
       },

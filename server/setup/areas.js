@@ -6,8 +6,10 @@
 //     detect(ctx)  -> { present, state: "none" | "current" | "old" | "odd" | "foreign" | "unreadable", detail?, hint?,
 //                       ports?: those of the old entries, where an old server may run,
 //                       others?: old entries of another name, [{ id, name, scope, port, file }] }
+//     ask?(ctx, { prompt, old }) -> false when the user stopped: what has to be known before plan. No prompt: no questions
 //     plan(ctx)    -> [{ do: "create" | "change" | "register" | "none", target, what }]
 //     apply(ctx)   -> { changed: [{ target, created, backup? }] }; throws, with everything as it was
+//     isDone?(ctx) -> its extension is linked already: no guide is needed
 //     guide?(ctx)  -> what the user has to do in the browser, and how to tell that it is done
 //     verify(ctx)  -> { state: "ready" | "action" | "failed", text, fix?: string[] }
 //     remove(ctx)  -> { removed: [target], left: [{ target, why }], backups: [file] } }   ctx.dry: only says it
