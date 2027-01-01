@@ -196,7 +196,7 @@ read -rs AMO_JWT_ISSUER && read -rs AMO_JWT_SECRET && export AMO_JWT_ISSUER AMO_
 node scripts/sign-firefox.mjs --version X.Y.Z
 ```
 
-It needs Node.js 22 or newer, bash, rsync and zip. It checks, in this order, and sends nothing when one fails:
+It needs Node.js 22 or newer, bash, rsync, zip and openssl (the one of macOS will do). It checks, in this order, and sends nothing when one fails:
 
 1. both keys are there;
 2. the tag exists and is what is checked out, without changes, and the release is on GitHub;
@@ -209,11 +209,15 @@ Then it asks you to type the version, and runs `web-ext sign --channel=unlisted`
 
 | Result | What it means |
 |---|---|
-| signed | `dist/autodom-firefox-X.Y.Z.xpi` is there. It carries a signature, and all its other files are those of the build |
+| signed | `dist/autodom-firefox-X.Y.Z.xpi` is there. Its signature was verified up to Mozilla's root certificate (`scripts/certs/`), and all its other files are those of the build |
 | refused | Mozilla's message says why |
 | held | Not approved within 15 minutes, so perhaps held for a review by hand. The message has the address where the file will be |
 | timeout | No answer in time. Look at the developer pages before you try again |
 | the version exists | Each number is signed once. Take the file from the developer pages, or release a new version |
+
+When Mozilla signed it but the file did not get here whole, that is said too: the number is used up, so take the file from the
+developer pages. Ctrl-C stops everything and removes what was made, but the version may be at Mozilla by then: look
+there before you run it again.
 
 Only "signed" leaves a file and ends with exit code 0. An unsigned file is never called signed. The keys are taken out of
 everything that is shown.
@@ -253,7 +257,12 @@ computer, and use the workflow only to publish.
 - Then take out the notes "not available at the moment" in `README.md`, `INSTALL.md`, `UPDATES.md`, `enterprise/README.md` and
   `launcher/README.md`, and the sentences "have never been run" and "nothing has been signed" here.
 
-The texts in [`FIREFOX-LISTING.md`](FIREFOX-LISTING.md) are for the page at Mozilla only, if it comes back.
+### If the page at Mozilla comes back
+
+The texts for it are in [`FIREFOX-LISTING.md`](FIREFOX-LISTING.md). There is no build for it now. Mozilla refuses an add-on with
+`update_url` on its page, and the one we build has it, so this would be needed first: a build without `update_url`
+(`toFirefoxManifest` in `scripts/firefox-manifest.mjs`), a version number that was not signed before, since both ways share the
+numbers, and a submission for the channel `listed`. Firefox then gets updates from the page and not from us.
 
 ---
 

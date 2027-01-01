@@ -30,8 +30,8 @@ atomically. A checksum alone comes from the same place as the download. While `u
 - Firefox: the add-on's `update_url` (`scripts/firefox-manifest.mjs`) names `firefox-updates.json`: version, link and
   sha256 of the signed `.xpi`. The generator writes it with `--xpi-url`; `autodom-firefox.xpi` beside it is the same file,
   for a first install. Only the `firefox` job of `release.yml` publishes them ([release](../../processes/release.md)), after
-  `scripts/firefox-channel-guard.mjs` (no older version) and `scripts/check-signed-firefox.mjs` (equals the build, has a
-  signature). Setup reads the same file (`server/setup/mozilla.js`, `FIREFOX_ADDON_MIN` in `platform.js`).
+  `scripts/firefox-channel-guard.mjs` (no older version) and `scripts/check-signed-firefox.mjs` (equals the build; `firefox-signature.mjs` verifies the
+  signature up to `scripts/certs/mozilla-addons-root.pem` with openssl). Setup reads the same file (`server/setup/mozilla.js`, `FIREFOX_ADDON_MIN` in `platform.js`).
 - Extension `update_url`: `extension/manifest.json`; SW polls it (`extension/background/service-worker.js`,
   reads).
 - Signature: Ed25519 over the text of `updates.json` plus `commit`; `verifyUpdate`

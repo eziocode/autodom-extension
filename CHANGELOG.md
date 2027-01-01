@@ -16,12 +16,13 @@ For Firefox: setup now knows which Firefox you have and offers what works there.
     profiles are not touched.
   - `dev`, from a clone: a temporary add-on, which is gone when Firefox restarts.
 - **New: `autodom firefox`** opens the Firefox that `dev-persistent` made.
-- **`autodom status` says which way is in use:** temporary, unsigned in the dev profile, or signed, or that it is not known.
+- **`autodom status` says which way is in use:** temporary, unsigned in the dev profile, or signed, or that it is not known. It never guesses "signed".
 - **`autodom uninstall`** also deletes the profile that `dev-persistent` made, and says so first.
 - **Setup no longer asks Mozilla's page for the add-on.** It looks at AutoDOM's own list on GitHub, which Firefox reads for
   updates too.
 - **For the maintainer:** `scripts/sign-firefox.mjs` has Mozilla sign a released version for our own distribution, with
-  `web-ext`. It replaces the submission to the page at Mozilla.
+  `web-ext`, and `scripts/check-signed-firefox.mjs` verifies the signature up to Mozilla's root certificate. It replaces the
+  submission to the page at Mozilla.
 
 **Not tested:** the signed way, until a real file was signed and installed; Firefox Developer Edition, Nightly and Beta; and
 Firefox on Windows and Linux.

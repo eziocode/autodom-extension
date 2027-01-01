@@ -56,7 +56,7 @@ and can only read, `sign` holds the CRX key and installs nothing, `release` may 
    build of its own, attaches it and publishes the Firefox channel.
    `sign-firefox.mjs` checks keys, tag and release, a new version, the ID, `web-ext lint` and the declared data
    (`scripts/firefox-data.mjs`), asks, and calls `webExtSigner.sign` (`scripts/firefox-signer.mjs`), the only code that
-   contacts Mozilla: `web-ext sign --channel unlisted`. Anything but "signed" leaves no file. Tests inject
+   contacts Mozilla: `web-ext sign --channel unlisted`. Anything but "signed" leaves no file, a signal neither. Tests inject
    `tests/helpers/fake-signer.mjs`; no option or variable selects it. The maintainer can also sign on their own computer
    (`docs/RELEASE-SIGNING.md`). The add-on is built by `scripts/build-extensions.mjs`,
    which makes both packages: `dist/chrome` with `build-chrome.sh`, then `dist/firefox` with the manifest

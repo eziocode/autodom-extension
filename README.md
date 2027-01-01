@@ -213,7 +213,7 @@ Run `autodom setup` and tick Firefox. Setup finds out which Firefox you have and
 
 | Way | Firefox | Stays after a restart | Needs |
 |---|---|---|---|
-| `signed` | every edition | yes | a file signed by Mozilla; setup downloads it |
+| `signed` (**not tested yet**) | every edition | yes | a file signed by Mozilla; setup downloads it |
 | `dev-persistent` | ESR, Developer Edition, Nightly | yes, in a profile of its own | a clone |
 | `dev` | every edition | no | a clone |
 
@@ -224,7 +224,7 @@ says so: `<tool or option> is not possible in Firefox: <reason>`.
 
 - **Version:** Firefox 153 or newer. It is the first version in which an add-on can aim an action at one exact
   page, and the current long-term version (ESR).
-- **Tested with** Firefox 153 ESR (153.9) and 162 on macOS. Not tested: Windows, Linux, and an update that
+- **Tested with** Firefox 153 ESR (153.9) and 162 on macOS, without a signature. Not tested: the signed way, Windows, Linux, and an update that
   Firefox makes by itself.
 
 The main limits:

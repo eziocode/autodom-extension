@@ -157,7 +157,7 @@ Setup follows the variables that move a tool's settings: `CODEX_HOME`, `CLAUDE_C
 them in the terminal where you run setup, too; `autodom status` says when a tool was set up in another place than the one
 it looks at now.
 
-**What was tested:** macOS with Chrome and Firefox. Setup on Windows and Linux, the other browsers, and whether each AI
+**What was tested:** macOS with Chrome and Firefox (the unsigned add-on). The signed Firefox add-on, setup on Windows and Linux, the other browsers, and whether each AI
 tool accepts its file were not. For Copilot in JetBrains on Windows the place of the file is not confirmed. If a tool
 does not show AutoDOM, please use its snippet from the popup's **Config** tab, and tell us.
 
@@ -433,7 +433,7 @@ Firefox does not let an add-on do is listed under [Limits in Firefox](#limits-in
 page, so a click cannot land on a page that the tab went to in the meantime. It is also the current
 long-term version (ESR). Firefox refuses to install AutoDOM in an older one.
 
-**Tested with** Firefox 153 ESR (153.9) and 162 on macOS. **Not tested:** Firefox on Windows and Linux, and an update that
+**Tested with** Firefox 153 ESR (153.9) and 162 on macOS, without a signature. **Not tested:** the signed add-on, Firefox on Windows and Linux, and an update that
 Firefox makes by itself.
 
 ### The three ways
@@ -443,7 +443,7 @@ The first one offered is the one we recommend. `FIREFOX_BIN` names a Firefox in 
 
 | `--firefox-mode` | Firefox | Stays after a restart | Needs |
 |---|---|---|---|
-| `signed` | every edition | yes | the file signed by Mozilla |
+| `signed` (**not tested yet**) | every edition | yes | the file signed by Mozilla |
 | `dev-persistent` | ESR, Developer Edition, Nightly | yes, in a profile of its own | a clone |
 | `dev` | every edition | no | a clone |
 
@@ -452,16 +452,17 @@ does not recognise is treated like Release. A Firefox from Snap or Flatpak is fo
 shows the steps only.
 
 `autodom status` says which way is in use: temporary (only until Firefox restarts), unsigned in the dev profile, or
-signed. To tell the last two apart it reads one value about AutoDOM from Firefox's own file `extensions.json`. When
-AutoDOM is in several profiles, or nothing can be read, it says that this is not known.
+signed. To tell the last two apart it reads what Firefox noted about AutoDOM in its own files. It does not guess: when
+AutoDOM is in several profiles, in another version than the one that is linked, or one of your profiles cannot be read, it
+says that this is not known. A profile that you start with `--profile` and that is not in Firefox's list is not seen.
 
 ### Install for users: the signed add-on
 
 > **Not available at the moment.** There is no file signed by Mozilla yet. Setup looks for one each time, and installs it
-> once it is there. You never need keys or an account for it.
+> once it is there. You never need keys or an account for it. This way has not been tested with a real signed file.
 
-1. Run `autodom setup` and tick Firefox. Setup downloads the signed file, checks its checksum, its ID and that it carries
-   a signature, and opens it in your Firefox.
+1. Run `autodom setup` and tick Firefox. Setup downloads the signed add-on of the release, checks its checksum and its ID, and that it has
+   the files of a signature, and opens it in your Firefox.
 2. Firefox checks the signature itself and asks you: press **Add**. It lists what the add-on may do and which data
    it handles; [SECURITY.md](SECURITY.md#browser-extension-permissions) explains both.
 3. Check in `about:addons`, AutoDOM, **Permissions**, that **Access your data for all websites** is on, see
@@ -510,8 +511,11 @@ Firefox's list of profiles are not touched.
 - **Open it** with `./setup.sh --firefox` (npm install: `autodom firefox`). Each time it looks at the edition again, and
   refuses when that Firefox has become Release or Beta.
 - **After an update of the clone** run the same setup again: it renews the add-on and keeps the profile.
-- **Quit Firefox normally.** When it was killed right after the first start, it had forgotten the access to websites;
-  then see [Access to websites](#access-to-websites).
+- **Do not kill Firefox in the first seconds of its very first start.** It gives the add-on access to websites then, and
+  forgets it when it is killed before it has saved that. `autodom status` then says "It may not use websites". To give it
+  again, open `about:addons`, click AutoDOM, then **Permissions**, and turn on **Access your data for all websites**.
+- **No links in that folder.** When `firefox-dev`, `profile`, `extensions` or `user.js` is a link to another place, setup
+  writes nothing and does not start Firefox.
 - **Use this profile for AutoDOM only.** It takes unsigned add-ons from anyone.
 - Mozilla can block an add-on also in this Firefox.
 
@@ -904,7 +908,8 @@ pkill -f "autodom.*index.js"
    else stays and is named with what to do by hand: entries you made yourself or with a version before 10.1, also those
    that setup only pointed to another AutoDOM (it names the backup from before). Backups stay, also the ones that the
    uninstall makes. Remove those entries from your IDE config.
-   The Firefox profile of `dev-persistent` is deleted as a whole, and only if setup made it. Close that Firefox first.
+   The Firefox profile of `dev-persistent` is deleted as a whole, and only if setup's record says that setup made it;
+   else it is named and left. Close that Firefox first.
 2. Remove the extension from `chrome://extensions` (Firefox: `about:addons`)
 3. Delete the `autodom-extension/` folder (from a clone). For the npm install, first stop the
    bridge (`autodom --stop`), then run `npm uninstall -g @aswincodes/autodom`

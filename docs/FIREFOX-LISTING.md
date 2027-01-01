@@ -2,7 +2,8 @@
 
 > **Not used at the moment.** AutoDOM is to be distributed by ourselves, with Mozilla's signature
 > ([RELEASE-SIGNING.md](RELEASE-SIGNING.md#5-the-firefox-add-on)). These texts are for the page, if it comes back.
-> An add-on for the page must not have `update_url` in its manifest, which the one that we build now has.
+> An add-on for the page must not have `update_url` in its manifest, which the one that we build now has:
+> [what is needed](RELEASE-SIGNING.md#if-the-page-at-mozilla-comes-back).
 
 For <https://addons.mozilla.org/firefox/addon/autodom/>. The maintainer enters them by hand on the
 [developer pages](https://addons.mozilla.org/developers/addon/autodom/edit): nothing here gets to the page by

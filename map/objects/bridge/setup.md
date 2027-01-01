@@ -65,8 +65,10 @@ it in temporary folders.
 - Firefox has an `ask` before the plan: which program, and which mode (`ctx.firefox`; `--firefox-mode`).
   `firefox.js`: `findFirefoxes` reads each `application.ini`, `modesFor` is the table of editions and modes, `whyNot`
   the reason. Release, Beta and unknown never get `dev-persistent`; `dev` and `dev-persistent` need a clone.
-  `firefox-dev.js`: the profile `<data folder>/firefox-dev` (ours only by the record), its start with the edition
-  read again (`autodom firefox`), and `modeInUse`, which reads `signedState` of our add-on from `extensions.json`.
+  `firefox-dev.js`: the profile `<data folder>/firefox-dev` (to delete only by the record; its mark `autodom.json` is
+  enough to go on with one that was broken off; never through a link), its start with the edition
+  read again (`autodom firefox`), and `modeInUse`, which reads `signedState` of our add-on from `extensions.json` of every
+  profile (`profiles.ini`): not known unless exactly one has the linked version and all are readable.
   `mozilla.js`: the signed file by [`firefox-updates.json`](update-manifest.md), setup's only requests to another server.
 - Skill file: the text of `server/guide.js` (`skillFile`). Cursor gets none beside Claude Code's, which it
   reads; no folder of Cursor's for all projects is confirmed.

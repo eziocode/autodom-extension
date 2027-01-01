@@ -74,7 +74,7 @@ so a switch never moves work mid-flight; they only move when their browser is go
   place in `list()`), active role, most-recently-active stamp and every bound client; `chosen()` is
   never rewritten. `false` and no change when `fromId` is unknown, `toId` exists, or they are equal.
   `onChange` fires (the id is part of `list()`).
-- From Firefox `list()` also carries what the add-on says of itself, `install` ("temporary" or "installed")
+- From Firefox `list()` also carries what the add-on says of itself, `install` ("temporary" or "installed"), `version`
   and `siteAccess` (`link`'s `about`, `setAbout` on a later `KEEPALIVE`), for `autodom status`; Chromium
   browsers and an older add-on say nothing, and `BROWSER_STATE` leaves it out.
 - `list()` labels: a missing label is `"Browser"`; equal labels get ` 2`, ` 3` in link order.

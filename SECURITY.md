@@ -514,15 +514,18 @@ The folder is in your home directory, and the postinstall step never creates it 
   browser policy.
 - **What setup does for Firefox.**
   - It reads `application.ini` of each Firefox program, which says the edition and version.
-  - **Signed:** it downloads the file to a temporary folder and uses it only when the checksum, AutoDOM's ID and the version
-    fit and a signature is inside. Whether that signature is good is checked by Firefox, which also asks you. The
+  - **Signed** (not tested with a real signed file yet): it downloads the file to a temporary folder and uses it only when
+    the checksum, AutoDOM's ID and the version fit and the files of a signature are inside. Setup does not say whether that
+    signature is good: Firefox checks it, and also asks you. The
     file is deleted afterwards. The checksum comes from the same place as the file, so it shows only that it arrived whole;
     what protects you here is Mozilla's signature.
   - **dev-persistent:** it makes `~/.autodom/firefox-dev` (only you can read it) with a Firefox profile in which unsigned add-ons are
     allowed. It never does that in Firefox Release, Beta or an edition it does not know, and never in another profile. It
-    writes to no other profile and not to Firefox's list of them.
-  - **status** reads `extensions.json` in your Firefox profiles and uses one value of it, whether AutoDOM's own add-on is
-    signed (`signedState`). Nothing about your other add-ons is shown, logged or kept.
+    writes to no other profile and not to Firefox's list of them, and not through a link.
+  - **status** reads, when an installed add-on is linked, Firefox's `profiles.ini`, of which it uses only where the profiles are
+    (`Path`, `IsRelative`), and `extensions.json` in each of them, also outside the usual folder. Of that it uses only the
+    entry of AutoDOM's own add-on: whether it is installed and on, its version, and `signedState`. Nothing about your other
+    add-ons or profiles is shown, logged or kept. It says "signed" only when exactly one profile has the version that is linked.
 - **Who owns the native helper.** The helper is registered per user (no admin) and its manifest
   allows only AutoDOM's extension ID, in Firefox that of its add-on. `autodom setup` and
   `setup.sh` register it for the server folder they run from, in the browsers you choose, and `npm install` renews it where it
@@ -552,7 +555,8 @@ this updater. Three other ways do not use this key:
 - **The Firefox add-on** is updated by Firefox, from `firefox-updates.json` on GitHub Pages. Firefox takes only what Mozilla
   signed for AutoDOM's ID. Whoever holds the Mozilla account's keys can have a version signed. If the keys are in GitHub's
   secrets, they are in a job that starts only by hand, can only read, and runs the repository's own script and
-  Mozilla's `web-ext` with the packages it needs, each pinned by checksum.
+  Mozilla's `web-ext` with the packages it needs, each pinned by checksum. Before a signed file is published, its signature is
+  verified up to Mozilla's root certificate, and every file compared with the build.
 
 ## Reporting a vulnerability
 
