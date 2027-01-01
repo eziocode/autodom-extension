@@ -11034,10 +11034,11 @@ const codeMode = createCodeMode({
   tierOf: getToolTier,
   parseHeld: _parseHeld,
   hidden: PLAYWRIGHT_COMPAT_NAMES,
+  beforeGoingOn: _markGoingOn,
   onHoldDiscarded: (confirmId) => approvals.drop(confirmId),
   onRunUpdate: (record, replay) => {
     if (!codeMode.isLive(record.runId)) dialogNotes.scriptEnded(record.runId);
-    _persistCodeRun(record, replay);
+    return _persistCodeRun(record, replay);
   },
   invoke: (def, params, { signal, context, undo }) => {
     const call = () =>
@@ -11076,11 +11077,33 @@ function _persistCodeRun(record, replay) {
     .then(() => {
       if (CODE_RUN_TERMINAL.has(record.status)) return pruneCodeRuns(undefined, { isLive: codeMode.isLive });
     })
-    .catch((err) => diagLog(`code run record write failed id=${record.runId}: ${err.message}`))
+    .then(() => null, (err) => {
+      diagLog(`code run record write failed id=${record.runId}: ${err.message}`);
+      return err;
+    })
     .finally(() => {
       if (_codeRunWrites.get(record.runId) === next) _codeRunWrites.delete(record.runId);
     });
   _codeRunWrites.set(record.runId, next);
+  return next; // null, or why it was not written
+}
+
+// See goOn() in codemode/index.js. Throws when the record still says "paused" and cannot be changed.
+async function _markGoingOn(runId) {
+  if (process.env.AUTODOM_CODE_RUNS === "0") return;
+  const mark = (_codeRunWrites.get(runId) || Promise.resolve()).then(async () => {
+    const record = await readCodeRun(runId);
+    if (!record) return;
+    const { resumable, pending, ...rest } = record;
+    // First: it alone already forbids a resume.
+    await saveCodeRun({ ...rest, status: "running", updatedAt: new Date().toISOString() });
+    await deleteCodeRunReplay(runId);
+  });
+  const done = mark.catch(() => {}).finally(() => {
+    if (_codeRunWrites.get(runId) === done) _codeRunWrites.delete(runId);
+  });
+  _codeRunWrites.set(runId, done);
+  await mark;
 }
 
 // A record left running/paused by a bridge that has since exited. A
@@ -11105,8 +11128,13 @@ async function _mayUseCodeRun(runId, record, mayUse = _sessionFilter()) {
 // The record without its session's id: whoever has that can act as the session.
 async function _readCodeRunNow(runId) {
   await _codeRunWrites.get(runId);
-  const record = _liveCodeRun(await readCodeRun(runId));
+  let record = _liveCodeRun(await readCodeRun(runId));
   if (!record || !(await _mayUseCodeRun(runId, record))) return null;
+  // A resume needs the replay data on disk.
+  if (record.status === "paused" && !codeMode.isLive(runId) && !(await readCodeRunReplay(runId).catch(() => null))) {
+    const { pending, resumable, ...rest } = record;
+    record = { ...rest, status: "interrupted", note: "It waited for approval when it ended, and cannot be resumed. Start it again." };
+  }
   const { session, ...report } = record;
   return report;
 }
@@ -11166,6 +11194,11 @@ async function _resumeCodeModeRun(confirmId, pending, context) {
   const store = at ? { runId: at.runId, seq: at.seq } : {};
   let value;
   let error;
+  const why = at && (await codeMode.goOn(at.runId));
+  if (why) {
+    codeMode.cancel(at.runId);
+    return JSON.stringify({ error: `Nothing was done, and the script was stopped. ${why}` });
+  }
   try {
     const approved = () => codeUndoContext.run(store, () => _runApprovedCall(pending, context, null));
     value = await (at ? dialogNotes.run(dialogNotes.script(at.runId), approved) : approved());
@@ -11238,6 +11271,9 @@ server.addTool({
       await _codeRunWrites.get(resume);
       const record = await readCodeRun(resume);
       if (!record || !(await _mayUseCodeRun(resume, record))) return missing;
+      if (record.status === "running" || (record.status === "paused" && record.calls?.some((c) => c.state === "running"))) {
+        return JSON.stringify({ error: "The server stopped while this script ran. Its last call may or may not have been done. Look at the page, then start it again." });
+      }
       const replay = await readCodeRunReplay(resume);
       if (!replay) {
         return JSON.stringify({ error: `Run ${resume} is ${record.status} and has no replay state, so it cannot be resumed.` });

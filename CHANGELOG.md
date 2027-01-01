@@ -142,6 +142,8 @@ that Chromium users had too. The update itself needs no step in most setups, but
 - **A script stops when its tab is no longer what it was:** closed (`TAB_CLOSED`), taken by you
   (`TAB_MOVED`) or on a page something else opened (`TAB_NAVIGATED`). Batches and workflows too.
   A tab another session holds, or one of yours, answers `TAB_IN_USE`.
+- **After a crash of the server, `run_code {resume}` never does an approved action a second time.** It says that
+  the last call may or may not have been done. Before, it asked once more, and in a few cases did not even ask.
 - **A page you opened is never closed or left by an agent.** Open one in a tab the agent created
   and the tab is yours: it leaves the group and stays open. **Changed:** `close_tab {force:true}` no
   longer closes a tab you lent with `pin_tab`; it goes back to you.
