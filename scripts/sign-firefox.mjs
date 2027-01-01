@@ -9,8 +9,8 @@
 // version to be typed, for the release workflow.
 //
 // Before anything is sent, in this order: keys, tag and release, not signed before, ID, lint, declared data.
-// A file is called signed only when it came from the signer, carries a signature, and is else equal to the
-// build. In every other case Mozilla's message is shown, the exit code is 1, and no .xpi stays.
+// A file is called signed only when it came from the signer, carries a good signature of Mozilla's (needs the
+// command openssl), and is else equal to the build. In every other case Mozilla's message is shown, the exit code is 1, and no .xpi stays.
 import { execFileSync } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,6 +36,7 @@ const SAID = {
   exists: "Mozilla has this version already, and signs each number once. Look at the developer pages, or release a new version",
   failed: "It did not work",
 };
+const USED = "Mozilla has signed this version, so its number is used up. Take the file from the developer pages and check it with scripts/check-signed-firefox.mjs, or release a new version";
 
 class Stop extends Error {}
 
@@ -67,13 +68,21 @@ function parse(argv) {
  * @param {() => string} o.build   builds the add-on, returns its folder
  * @param {(folder: string) => Promise<{ ok: boolean, output: string }>} o.lint
  * @param {((question: string) => Promise<string>) | null} o.ask   null without a terminal
+ * @param {AbortSignal} [o.signal]   stops it; its reason is the name of the signal
+ * @param {object} [o.ca]   for tests: a root certificate in place of Mozilla's
  * @returns {Promise<number>} the exit code
  */
-export async function signRelease({ argv, env, signer, git, getJson, build, lint, ask, log, tools = [...TOOL_TIERS.keys()], root = ROOT }) {
+export async function signRelease({ argv, env, signer, git, getJson, build, lint, ask, log, tools = [...TOOL_TIERS.keys()], root = ROOT, signal = new AbortController().signal, ca }) {
   const { keys, missing } = readKeys(env);
   const clean = cleaner(keys);
   const say = (text) => log(clean(text));
   const work = mkdtempSync(join(tmpdir(), "autodom-firefox-"));
+  let sending = false;
+  // Lets a signal in that came while a program ran, and ends here when there was one.
+  const goOn = async () => {
+    await new Promise((r) => setImmediate(r));
+    signal.throwIfAborted();
+  };
   try {
     const o = parse(argv);
     const { version } = o;
@@ -91,6 +100,7 @@ export async function signRelease({ argv, env, signer, git, getJson, build, lint
     if (!tag) throw new Stop(`there is no tag v${version}`);
     if (tag !== commit("HEAD")) throw new Stop(`this checkout is not v${version}. Sign from the tag: git worktree add ../autodom-release v${version}`);
     if (git("status", "--porcelain", "--untracked-files=no").trim()) throw new Stop("this checkout has changes of its own");
+    await goOn();
     const release = await getJson(`${RELEASE}${version}`);
     if (!release || release.draft) throw new Stop(`v${version} is not released yet. Release it first`);
 
@@ -103,6 +113,7 @@ export async function signRelease({ argv, env, signer, git, getJson, build, lint
     // web-ext leaves out everything in a folder whose name begins with a dot, also above the add-on, and
     // writes a file beside the manifest. So it gets a copy.
     const built = o.build ? resolve(o.build) : build();
+    await goOn();
     const sourceDir = join(work, "addon");
     cpSync(built, sourceDir, { recursive: true });
     const manifest = JSON.parse(readFileSync(join(sourceDir, "manifest.json"), "utf8"));
@@ -112,6 +123,7 @@ export async function signRelease({ argv, env, signer, git, getJson, build, lint
     if (id !== FIREFOX_ID) throw new Stop(`the manifest has another gecko.id than ${FIREFOX_ID}`);
 
     const linted = await lint(sourceDir);
+    await goOn();
     if (!linted.ok) throw new Stop(`web-ext lint found errors:\n${linted.output}`);
     const wrong = checkDeclaration(manifest, tools);
     if (wrong.length) throw new Stop(`the declared data does not fit what AutoDOM does:\n  ${wrong.join("\n  ")}`);
@@ -122,19 +134,22 @@ export async function signRelease({ argv, env, signer, git, getJson, build, lint
       if ((await ask("Type the version to send it: ")).trim() !== version) throw new Stop("that is not the version");
     }
 
+    await goOn();
+    sending = true;
     const artifactsDir = join(work, "signed");
     mkdirSync(artifactsDir);
     const notes = join(root, "docs", "FIREFOX-REVIEW-NOTES.md");
-    const result = await signer.sign({ sourceDir, version, artifactsDir, keys, timeoutMs: 15 * 60_000, notes: existsSync(notes) ? readFileSync(notes, "utf8") : undefined, log: say });
+    const result = await signer.sign({ sourceDir, version, artifactsDir, keys, timeoutMs: 15 * 60_000, notes: existsSync(notes) ? readFileSync(notes, "utf8") : undefined, log: say, signal });
+    await goOn();
     if (result.state !== "signed") {
-      say(`✘ ${SAID[result.state] ?? SAID.failed}. Version ${version} is NOT signed.\n${result.message ?? ""}`);
+      say(`✘ ${SAID[result.state] ?? SAID.failed}. ${result.used ? `${USED}.` : `Version ${version} is NOT signed.`}\n${result.message ?? ""}`);
       return 1;
     }
     let count;
     try {
-      count = await checkSignedFirefox({ xpi: result.xpi, build: built });
+      count = checkSignedFirefox({ xpi: result.xpi, build: built, root: ca });
     } catch (err) {
-      say(`✘ What came back is not used, and version ${version} does NOT count as signed: ${err.message}`);
+      say(`✘ What came back is not used, and version ${version} does NOT count as signed: ${err.message}\nIf Mozilla signed it, the number is used up: look at the developer pages.`);
       return 1;
     }
     mkdirSync(dirname(out), { recursive: true });
@@ -142,6 +157,11 @@ export async function signRelease({ argv, env, signer, git, getJson, build, lint
     say(`✓ ${out}: signed by Mozilla, unlisted. Its ${count} other files are the ones of the build.`);
     return 0;
   } catch (err) {
+    await new Promise((r) => setImmediate(r)); // a signal may have ended the program that failed
+    if (signal.aborted) {
+      say(`✘ Stopped. ${sending ? `Version ${argv[argv.indexOf("--version") + 1]} may be at Mozilla already, and may get signed there: look at the list of versions on the developer pages before you run this again` : "Nothing was sent"}. No file was left.`);
+      return SIGNALS[signal.reason] ?? 1;
+    }
     say(`✘ ${err instanceof Stop ? "Nothing was sent: " : ""}${err.message}`);
     return 1;
   } finally {
@@ -150,7 +170,7 @@ export async function signRelease({ argv, env, signer, git, getJson, build, lint
 }
 
 // GitHub answers only a few questions an hour without a token, and a workflow shares its address with others.
-const getJsonWith = (token) => async (url) => {
+const getJsonWith = (token, fetch) => async (url) => {
   const auth = token && url.startsWith("https://api.github.com/") ? { Authorization: `Bearer ${token}` } : {};
   const res = await fetch(url, { headers: { Accept: "application/json", "User-Agent": "autodom-release", ...auth }, signal: AbortSignal.timeout(20000) });
   if (res.status === 404) return null;
@@ -158,35 +178,53 @@ const getJsonWith = (token) => async (url) => {
   return res.json();
 };
 
-async function main() {
-  const env = { ...process.env };
+const SIGNALS = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
+
+// A question in the terminal. Ctrl-C and Ctrl-D stop the run, as a signal does.
+async function askHere(question, stop) {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const over = () => stop.abort("SIGINT");
+  rl.once("SIGINT", over).once("close", over);
+  try {
+    return await rl.question(question, { signal: stop.signal });
+  } finally {
+    rl.off("close", over).close();
+  }
+}
+
+/**
+ * The command. It is started without arguments below; tests give their own folder, answers of GitHub's, and
+ * a script and a root certificate in place of web-ext's and Mozilla's. No option and no variable does that.
+ */
+export async function main({ argv = process.argv.slice(2), env = process.env, root = ROOT, fetch = globalThis.fetch, log = console.log, script, ca } = {}) {
+  const given = { ...env };
   // The programs started here (git, the build, the lint) have no use for the keys.
-  for (const name of KEYS.flat()) delete process.env[name];
-  const run = (cmd, args) => execFileSync(cmd, args, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
-  const terminal = process.stdin.isTTY && process.stdout.isTTY;
-  return signRelease({
-    argv: process.argv.slice(2),
-    env,
-    signer: webExtSigner,
-    git: (...args) => run("git", args),
-    getJson: getJsonWith(env.GITHUB_TOKEN),
-    build: () => {
-      run(process.execPath, [join(ROOT, "scripts", "build-extensions.mjs")]);
-      return join(ROOT, "dist", "firefox");
-    },
-    lint: lintAddon,
-    ask: terminal
-      ? async (question) => {
-          const rl = createInterface({ input: process.stdin, output: process.stdout });
-          try {
-            return await rl.question(question);
-          } finally {
-            rl.close();
-          }
-        }
-      : null,
-    log: (text) => console.log(text),
-  });
+  for (const name of KEYS.flat()) delete env[name];
+  const stop = new AbortController();
+  const handlers = Object.keys(SIGNALS).map((name) => [name, () => stop.abort(name)]);
+  for (const [name, fn] of handlers) process.on(name, fn);
+  const run = (cmd, args) => execFileSync(cmd, args, { cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+  try {
+    return await signRelease({
+      argv,
+      env: given,
+      signer: { sign: (input) => webExtSigner.sign(input, { script }) },
+      git: (...args) => run("git", args),
+      getJson: getJsonWith(given.GITHUB_TOKEN, fetch),
+      build: () => {
+        run(process.execPath, [join(root, "scripts", "build-extensions.mjs")]);
+        return join(root, "dist", "firefox");
+      },
+      lint: (folder) => lintAddon(folder, { script, signal: stop.signal }),
+      ask: process.stdin.isTTY && process.stdout.isTTY ? (question) => askHere(question, stop) : null,
+      log,
+      root,
+      ca,
+      signal: stop.signal,
+    });
+  } finally {
+    for (const [name, fn] of handlers) process.off(name, fn);
+  }
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main();

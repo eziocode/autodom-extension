@@ -107,7 +107,7 @@ export function helpText(areas) {
     "  --port <n>          another port than 9876",
     "  --name <name>       another name for the entry than autodom",
     "  --browser-dir <folder>, --extension-id <id>   a browser or an extension of your own",
-    "  --firefox-mode signed           Mozilla's signed add-on, for good, in any Firefox",
+    "  --firefox-mode signed           the add-on with Mozilla's signature, for good, in any Firefox (not tested yet)",
     "  --firefox-mode dev-persistent   unsigned, for good, in a profile of its own: Firefox ESR, Developer Edition",
     "                                  or Nightly, from a clone",
     "  --firefox-mode dev              unsigned, until Firefox restarts, from a clone",

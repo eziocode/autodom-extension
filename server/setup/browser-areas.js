@@ -103,7 +103,7 @@ function browserArea(browser) {
       program = usable[answer];
     }
     const ways = modes(program).flatMap((mode) =>
-      mode === "signed" ? [{ mode, label: "signed: installed for good", hint: `version ${signed.version}, signed by Mozilla` }]
+      mode === "signed" ? [{ mode, label: "signed: installed for good", hint: `version ${signed.version}, the signed add-on of this release; Firefox checks the signature` }]
       : mode === "dev-persistent" ? [{ mode, label: "dev-persistent: unsigned, in a Firefox profile of its own", hint: "stays after a restart" }]
       : [
           ...(program.path && !program.closed ? [{ mode, start: true, label: "dev: in a new Firefox profile that is thrown away", hint: "gone when that Firefox closes" }] : []),
@@ -268,7 +268,7 @@ function browserArea(browser) {
       const { state, targets, wrapper } = registration(ctx);
       const what = state === "old" ? "point the helper to this AutoDOM" : "let the browser start the helper";
       const dev = ctx.firefox?.mode === "dev-persistent" && firefox ? devProfile(ctx) : null;
-      const profile = dev ? [{ do: dev.state === "none" ? "create" : "change", target: dev.dir, what: "a Firefox profile of its own. Only there, unsigned add-ons are allowed" }] : [];
+      const profile = dev ? [{ do: dev.state === "ours" ? "change" : "create", target: dev.dir, what: "a Firefox profile of its own. Only there, unsigned add-ons are allowed" }] : [];
       const own = named ? ctx.browserDirs.map((d) => ({ target: join(d, "NativeMessagingHosts"), registered: false })) : [];
       if (state === "current" && !given(ctx)) return [...targets.map((t) => ({ do: "none", target: t.target, what })), ...profile];
       return [...[...targets, ...own].map((t) => ({ do: "register", target: t.target, what })), { do: "register", target: wrapper, what: "the file that starts the helper" }, ...profile];
@@ -284,7 +284,7 @@ function browserArea(browser) {
     },
 
     /** Its extension is linked already. After a move the one that is linked may be the one of the old folder. */
-    isDone: (ctx) => Boolean(link(ctx)) && !ctx.moved && (!ctx.firefox?.chosen || !firefox || ctx.firefox.mode === SETUP_MODE[modeInUse(ctx, link(ctx).install)]),
+    isDone: (ctx) => Boolean(link(ctx)) && !ctx.moved && (!ctx.firefox?.chosen || !firefox || ctx.firefox.mode === SETUP_MODE[modeInUse(ctx, link(ctx))]),
 
     /**
      * null: nothing to do. { lines, open: commands that help, blocked: it cannot be done now, failed: why it
@@ -325,7 +325,7 @@ function browserArea(browser) {
       }
       if (!firefox) return { state: "ready", text: "linked" };
       const kind =
-        IN_USE[modeInUse(ctx, b.install)] ??
+        IN_USE[modeInUse(ctx, b)] ??
         (b.install === "installed" ? "linked, and installed for good. Whether it is signed is not known" : "linked. Whether it is installed for good is not known: the add-on is older than 10.1");
       if (b.siteAccess === false) return { state: "action", text: `${kind}. It may not use websites`, fix: [ACCESS] };
       return { state: "ready", text: kind };

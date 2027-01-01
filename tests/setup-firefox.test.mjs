@@ -134,17 +134,23 @@ test("whether there is a signed add-on: only a right entry of ours counts", asyn
   assert.deepEqual(await findSigned({ fetch: answers(channel(good)) }), { state: "there", version: "10.2.0", url: LINK, sha256: HASH });
   assert.deepEqual(await findSigned({ fetch: answers("", 404) }), { state: "none" });
   assert.deepEqual(await findSigned({ fetch: answers(channel(good, "autodom@eziocode.github.io")) }), { state: "none" }, "the ID up to 10.0.0");
-  assert.deepEqual(await findSigned({ fetch: answers(channel({ ...good, version: "10.0.0" })) }), { state: "none", version: "10.0.0" });
+  assert.deepEqual(await findSigned({ fetch: answers(channel({ ...good, version: "10.0.0", update_link: LINK.replaceAll("10.2.0", "10.0.0") })) }), { state: "none", version: "10.0.0" });
   for (const fetch of [
     answers("", 503), answers("<html>sign in</html>"), answers("{}"), answers(channel({ ...good, update_hash: "sha256:no" })),
-    answers(channel({ ...good, update_link: "https://example.org/a.xpi" })), answers(channel({ ...good, version: "10.2.0b" })),
+    ...[
+      "https://example.org/a.xpi", LINK.replace("github.com", "github.com@example.org"), LINK.replace("https:", "http:"), `${LINK}?x`, "no address",
+      LINK.replace("v10.2.0/", "../../../../other/x/"), LINK.replace("v10.2.0/", "%2e%2e/%2e%2e/"), LINK.replaceAll("10.2.0", "10.1.0"),
+    ].map((update_link) => answers(channel({ ...good, update_link }))), answers(channel({ ...good, version: "10.2.0b" })),
     async () => { throw new Error("no connection"); },
     (_url, { signal }) => new Promise((_r, reject) => signal.addEventListener("abort", () => reject(signal.reason))),
   ]) assert.deepEqual(await findSigned({ fetch, timeoutMs: 50 }), { state: "unknown" });
 });
 
 const manifest = (more = {}, id = ID) => JSON.stringify({ version: "10.2.0", browser_specific_settings: { gecko: { id } }, ...more });
-const SIGNATURE = { "META-INF/mozilla.rsa": "sig" };
+// The outside of a signature, as setup looks at it: Firefox is the one that verifies.
+const der = (body) => Buffer.concat([Buffer.from([0x30, 0x82, body.length >> 8, body.length & 255]), body]);
+const SIGNED_DATA = Buffer.concat([Buffer.from("06092a864886f70d010702", "hex"), Buffer.alloc(300)]);
+const SIGNATURE = { "META-INF/mozilla.rsa": der(SIGNED_DATA), "META-INF/mozilla.sf": "sf", "META-INF/manifest.mf": "mf" };
 
 test("a download is used only when checksum, signature, ID and version fit", async () => {
   const dir = mkdtempSync(join(tmpdir(), "signed-"));
@@ -154,6 +160,11 @@ test("a download is used only when checksum, signature, ID and version fit", asy
   assert.deepEqual(readFileSync(await get(right)), right);
   await assert.rejects(get(right, HASH), /SHA-256/);
   await assert.rejects(get(zip({ "manifest.json": manifest() })), /no signature/);
+  for (const bad of [
+    { "META-INF/mozilla.rsa": "" }, { "META-INF/mozilla.rsa": "signature" }, { "META-INF/mozilla.rsa": der(Buffer.alloc(300)) },
+    { "META-INF/mozilla.rsa": Buffer.concat([der(SIGNED_DATA), Buffer.from("x")]) }, { "META-INF/mozilla.rsa": der(SIGNED_DATA).subarray(0, 200) },
+    { "META-INF/mozilla.sf": "" }, { "META-INF/manifest.mf": "" },
+  ]) await assert.rejects(get(zip({ "manifest.json": manifest(), ...SIGNATURE, ...bad })), /no signature/, JSON.stringify(Object.keys(bad)));
   await assert.rejects(get(zip({ "manifest.json": manifest({}, "other@x.test"), ...SIGNATURE })), /another add-on/);
   await assert.rejects(get(zip({ "manifest.json": manifest({ version: "10.1.0" }), ...SIGNATURE })), /not version 10\.2\.0/);
   await assert.rejects(get(zip({ "manifest.json": "SECRET", ...SIGNATURE })), (err) => /cannot be read/.test(err.message) && !/SECRET/.test(err.message));

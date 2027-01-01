@@ -2,7 +2,8 @@
 //
 //   webExtSigner.sign({ sourceDir, version, artifactsDir, keys: { issuer, secret }, timeoutMs, notes?, log? })
 //     -> { state: "signed", xpi }   xpi: the file that web-ext downloaded, in artifactsDir
-//      | { state: "rejected" | "held" | "timeout" | "exists" | "failed", message }   message: what Mozilla or web-ext said
+//      | { state: "rejected" | "held" | "timeout" | "exists" | "failed", message, used? }   message: what Mozilla
+//        or web-ext said. used: Mozilla signed it all the same, so this version number is used up
 //
 // Only scripts/sign-firefox.mjs uses it, after its checks. web-ext is pinned in tools/web-ext. It is other
 // people's code and gets the keys, so it gets nothing else: an environment made here, without a setting of
@@ -49,6 +50,8 @@ export function resultOf({ code, output, killed = false }) {
   const message = output.trim();
   if (killed) return { state: "timeout", message: `${message}\nweb-ext was stopped: it took too long.`.trim() };
   if (code === 0) return { state: "signed" };
+  // The download comes after the approval.
+  if (/\bDownload of signed xpi failed|\bDownloading \S+ failed/.test(message)) return { state: "failed", message, used: true };
   if (/\bApproval: timeout exceeded/.test(message)) return { state: "held", message }; // names where the file will be
   if (/\bValidation: timeout exceeded/.test(message)) return { state: "timeout", message };
   if (/\bversion\b[^\n]*\b(already exists|was uploaded before)/i.test(message)) return { state: "exists", message };
@@ -58,17 +61,23 @@ export function resultOf({ code, output, killed = false }) {
   return { state: "failed", message: message || `web-ext ended with code ${code}` };
 }
 
-/** Runs web-ext: { code, output, killed }. Every whole line goes to `log`, cleaned. */
-export function runWebExt(args, { env, cwd, clean = (t) => t, log = () => {}, limitMs, script = WEB_EXT }) {
+/**
+ * Runs web-ext: { code, output, killed }. Every whole line goes to `log`, cleaned. signal: an AbortSignal that
+ * stops it. script: for tests only, as in the functions below; no command has an option for it.
+ */
+export function runWebExt(args, { env, cwd, clean = (t) => t, log = () => {}, limitMs, signal, script = WEB_EXT }) {
   return new Promise((resolve, reject) => {
     if (!existsSync(script)) return reject(new Error(`web-ext is not installed. Run: npm ci --ignore-scripts --prefix ${TOOL}`));
     const child = spawn(process.execPath, [script, ...args], { env, cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     const lines = [];
     let killed = false;
-    const timer = setTimeout(() => {
+    const kill = () => {
       killed = true;
       child.kill("SIGKILL");
-    }, limitMs);
+    };
+    const timer = setTimeout(kill, limitMs);
+    if (signal?.aborted) kill();
+    signal?.addEventListener("abort", kill, { once: true });
     // By whole lines: a key cut in two would not be recognised.
     for (const stream of [child.stdout, child.stderr]) {
       let rest = "";
@@ -85,23 +94,27 @@ export function runWebExt(args, { env, cwd, clean = (t) => t, log = () => {}, li
       });
       stream.on("end", () => rest && take(rest));
     }
-    child.once("error", (err) => {
+    const over = () => {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", kill);
+    };
+    child.once("error", (err) => {
+      over();
       reject(err);
     });
     child.once("close", (code) => {
-      clearTimeout(timer);
+      over();
       resolve({ code, output: lines.join("\n"), killed });
     });
   });
 }
 
 /** `web-ext lint` of a folder, without the keys: { ok, output }. Nothing is sent. */
-export async function lintAddon(sourceDir) {
+export async function lintAddon(sourceDir, { script, signal } = {}) {
   const home = mkdtempSync(join(tmpdir(), "autodom-lint-"));
   try {
     // --self-hosted: the manifest may name our own address for updates.
-    const r = await runWebExt(["lint", "--source-dir", sourceDir, "--self-hosted", "--boring", "--no-config-discovery", "--no-input"], { env: webExtEnv(home), cwd: home, limitMs: 120000 });
+    const r = await runWebExt(["lint", "--source-dir", sourceDir, "--self-hosted", "--boring", "--no-config-discovery", "--no-input"], { env: webExtEnv(home), cwd: home, limitMs: 120000, script, signal });
     return { ok: r.code === 0, output: r.output };
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -114,7 +127,7 @@ export const signArgs = ({ sourceDir, artifactsDir, timeoutMs, metadata }) => [
 ];
 
 export const webExtSigner = {
-  async sign({ sourceDir, version, artifactsDir, keys, timeoutMs = 15 * 60_000, notes, log = console.log }) {
+  async sign({ sourceDir, version, artifactsDir, keys, timeoutMs = 15 * 60_000, notes, log = console.log, signal }, { script } = {}) {
     const home = mkdtempSync(join(tmpdir(), "autodom-sign-"));
     const clean = cleaner(keys);
     try {
@@ -123,12 +136,12 @@ export const webExtSigner = {
       if (metadata) writeFileSync(metadata, JSON.stringify({ version: { approval_notes: notes } }));
       const run = await runWebExt(signArgs({ sourceDir, artifactsDir, timeoutMs, metadata }), {
         // It waits for the validation and for the approval, each up to timeoutMs, and then downloads.
-        env: webExtEnv(home, keys), cwd: home, clean, log, limitMs: 2 * timeoutMs + 5 * 60_000,
+        env: webExtEnv(home, keys), cwd: home, clean, log, limitMs: 2 * timeoutMs + 5 * 60_000, signal, script,
       });
       const result = resultOf(run);
       if (result.state !== "signed") return result;
       const files = readdirSync(artifactsDir).filter((f) => f.endsWith(".xpi"));
-      if (files.length !== 1) return { state: "failed", message: `web-ext said that version ${version} is signed, but left ${files.length} files` };
+      if (files.length !== 1) return { state: "failed", message: `web-ext said that version ${version} is signed, but left ${files.length} files`, used: true };
       return { state: "signed", xpi: join(artifactsDir, files[0]) };
     } catch (err) {
       return { state: "failed", message: clean(err.message) };

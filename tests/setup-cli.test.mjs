@@ -445,7 +445,7 @@ test("Windows: the path reaches clip as UTF-16, and explorer gets its argument a
 const ONLY_FIREFOX = ["--browsers", "firefox", "--clients", "none", "--skills", "none"];
 const devDir = (m) => join(m.home, ".autodom", "firefox-dev");
 // What Firefox notes about the add-ons of a profile.
-const extensionsJson = (signedState, more = {}) => ({ addons: [{ id: "other@x.test", location: "app-profile", active: true, signedState: 2, secret: "SECRET" }, { id: "aswin2kumarforme@gmail.com", location: "app-profile", active: true, signedState, ...more }] });
+const extensionsJson = (signedState, more = {}) => ({ addons: [{ id: "other@x.test", location: "app-profile", active: true, signedState: 2, secret: "SECRET" }, { id: "aswin2kumarforme@gmail.com", location: "app-profile", active: true, signedState, version: "10.2.0", ...more }] });
 
 test("Firefox: the signed file is opened in it, and is gone afterwards; site access is checked", opts, async () => {
   const m = machine({ firefoxes: { Firefox: ini("firefox") } });
@@ -536,7 +536,7 @@ test("dev-persistent: one folder of its own, opened again with autodom firefox, 
   assert.equal(open.code, 0, open.text);
   assert.deepEqual(open.calls.run.map((c) => [c.cmd, c.args]), [["/Applications/Firefox ESR.app/Contents/MacOS/firefox", ["--profile", profile]]]);
 
-  const ff = (install) => ({ isTTY: false, bridge: () => ({ browsers: [link("firefox", { install, siteAccess: true })] }) });
+  const ff = (install) => ({ isTTY: false, bridge: () => ({ browsers: [link("firefox", { install, version: "10.2.0", siteAccess: true })] }) });
   put(join(profile, "extensions.json"), extensionsJson(0));
   has(await run(m, ["--status"], ff("installed")), "✓ Firefox: linked, and installed for good: unsigned, in the dev profile");
   has(await run(m, ["--status"], ff("temporary")), "as a temporary add-on");
@@ -603,27 +603,117 @@ test("--browser firefox, the old form, never makes a profile", opts, async () =>
   assert.equal(existsSync(devDir(m)), false);
 });
 
-test("status says signed, unsigned or not known, from our entry in Firefox's own file alone", opts, async () => {
+test("status says signed or unsigned only when one readable profile has the add-on that is linked", opts, async () => {
   const m = machine({ firefoxes: { Firefox: ini("firefox") } });
   await run(m, ...YES("--browsers", "firefox"));
-  const file = (name) => join(m.appData, "Firefox", "Profiles", name, "extensions.json");
-  const look = async () => {
-    const r = await run(m, ["--status"], { isTTY: false, bridge: () => ({ browsers: [link("firefox", { install: "installed", siteAccess: true })] }) });
+  const folder = join(m.appData, "Firefox");
+  const file = (name) => join(folder, "Profiles", name, "extensions.json");
+  const look = async (version = "10.2.0") => {
+    const r = await run(m, ["--status"], { isTTY: false, bridge: () => ({ browsers: [link("firefox", { install: "installed", version, siteAccess: true })] }) });
     hasNot(r, /SECRET|other@x\.test/);
     return r;
   };
-  has(await look(), "Whether it is signed is not known");
+  const unknown = async (why, version) => assert.match((await look(version)).text, /Whether it is signed is not known/, why);
+  await unknown("no profile");
   put(file("a"), extensionsJson(2));
   has(await look(), "installed for good: signed");
+  await unknown("another version is linked than the one in the profile", "10.1.0");
+  await unknown("an add-on that does not say its version", null);
   put(file("a"), extensionsJson(0));
   has(await look(), "unsigned, in another profile");
-  for (const bad of [extensionsJson(2, { location: "app-temporary" }), extensionsJson(2, { active: false }), '{"addons": SECRET', { addons: null }]) {
-    put(file("a"), bad);
-    has(await look(), "Whether it is signed is not known");
+  put(file("a"), extensionsJson(null));
+  await unknown("Firefox did not look at the signature");
+  for (const other of [extensionsJson(2, { location: "app-temporary" }), extensionsJson(2, { active: false })]) {
+    put(file("a"), other);
+    await unknown("not installed or turned off");
   }
+  // One good profile, and another that cannot be read: it may be the one in use.
   put(file("a"), extensionsJson(2));
-  put(file("b"), extensionsJson(2));
-  has(await look(), "Whether it is signed is not known");
+  for (const bad of ['{"addons": SECRET', { addons: null }, ""]) {
+    put(file("b"), bad);
+    await unknown("a damaged file in another profile");
+  }
+  put(file("b"), { addons: [] });
+  has(await look(), "installed for good: signed");
+  put(file("b"), extensionsJson(0));
+  await unknown("two profiles have it");
+});
+
+test("status reads the profiles that profiles.ini names, also elsewhere; one that is not there makes it unknown", opts, async () => {
+  const m = machine({ firefoxes: { Firefox: ini("firefox") } });
+  await run(m, ...YES("--browsers", "firefox"));
+  const folder = join(m.appData, "Firefox");
+  const status = async () => (await run(m, ["--status"], { isTTY: false, bridge: () => ({ browsers: [link("firefox", { install: "installed", version: "10.2.0", siteAccess: true })] }) })).text;
+  const list = (path, relative = 0) => put(join(folder, "profiles.ini"), `[Install1]\nDefault=Profiles/a\n\n[Profile1]\nName=x\nIsRelative=1\nPath=Profiles/a\n\n[Profile0]\nName=y\nIsRelative=${relative}\nPath=${path}\n`);
+  put(join(folder, "Profiles", "a", "extensions.json"), { addons: [] });
+  const disk = join(m.home, "disk", "firefox");
+  put(join(disk, "extensions.json"), extensionsJson(2));
+  list(disk);
+  assert.match(await status(), /installed for good: signed/);
+  put(join(folder, "Profiles", "a", "extensions.json"), extensionsJson(2));
+  assert.match(await status(), /signed is not known/, "two");
+  list(join(m.home, "gone"));
+  assert.match(await status(), /signed is not known/, "the one elsewhere is not there");
+  list("../../../disk/firefox", 1);
+  assert.match(await status(), /signed is not known/, "relative, outside the folder");
+  rmSync(join(disk, "extensions.json"));
+  assert.match(await status(), /installed for good: signed/);
+  chmodSync(join(folder, "profiles.ini"), 0);
+  if (process.getuid() !== 0) assert.match(await status(), /signed is not known/, "the list cannot be read");
+});
+
+const DEV = ["--browsers", "firefox", "--firefox-mode", "dev-persistent", "--yes", "--no-wait"];
+
+test("dev-persistent: nothing is written or started through a link", opts, async () => {
+  for (const part of ["profile", "profile/extensions", "profile/user.js"]) {
+    const m = machine({ clone: true, firefoxes: { "Firefox ESR": ini("firefox-esr") } });
+    assert.equal((await run(m, DEV, { isTTY: false, signed: NO_FILE })).code, 2);
+    const theirs = join(m.home, "theirs");
+    if (part.endsWith(".js")) put(theirs, "theirs");
+    else put(join(theirs, "user.js"), "theirs");
+    const before = JSON.stringify(part.endsWith(".js") ? readFileSync(theirs, "utf8") : all(theirs));
+    rmSync(join(devDir(m), part), { recursive: true });
+    symlinkSync(theirs, join(devDir(m), part));
+    const again = await run(m, DEV, { isTTY: false, signed: NO_FILE });
+    assert.equal(again.code, 1, again.text);
+    has(again, "is a link to another place");
+    const open = await run(m, ["--firefox"], { isTTY: false });
+    assert.equal(open.code, 1);
+    assert.deepEqual(open.calls.run, []);
+    has(open, "is a link to another place");
+    assert.equal(JSON.stringify(part.endsWith(".js") ? readFileSync(theirs, "utf8") : all(theirs)), before, part);
+    assert.equal((await run(m, ["--uninstall", "--browsers", "firefox", "--yes"], { isTTY: false })).code, 0);
+    assert.ok(existsSync(theirs), "an uninstall takes the link and not what it leads to");
+  }
+});
+
+test("dev-persistent: a setup that was broken off can go on, and a damaged record leaves the folder and names it", opts, async () => {
+  const firefoxes = { "Firefox ESR": ini("firefox-esr") };
+  const begun = { id: "x-1", program: "/Applications/Firefox ESR.app", edition: "esr", version: "153.9" };
+  for (const left of [null, "", begun]) {
+    const m = machine({ clone: true, firefoxes });
+    mkdirSync(devDir(m), { recursive: true });
+    if (left !== null) put(join(devDir(m), "autodom.json"), left);
+    if (left === begun) {
+      assert.equal((await run(m, ["--firefox"], { isTTY: false })).code, 1, "not started before it is finished");
+      const out = await run(m, ["--uninstall", "--browsers", "firefox", "--yes"], { isTTY: false });
+      has(out, "firefox-dev was left: it has AutoDOM's mark");
+      assert.ok(existsSync(devDir(m)));
+    }
+    const r = await run(m, DEV, { isTTY: false, signed: NO_FILE });
+    assert.equal(r.code, 2, r.text);
+    assert.equal((await run(m, ["--firefox"], { isTTY: false })).code, 0);
+  }
+  const m = machine({ clone: true, firefoxes });
+  await run(m, DEV, { isTTY: false, signed: NO_FILE });
+  put(join(m.home, ".autodom", "setup.json"), "{damaged");
+  const out = await run(m, ["--uninstall", "--all", "--yes"], { isTTY: false });
+  has(out, "firefox-dev was left");
+  assert.equal(out.code, 2);
+  assert.ok(existsSync(join(devDir(m), "profile", "user.js")));
+  assert.equal((await run(m, DEV, { isTTY: false, signed: NO_FILE })).code, 2);
+  assert.equal((await run(m, ["--uninstall", "--all", "--yes"], { isTTY: false })).code, 0);
+  assert.equal(existsSync(devDir(m)), false);
 });
 
 // ─── The move from a clone ───────────────────────────────────

@@ -79,7 +79,7 @@
  *     captureVisible(tab, options) -> Promise<data URL>   a picture of a tab that is in front
  *     noAccess(address) -> Promise<string | null>   that the user has not given AutoDOM access to
  *                                     that website. Chromium has none: its own errors say it
- *     aboutAddon() -> Promise<{ install?: "temporary" | "installed", siteAccess: boolean }>   what the
+ *     aboutAddon() -> Promise<{ install?: "temporary" | "installed", version: string, siteAccess: boolean }>   what the
  *                                     server's status tells about the add-on. Chromium has none
  *     someAccess() -> Promise<boolean>   may it work on at least one website? Asked only where
  *                                     there is a toolRefusal. Chromium has none

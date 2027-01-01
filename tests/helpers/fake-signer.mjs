@@ -7,20 +7,22 @@ import { zip } from "./zip.mjs";
 export const FAKE_FILE = "TEST-NOT-SIGNED.xpi";
 
 /**
- * @param {{ state: string, message?: string, add?: Record<string, string>, leave?: boolean }} answer
- *   what sign() resolves to. For "signed" it makes FAKE_FILE of the source; add: more files for it.
- *   leave: makes the file for another state too, as an interrupted download would.
+ * @param {{ state: string, message?: string, seal?: (files: object) => object, add?: Record<string, string>, leave?: boolean }} answer
+ *   what sign() resolves to. For "signed" it makes FAKE_FILE of the source; seal: makes a signature of a
+ *   test's own for it (test-ca.mjs); add: more files. leave: makes the file for another state too, as an
+ *   interrupted download would.
  */
-export function fakeSigner({ add = {}, leave = false, ...answer }) {
+export function fakeSigner({ seal = () => ({}), add = {}, leave = false, ...answer }) {
   const calls = [];
   return {
     calls,
     async sign(input) {
       calls.push(input);
       if (answer.state !== "signed" && !leave) return answer;
-      const files = readdirSync(input.sourceDir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name));
+      const names = readdirSync(input.sourceDir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name));
+      const files = Object.fromEntries(names.map((f) => [relative(input.sourceDir, f).split(sep).join("/"), readFileSync(f)]));
       const xpi = join(input.artifactsDir, FAKE_FILE);
-      writeFileSync(xpi, zip({ ...Object.fromEntries(files.map((f) => [relative(input.sourceDir, f).split(sep).join("/"), readFileSync(f)])), ...add }));
+      writeFileSync(xpi, zip({ ...files, ...seal(files), ...add }));
       return answer.state === "signed" ? { ...answer, xpi } : answer;
     },
   };
