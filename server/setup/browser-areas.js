@@ -180,6 +180,7 @@ function browserArea(browser) {
       if (!b) {
         return {
           state: "action",
+          idle: true, // it may just be closed
           text: `the helper works, but ${firefox ? "the add-on" : "the extension"} is not linked`,
           fix: firefox
             ? [`Start Firefox and look in about:addons whether AutoDOM is there and turned on. To add it: ${setup}`]

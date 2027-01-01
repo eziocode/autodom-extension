@@ -551,6 +551,26 @@ test("status shows what is set up and what is broken, changes nothing and starts
   assert.ok(!idle.calls.ensure.length && !r.calls.ensure.length && !idle.calls.published.length);
 });
 
+test("status: a browser that is closed or not on this computer is no fault while another one is linked", opts, async () => {
+  const m = machine({ apps: ["Google Chrome", "Firefox"] });
+  await run(m, ...YES("--browsers", "chrome,edge,firefox"));
+  const r = await run(m, ["--status"], { bridge: () => ({ browsers: [link("chrome")] }) });
+  assert.equal(r.code, 0, r.text);
+  has(r, "✓ Google Chrome: linked", "- Firefox: the helper works, but the add-on is not linked at the moment", "- Not found on this computer, but the helper is registered for it: Microsoft Edge. That does no harm (to take it out: autodom uninstall --browsers edge)");
+  hasNot(r, "Start Microsoft Edge", "! ");
+  // None is linked: then that is what is wrong.
+  const none = await run(m, ["--status"], { bridge: () => ({ browsers: [] }) });
+  assert.equal(none.code, 2);
+  has(none, "! Google Chrome: the helper works, but the extension is not linked", "! Firefox");
+  hasNot(none, "Start Microsoft Edge");
+  // A helper that does not start is a fault, whether the browser runs or not.
+  assert.equal((await run(m, ["--status"], { bridge: () => ({ browsers: [link("chrome")] }), helper: async () => ({ ok: false }) })).code, 1);
+  // Only browsers that are not found: they are named as before.
+  const other = machine({ apps: [] });
+  await run(other, ...YES("--browsers", "edge"));
+  has(await run(other, ["--status"], { bridge: () => ({ browsers: [] }) }), "! Microsoft Edge: the helper works, but the extension is not linked");
+});
+
 test("uninstall takes out one area and leaves the rest", opts, async () => {
   const m = machine();
   put(join(m.home, ".cursor/mcp.json"), { mcpServers: { git: { command: "git-mcp" } } });

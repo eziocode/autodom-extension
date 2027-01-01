@@ -475,6 +475,7 @@ async function status(o, opts, ctx) {
   const results = there ? [] : [{ state: "action" }];
   for (const [kind, title] of KINDS) {
     const lines = [];
+    const browsers = [];
     for (const [a, c] of scopes(ctx, areas.filter((x) => x.kind === kind))) {
       const { present, state, detail } = a.detect(c);
       const noted = ctx.record.of(keyOf(a)).length > 0;
@@ -485,9 +486,26 @@ async function status(o, opts, ctx) {
       else if (["unreadable", "foreign"].includes(state) && !noted) lines.push(() => say(`  - ${a.name}: not set up. ${detail}`));
       else {
         const r = await verify(a, c);
-        results.push(r);
-        lines.push(() => report(ctx, a, r));
+        if (kind === "browser") browsers.push({ a, r, present });
+        else {
+          results.push(r);
+          lines.push(() => report(ctx, a, r));
+        }
       }
+    }
+    // Versions before 10.1 registered the helper for every browser folder, and a browser may just be closed. Neither
+    // is a fault, unless no browser is linked at all.
+    const linked = browsers.some(({ r }) => r.state === "ready");
+    const absent = browsers.filter(({ r, present }) => r.idle && !present && (linked || browsers.some((b) => b.present)));
+    for (const b of browsers.filter((x) => !absent.includes(x))) {
+      if (b.r.idle && linked) lines.push(() => log(`  - ${b.a.name}: ${b.r.text} at the moment`));
+      else {
+        results.push(b.r);
+        lines.push(() => report(ctx, b.a, b.r));
+      }
+    }
+    if (absent.length) {
+      lines.push(() => log(`  - Not found on this computer, but the helper is registered for it: ${absent.map(({ a }) => a.name).join(", ")}. That does no harm (to take it out: autodom uninstall --browsers ${absent.map(({ a }) => a.id).join(",")})`));
     }
     if (!lines.length) continue;
     log();
