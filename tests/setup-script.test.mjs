@@ -29,7 +29,7 @@ function clone() {
     chmodSync(join(bin, name), 0o755);
   };
   for (const name of ["open", "pbcopy", "xdg-open", "sudo"]) stub(name);
-  stub("npm", `ln -s "${join(REPO, "server", "node_modules")}" node_modules`);
+  stub("npm", `[ -e node_modules ] || ln -s "${join(REPO, "server", "node_modules")}" node_modules`);
   const home = join(top, "home");
   mkdirSync(join(home, "tmp"), { recursive: true });
   const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, ".config"), AUTODOM_HOME: join(home, ".autodom"), TMPDIR: join(home, "tmp"), AUTODOM_BROKER_ORPHAN_EXIT_MS: "2000", PATH: [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(":") };
@@ -75,6 +75,6 @@ test("the browser policy only with --company-policy; a wrong value stops before 
   assert.match(c.called(), /sudo -E bash .*enterprise\/install\.sh/);
   // Without a terminal and without a list it says what is missing.
   const none = c.run("--port", String(await freePort()));
-  assert.equal(none.code, 3);
+  assert.equal(none.code, 3, none.text);
   assert.match(none.text, /\.\/setup\.sh --browsers chrome,firefox/);
 });

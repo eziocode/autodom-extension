@@ -4,7 +4,7 @@ import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir, userInfo } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { changeFiles } from "../server/setup/client-files.js";
 import { openRecord } from "../server/setup/record.js";
@@ -80,15 +80,16 @@ test("a link stays a link", posix, () => {
   assert.ok(backup.startsWith(link));
 });
 
+// "Outside" is a temporary folder too: were the guard broken, the test must not write to a real home.
 test("under test nothing outside the test's folder is written, also through a link", posix, () => {
-  const file = join(userInfo().homedir, ".autodom-test-must-not-exist.json");
-  assert.notEqual(homedir(), userInfo().homedir);
-  const link = join(dir(), "out");
-  symlinkSync(userInfo().homedir, link);
-  for (const f of [file, join(link, ".autodom-test-must-not-exist.json")]) {
-    assert.throws(() => changeFiles([{ file: f, edit: to("x") }]), { code: "AUTODOM_TEST_GUARD" });
+  const [allowed, outside] = [dir(), dir()];
+  const env = { ...process.env, AUTODOM_TEST_ROOT: allowed };
+  const link = join(allowed, "out");
+  symlinkSync(outside, link);
+  for (const file of [join(outside, "a"), join(link, "a")]) {
+    assert.throws(() => changeFiles([{ file, edit: to("x") }], { env }), { code: "AUTODOM_TEST_GUARD" });
   }
-  assert.equal(existsSync(file), false);
+  assert.deepEqual(readdirSync(outside), []);
 });
 
 test("the record keeps hashes, no contents, and only its owner can read it", posix, () => {
