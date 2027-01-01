@@ -212,7 +212,9 @@ test("the review notes cover the bridge, the page-code tools and every declared 
   for (const tool of ["execute_code", "evaluate_script", "execute_async_script"]) assert.ok(notes.includes(`\`${tool}\``), tool);
   assert.match(notes, /127\.0\.0\.1/);
   assert.match(notes, /native messaging/i);
-  assert.ok(notes.length <= 3000, `${notes.length} characters`);
+  // Mozilla counts a line break as two characters.
+  const { length } = notes.trim().replaceAll("\n", "\r\n");
+  assert.ok(length <= 3000, `${length} characters`);
 });
 
 test("the texts for the page fit, and the version in the manifest has release notes", () => {

@@ -60,7 +60,8 @@ powershell -ExecutionPolicy Bypass -File .\enterprise\install.ps1
 
 The installers above do not touch Firefox. Firefox has policies of its own, in a file named `policies.json`.
 
-> **Two things first.** It needs version 10.0.1 or newer on
+> **Three things first.** Mozilla turned AutoDOM's page off on 1 January 2027, so this cannot work until the page is back.
+> It needs version 10.0.1 or newer on
 > [the add-on's page at Mozilla](https://addons.mozilla.org/firefox/addon/autodom/); the 2.1.0 before it does not
 > work with this AutoDOM. And this is written from Mozilla's documentation: AutoDOM has not been tried with Firefox
 > policies on any system.
