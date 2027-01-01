@@ -179,7 +179,8 @@ emulation, PDF, video, and more. [docs/TOOLS.md](docs/TOOLS.md) lists them all.
 
 > **At the moment there is no add-on to install for good.** Mozilla turned AutoDOM's page off on 1 January 2027, and
 > when it comes back is not known. Until then you can
-> [load the add-on for one session](INSTALL.md#install-for-development-the-temporary-add-on) from a clone.
+> [load the add-on for one session](INSTALL.md#install-for-development-the-temporary-add-on) from a clone. Testers can
+> [install it for good in Firefox ESR](INSTALL.md#install-for-testers-for-good-in-firefox-esr).
 > `autodom setup --browser firefox` looks at the page each time and names it once it works again.
 
 The add-on has the same tools, with the same names and answers. A tool or option that Firefox does not allow

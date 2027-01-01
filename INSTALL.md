@@ -395,8 +395,9 @@ Firefox gets from Mozilla's page.
 ### Install for users: the add-on from Mozilla
 
 > **Not available at the moment.** Mozilla turned AutoDOM's page off on 1 January 2027, and when it comes back is not
-> known. Firefox takes only add-ons that Mozilla has signed, so until then the
-> [temporary install](#install-for-development-the-temporary-add-on) is the only way.
+> known. Normal Firefox takes only add-ons that Mozilla has signed, so until then there
+> are two ways: [for one session](#install-for-development-the-temporary-add-on) in every Firefox, or
+> [for good in Firefox ESR](#install-for-testers-for-good-in-firefox-esr), for testers.
 
 The rest of this section is for when the page is back: <https://addons.mozilla.org/firefox/addon/autodom/>. **It has to be version
 10.0.1 or newer.** Mozilla checks and signs each version, and may review it by hand, also later. 2.1.0 cannot link: it is
@@ -435,6 +436,28 @@ Both scripts need `bash`, `rsync` and `zip`.
 
 **A temporary add-on is gone after a restart of Firefox.** Load it again each time. Firefox does
 not update it.
+
+### Install for testers: for good, in Firefox ESR
+
+Firefox ESR lets you turn off the check for Mozilla's signature. Normal Firefox does not: it refuses the add-on also with
+the setting below.
+
+> **Use a Firefox and a profile for this alone.** With the check off, that Firefox takes unsigned add-ons from anyone.
+> Never do it in the Firefox you use for everything else.
+
+1. Install [Firefox ESR](https://www.mozilla.org/firefox/enterprise/), 153 or newer. On macOS its app has the same name as
+   the normal one: put it into a folder of its own, or it replaces that one. Start it with a new profile.
+2. Build the add-on from a clone: `node scripts/build-extensions.mjs` makes `dist/autodom-firefox-<version>.zip`.
+3. Open `about:config` and set `xpinstall.signatures.required` to `false`.
+4. Open `about:addons`, press the gear button, choose **Install Add-on From File…** and pick the zip.
+5. Run `autodom setup --browser firefox` once, so that the helper is registered. It may say that there is nothing to
+   install; that is about Mozilla's page. The popup should then say **Ready**.
+
+The add-on stays after a restart, and its settings too. It gets no updates while Mozilla's page is off: for a new version
+repeat steps 2 and 4. Mozilla can block an add-on also in this Firefox.
+
+Tested with Firefox ESR 153.9 on macOS and AutoDOM 10.0.1: two restarts, the link and the basic tools. Not tested:
+Developer Edition and Nightly, which have the same setting, and other systems.
 
 ### Access to websites
 
