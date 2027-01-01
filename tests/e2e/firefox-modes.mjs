@@ -44,6 +44,8 @@ for (const name of ["open", "pbcopy", "xdg-open"]) {
 }
 
 let failed = 0;
+let skipped = 0;
+const skip = (text) => (skipped++, console.log(`SKIP ${text}`));
 const say = (what, ok, detail) => {
   if (!ok) failed++;
   console.log(`${ok ? "PASS" : "FAIL"} ${what}${ok ? "" : `\n${detail ?? ""}`}`);
@@ -152,10 +154,10 @@ const closeAll = async () => {
 };
 try {
   if (existsSync(RELEASE)) await dev();
-  else console.log(`SKIP dev: there is no Firefox at ${RELEASE}`);
+  else skip(`dev: there is no Firefox at ${RELEASE}`);
   await closeAll();
   if (ESR) await devPersistent();
-  else console.log("SKIP dev-persistent: FIREFOX_ESR_BIN names no Firefox");
+  else skip("dev-persistent: FIREFOX_ESR_BIN names no Firefox");
   say("nothing else was opened", !existsSync(join(dir, "opened.log")));
   say("everything stayed in the folder of the test", dir.startsWith(box.root), dir);
 } catch (err) {
@@ -165,4 +167,5 @@ try {
   page.close();
   removeDir(dir);
 }
+console.log(`${failed} failed, ${skipped} of 2 modes skipped`);
 process.exit(failed ? 1 : 0);

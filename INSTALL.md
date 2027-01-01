@@ -454,7 +454,7 @@ shows the steps only.
 `autodom status` says which way is in use: temporary (only until Firefox restarts), unsigned in the dev profile, or
 signed. To tell the last two apart it reads what Firefox noted about AutoDOM in its own files. It does not guess: when
 AutoDOM is in several profiles, in another version than the one that is linked, or one of your profiles cannot be read, it
-says that this is not known. A profile that you start with `--profile` and that is not in Firefox's list is not seen.
+says that this is not known. So it does while the dev profile was made but not opened yet. A profile that you start with `--profile` and that is not in Firefox's list is not seen.
 
 ### Install for users: the signed add-on
 

@@ -376,6 +376,58 @@ test("the signer by itself: one file, or it is no success", posix, async () => {
   await assert.rejects(lintAddon(c.root, { script: join(c.dir, "none.mjs") }), /web-ext is not installed/);
 });
 
+test("an error in the signer itself is cleaned too", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "signer-"));
+  writeFileSync(join(dir, "file"), "");
+  // The folder for the result cannot be made below a file, and the error names its path.
+  const r = await webExtSigner.sign({ sourceDir: dir, version: V, artifactsDir: join(dir, "file", "the-api-secret"), keys: { issuer: "user:1:2", secret: "the-api-secret" }, log: () => {} });
+  assert.equal(r.state, "failed");
+  assert.match(r.message, /ENOTDIR.*\[hidden\]/);
+  assert.ok(!r.message.includes("the-api-secret"), r.message);
+});
+
+// An environment that writes down the name of every variable somebody asks for. "*": all at once.
+function watched(env, seen) {
+  return new Proxy(env, {
+    get: (o, k) => (typeof k === "string" && seen.add(k), o[k]),
+    has: (o, k) => (typeof k === "string" && seen.add(k), k in o),
+    getOwnPropertyDescriptor: (o, k) => (typeof k === "string" && seen.add(k), Reflect.getOwnPropertyDescriptor(o, k)),
+    ownKeys: (o) => (seen.add("*"), Reflect.ownKeys(o)),
+  });
+}
+
+test("no variable chooses the address: which ones are read while it signs, and what web-ext gets", posix, async () => {
+  const c = checkout("signs");
+  const elsewhere = "http://127.0.0.1:9/";
+  const marks = ["WEB_EXT_AMO_BASE_URL", "WEB_EXT_API_PROXY", "WEB_EXT_CONFIG", "AUTODOM_AMO_URL", "AMO_BASE_URL", "AMO_URL", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "NODE_OPTIONS", "NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS"];
+  const real = process.env;
+  const seen = new Set();
+  const artifactsDir = join(c.dir, "artifacts");
+  let r;
+  process.env = watched({ ...real, ...Object.fromEntries(marks.map((k) => [k, elsewhere])) }, seen);
+  try {
+    r = await webExtSigner.sign({ sourceDir: c.root, version: V, artifactsDir, keys: { issuer: "i-1", secret: "s-1" }, timeoutMs: 1000, log: () => {} }, { script: c.script });
+  } finally {
+    process.env = real;
+  }
+  assert.equal(r.state, "signed", r.message);
+  // Node itself asks for the folder for temporary files, and for its own coverage when it starts a program.
+  const allowed = ["PATH", "Path", "SystemRoot", "ComSpec", "LANG", "TMPDIR", "TMP", "TEMP", "NODE_V8_COVERAGE"];
+  assert.ok(seen.has("PATH"), "the environment is watched");
+  assert.deepEqual([...seen].filter((k) => !allowed.includes(k)), []);
+
+  const [{ args, env }] = c.calls();
+  assert.deepEqual(args.flatMap((a, i) => (a.startsWith("--amo-base-url") ? [args[i + 1]] : [])), ["https://addons.mozilla.org/api/v5/"]);
+  assert.ok(!JSON.stringify([args, env]).includes(elsewhere));
+  const given = ["PATH", "LANG", "HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME", "TMPDIR", "TEMP", "TMP", "NO_UPDATE_NOTIFIER", "NO_COLOR", "WEB_EXT_API_KEY", "WEB_EXT_API_SECRET"];
+  assert.deepEqual(Object.keys(env).filter((k) => !given.includes(k) && k !== "__CF_USER_TEXT_ENCODING"), [], "macOS adds the last one");
+
+  // Of what the command was started with, the release itself reads the keys only.
+  const read = new Set();
+  assert.equal((await sign({ env: watched({ ...KEYS, ...Object.fromEntries(marks.map((k) => [k, elsewhere])) }, read) })).code, 0);
+  assert.deepEqual([...read].filter((k) => !["AMO_JWT_ISSUER", "AMO_JWT_SECRET", "WEB_EXT_API_KEY", "WEB_EXT_API_SECRET"].includes(k)), []);
+});
+
 const alive = (pid) => {
   try {
     process.kill(pid, 0);

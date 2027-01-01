@@ -7,7 +7,7 @@
 //
 // Only this profile gets the setting that allows unsigned add-ons. No other profile is ever written to.
 import { randomUUID } from "node:crypto";
-import { chmodSync, copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { renameWithRetrySync } from "../app-home.js";
 import { FIREFOX_EXTENSION_ID, guardTest } from "../native-host-install.js";
@@ -208,8 +208,9 @@ function addonIn(profile) {
 /**
  * How the add-on that is in use got into Firefox: "temporary", "signed", "unsigned-dev", "unsigned", or null
  * when that is not known. about: what the linked add-on says of itself, { install, version }, which does not
- * include a signature. It is never a guess: exactly one profile must have the add-on, in the version that
- * is linked, and every profile must be readable.
+ * include a signature. "signed" only when exactly one profile that Firefox lists (or the dev profile) has the
+ * add-on, in the version that is linked, and every one is readable. A profile that Firefox does not list
+ * cannot be seen.
  */
 export function modeInUse(ctx, { install, version } = {}) {
   if (install === "temporary") return "temporary";
@@ -217,10 +218,13 @@ export function modeInUse(ctx, { install, version } = {}) {
   guardTest([dirOf(ctx), ...firefoxFolders(ctx)], ctx.env, false, "read the Firefox profiles of this machine");
   try {
     const own = profileOf(ctx);
+    const dev = devProfile(ctx).state;
+    // Firefox writes its list a moment after the first start: until then the dev profile may be the one in use.
+    if (dev !== "none" && !existsSync(join(own, "extensions.json"))) return null;
     const found = [...new Set([...userProfiles(ctx), own])].map((profile) => ({ profile, addon: addonIn(profile) })).filter((x) => x.addon);
     if (found.length !== 1 || found[0].addon.version !== version || found[0].addon.signed === null) return null;
     if (found[0].addon.signed) return "signed";
-    return found[0].profile === own && devProfile(ctx).state === "ours" ? "unsigned-dev" : "unsigned";
+    return found[0].profile === own && dev === "ours" ? "unsigned-dev" : "unsigned";
   } catch (err) {
     if (err?.code === "AUTODOM_TEST_GUARD") throw err;
     return null; // without a word of the error, which could quote the file

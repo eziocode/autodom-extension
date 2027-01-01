@@ -13,7 +13,9 @@ import { fileURLToPath } from "node:url";
 
 import { installNativeHost } from "../server/native-host-install.js";
 import { askHelper } from "../server/setup/cli.js";
+import { makeDevProfile } from "../server/setup/firefox-dev.js";
 import { runFlow } from "../server/setup/flow.js";
+import { openRecord } from "../server/setup/record.js";
 import { FIREFOX_XPI_URL } from "../server/setup/mozilla.js";
 
 const opts = { skip: process.platform === "win32" };
@@ -660,6 +662,28 @@ test("status reads the profiles that profiles.ini names, also elsewhere; one tha
   assert.match(await status(), /installed for good: signed/);
   chmodSync(join(folder, "profiles.ini"), 0);
   if (process.getuid() !== 0) assert.match(await status(), /signed is not known/, "the list cannot be read");
+});
+
+test("status: a dev profile that Firefox has not written to yet makes signed unknown; one without the add-on does not", opts, async () => {
+  const m = machine({ clone: true, firefoxes: { "Firefox ESR": ini("firefox-esr") } });
+  await run(m, DEV, { isTTY: false, signed: NO_FILE });
+  put(join(m.appData, "Firefox", "Profiles", "a", "extensions.json"), extensionsJson(2));
+  const status = async () => (await run(m, ["--status"], { isTTY: false, bridge: () => ({ browsers: [link("firefox", { install: "installed", version: "10.2.0", siteAccess: true })] }) })).text;
+  assert.match(await status(), /signed is not known/, "it may be the one in use, in its first second");
+  const own = join(devDir(m), "profile", "extensions.json");
+  put(own, { addons: [] });
+  assert.match(await status(), /installed for good: signed/);
+  put(own, extensionsJson(0));
+  assert.match(await status(), /signed is not known/, "two");
+});
+
+test("the dev profile itself is made for no edition that refuses unsigned add-ons, whoever asks", opts, () => {
+  for (const edition of ["release", "beta", "unknown", undefined]) {
+    const home = mkdtempSync(join(tmpdir(), "dev-"));
+    const ctx = { platform: "darwin", env: {}, root: home, record: openRecord(join(home, ".autodom"), {}), buildFirefox: () => assert.fail("nothing is built") };
+    assert.throws(() => makeDevProfile(ctx, { edition, version: "162.0", path: "/x/firefox" }), /keeps no unsigned add-on/, edition);
+    assert.deepEqual(readdirSync(home), [], "nothing was written");
+  }
 });
 
 const DEV = ["--browsers", "firefox", "--firefox-mode", "dev-persistent", "--yes", "--no-wait"];

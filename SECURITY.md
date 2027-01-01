@@ -525,7 +525,7 @@ The folder is in your home directory, and the postinstall step never creates it 
   - **status** reads, when an installed add-on is linked, Firefox's `profiles.ini`, of which it uses only where the profiles are
     (`Path`, `IsRelative`), and `extensions.json` in each of them, also outside the usual folder. Of that it uses only the
     entry of AutoDOM's own add-on: whether it is installed and on, its version, and `signedState`. Nothing about your other
-    add-ons or profiles is shown, logged or kept. It says "signed" only when exactly one profile has the version that is linked.
+    add-ons or profiles is shown, logged or kept. It says "signed" only when exactly one of these profiles has the version that is linked.
 - **Who owns the native helper.** The helper is registered per user (no admin) and its manifest
   allows only AutoDOM's extension ID, in Firefox that of its add-on. `autodom setup` and
   `setup.sh` register it for the server folder they run from, in the browsers you choose, and `npm install` renews it where it
