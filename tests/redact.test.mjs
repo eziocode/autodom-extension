@@ -162,3 +162,10 @@ test("an error is logged by its kind and place, never by its message", () => {
   assert.equal(errorForLog(new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } })), "TypeError, ECONNREFUSED");
   for (const odd of ["hunter2", null, undefined, { name: "hunter2 and more", code: "hunter2 x" }]) assert.equal(errorForLog(odd, { stack: true }), "error");
 });
+
+test("the words of a chat question in AutoDOM's own look at the page are masked", () => {
+  const code = `const MAX_TEXT = 12000;\n    const QUERY_HINTS = ["summarize","divorce-lawyer","my_invoice"];\n    const after = [1];`;
+  const { params, error } = redactToolCall("execute_code", { code, timeout: 20000 }, `failed in ${code}`);
+  for (const text of [params.code, String(error)]) assert.doesNotMatch(text, /summarize|divorce|invoice/);
+  assert.match(params.code, /MAX_TEXT = 12000;\n {4}const QUERY_HINTS = \[REDACTED\];\n {4}const after = \[1\];/);
+});

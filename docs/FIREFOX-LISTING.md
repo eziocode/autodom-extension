@@ -119,7 +119,7 @@ WHAT THE SERVER STORES ON YOUR COMPUTER
 
 In the folder .autodom of your home folder. It stays until you delete it.
 
-- audit: a log of the calls that change something: time, tool, site, decision, error, and the details of the call. Kept 90 days.
+- audit: a log of the calls that change something: time, tool, site, decision, error, and the details of the call. An address in it can hold words that were searched for. Kept 90 days.
 - logs: calls that failed, 2 MB at most. With AUTODOM_WIRE_LOG=1, which is off unless you set it, or if the entry of your AI tool starts server/wrapper.js, also every message as it is, typed text included.
 - runs: the newest 50 scripts that an AI tool ran: the script, its calls, what it printed, and the beginning of its result, which can be text of a page.
 - runs, paused scripts: while a script waits for your approval, a second file holds the script, what it was given and the full results of its calls, with nothing removed: that can be text of pages and passwords. It is deleted when the script goes on or ends. If you do not answer and the script is not taken up again, it stays until 50 newer runs have pushed it out or you delete it.

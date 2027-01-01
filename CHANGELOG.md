@@ -9,12 +9,17 @@ All notable changes to AutoDOM are documented in this file.
 The Firefox add-on becomes an update of [AutoDOM's page at Mozilla](https://addons.mozilla.org/firefox/addon/autodom/).
 For Chromium browsers nothing changes in the extension, and no step is needed.
 
-- **Parts of chats were in a log on your computer, against what SECURITY.md said.** The server wrote the first 100
-  characters of chat answers, and of questions that waited for an IDE's agent, to its log, also for private windows. Now it
-  writes their length. Errors, websites that tried the port, and the address of an Ollama server are no longer quoted
-  there either. The old file stays until you delete it: `autodom-bridge-only-<port>.log` (usually port 9876) in your
-  temporary folder (`$TMPDIR` on macOS, `/tmp` on Linux, `%TEMP%` on Windows). Close your AI tools first. An AI tool
-  that started the server itself can have the same lines in its own log.
+- **Parts of chats were in logs on your computer, against what SECURITY.md said.** This is about chats that go through the
+  AutoDOM server: those with an AI program, such as Claude or Copilot, or with an IDE's agent. Chats that use a provider
+  directly never pass there.
+  - The server's log had the first 100 characters of answers, and of questions that waited for an IDE's agent, also for
+    private windows. Now it has their length. Errors, websites that tried the port, and the address of an Ollama server
+    are no longer quoted there either.
+  - The log of calls had up to eight words of a question about a page. They are masked now.
+  - What is there already stays until you delete it: `autodom-bridge-only-<port>.log` (usually port 9876) in your temporary
+    folder (`$TMPDIR` on macOS, `/tmp` on Linux, `%TEMP%` on Windows), and the files in `.autodom/audit` in your home
+    folder, which AutoDOM removes after 90 days. Close your AI tools and your browser first. An AI tool that started the
+    server itself can have lines of the first kind in its own log.
 - **Firefox: install AutoDOM from Mozilla's page,** once it shows version 10.0.1 or newer. Mozilla checks and signs it first, and
   may review it by hand. The 2.1.0 that was there does not work with AutoDOM 9.0.0 and newer.
 - **The add-on has the ID of the listing,** and Firefox updates it from there. The server corrects a helper that 10.0.0

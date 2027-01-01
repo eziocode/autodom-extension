@@ -44,7 +44,8 @@ async function chats() {
       const m = JSON.parse(data);
       if (m.type === "AI_CHAT_RESPONSE") answers.set(m.id, m);
     });
-    h.reply = (m) => ({ error: `${mark("toolresult")} for ${m.tool}` });
+    // A normal window, as the real extension says: of others the files get no details anyway.
+    h.reply = (m) => ({ error: `${mark("toolresult")} for ${m.tool}`, __private: false });
     const chat = async (id, text, name, config = {}) => {
       h.ws.send(JSON.stringify({ type: "AI_CHAT_REQUEST", id, text, provider: name, providerConfig: { provider: config.provider ?? name, ...config }, context: { title: mark("title"), url: `https://${mark("address")}.test/` } }));
       for (let i = 0; i < 200 && !answers.has(id); i++) await sleep(25);
@@ -62,6 +63,7 @@ async function chats() {
     check("a question waits for the IDE's agent", !!number, queued);
     await h.call("respond_to_chat", { requestId: Number(number), response: mark("agentanswer") });
     await chat("q2", `summarize ${mark("rich")}`, "ide");
+    await chat("q5", `${mark("lookup")}: what does this page say?`, "ide");
     await chat("q3", `go to the shop, fill in ${mark("automation")} and then submit the form`, "ide");
     await chat("q4", `click ${mark("click")}`, "ide");
 
@@ -73,11 +75,19 @@ async function chats() {
     await new Promise((r) => site.on("error", r).on("close", r));
     await sleep(300);
 
-    const names = ["answer", "toolresult", "title", "address", "configkey", "direct", "fallback", "object", "keyinobject", "ollama", "cli", "queued", "agentanswer", "rich", "automation", "click", "frame", "stdin", "website"];
+    const names = ["answer", "toolresult", "title", "address", "configkey", "direct", "fallback", "object", "keyinobject", "ollama", "cli", "queued", "agentanswer", "rich", "lookup", "automation", "click", "frame", "stdin", "website"];
     for (const name of names) {
       // JSON.parse quotes no more than ten characters or so.
       const at = h.err.toLowerCase().indexOf(mark(name).slice(0, 8).toLowerCase());
       check(`${name} is not in stderr`, at < 0, h.err.slice(Math.max(0, at - 60), at + 80));
+    }
+    // The files: AutoDOM's own look at the page carries words of the question in its script. Only its
+    // first 300 characters are logged, so the mark has to be the first word.
+    const files = filesUnder(path.join(h.root, "home")).filter((f) => path.basename(f) !== "wire.log").map((f) => fs.readFileSync(f, "utf8").toLowerCase()).join("");
+    check("the look at the page is in the audit log", /"tool":"execute_code"/.test(files) && files.includes("query_hints"));
+    for (const name of ["answer", "direct", "fallback", "object", "cli", "queued", "rich", "lookup", "agentanswer"]) {
+      const at = files.indexOf(mark(name).toLowerCase());
+      check(`${name} is in no file`, at < 0, files.slice(Math.max(0, at - 90), at + 60));
     }
     check("its size is", /Chat request: \d+ characters/.test(h.err) && /responded: \d+ characters/.test(h.err));
     check("what went wrong is still said", /streaming failed \(Error, HTTP 400\)/.test(h.err) && /SyntaxError/.test(h.err) && /Rejected WS connection \(origin=a website/.test(h.err));

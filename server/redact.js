@@ -40,9 +40,14 @@ const CARD_RE = /\b(?:\d{4}[- ]?){3}\d{4}\b/g;
 const PAIR_RE =
   /((?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|token|authorization)["'`]?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|[^\s"'`,;&)}\]]+)/gi;
 
-/** Free text with credentials masked; everything else is left as it is. */
+// The words of a chat question in the script of AutoDOM's own look at the page
+// (buildActivePageSnapshotScript in index.js). They hold letters, digits, _ and - only.
+const QUESTION_RE = /\b(QUERY_HINTS = )\[[^\]]*\]/g;
+
+/** Free text with credentials and the words of a chat question masked; everything else is left as it is. */
 export function redactText(text) {
   return String(text)
+    .replace(QUESTION_RE, `$1${MASK}`)
     .replace(URL_USERINFO_RE, `$1${MASK}@`)
     .replace(URL_PARAM_RE, `$1${MASK}`)
     .replace(BEARER_RE, `$1 ${MASK}`)
