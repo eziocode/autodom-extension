@@ -35,9 +35,9 @@ Setup prints the next steps. Start Firefox once before it.
 **What you get**
 
 - Agents work in tabs of their own and leave your tabs alone, unless you let them take one.
-- Approvals in the sidebar. Uploads and the values of your cookies always need your yes, unless a rule of yours allows
-  them. Other actions of a connected AI tool run without asking until you set a rule, for one site or for all. The
-  chat asks before it changes something, until you turn that off.
+- Approvals in the sidebar. A connected AI tool works without asking until you set a rule, for one site or for all;
+  only uploads, the values of your cookies and a few similar calls ask even without one. A chat that uses an AI
+  provider directly asks before it changes something, unless you turn that off.
 - A chat in the sidebar, with an AI provider or a local AI program that you set up. It is optional.
 - Workflows that you record once and run again.
 
@@ -78,14 +78,15 @@ WHAT THE ADD-ON HANDLES
 
 COOKIES AND LOGINS
 
-- The cookie tool lists names and properties. It shows values only after you said yes, once for a site and a session, or if you made a rule that allows this tool.
-- Recordings of network traffic replace what AutoDOM recognises as cookies, tokens and passwords. A recording with nothing replaced needs your yes in the same way.
+- The cookie tool lists names and properties. It shows values only after you said yes, once for a site and a session, with two exceptions: you made a rule that allows this tool, or you turned off asking for the chat (see below).
+- Recordings of network traffic replace what AutoDOM recognises as cookies, tokens and passwords. A recording with nothing replaced needs your yes in the same way, with the same exceptions.
 - An AI tool can also run scripts in a page. Such a script can read everything that the page itself can read, including its storage and those cookies that the website does not close to scripts (HttpOnly). The limits above do not stop that.
 
 WHEN AUTODOM ASKS YOU
 
 - A connected AI tool: without a rule of yours its actions run without asking, scripts included. The exceptions are uploads, values of cookies, recordings with nothing replaced, and cookies or requests with your login on another site than the one it works on. With a rule you can have AutoDOM ask, or refuse, for one site or for all.
-- The chat in the sidebar asks before it changes something. You can turn that off.
+- The chat in the sidebar, when it uses an AI provider directly: it asks before it changes something, and for cookie values, uploads and the like each time. If you turn off "Prompt before mutating actions" in the settings, it asks for none of these.
+- The chat in the sidebar, when an AI program on your computer answers (such as Claude or Copilot): what is said above of a connected AI tool holds.
 
 WHERE THE DATA GOES
 
@@ -98,14 +99,15 @@ WHERE THE DATA GOES
 UPDATES
 
 - Firefox gets new versions of the add-on from Mozilla.
-- When the add-on is newer than the AutoDOM server, the server gets its new version from GitHub and installs it without asking you, with parts from npm if they have changed. GitHub and npm see your network address then. To turn this off, set AUTODOM_SERVER_SELF_UPDATE=0 in the environment of your whole user account, since Firefox can start the server too.
+- When the add-on is newer than the AutoDOM server, or when you press Update or Fix, the server gets its new version from GitHub and installs it, with parts from npm if they have changed. In the first case it does not ask you. GitHub and npm see your network address then. To turn both off, set AUTODOM_SERVER_SELF_UPDATE=0 in the environment of your whole user account, since Firefox can start the server too.
+- If you ask for it in the settings, AutoDOM installs an AI program for the chat from npm.
 - autodom setup asks Mozilla which version is on this page.
 
 WHAT FIREFOX STORES FOR THE ADD-ON
 
 - Your settings, among them the AI provider and its address, and technical data: a random number for this install, ports, the folder of the server, and the state of updates.
 - Approval rules, and what you allowed or refused the chat for good on a site.
-- A log of the last 500 actions of the chat: time, site, tool and decision.
+- A log of the last 500 actions of chats that use an AI provider directly: time, site, tool and decision. What an AI program does for the chat is in the server's logs, as for a connected AI tool.
 - Saved workflows with the text they type, shortcuts, and schedules with their prompts and last result.
 - The history of workflow runs, 50 unless you change it: steps, errors and what changed on the page.
 - Sessions of AI tools: a number, the name of the task, its tabs and the site of each. Of the last 200 that have ended, only when and why.
@@ -120,18 +122,18 @@ In the folder .autodom of your home folder. It stays until you delete it.
 - audit: a log of the calls that change something: time, tool, site, decision, error, and the details of the call. Kept 90 days.
 - logs: calls that failed, 2 MB at most. With AUTODOM_WIRE_LOG=1, which is off unless you set it, or if the entry of your AI tool starts server/wrapper.js, also every message as it is, typed text included.
 - runs: the newest 50 scripts that an AI tool ran: the script, its calls, what it printed, and the beginning of its result, which can be text of a page.
-- runs, paused scripts: while a script waits for your approval, a second file holds the script, what it was given and the full results of its calls, with nothing removed: that can be text of pages and passwords. It is deleted when the script goes on or ends. If nobody does either, for example because the server was stopped, it stays until 50 newer runs have pushed it out or you delete it.
+- runs, paused scripts: while a script waits for your approval, a second file holds the script, what it was given and the full results of its calls, with nothing removed: that can be text of pages and passwords. It is deleted when the script goes on or ends. If you do not answer and the script is not taken up again, it stays until 50 newer runs have pushed it out or you delete it.
 - scripts and workflows: what you or your AI tool saved, with the text that workflows type.
 - exports: workflows that were exported.
 - sites: notes about a site, such as which button worked. No text of pages and nothing typed.
 - run, waiting-sessions and active-browser: the secret with which the parts of AutoDOM recognise each other, numbers of sessions, and which browser was used last.
 
-In the logs, text typed by tools, form values and values of cookies are replaced. A script is kept as it was written, with any password in it.
+In the other logs, text typed by tools, form values and values of cookies are replaced. A script is kept as it was written, with any password in it.
 
 In the temporary folder of your computer:
 
 - Small pictures of what each action of an AI tool did, with the address and title of the page. They are deleted when its session ends, or after 15 minutes without a new one.
-- Technical logs of the server and the helper, a file with the secret above, and for a moment files for an update or for a chat with an AI program.
+- Technical logs of the server and the helper, which hold the length of a chat question and answer but not their text, a file with the secret above, and for a moment files for an update or for a chat with an AI program.
 
 Elsewhere:
 
@@ -145,7 +147,9 @@ AutoDOM works there only if you allow it in Firefox. Then your AI tool can see a
 
 YOUR CHOICES
 
-You can take away the access to websites at any time in about:addons, set approval rules, clear most of what Firefox stores in AutoDOM's settings, delete the folder .autodom, and remove the add-on.
+You can take away the access to websites at any time in about:addons, set approval rules, delete the folder .autodom, and remove the add-on.
+
+The settings have buttons that clear: the history of workflow runs, the log of the chat's actions, the message log and the log of failed calls, unsaved recordings and undo data, the small pictures, and on the server exported workflows and audit files older than 7 days. Another one clears what you allowed the chat on sites. Saved chats are cleared in the chat. The records of scripts, saved scripts, notes about sites and the newer audit files have no button: delete their files.
 
 Details: https://github.com/eziocode/autodom-extension/blob/main/SECURITY.md
 Questions: https://github.com/eziocode/autodom-extension/issues

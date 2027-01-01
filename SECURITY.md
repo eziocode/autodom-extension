@@ -141,6 +141,9 @@ Some calls run only after you approve them:
 - **A standing yes.** An approval rule with `allow` that names the tool answers for
   you on the sites it matches: `/rules add allow github.com any upload_file` in the
   side panel's chat. A rule that names no tool does not.
+- **The chat** follows this table when an AI program (Claude, Copilot) answers it. When it uses an AI provider directly
+  it has rules of its own: it asks before each change, unless "Prompt before mutating actions" is off. Then it asks
+  for nothing, cookie values and uploads included.
 - A client that answers its own elicitation prompts approves in your place: that is
   up to the client.
 
@@ -230,9 +233,9 @@ where a redirect or a click has led.
 | `~/.autodom/audit/YYYY-MM-DD.jsonl` | Tool, site, target, decision. Kept 90 days (`AUTODOM_AUDIT_RETENTION_DAYS`) |
 | `~/.autodom/logs/tool-errors.log` | Failed calls. Rotated at 1 MiB, one old file kept |
 | `~/.autodom/runs/` | The newest 50 `run_code` runs, including the script as written, what it printed and the beginning of its result |
-| `~/.autodom/runs/*.replay.json` | While a script waits for your approval: the script, its input and the full results of its calls, **not redacted**. Deleted when the script goes on or ends. If it never does, the file stays until 50 newer runs have pushed it out |
-| The add-on's storage | The last 500 actions of the chat: time, site, tool, decision |
-| `<temp>/autodom-bridge-only-<port>.log` | What the background server prints. A chat request appears with its size, never its text |
+| `~/.autodom/runs/*.replay.json` | While a script waits for your approval: the script, its input and the full results of its calls, **not redacted**. Deleted when the script goes on or ends. If you do not answer and it is not taken up again, the file stays until 50 newer runs have pushed it out |
+| The add-on's storage | The last 500 actions of chats that use an AI provider directly: time, site, tool, decision |
+| `<temp>/autodom-bridge-only-<port>.log` | What the background server prints. A chat's question and answer appear with their size, never their text, and an error with its kind only, since messages can quote what was read. Up to 10.0.0 it held the beginning of both: see the [changelog](CHANGELOG.md#1001) |
 | `~/.autodom/logs/wire.log` | Only with `AUTODOM_WIRE_LOG=1`: every message as it is, typed text included, until an [incognito window](#incognito-windows) is used |
 | `~/.autodom/logs/wire-<pid>.log` | Only when an MCP entry starts `server/wrapper.js`: the same |
 
