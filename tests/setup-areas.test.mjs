@@ -294,7 +294,6 @@ test("a variable that moves a client's settings is followed, and said", posix, a
     ["CLAUDE_CONFIG_DIR", "client", "claude-code", ".claude.json"],
     ["GEMINI_CLI_HOME", "client", "gemini", ".gemini/settings.json"],
     ["CLAUDE_CONFIG_DIR", "skill", "claude-code", "skills/autodom/SKILL.md"],
-    ["COPILOT_HOME", "skill", "copilot", "skills/autodom/SKILL.md"],
   ]) {
     const a = area(kind, id);
     const ctx = context();
@@ -340,7 +339,7 @@ test("an old entry keeps its own arguments and only what starts AutoDOM changes,
     cursor.apply(c);
     return { entry: data(file).mcpServers.autodom, what };
   };
-  const old = run({ command: "node", args: ["--inspect", OLD, "--http", "--token=ghp_secret", "--port", "9877", "more"] });
+  const old = run({ command: "node", args: [OLD, "--http", "--token=ghp_secret", "--port", "9877", "more"] });
   assert.deepEqual(old.entry, { command: "autodom", args: ["--http", "--token=ghp_secret", "--port", "9877", "more"] });
   assert.match(old.what, /"autodom": from .* to .*--http, --token.*port 9877/);
   assert.ok(!old.what.includes("ghp_") && !old.what.includes("more\"") , old.what);
@@ -348,13 +347,12 @@ test("an old entry keeps its own arguments and only what starts AutoDOM changes,
   for (const [entry, want] of [
     [{ command: "/opt/own/autodom", args: ["--http"] }, { command: "/opt/own/autodom", args: ["--http", "--port", "9878"] }],
     [{ command: "/opt/own/autodom", args: ["--port=9877", "--http"] }, { command: "/opt/own/autodom", args: ["--port=9878", "--http"] }],
-    [{ command: "npx", args: ["-y", "@aswincodes/autodom"] }, { command: "npx", args: ["-y", "@aswincodes/autodom", "--port", "9878"] }],
+    [{ command: "cmd", args: ["/c", "autodom"] }, { command: "cmd", args: ["/c", "autodom", "--port", "9878"] }],
   ]) {
     const r = run(entry, asked);
     assert.deepEqual(r.entry, want);
     assert.match(r.what, /port from \d+ to 9878/);
   }
-  assert.deepEqual(run({ command: "npx", args: ["-y", "autodom-server", "--http"] }).entry, { command: "autodom", args: ["--http"] });
   // In a clone the user's own node and its options stay.
   const clone = { owned: false, launch: { command: "node", args: [join(ctx.root, "server", "index.js")] } };
   assert.deepEqual(run({ command: "/opt/node/bin/node", args: ["--inspect", OLD, "--http"] }, clone).entry, { command: "/opt/node/bin/node", args: ["--inspect", clone.launch.args[0], "--http"] });
@@ -438,4 +436,97 @@ test("an entry that is switched off is not ready", posix, async () => {
     assert.equal(seen.state, "action", id);
     assert.match(seen.text, /switched off/);
   }
+});
+
+test("an old entry in any other form is never printed or written, and is not called ready", posix, async () => {
+  const S = "ghp_secret";
+  const here = (ctx) => join(ctx.root, "server", "index.js");
+  const forms = (ctx) => [
+    { command: "bash", args: ["-lc", `TOKEN=${S} node ${OLD}`] },
+    { command: "env", args: [`TOKEN=${S}`, "node", OLD] },
+    { command: "/usr/bin/env", args: ["node", OLD, S] },
+    { command: `TOKEN=${S} node ${OLD}` },
+    { command: `/usr/bin/env TOKEN=${S} /usr/local/bin/autodom` },
+    { command: "node", args: ["-e", `${S};require("${OLD}")`, OLD] },
+    { command: "node", args: ["--title", S, OLD] },
+    { command: "node", args: ["--inspect", OLD] }, // an npm install has no place for node's options
+    { command: "node", args: [`/bin/x --token ${S} ${OLD}`] },
+    { command: OLD, args: [S] },
+    { command: here(ctx) },
+    { command: "bash", args: ["-c", `X=${S} autodom`] },
+    { command: "npx", args: ["-y", "autodom-server", S] },
+  ];
+  for (let i = 0; i < forms(context()).length; i++) {
+    const ctx = context();
+    const entry = forms(ctx)[i];
+    const file = join(ctx.home, ".cursor", "mcp.json");
+    const cursor = area("client", "cursor");
+    put(file, { mcpServers: { autodom: entry } });
+    const before = read(file);
+    const what = JSON.stringify(entry);
+    const said = [];
+    const seen = cursor.detect(ctx);
+    assert.equal(seen.state, "odd", what);
+    for (const fn of ["plan", "apply"]) assert.throws(() => cursor[fn](ctx), (err) => said.push(err.message) > 0, what);
+    const r = await cursor.verify(ctx);
+    assert.equal(r.state, "action", what);
+    assert.match(r.text, /in a way setup does not change/);
+    assert.match(r.fix.join("\n"), /"command": "autodom"/);
+    said.push(seen, r, cursor.remove(ctx));
+    assert.ok(!JSON.stringify(said).includes(S) && !JSON.stringify(said).includes("/src/autodom"), `${what}\n${JSON.stringify(said)}`);
+    ctx.replace.add(keyOf(cursor));
+    assert.throws(() => cursor.apply(ctx));
+    assert.equal(read(file), before);
+  }
+});
+
+test("a clone keeps node's own options, and its file without node in front is not ready", posix, async () => {
+  const ctx = context();
+  const clone = { ...ctx, owned: false, launch: { command: "node", args: [join(ctx.root, "server", "index.js")] } };
+  const file = join(ctx.home, ".cursor", "mcp.json");
+  const cursor = area("client", "cursor");
+  put(file, { mcpServers: { autodom: { command: "/opt/my node/node", args: ["-r", "/x/hook.js", "--inspect=1", OLD] } } });
+  cursor.apply(clone);
+  assert.deepEqual(data(file).mcpServers.autodom, { command: "/opt/my node/node", args: ["-r", "/x/hook.js", "--inspect=1", clone.launch.args[0]] });
+  assert.equal((await cursor.verify(clone)).state, "ready");
+  put(file, { mcpServers: { autodom: { command: clone.launch.args[0] } } });
+  assert.equal((await cursor.verify(clone)).state, "action");
+});
+
+test("another name in another form is only named", posix, () => {
+  const ctx = context();
+  const file = join(ctx.home, ".cursor", "mcp.json");
+  put(file, { mcpServers: { "autodom-dev": { command: "bash", args: ["-lc", `T=ghp_secret node ${OLD}`] } } });
+  const seen = area("client", "cursor").detect(ctx);
+  assert.deepEqual(seen.others.map((o) => [o.name, o.odd]), [["autodom-dev", true]]);
+  assert.ok(!JSON.stringify(seen).includes("ghp_"));
+  ctx.repoint = new Set([seen.others[0].id]);
+  area("client", "cursor").apply(ctx);
+  assert.match(data(file).mcpServers["autodom-dev"].args[1], /ghp_secret/, "also with a yes");
+});
+
+test("what was set up in another place than today's is said, with the variable", posix, async () => {
+  for (const [kind, id, variable] of [["client", "codex", "CODEX_HOME"], ["skill", "claude-code", "CLAUDE_CONFIG_DIR"]]) {
+    const a = area(kind, id);
+    const ctx = context();
+    const moved = { ...ctx, env: { ...ctx.env, [variable]: join(ctx.home, "moved") } };
+    const [{ target }] = a.apply(moved).changed;
+    const unset = await a.verify(ctx);
+    assert.equal(unset.state, "action");
+    assert.ok(unset.text.includes(target), unset.text);
+    assert.match(unset.fix.join(), new RegExp(`with ${variable}`));
+    assert.doesNotMatch(unset.fix.join(), /autodom setup/);
+    const other = context();
+    const [{ target: usual }] = a.apply(other).changed;
+    const set = await a.verify({ ...other, env: { ...other.env, [variable]: join(other.home, "moved") } });
+    assert.ok(set.text.includes(usual) && set.text.includes(variable), set.text);
+  }
+});
+
+test("COPILOT_HOME does not move the file for Copilot in VS Code; Cursor has none for all projects", posix, () => {
+  const ctx = context();
+  ctx.env.COPILOT_HOME = join(ctx.home, "moved");
+  assert.equal(area("skill", "copilot").plan(ctx)[0].target, join(ctx.home, ".copilot/skills/autodom/SKILL.md"));
+  mkdirSync(join(ctx.home, ".cursor"));
+  assert.match(area("skill", "cursor").detect(ctx).hint, /only for one project/);
 });

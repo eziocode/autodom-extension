@@ -508,7 +508,8 @@ The folder is in your home directory, and the postinstall step never creates it 
     uninstall` takes out only what setup added itself and what is still unchanged; an entry that you had before stays.
 
   It never prints the contents of a settings file: one that it cannot read is named with the line only, somebody
-  else's entry without its command, and the arguments of an old AutoDOM entry by the names of the options, without values. Its only request to another server is to Mozilla's public API, when you choose
+  else's entry without its command, and the arguments of an old AutoDOM entry by the names of the options, without values. An entry in a form that it does
+  not know, such as a shell command, is never shown. Its only request to another server is to Mozilla's public API, when you choose
   Firefox. It needs no administrator rights; only `setup.sh --company-policy` (`setup.ps1 -CompanyPolicy`) does, for the
   browser policy.
 - **Who owns the native helper.** The helper is registered per user (no admin) and its manifest

@@ -3,7 +3,7 @@
 // place is one more line in a list here.
 //
 //   { kind: "browser" | "client" | "skill", id, name,
-//     detect(ctx)  -> { present, state: "none" | "current" | "old" | "foreign" | "unreadable", detail?,
+//     detect(ctx)  -> { present, state: "none" | "current" | "old" | "odd" | "foreign" | "unreadable", detail?, hint?,
 //                       ports?: those of the old entries, where an old server may run,
 //                       others?: old entries of another name, [{ id, name, scope, port, file }] }
 //     plan(ctx)    -> [{ do: "create" | "change" | "register" | "none", target, what }]
@@ -12,7 +12,8 @@
 //     verify(ctx)  -> { state: "ready" | "action" | "failed", text, fix?: string[] }
 //     remove(ctx)  -> { removed: [target], left: [{ target, why }], backups: [file] } }   ctx.dry: only says it
 //
-// old: of an AutoDOM, but of another folder, port or version. foreign: somebody else's under our name.
+// old: of an AutoDOM, but of another folder, port or version. odd: starts an AutoDOM in a form that setup
+// does not change, such as through a shell. foreign: somebody else's under our name.
 //
 // ctx holds every path and outside effect, so that tests never reach the real machine:
 //   platform, home, env, root (this AutoDOM), extensionDir, owned (npm install) or a clone,
@@ -28,7 +29,7 @@ import { skillFile } from "../guide.js";
 import { BROWSER_AREAS } from "./browser-areas.js";
 import { changeFiles, readText, removeEmpty } from "./client-files.js";
 import { jetbrains, Unreadable } from "./config-text.js";
-import { aiFile, aiRemoval, canonical, configLocations, describeChange, entryChange, entryRemoval, launchOn, movedTo, parsePort, readServers, rewritten, runs } from "./ide-configs.js";
+import { aiFile, aiRemoval, canonical, canSetPort, configLocations, describeChange, entryChange, entryRemoval, launchOn, movedTo, parsePort, readServers, rewritten, runs } from "./ide-configs.js";
 
 /** An area's name in the record and in ctx.picked. */
 export const keyOf = (area) => `${area.kind}:${area.id}`;
@@ -40,6 +41,13 @@ const again = (ctx, area) => `autodom setup --${area.kind}s ${area.id}${ctx.name
 // Why a file cannot be used, in words that quote nothing of it.
 const problem = (file, err) => new Error(err instanceof Unreadable ? `${file}: line ${err.line} cannot be read` : `${file}: ${err.code ?? err.message}`);
 
+// For an area that is set up where its client does not look now.
+const otherPlace = (client, written, now, variable, isSet) => ({
+  state: "action",
+  text: isSet ? `setup wrote to ${written}, but ${variable} is set here, so ${now} is looked at` : `setup wrote to ${written}, but here ${now} is looked at, because ${variable} is not set`,
+  fix: [isSet ? `If you start ${client} without ${variable}, take it away in this terminal and look again` : `If you start ${client} with ${variable}, set it in this terminal too and look again`],
+});
+
 const isOff = (s) => s?.value?.enabled === false || s?.value?.disabled === true;
 
 // What one settings file says about AutoDOM: { file, format, …, servers, mine, state, rewrite: the entries
@@ -49,7 +57,7 @@ function look(ctx, location) {
   const spot = { ...location, servers: [], mine: null, rewrite: [], others: [], add: false };
   const text = readText(location.file);
   if (text !== null) spot.servers = readServers(location.format, text);
-  const kinds = new Map(spot.servers.map((s) => [s, runs(s, { root: ctx.root, platform: ctx.platform })]));
+  const kinds = new Map(spot.servers.map((s) => [s, runs(s, { root: ctx.root, platform: ctx.platform, canKeepOptions: ctx.launch.command === "node" })]));
   // A clone does not take over an entry that runs the AutoDOM of npm: it is not old, and not ours.
   const works = (s) => kinds.get(s) === "here" || (kinds.get(s) === "npm" && ctx.owned);
   const portOf = (s) => parsePort(s.args ?? []) ?? 9876;
@@ -58,6 +66,10 @@ function look(ctx, location) {
   spot.mine = own.find((s) => s.name === ctx.name) ?? null;
   for (const s of spot.servers) {
     const old = kinds.get(s) === "old";
+    if (kinds.get(s) === "odd") {
+      if (s !== spot.mine) spot.others.push({ ...location, id: JSON.stringify([location.file, s.scope, s.name]), name: s.name, scope: s.scope, port: 9876, odd: true });
+      continue;
+    }
     if (!old && !(s === spot.mine && works(s) && !samePort(s))) continue;
     const entry = { ...location, id: JSON.stringify([location.file, s.scope, s.name]), name: s.name, scope: s.scope, oldCommand: s.command, oldArgs: s.args ?? [], port: portOf(s), works: !old, askedPort: s === spot.mine && ctx.portGiven ? ctx.port : null };
     // Of another name, such as autodom-dev: the user's own choice, so it is asked about by itself.
@@ -67,6 +79,7 @@ function look(ctx, location) {
   const top = spot.rewrite.filter((e) => e.scope === null);
   const good = own.find((s) => works(s) && samePort(s));
   if (location.legacy) spot.state = spot.rewrite.length ? "old" : "current";
+  else if (spot.mine && (kinds.get(spot.mine) === "odd" || (works(spot.mine) && !samePort(spot.mine) && !canSetPort(spot.mine)))) spot.state = "odd";
   else if (spot.mine && !works(spot.mine) && kinds.get(spot.mine) !== "old") {
     spot.state = "foreign";
     spot.npm = kinds.get(spot.mine) === "npm";
@@ -78,7 +91,7 @@ function look(ctx, location) {
 }
 
 // The first that is true of one of the files is true of the client.
-const ORDER = ["foreign", "old", "none", "current"];
+const ORDER = ["foreign", "odd", "old", "none", "current"];
 
 function clientArea({ id, name, present }) {
   const area = { kind: "client", id, name };
@@ -129,6 +142,9 @@ function clientArea({ id, name, present }) {
       }
     });
 
+  // Never with the command: it can hold secrets, and what it starts is not known for sure.
+  const oddText = (ctx, list) => `"${ctx.name}" in ${list.find((s) => s.state === "odd").file} starts an old AutoDOM, or this one, in a way setup does not change`;
+
   const stateOf = (list) => ORDER.find((s) => list.some((x) => x.state === s)) ?? "none";
 
   // The entry to add by hand, as the client's file would hold it.
@@ -143,15 +159,23 @@ function clientArea({ id, name, present }) {
     return entryChange(location, { name: ctx.name, launch })[0].edit(null).trimEnd().split("\n");
   };
 
+  // Setup wrote the entry into another file than the one that is read now.
+  const elsewhereOf = (ctx, list) => {
+    const spot = list.find((s) => s.variable);
+    const note = spot && ctx.record.of(key).find((n) => n.target !== spot.file && existsSync(n.target));
+    return note ? otherPlace(name, note.target, spot.file, spot.variable, spot.movedBy) : null;
+  };
+
   return Object.assign(area, {
     detect(ctx) {
       const here = present(ctx, places(ctx));
       try {
         const list = spots(ctx);
         const todo = preview(ctx, list).filter((c) => c.do !== "none");
-        const others = list.flatMap((s) => s.others).map(({ id: entry, name: called, scope, port, file }) => ({ id: entry, name: called, scope, port, file }));
+        const others = list.flatMap((s) => s.others).map(({ id: entry, name: called, scope, port, file, odd }) => ({ id: entry, name: called, scope, port, file, ...(odd && { odd }) }));
         const state = stateOf(list);
         const more = others.length ? { others } : {};
+        if (state === "odd") return { present: here, state, detail: oddText(ctx, list), ...more };
         if (state === "foreign") {
           const spot = list.find((s) => s.state === "foreign");
           return { present: here, state, detail: spot.npm ? `"${ctx.name}" in ${spot.file} runs the AutoDOM that npm installed` : `"${ctx.name}" in ${spot.file} runs something else`, ...more };
@@ -163,12 +187,17 @@ function clientArea({ id, name, present }) {
       }
     },
 
-    plan: (ctx) => preview(ctx, spots(ctx)).map((c) => ({ do: c.do, target: c.file, what: c.what })),
+    plan(ctx) {
+      const list = spots(ctx);
+      if (stateOf(list) === "odd") throw new Error(oddText(ctx, list));
+      return preview(ctx, list).map((c) => ({ do: c.do, target: c.file, what: c.what }));
+    },
 
     apply(ctx) {
       const list = spots(ctx);
       const foreign = list.find((s) => s.state === "foreign");
       if (foreign && !ctx.replace.has(key)) throw new Error(`"${ctx.name}" in ${foreign.file} ${foreign.npm ? "runs the AutoDOM that npm installed" : "runs something else"}. It was left as it is`);
+      if (list.some((s) => s.state === "odd")) throw new Error(oddText(ctx, list));
       const todo = changes(ctx, list);
       // What was written is noted in the same step: without the note the files are put back.
       const commit = (done) => {
@@ -205,6 +234,9 @@ function clientArea({ id, name, present }) {
       if (state === "foreign") {
         return { state: "action", text: area.detect(ctx).detail, fix: [`To replace it, run ${again(ctx, area)} in a terminal. To keep it, choose another name: --name <name>`] };
       }
+      if (state === "odd") return { state: "action", text: oddText(ctx, list), fix: ["To start this one, put this in its place yourself:", ...byHand(ctx, list.find((s) => s.state === "odd"))] };
+      const aside = state === "none" && elsewhereOf(ctx, list);
+      if (aside) return aside;
       if (state === "old") return { state: "action", text: "starts another AutoDOM than this one", fix: [again(ctx, area)] };
       if (state === "none" || todo.length) return { state: "action", text: "AutoDOM is not in its settings", fix: [again(ctx, area)] };
       const off = list.find((s) => isOff(s.used));
@@ -346,8 +378,9 @@ function skillArea({ id, name, user, moved = null, projectDir, clients, aliases 
   return Object.assign(area, {
     detect(ctx) {
       const { file, state } = look(ctx);
-      const present = (file !== null || covered(ctx)) && clients.some((c) => CLIENTS.find((a) => a.id === c).detect(ctx).present);
-      return { present, state: state === "none" && covered(ctx) ? "current" : state, ...(state === "foreign" && { detail: `${file} is not from AutoDOM` }) };
+      const none = file === null && !covered(ctx);
+      const present = !none && clients.some((c) => CLIENTS.find((a) => a.id === c).detect(ctx).present);
+      return { present, state: state === "none" && covered(ctx) ? "current" : state, ...(state === "foreign" && { detail: `${file} is not from AutoDOM` }), ...(none && { hint: "only for one project: no folder for all projects is confirmed" }) };
     },
 
     plan(ctx) {
@@ -365,7 +398,7 @@ function skillArea({ id, name, user, moved = null, projectDir, clients, aliases 
       const text = skillFile();
       // One that was there and is not setup's, such as a copy made by hand, stays the user's.
       const kind = ctx.record.find(key, file)?.kind ?? (state === "old" ? "changed" : "added");
-      const commit = ([d]) => ctx.record.put(key, { target: file, entry: "SKILL.md", written: text, created: d.created, kind, backup: d.backup, folder: d.folder });
+      const commit = ([d]) => ctx.record.put(key, { target: file, entry: "SKILL.md", written: text, created: d.created, kind, backup: d.backup, folder: d.folder, scope: ctx.scope });
       const [done] = changeFiles([{ file, edit: () => text, mode: 0o644, backup: !own }], { env: ctx.env, commit });
       return { changed: [{ target: file, created: done.created, ...(done.backup && { backup: done.backup }) }] };
     },
@@ -376,6 +409,8 @@ function skillArea({ id, name, user, moved = null, projectDir, clients, aliases 
       if (covered(ctx)) return { state: "ready", text: `reads the copy for ${other().name}` };
       if (!file) return { state: "action", text: `no folder for all projects is known for ${name}`, fix: [`In a project folder: ${again(ctx, area)} --scope project`] };
       if (state === "foreign") return { state: "action", text: `${file} is not from AutoDOM`, fix: ["Rename its folder, then run setup again"] };
+      const aside = state === "none" && moved && ctx.scope !== "project" && ctx.record.of(key).find((n) => n.scope === "user" && n.target !== file && existsSync(n.target));
+      if (aside) return otherPlace(name, aside.target, file, moved[0], movedDir(ctx) !== null);
       if (state === "none") return { state: "action", text: "no skill file", fix };
       if (state === "old") return { state: "action", text: "the skill file is of another version", fix };
       return { state: "ready", text: `has the skill file${movedDir(ctx) ? ` (${moved[0]} is set, so it is ${file})` : ""}` };
@@ -410,7 +445,7 @@ const SKILLS = [
   // cursor.com's page on skills now leads to another product's documentation (1 January 2027), so a
   // folder of Cursor's for all projects is not confirmed.
   { id: "cursor", name: "Cursor", user: null, projectDir: ".cursor/skills", clients: ["cursor"], readsCopyOf: "claude-code" },
-  { id: "copilot", name: "Copilot in VS Code", user: ".copilot/skills", moved: ["COPILOT_HOME", "skills"], projectDir: ".github/skills", clients: ["vscode"] },
+  { id: "copilot", name: "Copilot in VS Code", user: ".copilot/skills", projectDir: ".github/skills", clients: ["vscode"] },
 ].map(skillArea);
 
 export const AREAS = [...BROWSER_AREAS, ...CLIENTS, ...SKILLS];

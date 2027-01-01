@@ -77,4 +77,7 @@ test("the browser policy only with --company-policy; a wrong value stops before 
   const none = c.run("--port", String(await freePort()));
   assert.equal(none.code, 3, none.text);
   assert.match(none.text, /\.\/setup\.sh --browsers chrome,firefox/);
+  const d = clone();
+  for (const argv of [[], ["--brwosers", "chrome"], ["--port", "70000", "--clients", "codex", "--yes"], ["--clients", "emacs", "--yes"], ["--clients", "codex"]]) assert.equal(d.run(...argv).code, 3, argv.join(" "));
+  assert.equal(d.called(), "", "checked before anything is installed");
 });

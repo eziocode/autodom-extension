@@ -35,7 +35,7 @@ const KINDS = [
 // A clone has no command autodom: there it is the script in its folder.
 const FLAG = { setup: "", status: " --status", uninstall: " --uninstall" };
 const commands = (platform, { owned }, text) =>
-  owned ? text : text.replace(/\bautodom (setup|status|uninstall)\b/g, (_m, c) => `${platform === "win32" ? ".\\setup.ps1" : "./setup.sh"}${FLAG[c]}`);
+  owned ? text : text.replace(/\bautodom (setup|status|uninstall)\b/g, (_m, c) => `${platform === "win32" ? "powershell -ExecutionPolicy Bypass -File .\\setup.ps1" : "./setup.sh"}${FLAG[c]}`);
 
 // A skill file has the name of the AI tool it is for.
 const titleOf = (area) => (area.kind === "skill" ? `${area.name}, skill file` : area.name);
@@ -67,7 +67,9 @@ export async function runFlow(o) {
       return EXIT.ready;
     }
     if (opts.mode === "revoke") return await o.revoke({ port: opts.portGiven ? opts.port : null, log: io.log });
+    needs(opts, io);
     const ctx = context(o, opts);
+    if (opts.check) return EXIT.ready;
     if (opts.mode === "status") return await status(o, opts, ctx);
     return await (opts.mode === "uninstall" ? uninstall : setup)(o, opts, ctx);
   } catch (err) {
@@ -77,6 +79,19 @@ export async function runFlow(o) {
     io.log(commands(o.platform, o.install, `${copied ? `Nothing else was changed: AutoDOM was copied to ${o.install.root}.` : "Nothing was changed."} See: autodom setup --help`));
     return EXIT.usage;
   }
+}
+
+// What can be said before anything is read or changed: setup.sh asks it (--check) before it installs.
+function needs(opts, io) {
+  const given = opts.all || Object.keys(opts.lists).length > 0;
+  const sure = opts.yes || opts.dryRun;
+  if (opts.mode === "setup") {
+    if (!io.isTTY && opts.only === undefined && !(given && sure)) {
+      throw new Usage(`there is no terminal to ask in. Say what to set up, and --yes. For example:\n  ${EXAMPLE}`);
+    }
+    if (opts.extensionIds.length && given && sure && !opts.lists.browser?.length) throw new Usage("--extension-id is for a browser: name one with --browsers");
+  }
+  if (opts.mode === "uninstall" && !io.isTTY && !(given && sure)) throw new Usage("there is no terminal to ask in. Say what to take out, and --yes. For example:\n  autodom uninstall --browsers firefox --clients cursor --yes");
 }
 
 function context(o, opts) {
@@ -147,9 +162,6 @@ async function setup(o, opts, ctx) {
   const { log, say } = ctx;
   const old = opts.only !== undefined; // the way of calling it before 10.1: one browser, no questions
   const given = Object.keys(opts.lists).length > 0;
-  if (!io.isTTY && !old && !(given && (opts.yes || opts.dryRun))) {
-    throw new Usage(`there is no terminal to ask in. Say what to set up, and --yes. For example:\n  ${EXAMPLE}`);
-  }
   log("AutoDOM setup");
   log(`  ${{ darwin: "macOS", win32: "Windows", linux: "Linux" }[ctx.platform] ?? ctx.platform}, Node.js ${process.version.slice(1)}, AutoDOM ${ctx.owned ? "from npm" : "from a clone"} in ${ctx.show(ctx.root)}`);
   if (!existsSync(join(ctx.extensionDir, "manifest.json"))) {
@@ -180,6 +192,7 @@ async function setup(o, opts, ctx) {
     results.set(a, result);
     ctx.picked.delete(keyOf(a));
   };
+  for (const a of picked.filter((x) => found.get(x)?.state === "odd")) out(a, await verify(a, ctx));
   for (const a of picked.filter((x) => found.get(x)?.state === "foreign")) {
     const yes = a.kind === "client" && io.isTTY && !opts.yes ? await io.prompt.confirm(`${ctx.show(found.get(a).detail)}. Replace it?`, false) : false;
     if (yes === null) return stopped(ctx);
@@ -190,6 +203,10 @@ async function setup(o, opts, ctx) {
   const asides = [];
   for (const a of picked.filter((x) => !results.has(x))) {
     for (const other of found.get(a)?.others ?? []) {
+      if (other.odd) {
+        asides.push(`${a.name}: "${other.name}" in ${other.file} starts an AutoDOM in a way setup does not change. It is left as it is`);
+        continue;
+      }
       const which = `"${other.name}"${other.scope === null ? "" : ` of the project ${other.scope}`} in ${other.file}`;
       const yes = io.isTTY && !opts.yes ? await io.prompt.confirm(`${ctx.show(`${a.name}: ${which} starts the AutoDOM of another folder`)}. Let it start this one?`, false) : false;
       if (yes === null) return stopped(ctx);
@@ -306,7 +323,7 @@ async function choose(o, opts, ctx, found, { old, given }) {
     const all = areas.filter((a) => a.kind === kind);
     const list = opts.lists[kind];
     // An AI tool that only has an old entry of another name is not ticked either.
-    const suggested = (a) => found.get(a).present && !["foreign", "unreadable"].includes(found.get(a).state) && !(found.get(a).state === "none" && found.get(a).others);
+    const suggested = (a) => found.get(a).present && !["foreign", "odd", "unreadable"].includes(found.get(a).state) && !(found.get(a).state === "none" && found.get(a).others);
     if (list !== undefined) out.push(...(list === "all" ? all.filter((a) => found.get(a).present) : list));
     else if (opts.yes) out.push(...(given ? [] : all.filter(suggested)));
     else if (io.isTTY) {
@@ -330,9 +347,10 @@ const DAMAGED = (ctx) => `${ctx.record.file} cannot be read: what setup added be
 
 const folders = (areas, opts) => (opts.browserDirs.length ? areas.filter((a) => a.kind === "browser" && a.id === "folder") : []);
 
-function hint({ present, state, others }, kind) {
+function hint({ present, state, others, hint: own }, kind) {
+  if (own) return own;
   if (state === "none" && others) return `has "${others[0].name}", which starts another AutoDOM`;
-  const known = { current: "is set up", old: "starts an old AutoDOM: will be changed", foreign: "has another entry of this name", unreadable: "its settings cannot be read" }[state];
+  const known = { current: "is set up", old: "starts an old AutoDOM: will be changed", odd: "starts AutoDOM in a way setup does not change", foreign: "has another entry of this name", unreadable: "its settings cannot be read" }[state];
   if (known) return kind === "browser" && state === "old" ? "needs its helper renewed" : known;
   return present ? undefined : "not found on this computer";
 }
@@ -485,7 +503,6 @@ async function uninstall(o, opts, ctx) {
   const { io, areas = AREAS } = o;
   const { log, say } = ctx;
   const given = opts.all || Object.keys(opts.lists).length > 0;
-  if (!io.isTTY && !(given && (opts.yes || opts.dryRun))) throw new Usage("there is no terminal to ask in. Say what to take out, and --yes. For example:\n  autodom uninstall --browsers firefox --clients cursor --yes");
   log("AutoDOM uninstall");
   if (ctx.record.isDamaged()) say(`  ! ${DAMAGED(ctx)}. Only browsers can be taken out`);
   const wanted = (a) => opts.all || opts.lists[a.kind] === "all" || opts.lists[a.kind]?.includes(a);

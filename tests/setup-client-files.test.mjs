@@ -189,3 +189,23 @@ test("two setups at once keep each other's notes, and a lock that was left behin
   writeFileSync(lock, "");
   assert.throws(() => openRecord(d, process.env, { waitMs: 50 }).put("x", item("/5")), /another setup/);
 });
+
+test("the record's lock: a time in the future is stale, the file is named, and only one's own is released", posix, () => {
+  const d = dir();
+  const lock = join(d, "setup.json.lock");
+  const item = { target: "/f", entry: "e", written: "w", created: false };
+  writeFileSync(lock, "x");
+  const ahead = new Date(Date.now() + 3600000);
+  utimesSync(lock, ahead, ahead);
+  openRecord(d).put("x", item);
+  assert.deepEqual(readdirSync(d), ["setup.json"]);
+  writeFileSync(lock, "somebody");
+  assert.throws(() => openRecord(d, process.env, { waitMs: 50 }).put("x", item), (err) => err.message.includes(lock));
+  assert.equal(readFileSync(lock, "utf8"), "somebody");
+  // Taken over while the work went on: the new owner's lock stays.
+  writeFileSync(join(d, "setup.json"), JSON.stringify({ areas: {} }));
+  const old = new Date(Date.now() - 60000);
+  utimesSync(lock, old, old);
+  openRecord(d, process.env, { locked: () => writeFileSync(lock, "the next one") }).put("x", item);
+  assert.equal(readFileSync(lock, "utf8"), "the next one");
+});

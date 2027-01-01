@@ -152,8 +152,9 @@ folders and IDs given with `--browser-dir` and `--extension-id`.
 Exit codes: 0 all ready, 1 something failed, 2 something is left for you to do (such as adding the extension), 3 wrong
 option, 130 stopped.
 
-Setup follows the variables that move a tool's settings: `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GEMINI_CLI_HOME` and
-`COPILOT_HOME`. Set them in the terminal where you run setup, too.
+Setup follows the variables that move a tool's settings: `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `GEMINI_CLI_HOME`. Set
+them in the terminal where you run setup, too; `autodom status` says when a tool was set up in another place than the one
+it looks at now.
 
 **What was tested:** macOS with Chrome and Firefox. Setup on Windows and Linux, the other browsers, and whether each AI
 tool accepts its file were not. For Copilot in JetBrains on Windows the place of the file is not confirmed. If a tool
@@ -167,6 +168,10 @@ the move. Do not mix the two: with both registered, which folder serves the brow
 - **Old entries.** Tools whose entry `autodom` starts the clone are ticked. When you confirm, it starts the command
   `autodom`, with all the arguments for the server and the other settings it had, and the file gets a backup named
   `<file>.autodom-backup-<YYYYMMDD-HHMMSS>` beside it. What you untick stays as it is.
+- **Entries started in another way,** for example through a shell or `env`, are not changed, and setup does not print
+  their command, since it can hold secrets. It names the entry and prints the one to put in its place. Only
+  `node <file> …`, `autodom …` and `cmd /c autodom …` are changed. With the npm install, an entry that gives options to
+  `node` itself is left too, because the command `autodom` has no place for them.
 - **Entries of another name,** such as `autodom-dev`, are your own choice: setup asks about each one by itself, and with
   `--yes` leaves them. If you set one up with `setup.sh --name`, run `autodom setup --name <that name>`.
 - **The old server** is asked to stop once nothing is using it, unless you unticked all old entries. If it cannot be
@@ -229,10 +234,10 @@ cd autodom-extension
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
 
 # Without questions:
-.\setup.ps1 --browsers chrome --clients cursor --yes
+powershell -ExecutionPolicy Bypass -File .\setup.ps1 --browsers chrome --clients cursor --yes
 
 # A second entry on another port:
-.\setup.ps1 -Name autodom-edge -Port 9877
+powershell -ExecutionPolicy Bypass -File .\setup.ps1 -Name autodom-edge -Port 9877
 ```
 
 > `setup.ps1` was rewritten for 10.1.0 and has **not been run on Windows yet**.
@@ -243,7 +248,7 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1
 
 Both scripts:
 
-- check that Node.js is new enough (v20.19+, v22.12+, or v23+)
+- check that Node.js is new enough (v20.19+, v22.12+, or v23+), and your options
 - install the server's packages (`npm install`)
 - start the server once, as a test
 - start the setup described [above](#install-with-npm-recommended), with its questions and its
@@ -253,7 +258,8 @@ They need no administrator rights. `./setup.sh --status`, `--uninstall` and `--d
 
 #### The extension by browser policy
 
-`./setup.sh --company-policy` (Windows: `.\setup.ps1 -CompanyPolicy`) also writes and checks the Chromium policy files
+`./setup.sh --company-policy` (Windows:
+`powershell -ExecutionPolicy Bypass -File .\setup.ps1 -CompanyPolicy`) also writes and checks the Chromium policy files
 that install the extension on the whole computer, for Chrome/Edge and best-effort Brave. It asks for the administrator's
 password (Windows: UAC). Up to 10.0 the scripts did that without being asked; `--no-auto-update` and
 `--enable-auto-update` do nothing now.
@@ -403,7 +409,7 @@ Agents that load skills from disk can also be given the same text as a skill. Se
 | Claude Code | `~/.claude/skills/` | `.claude/skills/` |
 | Codex, Gemini CLI, Windsurf | `~/.agents/skills/` | `.agents/skills/` |
 | Copilot in VS Code | `~/.copilot/skills/` | `.github/skills/` |
-| Cursor | none that is confirmed | `.cursor/skills/`, unless Claude Code's is there: Cursor reads that one |
+| Cursor | none that is confirmed, so only for one project | `.cursor/skills/`, unless Claude Code's is there: Cursor reads that one |
 
 By hand: copy `skills/autodom/` there. The file is generated from `server/guide.js`.
 

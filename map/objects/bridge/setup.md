@@ -15,7 +15,7 @@ entity: ../../../server/setup/flow.js
 ([ws-auth](../permissions/ws-auth.md)): `server/setup/cli.js`, one program with the flags `--status`,
 `--uninstall`, `--revoke`. In an npm install it works on the [AutoDOM folder](app-folder.md), in a clone
 on the clone; `setup.sh` and `setup.ps1` install the server's packages, test the server
-(`scripts/mcp-selftest.mjs`) and start it. They write nothing else, but for the browser policy with
+(`scripts/mcp-selftest.mjs`) and start it. They ask it first (`--check`) whether the options are right. They write nothing else, but for the browser policy with
 `--company-policy` (`enterprise/`).
 
 ## Why this shape
@@ -31,7 +31,9 @@ it in temporary folders.
   An area has `detect`, `plan`, `apply`, `verify`, `remove`, browsers also `guide` (the comment at its top
   has the contract and what `ctx` holds). States: `none`, `current`, `old` (an AutoDOM of another folder or
   port), `foreign` (somebody else's under our name: only with a yes of its own), `unreadable`. Old entries of
-  another name are `others`: asked about one by one, left with `--yes`.
+  another name are `others`: asked about one by one, left with `--yes`. `odd`: starts an AutoDOM in another
+  form than `node [options] <file> …`, `autodom …` or `cmd /c autodom …` (`partsOf`, `ide-configs.js`): never
+  written, and never printed, since a command line can hold secrets.
 - `flow.js` (`runFlow`): detect, ask, summary, confirm, apply, guide, verify, report. One area that fails
   stops no other. It also asks servers of an old folder to retire ([bridge-roles](bridge-roles.md)), unless
   old entries were found and none was chosen. Exit codes (`EXIT`): 0 ready, 1 failed, 2 something for the
@@ -45,8 +47,8 @@ it in temporary folders.
   its port; `describeChange` names options without values). VS Code: the file of the user profile, key `servers`; `~/.vscode/mcp.json` is only
   looked through for old entries. JetBrains: every IDE folder from 2025.1 on, two files each.
 - Variables that move a client's settings are followed (`movedTo`: `CODEX_HOME`, `CLAUDE_CONFIG_DIR`,
-  `GEMINI_CLI_HOME`, `COPILOT_HOME`), or a client would be called ready that reads another file. An uninstall
-  also looks at the files in the record. `tests/helpers/isolate.cjs` takes the variables away.
+  `GEMINI_CLI_HOME`), or a client would be called ready that reads another file. An uninstall also looks at
+  the files in the record, and `verify` says when setup wrote to another place than today's. `tests/helpers/isolate.cjs` takes the variables away.
 - `config-text.js`: the text of JSON, TOML and JetBrains' XML. Only the entry changes, every other
   character stays. What cannot be read throws `Unreadable` with the line and never a word of the text.
 - `client-files.js` (`changeFiles`): backup `<file>.autodom-backup-<time>`, temporary file, "changed
@@ -55,7 +57,7 @@ it in temporary folders.
 - `record.js`: `<data folder>/setup.json`, mode 0600: per area the file, the entry's name, a hash of what
   was written, whether setup made the file and which folder, and `kind`: `added`, or `changed` for an entry
   that was there before. `remove` takes out only `added` ones that are still what was written. Each save
-  reads the file again under `setup.json.lock`; it is part of `changeFiles` (`commit`), so a change without
+  reads the file again under `setup.json.lock` (a stale one is renamed away, only one's own is released); it is part of `changeFiles` (`commit`), so a change without
   its note is put back.
 - Browsers: the helper is registered for the chosen ones only ([native-host](native-host.md)). The
   extension is added by the user: folder and page are opened, then it waits for a new `instanceId` in the

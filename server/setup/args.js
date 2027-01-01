@@ -37,6 +37,10 @@ export function parseArgs(argv, areas) {
       if (v === undefined || v === "" || (at < 0 && v.startsWith("--"))) throw new Usage(`${flag} needs ${what}`);
       return v;
     };
+    if (flag === "--check") {
+      out.check = true; // setup.sh and setup.ps1: are the options right, and is there a terminal where one is needed?
+      continue;
+    }
     if (flag === "--help" || flag === "-h") return { ...out, mode: "help" };
     if (MODES[flag]) {
       out.mode = MODES[flag];

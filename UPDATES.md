@@ -23,7 +23,7 @@ of its own on GitHub Pages. How depends on the browser and on how it was install
 
 ## Chromium (managed install + auto-update)
 
-From a clone, `./setup.sh --company-policy` (`.\setup.ps1 -CompanyPolicy`) runs the enrollment; without that option setup
+From a clone, `./setup.sh --company-policy` (Windows: `powershell -ExecutionPolicy Bypass -File .\setup.ps1 -CompanyPolicy`) runs the enrollment; without that option setup
 does not touch policies. The standalone scripts below are for fleet rollouts or for re-enrolling.
 
 ### One-time setup (per machine, as administrator)

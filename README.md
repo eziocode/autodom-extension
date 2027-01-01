@@ -79,7 +79,7 @@ Run it again at any time, for example for a second browser. What is set up alrea
 | `autodom setup --dry-run` | Shows what would change, and changes nothing |
 | `autodom setup --browsers chrome,firefox --clients claude-code,cursor --yes` | Without questions, for scripts |
 | `autodom status` | What is set up, what is broken, and how to mend it |
-| `autodom uninstall` | Takes out what setup added, and only that |
+| `autodom uninstall` | Takes out what setup added, and only that. To remove AutoDOM itself, run `autodom --stop` after it, then `npm uninstall -g @aswincodes/autodom`, see [INSTALL.md](INSTALL.md#uninstalling) |
 
 **Not tested:** setup on Windows and Linux, and with browsers other than Chrome and Firefox. The settings files of the
 AI tools are written as their documentation says, but not every tool was tried with them. `autodom setup --help` lists

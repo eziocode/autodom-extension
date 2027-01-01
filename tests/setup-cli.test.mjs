@@ -827,3 +827,34 @@ test("the summary says what an old entry will start, without the values of its o
   has(r, '"autodom": from the AutoDOM in /src/autodom-extension to the command autodom, keeps --token, port 9877, 1 more argument');
   hasNot(r, "ghp_");
 });
+
+test("an entry started through a shell: not ticked, named, never shown", opts, async () => {
+  const m = machine();
+  const file = join(m.home, ".cursor/mcp.json");
+  put(file, { mcpServers: { autodom: { command: "bash", args: ["-lc", `TOKEN=ghp_secret node ${OLD}`] }, "autodom-dev": { command: "env", args: ["T=ghp_secret", "node", OLD] } } });
+  const before = all(dirname(file));
+  for (const [argv, o] of [[["--clients", "cursor", "--yes"], { isTTY: false }], [["--clients", "cursor", "--dry-run"], { isTTY: false }], [["--status"], {}], [["--uninstall", "--all", "--yes"], {}], [[], { tick: { ...NONE, AI: ["Cursor"] } }]]) {
+    const r = await run(m, argv, o);
+    assert.ok(!JSON.stringify([r.text, r.calls]).includes("ghp_"), r.text);
+    hasNot(r, "starts AutoDOM\n", "/src/autodom");
+    if (argv[0] !== "--uninstall") has(r, "in a way setup does not change");
+    if (!argv.includes("--dry-run")) assert.equal(r.code, 2, r.text);
+    assert.deepEqual(r.calls.confirm, []);
+    if (!argv.length) assert.equal(r.calls.checkbox[1].items.find((i) => i.label === "Cursor").checked, false);
+  }
+  assert.deepEqual(all(dirname(file)), before);
+});
+
+test("on Windows a clone's hint can be run as it is", opts, async () => {
+  const m = machine({ clone: true });
+  m.platform = "win32";
+  const r = await run(m, [], { isTTY: false });
+  has(r, "powershell -ExecutionPolicy Bypass -File .\\setup.ps1 --browsers chrome,firefox");
+});
+
+test("the skill list says why Cursor has none for all projects", opts, async () => {
+  const m = machine();
+  mkdirSync(join(m.home, ".cursor"));
+  const r = await run(m, [], { tick: NONE });
+  assert.match(r.calls.checkbox[2].items.find((i) => i.label === "Cursor").hint, /only for one project/);
+});

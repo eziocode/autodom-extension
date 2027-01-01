@@ -1,6 +1,6 @@
 // Where MCP clients keep their servers, and AutoDOM's entry in those files: finding it, adding it,
 // pointing an old one at this install, taking it out. People who installed with the old clone +
-// setup.sh have entries that start `node <clone>/server/index.js` (or `npx autodom-server`); the npm
+// setup.sh have entries that start `node <clone>/server/index.js`; the npm
 // install wants the command `autodom` (`cmd /c autodom` on Windows), with `--port <n>` kept.
 //
 //   configLocations({ platform, home, env })   where each tool keeps its config (no I/O but one
@@ -44,7 +44,8 @@ const hasMcp = (folder) => Number(/^[A-Za-z]+(\d{4})\.\d/.exec(folder)?.[1]) >= 
 /**
  * The folder that the variable `name` gives a client in place of its usual one, or null. Only variables
  * that the client's own documentation has: CODEX_HOME (~/.codex), CLAUDE_CONFIG_DIR (~/.claude, and
- * .claude.json goes along), GEMINI_CLI_HOME (the folder that holds .gemini), COPILOT_HOME (~/.copilot).
+ * .claude.json goes along), GEMINI_CLI_HOME (the folder that holds .gemini). COPILOT_HOME is for Copilot's
+ * command line tool: VS Code's page on skills does not name it.
  */
 export function movedTo(env, name, { platform = process.platform, home = homedir() } = {}) {
   const value = envValue(env, name);
@@ -95,10 +96,10 @@ export function configLocations({ platform = process.platform, home = homedir(),
     }
   }
 
-  // movedBy: the variable that is set, for the user to see why it is this file.
+  // variable: the one that can move it; movedBy: the same when it is set, for the user to see why it is this file.
   const at = (variable, usual, ...rest) => {
     const dir = movedTo(env, variable, { platform, home });
-    return dir ? { file: p.join(dir, ...rest), movedBy: variable } : { file: p.join(usual, ...rest) };
+    return dir ? { file: p.join(dir, ...rest), variable, movedBy: variable } : { file: p.join(usual, ...rest), variable };
   };
   const all = [
     { client: "claude-code", tool: "Claude Code", ...at("CLAUDE_CONFIG_DIR", home, ".claude.json"), format: "json-claude-code" },
@@ -188,16 +189,10 @@ function serversKeyIn(format, text) {
   return null;
 }
 
-// `autodom` already, directly or through `cmd /c`.
-function runsAutodom(command, args) {
-  if (/^autodom(\.cmd)?$/i.test(baseName(command))) return true;
-  return /^cmd(\.exe)?$/i.test(baseName(command)) && /^\/c$/i.test(args[0] || "") && /^autodom(\.cmd)?$/i.test(baseName(args[1] || ""));
-}
-
 /**
  * The old AutoDOM entries in `locations`: a command or argument naming a server/index.js, cli.js
  * or wrapper.js whose install root (two folders up) is not `appDir` (real paths compared), under a
- * name or path that says autodom; or `npx … autodom-server`. An entry running `autodom` (or
+ * name or path that says autodom, and only in the form `node … <file> …` (runs, "old"). An entry running `autodom` (or
  * `cmd /c autodom`) is never old. `port` is the value after `--port`, else null. Missing files
  * and files that cannot be read are skipped; a file that does not parse goes into `unreadable`
  * (`{ tool, file, error, serversKey }`: error names the line only, serversKey is the JSON key its text uses or null) only when
@@ -241,24 +236,60 @@ export function findOldEntries({
   return { entries, unreadable };
 }
 
+// One path and nothing else: not a command line that only ends in one (`TOKEN=… node /x/server/index.js`).
+// A path may have spaces, but no second path, option or assignment after one.
+const isPath = (t) => /^(\/|[A-Za-z]:[\\/]|\\\\)/.test(t) && !/[\r\n"'`$;|&<>]/.test(t) && !/\s([\\/]|[A-Za-z]:[\\/]|-|[^\s\\/]*=)/.test(t);
+const isProgram = (t, name) => name.test(t) || (isPath(t) && name.test(baseName(t)));
+const NODE = /^node(\.exe)?$/i;
+const AUTODOM = /^autodom(\.cmd)?$/i;
+// Options of node that take the next argument as their value.
+const WITH_VALUE = /^(-r|--require|--import|--loader|--experimental-loader|-C|--conditions)$/;
+
+/**
+ * The parts of an entry that setup understands, or null for any other form, such as a shell or `env` in
+ * front: those are never changed, and never shown, because a command line can hold secrets.
+ *   { form: "autodom", before, rest }          `autodom …`, or `cmd /c autodom …`
+ *   { form: "node", before, file, rest }       `[path/]node [options] <file> …`
+ * before: how many arguments come before the file or the command's own ones.
+ */
+function partsOf(command, args) {
+  if (isProgram(command, AUTODOM)) return { form: "autodom", before: 0, rest: args };
+  if (isProgram(command, /^cmd(\.exe)?$/i) && /^\/c$/i.test(args[0] ?? "") && isProgram(args[1] ?? "", AUTODOM)) return { form: "autodom", before: 2, rest: args.slice(2) };
+  if (!isProgram(command, NODE)) return null;
+  let i = 0;
+  while (i < args.length && args[i].startsWith("-")) {
+    if (/^(-e|--eval|-p|--print|-|--)$|^--(eval|print)=/.test(args[i])) return null;
+    i += WITH_VALUE.test(args[i]) ? 2 : 1;
+  }
+  return SERVER_FILE.test(args[i] ?? "") ? { form: "node", before: i, file: args[i], rest: args.slice(i + 1) } : null;
+}
+
 /**
  * What a server entry starts: "npm" (the command autodom, or npx with the npm package), "here" (the
- * server in `root`), "old" (the server of another AutoDOM folder), or null, which is no AutoDOM.
+ * server in `root`), "old" (the server of another AutoDOM folder), "odd" (an AutoDOM, in a form that
+ * setup does not change), or null, which is no AutoDOM. canKeepOptions: node's own options have a place
+ * in the new entry; else an old one that has some is odd.
  */
-export function runs({ name, command, args = [] }, { root, realpath = realpathSync, platform = process.platform }) {
+export function runs({ name, command, args = [] }, { root, realpath = realpathSync, platform = process.platform, canKeepOptions = true }) {
   if (typeof command !== "string" || !Array.isArray(args) || !args.every((a) => typeof a === "string")) return null;
-  if (runsAutodom(command, args)) return "npm";
+  const parts = partsOf(command, args);
+  if (parts?.form === "autodom") return "npm";
   const tokens = [command, ...args];
-  if (tokens.some((t) => /^npx(\.cmd)?$/i.test(baseName(t)))) {
-    if (args.some((a) => /^@aswincodes\/autodom(@\S*)?$/i.test(a))) return "npm";
-    if (args.some((a) => /^autodom-server(@\S*)?$/i.test(a))) return "old";
-  }
-  const serverFile = tokens.find((t) => SERVER_FILE.test(t));
-  if (!serverFile) return null;
+  if (isProgram(command, /^npx(\.cmd)?$/i) && args.find((a) => !a.startsWith("-"))?.match(/^@aswincodes\/autodom(@\S*)?$/i)) return "npm";
   const fold = (p) => (isWin(platform) ? p.toLowerCase() : p);
-  if (fold(realOr(serverFile.replace(SERVER_FILE, ""), realpath)) === fold(realOr(root, realpath))) return "here";
-  return /autodom/i.test(name) || /autodom/i.test(serverFile) ? "old" : null;
+  if (parts) {
+    if (fold(realOr(parts.file.replace(SERVER_FILE, ""), realpath)) === fold(realOr(root, realpath))) return "here";
+    if (!/autodom/i.test(name) && !/autodom/i.test(parts.file)) return null;
+    return isPath(parts.file) && (canKeepOptions || parts.before === 0) ? "old" : "odd";
+  }
+  // Somewhere in it: the server's file under a name or path that says autodom, or the command itself.
+  const text = tokens.join("\n");
+  if (/server[\\/]+(index|cli|wrapper)\.js/i.test(text) && (/autodom/i.test(name) || /autodom/i.test(text))) return "odd";
+  return /(^|[\s"'\\/])(autodom(\.cmd)?|autodom-server(@[^\s"']*)?|@aswincodes\/autodom(@[^\s"']*)?)($|[\s"';])/i.test(text) ? "odd" : null;
 }
+
+/** Can only the port of this working entry be changed? Not that of `npx`, which is a form of its own. */
+export const canSetPort = ({ command, args = [] }) => partsOf(command, args) !== null;
 
 // ---- rewriting --------------------------------------------------------------------------------
 
@@ -285,12 +316,6 @@ function withEntry(format, text, { name, scope = null }, old, launch) {
   return launch.args.length ? json.set(next, [...path, "args"], launch.args) : json.remove(next, [...path, "args"]);
 }
 
-// Where the arguments for the server itself begin: after its file, or after the name of its npm package.
-function serverAt(tokens) {
-  const file = tokens.findIndex((t) => SERVER_FILE.test(t));
-  return file >= 0 ? file : tokens.findIndex((t) => /^autodom-server(@\S*)?$/i.test(t));
-}
-
 /** `args` with the port `port`, in the place and the form of the one that is there. */
 export function withPort(args, port) {
   const at = args.findIndex((a) => a === "--port" || a.startsWith("--port="));
@@ -304,11 +329,9 @@ export function withPort(args, port) {
 function repointed(entry, launch) {
   let next = { command: entry.oldCommand, args: entry.oldArgs };
   if (!entry.works) {
-    const tokens = [entry.oldCommand, ...entry.oldArgs];
-    const at = serverAt(tokens);
-    const rest = tokens.slice(at + 1);
-    const ownNode = launch.command === "node" && at > 0 && SERVER_FILE.test(tokens[at]);
-    next = ownNode ? { command: entry.oldCommand, args: [...entry.oldArgs.slice(0, at - 1), ...launch.args, ...rest] } : { command: launch.command, args: [...launch.args, ...rest] };
+    const parts = partsOf(entry.oldCommand, entry.oldArgs);
+    if (parts?.form !== "node" || !isPath(parts.file)) throw new Error(`${entry.name} in ${entry.file} is started in a way setup does not change`);
+    next = launch.command === "node" ? { command: entry.oldCommand, args: [...entry.oldArgs.slice(0, parts.before), ...launch.args, ...parts.rest] } : { command: launch.command, args: [...launch.args, ...parts.rest] };
   }
   return entry.askedPort ? { ...next, args: withPort(next.args, entry.askedPort) } : next;
 }
@@ -321,13 +344,11 @@ export function describeChange(entry, launch) {
   const before = parsePort(entry.oldArgs) ?? DEFAULT_PORT;
   const port = entry.askedPort && entry.askedPort !== before ? `port from ${before} to ${entry.askedPort}` : null;
   if (entry.works) return `"${entry.name}": ${port}`;
-  const tokens = [entry.oldCommand, ...entry.oldArgs];
-  const at = serverAt(tokens);
-  const from = SERVER_FILE.test(tokens[at]) ? `the AutoDOM in ${tokens[at].replace(SERVER_FILE, "")}` : "autodom-server";
+  const { file, before: options, rest } = partsOf(entry.oldCommand, entry.oldArgs);
+  const from = `the AutoDOM in ${file.replace(SERVER_FILE, "")}`;
   const to = launch.command === "node" ? "the one here" : "the command autodom";
-  const names = [];
+  const names = options ? ["node's own options"] : [];
   let more = 0;
-  const rest = tokens.slice(at + 1);
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === "--port") i++;
     else if (rest[i].startsWith("--port=")) continue;

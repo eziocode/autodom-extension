@@ -26,18 +26,28 @@ function Write-Fail($msg) { Write-Host "[X]  $msg" -ForegroundColor Red }
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $ServerDir = Join-Path $ScriptDir "server"
+$TestPort = 9876
+$PolicyId = "kpjdffgogiajnkajnjneiboaincnaokf" # of every official release
 $Setup = Join-Path $ServerDir "setup\cli.js"
 
 # PowerShell makes a list of chrome,firefox: setup wants it with the comma again.
 $SetupArgs = @($Rest | ForEach-Object { if ($_ -is [array]) { $_ -join "," } else { "$_" } })
+# --port and --extension-id are needed here too.
+for ($i = 0; $i -lt $SetupArgs.Count; $i++) {
+    $option, $value = $SetupArgs[$i] -split "=", 2
+    if ($null -eq $value -and $i + 1 -lt $SetupArgs.Count) { $value = $SetupArgs[$i + 1] }
+    if ($option -eq "--port" -and $value -match '^\d{1,5}$' -and $Port -eq 0) { $TestPort = [int]$value }
+    if ($option -eq "--extension-id" -and $value -match '^[a-p]{32}$') { $PolicyId = $value }
+}
 if ($Name) { $SetupArgs += @("--name", $Name) }
-if ($Port -ne 0) { $SetupArgs += @("--port", "$Port") } else { $Port = 9876 }
+if ($Port -ne 0) { $SetupArgs += @("--port", "$Port"); $TestPort = $Port }
 if ($ExtensionId) {
     if ($ExtensionId -notmatch '^[a-p]{32}$') {
         Write-Fail "Invalid extension ID '$ExtensionId': it has 32 letters from a to p"
         exit 3
     }
     $SetupArgs += @("--extension-id", $ExtensionId)
+    $PolicyId = $ExtensionId
 }
 if ($NoAutoUpdate) { Write-Warn "-NoAutoUpdate does nothing any more. The browser policy is only installed with -CompanyPolicy." }
 
@@ -55,7 +65,7 @@ if (-not (($major -eq 20 -and $minor -ge 19) -or ($major -eq 22 -and $minor -ge 
 
 if ($Help) {
     Write-Host @"
-Usage: .\setup.ps1 [-Name <name>] [-Port <port>] [-ExtensionId <id>] [-CompanyPolicy] [options of setup]
+Usage: powershell -ExecutionPolicy Bypass -File .\setup.ps1 [-Name <name>] [-Port <port>] [-ExtensionId <id>] [-CompanyPolicy] [options of setup]
 
 Installs the server's packages, tests the server, then asks which browsers, AI tools and
 skill files to set up.
@@ -82,6 +92,10 @@ if ($SetupArgs | Where-Object { @("--dry-run", "--status", "--uninstall") -conta
     exit $LASTEXITCODE
 }
 
+# Before anything is installed: are the options right, and is there a terminal to ask in, or --yes?
+& node $Setup --check @SetupArgs
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 # What a program writes to stderr must not stop the script: the exit codes decide.
 $ErrorActionPreference = "Continue"
 
@@ -99,27 +113,26 @@ Write-Ok "Packages installed"
 
 # A real MCP handshake. Another AutoDOM server may hold the port: this one joins it, which is fine.
 Write-Host "Testing the server..."
-$testOutput = & node (Join-Path $ScriptDir "scripts\mcp-selftest.mjs") (Join-Path $ServerDir "index.js") --port "$Port" --timeout 20000 2>&1
+$testOutput = & node (Join-Path $ScriptDir "scripts\mcp-selftest.mjs") (Join-Path $ServerDir "index.js") --port "$TestPort" --timeout 20000 2>&1
 if ($LASTEXITCODE -ne 0) {
     Write-Fail "The server does not answer"
     $testOutput | ForEach-Object { Write-Host "$_" }
     exit 1
 }
-Write-Ok "The server answers on port $Port"
+Write-Ok "The server answers on port $TestPort"
 
 if ($CompanyPolicy) {
     $installer = Join-Path $ScriptDir "enterprise\install.ps1"
-    $policyId = if ($ExtensionId) { $ExtensionId } else { "kpjdffgogiajnkajnjneiboaincnaokf" }
     Write-Host "Installing the browser policy. Windows asks for administrator rights."
     try {
         $policyProcess = Start-Process powershell.exe `
-            -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$installer`"", '-ExtensionId', $policyId) `
+            -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$installer`"", '-ExtensionId', $PolicyId) `
             -Verb RunAs -Wait -PassThru -ErrorAction Stop
         if ($policyProcess.ExitCode -ne 0) { throw "enterprise\install.ps1 exited with code $($policyProcess.ExitCode)" }
         Write-Ok "Policy files installed. Restart the browser, then look for ExtensionSettings on its policy page"
     } catch {
         Write-Warn "The policy was not installed: $_"
-        Write-Host "     Later, in an elevated PowerShell: powershell -ExecutionPolicy Bypass -File `"$installer`" -ExtensionId $policyId"
+        Write-Host "     Later, in an elevated PowerShell: powershell -ExecutionPolicy Bypass -File `"$installer`" -ExtensionId $PolicyId"
     }
 }
 

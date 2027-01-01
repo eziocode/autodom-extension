@@ -14,8 +14,8 @@ One setup for everything: `autodom setup` now asks which browsers, AI tools and 
   Run it again to add a browser or a tool.
 - **It sets up nine AI tools:** Claude Code, Claude Desktop, Codex, Cursor, VS Code, JetBrains AI Assistant, Copilot in
   JetBrains, Gemini CLI and Windsurf. Other servers and settings in their files stay as they are, a backup is kept, and a
-  file that cannot be read is left alone and named. It follows `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GEMINI_CLI_HOME` and
-  `COPILOT_HOME`.
+  file that cannot be read is left alone and named. An entry that starts AutoDOM through a shell is
+  named, not changed. It follows `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and `GEMINI_CLI_HOME`.
 - **New: `autodom status`** (or `autodom doctor`) shows what is set up and what is broken, with the fix.
 - **New: `autodom uninstall`** takes out what setup added, and only that. An entry that you had before stays.
 - **For scripts:** `autodom setup --browsers chrome,firefox --clients cursor --yes`, and `--dry-run` to only look.

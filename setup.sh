@@ -87,10 +87,8 @@ if [ "$LOOK" = "yes" ]; then
     fi
     exec node "$SETUP" "${ARGS[@]}"
 fi
-if ! [[ "$PORT" =~ ^[0-9]{1,5}$ ]]; then
-    echo -e "${RED}✗ --port is a number from 1 to 65535${NC}"
-    exit 3
-fi
+# Before anything is installed: are the options right, and is there a terminal to ask in, or --yes?
+node "$SETUP" --check ${ARGS[@]+"${ARGS[@]}"} || exit $?
 if ! [[ "$EXTENSION_ID" =~ ^[a-p]{32}$ ]]; then
     echo -e "${RED}✗ Invalid extension ID '$EXTENSION_ID': it has 32 letters from a to p${NC}"
     exit 3
