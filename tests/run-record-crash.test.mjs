@@ -30,9 +30,23 @@ function gated(...tools) {
     open: (tool) => gates[tool].splice(0).forEach((r) => r()),
   };
 }
+// Clean-up runs last first, all of it: a folder goes only when no server writes into it any more,
+// and a step that fails leaves no server behind, which would keep this file running for ever.
+const steps = new WeakMap(); // test -> its steps
+function atEnd(t, step) {
+  if (!steps.has(t)) {
+    steps.set(t, []);
+    t.after(async () => {
+      const failed = [];
+      for (const step of steps.get(t).reverse()) await Promise.resolve().then(step).catch((err) => failed.push(err));
+      if (failed.length) throw failed[0];
+    });
+  }
+  steps.get(t).push(step);
+}
 async function first(t, answer, env = HELD, opts) {
   const bridge = await startBridge(answer, env, opts);
-  t.after(async () => {
+  atEnd(t, async () => {
     await bridge.kill();
     rmSync(bridge.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
@@ -49,7 +63,7 @@ const UNDECIDED = { undecided: true };
 // The next server on the same folder, by default with the same settings.
 async function again(t, home, env = HELD, answer = () => ({ success: true })) {
   const next = await startBridge(answer, { ...env, AUTODOM_HOME: home });
-  t.after(() => next.kill());
+  atEnd(t, () => next.kill());
   return next;
 }
 // The user says yes; the reply of confirm_action is not waited for.
@@ -212,7 +226,7 @@ test("the record cannot be written: the approved call is not made", { skip: noCh
   const { bridge, held } = await paused(t, TWO, gated().answer);
   const dir = join(bridge.home, "runs");
   chmodSync(dir, 0o500);
-  t.after(() => existsSync(dir) && chmodSync(dir, 0o700));
+  atEnd(t, () => existsSync(dir) && chmodSync(dir, 0o700));
   await bridge.approve(held.confirmId);
   const r = await bridge.call("confirm_action", { confirmId: held.confirmId });
   chmodSync(dir, 0o700);
@@ -329,7 +343,7 @@ test("5w: the record cannot be written: the call of the other branch is not made
   const { bridge } = await paused(t, code, gated().answer);
   const dir = join(bridge.home, "runs");
   chmodSync(dir, 0o500);
-  t.after(() => existsSync(dir) && chmodSync(dir, 0o700));
+  atEnd(t, () => existsSync(dir) && chmodSync(dir, 0o700));
   await wait(1500);
   chmodSync(dir, 0o700);
   assert.equal(sent(bridge, "hover"), 0);
