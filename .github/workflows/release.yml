@@ -15,7 +15,7 @@ on:
         required: false
         type: string
       sign_firefox:
-        description: "Only sign the Firefox add-on of a version that is already released: sends it to Mozilla (unlisted), releases nothing else. Needs the AMO_JWT_* secrets."
+        description: "Only submit the Firefox add-on of a version that is already released to its page at Mozilla, releases nothing else. Needs the AMO_JWT_* secrets."
         required: false
         type: boolean
         default: false
@@ -35,7 +35,7 @@ env:
   CHROME_EXTENSION_ID: ${{ vars.CHROME_EXTENSION_ID }}
 
 jobs:
-  # Not in a signing run (sign_firefox): then none of the jobs up to `npm` run, and the released
+  # Not in a Firefox run (sign_firefox): then none of the jobs up to `npm` run, and the released
   # Chromium files stay as they are.
   build:
     if: inputs.sign_firefox != true
@@ -347,10 +347,11 @@ jobs:
             echo "Existing installs will pick up this version on their next scheduled update check."
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # The three Firefox jobs are off unless a person starts this workflow with sign_firefox turned on, and
-  # are then the only ones (docs/RELEASE-SIGNING.md). They sign a version that is already released.
-  # Divided as above: `firefox-build` can only read, `firefox-sign` holds Mozilla's keys, is the one
-  # that contacts Mozilla and runs our own script only, `firefox` may write and installs nothing.
+  # The two Firefox jobs are off unless a person starts this workflow with sign_firefox turned on, and
+  # are then the only ones (docs/RELEASE-SIGNING.md). They submit a version that is already released to
+  # the add-on's page at Mozilla, and do not wait until it is there: Mozilla publishes it. Nothing goes to
+  # the GitHub Release or gh-pages. Divided as above: `firefox-build` runs the build and can only read,
+  # `firefox-submit` holds Mozilla's keys, is the one that contacts Mozilla and runs our own script only.
   firefox-build:
     if: inputs.sign_firefox == true
     runs-on: ubuntu-latest
@@ -358,7 +359,6 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.ver.outputs.version }}
-      signed: ${{ steps.earlier.outputs.signed }}
     steps:
       - name: Find the released version
         id: ver
@@ -373,7 +373,7 @@ jobs:
             exit 1
           fi
           if ! gh release view "v${VERSION}" >/dev/null; then
-            echo "✘ v${VERSION} is not released yet; release it first, then sign it" >&2
+            echo "✘ v${VERSION} is not released yet; release it first, then submit it" >&2
             exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -389,25 +389,7 @@ jobs:
         with:
           node-version: 22.x
 
-      - name: Refuse a version older than the live one
-        run: |
-          git fetch origin +gh-pages:refs/remotes/origin/gh-pages
-          git worktree add --detach gh-pages-publish origin/gh-pages
-          node scripts/firefox-channel-guard.mjs gh-pages-publish/firefox-updates.json "$V"
-
-      # Mozilla signs a version number once, so a second run takes the add-on of the first.
-      - name: Look for an add-on that was signed earlier
-        id: earlier
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir -p dist
-          if gh release download "v${V}" --pattern "autodom-firefox-${V}.xpi" --dir dist; then
-            echo "signed=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Build the Firefox add-on
-        if: steps.earlier.outputs.signed != 'true'
         run: |
           node scripts/build-extensions.mjs
           node -e '
@@ -421,14 +403,14 @@ jobs:
       - name: Hand the add-on to the next job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ steps.earlier.outputs.signed == 'true' && 'firefox-signed' || 'firefox-unsigned' }}
-          path: dist/autodom-firefox-${{ steps.ver.outputs.version }}.*
+          name: firefox
+          path: dist/autodom-firefox-${{ steps.ver.outputs.version }}.zip
           if-no-files-found: error
 
   # Mozilla's keys are here and nowhere else. Nothing is installed: scripts/sign-firefox.mjs uses Node only.
-  firefox-sign:
+  firefox-submit:
     needs: firefox-build
-    if: inputs.sign_firefox == true && needs.firefox-build.outputs.signed != 'true'
+    if: inputs.sign_firefox == true
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -446,108 +428,16 @@ jobs:
       - name: Get the add-on
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: firefox-unsigned
+          name: firefox
           path: dist
 
       # Stops before anything is sent when a key is missing.
-      - name: Sign the add-on (unlisted)
+      - name: Submit the add-on to its page at Mozilla
         env:
           AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
           V: ${{ needs.firefox-build.outputs.version }}
-        run: node scripts/sign-firefox.mjs --zip "dist/autodom-firefox-${V}.zip" --notes docs/FIREFOX-REVIEW-NOTES.md --out "dist/autodom-firefox-${V}.xpi"
-
-      - name: Hand on the signed add-on
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: firefox-signed
-          path: dist/autodom-firefox-${{ needs.firefox-build.outputs.version }}.xpi
-          if-no-files-found: error
-
-  # Adds the .xpi to the GitHub Release and publishes the two Firefox files, never an older version
-  # than the live one. `firefox-sign` is skipped when the add-on was signed earlier.
-  firefox:
-    needs: [firefox-build, firefox-sign]
-    if: inputs.sign_firefox == true && !cancelled() && needs.firefox-build.result == 'success' && (needs.firefox-sign.result == 'success' || needs.firefox-build.outputs.signed == 'true')
-    concurrency:
-      group: firefox-signing
-      cancel-in-progress: false
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write   # attach the add-on to the GitHub Release + push to gh-pages
-    env:
-      V: ${{ needs.firefox-build.outputs.version }}
-    steps:
-      - name: Checkout the release tag
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: refs/tags/v${{ needs.firefox-build.outputs.version }}
-
-      - name: Use Node.js 22
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 22.x
-
-      - name: Get the signed add-on
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: firefox-signed
-          path: dist
-
-      # Built here again, from the tag: also an add-on that a person attached has to be this one.
-      - name: Check the signed add-on against the build
-        run: |
-          node scripts/build-extensions.mjs
-          node scripts/check-signed-firefox.mjs --xpi "dist/autodom-firefox-${V}.xpi" --build dist/firefox
-          node -e '
-            const { version } = JSON.parse(require("fs").readFileSync("dist/firefox/manifest.json", "utf8"));
-            if (version !== process.env.V) {
-              console.error(`✘ the tag builds v${version}, not v${process.env.V}`);
-              process.exit(1);
-            }
-          '
-
-      - name: Attach the add-on to the GitHub Release
-        if: needs.firefox-build.outputs.signed != 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "v${V}" "dist/autodom-firefox-${V}.xpi"
-
-      - name: Publish the Firefox update channel
-        run: |
-          node scripts/build-update-manifests.mjs \
-            --version "$V" \
-            --xpi-url "https://github.com/${AUTODOM_REPO_SLUG}/releases/download/v${V}/autodom-firefox-${V}.xpi" \
-            --xpi-sha256 "$(sha256sum "dist/autodom-firefox-${V}.xpi" | awk '{print $1}')" \
-            --out-dir dist/update-manifests
-          # Signing takes a while: look at the branch as it is now.
-          git fetch origin +gh-pages:refs/remotes/origin/gh-pages
-          git worktree add --detach gh-pages-publish origin/gh-pages
-          node scripts/firefox-channel-guard.mjs gh-pages-publish/firefox-updates.json "$V"
-          cp dist/update-manifests/firefox-updates.json gh-pages-publish/firefox-updates.json
-          cp "dist/autodom-firefox-${V}.xpi" gh-pages-publish/autodom-firefox.xpi
-          cd gh-pages-publish
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git config user.name "github-actions[bot]"
-          git add firefox-updates.json autodom-firefox.xpi
-          if git diff --cached --quiet; then
-            echo "The Firefox channel is already current."
-          else
-            git commit -m "Deploy the Firefox add-on v${V}"
-            git push origin HEAD:gh-pages
-          fi
-
-      - name: Verify the live Firefox channel
-        run: |
-          for attempt in {1..12}; do
-            if node scripts/verify-update-channel.mjs "https://eziocode.github.io/autodom-extension" "$V" --firefox; then
-              echo "- Firefox: signed add-on v${V} and firefox-updates.json published to \`gh-pages\`." >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-            echo "GitHub Pages not current yet (attempt ${attempt}/12); retrying in 10s…"
-            sleep 10
-          done
-          exit 1
+        run: node scripts/sign-firefox.mjs --zip "dist/autodom-firefox-${V}.zip" --version "$V" --notes docs/FIREFOX-REVIEW-NOTES.md --listing docs/FIREFOX-LISTING.md
 
   # Publishes the npm package @aswincodes/autodom with npm trusted publishing (OIDC): no token
   # and no 2FA prompt. Needs a one-time setting on npmjs.com: the package's Settings → Trusted

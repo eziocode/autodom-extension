@@ -40,9 +40,14 @@ const CARD_RE = /\b(?:\d{4}[- ]?){3}\d{4}\b/g;
 const PAIR_RE =
   /((?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|token|authorization)["'`]?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|[^\s"'`,;&)}\]]+)/gi;
 
-/** Free text with credentials masked; everything else is left as it is. */
+// The words of a chat question in the script of AutoDOM's own look at the page
+// (buildActivePageSnapshotScript in index.js). They hold letters, digits, _ and - only.
+const QUESTION_RE = /\b(QUERY_HINTS = )\[[^\]]*\]/g;
+
+/** Free text with credentials and the words of a chat question masked; everything else is left as it is. */
 export function redactText(text) {
   return String(text)
+    .replace(QUESTION_RE, `$1${MASK}`)
     .replace(URL_USERINFO_RE, `$1${MASK}@`)
     .replace(URL_PARAM_RE, `$1${MASK}`)
     .replace(BEARER_RE, `$1 ${MASK}`)
@@ -141,4 +146,24 @@ export function redactParams(value, depth = 0) {
   const out = {};
   for (const [k, v] of Object.entries(value)) out[k] = SECRET_KEY.test(k) ? MASK : redactParams(v, depth + 1);
   return out;
+}
+
+/**
+ * An error for a log: its kind, without its message. Messages quote what was being read: a chat, a
+ * page, a reply, a key. stack: also where in our code it was. Errors of the system about our own ports
+ * and files may be logged as they are.
+ */
+export function errorForLog(err, { stack = false } = {}) {
+  const word = (value) => (typeof value === "string" && /^[\w.-]{1,60}$/.test(value) ? value : null);
+  const kind = [
+    word(err?.name) ?? "error",
+    word(err?.code) ?? word(err?.cause?.code),
+    Number.isInteger(err?.status) ? `HTTP ${err.status}` : null,
+  ].filter(Boolean).join(", ");
+  if (!stack || typeof err?.stack !== "string") return kind;
+  // The message comes first and can have any number of lines.
+  const message = String(err.message ?? "");
+  const end = message ? err.stack.indexOf(message) : 0;
+  const frames = end < 0 ? [] : err.stack.slice(end + message.length).split("\n").filter((line) => /^\s+at /.test(line));
+  return [kind, ...frames].join("\n");
 }

@@ -106,10 +106,10 @@ can share one definition of "where" and "what kind".
 `--no-wait`. Prints to stdout, two-space indent, `~` for the home folder when a path is inside it.
 
 Firefox has no extensions page for this folder: a browser with an `addonUrl` in the table gets the
-link of the signed add-on and its own steps (`printAddonSteps`), and nothing is revealed, copied or
-opened. `addonPublished` first asks that link (HEAD, 5 s, only when Firefox was chosen): a 404 prints
-that nothing is published yet and ends setup without waiting; no clear answer prints the link with a
-warning. The browser is chosen before the folder is shown. Firefox as the only one found is asked
+link of the add-on's page at Mozilla and its own steps (`printAddonSteps`), and nothing is revealed,
+copied or opened. `addonPublished` first asks Mozilla's public API (`addonApi`, 5 s, only when Firefox was
+chosen) which version is on the page: one older than `FIREFOX_ADDON_MIN`, or no add-on, prints that and
+ends setup without a link and without waiting; no clear answer prints the link with the version it needs. The browser is chosen before the folder is shown. Firefox as the only one found is asked
 about; without a terminal it is only named (`autodom setup --browser firefox`).
 
 - `<app>/extension/manifest.json` missing: `  ✗ AutoDOM is not installed in <app>. Run: npm install

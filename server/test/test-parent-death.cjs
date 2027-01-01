@@ -277,7 +277,7 @@ function startDirect(c) {
 async function survivesUncaught() {
   const c = await makeCase("uncaught exception, stderr open", { ...ROLES.owner, PROBE_THROW_ONCE_MS: "1000" });
   const run = startDirect(c);
-  await waitFor(() => /Uncaught exception \(kept alive\): Error: probe-throw\n\s+at /.test(run.err), 10000, "the logged exception");
+  await waitFor(() => /Uncaught exception \(kept alive\): Error\n\s+at /.test(run.err), 10000, "the logged exception");
   run.proc.stdin.write(request(2, "tools/list"));
   await waitFor(() => run.out.includes('"id":2'), 10000, "an answer after the exception");
   run.proc.stdin.end();

@@ -6,7 +6,7 @@
 import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -19,7 +19,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   FIREFOX_EXTENSION_ID,
@@ -27,14 +28,17 @@ import {
   browserDirs,
   hostHome,
   installNativeHost,
+  nativeHostTargets,
   parseWrapper,
   readNativeHostRegistration,
+  renewFirefoxManifest,
   repairNativeHostIfMissing,
   stableNodePath,
   uninstallNativeHost,
   windowsWrapperText,
 } from "../server/native-host-install.js";
 import { FIREFOX_ID } from "../scripts/firefox-manifest.mjs";
+import { freePort } from "./helpers/free-port.mjs";
 
 const opts = { skip: process.platform === "win32" };
 const DEFAULT_ID = "kpjdffgogiajnkajnjneiboaincnaokf";
@@ -301,7 +305,7 @@ for (const [platform, [profiles, hosts]] of Object.entries(FIREFOX_PLACES)) {
     const path = join(home, hosts, `${HOST_NAME}.json`);
     assert.deepEqual(registered, [path]);
     const manifest = readJson(path);
-    assert.deepEqual(manifest.allowed_extensions, ["autodom@eziocode.github.io"]);
+    assert.deepEqual(manifest.allowed_extensions, [FIREFOX_ID]);
     assert.equal("allowed_origins" in manifest, false);
     assert.equal(manifest.name, HOST_NAME);
     assert.equal(manifest.type, "stdio");
@@ -312,6 +316,66 @@ for (const [platform, [profiles, hosts]] of Object.entries(FIREFOX_PLACES)) {
     assert.equal(existsSync(path), false);
   });
 }
+
+// What 10.0.0 wrote: its add-on had another ID.
+const ID_OF_10_0_0 = "autodom@eziocode.github.io";
+
+for (const [platform, [profiles, hosts]] of [...Object.entries(FIREFOX_PLACES), ["win32", [".", "AutoDOM/native-host"]]]) {
+  test(`a manifest from 10.0.0 gets the new add-on ID when the server starts (${platform})`, opts, (t) => {
+    const { home, serverDir } = homeWith(t, profiles, "Library/Application Support/Google/Chrome");
+    const place = { env: platform === "win32" ? { LOCALAPPDATA: home } : {}, home, platform };
+    installNativeHost({ serverDir, ...place, reg: () => {} });
+    const path = join(home, hosts, platform === "win32" ? `${HOST_NAME}.firefox.json` : `${HOST_NAME}.json`);
+    const now = readFileSync(path, "utf8");
+    const old = now.replace(FIREFOX_ID, ID_OF_10_0_0);
+    assert.notEqual(old, now);
+
+    assert.equal(renewFirefoxManifest({ serverDir, ...place }), false, "a current one stays as it is");
+    writeFileSync(path, old);
+    const other = makeServerDir(home, "other", "server");
+    assert.equal(renewFirefoxManifest({ serverDir: other, ...place }), false, "the helper is another checkout's");
+    assert.equal(readFileSync(path, "utf8"), old);
+    assert.equal(renewFirefoxManifest({ serverDir, ...place }), true);
+    assert.equal(readFileSync(path, "utf8"), now, "only the ID has changed");
+
+    // A damaged manifest of another browser, which comes first, does not keep Firefox's from it.
+    const [first] = nativeHostTargets({ ...place }).manifests;
+    assert.notEqual(first, path);
+    for (const damaged of ["{ half", "null", ""]) {
+      mkdirSync(dirname(first), { recursive: true });
+      writeFileSync(first, damaged);
+      writeFileSync(path, old);
+      assert.equal(renewFirefoxManifest({ serverDir, ...place }), true, JSON.stringify(damaged));
+      assert.equal(readFileSync(path, "utf8"), now);
+      assert.equal(readFileSync(first, "utf8"), damaged, "and it is left as it is");
+    }
+
+    for (const text of [old.replace(HOST_NAME, "com.other"), old.replace("native-host.", "mine."), "not JSON"]) {
+      writeFileSync(path, text);
+      assert.equal(renewFirefoxManifest({ serverDir, ...place }), false);
+      assert.equal(readFileSync(path, "utf8"), text, "somebody else's");
+    }
+    rmSync(path);
+    assert.equal(renewFirefoxManifest({ serverDir, ...place }), false);
+    assert.equal(existsSync(path), false, "registering anew is for setup");
+  });
+}
+
+test("starting the server renews a manifest from 10.0.0", opts, async (t) => {
+  const [profiles, hosts] = FIREFOX_PLACES[process.platform];
+  const { home } = homeWith(t, profiles, "tmp");
+  const { AUTODOM_NATIVE_HOST_HOME: _helper, AUTODOM_BROWSER_DIRS: _browsers, XDG_CONFIG_HOME: _config, ...rest } = process.env;
+  const env = { ...rest, HOME: home, CFFIXED_USER_HOME: home, AUTODOM_HOME: join(home, ".autodom"), TMPDIR: join(home, "tmp"), AUTODOM_TEST_ROOT: home };
+  const serverDir = fileURLToPath(new URL("../server", import.meta.url));
+  installNativeHost({ serverDir, env, home });
+  const path = join(home, hosts, `${HOST_NAME}.json`);
+  const now = readFileSync(path, "utf8");
+  writeFileSync(path, now.replace(FIREFOX_ID, ID_OF_10_0_0));
+  const server = spawn(process.execPath, [join(serverDir, "index.js"), "--port", String(await freePort())], { env, stdio: ["pipe", "ignore", "ignore"] });
+  t.after(() => server.kill("SIGKILL"));
+  for (const end = Date.now() + 20000; readFileSync(path, "utf8") !== now && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(readFileSync(path, "utf8"), now);
+});
 
 test("without Firefox nothing is made for it", opts, (t) => {
   for (const platform of ["darwin", "linux"]) {
@@ -360,7 +424,7 @@ test("Windows registers Firefox under HKCU\\Software\\Mozilla, with a manifest o
   const key = `HKCU\\Software\\Mozilla\\NativeMessagingHosts\\${HOST_NAME}`;
   assert.ok(registered.includes(key), registered.join("\n"));
   const valueOf = (k) => calls.find((a) => a[0] === "add" && a[1] === k)?.[6];
-  assert.deepEqual(readJson(valueOf(key)).allowed_extensions, ["autodom@eziocode.github.io"]);
+  assert.deepEqual(readJson(valueOf(key)).allowed_extensions, [FIREFOX_ID]);
   assert.equal("allowed_origins" in readJson(valueOf(key)), false);
   const chrome = readJson(valueOf(`HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${HOST_NAME}`));
   assert.deepEqual(chrome.allowed_origins, [`chrome-extension://${DEFAULT_ID}/`]);

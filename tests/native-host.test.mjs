@@ -9,7 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { linkFilePath, linkProof, writeLinkFile } from "../server/link-auth.js";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { installNativeHost } from "../server/native-host-install.js";
+import { FIREFOX_EXTENSION_ID, installNativeHost } from "../server/native-host-install.js";
 import { WebSocketServer } from "../server/node_modules/ws/wrapper.mjs";
 import { freePort, holdPort } from "./helpers/free-port.mjs";
 
@@ -97,7 +97,7 @@ test("native host rejects unknown commands without crashing", async () => {
 // Chrome starts the helper with the extension's origin, Firefox with [manifest path, add-on ID].
 
 const FIREFOX = "moz-extension://22222222-2222-4222-8222-222222222222";
-const ADDON = "autodom@eziocode.github.io";
+const ADDON = FIREFOX_EXTENSION_ID;
 const MANIFEST = "/x/com.autodom.bridge.json";
 
 test("link-token: proofs for the extension that started the helper, and for nobody else", async () => {

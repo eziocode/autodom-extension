@@ -1,7 +1,8 @@
 # AutoDOM
 
 Lets AI agents use your browser through MCP: Chrome, Edge, Brave, Arc, Vivaldi, Ulaa and other Chromium
-browsers. AutoDOM also supports Firefox 153 and newer, but no signed Firefox add-on is published yet.
+browsers, and Firefox 153 and newer with the add-on from [its page at Mozilla](https://addons.mozilla.org/firefox/addon/autodom/).
+It has to be version 10.0.1 or newer; `autodom setup --browser firefox` tells you whether it is there.
 
 ```sh
 npm install -g @aswincodes/autodom && autodom setup

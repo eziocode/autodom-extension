@@ -60,9 +60,10 @@ powershell -ExecutionPolicy Bypass -File .\enterprise\install.ps1
 
 The installers above do not touch Firefox. Firefox has policies of its own, in a file named `policies.json`.
 
-> **Two things first.** No signed add-on is published yet, and Firefox installs only signed ones, so this
-> works from the first signed version on. And it is written from Mozilla's documentation: AutoDOM has not
-> been tried with Firefox policies on any system.
+> **Two things first.** It needs version 10.0.1 or newer on
+> [the add-on's page at Mozilla](https://addons.mozilla.org/firefox/addon/autodom/); the 2.1.0 before it does not
+> work with this AutoDOM. And this is written from Mozilla's documentation: AutoDOM has not been tried with Firefox
+> policies on any system.
 
 ### Install the add-on by policy
 
@@ -70,14 +71,17 @@ The installers above do not touch Firefox. Firefox has policies of its own, in a
 {
   "policies": {
     "ExtensionSettings": {
-      "autodom@eziocode.github.io": {
+      "<ID of the add-on>": {
         "installation_mode": "force_installed",
-        "install_url": "https://eziocode.github.io/autodom-extension/autodom-firefox.xpi"
+        "install_url": "https://addons.mozilla.org/firefox/downloads/latest/autodom/latest.xpi"
       }
     }
   }
 }
 ```
+
+For `<ID of the add-on>` put the `guid` from <https://addons.mozilla.org/api/v5/addons/addon/autodom/>. Firefox also shows
+it on `about:support`, under the add-ons, once AutoDOM is installed.
 
 `force_installed` installs it and keeps the user from removing it; with `normal_installed` the user can turn
 it off. If the machine already has a `policies.json`, add the entry to it instead of replacing the file.
@@ -111,7 +115,7 @@ It writes the helper's manifest to the place where Firefox looks for it:
 | macOS | `~/Library/Application Support/Mozilla/NativeMessagingHosts/com.autodom.bridge.json` |
 | Linux | `~/.mozilla/native-messaging-hosts/com.autodom.bridge.json` |
 
-It allows the add-on `autodom@eziocode.github.io` only. AutoDOM has no installer for the whole machine here.
+It allows the add-on with the ID of that page only. AutoDOM has no installer for the whole machine here.
 
 ### Sites where AutoDOM may not act
 
@@ -123,7 +127,7 @@ next to `ExtensionSettings`:
   "policies": {
     "3rdparty": {
       "Extensions": {
-        "autodom@eziocode.github.io": {
+        "<ID of the add-on>": {
           "blockedUrlPatterns": ["example.com/admin/*", "*.bank.example"]
         }
       }

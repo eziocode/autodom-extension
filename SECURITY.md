@@ -83,8 +83,8 @@ The Firefox add-on links with the same challenge and proof. Three things differ:
    does not say which add-on it is. So the server sends a challenge to any origin of
    that form, and links none without the proof. The optional HTTP ports refuse such an
    origin, unless you allowed it yourself.
-2. Firefox starts the helper only for the add-on ID in its host manifest,
-   `autodom@eziocode.github.io`, and tells it which add-on calls, but not the origin.
+2. Firefox starts the helper only for the add-on ID in its host manifest, the one of
+   [AutoDOM's page at Mozilla](https://addons.mozilla.org/firefox/addon/autodom/), and tells it which add-on calls, but not the origin.
    The add-on names its own, and the helper signs for a `moz-extension://` origin only.
    For a Chromium browser the helper never reads an origin from the request.
 3. A server from before Firefox support refuses the add-on with HTTP 401. The side panel
@@ -141,6 +141,9 @@ Some calls run only after you approve them:
 - **A standing yes.** An approval rule with `allow` that names the tool answers for
   you on the sites it matches: `/rules add allow github.com any upload_file` in the
   side panel's chat. A rule that names no tool does not.
+- **The chat** follows this table when an AI program (Claude, Copilot) answers it. When it uses an AI provider directly
+  it has rules of its own: it asks before each change, unless "Prompt before mutating actions" is off. Then it asks
+  for nothing, cookie values and uploads included.
 - A client that answers its own elicitation prompts approves in your place: that is
   up to the client.
 
@@ -229,8 +232,10 @@ where a redirect or a click has led.
 |---|---|
 | `~/.autodom/audit/YYYY-MM-DD.jsonl` | Tool, site, target, decision. Kept 90 days (`AUTODOM_AUDIT_RETENTION_DAYS`) |
 | `~/.autodom/logs/tool-errors.log` | Failed calls. Rotated at 1 MiB, one old file kept |
-| `~/.autodom/runs/` | The newest 50 `run_code` runs, including the script as written |
-| `<temp>/autodom-bridge-only-<port>.log` | What the background server prints. A chat request appears with its size, never its text |
+| `~/.autodom/runs/` | The newest 50 `run_code` runs, including the script as written, what it printed and the beginning of its result |
+| `~/.autodom/runs/*.replay.json` | While a script waits for your approval: the script, its input and the full results of its calls, **not redacted**. Deleted when the script goes on or ends. If you do not answer and it is not taken up again, the file stays until 50 newer runs have pushed it out |
+| The add-on's storage | The last 500 actions of chats that use an AI provider directly: time, site, tool, decision |
+| `<temp>/autodom-bridge-only-<port>.log` | What the background server prints. A chat's question and answer appear with their size, never their text, and an error with its kind only, since messages can quote what was read. Up to 10.0.0 it held the beginning of both: see the [changelog](CHANGELOG.md#1001) |
 | `~/.autodom/logs/wire.log` | Only with `AUTODOM_WIRE_LOG=1`: every message as it is, typed text included, until an [incognito window](#incognito-windows) is used |
 | `~/.autodom/logs/wire-<pid>.log` | Only when an MCP entry starts `server/wrapper.js`: the same |
 
@@ -491,10 +496,11 @@ The folder is in your home directory, and the postinstall step never creates it 
   `AUTODOM_SKIP_POSTINSTALL` is set. `autodom setup` does the same work on request and reports
   problems.
 - **Who owns the native helper.** The helper is registered per user (no admin) and its manifest
-  allows only AutoDOM's extension ID, in Firefox `autodom@eziocode.github.io`. Installing claims it: `npm install`, `autodom setup` and
+  allows only AutoDOM's extension ID, in Firefox the ID of its page at Mozilla. Installing claims it: `npm install`, `autodom setup` and
   `setup.sh` register it for the server folder they run from, even if another checkout had it.
   An ordinary start (`autodom` run by your IDE) never takes it from a checkout that still
-  exists; it repairs the registration only when the registered `native-host.js` is gone.
+  exists; it repairs the registration only when the registered `native-host.js` is gone. In a
+  helper's manifest for Firefox that names an earlier add-on ID, the server of the same folder puts the current one.
 - **What the updater touches.** It keeps `~/AutoDOM` current from the share bundle described in
   [UPDATES.md](UPDATES.md). An extension loaded from any other folder is never replaced by it.
 
@@ -514,9 +520,10 @@ this updater. Three other ways do not use this key:
   npm's trusted publishing instead of a stored token.
 - **A managed Chrome install** is updated by Chrome, which checks the CRX signature. That key is in GitHub's
   secrets, in a job that installs nothing and runs only the repository's own packer.
-- **The Firefox add-on** is updated by Firefox, which takes only what Mozilla signed. Whoever holds the keys
-  of the Mozilla account can have a version signed. They are for GitHub's secrets, in a job that installs
-  nothing, runs only the repository's own script and starts only by hand. No version has been signed yet.
+- **The Firefox add-on** is updated by Firefox from its page at Mozilla, which checks and signs each version and
+  may review it by hand, also later.
+  Whoever holds the Mozilla account or its keys can submit one. If the keys are in GitHub's secrets, they are in a job
+  that installs nothing, runs only the repository's own script and starts only by hand.
 
 ## Reporting a vulnerability
 

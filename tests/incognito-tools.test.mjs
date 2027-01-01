@@ -492,8 +492,11 @@ test("the report of a workflow run in incognito says that it is not kept; that o
     const { runId } = await w.call("workflow_run", { workflow, wait: false });
     let run;
     for (let i = 0; i < 80 && !["passed", "failed"].includes(run?.status ?? run?.run?.status); i++, await settle(100)) run = await w.call("run_get", { runId });
-    assert.equal("saved" in (run.run ?? run) ? (run.run ?? run).saved : undefined, saved, JSON.stringify(run).slice(0, 400));
+    // "passed" comes first; whether the run may be kept is decided after it, and then it is written.
     await settle();
+    run = await w.call("run_get", { runId });
+    assert.equal((run.run ?? run).status, "passed");
+    assert.equal((run.run ?? run).saved, saved, JSON.stringify(run).slice(0, 400));
     assert.equal(w.wrote(new RegExp(`workflowRuns .*${runId}`)).length > 0, saved === undefined);
   }
 });

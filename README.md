@@ -177,17 +177,17 @@ emulation, PDF, video, and more. [docs/TOOLS.md](docs/TOOLS.md) lists them all.
 
 ## Firefox
 
-> **No signed Firefox add-on is published yet.** Release versions of Firefox install only signed add-ons, so
-> today AutoDOM can only be loaded for one session, from a clone of
-> [the repository](https://github.com/eziocode/autodom-extension): `node scripts/dev-firefox.mjs`.
+> **Install it from [its page at Mozilla](https://addons.mozilla.org/firefox/addon/autodom/), version 10.0.1 or newer.** Mozilla
+> checks and signs each version before it is there. While the page still shows 2.1.0, wait: that version does not work with
+> this AutoDOM. `autodom setup --browser firefox` looks for you and says so.
 
 The add-on has the same tools, with the same names and answers. A tool or option that Firefox does not allow
 says so: `<tool or option> is not possible in Firefox: <reason>`.
 
 - **Version:** Firefox 153 or newer. It is the first version in which an add-on can aim an action at one exact
   page, and the current long-term version (ESR).
-- **Tested with** Firefox 153 ESR (153.9) and 162 on macOS. Not tested: Windows, Linux, and an update from one
-  signed version to the next.
+- **Tested with** Firefox 153 ESR (153.9) and 162 on macOS. Not tested: Windows, Linux, and an update that
+  Firefox gets from Mozilla's page.
 
 The main limits:
 
@@ -275,6 +275,7 @@ More in [INSTALL.md](INSTALL.md#troubleshooting) and [UPDATES.md](UPDATES.md#tro
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Repository layout, tests, builds, adding a tool |
 | [docs/RELEASE-SIGNING.md](docs/RELEASE-SIGNING.md), [docs/NPM-PUBLISH.md](docs/NPM-PUBLISH.md) | For the maintainer: signing and publishing |
 | [docs/FIREFOX-REVIEW-NOTES.md](docs/FIREFOX-REVIEW-NOTES.md) | What Mozilla's reviewers are told about the Firefox add-on |
+| [docs/FIREFOX-LISTING.md](docs/FIREFOX-LISTING.md) | The texts of the add-on's page at Mozilla, with the privacy policy |
 
 ## License
 

@@ -64,8 +64,9 @@ import { execFile, spawn, spawnSync } from "child_process";
 import { promises as fs, readFileSync, rmSync, createWriteStream, mkdtempSync, mkdirSync, writeFileSync } from "fs";
 import { createHttpGuard, isLoopbackHost, readJsonBody, sendJson } from "./http-guard.js";
 import { retireBridge } from "./bridge-client.js";
+import { renewFirefoxManifest } from "./native-host-install.js";
 import { TOKEN_LIFE_MS, createToken, isFirefoxOrigin, linkFilePath, linkProof, newChallenge, openOwnLog, readBridgeSecret, readOwnFile, removeLinkFile, writeLinkFile, writeOwnFile } from "./link-auth.js";
-import { redactParams, redactToolCall } from "./redact.js";
+import { errorForLog, redactParams, redactToolCall } from "./redact.js";
 import { checkCall as checkDomainLimits, limitTarget, limitsActive, limitsCover, limitsFromText, normalizeLimits } from "./domain-policy.js";
 import { TOOL_TIERS, getToolTier } from "./tool-tiers.js";
 import { createApprovals } from "./approvals.js";
@@ -388,10 +389,10 @@ const _withoutClient = ({ client, ...entry }) => entry;
 // Nobody is left to read the message, so there is nothing else to do with it.
 process.stderr.on("error", () => {});
 process.on("uncaughtException", (err) => {
-  process.stderr.write(`[AutoDOM] Uncaught exception (kept alive): ${err.stack || err.message}\n`);
+  process.stderr.write(`[AutoDOM] Uncaught exception (kept alive): ${errorForLog(err, { stack: true })}\n`);
 });
 process.on("unhandledRejection", (reason) => {
-  process.stderr.write(`[AutoDOM] Unhandled rejection (kept alive): ${reason instanceof Error ? reason.stack : reason}\n`);
+  process.stderr.write(`[AutoDOM] Unhandled rejection (kept alive): ${errorForLog(reason, { stack: true })}\n`);
 });
 
 // ─── Diagnostic: Process Lifecycle ───────────────────────────
@@ -806,8 +807,10 @@ function _whyNoBrowser() {
     : "A browser is there, but it could not prove that it is this user's AutoDOM, so it is not linked. Ask the user to open the AutoDOM popup: it says what to do (often `autodom setup`). Then try again.";
 }
 
+// A website that tries the port is not named: it would say what is open in the browser.
 function _logRejectedLink(origin, why) {
-  process.stderr.write(`[AutoDOM] Rejected WS connection (origin=${origin || "(none)"}, ${why})\n`);
+  const who = !origin ? "(none)" : /^(chrome|moz)-extension:\/\/[\w-]+$/.test(origin) ? origin : "a website";
+  process.stderr.write(`[AutoDOM] Rejected WS connection (origin=${who}, ${why})\n`);
 }
 
 // Sends the challenge, and calls accept() once the socket's first message is the right
@@ -1155,7 +1158,7 @@ function _inNotes(work, otherwise) {
   try {
     return work();
   } catch (err) {
-    diagLog(`dialog notes failed: ${err?.message || err}`);
+    diagLog(`dialog notes failed: ${errorForLog(err, { stack: true })}`);
     return otherwise?.();
   }
 }
@@ -3040,7 +3043,7 @@ async function cleanupStaleProcesses() {
         // the holder really is foreign, the proxy handshake fails with a
         // clear, recoverable error instead of us terminating a user process.
         process.stderr.write(
-          `[AutoDOM] Port ${WS_PORT} held by unrecognized process (PID ${pid}): ${cmd.substring(0, 120)} — will use proxy mode\n`,
+          `[AutoDOM] Port ${WS_PORT} held by unrecognized process (PID ${pid}) — will use proxy mode\n`,
         );
         continue;
       }
@@ -3134,7 +3137,7 @@ async function cleanupStaleProcesses() {
         // to clean up, and its clients would see "Transport closed".
         if (!_commandTargetsOurPort(command)) {
           diagLog(
-            `Zombie scan: skipping PID ${pid} (serves another port): ${command.slice(0, 100)}`,
+            `Zombie scan: skipping PID ${pid} (serves another port)`,
           );
           continue;
         }
@@ -3924,7 +3927,7 @@ function setupWssConnection(wss) {
           _processWsMessage(socket, message);
         }
       } catch (err) {
-        process.stderr.write(`[AutoDOM] Parse error: ${err.message}\n`);
+        process.stderr.write(`[AutoDOM] A message was not handled: ${errorForLog(err, { stack: true })}\n`);
       }
     });
   };
@@ -4278,14 +4281,13 @@ async function _runAiChatRequestAsync(socket, message) {
       shouldPreferLocalBrowserHeuristic(lower);
 
     process.stderr.write(
-      `[AutoDOM]   normalizeProviderSelection input: ${JSON.stringify(provider || providerConfig?.provider || directProviderConfig.provider)}\n` +
-        `[AutoDOM]   effectiveProvider: "${effectiveProvider}"\n` +
+      `[AutoDOM]   effectiveProvider: "${effectiveProvider}"\n` +
         `[AutoDOM]   hasCredentials: ${_hasCredentials}\n` +
         `[AutoDOM]   willRouteToDirectProvider: ${_willRouteToProvider}\n` +
         `[AutoDOM]   mergedConfig.provider: "${mergedProviderConfig.provider}"\n` +
         `[AutoDOM]   mergedConfig.openaiApiKey: ${mergedProviderConfig.openaiApiKey ? "SET (" + mergedProviderConfig.openaiApiKey.length + " chars)" : "EMPTY"}\n` +
         `[AutoDOM]   mergedConfig.anthropicApiKey: ${mergedProviderConfig.anthropicApiKey ? "SET" : "EMPTY"}\n` +
-        `[AutoDOM]   mergedConfig.ollamaBaseUrl: ${mergedProviderConfig.ollamaBaseUrl || "EMPTY"}\n` +
+        `[AutoDOM]   mergedConfig.ollamaBaseUrl: ${mergedProviderConfig.ollamaBaseUrl ? "SET" : "EMPTY"}\n` +
         `[AutoDOM]   mergedConfig.ollamaModel: ${mergedProviderConfig.ollamaModel || "EMPTY"}\n` +
         `[AutoDOM]   directProviderConfig.provider: "${directProviderConfig.provider}"\n` +
         `[AutoDOM] ━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`,
@@ -4370,7 +4372,7 @@ async function _runAiChatRequestAsync(socket, message) {
       _chatStreamEmitter.flush();
 
       process.stderr.write(
-        `[AutoDOM] ✓ Direct provider responded: ${(providerResult?.response || "").substring(0, 100)}...\n`,
+        `[AutoDOM] ✓ Direct provider responded: ${(providerResult?.response || "").length} characters\n`,
       );
       responseText = providerResult.response;
       if (Array.isArray(providerResult.toolCalls)) {
@@ -4674,7 +4676,7 @@ async function _runHeuristicAiChatPath({
   const preferIdeAi = _shouldPreferIdeAiForRichIntent(lower);
   if (preferIdeAi) {
     process.stderr.write(
-      `[AutoDOM] Rich intent detected; skipping heuristic and routing to IDE AI agent: "${(text || "").substring(0, 80)}"\n`,
+      `[AutoDOM] Rich intent detected; skipping heuristic and routing to IDE AI agent\n`,
     );
   }
   const ctx = { socket, id, text, lower, context, effectiveContext, effectiveProvider, toolCalls, preferIdeAi };
@@ -4712,7 +4714,7 @@ async function _routeViaIdeQueue({
   }, 120000).unref();
 
   process.stderr.write(
-    `[AutoDOM] Pending chat request #${chatReqId}: "${(text || "").substring(0, 100)}"\n`,
+    `[AutoDOM] Pending chat request #${chatReqId}: ${String(text || "").length} characters\n`,
   );
 
   return (
@@ -7602,7 +7604,7 @@ async function _withStreamFallback(label, streamFn, bufferedFn) {
   } catch (err) {
     if (err instanceof AiAbortError) throw err;
     process.stderr.write(
-      `[AutoDOM] ${label} streaming failed (${err?.message || err}); retrying without streaming\n`,
+      `[AutoDOM] ${label} streaming failed (${errorForLog(err)}); retrying without streaming\n`,
     );
     return bufferedFn();
   }
@@ -9348,7 +9350,7 @@ async function _codexEnabledMcpServers(binary) {
         .filter((n) => /^[A-Za-z0-9_-]{1,64}$/.test(n));
     }
   } catch (err) {
-    diagLog(`codex mcp list failed (${err?.message || err}); nested MCP servers not disabled`);
+    diagLog(`codex mcp list failed (${errorForLog(err)}); nested MCP servers not disabled`);
   }
   _codexMcpNamesCache.set(binary, { at: Date.now(), names });
   return names;
@@ -9377,7 +9379,7 @@ async function _ensureChatMcpEndpoint() {
   if (_chatMcpPort) return _chatMcpPort;
   const { createServer } = await import("http");
   const validateHost = localhostHostValidation();
-  const onerror = (err) => process.stderr.write(`[AutoDOM] chat MCP endpoint error: ${err.message}\n`);
+  const onerror = (err) => process.stderr.write(`[AutoDOM] chat MCP endpoint error: ${errorForLog(err, { stack: true })}\n`);
   const handle = toNodeHandler(createMcpHandler(createAutoDomMcpServer, { onerror }), { onerror });
   const httpServer = createServer((req, res) => {
     if (!validateHost(req, res)) return;
@@ -14169,7 +14171,7 @@ server.addTool({
       }
     } catch (err) {
       process.stderr.write(
-        `[AutoDOM] Failed to send chat response: ${err.message}\n`,
+        `[AutoDOM] Failed to send chat response: ${errorForLog(err)}\n`,
       );
     }
 
@@ -14909,7 +14911,7 @@ if (STOP_ONLY) {
         return createAutoDomMcpServer();
       }, {
         onerror: (err) => {
-          process.stderr.write(`[AutoDOM] MCP stdio error: ${err.message}\n`);
+          process.stderr.write(`[AutoDOM] MCP stdio error: ${errorForLog(err, { stack: true })}\n`);
         },
       });
       process.stderr.write("[AutoDOM] MCP server running on stdio transport\n");
@@ -14917,6 +14919,8 @@ if (STOP_ONLY) {
     } else {
       process.stderr.write("[AutoDOM] --bridge-only: no stdio transport\n");
     }
+
+    renewFirefoxManifest({ serverDir: resolvePath(serverPath, "..") });
 
     // ─── bridge link SECOND, off the handshake path ──────────
     // Deliberately not awaited. Tool calls arriving before the election
@@ -14952,11 +14956,11 @@ if (STOP_ONLY) {
         const guard = newHttpGuard();
         mcpHttpHandler = createMcpHandler(createAutoDomMcpServer, {
           onerror: (err) =>
-            process.stderr.write(`[AutoDOM] MCP HTTP error: ${err.message}\n`),
+            process.stderr.write(`[AutoDOM] MCP HTTP error: ${errorForLog(err, { stack: true })}\n`),
         });
         const handleMcpRequest = toNodeHandler(mcpHttpHandler, {
           onerror: (err) =>
-            process.stderr.write(`[AutoDOM] MCP HTTP adapter error: ${err.message}\n`),
+            process.stderr.write(`[AutoDOM] MCP HTTP adapter error: ${errorForLog(err, { stack: true })}\n`),
         });
 
         mcpHttpServer = createServer(async (req, res) => {

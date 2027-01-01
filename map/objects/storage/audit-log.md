@@ -27,6 +27,8 @@ field called `text` or `value` does not say that it holds a password.
   `AUTODOM_AUDIT=all`; `AUTODOM_AUDIT=0` off: `server/index.js`.
 - File: `auditFileFor` (`server/automation-store.js`), `appendAudit`, `queryAudit` (max 1000). Files are
   `0600` in a `0700` folder; `secureAudit` tightens older ones at start-up and changes nothing in them.
+- The server's stderr (a background server's log file) gets errors by `errorForLog` in `server/redact.js`: kind
+  and place, never the message; of a chat only lengths (`server/test/test-log-privacy.cjs`).
 - Redaction: `redactToolCall(tool, params, error)` in `server/redact.js`, shared with the tool error log and
   `run_code` call records. `text` and `value` are typed content and masked unless the tool uses `text` as a
   label (`LABEL_TEXT_TOOLS`); so are bodies, headers, variables, dialog text, fields with a secret name and

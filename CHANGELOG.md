@@ -4,6 +4,36 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## 10.0.1
+
+The Firefox add-on becomes an update of [AutoDOM's page at Mozilla](https://addons.mozilla.org/firefox/addon/autodom/).
+For Chromium browsers nothing changes in the extension, and no step is needed.
+
+- **Parts of chats were in logs on your computer, against what SECURITY.md said.** This is about chats that go through the
+  AutoDOM server: those with an AI program, such as Claude or Copilot, or with an IDE's agent. Chats that use a provider
+  directly never pass there.
+  - The server's log had the first 100 characters of answers, and of questions that waited for an IDE's agent, also for
+    private windows. Now it has their length. Errors, websites that tried the port, and the address of an Ollama server
+    are no longer quoted there either.
+  - The log of calls had up to eight words of a question about a page. They are masked now.
+  - What is there already stays until you delete it: `autodom-bridge-only-<port>.log` (usually port 9876) in your temporary
+    folder (`$TMPDIR` on macOS, `/tmp` on Linux, `%TEMP%` on Windows), and the files in `.autodom/audit` in your home
+    folder, which AutoDOM removes after 90 days. Close your AI tools and your browser first. An AI tool that started the
+    server itself can have lines of the first kind in its own log.
+- **Firefox: install AutoDOM from Mozilla's page,** once it shows version 10.0.1 or newer. Mozilla checks and signs it first, and
+  may review it by hand. The 2.1.0 that was there does not work with AutoDOM 9.0.0 and newer.
+- **The add-on has the ID of the listing,** and Firefox updates it from there. The server corrects a helper that 10.0.0
+  registered when it starts; `autodom setup` is not needed for that.
+- **If you have 2.1.0 in Firefox:** Firefox asks you to accept new permissions. Your settings stay; the key of an AI
+  provider has to be entered again. Run `autodom setup --browser firefox` once, for the helper.
+- **`autodom setup` for Firefox** looks which version is on the page. It names the link only when that version works, and
+  otherwise says which one is there.
+- The texts of the page, with a privacy policy, are in [docs/FIREFOX-LISTING.md](docs/FIREFOX-LISTING.md).
+- For the maintainer: a run of the release workflow with `sign_firefox` submits a released version to the page and ends
+  there ([docs/RELEASE-SIGNING.md](docs/RELEASE-SIGNING.md#5-the-firefox-add-on)).
+
+---
+
 ## 10.0.0
 
 Every conversation now works in tabs of its own, AutoDOM runs in Firefox, and it can work in incognito and private
