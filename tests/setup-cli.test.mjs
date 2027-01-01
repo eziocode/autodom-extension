@@ -193,7 +193,7 @@ test("from a clone the clients start the clone, and Firefox gets the steps for a
   assert.deepEqual(data(join(m.home, ".cursor/mcp.json")).mcpServers.autodom, { command: "node", args: [join(m.root, "server", "index.js")] });
   has(r, "Load Temporary Add-on", "gone after a restart", "Firefox ESR", "✓ Cursor", "! Firefox");
   assert.ok(!existsSync(join(m.root, "install.json")), "the marker is for the npm install");
-  has(r, `To look again later: node "${m.root}/server/setup/cli.js" --status`);
+  has(r, "To look again later: ./setup.sh --status");
   hasNot(r, /\bautodom (setup|status)\b/);
 });
 

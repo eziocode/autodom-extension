@@ -32,9 +32,10 @@ const KINDS = [
   ["skill", "Skill files, which teach an AI tool how to use AutoDOM"],
 ];
 
-// A clone has no command autodom: there its own file is named.
+// A clone has no command autodom: there it is the script in its folder.
 const FLAG = { setup: "", status: " --status", uninstall: " --uninstall" };
-const commands = ({ root, owned }, text) => (owned ? text : text.replace(/\bautodom (setup|status|uninstall)\b/g, (_m, c) => `node "${join(root, "server", "setup", "cli.js")}"${FLAG[c]}`));
+const commands = (platform, { owned }, text) =>
+  owned ? text : text.replace(/\bautodom (setup|status|uninstall)\b/g, (_m, c) => `${platform === "win32" ? ".\\setup.ps1" : "./setup.sh"}${FLAG[c]}`);
 
 const errorText = (err) => (err?.message ? err.message : String(err));
 
@@ -59,7 +60,7 @@ export async function runFlow(o) {
   try {
     opts = parseArgs(argv, areas);
     if (opts.mode === "help") {
-      helpText(areas).forEach((line) => io.log(commands(o.install, line)));
+      helpText(areas).forEach((line) => io.log(commands(o.platform, o.install, line)));
       return EXIT.ready;
     }
     if (opts.mode === "revoke") return await o.revoke({ port: opts.portGiven ? opts.port : null, log: io.log });
@@ -68,8 +69,8 @@ export async function runFlow(o) {
     return await (opts.mode === "uninstall" ? uninstall : setup)(o, opts, ctx);
   } catch (err) {
     if (!(err instanceof Usage)) throw err;
-    io.log(commands(o.install, `AutoDOM: ${err.message}`));
-    io.log(commands(o.install, "Nothing was changed. See: autodom setup --help"));
+    io.log(commands(o.platform, o.install, `AutoDOM: ${err.message}`));
+    io.log(commands(o.platform, o.install, "Nothing was changed. See: autodom setup --help"));
     return EXIT.usage;
   }
 }
@@ -95,8 +96,8 @@ function context(o, opts) {
     picked: new Set(), replace: new Set(), links: new Map(), moved: false, bridge: null,
     has: o.has, exists: o.exists, local: o.local ?? ((p) => p), reg: o.reg, askHelper: o.askHelper, isPublished: o.isPublished,
     show,
-    log: (line = "") => io.log(commands(install, line)),
-    say: (line) => io.log(commands(install, show(line))),
+    log: (line = "") => io.log(commands(platform, install, line)),
+    say: (line) => io.log(commands(platform, install, show(line))),
   };
 }
 

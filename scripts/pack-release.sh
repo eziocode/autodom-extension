@@ -35,10 +35,8 @@ rsync -a --exclude '.DS_Store' --exclude '/install-marker.json' extension/ "$STA
 mkdir -p "$STAGE/scripts"
 cp scripts/build-chrome.sh   "$STAGE/scripts/"
 cp scripts/update-unpacked.mjs "$STAGE/scripts/"
-# The bundled setup.sh / setup.ps1 call both of these directly — the
-# JetBrains config upsert and the MCP handshake health check. Omitting
-# them breaks setup inside the share bundle.
-cp scripts/jetbrains-mcp-upsert.mjs "$STAGE/scripts/"
+# The bundled setup.sh / setup.ps1 call this health check. Omitting it breaks
+# setup inside the share bundle.
 cp scripts/mcp-selftest.mjs "$STAGE/scripts/"
 # Registers the com.autodom.bridge native-messaging helper (Bridge check / Fix).
 cp scripts/native-host-install.mjs "$STAGE/scripts/"
@@ -54,30 +52,26 @@ cat > "$STAGE/QUICKSTART.txt" <<EOF
 AutoDOM v${VERSION} — Quick Start
 =================================
 
-Recommended: auto-updating install
-----------------------------------
 macOS / Linux / Git Bash (WSL only with a browser inside WSL):
     ./setup.sh
 
 Windows (PowerShell):
     powershell -ExecutionPolicy Bypass -File .\\setup.ps1
 
-The setup script installs the MCP server and writes verified policy files for
-Chrome/Edge and best-effort Brave. After restarting the browser, confirm
-AutoDOM under ExtensionSettings on its policy page. Once active, it updates
-from:
-  https://eziocode.github.io/autodom-extension/updates.xml
+The script installs the server's packages and asks which browsers, AI tools and
+skill files to set up. Run it again at any time.
 
 Chrome does not update an extension loaded with "Load unpacked" by itself;
-AutoDOM's own bridge does that while it runs.
+AutoDOM's own bridge does that while it runs. To update by hand: run
+bash update.sh, then click Reload on the extensions page.
 
+For a whole computer, with administrator rights: ./setup.sh --company-policy
+(-CompanyPolicy on Windows) also writes policy files for Chrome/Edge and
+best-effort Brave. After restarting the browser, confirm AutoDOM under
+ExtensionSettings on its policy page. Once active, it updates from:
+  https://eziocode.github.io/autodom-extension/updates.xml
 Arc, Ulaa, and other Chromium browsers use the unpacked/manual path unless
 their vendor-managed extension policy support is verified separately.
-
-Manual developer-only install (no admin):
-    ./setup.sh --no-auto-update
-    chrome://extensions → Developer mode → Load unpacked → extension/
-    To update later without admin: run  bash update.sh  then click Reload in extensions page.
 
 Restart your IDE. Click AutoDOM's icon, then the gear: Status should say "Ready".
 

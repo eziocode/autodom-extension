@@ -240,20 +240,19 @@ test("jetbrains-mcp-upsert writes both config files idempotently", async () => {
   }
 });
 
-test("installers share the JetBrains upsert and use a real health check", async () => {
+test("both installers use a real health check and the same setup", async () => {
   const [sh, ps1] = await Promise.all([
     readFile(join(root, "setup.sh"), "utf8"),
     readFile(join(root, "setup.ps1"), "utf8"),
   ]);
 
   for (const source of [sh, ps1]) {
-    assert.match(source, /jetbrains-mcp-upsert\.mjs/);
+    assert.match(source, /mcp-selftest\.mjs/);
+    assert.match(source, /setup[\\/]cli\.js/);
     // The old Windows health check accepted "Proxy client connected",
     // passing even when the verified instance never became primary.
     assert.doesNotMatch(source, /Proxy client connected/);
+    // Neither may stop a server: one of another AI tool may hold the port.
+    assert.doesNotMatch(source, /\bkill\b|Stop-Process|taskkill/i);
   }
-  assert.match(ps1, /mcp-selftest\.mjs/);
-  // Neither installer may kill a port holder it has not identified.
-  assert.match(sh, /not killing it; AutoDOM will use proxy mode/);
-  assert.match(ps1, /not killing it; AutoDOM will use proxy mode/);
 });

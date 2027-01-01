@@ -13,12 +13,10 @@ import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { appDir, ownedInstall } from "../app-home.js";
-import { queryBridgeStatus, readBridgeLock, retireBridge } from "../bridge-client.js";
 import { ensureBroker } from "../broker-spawn.js";
 import { runFlow } from "./flow.js";
 import { addonPublished } from "./mozilla.js";
 import { createPrompt } from "./prompt.js";
-import { runRevoke } from "./revoke.js";
 
 // Run without a shell. input (a string or a Buffer) goes to its stdin. Resolves true on exit 0;
 // with detached, true once the process started (it is left running); with verbatim, the
@@ -115,7 +113,12 @@ export function askHelper(wrapper, { platform = process.platform, timeoutMs = 10
   });
 }
 
+// These need the server's packages. In a fresh clone there are none yet, and then no server of it runs:
+// a dry run, status and uninstall work all the same.
+const server = () => import("../bridge-client.js");
+
 async function bridgeStatus(port) {
+  const { readBridgeLock, queryBridgeStatus } = await server();
   const lock = await readBridgeLock(port);
   if (!lock || !lock.token) return null;
   return queryBridgeStatus(port, lock.token);
@@ -152,9 +155,9 @@ if (isMain()) {
     has: onPath(env, process.platform),
     ensureBridge: (port) => ensureBroker({ indexJs: join(root, "server", "index.js"), port }),
     status: bridgeStatus,
-    retire: retireBridge,
-    readLock: readBridgeLock,
-    revoke: runRevoke,
+    retire: async (port) => (await server()).retireBridge(port),
+    readLock: async (port) => (await server()).readBridgeLock(port),
+    revoke: async (o) => (await import("./revoke.js")).runRevoke(o),
     askHelper,
     isPublished: addonPublished,
   }).then(
