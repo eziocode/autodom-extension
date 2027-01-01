@@ -178,7 +178,7 @@ emulation, PDF, video, and more. [docs/TOOLS.md](docs/TOOLS.md) lists them all.
 ## Firefox
 
 > **Install it from [its page at Mozilla](https://addons.mozilla.org/firefox/addon/autodom/), version 10.0.1 or newer.** Mozilla
-> reviews each version before it is there. While the page still shows 2.1.0, wait: that version does not work with
+> checks and signs each version before it is there. While the page still shows 2.1.0, wait: that version does not work with
 > this AutoDOM. `autodom setup --browser firefox` looks for you and says so.
 
 The add-on has the same tools, with the same names and answers. A tool or option that Firefox does not allow

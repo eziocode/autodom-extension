@@ -229,7 +229,9 @@ where a redirect or a click has led.
 |---|---|
 | `~/.autodom/audit/YYYY-MM-DD.jsonl` | Tool, site, target, decision. Kept 90 days (`AUTODOM_AUDIT_RETENTION_DAYS`) |
 | `~/.autodom/logs/tool-errors.log` | Failed calls. Rotated at 1 MiB, one old file kept |
-| `~/.autodom/runs/` | The newest 50 `run_code` runs, including the script as written |
+| `~/.autodom/runs/` | The newest 50 `run_code` runs, including the script as written, what it printed and the beginning of its result |
+| `~/.autodom/runs/*.replay.json` | While a script waits for your approval: the script, its input and the full results of its calls, **not redacted**. Deleted when the script goes on or ends. If it never does, the file stays until 50 newer runs have pushed it out |
+| The add-on's storage | The last 500 actions of the chat: time, site, tool, decision |
 | `<temp>/autodom-bridge-only-<port>.log` | What the background server prints. A chat request appears with its size, never its text |
 | `~/.autodom/logs/wire.log` | Only with `AUTODOM_WIRE_LOG=1`: every message as it is, typed text included, until an [incognito window](#incognito-windows) is used |
 | `~/.autodom/logs/wire-<pid>.log` | Only when an MCP entry starts `server/wrapper.js`: the same |
@@ -515,7 +517,8 @@ this updater. Three other ways do not use this key:
   npm's trusted publishing instead of a stored token.
 - **A managed Chrome install** is updated by Chrome, which checks the CRX signature. That key is in GitHub's
   secrets, in a job that installs nothing and runs only the repository's own packer.
-- **The Firefox add-on** is updated by Firefox from its page at Mozilla, which reviews and signs each version.
+- **The Firefox add-on** is updated by Firefox from its page at Mozilla, which checks and signs each version and
+  may review it by hand, also later.
   Whoever holds the Mozilla account or its keys can submit one. If the keys are in GitHub's secrets, they are in a job
   that installs nothing, runs only the repository's own script and starts only by hand.
 

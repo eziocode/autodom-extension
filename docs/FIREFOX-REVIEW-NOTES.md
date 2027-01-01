@@ -1,6 +1,6 @@
 # AutoDOM for Firefox: notes for Mozilla reviewers
 
-AutoDOM lets the user's own AI tool work in the user's browser. Its authors run no server and keep no accounts.
+AutoDOM lets the user's own AI tool work in the user's browser. Its authors run no server.
 
 Update of the listed 2.1.0. New: `nativeMessaging` (proof of who links), `webRequest*`, `notifications`, `downloads`, `alarms`, `tabGroups`, `webNavigation`. 2.1.0 declared no data; now all that tools hand on is declared.
 
@@ -25,7 +25,7 @@ Update of the listed 2.1.0. New: `nativeMessaging` (proof of who links), `webReq
 - `storage`: settings, rules, schedules, run history, saved workflows with the text they type. `alarms`: schedules, reconnecting.
 - `notifications`: waiting approvals, scheduled runs. `clipboardWrite`: copy buttons.
 - `nativeMessaging`: start the bridge, make the proofs.
-- Private windows: only if the user allows it; none of their data is stored.
+- Private windows: only if the user allows it. Exceptions to "nothing is kept": SECURITY.md, "Incognito windows".
 
 ## Declared data
 

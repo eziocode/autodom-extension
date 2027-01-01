@@ -156,8 +156,8 @@ The first tagged release will overwrite the file with the real entry.
 ## 5. The Firefox add-on
 
 Firefox users get AutoDOM from [its page at Mozilla](https://addons.mozilla.org/firefox/addon/autodom/). A release of
-AutoDOM sends nothing there: you submit the add-on of a released version yourself, when you want. Mozilla validates
-it, reviews it and then publishes and signs it. The review can take days.
+AutoDOM sends nothing there: you submit the add-on of a released version yourself, when you want. Mozilla
+checks it, signs it and publishes it. It may review it by hand, before that (which can take days) or later.
 
 The ID in `scripts/firefox-manifest.mjs` and `server/native-host-install.js` is the one of that page. Never change it:
 with another ID it would be another add-on. Mozilla takes each version number once, and it has to be higher than the
@@ -212,13 +212,13 @@ and turn **sign_firefox** on.
 - `firefox-build` can only read. It stops when `vX.Y.Z` is not released, and builds the add-on from the tag.
 - `firefox-submit` holds the keys, installs nothing and runs `scripts/sign-firefox.mjs` only. When a key or the release
   notes are missing, nothing is sent. Else it uploads the add-on for the listing, waits for the validation, makes the
-  version with the release notes and the notes for the reviewers, prints where you follow the review, and ends.
+  version with the release notes and the notes for the reviewers, prints where you follow it, and ends.
 - If it fails at "Submission" without a clear answer, look at the list of versions on the developer pages before you
   run it again.
 
 ### After that
 
-Mozilla writes to you when the review is done or has questions. Once the version is on the page:
+Mozilla writes to you when the version is published, or when a reviewer has questions. Once the version is on the page:
 
 - `autodom setup --browser firefox` prints the link by itself; it asks Mozilla for the version.
 - Install it in a normal Firefox, and check that a Firefox with the version before gets the update.

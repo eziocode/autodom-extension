@@ -9,8 +9,8 @@ All notable changes to AutoDOM are documented in this file.
 The Firefox add-on becomes an update of [AutoDOM's page at Mozilla](https://addons.mozilla.org/firefox/addon/autodom/).
 For Chromium browsers nothing changes, and no step is needed.
 
-- **Firefox: install AutoDOM from Mozilla's page,** once it shows version 10.0.1 or newer. Mozilla reviews it first. The
-  2.1.0 that was there does not work with AutoDOM 9.0.0 and newer.
+- **Firefox: install AutoDOM from Mozilla's page,** once it shows version 10.0.1 or newer. Mozilla checks and signs it first, and
+  may review it by hand. The 2.1.0 that was there does not work with AutoDOM 9.0.0 and newer.
 - **The add-on has the ID of the listing,** and Firefox updates it from there. The server corrects a helper that 10.0.0
   registered when it starts; `autodom setup` is not needed for that.
 - **If you have 2.1.0 in Firefox:** Firefox asks you to accept new permissions. Your settings stay; the key of an AI

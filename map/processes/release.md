@@ -54,8 +54,8 @@ and can only read, `sign` holds the CRX key and installs nothing, `release` may 
    tag; `firefox-submit` holds the `AMO_JWT_*` secrets, installs nothing and is the only one that contacts
    Mozilla: `scripts/sign-firefox.mjs` uploads for the channel `listed`, waits for the validation, makes a
    version of the add-on that is there (never another add-on) with the release notes from
-   `docs/FIREFOX-LISTING.md` and `docs/FIREFOX-REVIEW-NOTES.md` for the reviewers, prints where the review
-   is, and ends. Mozilla publishes it. Nothing goes to the GitHub Release or gh-pages. The maintainer can
+   `docs/FIREFOX-LISTING.md` and `docs/FIREFOX-REVIEW-NOTES.md` for the reviewers, prints where to
+   follow it, and ends. Mozilla publishes it. Nothing goes to the GitHub Release or gh-pages. The maintainer can
    also submit by hand (`docs/RELEASE-SIGNING.md`). The add-on is built by `scripts/build-extensions.mjs`,
    which makes both packages: `dist/chrome` with `build-chrome.sh`, then `dist/firefox` with the manifest
    from `scripts/firefox-manifest.mjs`. CI runs it for pull requests and on `main`

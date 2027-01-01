@@ -6,8 +6,8 @@
 //   AMO_JWT_ISSUER=… AMO_JWT_SECRET=… node scripts/sign-firefox.mjs --zip dist/autodom-firefox-1.2.3.zip \
 //     --version 1.2.3 --notes docs/FIREFOX-REVIEW-NOTES.md --listing docs/FIREFOX-LISTING.md
 //
-// Upload, wait for the validation, make a version of it. It does not wait for Mozilla's approval:
-// that can take days, and Mozilla then publishes the version by itself. The requests are described at
+// Upload, wait for the validation, make a version of it. It does not wait until Mozilla publishes the
+// version: that can take days if somebody reviews it by hand. The requests are described at
 // https://mozilla.github.io/addons-server/topics/api/addons.html. The page has its name, summary and
 // categories already, and a new version takes over the licence of the one before.
 import { createHmac, randomUUID } from "node:crypto";
@@ -86,7 +86,8 @@ export async function submitAddon({ zip, name, notes, changes, keys, base = MOZI
   // Only ever a new version of the add-on that is there: this request cannot make another add-on.
   return json("Submission", api(`addon/${FIREFOX_ID}/versions/`), {
     method: "POST",
-    body: JSON.stringify({ upload: uuid, approval_notes: notes, release_notes: { "en-US": changes } }),
+    // Firefox on computers only, with the versions of the manifest: 2.1.0 was for Android too.
+    body: JSON.stringify({ upload: uuid, compatibility: ["firefox"], approval_notes: notes, release_notes: { "en-US": changes } }),
   });
 }
 
@@ -119,8 +120,8 @@ async function main(argv, env) {
     ...(env.AUTODOM_AMO_POLL_MS && { pollMs: Number(env.AUTODOM_AMO_POLL_MS) }),
     ...(env.AUTODOM_AMO_LIMIT_MS && { validationMs: Number(env.AUTODOM_AMO_LIMIT_MS) }),
   });
-  console.log(`Version ${version} is submitted. Mozilla reviews it and then publishes it by itself.`);
-  console.log(`Follow the review here: ${made.edit_url || `${MOZILLA}/developers/addon/autodom/versions`}`);
+  console.log(`Version ${version} is submitted. Mozilla checks it, signs it and puts it on the page. It may review it by hand, before or after that.`);
+  console.log(`Follow it here: ${made.edit_url || `${MOZILLA}/developers/addon/autodom/versions`}`);
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

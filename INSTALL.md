@@ -395,7 +395,7 @@ Firefox gets from Mozilla's page.
 ### Install for users: the add-on from Mozilla
 
 The add-on is on its page at Mozilla: <https://addons.mozilla.org/firefox/addon/autodom/>. **It has to be version
-10.0.1 or newer.** Mozilla reviews each version before it shows it. While the page still has 2.1.0, AutoDOM cannot
+10.0.1 or newer.** Mozilla checks and signs each version, and may review it by hand, also later. While the page still has 2.1.0, AutoDOM cannot
 link: that version is from before the native helper. Until then the
 [temporary install](#install-for-development-the-temporary-add-on) is the only way.
 
@@ -465,7 +465,8 @@ do, it keeps the old one. Then run the steps above, since 2.1.0 had no helper. Y
 AI provider has to be entered again.
 
 Firefox updates the add-on from Mozilla's page by itself. An add-on cannot ask it to look for an update, so the ↻
-button in the popup says how to do that in `about:addons`. See [UPDATES.md](UPDATES.md#firefox).
+button in the popup says how to do that in `about:addons`. When the add-on is newer than the server, the server updates
+itself from GitHub without asking. How to turn that off is in [UPDATES.md](UPDATES.md#firefox).
 
 ### Limits in Firefox
 

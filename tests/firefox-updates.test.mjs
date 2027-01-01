@@ -224,6 +224,10 @@ test("the texts for the page fit, and the version in the manifest has release no
   const summary = listing.split("\n## Summary\n")[1].split("\n## ")[0].split("\n").filter((l) => l.startsWith("> ")).map((l) => l.slice(2)).join(" ");
   assert.ok(summary.length > 50 && summary.length <= 250, `${summary.length} characters`);
   assert.ok(!listing.includes(FIREFOX_ID));
+  // Shown as they are: no Markdown, and a line break only where a line ends.
+  for (const text of [releaseNotes(listing, FIREFOX_ADDON_MIN), listing.split("\n## Privacy policy\n")[1]]) {
+    assert.doesNotMatch(text, /[*`#>]|\]\(|^ /m);
+  }
 });
 
 test("build output is ignored by git", () => {

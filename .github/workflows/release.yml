@@ -349,7 +349,7 @@ jobs:
 
   # The two Firefox jobs are off unless a person starts this workflow with sign_firefox turned on, and
   # are then the only ones (docs/RELEASE-SIGNING.md). They submit a version that is already released to
-  # the add-on's page at Mozilla, and do not wait for the review: Mozilla publishes it. Nothing goes to
+  # the add-on's page at Mozilla, and do not wait until it is there: Mozilla publishes it. Nothing goes to
   # the GitHub Release or gh-pages. Divided as above: `firefox-build` runs the build and can only read,
   # `firefox-submit` holds Mozilla's keys, is the one that contacts Mozilla and runs our own script only.
   firefox-build:

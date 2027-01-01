@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -28,6 +28,7 @@ import {
   browserDirs,
   hostHome,
   installNativeHost,
+  nativeHostTargets,
   parseWrapper,
   readNativeHostRegistration,
   renewFirefoxManifest,
@@ -336,6 +337,18 @@ for (const [platform, [profiles, hosts]] of [...Object.entries(FIREFOX_PLACES), 
     assert.equal(readFileSync(path, "utf8"), old);
     assert.equal(renewFirefoxManifest({ serverDir, ...place }), true);
     assert.equal(readFileSync(path, "utf8"), now, "only the ID has changed");
+
+    // A damaged manifest of another browser, which comes first, does not keep Firefox's from it.
+    const [first] = nativeHostTargets({ ...place }).manifests;
+    assert.notEqual(first, path);
+    for (const damaged of ["{ half", "null", ""]) {
+      mkdirSync(dirname(first), { recursive: true });
+      writeFileSync(first, damaged);
+      writeFileSync(path, old);
+      assert.equal(renewFirefoxManifest({ serverDir, ...place }), true, JSON.stringify(damaged));
+      assert.equal(readFileSync(path, "utf8"), now);
+      assert.equal(readFileSync(first, "utf8"), damaged, "and it is left as it is");
+    }
 
     for (const text of [old.replace(HOST_NAME, "com.other"), old.replace("native-host.", "mine."), "not JSON"]) {
       writeFileSync(path, text);

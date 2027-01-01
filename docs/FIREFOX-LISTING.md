@@ -3,9 +3,11 @@
 For <https://addons.mozilla.org/firefox/addon/autodom/>. The maintainer enters them by hand on the
 [developer pages](https://addons.mozilla.org/developers/addon/autodom/edit): nothing here gets to the page by
 itself, except that the release workflow sends the release notes along with a version
-([RELEASE-SIGNING.md](RELEASE-SIGNING.md#5-the-firefox-add-on)). Keep every sentence true.
+([RELEASE-SIGNING.md](RELEASE-SIGNING.md#5-the-firefox-add-on)). Keep every sentence true, and the privacy policy
+complete when the code stores or sends something new.
 
 The summary, the description and the privacy policy belong to the page. Release notes belong to one version.
+Release notes and privacy policy are plain text and shown as they are: no Markdown, and each paragraph is one line.
 
 The page says so far that the add-on works on Android and handles no data. From 10.0.1 on neither is so: this
 version is for Firefox on computers, and it declares its data in its manifest.
@@ -33,7 +35,9 @@ Setup prints the next steps. Start Firefox once before it.
 **What you get**
 
 - Agents work in tabs of their own and leave your tabs alone, unless you let them take one.
-- Approvals: in the sidebar you can have AutoDOM ask before it changes something on a site, and set rules per site.
+- Approvals in the sidebar. Uploads and the values of your cookies always need your yes, unless a rule of yours allows
+  them. Other actions of a connected AI tool run without asking until you set a rule, for one site or for all. The
+  chat asks before it changes something, until you turn that off.
 - A chat in the sidebar, with an AI provider or a local AI program that you set up. It is optional.
 - Workflows that you record once and run again.
 
@@ -52,65 +56,96 @@ AutoDOM is open source (MIT): https://github.com/eziocode/autodom-extension
 
 This version replaces 2.1.0 and is a new start for AutoDOM in Firefox.
 
-- **You need the new AutoDOM server.** Version 2.1.0 does not work with it, and this version does not work with a
-  server older than 10.0.1. Run `npm install -g @aswincodes/autodom`, then `autodom setup --browser firefox`.
-- **Firefox asks you to accept new permissions.** Until you do, it keeps 2.1.0. New are: messages with the AutoDOM
-  program on your computer, notifications, downloads, and seeing and changing requests of pages. The privacy policy
-  and the source explain each.
-- **It now declares the data it handles:** website content, website activity, browsing activity and authentication
-  information (cookies). It goes to your own AI tool, never to the authors.
-- **Your settings stay.** The key of an AI provider has to be entered again: it is kept in memory only.
-- It needs Firefox 153 or newer, on a computer. On Android 2.1.0 stays the last version.
-- New: tabs of their own for each conversation, approvals in the sidebar, private windows if you allow them,
-  dialogs, network tools, recordings and workflows.
+- You need the new AutoDOM server. Version 2.1.0 does not work with it, and this version does not work with a server older than 10.0.1. Run: npm install -g @aswincodes/autodom and then: autodom setup --browser firefox
+- It links by itself. Version 2.1.0 had a switch for that, which was off at first; this version always links to your own AutoDOM server when it runs, and can start it.
+- Firefox asks you to accept new permissions. Until you do, it keeps 2.1.0. New are, among others: messages with the AutoDOM program on your computer, notifications, downloads, and seeing and changing requests of pages. SECURITY.md in the source explains each.
+- It now declares the data it handles: website content, website activity, browsing activity and authentication information (cookies). It goes to your own AI tool and to the AI provider you set up, never to the authors. See the privacy policy.
+- Your settings stay. The key of an AI provider has to be entered again: it is kept in memory only.
+- It needs Firefox 153 or newer, on a computer. On Android, 2.1.0 stays the last version.
+- New: tabs of their own for each conversation, approvals in the sidebar, private windows if you allow them, dialogs, network tools, recordings and workflows.
 - The sidebar opens with Alt+Shift+K. Ctrl+Shift+K belongs to Firefox.
 
 ## Privacy policy
 
-**In short:** AutoDOM has no servers and no accounts, and its authors receive nothing. What the add-on reads goes to
-the AutoDOM server on your own computer and from there to the AI tool you connected, or to the AI provider you set
-up in the chat. What those do with it is in their own policies.
+AutoDOM has no servers of its own and no accounts, and its authors receive nothing. What the add-on reads goes to the AutoDOM server on your own computer and from there to the AI tool you connected, or to the AI provider you set up in the chat. What those do with it is in their own policies.
 
-**What the add-on handles**
+WHAT THE ADD-ON HANDLES
 
-- *Website content:* text, structure and pictures of the pages that your AI tool or the chat works on, files you
-  let it upload, and if asked for, console messages, network traffic and recordings of a tab.
-- *Website activity:* clicks, typing and requests in those tabs.
-- *Browsing activity:* address and title of your open tabs, when your AI tool lists them, and the addresses it works on.
-- *Authentication information:* cookies, when a tool asks for them, and in recordings of network traffic. The values
-  of cookies are shown to the tool only after you approve it.
+- Website content: text, structure and pictures of the pages that your AI tool or the chat works on, files you let it upload, and if asked for, console messages, network traffic and recordings of a tab.
+- Website activity: clicks, typing and requests in those tabs.
+- Browsing activity: address and title of your open tabs, when your AI tool lists them, and the addresses it works on.
+- Authentication information: cookies and logins, within the limits below.
 
-**Where it goes**
+COOKIES AND LOGINS
 
-- *To the AutoDOM server on your computer,* over a connection that does not leave it (127.0.0.1). Both sides first
-  prove that they belong to you.
-- *To the AI tool you connected.* It usually sends what it reads to its own AI provider.
-- *To the AI provider you set up in the chat,* if you use the chat: your question, the conversation, and what the
-  chat reads of the page. Your key goes to that provider only, in some cases by way of the AutoDOM server on your
-  computer.
-- *To the websites you visit,* as with any use of a browser.
-- To nobody else. There are no statistics, no advertising and no error reports. Firefox itself gets updates of the
-  add-on from Mozilla. The AutoDOM server asks GitHub for a new version of itself when you or your settings tell it
-  to update, and `autodom setup` asks Mozilla which version is on this page.
+- The cookie tool lists names and properties. It shows values only after you said yes, once for a site and a session, or if you made a rule that allows this tool.
+- Recordings of network traffic replace what AutoDOM recognises as cookies, tokens and passwords. A recording with nothing replaced needs your yes in the same way.
+- An AI tool can also run scripts in a page. Such a script can read everything that the page itself can read, including its storage and those cookies that the website does not close to scripts (HttpOnly). The limits above do not stop that.
 
-**What is stored, and where**
+WHEN AUTODOM ASKS YOU
 
-- *In the add-on's storage in Firefox:* your settings, approval rules, saved workflows with the text they type,
-  schedules, the history of runs, and for running sessions the site of their tabs. Chats are kept there only if you turn
-  that on. The key of an AI provider is kept in memory and is gone when Firefox closes.
-- *On your computer, in the folder `.autodom` of your home folder:* a log of the calls (time, tool, site, decision;
-  kept 90 days), a log of failed calls, the newest 50 scripts that an agent ran, notes about sites, and files you
-  save. Typed text, form values and cookie values are taken out of the logs; a script is kept as it was written.
-- *In your computer's temporary folder:* small pictures of what each action did, so that the AI tool can look at
-  them. They are deleted when its session ends, or after 15 minutes without a new one.
-- Removing the add-on removes its storage. The folder stays until you delete it.
+- A connected AI tool: without a rule of yours its actions run without asking, scripts included. The exceptions are uploads, values of cookies, recordings with nothing replaced, and cookies or requests with your login on another site than the one it works on. With a rule you can have AutoDOM ask, or refuse, for one site or for all.
+- The chat in the sidebar asks before it changes something. You can turn that off.
 
-**Private windows.** AutoDOM works there only if you allow it in Firefox. Then your AI tool can see address and title
-of private tabs when it lists tabs. AutoDOM does not store what happens there, except for files that you or the
-tool name; the exact limits are in the security notes.
+WHERE THE DATA GOES
 
-**Your choices.** You can take away the access to websites at any time in `about:addons`, have AutoDOM ask before
-changes, and remove it.
+- To the AutoDOM server on your computer, over a connection that does not leave it (127.0.0.1). Both sides first prove that they belong to you.
+- To the AI tool you connected. It usually sends what it reads to its own AI provider, and keeps its own history.
+- To the AI provider or the AI program you set up in the chat, if you use the chat: your question, the conversation, and what the chat reads of the page. Your key goes to that provider only, in some cases by way of the AutoDOM server on your computer.
+- To the websites you visit, as with any use of a browser.
+- To nobody else. There are no statistics, no advertising and no error reports.
 
-Details: https://github.com/eziocode/autodom-extension/blob/main/SECURITY.md. Questions:
-https://github.com/eziocode/autodom-extension/issues
+UPDATES
+
+- Firefox gets new versions of the add-on from Mozilla.
+- When the add-on is newer than the AutoDOM server, the server gets its new version from GitHub and installs it without asking you, with parts from npm if they have changed. GitHub and npm see your network address then. To turn this off, set AUTODOM_SERVER_SELF_UPDATE=0 in the environment of your whole user account, since Firefox can start the server too.
+- autodom setup asks Mozilla which version is on this page.
+
+WHAT FIREFOX STORES FOR THE ADD-ON
+
+- Your settings, among them the AI provider and its address, and technical data: a random number for this install, ports, the folder of the server, and the state of updates.
+- Approval rules, and what you allowed or refused the chat for good on a site.
+- A log of the last 500 actions of the chat: time, site, tool and decision.
+- Saved workflows with the text they type, shortcuts, and schedules with their prompts and last result.
+- The history of workflow runs, 50 unless you change it: steps, errors and what changed on the page.
+- Sessions of AI tools: a number, the name of the task, its tabs and the site of each. Of the last 200 that have ended, only when and why.
+- Chats, only if you turn on that they are kept: the current one and up to 20 earlier ones.
+- In memory only, gone when Firefox closes: the key of an AI provider, a log of messages, calls that wait for your approval, and what is needed to undo a run.
+- Removing the add-on removes all of this.
+
+WHAT THE SERVER STORES ON YOUR COMPUTER
+
+In the folder .autodom of your home folder. It stays until you delete it.
+
+- audit: a log of the calls that change something: time, tool, site, decision, error, and the details of the call. Kept 90 days.
+- logs: calls that failed, 2 MB at most. With AUTODOM_WIRE_LOG=1, which is off unless you set it, or if the entry of your AI tool starts server/wrapper.js, also every message as it is, typed text included.
+- runs: the newest 50 scripts that an AI tool ran: the script, its calls, what it printed, and the beginning of its result, which can be text of a page.
+- runs, paused scripts: while a script waits for your approval, a second file holds the script, what it was given and the full results of its calls, with nothing removed: that can be text of pages and passwords. It is deleted when the script goes on or ends. If nobody does either, for example because the server was stopped, it stays until 50 newer runs have pushed it out or you delete it.
+- scripts and workflows: what you or your AI tool saved, with the text that workflows type.
+- exports: workflows that were exported.
+- sites: notes about a site, such as which button worked. No text of pages and nothing typed.
+- run, waiting-sessions and active-browser: the secret with which the parts of AutoDOM recognise each other, numbers of sessions, and which browser was used last.
+
+In the logs, text typed by tools, form values and values of cookies are replaced. A script is kept as it was written, with any password in it.
+
+In the temporary folder of your computer:
+
+- Small pictures of what each action of an AI tool did, with the address and title of the page. They are deleted when its session ends, or after 15 minutes without a new one.
+- Technical logs of the server and the helper, a file with the secret above, and for a moment files for an update or for a chat with an AI program.
+
+Elsewhere:
+
+- Recordings, network recordings, traces and PDFs: where the call says, otherwise in your Downloads folder.
+- The program itself in the folder AutoDOM of your home folder, and the entry by which Firefox finds the helper.
+- If you let autodom setup change the settings of an AI tool, a copy of the old settings file beside it.
+
+PRIVATE WINDOWS
+
+AutoDOM works there only if you allow it in Firefox. Then your AI tool can see address and title of your private tabs when it lists tabs. AutoDOM is built not to keep what happens there, with these exceptions: files that a call names; the number of the session with the word incognito, and in the logs the time and the tool; a saved script or prompt that names a page; and cases it cannot recognise, such as a part of an address used in a later call, or a script that hides that it opens a private window. SECURITY.md has the exact limits.
+
+YOUR CHOICES
+
+You can take away the access to websites at any time in about:addons, set approval rules, clear most of what Firefox stores in AutoDOM's settings, delete the folder .autodom, and remove the add-on.
+
+Details: https://github.com/eziocode/autodom-extension/blob/main/SECURITY.md
+Questions: https://github.com/eziocode/autodom-extension/issues

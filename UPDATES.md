@@ -149,7 +149,7 @@ extension as `install.launcherUpdate`.
 ## Firefox
 
 Firefox updates the add-on by itself, from [its page at Mozilla](https://addons.mozilla.org/firefox/addon/autodom/).
-Mozilla reviews each version before it is there, so Firefox can stay behind the Chromium version for a while. An update
+Mozilla checks and signs each version, and may review it by hand, also later, so Firefox can stay behind the Chromium version for a while. An update
 that Firefox gets from the page has not been tried yet.
 
 - **From 2.1.0 to 10.0.1:** the new version needs more permissions, so Firefox asks you first and keeps 2.1.0 until you
@@ -162,7 +162,9 @@ that Firefox gets from the page has not been tried yet.
 - Once Firefox has downloaded a new version, the popup offers **Update**, and *Auto-apply updates*
   applies it without a click. Otherwise it is applied when Firefox restarts.
 - *Periodic update checks* is not shown: Firefox has its own schedule.
-- The bridge never replaces the add-on. It still updates its own `server/` when the add-on is newer. If the
+- The bridge never replaces the add-on. But when the add-on is newer than the server, the server gets the release from
+  GitHub and updates itself **without asking**. `AUTODOM_SERVER_SELF_UPDATE=0` turns that off. Set it for your whole
+  user account: Firefox can start the server too, and then the `env` block of an IDE does not count. If the
   server is too old to know Firefox, the sidebar names it and says to run `autodom setup`.
 - An add-on loaded temporarily is never updated. Get the new files, build again and load it again
   ([INSTALL.md](INSTALL.md#install-for-development-the-temporary-add-on)).

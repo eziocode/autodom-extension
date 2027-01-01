@@ -548,8 +548,13 @@ export function renewFirefoxManifest({ serverDir, env = process.env, platform = 
     const runs = parseWrapper(readFileSync(wrapper, "utf8"), platform);
     if (!runs || leadsTo(runs) !== leadsTo(join(serverDir, "native-host.js"))) return false;
     for (const path of manifests) {
-      if (!existsSync(path)) continue;
-      const { name, path: starts, allowed_extensions: ids } = JSON.parse(readFileSync(path, "utf8"));
+      let manifest;
+      try {
+        manifest = JSON.parse(readFileSync(path, "utf8"));
+      } catch {
+        continue; // not there, or damaged: the others still count
+      }
+      const { name, path: starts, allowed_extensions: ids } = manifest ?? {};
       if (name !== HOST_NAME || starts !== wrapper || !Array.isArray(ids) || ids.includes(FIREFOX_EXTENSION_ID)) continue;
       guardTest([path], env);
       writeFileAtomic(path, manifestJson(wrapper, { allowed_extensions: [FIREFOX_EXTENSION_ID] }));

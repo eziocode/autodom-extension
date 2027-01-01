@@ -66,7 +66,7 @@ test("uploads for the listing, waits for the validation, makes a version, says w
   assert.match(seen[0].type, /^multipart\/form-data/);
   assert.match(seen[0].body, /name="channel"\r\n\r\nlisted\r\n/);
   assert.match(seen[0].body, /name="upload"; filename="autodom-firefox-9\.0\.0\.zip"[\s\S]*the add-on/);
-  assert.deepEqual(JSON.parse(seen[3].body), { upload: "u1", approval_notes: "for the reviewers", release_notes: { "en-US": "- New: this.\n- And that." } });
+  assert.deepEqual(JSON.parse(seen[3].body), { upload: "u1", compatibility: ["firefox"], approval_notes: "for the reviewers", release_notes: { "en-US": "- New: this.\n- And that." } });
 
   // Each request has a token of its own, signed with the secret, which is sent and shown nowhere.
   const tokens = seen.map((s) => /^JWT (\S+)$/.exec(s.auth)[1]);
