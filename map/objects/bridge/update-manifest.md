@@ -5,41 +5,45 @@ universe: live
 status: verified
 verified: 2026-12-19 @ 2f1ae7b
 title: "Update manifest"
-description: "gh-pages updates.xml (Chrome) + updates.json (checksummed, for unpacked/server self-update)"
+description: "gh-pages updates.xml (Chrome) + updates.json, and updates-signed.json, which unpacked installs and the server go by; firefox-updates.json"
 entity: ../../../scripts/build-update-manifests.mjs
 ---
 
 # Update manifest
 
-The auto-update channel on gh-pages: `updates.xml` (Chromium Omaha format) and `updates.json`
-(checksummed metadata), plus the verify-and-replace helpers in `server/update-utils.js`.
+The auto-update channel on gh-pages: `updates.xml` (Chromium Omaha format) and `updates.json` (checksummed
+metadata), for Firefox `firefox-updates.json`, plus the verify-and-replace helpers in
+`server/update-utils.js`.
 
 ## Why this shape
 
-Packed installs update through Chrome's own `update_url`. Unpacked installs and the server cannot,
-so they read `updates-signed.json`, take it only with a signature by a key in their own
-`server/update-keys.json`, accept only artifacts at the canonical GitHub release URL with a
-matching sha256, and swap directories atomically. A checksum alone comes from the same place as the
-download. While `update-keys.json` is empty, `updates.json` is read as before. The channel always names
-only the newest
-version.
+Packed installs update through Chrome's own `update_url`. Unpacked installs and the server cannot, so they
+read `updates-signed.json`, take it only with a signature by a key in their own `server/update-keys.json`,
+accept only artifacts at the canonical GitHub release URL with a matching sha256, and swap directories
+atomically. A checksum alone comes from the same place as the download. While `update-keys.json` is empty,
+`updates.json` is read as before. The channel always names only the newest version. Firefox reads another
+format and takes only Mozilla-signed add-ons; signing is optional per release, so its file is written on its
+own and can name an older version.
 
 ## Shape
 
-- Generator: `scripts/build-update-manifests.mjs` (writes `dist/update-manifests`; replaces
-  `updates.xml` with a single version).
-- Extension `update_url`: `extension/manifest.json`; SW polls it
-  (`extension/background/service-worker.js`, reads).
+- Generator: `scripts/build-update-manifests.mjs` (writes `dist/update-manifests`; replaces `updates.xml`
+  with a single version). `firefox-updates.json` only with `--xpi-url`; without any Chromium artifact it is
+  the only file written.
+- `firefox-updates.json`: `{ addons: { <add-on ID>: { updates: [{ version, update_link, update_hash }] } }
+  }`. The add-on's `update_url` names it (`scripts/firefox-manifest.mjs`). Beside it `autodom-firefox.xpi`,
+  the newest signed add-on: the link for a first install (`FIREFOX_ADDON_URL`, `server/setup/platform.js`).
+- Extension `update_url`: `extension/manifest.json`; SW polls it (`extension/background/service-worker.js`,
+  reads).
 - Signature: Ed25519 over the text of `updates.json` plus `commit`; `verifyUpdate`
-  (`server/update-utils.js`), `loadUpdate` (also names a version that is not signed yet),
-  `readUpdateKeys`. All in `update-utils.js`, since `scripts/update-unpacked.mjs` loads only that file
-  (and what it imports, `cli-resolver.js`).
-  The maintainer's side: `scripts/release-key.mjs`, `scripts/sign-release.mjs`
+  (`server/update-utils.js`), `loadUpdate` (also names a version that is not signed yet), `readUpdateKeys`.
+  All in `update-utils.js`, since `scripts/update-unpacked.mjs` loads only that file (and what it imports,
+  `cli-resolver.js`). The maintainer's side: `scripts/release-key.mjs`, `scripts/sign-release.mjs`
   (`docs/RELEASE-SIGNING.md`).
-- Server helpers: `compareExtensionVersions` (`server/update-utils.js`), `validateUpdateMetadata`
-  (canonical URL pinned), `downloadVerifiedArchive`, `atomicReplaceDirectories`, `gitUpdateToTag` for
-  git checkouts, `MAX_UPDATE_BYTES` 50 MB. `defaultRunCommand` runs npm with the search path of
-  `cli-resolver.js`, since a bridge started by the browser has only the system folders on its `PATH`.
+- Server helpers: `compareExtensionVersions` (`server/update-utils.js`), `validateUpdateMetadata` (canonical
+  URL pinned), `downloadVerifiedArchive`, `atomicReplaceDirectories`, `gitUpdateToTag` for git checkouts,
+  `MAX_UPDATE_BYTES` 50 MB. `defaultRunCommand` runs npm with the search path of `cli-resolver.js`, since a
+  bridge started by the browser has only the system folders on its `PATH`.
 - Server self-update entry: `_runSelfUpdateInBackground`, `server/index.js`.
 - Share bundle (`autodom-<v>-share.zip`, packed by `scripts/pack-release.sh`): `server/` without
   `node_modules` and `extension/` without `install-marker.json`, so a swap never carries one machine's
@@ -59,10 +63,11 @@ version.
 ## If you change this
 
 - **Hits:** every installed client's update path (outside the repo: gh-pages); canonical URL pattern in
-  `validateUpdateMetadata`; `scripts/verify-update-channel.mjs`; tests `tests/update-manifest.test.mjs`,
-  `tests/update-flow.test.mjs`, `tests/update-signature.test.mjs`, `tests/sign-release.test.mjs`,
-  `tests/update-unpacked-bundle.test.mjs`, `server/test/test-update-utils.mjs`,
-  `server/test/test-server-self-update.cjs`, `server/test/test-owned-folder-update.cjs`.
+  `validateUpdateMetadata`; `scripts/verify-update-channel.mjs` (`--firefox` for the Firefox files); tests
+  `tests/firefox-updates.test.mjs`, `tests/update-manifest.test.mjs`, `tests/update-flow.test.mjs`,
+  `tests/update-signature.test.mjs`, `tests/sign-release.test.mjs`, `tests/update-unpacked-bundle.test.mjs`,
+  `server/test/test-update-utils.mjs`, `server/test/test-server-self-update.cjs`,
+  `server/test/test-owned-folder-update.cjs`.
 - **Does not hit:** bridge election or tool calls.
 - **Outside the tree:** gh-pages `updates.xml` / `updates.json` are read by every installed copy and by
   enterprise force-install. See [effects](../../effects/CONTEXT.md).
@@ -74,6 +79,7 @@ version.
 | Chrome (packed install) | reads `updates.xml` |
 | unpacked updater, server self-update | read `updates-signed.json` |
 | maintainer | signs each release (`scripts/sign-release.mjs`) |
+| Firefox (signed add-on) | reads `firefox-updates.json` |
 | release CI | writes |
 
 ## See

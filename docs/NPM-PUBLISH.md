@@ -1,4 +1,4 @@
-# Publishing the `@aswincodes/autodom` npm package (maintainer-only)
+# Publishing the npm package (maintainer only)
 
 Users install AutoDOM with `npm install -g @aswincodes/autodom && autodom setup`. The package is built from
 this repository by `scripts/build-npm-package.mjs`. **The release workflow publishes it**: pushing a

@@ -39,3 +39,8 @@ test("nothing is sent to a refused address", async () => {
     await assert.rejects(call, /https/);
   }
 });
+
+test("an Ollama that refuses the extension: the hint covers Firefox's address too", async () => {
+  ctx.fetch = async () => ({ ok: false, status: 403, text: async () => "", headers: { get: () => "" } });
+  await assert.rejects(ctx.AutoDOMProviders.callOllama({ baseUrl: "http://localhost:11434", text: "hi" }), /OLLAMA_ORIGINS="chrome-extension:\/\/\*,moz-extension:\/\/\*,http:\/\/localhost,/);
+});

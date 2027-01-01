@@ -39,7 +39,7 @@
   // documentId: only in that document, not in one the tab went to since.
   async function inPage(tabId, func, args = [], documentId = null) {
     const target = documentId ? { tabId, documentIds: [documentId] } : { tabId, frameIds: [0] };
-    const [frame] = await chrome.scripting.executeScript({ target, func, args });
+    const [frame] = await AutoDOMBrowser.executeScript({ target, func, args });
     if (frame?.error) throw new Error(frame.error.message || String(frame.error));
     return { value: frame?.result, documentId: frame?.documentId };
   }
@@ -88,18 +88,19 @@
       const { x, y, width, height, scale = 1 } = clip;
       const [geometry, zoom] = await Promise.all([inPage(tabId, _pageGeometry), chrome.tabs.getZoom(tabId)]);
       const dpr = geometry.value[2];
-      // The protocol counts in CSS px at 100% zoom, captureTab in the page's own.
-      const css = (v) => Math.round((v / zoom) * 100) / 100;
-      options.rect = { x: css(x), y: css(y), width: css(width), height: css(height) };
+      // The protocol counts in CSS px at 100% page zoom, captureTab in the page's own.
+      const own = (v) => Math.round((v / zoom) * 100) / 100;
+      options.rect = { x: own(x), y: own(y), width: own(width), height: own(height) };
       // The protocol scales device pixels. Firefox replaces the screen's factor by
       // this one and still multiplies by the page zoom, which dpr already contains.
       options.scale = (scale * dpr) / zoom;
-      size = ` of ${Math.round((width * scale * dpr) / zoom)}×${Math.round((height * scale * dpr) / zoom)} px`;
+      size = ` of ${Math.round(width * scale * (dpr / zoom))}×${Math.round(height * scale * (dpr / zoom))} px`;
     }
     let url;
     try {
-      url = await chrome.tabs.captureTab(tabId, options);
+      url = await AutoDOMFirefoxAccess.captureTab(tabId, options);
     } catch (err) {
+      if (err.noAccess) throw err;
       // Above about 65,000 px on a side Firefox draws nothing and gives no reason.
       throw new Error(`Firefox could not make a picture${size}: ${err.message}`);
     }

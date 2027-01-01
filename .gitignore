@@ -1,0 +1,2 @@
+# Build output (scripts/build-*.mjs, build-chrome.sh, pack-release.sh)
+/dist/

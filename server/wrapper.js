@@ -13,6 +13,7 @@
  * Logs are written to ~/.autodom/logs/wire-<pid>.log, readable by you only.
  */
 
+import { LOG_ENDS, showsIncognito } from "./incognito.js";
 import { spawn } from "child_process";
 import { createWriteStream, mkdirSync } from "fs";
 import { fileURLToPath } from "url";
@@ -37,10 +38,25 @@ function ts() {
   return new Date().toISOString();
 }
 
+let over = false; // see incognito.js
+// Whole messages only: a part of one does not say what it is.
+const begun = new Map(); // direction → the message that has not ended yet
 function logLine(direction, data) {
-  const text = data.toString("utf8");
+  if (over) return;
+  const parts = Buffer.concat([begun.get(direction) ?? Buffer.alloc(0), data]);
+  const end = parts.lastIndexOf(10) + 1;
+  begun.set(direction, parts.subarray(end));
+  for (const line of parts.subarray(0, end).toString("utf8").split("\n")) if (line.trim()) logMessage(direction, line);
+}
+function logMessage(direction, text) {
+  if (over) return;
+  if (showsIncognito(text)) {
+    over = true;
+    log.write(`[${ts()}] ${LOG_ENDS}\n`);
+    return;
+  }
   const preview = text.length > 2000 ? text.slice(0, 2000) + `... [${text.length} bytes total]` : text;
-  log.write(`[${ts()}] ${direction} (${data.length} bytes):\n${preview}\n---\n`);
+  log.write(`[${ts()}] ${direction} (${Buffer.byteLength(text)} bytes):\n${preview}\n---\n`);
 }
 
 log.write(`\n${"=".repeat(70)}\n`);

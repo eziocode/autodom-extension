@@ -354,7 +354,7 @@ test("a session's performance trace ends with the hand-back when the user's HAR 
 
 for (const [how, end] of [
   ["the hand-back", (sw) => sw.tool("unpin_tab", {})],
-  ["a detach of our own", (sw) => sw.run("detachDebuggerSafe(1, { force: true })")],
+  ["a detach of our own", (sw) => sw.run("_debuggerHolds.clear(); detachDebuggerSafe(1, { force: true })")], // nothing that still needs it
 ]) {
   test(`a performance trace that ended with the debugger (${how}) is nobody's any more`, async () => {
     const sw = await ready({ cdp: tracing });
@@ -495,19 +495,22 @@ test("a worker that starts with a size on record and no bridge waits, then gives
 test("with isolation off, Chrome's bar goes with the session although an action started dialog watching", async () => {
   const sw = await sized({ local: OFF });
   await sw.tool("click", { selector: "#save" });
-  assert.equal(sw.run("_debuggerHolds.get(1).has('dialog')"), true, "the case this is about");
+  assert.equal(sw.run("_dialogWatchTabs.has(1)"), true, "the case this is about");
   await sw.tool("finish_session", {});
   assert.ok(sw.order.includes("detach"), sw.order.join(","));
   assert.equal(sw.run("_debuggerHolds.has(1)"), false);
 });
 
-test("a tab another session is pinned to keeps its debugger when the one that sized it ends", async () => {
-  const sw = await sized({ local: OFF });
-  await sw.tool("pin_tab", { tabId: 1 }, "cursor");
-  await sw.tool("click", { selector: "#save" }, "cursor");
-  await sw.tool("finish_session", {});
-  assert.deepEqual(metrics(sw), [S800, "clear"]);
-  assert.equal(sw.order.includes("detach"), false);
+test("a tab another session is pinned to keeps its debugger only while that one needs it", async () => {
+  for (const needs of [true, false]) {
+    const sw = await sized({ local: OFF });
+    await sw.tool("pin_tab", { tabId: 1 }, "cursor");
+    await sw.tool("click", { selector: "#save" }, "cursor");
+    if (needs) await sw.tool("emulate", { timezone: "Asia/Tokyo" }, "cursor");
+    await sw.tool("finish_session", {});
+    assert.deepEqual(metrics(sw), [S800, "clear"]);
+    assert.equal(sw.order.includes("detach"), !needs, "watching for dialogs alone keeps no bar on the user's tab");
+  }
 });
 
 // Chrome's own words. The attachment of a stopped worker is still ours.
@@ -544,7 +547,9 @@ test("after a worker restart, emulate reset still brings the real size back", as
 test("a debugger that belongs to someone else is still an error", async () => {
   const sw = await ready({ attachError: INHERITED });
   const { result } = await sw.tool("set_viewport", { width: 800, height: 600 });
-  assert.match(result.error, /already attached/);
+  assert.match(result.error, /already attached.*another program.*not AutoDOM/);
+  assert.equal(sw.cdp.length, 0, "it is not used");
+  assert.equal(sw.detached.length, 0, "nor ended");
 });
 
 test("console capture that starts while a detach is waiting keeps the debugger", async () => {

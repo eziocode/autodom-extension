@@ -68,8 +68,8 @@
       box.append(el(doc, "p", "approval-error", r?.error || "Your answer could not be sent."));
       for (const b of box.querySelectorAll("button")) b.disabled = false;
     }
-    chrome.storage.onChanged.addListener((changes, where) => {
-      if (where === "session" && changes["autodom.approvals"]) void refresh();
+    chrome.runtime.onMessage.addListener((message) => {
+      if (message?.type === "APPROVALS_CHANGED") void refresh();
     });
     void refresh();
   }

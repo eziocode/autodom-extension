@@ -10,6 +10,7 @@
 //   5. A worker that ends while dormant, with no link to close: gone all the same.
 require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require('child_process');
+const readLock = require('./read-lock.cjs');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');

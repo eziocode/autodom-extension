@@ -4,8 +4,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { plain, ready } from "./helpers/sw-harness.mjs";
 
-async function worker({ files = false } = {}) {
-  const sw = await ready();
+async function worker({ files = false, gecko = false } = {}) {
+  const sw = await ready({ gecko });
   const went = [];
   sw.chrome.extension = { isAllowedFileSchemeAccess: (cb) => (cb ? cb(files) : Promise.resolve(files)) };
   const update = sw.chrome.tabs.update;
@@ -31,11 +31,12 @@ test("websites and an empty page", async () => {
   assert.equal(w.went.length, 4);
 });
 
-test("nothing else, whichever tool asks", async () => {
-  const w = await worker({ files: true });
+for (const gecko of [false, true]) test(`nothing else, whichever tool asks (${gecko ? "Firefox" : "Chromium"})`, async () => {
+  const w = await worker({ files: true, gecko });
   for (const url of [
     "javascript:alert(1)", " javascript:alert(1)", "java\nscript:alert(1)", "data:text/html,<h1>x</h1>", "blob:https://a.test/1", "chrome://settings", "chrome-extension://" + "a".repeat(32) + "/x.html",
     "view-source:https://a.test/", "about:srcdoc", "filesystem:https://a.test/", "devtools://devtools/x", "ftp://a.test/",
+    "moz-extension://22222222-2222-4222-8222-222222222222/x.html", "about:config", "about:reader?url=https://a.test/", "resource://gre/",
   ]) {
     for (const [tool, params] of [["navigate", { url, waitUntil: "none" }], ["open_new_tab", { url }], ["batch_actions", { actions: [{ tool: "navigate", params: { url, waitUntil: "none" } }] }]]) {
       const r = JSON.stringify(await w.go(tool, params));
@@ -75,6 +76,16 @@ test("a local file: only with Chrome's switch, and the answer says where it is",
     assert.match((await on.go("navigate", { url, waitUntil: "none" })).error, /hidden|private/, url);
   }
   assert.equal(on.went.length, 1);
+});
+
+test("Firefox opens no local file for an add-on, and says so", async () => {
+  const w = await worker({ files: true, gecko: true });
+  for (const [tool, params] of [["navigate", { url: "file:///Users/ana/site/index.html", waitUntil: "none" }], ["open_new_tab", { url: "file:///Users/ana/.env" }]]) {
+    const r = await w.go(tool, params);
+    assert.match(r.error, new RegExp(`^${tool} is not possible in Firefox: add-ons cannot open local files`));
+    assert.equal(r.blocked, true);
+  }
+  assert.deepEqual(w.went, []);
 });
 
 test("the chat agent is held to the same", async () => {

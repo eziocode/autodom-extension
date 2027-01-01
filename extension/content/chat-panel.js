@@ -16,9 +16,12 @@
 
   // The side panel has no tab; the service worker addresses it by window.
   let _sidePanelWindowId = null;
+  // This conversation is about an incognito window, or names a tab of one: it is not stored.
+  let _keepNothing = false;
   try {
     chrome.windows.getCurrent((w) => {
       if (!chrome.runtime.lastError && w) _sidePanelWindowId = w.id;
+      if (w?.incognito) _keepNothing = true;
     });
   } catch (_) {}
 
@@ -204,6 +207,12 @@
     ];
   }
 
+  // The manifest says them: Firefox has its own.
+  const shortcut = (name) => chrome.runtime.getManifest().commands[name].suggested_key.default;
+  const shortcutKeys = (name) => shortcut(name).split("+").map((key) => `<kbd>${key}</kbd>`).join("+");
+  // Firefox leaves the keyboard with the page when a sidebar opens.
+  const promptNeedsClick = () => !!chrome.runtime.getManifest().sidebar_action;
+
   function getWelcomeMarkup(options = {}) {
     const {
       subtitle,
@@ -228,11 +237,11 @@
           <div class="welcome-tips-body">
             <div class="welcome-tips-row">
               <span class="tip-label">Toggle panel</span>
-              <span><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd></span>
+              <span>${shortcutKeys("toggle-chat-panel")}</span>
             </div>
             <div class="welcome-tips-row">
               <span class="tip-label">Go to the prompt</span>
-              <span><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd></span>
+              <span>${shortcutKeys("toggle-inline-ai")}${promptNeedsClick() ? ", then click it" : ""}</span>
             </div>
             <div class="welcome-tips-row">
               <span class="tip-label">Send</span>
@@ -902,7 +911,7 @@
 
   function _archiveCurrentThread(callback) {
     const done = (saved) => { if (callback) callback(!!saved); };
-    if (!_chatSettings.persistAcrossSessions) {
+    if (_keepNothing || !_chatSettings.persistAcrossSessions) {
       done(false);
       return;
     }
@@ -936,6 +945,7 @@
   }
 
   function _writeSessionChatState(snapshot) {
+    if (_keepNothing) return;
     sessionStorage.setItem(
       STORAGE_KEY_MESSAGES,
       JSON.stringify(snapshot.messages),
@@ -952,7 +962,7 @@
     _longLivedPersistTimer = null;
     const snapshot = _pendingLongLivedSnapshot;
     _pendingLongLivedSnapshot = null;
-    if (!_chatSettings.persistAcrossSessions || !snapshot) return;
+    if (_keepNothing || !_chatSettings.persistAcrossSessions || !snapshot) return;
     try {
       chrome.storage?.local?.set?.({
         [PERSIST_KEY_MESSAGES]: _sanitizePersistedMessages(snapshot.messages),
@@ -1018,6 +1028,16 @@
     _clearLongLivedPersist();
     _activeThreadId = "";
     try { chrome.storage?.local?.remove?.([PERSIST_KEY_THREADS]); } catch (_) {}
+  }
+
+  // What is stored of this conversation up to now goes too.
+  function _forgetStoredChat() {
+    if (_keepNothing) return;
+    _keepNothing = true;
+    _clearLongLivedPersist();
+    for (const key of [STORAGE_KEY_MESSAGES, STORAGE_KEY_HISTORY]) try { sessionStorage.removeItem(key); } catch (_) {}
+    const id = _activeThreadId;
+    if (id) _loadPersistedThreads((threads) => _savePersistedThreads(threads.filter((t) => t?.id !== id)));
   }
 
   function restoreChatState() {
@@ -1142,7 +1162,7 @@
     <div class="autodom-chat-header" role="banner">
       <div class="autodom-chat-header-left">
         <div class="autodom-chat-header-logo" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><polygon points="12 2 14 9 22 12 14 15 12 22 10 15 2 12 10 9" fill="white" stroke="none"/></svg>
+          <svg viewBox="0 0 24 24"><polygon points="12 2 14 9 22 12 14 15 12 22 10 15 2 12 10 9" stroke="none"/></svg>
         </div>
         <div class="autodom-chat-header-titlebox">
           <span class="autodom-chat-header-title">AutoDOM AI</span>
@@ -1530,8 +1550,7 @@
   const contextText = document.getElementById("__autodom_context_text");
   const quickActions = document.getElementById("__autodom_quick_actions");
 
-  // Pick a random placeholder for the textarea on each chat reset / first paint. Surfaces the same hints
-  // that used to clutter the welcome panel, one at a time.
+  // Pick a random placeholder for the textarea on each chat reset / first paint: one hint at a time.
   function rotateChatPlaceholder() {
     const text = pickChatPlaceholder();
     if (chatInput) chatInput.setAttribute("placeholder", text);
@@ -2507,10 +2526,8 @@
         _chatSettings.responseStyle = s.responseStyle;
       if (typeof s.completionSound === "boolean")
         _chatSettings.completionSound = s.completionSound;
-      // Mirror the persist-across-sessions flag too, since the popup's
-      // Chat tab is now the only place this is toggled. Apply the
-      // same side effects the legacy in-panel toggle did so flipping
-      // the switch from the popup is observably equivalent.
+      // Mirror the persist-across-sessions flag too: it is toggled only in the
+      // popup's Chat tab, and its side effects belong here.
       if (typeof s.persistAcrossSessions === "boolean") {
         const wasOn = _chatSettings.persistAcrossSessions;
         _chatSettings.persistAcrossSessions = s.persistAcrossSessions;
@@ -2842,8 +2859,7 @@
   // ─── Settings entry point ──────────────────────────────────
   // The header gear opens an inline overlay that hosts popup.html
   // (extension settings, including the Chat tab where verbose /
-  // persist toggles live). The legacy in-panel "settings sheet" was
-  // removed; chrome.storage.onChanged keeps this panel in sync with
+  // persist toggles live). chrome.storage.onChanged keeps this panel in sync with
   // toggle changes made in the popup.
   const settingsBtn = document.getElementById("__autodom_settings_btn");
   const settingsOverlay = document.getElementById("__autodom_settings_overlay");
@@ -4279,7 +4295,7 @@
     // style. Picked once per turn so the phrase doesn't flicker. The
     // label is swapped to "Running automation" the moment a real tool
     // call is observed (see _renderToolEvent / _ensureRunContainer),
-    // so plain Q&A turns no longer lie about doing automation.
+    // so plain Q&A turns do not claim to do automation.
     const _idlePhrases = [
       "Thinking…",
       "Pondering…",
@@ -4402,8 +4418,7 @@
   }
 
   // ─── Scroll-to-bottom helper ─────────────────────────────────
-  // Streaming used to call `list.scrollTop = list.scrollHeight` on every
-  // SSE chunk. That forces a synchronous layout per chunk, fights the
+  // Setting `list.scrollTop = list.scrollHeight` on every SSE chunk forces a synchronous layout per chunk, fights the
   // user when they scroll up to read mid-stream, and causes visible jitter
   // on long replies. The helper coalesces calls via rAF and supports two
   // modes:
@@ -5391,7 +5406,7 @@
           };
         case "click":
           // Must be an explicit run of digits. `!isNaN("")` is true
-          // (Number("") === 0), so a bare `/click` used to route to
+          // (Number("") === 0), so a bare `/click` would go to
           // click_by_index with `index: NaN` instead of falling through
           // to the text matcher.
           if (/^\d+$/.test(rest.trim())) {
@@ -6291,6 +6306,7 @@
   }
 
   function _handleHelpCommand() {
+    const keys = (name) => shortcut(name).replace(/^Ctrl/, "Cmd/Ctrl");
     // Help is always available regardless of connection status
     const helpText =
       "\u{1F4D6} AutoDOM AI Chat Commands\n\n" +
@@ -6324,8 +6340,8 @@
       "  /rules \u2014 Approval rules for IDE agents (add deny|ask|allow <site> [write|destructive|any] [tool,tool], rm <n>, clear)\n" +
       "  /extract \u2014 Extract page text\n\n" +
       "Shortcuts:\n" +
-      "  Cmd/Ctrl+Shift+K \u2014 Toggle sidebar\n" +
-      "  Cmd/Ctrl+Shift+L \u2014 Go to the prompt";
+      `  ${keys("toggle-chat-panel")} \u2014 Toggle sidebar\n` +
+      `  ${keys("toggle-inline-ai")} \u2014 Go to the prompt${promptNeedsClick() ? ", then click it" : ""}`;
     addMessage("assistant", helpText);
     _pushHistory({ role: "assistant", content: helpText });
   }
@@ -6627,10 +6643,27 @@
   }
 
   // ─── Natural Language → Tool Mapping ───────────────────────
+  // "open <address>", without a model: { url, incognito?, incognitoReason? }, false for any other
+  // sentence that begins like that, null for the rest. It must be one address, alone or with a wish
+  // for a window that is understood to its last word: nothing else the user says may be lost, turned
+  // round or become part of the address. The same function is in server/index.js (tests/chat-open.test.mjs).
+  function openRequest(text) {
+    const said = /^(?:go to|navigate to|open)\s+(.*)$/is.exec(String(text || "").trim())?.[1];
+    if (said === undefined) return null;
+    const wish = /^(\S+?)(?:,?\s+please)?(?:\s+in\s+(?:(?:an?|the|my)\s+)?(?:new\s+)?(incognito|private|inprivate|normal|regular)(?:\s+browsing)?(?:\s+(?:window|tab|mode))?(?:,?\s+please)?[.!]?)?$/i.exec(said);
+    const address = wish?.[1] ?? "";
+    const isUrl = /^https?:\/\/\S+$/i.test(address);
+    if (!isUrl && !/^(?:localhost|[\p{L}\p{N}_-]+(?=:\d|\/)|[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+)\.?(?::\d+)?(?:[/?#]\S*)?$/iu.test(address)) return false;
+    const kind = wish[2];
+    return { url: isUrl ? address : `https://${address}`, ...(kind && { incognito: !/normal|regular/i.test(kind), incognitoReason: "user asked" }) };
+  }
+
   // Local fallback when AI agent is not available
   function parseNaturalLanguage(text) {
     const lower = text.toLowerCase().trim();
 
+    const asked = openRequest(text);
+    if (asked !== null) return asked && { tool: "navigate", params: asked };
     if (
       lower.includes("screenshot") ||
       lower.includes("capture") ||
@@ -6659,15 +6692,6 @@
         params: {},
         displayName: "Page info",
       };
-    }
-    if (
-      lower.startsWith("go to ") ||
-      lower.startsWith("navigate to ") ||
-      lower.startsWith("open ")
-    ) {
-      const url = text.replace(/^(go to|navigate to|open)\s+/i, "").trim();
-      const fullUrl = url.startsWith("http") ? url : `https://${url}`;
-      return { tool: "navigate", params: { url: fullUrl } };
     }
     if (lower.startsWith("click ")) {
       const target = text.substring(6).trim();
@@ -6771,7 +6795,7 @@
         const r = await callTool("tab_recording_start", {});
         if (r && r.ok) {
           _setToolbarState({ tabRecording: true });
-          _showChatToast("🔴 Recording this tab… click again to stop");
+          _showChatToast("🔴 Recording this tab… click again to stop" + (r.note ? `. ${r.note}` : ""));
         } else {
           _showChatToast("Could not start recording: " + (r && (r.error || r.reason) || "unknown"));
         }
@@ -8038,6 +8062,10 @@
     // Addressed to the side panel of another window.
     if (message.panelWindowId != null && message.panelWindowId !== _sidePanelWindowId) return;
     // ─── Agent loop activity (live tool chips) ──────────────
+    if (message.type === "AUTODOM_CHAT_PRIVATE") {
+      _forgetStoredChat();
+      return;
+    }
     if (message.type === "AGENT_TOOL_EVENT" && message.event) {
       try {
         appendAgentToolChip(message.event);

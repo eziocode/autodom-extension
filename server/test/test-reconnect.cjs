@@ -3,6 +3,7 @@
 // instead of returning "Chrome extension is not connected".
 require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require('child_process');
+const readLock = require('./read-lock.cjs');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -29,7 +30,7 @@ function send(obj) { p.stdin.write(JSON.stringify(obj) + '\n'); }
 
 async function main() {
   await new Promise(r => setTimeout(r, 1500));
-  const lock = JSON.parse(fs.readFileSync(LOCK, 'utf8'));
+  const lock = readLock(LOCK);
 
   // Extension connects
   let ext = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${lock.token}` } });

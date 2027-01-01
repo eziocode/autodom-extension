@@ -18,6 +18,7 @@
  *     - macro_replay          replay a previously recorded macro
  *   Tab recorder (video of the tab):
  *     - tab_recording_start   begin tabCapture+MediaRecorder via offscreen doc
+ *                             (Firefox: pictures of the tab, firefox/recorder.js)
  *     - tab_recording_stop    finalize blob, return objectURL + size
  *     - tab_recording_status  query current recording state
  *
@@ -810,6 +811,7 @@
   // Merge per-frame media_list results: frame-prefixed ids, one primary
   // across all frames, and embeds only when their frame showed no media
   // of its own (a scripted YouTube frame lists its <video> directly).
+  // frames.closed: why a frame is missing in it, where the browser leaves one out.
   function _mergeMediaLists(frames) {
     const media = [];
     const embeds = [];
@@ -836,12 +838,13 @@
       if (m === primary) m.primary = true;
       delete m.score;
     }
+    const isClosed = (e) => !!frames.closed && !frames.some((f) => sameDoc(f.result?.url, e.src));
     const unscanned = embeds
       .filter((e) => !scanned.some((u) => sameDoc(u, e.src)))
-      .map((e) => ({ ...e, note: "player frame shows no <video> yet (it may load on click)" }));
+      .map((e) => ({ ...e, note: isClosed(e) ? "AutoDOM could not look into this player's frame: see note" : "player frame shows no <video> yet (it may load on click)" }));
     const highlights = media.filter(m => m.frameId || m.shadowHostPath?.length)
       .sort((a, b) => Number(!!b.primary) - Number(!!a.primary)).map(mediaHighlight);
-    for (const e of unscanned) highlights.push({ kind: "frame", reason: "Embedded player has no detected media",
+    for (const e of unscanned) highlights.push({ kind: "frame", reason: isClosed(e) ? "Embedded player could not be looked into" : "Embedded player has no detected media",
       provider: e.provider, tool: "list_iframes", target: {} });
     if (frames.some(f => f.result?.truncated) || highlights.length > 8) {
       highlights.splice(8);
@@ -849,6 +852,7 @@
     }
     return {
       count: media.length,
+      ...(frames.closed && { note: frames.closed }),
       primary: primary ? primary.id : null,
       media,
       ...(highlights.length && { contextHighlights: highlights }),
@@ -864,7 +868,7 @@
   }
 
   function makeHandlers(ctx) {
-    const { getActiveTab, executeInTab, executeInFrames, captureRegion, onCallCancel, sendToOffscreen } = ctx;
+    const { getActiveTab, executeInTab, executeInFrames, captureRegion, onCallCancel, sendToOffscreen, recordsByTab } = ctx;
 
     globalThis.AutoDOMPlayback?.configure(executeInTab);
 
@@ -894,6 +898,7 @@
         const rank = candidate.result.tag === "AUDIO" ? -1 : candidate.result.score;
         if (!best || rank > best.rank) best = { rank, candidate };
       }
+      if (!best && candidates.closed) throw new Error(candidates.closed);
       if (!best) return args;
       const { frameId, documentId, result } = best.candidate;
       return { ...args, id: result.id, frameId, documentId, shadowHostPath: result.shadowHostPath };
@@ -1018,6 +1023,14 @@
       },
       tab_recording_start: async (params, callCtx) => {
         const tab = await getActiveTab(callCtx);
+        const options = {
+          mimeType: params?.mimeType || "video/webm;codecs=vp9,opus",
+          videoBitsPerSecond: params?.videoBitsPerSecond || 2_500_000,
+          maxDurationSec: params?.maxDurationSec,
+          maxBytes: params?.maxBytes,
+        };
+        // Firefox has no tabCapture, so no such permission either.
+        if (recordsByTab) return sendToOffscreen({ type: "AUTODOM_REC_START", tabId: tab.id, ...options });
         // `tabCapture` is an optional permission (declared in
         // optional_permissions) so that adding it never forces a
         // disable-on-update re-authorization prompt for existing installs.
@@ -1062,10 +1075,7 @@
         return sendToOffscreen({
           type: "AUTODOM_REC_START",
           streamId,
-          mimeType: params?.mimeType || "video/webm;codecs=vp9,opus",
-          videoBitsPerSecond: params?.videoBitsPerSecond || 2_500_000,
-          maxDurationSec: params?.maxDurationSec,
-          maxBytes: params?.maxBytes,
+          ...options,
         });
       },
       tab_recording_stop: async () => sendToOffscreen({ type: "AUTODOM_REC_STOP" }),
@@ -1219,7 +1229,7 @@
     },
     {
       name: "tab_recording_start",
-      description: "Start recording the active tab to a WebM video via tabCapture + MediaRecorder (runs in the offscreen document). Needs the optional tabCapture permission (popup → \"Enable tab recording\"). Stops itself at maxDurationSec (default 600) or maxBytes (default 200 MB).",
+      description: "Start recording the active tab to a WebM video via tabCapture + MediaRecorder (runs in the offscreen document). Needs the optional tabCapture permission (popup → \"Enable tab recording\"). In Firefox it needs no permission and has no sound. Stops itself at maxDurationSec (default 600) or maxBytes (default 200 MB).",
       parameters: {
         type: "object",
         properties: {

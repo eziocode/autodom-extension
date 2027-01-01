@@ -34,6 +34,7 @@
 import { createHash } from "node:crypto";
 import { AtkOutput } from "../atk/index.js";
 import { redactParams, redactToolCall } from "../redact.js";
+import { unknownNavigation } from "../unknown-navigation.js";
 import { buildApi, tierAllows } from "./api-gen.js";
 import { runInSandbox, StopRun } from "./sandbox.js";
 import { sessionTag } from "../sessions.js";
@@ -192,6 +193,7 @@ function deferred() {
  * @param {(value: any) => object|null} deps.parseHeld  held-for-approval detector
  * @param {Set<string>} [deps.hidden]                 extra names to leave unbound (e.g. Playwright aliases)
  * @param {number} [deps.suspendTtlMs]
+ * @param {(runId: string) => Promise<void>} [deps.beforeGoingOn]  a paused run is about to go on; throws when it may not
  * @param {(confirmId: number) => void} [deps.onHoldDiscarded]  a paused run ended with this hold undecided
  * @param {() => string} [deps.pageEvalPolicy]  server-wide page.eval policy: allow | ask | deny
  * @param {(def: object, params: object, context: object) => object} [deps.holdPageEval]  hold a page.eval call for approval
@@ -213,6 +215,7 @@ export function createCodeMode({
   parseHeld,
   hidden = new Set(),
   suspendTtlMs = SUSPEND_TTL_MS,
+  beforeGoingOn,
   onHoldDiscarded,
   onRunUpdate,
 }) {
@@ -222,6 +225,7 @@ export function createCodeMode({
   const suspended = new Map(); // confirmId -> run state
   const live = new Map(); // runId -> run state, until the run ends
   let runSeq = 0;
+  const resuming = new Set(); // runIds
 
   // Why this run could not be rebuilt by replay, or null when it can.
   function unresumableReason(state) {
@@ -244,9 +248,11 @@ export function createCodeMode({
     };
   }
 
+  // Resolves once the record is where it is kept: to null, or to the error when it is not.
   function emitRecord(state) {
     if (!onRunUpdate) return;
     const r = state.record;
+    if (state.goingOn && r.status === "paused") return;
     r.updatedAt = new Date().toISOString();
     const session = state.sessionOf();
     if (session) r.session = sessionTag(session);
@@ -263,7 +269,7 @@ export function createCodeMode({
     }
     try {
       // A copy: the record keeps changing while the run goes on.
-      onRunUpdate(JSON.parse(JSON.stringify(r)), replay);
+      return onRunUpdate(JSON.parse(JSON.stringify(r)), replay);
     } catch (_) {
       // Keeping the record must never break the run.
     }
@@ -344,6 +350,11 @@ export function createCodeMode({
       return { error: `That run is ${record.status}${record.unresumableReason ? ` (${record.unresumableReason})` : ""}; only a resumable paused run can be resumed.` };
     }
     if (record.calls.some((c) => c.state === "running")) return { error: "A call was still running when the run paused, so it cannot be replayed safely." };
+    // A second resume that comes while the record is written must not start it too.
+    if (resuming.has(record.runId)) return { error: "That run is being resumed already." };
+    resuming.add(record.runId);
+    const why = await goOn(record.runId).finally(() => resuming.delete(record.runId));
+    if (why) return { error: `Not resumed. ${why}` };
     const outcomes = new Map(Object.entries(saved.outcomes || {}).map(([k, v]) => [Number(k), v]));
     return start(
       {
@@ -359,6 +370,22 @@ export function createCodeMode({
       },
       { record, calls: record.calls, outcomes },
     );
+  }
+
+  // A paused run goes on. First the record on disk must no longer say that it can be resumed: after
+  // a crash a resume would do again what has been done by then. Returns why it may not go on, or null.
+  // From here to its next hold nothing says "paused" again: not a call beside it that ends, nor
+  // the end of the time to approve it.
+  async function goOn(runId) {
+    const state = live.get(runId);
+    if (state) {
+      state.goingOn = true;
+      clearTimeout(state.ttl);
+    }
+    const marking = Promise.resolve(beforeGoingOn?.(runId)).then(() => null, (err) => err || "unknown error");
+    if (state) state.marking = marking;
+    const failed = await marking;
+    return failed && `Its record could not be updated (${failed.message || failed}), so after a crash it could run twice.`;
   }
 
   async function start({ code, allow, timeoutMs, signal, context, meta, input, unattended = false, pageEval, sessionOf = () => null }, resumeFrom = null) {
@@ -395,6 +422,8 @@ export function createCodeMode({
       outcomeBytes: 0,
       unresumable: null,
       expired: false,
+      goingOn: false, // from the decision about one hold to the next hold
+      marking: null, // the last write of goOn(): null, or its error
       // When resuming: the recorded calls and their outcomes to replay.
       replay: resumeFrom ? { calls: resumeFrom.calls, outcomes: resumeFrom.outcomes } : null,
       replayed: 0,
@@ -544,6 +573,7 @@ export function createCodeMode({
     state.ttl.unref?.();
     const { held } = hold;
     state.record.status = "paused";
+    state.goingOn = false;
     state.record.pending = { confirmId: hold.confirmId, tool: hold.tool, seq: hold.entry?.seq };
     emitRecord(state);
     const report = {
@@ -625,6 +655,8 @@ export function createCodeMode({
     const { state, hold } = taken;
     state.callLog.push(`${hold.tool} declined`);
     if (hold.entry) hold.entry.state = "declined";
+    const why = await goOn(state.record.runId);
+    if (why) state.ctl?.stop(why);
     emitRecord(state);
     hold.waiter.reject(
       new ToolCallError("ApprovalDenied", reason || `${hold.tool} was not approved; it did not run.`, { confirmId }),
@@ -871,6 +903,19 @@ export function createCodeMode({
     }
 
     const entry = recordCall(state, { tool: op, tier, argsHash, params: redactToolCall(op, params).params, state: "running" });
+    // Another branch waits for approval, so the record says that the run can be resumed. It must
+    // know of this call before the call is made: after a crash a resume would make it again.
+    // While the run goes on from there, the write that says so must have ended.
+    if (state.marking || state.record.status === "paused") {
+      const failed = (await state.marking) || (state.record.status === "paused" && (await emitRecord(state)));
+      if (failed) {
+        const error = `${op} was not run: the record of this script could not be written (${failed.message || failed}), so after a crash it could run twice.`;
+        state.callLog.push(`${op} not run`);
+        Object.assign(entry, { state: "error", error });
+        throw new ToolCallError("ToolError", error);
+      }
+      if (state.outcome) throw new StopRun(`${op} was not run: the script has ended.`);
+    }
     const t0 = Date.now();
     let raw;
     try {
@@ -922,6 +967,8 @@ export function createCodeMode({
       const hold = { confirmId: held.confirmId, tool: op, tier, held, waiter: deferred(), entry };
       state.queue.push(hold);
       if (!state.active) state.ctl?.pause();
+      // One more beside the hold the script is paused at: it has done nothing, so a resume is safe again.
+      if (state.record.status === "paused") emitRecord(state);
       state.wake?.();
       let decided;
       try {
@@ -949,6 +996,12 @@ export function createCodeMode({
         throw new StopRun(String(error), { tool: op, code, ...(from && { from }), ...(to && { to }) });
       }
       throw new ToolCallError("ToolError", `${op}: ${error}`, Object.keys(details).length ? details : undefined);
+    }
+    const unknown = unknownNavigation(value);
+    if (unknown) {
+      state.callLog.push(`${op} not known ${ms}ms`);
+      Object.assign(entry, { state: "error", ...(held ? {} : { ms }), error: unknown.slice(0, 500) });
+      throw new ToolCallError("ToolError", `${op}: ${unknown}`, value);
     }
     if (!held) state.callLog.push(`${op} ${ms}ms`);
     entry.state = "applied";
@@ -983,6 +1036,7 @@ export function createCodeMode({
     run,
     replay,
     resume,
+    goOn,
     deny,
     /** True when confirmId is the hold a paused script is waiting on. */
     isSuspended: (confirmId) => suspended.get(confirmId)?.active?.confirmId === confirmId,
@@ -995,6 +1049,8 @@ export function createCodeMode({
     suspendedCount: () => new Set(suspended.values()).size,
     /** True while the run with this runId is running or paused. */
     isLive: (runId) => live.has(runId),
+    /** The whole script of a live run: a record can hold a part of it. Null when it is not live. */
+    sourceOf: (runId) => live.get(runId)?.source ?? null,
     /** The session of a live run, null when it has none. */
     sessionOf: (runId) => live.get(runId)?.sessionOf() ?? null,
     /** Stop a running or paused run. False when it is not live. */

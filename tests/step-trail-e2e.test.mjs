@@ -35,6 +35,7 @@ const frame = (n, over = {}) => ({
   mime: "image/jpeg",
   data: jpeg(50 + n).toString("base64"),
   max: 200,
+  incognito: false,
   ...over,
 });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

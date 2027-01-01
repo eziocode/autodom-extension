@@ -140,7 +140,15 @@
       return nextFireTime(spec, from);
     }
 
-    async function create(params) {
+    // Not of an incognito tab or session: see mayStore() in tab-isolation.js.
+    const notSaved = (params, callCtx) =>
+      !ctx.mayStore || ctx.mayStore(callCtx, { data: params })
+        ? null
+        : { ok: false, code: "INCOGNITO_NOT_SAVED", error: "INCOGNITO_NOT_SAVED: This names an incognito tab, or comes from a session that worked in one or was shown one, and AutoDOM keeps nothing about those. Nothing was saved. Use a session that works in a normal window." };
+
+    async function create(params, callCtx) {
+      const refused = notSaved(params, callCtx);
+      if (refused) return refused;
       const { schedule, errors } = normalizeSchedule(params || {});
       if (errors.length) return { ok: false, error: errors.join("; ") };
       if (schedule.workflowId && typeof ctx.findWorkflow === "function") {
@@ -161,7 +169,10 @@
       return { ok: true, schedule: view(schedule) };
     }
 
-    async function update(params) {
+    async function update(params, callCtx) {
+      // Nothing to save with only the id, as in runNow.
+      const refused = Object.keys(params || {}).some((key) => key !== "id" && params[key] !== undefined) && notSaved(params, callCtx);
+      if (refused) return refused;
       const map = await loadSchedules();
       const cur = map[params && params.id];
       if (!cur) return { ok: false, error: "Schedule not found" };
@@ -236,6 +247,7 @@
       let status = "failed";
       let detail = "";
       let runId = null;
+      let kept = true; // may its words be stored, and shown by the system?
       try {
         if (s.workflowId) {
           const report = await ctx.runWorkflow(s.workflowId, {
@@ -246,6 +258,7 @@
           status = report.status || (report.ok === false ? "failed" : "passed");
           detail = report.error || "";
           runId = report.runId || null;
+          kept = ctx.mayTell?.(report, detail) ?? true;
         } else if (s.scriptId) {
           // Saved Code Mode scripts run in the MCP bridge, not here.
           if (typeof ctx.runScript !== "function") throw new Error("Scheduled scripts are not supported by this build");
@@ -256,17 +269,21 @@
           });
           status = report.status || (report.ok ? "passed" : "failed");
           detail = report.detail || report.error || "";
+          kept = ctx.mayTell?.(report, detail) ?? true;
         } else {
           const result = await ctx.runPrompt(s.prompt, { trigger: trigger || "schedule" });
           status = result && result.error ? "failed" : "passed";
           detail = (result && (result.error || result.response)) || "";
+          kept = ctx.mayTell?.(result, detail) ?? true;
         }
       } catch (err) {
         status = "failed";
         detail = String((err && err.message) || err);
+        kept = ctx.mayTell?.(null, detail) ?? true;
       } finally {
         running.delete(id);
       }
+      if (!kept) detail = "It had to do with an incognito tab, so no details are kept.";
       await patch(id, { lastStatus: status, lastRunAt: now, lastRunId: runId, lastDetail: String(detail).slice(0, 500) });
       const notify = s.notifyOn === "always" || (s.notifyOn === "failure" && status !== "passed");
       if (notify && typeof ctx.notify === "function") {
@@ -330,7 +347,9 @@
       schedule_delete: remove,
       schedule_list: list,
       schedule_run_now: async (params) => fire(params && params.id, "manual"),
-      shortcut_save: async (params) => {
+      shortcut_save: async (params, callCtx) => {
+        const refused = notSaved(params, callCtx);
+        if (refused) return refused;
         const name = String((params && params.name) || "").toLowerCase().replace(/^\//, "");
         if (!SHORTCUT_NAME.test(name)) return { ok: false, error: "name must be 1-32 chars: a-z, 0-9, _ or -, starting with a letter" };
         if (RESERVED.has(name)) return { ok: false, error: `/${name} is a built-in command` };

@@ -10,7 +10,7 @@ const ctx = {};
 ctx.globalThis = ctx;
 vm.createContext(ctx);
 vm.runInContext(readFileSync(new URL("../extension/background/secret-fields.js", import.meta.url), "utf8"), ctx);
-const { collectSecrets, hideValues, mayHoldValue } = ctx.AutoDOMSecretFields;
+const { collectSecrets, hideUnchecked, hideValues, mayHoldValue } = ctx.AutoDOMSecretFields;
 const hide = (result, ...secrets) => plain(hideValues(result, secrets));
 const PW = "hunter2-correct horse";
 const HIDDEN = `[hidden, ${PW.length} characters]`;
@@ -145,4 +145,16 @@ test("a page that does not answer: field values are hidden, and the call does no
   assert.match(result.value, /hidden/);
   assert.equal(result.text, "Name");
   assert.ok(Date.now() - t0 < 2500, `${Date.now() - t0} ms`);
+});
+
+test("what `keep` names stays as it is, also where an error quotes it", () => {
+  const dialog = { type: "confirm", message: 'value="hunter2"?' };
+  const keep = (v) => v === dialog;
+  const result = { page_changes: { dialog }, error: `Another one is open: confirm "${dialog.message}". <input value="hunter2">`, other: { message: dialog.message } };
+  for (const out of [hideUnchecked(result, keep), hideValues(result, ["hunter2"], keep)]) {
+    assert.equal(out.page_changes.dialog, dialog, "the object itself");
+    assert.ok(out.error.startsWith(`Another one is open: confirm "${dialog.message}". <input value="[hidden`), out.error);
+    assert.doesNotMatch(out.other.message, /hunter2/, "only there");
+  }
+  assert.equal(mayHoldValue({ page_changes: { dialog } }, keep), false);
 });

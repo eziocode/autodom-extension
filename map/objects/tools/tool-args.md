@@ -11,23 +11,21 @@ entity: ../../../server/tool-args.js
 
 # Tool argument normalizer
 
-`normalizeToolArgs` in `server/tool-args.js`, wired as a zod `preprocess` around every tool's
-input schema.
+`normalizeToolArgs` in `server/tool-args.js`, wired as a zod `preprocess` around every tool's input schema.
 
 ## Why this shape
 
-Every rejected call costs the agent a turn, and weaker models often never recover. Many errors
-are unambiguous given the schema (`"80"` for 80, `null` for omitted, `source_selector` for
-`sourceSelector`, `from/to` for a drag), so they are fixed instead of rejected. Nothing is
-guessed; unknown params are dropped with a "did you mean" note. The schema `tools/list` shows is
-unchanged (`server/tool-args.js`).
+Every rejected call costs the agent a turn, and weaker models often never recover. Many errors are
+unambiguous given the schema (`"80"` for 80, `null` for omitted, `source_selector` for `sourceSelector`,
+`from/to` for a drag), so they are fixed instead of rejected. Nothing is guessed; unknown params are dropped
+with a "did you mean" note. The schema `tools/list` shows is unchanged (`server/tool-args.js`).
 
 ## Shape
 
-- `buildArgSpec(jsonSchema)` (`server/tool-args.js`), `normalizeToolArgs(tool, args, spec)`,
-  `suggestParam`, `argNotesText`.
-- Wiring: `_lenientInputSchema` wraps each schema in `z.preprocess` and carries `_argNotes`; falls back
-  to plain validation if the schema cannot be extended: `server/index.js`.
+- `buildArgSpec(jsonSchema)` (`server/tool-args.js`), `normalizeToolArgs(tool, args, spec)`, `suggestParam`,
+  `argNotesText`.
+- Wiring: `_lenientInputSchema` wraps each schema in `z.preprocess` and carries `_argNotes`; falls back to
+  plain validation if the schema cannot be extended: `server/index.js`.
 - Notes appended to the result as one text line: `_withArgNotes`.
 
 ## Connected to

@@ -115,6 +115,13 @@ async function olderExtension() {
     check("still old after that: refused, not reloaded again", types(second) === "LINK_CHALLENGE,PORT_BUSY_OTHER_BROWSER" && second.code === 1008, second);
     const another = await hear(PORT, { send: [{ ...KEEPALIVE, instanceId: "inst_two" }] });
     check("another browser gets its own chance", types(another).includes("SELF_UPDATE_RESULT"), another);
+    // The list of those told has an end. Then nobody is told, or each try would mean another reload.
+    for (let i = 0; i < 100; i++) await hear(PORT, { send: [{ ...KEEPALIVE, instanceId: `inst_${i}` }] });
+    const late = [1, 2].map(() => ({ ...KEEPALIVE, instanceId: "inst_late" }));
+    for (const send of late) {
+      const heard = await hear(PORT, { send: [send] });
+      check("with the list full, a new one is refused and never told to reload", types(heard) === "LINK_CHALLENGE,PORT_BUSY_OTHER_BROWSER", types(heard));
+    }
     const r = await h.call("list_tabs");
     check("no call reaches a refused browser", /No browser|not connected|extension/i.test(JSON.stringify(r)), r);
   } finally {

@@ -184,8 +184,7 @@ NODE
 }
 
 # Both JetBrains config files are written by scripts/jetbrains-mcp-upsert.mjs
-# so setup.ps1 can call the exact same implementation — the PowerShell
-# installer used to have no JetBrains branch at all.
+# so setup.ps1 can call the exact same implementation.
 upsert_jetbrains_config() {
     local options_dir="$1"
     local args=(--options-dir "$options_dir" --name "$SERVER_NAME" --arg "$SERVER_PATH")
@@ -232,8 +231,8 @@ ZOMBIES_KILLED=0
 
 # Preferred path: the reaper (server/native-host.js), the same policy the
 # extension's Fix uses. It keeps the live primary and every proxy joined to
-# it, and only kills orphans and zombies. Killing a live primary here used to
-# set off a re-election race that could leave the port owned by a bridge
+# it, and only kills orphans and zombies. Killing a live primary here can
+# set off a re-election race that leaves the port owned by a bridge
 # with no lock file, which every later instance then failed to join.
 if [ -d "$SERVER_DIR/node_modules/ws" ] && [ -f "$SERVER_DIR/native-host.js" ] \
     && FLUSH_OUT="$(node "$SERVER_DIR/native-host.js" --cli flush --upgrade --port "$TARGET_PORT" 2>/dev/null)"; then
@@ -504,7 +503,7 @@ fi
 if node "$SCRIPT_DIR/scripts/native-host-install.mjs" "${NATIVE_HOST_ARGS[@]}" | sed 's/^/  /'; then
     echo -e "${GREEN}✓${NC} Bridge helper registered (restart the browser once so it picks it up)"
 else
-    echo -e "${YELLOW}  ⚠ Bridge helper not registered — no supported Chromium browser profile found.${NC}"
+    echo -e "${YELLOW}  ⚠ Bridge helper not registered — no supported browser profile found.${NC}"
 fi
 
 # Reap orphaned / zombie AutoDOM servers left behind by earlier sessions,

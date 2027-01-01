@@ -3,7 +3,7 @@
  *
  * The server holds the call and sends APPROVAL_REQUEST; the side panel lists it
  * and its answer goes back as APPROVAL_DECISION. Only the browser's own side
- * panel may answer: a page, a content script, the in-page chat panel, or the
+ * panel may answer: a page, a content script, or the
  * panel's page opened in a tab all have a sender.tab, and an agent can click there.
  *
  * Exposed as globalThis.AutoDOMApprovals via importScripts() in the SW. No
@@ -30,6 +30,14 @@
     return (chars.length > LABEL_MAX ? `${chars.slice(0, LABEL_MAX - 1).join("")}…` : chars.join("")) || null;
   }
 
+  // Not of an incognito tab or session: see mayStore() in tab-isolation.js.
+  // The question is asked all the same, and shows what it is about.
+  function mayStore(r) {
+    const params = typeof r.params === "string" ? r.params : JSON.stringify(r.params ?? {});
+    if (r.incognito === true || /incognito\\*"?\s*:\s*true/.test(params)) return false;
+    return globalThis.AutoDOMTabGroup?.mayStore?.({ clientId: r.session ?? r.clientId ?? null, tabId: r.shown?.tabId ?? r.tabId ?? null, data: r }) ?? true;
+  }
+
   function make({ storage, send, changed = () => {}, now = Date.now, extensionId, panelUrl }) {
     const items = new Map(); // "client|id" -> request
     const local = new Map(); // the same key -> who asked, for questions of this worker's own
@@ -47,12 +55,15 @@
       for (const [key, r] of items) if (!(r.expiresAt > now())) items.delete(key);
       while (items.size > MAX) items.delete(items.keys().next().value);
     }
+    async function store() {
+      try {
+        await storage?.set({ [KEY]: [...items.values()].filter(mayStore) });
+      } catch (_) {}
+    }
     async function save(added = null) {
       prune();
       const list = [...items.values()];
-      try {
-        await storage?.set({ [KEY]: list });
-      } catch (_) {}
+      await store();
       changed(list, added);
     }
 
@@ -83,6 +94,11 @@
       async remove(request) {
         await ready;
         if (items.delete(keyOf(request || {}))) await save();
+      },
+      /** More may be known to be normal than when it was stored last. */
+      async keep() {
+        await ready;
+        if (items.size) await store();
       },
       /** A server process, or one session, is over. */
       async dropClient(clientId) {
@@ -141,5 +157,5 @@
     };
   }
 
-  globalThis.AutoDOMApprovals = { make, isPanel, KEY };
+  globalThis.AutoDOMApprovals = { make, mayStore, isPanel, KEY };
 })();

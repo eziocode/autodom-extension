@@ -12,6 +12,7 @@
  * `getIntercepted`, so it unit-tests without the service worker.
  *
  *   runGesture({ send, sleep, getIntercepted }, spec) -> result
+ *   makeFocusEmulation(send) -> withFocus(tabId, needed, work)
  *
  * Native HTML5 drag and drop is the one case where mouse events stop being
  * delivered: once the browser starts a drag, further input is routed to the
@@ -117,9 +118,43 @@
   }
 
   /**
+   * Chrome holds real input back for seconds in a page it is not showing, unless
+   * the page is told that it has focus. withFocus(tabId, needed, work) does that
+   * while `work` runs. Uses of one tab that overlap share it: the last turns it off.
+   */
+  function makeFocusEmulation(send) {
+    const METHOD = "Emulation.setFocusEmulationEnabled";
+    const uses = new Map(); // tabId -> { count, on }
+    return async function withFocus(tabId, needed, work, timeoutMs = 2000) {
+      if (!needed) return work();
+      const use = uses.get(tabId) || { count: 0, on: send(tabId, METHOD, { enabled: true }) };
+      uses.set(tabId, use);
+      use.count++;
+      let undo = true;
+      try {
+        try {
+          await withTimeout(use.on, timeoutMs, METHOD);
+        } catch (err) {
+          // One that only timed out may still be applied later; one that failed never is.
+          undo = err.code === "DRAG_STUCK";
+          err.focusRefused = !undo; // for callers that can do without
+          throw err;
+        }
+        return await work();
+      } finally {
+        if (--use.count === 0) {
+          uses.delete(tabId);
+          // Not waited for: a dialog the input opened holds the answer back.
+          if (undo) Promise.resolve(send(tabId, METHOD, { enabled: false })).catch(() => {});
+        }
+      }
+    };
+  }
+
+  /**
    * spec: {
    *   from: {x,y}, to: {x,y}, via?: [{x,y}], steps?, holdMs?, stepDelayMs?,
-   *   dropDelayMs?, modifiers?, emulateFocus?, interceptDrags?, commandTimeoutMs?
+   *   dropDelayMs?, modifiers?, interceptDrags?, commandTimeoutMs?
    * }
    * deps: {
    *   send(method, params) -> Promise,
@@ -127,7 +162,7 @@
    *   getIntercepted() -> DragData | null   (Input.dragIntercepted payload)
    * }
    * Always releases the button, cancels an open native drag and turns drag
-   * interception and focus emulation back off, even when a command throws.
+   * interception back off, even when a command throws.
    */
   async function runGesture(deps, spec) {
     const { send, sleep } = deps;
@@ -146,27 +181,15 @@
     const { path, total } = planPath(from, Array.isArray(spec.via) ? spec.via : [], to, spec.steps);
     const result = { steps: path.length, distance: total, moves: 0, intercepted: false, dropped: false };
 
-    let focusOn = false;
     let interceptOn = false;
     let down = false;
     let dragOpen = false;
     let at = from;
+    let givenUp = false; // the caller has cancelled the call
     try {
       // Each cleanup flag is raised BEFORE its command: a command that times
       // out (DRAG_STUCK) may still be applied later, e.g. a press held back
       // by an alert() that opens on mousedown, and must be undone anyway.
-      if (spec.emulateFocus) {
-        // A hidden tab throttles rAF and timers and may not deliver input as
-        // focused; emulate focus for the length of the gesture.
-        focusOn = true;
-        try {
-          await cmd("Emulation.setFocusEmulationEnabled", { enabled: true });
-        } catch (err) {
-          if (err.code === "DRAG_STUCK") throw err;
-          focusOn = false; // it failed outright: nothing to undo
-          throw err;
-        }
-      }
       if (spec.interceptDrags !== false) {
         interceptOn = true;
         try {
@@ -225,21 +248,28 @@
       down = false;
       at = to;
       return result;
+    } catch (err) {
+      givenUp = err?.cancelled === true;
+      throw err;
     } finally {
       // Best effort and bounded: never leave the button down, a native drag
-      // open, or interception and focus emulation on.
+      // open, or interception on.
       const quiet = async (fn) => {
         try {
           await fn();
         } catch (_) {}
       };
       if (dragOpen) await quiet(() => dragEvent("dragCancel", at, getIntercepted() || undefined));
+      if (down && givenUp) {
+        // Not dropped where it happens to be: back to the start first.
+        await quiet(() => mouse("mouseMoved", from, { button: "left", buttons: 1 }));
+        at = from;
+      }
       if (down) await quiet(() => mouse("mouseReleased", at, { button: "left", buttons: 0, clickCount: 1 }));
       if (interceptOn) await quiet(() => cmd("Input.setInterceptDrags", { enabled: false }));
-      if (focusOn) await quiet(() => cmd("Emulation.setFocusEmulationEnabled", { enabled: false }));
     }
   }
 
-  root.AutoDOMPointer = { MODIFIER_BITS, modifierMask, defaultSteps, interpolate, planPath, runGesture, NUDGE_PX };
+  root.AutoDOMPointer = { MODIFIER_BITS, modifierMask, defaultSteps, interpolate, planPath, runGesture, makeFocusEmulation, NUDGE_PX };
   if (typeof module !== "undefined" && module.exports) module.exports = root.AutoDOMPointer;
 })(typeof globalThis !== "undefined" ? globalThis : this);

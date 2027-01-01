@@ -44,7 +44,22 @@
         ? el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
         : getComputedStyle(el).visibility !== "hidden");
     }
+    // As isClearBox() there: a transparent box, which gives way to any other match.
+    function isClearBox(el) {
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && !!el.checkVisibility?.({ checkVisibilityCSS: true }) &&
+        el.matches("input[type=checkbox],input[type=radio],[role=checkbox],[role=switch],[role=radio]");
+    }
+    function unusable(el) {
+      if (el.closest(':disabled,[aria-disabled="true"]')) return "disabled";
+      return el.readOnly && !el.matches("[type=checkbox],[type=radio]") ? "read-only" : "";
+    }
     function eligible(el) {
+      // As settable() in the page library (workflow-engine.js), for fill_form; and what it could not set.
+      if (action === "set" || action === "unusable") {
+        return !el.closest("[inert]") && !unusable(el) === (action === "set") &&
+          (el.isContentEditable || el.matches("input,textarea,select,[role=checkbox],[role=switch],[role=radio]"));
+      }
       if (el.closest("[inert]")) return false;
       if (action !== "hover" && el.closest(':disabled,[aria-disabled="true"]')) return false;
       if (action === "fill") return !el.readOnly && (el.isContentEditable || el.matches("input,textarea,select"));
@@ -91,7 +106,11 @@
           ? ((selector && el.matches(selector)) || (text && Array.from(el.childNodes).some(n => n.nodeType === 3 && n.textContent.includes(text))))
           : mode === "highlights" && sampled < 2 && (isChild || path.length) && el.matches(interactive);
         if (matches) {
-          const shown = visible(el);
+          // A styled box is often drawn by its label, with the input itself invisible.
+          const field = action === "set" || action === "unusable";
+          const plain = visible(el) || (field && Array.from(el.labels || []).some(visible));
+          const faint = !plain && field && isClearBox(el);
+          const shown = plain || faint;
           if (action ? !inactiveHost && shown && eligible(el) : queried || shown) {
             const css = queried && selector && selector.length <= 512 && el.matches(selector) && root.querySelectorAll(selector).length === 1
               ? selector : locator(el, root);
@@ -100,7 +119,7 @@
             const sensitive = el.type === "password" || /password|token|secret|one-time-code|cc-number|cc-csc/i.test([el.name, el.id, el.autocomplete].join(" "));
             rows.push({ tag: el.localName, text: queried ? (el.textContent || "").trim().slice(0, 200) : label,
               ...(queried && { label, value: !sensitive && el.value ? String(el.value).slice(0, 200) : undefined }),
-              id: el.id || undefined, visible: shown,
+              id: el.id || undefined, visible: shown, ...(faint && { faint }), ...(action === "unusable" && { unusable: unusable(el) }),
               hostPath: path, selector: css, ...(css ? {} : { reason: "locator length limit" }) });
             sampled++;
           }
@@ -178,7 +197,7 @@
       const info = { frameId: frame.frameId, ...(frame.parentFrameId >= 0 && { parentFrameId: frame.parentFrameId }),
         ...(frame.documentId && { documentId: frame.documentId }) };
       try {
-        const [injected] = await chrome.scripting.executeScript({
+        const [injected] = await AutoDOMBrowser.executeScript({
           target: frame.documentId ? { tabId, documentIds: [frame.documentId] } : { tabId, frameIds: [frame.frameId] },
           world: "ISOLATED", func: pageScan,
           args: [{ mode, selector: opts.selector || "", text: opts.text || "", limit, isChild: frame.frameId !== 0, allowMissingHost: !scoped, action: opts.action || null,
@@ -188,7 +207,7 @@
         if (injected.documentId) info.documentId = injected.documentId;
         return { info, page: injected.result };
       } catch (err) {
-        return { info, error: err.message };
+        return { info, error: err.message, refusal: AutoDOMBrowser.isRefusal?.(err) ? err.message : null };
       }
     }));
     const results = [];
@@ -210,11 +229,11 @@
       }
       return false;
     }
-    for (const { info, page, error } of observations) {
+    for (const { info, page, error, refusal } of observations) {
       if (opts.action && hiddenFrame(info.frameId)) continue;
       if (error) {
         searchComplete = false;
-        add({ kind: "inaccessible", ...info, reason: error.slice(0, 180) });
+        add({ kind: "inaccessible", ...info, reason: refusal || error.slice(0, 180) });
         continue;
       }
       if (page.truncated || page.closedHosts?.length) searchComplete = false;

@@ -8,6 +8,7 @@
 // "secondary can't reach primary after closing the browser".
 require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
+const readLock = require("./read-lock.cjs");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -59,7 +60,7 @@ async function main() {
   const secondary = spawnClient("secondary");
   await new Promise((r) => setTimeout(r, 1500));
 
-  const lock = JSON.parse(fs.readFileSync(LOCK, "utf8"));
+  const lock = readLock(LOCK);
 
   // Fake extension connects to the primary.
   const connectExt = () => {

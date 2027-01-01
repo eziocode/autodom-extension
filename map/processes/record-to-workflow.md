@@ -13,15 +13,15 @@ How a taught task is captured, saved and replayed.
 
 ## Input → Movement → Output
 
-`workflow_record_start` installs a recorder in the tab (ISOLATED world). Clicks, typing,
-selects and navigations become steps with locator bundles. Stop returns a draft (typed values →
-`{{variables}}`, passwords → secrets). Save stores it in `chrome.storage` and mirrors it to disk.
-Replay tries locators in order; a miss heals and writes the new locator back.
+`workflow_record_start` installs a recorder in the tab (ISOLATED world). Clicks, typing, selects and
+navigations become steps with locator bundles. Stop returns a draft (typed values → `{{variables}}`,
+passwords → secrets). Save stores it in `chrome.storage` and mirrors it to disk. Replay tries locators in
+order; a miss heals and writes the new locator back.
 
 ## Why this shape
 
-Replay without an LLM is cheap and deterministic; heal keeps it working when the page changes,
-and writing the heal back makes the next run deterministic again.
+Replay without an LLM is cheap and deterministic; heal keeps it working when the page changes, and writing
+the heal back makes the next run deterministic again.
 
 ## Steps
 
@@ -31,8 +31,8 @@ and writing the heal back makes the next run deterministic again.
    `workflow_from_recording` from a session recording (`server/index.js`).
 3. `workflow_save` (`server/index.js`) → `wfSave` → `chrome.storage` `autodom.workflows`; mirror
    `WORKFLOW_MIRROR` → `~/.autodom/workflows/<id>.json`.
-4. `workflow_run` (`server/index.js`) → `runWorkflow` → per step locator bundle → `healStep` on miss
-   (vision heal when an AI provider is on, flag `visionHeal`).
+4. `workflow_run` (`server/index.js`) → `runWorkflow` → per step locator bundle → `healStep` on miss (vision
+   heal when an AI provider is on, flag `visionHeal`).
 
 ## If you change this
 

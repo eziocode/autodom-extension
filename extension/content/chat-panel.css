@@ -371,7 +371,7 @@
     .autodom-chat-header-logo svg {
       width: 15px !important;
       height: 15px !important;
-      fill: #fff;
+      fill: var(--c-text);
       stroke: none;
     }
     .autodom-chat-header-titlebox {
@@ -394,7 +394,7 @@
       max-width: 100%;
     }
 
-    /* Status: now a tiny dot + label living UNDER the title */
+    /* Status: a tiny dot + label under the title */
     .autodom-chat-header-status {
       font-size: 11px;
       padding: 0;
@@ -2123,7 +2123,7 @@
       width: 16px !important;
       height: 16px !important;
       fill: none !important;
-      stroke: #fff !important;
+      stroke: var(--c-text) !important; /* the reset above leaves the button no background */
       stroke-width: 2.2 !important;
       stroke-linecap: round !important;
       stroke-linejoin: round !important;

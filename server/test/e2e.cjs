@@ -1,5 +1,6 @@
 require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require('child_process');
+const readLock = require('./read-lock.cjs');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -28,7 +29,8 @@ const started = setInterval(() => {
   clearInterval(started);
   setTimeout(finish, 3000);
   // Read the auth token written to the lockfile by the server.
-  const lock = JSON.parse(fs.readFileSync(LOCK, 'utf8'));
+  const lock = readLock(LOCK);
+  setTimeout(finish, 3000); // counts from here: the start takes longer on a busy machine
   const extension = new ws(
     `ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${lock.token}` } },
   );

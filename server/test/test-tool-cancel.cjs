@@ -18,6 +18,7 @@
 // Usage:  node server/test/test-tool-cancel.cjs
 require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
+const readLock = require("./read-lock.cjs");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -112,7 +113,7 @@ async function main() {
   const secondary = spawnClient("secondary");
   await new Promise((r) => setTimeout(r, 1500));
 
-  const lock = JSON.parse(fs.readFileSync(LOCK, "utf8"));
+  const lock = readLock(LOCK);
   const ext = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${lock.token}` } });
   await new Promise((r) => ext.on("open", r));
   ext.send(JSON.stringify({ type: "KEEPALIVE" }));

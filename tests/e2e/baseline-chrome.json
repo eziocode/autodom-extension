@@ -19,9 +19,57 @@
   "tool": "navigate",
   "case": "goes back and forward",
   "group": "core",
-  "status": "fail",
-  "ms": 200,
-  "detail": "navigate: Cannot find a next page in history."
+  "status": "pass",
+  "ms": 363,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
+  "case": "back: an entry of the same page",
+  "group": "core",
+  "status": "pass",
+  "ms": 79,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
+  "case": "forward: an error at the end of the history",
+  "group": "core",
+  "status": "pass",
+  "ms": 228,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
+  "case": "back: in a tab of the user's, without a debugging bar",
+  "group": "core",
+  "status": "pass",
+  "ms": 401,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
+  "case": "back: waits for a page that is slow to come",
+  "group": "core",
+  "status": "pass",
+  "ms": 2822,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
+  "case": "forward: a page that goes somewhere by itself is not taken for it",
+  "group": "core",
+  "status": "pass",
+  "ms": 2204,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
+  "case": "back: an error on the first page of a tab",
+  "group": "core",
+  "status": "pass",
+  "ms": 170,
+  "detail": ""
  },
  {
   "tool": "navigate",
@@ -184,6 +232,94 @@
   "detail": ""
  },
  {
+  "tool": "click_at_coordinates",
+  "case": "trusted: is not held back on a hidden tab",
+  "group": "core",
+  "status": "pass",
+  "ms": 422,
+  "detail": ""
+ },
+ {
+  "tool": "hover",
+  "case": "trusted: is not held back in a minimized window",
+  "group": "core",
+  "status": "pass",
+  "ms": 518,
+  "detail": ""
+ },
+ {
+  "tool": "click_at_coordinates",
+  "case": "trusted, a tab never shown: the page gets no blur after it",
+  "group": "core",
+  "status": "pass",
+  "ms": 822,
+  "detail": ""
+ },
+ {
+  "tool": "hover",
+  "case": "trusted, a tab never shown: the page gets no blur after it",
+  "group": "core",
+  "status": "pass",
+  "ms": 786,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "trusted, a tab never shown: the page gets no blur after it",
+  "group": "core",
+  "status": "pass",
+  "ms": 1277,
+  "detail": ""
+ },
+ {
+  "tool": "click_at_coordinates",
+  "case": "trusted, a tab the user has left: the page gets no blur after it",
+  "group": "core",
+  "status": "pass",
+  "ms": 1152,
+  "detail": ""
+ },
+ {
+  "tool": "hover",
+  "case": "trusted, a tab the user has left: the page gets no blur after it",
+  "group": "core",
+  "status": "pass",
+  "ms": 1080,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "trusted, a tab the user has left: the page gets no blur after it",
+  "group": "core",
+  "status": "pass",
+  "ms": 1610,
+  "detail": ""
+ },
+ {
+  "tool": "click_at_coordinates",
+  "case": "trusted, a minimized window: the page gets no blur after it",
+  "group": "core",
+  "status": "pass",
+  "ms": 696,
+  "detail": ""
+ },
+ {
+  "tool": "hover",
+  "case": "trusted, a minimized window: the page gets no blur after it",
+  "group": "core",
+  "status": "pass",
+  "ms": 732,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "trusted, a minimized window: the page gets no blur after it",
+  "group": "core",
+  "status": "pass",
+  "ms": 1347,
+  "detail": ""
+ },
+ {
   "tool": "type_text",
   "case": "replaces a field's text",
   "group": "core",
@@ -240,6 +376,30 @@
   "detail": ""
  },
  {
+  "tool": "right_click",
+  "case": "a selector that is not valid is an error, soon",
+  "group": "core",
+  "status": "pass",
+  "ms": 116,
+  "detail": ""
+ },
+ {
+  "tool": "query_elements",
+  "case": "a selector that is not valid is an error, soon",
+  "group": "core",
+  "status": "pass",
+  "ms": 64,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_element",
+  "case": "a selector that is not valid is an error, soon",
+  "group": "core",
+  "status": "pass",
+  "ms": 272,
+  "detail": ""
+ },
+ {
   "tool": "scroll",
   "case": "to the bottom",
   "group": "core",
@@ -269,6 +429,294 @@
   "group": "core",
   "status": "pass",
   "ms": 682,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a title bar that follows pointer events",
+  "group": "core",
+  "status": "pass",
+  "ms": 644,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a handle that follows mouse events, and listens for them only after the press",
+  "group": "core",
+  "status": "pass",
+  "ms": 616,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "an item of a list, not draggable itself",
+  "group": "core",
+  "status": "pass",
+  "ms": 558,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a draggable card drops on its target",
+  "group": "core",
+  "status": "pass",
+  "ms": 133,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a page that does not listen: no effect, and the hint says what to do",
+  "group": "core",
+  "status": "pass",
+  "ms": 593,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a card on a place that takes no drop: no effect",
+  "group": "core",
+  "status": "pass",
+  "ms": 141,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a card on a place that takes no drop, mode html5: no effect",
+  "group": "core",
+  "status": "pass",
+  "ms": 133,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "requireEffect: an error where the page does nothing",
+  "group": "core",
+  "status": "pass",
+  "ms": 512,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a native slider: moved, or an honest no effect with the way to set it",
+  "group": "core",
+  "status": "pass",
+  "ms": 580,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a title bar in a frame of another site",
+  "group": "core",
+  "status": "pass",
+  "ms": 190,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a slider's thumb that captures the pointer",
+  "group": "core",
+  "status": "pass",
+  "ms": 554,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a slider's thumb that captures the pointer, on a page with a strict policy",
+  "group": "core",
+  "status": "pass",
+  "ms": 575,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a slider in a shadow root that asks whether it has the pointer",
+  "group": "core",
+  "status": "pass",
+  "ms": 555,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a splitter that lets go of the pointer by itself",
+  "group": "core",
+  "status": "pass",
+  "ms": 592,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a page that is left in the middle of the drag, and the next page has the browser's own functions",
+  "group": "core",
+  "status": "pass",
+  "ms": 943,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a function that the page itself replaces during the drag stays the page's",
+  "group": "core",
+  "status": "pass",
+  "ms": 562,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a slider that captures the pointer in a frame of another site",
+  "group": "core",
+  "status": "pass",
+  "ms": 155,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a place that cancels dragover and drop but takes nothing: no effect is claimed",
+  "group": "core",
+  "status": "pass",
+  "ms": 174,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "requireEffect: an error where the page only allowed the drop",
+  "group": "core",
+  "status": "pass",
+  "ms": 105,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a link as a handle, whose own drag the page refuses: it follows the mouse",
+  "group": "core",
+  "status": "pass",
+  "ms": 256,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a link as a handle, mode html5: the page refused the drag",
+  "group": "core",
+  "status": "pass",
+  "ms": 1015,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a place that cancels dragover and drop but takes nothing: no effect is claimed",
+  "group": "core",
+  "status": "pass",
+  "ms": 642,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: requireEffect: an error where the page only allowed the drop",
+  "group": "core",
+  "status": "pass",
+  "ms": 576,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a place that takes the card in: an effect",
+  "group": "core",
+  "status": "pass",
+  "ms": 648,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a drop that only sends a request: it is sent once, and the hint says to check",
+  "group": "core",
+  "status": "pass",
+  "ms": 657,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a drop adds an item to its target: effect true",
+  "group": "core",
+  "status": "pass",
+  "ms": 172,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a drop on a target that is a clock and does nothing: effect false",
+  "group": "core",
+  "status": "pass",
+  "ms": 160,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a drop on a target that says something only while the card is over it: effect false",
+  "group": "core",
+  "status": "pass",
+  "ms": 143,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a drop on a target that does not change, with a clock beside it: effect false",
+  "group": "core",
+  "status": "pass",
+  "ms": 131,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a drop adds an item to its target: effect true",
+  "group": "core",
+  "status": "pass",
+  "ms": 842,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a drop on a target that is a clock and does nothing: effect false",
+  "group": "core",
+  "status": "pass",
+  "ms": 1100,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a drop on a target that says something only while the card is over it: effect false",
+  "group": "core",
+  "status": "pass",
+  "ms": 692,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a drop on a target that does not change, with a clock beside it: effect false",
+  "group": "core",
+  "status": "pass",
+  "ms": 1065,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "in front: a target that changes its words by itself and does nothing",
+  "group": "core",
+  "status": "pass",
+  "ms": 1104,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a drop on a web component that adds to its normal children: effect true",
+  "group": "core",
+  "status": "pass",
+  "ms": 128,
+  "detail": ""
+ },
+ {
+  "tool": "drag_and_drop",
+  "case": "a drop on a web component that adds to its shadow children: effect true",
+  "group": "core",
+  "status": "pass",
+  "ms": 135,
   "detail": ""
  },
  {
@@ -531,9 +979,25 @@
   "tool": "iframe_interact",
   "case": "type takes its text as `text` too",
   "group": "frames",
-  "status": "fail",
-  "ms": 4229,
-  "detail": "the frame did not report \"same typed hey\"; last seen: [\"same typed null\"]"
+  "status": "pass",
+  "ms": 167,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "type without a text is refused",
+  "group": "frames",
+  "status": "pass",
+  "ms": 158,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "a selector that is not valid is an error",
+  "group": "frames",
+  "status": "pass",
+  "ms": 186,
+  "detail": ""
  },
  {
   "tool": "iframe_interact",
@@ -568,6 +1032,278 @@
   "detail": ""
  },
  {
+  "tool": "fill_form",
+  "case": "fill_form, in the page: boxes, radios and the other kinds of field",
+  "group": "core",
+  "status": "pass",
+  "ms": 505,
+  "detail": ""
+ },
+ {
+  "tool": "fill_form",
+  "case": "fill_form, in the page: what cannot be set is an error of that field",
+  "group": "core",
+  "status": "pass",
+  "ms": 432,
+  "detail": ""
+ },
+ {
+  "tool": "fill_form",
+  "case": "fill_form, in the page: waits for fields that become ready, and for a box the page confirms later",
+  "group": "core",
+  "status": "pass",
+  "ms": 2095,
+  "detail": ""
+ },
+ {
+  "tool": "fill_form",
+  "case": "fill_form, in the page: what is left is not filled into another page that comes meanwhile",
+  "group": "core",
+  "status": "pass",
+  "ms": 608,
+  "detail": ""
+ },
+ {
+  "tool": "fill_form",
+  "case": "fill_form, in the page: a call that is cancelled fills nothing more",
+  "group": "core",
+  "status": "pass",
+  "ms": 3198,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, same-site frame: boxes, radios and the other kinds of field",
+  "group": "frames",
+  "status": "pass",
+  "ms": 508,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, same-site frame: what cannot be set is an error of that field",
+  "group": "frames",
+  "status": "pass",
+  "ms": 342,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, same-site frame: waits for fields that become ready, and for a box the page confirms later",
+  "group": "frames",
+  "status": "pass",
+  "ms": 2012,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, same-site frame: what is left is not filled into another page that comes meanwhile",
+  "group": "frames",
+  "status": "pass",
+  "ms": 631,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, same-site frame: a call that is cancelled fills nothing more",
+  "group": "frames",
+  "status": "pass",
+  "ms": 3136,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "type, same-site frame: a checkbox is an error that names fill_form",
+  "group": "frames",
+  "status": "pass",
+  "ms": 391,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, cross-site frame: boxes, radios and the other kinds of field",
+  "group": "frames",
+  "status": "pass",
+  "ms": 876,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, cross-site frame: what cannot be set is an error of that field",
+  "group": "frames",
+  "status": "pass",
+  "ms": 278,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, cross-site frame: waits for fields that become ready, and for a box the page confirms later",
+  "group": "frames",
+  "status": "pass",
+  "ms": 1489,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, cross-site frame: what is left is not filled into another page that comes meanwhile",
+  "group": "frames",
+  "status": "pass",
+  "ms": 569,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, cross-site frame: a call that is cancelled fills nothing more",
+  "group": "frames",
+  "status": "pass",
+  "ms": 2620,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "type, cross-site frame: a checkbox is an error that names fill_form",
+  "group": "frames",
+  "status": "pass",
+  "ms": 352,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, nested frame: boxes, radios and the other kinds of field",
+  "group": "frames",
+  "status": "pass",
+  "ms": 282,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, nested frame: what cannot be set is an error of that field",
+  "group": "frames",
+  "status": "pass",
+  "ms": 372,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, nested frame: waits for fields that become ready, and for a box the page confirms later",
+  "group": "frames",
+  "status": "pass",
+  "ms": 1904,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, nested frame: what is left is not filled into another page that comes meanwhile",
+  "group": "frames",
+  "status": "pass",
+  "ms": 553,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "fill_form, nested frame: a call that is cancelled fills nothing more",
+  "group": "frames",
+  "status": "pass",
+  "ms": 2501,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "type, nested frame: a checkbox is an error that names fill_form",
+  "group": "frames",
+  "status": "pass",
+  "ms": 299,
+  "detail": ""
+ },
+ {
+  "tool": "shadow_interact",
+  "case": "fill_form, shadow root: boxes, radios and the other kinds of field",
+  "group": "shadow",
+  "status": "pass",
+  "ms": 376,
+  "detail": ""
+ },
+ {
+  "tool": "shadow_interact",
+  "case": "fill_form, shadow root: what cannot be set is an error of that field",
+  "group": "shadow",
+  "status": "pass",
+  "ms": 397,
+  "detail": ""
+ },
+ {
+  "tool": "shadow_interact",
+  "case": "fill_form, shadow root: waits for fields that become ready, and for a box the page confirms later",
+  "group": "shadow",
+  "status": "pass",
+  "ms": 2023,
+  "detail": ""
+ },
+ {
+  "tool": "shadow_interact",
+  "case": "fill_form, shadow root: what is left is not filled into another page that comes meanwhile",
+  "group": "shadow",
+  "status": "pass",
+  "ms": 585,
+  "detail": ""
+ },
+ {
+  "tool": "shadow_interact",
+  "case": "fill_form, shadow root: a call that is cancelled fills nothing more",
+  "group": "shadow",
+  "status": "pass",
+  "ms": 2509,
+  "detail": ""
+ },
+ {
+  "tool": "shadow_interact",
+  "case": "type, shadow root: a checkbox is an error that names fill_form",
+  "group": "shadow",
+  "status": "pass",
+  "ms": 311,
+  "detail": ""
+ },
+ {
+  "tool": "type_text",
+  "case": "a checkbox is an error that names fill_form",
+  "group": "core",
+  "status": "pass",
+  "ms": 413,
+  "detail": ""
+ },
+ {
+  "tool": "fill_form",
+  "case": "a page that is just arriving is filled, whenever it comes",
+  "group": "core",
+  "status": "pass",
+  "ms": 2714,
+  "detail": ""
+ },
+ {
+  "tool": "workflow_run",
+  "case": "check: waits for a box that is enabled, or confirmed by the page, a moment later",
+  "group": "core",
+  "status": "pass",
+  "ms": 4796,
+  "detail": ""
+ },
+ {
+  "tool": "run_undo",
+  "case": "a run that chose a radio: the one chosen before is chosen again",
+  "group": "core",
+  "status": "pass",
+  "ms": 2511,
+  "detail": ""
+ },
+ {
+  "tool": "run_undo",
+  "case": "puts boxes and radios of a script back",
+  "group": "core",
+  "status": "pass",
+  "ms": 497,
+  "detail": ""
+ },
+ {
   "tool": "list_shadow_roots",
   "case": "lists open roots",
   "group": "shadow",
@@ -597,6 +1333,30 @@
   "group": "shadow",
   "status": "pass",
   "ms": 164,
+  "detail": ""
+ },
+ {
+  "tool": "shadow_interact",
+  "case": "type without a text is refused",
+  "group": "shadow",
+  "status": "pass",
+  "ms": 142,
+  "detail": ""
+ },
+ {
+  "tool": "shadow_interact",
+  "case": "a target that takes no text is an error",
+  "group": "shadow",
+  "status": "pass",
+  "ms": 106,
+  "detail": ""
+ },
+ {
+  "tool": "shadow_interact",
+  "case": "fill_form: a field, editable content, and what takes no text",
+  "group": "shadow",
+  "status": "pass",
+  "ms": 141,
   "detail": ""
  },
  {
@@ -667,9 +1427,25 @@
   "tool": "iframe_interact",
   "case": "designMode document",
   "group": "editable",
-  "status": "fail",
-  "ms": 177,
-  "detail": "The input did not match the regular expression /typed/. Input: 'old'"
+  "status": "pass",
+  "ms": 193,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "designMode document: in place of what is there",
+  "group": "editable",
+  "status": "pass",
+  "ms": 168,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "designMode document: fill_form",
+  "group": "editable",
+  "status": "pass",
+  "ms": 142,
+  "detail": ""
  },
  {
   "tool": "upload_file",
@@ -725,6 +1501,14 @@
   "group": "files",
   "status": "pass",
   "ms": 319,
+  "detail": ""
+ },
+ {
+  "tool": "upload_file",
+  "case": "asks the user, and gives the file once they approve it",
+  "group": "files",
+  "status": "pass",
+  "ms": 148,
   "detail": ""
  },
  {
@@ -803,17 +1587,49 @@
   "tool": "wait_for_new_tab",
   "case": "opened from AutoDOM's tab in the background",
   "group": "tabs",
-  "status": "fail",
-  "ms": 4019,
-  "detail": "wait_for_new_tab: No new tab opened within 4000ms"
+  "status": "pass",
+  "ms": 500,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_new_tab",
+  "case": "opened by AutoDOM's own click while it waits",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 460,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_new_tab",
+  "case": "tabs the user opens meanwhile are not taken for it",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 3351,
+  "detail": ""
+ },
+ {
+  "tool": "finish_session",
+  "case": "leaves a tab the user may have opened from the page in front",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 774,
+  "detail": ""
+ },
+ {
+  "tool": "finish_session",
+  "case": "leaves the tabs the user opened from AutoDOM's page, or beside it",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 1321,
+  "detail": ""
  },
  {
   "tool": "click",
   "case": "window.open: opens a tab, or says it was blocked",
   "group": "tabs",
-  "status": "fail",
-  "ms": 137,
-  "detail": "the window was blocked and the reply does not say so: {\"success\":true,\"tag\":\"BUTTON\",\"text\":\"Open tab\",\"step\":13}"
+  "status": "pass",
+  "ms": 205,
+  "detail": ""
  },
  {
   "tool": "click",
@@ -821,6 +1637,70 @@
   "group": "tabs",
   "status": "pass",
   "ms": 178,
+  "detail": ""
+ },
+ {
+  "tool": "click",
+  "case": "no word of a blocked window when none was blocked",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 375,
+  "detail": ""
+ },
+ {
+  "tool": "click",
+  "case": "a page's own window.open that shows a box in the page is no blocked window",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 198,
+  "detail": ""
+ },
+ {
+  "tool": "click",
+  "case": "a window that was blocked before the page went on is reported",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 168,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
+  "case": "a window that is blocked once a dialog was answered is in the reply",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 248,
+  "detail": ""
+ },
+ {
+  "tool": "browser_click",
+  "case": "a window that was blocked is reported",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 253,
+  "detail": ""
+ },
+ {
+  "tool": "browser_press_key",
+  "case": "a window that was blocked is reported",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 304,
+  "detail": ""
+ },
+ {
+  "tool": "iframe_interact",
+  "case": "window.open in a frame that is blocked is reported",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 193,
+  "detail": ""
+ },
+ {
+  "tool": "click_at_coordinates",
+  "case": "trusted: the window opens where a click was blocked",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 5451,
   "detail": ""
  },
  {
@@ -843,9 +1723,17 @@
   "tool": "get_pinned_tab",
   "case": "after a navigation gives the new URL",
   "group": "tabs",
-  "status": "fail",
-  "ms": 61,
-  "detail": "Expected values to be strictly equal: + actual - expected + 'http://127.0.0.1:53369/basic?e2e=096' - 'http://127.0.0.1:53369/basic?e2e=097' ^"
+  "status": "pass",
+  "ms": 72,
+  "detail": ""
+ },
+ {
+  "tool": "get_pinned_tab",
+  "case": "after a click that led to another page gives its URL and title",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 181,
+  "detail": ""
  },
  {
   "tool": "unpin_tab",
@@ -883,41 +1771,169 @@
   "tool": "wait_for_popup",
   "case": "a popup of AutoDOM's page",
   "group": "tabs",
-  "status": "fail",
-  "ms": 8019,
-  "detail": "failed twice; the first: wait_for_popup: no answer in 8000 ms; the second: wait_for_popup: no answer in 8000 ms"
+  "status": "pass",
+  "ms": 474,
+  "detail": ""
  },
  {
   "tool": "list_popups",
   "case": "a popup of AutoDOM's page",
   "group": "tabs",
-  "status": "fail",
-  "ms": 168,
-  "detail": "Expected values to be strictly equal: 0 !== 1"
+  "status": "pass",
+  "ms": 182,
+  "detail": ""
  },
  {
   "tool": "switch_to_popup",
   "case": "later calls act on the popup",
   "group": "tabs",
-  "status": "fail",
-  "ms": 124,
-  "detail": "Expected values to be strictly equal: + actual - expected + \"NO_AUTODOM_TAB: AutoDOM has no tab for this client yet (tab isolation is on, so it never uses the tab you are looking at). Call navigate or open_new_tab to work in a new background tab in the AutoDOM group, or pin_tab with a tabId (see lis"
+  "status": "pass",
+  "ms": 308,
+  "detail": ""
+ },
+ {
+  "tool": "switch_to_popup",
+  "case": "another page's popup is refused, and pin_tab is the way to it",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 459,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_popup",
+  "case": "answers within its time when nothing opens",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 1121,
+  "detail": ""
+ },
+ {
+  "tool": "finish_session",
+  "case": "closes AutoDOM's popup and leaves another page's",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 362,
+  "detail": ""
  },
  {
   "tool": "close_popup",
-  "case": "closes it",
+  "case": "closes AutoDOM's own popup",
   "group": "tabs",
   "status": "pass",
-  "ms": 143,
+  "ms": 200,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "another page's popup is refused and stays open",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 480,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "isolation off: the user's popup stays, by every tool",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 1266,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "isolation off: a popup the user opens while an action runs stays",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 2809,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "isolation off: a popup the user opens from a page that keeps the event to itself stays",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 7079,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "isolation off: a popup the user opens right after an action stays",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 1761,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "isolation off: a popup the user opens right before an action stays",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 1616,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "isolation off: a popup the user opens during wait_for_popup stays",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 1865,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "isolation off: a popup that AutoDOM's click opens is closed",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 1179,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "isolation off: a popup that AutoDOM's click opens while wait_for_popup waits is closed",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 1969,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "isolation off: a popup that AutoDOM's script opens is closed",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 1372,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "isolation off: a popup that AutoDOM's real click opens is closed",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 1157,
+  "detail": ""
+ },
+ {
+  "tool": "close_popup",
+  "case": "a popup the user lent goes back to them and stays open",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 484,
+  "detail": ""
+ },
+ {
+  "tool": "close_tab",
+  "case": "closes AutoDOM's popup with its window, and leaves no blank tab",
+  "group": "tabs",
+  "status": "pass",
+  "ms": 343,
   "detail": ""
  },
  {
   "tool": "click",
   "case": "window.open with a size: opens a popup, or says it was blocked",
   "group": "tabs",
-  "status": "fail",
-  "ms": 130,
-  "detail": "the window was blocked and the reply does not say so: {\"success\":true,\"tag\":\"BUTTON\",\"text\":\"Open popup\",\"step\":5}"
+  "status": "pass",
+  "ms": 147,
+  "detail": ""
  },
  {
   "tool": "handle_dialog",
@@ -1000,11 +2016,195 @@
   "detail": ""
  },
  {
+  "tool": "har_stop",
+  "case": "while a dialog is open: the HAR comes back, and the dialog can be answered",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 1376,
+  "detail": ""
+ },
+ {
+  "tool": "har_stop",
+  "case": "while a dialog is open, without the user's actions: the HAR comes back, and the dialog can be answered",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 287,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
+  "case": "the user has opened a page with another question in the tab: it is theirs, and not answered",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 1452,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
+  "case": "a lent tab has moved to a page with another question: that one is named, not answered",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 1304,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
+  "case": "after an answer, a question that no reply has named is not answered blindly",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 996,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
+  "case": "a question that opens after its click has replied, and after an answered one: called not reported yet",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 4668,
+  "detail": ""
+ },
+ {
+  "tool": "batch_actions",
+  "case": "a click that opens a dialog and its answer, also after an earlier one",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 143,
+  "detail": ""
+ },
+ {
+  "tool": "run_code",
+  "case": "a click that opens a dialog and its answer, also after an earlier one",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 272,
+  "detail": ""
+ },
+ {
+  "tool": "run_undo",
+  "case": "puts back the text of a field that asked when it changed",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 185,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
+  "case": "a question that opens after its click was given up is not answered blindly",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 2851,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
+  "case": "a question in a script that was given up is not answered blindly",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 3768,
+  "detail": ""
+ },
+ {
+  "tool": "run_code",
+  "case": "a dialog that the script keeps to itself is named in the reply",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 268,
+  "detail": ""
+ },
+ {
+  "tool": "run_code",
+  "case": "no note about a dialog when the tab was closed",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 1937,
+  "detail": ""
+ },
+ {
+  "tool": "run_code",
+  "case": "no note about a dialog when the page was left",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 2187,
+  "detail": ""
+ },
+ {
+  "tool": "run_code",
+  "case": "no note about a dialog when the script returns the click's result as text",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 169,
+  "detail": ""
+ },
+ {
+  "tool": "run_code",
+  "case": "a question that the page asks by itself after an answered one: the reply names it, and it can be answered",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 2250,
+  "detail": ""
+ },
+ {
+  "tool": "run_code",
+  "case": "a script that returns only the words of the open question: the reply names it",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 572,
+  "detail": ""
+ },
+ {
   "tool": "handle_dialog",
   "case": "a dialog from before AutoDOM watched the tab: a clear error, no hang",
   "group": "dialogs",
   "status": "pass",
   "ms": 3066,
+  "detail": ""
+ },
+ {
+  "tool": "get_console_logs",
+  "case": "a dialog from before AutoDOM watched the tab: a clear error, soon",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 17181,
+  "detail": ""
+ },
+ {
+  "tool": "get_console_logs",
+  "case": "a page that runs a script for long is waited for",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 8696,
+  "detail": ""
+ },
+ {
+  "tool": "har_start",
+  "case": "a dialog from before AutoDOM watched the tab: a clear error, soon",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 16807,
+  "detail": ""
+ },
+ {
+  "tool": "har_start",
+  "case": "a page that runs a script for long is waited for",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 8659,
+  "detail": ""
+ },
+ {
+  "tool": "har_start",
+  "case": "a dialog that opened after the console was captured: a clear error within seconds",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 7671,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
+  "case": "two frames ask at the same time: a clear error, no hang, and the tab works again after",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 2095,
   "detail": ""
  },
  {
@@ -1049,6 +2249,14 @@
  },
  {
   "tool": "handle_dialog",
+  "case": "one dialog after the other, answered at once: each is named before it is answered",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 588,
+  "detail": ""
+ },
+ {
+  "tool": "handle_dialog",
   "case": "opened by the page while another tool runs",
   "group": "dialogs",
   "status": "pass",
@@ -1089,6 +2297,38 @@
  },
  {
   "tool": "navigate",
+  "case": "back: a page that asks before it is left names the dialog",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 605,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
+  "case": "an address: a page that asks before it is left names the dialog",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 804,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
+  "case": "reload: a page that asks before it is left names the dialog",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 1094,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
+  "case": "a page that opens a dialog while it loads: the reply names it",
+  "group": "dialogs",
+  "status": "pass",
+  "ms": 78,
+  "detail": ""
+ },
+ {
+  "tool": "navigate",
   "case": "a page that asks before it is left, but that no user has touched",
   "group": "dialogs",
   "status": "pass",
@@ -1125,6 +2365,30 @@
   "group": "csp",
   "status": "pass",
   "ms": 204,
+  "detail": ""
+ },
+ {
+  "tool": "execute_code",
+  "case": "a page that allows code",
+  "group": "csp",
+  "status": "pass",
+  "ms": 269,
+  "detail": ""
+ },
+ {
+  "tool": "evaluate_script",
+  "case": "a page that allows code",
+  "group": "csp",
+  "status": "pass",
+  "ms": 308,
+  "detail": ""
+ },
+ {
+  "tool": "execute_async_script",
+  "case": "a page that allows code",
+  "group": "csp",
+  "status": "pass",
+  "ms": 68,
   "detail": ""
  },
  {
@@ -1169,6 +2433,22 @@
  },
  {
   "tool": "get_network_requests",
+  "case": "a call that is cancelled and repeated at once, through a service worker",
+  "group": "network",
+  "status": "pass",
+  "ms": 1538,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "a call that is cancelled and repeated at once, to another site",
+  "group": "network",
+  "status": "pass",
+  "ms": 562,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
   "case": "method, status and failures",
   "group": "network",
   "status": "pass",
@@ -1195,9 +2475,49 @@
   "tool": "wait_for_network_idle",
   "case": "waits for a request that is still running",
   "group": "network",
-  "status": "fail",
-  "ms": 74,
-  "detail": "Expected values to be strictly equal: 0 !== 1"
+  "status": "pass",
+  "ms": 1970,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_network_idle",
+  "case": "waits for a request that began with the page of a new tab",
+  "group": "network",
+  "status": "pass",
+  "ms": 1030,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_network_idle",
+  "case": "time is up: says what is still running",
+  "group": "network",
+  "status": "pass",
+  "ms": 1519,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_network_idle",
+  "case": "an event stream does not hold it up",
+  "group": "network",
+  "status": "pass",
+  "ms": 2798,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_network_idle",
+  "case": "a short timeout is enough for a page with a long poll",
+  "group": "network",
+  "status": "pass",
+  "ms": 2282,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_network_idle",
+  "case": "long polling holds it up only for a while",
+  "group": "network",
+  "status": "pass",
+  "ms": 5022,
+  "detail": ""
  },
  {
   "tool": "har_start",
@@ -1205,6 +2525,22 @@
   "group": "network",
   "status": "pass",
   "ms": 658,
+  "detail": ""
+ },
+ {
+  "tool": "get_console_logs",
+  "case": "ends only the capture: emulation, throttling and rules go on until they are undone",
+  "group": "network",
+  "status": "pass",
+  "ms": 818,
+  "detail": ""
+ },
+ {
+  "tool": "har_stop",
+  "case": "ends only the capture: emulation, throttling and rules go on until they are undone",
+  "group": "network",
+  "status": "pass",
+  "ms": 736,
   "detail": ""
  },
  {
@@ -1288,6 +2624,182 @@
   "detail": ""
  },
  {
+  "tool": "get_console_logs",
+  "case": "what the first script of a page writes and throws, after a reload",
+  "group": "network",
+  "status": "pass",
+  "ms": 1346,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "redirects, the cache, and why requests failed",
+  "group": "network",
+  "status": "pass",
+  "ms": 247,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "a service worker answers",
+  "group": "network",
+  "status": "pass",
+  "ms": 685,
+  "detail": ""
+ },
+ {
+  "tool": "har_entries",
+  "case": "an event stream reaches the page piece by piece, and is recorded",
+  "group": "network",
+  "status": "pass",
+  "ms": 1094,
+  "detail": ""
+ },
+ {
+  "tool": "har_stop",
+  "case": "a large body is cut and marked, and a password is not kept",
+  "group": "network",
+  "status": "pass",
+  "ms": 110,
+  "detail": ""
+ },
+ {
+  "tool": "network_rules",
+  "case": "mock: fetch on a page with default-src 'self', also after a reload",
+  "group": "network",
+  "status": "pass",
+  "ms": 154,
+  "detail": ""
+ },
+ {
+  "tool": "network_rules",
+  "case": "mock: xhr on a page with default-src 'self', also after a reload",
+  "group": "network",
+  "status": "pass",
+  "ms": 150,
+  "detail": ""
+ },
+ {
+  "tool": "network_rules",
+  "case": "mock: a recording shows it like a request, with the rule",
+  "group": "network",
+  "status": "pass",
+  "ms": 85,
+  "detail": ""
+ },
+ {
+  "tool": "network_rules",
+  "case": "times: only so many requests",
+  "group": "network",
+  "status": "pass",
+  "ms": 145,
+  "detail": ""
+ },
+ {
+  "tool": "network_rules",
+  "case": "remove: only the rule that is named goes",
+  "group": "network",
+  "status": "pass",
+  "ms": 78,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "a cross-site call after its preflight is a plain success",
+  "group": "network",
+  "status": "pass",
+  "ms": 412,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "a new page and its frame that load 250 files: only the refused calls have failed",
+  "group": "network",
+  "status": "pass",
+  "ms": 7379,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "a page that had loaded 250 files before the capture: only the refused call has failed",
+  "group": "network",
+  "status": "pass",
+  "ms": 5170,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "a picture of another site that a service worker fetched is no failure",
+  "group": "network",
+  "status": "pass",
+  "ms": 2567,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "refused with cookies, then asked again without: the second is no failure",
+  "group": "network",
+  "status": "pass",
+  "ms": 1527,
+  "detail": ""
+ },
+ {
+  "tool": "har_stop",
+  "case": "no password is kept, however the page spells Content-Type",
+  "group": "network",
+  "status": "pass",
+  "ms": 336,
+  "detail": ""
+ },
+ {
+  "tool": "har_stop",
+  "case": "mocked: no password is kept, however the page spells Content-Type",
+  "group": "network",
+  "status": "pass",
+  "ms": 338,
+  "detail": ""
+ },
+ {
+  "tool": "get_network_requests",
+  "case": "an answer that may not be read with cookies is a failure",
+  "group": "network",
+  "status": "pass",
+  "ms": 532,
+  "detail": ""
+ },
+ {
+  "tool": "get_console_logs",
+  "case": "what a page says as it is left is not shown under the next site",
+  "group": "network",
+  "status": "pass",
+  "ms": 1313,
+  "detail": ""
+ },
+ {
+  "tool": "har_stop",
+  "case": "a page that a service worker answers: later requests belong to it",
+  "group": "network",
+  "status": "pass",
+  "ms": 1851,
+  "detail": ""
+ },
+ {
+  "tool": "har_stop",
+  "case": "a mocked form keeps no password either",
+  "group": "network",
+  "status": "pass",
+  "ms": 252,
+  "detail": ""
+ },
+ {
+  "tool": "finish_session",
+  "case": "ends the rules of a tab the user keeps",
+  "group": "network",
+  "status": "pass",
+  "ms": 293,
+  "detail": ""
+ },
+ {
   "tool": "browser_fetch_raw",
   "case": "fetches with the browser's cookies",
   "group": "network",
@@ -1317,6 +2829,22 @@
   "group": "emulation",
   "status": "pass",
   "ms": 91,
+  "detail": ""
+ },
+ {
+  "tool": "set_viewport",
+  "case": "the user's window keeps its size and the focus, and reset puts the tab back into its group",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 482,
+  "detail": ""
+ },
+ {
+  "tool": "emulate",
+  "case": "viewport: closing the tab leaves nothing behind",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 330,
   "detail": ""
  },
  {
@@ -1353,10 +2881,58 @@
  },
  {
   "tool": "emulate",
+  "case": "userAgent: before the first script of /device, and gone after reset",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 846,
+  "detail": ""
+ },
+ {
+  "tool": "emulate",
+  "case": "userAgent: before the first script of /csp, and gone after reset",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 309,
+  "detail": ""
+ },
+ {
+  "tool": "emulate",
+  "case": "network: a preset",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 2188,
+  "detail": ""
+ },
+ {
+  "tool": "emulate",
+  "case": "network: download speed",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 1054,
+  "detail": ""
+ },
+ {
+  "tool": "emulate",
+  "case": "network: online again after reset",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 70,
+  "detail": ""
+ },
+ {
+  "tool": "emulate",
   "case": "network: offline",
   "group": "emulation",
   "status": "pass",
   "ms": 58,
+  "detail": ""
+ },
+ {
+  "tool": "set_geolocation",
+  "case": "with a long latency the page's first script still does not get the real place",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 1738,
   "detail": ""
  },
  {
@@ -1413,6 +2989,14 @@
   "group": "emulation",
   "status": "pass",
   "ms": 332,
+  "detail": ""
+ },
+ {
+  "tool": "emulate",
+  "case": "reset: a tab that is not shown has its real size back at once",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 167,
   "detail": ""
  },
  {
@@ -1477,6 +3061,14 @@
   "group": "emulation",
   "status": "pass",
   "ms": 114,
+  "detail": ""
+ },
+ {
+  "tool": "set_geolocation",
+  "case": "clear ends it",
+  "group": "emulation",
+  "status": "pass",
+  "ms": 4048,
   "detail": ""
  },
  {
@@ -1579,9 +3171,25 @@
   "tool": "print_to_pdf",
   "case": "returns a PDF",
   "group": "capture",
-  "status": "fail",
-  "ms": 178,
-  "detail": "the PDF is cut (24101 characters, also through recall)"
+  "status": "pass",
+  "ms": 138,
+  "detail": ""
+ },
+ {
+  "tool": "print_to_pdf",
+  "case": "one that fits comes in the reply",
+  "group": "capture",
+  "status": "pass",
+  "ms": 70,
+  "detail": ""
+ },
+ {
+  "tool": "print_to_pdf",
+  "case": "writes the file it is told to",
+  "group": "capture",
+  "status": "pass",
+  "ms": 207,
+  "detail": ""
  },
  {
   "tool": "performance_start_trace",
@@ -1616,6 +3224,14 @@
   "detail": ""
  },
  {
+  "tool": "get_cookies",
+  "case": "gives the value once the user approves it",
+  "group": "storage",
+  "status": "pass",
+  "ms": 183,
+  "detail": ""
+ },
+ {
   "tool": "set_cookie",
   "case": "the page sees it",
   "group": "storage",
@@ -1637,6 +3253,14 @@
   "group": "storage",
   "status": "pass",
   "ms": 64,
+  "detail": ""
+ },
+ {
+  "tool": "set_storage",
+  "case": "clear needs nothing else",
+  "group": "storage",
+  "status": "pass",
+  "ms": 87,
   "detail": ""
  },
  {
@@ -1763,9 +3387,17 @@
   "tool": "canvas_interact",
   "case": "clicks a point of the canvas",
   "group": "media",
-  "status": "fail",
+  "status": "pass",
   "ms": 117,
-  "detail": "canvas_interact: Error in invocation of scripting.executeScript(scripting.ScriptInjection injection, optional function callback): Error at parameter 'injection': Error at property 'args': Error at index 4: Value is unserializable."
+  "detail": ""
+ },
+ {
+  "tool": "canvas_interact",
+  "case": "every action works without its optional arguments",
+  "group": "media",
+  "status": "pass",
+  "ms": 254,
+  "detail": ""
  },
  {
   "tool": "macro_record_start",
@@ -1928,6 +3560,14 @@
   "detail": ""
  },
  {
+  "tool": "run_undo",
+  "case": "goes back to the page the run left",
+  "group": "workflows",
+  "status": "pass",
+  "ms": 1194,
+  "detail": ""
+ },
+ {
   "tool": "run_cancel",
   "case": "stops a run between steps",
   "group": "workflows",
@@ -1939,9 +3579,41 @@
   "tool": "run_cancel",
   "case": "stops a run that waits for an element",
   "group": "workflows",
-  "status": "fail",
-  "ms": 4450,
-  "detail": "the run was not cancelled; last seen: \"{\\\"ok\\\":true,\\\"runId\\\":\\\"run_my9p6wzp1oqm3y\\\",\\\"workflowName\\\":\\\"slow e2e=221\\\",\\\"trigger\\\":\\\"mcp\\\",\\\"mode\\\":\\\"heal\\\",\\\"status\\\":\\\"running\\\",\\\"tabId\\\":1566478591,\\\"startedAt\\\":1798608718213,\\\"finishedAt\\\":null,\\\"durationMs\\\":null,\\\"healed\\\":0,\\\"steps\\\":[{\\\"inde"
+  "status": "pass",
+  "ms": 422,
+  "detail": ""
+ },
+ {
+  "tool": "run_cancel",
+  "case": "an element that appears after that is not clicked",
+  "group": "workflows",
+  "status": "pass",
+  "ms": 2939,
+  "detail": ""
+ },
+ {
+  "tool": "workflow_run",
+  "case": "the page changes while a step waits: the step goes on in the new page",
+  "group": "workflows",
+  "status": "pass",
+  "ms": 5098,
+  "detail": ""
+ },
+ {
+  "tool": "workflow_run",
+  "case": "a step waits while the user has taken the tab over, then acts once",
+  "group": "workflows",
+  "status": "pass",
+  "ms": 2712,
+  "detail": ""
+ },
+ {
+  "tool": "run_cancel",
+  "case": "a step that has acted counts as done and can be undone",
+  "group": "workflows",
+  "status": "pass",
+  "ms": 1227,
+  "detail": ""
  },
  {
   "tool": "start_recording",
@@ -2203,9 +3875,9 @@
   "tool": "browser_navigate_back",
   "case": "does what the tool behind it does",
   "group": "server",
-  "status": "fail",
-  "ms": 231,
-  "detail": "browser_navigate_back: Cannot find a next page in history."
+  "status": "pass",
+  "ms": 193,
+  "detail": ""
  },
  {
   "tool": "browser_snapshot",
@@ -2357,6 +4029,86 @@
   "group": "lifecycle",
   "status": "pass",
   "ms": 840,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_text",
+  "case": "in a new tab whose page is still coming: waits for that page",
+  "group": "network",
+  "status": "pass",
+  "ms": 1628,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_element",
+  "case": "in a new tab whose page is still coming: waits for that page",
+  "group": "network",
+  "status": "pass",
+  "ms": 1620,
+  "detail": ""
+ },
+ {
+  "tool": "wait_for_network_idle",
+  "case": "in a new tab whose page is still coming: waits for that page",
+  "group": "network",
+  "status": "pass",
+  "ms": 2720,
+  "detail": ""
+ },
+ {
+  "tool": "click",
+  "case": "in a new tab whose page is still coming: waits for that page",
+  "group": "network",
+  "status": "pass",
+  "ms": 1676,
+  "detail": ""
+ },
+ {
+  "tool": "fill_form",
+  "case": "in a new tab whose page is still coming: waits for that page",
+  "group": "network",
+  "status": "pass",
+  "ms": 1722,
+  "detail": ""
+ },
+ {
+  "tool": "extract_text",
+  "case": "in a new tab whose page is still coming: waits for that page",
+  "group": "network",
+  "status": "pass",
+  "ms": 1669,
+  "detail": ""
+ },
+ {
+  "tool": "take_snapshot",
+  "case": "in a new tab whose page is still coming: waits for that page",
+  "group": "network",
+  "status": "pass",
+  "ms": 1617,
+  "detail": ""
+ },
+ {
+  "tool": "workflow_run",
+  "case": "in a new tab whose page is still coming: waits for that page",
+  "group": "network",
+  "status": "pass",
+  "ms": 2586,
+  "detail": ""
+ },
+ {
+  "tool": "execute_code",
+  "case": "a script that throws the browser's own words runs once, and they are told as they are",
+  "group": "network",
+  "status": "pass",
+  "ms": 343,
+  "detail": ""
+ },
+ {
+  "tool": "click",
+  "case": "the page is replaced while it is still being parsed: nothing is clicked in the one that comes",
+  "group": "network",
+  "status": "pass",
+  "ms": 2200,
   "detail": ""
  }
 ]

@@ -170,7 +170,7 @@ function main() {
     name,
     version: server.version,
     description:
-      "AutoDOM: let AI agents drive your Chromium browser. Installs the AutoDOM MCP bridge and browser extension.",
+      "AutoDOM: let AI agents use your browser. Installs the AutoDOM MCP bridge and browser extension.",
     license: server.license,
     repository: { type: "git", url: "git+https://github.com/eziocode/autodom-extension.git" },
     type: "module",

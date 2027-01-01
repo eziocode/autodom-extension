@@ -14,7 +14,7 @@
 //     (macOS/Linux), or registers it under HKCU (Windows). Firefox has a
 //     folder and a registry key of its own, and names the add-on differently.
 //
-// Two environment overrides choose other folders (both accept ~):
+// Two environment overrides exist so tests never touch the real machine:
 //   AUTODOM_NATIVE_HOST_HOME  where the wrapper (and Windows manifest) go
 //   AUTODOM_BROWSER_DIRS      browser user-data roots, split on path.delimiter
 //                             (macOS/Linux only)
@@ -31,15 +31,16 @@ import {
   chmodSync,
   constants,
   existsSync,
-  lstatSync,
   mkdirSync,
+  lstatSync,
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { renameWithRetrySync } from "./app-home.js";
 
 export const HOST_NAME = "com.autodom.bridge";
@@ -106,6 +107,11 @@ function firefoxHostsDir(env, { platform, home }) {
   return roots.some((dir) => existsSync(dir)) ? hosts : null;
 }
 
+// A folder named by an environment override. `~` is the home folder, as in a shell.
+function givenDir(dir, home) {
+  return resolve(/^~(?=$|[\\/])/.test(dir) ? join(home, dir.slice(1)) : dir);
+}
+
 const FIREFOX_REGISTRY_KEY = `HKCU\\Software\\Mozilla\\NativeMessagingHosts\\${HOST_NAME}`;
 const runReg = (args) => execFileSync("reg", args, { stdio: "ignore" });
 
@@ -120,15 +126,10 @@ function windowsRegistrations(home) {
   ];
 }
 
-// A path from the environment: absolute, without "..", and with ~ as the home folder.
-function givenPath(path, home) {
-  return resolve(path.replace(/^~(?=$|[\\/])/, () => home));
-}
-
 export function browserDirs(env = process.env, { platform = process.platform, home = homedir() } = {}) {
   // A defined override wins, even when empty: empty means "no browsers".
   if (env.AUTODOM_BROWSER_DIRS !== undefined) {
-    return env.AUTODOM_BROWSER_DIRS.split(delimiter).filter(Boolean).map((dir) => givenPath(dir, home));
+    return env.AUTODOM_BROWSER_DIRS.split(delimiter).filter(Boolean).map((dir) => givenDir(dir, home));
   }
   // A redirected host home (tests) must never reach the real browsers' folders.
   if (env.AUTODOM_NATIVE_HOST_HOME) return [];
@@ -151,7 +152,7 @@ function writeFileAtomic(path, data, mode) {
 }
 
 export function hostHome(env = process.env, { platform = process.platform, home = homedir() } = {}) {
-  if (env.AUTODOM_NATIVE_HOST_HOME) return givenPath(env.AUTODOM_NATIVE_HOST_HOME, home);
+  if (env.AUTODOM_NATIVE_HOST_HOME) return givenDir(env.AUTODOM_NATIVE_HOST_HOME, home);
   if (platform === "win32") {
     return join(
       env.LOCALAPPDATA || join(home, "AppData", "Local"),
@@ -170,13 +171,6 @@ export function hostHome(env = process.env, { platform = process.platform, home 
 }
 
 const manifestIn = (browserDir) => join(browserDir, "NativeMessagingHosts", `${HOST_NAME}.json`);
-
-// Every manifest file outside the helper's own folder: one per Chromium browser, and Firefox's.
-function manifestPaths(env, place) {
-  if (place.platform === "win32") return []; // the registry names files in the helper's folder
-  const firefox = firefoxHostsDir(env, place);
-  return [...browserDirs(env, place).map(manifestIn), ...(firefox ? [join(firefox, `${HOST_NAME}.json`)] : [])];
-}
 
 // Where a path really leads: links resolved, also when its last parts do not exist yet.
 // null for a link to nothing: writing there would create what it names. `native` gives the
@@ -206,7 +200,10 @@ function realPlaceIn(root) {
   const place = { platform: process.platform, home };
   const holds = (outer, inner) => inner === outer || inner.startsWith(outer.endsWith(sep) ? outer : outer + sep);
   if (holds(root, leadsTo(home) ?? home)) return home;
-  return [hostHome({}, place), ...manifestPaths({}, place).map(dirname)].find((path) => {
+  const firefox = firefoxHostsDir({}, place);
+  // On Windows the registry names files in the helper's folder.
+  const manifestDirs = place.platform === "win32" ? [] : [...browserDirs({}, place).map((dir) => dirname(manifestIn(dir))), ...(firefox ? [firefox] : [])];
+  return [hostHome({}, place), ...manifestDirs].find((path) => {
     const real = leadsTo(path) ?? path;
     return holds(root, real) || holds(real, root);
   });
@@ -265,8 +262,8 @@ export function stableNodePath({ env = process.env, execPath = process.execPath,
   return execPath;
 }
 
-function wrapperName() {
-  return process.platform === "win32" ? "native-host.bat" : "native-host.sh";
+function wrapperName(platform = process.platform) {
+  return platform === "win32" ? "native-host.bat" : "native-host.sh";
 }
 
 // The Windows wrapper. cmd reads a .bat in the console's code page, so a
@@ -312,23 +309,79 @@ function manifestJson(wrapperPath, caller) {
   ) + "\n";
 }
 
+// ─── Kept from one registration to the next ──────────────────
+// Setup, each npm install and a repair register anew. What the user added by hand stays until an
+// uninstall: extension IDs, read back from our own manifests, and browser folders that setup does
+// not know, listed in the helper's folder.
+
+const KEPT_DIRS = "browser-dirs.json";
+
+function keptBrowserDirs(env, helperDir) {
+  if (browserFoldersOnly(env)) return []; // the helper's folder is not the test's
+  try {
+    const dirs = JSON.parse(readFileSync(join(helperDir, KEPT_DIRS), "utf8"));
+    return dirs.filter((dir) => typeof dir === "string" && isAbsolute(dir));
+  } catch {
+    return [];
+  }
+}
+
+function keptExtensionIds(manifests, wrapper) {
+  const ids = manifests.flatMap((path) => {
+    try {
+      const { name, path: runs, allowed_origins: origins } = JSON.parse(readFileSync(path, "utf8"));
+      if (name !== HOST_NAME || runs !== wrapper) return []; // somebody else's
+      return origins.map((origin) => /^chrome-extension:\/\/([a-p]{32})\/$/.exec(origin)?.[1]).filter(Boolean);
+    } catch {
+      return [];
+    }
+  });
+  return [...new Set(ids)];
+}
+
+// A browser's folder as the user gave it: absolute or with ~, and there.
+function namedBrowserDir(dir, { platform, home }) {
+  if (platform === "win32") throw new Error("On Windows a browser finds the helper through the registry, so a browser folder does not help");
+  const path = /^~(?=$|\/)/.test(dir) ? givenDir(dir, home) : dir;
+  if (!isAbsolute(path) || !statSync(path, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error(`'${dir}' is no browser folder: give the full path of a folder that is there (on chrome://version it is the part of "Profile Path" before the last name)`);
+  }
+  return resolve(path);
+}
+
+// Every file and folder an install can write, by the same rules it uses. Only names them.
+export function nativeHostTargets({ env = process.env, platform = process.platform, home = homedir(), extraDirs = [] } = {}) {
+  const place = { platform, home };
+  const helperDir = hostHome(env, place);
+  if (platform === "win32") return { helperDir, manifests: windowsRegistrations(helperDir).map((r) => r.manifestPath) };
+  const chromium = [...new Set([...browserDirs(env, place), ...keptBrowserDirs(env, helperDir), ...extraDirs])];
+  const dirs = [...chromium.map((dir) => join(dir, "NativeMessagingHosts")), firefoxHostsDir(env, place)];
+  return { helperDir, manifests: dirs.filter(Boolean).map((dir) => join(dir, `${HOST_NAME}.json`)) };
+}
+
 // `platform`, `home` and `reg` are injectable so tests can prove each platform's paths.
 export function installNativeHost({
   serverDir,
   extensionIds = [],
+  browserDirs: named = [],
   env = process.env,
   platform = process.platform,
   home: userHome = homedir(),
   reg = runReg,
 }) {
-  const ids = [...new Set([DEFAULT_EXTENSION_ID, ...extensionIds])];
-  for (const id of ids) {
+  for (const id of extensionIds) {
     if (!/^[a-p]{32}$/.test(id)) throw new Error(`Invalid extension ID '${id}'`);
   }
   const place = { platform, home: userHome };
-  const home = hostHome(env, place);
-  guardTest([home, ...manifestPaths(env, place)], env, platform === "win32" && !skipsRegistry(env) && reg === runReg);
+  const extraDirs = named.map((dir) => namedBrowserDir(dir, place));
+  const targets = nativeHostTargets({ env, ...place, extraDirs });
+  guardTest([targets.helperDir, ...targets.manifests], env, platform === "win32" && !skipsRegistry(env) && reg === runReg);
+  const home = targets.helperDir;
+  const kept = keptExtensionIds(targets.manifests, join(home, wrapperName(platform)));
+  const ids = [...new Set([DEFAULT_EXTENSION_ID, ...kept, ...extensionIds])];
+  const customDirs = [...new Set([...keptBrowserDirs(env, home), ...extraDirs])];
   const wrapper = writeWrapper(home, serverDir, platform);
+  if (extraDirs.length) writeFileAtomic(join(home, KEPT_DIRS), `${JSON.stringify(customDirs, null, 2)}\n`);
   const manifest = manifestJson(wrapper, { allowed_origins: ids.map((id) => `chrome-extension://${id}/`) });
   const firefoxManifest = manifestJson(wrapper, { allowed_extensions: [FIREFOX_EXTENSION_ID] });
   const registered = [];
@@ -355,7 +408,7 @@ export function installNativeHost({
       writeFileAtomic(path, text);
       registered.push(path);
     };
-    for (const browserDir of browserDirs(env, place)) {
+    for (const browserDir of new Set([...browserDirs(env, place), ...customDirs])) {
       if (existsSync(browserDir)) register(manifestIn(browserDir), manifest);
     }
     const firefoxDir = firefoxHostsDir(env, place);
@@ -382,8 +435,9 @@ export function uninstallNativeHost({
   const removed = [];
   const place = { platform, home };
   const foldersOnly = browserFoldersOnly(env);
-  const registry = platform === "win32" && !foldersOnly && !skipsRegistry(env) && reg === runReg;
-  guardTest([...(foldersOnly ? [] : [hostHome(env, place)]), ...manifestPaths(env, place)], env, registry);
+  const targets = nativeHostTargets({ env, ...place });
+  guardTest([...(foldersOnly ? [] : [targets.helperDir]), ...(platform === "win32" ? [] : targets.manifests)], env,
+    platform === "win32" && !foldersOnly && !skipsRegistry(env) && reg === runReg);
   if (platform === "win32") {
     if (foldersOnly) {
       // Windows registers through the registry and the helper home, never
@@ -400,7 +454,7 @@ export function uninstallNativeHost({
       }
     }
   } else {
-    for (const path of manifestPaths(env, place)) {
+    for (const path of targets.manifests) {
       if (existsSync(path)) {
         rm(path, { force: true });
         removed.push(path);

@@ -84,6 +84,7 @@ function loadSw(page = {}) {
   chrome.runtime.getURL = (p) => `chrome-extension://test/${p}`;
   chrome.runtime.lastError = undefined;
   chrome.runtime.onMessage = event();
+  chrome.webNavigation.onCreatedNavigationTarget = event();
   chrome.webRequest = { onBeforeRequest: event(), onCompleted: event(), onErrorOccurred: event() };
   chrome.webNavigation.onCreatedNavigationTarget = event();
   const cdp = [];
@@ -187,7 +188,10 @@ function loadSw(page = {}) {
     const end = Date.now() + 8000;
     while (Date.now() < end) {
       const r = ws.sent.find((m) => m.type === "TOOL_RESULT" && m.id === id);
-      if (r) return { result: r.result, ms: Date.now() - t0 };
+      if (r) {
+        delete r.result?.__private; // the server takes it off
+        return { result: r.result, ms: Date.now() - t0 };
+      }
       await new Promise((r2) => setTimeout(r2, 5));
     }
     throw new Error(`no TOOL_RESULT for ${name}`);
@@ -292,7 +296,7 @@ test("an action in a frame arms the top document before it runs", async () => {
 test("a tool that does not act through the page library is armed first", async () => {
   const sw = await ready();
   await sw.tool("click_by_index", { index: 1 });
-  assert.equal(sw.calls[0], "_pageWfObserveArm", sw.calls.join());
+  assert.equal(sw.calls.filter((name) => !/Opens$/.test(name))[0], "_pageWfObserveArm", sw.calls.join());
 });
 
 test("fill_form arms once, with its first field", async () => {
@@ -353,10 +357,11 @@ test("a tab opened by the action is reported", async () => {
   const sw = await ready({
     duringAction: ({ chrome, tabs }) => {
       tabs.set(9, { id: 9, windowId: 1, openerTabId: 1, url: "https://crm.test/print", title: "Print", status: "complete" });
-      tabs.set(10, { id: 10, windowId: 1, url: "https://other.test/", title: "Unrelated", status: "complete" });
-      tabs.set(11, { id: 11, windowId: 1, openerTabId: 1, url: "https://other.test/new", title: "The user's", status: "complete" });
+      // Chromium names the tab in front as the opener of the user's own tabs too.
+      tabs.set(10, { id: 10, windowId: 1, openerTabId: 1, url: "https://other.test/", title: "Unrelated", status: "complete" });
+      tabs.set(11, { id: 11, windowId: 1, url: "https://other.test/new", title: "The user's", status: "complete" });
       for (const id of [9, 10, 11]) chrome.tabs.onCreated.fire({ id });
-      chrome.webNavigation.onCreatedNavigationTarget.fire({ tabId: 9, sourceTabId: 1 }); // whose page did it; the opener is only what was in front
+      chrome.webNavigation.onCreatedNavigationTarget.fire({ tabId: 9, sourceTabId: 1, url: "https://crm.test/print" });
     },
   });
   const standing = sw.chrome.tabs.onCreated.listeners.length;
@@ -442,6 +447,21 @@ test("a dialog that opens while the page settles is reported on the same result"
   assert.ok(ms >= 120 && ms < 800, `returned when the dialog opened (${ms}ms)`);
   assert.equal(result.success, true);
   assert.equal(result.page_changes.dialog.message, "Saved with warnings");
+});
+
+test("a dialog's hint does not take the place of the tool's own", async () => {
+  const sw = await ready({
+    duringAction: ({ chrome }) => {
+      chrome.webRequest.onBeforeRequest.fire({ requestId: "save" });
+      setTimeout(() => openDialog(chrome, "alert", "Saved"), 120);
+    },
+  });
+  sw.run("_debuggerAttached.add(1)");
+  sw.run(`TOOL_HANDLERS.set("click", ((click) => async (...args) => ({ ...(await click(...args)), hint: "The element is covered." }))(TOOL_HANDLERS.get("click")))`);
+  const { result } = await sw.tool("click", { selector: "#save" });
+  assert.equal(result.page_changes.dialog?.message, "Saved", JSON.stringify(result));
+  assert.match(result.hint, /A native dialog is open.*The element is covered\./);
+
 });
 
 // chrome.debugger as Chromium 159 has it: Page.enable gets no answer while a dialog
@@ -614,6 +634,538 @@ test("accepting a prompt without a text gives its default, as its OK button does
     assert.equal(result.dialog.default_prompt.length, 200);
     assert.equal(sw.cdp.find((c) => c.method === "Page.handleJavaScriptDialog").params.promptText, expected, JSON.stringify(params));
   }
+});
+
+// ─── An answer is only for the dialog the agent was told about ───────
+
+// AutoDOM's tab with "Save draft?" open and named by the click's reply. replace()
+// ends it, and with a text opens the page's next one.
+async function named({ tell = true, text = "Save draft?" } = {}) {
+  const page = dialogBrowser();
+  page.duringAction = ({ chrome }) => page.ask(chrome, text);
+  const answer = page.cdp["Page.handleJavaScriptDialog"];
+  const answered = [];
+  page.cdp["Page.handleJavaScriptDialog"] = (params, chrome) => {
+    const reply = answer(params, chrome);
+    answered.push([page.message, params.accept]);
+    return reply;
+  };
+  const { ask } = page;
+  page.ask = (chrome, message) => {
+    page.message = message;
+    return ask(chrome, message);
+  };
+  const sw = await ownTab(page);
+  if (tell) assert.equal((await sw.tool("click", { selector: "#save" })).result.page_changes.dialog.message, text);
+  const replace = (message) => {
+    page.open = page.known = false;
+    sw.chrome.debugger.onEvent.fire({ tabId: 1 }, "Page.javascriptDialogClosed", {});
+    if (message) page.ask(sw.chrome, message);
+  };
+  const handle = async (action = "accept") => (await sw.tool("handle_dialog", { action })).result;
+  return { sw, page, answered, replace, handle };
+}
+const GONE = "The dialog that was reported is no longer open. Nothing was answered. ";
+const NEXT = `${GONE}Another one is open: confirm "Delete everything?".`;
+// The last one has its answer, or none was ever reported: nothing went away.
+const UNREPORTED = 'Nothing was answered. A dialog is open that has not been reported yet: confirm "Delete everything?". Call handle_dialog again to answer it.';
+const NONE = "Nothing was answered. No other dialog is open.";
+
+test("another dialog is open instead: it is named, not answered, and the next call answers it", async () => {
+  const { answered, replace, handle } = await named();
+  replace("Delete everything?"); // the page was left, or answered by the user, and asks again
+  const { error, dialog: open } = await handle();
+  assert.deepEqual([error, { ...open }], [NEXT, { type: "confirm", message: "Delete everything?" }]);
+  assert.deepEqual(answered, []);
+  const { success, action, dialog } = await handle("dismiss");
+  assert.deepEqual([success, action, dialog.message], [true, "dismiss", "Delete everything?"]);
+  assert.deepEqual(answered, [["Delete everything?", false]]);
+});
+
+// What a password field holds is taken out of results, also where a text says value="…".
+// The words of a dialog are no field, and its report must stay one.
+for (const text of ["Set value = 3 for all rows?", 'Keep value="old"?']) {
+  test(`a dialog that says ${text}: told word for word, and it counts as reported`, async () => {
+    const { sw, page, answered, replace, handle } = await named({ text });
+    assert.equal((await sw.tool("get_page_info", {})).result.dialog.message, text);
+    replace("Delete everything?");
+    assert.equal((await handle()).error, NEXT);
+    assert.deepEqual(answered, [], "the one nobody was told of is not answered");
+    replace(text);
+    const { error, dialog } = await handle();
+    assert.equal(error, `${GONE}Another one is open: confirm "${text}".`);
+    assert.equal(dialog.message, text);
+    assert.equal((await handle()).success, true, "and it can be answered once another one was named");
+    assert.deepEqual(answered, [[text, true]]);
+  });
+}
+
+test("the dialog is gone, closed by the page or the user: nothing is answered, then or later", async () => {
+  const { answered, replace, handle, page, sw } = await named();
+  replace(null);
+  for (let i = 0; i < 2; i++) assert.deepEqual({ ...(await handle()) }, { error: `${GONE}No other dialog is open.` });
+  page.ask(sw.chrome, "Delete everything?");
+  assert.equal((await handle()).error, NEXT);
+  assert.deepEqual(answered, []);
+  assert.equal((await handle()).dialog.message, "Delete everything?");
+});
+
+test("after a correct answer, the page's next dialog has to be named first", async () => {
+  const { answered, handle, page, sw } = await named();
+  assert.equal((await handle()).dialog.message, "Save draft?");
+  assert.deepEqual({ ...(await handle()) }, { error: NONE }, "the call came before the dialog");
+  page.ask(sw.chrome, "Delete everything?");
+  assert.equal((await handle()).error, UNREPORTED);
+  assert.deepEqual(answered, [["Save draft?", true]]);
+  // Any reply that names it is enough.
+  assert.equal((await sw.tool("get_page_info", {})).result.dialog.message, "Delete everything?");
+  assert.equal((await handle()).success, true);
+});
+
+test("the refusal of another tool, and a batch's step, name a dialog too", async () => {
+  for (const tell of [
+    (sw) => sw.tool("get_page_info", {}),
+    (sw) => sw.run(`TOOL_HANDLERS.get("batch_actions")({ actions: [{ tool: "wait_for_text", args: { text: "x" } }] }, _makeCallContext({ origin: "agent", tabId: 1 }))`),
+  ]) {
+    const { sw, replace, handle } = await named();
+    replace("Delete everything?");
+    assert.match(JSON.stringify(await tell(sw)), /DIALOG_OPEN.*Delete everything\?/);
+    assert.equal((await handle()).dialog?.message, "Delete everything?");
+  }
+});
+
+test("a tab whose dialogs were never named: the first is answered, and named in the reply", async () => {
+  const { sw, page, answered, handle } = await named({ tell: false });
+  await sw.run("_armDialogWatch(1)");
+  page.ask(sw.chrome, "early?");
+  assert.equal((await handle()).dialog.message, "early?");
+  page.ask(sw.chrome, "Delete everything?");
+  assert.equal((await handle()).error, UNREPORTED);
+  assert.deepEqual(answered, [["early?", true]]);
+});
+
+test("a dialog that is replaced while the call gets ready is not mistaken for the first", async () => {
+  for (const tell of [true, false]) {
+    const { sw, page, answered, replace, handle } = await named({ tell });
+    if (!tell) {
+      await sw.run("_armDialogWatch(1)");
+      page.ask(sw.chrome, "Save draft?");
+    }
+    const { attach } = sw.chrome.debugger;
+    sw.run("_debuggerAttached.delete(1)"); // so that it attaches first
+    sw.chrome.debugger.attach = async (...args) => {
+      await new Promise((r) => setTimeout(r, 5));
+      replace("Delete everything?");
+      return attach(...args);
+    };
+    assert.equal((await handle()).error, tell ? NEXT : UNREPORTED, `named: ${tell}`);
+    assert.deepEqual(answered, []);
+  }
+});
+
+test("a slow reply about an older dialog does not undo what was named since", async () => {
+  const { sw, page, handle } = await named();
+  const answer = page.cdp["Page.handleJavaScriptDialog"];
+  page.cdp["Page.handleJavaScriptDialog"] = async (...args) => {
+    const reply = answer(...args);
+    page.ask(sw.chrome, "Delete everything?");
+    await sw.tool("get_page_info", {}); // names it before this answer is confirmed
+    page.cdp["Page.handleJavaScriptDialog"] = answer;
+    return reply;
+  };
+  assert.equal((await handle()).dialog.message, "Save draft?");
+  assert.equal((await handle()).dialog?.message, "Delete everything?");
+});
+
+test("click and handle_dialog sent together: the click's reply names the dialog in time", async () => {
+  const { sw, page, answered, handle } = await named();
+  await handle();
+  const clicking = sw.tool("click", { selector: "#save" });
+  while (!page.open) await new Promise((r) => setTimeout(r, 0));
+  assert.equal((await handle()).success, true);
+  assert.equal((await clicking).result.interrupted, "dialog");
+  assert.equal(answered.length, 2);
+});
+
+test("a dialog AutoDOM does not know blocks the page: said so, not that none is open", async () => {
+  const { page, replace, handle } = await named();
+  replace(null);
+  page.blocked = true;
+  assert.match((await handle()).error, /not by a dialog AutoDOM can answer/);
+});
+
+test("a dialog that opens while a failed answer is looked into is named, not called unknown", async () => {
+  for (const blocked of [true, false]) {
+    const { sw, page, answered, handle } = await named({ tell: false });
+    await sw.run("_armDialogWatch(1)");
+    const { executeScript } = sw.chrome.scripting;
+    sw.chrome.scripting.executeScript = async (spec) => {
+      if (spec.func.toString() !== "() => 1") return executeScript(spec);
+      page.ask(sw.chrome, "Delete everything?");
+      return blocked ? never() : [{ result: 1 }];
+    };
+    const { error, dialog } = await handle();
+    assert.deepEqual([error, dialog?.message], [UNREPORTED, "Delete everything?"], `blocked: ${blocked}`);
+    assert.deepEqual(answered, []);
+    assert.equal((await handle()).success, true);
+  }
+});
+
+test("what was named is forgotten when the tab closes", async () => {
+  const { sw } = await named();
+  assert.equal(sw.run("_namedDialogs.size"), 1);
+  sw.chrome.tabs.onRemoved.fire(1);
+  assert.equal(sw.run("_namedDialogs.size"), 0);
+});
+
+// ─── … and only when the agent gets the reply ────────────────────────
+
+const later = (ms = 20) => new Promise((r) => setTimeout(r, ms));
+const send = (sw, message) => sw.run(`_onWsConn_${message.type}(${JSON.stringify(message)})`);
+const replyTo = async (sw, id) => {
+  for (let i = 0; i < 800; i++) {
+    const reply = sw.run("__ws").sent.find((m) => m.id === id);
+    if (reply) return reply.result;
+    await later(5);
+  }
+  throw new Error(`no reply to ${id}`);
+};
+// "Save draft?" is named and gone. The next click asks "Delete everything?", when `ask` is called.
+async function namedThenClick(options) {
+  const env = await named(options);
+  const { sw, page, replace } = env;
+  replace(null);
+  let ask;
+  const asked = new Promise((r) => (ask = r));
+  page.duringAction = ({ chrome }) => asked.then(() => page.ask(chrome, "Delete everything?"));
+  const click = async (timeoutMs) => {
+    void send(sw, { type: "TOOL_CALL", id: "late", clientId: "codex", tool: "click", params: { selector: "#all" }, timeoutMs });
+    while (!sw.calls.includes("_pageWfObserveAct")) await later(2);
+  };
+  sw.calls.length = 0;
+  return { ...env, ask, click };
+}
+
+test("a dialog that opens after its call was cancelled or timed out is not named by the late reply", async () => {
+  for (const how of ["cancelled", "timed out"]) {
+    const { sw, answered, handle, ask, click } = await namedThenClick();
+    await click(how === "timed out" ? 60 : 5000);
+    if (how === "cancelled") await send(sw, { type: "TOOL_CANCEL", id: "late", reason: "client_cancelled" });
+    else await later(80);
+    ask();
+    await replyTo(sw, "late");
+    assert.equal((await handle()).error, NEXT, how);
+    assert.deepEqual(answered, [], how);
+    assert.equal((await handle("dismiss")).dialog.message, "Delete everything?", how);
+  }
+});
+
+test("a cancel that crosses the reply, or a server that could not pass it on: the reply names nothing", async () => {
+  const { sw, answered, handle, ask, click } = await namedThenClick();
+  await click();
+  ask();
+  assert.equal((await replyTo(sw, "late")).page_changes.dialog.message, "Delete everything?");
+  await later();
+  await send(sw, { type: "TOOL_CANCEL", id: "late", reason: "not_delivered" });
+  assert.equal((await handle()).error, NEXT);
+  assert.deepEqual(answered, []);
+});
+
+test("a dialog named by a second reply stays named when the first is taken back", async () => {
+  const { sw, handle, ask, click } = await namedThenClick();
+  await click();
+  ask();
+  await replyTo(sw, "late");
+  assert.equal((await sw.tool("get_page_info", {})).result.error, "DIALOG_OPEN");
+  await send(sw, { type: "TOOL_CANCEL", id: "late" });
+  assert.equal((await handle()).success, true);
+});
+
+test("a tab in which nothing was named stays one when its only reply is taken back; an answer is not taken back", async () => {
+  const { sw, page, answered, handle, replace, click, ask } = await namedThenClick({ tell: false });
+  await click();
+  ask();
+  await replyTo(sw, "late");
+  await later();
+  await send(sw, { type: "TOOL_CANCEL", id: "late" });
+  assert.equal((await handle()).dialog.message, "Delete everything?");
+  // The answer's own reply is lost: still nothing unnamed is answered.
+  await send(sw, { type: "TOOL_CANCEL", id: "c3" });
+  replace("And this?");
+  assert.match((await handle()).error, /Nothing was answered\. .*And this\?/);
+  assert.deepEqual(answered, [["Delete everything?", true]]);
+});
+
+// What the server is told besides the results. Keys are unknown: the nth dialog is "Dn".
+function dialogFrames(sw) {
+  const keys = [];
+  const name = (key) => `D${(keys.includes(key) ? keys.indexOf(key) : keys.push(key) - 1) + 1}`;
+  return sw.run("__ws").sent.flatMap((m) => {
+    if (m.type === "DIALOG_OPENED") return [`${name(m.key)} opened "${m.dialog.message}" for ${[...m.clients]}`];
+    if (m.type === "DIALOG_CLOSED") return [`${name(m.key)} closed`];
+    return m.dialogState ? [`${m.id} says ${name(m.dialogState.key)} is ${m.dialogState.open ? "open" : "closed"}`] : [];
+  });
+}
+const TOLD = ['D1 opened "Save draft?" for codex', "c2 says D1 is open"];
+
+test("the server is told of a dialog in a client's tab: opened, named, closed", async () => {
+  // By the page or the user, by an answer, with the tab, and with the tab after the session has ended.
+  for (const [how, end, ...last] of [
+    ["by the page", ({ replace }) => replace(null), "D1 closed"],
+    ["the page asks again", ({ replace }) => replace("Delete everything?"), "D1 closed", 'D2 opened "Delete everything?" for codex'],
+    ["answered", ({ handle }) => handle(), "D1 closed", "c4 says D1 is closed"],
+    ["with its tab", ({ sw }) => sw.chrome.tabs.onRemoved.fire(1), "D1 closed"],
+    ["with its tab, session gone", ({ sw }) => (sw.chrome.debugger.onDetach.fire({ tabId: 1 }, "target_closed"), sw.chrome.tabs.onRemoved.fire(1)), "D1 closed"],
+    ["only its session ended: it may be open still", ({ sw }) => sw.chrome.debugger.onDetach.fire({ tabId: 1 }, "canceled_by_user")],
+  ]) {
+    const env = await named();
+    await env.sw.tool("get_page_info", {});
+    await end(env);
+    assert.deepEqual(dialogFrames(env.sw), [...TOLD, "c3 says D1 is open", ...last], how);
+  }
+});
+
+test("the server is not told of a dialog in a tab that no client works in", async () => {
+  const { sw, page } = await named();
+  sw.run("_clientPins.clear(); AutoDOMTabGroup.clientOwning = () => null");
+  page.open = page.known = false;
+  sw.chrome.debugger.onEvent.fire({ tabId: 1 }, "Page.javascriptDialogClosed", {});
+  page.ask(sw.chrome, "Delete everything?");
+  assert.deepEqual(dialogFrames(sw), [...TOLD, "D1 closed"]);
+});
+
+test("a dialog that closed before the reply with it left is told as closed", async () => {
+  const { sw, replace } = await named();
+  replace("Delete everything?");
+  sw.run("globalThis.__compact = _compactBridgeToolResult; _compactBridgeToolResult = (r) => (__between(), __compact(r))");
+  sw.run("globalThis").__between = () => replace(null);
+  assert.equal((await sw.tool("get_page_info", {})).result.dialog.message, "Delete everything?");
+  assert.deepEqual(dialogFrames(sw).slice(-2), ["D2 closed", "c3 says D2 is closed"]);
+});
+
+test("a dialog that a note of the server has named may be answered; a key that is not of the open one names nothing", async () => {
+  const keyOf = (sw) => sw.run("__ws").sent.filter((m) => m.type === "DIALOG_OPENED").at(-1).key;
+  for (const told of [true, false]) {
+    const { sw, answered, replace } = await named();
+    const old = keyOf(sw);
+    replace("Delete everything?");
+    await send(sw, { type: "TOOL_CALL", id: "n", clientId: "codex", tool: "handle_dialog", params: { action: "accept" }, toldDialogs: [told ? keyOf(sw) : old, "x"] });
+    const result = await replyTo(sw, "n");
+    assert.deepEqual([result.error, answered.length], told ? [undefined, 1] : [NEXT, 0]);
+  }
+});
+
+test("a dialog that the agent never heard of is not called one that was reported", async () => {
+  // Its reply was taken back after it had closed: a script kept it to itself.
+  const { sw, handle, replace } = await named();
+  replace(null);
+  await send(sw, { type: "TOOL_CANCEL", id: "c2", reason: "not_delivered" });
+  assert.deepEqual({ ...(await handle()) }, { error: NONE });
+  replace("Delete everything?");
+  assert.equal((await handle()).error, UNREPORTED);
+});
+
+// ─── The chat agent in the browser ───────────────────────────────────
+
+// Each turn is what the model answers; asked[n] is what it was sent before that.
+// gate(tool): runs before each call.
+async function chat(sw, turns, { provider = "openai", mode = null, gate } = {}) {
+  const asked = [];
+  const answer = async (options) => {
+    asked.push(JSON.stringify(options.messagesOverride));
+    const turn = turns.shift();
+    if (turn instanceof Error) throw turn;
+    if (typeof turn === "string") return { response: turn, toolCalls: [] };
+    const toolCalls = (turn || []).map(([name, args = {}], i) => ({ id: `t${asked.length}-${i}`, name, arguments: JSON.stringify(args) }));
+    return { response: "", toolCalls, assistantMessage: { role: "assistant", content: "" }, assistantContent: [{ type: "text", text: "." }] };
+  };
+  Object.assign(sw.run("AutoDOMProviders"), { callOpenAI: answer, callAnthropic: answer });
+  sw.run("AutoDOMActionGate").requestDecision = async ({ toolName }) => (gate?.(toolName), { allowed: true });
+  sw.run("globalThis").__chat = { providerType: provider, text: "go", context: {}, conversationHistory: [], initialTabId: 1, panelSurface: 1, attachments: [], mode };
+  const reply = await sw.run("runAgentLoop(__chat)");
+  return { asked, reply };
+}
+
+test("chat agent: a failed take_screenshot says so and names the dialog", async () => {
+  for (const provider of ["openai", "anthropic"]) {
+    const { sw, answered, replace, handle } = await named();
+    replace("Delete everything?");
+    const { asked } = await chat(sw, [[["take_screenshot"]], [["handle_dialog", { action: "dismiss" }]], "done"], { provider });
+    const told = JSON.parse(asked[1]).at(-1).content;
+    assert.match(JSON.stringify(told), /DIALOG_OPEN.*Delete everything\?/, provider);
+    assert.doesNotMatch(JSON.stringify(told), /Screenshot captured/, provider);
+    assert.deepEqual(answered, [["Delete everything?", false]], provider);
+    assert.equal((await handle()).error, `The dialog that was reported is no longer open. ${NONE}`, "the one this client knows");
+  }
+});
+
+test("chat agent: what a reply must say reaches the model, or the user when no model reads it", async () => {
+  const NOTE = "It may have read the real location.";
+  for (const [turns, options, where] of [
+    [[[["take_screenshot"]], "done"], {}, ({ asked }) => asked[1]],
+    [["<<END>>"], { mode: "quick" }, ({ asked }) => asked[0]],
+    [[JSON.stringify({ steps: [{ tool: "scroll", args: {} }] }), "done"], { mode: "vision-plan" }, ({ asked, reply }) => reply.response + asked.slice(1)],
+  ]) {
+    const sw = await ownTab(dialogBrowser());
+    let left = 1;
+    sw.run("AutoDOMBrowser").noteOnReply = () => (left-- > 0 ? NOTE : undefined);
+    const out = await chat(sw, turns, options);
+    assert.ok(String(where(out)).includes(NOTE), `${options.mode ?? "loop"}: ${JSON.stringify(out).slice(0, 400)}`);
+  }
+});
+
+test("chat agent: what the model never got is not named", async () => {
+  for (const [what, turns, options] of [
+    ["the request with it fails", [[["get_page_info"]], new Error("offline")]],
+    ["the run ends first", [[["get_page_info"], ["respond_to_user", { markdown: "done" }]]]],
+    ["both calls in one turn", [[["get_page_info"], ["handle_dialog", { action: "accept" }]], new Error("offline")]],
+    ["quick mode, no answer", [new Error("offline"), new Error("offline")], { mode: "quick" }],
+  ]) {
+    const { sw, answered, replace, handle } = await named();
+    replace("Delete everything?");
+    await chat(sw, turns, options).catch(() => {});
+    assert.equal((await handle()).error, NEXT, what);
+    assert.deepEqual(answered, [], what);
+  }
+});
+
+test("chat agent: quick mode and the vision plan tell the model of the dialog", async () => {
+  for (const [mode, turns] of [
+    ["quick", ["<<END>>"]],
+    ["quick", ["W\n<<END>>", "<<END>>"]],
+    ["vision-plan", ['{"steps":[{"tool":"wait_for_text","args":{"text":"x"}}]}', "done"]],
+  ]) {
+    const { sw, answered, replace, handle } = await named();
+    replace("Delete everything?");
+    const { asked } = await chat(sw, turns, { mode });
+    for (const request of asked) assert.match(request, /DIALOG_OPEN.*Delete everything\?/, mode);
+    assert.equal((await handle()).error, NEXT, "the client has not heard of what the chat was told");
+    assert.equal((await handle()).success, true, mode);
+    assert.equal(answered.length, 1);
+  }
+});
+
+test("chat agent: a step of a batch may answer the dialog that an earlier step opened, and only then", async () => {
+  const { sw, page, answered, replace } = await named();
+  replace(null);
+  page.duringAction = ({ chrome }) => page.ask(chrome, "Delete everything?");
+  const batch = (...tools) => ["batch_actions", { actions: tools.map((tool) => ({ tool, args: { selector: "#all", action: "accept" } })) }];
+  const { asked } = await chat(sw, [[batch("click", "handle_dialog")], [batch("handle_dialog")], "done"]);
+  assert.deepEqual(answered, [["Delete everything?", true]]);
+  assert.match(asked[2], /No other dialog is open/);
+  page.ask(sw.chrome, "And this?");
+  await chat(sw, [[batch("handle_dialog")], "done"]);
+  assert.equal(answered.length, 1, "opened by nobody's step");
+});
+
+// "Save draft?" was named and is gone; an action of the model asks "Delete everything?".
+async function modelActs() {
+  const env = await named();
+  env.replace(null);
+  env.page.duringAction = ({ chrome }) => env.page.ask(chrome, "Delete everything?");
+  return env;
+}
+const ACT = ["press_key", { key: "Enter" }];
+const ACCEPT = ["handle_dialog", { action: "accept" }];
+
+test("chat agent: a call may answer the dialog that an earlier call of the same turn opened", async () => {
+  for (const provider of ["openai", "anthropic"]) {
+    const { sw, answered } = await modelActs();
+    const { asked } = await chat(sw, [[ACT, ACCEPT], "done"], { provider });
+    assert.deepEqual(answered, [["Delete everything?", true]], provider);
+    assert.equal(asked[1].split("Delete everything?").length, 3, "both results name it");
+  }
+  const { sw, answered } = await modelActs();
+  const steps = [ACT, ACCEPT].map(([tool, args]) => ({ tool, args }));
+  const { reply } = await chat(sw, [JSON.stringify({ steps }), "done"], { mode: "vision-plan" });
+  assert.match(reply.response, /Executed 2 step/);
+  assert.deepEqual(answered, [["Delete everything?", true]]);
+});
+
+test("chat agent: a turn, plan or batch does not answer what came in place of its dialog, in a tab where nothing was named", async () => {
+  const steps = [ACT, ACCEPT].map(([tool, args]) => ({ tool, args }));
+  for (const [what, turns, options] of [
+    ["turn", [[ACT, ACCEPT], "done"]],
+    ["plan", [JSON.stringify({ steps }), new Error("offline")], { mode: "vision-plan" }],
+    ["batch", [[["batch_actions", { actions: steps }]], "done"]],
+  ]) {
+    const { sw, page, answered, replace, handle } = await named({ tell: false });
+    // The page asks "Save draft?", and by the time of the answer "Delete everything?".
+    const { asked } = await chat(sw, turns, {
+      ...options,
+      gate: (tool) => tool === "handle_dialog" && void replace("Delete everything?"),
+    }).catch(() => ({ asked: [] }));
+    assert.deepEqual(answered, [], what);
+    if (asked.length) assert.match(asked.at(-1), /not been reported yet: confirm .*Delete everything\?/, what);
+    assert.equal(page.message, "Delete everything?", what);
+    if (asked.length) assert.equal((await handle()).error, UNREPORTED, "only the chat has heard of it");
+    assert.equal((await handle()).success, true, what);
+  }
+});
+
+test("chat agent: a turn does not answer a dialog that no call of it opened", async () => {
+  const { sw, page, answered, handle } = await modelActs();
+  page.duringAction = null;
+  // The page asks between the two calls.
+  await chat(sw, [[ACT, ACCEPT], "done"], { gate: (tool) => tool === "handle_dialog" && void page.ask(sw.chrome, "Delete everything?") });
+  assert.deepEqual(answered, []);
+  assert.equal((await handle()).error, NEXT);
+  assert.equal((await handle()).success, true, "now it is named");
+});
+
+test("chat agent: a turn's dialog in one tab does not stand for one in another tab", async () => {
+  const { sw, answered } = await modelActs();
+  const inTab2 = (method, message) => sw.chrome.debugger.onEvent.fire({ tabId: 2 }, `Page.javascriptDialog${method}`, { type: "confirm", message });
+  sw.tabs.set(2, { ...sw.tabs.get(1), id: 2 });
+  inTab2("Opening", "Old?");
+  sw.run("_nameDialogs({ dialog: _pendingDialogs.get(2) })");
+  inTab2("Closed");
+  inTab2("Opening", "Delete everything?");
+  // The run goes on in the other tab before the answer is allowed there.
+  const { asked } = await chat(sw, [[ACT, ["get_page_info"], ACCEPT], "done"], {
+    gate: (tool) => tool === "get_page_info" && sw.run("for (const ctx of _inflightCallContexts) ctx.tabId = 2"),
+  });
+  assert.deepEqual(answered, []);
+  assert.equal(sw.cdp.some((c) => c.method === "Page.handleJavaScriptDialog"), false);
+  assert.match(JSON.parse(asked[1]).at(-1).content, /Nothing was answered/);
+});
+
+test("chat agent: a plan may answer the dialog that its snapshot showed", async () => {
+  const { sw, answered, replace } = await modelActs();
+  replace("Delete everything?");
+  await chat(sw, [JSON.stringify({ steps: [{ tool: ACCEPT[0], args: ACCEPT[1] }] })], { mode: "vision-plan" });
+  assert.deepEqual(answered, [["Delete everything?", true]]);
+});
+
+test("chat agent: a turn that is stopped or fails names nothing, also what it opened itself", async () => {
+  for (const [what, turns, stop] of [
+    ["the request with the results fails", [[ACT], new Error("offline")]],
+    ["the run ends", [[ACT, ["respond_to_user", { markdown: "done" }]]]],
+    ["the user stops it", [[ACT, ["get_page_info"], ACCEPT]], true],
+  ]) {
+    const { sw, answered, handle } = await modelActs();
+    await chat(sw, turns, { gate: (tool) => stop && tool === "get_page_info" && sw.run('_stopActiveAgentRun("stopped_by_user")') }).catch(() => {});
+    assert.equal((await handle()).error, NEXT, what);
+    assert.deepEqual(answered, [], what);
+  }
+});
+
+test("chat agent: however much of a result is cut, its dialog stays", async () => {
+  const { sw } = await named();
+  const dialog = { type: "confirm", message: "Delete everything?" };
+  const cut = sw.run("AutoDOMAgent.truncateToolResult");
+  const text = "x".repeat(20000);
+  for (const result of [
+    { ok: true, rows: [text], page_changes: { dialog } },
+    { ok: false, error: "DIALOG_OPEN", dialog, note: text },
+    { ok: true, results: [{ result: { ok: true, html: text } }, { result: { page_changes: { dialog } } }] },
+  ]) {
+    const out = cut("click", result);
+    assert.equal(out.truncated, true);
+    assert.equal(out.dialog, dialog);
+  }
+  assert.equal(cut("take_screenshot", { screenshot: "data:" }).message.startsWith("Screenshot captured"), true);
+  assert.deepEqual({ ...cut("take_screenshot", { ok: false, error: "No tab" }) }, { ok: false, error: "No tab" });
 });
 
 test("handle_dialog on a page without a dialog says so", async () => {
@@ -905,6 +1457,20 @@ test("network_rules applies a rule when what is noted about the request fails", 
   }
 });
 
+test("network_rules: an add that fails leaves the rules as they were", async () => {
+  let fail = true;
+  const sw = await ready({ cdp: { "Fetch.enable": () => (fail ? Promise.reject(new Error("no session")) : {}) } });
+  const add = (id) => sw.tool("network_rules", { action: "add", rules: [{ id, urlPattern: `/${id}`, do: "block" }] });
+  const ids = async () => (await sw.tool("network_rules", {})).result.rules.map((r) => r.id);
+  assert.match(String((await add("a")).result.error), /no session/);
+  assert.equal(String(await ids()), "");
+  fail = false;
+  await add("b");
+  fail = true;
+  assert.match(String((await add("c")).result.error), /no session/);
+  assert.equal(String(await ids()), "b");
+});
+
 test("network_rules: times limits a rule and bad rules are refused", async () => {
   const sw = await ready({ cdp: { "Fetch.fulfillRequest": () => new Promise(() => {}) } });
   const bad = await sw.tool("network_rules", { action: "add", rules: [{ urlPattern: "/x", do: "explode" }] });
@@ -1104,4 +1670,224 @@ test("capture hides pointers across frames and restores the rule after a failed 
   assert.deepEqual(JSON.parse(JSON.stringify(css[0][1].target)), { tabId: 1, allFrames: true });
   assert.equal(css[0][1].origin, "USER");
   assert.match(css[0][1].css, /#__autodom_action_cursor/);
+});
+
+test("har_stop while a dialog is open: the recording comes back at once, and the session stays", async () => {
+  // Chromium holds back every answer of a page that shows a dialog.
+  let open = false;
+  const held = (value) => () => (open ? new Promise(() => {}) : value);
+  const sw = await ready({
+    cdp: { "Network.disable": held({}), "Page.getFrameTree": () => ({ frameTree: { frame: { id: "f", url: "https://crm.test/" } } }) },
+    scripts: { _pageWfStopRecording: held({ ok: true, wasRecording: true }) },
+  });
+  assert.equal((await sw.tool("har_start", {})).result.ok, true);
+  const event = (method, params) => sw.chrome.debugger.onEvent.fire({ tabId: 1 }, method, params);
+  event("Network.requestWillBeSent", { requestId: "1", request: { url: "https://crm.test/api", method: "GET", headers: {} }, timestamp: 1, wallTime: Date.now() / 1000, type: "Fetch" });
+  open = true;
+  event("Page.javascriptDialogOpening", { type: "confirm", message: "sure?" });
+  const { result, ms } = await sw.tool("har_stop", {});
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.match(JSON.stringify(result.har), /crm\.test\/api/);
+  assert.ok(ms < 2500, `it took ${ms} ms`);
+  assert.equal(sw.detached.length, 0, "only this session can answer the dialog");
+  assert.equal((await sw.tool("handle_dialog", { action: "accept" })).result.success, true);
+});
+
+test("a capture that is stopped ends only itself: emulation, rules and a trace keep their session", async () => {
+  const uses = {
+    emulation: ["emulate", { timezone: "Asia/Tokyo" }],
+    network_rules: ["network_rules", { action: "add", rules: [{ urlPattern: "*x*", do: "block" }] }],
+    trace: ["performance_start_trace", {}],
+  };
+  for (const [owner, [tool, params]] of Object.entries(uses)) {
+    const sw = await ready();
+    await sw.tool(tool, params);
+    await sw.tool("get_console_logs", { stop: true });
+    assert.deepEqual([sw.detached.length, sw.run(`_debuggerHolds.get(1)?.has("${owner}")`)], [0, true], owner);
+    const off = sw.cdp.map((c) => c.method).filter((m) => m.endsWith(".disable"));
+    assert.ok(off.includes("Runtime.disable") && off.includes("Log.disable"), `${owner}: ${off}`);
+    // Network.disable would end the throttling and the like, too.
+    assert.equal(off.includes("Network.disable"), owner !== "emulation", owner);
+  }
+  // With nothing else on the tab the debugging bar goes, as before, also when only dialogs are watched.
+  const sw = await ready();
+  await sw.tool("get_console_logs", {});
+  sw.run('_dialogWatchTabs.add(1); _holdDebugger(1, "dialog"); _holdDebugger(1, "steps:x")');
+  await sw.tool("get_console_logs", { stop: true });
+  assert.deepEqual([sw.detached.length, sw.run("_dialogWatchTabs.has(1) || _debuggerHolds.has(1)")], [1, false]);
+});
+
+test("get_console_logs {stop} during a HAR recording leaves the recording alone", async () => {
+  const sw = await ready({ cdp: { "Page.getFrameTree": () => ({ frameTree: { frame: { id: "f", url: "https://crm.test/" } } }) } });
+  await sw.tool("get_console_logs", {});
+  await sw.tool("har_start", { actions: false });
+  const { result } = await sw.tool("get_console_logs", { stop: true });
+  assert.equal(result.captureStopped, true);
+  sw.chrome.debugger.onEvent.fire({ tabId: 1 }, "Network.requestWillBeSent", { requestId: "1", request: { url: "https://crm.test/api", method: "GET", headers: {} }, timestamp: 1, wallTime: Date.now() / 1000, type: "Fetch" });
+  assert.equal(sw.detached.length, 0);
+  assert.match(JSON.stringify((await sw.tool("har_stop", {})).result.har), /crm\.test\/api/);
+  assert.equal(sw.detached.length, 1, "har_stop then ends what the console capture had begun");
+});
+
+test("a capture on a page that a dialog blocks ends in a clear error; a busy page is waited for", async () => {
+  const never = () => new Promise(() => {});
+  for (const tool of ["get_console_logs", "get_network_requests", "har_start"]) {
+    // A dialog from before the watch: the page answers no command at all, and no script runs.
+    const stuck = await ready({ cdp: { "Runtime.enable": never, "Performance.getMetrics": never } });
+    stuck.run("PAGE_SILENT_FRESH_MS = 100");
+    const run = stuck.chrome.scripting.executeScript;
+    stuck.chrome.scripting.executeScript = (call) => (call.func.name.startsWith("_getActive") ? run(call) : never());
+    const { result, ms } = await stuck.tool(tool, {});
+    assert.equal(result.error, "PAGE_BLOCKED", `${tool}: ${JSON.stringify(result)}`);
+    assert.match(result.hint, /dialog.*only the user can answer/i, tool);
+    assert.match(result.hint, /may be busy/, tool);
+    assert.ok(ms < 3000, `${tool} took ${ms} ms`);
+    assert.equal(stuck.run("AutoDOMDebugCapture.isActive(1) || _debuggerAttached.has(1)"), false, `${tool}: nothing is left on the tab`);
+    // A script that runs for long: the page answers nothing but this one.
+    const busy = await ready({ cdp: { "Runtime.enable": () => new Promise((r) => setTimeout(r, 2500, {})), "Page.getFrameTree": () => ({ frameTree: { frame: { id: "f", url: "https://crm.test/" } } }) } });
+    busy.run("PAGE_SILENT_FRESH_MS = 100");
+    const waited = await busy.tool(tool, tool === "har_start" ? { actions: false } : {});
+    assert.equal(waited.result.error, undefined, `${tool}: ${JSON.stringify(waited.result)}`);
+    assert.ok(waited.ms >= 2400, tool);
+  }
+});
+
+test("har_start on a page blocked after its console was captured: the same error, and the capture goes on", async () => {
+  let open = false;
+  const held = () => (open ? new Promise(() => {}) : {});
+  const sw = await ready({ cdp: { "Network.enable": held, "Performance.getMetrics": held } });
+  sw.run("PAGE_SILENT_MS = 100");
+  await sw.tool("get_console_logs", {});
+  open = true;
+  const { result } = await sw.tool("har_start", {});
+  assert.equal(result.error, "PAGE_BLOCKED");
+  assert.equal(sw.run("AutoDOMDebugCapture.isActive(1)"), true);
+  assert.equal((await sw.tool("har_status", {})).result.recording, false);
+});
+
+test("two frames ask at the same time: the first is closed by Chromium, the second is the user's, and nothing hangs", async () => {
+  const sw = await ready({ cdp: { "Page.handleJavaScriptDialog": () => { throw new Error("No dialog is showing"); } } });
+  const event = (method, params) => sw.chrome.debugger.onEvent.fire({ tabId: 1 }, `Page.javascriptDialog${method}`, params);
+  // Chromium's order: the second opens, which closes the first, and only then says so.
+  event("Opening", { type: "confirm", message: "first?" });
+  event("Opening", { type: "confirm", message: "second?" });
+  event("Closed", { result: false });
+  const run = sw.chrome.scripting.executeScript;
+  sw.chrome.scripting.executeScript = () => new Promise(() => {});
+  for (const [tool, params] of [["get_page_info", {}], ["handle_dialog", { action: "accept" }], ["handle_dialog", { action: "accept" }]]) {
+    const { result, ms } = await sw.tool(tool, params);
+    assert.match(result.error, tool === "handle_dialog" ? /Only the user can answer/ : /^DIALOG_OPEN$/, JSON.stringify(result));
+    assert.equal(result.dialog.message, "second?", tool);
+    assert.match(result.hint || result.error, /"first\?".*Cancel.*only the user|Only the user.*"first\?".*Cancel/i, tool);
+    assert.ok(ms < 1000, `${tool} took ${ms} ms`);
+  }
+  assert.equal(sw.cdp.some((c) => c.method === "Page.handleJavaScriptDialog"), false, "nothing is sent that cannot work");
+  // The server hears that the first is over and the second still open, until the user answers it.
+  const told = () => {
+    const names = new Map();
+    return sw.run("__ws").sent.filter((m) => /^DIALOG_(OPENED|CLOSED)$/.test(m.type)).map((m) => {
+      if (m.dialog) names.set(m.key, m.dialog.message);
+      return `${m.type} ${names.get(m.key)}`;
+    });
+  };
+  assert.deepEqual(told(), ["DIALOG_OPENED first?", "DIALOG_OPENED second?", "DIALOG_CLOSED first?"]);
+  // The user answers it, and the next dialog is as any other.
+  event("Closed", { result: true });
+  assert.equal(told().at(-1), "DIALOG_CLOSED second?");
+  sw.chrome.scripting.executeScript = run;
+  assert.equal((await sw.tool("get_page_info", {})).result.error, undefined);
+  event("Opening", { type: "confirm", message: "third?" });
+  event("Closed", { result: true });
+  assert.equal(sw.run("_pendingDialogs.has(1)"), false);
+});
+
+// ── the debugging bar on a tab of the user's ────────────────────────────
+
+const FRAME = { "Page.getFrameTree": () => ({ frameTree: { frame: { id: "f", url: "https://crm.test/" } } }) };
+const dialogEvent = (sw, method, params) => sw.chrome.debugger.onEvent.fire({ tabId: 1 }, `Page.javascriptDialog${method}`, params);
+
+test("on a tab AutoDOM does not own, watching for dialogs never keeps the session", async () => {
+  for (const [start, end] of [
+    [["emulate", { timezone: "Asia/Tokyo" }], ["emulate", { reset: true }]],
+    [["get_console_logs", {}], ["get_console_logs", { stop: true }]],
+  ]) {
+    const sw = await ready();
+    await sw.tool(...start);
+    await sw.tool("click", { selector: "#save" });
+    assert.equal(sw.run("_dialogWatchTabs.has(1)"), true, "it watches while the session is there");
+    await sw.tool(...end);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual([sw.detached.length, sw.run("_dialogWatchTabs.has(1)")], [1, false], end[0]);
+  }
+  const both = await ready();
+  await both.tool("emulate", { timezone: "Asia/Tokyo" });
+  await both.tool("get_console_logs", {});
+  await both.tool("click", { selector: "#save" });
+  await both.tool("get_console_logs", { stop: true });
+  assert.equal(both.detached.length, 0, "the emulation still needs it");
+  await both.tool("emulate", { reset: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(both.detached.length, 1);
+});
+
+test("a detach that an open dialog held up is made up for, whoever answers", async () => {
+  for (const who of ["agent", "user"]) {
+    const sw = await ready({ cdp: FRAME });
+    await sw.tool("har_start", { actions: false });
+    await sw.tool("click", { selector: "#save" });
+    dialogEvent(sw, "Opening", { type: "confirm", message: "sure?" });
+    await sw.tool("har_stop", {});
+    assert.equal(sw.detached.length, 0, "only this session can answer");
+    if (who === "agent") await sw.tool("handle_dialog", { action: "accept" });
+    else {
+      dialogEvent(sw, "Closed", { result: true });
+      // The page asks again at once: that one, too, needs the session.
+      dialogEvent(sw, "Opening", { type: "confirm", message: "really?" });
+      await new Promise((r) => setTimeout(r, 900));
+      assert.equal(sw.detached.length, 0, "not between two dialogs");
+      dialogEvent(sw, "Closed", { result: true });
+    }
+    await new Promise((r) => setTimeout(r, 900));
+    assert.equal(sw.detached.length, 1, who);
+  }
+});
+
+test("a detach that is made up for waits for a call that is running on the tab", async () => {
+  const sw = await ready({ cdp: FRAME });
+  await sw.tool("har_start", { actions: false });
+  await sw.tool("click", { selector: "#save" });
+  dialogEvent(sw, "Opening", { type: "confirm", message: "sure?" });
+  await sw.tool("har_stop", {});
+  sw.run("var running = { tabId: 1 }; _inflightCallContexts.add(running)");
+  dialogEvent(sw, "Closed", { result: true });
+  await new Promise((r) => setTimeout(r, 900));
+  assert.equal(sw.detached.length, 0);
+  sw.run("_inflightCallContexts.delete(running)");
+  await new Promise((r) => setTimeout(r, 900));
+  assert.equal(sw.detached.length, 1);
+});
+
+test("a dialog that opens while a detach waits for a picture: the detach is still made up for", async () => {
+  const sw = await ready();
+  await sw.tool("get_console_logs", {});
+  sw.run("var beforeDetach = _tabSize.beforeDetach; _tabSize.beforeDetach = () => new Promise((r) => (globalThis.goOn = r))");
+  const stopped = sw.tool("get_console_logs", { stop: true });
+  await new Promise((r) => setTimeout(r, 50));
+  dialogEvent(sw, "Opening", { type: "confirm", message: "sure?" });
+  sw.run("_tabSize.beforeDetach = beforeDetach; goOn()");
+  await stopped;
+  assert.equal(sw.detached.length, 0, "only this session can answer");
+  dialogEvent(sw, "Closed", { result: true });
+  await new Promise((r) => setTimeout(r, 900));
+  assert.equal(sw.detached.length, 1);
+});
+
+test("on AutoDOM's own tab the watch keeps the session, as before", async () => {
+  const sw = await ready();
+  sw.run("AutoDOMTabGroup.isOwnedByAnyClient = () => true");
+  await sw.tool("click", { selector: "#save" });
+  await sw.tool("emulate", { timezone: "Asia/Tokyo" });
+  await sw.tool("emulate", { reset: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual([sw.detached.length, sw.run("_dialogWatchTabs.has(1)")], [0, true]);
 });

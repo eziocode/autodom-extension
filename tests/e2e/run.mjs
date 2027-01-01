@@ -4,6 +4,7 @@
 //   node tests/e2e/run.mjs --browser chrome|firefox [--group a,b] [--case text]
 //     [--headed] [--extension-dir <built extension>] [--jobs <sessions at once>]
 //     [--idle <seconds>] [--compare <results.json>] [--list] [--verbose] [--noop]
+//     [--incognito]
 //
 // Writes dist/e2e/<browser>.json, or <browser>-<group>.json for a part of the suite.
 // Exits 1 when a case fails or, with --compare, when a case is worse than in that
@@ -12,11 +13,16 @@
 // --noop checks the checks: it replaces the tool under test by one that does
 // nothing and says it worked. A case that still passes proves nothing.
 //
+// --incognito runs the cases in a private window: the user has one in front, so sessions work
+// there. After each lane of cases it looks for the address of the pages, and for what they
+// say, in the extension's storage and in every file of the server. A case can say what is
+// different there: see `incognito` in cases.mjs.
+//
 // On an overloaded machine calls run into their timeout: two suites at once need
 // a lower --jobs.
 import "../helpers/isolate.cjs"; // first: own home, temp and data folders
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,6 +32,7 @@ import * as chrome from "./chrome.mjs";
 import { buildExtensions, copyForPort } from "./extension.mjs";
 import * as firefox from "./firefox.mjs";
 import { startFixtureServer } from "./fixture-server.mjs";
+import { sessionTag } from "../../server/sessions.js";
 import { freePort, McpClient, readResult, ToolTimeout } from "./mcp-client.mjs";
 import { removeDir, tempDir, track } from "./processes.mjs";
 import { compareRuns, isUnstable, keyOf, runWithSecondTry } from "./results.mjs";
@@ -47,6 +54,7 @@ const { values: options } = parseArgs({
     list: { type: "boolean", default: false },
     verbose: { type: "boolean", default: false },
     noop: { type: "boolean", default: false },
+    incognito: { type: "boolean", default: false },
   },
 });
 
@@ -67,7 +75,7 @@ async function openSession(browser, extensionSource, { unlinked = false } = {}) 
   const session = { browser, dir, home, port, idleMs: Number(options.idle) * 1000, state: {} };
 
   const startServer = async () => {
-    session.mcp = new McpClient({ port, home, log, onSpawn: track });
+    session.mcp = new McpClient({ port, home, log, onSpawn: track, env: { AUTODOM_FILE_DIRS: dir } }) /* the cases keep their files there */;
     await session.mcp.init();
   };
   session.startServer = startServer;
@@ -96,10 +104,15 @@ async function openSession(browser, extensionSource, { unlinked = false } = {}) 
   try {
     session.site = await startFixtureServer();
     await startServer();
-    session.driver = await DRIVERS[browser].launch({ extensionDir, addonId: settings?.gecko?.id, home, helper: unlinked ? false : browser === "chrome" ? { serverDir: SERVER_DIR, home, tmp: join(home, "tmp") } : true, headed: options.headed });
+    // No browser links without the native helper. Firefox finds it in `home`, Chrome in its profile.
+    const helper = !unlinked && (browser === "chrome" ? { serverDir: SERVER_DIR, home, tmp: join(home, "tmp") } : true);
+    session.driver = await DRIVERS[browser].launch({ extensionDir, addonId: settings?.gecko?.id, home, helper, headed: options.headed, incognito: options.incognito });
+    if (options.incognito) await goPrivate(session);
     const { restart } = session.driver;
     session.driver.restart = async () => {
       await restart();
+      session.other = undefined;
+      if (options.incognito) await goPrivate(session);
       session.mcp.forgetSession();
     };
     if (!unlinked) await session.mcp.waitForExtension();
@@ -109,6 +122,60 @@ async function openSession(browser, extensionSource, { unlinked = false } = {}) 
     throw new Error(`${error.message} (server: ${tail})`);
   }
   return session;
+}
+
+// The user opens a private window, and is in it from then on.
+async function goPrivate({ driver, site }) {
+  const url = site.url("/second?private-window");
+  const { windowId } = await driver.openPrivate(url);
+  // Firefox: the only window, as the normal one is in the other runs.
+  await driver.closeNormalWindows?.();
+  // What the user opens later is there too. Firefox opens it in the window in front.
+  if (driver.asUser) driver.openTab = (address) => driver.asUser(`chrome.tabs.create({ windowId: ${windowId}, url: ${JSON.stringify(address)} }).then(() => 1)`);
+  const { extension } = driver;
+  driver.extension = (js) => extension(`(() => {
+    const { tabs, windows } = chrome;
+    const [tab, win] = [tabs.create.bind(tabs), windows.create.bind(windows)];
+    tabs.create = (props) => tab({ windowId: ${windowId}, ...props });
+    windows.create = (props) => win({ incognito: true, ...props });
+    return (${js});
+  })()`);
+  await driver.allowPrivateDownloads?.(url);
+}
+
+// Files that a case named itself: those may hold what the page says.
+const NAMED = /\.har$|^trace\.json$|^flow\.spec\.ts$/;
+
+// Where the pages of a run in a private window are named after all. What another session, in a
+// normal window, saved for the case is no find: its addresses end in `elsewhere`.
+async function leftBehind(session) {
+  const words = [new URL(session.site.url("/")).host, encodeURIComponent(new URL(session.site.url("/")).host)];
+  // A case may have turned the add-on off.
+  const inStorage = async (js) => session.driver.extension(js).catch(async (error) => {
+    if (!session.driver.enable) throw error;
+    await session.driver.enable();
+    return session.driver.extension(js);
+  });
+  const found = await inStorage(`(async () => {
+    const mine = { "autodom.workflows": /\\S*elsewhere/g, "autodom.schedules": /\\S*elsewhere/g };
+    const found = [];
+    for (const area of ["local", "session"]) for (const [key, value] of Object.entries(await chrome.storage[area].get(null))) {
+      const text = (JSON.stringify(value) ?? "").replace(/"/g, " ").replace(mine[key] ?? /$^/g, "");
+      const at = ${JSON.stringify(words)}.map((word) => text.indexOf(word)).find((i) => i >= 0);
+      if (at >= 0) found.push(\`storage.\${area} \${key}: \${text.slice(Math.max(0, at - 80), at + 60)}\`);
+    }
+    return found;
+  })()`);
+  for (const entry of readdirSync(session.home, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || NAMED.test(entry.name)) continue;
+    const path = join(entry.parentPath, entry.name);
+    const lines = readFileSync(path, "latin1").split("\n").filter((line) => !/workflow_save.*elsewhere/.test(line)).join("\n");
+    const text = lines.replace(/\/\.autodom\/workflows\//.test(path) ? /[^\s"]*elsewhere/g : /$^/g, "");
+    const at = words.map((word) => text.indexOf(word)).find((i) => i >= 0);
+    if (at >= 0) found.push(`${path.slice(session.home.length)}: ${text.slice(Math.max(0, at - 80), at + 60)}`);
+    if (/autodom-steps.*\.jpe?g$/.test(path) && !(session.otherSteps && path.includes(session.otherSteps))) found.push(`a picture: ${path.slice(session.home.length)}`);
+  }
+  return found;
 }
 
 // Stops the bridge the native helper started on this session's port, if any. It is
@@ -134,7 +201,7 @@ function testContext(session, id, stub) {
   const undone = [];
   const call = async (tool, args, opts) =>
     stub?.tool === tool ? readResult({ content: [{ type: "text", text: JSON.stringify(stub.reply) }] }) : session.mcp.call(tool, args, opts);
-  return {
+  const t = {
     ...session,
     session,
     stub,
@@ -144,17 +211,45 @@ function testContext(session, id, stub) {
     page: (urlPart) => session.driver.page(urlPart),
     extension: (js) => session.driver.extension(js),
     call,
-    // The same, for steps that must work before the case can mean anything.
-    must: async (tool, args, opts) => {
-      const result = await call(tool, args, opts);
+    // In a run in a private window: by another session, which works in a normal one. For what a
+    // private session may use but not make, such as a saved workflow. Else the case's own.
+    elsewhere: async (tool, args) => {
+      if (!options.incognito) return t.must(tool, args);
+      if (!session.other) {
+        const { raw } = await session.mcp.call("navigate", { url: session.site.url("/second?elsewhere").replace("127.0.0.1", "localhost"), incognito: false, task: "elsewhere" });
+        session.other = /^session: (ses_[0-9a-f]{16})/m.exec(raw.content.map((c) => c.text).join("\n"))?.[1];
+        session.otherSteps = sessionTag(session.other);
+        await session.mcp.call("close_tab", { tabId: JSON.parse(raw.content[0].text).tabId, session: session.other });
+      }
+      const { raw } = await session.mcp.call(tool, { ...args, session: session.other });
+      const result = readResult({ ...raw, content: raw.content.filter((c) => !/^session: /.test(c.text)) });
       if (result.error !== undefined) throw new Error(`setup: ${tool}: ${String(result.error).slice(0, 200)}`);
       return result;
+    },
+// The address of a page in a saved workflow. One that a schedule opens, in a normal window,
+    // has another host than the pages of the run, so it is no find.
+    elsewhereUrl: (path, how = "") => {
+      const url = t.url(path);
+      if (!options.incognito || how === null) return url;
+      return `${how === "-by-schedule" ? url.replace("127.0.0.1", "localhost") : url}&elsewhere${how}`;
+    },
+    incognito: options.incognito,
+    // The same, for steps that must work before the case can mean anything.
+    must: (tool, args, opts) => {
+      const done = call(tool, args, opts).then((result) => {
+        if (result.error !== undefined) throw new Error(`setup: ${tool}: ${String(result.error).slice(0, 200)}`);
+        return result;
+      });
+      // A case may await it only later. Until then a failure must not end the whole run.
+      done.catch(() => {});
+      return done;
     },
     // Undoes a step of the case, after its cleanup.
     undo: (step) => undone.push(step),
     undone,
     requests: (path) => session.site.requests.filter((r) => r.path === path && (r.headers.referer || r.url).includes(key)),
   };
+  return t;
 }
 
 // Only the `navigate` cases test when that tool returns; the others need the page.
@@ -169,12 +264,15 @@ async function loaded(page) {
 const oneLine = (text) => String(text).replace(/\s+/g, " ").trim().slice(0, 300);
 
 async function runCase(test, session, id, stub) {
+  if (options.incognito) test = { ...test, ...test.incognito };
   const started = Date.now();
   const t = testContext(session, id, stub);
   const done = (status, detail = "") => ({
     tool: test.tool, case: test.name, group: test.group, status, ms: Date.now() - started, detail: oneLine(detail),
   });
   const limitation = session.browser === "firefox" ? test.firefox?.error : undefined;
+  const notThere = options.incognito && (typeof test.notThere === "function" ? test.notThere(session.browser) : test.notThere);
+  if (notThere) return done("limitation", notThere);
   try {
     const page = t.page(t.key);
     if (test.page) {
@@ -191,10 +289,15 @@ async function runCase(test, session, id, stub) {
       if (error !== undefined && limitation.test(error)) return done("limitation", error);
       return done("fail", `expected the limitation ${limitation}, got: ${error ?? result?.text}`);
     }
+    if (options.incognito && test.refused && !limitation) {
+      if (error === undefined || !test.refused.test(error)) return done("fail", `expected the refusal ${test.refused}, got: ${error ?? result?.text}`);
+      return done("refused", error);
+    }
     if (error !== undefined && !test.expectsError) return done("fail", `${test.tool}: ${error}`);
     await test.check(result, page, t);
     return done("pass");
   } catch (error) {
+    if (error.limitation) return done("limitation", error.message); // a fault of the browser itself
     return { ...done("fail", error.message), hung: error instanceof ToolTimeout || /no answer in|browser exited/.test(error.message) };
   } finally {
     for (const step of [() => test.cleanup?.(t), ...t.undone.reverse()]) {
@@ -235,6 +338,10 @@ async function runLane(lane, extensionSource, report, failedBefore) {
     for (const test of lane) {
       const failed = failedBefore.has(keyOf({ tool: test.tool, case: test.name }));
       report(await runWithSecondTry(() => attempt(test), { failedBefore: failed || options.noop }));
+    }
+    if (options.incognito && session) {
+      const found = await leftBehind(session).catch((error) => [error.message]);
+      report({ tool: "(nothing saved)", case: lane[0].alone ? keyOf({ tool: lane[0].tool, case: lane[0].name }) : lane[0].group, group: lane[0].group, status: found.length ? "fail" : "pass", ms: 0, detail: found.join(" || ").slice(0, 1500) });
     }
   } finally {
     await session?.close();
@@ -340,13 +447,13 @@ async function main() {
   // The order of the cases, not of the lanes, so two runs can be diffed.
   const order = new Map(cases.map((test, i) => [`${test.tool} | ${test.name}`, i]));
   rows.sort((a, b) => order.get(keyOf(a)) - order.get(keyOf(b)));
-  const part = [options.group?.replaceAll(",", "-"), options.case && "case"].filter(Boolean).map((name) => `-${name}`).join("");
+  const part = [options.incognito && "incognito", options.group?.replaceAll(",", "-"), options.case && "case"].filter(Boolean).map((name) => `-${name}`).join("");
   const out = join(ROOT, "dist", "e2e", `${options.browser}${part}.json`);
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, JSON.stringify(rows, null, 1) + "\n");
 
   const count = (status) => rows.filter((row) => row.status === status).length;
-  console.log(`\n${report.version}: ${count("pass")} pass, ${count("limitation")} limitation, ${count("fail")} fail, of ${rows.length}. ${out}`);
+  console.log(`\n${report.version}: ${count("pass")} pass, ${count("limitation")} limitation, ${options.incognito ? `${count("refused")} refused on purpose, ` : ""}${count("fail")} fail, of ${rows.length}. ${out}`);
   const unstable = rows.filter(isUnstable);
   if (unstable.length) console.log(`Unstable (hung, then passed; counted as fail): ${unstable.length}: ${unstable.map(keyOf).join("; ")}`);
   let bad = count("fail");

@@ -17,8 +17,8 @@
  *            browser: the name of the browser that launched the helper, or null.
  *            link-token (+ port, challenge, mine): the proofs for a link between the extension that
  *            started the helper and the server on that port (link-auth.js): `proof` answers the
- *            server's challenge, `expect` is what the server has to answer to `mine`. Firefox
- *            does not pass the origin, only which add-on it is: ours says it itself (+ origin).
+ *            server's challenge, `expect` is what the server has to answer to `mine`. Firefox does
+ *            not tell the helper the extension's origin, only its ID: there it comes along (+ origin).
  *            upgrade:true also restarts bridges that run older code than the
  *            installed server and cannot restart themselves (pre-5.4.0).
  *
@@ -466,7 +466,16 @@ async function restart(port = DEFAULT_PORT, options = {}) {
 }
 
 async function ensure(port = DEFAULT_PORT) {
-  if (await isPortListening(port)) return { started: null, note: "port already served" };
+  if (await isPortListening(port)) {
+    const secret = await readBridgeSecret(port);
+    const server = secret && (await queryBridgeStatus(port, secret.token));
+    return {
+      started: null,
+      note: "port already served",
+      // Only a server of this user answers here. From before Firefox support it lets that add-on in nowhere.
+      ...(server && { server: { version: server.version ?? null, linksFirefox: server.linksFirefox === true } }),
+    };
+  }
   const pid = await startBridgeOnly(port);
   log(`ensure: started --bridge-only pid=${pid} port=${port}`);
   return { started: { pid, port } };
@@ -501,16 +510,23 @@ async function linkProofs(port, { challenge, mine }, origin) {
   return { ok: true, proof, expect };
 }
 
-// The origin of the extension that started the helper; null for anybody else. Never taken from
-// the request, but in Firefox: there the browser vouches for the add-on and not for its
-// origin, which it makes anew for every install.
-function originOf(caller, req) {
-  if (caller?.origin) return caller.origin;
-  return caller?.isFirefoxAddon && isFirefoxOrigin(req?.origin) ? req.origin : null;
+// Who started the helper: { origin } in Chrome, { firefox: true } for our add-on in Firefox,
+// {} for anybody else. Chrome puts the extension's origin first (on Windows more arguments
+// follow); Firefox passes the host manifest's path and the add-on's ID.
+function callerOf(args) {
+  const origin = args.find((a) => /^chrome-extension:\/\/[a-p]{32}\/?$/.test(a));
+  if (origin) return { origin: origin.replace(/\/$/, "") };
+  return args[1] === FIREFOX_EXTENSION_ID ? { firefox: true } : {};
 }
 
-// caller: who started the helper, as the browser names it; null on the command line.
-async function handle(req, caller = null) {
+// The origin to sign for, or null. Only our Firefox add-on may name it, and only one of
+// Firefox's: each install has its own. A Chrome caller's request is never asked.
+function originToSign(caller, req) {
+  if (caller.origin) return caller.origin;
+  return caller.firefox && isFirefoxOrigin(req?.origin) ? req.origin : null;
+}
+
+async function handle(req, caller = {}) {
   const cmd = req?.cmd;
   const port = Number.parseInt(req?.port, 10) || undefined;
   try {
@@ -526,7 +542,7 @@ async function handle(req, caller = null) {
           browser: await detectBrowserName({ listProcesses: listProcessesPosix }),
         };
       case "link-token":
-        return { version: VERSION, ...(await linkProofs(port || DEFAULT_PORT, req, originOf(caller, req))) };
+        return { version: VERSION, ...(await linkProofs(port || DEFAULT_PORT, req, originToSign(caller, req))) };
       case "status":
         return { ok: true, version: VERSION, ...(await status()) };
       case "flush":
@@ -581,6 +597,7 @@ function serveNativeMessaging(caller) {
         req = JSON.parse(body);
       } catch {}
       pending++;
+      // Masked before it is cut, or part of a challenge would be too short to be seen.
       log(`request ${body.replace(/[0-9a-f]{32,}/gi, "…").slice(0, 200)}`);
       handle(req, caller)
         .then((res) => writeMessage({ ...res, requestId: req?.requestId }))
@@ -605,8 +622,5 @@ if (argv[0] === "--cli") {
     process.exit(res.ok ? 0 : 1);
   });
 } else {
-  // Chrome puts the extension's origin first; on Windows more arguments follow. Firefox
-  // passes the host manifest's path and the add-on's id.
-  const origin = argv.find((a) => /^chrome-extension:\/\/[a-p]{32}\/?$/.test(a));
-  serveNativeMessaging({ origin: origin ? origin.replace(/\/$/, "") : null, isFirefoxAddon: !origin && argv[1] === FIREFOX_EXTENSION_ID });
+  serveNativeMessaging(callerOf(argv));
 }

@@ -11,20 +11,22 @@ entity: ../../../server/atk/index.js
 
 # ATK output compaction and recall
 
-ATK ("AutoDOM Token Killer") in `server/atk/`: shrinks tool results before they reach the model;
-`recall` returns what was cut.
+ATK ("AutoDOM Token Killer") in `server/atk/`: shrinks tool results before they reach the model; `recall`
+returns what was cut.
 
 ## Why this shape
 
-Snapshots, HTML, console and network dumps are huge. Compact by default, but never lossy: cut
-text goes to a recall store and the output says how to fetch it. The store is memory-only
-because it holds page content (`server/atk/recall-store.js`).
+Snapshots, HTML, console and network dumps are huge. Compact by default, but never lossy: cut text goes to a
+recall store and the output says how to fetch it. The store is memory-only because it holds page content
+(`server/atk/recall-store.js`).
 
 ## Shape
 
-- `compactResult(tool, raw, params)` for heavy tools (`server/atk/index.js`); `finalizeResult` generic
-  cap + stats for every tool, applied in the registration wrapper (`server/index.js`).
+- `compactResult(tool, raw, params)` for heavy tools (`server/atk/index.js`); `finalizeResult` generic cap +
+  stats for every tool, applied in the registration wrapper (`server/index.js`).
 - Off per call `verbose: true`, globally `AUTODOM_OUTPUT=full` (`server/atk/index.js`).
+- A cut reply is no use when it is a file: `print_to_pdf` asks `_replyIsCut` first and writes a larger PDF
+  with `writeArtifact` (default `~/Downloads/autodom-pdf/`). A `run_code` script gets every reply whole.
 - Filters and budgets: `server/atk/filters.js` (`BUDGETS`).
 - Recall store: 64 entries, 32 MB, 30 min TTL (`server/atk/recall-store.js`).
 - User rules: `~/.autodom/filters.json`; project `.autodom/filters.json` only with
@@ -33,7 +35,7 @@ because it holds page content (`server/atk/recall-store.js`).
 
 ## Connected to
 
-- **owns:** recall entries, savings stats, snapshot baselines (`snapshot_after: diff`).
+- **owns:** recall entries, savings stats, snapshot baselines (`snapshot: "diff"`).
 - **owned-by:** the bridge process (lost on restart).
 - **joins:** [tool-registry](tool-registry.md); [code-mode](code-mode.md) (`AtkOutput`).
 - **looks-like-but-is-not:** RTK (the user's CLI token proxy) — same idea, separate tool.

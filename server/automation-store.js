@@ -142,6 +142,12 @@ function codeRunReplayFile(runId, home) {
   return join(home, "runs", `${runId}.replay.json`);
 }
 
+/** A run that turned out to be one of which nothing is kept. */
+export async function deleteCodeRun(runId, home = autodomHome()) {
+  await deleteCodeRunReplay(runId, home);
+  await fs.rm(codeRunFile(runId, home), { force: true });
+}
+
 /** Replay state of a paused run (holds the unredacted input and call results). */
 export async function saveCodeRunReplay(runId, replay, home = autodomHome()) {
   const file = codeRunReplayFile(runId, home);
@@ -162,6 +168,9 @@ export async function readCodeRunReplay(runId, home = autodomHome()) {
   }
 }
 
+export async function hasCodeRun(runId, home = autodomHome()) {
+  return fs.access(codeRunFile(runId, home)).then(() => true, () => false);
+}
 export async function deleteCodeRunReplay(runId, home = autodomHome()) {
   try {
     await fs.unlink(codeRunReplayFile(runId, home));

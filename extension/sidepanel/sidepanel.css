@@ -21,9 +21,9 @@ body {
   box-sizing: border-box;
 }
 
-/* Actions waiting for the user's approval (approvals.js), above the chat and
-   its settings overlay. */
-#approvalArea {
+/* What the user has to see or answer, above the chat and its settings overlay:
+   missing site access (site-access.js) and actions waiting for approval (approvals.js). */
+#panelNotices {
   --card: #262a28;
   --well: #1b1d1c;
   --line: #4a4f4c;
@@ -39,17 +39,58 @@ body {
   padding: 10px;
   overflow-y: auto;
 }
-#approvalArea[hidden] {
+#panelNotices:not(:has(> :not([hidden]))) {
+  display: none;
+}
+#approvalArea {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+#approvalArea[hidden],
+#siteAccessArea[hidden] {
   display: none;
 }
 @media (prefers-color-scheme: light) {
-  #approvalArea {
+  #panelNotices {
     --card: #ffffff;
     --well: #f4f4f2;
     --line: #cfd2cf;
     --text: #1b1d1c;
     --soft: #4c524f;
   }
+}
+#siteAccessArea {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid #f97316;
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.45;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.35);
+}
+.site-access-text {
+  margin: 0;
+}
+.site-access-button {
+  min-height: 32px;
+  padding: 0 16px;
+  border: 1px solid #c2410c;
+  border-radius: 6px;
+  background: #c2410c;
+  color: #ffffff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.site-access-button:focus-visible {
+  outline: 2px solid #f97316;
+  outline-offset: 2px;
 }
 .approval-card {
   display: flex;

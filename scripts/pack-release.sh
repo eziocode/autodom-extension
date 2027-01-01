@@ -56,7 +56,7 @@ AutoDOM v${VERSION} — Quick Start
 
 Recommended: auto-updating install
 ----------------------------------
-macOS / Linux / WSL / Git Bash:
+macOS / Linux / Git Bash (WSL only with a browser inside WSL):
     ./setup.sh
 
 Windows (PowerShell):
@@ -68,8 +68,8 @@ AutoDOM under ExtensionSettings on its policy page. Once active, it updates
 from:
   https://eziocode.github.io/autodom-extension/updates.xml
 
-Do NOT use "Load unpacked" for normal users. Unpacked extensions are
-developer-only and Chrome will not auto-update them.
+Chrome does not update an extension loaded with "Load unpacked" by itself;
+AutoDOM's own bridge does that while it runs.
 
 Arc, Ulaa, and other Chromium browsers use the unpacked/manual path unless
 their vendor-managed extension policy support is verified separately.
@@ -79,9 +79,9 @@ Manual developer-only install (no admin):
     chrome://extensions → Developer mode → Load unpacked → extension/
     To update later without admin: run  bash update.sh  then click Reload in extensions page.
 
-Restart your IDE.  Open the AutoDOM popup.  Status should say "Connected".
+Restart your IDE. Click AutoDOM's icon, then the gear: Status should say "Ready".
 
-Full docs: see README.md and INSTALL.md.
+Full docs: https://github.com/eziocode/autodom-extension
 EOF
 
 # 3. Compress

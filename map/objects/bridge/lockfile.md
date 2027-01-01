@@ -15,20 +15,20 @@ entity: ../../../server/index.js
 
 ## Why this shape
 
-It is the only way a new process learns the owner's auth token and path. Written mode 0600 so
-only the same OS user can read the token. Written to a temp file and renamed, because readers
-(workers, native host) once caught a truncated file mid-write.
+It is the only way a new process learns the owner's auth token and path. Written mode 0600 so only the same
+OS user can read the token. Written to a temp file and renamed, because readers (workers, native host) once
+caught a truncated file mid-write.
 
 ## Shape
 
 - Path: `lockFilePath`, `server/index.js`; same path in `brokerLockPath`, `server/broker-spawn.js`, and
   `bridgeLockPath`, `server/link-auth.js` (read by `readBridgeLock`, for the native host and `autodom
   setup`).
-- Fields `pid`, `port`, `httpPort?`, `mcpHttpPort?`, `serverPath`, `startedAt`, `token`:
-  `writeLockFile`, `server/index.js`; `readLockFile` (null for a file of another user).
+- Fields `pid`, `port`, `httpPort?`, `mcpHttpPort?`, `serverPath`, `startedAt`, `token`: `writeLockFile`,
+  `server/index.js`; `readLockFile` (null for a file of another user).
 - Removed only by its owner (`pid` + `serverPath` match).
-- Primary re-asserts it every 5 s (30 s when idle) if missing or owned by someone else, because peers
-  delete locks with dead pids and can race a fresh primary.
+- Primary re-asserts it every 5 s (30 s when idle) if missing or owned by someone else, because peers delete
+  locks with dead pids and can race a fresh primary.
 - Spawn race guard is a separate file, `autodom-bridge-<port>.spawn` (`server/broker-spawn.js`).
 
 ## Connected to
@@ -37,16 +37,16 @@ only the same OS user can read the token. Written to a temp file and renamed, be
   `~/.autodom/run/bridge-<port>.json`, for a helper or an IDE with another temp folder:
   [ws-auth](../permissions/ws-auth.md).
 - **owned-by:** the primary / broker ([bridge-roles](bridge-roles.md)).
-- **joins:** [ws-auth](../permissions/ws-auth.md) (the token it carries); [reaper](reaper.md) (stale
-  locks); [native-host](native-host.md) and `autodom setup` ([app-folder](app-folder.md)) read it
-  through `server/bridge-client.js` to query status.
+- **joins:** [ws-auth](../permissions/ws-auth.md) (the token it carries); [reaper](reaper.md) (stale locks);
+  [native-host](native-host.md) and `autodom setup` ([app-folder](app-folder.md)) read it through
+  `server/bridge-client.js` to query status.
 - **looks-like-but-is-not:** the `.spawn` lock (serializes broker start, holds no token).
 
 ## If you change this
 
-- **Hits:** file name or fields → `broker-spawn.js`, `bridge-client.js` (native host, setup), proxy
-  token lookup (`server/index.js`), stale-lock cleanup (`decideReap`, `server/index.js`); mode 0600 is a
-  security property (`SECURITY.md`).
+- **Hits:** file name or fields → `broker-spawn.js`, `bridge-client.js` (native host, setup), proxy token
+  lookup (`server/index.js`), stale-lock cleanup (`decideReap`, `server/index.js`); mode 0600 is a security
+  property (`SECURITY.md`).
 - **Does not hit:** extension (it never reads the lockfile; its helper reads the token:
   [native-host](native-host.md)).
 

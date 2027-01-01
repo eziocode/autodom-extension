@@ -16,9 +16,9 @@ MCP tools `webmcp_list_tools` and `webmcp_call_tool`: reach tools a web page reg
 
 ## Why this shape
 
-Calling a site's own tool beats driving its UI. The page's code runs it, so the call is treated
-as destructive and goes through the normal gates. Listing has a timeout so a page whose
-`getTools()` never settles cannot hold the tab lane.
+Calling a site's own tool beats driving its UI. The page's code runs it, so the call is treated as
+destructive and goes through the normal gates. Listing has a timeout so a page whose `getTools()` never
+settles cannot hold the tab lane.
 
 ## Shape
 
@@ -26,12 +26,13 @@ as destructive and goes through the normal gates. Listing has a timeout so a pag
 - SW handlers: `toolWebMcpListTools` (5 s timeout, `extension/background/service-worker.js`),
   `toolWebMcpCallTool`; page functions `_pageWebMcpList`, `_pageWebMcpCall`; registered.
 - Off when feature flag `webmcp === false` (`WEBMCP_DISABLED_RESULT`).
-- Tiers (`server/tool-tiers.js`, same in ActionGate): `webmcp_call_tool` destructive,
-  `webmcp_list_tools` read.
+- Tiers (`server/tool-tiers.js`, same in ActionGate): `webmcp_call_tool` destructive, `webmcp_list_tools`
+  read.
 
 ## Connected to
 
-- **owned-by:** [tool-registry](tool-registry.md), [sw-tool-handlers](../browser-runtime/sw-tool-handlers.md).
+- **owned-by:** [tool-registry](tool-registry.md),
+  [sw-tool-handlers](../browser-runtime/sw-tool-handlers.md).
 - **joins:** [feature-flags](../storage/feature-flags.md); [action-gate](../permissions/action-gate.md).
 - **looks-like-but-is-not:** AutoDOM's own MCP tools (the page's tools are untrusted page code).
 

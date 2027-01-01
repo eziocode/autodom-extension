@@ -150,7 +150,7 @@ test("step tools list, read and clear only the calling session's frames", async 
   const { bridge, a, b } = await two(t, { env: { AUTODOM_STEPS_DIR: steps } });
   const data = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(40, 7)]).toString("base64");
   for (const [clientId, url] of [[a.id, "https://a.test/"], [b.id, "https://b.test/"]]) {
-    bridge.send({ type: "STEP_FRAME", clientId, n: 1, tool: "click", target: "#x", ok: true, ts: Date.now(), url, mime: "image/jpeg", data, w: 480, h: 300, max: 200 });
+    bridge.send({ type: "STEP_FRAME", incognito: false, clientId, n: 1, tool: "click", target: "#x", ok: true, ts: Date.now(), url, mime: "image/jpeg", data, w: 480, h: 300, max: 200 });
   }
   await sleep(200);
   assert.match(texts(await b("step_trail"))[0], /b\.test/);
@@ -173,7 +173,7 @@ test("finish_session keeps the chat panel's frames", async (t) => {
   assert.ok(chat, "the panel's request made a call of its own");
   const data = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(40, 7)]).toString("base64");
   for (const clientId of [a.id, chat]) {
-    bridge.send({ type: "STEP_FRAME", clientId, n: 1, tool: "click", target: "#x", ok: true, ts: Date.now(), url: "https://a.test/", mime: "image/jpeg", data, w: 480, h: 300, max: 200 });
+    bridge.send({ type: "STEP_FRAME", incognito: false, clientId, n: 1, tool: "click", target: "#x", ok: true, ts: Date.now(), url: "https://a.test/", mime: "image/jpeg", data, w: 480, h: 300, max: 200 });
   }
   await sleep(200);
   const kept = () => readdirSync(steps, { recursive: true }).filter((name) => name.endsWith(".jpg")).map((name) => name.split("/").at(-2)).sort();
@@ -308,6 +308,7 @@ async function secondProcess(t, bridge, env = {}) {
   return { ...other, stop };
 }
 
+// Where such a session works is not known, so only its own process has the record.
 test("another process does not read the runs and audit lines of a session no browser knows yet", async (t) => {
   const { bridge, a } = await two(t);
   const other = await secondProcess(t, bridge, { AUTODOM_CONFIRM_MODE: "true", AUTODOM_AUDIT: "on" });
@@ -317,27 +318,30 @@ test("another process does not read the runs and audit lines of a session no bro
     const list = json(await a("run_list", { kind: "code" }));
     return [list.codeRuns.length, list.otherSessionRuns];
   };
-  assert.deepEqual(await hidden(), [0, 1], "while it runs");
+  assert.deepEqual(await hidden(), [0, undefined], "while it runs");
   const r = await slow;
   const c = idIn(r);
   await other.callRaw("navigate", { url: "https://other-secret.test/", session: c }); // held, so not sent
   await sleep(200);
-  assert.deepEqual(await hidden(), [0, 1], "and after it");
+  assert.deepEqual(await hidden(), [0, undefined], "and after it");
+  assert.match(texts(await other.callRaw("run_get", { runId: json(r).runId, session: c }))[0], /other-secret/, "its own process has it");
   assert.equal(json(await a("run_get", { runId: json(r).runId })).ok, false);
   assert.doesNotMatch(texts(await a("audit_query"))[0], /other-secret/);
   assert.equal(bridge.frames.some((f) => f.clientId === c), false, "no browser was told of it");
   await other.callRaw("finish_session", { session: c });
   await settled();
-  assert.match(texts(await a("run_get", { runId: json(r).runId }))[0], /other-secret/, "over: anyone may read it");
+  assert.equal(json(await a("run_get", { runId: json(r).runId })).ok, false, "nor when it is over");
 });
 
-test("the runs of a session no browser knew can be read once its process is gone", async (t) => {
-  const { bridge, a } = await two(t);
+test("the runs of a session can be read once its process is gone", async (t) => {
+  let live = true;
+  const { bridge, a } = await two(t, { onCall: (m) => (m.tool === "__session_live" ? { live } : undefined) });
   const other = await secondProcess(t, bridge);
-  const { runId } = json(await other.callRaw("run_code", { code: "return 'other-secret';", task: "three" }));
+  const { runId } = json(await other.callRaw("run_code", { code: "await autodom.click({ selector: '#c' }); return 'other-secret';", task: "three" }));
   await sleep(200);
   assert.equal(json(await a("run_get", { runId })).ok, false);
   await other.stop();
+  live = false;
   await settled();
   assert.match(texts(await a("run_get", { runId }))[0], /other-secret/);
 });

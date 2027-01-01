@@ -7,9 +7,9 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { freePort } from "./e2e/mcp-client.mjs";
 import { delimiter, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { freePort } from "./helpers/free-port.mjs";
 import { installNativeHost, repairNativeHostIfMissing, uninstallNativeHost } from "../server/native-host-install.js";
 
 const posix = { skip: process.platform === "win32" };
@@ -268,7 +268,7 @@ test("a server under test with a real home runs, and leaves that home as it was"
   mkdirSync(join(machine, ".autodom"), { recursive: true });
   mkdirSync(join(inner, "tmp"), { recursive: true });
   const server = spawn(process.execPath, [fileURLToPath(new URL("../server/index.js", import.meta.url)), "--port", String(await freePort())], {
-    env: { PATH: process.env.PATH, HOME: machine, TMPDIR: join(inner, "tmp"), AUTODOM_HOME: inner, AUTODOM_TEST_ROOT: inner, AUTODOM_BROKER: "0", AUTODOM_TOOL_ERROR_LOG: join(inner, "err.log") },
+    env: { PATH: process.env.PATH, HOME: machine, TMPDIR: join(inner, "tmp"), AUTODOM_HOME: inner, AUTODOM_TEST_ROOT: inner, AUTODOM_BROKER: "0" },
     stdio: ["pipe", "ignore", "pipe"],
   });
   t.after(() => server.kill("SIGKILL"));
@@ -281,6 +281,17 @@ test("a server under test with a real home runs, and leaves that home as it was"
   server.stdin.end();
   await gone;
   assert.deepEqual(tree(machine), [".autodom"]);
+});
+
+test("the shared test bridge has a home of its own, also in a test that forgot to isolate itself", posix, () => {
+  const machine = join(box.root, "machine-forgot"); // stands for the real home
+  mkdirSync(join(machine, "tmp"), { recursive: true });
+  const bridge = JSON.stringify(new URL("./helpers/fake-bridge.mjs", import.meta.url).href);
+  const body = `import { startBridge } from ${bridge}; const b = await startBridge(() => ({ success: true })); console.log(JSON.stringify(await b.call("list_tabs", {}))); await b.stop();`;
+  const env = { PATH: process.env.PATH, HOME: machine, USERPROFILE: machine, TMPDIR: join(machine, "tmp"), NODE_TEST_CONTEXT: "child-v8" };
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", body], { env, encoding: "utf8", timeout: 30000 });
+  assert.match(r.stdout, /"success":true/, r.stdout + r.stderr);
+  assert.deepEqual(tree(machine).filter((name) => !name.startsWith("tmp")), []);
 });
 
 test("every script and browser run that starts a server gives it a home of its own", () => {

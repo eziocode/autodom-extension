@@ -7,10 +7,10 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
-import { loadSw, panelSender, ready, event, plain } from "./helpers/sw-harness.mjs";
+import { loadSw, ready, event, plain, panelSender } from "./helpers/sw-harness.mjs";
 
 const EXT = join(dirname(fileURLToPath(import.meta.url)), "..", "extension");
-const NO_HELPER = "Run `autodom setup`, then restart Firefox.";
+const NO_HELPER = "Run `autodom setup`.";
 
 const tick = (ms = 2) => new Promise((r) => setTimeout(r, ms));
 async function until(fn, what, ms = 3000) {
@@ -48,7 +48,7 @@ test("chromium adapter is a pass-through", () => {
   const { browser, timers } = adapter(CHROMIUM, chrome);
   assert.equal(browser.cdp, chrome.debugger);
   assert.equal(browser.engine, "chromium");
-  assert.deepEqual(plain(browser.can), { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true, scaledCapture: false, watchQuietly: false });
+  assert.deepEqual(plain(browser.can), { trustedInput: true, axTree: true, cspEval: true, tabSound: true, localFiles: true, showToCapture: true, scaledCapture: false, watchQuietly: false, sizeInCssPx: false, sizeOutlivesDebugger: false });
   browser.keepAwake(true);
   assert.equal(timers.size, 0);
 });
@@ -87,7 +87,7 @@ test("gecko name is Firefox, and it cannot do what only DevTools can", () => {
   const { browser, ctx } = adapter(GECKO);
   assert.equal(browser.name(), "Firefox");
   assert.equal(browser.engine, "gecko");
-  assert.deepEqual(plain(browser.can), { trustedInput: false, axTree: false, cspEval: false, tabSound: false, localFiles: false, showToCapture: false, scaledCapture: true, watchQuietly: true });
+  assert.deepEqual(plain(browser.can), { trustedInput: false, axTree: false, cspEval: false, tabSound: false, localFiles: false, showToCapture: false, scaledCapture: true, watchQuietly: true, sizeInCssPx: true, sizeOutlivesDebugger: true });
   assert.deepEqual(plain(browser.notPossible("print_to_pdf", "no API")), { error: "print_to_pdf is not possible in Firefox: no API" });
   // The debugger's stand-in loads after the adapter, so it is looked up each time.
   assert.equal(browser.cdp, undefined);
@@ -131,20 +131,162 @@ test("the chromium panel toggle opens the panel, then asks the open one to close
   assert.equal(await adapter(CHROMIUM).browser.panel.toggle(7), false, "a Chromium without side panels");
 });
 
+test("the prompt shortcut opens the panel once, with the cursor in the prompt", async () => {
+  for (const files of [CHROMIUM, GECKO]) {
+    const onConnect = event();
+    let opened = 0;
+    const open = async () => void opened++;
+    const { browser } = adapter(files, { runtime: { onConnect }, sidePanel: { open }, sidebarAction: { open } });
+    assert.equal(browser.panel.isOpen(), false);
+    const done = browser.panel.openPrompt(7);
+    assert.equal(opened, 1, "before any await: Firefox opens it only in the key press itself");
+    await done;
+    const sent = [];
+    const port = { name: "autodom-sidepanel", onMessage: event(), onDisconnect: event(), postMessage: (m) => sent.push(plain(m)) };
+    onConnect.fire(port);
+    port.onMessage.fire({ type: "AUTODOM_SIDEPANEL_HELLO", windowId: 7 });
+    assert.deepEqual(sent, [{ type: "AUTODOM_SIDEPANEL_FOCUS" }]);
+    assert.equal(browser.panel.isOpen(), true);
+    await browser.panel.openPrompt(7);
+    assert.equal(sent.length, 2);
+    assert.equal(opened, 1, "one that is open only gets the cursor");
+    port.onDisconnect.fire();
+    assert.equal(browser.panel.isOpen(), false);
+  }
+});
+
+test("a prompt shortcut that was refused is forgotten: the next open does not grab the cursor", async () => {
+  for (const files of [CHROMIUM, GECKO]) {
+    const onConnect = event();
+    const open = async () => {
+      throw new Error("may only be called from a user input handler");
+    };
+    const { browser } = adapter(files, { runtime: { onConnect }, sidePanel: { open }, sidebarAction: { open } });
+    await assert.rejects(browser.panel.openPrompt(7), /user input handler/);
+    const sent = [];
+    const port = { name: "autodom-sidepanel", onMessage: event(), onDisconnect: event(), postMessage: (m) => sent.push(plain(m)) };
+    onConnect.fire(port);
+    port.onMessage.fire({ type: "AUTODOM_SIDEPANEL_HELLO", windowId: 7 });
+    assert.deepEqual(sent, []);
+  }
+});
+
 // ─── The worker on Firefox ───────────────────────────────────
+
+// The worker with its toolbar button, shortcuts and notifications in hand.
+async function withPanel(page, sidebar = {}) {
+  const calls = [];
+  const notes = [];
+  const events = { clicked: event(), command: event(), note: event() };
+  const call = (name) => (...args) => {
+    calls.push([name, ...plain(args)]);
+    return sidebar[name] ? sidebar[name]() : Promise.resolve();
+  };
+  const sw = loadSw({
+    ...page,
+    setup(chrome) {
+      chrome.action = { setBadgeText() {}, setBadgeBackgroundColor() {}, onClicked: events.clicked };
+      chrome.commands = { onCommand: events.command };
+      chrome.notifications = { create: (id, note) => notes.push({ id, ...plain(note) }), clear() {}, onClicked: events.note };
+      chrome.windows = { ...chrome.windows, getLastFocused: (cb) => cb({ id: 1 }), update: async (id, to) => void calls.push(["focus", id, plain(to)]), onCreated: event(), onRemoved: event(), onFocusChanged: event() };
+      if (page.gecko) chrome.sidebarAction = { toggle: call("toggle"), open: call("open") };
+      else chrome.sidePanel = { open: call("open"), setPanelBehavior: async (to) => void calls.push(["behavior", plain(to)]) };
+    },
+  });
+  await tick(20);
+  return { sw, calls, notes, ...events };
+}
+
+test("on Firefox the toolbar button and both shortcuts open the sidebar before anything is awaited", async () => {
+  const { calls, clicked, command } = await withPanel({ gecko: true });
+  assert.deepEqual(calls, []);
+  clicked.fire({ id: 1, windowId: 1 });
+  assert.deepEqual(calls.splice(0), [["toggle"]], "the toolbar button");
+  command.fire("toggle-chat-panel", { id: 1, windowId: 1 });
+  assert.deepEqual(calls.splice(0), [["toggle"]], "Alt+Shift+K");
+  command.fire("toggle-inline-ai", { id: 1, windowId: 1 });
+  assert.deepEqual(calls.splice(0), [["open"]], "Alt+Shift+L");
+  // A window without a tab of its own to name still has a sidebar.
+  command.fire("toggle-chat-panel", undefined);
+  assert.deepEqual(calls.splice(0), [["toggle"]]);
+});
+
+test("in a window that can have no sidebar the user is told where the shortcut works", async () => {
+  const { sw, calls, notes, command } = await withPanel({ gecko: true });
+  sw.chrome.windows.get = async (id) => ({ id, type: id === 5 ? "popup" : "normal" });
+  sw.chrome.windows.getLastFocused = async () => ({ id: 5, type: "popup" });
+  sw.chrome.windows.getAll = async () => [{ id: 5, type: "popup" }, { id: 1, type: "normal" }];
+  for (const name of ["toggle-chat-panel", "toggle-inline-ai"]) {
+    command.fire(name, { id: 9, windowId: 5 });
+    await tick(20);
+    const [note] = notes.splice(0);
+    assert.match(note?.message ?? "", /This window has no sidebar\. .*press the shortcut again.*browser window/);
+    assert.deepEqual(calls.splice(0).filter(([what]) => what === "focus"), [["focus", 1, { focused: true }]]);
+  }
+  command.fire("toggle-chat-panel", { id: 1, windowId: 1 });
+  await tick(20);
+  assert.deepEqual([notes, calls], [[], [["toggle"]]]);
+});
+
+test("on Chromium the toolbar button stays the browser's, and the shortcuts ask for the window first", async () => {
+  const { calls, clicked, command } = await withPanel({});
+  assert.deepEqual(calls.splice(0), [["behavior", { openPanelOnActionClick: true }]]);
+  assert.equal(clicked.listeners.length, 0);
+  command.fire("toggle-chat-panel", { id: 9, windowId: 9 });
+  assert.deepEqual(calls, []);
+  await tick(5);
+  assert.deepEqual(calls, [["open", { windowId: 1 }]], "the window it asked for");
+});
+
+test("a sidebar that did not open is said, never swallowed", async () => {
+  const refuse = () => Promise.reject(new Error("sidebarAction.toggle may only be called from a user input handler"));
+  const { clicked, command, notes } = await withPanel({ gecko: true }, { toggle: refuse, open: refuse });
+  for (const press of [() => clicked.fire({ windowId: 1 }), () => command.fire("toggle-chat-panel", { windowId: 1 }), () => command.fire("toggle-inline-ai", { windowId: 1 })]) {
+    press();
+    await tick(5);
+    const [note] = notes.splice(0);
+    assert.match(note?.message ?? "", /user input handler/);
+    assert.match(note.message, /View menu/);
+  }
+});
+
+test("a click on the approval notification that cannot open the panel says what does", async () => {
+  for (const gecko of [true, false]) {
+    const refuse = () => Promise.reject(new Error("needs a user gesture"));
+    const { sw, note, notes, calls } = await withPanel({ gecko }, { open: refuse });
+    sw.ctx.__msg = { type: "APPROVAL_REQUEST", clientId: "c1", confirmId: 1, tool: "navigate", domain: "a.test", expiresAt: Date.now() + 60000 };
+    await sw.run("_WS_CONN_MESSAGE_HANDLERS[__msg.type](__msg)");
+    await tick(20);
+    assert.match(notes.splice(0)[0].message, /Click the AutoDOM icon in the toolbar to answer/);
+    note.fire("autodom.approval");
+    await tick(20);
+    assert.equal(notes.length, 1);
+    assert.equal(notes[0].id, "autodom.approval");
+    assert.match(notes[0].message, /did not open.*Click the AutoDOM icon in the toolbar/);
+    assert.deepEqual(calls.filter(([name]) => name === "focus"), [["focus", 1, { focused: true }]], "the window with that icon comes forward");
+    note.fire("something else");
+    await tick(5);
+    assert.equal(notes.length, 1);
+    // The window used last may be a popup, which has no toolbar.
+    calls.length = 0;
+    sw.chrome.windows.getLastFocused = (_what, cb) => (typeof _what === "function" ? _what({ id: 5, type: "popup" }) : cb ? cb({ id: 5, type: "popup" }) : Promise.resolve({ id: 5, type: "popup" }));
+    sw.chrome.windows.getAll = async () => [{ id: 5, type: "popup" }, { id: 1, type: "normal" }];
+    note.fire("autodom.approval");
+    await tick(20);
+    assert.deepEqual(calls.filter(([name]) => name === "focus"), [["focus", 1, { focused: true }]]);
+  }
+});
 
 test("tools that need the DevTools protocol say so on Firefox, at once", async () => {
   const sw = await ready({ gecko: true });
   const calls = {
-    set_viewport: { width: 300, height: 300 },
     emulate: { colorScheme: "dark" },
     emulate_media: { media: "print" },
-    set_geolocation: { latitude: 1, longitude: 2 },
     print_to_pdf: {},
     performance_start_trace: {},
     performance_stop_trace: {},
-    network_rules: { action: "add", rules: [{ urlPattern: "*", do: "block" }] },
-    har_start: {},
+    network_rules: { action: "add", rules: [{ urlPattern: "*", resourceType: "Fetch", do: "block" }] },
+    wait_for_request: { resourceType: "Fetch" },
     take_snapshot: { mode: "ax" },
     hover: { selector: "#go", trusted: true },
     click_at_coordinates: { x: 1, y: 1, trusted: true },
@@ -155,6 +297,11 @@ test("tools that need the DevTools protocol say so on Firefox, at once", async (
     assert.match(String(result.error), new RegExp(`^${tool}\\b.* is not possible in Firefox: \\S`), tool);
     assert.ok(ms < 2000, `${tool} took ${ms} ms`);
   }
+  // Not "use trusted:true", which the next call would refuse.
+  assert.equal(
+    (await sw.tool("hover", { x: 1, y: 1 })).result.error,
+    "hover x/y is not possible in Firefox: add-ons cannot create trusted input. Pass a selector or ref.",
+  );
 });
 
 // A Firefox (or, with gecko: false, a Chromium) worker with scripted sockets and helper.
@@ -349,7 +496,7 @@ test("a server the helper does not know: named after a few tries, until the link
   }
   const { link } = await env.status();
   assert.equal(link.word, "Problem");
-  assert.match(link.detail, /port 23456 is not your AutoDOM server/);
+  assert.match(link.detail, /port 23456 is not your AutoDOM server, or it runs in another system \(WSL, a container\)/);
   found = true;
   const last = await until(() => env.sockets[3], "a retry");
   last.open();
@@ -380,9 +527,12 @@ test("a refused proof counts as one, and no longer once nothing listens there", 
     assert.equal(asked(env, "link-token")[i].challenge, String(i).repeat(64), "each try answers its own challenge");
     socket.end(1008);
   }
-  assert.match((await env.status()).link.detail, /not your AutoDOM server/);
+  // It may well be the user's own: one with a newer token, or in another system.
+  const { detail } = (await env.status()).link;
+  assert.match(detail, /port 23456 did not accept this browser's proof.*newer token.*another system \(WSL, a container\)/);
+  assert.doesNotMatch(detail, /not your AutoDOM server/);
   (await until(() => env.sockets[3], "another retry")).refuse();
-  assert.doesNotMatch((await env.status()).link.detail, /not your AutoDOM server/);
+  assert.doesNotMatch((await env.status()).link.detail, /did not accept/);
 });
 
 test("Chromium proves itself the same way", async () => {
@@ -396,6 +546,50 @@ test("Chromium proves itself the same way", async () => {
   assert.equal((await env.status()).connected, false);
   socket.receive({ type: "LINK_OK", proof: EXPECT });
   assert.equal((await env.status()).connected, true);
+});
+
+test("the Bridge check asks for a restart of the browser only where one is needed", async () => {
+  for (const [gecko, next] of [[true, "."], [false, ", then restart the browser."]]) {
+    const env = linkEnv({ gecko });
+    (await firstSocket(env)).refuse();
+    const check = await new Promise((resolve) => env.sw.chrome.runtime.onMessage.fire({ type: "AUTODOM_BRIDGE_CHECK" }, panelSender(env.sw.chrome), resolve));
+    const { detail } = check.rows.find((r) => r.id === "helper");
+    assert.ok(detail.endsWith(`Run autodom setup once${next}`), detail);
+    assert.equal(check.helperHint, gecko ? "Run once:" : "Run once, then restart the browser:");
+  }
+});
+
+// A server from before Firefox support answers this add-on's origin with 401: nothing can
+// be asked of it, and the socket tells no more than "no connection".
+test("on Firefox a server older than the add-on is named, until it is gone or links", async () => {
+  let server = { version: "8.6.2", linksFirefox: false };
+  const env = linkEnv({ helper: (m) => (m.cmd === "ensure" ? { ok: true, started: null, ...(server && { server }) } : proves(m)), delay: (ms) => Math.min(ms, 20) });
+  const detail = async () => (await env.status()).link.detail;
+  const askAgain = async (i) => {
+    env.sw.run("_lastEnsureByPort.clear()");
+    (await until(() => env.sockets[i], `try ${i}`)).refuse();
+    await tick(10);
+  };
+  await askAgain(0);
+  assert.equal(await detail(), "The AutoDOM server on port 23456 (8.6.2) is older than this add-on. Run `autodom setup`.");
+  assert.equal((await env.status()).link.word, "Problem");
+  (await until(() => env.sockets[1], "a retry")).refuse();
+  assert.match(await detail(), /older than this add-on/, "still there on the next try");
+  server = null; // gone, or another program
+  await askAgain(2);
+  assert.doesNotMatch(await detail(), /older/);
+  server = { version: "8.7.0", linksFirefox: true }; // refused for another reason
+  await askAgain(3);
+  assert.doesNotMatch(await detail(), /older/);
+  server = { version: "8.6.2", linksFirefox: false };
+  await askAgain(4);
+  assert.match(await detail(), /older/);
+  const socket = await until(() => env.sockets[5], "a retry");
+  socket.open();
+  socket.receive({ type: "LINK_CHALLENGE", challenge: CHALLENGE });
+  await until(() => socket.sent.length, "the proof");
+  socket.receive({ type: "LINK_OK", proof: EXPECT });
+  assert.equal((await env.status()).link.word, "Ready");
 });
 
 test("Firefox stays awake while the bridge is in use, and may sleep after a long idle", async () => {
@@ -415,7 +609,7 @@ test("Firefox stays awake while the bridge is in use, and may sleep after a long
 for (const gecko of [true, false]) {
   test(`navigate waits for the page, not the new tab's blank load (${gecko ? "Firefox" : "Chromium"})`, async () => {
     const blank = { url: "about:blank", title: "" };
-    const sw = await ready({ gecko, tab: blank, setup: (chrome) => (chrome.webNavigation = { onBeforeNavigate: event(), onCommitted: event(), onCompleted: event() }) });
+    const sw = await ready({ gecko, tab: blank, setup: (chrome) => (chrome.webNavigation = { onBeforeNavigate: event(), onCommitted: event(), onDOMContentLoaded: event(), onCompleted: event() }) });
     const { onUpdated } = sw.chrome.tabs;
     const { onBeforeNavigate } = sw.chrome.webNavigation;
     const before = onBeforeNavigate.listeners.length;
@@ -443,7 +637,7 @@ for (const gecko of [true, false]) {
 
 // Firefox reports such a load on the tab. Chrome does not, so there navigate waits for its timeout.
 test("on Firefox navigate to something that opens no page still returns", async () => {
-  const sw = await ready({ gecko: true, tab: { url: "about:blank" }, setup: (chrome) => (chrome.webNavigation = { onBeforeNavigate: event(), onCommitted: event(), onCompleted: event() }) });
+  const sw = await ready({ gecko: true, tab: { url: "about:blank" }, setup: (chrome) => (chrome.webNavigation = { onBeforeNavigate: event(), onCommitted: event(), onDOMContentLoaded: event(), onCompleted: event() }) });
   const url = "https://crm.test/file.zip";
   sw.chrome.tabs.update = async () => {
     setTimeout(() => {
@@ -470,7 +664,7 @@ test("on Chromium a page that asks before it is left ends the wait for its close
   assert.equal(await browser.leavePage("close_tab", 5, async () => {}), undefined);
   await assert.rejects(browser.leavePage("close_tab", 5, async () => Promise.reject(new Error("no tab"))), /no tab/);
   // A question on the way to another page is the agent's to answer, as any dialog.
-  assert.equal(await browser.leavePage("navigate", 5, async () => (asks(5), "went")), "went");
+  for (const what of ["navigate", "run_undo"]) assert.equal(await browser.leavePage(what, 5, async () => (asks(5), "went")), "went", what);
   let limit;
   ctx.setTimeout = (fn, ms) => (limit = { fn, ms });
   const silent = browser.leavePage("finish_session", 5, never);

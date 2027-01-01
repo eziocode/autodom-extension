@@ -4,7 +4,147 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
-## Unreleased
+## 10.0.0
+
+Every conversation now works in tabs of its own, AutoDOM runs in Firefox, and it can work in incognito and private
+windows. On the way many faults were fixed that Chromium users had too. The update itself needs no step in most
+setups, but three things change for agents, one for incognito windows that were allowed before, and one for scripts that
+read AutoDOM's logs.
+
+**What breaks:**
+
+- **Agents have to pass a session id.** The first browser call starts a session and its reply gives an id; a
+  later call without the id is refused with `SESSION_REQUIRED`. Agents that read the server's instructions do
+  this by themselves. **Your own scripts and clients** that call tools over MCP or the REST port have to pass
+  `session`, or set `AUTODOM_SESSIONS=single`, which brings back one shared session per server process.
+- **Agents no longer get at your tabs and popups as before.** Only `pin_tab` takes a tab you have open;
+  `switch_tab` does not. `close_popup` refuses popups you opened, and `close_tab {force:true}` no longer closes
+  a tab you lent.
+- **Some calls that said "success" are errors now,** because nothing had happened: checkboxes, radios and
+  options that `fill_form` could not set, selectors that are not valid, a batch with a failed step, and a
+  workflow whose "check" step did not hold.
+- **If you had already allowed AutoDOM in incognito:** nothing from there is saved any more, so saving workflows,
+  schedules, shortcuts and scripts, and recordings without a file name are refused there; a session there ends
+  when the extension restarts; raw fetches go without your login; and work that starts while you are in an
+  incognito window goes on in it.
+- **The logs and the records of `run_code` runs have less in a few cases.** If the first call of a session is
+  refused or gets no answer, the audit log has its time, tool, tier and decision only, and the log of failed calls
+  its time and tool. A call without its session id is only in the second one, with its tool and the error's code.
+  A script that never calls the browser leaves no record if its session does not either.
+  What was done in incognito is not in them.
+
+**How to update:**
+
+1. Update as usual. If "Update" fails with `spawn npm ENOENT`, your version is older than 9.0.1: follow the
+   steps under [9.0.1](#901).
+2. Restart your AI tools. From a version before 9.0.0 this is required; from 9.0.0 on it gives each
+   conversation that was open its own tabs.
+3. If a client of yours cannot pass a session id, set `AUTODOM_SESSIONS=single` in the `env` block of its MCP
+   entry.
+
+### Firefox
+
+- **AutoDOM runs in Firefox 153 and newer,** with the same tools, names and answers. **No signed add-on is
+  published yet,** so for now it can only be loaded for one session from a clone
+  ([INSTALL.md](INSTALL.md#firefox)).
+- **What Firefox does not allow says so:** `<tool or option> is not possible in Firefox: <reason>`. All limits
+  are in [INSTALL.md](INSTALL.md#limits-in-firefox).
+- **The chat and your approvals are in Firefox's sidebar:** AutoDOM's icon in the toolbar or Alt+Shift+K;
+  Alt+Shift+L goes to the prompt.
+- **You can take away the access to websites.** AutoDOM then says what is missing, and the sidebar has a button
+  to allow it again.
+- **`autodom setup` knows Firefox** and registers the native helper for it.
+- Tested with Firefox 153 ESR (153.9) and 162 on macOS. Not tested: Windows, Linux, and an update from one
+  signed version to the next. In Firefox 153 itself a `no-cors` request for text or JSON to another website over
+  plain `http://` never ends.
+
+### Dialogs
+
+- **`handle_dialog` works again.** In Chromium 159 it hung on every `alert`, `confirm` and `prompt`.
+- **It answers only a dialog that the agent was told about.** If another one has opened in its place, nothing is
+  answered and the error names the new one.
+- **A dialog that opens while a page loads can be answered.** AutoDOM watches its own tab from `navigate` on, so
+  Chrome's "started debugging" bar can show up a moment earlier than before.
+- **`navigate` answers at once when a page asks before it is left,** instead of waiting for its full time.
+- **No dialog goes unmentioned:** a reply, a script or a batch that leaves one out gets a note.
+- Accepting a `prompt` without a text gives the page's default text, as the OK button does.
+- When two frames ask at the same time, every tool says at once that only you can answer. Before, they hung.
+- `har_stop` gives you the recording while a dialog is open. Before, it was lost.
+
+### Tabs, windows and popups
+
+- **`close_popup` closes AutoDOM's own popups only.** Until now it closed any popup window, also one
+  you had opened. Yours are refused now, and the error says how to let AutoDOM work in one. One you
+  lent, or may have opened yourself, is given back to you and stays open. With tab isolation off,
+  `close_tab`, `browser_tabs` and `browser_close` follow the same rule for the tab of a popup. There
+  AutoDOM's own means: a popup that its action opened, or one it was told to work in (`pin_tab`,
+  `switch_tab`). Being in front is not enough, and one you open with a click or key while AutoDOM works
+  on the same page is yours.
+- **Back and forward work,** also to pages that no person has clicked in, and say when there is nothing to go
+  back to or when it is not known whether it worked.
+- **A window that the browser blocked is reported,** with its address and what to do. Before, the click counted
+  as a plain success.
+- **Popups stay popups.** `list_popups`, `wait_for_popup` and `switch_to_popup` work with the ones that AutoDOM's
+  page opens. Another page's popup is no answer to `wait_for_popup`; a `hint` names it.
+- **A tab that AutoDOM's page opens in the background is recognised,** and `wait_for_new_tab` finds it. One that opens while you look at the page
+  is never moved or closed, and is yours at once when you clicked for it; `finish_session` names the others in `leftOpen`.
+- A new tab group stays in the window of its tab, and tabs opened at the same moment share one group.
+- A session no longer loses its first tab when another tab closes at that moment.
+- `get_pinned_tab` gives the address that the tab has now.
+- A hidden tab has its real size back as soon as it is reset. A size you asked the chat for stays until you
+  reset it, also when the server is gone.
+
+### Incognito and private windows
+
+- **Agents can work in incognito and private windows,** in Chromium browsers and Firefox, once you allow it for
+  AutoDOM ([how](INSTALL.md#incognito-and-private-windows)). Say "in incognito", or let the agent choose it for a
+  task that needs a logged-out state; the reply gives the reason. AutoDOM's own chat can do it too: "open
+  example.com in incognito".
+- **New parameters** `incognito` and `incognitoReason` on `navigate`, `open_new_tab`, `browser_navigate` and
+  `browser_tabs`.
+- **If nobody says which window, it is the kind you used last when the work starts.** If that was an incognito one
+  and AutoDOM is allowed there, the work goes on in incognito, and the reply says so. Scheduled runs never do that.
+- **Tools on an incognito tab use its own cookies and never your normal login.**
+- **Nothing about incognito tabs is saved,** neither in files nor in the extension's storage
+  ([details](SECURITY.md#incognito-windows)).
+- **With access allowed, agents see title and address of your private tabs** when they list tabs. Each entry says
+  whether it is `incognito`. AutoDOM does not write them down.
+
+### Clicking, typing and forms
+
+- **`fill_form` ticks checkboxes and chooses radios,** in the page, in frames and in shadow roots. Before, it said
+  success and changed nothing. A box that the page puts back, a list without that option, a disabled field and a
+  date or number that the browser would change are errors now.
+- **`fill_form` and `iframe_interact` fill editable content** in frames and shadow roots, and never type "null".
+- **`drag_and_drop` says `effect: true` only when AutoDOM saw something happen.** That a page allows a drop is no
+  longer enough, and `requireEffect` asks for more too; the hint then says to check the page. When the debugger could not attach, or in a
+  frame of another site, it sent the wrong events for title bars and sliders and still reported an effect. It
+  now sends mouse events there, which also move sliders that capture the pointer, and the hint says why a page
+  did not follow. A native slider that moved counts. A call that is cancelled in the middle sends no drop.
+- **`click_at_coordinates` and `hover` no longer wait for seconds** in a background tab or a minimised window.
+- A selector that is not valid is an error at once, instead of an empty answer or a wait until the time is up.
+- `canvas_interact`, `set_storage {clear: true}` and `set_attribute` work with their optional arguments left out.
+
+### Network, captures and PDF
+
+- **`wait_for_network_idle` waits for requests that are still running.** It can take longer than before. When the
+  time is up it names what is running, and it does not wait for streams and long polling.
+- **Large PDFs are written to a file,** by default in `Downloads/autodom-pdf`, and `print_to_pdf` takes a
+  `filePath`. Before, the reply was cut and the PDF was useless.
+- Stopping a console, network or HAR capture leaves emulation, network rules and a trace of that tab alone.
+- A capture on a page that a dialog blocks ends in a clear error instead of hanging.
+- When adding a network rule fails, no rule is left behind. `network_rules list` masks secrets in the last
+  address.
+
+### Workflows, batches and recordings
+
+- **`run_cancel` stops a routine in the middle of a step,** and nothing happens later.
+- **A step never acts on a tab you have just taken over,** nor on an element that is gone, and is not done twice.
+- **A "check" step fails when the page puts the box back.** Such a run passed before.
+- A batch with a failed step no longer counts as a success.
+- The first tab recording in a browser that has just started works.
+
+### Conversations and tabs
 
 - **After updating from a version before 9.0.0, restart all your AI tools.** A server that was
   already running keeps its old code, and no longer gets to the browser. Its error may tell the agent
@@ -24,6 +164,12 @@ All notable changes to AutoDOM are documented in this file.
 - **A script stops when its tab is no longer what it was:** closed (`TAB_CLOSED`), taken by you
   (`TAB_MOVED`) or on a page something else opened (`TAB_NAVIGATED`). Batches and workflows too.
   A tab another session holds, or one of yours, answers `TAB_IN_USE`.
+- **After a crash of the server, `run_code {resume}` never does an approved action a second time.** It says that
+  the last call may or may not have been done. Before, it asked once more, and in a few cases did not even ask.
+  The same holds for a call that another part of the script made at that moment. If a script's record cannot be
+  written, for example on a full disk, an approved action is not done either.
+- **When the extension restarts while a call runs,** the call is answered as soon as its session is known to be
+  over, with the reason. Before, it ran into its time limit.
 - **A page you opened is never closed or left by an agent.** Open one in a tab the agent created
   and the tab is yours: it leaves the group and stays open. **Changed:** `close_tab {force:true}` no
   longer closes a tab you lent with `pin_tab`; it goes back to you.
@@ -42,9 +188,22 @@ All notable changes to AutoDOM are documented in this file.
 - **Approvals belong to one conversation.** The question names the page of the conversation that
   asks, not the one you look at, and shows what the agent calls its task as the agent's own words.
   No conversation can see, answer or cancel another's, and at most 10 of one wait at a time.
+
+### Setup and panel
+
 - **Fixed: AutoDOM stopped working in open apps after a Node update.** Homebrew deletes the old Node when it
   installs a new one. An AutoDOM server that was running on it could no longer move to a new AutoDOM version, so
   its tools failed until you restarted the app. It now takes the Node that is installed.
+- **`autodom setup --extension-id <id>` and `--browser-dir <folder>`** are for builds with an ID of their own and
+  for browsers that setup does not know. Both stay in force for later runs.
+- When setup finds Firefox next to a Chromium browser, it asks which one you mean.
+- An older extension no longer reloads again and again once a hundred of them were told to reload.
+- The send arrow and the logo in the chat are visible in light mode.
+
+### Documentation
+
+- The README is shorter. The tools, sessions, all variables, and development have pages of their own in
+  [docs](docs/TOOLS.md).
 
 ## 9.0.1
 

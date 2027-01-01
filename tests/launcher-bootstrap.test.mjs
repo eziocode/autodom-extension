@@ -1,5 +1,5 @@
 // tests/launcher-bootstrap.test.mjs
-import "./helpers/isolate.cjs"; // first: own home, temp and data folders
+import box from "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { copyFileSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, rmSync, realpathSync } from "node:fs";
@@ -251,6 +251,8 @@ test("the postinstall never fails, even without a home folder", () => {
   const base = {
     ...process.env,
     npm_config_global: "true",
+    AUTODOM_TEST_ROOT: box.root,
+    TMPDIR: tmpdir(),
     AUTODOM_NATIVE_HOST_HOME: join(tmp(), "native-host"),
     AUTODOM_BROWSER_DIRS: "",
   };

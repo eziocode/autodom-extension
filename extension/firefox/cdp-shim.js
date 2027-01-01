@@ -8,6 +8,7 @@
  *   registerDomain(domain, { [command]: async (tabId, params) => result })
  *       adds commands; a domain may be registered in parts, by several files
  *   emit(tabId, method, params)   sends an event, only for an attached tab
+ *   isAttached(tabId)
  *   whyNot(method)                null when the command is answered, else the reason
  *   refusal(what, method)         the error to throw for a part of a command, e.g. an option
  */
@@ -25,6 +26,10 @@
     "Emulation.setLocaleOverride": PER_TAB,
     "Emulation.setTimezoneOverride": PER_TAB,
     "Emulation.setTouchEmulationEnabled": PER_TAB,
+    // Parts of a command that is answered.
+    "Emulation.setDeviceMetricsOverride.deviceScaleFactor": "add-ons cannot change a page's pixel ratio. Leave it out to keep the screen's own",
+    "Emulation.setDeviceMetricsOverride.mobile": "add-ons cannot make a page behave as in a mobile browser. Leave it out to set only the size",
+    "Network.emulateNetworkConditions.uploadThroughput": "add-ons cannot slow down what a page sends",
     "Page.printToPDF": "add-ons can only open a save dialog for a PDF and never get its data",
     Runtime: "add-ons cannot run code outside the page's own security policy",
     "": "add-ons have no access to the DevTools protocol",
@@ -102,6 +107,7 @@
     onDetach,
     registerDomain,
     emit,
+    isAttached: (tabId) => attached.has(tabId),
     whyNot,
     refusal,
   };

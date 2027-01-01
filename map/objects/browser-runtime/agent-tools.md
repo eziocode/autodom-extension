@@ -11,36 +11,36 @@ entity: ../../../extension/background/agent-tools.js
 
 # Agent tool catalog
 
-`AutoDOMAgent.TOOL_CATALOG` (`extension/background/agent-tools.js`): the tools the in-extension
-chat agent (direct OpenAI / Anthropic / Ollama provider) may call, with JSON-Schema definitions.
+`AutoDOMAgent.TOOL_CATALOG` (`extension/background/agent-tools.js`): the tools the in-extension chat agent
+(direct OpenAI / Anthropic / Ollama provider) may call, with JSON-Schema definitions.
 
 ## Why this shape
 
-A chat model calling every tool would waste tokens and reach dangerous ones (eval, cookies,
-recording, perf). So it gets a hand-picked subset, formatted for each provider's
-function-calling API (`extension/background/agent-tools.js`).
+A chat model calling every tool would waste tokens and reach dangerous ones (eval, cookies, recording,
+perf). So it gets a hand-picked subset, formatted for each provider's function-calling API
+(`extension/background/agent-tools.js`).
 
 ## Shape
 
-- `TOOL_CATALOG`, 63 entries written in this file, plus media tools spliced in by `media-tools.js`
-  (loaded first, `extension/background/service-worker.js`).
+- `TOOL_CATALOG`, 63 entries written in this file, plus media tools spliced in by `media-tools.js` (loaded
+  first, `extension/background/service-worker.js`).
 - Exports `formatToolsForOpenAI` / `Anthropic` / `Ollama`, `truncateToolResult`: `globalThis.AutoDOMAgent`.
 - Execution: `executeAgentTool`, `extension/background/service-worker.js` — rate limit, takeover check,
   ActionGate `requestDecision`, then the `TOOL_HANDLERS` entry.
 - The chat agent is gated like any caller: Ask before act runs on every call (header
   `extension/background/agent-tools.js`).
-- `update_plan` is added by the loop (`_agentTools`, `extension/background/service-worker.js`), not by
-  the catalog, and not for a scheduled run. Only the user's yes approves a plan
-  (`_requestPlanApproval`): no panel, no answer in 2 minutes, a card that fails to render or Stop end
-  the run. Test `tests/sw-plan-approval.test.mjs`.
+- `update_plan` is added by the loop (`_agentTools`, `extension/background/service-worker.js`), not by the
+  catalog, and not for a scheduled run. Only the user's yes approves a plan (`_requestPlanApproval`): no
+  panel, no answer in 2 minutes, a card that fails to render or Stop end the run. Test
+  `tests/sw-plan-approval.test.mjs`.
 - Model tuning (effort low/default/high, temperature, max tokens, Ollama context): one block in
   `extension/background/providers.js` (`resolveTuning`, markers `provider-tuning`), copied in
-  `server/provider-tuning.js`; `tests/provider-tuning.test.mjs` keeps the copies identical. Settings
-  live under storage key `aiProviderTuning`, written by the popup and watched by the worker
-  (`extension/background/service-worker.js`). Claude is sent `output_config.effort` and never a
-  temperature. A 400 that names a knob is retried once without it (`_postTuned`,
-  `extension/background/providers.js`). The server reads `AUTODOM_PROVIDER_EFFORT`,
-  `AUTODOM_PROVIDER_TEMPERATURE`, `AUTODOM_PROVIDER_MAX_TOKENS`, `AUTODOM_OLLAMA_NUM_CTX`.
+  `server/provider-tuning.js`; `tests/provider-tuning.test.mjs` keeps the copies identical. Settings live
+  under storage key `aiProviderTuning`, written by the popup and watched by the worker
+  (`extension/background/service-worker.js`). Claude is sent `output_config.effort` and never a temperature.
+  A 400 that names a knob is retried once without it (`_postTuned`, `extension/background/providers.js`).
+  The server reads `AUTODOM_PROVIDER_EFFORT`, `AUTODOM_PROVIDER_TEMPERATURE`, `AUTODOM_PROVIDER_MAX_TOKENS`,
+  `AUTODOM_OLLAMA_NUM_CTX`.
 
 ## Connected to
 

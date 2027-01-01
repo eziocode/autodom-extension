@@ -28,10 +28,27 @@ const IMPORTED_SCRIPTS = [
   "scheduler.js",
   "debug-capture.js",
   "har-recorder.js",
+  "request-watch.js",
+  "user-input.js",
+  "blocked-popups.js",
 ].map((name) => `background/${name}`);
 
-// Firefox-only background files (extension/firefox/), loaded right after the browser adapter.
-export const FIREFOX_SCRIPTS = ["firefox/adapter.js", "firefox/cdp-shim.js", "firefox/page-domain.js", "firefox/dialogs.js"];
+// What only Firefox's background page loads, right after the browser adapter. In Chromium
+// common/tab-recorder.js belongs to the offscreen page.
+export const FIREFOX_SCRIPTS = [
+  "firefox/adapter.js",
+  "firefox/site-access.js",
+  "firefox/cdp-shim.js",
+  "firefox/page-domain.js",
+  "firefox/dialogs.js",
+  "firefox/emulation-domain.js",
+  "firefox/page-hooks.js",
+  "firefox/page-records.js",
+  "firefox/net-domain.js",
+  "firefox/fetch-domain.js",
+  "common/tab-recorder.js",
+  "firefox/recorder.js",
+];
 
 const CHROMIUM_ONLY_KEYS = ["key", "update_url", "side_panel", "storage"];
 const CHROMIUM_ONLY_PERMISSIONS = ["debugger", "sidePanel", "offscreen", "tabCapture"];
@@ -61,6 +78,10 @@ export function toFirefoxManifest(chromeManifest) {
     default_icon: m.icons,
     open_at_install: false,
   };
+  // Without it Firefox puts the button inside its Extensions menu, not in the toolbar.
+  m.action.default_area = "navbar";
+  // The icon is nearly black. `light` is the one for a dark toolbar, which has light text.
+  m.action.theme_icons = [[16, "icons/icon16.png"], [32, "icons/icon48.png"]].map(([size, dark]) => ({ light: "firefox/icon-on-dark.svg", dark, size }));
   // Ctrl+Shift+K belongs to Firefox's Web Console, and it cannot be overridden.
   m.commands["toggle-chat-panel"].suggested_key = { default: "Alt+Shift+K" };
   m.commands["toggle-inline-ai"].suggested_key = { default: "Alt+Shift+L" };

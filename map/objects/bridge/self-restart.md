@@ -16,11 +16,10 @@ In-place restart onto newer server code: `restartInPlace` in `server/index.js`, 
 
 ## Why this shape
 
-An update replaces files under `server/`, but running processes keep old code in memory. The IDE
-owns those processes (stdio, tracked PID), so killing them drops the MCP connection. Instead the
-old process spawns a fresh one and becomes a relay: `IDE ⇄ old PID (relay) ⇄ new process`. The
-client's MCP `initialize` is replayed so the stateful session survives
-(`server/self-restart.js`).
+An update replaces files under `server/`, but running processes keep old code in memory. The IDE owns those
+processes (stdio, tracked PID), so killing them drops the MCP connection. Instead the old process spawns a
+fresh one and becomes a relay: `IDE ⇄ old PID (relay) ⇄ new process`. The client's MCP `initialize` is
+replayed so the stateful session survives (`server/self-restart.js`).
 
 ## Shape
 
@@ -28,12 +27,13 @@ client's MCP `initialize` is replayed so the stateful session survives
   `createHandshakeTap`, `startRelay`.
 - The Node for the new process: `nodeToRun` (`server/cli-resolver.js`), the running one unless it was
   deleted meanwhile (`brew upgrade`), then the installed one. A new broker uses it too.
-- Switch: `SELF_RESTART_ENABLED` unless `--no-auto-restart` / `AUTODOM_AUTO_RESTART=0`
-  (`server/index.js`); settle delay `AUTODOM_RESTART_SETTLE_MS` 10 s.
+- Switch: `SELF_RESTART_ENABLED` unless `--no-auto-restart` / `AUTODOM_AUTO_RESTART=0` (`server/index.js`);
+  settle delay `AUTODOM_RESTART_SETTLE_MS` 10 s.
 - Gate: `maybeRestartForUpdate` waits for stale code to settle and the bridge to be idle, retries forced
-  requests: `server/index.js`. `restartInPlace` preflights the new code first and stays on the old
-  version if it is not ready.
-- Fleet: primary sends `BRIDGE_CHECK_STALE` to every proxy, then restarts itself: `requestFleetRestartCheck`.
+  requests: `server/index.js`. `restartInPlace` preflights the new code first and stays on the old version
+  if it is not ready.
+- Fleet: primary sends `BRIDGE_CHECK_STALE` to every proxy, then restarts itself:
+  `requestFleetRestartCheck`.
 - Bridges older than `SELF_RESTART_MIN_VERSION` 5.4.0 cannot do this; the native host restarts them
   (`server/bridge-reaper.js`, `decideLegacyRestart`).
 

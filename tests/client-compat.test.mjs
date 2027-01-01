@@ -130,7 +130,7 @@ test("the list stays a size a small model can take", async () => {
   assert.deepEqual(big, [], "one tool's schema should not be most of a page");
   const total = sum(tools, ownSize);
   assert.ok(total < 105000, `the whole list is ${total} characters`);
-  assert.ok(sentSize(tools) < 119500, `the whole list as sent is ${sentSize(tools)} characters`);
+  assert.ok(sentSize(tools) < 120500, `the whole list as sent is ${sentSize(tools)} characters`);
   const long = tools.filter((t) => (t.description || "").length > 1600).map((t) => t.name);
   assert.deepEqual(long, [], "descriptions stay short enough to read");
   const cursor = (await ask({ name: "cursor-vscode" })).tools;
@@ -363,8 +363,11 @@ test("by default every client gets the lean list: enough to drive a page, and wh
   }
   const { tools } = await askLean({ name: "my-local-model" });
   const chars = sum(tools, ownSize);
-  assert.ok(chars < 21000, `the lean list is ${chars} characters (the whole list is about 100k)`);
-  assert.ok(sentSize(tools) < 24200, `the lean list as sent is ${sentSize(tools)} characters`);
+  assert.ok(chars < 21400, `the lean list is ${chars} characters (the whole list is about 100k)`);
+  assert.ok(sentSize(tools) < 24300, `the lean list as sent is ${sentSize(tools)} characters`);
+  const { incognito, incognitoReason } = tools.find((t) => t.name === "navigate").inputSchema.properties;
+  assert.match(incognito.description, /user named one or the task needs a logged-out state.*share logins/, "when to use it, and what is shared");
+  assert.match(incognitoReason.description, /With incognito:true.*"user asked"/);
   for (const reach of ["use_tool", "run_code", "code_api"]) {
     assert.match(tools.find((t) => t.name === reach).description, /116 more tools are not listed: use_tool lists and calls them/, reach);
   }

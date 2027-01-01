@@ -44,6 +44,7 @@ by Chrome, so it always comes first.
   module has no record of (isolation off) has none of that: `onRelease` → `_releaseUntrackedSizes`,
   at once.
 - `beforeDetach`: called by `detachDebuggerSafe`. `forget`: tab closed or debugger gone.
+- `resetSize` ends with one plain picture: Chrome leaves a hidden page at the old size until something draws it.
 
 ## Connected to
 

@@ -1,7 +1,7 @@
 {
   "name": "autodom-server",
-  "version": "9.0.1",
-  "description": "MCP bridge server for AutoDOM Chrome extension — enables AI agents to automate browser actions",
+  "version": "10.0.0",
+  "description": "MCP server of AutoDOM: lets AI agents use the browser through the AutoDOM extension",
   "type": "module",
   "main": "index.js",
   "bin": {

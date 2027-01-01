@@ -1,7 +1,26 @@
-# AutoDOM — Security Model
+# Security
 
-This document describes how AutoDOM protects the local WebSocket bridge,
-where API keys live, and which extension permissions are granted and why.
+- [Who may link to the server](#who-may-link-to-the-server)
+- [Optional HTTP ports](#optional-http-ports)
+- [Approvals](#approvals)
+- [What a website can reach](#what-a-website-can-reach)
+- [Password fields](#password-fields)
+- [Cookies and other sites](#cookies-and-other-sites)
+- [Files](#files)
+- [Domain limits](#domain-limits)
+- [What the logs hold](#what-the-logs-hold)
+- [API key storage](#api-key-storage)
+- [Browser-extension permissions](#browser-extension-permissions)
+- [Tools that execute arbitrary JavaScript](#tools-that-execute-arbitrary-javascript)
+- [Plans in the chat](#plans-in-the-chat)
+- [What a page says is data](#what-a-page-says-is-data)
+- [Which addresses tools open](#which-addresses-tools-open)
+- [What an AI provider receives](#what-an-ai-provider-receives)
+- [Site memory](#site-memory)
+- [Step snapshots](#step-snapshots)
+- [The npm install and the AutoDOM folder](#the-npm-install-and-the-autodom-folder)
+- [Updates](#updates)
+- [Reporting a vulnerability](#reporting-a-vulnerability)
 
 ## Who may link to the server
 
@@ -15,8 +34,8 @@ not used.
 between them:
 
 1. The browser connects with the extension's Origin. That alone counts for nothing, since
-   any program can send it. Another extension or a web page gets HTTP 401. (Firefox gives every
-   install an Origin of its own, so there any add-on may start, and fails at the next step.)
+   any program can send it. A web page or another Chromium extension gets HTTP 401. (Firefox gives
+   every install an Origin of its own, so there any add-on may start, and fails at the next step.)
 2. The server sends a one-time challenge. The extension passes it to its native helper,
    which the browser starts for AutoDOM's extension only. The helper reads the token and
    makes the answer.
@@ -53,12 +72,32 @@ AutoDOM can read, so it can also link, as a program or as a browser.
 
 For a build with another extension ID, add the ID with `AUTODOM_ALLOWED_EXTENSION_IDS` or
 `AUTODOM_ALLOWED_EXTENSION_ORIGINS`, and register the helper for it
-(`node scripts/native-host-install.mjs --extension-id <id>`).
+(`autodom setup --extension-id <id>`, or from a clone
+`node scripts/native-host-install.mjs --extension-id <id>`). Later setups and updates keep it.
+
+### Firefox
+
+The Firefox add-on links with the same challenge and proof. Three things differ:
+
+1. Firefox gives every installed add-on a random `moz-extension://<uuid>` origin, which
+   does not say which add-on it is. So the server sends a challenge to any origin of
+   that form, and links none without the proof. The optional HTTP ports refuse such an
+   origin, unless you allowed it yourself.
+2. Firefox starts the helper only for the add-on ID in its host manifest,
+   `autodom@eziocode.github.io`, and tells it which add-on calls, but not the origin.
+   The add-on names its own, and the helper signs for a `moz-extension://` origin only.
+   For a Chromium browser the helper never reads an origin from the request.
+3. A server from before Firefox support refuses the add-on with HTTP 401. The side panel
+   then names that server and says to run `autodom setup`.
+
+At most 8 connections of known origins and 4 of other Firefox add-ons wait for a proof at a
+time, for 10 seconds and 1024 bytes each. A missing or wrong proof closes the connection with code 1008 and is
+logged; challenge and proof go into no log.
 
 WebSocket messages are capped at 32 MiB by the transport on primary and
 proxy connections, before the complete payload is buffered or parsed.
-Messages are also minimally schema-checked before dispatch. Unknown message types, malformed IDs, and oversized payloads are
-ignored or rejected before they reach tool routing.
+Unknown message types, malformed IDs and oversized payloads are
+ignored or rejected before they reach a tool.
 
 ## Optional HTTP ports
 
@@ -192,7 +231,11 @@ where a redirect or a click has led.
 | `~/.autodom/logs/tool-errors.log` | Failed calls. Rotated at 1 MiB, one old file kept |
 | `~/.autodom/runs/` | The newest 50 `run_code` runs, including the script as written |
 | `<temp>/autodom-bridge-only-<port>.log` | What the background server prints. A chat request appears with its size, never its text |
-| `~/.autodom/logs/wire.log` | Only with `AUTODOM_WIRE_LOG=1`: every message as it is, typed text included |
+| `~/.autodom/logs/wire.log` | Only with `AUTODOM_WIRE_LOG=1`: every message as it is, typed text included, until an [incognito window](#incognito-windows) is used |
+| `~/.autodom/logs/wire-<pid>.log` | Only when an MCP entry starts `server/wrapper.js`: the same |
+
+What was cut from a long result can hold page content. It is kept for 30 minutes in the server's memory
+(`recall`) and never written to a file.
 
 Typed text, form values, cookie and storage values, request bodies and headers,
 workflow variables, dialog answers and secret URL parameters are replaced by
@@ -204,68 +247,131 @@ Logs written by 8.6.2 and older are not rewritten and can hold typed values.
 To remove them, press **Clear** in the popup's Logs tab and delete the older
 files in `~/.autodom/audit/`.
 
+## Incognito windows
+
+The browser keeps AutoDOM out of incognito (Firefox: private) windows until you allow it
+([INSTALL.md](INSTALL.md#incognito-and-private-windows)). **From then on agents can see title and address of all
+your private tabs in lists of tabs and windows,** marked `incognito: true`, and that goes to your AI tool and its
+provider. They cannot act on such a tab unless they take it with `pin_tab`, as with your other tabs. If you do not
+want that, leave the permission off.
+
+AutoDOM itself writes nothing about them, neither to a file nor to the extension's storage. It writes only what it
+knows to be about normal windows. Where that is not known (a call without an answer or without its session id, a
+server that has just started), the audit log gets the time, the tool, its tier and the decision, and the log of
+failed calls the time and the tool. A call without its session id is only in the latter, with the error's code:
+
+- **Sessions that work in incognito:** the extension's storage holds the session's id and the word "incognito".
+  The audit log and the log of failed calls hold the time, the tool and that word. There are no step snapshots,
+  run records, site notes, workflows, schedules, shortcuts or saved scripts, and the task's name is not stored. A
+  question for your approval is kept in memory only, and the system's notification does not name the site; the
+  side panel does, so that you see what you approve. A HAR, trace, PDF or export is written only to a file that
+  was named in the call.
+- **Normal sessions that were shown your private tabs:** a call that names one by its whole address, title, file
+  name or tab number is logged as "incognito" only, and is not kept anywhere else. Of a `run_code` script that read such a
+  list nothing is kept, whatever it made of it. **Not recognised:** a part of an address, a title of fewer than four
+  characters, or a description in other words, if the agent uses that in a later call. After a restart of
+  AutoDOM it is not known any more what such a session was shown: then nothing of it is kept.
+- **Scripts:** the record of a `run_code` script that says `incognito: true` is written only after its end, and only
+  if it stayed in normal windows. **Not recognised:** a script that puts this together itself, or takes the value
+  from its `input`. Then its record, with the script's text, is in a file until the browser's first answer, and
+  stays there if the server stops before that.
+- **Scheduled runs** that worked in an incognito tab store and show only whether they passed. The saved script or
+  prompt itself is kept as it was written, also if it names a page for an incognito window.
+- **The logs of whole messages** (`wire.log`) end with the first call or reply that has to do with an incognito
+  window. What was sent before that is in them.
+- **AutoDOM's chat** keeps no conversation that you have in an incognito window or in which such a tab was listed.
+- Your AI tool keeps its own history. AutoDOM has no say in that.
+
+All incognito windows share one set of cookies, so incognito sessions share logins with each other. AutoDOM never
+copies cookies between normal and incognito windows, and its raw fetches send none for an incognito tab.
+
+The manifest says `"incognito": "spanning"`: one copy of the extension serves both kinds of window, over one link
+to the server. With "split" a second copy would run and take the link away from the first. Firefox has only
+"spanning".
+
 ## API key storage
 
 When the user configures a direct AI provider (OpenAI / Anthropic /
 Ollama) in the extension popup, the API key is stored in
-`chrome.storage.session`. This is **RAM-only** in MV3 — the key is
-never persisted to disk and is cleared when the browser shuts down.
+`chrome.storage.session`, which is in memory only: the key is
+never written to disk and is gone when the browser closes.
 
-The extension also performs a one-shot migration on startup: any legacy
-plaintext key found in `chrome.storage.local` is moved to
-`chrome.storage.session` and removed from `local`.
+A key that an old version left in `chrome.storage.local` is moved to
+`chrome.storage.session` when the extension starts.
 
 The non-secret provider settings (provider type, model name, base URL)
-remain in `chrome.storage.local` so the user's preferences survive a
-browser restart — only the secret has to be re-entered.
+stay in `chrome.storage.local`; after a
+browser restart only the key has to be entered again.
 
 ## Browser-extension permissions
 
-The Chrome manifest requests the following permissions. Each is paired
-with the feature that needs it.
+The Chromium manifest asks for these permissions:
 
 | Permission        | Why it's needed |
 |-------------------|-----------------|
-| `activeTab`       | Tool calls always operate against the current tab. |
+| `activeTab`       | The tab in front, after you clicked AutoDOM's icon or used its shortcut. Chromium wants that before a tab is recorded. |
 | `alarms`          | Scheduled workflows, update checks and the reconnect to the server. |
 | `scripting`       | `chrome.scripting.executeScript` is used by tools (`evaluate_script`, `query_elements`, …) and to show the "Automation running" label during a chat run. |
 | `tabs`            | Tab management tools (`list_tabs`, `switch_tab`, `close_tab`, etc.). |
 | `tabGroups`       | Keeps the tabs AutoDOM opens in a group of their own. |
-| `storage`         | Persisting non-secret user preferences (port, provider choice), and the running agent sessions: their ids, task names and tab ids, and of each page only the site. |
-| `debugger`        | `handle_dialog` and other tools that need CDP-only commands. |
+| `storage`         | Your settings; saved workflows with the text that their steps type (fields recognised as secret are left empty when AutoDOM records a workflow and in the normal way of saving one, but not with `workflow_save {parameterize: false}`); the history of runs; schedules and shortcuts; your approval rules; and the running agent sessions: their ids, task names and tab ids, and of each page only the site. |
+| `debugger`        | Real mouse input, dialogs, network and console capture, emulation, PDF, traces, and pictures of tabs in the background. |
 | `cookies`         | `get_cookies` / `set_cookie` tools. |
-| `clipboardWrite`  | Copy-to-clipboard from the chat panel. |
-| `webNavigation`   | `chrome.webNavigation.getAllFrames` for cross-frame tools. |
+| `clipboardWrite`  | The copy buttons in the side panel. |
+| `webNavigation`   | Finds the frames of a page, notices navigations, and tells which page opened a new tab. |
 | `webRequest`      | Sees when the requests that an action started are done, so a tool can wait for them. It changes none. |
-| `notifications`   | Says that an action waits for your approval. |
-| `sidePanel`       | Opens the bundled side-panel UI. |
-| `downloads`       | Saves user-requested artifacts such as generated exports. |
-| `offscreen`       | Keeps MV3 service-worker state alive during active sessions. |
+| `notifications`   | Says that an action waits for your approval, and how a scheduled run ended. |
+| `sidePanel`       | The side panel with the chat, approvals and settings. |
+| `downloads`       | Lists and waits for downloads (`list_downloads`, `wait_for_download`), and saves recordings and exports. |
+| `offscreen`       | A hidden page that keeps the service worker alive during sessions and records a tab as video. |
 | `nativeMessaging` | Required. Starts and repairs the local bridge through the `com.autodom.bridge` helper. |
 | `tabCapture` (optional) | Records a tab as video. Chrome asks you when it is first used. |
 | `host_permissions: ["<all_urls>"]` | Tools must operate on any page the user opens. |
 
+### In Firefox
+
+The Firefox add-on asks for the same permissions, except `debugger`, `sidePanel`, `offscreen` and
+`tabCapture`, which Firefox does not have. Its `webRequest` also feeds the network tools and HAR
+recordings. It has two permissions of its own:
+
+| Permission                 | Why it's needed |
+|----------------------------|-----------------|
+| `webRequestBlocking`       | Holds a page's `alert`, `confirm` or `prompt` until it is answered. Stops, delays or changes requests of one tab for `network_rules` and `emulate` (user agent, offline, latency). |
+| `webRequestFilterResponse` | Copies response bodies for a HAR recording. Holds back the text of a new page for a moment in a tab that is captured, mocked or emulated, until AutoDOM's script is in it. Slows down downloads for an emulated speed. The page gets every byte unchanged. |
+
+- **You can take the access to websites away** at any time, in `about:addons`. AutoDOM asks Firefox
+  before each tool that needs a page, so this counts from the next call on
+  ([INSTALL.md](INSTALL.md#access-to-websites)).
+- **Tab recording needs no permission of its own.** The add-on takes pictures of the tab with its access
+  to websites, and records no sound. The toolbar icon and the page show **REC** meanwhile.
+- **What AutoDOM puts into pages.** While it is linked, each page starts with a small script that can
+  hold its dialogs. In a tab that is not AutoDOM's, the page gets the browser's own functions back a moment
+  later. Scripts that see the console, answer mocks or give emulated values are only in the tab that a
+  tool asked for, until that ends. During a drag, the page can also capture AutoDOM's pointer. No page's security policy is changed.
+- **Declared data.** When you install the add-on, Firefox shows which data it handles: website content,
+  website activity, browsing activity and authentication information (cookies). That is what the
+  tools send to the bridge on your computer and to the AI provider you choose. Nothing goes to AutoDOM's
+  authors.
+- **Uploads.** An add-on cannot open a file by its path, so the bridge reads the files of an
+  `upload_file` call, after you approved it, and sends their contents to the add-on: at most 20 MB per
+  call, once.
+
 ## Tools that execute arbitrary JavaScript
 
-Some tools intentionally accept arbitrary JS strings and run them with
-extension privileges via `eval` / `new Function(script)`:
+Some tools run JavaScript that the agent writes:
 
 - `execute_code`
 - `evaluate_script`
 - `execute_async_script`
 - `browser_evaluate`
+- `page.eval` in a `run_code` script
 
-These exist so AI agents can perform DOM operations the typed tools do
-not cover. Combined with the WebSocket auth layers above, only the
-authenticated extension (or a token-bearing local client) can submit
-them. They are classified as **destructive** in both the server tier map
-and the in-extension ActionGate so site-level write approval is not enough
-to run arbitrary code. If you want to disable these tools entirely, remove
-them from
-`TOOL_HANDLERS` in `extension/background/service-worker.js` — the
-agent will simply lose those capabilities.
+The code runs in the page, with everything the page may do. These tools are
+in the **destructive** level on both sides, so an approval for changes on a site does not
+cover them. To switch them off entirely, remove them from
+`TOOL_HANDLERS` in `extension/background/service-worker.js`.
 
-## Plans in the chat panel
+## Plans in the chat
 
 When the chat agent presents a plan, it goes on only if you approve it. If the
 panel cannot be reached, the plan cannot be shown, or nobody answers within two
@@ -291,7 +397,8 @@ the limits above and your approvals are the boundary. On top of them:
 `navigate`, new tabs, raw fetches, recordings and workflow steps take `http://` and `https://`
 addresses and `about:blank`. Scripts, pages made up in the address and pages of the browser are refused.
 A local file opens only when you switched on "Allow access to file URLs" for AutoDOM on
-`chrome://extensions`, and never a hidden file or one that looks like a key or a login.
+`chrome://extensions`, and never a hidden file or one that looks like a key or a login. In Firefox no
+local file opens: add-ons cannot do that.
 
 ## What an AI provider receives
 
@@ -354,14 +461,15 @@ show page content, so:
   write frames. Each frame must be an image (checked by its first bytes), under
   512 KB, and the folder is bounded in frames (default 200 per session) and in
   total size, per session and across all sessions.
-- **How long.** Frames are deleted when the session ends (`finish_session`, the
-  client disconnecting, the bridge exiting, or 15 idle minutes), when
+- **How long.** Frames are deleted when the session ends (`finish_session`, or the
+  client gone for 2 minutes), when the bridge exits, after 15 minutes without a new frame, when
   `step_trail {action: "clear"}` runs, and by **Clear** in *Storage & cache*.
   Leftovers of a crashed process are removed when the next bridge starts.
 - **Control.** *Step snapshots* in the popup's Features tab: `AutoDOM tabs`
   (the default: only tabs AutoDOM opened), `All tabs`, or `Off`. Capture keeps
   the tab's debugger attached, which makes Chrome show its "started debugging"
-  bar; cancelling the bar stops capture on that tab.
+  bar; cancelling the bar stops capture on that tab. Firefox has no debugger for add-ons and no such
+  bar; there *Off* is the way to stop it.
 
 Frames are not sent anywhere but the local bridge, and reach a model only when
 the agent calls `step_trail {action: "get"}`.
@@ -377,14 +485,13 @@ The folder is in your home directory, and the postinstall step never creates it 
 
 - **What the postinstall step does.** `npm install -g` runs `autodom --postinstall`, which
   prepares `~/AutoDOM` and registers the native helper (`com.autodom.bridge`, below) for the
-  Chromium browsers it finds. AutoDOM's step makes no network request, prints nothing, and always exits 0,
-  so it can never fail an install.
+  Chromium browsers it finds, and for Firefox if it was started before. AutoDOM's step makes no network request, prints nothing, and always exits 0.
 - **When it does nothing.** Under `sudo` or as root (a root-owned `~/AutoDOM` and a helper
   registered for root would help nobody), for a local (non-global) install, and when
   `AUTODOM_SKIP_POSTINSTALL` is set. `autodom setup` does the same work on request and reports
   problems.
 - **Who owns the native helper.** The helper is registered per user (no admin) and its manifest
-  allows only AutoDOM's extension ID. Installing claims it: `npm install`, `autodom setup` and
+  allows only AutoDOM's extension ID, in Firefox `autodom@eziocode.github.io`. Installing claims it: `npm install`, `autodom setup` and
   `setup.sh` register it for the server folder they run from, even if another checkout had it.
   An ordinary start (`autodom` run by your IDE) never takes it from a checkout that still
   exists; it repairs the registration only when the registered `native-host.js` is gone.
@@ -401,12 +508,15 @@ before anything is downloaded. Before signing, the maintainer's tool compares th
 by file with the source.
 
 So neither a changed download nor somebody who controls the repository can send code to an install through
-this updater. Two other ways do not use this key:
+this updater. Three other ways do not use this key:
 
 - **npm** delivers the first install and `npm update -g`. The release workflow publishes that package, with
   npm's trusted publishing instead of a stored token.
 - **A managed Chrome install** is updated by Chrome, which checks the CRX signature. That key is in GitHub's
   secrets, in a job that installs nothing and runs only the repository's own packer.
+- **The Firefox add-on** is updated by Firefox, which takes only what Mozilla signed. Whoever holds the keys
+  of the Mozilla account can have a version signed. They are for GitHub's secrets, in a job that installs
+  nothing, runs only the repository's own script and starts only by hand. No version has been signed yet.
 
 ## Reporting a vulnerability
 

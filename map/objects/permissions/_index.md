@@ -4,5 +4,6 @@
 - [ActionGate (Ask before act)](action-gate.md) - Extension-side risk classes, per-site permissions, approval rules and side-panel prompts (verified)
 - [Confirmation hold](confirmation-hold.md) - Server parks a gated call for 5 min until the user approves it (inline or in the side panel) (verified)
 - [Enterprise policy](enterprise-policy.md) - Managed blockedUrlPatterns (beats every user setting) plus force-install templates (verified)
+- [Incognito windows](incognito.md) - Which kind of window a session works in, and the one check on each side before anything about it is written (verified)
 - [Server tool tiers and domain guardrails](server-tiers.md) - TOOL_TIERS risk levels and allow/block domain lists, checked on the server and against the tab's page (verified)
 - [WebSocket auth](ws-auth.md) - Bridge socket accepts a browser that proves itself through its helper, or a bearer token from a 0600 file (verified)

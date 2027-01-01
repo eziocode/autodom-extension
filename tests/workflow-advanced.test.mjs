@@ -41,12 +41,6 @@ function makeEnv(opts = {}) {
         tabs[id] = { ...tabs[id], ...props };
         return { ...tabs[id] };
       },
-      async goBack(id) {
-        log.goBack.push(id);
-      },
-      async goForward(id) {
-        (log.goForward = log.goForward || []).push(id);
-      },
     },
     cookies: {
       async remove(details) {
@@ -79,6 +73,7 @@ function makeEnv(opts = {}) {
   };
 
   const executeInTab = async (tabId, fn, args) => {
+    if (args?.includes(undefined)) throw new Error("Error at property 'args': Value is unserializable."); // as Chromium does
     if (fn === P._pageWfLib) return { ok: true };
     if (fn === P._pageWfDigest) {
       const i = page.digestCalls++;
@@ -154,6 +149,14 @@ function makeEnv(opts = {}) {
       log.closed.push(id);
       delete tabs[id];
     },
+    stepHistory: async (id, action) => {
+      const failed = opts.stepHistory?.(id, action);
+      if (failed) return failed;
+      (action === "forward" ? (log.goForward ||= []) : log.goBack).push(id);
+      return { success: true, action };
+    },
+    ...(opts.cookieStoreOf ? { cookieStoreOf: opts.cookieStoreOf } : {}),
+    ...(opts.isPrivateStore ? { isPrivateStore: opts.isPrivateStore } : {}),
     ...(opts.checkUndoTarget ? { checkUndoTarget: opts.checkUndoTarget } : {}),
     ...(opts.checkTab ? { checkTab: opts.checkTab } : {}),
     ...(opts.stepGuard ? { stepGuard: opts.stepGuard } : {}),
@@ -161,7 +164,7 @@ function makeEnv(opts = {}) {
     ...(opts.whileOurs ? { whileOurs: opts.whileOurs } : {}),
     ...(opts.visionPick ? { visionPick: async (a) => (log.vision.push(a), opts.visionPick(a)) } : {}),
   });
-  return { engine, storage, log, page, tabs, W, maxOpen: () => maxOpen };
+  return { engine, storage, log, page, tabs, W, opts, maxOpen: () => maxOpen };
 }
 
 const btn = (id, name) => ({ tag: "button", role: "button", accessibleName: name, id });
@@ -285,6 +288,44 @@ function undoEnv() {
   });
 }
 
+// Chromium names no store on the tab, and without one it takes the normal windows' cookies.
+test("undo of cookies a step added: in the store of its tab, and not at all when that is not known", async () => {
+  for (const [cookieStoreOf, expected] of [
+    [async () => "1", [{ url: "https://x.test/start", name: "new", storeId: "1" }]],
+    [async () => undefined, [{ url: "https://x.test/start", name: "new" }]],
+    [async () => { throw new Error("not known"); }, []],
+  ]) {
+    const digest = (cookieNames) => ({ url: "https://x.test/start", title: "", textHash: 0, elementCount: 1, storageKeys: [], sessionKeys: [], cookieNames });
+    const env = makeEnv({ cookieStoreOf, digests: (_t, i) => digest(i ? ["new"] : []) });
+    const id = await save(env.engine, [{ action: "click", locator: btn("go", "Go") }]);
+    const run = await env.engine.handlers.workflow_run({ id });
+    assert.equal(run.status, "passed");
+    await env.engine.handlers.run_undo({ runId: run.runId });
+    assert.deepEqual(plain(env.log.cookies), expected);
+  }
+});
+
+// The next private window has the same store ID, and cookies of its own.
+test("no undo of cookies in a private store once the tab they are from is gone", async () => {
+  for (const [storeId, status] of [["1", "failed"], ["0", "undone"], [undefined, "undone"]]) {
+    const env = makeEnv({ isPrivateStore: (id) => id === "1" });
+    env.tabs[8] = { id: 8, url: "https://x.test/", status: "complete" };
+    const store = storeId ? { storeId } : {};
+    const previous = { name: "sid", value: "old", domain: "x.test", path: "/", hostOnly: true, ...store };
+    await env.engine.appendCodeUndo("code_a_1", { index: 1, label: "a", tabId: 99, ops: [
+      { type: "cookies", url: "https://x.test/", names: ["new"], ...store },
+      { type: "cookie", url: "https://x.test/", name: "added", previous: null, ...store },
+      { type: "cookie", url: "https://x.test/", name: "sid", previous },
+    ] });
+    // Another tab of the caller's is no reason to do it.
+    for (const more of [{}, { tabId: 8 }]) {
+      const r = plain(await env.engine.handlers.run_undo({ runId: "code_a_1", ...more }));
+      assert.deepEqual(r.results.map((x) => x.status), [status, status, status], JSON.stringify(r));
+      if (status === "failed") assert.deepEqual(env.log.cookies, []);
+    }
+  }
+});
+
 test("undo: reverses fields, storage and cookies; click and sensitive fields are reported", async () => {
   const env = undoEnv();
   const id = await save(env.engine, [
@@ -322,6 +363,10 @@ test("undo: reverses fields, storage and cookies; click and sensitive fields are
   const nav = await env.engine.handlers.run_undo({ runId: run.runId, navigation: true, steps: [2] });
   assert.equal(nav.undone, 2);
   assert.deepEqual(plain(env.log.goBack), [7]);
+
+  env.opts.stepHistory = () => ({ error: "There is no previous page in this tab's history." });
+  const none = await env.engine.handlers.run_undo({ runId: run.runId, include: ["navigation"], steps: [2] });
+  assert.deepEqual(plain(none.results.at(-1)), { ...plain(none.results.at(-1)), type: "navigation", status: "failed", reason: "There is no previous page in this tab's history." });
 
   const unknown = await env.engine.handlers.run_undo({ runId: "run_nope" });
   assert.equal(unknown.ok, false);

@@ -7,10 +7,10 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
-import { event, plain, ready } from "./helpers/sw-harness.mjs";
+import { jpeg, event, plain, ready } from "./helpers/sw-harness.mjs";
 
 const EXT = join(dirname(fileURLToPath(import.meta.url)), "..", "extension");
-const FILES = ["background/browser-adapter.js", "firefox/adapter.js", "firefox/cdp-shim.js", "firefox/page-domain.js"];
+const FILES = ["background/browser-adapter.js", "background/context-targets.js", "firefox/adapter.js", "firefox/site-access.js", "firefox/cdp-shim.js", "firefox/page-domain.js"];
 const b64 = (text) => Buffer.from(text).toString("base64");
 const PNG = "data:image/png;base64,UE5H"; // "PNG"
 
@@ -57,6 +57,7 @@ function addFirefoxApis(chrome, page, { zoom = 1, captureTab } = {}) {
     return captureTab ? captureTab(options) : options.format === "png" ? PNG : `data:image/jpeg;base64,${b64("JPG")}`;
   };
   chrome.tabs.getZoom = async () => zoom;
+  chrome.permissions = { contains: async () => true };
   for (const name of ["update", "captureVisibleTab", "highlight"]) chrome.tabs[name] = async (...args) => void moved.push([name, ...args]);
   const before = chrome.scripting?.executeScript;
   chrome.scripting ??= {};
@@ -90,7 +91,7 @@ function imageApis({ width = 10, height = 20 } = {}) {
   };
 }
 
-// Only the Firefox files.
+// Only the Firefox files, and what they stand on.
 function shim({ page = fakePage(), images = {}, ...apis } = {}) {
   const chrome = { runtime: {}, tabs: { onRemoved: event(), get: async (id) => (id === 9 ? Promise.reject(new Error("Invalid tab ID: 9")) : { id }) } };
   const seen = addFirefoxApis(chrome, page, apis);
@@ -216,7 +217,7 @@ test("a full-page screenshot of a zoomed page covers the page, one image pixel p
   assert.equal(result.error, undefined);
   const [{ rect, scale }] = captured;
   assert.deepEqual(rect, { x: 0, y: 0, width: 1000, height: 4000 });
-  assert.ok(Math.abs(scale * 1.5 - 1) < 0.001, `the page zoom is multiplied in by Firefox (${scale})`);
+  assert.ok(Math.abs(scale * 1.5 - 1) < 0.001, `Firefox multiplies the page zoom in (${scale})`);
 });
 
 test("webp is made from a png, and refused when it is over the format's limit", async () => {
@@ -260,6 +261,7 @@ test("no other code is run in the page", async () => {
 // ─── Under the real worker ───────────────────────────────────
 
 // The bridge's side of an upload: answer(request) is its reply, or null for none yet.
+const SHOWN = { site: "crm.test", tabId: 1 }; // the page of the question
 async function firefox({ page = fakePage(), active = true, globals, local, ...apis } = {}) {
   let seen;
   const sw = await ready({
@@ -285,10 +287,10 @@ async function firefox({ page = fakePage(), active = true, globals, local, ...ap
     const reply = bridge.answer(message);
     if (reply) setTimeout(deliver, 0, { id: message.id, ...reply });
   };
-  // Each upload asks the user first: approved, unless the test says otherwise.
+  // Each upload asks the user first: approved for this page, unless the test says otherwise.
   const upload = async (params, fileData, { confirmed = true } = {}) => {
     if (fileData) bridge.answer = () => ({ fileData });
-    return (await sw.tool("upload_file", params, { confirmed, approvedFor: { site: "crm.test", tabId: 1 } })).result;
+    return (await sw.tool("upload_file", params, { confirmed, approvedFor: SHOWN })).result;
   };
   return { sw, page, upload, asked, bridge, deliver, ...seen };
 }
@@ -371,7 +373,7 @@ test("a later call waits on the tab until the upload has its contents, as in Chr
       if (JSON.stringify(call.args ?? []).includes("#go")) filesAtClick ??= one.files.length;
       return executeScript(call);
     };
-    const upload = sw.tool("upload_file", { selector: "#one", filePath: "/x/a.txt" }, { confirmed: true, approvedFor: { site: "crm.test", tabId: 1 } }).then((r) => done.push("upload") && r.result);
+    const upload = sw.tool("upload_file", { selector: "#one", filePath: "/x/a.txt" }, { confirmed: true, approvedFor: SHOWN }).then((r) => done.push("upload") && r.result);
     // Both calls can end within one turn of the loop: the contents come from a timer here,
     // not from the test's own waiting, so that they do.
     let turn = () => {};
@@ -484,7 +486,7 @@ test("take_screenshot of a hidden tab never brings it forward, also when it fail
     for (const params of [{}, { fullPage: true }]) {
       const { result } = await sw.tool("take_screenshot", params);
       if (works) assert.equal(result.screenshot, `data:image/jpeg;base64,${b64("JPG")}`, JSON.stringify(result));
-      else assert.match(result.error, /^Screenshot failed: Firefox could not make a picture of \d+×\d+ px: no/);
+      else assert.match(result.error, params.fullPage ? /^Screenshot failed: Firefox could not make a picture of 1000×4000 px: no/ : /^Screenshot failed: Firefox could not make a picture of 1000×500 px: no/);
     }
     assert.deepEqual(captured.map((c) => c.rect), [{ x: 0, y: 40, width: 1000, height: 500 }, { x: 0, y: 0, width: 1000, height: 4000 }]);
     assert.deepEqual(moved, []);
@@ -538,38 +540,21 @@ test("the tools' own page expressions are matched whole, with the options they u
   await assert.rejects(sendCommand({ tabId: 1 }, "DOM.setFileInputFiles", { objectId: "{}", fileData: [], nodeId: 3 }), /DOM\.setFileInputFiles nodeId is not possible in Firefox: \S/);
 });
 
-test("commands of a later task: the tool still refuses, by name, before it does anything", async () => {
+test("commands nobody answers: the tool refuses, by name, before it does anything", async () => {
   const { sw } = await firefox();
-  const emulate = {
-    userAgent: "x", viewport: { width: 300, height: 300 }, colorScheme: "dark", network: "offline",
-    cpuThrottle: 2, locale: "de-DE", timezone: "Asia/Kolkata", touch: true,
-  };
+  const emulate = { colorScheme: "dark", cpuThrottle: 2, locale: "de-DE", timezone: "Asia/Kolkata", touch: true };
   for (const [option, value] of Object.entries(emulate)) {
     const { result } = await sw.tool("emulate", { [option]: value });
     assert.match(String(result.error), new RegExp(`^emulate ${option} is not possible in Firefox: \\S`));
   }
-  // It ignores the failure of each command it sends, so this used to look like a success.
-  assert.match(String((await sw.tool("emulate", { reset: true })).result.error), /^emulate is not possible in Firefox: \S/);
-  for (const action of ["list", "clear"]) {
-    assert.match(String((await sw.tool("network_rules", { action })).result.error), /^network_rules is not possible in Firefox: \S/);
-  }
   const mixed = await sw.tool("emulate", { userAgent: "x", timezone: "Asia/Kolkata" });
-  assert.match(mixed.result.error, /^emulate/);
+  assert.match(mixed.result.error, /^emulate timezone is not possible/);
   assert.equal(sw.run("_debuggerAttached.size"), 0);
-  // Once a command is there, only the others are refused.
+  // Only what is not answered is refused.
   const sent = [];
   sw.ctx.AutoDOMFirefoxCdp.registerDomain("Emulation", { setUserAgentOverride: async (_, p) => void sent.push(p.userAgent) });
   assert.deepEqual(plain((await sw.tool("emulate", { userAgent: "x" })).result.applied), ["userAgent"]);
   assert.match((await sw.tool("emulate", { userAgent: "y", timezone: "Asia/Kolkata" })).result.error, /^emulate timezone is not possible/);
   assert.deepEqual(sent, ["x"]);
   assert.equal((await sw.tool("emulate", { reset: true })).result.success, true);
-});
-
-test("console and network fall back to what the page itself knows, as before", async () => {
-  const { sw } = await firefox();
-  const logs = (await sw.tool("get_console_logs", {})).result;
-  assert.equal(logs.source, "in-page");
-  assert.match(logs.note, /not available in this browser/);
-  assert.equal((await sw.tool("get_network_requests", {})).result.source, "performance-api");
-  assert.equal(sw.run("_debuggerAttached.size"), 0);
 });

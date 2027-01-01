@@ -104,6 +104,7 @@ test("buildFrame: the STEP_FRAME the server stores", () => {
   });
   assert.deepEqual(plain(f), {
     type: "STEP_FRAME",
+    incognito: false,
     clientId: "mcp_aa",
     n: 3,
     tool: "type_text",
@@ -127,6 +128,9 @@ test("buildFrame: failures are marked, titles are bounded", () => {
   const base = { clientId: "c", n: 1, tool: "click", params: {}, tab: { id: 1, url: "https://a.test/", title: "t".repeat(500) }, snap: { data: "AA", w: 1, h: 1 }, max: 10 };
   assert.equal(ST.buildFrame({ ...base, result: { error: "Element not found" } }).ok, false);
   assert.equal(ST.buildFrame({ ...base, result: { success: false } }).ok, false);
+  assert.equal(ST.buildFrame({ ...base, result: { ok: false, executed: 2, results: [{ result: { ok: true } }, { result: { ok: false } }] } }).ok, false, "a batch with a failed step");
+  assert.equal(ST.buildFrame({ ...base, result: { action: "back", loaded: false, note: "It is not known" } }).ok, false);
+  assert.equal(ST.buildFrame({ ...base, result: { success: true, action: "back", loaded: false } }).ok, true);
   assert.equal(ST.buildFrame({ ...base, result: { success: true } }).ok, true);
   assert.equal(ST.buildFrame({ ...base, result: {} }).title.length, 120);
   assert.equal(ST.buildFrame({ ...base, result: {}, tab: null }).tabId, null);

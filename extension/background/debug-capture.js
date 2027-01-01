@@ -307,6 +307,7 @@
         req.status = params.response?.status ?? null;
         req.statusText = params.response?.statusText || undefined;
         req.mimeType = params.response?.mimeType || undefined;
+        req.uncertain = params.response?.uncertain; // Firefox: it may have failed, and why
         req.fromCache = params.response?.fromDiskCache || params.response?.fromServiceWorker || undefined;
         break;
       }
@@ -358,9 +359,11 @@
     const s = _tabs.get(tabId);
     if (!s) return;
     s.active = false;
-    try {
-      await _deps?.sendCommand(tabId, "Network.disable");
-    } catch (_) {}
+    // The session may stay, for others on this tab. Network.disable would also end what they
+    // emulate with it, such as throttling. Nothing is waited for: a page that shows a dialog
+    // answers only after it.
+    const domains = ["Runtime", "Log", ...(_deps?.emulatesNetwork?.(tabId) ? [] : ["Network"])];
+    for (const domain of domains) Promise.resolve(_deps?.sendCommand(tabId, `${domain}.disable`)).catch(() => {});
     await _deps?.detach?.(tabId);
   }
 
@@ -412,7 +415,7 @@
     const p = urlPattern ? String(urlPattern).toLowerCase() : "";
     const filtered = all.filter((r) => {
       if (p && !r.url.toLowerCase().includes(p)) return false;
-      if (failedOnly && !(r.failed || (r.status != null && r.status >= 400))) return false;
+      if (failedOnly && !(r.failed || r.uncertain || (r.status != null && r.status >= 400))) return false;
       return true;
     });
     if (clear && s) {

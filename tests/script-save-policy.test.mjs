@@ -23,8 +23,9 @@ test("script_save: default saves straight away", async (t) => {
 });
 
 test("script_save: deny refuses, saves nothing and is audited as blocked", async (t) => {
-  const bridge = await startBridge(noExtension, { AUTODOM_SCRIPT_SAVE: "deny", AUTODOM_AUDIT: "on" });
+  const bridge = await startBridge(() => ({ success: true }), { AUTODOM_SCRIPT_SAVE: "deny", AUTODOM_AUDIT: "on" });
   t.after(() => bridge.stop());
+  await bridge.call("click", { selector: "#a" }); // the log says more than time and tool only of a session known to be in a normal window
   const r = await save(bridge);
   assert.equal(r.blocked, true, JSON.stringify(r));
   assert.match(r.error, /AUTODOM_SCRIPT_SAVE=deny/);
@@ -103,9 +104,11 @@ test("script_save: deny does not stop a script that is already on disk from runn
     (m) => (m.tool === "execute_code" ? { success: true, result: "T" } : { success: true }),
     { AUTODOM_SCRIPT_SAVE: "deny", AUTODOM_HOME: home },
   );
-  // The server first: while it runs it still writes into the folder, and a failed removal would leave it running.
-  t.after(() => bridge.stop());
-  t.after(() => rm(home, { recursive: true, force: true }));
+  // In this order: the server writes in the folder until it has stopped.
+  t.after(async () => {
+    await bridge.stop();
+    await rm(home, { recursive: true, force: true });
+  });
   const refused = await save(bridge, { id: "another", name: "Another" });
   assert.equal(refused.blocked, true, "new saves are refused");
   const r = await bridge.call("run_code", { script: "title" });

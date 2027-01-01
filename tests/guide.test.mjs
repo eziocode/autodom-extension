@@ -9,7 +9,7 @@ import { startBridge } from "./helpers/fake-bridge.mjs";
 import { GUIDE_TOPIC_NAMES, GUIDE_TOPICS, GUIDE_URI, SESSION_RULE, TOPIC_LIMIT, guideIndex, guideTopic, skillFile, taskPrompt } from "../server/guide.js";
 
 test("every topic is short enough to read when it is needed", () => {
-  assert.deepEqual(GUIDE_TOPIC_NAMES, ["start", "targeting", "waits", "errors", "sessions", "tools", "code-mode"]);
+  assert.deepEqual(GUIDE_TOPIC_NAMES, ["start", "targeting", "waits", "errors", "sessions", "incognito", "tools", "code-mode"]);
   for (const name of GUIDE_TOPIC_NAMES) {
     const text = guideTopic(name);
     assert.ok(text.length <= TOPIC_LIMIT, `${name} is ${text.length} characters`);
@@ -65,7 +65,10 @@ test("served three ways: resources, the autodom_task prompt, and code_api {guide
   assert.match(String(await bridge.call("code_api", {})), /autodom\./, "no guide argument: the API, as before");
 
   assert.match(bridge.instructions, /code_api \{guide:"start"\}/);
-  assert.ok(bridge.instructions.length < 1500, `instructions are ${bridge.instructions.length} characters`);
+  assert.match(bridge.instructions, /incognito:true only when the user asks/);
+  const topic = (await bridge.listTools()).find((t) => t.name === "code_api").inputSchema.properties.guide.description;
+  for (const text of [bridge.instructions, topic]) assert.match(text, /sessions, incognito,/);
+  assert.ok(bridge.instructions.length < 1600, `instructions are ${bridge.instructions.length} characters`);
 });
 
 test("the rule about sessions is the same sentence everywhere an agent or a person reads it", async (t) => {
@@ -81,7 +84,7 @@ test("the rule about sessions is the same sentence everywhere an agent or a pers
     const bridge = await startBridge(() => ({ success: true }), { AUTODOM_SESSIONS: "strict", ...env });
     t.after(() => bridge.stop());
     assert.ok(bridge.instructions.includes(SESSION_RULE), JSON.stringify(env));
-    assert.ok(bridge.instructions.length < 1500, `instructions are ${bridge.instructions.length} characters`);
+    assert.ok(bridge.instructions.length < 1600, `instructions are ${bridge.instructions.length} characters`);
   }
   // No reply carries an id there, so nothing asks for one.
   const single = await startBridge(() => ({ success: true }));
@@ -104,11 +107,11 @@ test("without session ids the guide keeps everything else, and no line about ids
   assert.match(guideTopic("sessions", { single: true }), /TAB_NAVIGATED/);
 });
 
-test("the guide and the README say what to do for every session error", async () => {
-  const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
+test("the guide and docs/SESSIONS.md say what to do for every session error", async () => {
+  const page = await readFile(new URL("../docs/SESSIONS.md", import.meta.url), "utf8");
   for (const code of ["SESSION_REQUIRED", "SESSION_UNKNOWN", "TAB_IN_USE", "TAB_CLOSED", "TAB_MOVED", "TAB_NAVIGATED"]) {
     assert.match(guideTopic("sessions"), new RegExp(`^- ${code}: `, "m"));
-    assert.match(readme, new RegExp(`^\\| \`${code}\` \\|`, "m"));
+    assert.match(page, new RegExp(`^\\| \`${code}\` \\|`, "m"));
   }
   assert.match(guideTopic("errors"), /guide:"sessions"/, "the errors topic says where they are");
 });

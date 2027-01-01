@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const children = new Set();
-const folders = new Set();
+const folders = new Set(); // every one this run made, also those removed again
 
 // Spawn with `detached: true` so the whole process group can be stopped.
 export function track(child) {
@@ -28,8 +28,9 @@ export function removeDir(dir) {
   try {
     // A browser can still be writing its profile for a moment after it exits.
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  } catch (_) {}
-  // It stays in `folders`: what is there when the run exits is removed again.
+  } catch (_) {
+    // Tried again when the run exits.
+  }
 }
 
 export function killGroup(child, signal = "SIGKILL") {
@@ -50,6 +51,11 @@ export async function stop(child, graceMs = 4000) {
 
 function removeAll() {
   for (const child of children) killGroup(child);
+  // A server or browser that is just ending can make its folder again after it was removed.
+  for (let i = 0; i < 2; i++) {
+    for (const dir of folders) if (existsSync(dir)) removeDir(dir);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+  }
   for (const dir of folders) if (existsSync(dir)) removeDir(dir);
 }
 

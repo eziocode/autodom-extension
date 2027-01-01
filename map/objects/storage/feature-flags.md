@@ -18,14 +18,14 @@ stored under one key.
 
 One key, one normalizer, loadable as a plain script in SW, popup and content scripts, so every
 reader gets the same defaults and clamped values. Content scripts that don't load the file read
-the key directly with the same defaults (`extension/background/feature-flags.js:1-20`).
+the key directly with the same defaults (`extension/background/feature-flags.js`).
 
 ## Shape
 
-- Key `autodom.features` (`:25`); `DEFAULTS` (`:27-64`): `visionHeal`, `defaultRunMode`,
+- Key `autodom.features`; `DEFAULTS`: `visionHeal`, `defaultRunMode`,
   `undoTracking`, `parallelConcurrency`, `runHistoryLimit`, `compactSnapshotsDefault`, `webmcp`,
   `perfMode`, `toolLanes`, `dialogWatch`, `stepCapture*`, overlay and toolbar switches.
-- `ENUMS` (`:66`), `RANGES` (`:73`); `normalize`, `get` (cached until `storage.onChanged`), `set`.
+- `ENUMS`, `RANGES`; `normalize`, `get` (cached until `storage.onChanged`), `set`.
 
 ## Connected to
 
@@ -50,4 +50,4 @@ the key directly with the same defaults (`extension/background/feature-flags.js:
 
 ## See
 
-- Source: `extension/background/feature-flags.js:25`
+- Source: `extension/background/feature-flags.js`

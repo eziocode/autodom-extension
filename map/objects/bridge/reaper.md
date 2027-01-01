@@ -11,15 +11,15 @@ entity: ../../../server/bridge-reaper.js
 
 # Process reaper
 
-`decideReap` in `server/bridge-reaper.js`: given a snapshot of bridge processes, lock files and
-what each primary reports, decide keep / nudge / kill. No I/O.
+`decideReap` in `server/bridge-reaper.js`: given a snapshot of bridge processes, lock files and what each
+primary reports, decide keep / nudge / kill. No I/O.
 
 ## Why this shape
 
-Crashed IDEs leave orphan bridges holding ports. Killing is dangerous: an instance whose MCP
-client is still alive will reattach on its next call. So the policy only kills processes whose
-launching parent is gone, nudges (`SIGUSR2`, re-elect) live-parent stragglers, and is pure so it
-can be unit-tested; the native host gathers the snapshot and applies it.
+Crashed IDEs leave orphan bridges holding ports. Killing is dangerous: an instance whose MCP client is still
+alive will reattach on its next call. So the policy only kills processes whose launching parent is gone,
+nudges (`SIGUSR2`, re-elect) live-parent stragglers, and is pure so it can be unit-tested; the native host
+gathers the snapshot and applies it.
 
 ## Shape
 

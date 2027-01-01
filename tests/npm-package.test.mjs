@@ -14,7 +14,7 @@ const serverPkg = JSON.parse(readFileSync(join(REPO, "server", "package.json"), 
 
 const roots = [];
 after(() => {
-  for (const r of roots) rmSync(r, { recursive: true, force: true });
+  for (const r of roots) rmSync(r, { recursive: true, force: true, maxRetries: 5 });
 });
 
 // Builds from this checkout pass --allow-dirty: they test the builder, and a developer running
@@ -72,7 +72,7 @@ test("it carries the server and the extension and nothing heavy", () => {
 // files or aim --out at source folders use it, never the real checkout.
 function throwawayRepo(t) {
   const base = mkdtempSync(join(tmpdir(), "autodom repo-"));
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 5 }));
   const repo = join(base, "repo");
   const serverSrc = join(REPO, "server");
   cpSync(serverSrc, join(repo, "server"), {

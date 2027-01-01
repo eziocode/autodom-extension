@@ -482,7 +482,11 @@
       const isLate = (load, id) =>
         !!load && now() - load.landedAt < SAME_LOAD_MS && (load.requestId === null ? isThis(load) || samePage(load.first, url) : load.requestId === id);
       if (kind === "started") {
-        if (!isThis(b)) replaceBegun(st, url);
+        // Firefox ends a load whose answer needs another process, and starts it again at once.
+        if (b?.failed && now() - b.failedAt < EVENT_LAG_MS && samePage(b.url, url)) {
+          b.failed = false;
+          b.done = new Promise((resolve) => (b.over = resolve));
+        } else if (!isThis(b)) replaceBegun(st, url);
       } else if (kind === "request") {
         const id = details.requestId ?? null;
         let load;
@@ -504,6 +508,7 @@
         // Not the end of an older one that this one replaced.
         if (!b || (url && !samePage(b.url, url))) return;
         b.failed = true;
+        b.failedAt = now();
         b.over();
         // Kept: Firefox may commit it all the same, and an address shown later is its doing.
         st.deciding = st.deciding.then(() => getTab(tabId)).then((tab) => {
@@ -653,7 +658,7 @@
 
     /**
      * A tab opened from one of the session's (openerTabId: whose page did it, not what
-     * tabs.onCreated says) joins it (tab-isolation.js). Not one the
+     * tabs.onCreated says), or from one it was lent, joins it (tab-isolation.js). Not one the
      * user opened there: with a click in the page, or as a new tab beside it. Resolves
      * to true for such a tab.
      */
@@ -666,7 +671,7 @@
 
     async function childIsUsers(tab) {
       const st = states.get(tab.openerTabId);
-      if (!st || !isolation.isCreated(st.tabId)) return false;
+      if (!st) return false;
       const w = { ...whose(st), byPage: true };
       const beside = /^(chrome|edge|about):\/*(newtab|home|new-tab-page)/.test(tab.pendingUrl || tab.url || "");
       if (!beside) {
@@ -674,7 +679,9 @@
         const opener = inFront === null ? await getTab(st.tabId) : null;
         // Not known: a tab opened in front has just taken the place of its opener.
         w.hidden = !(inFront ?? (opener?.active || (tab.active && tab.windowId === opener?.windowId)));
-        if ((await verdict(st, w)).whose !== "user") return false;
+        // In a page they lent the user is at home: there it has to be known that it was not them.
+        const isKnown = w.hidden || w.watched || isolation.isCreated(st.tabId);
+        if (isKnown && (await verdict(st, w)).whose !== "user") return false;
       }
       await isolation.giveToUser(tab.id);
       return true;
@@ -698,6 +705,7 @@
 
     // Null without tab groups, and for a tab that never was in one.
     function hasMoved(sessionId, tab) {
+      if (isolation.leftWindow?.(tab)) return true;
       const expected = isolation.expectedGroupId(sessionId, tab.id);
       return expected != null && (tab.pinned === true || tab.groupId !== expected);
     }
@@ -852,7 +860,11 @@
       }
       if (tabId != null && (looks || acted) && !result?.stop) {
         // The page may have changed meanwhile: a read saw the other one then, and
-        // an action may have been done to it.
+        // an action may have been done to it. Or is about to: Firefox ends a load at once
+        // when the user begins another.
+        const st = acted ? states.get(tabId) : null;
+        if (st?.begun?.failed) await sleep(EVENT_LAG_MS);
+        if (st) await arrival(st);
         await decided(states.get(tabId));
         // Without a result there is nothing better to say, whatever the tool.
         const why = tellTaken(sessionId, tabId, { acted }) || tellNavigated(sessionId, tabId, { ...(result !== undefined && call), acted }) || ((failure || result?.error) && looks && (await check(sessionId, tabId, call)));
@@ -911,5 +923,5 @@
     return { begin, ownInput, acted, whileOurs, endedWhileDriven, onHeld, expect, handedOver, wasGiven, onNavigation, onTabUpdated, onActivated, onChild, userInput, usersPage, check, run, tellTaken, untold, actedRecently, replaced, forget };
   }
 
-  globalThis.AutoDOMTabGuard = { makeGuard, makeStops, tabClosed, closesTab, pageWatchInput, judge };
+  globalThis.AutoDOMTabGuard = { makeGuard, makeStops, tabClosed, closesTab, pageWatchInput, judge, shown };
 })();

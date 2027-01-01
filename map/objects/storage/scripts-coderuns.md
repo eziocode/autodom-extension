@@ -11,14 +11,14 @@ entity: ../../../server/automation-store.js
 
 # Saved scripts and code runs
 
-Code Mode's disk store in `server/automation-store.js`: saved scripts (`script_save`) and
-`run_code` run records, under `~/.autodom` (`AUTODOM_HOME` overrides).
+Code Mode's disk store in `server/automation-store.js`: saved scripts (`script_save`) and `run_code` run
+records, under `~/.autodom` (`AUTODOM_HOME` overrides).
 
 ## Why this shape
 
-Scripts run in the bridge, so the server is their only home (unlike workflows). Run records let
-`run_list` / `run_get` show what happened; a replay file lets a paused run resume after the
-bridge restarts. Writes are temp-then-rename, mode 0600.
+Scripts run in the bridge, so the server is their only home (unlike workflows). Run records let `run_list` /
+`run_get` show what happened; a replay file lets a paused run resume after the bridge restarts. Writes are
+temp-then-rename, mode 0600.
 
 ## Shape
 
@@ -26,11 +26,15 @@ bridge restarts. Writes are temp-then-rename, mode 0600.
 - Scripts: `saveScriptFile` (0600, atomic), `readScriptFile`, `listScriptFiles`, `deleteScriptFile`.
 - Runs: `CODE_RUNS_KEEP = 50`, `saveCodeRun`, replay files `saveCodeRunReplay` / `readCodeRunReplay` /
   `deleteCodeRunReplay`, `listCodeRuns`, `pruneCodeRuns`.
-- A run record carries `session`, a tag (none for a schedule or in single mode), from the start of the
-  run. While that session is live, `run_get`, `run_list`, `run_undo`, `run_cancel` and `run_code
-  {resume}` of another answer as if there were no such run (`_mayUseCodeRun`, `server/index.js`); the id
-  is never in a reply. `finish_session` stops its session's running and paused scripts (`cancelSession`
-  in `server/codemode/index.js`).
+- `run_code {resume}` takes only a record that says "paused" and `resumable`, with its replay file. One that says
+  "running" (`_markGoingOn`, `server/index.js`), or has a call that was running, answers that the last call may
+  or may not have been done.
+- A run record carries `session`, a tag (none for a schedule or in single mode), from the start of the run.
+  While that session is live, `run_get`, `run_list`, `run_undo`, `run_cancel` and `run_code {resume}` of
+  another answer as if there were no such run (`_mayUseCodeRun`, `server/index.js`); the id is never in a
+  reply. `finish_session` stops its session's running and paused scripts (`cancelSession` in
+  `server/codemode/index.js`).
+- No record of a session in incognito; one of a session not known yet waits in memory (`_unsavedRuns`): [incognito](../permissions/incognito.md).
 - Tools: `script_save` (`server/index.js`), `script_list`, `run_list`.
 
 ## Connected to
@@ -39,13 +43,13 @@ bridge restarts. Writes are temp-then-rename, mode 0600.
 - **owned-by:** bridge process.
 - **joins:** [code-mode](../tools/code-mode.md); [schedules](schedules.md) (scheduled scripts run via
   `RUN_SCRIPT`).
-- **looks-like-but-is-not:** [workflows-runs](workflows-runs.md) (extension-owned, step replay, no LLM);
-  the removed popup Scripts tab (see `AUTOMATION.md`).
+- **looks-like-but-is-not:** [workflows-runs](workflows-runs.md) (extension-owned, step replay, no LLM); the
+  removed popup Scripts tab (see `AUTOMATION.md`).
 
 ## If you change this
 
 - **Hits:** script / run JSON shape (no version field seen); `tests/script-save-policy.test.mjs`,
-  `tests/codemode.test.mjs`.
+  `tests/codemode.test.mjs`, `tests/run-record-crash.test.mjs`.
 - **Does not hit:** `chrome.storage`.
 - **Outside the tree:** users' existing `~/.autodom/scripts` and `runs` files. See
   [effects](../../effects/CONTEXT.md).

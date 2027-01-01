@@ -71,8 +71,8 @@ class Pipe {
 
 // helper: { serverDir, home, tmp } registers the native helper in the throwaway profile and nowhere
 // else. home and tmp are the test server's, where the helper finds that server's token; without a helper
-// the extension links to nothing.
-export async function launch({ extensionDir, helper, headed = false, binary = process.env.CHROME_BIN || DEFAULT_BINARY, args = [] }) {
+// the extension links to nothing. incognito: the user has allowed the extension in incognito.
+export async function launch({ extensionDir, helper, incognito = false, headed = false, binary = process.env.CHROME_BIN || DEFAULT_BINARY, args = [] }) {
   assertTestCopy(extensionDir);
   for (const dir of SYSTEM_HELPER_DIRS) {
     if (existsSync(join(dir, `${NATIVE_HELPER}.json`))) throw new Error(`${NATIVE_HELPER} is registered in ${dir}; a test browser would reach it`);
@@ -88,7 +88,11 @@ export async function launch({ extensionDir, helper, headed = false, binary = pr
     JSON.stringify({
       download: { default_directory: downloads, prompt_for_download: false },
       // Several downloads from one site, without the prompt nobody could answer.
-      profile: { default_content_setting_values: { automatic_downloads: 1 } },
+      profile: {
+        default_content_setting_values: { automatic_downloads: 1 },
+        // As a user who lets one site open windows. The cases use 127.0.0.1, but for this.
+        content_settings: { exceptions: { popups: { "http://localhost:*,*": { setting: 1 } } } },
+      },
     }),
   );
 
@@ -104,6 +108,7 @@ export async function launch({ extensionDir, helper, headed = false, binary = pr
   let child;
   let pipe;
   let extensionId;
+  let userId; // see asUser()
   let version;
 
   async function start() {
@@ -122,7 +127,7 @@ export async function launch({ extensionDir, helper, headed = false, binary = pr
           "--autoplay-policy=no-user-gesture-required",
           "--window-size=1280,900",
           // Nothing leaves the machine.
-          "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost",
+          "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost , EXCLUDE xyzzy.localhost",
           ...(headed ? [] : ["--headless=new"]),
           ...args,
           "about:blank",
@@ -138,8 +143,11 @@ export async function launch({ extensionDir, helper, headed = false, binary = pr
     pipe = new Pipe(child);
     version = (await pipe.send("Browser.getVersion", {}, undefined, 40000)).product;
     await pipe.send("Browser.grantPermissions", { permissions: ["geolocation"] });
-    extensionId = (await pipe.send("Extensions.loadUnpacked", { path: extensionDir }, undefined, 20000)).id;
+    extensionId = await load(extensionDir, incognito);
+    userId = null;
   }
+
+  const load = async (path, enableInIncognito) => (await pipe.send("Extensions.loadUnpacked", { path, enableInIncognito }, undefined, 20000)).id;
 
   async function evaluate(targetId, expression, timeout, userGesture = false) {
     const { sessionId } = await pipe.send("Target.attachToTarget", { targetId, flatten: true });
@@ -159,6 +167,30 @@ export async function launch({ extensionDir, helper, headed = false, binary = pr
     return targetInfos.find((t) => t.type === "page" && t.url.includes(urlPart));
   }
 
+  // Runs an expression in a page of its own at `url`, once `ready` is true there.
+  async function evaluateAt(url, ready, js) {
+    const { targetId } = await pipe.send("Target.createTarget", { url, background: true });
+    try {
+      for (let i = 0; i < 50 && !(await evaluate(targetId, `Boolean(${ready})`)); i++) await sleep(50);
+      return await evaluate(targetId, js);
+    } finally {
+      await pipe.send("Target.closeTarget", { targetId }).catch(() => {});
+    }
+  }
+
+  // What the user does with their windows, private ones too: from a second extension that
+  // may see them all, so it does not depend on what AutoDOM may do.
+  async function asUser(js) {
+    if (!userId) {
+      const dir = join(profile, "user-extension");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "manifest.json"), JSON.stringify({ manifest_version: 3, name: "The user", version: "1", permissions: ["tabs", "tabGroups"] }));
+      writeFileSync(join(dir, "blank.html"), "<!doctype html><title>user</title>");
+      userId = await load(dir, true);
+    }
+    return evaluateAt(`chrome-extension://${userId}/blank.html`, "globalThis.chrome?.windows", js);
+  }
+
   const driver = {
     name: "chrome",
     get version() {
@@ -176,6 +208,14 @@ export async function launch({ extensionDir, helper, headed = false, binary = pr
       userClick: async (id) => {
         const target = await find(urlPart);
         await evaluate(target.targetId, `document.getElementById(${JSON.stringify(id)}).click()`, 8000, true);
+      },
+      // The user's mouse: real input, which the page sees as trusted. Its tab has to be in front.
+      userPress: async (id) => {
+        const { targetId } = await find(urlPart);
+        const at = await evaluate(targetId, `(({ x, y, width, height }) => ({ x: x + width / 2, y: y + height / 2 }))(document.getElementById(${JSON.stringify(id)}).getBoundingClientRect())`, 8000);
+        const { sessionId } = await pipe.send("Target.attachToTarget", { targetId, flatten: true });
+        for (const type of ["mousePressed", "mouseReleased"]) await pipe.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 }, sessionId);
+        await pipe.send("Target.detachFromTarget", { sessionId }).catch(() => {});
       },
     }),
     // Real input, which the page sees as the user's (isTrusted). The answer to the
@@ -197,6 +237,7 @@ export async function launch({ extensionDir, helper, headed = false, binary = pr
       await Promise.race([pipe.send("Page.navigate", { url, transitionType: "address_bar" }, sessionId).catch(() => {}), sleep(1500)]);
       await pipe.send("Target.detachFromTarget", { sessionId }).catch(() => {});
     },
+    allowPopups: async () => {}, // on localhost, in the profile
     // As for anybody who loaded AutoDOM unpacked. Without it Chrome turns the extension off
     // when it reloads itself.
     async developerMode() {
@@ -209,6 +250,25 @@ export async function launch({ extensionDir, helper, headed = false, binary = pr
         await pipe.send("Target.closeTarget", { targetId }).catch(() => {});
       }
     },
+    // The switch "Allow in Incognito" on the extension's page. Chrome reloads the extension for it.
+    async allowIncognito(on) {
+      await driver.developerMode();
+      const set = `new Promise((r) => chrome.developerPrivate.updateExtensionConfiguration({ extensionId: ${JSON.stringify(extensionId)}, incognitoAccess: ${on} }, () => r(chrome.runtime.lastError?.message ?? null)))`;
+      const error = await evaluateAt("chrome://extensions/", "globalThis.chrome?.developerPrivate", set);
+      if (error) throw new Error(error);
+      incognito = on;
+    },
+    asUser,
+    // A private window the user opens, in front. Resolves to { windowId, tabId }.
+    openPrivate: (url) => asUser(`chrome.windows.create({ url: ${JSON.stringify(url)}, incognito: true, focused: true }).then((w) => ({ windowId: w.id, tabId: w.tabs[0].id }))`),
+    // Headless Chrome cancels every download of a private window until it is told where to put it.
+    async allowPrivateDownloads(urlPart) {
+      const { targetId } = await find(urlPart);
+      const { sessionId } = await pipe.send("Target.attachToTarget", { targetId, flatten: true });
+      await pipe.send("Page.setDownloadBehavior", { behavior: "allow", downloadPath: downloads }, sessionId); // for as long as this session is attached
+    },
+    focusWindow: (windowId) => asUser(`chrome.windows.update(${windowId}, { focused: true }).then(() => 1)`),
+    targets: async () => (await pipe.send("Target.getTargets")).targetInfos,
     // Runs an expression in the extension's service worker.
     async worker(js) {
       const { targetInfos } = await pipe.send("Target.getTargets");
@@ -216,6 +276,8 @@ export async function launch({ extensionDir, helper, headed = false, binary = pr
       if (!target) throw new Error("the service worker is not running");
       return evaluate(target.targetId, js);
     },
+    // A tab the user opens with the browser's own means, in front.
+    openTab: async (url) => void (await pipe.send("Target.createTarget", { url })),
     // Runs an expression in a page of the extension, where chrome.* works.
     async extension(js) {
       const url = `chrome-extension://${extensionId}/${EXTENSION_PAGE}`;
@@ -236,7 +298,8 @@ export async function launch({ extensionDir, helper, headed = false, binary = pr
         const { targetId } = await pipe.send("Target.createTarget", { url: `chrome-extension://${extensionId}/${EXTENSION_PAGE}`, background: true });
         try {
           for (let i = 0; i < 50 && !(await evaluate(targetId, "Boolean(globalThis.chrome?.sidePanel)")); i++) await sleep(50);
-          await evaluate(targetId, "chrome.windows.getLastFocused().then(({ id }) => id)").then((windowId) => evaluate(targetId, `chrome.sidePanel.open({ windowId: ${windowId} })`, undefined, true));
+          const windowId = await evaluate(targetId, "chrome.windows.getLastFocused().then(({ id }) => id)");
+          await evaluate(targetId, `chrome.sidePanel.open({ windowId: ${windowId} })`, undefined, true);
         } finally {
           await pipe.send("Target.closeTarget", { targetId }).catch(() => {});
         }
@@ -250,7 +313,7 @@ export async function launch({ extensionDir, helper, headed = false, binary = pr
     // Loads the extension again, as its Reload button does. chrome.runtime.reload()
     // leaves it disabled in a throwaway profile.
     async reloadExtension() {
-      extensionId = (await pipe.send("Extensions.loadUnpacked", { path: extensionDir }, undefined, 20000)).id;
+      extensionId = await load(extensionDir, incognito);
     },
     // Stops the extension's service worker, as Chrome does when it is idle.
     async stopWorker() {

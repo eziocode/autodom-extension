@@ -154,6 +154,7 @@ export function loadSw(page = {}) {
   });
   const chrome = autoStub();
   chrome.storage = { local: area(page.local), session: area(page.session), onChanged: event() };
+  chrome.extension.isAllowedIncognitoAccess = async () => true;
   chrome.runtime = autoStub();
   chrome.runtime.getManifest = () => ({ version: "8.0.1", manifest_version: 3 });
   chrome.runtime.id = "test";
@@ -168,6 +169,14 @@ export function loadSw(page = {}) {
   if (page.gecko) {
     for (const api of ["offscreen", "sidePanel", "tabCapture"]) chrome[api] = undefined;
     chrome.runtime.getPlatformInfo = async () => ({ os: "mac" });
+    for (const name of ["onBeforeSendHeaders", "onSendHeaders", "onHeadersReceived", "onBeforeRedirect", "onResponseStarted"]) chrome.webRequest[name] = event();
+    // page.siteAccess: false, or the origins the user has left it with
+    chrome.permissions = {
+      contains: async ({ origins }) => page.siteAccess === undefined || (page.siteAccess || []).some((origin) => origin === "<all_urls>" || origin === origins[0]),
+      getAll: async () => ({ permissions: [], origins: page.siteAccess === undefined ? ["<all_urls>"] : page.siteAccess || [] }),
+      onAdded: event(),
+      onRemoved: event(),
+    };
   }
   const cdp = [];
   const detached = [];
@@ -204,10 +213,14 @@ export function loadSw(page = {}) {
     async query() {
       return [...tabs.values()].map((t) => ({ ...t }));
     },
-    sendMessage: () => Promise.resolve(),
+    sendMessage: async (tabId, message) => void page.tabMessage?.(tabId, message),
   });
   chrome.scripting = {
-    async executeScript({ func, args, target, world }) {
+    async executeScript({ func, args, target, world, files }) {
+      if (files) return [{ frameId: 0 }];
+      // As Chromium does; Firefox takes it.
+      const missing = page.gecko ? -1 : (args || []).findIndex((arg) => arg === undefined);
+      if (missing >= 0) throw new Error(`Error at property 'args': Error at index ${missing}: Value is unserializable.`);
       calls.push({ name: func.name, args, target, world });
       order.push(`script:${func.name}`);
       const scripted = page.scripts?.[func.name];
@@ -271,6 +284,12 @@ export function loadSw(page = {}) {
   // Last chance to replace chrome.* stubs before the worker's top level runs.
   if (typeof page.setup === "function") page.setup(chrome, ctx);
   vm.createContext(ctx);
+  // Every supported browser has these; Node only from 25 on.
+  const Bytes = vm.runInContext("Uint8Array", ctx);
+  Bytes.fromBase64 ??= (text) => new Bytes(Buffer.from(text, "base64"));
+  Bytes.prototype.toBase64 ??= function () {
+    return Buffer.from(this).toString("base64");
+  };
   if (page.gecko) {
     delete ctx.importScripts;
     const manifest = JSON.parse(readFileSync(resolve(extensionDir, "manifest.json"), "utf8"));
@@ -295,7 +314,9 @@ export function loadSw(page = {}) {
       ws.waiting.set(id, (r) => {
         clearTimeout(timer);
         ws.waiting.delete(id);
-        resolve({ result: r.result, ms: Date.now() - t0 });
+        // As the agent gets it: the server takes the mark off (server/incognito.js).
+        const { __private: mark, ...rest } = r.result && typeof r.result === "object" && !Array.isArray(r.result) ? r.result : {};
+        resolve({ result: mark === undefined ? r.result : rest, mark, ms: Date.now() - t0 });
       });
       vm.runInContext("_onWsConn_TOOL_CALL(__msg)", Object.assign(ctx, { __msg: { type: "TOOL_CALL", id, tool: name, params, ...frame, ...fields } }));
     });

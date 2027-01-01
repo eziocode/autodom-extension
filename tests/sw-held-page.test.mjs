@@ -8,9 +8,10 @@ import { loadSw, panelSender, plain } from "./helpers/sw-harness.mjs";
 const settle = (ms = 25) => new Promise((r) => setTimeout(r, ms));
 const JAR = [{ name: "sid", value: "s3cr3t", domain: "x.test", path: "/" }];
 
-async function start({ rules, tab } = {}) {
+async function start({ rules, tab, gecko = false } = {}) {
   const read = [];
   const sw = loadSw({
+    gecko,
     tab: { url: "https://one.test/a", ...tab },
     local: rules ? { "autodom.approvalRules": rules } : undefined,
     // The minutes a question may stay open must not keep the test open.
@@ -34,8 +35,8 @@ test("a held call says which page it is about", async () => {
   assert.deepEqual((await call("get_cookies", VALUES)).shown, { site: "one.test", tabId: 1 });
 });
 
-test("approved for one site, the tab now shows another: not run, not remembered, asked anew", async () => {
-  const { call, go, read } = await start();
+for (const gecko of [false, true]) test(`approved for one site, the tab now shows another: not run, not remembered, asked anew (${gecko ? "Firefox" : "Chromium"})`, async () => {
+  const { call, go, read } = await start({ gecko });
   const { shown } = await call("get_cookies", VALUES);
   go("https://two.test/");
   const late = await call("get_cookies", VALUES, { confirmed: true, approvedFor: shown });

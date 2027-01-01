@@ -1,7 +1,7 @@
-// Phase 4 — Concurrency harness for the AutoDOM bridge.
+// Concurrency harness for the AutoDOM bridge.
 //
 // Repro: simulate multiple IDEs (IntelliJ + Copilot CLI + Codex) sharing
-// a single Chrome extension. We launch N stdio MCP clients (each its own
+// a single extension. We launch N stdio MCP clients (each its own
 // `node index.js` process), connect a fake Chrome extension over WS,
 // fire overlapping tool calls from all clients, and assert:
 //   - Each client gets exactly N responses (one per call) within
@@ -9,16 +9,14 @@
 //   - clientId is preserved end-to-end through the proxy.
 //   - PASS / FAIL printed clearly.
 //
-// This is the canonical regression test for the original bug ("MCP entry
-// goes inactive when multiple agents interfere"). Without Phase 2's
-// reconnect-grace + proxy auto-promotion, killing the primary mid-test
-// would cause every secondary call to error out; with Phase 2 in place
-// the secondaries recover transparently.
+// Reconnect grace and proxy auto-promotion are what it covers: without them,
+// killing the primary would make every call of the secondaries fail.
 //
 // Usage:  node server/test/test-concurrency.cjs
 //
 require("../../tests/helpers/isolate.cjs"); // first: own home, temp and data folders
 const cp = require("child_process");
+const readLock = require("./read-lock.cjs");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -85,7 +83,7 @@ async function main() {
   await new Promise((r) => setTimeout(r, 2500)); // let primary settle
 
   // 2) Fake Chrome extension connects to the primary on PORT.
-  const lock = JSON.parse(fs.readFileSync(LOCK, "utf8"));
+  const lock = readLock(LOCK);
   const ext = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { Authorization: `Bearer ${lock.token}` } });
   await new Promise((r) => ext.on("open", r));
   ext.send(JSON.stringify({ type: "KEEPALIVE" }));

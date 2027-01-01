@@ -17,8 +17,10 @@ export const TOKEN_LIFE_MS = 12 * 60 * 60 * 1000;
 export const TOKEN_GRACE_MS = 60 * 1000; // for a program that has just read the one before
 
 const CHALLENGE = /^[0-9a-f]{64}$/;
-const EXTENSION_ORIGIN = /^(chrome-extension:\/\/[a-p]{32}|moz-extension:\/\/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
-export const isFirefoxOrigin = (origin) => typeof origin === "string" && EXTENSION_ORIGIN.test(origin) && origin.startsWith("moz-");
+const CHROME_ORIGIN = /^chrome-extension:\/\/[a-p]{32}$/;
+const FIREFOX_ORIGIN = /^moz-extension:\/\/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+export const isFirefoxOrigin = (origin) => typeof origin === "string" && FIREFOX_ORIGIN.test(origin);
+const isExtensionOrigin = (origin) => typeof origin === "string" && (CHROME_ORIGIN.test(origin) || isFirefoxOrigin(origin));
 const ROLES = new Set(["browser", "server"]);
 
 export const newChallenge = () => randomBytes(32).toString("hex");
@@ -35,7 +37,7 @@ function sameText(a, b) {
  */
 export function linkProof(token, role, { port, origin, challenge }) {
   if (!token || !ROLES.has(role) || !Number.isInteger(port) || port <= 0) return null;
-  if (typeof origin !== "string" || !EXTENSION_ORIGIN.test(origin)) return null;
+  if (!isExtensionOrigin(origin)) return null;
   if (typeof challenge !== "string" || !CHALLENGE.test(challenge)) return null;
   // A JSON list, so no two inputs give the same text.
   return createHmac("sha256", token).update(JSON.stringify(["autodom-link", role, port, origin, challenge])).digest("hex");

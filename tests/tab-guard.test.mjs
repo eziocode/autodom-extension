@@ -32,6 +32,7 @@ function world({ created = false } = {}) {
     mark: (id, what) => void (what ? marks.set(id, what) : marks.delete(id)),
     markOf: (id) => marks.get(id) ?? null,
     giveToUser: (id) => isolation.disown(holders.get(id), id),
+    leftWindow: ({ id }) => w.left.has(id),
     isSession: (id) => /^ses_/.test(id) && !ended.has(id),
     ownsTab: (s, id) => holders.get(id) === s && !ended.has(s),
     managedTabIds: (s) => new Set([...holders].filter(([, h]) => h === s).map(([id]) => id)),
@@ -69,6 +70,7 @@ function world({ created = false } = {}) {
     guard, marks, tabs, holders, expected, ended, disowned,
     guardModule: ctx.AutoDOMTabGuard,
     driven: false,
+    left: new Set(), // tabs taken out of a window AutoDOM made for them
     watched: false, // does the page tell of the user's input?
     wait: (ms) => (time += ms),
     timersRun: () => Promise.all(timers.splice(0).map((fn) => fn())),
@@ -887,6 +889,51 @@ test("an event that woke the worker: what was there before is not known, so what
   w.guard.onNavigation("committed", { tabId: 7, frameId: 0, url: TWO, transitionType: "typed", transitionQualifiers: ["from_address_bar"] }, { early: true });
   await tick();
   assert.deepEqual(w.disowned, [[A, 7]]);
+});
+
+test("a tab that is no longer in the window AutoDOM made for it was taken by the user", async () => {
+  const w = await settled({ created: true });
+  w.expected.delete(7); // it left its group with that window
+  assert.equal(await w.check(), null);
+  w.left.add(7);
+  assert.equal((await w.check()).code, "TAB_MOVED");
+  assert.deepEqual(w.disowned, [[A, 7]]);
+});
+
+test("a tab opened from a lent one: the session's only when it is known that the user did not open it", async () => {
+  const play = async ({ active = true, watched = true, before = () => {} }) => {
+    const w = await settled();
+    w.tabs.get(7).active = active;
+    w.watched = watched;
+    w.guard.onActivated(7);
+    await tick();
+    w.did("click");
+    w.wait(1000);
+    before(w);
+    w.wait(500);
+    w.tabs.set(8, { id: 8, url: TWO, windowId: 1 });
+    w.holders.set(8, A);
+    await w.pump(w.guard.onChild({ id: 8, openerTabId: 7, windowId: 1 }));
+    return w.disowned.some(([, id]) => id === 8);
+  };
+  assert.equal(await play({}), false, "the session's click");
+  assert.equal(await play({ before: (w) => w.guard.userInput(7) }), true, "the user's click after it");
+  assert.equal(await play({ watched: false }), true, "the page cannot tell");
+  assert.equal(await play({ active: false, watched: false }), false, "nobody can have clicked in the background");
+});
+
+test("a load of the page's that Firefox ends and starts again when its answer comes is still the page's", async () => {
+  const w = await inFront();
+  const nav = (kind, more) => w.guard.onNavigation(kind, { tabId: 7, frameId: 0, url: TWO, ...more }, { tabActive: true });
+  nav("started");
+  nav("request", { requestId: "9", originUrl: "https://one.test/" });
+  await w.pump(new Promise((r) => setTimeout(r, 20)));
+  nav("failed", { error: "NS_BINDING_ABORTED" });
+  nav("started");
+  w.tabs.get(7).url = TWO;
+  nav("committed", { transitionType: "link", transitionQualifiers: [] });
+  await w.pump(new Promise((r) => setTimeout(r, 300)));
+  assert.deepEqual(w.disowned, []);
 });
 
 test("a tab opened from a created tab: the page's or the session's joins, the user's does not", async () => {

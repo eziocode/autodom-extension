@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { plain, ready } from "./helpers/sw-harness.mjs";
 
-test("listens in the extension's own world, to real events only", async () => {
-  const sw = await ready();
+for (const gecko of [false, true]) test(`listens in the extension's own world, to real events only (${gecko ? "Firefox" : "Chromium"})`, async () => {
+  const sw = await ready({ gecko });
   const injected = [];
   sw.chrome.scripting.executeScript = async (o) => (injected.push(o), [{ result: null }]);
   await sw.run("injectInteractionTracker(1)");

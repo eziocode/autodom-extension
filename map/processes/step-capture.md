@@ -13,26 +13,27 @@ How a step snapshot gets made and stored.
 
 ## Input → Movement → Output
 
-A bridge action finishes in the SW. If the flag and rules allow, the SW numbers the step, takes a
-small JPEG with a label that never contains typed text, and sends `STEP_FRAME`. The server
-validates and writes it to the session's temp folder; `step_trail` reads it back.
+A bridge action finishes in the SW. If the flag and rules allow, the SW numbers the step, takes a small JPEG
+with a label that never contains typed text, and sends `STEP_FRAME`. The server validates and writes it to
+the session's temp folder; `step_trail` reads it back.
 
 ## Why this shape
 
-Capture after the action, not before, so the frame shows the result; skip held, cancelled or
-failed calls so numbering matches what really happened.
+Capture after the action, not before, so the frame shows the result; skip held, cancelled or failed calls so
+numbering matches what really happened.
 
 ## Steps
 
 1. `_stepWanted` → `_withStepCapture` around the handler (`extension/background/service-worker.js`).
-2. `_stepAfter` skips `confirmRequired`, cancelled, dialog-open results, numbers the step, starts
-   capture; rules in `extension/background/step-trail.js`.
+2. `_stepAfter` skips `confirmRequired`, cancelled, dialog-open results, numbers the step, starts capture;
+   rules in `extension/background/step-trail.js`.
 3. `STEP_FRAME` → `_handleStepFrame` (`server/index.js`) → `createStepTrail` store (`server/step-trail.js`).
 4. Read via `step_trail` (`server/index.js`); removed on `finish_session` / client gone / exit / idle TTL.
 
 ## If you change this
 
-- **Hits:** privacy of labels; frame limits; `tests/step-trail-e2e.test.mjs`, `tests/sw-step-trail.test.mjs`.
+- **Hits:** privacy of labels; frame limits; `tests/step-trail-e2e.test.mjs`,
+  `tests/sw-step-trail.test.mjs`.
 - **Does not hit:** tool results.
 
 ## Surfaces

@@ -1,7 +1,8 @@
 import "../../tests/helpers/isolate.cjs"; // first: own home, temp and data folders
+import readLock from "./read-lock.cjs";
 import { WebSocket } from "ws";
 import { spawn } from "child_process";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "fs";
+import { mkdtempSync, rmSync, statSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { linkProof } from "../link-auth.js";
@@ -66,7 +67,7 @@ function tryConnect(opts, label) {
 }
 
 const lockPath = join(tmpdir(), `autodom-bridge-${PORT}.json`);
-const lock = JSON.parse(readFileSync(lockPath, "utf8"));
+const lock = readLock(lockPath);
 const st = statSync(lockPath);
 const mode = (st.mode & 0o777).toString(8);
 
@@ -158,6 +159,9 @@ const refusals = {
   "a wrong proof": (c) => ({ ...right(c), proof: "0".repeat(64) }),
   "no challenge for the server": (c) => ({ type: "LINK_PROOF", proof: proofFor(c) }),
   "a proof for another origin": (c) => right(c, OTHER_FX),
+  "a proof for Chrome's extension": (c) => right(c, PACKAGED_CHROME_ORIGIN),
+  "a proof for another port": (c) => ({ ...right(c), proof: linkProof(lock.token, "browser", { port: PORT + 1, origin: FX, challenge: c }) }),
+  "the token itself": (c) => ({ ...right(c), proof: lock.token }),
   "a proof made for the server's side": (c) => ({ ...right(c), proof: linkProof(lock.token, "server", { port: PORT, origin: FX, challenge: c }) }),
   "a proof already used": () => ({ ...right(linked.challenge), proof: usedProof }),
   "a proof that is not text": (c) => ({ ...right(c), proof: [proofFor(c)] }),
@@ -194,6 +198,10 @@ for (const [label, opts] of Object.entries({
   const r = await tryConnect(opts, label);
   check(`refused at the upgrade: ${label}`, !r.ok && r.status === 401, JSON.stringify(r));
 }
+
+const chrome = await pending({ origin: PACKAGED_CHROME_ORIGIN });
+chrome.send(rightProof(chrome.challenge, FX));
+check("refused: Firefox's proof on a socket of Chrome's extension", (await within(chrome.closed)) === 1008 && chrome.got.length === 1);
 
 for (const [who, origin] of [["an origin allowed by hand", CONFIGURED_MOZ_ORIGIN], ["the packaged Chrome extension", PACKAGED_CHROME_ORIGIN]]) {
   const c = await pending({ origin });

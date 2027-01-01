@@ -11,21 +11,20 @@ entity: ../../../server/index.js
 
 # Playwright-compatible aliases
 
-`PLAYWRIGHT_COMPAT_TOOLS` in `server/index.js`: tools named like Playwright MCP's
-(`browser_snapshot`, `browser_click`, …) that route to AutoDOM's own handlers.
+`PLAYWRIGHT_COMPAT_TOOLS` in `server/index.js`: tools named like Playwright MCP's (`browser_snapshot`,
+`browser_click`, …) that route to AutoDOM's own handlers.
 
 ## Why this shape
 
-Agents trained on Playwright MCP call `browser_*` names. Keeping them callable avoids failed
-turns; hiding them from `tools/list` saves ~6 KB of schema per session
-(`server/index.js`).
+Agents trained on Playwright MCP call `browser_*` names. Keeping them callable avoids failed turns; hiding
+them from `tools/list` saves ~14 KB of schema per session (`server/index.js`).
 
 ## Shape
 
-- Catalog: `PLAYWRIGHT_COMPAT_TOOLS`, 20 entries, `server/index.js`; registered by
+- Catalog: `PLAYWRIGHT_COMPAT_TOOLS`, 23 entries, 19 of them aliases, `server/index.js`; registered by
   `_registerPlaywrightCompatTool`, loop.
-- Alias test: any `browser_*` except `browser_fetch_raw`, plus `fetch_page_source`
-  (`_isPlaywrightAlias`). `browser_fetch_raw` is a real tool, always listed.
+- Alias test: any `browser_*` except `browser_fetch_raw`, plus `fetch_page_source` (`_isPlaywrightAlias`).
+  `browser_fetch_raw` is a real tool, always listed.
 - Dispatch: `_callPlaywrightCompatTool`; snapshot, screenshot, console, network and evaluate results go
   through ATK `compactResult`.
 

@@ -116,15 +116,21 @@
     return ellipsize(String(out || ""), 200);
   }
 
-  // The step failed if the tool said so.
+  // The step failed if the tool said so, if one of a batch or a field of a form did, or if nobody
+  // knows whether a step back or forward worked (_whyNotOk in service-worker.js).
   function resultOk(result) {
-    return !(result && typeof result === "object" && (result.error || result.success === false));
+    if (!result || typeof result !== "object") return true;
+    const unknown = /^(back|forward)$/.test(result.action) && result.loaded === false && !result.success;
+    const failedBatch = result.ok === false && !!result.executed && Array.isArray(result.results);
+    const failedField = result.success === true && Array.isArray(result.results) && result.results.some((r) => r?.selector !== undefined && r.error);
+    return !(result.error || result.success === false || failedBatch || failedField || unknown);
   }
 
   /** The STEP_FRAME the server stores. `snap` is { data (base64 jpeg), w, h }. */
   function buildFrame({ clientId, n, tool, params, result, tab, snap, max, now = Date.now }) {
     return {
       type: "STEP_FRAME",
+      incognito: false, // there are none of incognito tabs
       clientId,
       n,
       tool,

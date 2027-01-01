@@ -3,13 +3,13 @@
 //
 // Every task in tasks.mjs runs through a real AutoDOM server (ATK on, as
 // shipped) with a fake extension that answers from recordings of real pages
-// (tests/fixtures/codemode-bench, made by capture.mjs). Three ways:
+// (tests/fixtures/codemode-bench, made by capture.mjs). Four ways:
 //
 //   classic       the standard tools, used the usual way
 //   classic+exec  the standard tools, using execute_code wherever it helps
 //                 (the strongest non-Code-Mode baseline)
-//   code (hybrid) the same scripts with every tool still listed
-//                 (AUTODOM_CODE_MODE=1): the effect of chaining alone
+//   code (hybrid) the same scripts with the default tool list: the
+//                 effect of chaining alone
 //   code          AUTODOM_CODE_MODE=only: code_api once, then run_code
 //
 // The tool list dominates the raw totals, and clients usually prompt-cache

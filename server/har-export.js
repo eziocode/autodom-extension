@@ -79,7 +79,7 @@ export function toCurl(har) {
 // One artifact file: an absolute path ending in `ext`, or
 // ~/Downloads/autodom-<kind>/<time><ext>. Only in an allowed folder
 // (file-access.js), and never replaces a file unless overwrite. Returns the path written.
-export async function writeArtifact(kind, text, { path, ext, overwrite = false, folders = allowedFolders() } = {}) {
+export async function writeArtifact(kind, data, { path, ext, overwrite = false, folders = allowedFolders() } = {}) {
   let file;
   if (path) {
     if (!isAbsolute(path)) throw new Error(`path must be absolute: ${path}`);
@@ -88,7 +88,7 @@ export async function writeArtifact(kind, text, { path, ext, overwrite = false, 
   } else {
     file = join(homedir(), "Downloads", `autodom-${kind}`, `${new Date().toISOString().replace(/[:.]/g, "-")}${ext}`);
   }
-  return writeUserFile(file, text, folders, { overwrite });
+  return writeUserFile(file, data, folders, { overwrite });
 }
 
 // Where the files go: an absolute .har path (one file), an absolute

@@ -41,6 +41,19 @@ function setup(saved = {}, refuse = () => null, more = {}) {
 }
 const code = (c) => (err) => err.code === c;
 
+test("where a picture does not change the tab's size, none is set again after it", async () => {
+  for (const repaints of [true, false]) {
+    const t = setup({}, () => null, { repaints });
+    await t.size.setSize(1, "a", { width: 400, height: 500 });
+    t.sent.length = 0;
+    const shot = t.size.capture(1, FULL);
+    await tick();
+    t.pending[0].ok();
+    await shot;
+    assert.equal(t.sent.length, repaints ? 2 : 1, `${repaints}`);
+  }
+});
+
 test("a viewport capture sends no clip, so the live tab is never rescaled", async () => {
   const t = setup();
   const shot = t.size.capture(1, SHOT);

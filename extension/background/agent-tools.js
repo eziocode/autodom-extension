@@ -26,6 +26,16 @@
     documentId: { type: "string", description: "Document identity from that target" },
     hostPath: { type: "array", items: { type: "string" }, description: "Ordered open-shadow host selectors" },
   };
+  // The same as on the server's tools (INCOGNITO_PARAMS in server/index.js).
+  const INCOGNITO_WORDS = "true: incognito window, false: normal. Omit unless the user named one or the task needs a logged-out state. Incognito sessions share logins";
+  const INCOGNITO_PARAMS = {
+    incognito: {
+      type: "boolean",
+      description: INCOGNITO_WORDS,
+    },
+    incognitoReason: { type: "string", description: 'With incognito:true or a later change: "user asked", or what needs it' },
+  };
+
   const TOOL_CATALOG = [
     // ── Reads ──
     {
@@ -140,7 +150,7 @@
           credentials: {
             type: "string",
             enum: ["include", "omit", "same-origin"],
-            description: "Fetch credentials mode, default include",
+            description: "Fetch credentials mode, default include in normal tabs. From an incognito tab only omit works, and is the default",
           },
           responseType: {
             type: "string",
@@ -215,7 +225,7 @@
           credentials: {
             type: "string",
             enum: ["include", "omit", "same-origin"],
-            description: "Fetch credentials mode, default include",
+            description: "Fetch credentials mode, default include in normal tabs. From an incognito tab only omit works, and is the default",
           },
           countMode: {
             type: "string",
@@ -525,7 +535,7 @@
           targetY: { type: "number" },
           deltaX: { type: "number", description: "Drag this many px right instead of to a target" },
           deltaY: { type: "number", description: "Drag this many px down (negative = up) instead of to a target" },
-          mode: { type: "string", enum: ["auto", "mouse", "html5"], description: "auto (default) = real mouse, synthetic HTML5 fallback" },
+          mode: { type: "string", enum: ["auto", "mouse", "html5"], description: "auto (default) = real mouse, else synthetic events that fit the source" },
         },
       },
       danger: "write",
@@ -592,6 +602,7 @@
             enum: ["back", "forward", "reload"],
             description: "History navigation instead of url",
           },
+          ...INCOGNITO_PARAMS,
         },
       },
       danger: "write",
@@ -690,7 +701,7 @@
     },
     {
       name: "close_popup",
-      description: "Close a popup/window by windowId.",
+      description: "Close a popup window that your page opened, by windowId. Other windows are refused.",
       parameters: {
         type: "object",
         properties: { windowId: { type: "integer" } },
@@ -723,6 +734,7 @@
         properties: {
           url: { type: "string" },
           active: { type: "boolean" },
+          ...INCOGNITO_PARAMS,
         },
         required: ["url"],
       },
@@ -925,7 +937,7 @@
       },
     },
 
-    // ── New Interaction Tools ──
+    // ── Interaction Tools ──
     {
       name: "double_click",
       description: "Double-click an element by CSS selector. Use for inline-rename, expanding nodes, or any UI that requires dblclick.",
@@ -1205,15 +1217,24 @@
     );
   }
 
+  // The native dialog a result names, the last one of a batch: handle_dialog answers
+  // only one the agent was told about.
+  function namedDialog(result) {
+    const steps = Array.isArray(result.results) ? result.results.map((step) => step?.result) : [];
+    const dialog = [result, ...steps].map((r) => r?.page_changes?.dialog || r?.dialog).filter(Boolean).at(-1);
+    return dialog && { dialog };
+  }
+
   function truncateToolResult(toolName, result) {
     if (result == null) return result;
     // Wholesale strip screenshot bytes — never feed base64 images back to text models.
-    if (toolName === "take_screenshot") {
+    if (toolName === "take_screenshot" && !result.error) {
       return {
         ok: true,
         message:
           "Screenshot captured. (Image data not included in tool output to save tokens.)",
         ref: result?.ref || result?.id || null,
+        ...(result.note && { note: result.note }),
       };
     }
     // Clone shallowly and truncate known oversized fields
@@ -1251,6 +1272,8 @@
           ok: out.ok !== false && !out.error,
           truncated: true,
           ...(out.contextHighlights?.length && { contextHighlights: out.contextHighlights }),
+          ...namedDialog(out),
+          ...(typeof out.note === "string" && { note: truncateString(out.note, 2000, "note") }),
           ...(out.verificationId && { verificationId: out.verificationId, nextOffset: out.nextOffset }),
           summary: truncateString(json, 12000, "result"),
         };
@@ -1264,6 +1287,7 @@
 
   globalThis.AutoDOMAgent = {
     TOOL_CATALOG,
+    INCOGNITO_WORDS,
     formatToolsForOpenAI,
     formatToolsForAnthropic,
     formatToolsForOllama,
