@@ -72,8 +72,8 @@ AutoDOM can read, so it can also link, as a program or as a browser.
 
 For a build with another extension ID, add the ID with `AUTODOM_ALLOWED_EXTENSION_IDS` or
 `AUTODOM_ALLOWED_EXTENSION_ORIGINS`, and register the helper for it
-(`autodom setup --extension-id <id>`, or from a clone
-`node scripts/native-host-install.mjs --extension-id <id>`). Later setups and updates keep it.
+(`autodom setup --browsers <browser> --extension-id <id>`, or from a clone
+`./setup.sh` with the same options). Later setups and updates keep it.
 
 ### Firefox
 
@@ -489,15 +489,31 @@ holds `server/`, `extension/` and `install.json`, a record of which launcher put
 The folder is in your home directory, and the postinstall step never creates it as root.
 
 - **What the postinstall step does.** `npm install -g` runs `autodom --postinstall`, which
-  prepares `~/AutoDOM` and registers the native helper (`com.autodom.bridge`, below) for the
-  Chromium browsers it finds, and for Firefox if it was started before. AutoDOM's step makes no network request, prints nothing, and always exits 0.
+  prepares `~/AutoDOM` and renews the native helper (`com.autodom.bridge`, below) in the browsers
+  that have it already. It registers it in no other browser. AutoDOM's step makes no network request, prints nothing, and always exits 0.
 - **When it does nothing.** Under `sudo` or as root (a root-owned `~/AutoDOM` and a helper
   registered for root would help nobody), for a local (non-global) install, and when
   `AUTODOM_SKIP_POSTINSTALL` is set. `autodom setup` does the same work on request and reports
   problems.
+- **What `autodom setup` writes.** Only what you tick, after it has shown every file and registry key and you have said
+  yes (or with `--yes`):
+  - the helper's manifest in each chosen browser's folder (Windows: a registry key of yours), and the file that starts the
+    helper;
+  - one entry in the settings file of each chosen AI tool. Everything else in the file stays; a backup with the same
+    access rights is kept beside it as `<file>.autodom-backup-<time>`. It can hold the same secrets as the file:
+    delete it when you no longer need it;
+  - the skill file in the chosen folders;
+  - `setup.json` in AutoDOM's data folder (`~/.autodom`): which files and entries it wrote, with a hash of each entry and
+    no contents. Only you can read it. `autodom uninstall` takes out only what this names and what is still unchanged.
+
+  It never prints the contents of a settings file: one that it cannot read is named with the line only, and somebody
+  else's entry without its command. Its only request to another server is to Mozilla's public API, when you choose
+  Firefox. It needs no administrator rights; only `setup.sh --company-policy` (`setup.ps1 -CompanyPolicy`) does, for the
+  browser policy.
 - **Who owns the native helper.** The helper is registered per user (no admin) and its manifest
-  allows only AutoDOM's extension ID, in Firefox the ID of its page at Mozilla. Installing claims it: `npm install`, `autodom setup` and
-  `setup.sh` register it for the server folder they run from, even if another checkout had it.
+  allows only AutoDOM's extension ID, in Firefox the ID of its page at Mozilla. `autodom setup` and
+  `setup.sh` register it for the server folder they run from, in the browsers you choose, and `npm install` renews it where it
+  is registered, even if another checkout had it.
   An ordinary start (`autodom` run by your IDE) never takes it from a checkout that still
   exists; it repairs the registration only when the registered `native-host.js` is gone. In a
   helper's manifest for Firefox that names an earlier add-on ID, the server of the same folder puts the current one.

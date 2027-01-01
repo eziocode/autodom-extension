@@ -3,9 +3,9 @@
 //
 // The helper (server/native-host.js) is what lets the extension's Bridge
 // check / Fix kill stale AutoDOM servers and start a fresh one without a
-// terminal. This module is the one place that knows how to register it; the
-// command scripts/native-host-install.mjs, setup.sh / setup.ps1 and the npm
-// launcher all go through it.
+// terminal. This module is the one place that knows how to register it;
+// setup (server/setup), the command scripts/native-host-install.mjs and the
+// npm launcher all go through it.
 //
 // Writes, per user (no admin needed):
 //   - a launcher wrapper with the absolute node path baked in: Chrome

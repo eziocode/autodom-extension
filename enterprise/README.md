@@ -100,15 +100,14 @@ AutoDOM needs Firefox 153 or newer. After the install Firefox keeps the add-on u
 ### The native helper
 
 The policy installs the add-on only. The add-on does not link without the native helper
-`com.autodom.bridge`, and that is registered for each user, without admin rights. Run this as the user,
-after Firefox was started once:
+`com.autodom.bridge`, and that is registered for each user, without admin rights. Run this as the user:
 
 ```bash
 npm install -g @aswincodes/autodom
-autodom setup --browser firefox --no-wait
+autodom setup --browsers firefox --yes --no-wait
 ```
 
-It writes the helper's manifest to the place where Firefox looks for it:
+The second command ends with exit code 2 while the add-on is not linked yet. It writes the helper's manifest to the place where Firefox looks for it:
 
 | OS | Manifest of the helper |
 |---|---|

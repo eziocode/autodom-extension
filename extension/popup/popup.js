@@ -235,7 +235,7 @@ async function maybeShowUpdateInstallInterventionPrompt(availableUpdate) {
     const alreadyShown = stored?.[UPDATE_INSTALL_INTERVENTION_VERSION_KEY] || "";
     if (alreadyShown === version) return;
     showPopupToast(
-      `v${version} is available but couldn't apply automatically. ${setupIsScript ? `Re-run ${setupCommand}` : `Run ${setupCommand}`}, or update manually via your browser's Extensions page.`,
+      `v${version} is available but couldn't apply automatically. ${setupIsScript ? "Run bash update.sh in your AutoDOM folder" : `Run ${setupCommand}`}, or update manually via your browser's Extensions page.`,
       "warn",
       5200,
     );

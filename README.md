@@ -54,9 +54,36 @@ npm install -g @aswincodes/autodom
 autodom setup
 ```
 
-`autodom setup` opens the `extension` folder and your browser's extensions page. Turn on **Developer mode** and
-drag the folder onto the page, or press **Load unpacked** and paste the path, which setup has copied. Setup
-waits until the extension is linked. Run it again at any time, for example for a second browser.
+`autodom setup` asks what to set up, with what it finds on your computer already ticked:
+
+```text
+  Browsers
+  › [x] Google Chrome
+    [ ] Microsoft Edge (not found on this computer)
+  Space: on or off   a: all   Enter: go on   Ctrl-C: stop
+```
+
+1. **Tick** your browsers, the AI tools that may use them, and where you want the
+   [skill file](INSTALL.md#the-agent-guide-as-a-skill).
+2. **Look** at the list of every file that will change, and confirm. Only AutoDOM's own entry is added to a settings
+   file; the rest of it stays, and a backup is kept beside it.
+3. **Add the extension.** A browser lets only you do that. Setup opens the `extension` folder and the extensions page:
+   turn on **Developer mode** and drag the folder onto the page, or press **Load unpacked** and paste the path, which
+   setup has copied. It waits until the browser is linked, then goes on with the next one.
+4. **Restart** the AI tools that it names.
+
+Run it again at any time, for example for a second browser. What is set up already stays as it is.
+
+| Command | What it does |
+|---|---|
+| `autodom setup --dry-run` | Shows what would change, and changes nothing |
+| `autodom setup --browsers chrome,firefox --clients claude-code,cursor --yes` | Without questions, for scripts |
+| `autodom status` | What is set up, what is broken, and how to mend it |
+| `autodom uninstall` | Takes out what setup added, and only that |
+
+**Not tested:** setup on Windows and Linux, and with browsers other than Chrome and Firefox. The settings files of the
+AI tools are written as their documentation says, but not every tool was tried with them. `autodom setup --help` lists
+all names and options.
 
 - The server and the extension are copied to `~/AutoDOM` (`%USERPROFILE%\AutoDOM` on Windows) and run from
   there. AutoDOM keeps that folder up to date itself, see [UPDATES.md](UPDATES.md).
@@ -70,16 +97,16 @@ uninstall.
 
 ### Other ways to install
 
-- **From a clone of [the repository](https://github.com/eziocode/autodom-extension), or for many computers:** `setup.sh` and `setup.ps1` install the server, write the MCP entry
-  for the IDEs they find, and can install the extension by browser policy. The managed policy path is for
+- **From a clone of [the repository](https://github.com/eziocode/autodom-extension), or for many computers:** `setup.sh` and `setup.ps1` install the server's packages and then ask the same questions. With `--company-policy` they
+  also install the extension by browser policy, which needs administrator rights. The managed policy path is for
   Chrome and Edge, and best-effort for Brave; Arc, Ulaa, and other browsers use the unpacked/manual path. See
   [INSTALL.md](INSTALL.md#from-a-clone-development-fleets) and [enterprise/README.md](enterprise/README.md).
-- **Moving from a clone to the npm install:** `autodom setup` asks before it changes each old IDE entry and
-  keeps a backup. See [INSTALL.md](INSTALL.md#install-with-npm-recommended).
+- **Moving from a clone to the npm install:** `autodom setup` ticks the AI tools that still start the clone and changes
+  them when you confirm. See [INSTALL.md](INSTALL.md#install-with-npm-recommended).
 
 ## Connect your AI tool
 
-The MCP server is the command `autodom`, without arguments:
+`autodom setup` does this for the tools in the table. By hand: the MCP server is the command `autodom`, without arguments:
 
 ```json
 { "mcpServers": { "autodom": { "command": "autodom" } } }
@@ -96,12 +123,13 @@ On Windows most clients cannot start npm's `autodom.cmd` directly. Use this ther
 | Claude Code | run `claude mcp add --scope user autodom -- autodom` (on Windows `-- cmd /c autodom`) |
 | Claude Desktop | `claude_desktop_config.json`; macOS: `~/Library/Application Support/Claude/` |
 | Cursor | `~/.cursor/mcp.json` |
-| VS Code | `.vscode/mcp.json`; the key is `servers`, not `mcpServers` |
+| VS Code | `.vscode/mcp.json` in a project, or `mcp.json` of your user profile, which setup uses; the key is `servers`, not `mcpServers` |
 | JetBrains IDEs | Settings → Tools → MCP Servers |
 | Codex | `~/.codex/config.toml`: `[mcp_servers.autodom]` with `command = "autodom"` |
 | Gemini CLI | `~/.gemini/settings.json` |
+| Windsurf | `~/.codeium/windsurf/mcp_config.json` |
 
-The **Config** tab of AutoDOM's popup ([how to open it](#check-that-it-works)) shows the snippet for each of these and for Windsurf, ready to copy. The
+The **Config** tab of AutoDOM's popup ([how to open it](#check-that-it-works)) shows the snippet for each of these, ready to copy. The
 paths for all systems, and the entry for a clone, are in [INSTALL.md](INSTALL.md#step-3--configure-your-ide).
 Restart the client after you changed its configuration.
 
@@ -181,7 +209,7 @@ emulation, PDF, video, and more. [docs/TOOLS.md](docs/TOOLS.md) lists them all.
 > when it comes back is not known. Until then you can
 > [load the add-on for one session](INSTALL.md#install-for-development-the-temporary-add-on) from a clone. Testers can
 > [install it for good in Firefox ESR](INSTALL.md#install-for-testers-for-good-in-firefox-esr).
-> `autodom setup --browser firefox` looks at the page each time and names it once it works again.
+> `autodom setup --browsers firefox` looks at the page each time and names it once it works again.
 
 The add-on has the same tools, with the same names and answers. A tool or option that Firefox does not allow
 says so: `<tool or option> is not possible in Firefox: <reason>`.
@@ -242,6 +270,7 @@ vulnerability.
 
 | Symptom | Fix |
 |---|---|
+| Something does not work after the setup | `autodom status` names what is broken, with the fix |
 | Popup shows Problem or Set up AutoDOM | Read the line under the word; run Bridge check, then Fix; reload the extension; check that the port (Config → Advanced) is the server's |
 | Popup shows Standby | Another browser is the active one; press **Use this browser** |
 | IDE lists no tools, or says "Transport closed" | Check that it can run `autodom` (in a clone: an absolute path to `server/index.js`), run `node -v`, restart the IDE. More steps in [INSTALL.md](INSTALL.md#troubleshooting) |

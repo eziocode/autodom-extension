@@ -27,7 +27,7 @@ server/
   sessions.js, browser-registry.js, approvals.js, tool-tiers.js, domain-policy.js, link-auth.js
   atk/           output compaction, recall store, snapshot diff, statistics, rules
   codemode/      run_code sandbox and the autodom.* API
-  setup/         autodom setup and autodom revoke
+  setup/         autodom setup, status, uninstall and revoke (start at map/objects/bridge/setup.md)
   self-restart.js, update-utils.js, bridge-reaper.js, native-host.js
   automation-store.js, har-export.js, viewer-app.js, step-trail.js, dialog-notes.js
   test/          tests that start real server processes

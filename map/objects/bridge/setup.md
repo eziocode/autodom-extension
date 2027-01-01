@@ -14,7 +14,9 @@ entity: ../../../server/setup/flow.js
 `autodom setup`, `autodom status` (also `doctor`) and `autodom uninstall`, and `autodom revoke`
 ([ws-auth](../permissions/ws-auth.md)): `server/setup/cli.js`, one program with the flags `--status`,
 `--uninstall`, `--revoke`. In an npm install it works on the [AutoDOM folder](app-folder.md), in a clone
-on the clone.
+on the clone; `setup.sh` and `setup.ps1` install the server's packages, test the server
+(`scripts/mcp-selftest.mjs`) and start it. They write nothing else, but for the browser policy with
+`--company-policy` (`enterprise/`).
 
 ## Why this shape
 
@@ -40,6 +42,9 @@ it in temporary folders.
 - `ide-configs.js`: where each client keeps its servers (`configLocations`), what an entry starts (`runs`),
   and the changes of it. VS Code: the file of the user profile, key `servers`; `~/.vscode/mcp.json` is only
   looked through for old entries. JetBrains: every IDE folder from 2025.1 on, two files each.
+- Variables that move a client's settings are followed (`movedTo`: `CODEX_HOME`, `CLAUDE_CONFIG_DIR`,
+  `GEMINI_CLI_HOME`, `COPILOT_HOME`), or a client would be called ready that reads another file. An uninstall
+  also looks at the files in the record. `tests/helpers/isolate.cjs` takes the variables away.
 - `config-text.js`: the text of JSON, TOML and JetBrains' XML. Only the entry changes, every other
   character stays. What cannot be read throws `Unreadable` with the line and never a word of the text.
 - `client-files.js` (`changeFiles`): backup `<file>.autodom-backup-<time>`, temporary file, "changed
@@ -58,7 +63,7 @@ it in temporary folders.
 
 - **owns:** `setup.json`; the entries, skill files and helper registrations it wrote.
 - **joins:** [app-folder](app-folder.md), [native-host](native-host.md), [active-browser](active-browser.md).
-- **looks-like-but-is-not:** `setup.sh` / `setup.ps1`, the scripts of a clone.
+- **looks-like-but-is-not:** `setup.sh` / `setup.ps1`, which only prepare a clone for it.
 
 ## If you change this
 
@@ -76,10 +81,11 @@ it in temporary folders.
 | Surface | Role |
 |---|---|
 | `autodom setup`, `status`, `uninstall` | the user |
-| `scripts/jetbrains-mcp-upsert.mjs` | uses `config-text.js` and `client-files.js` |
+| `setup.sh`, `setup.ps1` | start it in a clone or share bundle |
+| `scripts/jetbrains-mcp-upsert.mjs` | uses `config-text.js` and `client-files.js`; nothing calls it any more |
 
 ## See
 
 - Source: `server/setup/`
-- Test: `tests/setup-*.test.mjs`, `server/test/test-npm-launcher.cjs`, `tests/e2e/setup.mjs` (real Chrome
+- Test: `tests/setup-*.test.mjs` (`setup-script` runs `setup.sh` in a copy of the clone), `server/test/test-npm-launcher.cjs`, `tests/e2e/setup.mjs` (real Chrome
   and Firefox, not in CI)

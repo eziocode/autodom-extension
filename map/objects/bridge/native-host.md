@@ -49,7 +49,7 @@ applies the reaper policy, and starts a detached `--bridge-only` broker.
 - CLI: `node server/native-host.js --cli status|flush|restart|version`.
 - Registered per Chromium browser, and for Firefox, by `server/native-host-install.js` (`HOST_NAME`,
   `installNativeHost`, `uninstallNativeHost`); `scripts/native-host-install.mjs` is a thin command over it
-  (same flags, output, exit 2 when nothing was registered), run from `setup.sh` / `setup.ps1`. Wrapper
+  (same flags, output, exit 2 when nothing was registered), for doing it by hand. Wrapper
   `native-host.sh` / `.bat` bakes in the node path (`stableNodePath({ env, execPath, platform })`: the first
   `node` on PATH, skipping npm's script folders `node_modules/.bin` and `node-gyp-bin`, else the running
   node, which is what an npm postinstall gets). The `.bat` (`windowsWrapperText`) is `@chcp 65001 >nul`,
@@ -135,7 +135,6 @@ applies the reaper policy, and starts a detached `--bridge-only` broker.
 | Surface | Role |
 |---|---|
 | popup / Bridge check & Fix | calls |
-| setup scripts | install |
 | `autodom setup` / npm postinstall | install for the chosen browsers / renew |
 
 ## See

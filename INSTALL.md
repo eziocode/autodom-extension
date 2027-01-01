@@ -30,12 +30,13 @@ browser's toolbar, then the gear in the side panel.
 | IDE | MCP Config |
 |---|---|
 | **IntelliJ IDEA / WebStorm / PyCharm / GoLand / Rider** | Settings → Tools → MCP Servers |
-| **VS Code** | `.vscode/mcp.json` in the workspace root |
+| **VS Code** | `mcp.json` of your user profile, or `.vscode/mcp.json` in the workspace root |
 | **Cursor** | `~/.cursor/mcp.json` (Win: `%USERPROFILE%\.cursor\mcp.json`) |
 | **Claude Desktop** | macOS: `~/Library/Application Support/Claude/...` &nbsp;•&nbsp; Win: `%APPDATA%\Claude\...` &nbsp;•&nbsp; Linux: `~/.config/Claude/...` |
 | **Gemini CLI** | `~/.gemini/settings.json` (Win: `%USERPROFILE%\.gemini\settings.json`) |
 | **Codex CLI** | `~/.codex/config.toml` (Win: `%USERPROFILE%\.codex\config.toml`) |
-| **Claude Code** | the command `claude mcp add`, see below |
+| **Windsurf** | `~/.codeium/windsurf/mcp_config.json` |
+| **Claude Code** | `~/.claude.json`; by hand with the command `claude mcp add`, see below |
 
 ### Port Requirement
 
@@ -66,28 +67,23 @@ installs are not supported yet: the first start fails with a clear error.
 
 npm 11 may print `npm warn install-scripts … has install scripts not yet covered by allowScripts`.
 That is expected and harmless: npm skipped AutoDOM's postinstall step, and `autodom setup` does the
-same work (it copies AutoDOM to `~/AutoDOM` and registers the native helper). You do not need
+same work (it copies AutoDOM to `~/AutoDOM`). You do not need
 `--allow-scripts`.
 
 1. **Install** with the line above. It needs Node.js v20.19+, v22.12+, or v23+.
-2. **Add the extension as `autodom setup` shows.** Setup opens the `extension` folder in your
-   file manager with it selected, copies the folder's path, and opens your browser's
-   extensions page. Turn on **Developer mode**, then drag the folder onto the page (or press
-   **Load unpacked** and paste the path). Setup waits until the extension links to the bridge
-   and prints `Linked: <browser>`. If it times out it prints what to check; run
-   `autodom setup` again at any time (for example for a second browser). Flags:
-   `--port <n>`, `--browser <id|none>` (pick the browser to open, or `none` to open no page),
-   `--no-wait`, and two that stay in force for later runs and updates:
-   - `--browser-dir <folder>`: a Chromium browser or profile folder that setup does not know (for example
-     one started with `--user-data-dir`, or Ulaa on Linux). `chrome://version` shows it as "Profile
-     Path"; leave out the last name (`Default`). macOS and Linux only.
-   - `--extension-id <id>`: a build of AutoDOM with an ID of its own. The server needs that ID too, see
-     [SECURITY.md](SECURITY.md).
-
-   To forget both, run `node scripts/native-host-install.mjs --uninstall` from a clone or a share bundle, then
-   setup again.
-3. **Point your AI tool at AutoDOM.** The MCP server is the command `autodom` with no
-   arguments. Put this in your IDE's MCP config (locations in the table above):
+2. **Run `autodom setup`** and tick what you want: browsers, AI tools, and places for the
+   [skill file](#the-agent-guide-as-a-skill). What is on your computer is ticked already. Keys: arrows, Space, `a`
+   for all, Enter, Ctrl-C to stop. Where a terminal cannot do that, type the numbers.
+   - Setup shows every file and registry key that it will change, and asks once more.
+   - An entry of the same name that starts something else is replaced only when you say yes to that question.
+   - A settings file that it cannot read, such as one with comments, is left alone: setup names the line and prints
+     the entry to add by hand. The other areas go on.
+   - A browser lets only you add the extension. Setup opens the `extension` folder in your file manager, copies its
+     path and opens the extensions page. Turn on **Developer mode**, then drag the folder onto the page (or press
+     **Load unpacked** and paste the path). Setup goes on when the browser is linked; Enter checks at once, `s` skips.
+   - At the end it checks each part: ready (`✓`), something for you to do (`!`) or failed (`✗`), with the fix.
+3. **Restart the AI tools** that setup names. For a tool that it does not know, or to do it by hand: the MCP server is
+   the command `autodom` with no arguments. Put this in the tool's MCP config (locations in the table above):
 
    ```json
    { "mcpServers": { "autodom": { "command": "autodom" } } }
@@ -124,38 +120,67 @@ same work (it copies AutoDOM to `~/AutoDOM` and registers the native helper). Yo
    `args` to the full path of the package's `bin/autodom.mjs` (on Windows `where autodom` may
    list a `.cmd` shim, which is not that file).
 
-Then restart your IDE and open the AutoDOM popup: it should say **Ready** (see
-[Status words](#status-words)).
+The AutoDOM popup should then say **Ready** (see [Status words](#status-words)).
 
-> **Already installed from a clone?** You can keep using the clone (run `./setup.sh`, or
-> `setup.ps1` on Windows, there as before), or let `autodom setup` do the move. Do not mix the
-> two: with both registered, which folder serves the browser depends on which one started first.
-> What `autodom setup` does for a clone install:
->
-> - **Old IDE entries.** In a terminal it asks `[Y/n]` for each old entry it finds and rewrites
->   the ones you accept to the command `autodom`. Before each rewrite it keeps a backup named
->   `<file>.autodom-backup-<YYYYMMDD-HHMMSS>` next to the file. Press Ctrl-C or Ctrl-D at a
->   prompt to stop setup there: the remaining entries are left as they are and nothing else is
->   changed. Without a terminal it changes nothing and lists the entries it found, so you can
->   change them yourself.
-> - **The old bridge.** An old bridge is asked to stop once nothing is using it (not when you
->   declined every old entry). If it cannot be asked, setup says to restart your AI tools and
->   then prints the command that stops it; until then the browser still links through the old
->   bridge.
-> - **The extension.** Step 2 tells you to remove the AutoDOM you loaded from the old folder,
->   then drag the highlighted `extension` folder onto the page. An AutoDOM installed by your
->   company stays as it is.
->
-> Your clone is left as it is. The popup offers the same move: a banner reading **AutoDOM now
-> installs with npm and updates itself.** and a **Move to the npm install** section in the
-> **Config** tab. That tab also shows a snippet to copy for Claude Code, Claude Desktop, Codex,
-> Cursor, VS Code, JetBrains (Copilot and AI Assistant), Gemini CLI and Windsurf.
+### Options of setup, status and uninstall
+
+```bash
+autodom setup --browsers chrome,firefox --clients claude-code,cursor --skills claude-code --yes
+```
+
+| Option | Meaning |
+|---|---|
+| `--browsers <list>` | `chrome`, `edge`, `brave`, `ulaa`, `vivaldi`, `chromium`, `arc`, `firefox` |
+| `--clients <list>` | `claude-code`, `claude-desktop`, `codex`, `cursor`, `vscode`, `jetbrains`, `copilot-jetbrains`, `gemini`, `windsurf` |
+| `--skills <list>` | `claude-code`, `agents` (Codex, Gemini CLI, Windsurf), `cursor`, `copilot` |
+| `--scope user\|project` | Skill files for all projects, or for the folder you are in |
+| `--yes` | Do not ask. Without a terminal it is needed, together with at least one list |
+| `--dry-run` | Show what would change, change nothing |
+| `--no-wait` | Do not wait for the link |
+| `--port <n>`, `--name <name>` | Another port than 9876, another name for the entry than `autodom` |
+| `--browser-dir <folder>` | A Chromium browser or profile folder that setup does not know, for example one started with `--user-data-dir`, or Ulaa on Linux. `chrome://version` shows it as "Profile Path"; leave out the last name (`Default`). macOS and Linux only. Later runs keep it |
+| `--extension-id <id>` | A build of AutoDOM with an ID of its own. Later runs keep it. The server needs that ID too, see [SECURITY.md](SECURITY.md) |
+
+Each list takes names with commas, `all` for what is on this computer, or `none`. `--browser <id>` and
+`--browser none` from older versions still work: one browser, no questions. `autodom uninstall --all` also forgets the
+folders and IDs given with `--browser-dir` and `--extension-id`.
+
+`autodom status` (or `autodom doctor`) shows what is set up and what is broken. It changes nothing and starts no server.
+`autodom uninstall` takes `--browsers`, `--clients`, `--skills`, `--all`, `--yes` and `--dry-run`, see
+[Uninstalling](#uninstalling).
+
+Exit codes: 0 all ready, 1 something failed, 2 something is left for you to do (such as adding the extension), 3 wrong
+option, 130 stopped.
+
+Setup follows the variables that move a tool's settings: `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GEMINI_CLI_HOME` and
+`COPILOT_HOME`. Set them in the terminal where you run setup, too.
+
+**What was tested:** macOS with Chrome and Firefox. Setup on Windows and Linux, the other browsers, and whether each AI
+tool accepts its file were not. For Copilot in JetBrains on Windows the place of the file is not confirmed. If a tool
+does not show AutoDOM, please use its snippet from the popup's **Config** tab, and tell us.
+
+### Moving from a clone
+
+You can keep using the clone (run `./setup.sh`, or `setup.ps1` on Windows, there as before), or let `autodom setup` do
+the move. Do not mix the two: with both registered, which folder serves the browser depends on which one started first.
+
+- **Old entries.** Tools that start the clone are ticked. When you confirm, their entry becomes the command `autodom`,
+  with its port and its other settings, and the file gets a backup named
+  `<file>.autodom-backup-<YYYYMMDD-HHMMSS>` beside it. What you untick stays as it is.
+- **The old server** is asked to stop once nothing is using it, unless you unticked all old entries. If it cannot be
+  asked, setup says to restart your AI tools and prints the command that stops it.
+- **The extension.** The steps tell you to remove the AutoDOM you loaded from the old folder first. An AutoDOM
+  installed by your company stays as it is.
+
+Your clone is left as it is. The popup offers the same move: a banner reading **AutoDOM now installs with npm and
+updates itself.** and a **Move to the npm install** section in the **Config** tab.
 
 ### Where it lives
 
 `npm install -g` also runs a postinstall step that prepares `~/AutoDOM`
 (`%USERPROFILE%\AutoDOM` on Windows; set `AUTODOM_APP_DIR` to use another folder) and
-registers the native helper. It does nothing under `sudo`, outside a global install, or when
+renews the native helper in the browsers that have it. It adds the helper to no other browser: `autodom setup` does
+that for those you tick. The step does nothing under `sudo`, outside a global install, or when
 `AUTODOM_SKIP_POSTINSTALL` is set, and it never fails the install; `autodom setup` does the
 same work and reports any problem.
 
@@ -189,10 +214,10 @@ cd autodom-extension
 ```bash
 ./setup.sh
 
-# Skip the silent-install policy enrollment (manual `Load unpacked` flow):
-./setup.sh --no-auto-update
+# Without questions:
+./setup.sh --browsers chrome --clients cursor --yes
 
-# Add a second MCP server entry on another port:
+# A second entry on another port:
 ./setup.sh --name autodom-edge --port 9877
 ```
 
@@ -201,45 +226,46 @@ cd autodom-extension
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
 
-# Skip the silent-install policy enrollment:
-.\setup.ps1 -NoAutoUpdate
+# Without questions:
+.\setup.ps1 --browsers chrome --clients cursor --yes
 
-# Add a second MCP server entry on another port:
+# A second entry on another port:
 .\setup.ps1 -Name autodom-edge -Port 9877
 ```
 
+> `setup.ps1` was rewritten for 10.1.0 and has **not been run on Windows yet**.
+>
 > **Windows alternative:** in **Git Bash** you can run the same `./setup.sh` script. **WSL** counts as another system: a server
 > in WSL links only with a browser that also runs inside WSL, because the helper of a browser on Windows cannot
 > read that server's token. The same holds for a container.
 
-Both scripts will:
+Both scripts:
 
-- Check a supported Node.js version (v20.19+, v22.12+, or v23+) is installed
-- Install server dependencies (`npm install`)
-- Auto-configure all detected IDEs (JetBrains, VS Code, Cursor, Claude Desktop, Gemini CLI)
-- On macOS/Linux: enable AutoDOM for both **GitHub Copilot** and **JetBrains AI Assistant**
-- Write and verify Chromium force-install policy files for Chrome/Edge
-  and best-effort Brave, with one sudo / UAC prompt
+- check that Node.js is new enough (v20.19+, v22.12+, or v23+)
+- install the server's packages (`npm install`)
+- start the server once, as a test
+- start the setup described [above](#install-with-npm-recommended), with its questions and its
+  [options](#options-of-setup-status-and-uninstall). The entries start the server of this folder with `node`.
 
-After the script finishes:
+They need no administrator rights. `./setup.sh --status`, `--uninstall` and `--dry-run` go to setup at once.
 
-1. **Restart Chrome / Edge / Brave once**, then open the browser policy page
-   and confirm `ExtensionSettings` is active for AutoDOM. Only then should the
-   browser install and update it from the GitHub Pages channel.
-2. **Restart your IDE** so it picks up the new MCP config.
-3. Open the AutoDOM popup in the browser → confirm it says **Ready** (see [Status words](#status-words)).
+#### The extension by browser policy
 
-If you ran with `--no-auto-update` / `-NoAutoUpdate`, install the extension
-manually:
+`./setup.sh --company-policy` (Windows: `.\setup.ps1 -CompanyPolicy`) also writes and checks the Chromium policy files
+that install the extension on the whole computer, for Chrome/Edge and best-effort Brave. It asks for the administrator's
+password (Windows: UAC). Up to 10.0 the scripts did that without being asked; `--no-auto-update` and
+`--enable-auto-update` do nothing now.
 
-- Open `chrome://extensions` (or `edge://extensions`, `brave://extensions`).
-- Enable **Developer mode** (top-right toggle).
-- Click **Load unpacked** → select the `extension/` folder.
+Restart the browser, then open its policy page and confirm that `ExtensionSettings` is active for AutoDOM. Only then
+should the browser install and update it from the GitHub Pages channel.
 
 To roll this out to many machines, see [UPDATES.md](UPDATES.md#rolling-out-to-many-machines)
 (Group Policy, Intune, MDM, Ansible).
 
 ### Manual Setup
+
+`./setup.sh` does steps 1 to 3 for you. A browser also needs the native helper to link, and only setup registers it:
+`./setup.sh --browsers chrome --clients none --skills none`.
 
 #### Step 1 — Install Server Dependencies
 
@@ -298,7 +324,7 @@ form of their own.
 1. Open Settings → Tools → AI Assistant → MCP Servers
 2. Make sure **autodom** is checked / enabled
 
-If autodom does not appear in the AI Assistant list, the server definition from Copilot's config needs to be registered. The `setup.sh` / `setup.ps1` script handles this by writing both `McpToolsStoreService.xml` and `llm.mcpServers.xml`. To do it manually, create or edit the per-IDE `options/llm.mcpServers.xml`:
+If autodom does not appear in the AI Assistant list, the server definition from Copilot's config needs to be registered. Setup handles this by writing both `McpToolsStoreService.xml` and `llm.mcpServers.xml`. It does so for IDEs from 2025.1 on. To do it manually, create or edit the per-IDE `options/llm.mcpServers.xml`:
 
 | OS | JetBrains options dir |
 |---|---|
@@ -310,7 +336,8 @@ Add an entry with `name="autodom"` and `enabled="true"` inside the `<commands>` 
 
 ##### VS Code
 
-Create `.vscode/mcp.json` in your workspace root, or run **MCP: Add Server** from the Command Palette:
+Setup writes the file that **MCP: Open User Configuration** opens. For one project, create `.vscode/mcp.json` in your
+workspace root, or run **MCP: Add Server** from the Command Palette:
 
 ```json
 {
@@ -359,16 +386,24 @@ args = ["/absolute/path/to/autodom-extension/server/index.js"]
 claude mcp add --scope user autodom -- node /absolute/path/to/autodom-extension/server/index.js
 ```
 
-##### Optional: the agent guide as a skill
+##### The agent guide as a skill
 
 AutoDOM serves a short guide for the model itself (the working loop, choosing
 elements, waiting, what to do when a call fails): MCP resources
 `autodom://guide/<topic>`, the `autodom_task` prompt, and `code_api {guide:"start"}`
 for clients that read neither. Nothing needs installing for that.
 
-Agents that load skills from disk can also be given the same text as a skill:
-copy `skills/autodom/` into the agent's skills folder (Claude Code:
-`~/.claude/skills/autodom/`). The file is generated from `server/guide.js`.
+Agents that load skills from disk can also be given the same text as a skill. Setup writes
+`autodom/SKILL.md` into the folders you tick, and renews it when you run it again after an update:
+
+| For | All projects | One project (`--scope project`) |
+|---|---|---|
+| Claude Code | `~/.claude/skills/` | `.claude/skills/` |
+| Codex, Gemini CLI, Windsurf | `~/.agents/skills/` | `.agents/skills/` |
+| Copilot in VS Code | `~/.copilot/skills/` | `.github/skills/` |
+| Cursor | none that is confirmed | `.cursor/skills/`, unless Claude Code's is there: Cursor reads that one |
+
+By hand: copy `skills/autodom/` there. The file is generated from `server/guide.js`.
 
 > **Windows path note:** Use forward slashes or escaped backslashes inside JSON, e.g. `"C:/dev/autodom-extension/server/index.js"` or `"C:\\dev\\autodom-extension\\server\\index.js"`.
 
@@ -403,20 +438,24 @@ The rest of this section is for when the page is back: <https://addons.mozilla.o
 10.0.1 or newer.** Mozilla checks and signs each version, and may review it by hand, also later. 2.1.0 cannot link: it is
 from before the native helper.
 
-1. Start Firefox at least once, so that setup finds its folder and can register the native helper there.
-2. Run `autodom setup` and choose Firefox (or `autodom setup --browser firefox`). It asks Mozilla which version is
+1. Run `autodom setup` and tick Firefox (or `autodom setup --browsers firefox`). It registers the native helper and asks Mozilla which version is
    on the page. It prints the link when that version works with this AutoDOM, and says so when there is none or it is too old.
-3. Open the page in Firefox, press **Add to Firefox** and confirm. Firefox lists what the add-on may do and which data
+2. Open the page in Firefox, press **Add to Firefox** and confirm. Firefox lists what the add-on may do and which data
    it handles; [SECURITY.md](SECURITY.md#browser-extension-permissions) explains both.
+3. Check in `about:addons`, AutoDOM, **Permissions**, that **Access your data for all websites** is on, see
+   [Access to websites](#access-to-websites).
 4. The popup should say **Ready** (see [Status words](#status-words)). Firefox needs no restart. If it
    says **Set up AutoDOM**, run `autodom setup` once more.
+
+`autodom status` says whether the add-on is installed for good or only until Firefox restarts, and whether it may use
+websites (from version 10.1 of the add-on on).
 
 For many machines, see [enterprise/README.md](enterprise/README.md#firefox).
 
 ### Install for development: the temporary add-on
 
-Start Firefox once and then run `autodom setup` or `setup.sh`, so that the native helper is registered for
-Firefox. This is needed only once. Then, from a clone:
+Run `./setup.sh` in the clone once and tick Firefox: it registers the native helper, shows these steps and waits for the
+link. The quickest way after that:
 
 ```bash
 node scripts/dev-firefox.mjs
@@ -450,7 +489,7 @@ the setting below.
 2. Build the add-on from a clone: `node scripts/build-extensions.mjs` makes `dist/autodom-firefox-<version>.zip`.
 3. Open `about:config` and set `xpinstall.signatures.required` to `false`.
 4. Open `about:addons`, press the gear button, choose **Install Add-on From File…** and pick the zip.
-5. Run `autodom setup --browser firefox` once, so that the helper is registered. It may say that there is nothing to
+5. Run `autodom setup --browsers firefox` once, so that the helper is registered. It may say that there is nothing to
    install; that is about Mozilla's page. The popup should then say **Ready**.
 
 The add-on stays after a restart, and its settings too. It gets no updates while Mozilla's page is off: for a new version
@@ -621,6 +660,9 @@ browser** in the one you want and the other popup follows by itself.
 
 ## Verifying the setup
 
+`autodom status` (from a clone `./setup.sh --status`) checks every browser, AI tool and skill file that is set up and
+names the fix for what is broken.
+
 With the npm install, `autodom --version` prints the launcher and installed app
 versions (`autodom X.Y.Z (app X.Y.Z)`); the popup saying **Ready** is the real
 check. From a clone, let the self-test start a server on a port of its own, do the MCP handshake
@@ -638,9 +680,8 @@ Every line starts with a check mark; the last one is `autodom_diagnostics report
 
 By default AutoDOM uses port **9876**. To use a different port:
 
-1. In your MCP config, add `--port`. With the npm install the arguments go to the
-   server as they are (`{ "command": "autodom", "args": ["--port", "9877"] }`); also run
-   `autodom setup --port 9877` so setup waits on that port. From a clone:
+1. Run `autodom setup --port 9877` and tick your AI tools: their entries get the port. By hand, add `--port` to the
+   MCP config: with the npm install `{ "command": "autodom", "args": ["--port", "9877"] }`, from a clone:
 
 ```json
 {
@@ -839,7 +880,10 @@ pkill -f "autodom.*index.js"
 
 ## Uninstalling
 
-1. Remove the MCP server entry from your IDE config
+1. Run `autodom uninstall` (from a clone `./setup.sh --uninstall`) and tick what should go, or use `--all`. It takes out
+   the entries, skill files and helper registrations that setup wrote and that are still as it wrote them, and names
+   everything else with what to do by hand, such as entries you made yourself or with a version before 10.1. Backups
+   stay. Remove those entries from your IDE config.
 2. Remove the extension from `chrome://extensions` (Firefox: `about:addons`)
 3. Delete the `autodom-extension/` folder (from a clone). For the npm install, first stop the
    bridge (`autodom --stop`), then run `npm uninstall -g @aswincodes/autodom`

@@ -4,6 +4,44 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## 10.1.0
+
+One setup for everything: `autodom setup` now asks which browsers, AI tools and skill files to set up, and does only that.
+**If AutoDOM works for you, nothing has to be done.**
+
+- **`autodom setup` asks with boxes to tick.** What is on your computer is ticked already. It shows every file that will
+  change, asks once more, guides you through adding the extension in each browser, and checks every part at the end.
+  Run it again to add a browser or a tool.
+- **It sets up nine AI tools:** Claude Code, Claude Desktop, Codex, Cursor, VS Code, JetBrains AI Assistant, Copilot in
+  JetBrains, Gemini CLI and Windsurf. Other servers and settings in their files stay as they are, a backup is kept, and a
+  file that cannot be read is left alone and named. It follows `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GEMINI_CLI_HOME` and
+  `COPILOT_HOME`.
+- **New: `autodom status`** (or `autodom doctor`) shows what is set up and what is broken, with the fix.
+- **New: `autodom uninstall`** takes out what setup added, and only that.
+- **For scripts:** `autodom setup --browsers chrome,firefox --clients cursor --yes`, and `--dry-run` to only look.
+- **Firefox:** setup takes it together with other browsers, and Firefox need not have been started before. With the new
+  add-on, status says whether it is installed for good or only until a restart, and whether it may use websites.
+
+**What changes for you if you use one of these:**
+
+- **`npm install -g` no longer registers the native helper in every browser it finds.** Setup does that for the browsers
+  you tick. Browsers that have it keep it, and updates renew it there.
+- **Without a terminal, `autodom setup` needs `--yes` and a list,** or it ends with exit code 3. `--browser <id>` works as
+  before. Unknown options and values are errors now; before they were ignored.
+- **A word that is no command,** such as `autodom stauts`, prints the help. Before, it started the server and waited.
+- **`setup.sh` and `setup.ps1`** (clones and share bundles) ask the same questions. They no longer write into every AI
+  tool they find, and they ask for the administrator's password only with `--company-policy` (`-CompanyPolicy`), which
+  installs the extension by browser policy. `--no-auto-update` and `--enable-auto-update` do nothing now. They no longer
+  stop old servers; the popup's Bridge check does.
+- **VS Code:** the scripts wrote its entry into a file that VS Code does not read in most cases. Setup uses the one of the
+  user profile.
+- **JetBrains:** other settings in the two files that the scripts replaced are kept now.
+
+**Not tested:** setup on Windows and Linux, `setup.ps1`, browsers other than Chrome and Firefox, and whether each AI tool
+accepts its file.
+
+---
+
 ## 10.0.1
 
 The Firefox add-on becomes an update of [AutoDOM's page at Mozilla](https://addons.mozilla.org/firefox/addon/autodom/).
