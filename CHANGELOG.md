@@ -4,6 +4,13 @@ All notable changes to AutoDOM are documented in this file.
 
 ---
 
+## 10.1.1
+
+- **`autodom status` no longer warns about skill files that are not missing.** In a project folder it said "this project: no
+  skill file" when the file was set up for all projects.
+
+---
+
 ## 10.1.0
 
 One setup for everything: `autodom setup` now asks which browsers, AI tools and skill files to set up, and does only that.

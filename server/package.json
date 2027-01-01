@@ -1,6 +1,6 @@
 {
   "name": "autodom-server",
-  "version": "10.1.0",
+  "version": "10.1.1",
   "description": "MCP server of AutoDOM: lets AI agents use the browser through the AutoDOM extension",
   "type": "module",
   "main": "index.js",

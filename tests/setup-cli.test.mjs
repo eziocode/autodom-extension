@@ -571,6 +571,30 @@ test("status: a browser that is closed or not on this computer is no fault while
   has(await run(other, ["--status"], { bridge: () => ({ browsers: [] }) }), "! Microsoft Edge: the helper works, but the extension is not linked");
 });
 
+test("status: a skill file for all projects is not missed in a project, nor the other way round", opts, async () => {
+  const m = machine({ tools: [] });
+  for (const d of [".claude", ".codex"]) mkdirSync(join(m.home, d));
+  const [app, other] = ["app", "other"].map((d) => join(m.home, d));
+  for (const d of [app, other]) mkdirSync(join(d, ".git"), { recursive: true });
+  await run(m, ["--skills", "claude-code", "--yes"], { isTTY: false });
+  const r = await run(m, ["--status"], { isTTY: false, cwd: app });
+  assert.equal(r.code, 0, r.text);
+  has(r, "✓ Claude Code, skill file: has the skill file");
+  hasNot(r, "this project");
+
+  await run(m, ["--skills", "agents", "--scope", "project", "--yes"], { isTTY: false, cwd: app });
+  const here = await run(m, ["--status"], { isTTY: false, cwd: app });
+  assert.equal(here.code, 0, here.text);
+  has(here, "✓ Codex, Gemini CLI, Windsurf, this project, skill file: has the skill file", "- Codex, Gemini CLI, Windsurf: not set up");
+  assert.equal((await run(m, ["--status"], { isTTY: false, cwd: other })).code, 0, "nor in another project");
+
+  // One that setup made and that is gone is still missed, where it was made.
+  rmSync(join(app, ".agents"), { recursive: true });
+  const gone = await run(m, ["--status"], { isTTY: false, cwd: app });
+  assert.equal(gone.code, 2);
+  has(gone, "! Codex, Gemini CLI, Windsurf, this project, skill file: no skill file");
+});
+
 test("uninstall takes out one area and leaves the rest", opts, async () => {
   const m = machine();
   put(join(m.home, ".cursor/mcp.json"), { mcpServers: { git: { command: "git-mcp" } } });
