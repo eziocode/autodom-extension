@@ -7,10 +7,11 @@
 // status says so, and which kind of add-on Firefox has. Chrome looks for helpers in its profile, so
 // that folder is given with --browser-dir. Adding the extension by hand is done by the drivers.
 import "../helpers/isolate.cjs"; // first: own home, temp and data folders
+import { file as noNetwork } from "../helpers/no-network.mjs"; // setup looks for a signed add-on: not from here
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { FIREFOX_ID } from "../../scripts/firefox-manifest.mjs";
 import * as chrome from "./chrome.mjs";
 import { buildExtensions, copyForPort } from "./extension.mjs";
@@ -38,7 +39,7 @@ const say = (what, ok, detail) => {
 };
 const cli = (...argv) => {
   const r = spawnSync(process.execPath, [join(ROOT, "server", "setup", "cli.js"), ...argv, ...(argv[0] === "--uninstall" ? [] : ["--port", String(port)])], {
-    env: { PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, TMPDIR: join(home, "tmp"), AUTODOM_TEST_ROOT: dirname(dir) },
+    env: { PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home, TMPDIR: join(home, "tmp"), AUTODOM_TEST_ROOT: dirname(dir), NODE_OPTIONS: `--import "${pathToFileURL(noNetwork).href}"` },
     cwd: home, encoding: "utf8", timeout: 60000,
   });
   return { code: r.status, text: r.stdout + r.stderr };

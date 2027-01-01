@@ -83,9 +83,9 @@ Everything else goes to setup itself:
 }
 
 # These only show or take out: nothing is installed for them.
-if ($SetupArgs | Where-Object { @("--dry-run", "--status", "--uninstall") -contains $_ }) {
+if ($SetupArgs | Where-Object { @("--dry-run", "--status", "--uninstall", "--firefox") -contains $_ }) {
     if ($CompanyPolicy) {
-        Write-Fail "-CompanyPolicy does not go with --dry-run, --status or --uninstall"
+        Write-Fail "-CompanyPolicy does not go with --dry-run, --status, --uninstall or --firefox"
         exit 3
     }
     & node $Setup @SetupArgs

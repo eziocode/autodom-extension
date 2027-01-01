@@ -8,14 +8,11 @@ import { posix, win32 } from "node:path";
 
 export const EXTENSIONS_PAGE = "chrome://extensions";
 
-// The add-on's page at Mozilla, and what Mozilla's public API says about it.
-export const FIREFOX_ADDON_URL = "https://addons.mozilla.org/firefox/addon/autodom/";
-export const FIREFOX_ADDON_API = "https://addons.mozilla.org/api/v5/addons/addon/autodom/";
-// The first version on that page that can link: 2.1.0, the one before it, knows no helper.
+// The first version of the add-on with this ID that can link: 2.1.0, the one before it, knows no helper.
 export const FIREFOX_ADDON_MIN = "10.0.1";
 
-// The browsers, in the order setup lists them. addonUrl: installs AutoDOM from this page instead
-// of the extensions page (Firefox, which has no such page); addonApi: says which version is on it. macApp: the app name under /Applications
+// The browsers, in the order setup lists them. firefox: takes an add-on and not the
+// folder of an extension, and has no extensions page (firefox.js finds its editions). macApp: the app name under /Applications
 // (and for `open -a`); winPath: the executable under %LOCALAPPDATA%, %ProgramFiles% or
 // %ProgramFiles(x86)%; winExe: its name, tried on PATH when it is in none of those; linuxBins:
 // the commands that start it, first found wins. label: what the browser calls itself once it is linked
@@ -84,8 +81,7 @@ export const BROWSERS = [
     winPath: "Mozilla Firefox\\firefox.exe",
     winExe: "firefox.exe",
     linuxBins: ["firefox"],
-    addonUrl: FIREFOX_ADDON_URL,
-    addonApi: FIREFOX_ADDON_API,
+    firefox: true,
   },
 ];
 
@@ -146,7 +142,7 @@ export function clipboardInput(platform, text) {
  * else by name when it is on PATH.
  */
 export function extensionsPageCommand(platform, browser, has, { env = {}, exists = null } = {}) {
-  if (!browser || browser.addonUrl) return null;
+  if (!browser || browser.firefox) return null;
   if (platform === "darwin") {
     return browser.macApp ? { cmd: "open", args: ["-a", browser.macApp, EXTENSIONS_PAGE] } : null;
   }

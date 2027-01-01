@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { installNativeHost } from "../server/native-host-install.js";
 import { BROWSER_AREAS, browserOf } from "../server/setup/browser-areas.js";
 import { BROWSERS } from "../server/setup/platform.js";
+import { openRecord } from "../server/setup/record.js";
 
 const posix = { skip: process.platform === "win32" };
 const area = (id) => BROWSER_AREAS.find((a) => a.id === id);
@@ -21,7 +22,9 @@ function context(o = {}) {
   return {
     platform: "darwin", home, env: {}, root, extensionDir: join(root, "extension"), owned: true, port: 9876, name: "autodom",
     has: () => false, exists: existsSync, local: (p) => p, browserDirs: [], extensionIds: [], moved: false,
-    askHelper: async () => ({ ok: true, serverDir: join(root, "server") }), bridge: null, isPublished: async () => ({ published: true, version: "10.1.0" }), ...o,
+    askHelper: async () => ({ ok: true, serverDir: join(root, "server") }), bridge: null, say: () => {}, record: openRecord(join(home, ".autodom"), {}),
+    files: { list: () => [], read: () => { throw new Error("not there"); }, real: (p) => p },
+    findSigned: async () => ({ state: "there", version: "10.2.0" }), fetchSigned: async (_found, dir) => join(dir, "a.xpi"), ...o,
   };
 }
 const linked = (...browsers) => ({ browsers });
@@ -103,23 +106,29 @@ test("the steps: folder and page for Chromium, none when it is linked, and the o
   assert.match((await chrome.guide({ ...ctx, port: 9877 })).lines.join("\n"), /9877/);
 });
 
-test("Firefox: Mozilla's page when it works, else the ways from a clone; site access is a step", posix, async () => {
+test("Firefox: the steps for each way, and site access is one of them", posix, async () => {
   const firefox = area("firefox");
-  const lines = async (o) => (await firefox.guide(context(o))).lines.join("\n");
-  const page = await lines({});
-  assert.match(page, /addons\.mozilla\.org\/firefox\/addon\/autodom/);
-  assert.match(page, /Access your data for all websites/);
-  const off = async () => ({ published: false, version: "2.1.0" });
-  const npm = await firefox.guide(context({ isPublished: off }));
+  const steps = async (o, firefoxMode = null) => {
+    const ctx = context({ firefoxMode, ...o });
+    if (!ctx.owned) {
+      mkdirSync(join(ctx.root, "scripts"));
+      writeFileSync(join(ctx.root, "scripts", "build-extensions.mjs"), "");
+    }
+    assert.equal(await firefox.ask(ctx, { prompt: null }), true);
+    return firefox.guide(ctx);
+  };
+  const signed = await steps({});
+  assert.match(signed.lines.join("\n"), /press Add[\s\S]*Access your data for all websites/);
+  signed.done();
+  const none = { findSigned: async () => ({ state: "none", version: "2.1.0" }) };
+  const npm = await steps(none);
   assert.equal(npm.blocked, true, "there is nothing to wait for");
-  assert.match(npm.lines.join("\n"), /INSTALL\.md/);
-  assert.doesNotMatch(npm.lines.join("\n"), /addons\.mozilla/);
-  const clone = await firefox.guide(context({ isPublished: off, owned: false }));
+  assert.match(npm.lines.join("\n"), /version 2\.1\.0, is too old[\s\S]*INSTALL\.md/);
+  const clone = await steps({ ...none, owned: false });
   assert.ok(!clone.blocked);
-  assert.match(clone.lines.join("\n"), /build-extensions\.mjs[\s\S]*about:debugging#\/runtime\/this-firefox[\s\S]*gone after a restart[\s\S]*ESR/i);
+  assert.match(clone.lines.join("\n"), /build-extensions\.mjs[\s\S]*about:debugging#\/runtime\/this-firefox[\s\S]*removed when Firefox restarts[\s\S]*ESR/i);
   assert.deepEqual(clone.open, [], "Firefox does not let a program open that page");
-  const unknown = await lines({ isPublished: async () => ({ published: null, version: null }) });
-  assert.match(unknown, /10\.0\.1 or newer/);
+  await assert.rejects(steps({ env: { FIREFOX_BIN: "/none/firefox" } }), /FIREFOX_BIN/);
 });
 
 test("Firefox: which kind is in use and whether it may use websites, as the add-on says", posix, async () => {

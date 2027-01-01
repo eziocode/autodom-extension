@@ -61,7 +61,7 @@ while [ $# -gt 0 ]; do
         --no-auto-update|--enable-auto-update)
             echo -e "${YELLOW}$1 does nothing any more. The browser policy is only installed with --company-policy.${NC}" ;;
         --help|-h) HELP="yes" ;;
-        --dry-run|--status|--uninstall) LOOK="yes"; ARGS+=("$1") ;;
+        --dry-run|--status|--uninstall|--firefox) LOOK="yes"; ARGS+=("$1") ;;
         *) ARGS+=("$1") ;;
     esac
     shift
@@ -82,7 +82,7 @@ if [ "$HELP" = "yes" ]; then
 fi
 if [ "$LOOK" = "yes" ]; then
     if [ "$POLICY" = "yes" ]; then
-        echo -e "${RED}✗ --company-policy does not go with --dry-run, --status or --uninstall${NC}"
+        echo -e "${RED}✗ --company-policy does not go with --dry-run, --status, --uninstall or --firefox${NC}"
         exit 3
     fi
     exec node "$SETUP" "${ARGS[@]}"

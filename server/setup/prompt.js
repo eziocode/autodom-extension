@@ -1,4 +1,4 @@
-// The questions of `autodom setup`: a list with boxes to tick, yes or no, and "press Enter when done".
+// The questions of `autodom setup`: a list with boxes to tick, one of several, yes or no, and "press Enter when done".
 // The streams are given, so tests use their own. Where the terminal cannot report single keys (no raw
 // mode, TERM=dumb) or the window is too low for the list, numbers and letters are typed instead.
 // Every question resolves null when it was broken off: Ctrl-C, Ctrl-D, or the terminal closed.
@@ -123,7 +123,47 @@ export function createPrompt({ input = process.stdin, output = process.stdout, e
     return ticked(items);
   }
 
+  async function typedChoice(title, items) {
+    for (;;) {
+      write(`  ${title}\n`);
+      items.forEach((item, i) => write(`   ${String(i + 1).padStart(2)}. ${item.label}${item.hint ? ` (${item.hint})` : ""}\n`));
+      const text = await line("  A number, or Enter for 1: ");
+      if (text === null) return null;
+      const n = text.trim() === "" ? 1 : /^\d+$/.test(text.trim()) ? Number(text) : 0;
+      if (items[n - 1]) return n - 1;
+      write(`  Please give a number from 1 to ${items.length}.\n`);
+    }
+  }
+
+  async function keyChoice(title, items) {
+    let at = 0;
+    const cut = (text) => (text.length < (output.columns || 80) ? text : `${text.slice(0, (output.columns || 80) - 2)}…`);
+    const draw = () => write(`${[cut(`  ${title}`), ...items.map((item, i) => cut(`  ${i === at ? "›" : " "} ${item.label}${item.hint ? ` (${item.hint})` : ""}`)), cut("  Arrows: choose   Enter: go on   Ctrl-C: stop")].join("\n")}\n`);
+    const clear = `\x1b[${items.length + 2}A\x1b[0J`;
+    draw();
+    const answer = await keys((key) => {
+      if (key === "\r" || key === "\n") return true;
+      if (/^\x1b[[O]A$/.test(key) || key === "k") at = (at + items.length - 1) % items.length;
+      else if (/^\x1b[[O]B$/.test(key) || key === "j") at = (at + 1) % items.length;
+      else return undefined;
+      write(clear);
+      draw();
+      return undefined;
+    });
+    if (answer === null) return null;
+    write(clear);
+    return at;
+  }
+
   return {
+    /** One of several, the first is suggested. items: [{ label, hint? }]. Resolves its place. */
+    async select(title, items) {
+      const byKey = canRaw && (output.rows || 24) > items.length + 3;
+      const answer = await (byKey ? keyChoice(title, items) : typedChoice(title, items));
+      if (answer !== null) write(`  ${title} ${items[answer].label}\n`);
+      return answer;
+    },
+
     /** items: [{ label, hint?, checked? }]. Resolves the places of the ticked ones. */
     async checkbox(title, given) {
       const items = given.map((i) => ({ ...i, checked: i.checked === true }));

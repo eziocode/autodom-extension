@@ -5,6 +5,7 @@
 //   autodom setup [...]     make sure ~/AutoDOM is there, then run its setup command
 //   autodom status          what is set up and what is broken (also: autodom doctor)
 //   autodom uninstall [...] take out what setup added
+//   autodom firefox         open the Firefox with the dev profile that setup made
 //   autodom --postinstall   npm's postinstall step: best effort, silent, always exits 0
 //   autodom --version       launcher and installed app versions
 //   autodom --help          usage
@@ -136,7 +137,7 @@ async function runServer(args) {
 }
 
 // These only look, or only take out: they must not make the AutoDOM folder.
-const LOOKS = ["--status", "--uninstall", "--dry-run", "--help", "-h"];
+const LOOKS = ["--status", "--uninstall", "--firefox", "--dry-run", "--help", "-h"];
 
 async function runSetup(args) {
   if (!args.some((a) => LOOKS.includes(a))) {
@@ -197,6 +198,7 @@ function printHelp(out = process.stdout) {
       "  autodom setup       choose browsers and AI tools, and set them up (again at any time; --help for its options)",
       "  autodom status      show what is set up and what is broken, with the fix",
       "  autodom uninstall   take out what setup added to browsers and AI tools",
+      "  autodom firefox     open the Firefox with the unsigned add-on that setup made (--firefox-mode dev-persistent)",
       "  autodom revoke      cut off every program and browser that is linked; yours link again by themselves",
       "  autodom --version   show the launcher and installed app versions",
       "  autodom             start the MCP server over stdio (what your IDE runs)",

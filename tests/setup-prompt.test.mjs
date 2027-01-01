@@ -97,3 +97,21 @@ test("a long line is cut, so that the list is drawn in place", async () => {
   await t.prompt.checkbox("B", [{ label: "x".repeat(60) }, { label: "y" }]);
   for (const line of t.text().replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").split("\n")) assert.ok(line.length < 30, line);
 });
+
+test("one of several: the first is suggested, arrows move, numbers where keys cannot be read", async () => {
+  const some = [{ label: "signed" }, { label: "dev", hint: "until a restart" }];
+  const t = terminal();
+  void t.keys("\r");
+  assert.equal(await t.prompt.select("Which?", some), 0);
+  void t.keys(DOWN, "\r");
+  assert.equal(await t.prompt.select("Which?", some), 1);
+  assert.match(t.text(), /Which\? dev\n$/);
+  void t.keys("\x03");
+  assert.equal(await t.prompt.select("Which?", some), null);
+  const typed = terminal({ raw: false });
+  void typed.keys("7\n", "2\n");
+  assert.equal(await typed.prompt.select("Which?", some), 1);
+  assert.match(typed.text(), /from 1 to 2/);
+  void typed.keys("\n");
+  assert.equal(await typed.prompt.select("Which?", some), 0);
+});
