@@ -26,6 +26,9 @@ temp-then-rename, mode 0600.
 - Scripts: `saveScriptFile` (0600, atomic), `readScriptFile`, `listScriptFiles`, `deleteScriptFile`.
 - Runs: `CODE_RUNS_KEEP = 50`, `saveCodeRun`, replay files `saveCodeRunReplay` / `readCodeRunReplay` /
   `deleteCodeRunReplay`, `listCodeRuns`, `pruneCodeRuns`.
+- `run_code {resume}` takes only a record that says "paused" and `resumable`, with its replay file. One that says
+  "running" (`_markGoingOn`, `server/index.js`), or has a call that was running, answers that the last call may
+  or may not have been done.
 - A run record carries `session`, a tag (none for a schedule or in single mode), from the start of the run.
   While that session is live, `run_get`, `run_list`, `run_undo`, `run_cancel` and `run_code {resume}` of
   another answer as if there were no such run (`_mayUseCodeRun`, `server/index.js`); the id is never in a
@@ -49,7 +52,7 @@ temp-then-rename, mode 0600.
 ## If you change this
 
 - **Hits:** script / run JSON shape (no version field seen); `tests/script-save-policy.test.mjs`,
-  `tests/codemode.test.mjs`.
+  `tests/codemode.test.mjs`, `tests/run-record-crash.test.mjs`.
 - **Does not hit:** `chrome.storage`.
 - **Outside the tree:** users' existing `~/.autodom/scripts` and `runs` files. See
   [effects](../../effects/CONTEXT.md).

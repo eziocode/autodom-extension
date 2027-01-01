@@ -30,6 +30,9 @@ rules and audit apply per call. QuickJS, not `node:vm`, because vm is not a secu
   `evaluate_script`, `recall`, `script_*`.
 - A call whose reply is an error throws `ToolError`; so does a step back or forward that is not known to
   have worked (`server/unknown-navigation.js`), with its `note` as the message.
+- No action twice after a crash: before a paused run goes on (`goOn`: approved, declined, resumed) its record
+  on disk says "running", and until the next hold nothing says "paused" again. A call that a parallel branch
+  makes during a pause is in the record before it is sent (`callTool`). Not written = not sent.
 - Sandbox: `runInSandbox`, `server/codemode/sandbox.js`; limits `SANDBOX_DEFAULTS` 60 s, 32 MB heap, 200
   host calls, 4 MB result; guest has no fetch/require/timers/fs.
 - A tool result with `stop: true` (or code `SESSION_UNKNOWN`) throws `StopRun` in `callTool`: the script
@@ -56,6 +59,7 @@ rules and audit apply per call. QuickJS, not `node:vm`, because vm is not a secu
 
 - **Hits:** any tool schema change alters generated API types; `CODE_MODE_EXCLUDED` when adding a meta tool;
   sandbox limits; tests `tests/codemode.test.mjs`, `tests/code-mode-listing.test.mjs`,
+  `tests/run-record-crash.test.mjs`,
   `server/test/test-codemode-e2e.cjs`, benchmark `scripts/codemode-bench/bench.mjs --check` (CI).
 - **Does not hit:** extension handlers (scripts reach them only through tools).
 

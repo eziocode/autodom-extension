@@ -11196,7 +11196,6 @@ const codeMode = createCodeMode({
 // run_code run records go to ~/.autodom/runs. Writes for one run are
 // chained so a later snapshot never lands before an earlier one.
 const _codeRunWrites = new Map(); // runId -> last write promise
-// The records that are written to no file: only this process has them, the newest few.
 // A run of a session in incognito, or of one of which that is not known yet, is in this process
 // only. The last few of them. What was held back is written once its session is known to be normal.
 const _unsavedRuns = new Map(); // runId → { record, replay, clientId, held }
@@ -11432,7 +11431,7 @@ server.addTool({
       await _codeRunWrites.get(resume);
       const record = await readCodeRun(resume);
       if (!record || !(await _mayUseCodeRun(resume, record))) return missing;
-      if (record.status === "running") {
+      if (record.status === "running" || (record.status === "paused" && record.calls?.some((c) => c.state === "running"))) {
         return JSON.stringify({ error: "The server stopped while this script ran. Its last call may or may not have been done. Look at the page, then start it again." });
       }
       const replay = await readCodeRunReplay(resume);

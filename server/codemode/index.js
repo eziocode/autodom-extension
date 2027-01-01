@@ -225,6 +225,7 @@ export function createCodeMode({
   const suspended = new Map(); // confirmId -> run state
   const live = new Map(); // runId -> run state, until the run ends
   let runSeq = 0;
+  const resuming = new Set(); // runIds
 
   // Why this run could not be rebuilt by replay, or null when it can.
   function unresumableReason(state) {
@@ -349,7 +350,10 @@ export function createCodeMode({
       return { error: `That run is ${record.status}${record.unresumableReason ? ` (${record.unresumableReason})` : ""}; only a resumable paused run can be resumed.` };
     }
     if (record.calls.some((c) => c.state === "running")) return { error: "A call was still running when the run paused, so it cannot be replayed safely." };
-    const why = await goOn(record.runId);
+    // A second resume that comes while the record is written must not start it too.
+    if (resuming.has(record.runId)) return { error: "That run is being resumed already." };
+    resuming.add(record.runId);
+    const why = await goOn(record.runId).finally(() => resuming.delete(record.runId));
     if (why) return { error: `Not resumed. ${why}` };
     const outcomes = new Map(Object.entries(saved.outcomes || {}).map(([k, v]) => [Number(k), v]));
     return start(
@@ -378,12 +382,10 @@ export function createCodeMode({
       state.goingOn = true;
       clearTimeout(state.ttl);
     }
-    try {
-      await beforeGoingOn?.(runId);
-      return null;
-    } catch (err) {
-      return `Its record could not be updated (${err?.message || err}), so after a crash it could run twice.`;
-    }
+    const marking = Promise.resolve(beforeGoingOn?.(runId)).then(() => null, (err) => err || "unknown error");
+    if (state) state.marking = marking;
+    const failed = await marking;
+    return failed && `Its record could not be updated (${failed.message || failed}), so after a crash it could run twice.`;
   }
 
   async function start({ code, allow, timeoutMs, signal, context, meta, input, unattended = false, pageEval, sessionOf = () => null }, resumeFrom = null) {
@@ -420,6 +422,8 @@ export function createCodeMode({
       outcomeBytes: 0,
       unresumable: null,
       expired: false,
+      goingOn: false, // from the decision about one hold to the next hold
+      marking: null, // the last write of goOn(): null, or its error
       // When resuming: the recorded calls and their outcomes to replay.
       replay: resumeFrom ? { calls: resumeFrom.calls, outcomes: resumeFrom.outcomes } : null,
       replayed: 0,
@@ -901,14 +905,16 @@ export function createCodeMode({
     const entry = recordCall(state, { tool: op, tier, argsHash, params: redactToolCall(op, params).params, state: "running" });
     // Another branch waits for approval, so the record says that the run can be resumed. It must
     // know of this call before the call is made: after a crash a resume would make it again.
-    if (state.record.status === "paused") {
-      const failed = await emitRecord(state);
+    // While the run goes on from there, the write that says so must have ended.
+    if (state.marking || state.record.status === "paused") {
+      const failed = (await state.marking) || (state.record.status === "paused" && (await emitRecord(state)));
       if (failed) {
         const error = `${op} was not run: the record of this script could not be written (${failed.message || failed}), so after a crash it could run twice.`;
         state.callLog.push(`${op} not run`);
         Object.assign(entry, { state: "error", error });
         throw new ToolCallError("ToolError", error);
       }
+      if (state.outcome) throw new StopRun(`${op} was not run: the script has ended.`);
     }
     const t0 = Date.now();
     let raw;
@@ -961,6 +967,8 @@ export function createCodeMode({
       const hold = { confirmId: held.confirmId, tool: op, tier, held, waiter: deferred(), entry };
       state.queue.push(hold);
       if (!state.active) state.ctl?.pause();
+      // One more beside the hold the script is paused at: it has done nothing, so a resume is safe again.
+      if (state.record.status === "paused") emitRecord(state);
       state.wake?.();
       let decided;
       try {

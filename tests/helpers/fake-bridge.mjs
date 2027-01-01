@@ -3,6 +3,7 @@
 // stdio. Returns { call(tool, args), approve(confirmId), tools(), instructions, frames, stop() }.
 // opts.join: a bridge from here; this one is a second client of the same port, without
 // an extension of its own. opts.worker with opts.port: the same by port alone.
+// opts.undecided: asked for the page, the browser cannot say yet whether it is a normal window.
 // opts.timeoutMs: the longest wait for a reply (20 s).
 // AUTODOM_SESSIONS=single by default: a test that is not about sessions makes one
 // conversation and passes no id.
@@ -83,7 +84,7 @@ export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
     if (msg.type !== "TOOL_CALL") return;
     // Which page a call would act on: asked before it is held, and does nothing.
     if (msg.tool === "__approval_page") {
-      ws.send(JSON.stringify({ type: "TOOL_RESULT", id: msg.id, result: opts.refused ? { refused: opts.refused } : { page: opts.page?.() ?? { site: "page.test", tabId: 1 } } }));
+      ws.send(JSON.stringify({ type: "TOOL_RESULT", id: msg.id, result: opts.refused ? { refused: opts.refused } : { page: opts.page?.() ?? { site: "page.test", tabId: 1 }, ...(opts.undecided && { __private: "unknown" }) } }));
       return;
     }
     frames.push(msg);
@@ -118,6 +119,7 @@ export async function startBridge(onToolCall, extraEnv = {}, opts = {}) {
   };
   // The server crashes: its folder stays, for the next one with { AUTODOM_HOME: home }.
   const kill = async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
     const exited = new Promise((r) => child.once("exit", r));
     child.kill("SIGKILL");
     await exited;
