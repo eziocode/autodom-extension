@@ -1,947 +1,600 @@
-// `autodom setup` (server/setup/cli.js) with every outside effect faked: io collects the lines,
-// run records the commands instead of running them, status and the clock are scripted. The app
-// folder, the helper's home and the browser folders are fresh temporary folders, so nothing here
-// opens a window, writes the clipboard, touches the real home folder, a real browser's
-// NativeMessagingHosts folder or the Windows registry, or uses a port.
+// `autodom setup`, `status` and `uninstall` (server/setup/flow.js) with every outside effect faked: the
+// answers are given, commands are recorded and not run, the server's status and the clock are scripted.
+// Files are real, in a temporary home folder each. At the end the command itself (cli.js) runs as a
+// child process in such a home, with stand-ins for the programs that open windows.
 import "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { installNativeHost } from "../server/native-host-install.js";
-import { addonPublished, runSetup } from "../server/setup/cli.js";
+import { askHelper } from "../server/setup/cli.js";
+import { runFlow } from "../server/setup/flow.js";
+import { addonPublished } from "../server/setup/mozilla.js";
 import { FIREFOX_ADDON_API, FIREFOX_ADDON_URL } from "../server/setup/platform.js";
 
-// On Windows the helper is registered in one manifest file whatever the browser folders say.
 const opts = { skip: process.platform === "win32" };
+const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PAGE = "chrome://extensions";
+const OLD = "/src/autodom-extension/server/index.js";
 
-// registered: a helper registration exists before setup runs. true: for <app>/server, as the npm
-// postinstall writes it; "clone": for another server folder, as setup.sh in a clone writes it.
-// state: { file, data } written into the data folder (AUTODOM_HOME), as the bridge saves it.
-function sandbox(t, { installed = true, browserDirs = 2, apps = [], registered = false, state = null } = {}) {
-  const root = mkdtempSync(join(tmpdir(), "autodom-setup-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const app = join(root, "AutoDOM");
-  mkdirSync(join(app, "server"), { recursive: true });
-  writeFileSync(join(app, "server", "native-host.js"), "// stand-in\n");
-  if (installed) {
-    mkdirSync(join(app, "extension"), { recursive: true });
-    writeFileSync(join(app, "extension", "manifest.json"), "{}\n");
-  }
-  const dirs = [];
-  for (let i = 0; i < browserDirs; i++) {
-    dirs.push(join(root, `browser-${i}`));
-    mkdirSync(dirs[i], { recursive: true });
-  }
-  const env = {
-    ...process.env,
-    AUTODOM_APP_DIR: app,
-    AUTODOM_HOME: join(root, "data"),
-    AUTODOM_NATIVE_HOST_HOME: join(root, "host"),
-    AUTODOM_BROWSER_DIRS: dirs.join(delimiter),
+function put(file, value) {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, typeof value === "string" ? value : `${JSON.stringify(value, null, 2)}\n`);
+}
+const data = (file) => JSON.parse(readFileSync(file, "utf8"));
+// Every file below a folder with its text, to see that nothing changed.
+const all = (dir) => Object.fromEntries(readdirSync(dir, { recursive: true, withFileTypes: true }).map((e) => [join(e.parentPath, e.name), e.isFile() ? readFileSync(join(e.parentPath, e.name), "utf8") : null]));
+
+// apps: on macOS, those in /Applications. clone: this AutoDOM is a clone and no npm install.
+function machine({ apps = [], tools = [], platform = "darwin", clone = false } = {}) {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "setup-")));
+  const root = clone ? join(home, "src", "autodom-extension") : join(home, "AutoDOM");
+  put(join(root, "server", "index.js"), "");
+  put(join(root, "server", "native-host.js"), "");
+  put(join(root, "extension", "manifest.json"), {});
+  const appData = join(home, ...(platform === "darwin" ? ["Library", "Application Support"] : [".config"]));
+  const hosts = { chrome: join(appData, platform === "darwin" ? "Google/Chrome" : "google-chrome"), edge: join(appData, platform === "darwin" ? "Microsoft Edge" : "microsoft-edge") };
+  const manifest = {
+    chrome: join(hosts.chrome, "NativeMessagingHosts/com.autodom.bridge.json"),
+    edge: join(hosts.edge, "NativeMessagingHosts/com.autodom.bridge.json"),
+    firefox: platform === "darwin" ? join(appData, "Mozilla/NativeMessagingHosts/com.autodom.bridge.json") : join(home, ".mozilla/native-messaging-hosts/com.autodom.bridge.json"),
   };
-  if (registered === "clone" || registered === "deleted clone") {
-    const clone = join(root, "clone", "server");
-    mkdirSync(clone, { recursive: true });
-    writeFileSync(join(clone, "native-host.js"), "// stand-in clone\n");
-    installNativeHost({ serverDir: clone, env });
-    if (registered === "deleted clone") rmSync(join(clone, "native-host.js"));
-  } else if (registered) {
-    installNativeHost({ serverDir: join(app, "server"), env });
-  }
-  if (state) {
-    mkdirSync(env.AUTODOM_HOME, { recursive: true });
-    writeFileSync(join(env.AUTODOM_HOME, state.file), JSON.stringify(state.data));
-  }
-  const appSet = new Set(apps.map((a) => `/Applications/${a}.app`));
-  return { root, app, ext: join(app, "extension"), env, exists: (p) => appSet.has(p) };
+  const set = new Set(apps.map((a) => `/Applications/${a}.app`));
+  return { home, root, platform, clone, manifest, appData, has: (b) => b === "autodom" || b === "node" || tools.includes(b), exists: (p) => set.has(p) || (!p.startsWith("/Applications/") && existsSync(p)) };
 }
 
-// Fake IDE config functions (server/setup/ide-configs.js): findOldEntries answers `entries` and
-// `unreadable`; rewriteEntry records the entry and returns a backup path, or throws `fail(entry)`
-// when that gives a message. Nothing reads or writes a real config file.
-function fakeIde({ entries = [], unreadable = [], fail = () => null } = {}) {
-  const calls = { locations: [], find: [], rewrite: [] };
-  const locations = [{ tool: "Codex", file: "/nowhere/config.toml", format: "toml-codex" }];
-  return {
-    calls,
-    configLocations: (o) => {
-      calls.locations.push(o);
-      return locations;
-    },
-    findOldEntries: (o) => {
-      calls.find.push(o);
-      return { entries, unreadable };
-    },
-    rewriteEntry: (entry, o) => {
-      calls.rewrite.push({ entry, o });
-      const message = fail(entry);
-      if (message) throw new Error(message);
-      return { backup: `${entry.file}.autodom-backup-20261219-101500` };
-    },
-  };
-}
+const label = (id) => ({ chrome: "Google Chrome", edge: "Microsoft Edge", firefox: "Firefox" })[id];
+const link = (id, more) => ({ instanceId: `i-${id}`, label: label(id), ...more });
 
-// An old entry as findOldEntries reports it, in a file under the sandbox's home folder.
-function oldEntry(sb, tool, rel) {
-  return {
-    tool,
-    file: join(sb.root, ...rel.split("/")),
-    format: "json-mcpServers",
-    name: "autodom",
-    scope: null,
-    oldCommand: "node",
-    oldArgs: [join(sb.root, "clone", "server", "index.js")],
-    port: null,
-  };
-}
-
-// A setup run with fakes. statuses: what status() answers, in turn; the last one repeats. Or a
-// function of the fake clock. bridge: what ensureBridge() resolves to. probe: the answer to the
-// first status() question, asked right after the helper is claimed for an old bridge (an owned
-// bridge by default); it is recorded in calls.probe, so calls.status holds only the wait's
-// questions. probes: the first answer for other ports (an old entry's own port), also recorded in
-// calls.probe. answers: what io.ask answers, in turn (else always `answer`). ide, retire,
-// readLock: the fakes for those injectables (retired may be a function of the port).
-async function setup(
-  sb,
-  {
-    argv = [],
-    runResult = true,
-    statuses = [[]],
-    isTTY = true,
-    answer = "",
-    answers = null,
-    bridge = { ok: true, spawned: false },
-    platform = "darwin",
-    probe = { browsers: [], install: { kind: "owned", root: sb.app } },
-    probes = {},
-    ide = fakeIde(),
-    retired = { ok: true, pid: 1 },
-    lock = null,
-    published = true,
-    onPage = "10.0.1",
-  } = {},
-) {
+// tick: { Browsers, AI, Skill } → labels to tick, or a function of the items. yes: answers to yes/no in
+// turn (default true). waits: answers to "press Enter when done" in turn; without one it waits for the
+// link. bridge: the status by the clock and the question's number; default: every browser asked for
+// links a second after its page was opened.
+async function run(m, argv, { isTTY = true, tick = {}, yes = [], waits = [], bridge = null, spawned = false, ok = true, published = { published: true, version: "10.1.0" }, worked = true, retired = { ok: true }, lock = null, cwd = m.home, helper } = {}) {
   let clock = 0;
-  const calls = { run: [], ask: [], ensure: [], status: [], probe: [], retire: [], readLock: [], published: [], sleep: 0 };
   const lines = [];
-  const io = {
-    isTTY,
-    log: (line) => lines.push(line),
-    ask: async (q) => {
-      calls.ask.push(q);
-      return answers ? answers.shift() : answer;
-    },
-  };
-  let i = 0;
-  let probed = false;
-  const probedPorts = new Set();
-  const code = await runSetup({
-    ideConfigs: ide,
-    isPublished: async (url) => {
-      calls.published.push(url);
-      return { published, version: onPage };
-    },
-    retire: async (port) => {
-      calls.retire.push(port);
-      return typeof retired === "function" ? retired(port) : retired;
-    },
-    readLock: async (port) => {
-      calls.readLock.push(port);
-      return lock;
-    },
+  const calls = { run: [], checkbox: [], confirm: [], wait: [], ensure: [], retire: [], published: [], status: 0 };
+  const pick = (title) => Object.entries(tick).find(([k]) => title.startsWith(k))?.[1];
+  const code = await runFlow({
     argv,
-    env: sb.env,
-    platform,
-    home: sb.root,
-    exists: sb.exists,
-    has: () => false,
-    io,
-    run: async (cmd, args, options = {}) => {
-      calls.run.push({ cmd, args, options });
-      return runResult;
-    },
-    sleep: async (ms) => {
-      calls.sleep++;
-      clock += ms;
-    },
+    env: { PATH: "/nowhere", AUTODOM_HOME: join(m.home, ".autodom"), AUTODOM_APP_DIR: join(m.home, "AutoDOM") },
+    platform: m.platform,
+    home: m.home,
+    cwd,
+    install: { root: m.root, owned: !m.clone },
+    has: m.has,
+    exists: m.exists,
     now: () => clock,
-    ensureBridge: async (port) => {
-      calls.ensure.push(port);
-      return bridge;
+    sleep: async (ms) => {
+      clock += ms;
+      await new Promise((r) => setImmediate(r));
     },
+    io: {
+      isTTY,
+      log: (line) => lines.push(...line.split("\n")),
+      prompt: {
+        checkbox: async (title, items) => {
+          calls.checkbox.push({ title, items });
+          const want = pick(title);
+          if (want === null) return null;
+          return items.flatMap((i, n) => ((want ? want.includes(i.label) : i.checked) ? [n] : []));
+        },
+        confirm: async (q) => (calls.confirm.push(q), yes.length ? yes.shift() : true),
+        wait: async (q, until) => (calls.wait.push(q), waits.length ? waits.shift() : until.then(() => "until")),
+      },
+    },
+    run: async (cmd, args, options = {}) => (calls.run.push({ cmd, args, options }), worked),
+    ensureBridge: async (port) => (calls.ensure.push(port), { ok, spawned }),
     status: async (port) => {
-      if (!probed) {
-        probed = true;
-        calls.probe.push(port);
-        return probe;
-      }
-      if (Object.hasOwn(probes, port) && !probedPorts.has(port)) {
-        probedPorts.add(port);
-        calls.probe.push(port);
-        return probes[port];
-      }
-      calls.status.push(port);
-      const s = typeof statuses === "function" ? statuses(clock) : statuses[Math.min(i++, statuses.length - 1)];
-      return s === null ? null : { browsers: s };
+      calls.status++;
+      if (bridge) return bridge(clock, port, calls);
+      if (!calls.ensure.length) return null;
+      const shown = lines.flatMap((l) => ["chrome", "edge", "firefox"].filter((id) => l === `  ${label(id)}`));
+      return { install: { kind: "owned", root: m.root }, browsers: shown.map((id) => link(id, id === "firefox" ? { install: "installed", siteAccess: true } : {})) };
     },
+    retire: async (port) => (calls.retire.push(port), typeof retired === "function" ? retired(port) : retired),
+    readLock: async () => lock,
+    revoke: async () => 0,
+    askHelper: helper ?? (async () => ({ ok: true, serverDir: join(m.root, "server") })),
+    isPublished: async (url) => (calls.published.push(url), published),
   });
-  return { code, lines, calls, clock };
+  return { code, lines, text: lines.join("\n"), calls, clock };
 }
+const has = (r, ...parts) => parts.forEach((p) => assert.ok(p instanceof RegExp ? p.test(r.text) : r.text.includes(p), `missing ${p}\n--- got:\n${r.text}`));
+const hasNot = (r, ...parts) => parts.forEach((p) => assert.ok(!(p instanceof RegExp ? p.test(r.text) : r.text.includes(p)), `there is ${p}\n--- got:\n${r.text}`));
+const NONE = { Browsers: [], AI: [], Skill: [] };
+const YES = (...argv) => [["--yes", ...argv], { isTTY: false }];
 
-function assertInOrder(lines, expected) {
-  let at = 0;
-  for (const want of expected) {
-    const found = lines.indexOf(want, at);
-    assert.ok(found >= 0, `missing (in order) ${JSON.stringify(want)}\n--- got:\n${lines.join("\n")}`);
-    at = found + 1;
+// ─── What is set up ──────────────────────────────────────────
+
+test("questions: what is on the computer comes first and is ticked; only what is ticked is set up", opts, async () => {
+  const m = machine({ apps: ["Google Chrome", "Firefox"] });
+  mkdirSync(join(m.home, ".cursor"));
+  const r = await run(m, [], { tick: { Browsers: ["Firefox"] } });
+  assert.equal(r.code, 0, r.text);
+  const [browsers, clients, skills] = r.calls.checkbox.map((c) => c.items);
+  assert.deepEqual(browsers.filter((i) => i.checked).map((i) => i.label), ["Google Chrome", "Firefox"]);
+  assert.deepEqual(browsers.slice(0, 2).map((i) => i.label), ["Google Chrome", "Firefox"]);
+  assert.match(browsers[2].hint, /not found/);
+  assert.deepEqual(clients.filter((i) => i.checked).map((i) => i.label), ["Cursor"]);
+  assert.ok(!browsers.some((i) => /folder/.test(i.label)));
+  assert.equal(skills.length, 4);
+  assert.ok(existsSync(m.manifest.firefox));
+  assert.equal(existsSync(m.manifest.chrome), false, "not ticked: not registered");
+  assert.deepEqual(data(join(m.home, ".cursor/mcp.json")), { mcpServers: { autodom: { command: "autodom" } } });
+  has(r, "What will be changed:", "new file: ~/.cursor/mcp.json", "register: ~/Library/Application Support/Mozilla/NativeMessagingHosts/com.autodom.bridge.json", "✓ Firefox: linked, and installed for good", "✓ Cursor: starts AutoDOM", "Restart these so that they load AutoDOM: Cursor");
+});
+
+test("Firefox only, Chromium only, both", opts, async () => {
+  for (const [list, there] of [["firefox", ["firefox"]], ["chrome,edge", ["chrome", "edge"]], ["chrome,firefox", ["chrome", "firefox"]]]) {
+    const m = machine();
+    const r = await run(m, ...YES("--browsers", list));
+    assert.equal(r.code, 0, r.text);
+    assert.deepEqual(Object.keys(m.manifest).filter((id) => existsSync(m.manifest[id])), there);
+    if (there.includes("firefox")) assert.deepEqual(data(m.manifest.firefox).allowed_extensions, ["aswin2kumarforme@gmail.com"]);
+    assert.equal(r.calls.published.length, there.includes("firefox") ? 1 : 0, "Mozilla is asked only for Firefox");
   }
+});
+
+test("several clients and skill files; a second run changes nothing and makes no duplicate", opts, async () => {
+  const m = machine();
+  const args = YES("--clients", "claude-code,codex,vscode", "--skills", "claude-code,codex");
+  const r = await run(m, ...args);
+  assert.equal(r.code, 0, r.text);
+  const files = [".claude.json", ".codex/config.toml", "Library/Application Support/Code/User/mcp.json", ".claude/skills/autodom/SKILL.md", ".agents/skills/autodom/SKILL.md"];
+  assert.ok(files.every((f) => existsSync(join(m.home, f))));
+  assert.deepEqual(r.calls.ensure, [], "no browser: no server is started");
+  const before = all(m.home);
+  const again = await run(m, ...args);
+  assert.equal(again.code, 0);
+  assert.deepEqual(all(m.home), before);
+  has(again, "nothing, it is set up");
+  assert.ok(!again.calls.confirm.length);
+});
+
+test("Firefox is added to a setup with Chrome, which stays as it is and is not asked about again", opts, async () => {
+  const m = machine({ apps: ["Google Chrome", "Firefox"] });
+  await run(m, ...YES("--browsers", "chrome"));
+  const chrome = readFileSync(m.manifest.chrome, "utf8");
+  const r = await run(m, [], { tick: { ...NONE, Browsers: ["Google Chrome", "Firefox"] }, bridge: (t, _p, c) => ({ install: { kind: "owned", root: m.root }, browsers: [link("chrome"), ...(c.wait.length ? [link("firefox")] : [])] }) });
+  assert.equal(r.code, 0, r.text);
+  assert.match(r.calls.checkbox[0].items[0].hint, /is set up/);
+  assert.equal(readFileSync(m.manifest.chrome, "utf8"), chrome);
+  assert.equal(r.calls.wait.length, 1, "Chrome is linked: no steps");
+  hasNot(r, "Developer mode");
+});
+
+test("what is not ticked in a rerun is left alone", opts, async () => {
+  const m = machine();
+  await run(m, ...YES("--browsers", "chrome", "--clients", "cursor"));
+  const before = all(m.home);
+  const r = await run(m, [], { tick: NONE });
+  assert.equal(r.code, 0);
+  has(r, "Nothing was chosen");
+  assert.deepEqual(all(m.home), before);
+});
+
+test("the port and the name go into the entry", opts, async () => {
+  const m = machine();
+  await run(m, ...YES("--clients", "cursor", "--port", "9877", "--name", "second"));
+  assert.deepEqual(data(join(m.home, ".cursor/mcp.json")).mcpServers, { second: { command: "autodom", args: ["--port", "9877"] } });
+});
+
+test("from a clone the clients start the clone, and Firefox gets the steps for a temporary add-on", opts, async () => {
+  const m = machine({ clone: true });
+  const r = await run(m, ["--browsers", "firefox", "--clients", "cursor", "--yes", "--no-wait"], { isTTY: false, published: { published: false, version: "2.1.0" } });
+  assert.equal(r.code, 2);
+  assert.deepEqual(data(join(m.home, ".cursor/mcp.json")).mcpServers.autodom, { command: "node", args: [join(m.root, "server", "index.js")] });
+  has(r, "Load Temporary Add-on", "gone after a restart", "Firefox ESR", "✓ Cursor", "! Firefox");
+  assert.ok(!existsSync(join(m.root, "install.json")), "the marker is for the npm install");
+});
+
+test("for one project", opts, async () => {
+  const m = machine();
+  const project = join(m.home, "work", "app");
+  mkdirSync(join(project, ".git"), { recursive: true });
+  const r = await run(m, [], { cwd: project, tick: { ...NONE, Skill: ["Cursor"] }, yes: [true, true] });
+  assert.equal(r.code, 0, r.text);
+  assert.match(r.calls.confirm[0], /only for this project \(~\/work\/app\)/);
+  assert.ok(existsSync(join(project, ".cursor/skills/autodom/SKILL.md")));
+  for (const cwd of [m.home, dirname(m.home), m.root]) {
+    const bad = await run(m, ["--skills", "cursor", "--scope", "project", "--yes"], { cwd });
+    assert.equal(bad.code, 3, cwd);
+  }
+  assert.equal(existsSync(join(m.home, ".cursor")), false);
+});
+
+// ─── What must not be touched ────────────────────────────────
+
+test("a dry run writes, opens, starts and copies nothing", opts, async () => {
+  const m = machine({ apps: ["Google Chrome"] });
+  put(join(m.home, ".cursor/mcp.json"), { mcpServers: { autodom: { command: "node", args: [OLD] } } });
+  const before = all(m.home);
+  for (const [argv, o] of [[["--dry-run", "--browsers", "chrome,firefox", "--clients", "cursor,codex", "--skills", "all"], { isTTY: false }], [["--dry-run"], {}]]) {
+    const r = await run(m, argv, o);
+    assert.equal(r.code, 0, r.text);
+    has(r, "change: ~/.cursor/mcp.json", "register: ~/Library", "nothing was changed");
+    assert.deepEqual([r.calls.run, r.calls.ensure, r.calls.retire, r.calls.published, r.calls.confirm], [[], [], [], [], []]);
+    assert.deepEqual(all(m.home), before);
+  }
+});
+
+test("no to the summary, and Ctrl-C at each question before it, change nothing", opts, async () => {
+  const m = machine({ apps: ["Google Chrome"] });
+  const before = all(m.home);
+  assert.equal((await run(m, [], { yes: [false] })).code, 0);
+  for (const o of [{ yes: [null] }, { tick: { Browsers: null } }, { tick: { AI: null } }, { tick: { Skill: null } }]) {
+    const r = await run(m, [], o);
+    assert.equal(r.code, 130);
+    has(r, "Nothing was changed");
+  }
+  assert.deepEqual(all(m.home), before);
+});
+
+test("without a terminal it needs --yes and a list, and says so with an example", opts, async () => {
+  const m = machine({ apps: ["Google Chrome"] });
+  const before = all(m.home);
+  for (const argv of [[], ["--yes"], ["--browsers", "chrome"], ["--dry-run"], ["--no-wait"]]) {
+    const r = await run(m, argv, { isTTY: false });
+    assert.equal(r.code, 3, argv.join(" "));
+    has(r, /autodom setup --browsers chrome,firefox --clients .* --yes/);
+  }
+  assert.deepEqual(all(m.home), before);
+});
+
+test("an unknown option, browser, client or value is an error that lists the known ones", opts, async () => {
+  const m = machine();
+  const before = all(m.home);
+  for (const [argv, what] of [
+    [["--browsers", "netscape"], /"netscape".*chrome, edge.*firefox/],
+    [["--browser", "netscape"], /firefox/],
+    [["--clients", "emacs"], /claude-code/],
+    [["--skills", "emacs"], /agents/],
+    [["--brwosers", "chrome"], /--browsers/],
+    [["--browsers"], /needs a list/],
+    [["--browsers", "--yes"], /needs a list/],
+    [["--browsers", "all,chrome"], /stand alone/],
+    [["--port", "x"], /65535/],
+    [["--port", "0"], /65535/],
+    [["--scope", "world"], /project/],
+    [["--name", "a b"], /letters/],
+    [["--extension-id", "nope"], /Invalid extension ID 'nope'/],
+    [["--extension-id", "a".repeat(32), "--clients", "cursor"], /--browsers/],
+    [["--all"], /does not go with setup/],
+    [["--status", "--yes"], /does not go with status/],
+  ]) {
+    const r = await run(m, [...argv, ...(argv.includes("--yes") ? [] : argv[0] === "--status" ? [] : ["--yes"])], { isTTY: false });
+    assert.equal(r.code, 3, argv.join(" "));
+    has(r, what);
+  }
+  assert.deepEqual(all(m.home), before);
+});
+
+test("one area that fails does not stop or undo the others; its text is never printed", opts, async () => {
+  const m = machine();
+  put(join(m.home, ".cursor/mcp.json"), '{\n  "token": "ghp_secret" oops\n}');
+  put(join(m.home, ".gemini/settings.json"), { mcpServers: { autodom: { command: "other", env: { T: "ghp_secret" } } } });
+  const r = await run(m, ...YES("--browsers", "chrome", "--clients", "claude-code,cursor,gemini,codex"));
+  assert.equal(r.code, 1, r.text);
+  has(r, "✗ Cursor: ~/.cursor/mcp.json: line 2 cannot be read", '"command": "autodom"', "! Gemini CLI", "✓ Claude Code", "✓ Codex", "✓ Google Chrome");
+  hasNot(r, "ghp_", "oops");
+  assert.ok(existsSync(join(m.home, ".codex/config.toml")));
+  assert.equal(data(join(m.home, ".gemini/settings.json")).mcpServers.autodom.command, "other");
+
+  // A failure while writing.
+  const n = machine();
+  put(join(n.home, ".cursor/mcp.json"), {});
+  chmodSync(join(n.home, ".cursor/mcp.json"), 0o400);
+  const w = await run(n, ...YES("--clients", "cursor,codex"));
+  if (process.getuid() !== 0) {
+    assert.equal(w.code, 1);
+    has(w, /✗ Cursor: .*read-only/, "✓ Codex");
+  }
+});
+
+test("somebody else's entry is asked about by itself, and its command is not shown", opts, async () => {
+  const m = machine();
+  const file = join(m.home, ".cursor/mcp.json");
+  put(file, { mcpServers: { autodom: { command: "/opt/ghp_secret" } } });
+  const tick = { ...NONE, AI: ["Cursor"] };
+  const no = await run(m, [], { tick, yes: [false] });
+  assert.equal(no.code, 2);
+  assert.match(no.calls.confirm[0], /Replace it\?/);
+  assert.equal(no.calls.checkbox[1].items.find((i) => i.label === "Cursor").checked, false);
+  assert.ok(!JSON.stringify([no.text, no.calls]).includes("ghp_"));
+  assert.equal(data(file).mcpServers.autodom.command, "/opt/ghp_secret");
+  const yes = await run(m, [], { tick, yes: [true, true] });
+  assert.equal(yes.code, 0, yes.text);
+  assert.equal(data(file).mcpServers.autodom.command, "autodom");
+});
+
+test("AutoDOM that is not installed", opts, async () => {
+  const m = machine();
+  rmSync(join(m.root, "extension"), { recursive: true });
+  const r = await run(m, ...YES("--browsers", "chrome"));
+  assert.equal(r.code, 1);
+  has(r, "not installed in ~/AutoDOM. Run: npm install -g @aswincodes/autodom");
+  assert.equal(existsSync(m.manifest.chrome), false);
+});
+
+// ─── The steps in the browser ────────────────────────────────
+
+test("Chromium: folder, path and page are opened, as argument lists, one browser after the other", opts, async () => {
+  const m = machine({ apps: ["Google Chrome", "Microsoft Edge"] });
+  const r = await run(m, ["--browsers", "chrome,edge", "--clients", "none", "--skills", "none"]);
+  assert.equal(r.code, 0, r.text);
+  const ext = join(m.root, "extension");
+  assert.deepEqual(r.calls.run.slice(0, 3), [
+    { cmd: "open", args: ["-R", ext], options: {} },
+    { cmd: "pbcopy", args: [], options: { input: ext } },
+    { cmd: "open", args: ["-a", "Google Chrome", PAGE], options: {} },
+  ]);
+  assert.deepEqual(r.calls.run.slice(3).at(-1).args, ["-a", "Microsoft Edge", PAGE]);
+  has(r, /Google Chrome\n[\s\S]*Turn on Developer mode[\s\S]*Linked: Google Chrome\n[\s\S]*Microsoft Edge\n[\s\S]*Linked: Microsoft Edge/, ext);
+  assert.equal(r.calls.wait.length, 2);
+  // Scripts do not open windows.
+  assert.deepEqual((await run(machine({ apps: ["Google Chrome"] }), ...YES("--browsers", "chrome"))).calls.run, []);
+});
+
+test("Enter without a link, s, and Ctrl-C", opts, async () => {
+  const bridge = () => ({ install: { kind: "owned" }, browsers: [] });
+  const go = (waits) => run(machine(), ["--browsers", "chrome,edge", "--clients", "cursor", "--skills", "none"], { waits, bridge });
+  const r = await go(["done", "skip"]);
+  assert.equal(r.code, 2);
+  has(r, "Not linked yet", "! Google Chrome: the helper works, but the extension is not linked", "✓ Cursor");
+  const stop = await go([null]);
+  assert.equal(stop.code, 130);
+  has(stop, "What is set up so far stays");
+  hasNot(stop, "Nothing was changed");
+});
+
+test("a link must be new and of this browser; the placeholder does not count; a nameless one is this one", opts, async () => {
+  const m = machine();
+  const seen = [[], [{ instanceId: "legacy", label: "Browser" }], [link("edge")], [link("edge"), { instanceId: "u", label: "Browser 2" }]];
+  let n = 0;
+  const r = await run(m, ["--browsers", "chrome", "--clients", "none", "--skills", "none"], { bridge: (_t, _p, c) => ({ install: { kind: "owned" }, browsers: c.wait.length ? seen[Math.min(n++, 3)] : [] }) });
+  assert.equal(r.code, 0, r.text);
+  has(r, "✓ Linked: Google Chrome", "✓ Google Chrome: linked");
+  assert.ok(n >= 4);
+});
+
+test("extensions that were there before get half a minute to link after a cold start; a first setup does not wait", opts, async () => {
+  const m = machine();
+  const bridge = (t, _p, c) => (c.ensure.length ? { install: { kind: "owned" }, browsers: t >= 20000 ? [link("chrome")] : [] } : null);
+  put(join(m.home, ".autodom/active-browser.json"), { instanceId: null, lastActive: "i-chrome" });
+  const r = await run(m, ["--browsers", "chrome", "--clients", "none", "--skills", "none"], { spawned: true, bridge });
+  assert.equal(r.code, 0, r.text);
+  assert.ok(r.clock >= 20000 && r.clock < 35000);
+  assert.deepEqual([r.calls.wait.length, r.calls.run.length], [0, 0], "it is linked: no steps, no window");
+
+  const fresh = await run(machine(), ["--browsers", "chrome", "--clients", "none", "--skills", "none"], { spawned: true });
+  assert.ok(fresh.clock < 10000, String(fresh.clock));
+  hasNot(fresh, "half a minute");
+});
+
+test("without a terminal it waits for a link for a while, then goes on", opts, async () => {
+  const r = await run(machine(), ["--browsers", "chrome,firefox", "--clients", "cursor", "--yes"], { isTTY: false, bridge: () => ({ install: { kind: "owned" }, browsers: [] }) });
+  assert.equal(r.code, 2);
+  assert.equal(r.clock, 220000);
+  has(r, "✓ Cursor");
+});
+
+test("--no-wait starts no server and does not claim a link", opts, async () => {
+  const r = await run(machine(), ["--browsers", "chrome", "--yes", "--no-wait"], { isTTY: false });
+  assert.equal(r.code, 2);
+  assert.deepEqual(r.calls.ensure, []);
+  has(r, "Developer mode", "The extension still has to be added");
+});
+
+test("a server that cannot start is named", opts, async () => {
+  const r = await run(machine(), ["--browsers", "chrome", "--yes", "--port", "19921"], { isTTY: false, ok: false, bridge: () => null });
+  has(r, "could not start its server on port 19921; another program may be using it");
+});
+
+test("a helper that does not start is a failure, with the fix", opts, async () => {
+  const r = await run(machine(), ["--browsers", "chrome", "--yes"], { isTTY: false, helper: async () => null });
+  assert.equal(r.code, 1);
+  has(r, "✗ Google Chrome: the helper does not start");
+});
+
+test("Windows: the path reaches clip as UTF-16, and explorer gets its argument as written", opts, async () => {
+  const { BROWSER_AREAS } = await import("../server/setup/browser-areas.js");
+  const g = await BROWSER_AREAS.find((a) => a.id === "chrome").guide({ platform: "win32", extensionDir: "C:\\Users\\José\\x", has: () => false, env: {}, exists: () => false, port: 9876 });
+  assert.deepEqual(g.open[0], { cmd: "explorer", args: ['/select,"C:\\Users\\José\\x"'], options: { detached: true, verbatim: true }, verbatim: true, ok: "Folder opened" });
+  assert.equal(g.open[1].options.input.toString("utf16le"), "\uFEFFC:\\Users\\José\\x");
+});
+
+test("Firefox: the page at Mozilla, or the news that it is not there; site access is checked", opts, async () => {
+  const go = (o) => run(machine({ apps: ["Firefox"] }), ["--browsers", "firefox", "--clients", "none", "--skills", "none"], o);
+  const page = await go();
+  assert.equal(page.code, 0);
+  assert.deepEqual(page.calls.published, [FIREFOX_ADDON_API]);
+  assert.deepEqual(page.calls.run, [], "nothing of Chromium's is opened");
+  has(page, FIREFOX_ADDON_URL, "Access your data for all websites");
+  const off = await go({ published: { published: false, version: "2.1.0" } });
+  assert.equal(off.code, 2);
+  assert.equal(off.calls.wait.length, 0);
+  has(off, "not available from Mozilla's page at the moment", "INSTALL.md");
+  const closed = await go({ bridge: (_t, _p, c) => ({ install: { kind: "owned" }, browsers: c.wait.length ? [link("firefox", { install: "temporary", siteAccess: false })] : [] }) });
+  assert.equal(closed.code, 2);
+  has(closed, "only until Firefox restarts", "It may not use websites");
+});
+
+// ─── The move from a clone ───────────────────────────────────
+
+function moving() {
+  const m = machine({ apps: ["Google Chrome"] });
+  put(join(m.home, ".cursor/mcp.json"), { mcpServers: { autodom: { command: "node", args: [OLD] } } });
+  put(join(m.home, ".gemini/settings.json"), { mcpServers: { "autodom-edge": { command: "node", args: [OLD, "--port", "9877"] } } });
+  return m;
 }
+const oldServer = (root = "/old/clone") => (_t, _port, c) => ({ install: { kind: "clone", root }, browsers: c.wait.length ? [link("chrome")] : [] });
 
-const pageOpened = (calls) => calls.run.filter((c) => c.args.includes(PAGE));
-
-test("the happy path prints the steps and the link", opts, async (t) => {
-  const sb = sandbox(t, { apps: ["Google Chrome"] });
-  const { code, lines, calls } = await setup(sb, { statuses: [[], [{ instanceId: "c1", label: "Chrome" }]] });
-  assert.equal(code, 0);
-  assertInOrder(lines, [
-    "AutoDOM setup",
-    "  ✓ Installed to ~/AutoDOM",
-    "  ✓ Helper registered for 2 browsers",
-    "  ✓ Folder opened, path copied",
-    "  ✓ Google Chrome extensions page opened",
-    "",
-    "  1. Turn on Developer mode (top right)",
-    '  2. Drag the highlighted "extension" folder onto the page',
-    `     (or press Load unpacked and paste: ${sb.ext})`,
-    "",
-    "  Waiting for the extension…",
-    "  ✓ Linked: Chrome. You're done.",
-  ]);
-  assert.deepEqual(calls.run[0], { cmd: "open", args: ["-R", sb.ext], options: {} });
-  assert.deepEqual(calls.run[1], { cmd: "pbcopy", args: [], options: { input: sb.ext } });
-  assert.deepEqual(pageOpened(calls).map((c) => c.args), [["-a", "Google Chrome", PAGE]]);
-  assert.deepEqual(calls.ensure, [9876]);
-  assert.ok(calls.status.every((p) => p === 9876));
+test("old entries are ticked and changed with a backup; their servers are asked to stop", opts, async () => {
+  const m = moving();
+  const r = await run(m, [], { bridge: oldServer(), tick: { Browsers: ["Google Chrome"] } });
+  assert.equal(r.code, 0, r.text);
+  assert.match(r.calls.checkbox[1].items.find((i) => i.label === "Cursor").hint, /old AutoDOM/);
+  assert.deepEqual(data(join(m.home, ".cursor/mcp.json")).mcpServers.autodom, { command: "autodom" });
+  assert.deepEqual(data(join(m.home, ".gemini/settings.json")).mcpServers, { "autodom-edge": { command: "autodom", args: ["--port", "9877"] } });
+  assert.equal(readdirSync(join(m.home, ".cursor")).filter((f) => f.includes(".autodom-backup-")).length, 1);
+  assert.deepEqual(r.calls.retire, [9876, 9877]);
+  has(r, "backup: ~/.cursor/mcp.json.autodom-backup-", "The old AutoDOM server on port 9877 will stop once nothing is using it", "Remove the AutoDOM you loaded from the old folder");
 });
 
-test("a browser that was already linked does not end the wait", opts, async (t) => {
-  const sb = sandbox(t, { apps: ["Google Chrome"] });
-  const chrome = { instanceId: "c1", label: "Chrome" };
-  const { code, lines, calls } = await setup(sb, {
-    statuses: [[chrome], [chrome], [chrome], [chrome, { instanceId: "u1", label: "Ulaa" }]],
-  });
-  assert.equal(code, 0);
-  assert.ok(lines.includes("  ✓ Linked: Ulaa. You're done."), lines.join("\n"));
-  assert.ok(!lines.some((l) => l.includes("Linked: Chrome")));
-  assert.equal(calls.status.length, 4);
-  assert.equal(calls.sleep, 3);
-});
-
-// The bridge was just started, so the first status is empty: an extension that was already
-// installed reconnects within its 30 s alarm and must not count as the new one. "Already
-// installed" is known from the bridge's saved browser state, or a helper registration for another
-// server folder (a clone); the registration npm's postinstall wrote for this app does not count.
-for (const [name, earlier] of [
-  ["a saved browser state", { state: { file: "active-browser-19921.json", data: { instanceId: null, lastActive: "old" } } }],
-  ["an earlier clone registration makes setup wait for old extensions", { registered: "clone" }],
-]) {
-  test(`an extension that was already installed does not end the wait after a cold start: ${name}`, opts, async (t) => {
-    const sb = sandbox(t, { apps: ["Google Chrome"], ...earlier });
-    const old = { instanceId: "old", label: "Chrome" };
-    const { code, lines } = await setup(sb, {
-      argv: ["--port", "19921"],
-      bridge: { ok: true, spawned: true },
-      statuses: (clock) => (clock < 5000 ? null : clock < 40000 ? [old] : [old, { instanceId: "new", label: "Ulaa" }]),
-    });
-    assert.equal(code, 0, lines.join("\n"));
-    assert.ok(lines.includes("  ✓ Linked: Ulaa. You're done."), lines.join("\n"));
-    assert.ok(!lines.some((l) => l.includes("Linked: Chrome")));
-    // Nothing extra is printed while the baseline settles.
-    assert.equal(lines[lines.indexOf("  Waiting for the extension…") + 1], "  ✓ Linked: Ulaa. You're done.");
-  });
-}
-
-test("a fresh machine does not wait 35 seconds", opts, async (t) => {
-  // Right after `npm install -g @aswincodes/autodom`: the postinstall registered the helper for this app's
-  // server, and that does not count. A state file for another port does not count either.
-  const sb = sandbox(t, {
-    apps: ["Google Chrome"],
-    registered: true,
-    state: { file: "active-browser.json", data: { instanceId: "x", lastActive: "x" } },
-  });
-  const { code, lines, clock } = await setup(sb, {
-    argv: ["--port", "19921"],
-    bridge: { ok: true, spawned: true },
-    statuses: [[], [], [{ instanceId: "n1", label: "Chrome" }]],
-  });
-  assert.equal(code, 0, lines.join("\n"));
-  assert.ok(lines.includes("  ✓ Linked: Chrome. You're done."), lines.join("\n"));
-  assert.ok(clock < 35000, `the fake clock reached ${clock} ms`);
-});
-
-test("a registration for a deleted clone does not make setup wait", opts, async (t) => {
-  // The clone that registered the helper was deleted: its native-host.js is gone, so no
-  // extension can be served from it, and a fresh link must end the wait at once.
-  const sb = sandbox(t, { apps: ["Google Chrome"], registered: "deleted clone" });
-  const { code, lines, clock } = await setup(sb, {
-    argv: ["--port", "19921"],
-    bridge: { ok: true, spawned: true },
-    statuses: [[], [], [{ instanceId: "n1", label: "Chrome" }]],
-  });
-  assert.equal(code, 0, lines.join("\n"));
-  assert.ok(lines.includes("  ✓ Linked: Chrome. You're done."), lines.join("\n"));
-  assert.ok(clock < 35000, `the fake clock reached ${clock} ms`);
-});
-
-test("a legacy placeholder never ends the wait", opts, async (t) => {
-  const sb = sandbox(t, { apps: ["Google Chrome"] });
-  const { code, lines } = await setup(sb, {
-    statuses: [[], [{ instanceId: "legacy", label: "Browser" }], [{ instanceId: "real", label: "Ulaa" }]],
-  });
-  assert.equal(code, 0, lines.join("\n"));
-  assert.ok(lines.includes("  ✓ Linked: Ulaa. You're done."), lines.join("\n"));
-  assert.ok(!lines.some((l) => l.includes("Linked: Browser")));
-});
-
-test("a link with a generic label is named after the browser that was picked", opts, async (t) => {
-  // Ulaa reports no brand of its own, so the bridge lists it as "Browser".
-  const sb = sandbox(t, { apps: ["Ulaa"] });
-  const { code, lines } = await setup(sb, { statuses: [[], [{ instanceId: "u1", label: "Browser" }]] });
-  assert.equal(code, 0, lines.join("\n"));
-  assert.ok(lines.includes("  ✓ Ulaa extensions page opened"), lines.join("\n"));
-  assert.ok(lines.includes("  ✓ Linked: Ulaa. You're done."), lines.join("\n"));
-
-  // No browser picked: the bridge's label is all there is.
-  const none = await setup(sb, { argv: ["--browser", "none"], statuses: [[], [{ instanceId: "u2", label: "Browser 2" }]] });
-  assert.ok(none.lines.includes("  ✓ Linked: Browser 2. You're done."), none.lines.join("\n"));
-});
-
-test("a re-add in the same browser is noticed", opts, async (t) => {
-  const sb = sandbox(t, { apps: ["Google Chrome"] });
-  const { code, lines } = await setup(sb, {
-    statuses: [[{ instanceId: "a", label: "Chrome" }], [{ instanceId: "a", label: "Chrome" }], [{ instanceId: "b", label: "Chrome" }]],
-  });
-  assert.equal(code, 0, lines.join("\n"));
-  assert.ok(lines.includes("  ✓ Linked: Chrome. You're done."), lines.join("\n"));
-});
-
-test("a bridge that cannot start is named in the checklist", opts, async (t) => {
-  const sb = sandbox(t, { apps: ["Google Chrome"] });
-  const { code, lines } = await setup(sb, { argv: ["--port", "19921"], bridge: { ok: false, spawned: false }, statuses: [[]] });
-  assert.equal(code, 2);
-  assertInOrder(lines, [
-    "  The extension has not linked yet. Check:",
-    "   - AutoDOM could not start its bridge on port 19921; another program may be using it",
-    '  Run "autodom setup" again at any time.',
-  ]);
-});
-
-test("on Windows the folder path reaches clip as UTF-16 with a byte-order mark", opts, async (t) => {
-  const sb = sandbox(t);
-  const { calls } = await setup(sb, { argv: ["--no-wait"], platform: "win32" });
-  const clip = calls.run.find((c) => c.cmd === "clip");
-  assert.ok(Buffer.isBuffer(clip.options.input), JSON.stringify(clip));
-  assert.equal(clip.options.input.toString("utf16le"), `﻿${sb.ext}`);
-});
-
-test("on Windows explorer is started detached with its arguments passed verbatim", opts, async (t) => {
-  const sb = sandbox(t);
-  const { calls } = await setup(sb, { argv: ["--no-wait"], platform: "win32" });
-  const explorer = calls.run.find((c) => c.cmd === "explorer");
-  assert.deepEqual(explorer, { cmd: "explorer", args: [`/select,"${sb.ext}"`], options: { detached: true, verbatim: true } });
-});
-
-test("nothing can be opened", opts, async (t) => {
-  const sb = sandbox(t, { browserDirs: 0 });
-  const { code, lines, calls } = await setup(sb, { argv: ["--no-wait"], runResult: false });
-  assert.equal(code, 0);
-  assertInOrder(lines, [
-    "AutoDOM setup",
-    "  ✓ Installed to ~/AutoDOM",
-    "  ! No browser found to register the helper for",
-    `  Open this page in your browser: ${PAGE}`,
-    "  1. Turn on Developer mode (top right)",
-    '  2. Drag the highlighted "extension" folder onto the page',
-    `     (or press Load unpacked and paste: ${sb.ext})`,
-  ]);
-  assert.ok(!lines.some((l) => /Folder opened|Path copied/.test(l)), lines.join("\n"));
-  assert.ok(!lines.some((l) => l.includes("Waiting")));
-  assert.deepEqual(calls.ensure, []);
-  assert.deepEqual(calls.status, []);
-});
-
-test("several browsers without a terminal", opts, async (t) => {
-  const sb = sandbox(t, { apps: ["Google Chrome", "Ulaa"] });
-  const { code, lines, calls } = await setup(sb, { argv: ["--no-wait"], isTTY: false });
-  assert.equal(code, 0);
-  assert.deepEqual(pageOpened(calls), []);
-  assert.deepEqual(calls.ask, []);
-  assert.ok(lines.includes(`  Open this page in your browser: ${PAGE}`), lines.join("\n"));
-});
-
-test("several browsers on a terminal: the answer picks one, an empty answer none", opts, async (t) => {
-  const sb = sandbox(t, { apps: ["Google Chrome", "Ulaa"] });
-  const picked = await setup(sb, { argv: ["--no-wait"], answer: "2" });
-  assert.deepEqual(picked.calls.ask, ["  Which browser? [1] Google Chrome  [2] Ulaa "]);
-  assert.deepEqual(pageOpened(picked.calls).map((c) => c.args), [["-a", "Ulaa", PAGE]]);
-  assert.ok(picked.lines.includes("  ✓ Ulaa extensions page opened"));
-
-  for (const answer of ["", "7", "chrome"]) {
-    const none = await setup(sb, { argv: ["--no-wait"], answer });
-    assert.equal(none.calls.ask.length, 1);
-    assert.deepEqual(pageOpened(none.calls), [], `answer ${JSON.stringify(answer)}`);
-    assert.ok(none.lines.includes(`  Open this page in your browser: ${PAGE}`));
+test("an old server that does not stop is named with the command for it", opts, async () => {
+  for (const [root, lock, want] of [["/old/a b", null, 'stop it: node "/old/a b/server/index.js" --stop'], [null, { serverPath: "/old/share/server/index.js" }, 'node "/old/share/server/index.js" --stop'], [null, null, "run autodom setup again"]]) {
+    const r = await run(machine(), ...YES("--clients", "codex").map((x, i) => (i ? { ...x, retired: { ok: false }, lock, bridge: oldServer(root) } : x)));
+    has(r, "is still running. Restart your AI tools", want);
   }
 });
 
-test("--browser picks without asking", opts, async (t) => {
-  const sb = sandbox(t, { apps: ["Google Chrome", "Ulaa"] });
-  const { code, lines, calls } = await setup(sb, { argv: ["--browser", "ulaa", "--no-wait"] });
-  assert.equal(code, 0);
-  assert.deepEqual(calls.ask, []);
-  assert.deepEqual(pageOpened(calls).map((c) => c.args), [["-a", "Ulaa", PAGE]]);
-  assert.ok(lines.includes("  ✓ Ulaa extensions page opened"));
-
-  const none = await setup(sb, { argv: ["--browser", "none", "--no-wait"] });
-  assert.deepEqual(none.calls.ask, []);
-  assert.deepEqual(pageOpened(none.calls), []);
-  assert.ok(none.lines.includes(`  Open this page in your browser: ${PAGE}`));
+test("old entries that are not chosen stay, with their server, and are named", opts, async () => {
+  const m = moving();
+  const before = readFileSync(join(m.home, ".cursor/mcp.json"), "utf8");
+  const r = await run(m, [], { bridge: oldServer(), tick: { ...NONE, Browsers: ["Google Chrome"] } });
+  assert.deepEqual(r.calls.retire, []);
+  assert.equal(readFileSync(join(m.home, ".cursor/mcp.json"), "utf8"), before);
+  has(r, "Cursor still starts an old AutoDOM folder", "--clients cursor");
 });
 
-test("no link in time", opts, async (t) => {
-  const sb = sandbox(t, { apps: ["Google Chrome"] });
-  const { code, lines, clock } = await setup(sb, { argv: ["--port", "19921"], statuses: [[]] });
-  assert.equal(code, 2);
-  assertInOrder(lines, [
-    "  Waiting for the extension…",
-    "  The extension has not linked yet. Check:",
-    '   - Developer mode is on, and the "extension" folder from ~/AutoDOM is the one you added',
-    '   - the AutoDOM popup: "Set up AutoDOM" means the browser needs a restart to see the helper',
-    '  Run "autodom setup" again at any time.',
-  ]);
-  assert.ok(!lines.some((l) => l.includes("Linked:") || l.includes("could not start")));
-  assert.equal(clock, 110000);
-
-  // With an earlier clone registration, an unanswered first status settles for 35 s first, and
-  // the 110 s start after that. Without one, there is no settle.
-  const cloned = sandbox(t, { apps: ["Google Chrome"], registered: "clone" });
-  const late = await setup(cloned, { statuses: [null, []] });
-  assert.equal(late.code, 2);
-  assert.equal(late.clock, 35000 + 110000);
-  const fresh = await setup(sandbox(t, { apps: ["Google Chrome"], registered: true }), { statuses: [null, []] });
-  assert.equal(fresh.code, 2);
-  assert.equal(fresh.clock, 110000);
-});
-
-test("not installed", opts, async (t) => {
-  const sb = sandbox(t, { installed: false, apps: ["Google Chrome"] });
-  const { code, lines, calls } = await setup(sb);
-  assert.equal(code, 1);
-  assert.deepEqual(lines, [
-    "AutoDOM setup",
-    "  ✗ AutoDOM is not installed in ~/AutoDOM. Run: npm install -g @aswincodes/autodom",
-  ]);
-  assert.deepEqual(calls.run, []);
-});
-
-test("commands get argument arrays", opts, async (t) => {
-  const sb = sandbox(t, { apps: ["Google Chrome", "Ulaa"] });
-  const { calls } = await setup(sb, {
-    argv: ["--browser", "chrome"],
-    statuses: [[], [{ instanceId: "c1", label: "Chrome" }]],
+test("after a move an old extension that links again is not taken for the new one", opts, async () => {
+  const m = machine();
+  const clone = join(m.home, "clone", "server");
+  put(join(clone, "native-host.js"), "");
+  installNativeHost({ serverDir: clone, env: {}, home: m.home, platform: "darwin", browsers: ["chrome"] });
+  const old = link("chrome");
+  const r = await run(m, ["--browsers", "chrome", "--clients", "none", "--skills", "none"], {
+    spawned: true,
+    bridge: (t, _p, c) => (c.ensure.length ? { install: { kind: "owned" }, browsers: [...(t > 20000 ? [old] : []), ...(t > 40000 ? [{ ...old, instanceId: "new" }] : [])] } : null),
   });
-  assert.ok(calls.run.length >= 3, JSON.stringify(calls.run));
-  for (const { cmd, args } of calls.run) {
-    assert.ok(Array.isArray(args), `${cmd}: args is not an array`);
-    assert.ok(!/\s/.test(cmd), `${cmd}: the command name has a space`);
-    const whole = [cmd, ...args].join(" ");
-    for (const a of args) assert.notEqual(a, whole, `${cmd}: an argument holds the whole command line`);
+  assert.equal(r.code, 0, r.text);
+  assert.ok(r.clock > 40000);
+  // A clone that was deleted has no extension to wait for.
+  const n = machine();
+  const gone = join(n.home, "gone", "server");
+  put(join(gone, "native-host.js"), "");
+  installNativeHost({ serverDir: gone, env: {}, home: n.home, platform: "darwin", browsers: ["edge"] });
+  rmSync(gone, { recursive: true });
+  hasNot(await run(n, ["--browsers", "chrome", "--clients", "none", "--skills", "none"], { spawned: true }), "half a minute", "old folder");
+});
+
+// ─── The calls from before 10.1 ──────────────────────────────
+
+test("--browser <id> sets up that browser without a question, with or without a terminal", opts, async () => {
+  for (const isTTY of [true, false]) {
+    const m = machine({ apps: ["Google Chrome"] });
+    const r = await run(m, ["--browser", "chrome", "--no-wait"], { isTTY });
+    assert.equal(r.code, 0, r.text);
+    assert.deepEqual([r.calls.checkbox, r.calls.confirm], [[], []]);
+    assert.ok(existsSync(m.manifest.chrome));
+    assert.equal(existsSync(m.manifest.firefox), false);
+    assert.equal(r.calls.run.length, 3);
   }
+  const f = await run(machine(), ["--browser", "firefox", "--no-wait"], { isTTY: false, published: { published: false, version: null } });
+  assert.equal(f.code, 0);
+  assert.equal((await run(machine(), ["--browser", "firefox"], { isTTY: false, published: { published: false, version: null } })).code, 2);
 });
 
-// ─── The move from a clone or share bundle ───────────────────
-
-const NO_WAIT = ["--no-wait", "--browser", "none"];
-const OLD_STEP_2 = '  2. Drag the highlighted "extension" folder onto the page';
-const MOVE_STEP_2 = '  2. Remove the AutoDOM you loaded from the old folder, then drag the highlighted "extension" folder onto the page';
-const COMPANY = "     (An AutoDOM installed by your company stays as it is.)";
-const RETIRED = "  ✓ The old AutoDOM bridge will stop once nothing is using it";
-const STILL_RUNNING = "  ! The old AutoDOM bridge is still running.";
-
-test("old IDE entries are offered one by one", opts, async (t) => {
-  const sb = sandbox(t);
-  const desktop = oldEntry(sb, "Claude Desktop", "Library/Application Support/Claude/claude_desktop_config.json");
-  const cursor = oldEntry(sb, "Cursor", ".cursor/mcp.json");
-  const ide = fakeIde({ entries: [desktop, cursor] });
-  const { code, lines, calls } = await setup(sb, { argv: NO_WAIT, ide, answers: ["", "n"] });
-  assert.equal(code, 0);
-  assert.deepEqual(calls.ask, [
-    "  Use autodom in Claude Desktop (~/Library/Application Support/Claude/claude_desktop_config.json)? [Y/n] ",
-    "  Use autodom in Cursor (~/.cursor/mcp.json)? [Y/n] ",
-  ]);
-  assert.deepEqual(ide.calls.rewrite, [{ entry: desktop, o: { platform: "darwin" } }]);
-  assert.deepEqual(ide.calls.locations, [{ platform: "darwin", home: sb.root, env: sb.env }]);
-  assert.equal(ide.calls.find.length, 1);
-  assert.equal(ide.calls.find[0].appDir, sb.app);
-  assertInOrder(lines, [
-    "  ✓ Helper registered for 2 browsers",
-    "  Found AutoDOM in 2 tool settings that point at an old folder:",
-    "  ✓ Claude Desktop now uses autodom (backup: ~/Library/Application Support/Claude/claude_desktop_config.json.autodom-backup-20261219-101500)",
-    "  - Cursor left as it is",
-    "  Restart those tools to use the new setting.",
-    "  ✓ Folder opened, path copied",
-  ]);
-  assert.ok(lines.some((l) => l.startsWith("  ✓ Claude Desktop now uses autodom (backup: ")));
+test("--browser none registers every browser that is there and names none", opts, async () => {
+  const m = machine();
+  mkdirSync(dirname(dirname(m.manifest.edge)), { recursive: true });
+  const r = await run(m, ["--browser", "none"], { isTTY: false, bridge: (t, _p, c) => (c.ensure.length ? { install: { kind: "owned" }, browsers: t > 2000 ? [link("edge")] : [] } : null) });
+  assert.equal(r.code, 0, r.text);
+  assert.ok(existsSync(m.manifest.edge));
+  has(r, "✓ Linked: Microsoft Edge", join(m.root, "extension"));
 });
 
-test("a closed prompt (Ctrl-C, Ctrl-D) stops setup: exit 130 and nothing more is changed", opts, async (t) => {
-  const sb = sandbox(t, { apps: ["Google Chrome"] });
-  const ide = fakeIde({
-    entries: [oldEntry(sb, "Claude Desktop", "Library/Application Support/Claude/claude_desktop_config.json"), oldEntry(sb, "Cursor", ".cursor/mcp.json")],
-    unreadable: [{ tool: "Codex", file: join(sb.root, ".codex", "config.toml"), error: "bad" }],
-  });
-  const { code, lines, calls } = await setup(sb, {
-    ide,
-    answers: [null, "y"],
-    probe: { browsers: [], install: { kind: "clone", root: join(sb.root, "clone") } },
-    statuses: [[], [{ instanceId: "c1", label: "Chrome" }]],
-  });
-  assert.equal(code, 130);
-  assert.deepEqual(ide.calls.rewrite, []);
-  assert.equal(calls.ask.length, 1);
-  assert.deepEqual(calls.retire, [], "no retire");
-  assert.deepEqual(calls.run, [], "no folder reveal, clipboard or browser page");
-  assert.deepEqual(calls.ensure, [], "no wait");
-  assert.deepEqual(calls.status, [], "no wait");
-  assert.equal(lines.at(-1), "  - Cursor left as it is", lines.join("\n"));
-  assertInOrder(lines, ["  - Claude Desktop left as it is", "  - Cursor left as it is"]);
-  assert.ok(!lines.some((l) => l.includes("Restart those tools") || l.includes("Add this yourself")), lines.join("\n"));
+test("--browser-dir and --extension-id are registered, and a later setup keeps them", opts, async () => {
+  const m = machine();
+  const own = join(m.home, "my browser");
+  mkdirSync(own);
+  const id = "abcdefghijklmnopabcdefghijklmnop";
+  const r = await run(m, ["--yes", "--no-wait", "--browsers", "chrome", "--extension-id", id, `--browser-dir=${own}`], { isTTY: false });
+  has(r, id, "AUTODOM_ALLOWED_EXTENSION_IDS");
+  await run(m, ...YES("--browsers", "edge", "--no-wait"));
+  for (const file of [m.manifest.chrome, m.manifest.edge, join(own, "NativeMessagingHosts/com.autodom.bridge.json")]) assert.ok(data(file).allowed_origins.includes(`chrome-extension://${id}/`), file);
+  const bad = await run(m, ["--yes", "--no-wait", "--browsers", "none", "--browser-dir", "/nowhere/at/all"], { isTTY: false });
+  assert.equal(bad.code, 1);
+  has(bad, "'/nowhere/at/all' is no browser folder");
 });
 
-test("without a terminal nothing is rewritten", opts, async (t) => {
-  const sb = sandbox(t);
-  const ide = fakeIde({
-    entries: [oldEntry(sb, "Claude Desktop", "Library/Application Support/Claude/claude_desktop_config.json"), oldEntry(sb, "Cursor", ".cursor/mcp.json")],
-  });
-  const { code, lines, calls } = await setup(sb, { argv: NO_WAIT, ide, isTTY: false });
-  assert.equal(code, 0);
-  assert.deepEqual(ide.calls.rewrite, []);
-  assert.deepEqual(calls.ask, []);
-  assertInOrder(lines, [
-    '  Found AutoDOM in 2 tool settings that point at an old folder. Run "autodom setup" in a terminal to update them, or change each to the command autodom.',
-    "    Claude Desktop (~/Library/Application Support/Claude/claude_desktop_config.json)",
-    "    Cursor (~/.cursor/mcp.json)",
-  ]);
-  assert.ok(!lines.some((l) => l.includes("Restart those tools")), lines.join("\n"));
+// ─── status and uninstall ────────────────────────────────────
+
+test("status shows what is set up and what is broken, changes nothing and starts nothing", opts, async () => {
+  const m = machine({ apps: ["Google Chrome", "Firefox"] });
+  await run(m, ...YES("--browsers", "chrome,firefox", "--clients", "cursor,codex"));
+  mkdirSync(join(m.home, ".gemini"));
+  put(join(m.home, ".codeium/windsurf/mcp_config.json"), "{ // mine\n}");
+  const before = all(m.home);
+  const idle = await run(m, ["--status"], { isTTY: false });
+  assert.equal(idle.code, 0, idle.text);
+  has(idle, "No server runs on port 9876", "✓ Google Chrome: the helper works. The extension was not checked", "✓ Cursor", "- Gemini CLI: not set up (autodom setup --clients gemini)", "- Windsurf: cannot be told.");
+  hasNot(idle, "Claude Desktop", "Vivaldi");
+  put(join(m.home, ".cursor/mcp.json"), { mcpServers: {} });
+  const r = await run(m, ["--status"], { bridge: () => ({ browsers: [link("chrome"), link("firefox", { install: "temporary", siteAccess: false })] }) });
+  assert.equal(r.code, 2);
+  has(r, "✓ Google Chrome: linked", "! Firefox: linked, as a temporary add-on", "! Cursor: AutoDOM is not in its settings", "autodom setup --clients cursor");
+  put(join(m.home, ".codex/config.toml"), "a = \n");
+  assert.equal((await run(m, ["--status"])).code, 1, "a file with AutoDOM in it that cannot be read is a failure");
+  put(join(m.home, ".cursor/mcp.json"), before[join(m.home, ".cursor/mcp.json")]);
+  put(join(m.home, ".codex/config.toml"), before[join(m.home, ".codex/config.toml")]);
+  assert.deepEqual(all(m.home), before);
+  assert.ok(!idle.calls.ensure.length && !r.calls.ensure.length && !idle.calls.published.length);
 });
 
-test("an unreadable file gets the snippet", opts, async (t) => {
-  const sb = sandbox(t);
-  const ide = fakeIde({ unreadable: [{ tool: "Codex", file: join(sb.root, ".codex", "config.toml"), error: "bad" }] });
-  const { code, lines, calls } = await setup(sb, { argv: NO_WAIT, ide });
-  assert.equal(code, 0);
-  assert.deepEqual(calls.ask, []);
-  assertInOrder(lines, [
-    "  Found AutoDOM in 1 tool setting that points at an old folder:",
-    "  ! Could not read ~/.codex/config.toml: bad. Add this yourself:",
-    "      [mcp_servers.autodom]",
-    '      command = "autodom"',
-    "  Restart those tools to use the new setting.",
-  ]);
-  const at = lines.indexOf('      command = "autodom"');
-  assert.equal(lines[at + 1], "  Restart those tools to use the new setting.");
+test("uninstall takes out one area and leaves the rest", opts, async () => {
+  const m = machine();
+  put(join(m.home, ".cursor/mcp.json"), { mcpServers: { git: { command: "git-mcp" } } });
+  await run(m, ...YES("--browsers", "chrome,firefox", "--clients", "cursor,codex", "--skills", "claude-code"));
+  const before = all(m.home);
+  const dry = await run(m, ["--uninstall", "--browsers", "firefox", "--clients", "cursor", "--dry-run"], { isTTY: false });
+  assert.equal(dry.code, 0);
+  has(dry, "take out of: ~/.cursor/mcp.json", "dry run");
+  assert.deepEqual(all(m.home), before);
+  const r = await run(m, ["--uninstall", "--browsers", "firefox", "--clients", "cursor", "--yes"], { isTTY: false });
+  assert.equal(r.code, 0, r.text);
+  assert.deepEqual(data(join(m.home, ".cursor/mcp.json")), { mcpServers: { git: { command: "git-mcp" } } });
+  assert.equal(existsSync(m.manifest.firefox), false);
+  assert.ok(existsSync(m.manifest.chrome) && existsSync(join(m.home, ".codex/config.toml")));
+  assert.equal((await run(m, ["--status"], { isTTY: false })).code, 0, "the rest still works");
+
+  const rest = await run(m, ["--uninstall", "--all", "--yes"], { isTTY: false });
+  assert.equal(rest.code, 0, rest.text);
+  for (const f of [m.manifest.chrome, join(m.home, ".codex/config.toml"), join(m.home, ".claude/skills")]) assert.equal(existsSync(f), false, f);
+  has(rest, "npm uninstall -g @aswincodes/autodom");
+  has(await run(m, ["--uninstall", "--all", "--yes"], { isTTY: false }), "nothing that setup added");
 });
 
-// The text after "Add this yourself:" for each snippet, six-space indent dropped.
-function snippetAfter(lines, lead) {
-  const at = lines.findIndex((l) => l.startsWith(lead));
-  assert.ok(at >= 0, `missing ${JSON.stringify(lead)}\n--- got:\n${lines.join("\n")}`);
-  const out = [];
-  for (let k = at + 1; k < lines.length && lines[k].startsWith("      "); k++) out.push(lines[k].slice(6));
-  return out.join("\n");
-}
-
-test("fallback snippets are the popup's: TOML for Codex, servers + stdio for VS Code, steps for JetBrains", opts, async (t) => {
-  const sb = sandbox(t);
-  const vscodeHome = { ...oldEntry(sb, "VS Code", ".vscode/mcp.json"), port: 9877 };
-  const ide = fakeIde({
-    entries: [vscodeHome],
-    unreadable: [
-      { tool: "Codex", file: join(sb.root, ".codex", "config.toml"), error: "bad" },
-      { tool: "VS Code (user)", file: join(sb.root, "Library", "Application Support", "Code", "User", "mcp.json"), error: "comments" },
-      { tool: "JetBrains (Copilot and AI Assistant)", file: join(sb.root, "jb", "options", "McpToolsStoreService.xml"), error: "broken" },
-    ],
-    fail: () => "disk full",
-  });
-  const { lines } = await setup(sb, { argv: NO_WAIT, ide, answers: ["y"] });
-  assert.equal(snippetAfter(lines, "  ! Could not read ~/.codex/config.toml"), '[mcp_servers.autodom]\ncommand = "autodom"');
-  assert.deepEqual(JSON.parse(snippetAfter(lines, "  ! Could not read ~/Library/Application Support/Code/User/mcp.json")), {
-    servers: { autodom: { type: "stdio", command: "autodom" } },
-  });
-  // ~/.vscode/mcp.json as setup.sh wrote it, under mcpServers: the snippet keeps that key.
-  assert.deepEqual(JSON.parse(snippetAfter(lines, "  ! Could not update VS Code (~/.vscode/mcp.json)")), {
-    mcpServers: { autodom: { type: "stdio", command: "autodom", args: ["--port", "9877"] } },
-  });
-  const steps = snippetAfter(lines, "  ! Could not read ~/jb/options/McpToolsStoreService.xml");
-  assert.match(steps, /^Settings → Tools → MCP Servers → \+ → stdio\. Name: autodom\. Command: autodom$/m);
-  assert.match(steps, /AI Assistant: Settings → Tools → AI Assistant → MCP Servers → enable autodom/);
-
-  // An unreadable ~/.vscode/mcp.json whose text uses mcpServers keeps it too; on Windows, cmd /c.
-  const win = fakeIde({
-    unreadable: [
-      { tool: "VS Code", file: join(sb.root, ".vscode", "mcp.json"), error: "comments", serversKey: "mcpServers" },
-      { tool: "Codex", file: join(sb.root, ".codex", "config.toml"), error: "bad" },
-    ],
-  });
-  const w = await setup(sb, { argv: NO_WAIT, ide: win, platform: "win32" });
-  const vs = w.lines.findIndex((l) => l.includes("mcp.json: comments. Add this yourself:"));
-  const codex = w.lines.findIndex((l) => l.includes("config.toml: bad. Add this yourself:"));
-  assert.ok(vs >= 0 && codex >= 0, w.lines.join("\n"));
-  assert.deepEqual(JSON.parse(snippetAfter(w.lines, w.lines[vs])), {
-    mcpServers: { autodom: { type: "stdio", command: "cmd", args: ["/c", "autodom"] } },
-  });
-  assert.equal(snippetAfter(w.lines, w.lines[codex]), '[mcp_servers.autodom]\ncommand = "cmd"\nargs = ["/c", "autodom"]');
+test("uninstall on a terminal: nothing is ticked before, and it asks once more", opts, async () => {
+  const m = machine();
+  await run(m, ...YES("--clients", "cursor,codex"));
+  const before = all(m.home);
+  const none = await run(m, ["--uninstall"]);
+  assert.ok(none.calls.checkbox[0].items.every((i) => !i.checked));
+  for (const o of [{ tick: { What: ["Cursor"] }, yes: [false] }, { tick: { What: ["Cursor"] }, yes: [null] }, { tick: { What: null } }]) await run(m, ["--uninstall"], o);
+  assert.deepEqual(all(m.home), before);
+  await run(m, ["--uninstall"], { tick: { What: ["Cursor"] } });
+  assert.deepEqual([existsSync(join(m.home, ".cursor/mcp.json")), existsSync(join(m.home, ".codex/config.toml"))], [false, true]);
+  assert.equal((await run(m, ["--uninstall"], { isTTY: false })).code, 3);
 });
 
-test("a rewrite that fails gets the snippet and the next entry is still offered", opts, async (t) => {
-  const sb = sandbox(t);
-  const cursor = oldEntry(sb, "Cursor", ".cursor/mcp.json");
-  const gemini = oldEntry(sb, "Gemini CLI", ".gemini/settings.json");
-  const message = `${cursor.file} changed while it was being rewritten; try again`;
-  const ide = fakeIde({ entries: [cursor, gemini], fail: (e) => (e === cursor ? message : null) });
-  const { code, lines } = await setup(sb, { argv: NO_WAIT, ide, answers: ["y", "YES"] });
-  assert.equal(code, 0);
-  assert.deepEqual(ide.calls.rewrite.map((c) => c.entry), [cursor, gemini]);
-  assertInOrder(lines, [
-    `  ! Could not update Cursor (~/.cursor/mcp.json): ${message}. Add this yourself:`,
-    "      {",
-    '        "mcpServers": {',
-    '          "autodom": {',
-    '            "command": "autodom"',
-    "          }",
-    "        }",
-    "      }",
-    "  ✓ Gemini CLI now uses autodom (backup: ~/.gemini/settings.json.autodom-backup-20261219-101500)",
-    "  Restart those tools to use the new setting.",
-  ]);
+test("uninstall leaves an entry that setup did not write, and says so", opts, async () => {
+  const m = machine();
+  put(join(m.home, ".cursor/mcp.json"), { mcpServers: { autodom: { command: "autodom" } } });
+  const r = await run(m, ["--uninstall", "--all", "--yes"], { isTTY: false });
+  assert.equal(r.code, 2);
+  has(r, '~/.cursor/mcp.json was left: setup did not add "autodom"');
+  assert.ok(data(join(m.home, ".cursor/mcp.json")).mcpServers.autodom);
 });
 
-test("an old bridge is retired", opts, async (t) => {
-  const sb = sandbox(t);
-  const { code, lines, calls } = await setup(sb, {
-    argv: NO_WAIT,
-    probe: { browsers: [], install: { kind: "clone", root: join(sb.root, "clone") } },
-  });
-  assert.equal(code, 0);
-  assert.deepEqual(calls.retire, [9876]);
-  assertInOrder(lines, ["  ✓ Helper registered for 2 browsers", RETIRED, "  ✓ Folder opened, path copied"]);
-  assert.ok(!lines.some((l) => l.startsWith(STILL_RUNNING)), lines.join("\n"));
-});
-
-test("the owned bridge is left alone", opts, async (t) => {
-  const sb = sandbox(t);
-  const owned = await setup(sb, { argv: NO_WAIT });
-  assert.deepEqual(owned.calls.probe, [9876]);
-  assert.deepEqual(owned.calls.retire, []);
-  assert.ok(!owned.lines.some((l) => l === RETIRED || l.startsWith(STILL_RUNNING)), owned.lines.join("\n"));
-
-  // No bridge answers: nothing to retire and nothing said about it.
-  const none = await setup(sb, { argv: NO_WAIT, probe: null });
-  assert.deepEqual(none.calls.retire, []);
-  assert.ok(!none.lines.some((l) => l === RETIRED || l.startsWith(STILL_RUNNING)), none.lines.join("\n"));
-});
-
-test("an old bridge that does not retire is named with the command that stops it", opts, async (t) => {
-  const sb = sandbox(t);
-  // Its root from the status reply.
-  const fromStatus = await setup(sb, {
-    argv: NO_WAIT,
-    probe: { browsers: [], install: { kind: "clone", root: "/old/AutoDOM clone" } },
-    retired: { ok: false, error: "no answer" },
-  });
-  assert.deepEqual(fromStatus.calls.retire, [9876]);
-  assert.ok(
-    fromStatus.lines.includes(
-      '  ! The old AutoDOM bridge is still running. Restart your AI tools, then stop it: node "/old/AutoDOM clone/server/index.js" --stop',
-    ),
-    fromStatus.lines.join("\n"),
-  );
-  assert.ok(!fromStatus.lines.includes(RETIRED));
-
-  // A bridge from before install was reported (no install field) counts as not owned; its root
-  // comes from the lock file's serverPath.
-  const fromLock = await setup(sb, {
-    argv: NO_WAIT,
-    probe: { browsers: [] },
-    retired: { ok: false, error: "no answer" },
-    lock: { pid: 1, port: 9876, token: "t", serverPath: "/old/share/server/index.js" },
-  });
-  assert.deepEqual(fromLock.calls.retire, [9876]);
-  assert.ok(
-    fromLock.lines.includes('  ! The old AutoDOM bridge is still running. Restart your AI tools, then stop it: node "/old/share/server/index.js" --stop'),
-    fromLock.lines.join("\n"),
-  );
-
-  // Another port is named in the command.
-  const otherPort = await setup(sb, {
-    argv: [...NO_WAIT, "--port", "9877"],
-    probe: { browsers: [], install: { kind: "clone", root: "/old/clone" } },
-    retired: { ok: false },
-  });
-  assert.deepEqual(otherPort.calls.retire, [9877]);
-  assert.ok(
-    otherPort.lines.includes('  ! The old AutoDOM bridge is still running. Restart your AI tools, then stop it: node "/old/clone/server/index.js" --stop --port 9877'),
-    otherPort.lines.join("\n"),
-  );
-});
-
-test("in wait mode a link through an old bridge that did not retire is not called done", opts, async (t) => {
-  const sb = sandbox(t, { apps: ["Google Chrome"] });
-  const linked = { instanceId: "c1", label: "Chrome" };
-  const failed = await setup(sb, {
-    probe: { browsers: [], install: { kind: "clone", root: "/old/clone" } },
-    retired: { ok: false },
-    statuses: [[], [linked]],
-  });
-  assert.equal(failed.code, 0);
-  assert.equal(failed.lines.at(-1), "  ✓ Linked: Chrome, still through the old bridge. Stop it as shown above to finish.");
-  assert.ok(!failed.lines.some((l) => l.includes("You're done")), failed.lines.join("\n"));
-
-  // Retired: the usual finish.
-  const retired = await setup(sb, { probe: { browsers: [], install: { kind: "clone", root: "/old/clone" } }, statuses: [[], [linked]] });
-  assert.equal(retired.lines.at(-1), "  ✓ Linked: Chrome. You're done.");
-});
-
-test("an old bridge that does not retire and whose folder is unknown", opts, async (t) => {
-  const sb = sandbox(t);
-  const { lines, calls } = await setup(sb, { argv: NO_WAIT, probe: { browsers: [] }, retired: { ok: false }, lock: null });
-  assert.deepEqual(calls.retire, [9876]);
-  assert.ok(
-    lines.includes("  ! The old AutoDOM bridge is still running. Restart your AI tools and browser, then run autodom setup again."),
-    lines.join("\n"),
-  );
-});
-
-test("an old entry's own port gets its old bridge retired too", opts, async (t) => {
-  const sb = sandbox(t);
-  const edge = { ...oldEntry(sb, "Cursor", ".cursor/mcp.json"), name: "autodom-edge", port: 9877 };
-  const third = { ...oldEntry(sb, "Gemini CLI", ".gemini/settings.json"), port: 9878 };
-  const declined = { ...oldEntry(sb, "Windsurf", ".codeium/windsurf/mcp_config.json"), port: 9879 };
-  const same = oldEntry(sb, "Claude Desktop", "Library/Application Support/Claude/claude_desktop_config.json");
-  const ide = fakeIde({ entries: [edge, third, declined, same] });
-  const { lines, calls } = await setup(sb, {
-    argv: NO_WAIT,
-    ide,
-    answers: ["y", "y", "n", "y"],
-    probes: {
-      9877: { browsers: [], install: { kind: "clone", root: "/old/clone" } },
-      9878: { browsers: [], install: { kind: "owned", root: sb.app } },
-      9879: { browsers: [], install: { kind: "clone", root: "/old/clone" } },
-    },
-    retired: (port) => (port === 9877 ? { ok: true, pid: 2 } : { ok: false }),
-  });
-  // 9876 (setup's own port, owned here) first, then each rewritten entry's other port once.
-  assert.deepEqual(calls.probe, [9876, 9877, 9878]);
-  assert.deepEqual(calls.retire, [9877]);
-  assertInOrder(lines, ["  Restart those tools to use the new setting.", "  ✓ The old AutoDOM bridge on port 9877 will stop once nothing is using it"]);
-  assert.ok(!lines.some((l) => l.includes("port 9878") || l.includes("port 9879")), lines.join("\n"));
-
-  // When it does not retire, the ! line names that port and its stop command.
-  const ide2 = fakeIde({ entries: [{ ...edge }] });
-  const failed = await setup(sb, {
-    argv: NO_WAIT,
-    ide: ide2,
-    probes: { 9877: { browsers: [], install: { kind: "clone", root: "/old/clone" } } },
-    retired: { ok: false },
-  });
-  assert.deepEqual(failed.calls.retire, [9877]);
-  assert.ok(
-    failed.lines.includes(
-      '  ! The old AutoDOM bridge on port 9877 is still running. Restart your AI tools, then stop it: node "/old/clone/server/index.js" --stop --port 9877',
-    ),
-    failed.lines.join("\n"),
-  );
-});
-
-test("declining every old entry leaves the old bridge alone", opts, async (t) => {
-  const sb = sandbox(t);
-  const ide = fakeIde({ entries: [oldEntry(sb, "Cursor", ".cursor/mcp.json"), oldEntry(sb, "Gemini CLI", ".gemini/settings.json")] });
-  const old = { browsers: [], install: { kind: "clone", root: "/old/clone" } };
-  const declined = await setup(sb, { argv: NO_WAIT, ide, answer: "n", probe: old });
-  assert.equal(declined.code, 0);
-  assert.deepEqual(declined.calls.retire, []);
-  assert.ok(!declined.lines.some((l) => l === RETIRED || l.startsWith(STILL_RUNNING)), declined.lines.join("\n"));
-  // Step 2 still says to remove the old extension: an old bridge is still a move.
-  assert.ok(declined.lines.includes(MOVE_STEP_2), declined.lines.join("\n"));
-
-  // One yes is enough to retire it; no entries at all still retires it.
-  const one = await setup(sb, { argv: NO_WAIT, ide, answers: ["n", "y"], probe: old });
-  assert.deepEqual(one.calls.retire, [9876]);
-  const none = await setup(sb, { argv: NO_WAIT, ide: fakeIde(), probe: old });
-  assert.deepEqual(none.calls.retire, [9876]);
-});
-
-test("a Claude Code project entry names its project", opts, async (t) => {
-  const sb = sandbox(t);
-  const project = (dir) => ({ ...oldEntry(sb, "Claude Code", ".claude.json"), format: "json-claude-code", scope: join(sb.root, ...dir.split("/")) });
-  const app = project("work/app");
-  const site = project("work/site");
-  const top = oldEntry(sb, "Claude Code", ".claude.json");
-  const ide = fakeIde({ entries: [top, app, site] });
-  const { lines, calls } = await setup(sb, { argv: NO_WAIT, ide, answers: ["n", "y", "n"] });
-  assert.deepEqual(calls.ask, [
-    "  Use autodom in Claude Code (~/.claude.json)? [Y/n] ",
-    "  Use autodom in Claude Code for ~/work/app (~/.claude.json)? [Y/n] ",
-    "  Use autodom in Claude Code for ~/work/site (~/.claude.json)? [Y/n] ",
-  ]);
-  assertInOrder(lines, [
-    "  - Claude Code left as it is",
-    "  ✓ Claude Code for ~/work/app now uses autodom (backup: ~/.claude.json.autodom-backup-20261219-101500)",
-    "  - Claude Code for ~/work/site left as it is",
-  ]);
-});
-
-test("a move changes step 2", opts, async (t) => {
-  const sb = sandbox(t);
-  const ide = fakeIde({ entries: [oldEntry(sb, "Cursor", ".cursor/mcp.json")] });
-  const { code, lines } = await setup(sb, { argv: NO_WAIT, ide, answer: "n" });
-  assert.equal(code, 0);
-  assertInOrder(lines, [
-    "  1. Turn on Developer mode (top right)",
-    MOVE_STEP_2,
-    `     (or press Load unpacked and paste: ${sb.ext})`,
-    COMPANY,
-  ]);
-  assert.equal(lines[lines.indexOf(COMPANY) - 1], `     (or press Load unpacked and paste: ${sb.ext})`);
-  assert.ok(!lines.includes(OLD_STEP_2), lines.join("\n"));
-});
-
-test("a fresh install keeps the old step 2", opts, async (t) => {
-  const sb = sandbox(t, { registered: true });
-  const { code, lines, calls } = await setup(sb, { argv: NO_WAIT });
-  assert.equal(code, 0);
-  assert.deepEqual(calls.retire, []);
-  assertInOrder(lines, [
-    "  ✓ Helper registered for 2 browsers",
-    "  ✓ Folder opened, path copied",
-    `  Open this page in your browser: ${PAGE}`,
-    "",
-    "  1. Turn on Developer mode (top right)",
-    OLD_STEP_2,
-    `     (or press Load unpacked and paste: ${sb.ext})`,
-    "",
-  ]);
-  assert.ok(!lines.includes(MOVE_STEP_2) && !lines.includes(COMPANY), lines.join("\n"));
-  assert.ok(!lines.some((l) => l.includes("Found AutoDOM")), lines.join("\n"));
-});
-
-test("a fresh install prints exactly today's lines", opts, async (t) => {
-  const sb = sandbox(t, { registered: true });
-  const { code, lines, calls } = await setup(sb, { argv: NO_WAIT, ide: fakeIde({ entries: [], unreadable: [] }) });
-  assert.equal(code, 0);
-  assert.deepEqual(calls.retire, []);
-  assert.deepEqual(lines, [
-    "AutoDOM setup",
-    "  ✓ Installed to ~/AutoDOM",
-    "  ✓ Helper registered for 2 browsers",
-    "  ✓ Folder opened, path copied",
-    `  Open this page in your browser: ${PAGE}`,
-    "",
-    "  1. Turn on Developer mode (top right)",
-    OLD_STEP_2,
-    `     (or press Load unpacked and paste: ${sb.ext})`,
-    "",
-  ]);
-});
-
-// ─── Firefox ─────────────────────────────────────────────────
-
-const FIREFOX_LINK = `  1. Open this page in Firefox and press Add to Firefox: ${FIREFOX_ADDON_URL}`;
-const FIREFOX_HINT = "  For Firefox, run: autodom setup --browser firefox";
-const CHROMIUM_STEPS = [`  Open this page in your browser: ${PAGE}`, "  1. Turn on Developer mode (top right)"];
-const DEV_LINES = [
-  "  To develop AutoDOM, load it from a clone for one session: node scripts/dev-firefox.mjs",
-  "  An add-on loaded that way is gone after a restart of Firefox.",
-];
-
-test("Firefox is listed, and choosing it prints the add-on's page at Mozilla", opts, async (t) => {
-  const sb = sandbox(t, { apps: ["Google Chrome", "Firefox"] });
-  const { code, lines, calls } = await setup(sb, { answer: "2", statuses: [[], [{ instanceId: "f1", label: "Firefox" }]] });
-  assert.equal(code, 0);
-  assert.deepEqual(calls.ask, ["  Which browser? [1] Google Chrome  [2] Firefox "]);
-  assert.deepEqual(calls.published, [FIREFOX_ADDON_API]);
-  assertInOrder(lines, [FIREFOX_LINK, ...DEV_LINES, "  Waiting for the extension…", "  ✓ Linked: Firefox. You're done."]);
-  // The extension folder and the extensions page are for Chromium.
-  assert.deepEqual(calls.run, []);
-  // Firefox finds a helper that is registered while it runs: no restart.
-  assert.ok(!lines.some((l) => /Developer mode|chrome:|Load unpacked|Folder opened|^  \d\. Restart/.test(l)), lines.join("\n"));
-});
-
-test("while the version on the page is too old, setup says so, names no link and does not wait", opts, async (t) => {
-  for (const onPage of ["2.1.0", null]) {
-    const { code, lines, calls } = await setup(sandbox(t), { argv: ["--browser", "firefox"], published: false, onPage });
-    assert.equal(code, 2);
-    const old = onPage ? ["  Mozilla's page still has version 2.1.0, which does not work with this AutoDOM."] : [];
-    assertInOrder(lines, ["  AutoDOM 10.0.1 for Firefox is not published yet, so there is nothing to install in Firefox today.", ...old, ...DEV_LINES]);
-    assert.ok(!lines.some((l) => /Waiting|Open this page|has not linked|addons\.mozilla|null/.test(l)), lines.join("\n"));
-    assert.equal(calls.sleep, 0);
-    assert.deepEqual(calls.ensure, []);
-    assert.deepEqual(calls.run, []);
-  }
-});
-
-test("when it cannot be told which version is there, the link comes with the one that is needed", opts, async (t) => {
-  const { lines } = await setup(sandbox(t), { argv: ["--browser", "firefox", "--no-wait"], published: null, onPage: null });
-  assertInOrder(lines, [FIREFOX_LINK, "     (It has to be version 10.0.1 or newer. An older one does not work with this AutoDOM.)"]);
-  const known = await setup(sandbox(t), { argv: ["--browser", "firefox", "--no-wait"] });
-  assert.ok(!known.lines.some((l) => l.includes("It has to be version")));
-});
-
-test("nothing is asked over the network unless Firefox is chosen", opts, async (t) => {
-  const sb = sandbox(t, { apps: ["Google Chrome", "Firefox"] });
-  for (const o of [{ answer: "1" }, { answer: "" }, { isTTY: false }]) {
-    assert.deepEqual((await setup(sb, { argv: ["--no-wait"], ...o })).calls.published, []);
-  }
-});
-
-test("Firefox as the only browser found is asked about, never chosen silently", opts, async (t) => {
-  const sb = sandbox(t, { apps: ["Firefox"] });
-  const yes = await setup(sb, { argv: ["--no-wait"], answer: "1" });
-  assert.deepEqual(yes.calls.ask, ["  Which browser? [1] Firefox  [2] Another one (Chromium-based) "]);
-  assert.ok(yes.lines.includes(FIREFOX_LINK));
-  for (const answer of ["2", "", null]) {
-    const other = await setup(sb, { argv: ["--no-wait"], answer });
-    assertInOrder(other.lines, [...CHROMIUM_STEPS, FIREFOX_HINT]);
-    assert.ok(!other.lines.includes(FIREFOX_LINK));
-    assert.deepEqual(other.calls.run.map((c) => c.cmd), ["open", "pbcopy"]);
-  }
-});
-
-test("without a terminal Firefox is only named, alone or beside a Chromium browser", opts, async (t) => {
-  for (const apps of [[], ["Google Chrome"]]) {
-    const without = await setup(sandbox(t, { apps }), { argv: ["--no-wait"], isTTY: false });
-    const withIt = await setup(sandbox(t, { apps: [...apps, "Firefox"] }), { argv: ["--no-wait"], isTTY: false });
-    assert.deepEqual(withIt.calls.ask, []);
-    assert.equal(pageOpened(withIt.calls).length, apps.length);
-    const generic = (r) => r.lines.map((l) => l.replace(/autodom-setup-\w+/g, "ROOT"));
-    assert.deepEqual(generic(withIt), [...generic(without), FIREFOX_HINT]);
-  }
-});
-
-test("when Firefox does not link, the checklist is about Firefox", opts, async (t) => {
-  const { code, lines } = await setup(sandbox(t), { argv: ["--browser", "firefox"], statuses: [[]] });
-  assert.equal(code, 2);
-  const text = lines.join("\n");
-  assert.match(text, /about:addons/);
-  assert.match(text, /Firefox had been started once before this setup/);
-  assert.doesNotMatch(text, /Developer mode|needs a restart/);
-});
+// ─── Mozilla's page ──────────────────────────────────────────
 
 test("whether the add-on is published is read from the version that Mozilla's API names", async () => {
   const page = (version) => [200, JSON.stringify({ slug: "autodom", current_version: { version } })];
@@ -977,33 +630,101 @@ test("whether the add-on is published is read from the version that Mozilla's AP
   assert.deepEqual(await addonPublished(`${base}/first`), unknown, "no connection");
 });
 
-// ─── An extension ID and a browser folder of one's own ───────
+// ─── The command itself ──────────────────────────────────────
 
-test("--extension-id and --browser-dir are registered, and the next plain setup keeps them", opts, async (t) => {
-  const sb = sandbox(t);
-  const own = join(sb.root, "my browser");
-  mkdirSync(own);
-  const id = "abcdefghijklmnopabcdefghijklmnop";
-  const manifest = join(own, "NativeMessagingHosts", "com.autodom.bridge.json");
-  const first = await setup(sb, { argv: ["--no-wait", "--extension-id", id, `--browser-dir=${own}`] });
-  assert.equal(first.code, 0, first.lines.join("\n"));
-  assert.ok(first.lines.some((l) => l.includes(id) && l.includes("AUTODOM_ALLOWED_EXTENSION_IDS")), first.lines.join("\n"));
-  for (const again of [null, await setup(sb, { argv: ["--no-wait"] })]) {
-    const { allowed_origins } = JSON.parse(readFileSync(manifest, "utf8"));
-    assert.ok(allowed_origins.includes(`chrome-extension://${id}/`), String(again?.code));
+// A home of its own, and stand-ins first on PATH for what would open a window or use the clipboard.
+function shell() {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "cli-")));
+  const bin = join(home, "bin");
+  const log = join(home, "opened.log");
+  for (const name of ["open", "pbcopy", "xdg-open", "wl-copy", "xclip", "explorer", "clip"]) {
+    put(join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${log}"\n`);
+    chmodSync(join(bin, name), 0o755);
   }
+  const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: join(home, ".config"), AUTODOM_HOME: join(home, ".autodom"), TMPDIR: join(home, "tmp"), PATH: [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(":") };
+  for (const k of ["AUTODOM_NATIVE_HOST_HOME", "AUTODOM_BROWSER_DIRS", "AUTODOM_APP_DIR"]) delete env[k];
+  mkdirSync(join(home, "tmp"));
+  return { home, log, env };
+}
+const CLI = join(REPO, "server", "setup", "cli.js");
+
+test("the command from a clone: set up, look, take out", opts, async () => {
+  const s = shell();
+  const cli = (...argv) => spawnSync(process.execPath, [CLI, ...argv], { env: s.env, cwd: s.home, encoding: "utf8", timeout: 60000 });
+  assert.equal(cli().status, 3);
+  assert.equal(cli("--help").status, 0);
+  const before = all(s.home);
+  const dry = cli("--browsers", "chrome", "--clients", "cursor", "--dry-run", "--port", "19931");
+  assert.equal(dry.status, 0, dry.stdout + dry.stderr);
+  assert.deepEqual(all(s.home), before);
+  const set = cli("--browsers", "chrome", "--clients", "cursor,codex", "--skills", "agents", "--yes", "--no-wait", "--port", "19931");
+  assert.equal(set.status, 2, set.stdout + set.stderr);
+  assert.match(set.stdout, /✓ Cursor[\s\S]*✓ Codex/);
+  assert.equal(data(join(s.home, ".cursor/mcp.json")).mcpServers.autodom.args[0], join(REPO, "server", "index.js"));
+  const look = cli("--status", "--port", "19931");
+  assert.equal(look.status, 0, look.stdout + look.stderr);
+  assert.match(look.stdout, /Google Chrome: the helper works/, "the real helper was started and answered");
+  const gone = cli("--uninstall", "--all", "--yes");
+  assert.equal(gone.status, 0, gone.stdout + gone.stderr);
+  assert.equal(existsSync(join(s.home, ".cursor/mcp.json")), false);
+  assert.equal(existsSync(s.log), false, "nothing was opened");
 });
 
-test("a wrong ID or folder stops setup before it changes anything, and says why", opts, async (t) => {
-  for (const [argv, why] of [
-    [["--extension-id", "nope"], /Invalid extension ID 'nope'/],
-    [["--extension-id"], /Invalid extension ID/],
-    [["--browser-dir", "/nowhere/at/all"], /'\/nowhere\/at\/all' is no browser folder/],
-    [["--browser-dir"], /is no browser folder/],
-  ]) {
-    const { code, lines, calls } = await setup(sandbox(t), { argv: ["--no-wait", ...argv] });
-    assert.equal(code, 1, argv.join(" "));
-    assert.match(lines.at(-1), why);
-    assert.deepEqual([calls.run, calls.ask, calls.retire], [[], [], []]);
-  }
+test("the helper is asked as a browser asks it; one that hangs or breaks is no answer", opts, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "helper-"));
+  const script = (text) => {
+    const file = join(mkdtempSync(join(dir, "x-")), "h.sh");
+    writeFileSync(file, `#!/bin/sh\n${text}\n`);
+    chmodSync(file, 0o755);
+    return file;
+  };
+  const real = await askHelper(script(`exec "${process.execPath}" "${join(REPO, "server", "native-host.js")}"`));
+  assert.equal(real.ok, true);
+  assert.equal(realpathSync(real.serverDir), realpathSync(join(REPO, "server")));
+  assert.equal(await askHelper(script("exit 1")), null);
+  assert.equal(await askHelper(script("exec sleep 30"), { timeoutMs: 200 }), null);
+  assert.equal(await askHelper(join(dir, "missing")), null);
+});
+
+// Python's pty gives the command a real terminal. argv: node, cli.js, then pairs of what to wait for
+// and what to type. Prints what was drawn and exits with the command's code.
+const PTY = `
+import os, pty, select, sys, time
+node, cli, *steps = sys.argv[1:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execve(node, [node, cli, "--browsers", "none", "--skills", "none"], dict(os.environ, TERM="xterm"))
+seen, text, end = b"", b"", time.time() + 20
+while time.time() < end:
+    if not select.select([fd], [], [], 1)[0]: continue
+    try: piece = os.read(fd, 4096)
+    except OSError: break
+    if not piece: break
+    seen += piece; text += piece
+    if steps and steps[0].encode() in seen:
+        time.sleep(0.2)
+        os.write(fd, steps[1].encode()); steps, seen = steps[2:], b""
+else:
+    os.kill(pid, 9)
+sys.stdout.buffer.write(text)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) & 255)
+`;
+const python = process.platform === "win32" ? 1 : spawnSync("python3", ["-I", "-c", "import pty, os; os.waitstatus_to_exitcode"]).status;
+
+test("in a real terminal: boxes are ticked with the keys, and Ctrl-C stops", { skip: python !== 0 && "needs python3" }, () => {
+  const s = shell();
+  const run = (...steps) => spawnSync("python3", ["-I", "-c", PTY, process.execPath, CLI, ...steps], { env: { ...s.env, PATH: join(s.home, "bin") + ":" + process.env.PATH }, cwd: s.home, encoding: "utf8", timeout: 40000 });
+  const stop = run("Ctrl-C: stop", "\x03");
+  assert.equal(stop.status, 130, stop.stdout);
+  assert.match(stop.stdout, /Nothing was changed/);
+  assert.equal(existsSync(join(s.home, ".autodom")), false);
+  // Which clients are on PATH here is not known: all off, then the one that is found by its name.
+  const drawn = stop.stdout.split("\n").filter((l) => /\[[ x]\]/.test(l));
+  const at = drawn.findIndex((l) => l.includes("Codex"));
+  const clear = drawn.some((l) => l.includes("[x]")) ? "aa" : "";
+  const r = run("Ctrl-C: stop", `${clear}${"\x1b[B".repeat(at)} \r`, "Go on?", "y");
+  assert.match(r.stdout, /AI tools that may use the browser: Codex/);
+  assert.match(readFileSync(join(s.home, ".codex/config.toml"), "utf8"), /\[mcp_servers\.autodom\]/);
+  assert.deepEqual(readdirSync(s.home).filter((f) => f.startsWith(".")).sort(), [".autodom", ".codex"]);
+  assert.equal(existsSync(s.log), false);
 });

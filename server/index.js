@@ -5095,6 +5095,15 @@ function _noteDialog({ type, key, dialog, clients }) {
 }
 
 // ── KEEPALIVE / PONG ─────────────────────────────────────────
+// What Firefox says about its add-on, for `autodom status`: { install, siteAccess }. Chromium browsers
+// and an older add-on say nothing.
+function _aboutAddon(info) {
+  return {
+    ...((info?.install === "temporary" || info?.install === "installed") && { install: info.install }),
+    ...(typeof info?.siteAccess === "boolean" && { siteAccess: info.siteAccess }),
+  };
+}
+
 // First KEEPALIVE on a socket: register the browser. An older extension
 // sends no instanceId ("legacy") and no browser field.
 function _linkExtensionSocket(socket, message) {
@@ -5126,7 +5135,7 @@ function _linkExtensionSocket(socket, message) {
   if (firstBrowser && !BRIDGE_ONLY) startInactivityTimer();
 
   const pushesBefore = _browserStatePushes;
-  browsers.link(instanceId, { label, hasWindow });
+  browsers.link(instanceId, { label, hasWindow, about: _aboutAddon(info) });
   try {
     socket.send(
       JSON.stringify({
@@ -5188,9 +5197,9 @@ function _reregisterLegacySocket(socket, message) {
 
   const pushesBefore = _browserStatePushes;
   if (!older && browsers.rename("legacy", realId)) {
-    browsers.link(realId, { label, hasWindow });
+    browsers.link(realId, { label, hasWindow, about: _aboutAddon(info) });
   } else {
-    browsers.link(realId, { label, hasWindow });
+    browsers.link(realId, { label, hasWindow, about: _aboutAddon(info) });
     browsers.unlink("legacy");
   }
   if (_browserStatePushes === pushesBefore) {
@@ -5236,6 +5245,7 @@ function _handleKeepaliveOrPong(socket, message) {
     // A linked browser's later KEEPALIVE carries its window state too, so a
     // wrong value (a lost BROWSER_WINDOWS) corrects itself.
     browsers.setHasWindow(socket._autodomInstanceId, message.browser.hasWindow);
+    browsers.setAbout(socket._autodomInstanceId, _aboutAddon(message.browser));
   }
   if (message.type === "KEEPALIVE" && socket.readyState === 1) {
     try {

@@ -3,7 +3,8 @@
 // place is one more line in a list here.
 //
 //   { kind: "browser" | "client" | "skill", id, name,
-//     detect(ctx)  -> { present, state: "none" | "current" | "old" | "foreign" | "unreadable", detail? }
+//     detect(ctx)  -> { present, state: "none" | "current" | "old" | "foreign" | "unreadable", detail?,
+//                       ports?: those of the old entries, where an old server may run }
 //     plan(ctx)    -> [{ do: "create" | "change" | "register" | "none", target, what }]
 //     apply(ctx)   -> { changed: [{ target, created, backup? }] }; throws, with everything as it was
 //     guide?(ctx)  -> what the user has to do in the browser, and how to tell that it is done
@@ -131,7 +132,8 @@ function clientArea({ id, name, present }) {
           const spot = list.find((s) => s.state === "foreign");
           return { present: here, state, detail: spot.npm ? `"${ctx.name}" in ${spot.file} runs the AutoDOM that npm installed` : `"${ctx.name}" in ${spot.file} runs something else` };
         }
-        return { present: here, state: state === "current" && todo.length ? "none" : state };
+        const ports = list.flatMap((s) => s.rewrite.map((e) => e.port ?? 9876));
+        return { present: here, state: state === "current" && todo.length ? "none" : state, ...(state === "old" && { ports }) };
       } catch (err) {
         return { present: here, state: "unreadable", detail: err.message };
       }
@@ -281,7 +283,7 @@ function skillArea({ id, name, user, projectDir, clients, aliases = [], readsCop
   return Object.assign(area, {
     detect(ctx) {
       const { file, state } = look(ctx);
-      const present = clients.some((c) => CLIENTS.find((a) => a.id === c).detect(ctx).present);
+      const present = (file !== null || covered(ctx)) && clients.some((c) => CLIENTS.find((a) => a.id === c).detect(ctx).present);
       return { present, state: state === "none" && covered(ctx) ? "current" : state, ...(state === "foreign" && { detail: `${file} is not from AutoDOM` }) };
     },
 

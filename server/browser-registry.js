@@ -84,6 +84,7 @@ export function createBrowserRegistry({
         label: n === 1 ? base : `${base} ${n}`,
         state: b.instanceId === activeId ? "active" : "standby",
         hasWindow: b.hasWindow,
+        ...b.about,
       };
     });
   }
@@ -209,7 +210,8 @@ export function createBrowserRegistry({
   }
 
   return {
-    link(instanceId, { label, hasWindow } = {}) {
+    // about: what only Firefox says of its add-on, { install, siteAccess }.
+    link(instanceId, { label, hasWindow, about = {} } = {}) {
       const before = snapshot();
       let b = browsers.get(instanceId);
       const relinked = !b || !b.linked;
@@ -220,6 +222,7 @@ export function createBrowserRegistry({
       }
       b.linked = true;
       b.unlinkedAt = null;
+      b.about = about;
       if (relinked) {
         b.linkedAt = now();
         b.announced = false;
@@ -241,6 +244,11 @@ export function createBrowserRegistry({
       if (!b || !b.linked) return;
       b.linked = false;
       b.unlinkedAt = now();
+    },
+
+    setAbout(instanceId, about) {
+      const b = browsers.get(instanceId);
+      if (b) b.about = about; // nobody but the status reads it
     },
 
     setHasWindow(instanceId, hasWindow) {

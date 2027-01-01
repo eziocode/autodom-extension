@@ -48,53 +48,46 @@ const DEFAULT_EXTENSION_ID = "kpjdffgogiajnkajnjneiboaincnaokf";
 // The ID of the add-on's page at Mozilla; scripts/firefox-manifest.mjs gives the add-on the same.
 export const FIREFOX_EXTENSION_ID = "aswin2kumarforme@gmail.com";
 
-// Browser user-data roots whose presence means "this browser is installed".
-function posixBrowserDirs(env, { platform, home }) {
-  if (platform === "darwin") {
-    const base = join(home, "Library", "Application Support");
-    return [
-      "Google/Chrome",
-      "Google/Chrome Beta",
-      "Google/Chrome Dev",
-      "Google/Chrome Canary",
-      "Chromium",
-      "BraveSoftware/Brave-Browser",
-      "Microsoft Edge",
-      "Microsoft Edge Beta",
-      "Microsoft Edge Dev",
-      "Microsoft Edge Canary",
-      "Arc/User Data",
-      "Vivaldi",
-      "Zoho/Ulaa",
-    ].map((d) => join(base, d));
-  }
-  const cfg = env.XDG_CONFIG_HOME || join(home, ".config");
-  return [
-    "google-chrome",
-    "google-chrome-beta",
-    "google-chrome-unstable",
-    "chromium",
-    "BraveSoftware/Brave-Browser",
-    "microsoft-edge",
-    "microsoft-edge-beta",
-    "microsoft-edge-dev",
-    "vivaldi",
-  ].map((d) => join(cfg, d));
+// Browser user-data roots whose presence means "this browser is installed", by the browser's id in
+// setup/platform.js. The first is the one of its usual version, the others of its Beta, Dev and Canary.
+const MAC_DIRS = {
+  chrome: ["Google/Chrome", "Google/Chrome Beta", "Google/Chrome Dev", "Google/Chrome Canary"],
+  chromium: ["Chromium"],
+  brave: ["BraveSoftware/Brave-Browser"],
+  edge: ["Microsoft Edge", "Microsoft Edge Beta", "Microsoft Edge Dev", "Microsoft Edge Canary"],
+  arc: ["Arc/User Data"],
+  vivaldi: ["Vivaldi"],
+  ulaa: ["Zoho/Ulaa"],
+};
+// Where Ulaa keeps its data on Linux is not known: there it takes --browser-dir.
+const LINUX_DIRS = {
+  chrome: ["google-chrome", "google-chrome-beta", "google-chrome-unstable"],
+  chromium: ["chromium"],
+  brave: ["BraveSoftware/Brave-Browser"],
+  edge: ["microsoft-edge", "microsoft-edge-beta", "microsoft-edge-dev"],
+  vivaldi: ["vivaldi"],
+};
+
+// [{ browser, dir }]
+function posixBrowsers(env, { platform, home }) {
+  const mac = platform === "darwin";
+  const base = mac ? join(home, "Library", "Application Support") : env.XDG_CONFIG_HOME || join(home, ".config");
+  return Object.entries(mac ? MAC_DIRS : LINUX_DIRS).flatMap(([browser, dirs]) => dirs.map((d) => ({ browser, dir: join(base, d) })));
 }
 
-const WINDOWS_REGISTRY_ROOTS = [
-  "HKCU\\Software\\Google\\Chrome",
-  "HKCU\\Software\\Chromium",
-  "HKCU\\Software\\BraveSoftware\\Brave-Browser",
-  "HKCU\\Software\\Microsoft\\Edge",
-  "HKCU\\Software\\Vivaldi",
-  "HKCU\\Software\\Zoho\\Ulaa",
-];
+const WINDOWS_REGISTRY_ROOTS = {
+  chrome: "HKCU\\Software\\Google\\Chrome",
+  chromium: "HKCU\\Software\\Chromium",
+  brave: "HKCU\\Software\\BraveSoftware\\Brave-Browser",
+  edge: "HKCU\\Software\\Microsoft\\Edge",
+  vivaldi: "HKCU\\Software\\Vivaldi",
+  ulaa: "HKCU\\Software\\Zoho\\Ulaa",
+};
 
-// Where Firefox looks for this user's native hosts, or null when Firefox was
-// never run here. On Linux that is ~/.mozilla even when the profiles are in the
-// newer ~/.config/mozilla or in the snap's own folder.
-function firefoxHostsDir(env, { platform, home }) {
+// Where Firefox looks for this user's native hosts: { hosts, used: whether Firefox was ever run here },
+// or null when a test redirects the folders. On Linux that is ~/.mozilla even when the profiles are in
+// the newer ~/.config/mozilla or in the snap's own folder.
+function firefoxPlace(env, { platform, home }) {
   if (env.AUTODOM_NATIVE_HOST_HOME || env.AUTODOM_BROWSER_DIRS !== undefined) return null;
   const mac = join(home, "Library", "Application Support");
   const [hosts, roots] =
@@ -104,7 +97,12 @@ function firefoxHostsDir(env, { platform, home }) {
           join(home, ".mozilla", "native-messaging-hosts"),
           [join(home, ".mozilla"), join(env.XDG_CONFIG_HOME || join(home, ".config"), "mozilla"), join(home, "snap", "firefox")],
         ];
-  return roots.some((dir) => existsSync(dir)) ? hosts : null;
+  return { hosts, used: roots.some((dir) => existsSync(dir)) };
+}
+
+function firefoxHostsDir(env, place) {
+  const firefox = firefoxPlace(env, place);
+  return firefox?.used ? firefox.hosts : null;
 }
 
 // A folder named by an environment override. `~` is the home folder, as in a shell.
@@ -113,14 +111,14 @@ function givenDir(dir, home) {
 }
 
 const FIREFOX_REGISTRY_KEY = `HKCU\\Software\\Mozilla\\NativeMessagingHosts\\${HOST_NAME}`;
-const runReg = (args) => execFileSync("reg", args, { stdio: "ignore" });
+const runReg = (args) => execFileSync("reg", args, { stdio: ["ignore", "pipe", "ignore"], encoding: "utf8", windowsHide: true });
 
 // Windows: one manifest file per kind of browser, each named by registry keys.
 function windowsRegistrations(home) {
   return [
     {
       manifestPath: join(home, `${HOST_NAME}.json`),
-      keys: WINDOWS_REGISTRY_ROOTS.map((root) => `${root}\\NativeMessagingHosts\\${HOST_NAME}`),
+      keys: Object.values(WINDOWS_REGISTRY_ROOTS).map((root) => `${root}\\NativeMessagingHosts\\${HOST_NAME}`),
     },
     { manifestPath: join(home, `${HOST_NAME}.firefox.json`), keys: [FIREFOX_REGISTRY_KEY], firefox: true },
   ];
@@ -133,7 +131,7 @@ export function browserDirs(env = process.env, { platform = process.platform, ho
   }
   // A redirected host home (tests) must never reach the real browsers' folders.
   if (env.AUTODOM_NATIVE_HOST_HOME) return [];
-  return posixBrowserDirs(env, { platform, home });
+  return posixBrowsers(env, { platform, home }).map((b) => b.dir);
 }
 
 // Write to a temporary file in the same folder, then rename into place, so a
@@ -359,11 +357,89 @@ export function nativeHostTargets({ env = process.env, platform = process.platfo
   return { helperDir, manifests: dirs.filter(Boolean).map((dir) => join(dir, `${HOST_NAME}.json`)) };
 }
 
+// ─── Single browsers ─────────────────────────────────────────
+
+/** The id for the folders that the user named with --browser-dir. */
+export const NAMED_FOLDERS = "folder";
+
+// Every place a browser finds the helper through: { browser, manifest, key?, there, first }.
+// browser: its id, or null for a folder that a test gave (AUTODOM_BROWSER_DIRS), which stands for every
+// Chromium browser. there: the browser has been run. first: of its usual version.
+function helperPlaces(env, place, helperDir) {
+  if (place.platform === "win32") {
+    const [chromium, firefox] = windowsRegistrations(helperDir);
+    if (skipsRegistry(env)) return [{ browser: null, manifest: chromium.manifestPath, there: true }];
+    return [
+      ...Object.entries(WINDOWS_REGISTRY_ROOTS).map(([browser, root]) => ({ browser, manifest: chromium.manifestPath, key: `${root}\\NativeMessagingHosts\\${HOST_NAME}`, there: true, first: true })),
+      { browser: "firefox", manifest: firefox.manifestPath, key: FIREFOX_REGISTRY_KEY, there: true, first: true },
+    ];
+  }
+  const given = env.AUTODOM_BROWSER_DIRS !== undefined || env.AUTODOM_NATIVE_HOST_HOME;
+  const known = given ? browserDirs(env, place).map((dir) => ({ browser: null, dir })) : posixBrowsers(env, place);
+  const seen = new Set();
+  const list = [...known, ...keptBrowserDirs(env, helperDir).map((dir) => ({ browser: NAMED_FOLDERS, dir }))].map(({ browser, dir }) => {
+    const first = browser !== null && !seen.has(browser);
+    seen.add(browser);
+    return { browser, manifest: manifestIn(dir), there: existsSync(dir), first };
+  });
+  const firefox = firefoxPlace(env, place);
+  return [...list, ...(firefox ? [{ browser: "firefox", manifest: join(firefox.hosts, `${HOST_NAME}.json`), there: firefox.used, first: true }] : [])];
+}
+
+const isFor = (browser) => (p) => p.browser === browser || (p.browser === null && browser !== "firefox" && browser !== NAMED_FOLDERS);
+
+// The places of one browser to register: where it has been run, or else where its usual version will look.
+function placesOf(places, browser) {
+  const mine = places.filter(isFor(browser));
+  const used = mine.filter((p) => p.there);
+  return used.length ? used : mine.filter((p) => p.first && browser !== NAMED_FOLDERS);
+}
+
+// The manifest a browser finds there when it is ours (it names our wrapper), or null.
+function ourManifest({ manifest, key }, wrapper, reg) {
+  try {
+    if (key) {
+      const value = /REG_SZ\s+(.+?)\s*$/m.exec(String(reg(["query", key, "/ve"]) ?? ""))?.[1];
+      if (value !== manifest) return null;
+    }
+    const data = JSON.parse(readFileSync(manifest, "utf8"));
+    return data?.name === HOST_NAME && data.path === wrapper ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Is the helper registered for `browser`, and is it the one in `serverDir`? { state: "none" | "current"
+ * | "old", wrapper, runs, targets }. runs: the server folder that the helper belongs to now, or null.
+ * targets: the files or registry keys of that browser, [{ target, registered }].
+ */
+export function nativeHostState({ serverDir, browser, env = process.env, platform = process.platform, home = homedir(), reg = runReg }) {
+  const place = { platform, home };
+  const helperDir = hostHome(env, place);
+  const wrapper = join(helperDir, wrapperName(platform));
+  const all = helperPlaces(env, place, helperDir).filter(isFor(browser));
+  const targets = placesOf(all, browser);
+  const found = new Map(all.map((p) => [p, ourManifest(p, wrapper, reg)]));
+  const runs = readNativeHostRegistration({ env, platform, home });
+  const allowed = (m) => (browser === "firefox" ? m?.allowed_extensions?.includes(FIREFOX_EXTENSION_ID) : m?.allowed_origins?.includes(`chrome-extension://${DEFAULT_EXTENSION_ID}/`));
+  const right = targets.length > 0 && targets.every((p) => allowed(found.get(p))) && runs?.hostJsExists && leadsTo(runs.hostJs) === leadsTo(join(serverDir, "native-host.js"));
+  return {
+    state: right ? "current" : [...found.values()].some(Boolean) ? "old" : "none",
+    wrapper,
+    runs: runs?.hostJsExists ? runs.serverDir : null,
+    targets: targets.map((p) => ({ target: p.key ?? p.manifest, registered: Boolean(found.get(p)) })),
+  };
+}
+
 // `platform`, `home` and `reg` are injectable so tests can prove each platform's paths.
+// browsers: the ids to register; those that have the helper already stay and are renewed, and with an
+// empty list nothing else happens. Without it: every browser that is there (scripts/native-host-install.mjs).
 export function installNativeHost({
   serverDir,
   extensionIds = [],
   browserDirs: named = [],
+  browsers,
   env = process.env,
   platform = process.platform,
   home: userHome = homedir(),
@@ -375,8 +451,21 @@ export function installNativeHost({
   const place = { platform, home: userHome };
   const extraDirs = named.map((dir) => namedBrowserDir(dir, place));
   const targets = nativeHostTargets({ env, ...place, extraDirs });
-  guardTest([targets.helperDir, ...targets.manifests], env, platform === "win32" && !skipsRegistry(env) && reg === runReg);
   const home = targets.helperDir;
+  const places = browsers ? helperPlaces(env, place, home) : [];
+  guardTest([home, ...targets.manifests, ...places.map((p) => p.manifest)], env, platform === "win32" && !skipsRegistry(env) && reg === runReg);
+  let chosen = null; // null: all
+  if (browsers) {
+    for (const id of browsers) {
+      if (!extraDirs.length && !placesOf(places, id).length) {
+        throw new Error(`it is not known where ${id} looks for it on this system.${platform === "win32" ? "" : " Give the browser's own folder with --browser-dir"}`);
+      }
+    }
+    const wrapper = join(home, wrapperName(platform));
+    const old = places.filter((p) => p.browser === NAMED_FOLDERS ? p.there : ourManifest(p, wrapper, reg));
+    chosen = new Set([...old, ...browsers.flatMap((id) => placesOf(places, id))]);
+    if (!chosen.size && !extraDirs.length) return { wrapper: null, extensionIds: [], registered: [] };
+  }
   const kept = keptExtensionIds(targets.manifests, join(home, wrapperName(platform)));
   const ids = [...new Set([DEFAULT_EXTENSION_ID, ...kept, ...extensionIds])];
   const customDirs = [...new Set([...keptBrowserDirs(env, home), ...extraDirs])];
@@ -387,7 +476,9 @@ export function installNativeHost({
   const registered = [];
 
   if (platform === "win32") {
-    for (const { manifestPath, keys, firefox } of windowsRegistrations(home)) {
+    for (const { manifestPath, keys: all, firefox } of windowsRegistrations(home)) {
+      const keys = chosen && !skipsRegistry(env) ? all.filter((key) => [...chosen].some((p) => p.key === key)) : all;
+      if (!keys.length) continue;
       if (skipsRegistry(env)) {
         if (firefox) continue;
         writeFileAtomic(manifestPath, manifest);
@@ -408,6 +499,12 @@ export function installNativeHost({
       writeFileAtomic(path, text);
       registered.push(path);
     };
+    if (chosen) {
+      // In the order of the table, whichever was chosen or registered first.
+      for (const p of places.filter((x) => chosen.has(x))) register(p.manifest, p.browser === "firefox" ? firefoxManifest : manifest);
+      for (const dir of extraDirs) if (!registered.includes(manifestIn(dir))) register(manifestIn(dir), manifest);
+      return { wrapper, extensionIds: ids, registered };
+    }
     for (const browserDir of new Set([...browserDirs(env, place), ...customDirs])) {
       if (existsSync(browserDir)) register(manifestIn(browserDir), manifest);
     }
@@ -424,8 +521,30 @@ function browserFoldersOnly(env) {
   return env.AUTODOM_BROWSER_DIRS !== undefined && !env.AUTODOM_NATIVE_HOST_HOME;
 }
 
-// `rm` is injectable so tests can prove which paths would be removed.
+// Takes the helper from single browsers; the wrapper goes with the last one. Only manifests of ours.
+function uninstallFrom(browsers, { env, place, reg, rm, dry }) {
+  const helperDir = hostHome(env, place);
+  const wrapper = join(helperDir, wrapperName(place.platform));
+  const places = helperPlaces(env, place, helperDir);
+  const ours = places.filter((p) => ourManifest(p, wrapper, reg));
+  const gone = ours.filter((p) => browsers.some((id) => isFor(id)(p)));
+  const removed = gone.map((p) => p.key ?? p.manifest);
+  if (dry) return { removed };
+  guardTest([helperDir, ...gone.map((p) => p.manifest)], env, place.platform === "win32" && !skipsRegistry(env) && reg === runReg);
+  for (const p of gone) {
+    if (p.key) reg(["delete", p.key, "/f"]);
+    else rm(p.manifest, { force: true });
+  }
+  if (browsers.includes(NAMED_FOLDERS)) rm(join(helperDir, KEPT_DIRS), { force: true });
+  if (gone.length && gone.length === ours.length && !browserFoldersOnly(env)) rm(helperDir, { recursive: true, force: true });
+  return { removed };
+}
+
+// `rm` is injectable so tests can prove which paths would be removed. browsers: only from these ids;
+// dry: only says what would go (with browsers).
 export function uninstallNativeHost({
+  browsers,
+  dry = false,
   env = process.env,
   rm = rmSync,
   platform = process.platform,
@@ -434,6 +553,7 @@ export function uninstallNativeHost({
 } = {}) {
   const removed = [];
   const place = { platform, home };
+  if (browsers) return uninstallFrom(browsers, { env, place, reg, rm, dry });
   const foldersOnly = browserFoldersOnly(env);
   const targets = nativeHostTargets({ env, ...place });
   guardTest([...(foldersOnly ? [] : [targets.helperDir]), ...(platform === "win32" ? [] : targets.manifests)], env,
@@ -502,11 +622,11 @@ export function parseWrapper(text, platform = process.platform) {
 
 // What the installed wrapper points at, or null when there is no wrapper or it
 // cannot be parsed.
-export function readNativeHostRegistration({ env = process.env } = {}) {
+export function readNativeHostRegistration({ env = process.env, platform = process.platform, home = homedir() } = {}) {
   try {
-    const wrapper = join(hostHome(env), wrapperName());
+    const wrapper = join(hostHome(env, { platform, home }), wrapperName(platform));
     if (!existsSync(wrapper)) return null;
-    const hostJs = parseWrapper(readFileSync(wrapper, "utf8"));
+    const hostJs = parseWrapper(readFileSync(wrapper, "utf8"), platform);
     if (!hostJs) return null;
     return {
       wrapper,
@@ -520,14 +640,14 @@ export function readNativeHostRegistration({ env = process.env } = {}) {
 }
 
 // Registers only when nothing usable is registered: an ordinary start must
-// never take the helper away from another checkout that still exists. Never throws, except for
+// never take the helper away from another checkout that still exists. And only for browsers that had it
+// ("none": there are none): which browsers get it is asked in setup. Never throws, except for
 // a test let out of its folder: that is also printed, since callers go on without the helper.
 export function repairNativeHostIfMissing({ serverDir, env = process.env }) {
   try {
     const current = readNativeHostRegistration({ env });
     if (current && current.hostJsExists) return "kept";
-    const res = installNativeHost({ serverDir, env });
-    return res.registered.length > 0 ? "registered" : "failed";
+    return installNativeHost({ serverDir, env, browsers: [] }).registered.length > 0 ? "registered" : "none";
   } catch (err) {
     if (err?.code === TEST_GUARD) {
       process.stderr.write(`${err.message}\n`);
