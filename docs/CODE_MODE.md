@@ -51,6 +51,9 @@ use `run_code` for work of several steps.
   its next hold. Declining (`cancel_action`) makes the call throw `ApprovalDenied` inside the script. The time
   spent waiting does not count toward `timeoutMs`. A paused script is discarded after 5 minutes, together with
   its hold; at most 8 scripts can be paused at once.
+- A script that opens an incognito window by `incognito: true` is kept in the server's memory while it runs. If it
+  stayed in normal windows after all, its record is written at its end. So `run_code {resume}` cannot go on with
+  it after the server has stopped or the approval has expired.
 - `page.eval` and `autodom.execute_code` run JavaScript in the page, with the page's full network and cookie
   access, which the sandbox itself never has. They have a gate of their own, next to `allow`: set
   `pageEval: "deny"` on a run or a saved script to refuse them (the script gets `PageEvalDenied`), or `"ask"`

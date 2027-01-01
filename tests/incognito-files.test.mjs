@@ -1,9 +1,9 @@
 // What a real server writes of incognito tabs: nothing. The browser is a fake one, which marks
 // its replies as the extension does.
-import "./helpers/isolate.cjs";
+import box from "./helpers/isolate.cjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startBridge } from "./helpers/fake-bridge.mjs";
 import { linkProgram } from "./helpers/link.cjs";
@@ -349,4 +349,65 @@ test("a scheduled script whose call got no answer: its status is kept, its words
   const file = JSON.parse(readFileSync(filesOf(bridge.home).find((f) => f.endsWith("asks.json")), "utf8"));
   assert.equal(file.lastRun.status, "failed");
   assert.doesNotMatch(JSON.stringify(file.lastRun), /hidden words/);
+});
+
+// ── a script that says itself that it goes to incognito ─────────────────
+
+// Every write of the server to a file, as it happens: what is removed again counts too.
+function recording() {
+  const to = join(box.tmp, `writes-${Math.random().toString(36).slice(2)}.jsonl`);
+  const recorder = new URL("./e2e/record-writes.cjs", import.meta.url).pathname;
+  return {
+    env: { RECORD_WRITES: to, NODE_OPTIONS: `--require ${JSON.stringify(decodeURI(recorder))}` },
+    wrote: (word) => (existsSync(to) ? readFileSync(to, "utf8").split("\n").filter((line) => line.includes(word)).map((line) => line.slice(0, 300)) : []),
+  };
+}
+const GOES = `await autodom.navigate({ url: "${SECRET}", incognito: true, incognitoReason: "user asked" }); return 1;`;
+
+for (const [how, args] of [
+  ["in its text", { code: GOES }],
+  ["in its input", { code: `await autodom.navigate(input); return 1;`, input: { url: SECRET, incognito: true, incognitoReason: "user asked" } }],
+]) test(`a normal session runs a script that opens incognito (${how}): nothing is written before the reply, also if the server dies then`, async (t) => {
+  const disk = recording();
+  const bridge = await startBridge(({ tool }) => (tool === "navigate" ? new Promise(() => {}) : { success: true, __private: false }), { AUTODOM_AUDIT: "all", ...disk.env });
+  t.after(() => rmSync(bridge.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  await bridge.call("click", { selector: "#plain-words" }); // known to be normal
+  void bridge.call("run_code", args).catch(() => {});
+  while (!bridge.frames.some((f) => f.tool === "navigate")) await new Promise((r) => setTimeout(r, 20));
+  await settle();
+  await bridge.kill();
+  assert.equal(disk.wrote("plain-words").length > 0, true, "the recorder works");
+  assert.deepEqual(disk.wrote("secret.test"), []);
+  assert.deepEqual(named(bridge.home, ["secret.test"]), []);
+});
+
+test("such a script that stayed in normal windows after all: its record is written at its end", async (t) => {
+  const bridge = await startBridge(() => ({ success: true, __private: false }), { AUTODOM_AUDIT: "0" });
+  t.after(() => bridge.stop());
+  await bridge.call("click", { selector: "#a" });
+  const r = await bridge.call("run_code", { code: `if (false) await autodom.navigate({ incognito: true }); await autodom.hover({ selector: "#a" }); return "plain result";` });
+  assert.equal(r.result, "plain result");
+  await settle();
+  assert.equal(named(bridge.home, ["plain result"]).length, 1);
+});
+
+test("a scheduled script with an address in its input, whose first call the worker fails: no address on disk", async (t) => {
+  const disk = recording();
+  const bridge = await startBridge(({ tool }) => (tool === "navigate" ? { error: "Internal handler error: x", __private: "unknown" } : { success: true, __private: false }), { AUTODOM_AUDIT: "all", ...disk.env });
+  t.after(() => bridge.stop());
+  await bridge.call("click", { selector: "#a" });
+  await bridge.call("script_save", { name: "goes", code: `await autodom.navigate({ url: input.url });` });
+  const result = new Promise((r) => bridge.ws.on("message", (data) => { const m = JSON.parse(String(data)); if (m.type === "RUN_SCRIPT_RESULT") r(m.result); }));
+  bridge.send({ type: "RUN_SCRIPT", id: "s", scriptId: "goes", input: { url: SECRET } });
+  assert.equal((await result).status, "failed");
+  await settle();
+  assert.deepEqual(disk.wrote("secret.test"), []);
+});
+
+test("a resume of a run in incognito says that those are not kept", async (t) => {
+  const bridge = await startBridge(() => ({ success: true, __private: true }), { AUTODOM_AUDIT: "0" });
+  t.after(() => bridge.stop());
+  await bridge.call("click", { selector: "#a" });
+  const { runId } = await bridge.call("run_code", { code: "return 1;" });
+  assert.match((await bridge.call("run_code", { resume: runId })).error, /newest 50 are kept, or it worked in incognito, and those are not kept/);
 });

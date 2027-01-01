@@ -8,7 +8,8 @@ All notable changes to AutoDOM are documented in this file.
 
 Every conversation now works in tabs of its own, AutoDOM runs in Firefox, and it can work in incognito and private
 windows. On the way many faults were fixed that Chromium users had too. The update itself needs no step in most
-setups, but three things change for agents, and one for scripts that read AutoDOM's logs.
+setups, but three things change for agents, one for incognito windows that were allowed before, and one for scripts that
+read AutoDOM's logs.
 
 **What breaks:**
 
@@ -22,9 +23,14 @@ setups, but three things change for agents, and one for scripts that read AutoDO
 - **Some calls that said "success" are errors now,** because nothing had happened: checkboxes, radios and
   options that `fill_form` could not set, selectors that are not valid, a batch with a failed step, and a
   workflow whose "check" step did not hold.
+- **If you had already allowed AutoDOM in incognito:** nothing from there is saved any more, so saving workflows,
+  schedules, shortcuts and scripts, and recordings without a file name are refused there; a session there ends
+  when the extension restarts; raw fetches go without your login; and work that starts while you are in an
+  incognito window goes on in it.
 - **The logs and the records of `run_code` runs have less in a few cases.** If the first call of a session is
   refused or gets no answer, the audit log has its time, tool, tier and decision only, and the log of failed calls
-  its time and tool. A script that never calls the browser leaves no record if its session does not either.
+  its time and tool. A call without its session id is only in the second one, with its tool and the error's code.
+  A script that never calls the browser leaves no record if its session does not either.
   What was done in incognito is not in them.
 
 **How to update:**

@@ -257,8 +257,8 @@ want that, leave the permission off.
 
 AutoDOM itself writes nothing about them, neither to a file nor to the extension's storage. It writes only what it
 knows to be about normal windows. Where that is not known (a call without an answer or without its session id, a
-server that has just started), the logs get the time, the tool, its tier and the decision, for a call without a
-session id the error's code:
+server that has just started), the audit log gets the time, the tool, its tier and the decision, and the log of
+failed calls the time and the tool. A call without its session id is only in the latter, with the error's code:
 
 - **Sessions that work in incognito:** the extension's storage holds the session's id and the word "incognito".
   The audit log and the log of failed calls hold the time, the tool and that word. There are no step snapshots,
@@ -271,6 +271,10 @@ session id the error's code:
   list nothing is kept, whatever it made of it. **Not recognised:** a part of an address, a title of fewer than four
   characters, or a description in other words, if the agent uses that in a later call. After a restart of
   AutoDOM it is not known any more what such a session was shown: then nothing of it is kept.
+- **Scripts:** the record of a `run_code` script that says `incognito: true` is written only after its end, and only
+  if it stayed in normal windows. **Not recognised:** a script that puts this together itself, or takes the value from its `input`. Then its
+  record, with the script's text, is in a file until the browser's first answer, and stays there if the server
+  stops before that.
 - **Scheduled runs** that worked in an incognito tab store and show only whether they passed. The saved script or
   prompt itself is kept as it was written, also if it names a page for an incognito window.
 - **The logs of whole messages** (`wire.log`) end with the first call or reply that has to do with an incognito

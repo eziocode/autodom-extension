@@ -1049,6 +1049,8 @@ export function createCodeMode({
     suspendedCount: () => new Set(suspended.values()).size,
     /** True while the run with this runId is running or paused. */
     isLive: (runId) => live.has(runId),
+    /** The whole script of a live run: a record can hold a part of it. Null when it is not live. */
+    sourceOf: (runId) => live.get(runId)?.source ?? null,
     /** The session of a live run, null when it has none. */
     sessionOf: (runId) => live.get(runId)?.sessionOf() ?? null,
     /** Stop a running or paused run. False when it is not live. */

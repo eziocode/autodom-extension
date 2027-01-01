@@ -6340,7 +6340,7 @@ function callExtensionTool(tool, params, options = {}) {
     let carriesStart = false;
     const runId = undoStore?.runId ?? null;
     const wrappedResolve = (rawResult, hopTiming, delivery, dialogState) => {
-      let result = incognito.take(rawResult, { clientId: client.clientId, runId, answered: delivery === "answered", from: browsers.boundTo(client.clientId) ?? "" });
+      let result = incognito.take(rawResult, { clientId: client.clientId, runId, answered: delivery === "answered", from: browsers.boundTo(client.clientId) ?? "", ends: FINISH_CALLS.has(tool) });
       // Nobody has said that no incognito window was opened.
       if (asksIncognito(params) && delivery !== "answered") incognito.mark(client.clientId, runId);
       if (client.sessionId && result?.code === BROWSER_CLOSED_RESULT.code) {
@@ -11207,12 +11207,16 @@ function _persistCodeRun(record, replay, clientId = codeMode.sessionOf(record.ru
   const { runId } = record;
   const prev = _codeRunWrites.get(runId) || Promise.resolve();
   const ask = () => _whyNotWrite({ clientId, runId, data: [record, replay] });
+  const mayGoThere = asksIncognito({ code: `${codeMode.sourceOf(runId) ?? record.code}\n${JSON.stringify(record.input ?? {})}` });
   const isNormal = ask() === null; // its client may have finished before its turn comes
   const next = prev
     .then(async () => {
       let not = isNormal ? null : ask();
       // One on disk was known to be normal.
       if (not === "unknown" && (await hasCodeRun(runId))) not = null;
+      // It says itself that it opens incognito. Until it ends nobody knows whether it did, and if this
+      // process ends first, the whole script would stay on disk.
+      if (!not && mayGoThere && !CODE_RUN_TERMINAL.has(record.status)) not = "unknown";
       if (not) {
         const before = _unsavedRuns.get(runId);
         _unsavedRuns.delete(runId); // to the end
@@ -11419,7 +11423,7 @@ server.addTool({
     frameClient("start");
     if (resume) {
       if (!isCodeRunId(resume)) return JSON.stringify({ error: `${resume} is not a run_code runId.` });
-      const missing = JSON.stringify({ error: `No run_code run ${resume} (only the newest 50 are kept).` });
+      const missing = JSON.stringify({ error: `No run_code run ${resume} (only the newest 50 are kept, or it worked in incognito, and those are not kept).` });
       if (!(await _mayUseCodeRun(resume, null))) return missing;
       if (codeMode.isLive(resume)) {
         const live = await _readCodeRunNow(resume);
@@ -13567,7 +13571,7 @@ server.addTool({
   execute: async (params) => {
     if (params.runId && isCodeRunId(params.runId)) {
       const record = await _readCodeRunNow(params.runId);
-      if (!record) return stringifyToolResult({ ok: false, error: `No run_code run ${params.runId} (only the newest 50 are kept).`, ..._unnamedHint("runs") });
+      if (!record) return stringifyToolResult({ ok: false, error: `No run_code run ${params.runId} (only the newest 50 are kept, or it worked in incognito, and those are not kept).`, ..._unnamedHint("runs") });
       return stringifyToolResult({ ok: true, ...record });
     }
     const got = await callExtensionTool("run_get", params);

@@ -146,9 +146,10 @@ export function createIncognito({ known = [], readers = [], onFirst = () => {}, 
   /**
    * The reply without the extension's mark, which is noted for the session and the script.
    * answered: it is the browser's, `from` its id. An extension from before the mark existed sends
-   * none for a normal tab; from any other a reply without one says nothing.
+   * none for a normal tab; from any other a reply without one says nothing. ends: the call finished
+   * the client's work, so "normal" tells nothing of what was not known before.
    */
-  function take(result, { clientId = null, runId = null, answered = false, from = "" } = {}) {
+  function take(result, { clientId = null, runId = null, answered = false, from = "", ends = false } = {}) {
     const has = !!result && typeof result === "object" && "__private" in result;
     if (has) marking.add(from);
     if (marking.has(from)) answered = false;
@@ -156,7 +157,7 @@ export function createIncognito({ known = [], readers = [], onFirst = () => {}, 
     if (is === true) mark(clientId, runId);
     else if (is !== "unknown") {
       if (is === "now" && clientId && !normal.has(clientId)) once.add(clientId);
-      const isNews = (has || answered) && clientId && !sessions.has(clientId) && !normal.has(clientId);
+      const isNews = (has || answered) && !ends && clientId && !sessions.has(clientId) && !normal.has(clientId);
       if (isNews) normal.add(clientId);
       cap(normal);
       if (is === "seen") saw(clientId, runId, rest);
