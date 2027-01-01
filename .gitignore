@@ -1,2 +1,4 @@
 # Build output (scripts/build-*.mjs, build-chrome.sh, pack-release.sh)
 /dist/
+# Mozilla's web-ext (tools/web-ext/package-lock.json says which)
+/tools/web-ext/node_modules/

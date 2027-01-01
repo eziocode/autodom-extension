@@ -50,13 +50,13 @@ test("the job that holds the signing key runs nothing but our own packer", async
   assert.equal(sign.match(/CHROME_CRX_PRIVATE_KEY/g).length, 1);
 });
 
-test("the job that holds Mozilla's keys installs nothing, runs our own script and can only read", async () => {
+test("the job that holds Mozilla's keys installs web-ext from the lock file without scripts, and can only read", async () => {
   const all = jobs(await workflow("release.yml"));
   const holders = Object.entries(all).filter(([, job]) => job.includes("secrets.AMO_"));
-  assert.deepEqual(holders.map(([name]) => name), ["firefox-submit"]);
-  const sign = all["firefox-submit"].replace(/^ *#.*$/gm, ""); // the next job's comment too
+  assert.deepEqual(holders.map(([name]) => name), ["firefox-sign"]);
+  const sign = all["firefox-sign"].replace(/^ *#.*$/gm, ""); // the next job's comment too
   assert.match(sign, /node scripts\/sign-firefox\.mjs/);
-  assert.doesNotMatch(sign, /\bnpm\b|\bnpx\b|\bpnpm\b|\byarn\b|curl|wget|web-ext/, "installs and downloads no code");
+  assert.deepEqual(sign.match(/\b(npm|npx|pnpm|yarn|curl|wget)\b.*/g), ["npm ci --ignore-scripts --prefix tools/web-ext"]);
   assert.match(sign, /permissions:\s*\n\s+contents: read/);
   for (const key of ["AMO_JWT_ISSUER", "AMO_JWT_SECRET"]) assert.equal(sign.match(new RegExp(`secrets\\.${key}`, "g")).length, 1, "one step only");
 });
@@ -65,8 +65,8 @@ test("a job may write to the repository only where it has to", async () => {
   const release = await workflow("release.yml");
   assert.match(release.slice(0, release.indexOf("\njobs:")), /\npermissions:\s*\n\s+contents: read/);
   const all = jobs(release);
-  assert.deepEqual(Object.keys(all).filter((n) => /contents: write/.test(all[n])), ["release"]);
-  assert.doesNotMatch(all.release, /npm (?:ci|i|install)\b|npx/, "no dependency runs with that right");
+  assert.deepEqual(Object.keys(all).filter((n) => /contents: write/.test(all[n])), ["release", "firefox"]);
+  for (const name of ["release", "firefox"]) assert.doesNotMatch(all[name], /npm (?:ci|i|install)\b|npx/, "no dependency runs with that right");
   const build = await workflow("build.yml");
   assert.match(build.slice(0, build.indexOf("\njobs:")), /\npermissions:\s*\n\s+contents: read/);
   assert.doesNotMatch(build, /contents: write/);

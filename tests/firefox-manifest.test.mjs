@@ -37,6 +37,7 @@ test("the Firefox manifest drops Chromium-only parts and adds Firefox ones", () 
   assert.deepEqual(m.browser_specific_settings.gecko, {
     id: FIREFOX_ID,
     strict_min_version: "153.0",
+    update_url: "https://eziocode.github.io/autodom-extension/firefox-updates.json",
     data_collection_permissions: {
       required: ["websiteContent", "websiteActivity", "browsingActivity", "authenticationInfo"],
     },

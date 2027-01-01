@@ -1,5 +1,5 @@
-// How the Firefox add-on gets to its page at Mozilla: the opt-in jobs of release.yml, the texts for the
-// page and for Mozilla's reviewers; the Firefox file of the scripts from before it was there; and scripts/dev-firefox.mjs with a stand-in for Firefox. Nothing
+// How the signed Firefox add-on is published: the opt-in jobs of release.yml, the update channel, the texts
+// for Mozilla's reviewers and its page; and scripts/dev-firefox.mjs with a stand-in for Firefox. Nothing
 // here uses the network, a real Firefox or a real profile.
 import box from "./helpers/isolate.cjs"; // first: own home, temp and data folders
 import { test } from "node:test";
@@ -11,8 +11,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FIREFOX_ID, toFirefoxManifest } from "../scripts/firefox-manifest.mjs";
-import { releaseNotes } from "../scripts/sign-firefox.mjs";
-import { FIREFOX_ADDON_API, FIREFOX_ADDON_MIN, FIREFOX_ADDON_URL } from "../server/setup/platform.js";
+import { FIREFOX_UPDATES_URL, FIREFOX_XPI_URL } from "../server/setup/mozilla.js";
+import { FIREFOX_ADDON_MIN } from "../server/setup/platform.js";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (...path) => readFileSync(join(REPO, ...path), "utf8");
@@ -109,11 +109,24 @@ test("a wrong Firefox input writes nothing", async () => {
   }
 });
 
-test("the add-on names no update address, which Mozilla does not accept, and setup names its page", () => {
+test("the add-on, setup and the workflow mean the same channel and the same file", () => {
   const { gecko } = toFirefoxManifest(JSON.parse(read("extension", "manifest.json"))).browser_specific_settings;
-  assert.equal("update_url" in gecko, false);
-  assert.equal(FIREFOX_ADDON_URL, "https://addons.mozilla.org/firefox/addon/autodom/");
-  assert.equal(FIREFOX_ADDON_API, "https://addons.mozilla.org/api/v5/addons/addon/autodom/");
+  assert.equal(gecko.update_url, `${CHANNEL}/firefox-updates.json`);
+  assert.equal(FIREFOX_UPDATES_URL, gecko.update_url);
+  assert.equal(FIREFOX_XPI_URL, `${CHANNEL}/autodom-firefox.xpi`);
+});
+
+test("the guard lets a first version in, and no older one; the ID up to 10.0.0 does not count", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "guard-"));
+  const guard = async (id, live, version) => {
+    const file = join(dir, "firefox-updates.json");
+    writeFileSync(file, JSON.stringify({ addons: { [id]: { updates: [{ version: live }] } } }));
+    return (await node([join(REPO, "scripts", "firefox-channel-guard.mjs"), file, version])).code;
+  };
+  assert.equal(await guard(FIREFOX_ID, "9.0.0", "9.0.1"), 0);
+  assert.equal(await guard(FIREFOX_ID, "9.0.0", "9.0.0"), 0);
+  assert.equal(await guard(FIREFOX_ID, "9.0.1", "9.0.0"), 1);
+  assert.equal(await guard("autodom@eziocode.github.io", "10.0.0", "9.0.0"), 0);
 });
 
 // ─── verify-update-channel.mjs --firefox ─────────────────────
@@ -160,12 +173,12 @@ function job(name) {
 const jobNames = [...release.slice(release.indexOf("\njobs:")).matchAll(/^  ([a-z-]+):$/gm)].map((m) => m[1]);
 const head = (name) => job(name).split("\n    steps:")[0];
 
-const firefoxJobs = ["firefox-build", "firefox-submit"];
+const firefoxJobs = ["firefox-build", "firefox-sign", "firefox"];
 
-test("nothing is submitted unless the person who starts the workflow turns it on", () => {
+test("nothing is signed unless the person who starts the workflow turns it on", () => {
   assert.match(release, /\n      sign_firefox:\n(?: {8}.*\n)*? {8}type: boolean\n/);
   assert.match(release, /\n      sign_firefox:\n(?: {8}.*\n)*? {8}default: false\n/);
-  for (const name of firefoxJobs) assert.match(head(name), /^    if: inputs\.sign_firefox == true$/m, name);
+  for (const name of firefoxJobs) assert.match(head(name), /^    if: inputs\.sign_firefox == true/m, name);
 });
 
 test("a Firefox run is only the Firefox jobs: nothing of the Chromium release runs", () => {
@@ -176,31 +189,44 @@ test("a Firefox run is only the Firefox jobs: nothing of the Chromium release ru
     assert.match(head(name).match(/^    needs: (.*)$/m)[1], needs, name);
     assert.doesNotMatch(head(name), /^    if:/m, name);
   }
-  // And the other way round: a normal release skips both.
+  // And the other way round: a normal release skips them.
   assert.doesNotMatch(head("firefox-build"), /^    needs:/m);
-  assert.match(head("firefox-submit"), /^    needs: firefox-build$/m);
-  // They submit what was released: the release must exist, and its tag is what each of them checks out.
+  assert.match(head("firefox-sign"), /^    needs: firefox-build$/m);
+  assert.match(head("firefox"), /^    needs: \[firefox-build, firefox-sign\]$/m);
+  assert.match(head("firefox"), /needs\.firefox-sign\.result == 'success' \|\| needs\.firefox-build\.outputs\.signed == 'true'/);
+  // They sign what was released: the release must exist, and its tag is what each of them checks out.
   assert.match(job("firefox-build"), /gh release view "v\$\{VERSION\}"/);
   assert.match(job("firefox-build"), /ref: refs\/tags\/v\$\{\{ steps\.ver\.outputs\.version \}\}/);
-  assert.match(job("firefox-submit"), /ref: refs\/tags\/v\$\{\{ needs\.firefox-build\.outputs\.version \}\}/);
+  for (const name of ["firefox-sign", "firefox"]) assert.match(job(name), /ref: refs\/tags\/v\$\{\{ needs\.firefox-build\.outputs\.version \}\}/);
 });
 
-test("only the submitting step talks to Mozilla, and the keys reach no other", () => {
-  const submit = job("firefox-submit");
-  const outside = release.slice(release.indexOf("\njobs:")).replace(submit, "").replace(/#.*/g, "");
-  assert.doesNotMatch(outside, /web-ext|mozilla|AMO_|sign-firefox/i);
-  const steps = submit.split(/\n      - name: /).slice(1);
+test("only the signing step gets the keys, and web-ext is installed and run in no other job", () => {
+  const sign = job("firefox-sign");
+  const outside = release.slice(release.indexOf("\njobs:")).replace(sign, "").replace(/#.*/g, "");
+  assert.doesNotMatch(outside, /web-ext|AMO_|sign-firefox/i);
+  const steps = sign.split(/\n      - name: /).slice(1);
   const step = steps.filter((s) => s.includes("AMO_"));
   assert.equal(step.length, 1);
-  assert.match(step[0], /^ {8}run: node scripts\/sign-firefox\.mjs --zip "dist\/autodom-firefox-\$\{V\}\.zip" --version "\$V" --notes docs\/FIREFOX-REVIEW-NOTES\.md --listing docs\/FIREFOX-LISTING\.md$/m);
-  assert.equal(steps.at(-1), step[0], "and nothing comes after it");
+  assert.match(step[0], /^ {8}run: node scripts\/sign-firefox\.mjs --version "\$V" --build dist\/firefox --out "dist\/autodom-firefox-\$\{V\}\.xpi" --yes$/m);
+  assert.match(steps.find((s) => s.startsWith("Install web-ext")), /^ {8}run: npm ci --ignore-scripts --prefix tools\/web-ext$/m);
+  // The file is looked at again where it is published, by a job that has no keys.
+  assert.match(job("firefox"), /node scripts\/check-signed-firefox\.mjs --xpi "dist\/autodom-firefox-\$\{V\}\.xpi" --build dist\/firefox/);
 });
 
-test("the Firefox jobs write nothing to the GitHub release or gh-pages", () => {
+test("only the last Firefox job writes, and nothing of the Chromium release", () => {
   for (const name of firefoxJobs) {
-    assert.match(head(name), /permissions:\n      contents: read$/m, name);
-    assert.doesNotMatch(job(name), /contents: write|gh release (?:upload|create|edit)|git push|gh-pages|updates\.(?:xml|json)|\.crx|CHROME_/, name);
+    assert.match(head(name), name === "firefox" ? /permissions:\n      contents: write/ : /permissions:\n      contents: read$/m, name);
+    assert.doesNotMatch(job(name), /(?<!firefox-)updates\.(?:xml|json)|\.crx|CHROME_/, name);
+    if (name !== "firefox") assert.doesNotMatch(job(name), /gh release (?:upload|create|edit)|git push/, name);
   }
+});
+
+test("web-ext is pinned, with a checksum for everything that it needs", () => {
+  const { dependencies } = JSON.parse(read("tools", "web-ext", "package.json"));
+  const { packages } = JSON.parse(read("tools", "web-ext", "package-lock.json"));
+  assert.match(dependencies["web-ext"], /^\d+\.\d+\.\d+$/);
+  assert.equal(packages["node_modules/web-ext"].version, dependencies["web-ext"]);
+  for (const [name, p] of Object.entries(packages)) if (name) assert.ok(p.integrity && p.resolved.startsWith("https://registry.npmjs.org/"), name);
 });
 
 // ─── Notes for Mozilla's reviewers ───────────────────────────
@@ -216,6 +242,12 @@ test("the review notes cover the bridge, the page-code tools and every declared 
   const { length } = notes.trim().replaceAll("\n", "\r\n");
   assert.ok(length <= 3000, `${length} characters`);
 });
+
+// The text under "## Release notes <version>", or null.
+function releaseNotes(listing, version) {
+  const own = `\n${listing}`.split("\n## ").slice(1).find((text) => text.split("\n", 1)[0].trim() === `Release notes ${version}`);
+  return own?.slice(own.indexOf("\n")).trim() || null;
+}
 
 test("the texts for the page fit, and the version in the manifest has release notes", () => {
   const listing = read("docs", "FIREFOX-LISTING.md");
