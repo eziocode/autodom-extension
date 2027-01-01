@@ -23,7 +23,7 @@ AutoDOM lets the user's own AI tool (IDE agent or command-line client) work in t
 - `storage`: settings, approval rules, schedules, run history, saved workflows with the text they type. `alarms`: schedules, reconnecting.
 - `notifications`: waiting approvals, scheduled runs. `clipboardWrite`: copy buttons.
 - `nativeMessaging`: start the bridge, make the proofs.
-- Private windows: only if the user allows it; nothing about them is stored.
+- Private windows: only if the user allows it; none of their data is stored.
 
 ## Declared data
 
