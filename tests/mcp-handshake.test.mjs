@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -211,12 +211,15 @@ test("jetbrains-mcp-upsert writes both config files idempotently", async () => {
   const script = join(root, "scripts/jetbrains-mcp-upsert.mjs");
   try {
     const args = [script, "--options-dir", options, "--name", "autodom", "--arg", SERVER];
+    await mkdir(options, { recursive: true });
+    await writeFile(join(options, "McpToolsStoreService.xml"), '<application>\n  <component name="McpToolsStoreService">\n    <option name="mine" value="1" />\n  </component>\n</application>\n');
     await execFileAsync(process.execPath, args);
     await execFileAsync(process.execPath, [...args, "--arg", "--port", "--arg", "9877"]);
 
     const store = await readFile(join(options, "McpToolsStoreService.xml"), "utf8");
     const ai = await readFile(join(options, "llm.mcpServers.xml"), "utf8");
     assert.match(store, /McpToolsStoreService/);
+    assert.match(store, /<option name="mine" value="1" \/>/, "other settings in the file stay");
     assert.match(ai, /<option name="name" value="autodom" \/>/);
 
     const servers = JSON.parse(

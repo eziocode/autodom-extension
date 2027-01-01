@@ -1,0 +1,286 @@
+// The client and skill areas of setup (server/setup/areas.js): what each finds, plans, writes, checks
+// and takes out again, for all three systems. Every home is a temporary folder.
+import "./helpers/isolate.cjs"; // first: own home, temp and data folders
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { skillFile } from "../server/guide.js";
+import { AREAS, keyOf } from "../server/setup/areas.js";
+import { npmLaunch } from "../server/setup/ide-configs.js";
+import { openRecord } from "../server/setup/record.js";
+
+const posix = { skip: process.platform === "win32" };
+const area = (kind, id) => AREAS.find((a) => a.kind === kind && a.id === id);
+const clients = AREAS.filter((a) => a.kind === "client");
+const OLD = "/src/autodom-extension/server/index.js";
+
+function context(o = {}) {
+  const top = mkdtempSync(join(tmpdir(), "areas-"));
+  const home = o.home ?? join(top, "home");
+  mkdirSync(home, { recursive: true });
+  const root = o.root ?? join(home, "AutoDOM");
+  const env = { ...process.env, XDG_CONFIG_HOME: "", APPDATA: "", LOCALAPPDATA: "" };
+  const platform = o.platform ?? "darwin";
+  return {
+    platform, home, env, root, port: 9876, portGiven: false, name: "autodom", owned: true, scope: "user", project: null,
+    launch: npmLaunch(platform), record: openRecord(join(top, "data")), replace: new Set(), picked: new Set(), has: () => true, exists: existsSync, local: (p) => p.replaceAll("\\", "/"), ...o,
+  };
+}
+function put(file, value) {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, typeof value === "string" ? value : `${JSON.stringify(value, null, 2)}\n`);
+}
+const read = (file) => readFileSync(file, "utf8");
+const data = (file) => JSON.parse(read(file));
+const state = (a, ctx) => a.detect(ctx).state;
+// An IDE has been run, which is where its settings go.
+const prepare = (ctx) => {
+  const root = { darwin: "Library/Application Support", linux: ".config", win32: "AppData/Roaming" }[ctx.platform];
+  mkdirSync(join(ctx.home, root, "JetBrains", "IntelliJIdea2025.2", "options"), { recursive: true });
+};
+
+test("there are nine clients and four places for the skill, each with everything the flow asks for", () => {
+  assert.deepEqual(clients.map((a) => a.id), ["claude-code", "claude-desktop", "codex", "cursor", "vscode", "jetbrains", "copilot-jetbrains", "gemini", "windsurf"]);
+  assert.deepEqual(AREAS.filter((a) => a.kind === "skill").map((a) => a.id), ["claude-code", "agents", "cursor", "copilot"]);
+  assert.equal(new Set(AREAS.map(keyOf)).size, AREAS.length);
+  for (const a of AREAS) for (const fn of ["detect", "plan", "apply", "verify", "remove"]) assert.equal(typeof a[fn], "function", `${keyOf(a)}.${fn}`);
+});
+
+for (const platform of ["darwin", "linux", "win32"]) {
+  test(`every client: added, again, checked and taken out (${platform})`, posix, async () => {
+    for (const a of clients) {
+      const ctx = context({ platform });
+      prepare(ctx);
+      const first = readdirSync(ctx.home, { recursive: true }).length;
+      assert.equal(state(a, ctx), "none", a.id);
+      assert.ok(a.plan(ctx).every((p) => p.do === "create" && p.target.startsWith(ctx.home)), a.id);
+      assert.equal(readdirSync(ctx.home, { recursive: true }).length, first, "nothing is written yet");
+      const { changed } = a.apply(ctx);
+      assert.ok(changed.length && changed.every((c) => c.created), a.id);
+      assert.equal(state(a, ctx), "current", a.id);
+      assert.deepEqual(a.plan(ctx).map((p) => p.do).filter((d) => d !== "none"), []);
+      assert.deepEqual(a.apply(ctx), { changed: [] }, `${a.id}: twice`);
+      assert.equal((await a.verify(ctx)).state, "ready", a.id);
+      const text = read(changed[0].target);
+      assert.ok(platform === "win32" ? /\/c(&quot;|").*autodom/s.test(text) : !/\/c(&quot;|")/.test(text), text);
+      const gone = a.remove(ctx);
+      assert.deepEqual([gone.removed.length, gone.left], [changed.length, []], a.id);
+      assert.ok(changed.every((c) => !existsSync(c.target)), `${a.id}: a file that setup made goes with its last entry`);
+    }
+  });
+}
+
+test("the entries are the ones that the popup shows to copy", posix, () => {
+  const { snippetFor } = createRequire(import.meta.url)("../extension/popup/mcp-snippets.js");
+  for (const [platform, name] of [["darwin", "mac"], ["win32", "win"], ["linux", "linux"]]) {
+    for (const [id, file] of [["cursor", ".cursor/mcp.json"], ["gemini", ".gemini/settings.json"], ["codex", ".codex/config.toml"]]) {
+      const ctx = context({ platform, port: 9877, portGiven: true });
+      area("client", id).apply(ctx);
+      assert.equal(read(join(ctx.home, file)).trim(), snippetFor(id, { platform: name, port: 9877 }).text, `${id} ${platform}`);
+    }
+  }
+});
+
+test("other servers and settings stay as they are", posix, () => {
+  const ctx = context();
+  const file = join(ctx.home, ".cursor", "mcp.json");
+  const before = '{\n    "x": 12345678901234567890,\n    "mcpServers": { "git": { "command": "git-mcp", "env": { "TOKEN": "t" } } }\n}';
+  put(file, before);
+  const cursor = area("client", "cursor");
+  const { changed } = cursor.apply(ctx);
+  assert.equal(read(changed[0].backup), before);
+  assert.ok(read(file).startsWith(before.slice(0, before.indexOf(" }\n}"))), read(file));
+  assert.deepEqual(Object.keys(data(file).mcpServers), ["git", "autodom"]);
+  assert.deepEqual(cursor.remove(ctx).removed, [file]);
+  assert.equal(read(file), before);
+  assert.ok(!JSON.stringify(readdirSync(join(ctx.home, "..", "data"))).includes("TOKEN"));
+  assert.ok(!read(ctx.record.file).includes("TOKEN"));
+});
+
+test("an old entry is pointed to this install, and no second one is added", posix, () => {
+  const ctx = context();
+  const file = join(ctx.home, ".claude.json");
+  put(file, { mcpServers: { "autodom-edge": { command: "node", args: [OLD, "--port", "9877"], env: { A: "b" } } }, projects: { "/p": { mcpServers: { autodom: { command: "node", args: [OLD] } } } } });
+  const claude = area("client", "claude-code");
+  assert.equal(state(claude, ctx), "old");
+  assert.deepEqual(claude.plan(ctx).map((p) => p.do), ["change"]);
+  claude.apply(ctx);
+  const after = data(file);
+  assert.deepEqual(after.mcpServers, { "autodom-edge": { command: "autodom", args: ["--port", "9877"], env: { A: "b" } } });
+  assert.deepEqual(after.projects["/p"].mcpServers, { autodom: { command: "autodom" } });
+  assert.equal(state(claude, ctx), "current");
+  const { removed, left } = claude.remove(ctx);
+  assert.deepEqual(removed, [file]);
+  assert.deepEqual(left.map((l) => l.target), [file]);
+  assert.match(left[0].why, /"autodom".*\/p/, "an entry of a project is left and named");
+});
+
+test("VS Code reads the file of its user profile: an entry of setup.sh in ~/.vscode does not count", posix, () => {
+  const ctx = context({ platform: "linux" });
+  const old = join(ctx.home, ".vscode", "mcp.json");
+  put(old, { mcpServers: { autodom: { command: "node", args: [OLD] } } });
+  const vscode = area("client", "vscode");
+  assert.equal(state(vscode, ctx), "old");
+  vscode.apply(ctx);
+  assert.deepEqual(data(join(ctx.home, ".config", "Code", "User", "mcp.json")), { servers: { autodom: { type: "stdio", command: "autodom" } } });
+  assert.deepEqual(data(old).mcpServers.autodom, { command: "autodom" });
+});
+
+test("an entry of another name or port that works counts, until a port is asked for", posix, () => {
+  const ctx = context();
+  const file = join(ctx.home, ".cursor", "mcp.json");
+  const cursor = area("client", "cursor");
+  for (const entry of [{ command: "/opt/homebrew/bin/autodom" }, { command: "npx", args: ["-y", "@aswincodes/autodom"] }, { command: "node", args: [join(ctx.root, "server", "index.js")] }, { command: "autodom", args: ["--port", "9877"] }]) {
+    put(file, { mcpServers: { browser: entry } });
+    assert.equal(state(cursor, ctx), "current", JSON.stringify(entry));
+  }
+  put(file, { mcpServers: { autodom: { command: "autodom", args: ["--port", "9877"] } } });
+  assert.equal(state(cursor, ctx), "current");
+  const asked = { ...ctx, port: 9878, portGiven: true };
+  assert.equal(state(cursor, asked), "old");
+  cursor.apply(asked);
+  assert.deepEqual(data(file).mcpServers.autodom, { command: "autodom", args: ["--port", "9878"] });
+});
+
+test("somebody else's entry of our name is never overwritten without a yes", posix, async () => {
+  const ctx = context();
+  const file = join(ctx.home, ".cursor", "mcp.json");
+  put(file, { mcpServers: { autodom: { command: "other", env: { TOKEN: "ghp_secret" } } } });
+  const before = read(file);
+  const cursor = area("client", "cursor");
+  assert.equal(state(cursor, ctx), "foreign");
+  assert.throws(() => cursor.apply(ctx), (err) => !/ghp_/.test(err.message));
+  assert.equal(read(file), before);
+  const seen = await cursor.verify(ctx);
+  assert.equal(seen.state, "action");
+  assert.ok(!JSON.stringify(seen).includes("ghp_"));
+  assert.deepEqual(cursor.remove(ctx).removed, []);
+  ctx.replace.add(keyOf(cursor));
+  cursor.apply(ctx);
+  assert.deepEqual(data(file).mcpServers.autodom, { command: "autodom" }, "its settings do not stay");
+});
+
+test("a clone is started by its path, and does not take over npm's entry by itself", posix, () => {
+  const clone = join(mkdtempSync(join(tmpdir(), "clone-")), "src");
+  const ctx = context({ owned: false, root: clone, launch: { command: "node", args: [join(clone, "server", "index.js")] } });
+  const codex = area("client", "codex");
+  codex.apply(ctx);
+  assert.match(read(join(ctx.home, ".codex", "config.toml")), /command = "node"\nargs = \[".*src\/server\/index\.js"\]/);
+  assert.equal(state(codex, ctx), "current");
+  put(join(ctx.home, ".cursor", "mcp.json"), { mcpServers: { autodom: { command: "autodom" } } });
+  assert.equal(state(area("client", "cursor"), ctx), "foreign");
+});
+
+test("a file that cannot be read stops its area, with the line, the entry to add, and no word of its text", posix, async () => {
+  const ctx = context();
+  prepare(ctx);
+  const broken = {
+    cursor: [".cursor/mcp.json", '{\n  "k": "ghp_secret" oops\n}'],
+    codex: [".codex/config.toml", 'a = 1\nk = "ghp_secret\n'],
+    jetbrains: ["Library/Application Support/JetBrains/IntelliJIdea2025.2/options/McpToolsStoreService.xml", '<application>\n  <component name="McpToolsStoreService">\n    <option name="servers" value="ghp_secret" />\n  </component>\n</application>'],
+  };
+  for (const [id, [file, text]] of Object.entries(broken)) {
+    const a = area("client", id);
+    put(join(ctx.home, file), text);
+    assert.equal(state(a, ctx), "unreadable", id);
+    const seen = await a.verify(ctx);
+    assert.equal(seen.state, "failed");
+    assert.match(seen.text, /line [23]/);
+    assert.match(seen.fix.join("\n"), /autodom/);
+    assert.ok(!JSON.stringify([seen, a.detect(ctx)]).includes("ghp_"));
+    for (const fn of ["plan", "apply", "remove"]) assert.throws(() => a[fn](ctx), (err) => /line [23]/.test(err.message) && !err.message.includes("ghp_"), `${id}.${fn}`);
+    assert.equal(read(join(ctx.home, file)), text);
+  }
+});
+
+test("JetBrains: every IDE from 2025.1 on, and nothing for a folder that is no IDE's", posix, async () => {
+  const ctx = context();
+  const root = join(ctx.home, "Library", "Application Support", "JetBrains");
+  for (const ide of ["IdeaIC2023.3", "IntelliJIdea2025.1", "WebStorm2026.2", "consentOptions"]) mkdirSync(join(root, ide, "options"), { recursive: true });
+  const jb = area("client", "jetbrains");
+  const { changed } = jb.apply(ctx);
+  assert.deepEqual(changed.map((c) => c.target.slice(root.length + 1)), ["IntelliJIdea2025.1", "WebStorm2026.2"].flatMap((d) => [`${d}/options/McpToolsStoreService.xml`, `${d}/options/llm.mcpServers.xml`]));
+  const ai = changed[1].target;
+  put(ai, read(ai).replace('"enabled" value="true"', '"enabled" value="false"'));
+  assert.equal((await jb.verify(ctx)).state, "action");
+  assert.match(jb.remove(ctx).left.map((l) => l.target).join(), /llm\.mcpServers\.xml/, "changed since: left");
+});
+
+test("an entry that was changed after setup, or that setup did not write, is left and named", posix, () => {
+  const ctx = context();
+  const file = join(ctx.home, ".cursor", "mcp.json");
+  const cursor = area("client", "cursor");
+  put(file, { mcpServers: { autodom: { command: "autodom" } } });
+  assert.deepEqual(cursor.apply(ctx), { changed: [] });
+  assert.match(cursor.remove(ctx).left[0].why, /did not add/);
+  put(file, {});
+  cursor.apply(ctx);
+  put(file, { mcpServers: { autodom: { command: "autodom", env: { A: "b" } } } });
+  assert.match(cursor.remove(ctx).left[0].why, /changed/);
+  put(file, { mcpServers: { autodom: { command: "autodom" } } });
+  assert.deepEqual(cursor.remove({ ...ctx, dry: true }).removed, [file]);
+  assert.ok(data(file).mcpServers.autodom, "a dry run takes nothing out");
+});
+
+test("a command that is not on PATH is said", posix, async () => {
+  const ctx = context({ has: () => false });
+  const cursor = area("client", "cursor");
+  cursor.apply(ctx);
+  const seen = await cursor.verify(ctx);
+  assert.equal(seen.state, "action");
+  assert.match(String(seen.fix), /npm install -g @aswincodes\/autodom/);
+});
+
+test("the skill file: written, kept current, taken out; one of somebody else is left", posix, async () => {
+  for (const scope of ["user", "project"]) {
+    const ctx = context({ scope });
+    if (scope === "project") ctx.project = mkdtempSync(join(tmpdir(), "project-"));
+    const base = ctx.project ?? ctx.home;
+    for (const [id, folder] of [["claude-code", ".claude/skills"], ["agents", ".agents/skills"], ["copilot", scope === "user" ? ".copilot/skills" : ".github/skills"]]) {
+      const a = area("skill", id);
+      const file = join(base, folder, "autodom", "SKILL.md");
+      assert.deepEqual(a.plan(ctx).map((p) => [p.do, p.target]), [["create", file]]);
+      a.apply(ctx);
+      assert.equal(read(file), skillFile());
+      assert.equal((await a.verify(ctx)).state, "ready");
+      put(file, `${skillFile()}\nolder`);
+      assert.equal(state(a, ctx), "old");
+      a.apply(ctx);
+      assert.equal(read(file), skillFile());
+      put(file, "mine, ghp_secret");
+      assert.equal(state(a, ctx), "foreign");
+      assert.throws(() => a.apply(ctx), /left/);
+      assert.deepEqual(a.remove(ctx).removed, []);
+      put(file, skillFile());
+      assert.deepEqual(a.remove(ctx).removed, [file]);
+      assert.equal(existsSync(file), false);
+    }
+  }
+  const ctx = context();
+  const a = area("skill", "agents");
+  a.apply(ctx);
+  a.remove(ctx);
+  assert.deepEqual(readdirSync(ctx.home), [], "its folders go when they are empty");
+});
+
+test("Cursor reads Claude Code's copy, so it gets none beside it; without one only a project's", posix, async () => {
+  const cursor = area("skill", "cursor");
+  const project = context({ scope: "project", project: mkdtempSync(join(tmpdir(), "project-")) });
+  assert.deepEqual(cursor.plan(project).map((p) => p.do), ["create"]);
+  const claude = area("skill", "claude-code");
+  project.picked.add(keyOf(claude));
+  assert.deepEqual(cursor.plan(project).map((p) => p.do), ["none"]);
+  assert.match(cursor.plan(project)[0].what, /Claude Code/);
+  project.picked.clear();
+  claude.apply(project);
+  assert.deepEqual(cursor.apply(project), { changed: [] });
+  assert.equal((await cursor.verify(project)).state, "ready");
+  const user = context();
+  assert.deepEqual(cursor.plan(user).map((p) => p.do), ["none"]);
+  const seen = await cursor.verify(user);
+  assert.equal(seen.state, "action");
+  assert.match(String(seen.fix), /--scope project/);
+});
