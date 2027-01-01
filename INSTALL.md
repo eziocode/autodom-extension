@@ -164,9 +164,11 @@ does not show AutoDOM, please use its snippet from the popup's **Config** tab, a
 You can keep using the clone (run `./setup.sh`, or `setup.ps1` on Windows, there as before), or let `autodom setup` do
 the move. Do not mix the two: with both registered, which folder serves the browser depends on which one started first.
 
-- **Old entries.** Tools that start the clone are ticked. When you confirm, their entry becomes the command `autodom`,
-  with its port and its other settings, and the file gets a backup named
+- **Old entries.** Tools whose entry `autodom` starts the clone are ticked. When you confirm, it starts the command
+  `autodom`, with all the arguments for the server and the other settings it had, and the file gets a backup named
   `<file>.autodom-backup-<YYYYMMDD-HHMMSS>` beside it. What you untick stays as it is.
+- **Entries of another name,** such as `autodom-dev`, are your own choice: setup asks about each one by itself, and with
+  `--yes` leaves them. If you set one up with `setup.sh --name`, run `autodom setup --name <that name>`.
 - **The old server** is asked to stop once nothing is using it, unless you unticked all old entries. If it cannot be
   asked, setup says to restart your AI tools and prints the command that stops it.
 - **The extension.** The steps tell you to remove the AutoDOM you loaded from the old folder first. An AutoDOM
@@ -881,9 +883,10 @@ pkill -f "autodom.*index.js"
 ## Uninstalling
 
 1. Run `autodom uninstall` (from a clone `./setup.sh --uninstall`) and tick what should go, or use `--all`. It takes out
-   the entries, skill files and helper registrations that setup wrote and that are still as it wrote them, and names
-   everything else with what to do by hand, such as entries you made yourself or with a version before 10.1. Backups
-   stay. Remove those entries from your IDE config.
+   the entries, skill files and helper registrations that setup added and that are still as it wrote them. Everything
+   else stays and is named with what to do by hand: entries you made yourself or with a version before 10.1, also those
+   that setup only pointed to another AutoDOM (it names the backup from before). Backups stay, also the ones that the
+   uninstall makes. Remove those entries from your IDE config.
 2. Remove the extension from `chrome://extensions` (Firefox: `about:addons`)
 3. Delete the `autodom-extension/` folder (from a clone). For the npm install, first stop the
    bridge (`autodom --stop`), then run `npm uninstall -g @aswincodes/autodom`

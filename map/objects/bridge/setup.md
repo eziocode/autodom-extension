@@ -30,7 +30,8 @@ it in temporary folders.
 - `areas.js`: `AREAS` = browsers (`browser-areas.js`), the nine clients, four places for the skill file.
   An area has `detect`, `plan`, `apply`, `verify`, `remove`, browsers also `guide` (the comment at its top
   has the contract and what `ctx` holds). States: `none`, `current`, `old` (an AutoDOM of another folder or
-  port), `foreign` (somebody else's under our name: only with a yes of its own), `unreadable`.
+  port), `foreign` (somebody else's under our name: only with a yes of its own), `unreadable`. Old entries of
+  another name are `others`: asked about one by one, left with `--yes`.
 - `flow.js` (`runFlow`): detect, ask, summary, confirm, apply, guide, verify, report. One area that fails
   stops no other. It also asks servers of an old folder to retire ([bridge-roles](bridge-roles.md)), unless
   old entries were found and none was chosen. Exit codes (`EXIT`): 0 ready, 1 failed, 2 something for the
@@ -40,7 +41,8 @@ it in temporary folders.
   `--no-wait` an extension that is not linked is no reason for exit code 2.
 - `prompt.js`: boxes to tick, yes or no, "Enter when done"; typed numbers where there is no raw mode.
 - `ide-configs.js`: where each client keeps its servers (`configLocations`), what an entry starts (`runs`),
-  and the changes of it. VS Code: the file of the user profile, key `servers`; `~/.vscode/mcp.json` is only
+  and the changes of it (`repointed` keeps the arguments for the server; an entry that works changes only
+  its port; `describeChange` names options without values). VS Code: the file of the user profile, key `servers`; `~/.vscode/mcp.json` is only
   looked through for old entries. JetBrains: every IDE folder from 2025.1 on, two files each.
 - Variables that move a client's settings are followed (`movedTo`: `CODEX_HOME`, `CLAUDE_CONFIG_DIR`,
   `GEMINI_CLI_HOME`, `COPILOT_HOME`), or a client would be called ready that reads another file. An uninstall
@@ -51,7 +53,10 @@ it in temporary folders.
   meanwhile?", rename; links, mode and line ends stay; several files change together or not at all. Under
   test nothing outside `AUTODOM_TEST_ROOT` (`guardTest`, [native-host](native-host.md)).
 - `record.js`: `<data folder>/setup.json`, mode 0600: per area the file, the entry's name, a hash of what
-  was written and whether setup made the file. `remove` takes out only what is still that.
+  was written, whether setup made the file and which folder, and `kind`: `added`, or `changed` for an entry
+  that was there before. `remove` takes out only `added` ones that are still what was written. Each save
+  reads the file again under `setup.json.lock`; it is part of `changeFiles` (`commit`), so a change without
+  its note is put back.
 - Browsers: the helper is registered for the chosen ones only ([native-host](native-host.md)). The
   extension is added by the user: folder and page are opened, then it waits for a new `instanceId` in the
   server's status ([active-browser](active-browser.md)). Firefox: Mozilla's page when its API names a

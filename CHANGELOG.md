@@ -17,7 +17,7 @@ One setup for everything: `autodom setup` now asks which browsers, AI tools and 
   file that cannot be read is left alone and named. It follows `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GEMINI_CLI_HOME` and
   `COPILOT_HOME`.
 - **New: `autodom status`** (or `autodom doctor`) shows what is set up and what is broken, with the fix.
-- **New: `autodom uninstall`** takes out what setup added, and only that.
+- **New: `autodom uninstall`** takes out what setup added, and only that. An entry that you had before stays.
 - **For scripts:** `autodom setup --browsers chrome,firefox --clients cursor --yes`, and `--dry-run` to only look.
 - **Firefox:** setup takes it together with other browsers, and Firefox need not have been started before. With the new
   add-on, status says whether it is installed for good or only until a restart, and whether it may use websites.

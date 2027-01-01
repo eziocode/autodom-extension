@@ -79,7 +79,9 @@ applies the reaper policy, and starts a detached `--bridge-only` broker.
 - Single browsers: `installNativeHost({ browsers: [ids] })` registers those, and renews the ones that have a
   manifest of ours; `[]` only renews. An id covers its Beta, Dev and Canary folders; one that was never
   started gets the folder of its usual version. `uninstallNativeHost({ browsers, dry })` takes out theirs;
-  the wrapper goes with the last. `nativeHostState({ browser, serverDir })` says `none`, `current` or `old`.
+  the wrapper goes with the last. For single browsers it is all or nothing (`remember` puts the files back),
+  and a registry key that cannot be written is an error. Of a key's value only the file name is compared:
+  `reg.exe` damages other letters than ASCII. `nativeHostState({ browser, serverDir })` says `none`, `current` or `old`.
   The id `folder` (`NAMED_FOLDERS`) is for the kept `--browser-dir` ones. Without `browsers` all that are
   there are registered (`scripts/native-host-install.mjs`). Ulaa's folder on Linux is not known.
 - Guard for tests (`guardTest`): with `AUTODOM_TEST_ROOT` set, or inside `node --test`

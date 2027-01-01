@@ -503,11 +503,12 @@ The folder is in your home directory, and the postinstall step never creates it 
     access rights is kept beside it as `<file>.autodom-backup-<time>`. It can hold the same secrets as the file:
     delete it when you no longer need it;
   - the skill file in the chosen folders;
-  - `setup.json` in AutoDOM's data folder (`~/.autodom`): which files and entries it wrote, with a hash of each entry and
-    no contents. Only you can read it. `autodom uninstall` takes out only what this names and what is still unchanged.
+  - `setup.json` in AutoDOM's data folder (`~/.autodom`): which files and entries it wrote, whether each
+    was there before, where the backup is, and a hash of each entry, but no contents. Only you can read it. `autodom
+    uninstall` takes out only what setup added itself and what is still unchanged; an entry that you had before stays.
 
-  It never prints the contents of a settings file: one that it cannot read is named with the line only, and somebody
-  else's entry without its command. Its only request to another server is to Mozilla's public API, when you choose
+  It never prints the contents of a settings file: one that it cannot read is named with the line only, somebody
+  else's entry without its command, and the arguments of an old AutoDOM entry by the names of the options, without values. Its only request to another server is to Mozilla's public API, when you choose
   Firefox. It needs no administrator rights; only `setup.sh --company-policy` (`setup.ps1 -CompanyPolicy`) does, for the
   browser policy.
 - **Who owns the native helper.** The helper is registered per user (no admin) and its manifest
